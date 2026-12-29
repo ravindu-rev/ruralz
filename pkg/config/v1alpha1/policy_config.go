@@ -410,7 +410,7 @@ type ValidationGraphQLConfig struct {
 	// +ruralz:minimum=1
 	// +ruralz:since=2
 	SessionOperationsPerSecond *int32 `json:"sessionOperationsPerSecond,omitempty"`
-	// KeepAlive is how long a GraphQL session or event stream may be silent before the Node sends its client a message without content, so that no proxy between them cuts it; 0 sends none.
+	// KeepAlive is how long a GraphQL session or event stream may be silent before the Node sends its client a message without content, so that no proxy between them cuts it; at least 1s (RZ-CFG-005), or 0 to send none.
 	// +ruralz:default=15s
 	// +ruralz:since=3
 	KeepAlive *Duration `json:"keepAlive,omitempty"`

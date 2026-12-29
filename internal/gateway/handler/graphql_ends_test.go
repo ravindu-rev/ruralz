@@ -107,7 +107,7 @@ func TestSessionEndedByTheNode(t *testing.T) {
 	} {
 		for transport, lines := range transports() {
 			t.Run(tt.name+" over "+transport, func(t *testing.T) {
-				n := talks{route: tt.route, upstream: lines}.open(t)
+				n := talks{route: tt.route, upstream: lines, quiet: true}.open(t)
 				n.streaming()
 				g := n.meet()
 				g.tells(begins("a", watch))
@@ -206,7 +206,7 @@ func TestSessionGoesAway(t *testing.T) {
 func TestSessionQueryTimeout(t *testing.T) {
 	const within = 15 * time.Second
 	// Its Upstream has more time, and its only attempt has all that the query has.
-	n := talks{upstream: "  timeout: 1m\n  retries: {attempts: 0}\n"}.open(t)
+	n := talks{upstream: "  timeout: 1m\n  retries: {attempts: 0}\n", quiet: true}.open(t)
 	defer n.resting()()
 	g := n.meet()
 	lasting := g.subscribed("w")[0]
@@ -237,7 +237,7 @@ func TestSessionQueryTimeout(t *testing.T) {
 func TestSessionSlowClient(t *testing.T) {
 	for transport, lines := range transports() {
 		t.Run(transport, func(t *testing.T) {
-			n := talks{upstream: lines}.open(t)
+			n := talks{upstream: lines, quiet: true}.open(t)
 			defer n.resting()()
 			n.streaming()
 			g := n.meet()

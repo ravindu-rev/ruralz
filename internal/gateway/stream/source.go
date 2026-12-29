@@ -23,8 +23,9 @@ type Source interface {
 	// ToClient side of the stream, valid until h.Done, and io.EOF after the
 	// last. A Source that keeps more than h does reserves it, with h.Hold, with
 	// h.Work what it takes to read the piece, and with h.Keep what it holds after
-	// Sent, for a stream can be silent for minutes with that. An error without an
-	// RZ code is a failure of the Upstream.
+	// Sent, for a stream can be silent for minutes with that. In such a silence it may
+	// return words of its own first (Piece.Idle). An error without an RZ code is a
+	// failure of the Upstream.
 	Next(ctx context.Context, h *Half) (Piece, error)
 	// Sent tells the Source what the client got of the last piece, once it
 	// was forwarded: its bytes, those a Filter put in their place, or none. The
@@ -80,13 +81,17 @@ type Interrupter interface{ Interrupt() }
 // response gate (Gated), or the Response Cache's revalidation. Its reads run
 // under ctx, that of the request. A stream that ends before src does, because
 // of a subscriber, a cap or the Upstream, ends in that error and never in
-// io.EOF, so nobody takes it for a whole one. Close closes st and then body,
+// io.EOF, so nobody takes it for a whole one. What a Source says in a silence is
+// left out, since no client waits yet. Close closes st and then body,
 // whose trailer section, if it has one, the reader exposes too.
 func NewReader(ctx context.Context, src Source, st *Stream, body io.Closer) io.ReadCloser {
 	h := st.Half(ToClient)
 	return &reader{st: st, body: body, next: func() ([]byte, error) {
 		h.Done()
 		p, err := src.Next(ctx, h)
+		for err == nil && p.Idle {
+			p, err = src.Next(ctx, h)
+		}
 		if err != nil {
 			return nil, err
 		}

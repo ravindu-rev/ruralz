@@ -246,7 +246,8 @@ func (st *state) beginStream(body io.ReadCloser, stop context.CancelCauseFunc) b
 // runStream passes the messages of the response through their onChunk
 // Policies to the client, and forwards and flushes each before it reads the
 // next, so a client that reads slowly stalls its own Upstream and nothing else
-// (package stream). It reports whether the client has the whole stream.
+// (package stream). What the Source says in a silence is no message, so it goes out as it is.
+// runStream reports whether the client has the whole stream.
 func (st *state) runStream(ctx context.Context, body io.ReadCloser) bool {
 	wait, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
@@ -256,6 +257,12 @@ func (st *state) runStream(ctx context.Context, body io.ReadCloser) bool {
 	h := st.chunks.Half(stream.ToClient)
 	for {
 		p, err := st.feed.Next(wait, h)
+		if err == nil && p.Idle {
+			if !st.send(p.Data) {
+				return false
+			}
+			continue
+		}
 		if err == nil {
 			if p.Plain {
 				st.tee(p.Data)

@@ -145,7 +145,7 @@ func (f *Federated) Forward(ctx context.Context, o *snapshot.Outbound) (*snapsho
 // its events, or why there is none.
 func (f *Federated) run(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
 	if r, err := decoded(o); err == nil && r.live {
-		return f.feeds.respond(ctx, func(ctx context.Context, t taker) { f.subscribe(ctx, o, t) })
+		return f.feeds.respond(ctx, f.silence(o.X), func(ctx context.Context, t taker) { f.subscribe(ctx, o, t) })
 	}
 	u, err := f.resolve(ctx, o)
 	f.feeds.refused(ctx, err)

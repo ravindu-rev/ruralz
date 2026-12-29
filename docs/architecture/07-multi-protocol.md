@@ -995,7 +995,7 @@ Each result is a chunk for the `onChunk` Policies: the result alone, without the
 
 #### Subscriptions over Server-Sent Events
 
-The response begins once a service has the subscription. Its header section is the Node's own, with nothing of the service's: status 200, `Content-Type: text/event-stream`, `Cache-Control: no-store` and `Vary: Accept`, to which the response Phases add theirs. Each result is a `next` event with one line of data, in which a space stands for each line break between two tokens, and `complete`, with an empty line of data, is the last event. The Node sends no comments between events to keep the connection busy (OQ-multi-protocol-55).
+The response begins once a service has the subscription. Its header section is the Node's own, with nothing of the service's: status 200, `Content-Type: text/event-stream`, `Cache-Control: no-store` and `Vary: Accept`, to which the response Phases add theirs. Each result is a `next` event with one line of data, in which a space stands for each line break between two tokens, and `complete`, with an empty line of data, is the last event. Between two events there may be a comment ([Silence toward a client](#silence-toward-a-client)).
 
 Until the response begins, a subscription is answered as a query is. A refusal is a 400 with a GraphQL error, and a service that breaks the protocol first a 502 with one, `RZ-RT-015`. A failed leg is the problem document of its code, and in pass-through mode the whole response of a service is that to the client, as the response Phases leave it. A client whose `Accept` does not name `text/event-stream`, where a range such as `*/*` does not count, gets 400 `RZ-RT-033` for a subscription, since no other response can hold its results.
 
@@ -1043,6 +1043,22 @@ A Policy that reads the body of a response, such as a `transform.response` that 
 
 A Policy whose `when` leaves the operation out is not asked. A subscription has no response for a `when` that reads `response`, so that leaves none out. A Plugin with `onUpstreamResponseBody` and `onChunk` refuses subscriptions under `closed` for the first Phase: where only the second one is for events, it takes two Policies.
 
+#### Silence toward a client
+
+A proxy in front of the Node may cut a connection on which nothing goes by. So a session, and an event stream with a subscription, sends its client a message without content each time that the Node has had nothing for it for `keepAlive` of `validation.graphql`, in federation mode as in pass-through mode. The default is 15 s (target), the interval that the standard of event streams advises ([source](https://html.spec.whatwg.org/multipage/server-sent-events.html#authoring-notes)):
+
+| Connection | Message |
+|---|---|
+| A session of `graphql-transport-ws` | A `ping` in each silence, once the connection is acknowledged. The `pong` that answers it is no operation, so no bound of the session counts it |
+| A session of `graphql-ws` | A `ka` in the first silence, and from then on one in each interval, whatever else the client gets. The library of that protocol closes a connection that has had one and gets no other for 30 s ([source](https://github.com/apollographql/subscriptions-transport-ws/blob/master/src/client.ts)), so a longer `keepAlive` does not suit its clients |
+| An event stream | A comment in each silence: a line with a colon alone |
+
+- `keepAlive: 0s` sends nothing, and an interval below 1 s is RZ-CFG-005. Where several Policies apply, the shortest interval holds, and 0 only where all of them have it.
+- Only what the client gets breaks a silence: neither its own messages do, nor an event that a Policy keeps from it.
+- An event stream has no comment before its response begins, and none around the one result of a query. A session or a stream that has to go away sends nothing of the kind.
+- Every timeout stays as it is. A client that does not take the message for 30 s (target) is gone, so the service of a subscription without events learns that nobody waits, too.
+- The message is the Node's own, so no Policy sees it. The Node holds a timer for each session or stream, and reserves no memory for it.
+
 ### Messages of a session
 
 A session of operations opens as [any other one](#session-lifecycle), without the dial. The Node speaks the first protocol of the client's `Sec-WebSocket-Protocol` that it knows: `graphql-transport-ws` ([source](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md)) or `graphql-ws`, the older one, whose name the library of the newer one took over ([source](https://github.com/apollographql/subscriptions-transport-ws/blob/master/PROTOCOL.md)). It takes no extension, and `limits.maxChunkBytes` bounds a message of the client. Each message is one JSON object in a text message:
@@ -1057,11 +1073,11 @@ A session of operations opens as [any other one](#session-lifecycle), without th
 | The operation was refused or failed, and is over | `error` with a list of errors | `error` with one of them |
 | The client lets go of an operation | `complete` | `stop` |
 | Either peer asks for a sign of life | `ping`, answered with a `pong` that has its payload | None |
+| The Node breaks its [silence](#silence-toward-a-client) | `ping` without a payload | `ka` |
 | The client ends the session | A close frame | `connection_terminate` or a close frame |
 
 - What a client says of itself in the `payload` of `connection_init` goes to no Policy and to no service: the Policies have found out from the handshake who it is. Credentials in that payload are OQ-multi-protocol-7.
 - An `error` says that the Node refused an operation or that it failed, with the code in `extensions.code`. The message is that of the refusal, or the title of the code. A `graphql-ws` client gets the errors of a service, and the two answers of the [persisted queries](#depth-complexity-and-persisted-queries) protocol, as a `data` message with `errors` and a `complete`, since they are results to it.
-- The Node says nothing of its own accord to keep a session busy: no `ping`, and no `ka` of `graphql-ws` (OQ-multi-protocol-55).
 - Once the Node has read that a client lets go of an operation, it sends nothing more of it, and the `id` is free. It is free behind the last message of an operation, too.
 
 #### Mistakes of a client
@@ -1144,7 +1160,8 @@ A `validation.graphql` Policy, Planned (M3: gRPC and GraphQL), sets the limits o
 | Introspection | `false` refuses an operation that selects `__schema` or `__type`. The fields below these count toward aliases and fields like all others, but have neither depth nor complexity, so the operation with which the tools of clients read a whole schema passes the defaults. Among them, `fields`, `inputFields`, `interfaces` and `possibleTypes` nest at most two deep (target), whatever a Policy sets | `introspection`, `true` |
 | Automatic persisted queries | Disposable Node-local cache of 32 MiB per Node (target) (P4); documents up to 64 KiB (target) register after authentication and checks, in federation mode once their operation has a plan, and a longer one runs without. `false` answers a hash-only request with `PersistedQueryNotSupported` | `automaticPersistedQueries`, `true` |
 | Trusted documents | Only the documents of a pinned map run, by their hash or their exact text, and nothing registers | `trustedDocuments`, unset; recommended in production |
-| Session bounds | The [bounds of a session](#subscriptions) | `maxSessionOperations`, 20; `sessionOperationsPerSecond`, 10 (target) |
+| Session bounds | The [bounds of a session](#operations-of-a-session) | `maxSessionOperations`, 20; `sessionOperationsPerSecond`, 10 (target) |
+| Silence | How long a session or an event stream may be [silent toward its client](#silence-toward-a-client) | `keepAlive`, 15 s (target) |
 
 `trustedDocuments` pins a JSON object from the lower-case hexadecimal SHA-256 of each document to the document ([Content pinned by digest](02-configuration-model.md#content-pinned-by-digest)), the map that the Relay compiler ([source](https://relay.dev/docs/guides/persisted-queries/)) and GraphQL Code Generator ([source](https://the-guild.dev/graphql/codegen/plugins/presets/preset-client)) write. Validation refuses with RZ-CFG-005 a map whose keys are not the hashes of their documents, and each document that no Route with the Policy can run or that the limits of one refuse. So one map can serve Routes to several APIs, and its Policy can stand on the Gateway. A Route with a [fixed operation](#fixed-operations) sends no document of a client, so it takes no part.
 
@@ -1930,7 +1947,6 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 | OQ-multi-protocol-50 | How long may either side of a GraphQL connection take to begin: a client for its `connection_init`, and a service for its `connection_ack`? | (a) 3 s, the default of the library that defines the protocol ([source](https://github.com/enisdenjo/graphql-ws/blob/master/src/server.ts)), and 5 s, neither configurable (current); (b) A field of `validation.graphql` and one of `Upstream.spec.graphql` | multi-protocol | No |
 | OQ-multi-protocol-51 | What does a handshake get that offers no subprotocol the Node speaks, on a Route for GraphQL? | (a) A 101 without a subprotocol and a close frame with 4406, as from the library that defines the protocol (current); (b) 400 `RZ-RT-023` in the place of the 101 | multi-protocol | No |
 | OQ-multi-protocol-54 | How long may a query or a mutation on a session take? | (a) As long as over HTTP, by the `timeout` of the Route (current); (b) A time of its own, in a field of `validation.graphql`; (c) As long as its session | multi-protocol | No |
-| OQ-multi-protocol-55 | Should the Node keep a silent GraphQL session or event stream busy, for a proxy in front of it that cuts idle connections? | (a) No: a client on `graphql-transport-ws` can send its `ping` (current); (b) Yes, with `ping`, `ka` and comments at an interval in `validation.graphql` | multi-protocol | No |
 | OQ-multi-protocol-56 | Should a client get the single connection mode of GraphQL over SSE, where one stream has the results of all its operations? | (a) No, one response for each operation (current); (b) Yes, once each request of a client reaches the Node that has its stream | multi-protocol | No |
 | OQ-multi-protocol-57 | What becomes of a subscription, and of a query on a session, where a Policy reads the body of a response? | (a) The Policy runs on the result of a query, and refuses a subscription under `failureMode: closed` (current); (b) It runs on neither, so a client on a session or with a subscription gets what the Policy removes over HTTP; (c) As (a), and it runs on each event as on a body, for the types that can | multi-protocol | No |
 | OQ-multi-protocol-58 | Should the metrics have the operations of GraphQL sessions? | (a) No, a session counts as one request (current); (b) Yes, a counter by Route and outcome and a histogram of their duration (proposed) | observability | No |

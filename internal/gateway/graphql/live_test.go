@@ -24,7 +24,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
+	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/testkit/wspeer"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Tests of the response to a request with a subscription (live): what a client over
@@ -126,6 +128,8 @@ func (a *asking) next(ctx, wait context.Context) string {
 		return string(a.of.Last())
 	case err != nil:
 		return endOf(err)
+	case p.Idle:
+		return string(p.Data)
 	}
 	defer h.Done()
 	out, err := h.Run(ctx, p)
@@ -690,6 +694,139 @@ func TestLiveGoesAway(t *testing.T) {
 		})
 		a.ends(func() { service.WantGoodbye(1000, "") })
 	})
+}
+
+// keeping returns a validation.graphql Policy whose keepAlive is d.
+func keeping(d time.Duration) *snapshot.Policy {
+	return limits(gql.RulesOf(&v1alpha1.ValidationGraphQLConfig{KeepAlive: (*v1alpha1.Duration)(&d)}, nil))
+}
+
+// TestLiveSilence covers a stream without an event: its client gets a comment each time that
+// it has heard nothing for the interval, 15 seconds unless a Policy sets another one. An
+// event breaks the silence, one that a Policy keeps from the client does not.
+func TestLiveSilence(t *testing.T) {
+	const usual = 15 * time.Second
+	for name, tt := range map[string]struct {
+		every    time.Duration
+		policies []*snapshot.Policy
+	}{
+		"without a Policy":                  {usual, nil},
+		"with a Policy that leaves it out":  {usual, []*snapshot.Policy{limits(gql.DefaultRules())}},
+		"with the interval of a Policy":     {2 * time.Second, []*snapshot.Policy{limits(gql.DefaultRules()), keeping(2 * time.Second)}},
+		"with the shorter one of two":       {2 * time.Second, []*snapshot.Policy{keeping(time.Minute), keeping(2 * time.Second)}},
+		"with one longer than that of none": {time.Minute, []*snapshot.Policy{keeping(time.Minute)}},
+	} {
+		of := func(t *testing.T, n *node, clk *clocktest.Fake, p interface {
+			snapshot.Decoder
+			snapshot.Forwarder
+		}, r *http.Request, s func() *wspeer.Peer, event, result string,
+		) {
+			a := n.asks(p, clk, r)
+			service := s()
+			a.opens()
+			for range 2 {
+				a.wants(comment, func() { due(t, clk, tt.every) })
+			}
+			clk.Advance(tt.every / 2)
+			a.wants(result, func() { service.Send(text, next(event)) })
+			a.wants(comment, func() { due(t, clk, tt.every) })
+			clk.Advance(tt.every / 2)
+			a.of.Sent(nil)
+			a.wants(comment, func() { due(t, clk, tt.every-tt.every/2) })
+			a.wants(noMore, func() { service.Send(text, over) })
+			a.ends(func() { service.WantGoodbye(1000, "") })
+		}
+		t.Run("pass-through "+name, func(t *testing.T) {
+			l, services := dialing(t)
+			n, p, clk := reading(t, l, tt.policies...)
+			of(t, n, clk, p, post(`{"query":`+quoted(reviewed)+`}`), func() *wspeer.Peer {
+				s := <-services
+				opened(s)
+				return s
+			}, reviewEvent, oneEvent)
+		})
+		t.Run("supergraph "+name, func(t *testing.T) {
+			l, services := dialing(t)
+			s, _ := follows(t, l)
+			of(t, s.node, s.clk, s.federated(tt.policies...), added(), func() *wspeer.Peer {
+				service := <-services
+				service.Want(text, `{"type":"connection_init"}`)
+				service.Send(text, `{"type":"connection_ack"}`)
+				service.Want(text, `{"id":"1","type":"subscribe","payload":`+l.one().text+`}`)
+				return service
+			}, addedEvent, "event: next\ndata: "+addedResult+"\n\n")
+		})
+	}
+}
+
+// TestLiveLongSilence covers a client that a Policy leaves alone however long nothing
+// happens: nothing of the stream waits for a time then.
+func TestLiveLongSilence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l, services := dialing(t)
+		n, p, clk := reading(t, l, keeping(0))
+		a := n.asks(p, clk, post(`{"query":`+quoted(reviewed)+`}`))
+		s := <-services
+		opened(s)
+		a.opens()
+		a.wants(oneEvent, func() {
+			synctest.Wait()
+			// The time of what the service has taken is over, too.
+			clk.Advance(24 * time.Hour)
+			synctest.Wait()
+			if n := clk.Pending(); n != 0 {
+				t.Errorf("%d timers run for a client that may hear nothing", n)
+			}
+			s.Send(text, next(reviewEvent))
+		})
+		a.wants(noMore, func() { s.Send(text, over) })
+		a.ends(func() { s.WantGoodbye(1000, "") })
+	})
+}
+
+// TestLiveSilenceWithAnEventInHand covers a silence that begins with an event of the service,
+// while a Policy or another subgraph takes its time with it: the client gets a comment, and
+// then the event. A stream that has to go away waits for the event alone.
+func TestLiveSilenceWithAnEventInHand(t *testing.T) {
+	const every = 2 * time.Second
+	for _, away := range []bool{false, true} {
+		l, services := dialing(t)
+		n, p, clk := reading(t, l, keeping(every))
+		began, goOn := make(chan struct{}), make(chan struct{})
+		a := n.asks(p, clk, post(`{"query":`+quoted(reviewed)+`}`), func(o *snapshot.Outbound) {
+			o.Hooks = &policies{n: n, run: func(b []byte) ([]byte, error) {
+				close(began)
+				<-goOn
+				return b, nil
+			}}
+		})
+		s := <-services
+		opened(s)
+		a.opens()
+		if !away {
+			a.wants(comment, func() {
+				s.Send(text, next(reviewEvent))
+				<-began
+				due(t, clk, every)
+			})
+			a.wants(oneEvent, func() { close(goOn) })
+			a.wants(noMore, func() { s.Send(text, over) })
+			a.ends(func() { s.WantGoodbye(1000, "") })
+			continue
+		}
+		a.wants(oneEvent, func() {
+			s.Send(text, next(reviewEvent))
+			<-began
+			a.goAway()
+			clk.Advance(2 * every)
+			close(goOn)
+		})
+		a.wants(errAway.Error(), nil)
+		a.ends(func() {
+			s.Want(text, over)
+			s.WantGoodbye(1000, "")
+		})
+	}
 }
 
 // TestLiveCloses covers a request that ends wherever its subscription stands: nothing of

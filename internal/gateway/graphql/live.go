@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
@@ -61,6 +62,13 @@ type live struct {
 	// that of the request.
 	framing
 
+	// These are the request's: whether the subscription has the turn and owes a result for
+	// it, how long the client may hear nothing, 0 for any time, since when it does, and when
+	// the last result came.
+	asked       bool
+	silence     time.Duration
+	heard, came time.Time
+
 	// mu guards whether the stream has to go away, whether the Node has a message of a
 	// service in hand, for which a stream that has to waits, and the end of that wait.
 	mu           sync.Mutex
@@ -80,16 +88,18 @@ var (
 // respond has subscribe run the subscription of a request, whose context is ctx, for the
 // taker that it gets, and returns the response: the events once a service has the
 // subscription, or the answer of a service that has opened none. Its error is why there is
-// neither, and nothing of the subscription is left then.
-func (f *feeds) respond(ctx context.Context, subscribe func(ctx context.Context, t taker)) (*snapshot.UpstreamResponse, error) {
+// neither, and nothing of the subscription is left then. The client hears something each
+// time that the events were silent for the time silence, unless that is 0.
+func (f *feeds) respond(ctx context.Context, silence time.Duration, subscribe func(ctx context.Context, t taker)) (*snapshot.UpstreamResponse, error) {
 	work, cancel := context.WithCancelCause(ctx)
 	l := &live{
 		of: f, cancel: cancel, gone: ctx.Done(), opened: make(chan struct{}), ended: make(chan struct{}), done: make(chan struct{}),
-		turns: make(chan *stream.Half), results: make(chan []byte), quit: make(chan struct{}), free: make(chan struct{}),
+		turns: make(chan *stream.Half), results: make(chan []byte), quit: make(chan struct{}), free: make(chan struct{}), silence: silence,
 	}
 	go l.run(work, subscribe)
 	select {
 	case <-l.opened:
+		l.heard = f.clk.Now()
 		return l.response(), nil
 	case <-l.done:
 	}
@@ -225,29 +235,54 @@ func (l *live) end(why error) {
 	}
 }
 
-// Next implements stream.Source.
+// Next implements stream.Source. In a silence of the events it returns a comment, and the
+// subscription keeps the turn meanwhile.
 func (l *live) Next(ctx context.Context, h *stream.Half) (stream.Piece, error) {
-	select {
-	case l.turns <- h:
-	case <-l.ended:
-		return stream.Piece{}, l.outcome()
+	if !l.asked {
+		select {
+		case l.turns <- h:
+			l.asked = true
+		case <-l.ended:
+			return stream.Piece{}, l.outcome()
+		}
+	}
+	var quiet <-chan time.Time
+	if l.silence > 0 {
+		t := l.of.clk.NewTimerAt(l.heard.Add(l.silence))
+		defer t.Stop()
+		quiet = t.C()
 	}
 	for over := ctx.Done(); ; {
 		select {
 		case l.given = <-l.results:
+			l.asked, l.came = false, l.of.clk.Now()
 			return stream.Piece{Data: l.given}, nil
 		case <-l.ended:
 			return stream.Piece{}, l.outcome()
+		case <-quiet:
+			// A stream that has to go away says nothing new.
+			if quiet = nil; ctx.Err() == nil {
+				l.heard = l.of.clk.Now()
+				return stream.Piece{Data: []byte(comment), Idle: true}, nil
+			}
 		case <-over:
 			// Whatever has ended ctx, the message in hand has its time, unless that of the
 			// request is over.
 			l.Interrupt()
-			over = nil
+			over, quiet = nil, nil
 		case <-l.free:
 			return stream.Piece{}, parted(ctx)
 		case <-l.gone:
 			return stream.Piece{}, parted(ctx)
 		}
+	}
+}
+
+// Sent implements stream.Source. A result that a Policy has kept from the client breaks no
+// silence.
+func (l *live) Sent(b []byte) {
+	if len(b) > 0 {
+		l.heard = l.came
 	}
 }
 

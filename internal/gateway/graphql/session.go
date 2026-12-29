@@ -104,7 +104,7 @@ func (f *Federated) Sessions() snapshot.Server {
 
 // session is one session of a client. One goroutine, the Task listen, reads what the
 // client says and begins the operations; each of these runs on a goroutine of its own;
-// and the Task reap has all of them end with the session.
+// and the Task reap breaks the silence of a session and has all of them end with it.
 type session struct {
 	of   *sessions
 	c    snapshot.Call
@@ -120,16 +120,20 @@ type session struct {
 	bounds gql.Session
 
 	// These are the Task's that listens: where the message at hand is, how many there
-	// were, whether the connection is acknowledged, and how fast operations may begin.
+	// were, and how fast operations may begin.
 	inbox *stream.Half
 	in    int64
-	acked bool
 	pace  pace
-	// initial ends a session whose client does not say connection_init in time.
+	// acked is set once the connection is acknowledged, and initial ends a session whose
+	// client does not say connection_init in time.
+	acked   atomic.Bool
 	initial clock.Timer
 
-	// out counts the messages to the client.
-	out atomic.Int64
+	// out counts the messages to the client, and spoke is when the Node began to write the
+	// last one, as the time.Duration since began.
+	out   atomic.Int64
+	began time.Time
+	spoke atomic.Int64
 	// held has an element for each operation that still holds something of the Node, and
 	// has no more room than heldFactor allows. One that is over counts no more among those
 	// that the client has at once, while its last message and the goodbye of its service
@@ -198,7 +202,7 @@ func (s *session) run(ctx context.Context) websocket.End {
 		s.c.Messages(s.in, s.out.Load())
 		s.c.Count(s.conn.Traffic())
 	}()
-	s.loop = s.of.feeds.sockets.NewSession(s.conn, nil, s.c)
+	s.loop, s.began = s.of.feeds.sockets.NewSession(s.conn, nil, s.c), s.of.feeds.clk.Now()
 	if s.known && !s.speak.legacy {
 		initial := s.of.feeds.clk.AfterFunc(initTimeout, func() { s.loop.End(*closing(codeInitLate, "Connection initialisation timeout")) })
 		defer initial.Stop()
@@ -238,11 +242,24 @@ func (s *session) listen(ctx, work context.Context) websocket.End {
 	}
 }
 
-// reap is the Task that ends the operations with the session. Those that go on are let go
-// of as if their client had said so, so their services get a goodbye, unless the Node has
-// no time for that.
+// reap is the Task that ends the operations with the session, whose silence it breaks until
+// then.
 func (s *session) reap(work context.Context) websocket.End {
-	<-work.Done()
+	// A client that takes no sign of life holds up keepAlive, and none of the operations.
+	left := make(chan struct{})
+	context.AfterFunc(work, func() {
+		defer close(left)
+		s.leave()
+	})
+	s.keepAlive(work)
+	<-left
+	s.running.Wait()
+	return websocket.End{}
+}
+
+// leave lets go of the operations that go on as if their client had said so, so their
+// services get a goodbye, unless the Node has no time for that. None begins any more.
+func (s *session) leave() {
 	s.mu.Lock()
 	s.over = true
 	left := slices.Collect(maps.Values(s.operations))
@@ -252,8 +269,44 @@ func (s *session) reap(work context.Context) websocket.End {
 			o.op.Cancel()
 		}
 	}
-	s.running.Wait()
-	return websocket.End{}
+}
+
+// keepAlive says something without content to the client each time that the session has been
+// silent toward it for as long as it may, until work is over or the session has to go away.
+//
+// The client library of graphql-ws ends a session once it misses the ka that it expects after
+// each one, whatever else it hears. So there each interval has one from the first silence on
+// (docs/architecture/07-multi-protocol.md "Silence toward a client").
+func (s *session) keepAlive(work context.Context) {
+	every, clk := s.bounds.KeepAlive, s.of.feeds.clk
+	if every == 0 || !s.known {
+		return
+	}
+	silence := clk.NewTimerAt(s.began.Add(every))
+	defer silence.Stop()
+	for beats := false; ; {
+		var now time.Time
+		select {
+		case <-work.Done():
+			return
+		case now = <-silence.C():
+		}
+		if due := s.began.Add(time.Duration(s.spoke.Load()) + every); !beats && now.Before(due) {
+			// The client has heard something since.
+			silence.ResetAt(due)
+			continue
+		}
+		// graphql-transport-ws begins with the acknowledgment.
+		if s.speak.legacy || s.acked.Load() {
+			if !s.loop.Enter() {
+				return
+			}
+			_ = s.say(work, s.speak.sign())
+			s.loop.Leave()
+			beats = s.speak.legacy
+		}
+		silence.ResetAt(now.Add(every))
+	}
 }
 
 // broke keeps the first fault of an operation, and ends the session.
@@ -269,6 +322,7 @@ func (s *session) broke(fault snapshot.Fault) {
 // say writes the message w to the client. That a write fails does not tell how the
 // connection has ended, so whoever reads it finds that out.
 func (s *session) say(ctx context.Context, w words) error {
+	s.spoke.Store(int64(s.of.feeds.clk.Since(s.began)))
 	err := s.conn.WriteParts(ctx, true, w...)
 	if err == nil {
 		s.out.Add(1)
@@ -377,13 +431,13 @@ func (s *session) greet(work context.Context, m *gql.Message) *websocket.End {
 		switch {
 		case m.Payload != nil && !m.HasObject():
 			return s.wrong(work, "", errPayload)
-		case s.acked:
+		case s.acked.Load():
 			return closing(codeInitAgain, "Too many initialisation requests")
 		}
 		s.initial.Stop()
-		s.acked = true
 	}
 	_ = s.say(work, words{(&gql.Message{Type: gql.MessageAck}).Append(nil)})
+	s.acked.Store(true)
 	return nil
 }
 
@@ -432,7 +486,7 @@ func (s *session) start(ctx, work context.Context, m *gql.Message) *websocket.En
 		return s.wrong(work, "", errNameless)
 	case !m.HasObject():
 		return s.wrong(work, m.ID, errPayload)
-	case !s.speak.legacy && !s.acked:
+	case !s.speak.legacy && !s.acked.Load():
 		return closing(codeUnauthorized, "Unauthorized")
 	}
 	switch o, ending := s.find(m.ID); {

@@ -633,7 +633,7 @@ func caseGuestOverCap(_ *testing.T, open func() *life) {
 func TestSubscriptionTimeout(t *testing.T) {
 	t.Parallel()
 	needsTestClock(t)
-	n := startBroadcast(t)
+	n := startQuiet(t)
 	t.Logf("rule: %s, row %q", operationsEndDoc, "The Route timeout")
 	ctx := guard(t, deadlineWait)
 	var live []*life
@@ -727,7 +727,7 @@ func (g *guest) taken(result string) (n int, op byte, last string) {
 func TestSubscriptionStall(t *testing.T) {
 	t.Parallel()
 	needsTestClock(t)
-	n := startBroadcast(t)
+	n := startQuiet(t)
 	event := newsOf(strings.Repeat("x", floodMessage))
 	flood := func(t *testing.T, from *publisher) *flood {
 		frame := func(result string) []byte { return from.peer.Encode(wspeer.Fin|wspeer.Text, said("next", "1", result)) }
@@ -882,7 +882,7 @@ func TestSubscriptionShare(t *testing.T) {
 func TestSubscriptionDrain(t *testing.T) {
 	t.Parallel()
 	needsTestClock(t)
-	n := startBroadcast(t)
+	n := startQuiet(t)
 	t.Logf("rule: %s, %s", operationsEndDoc, drainDoc)
 	ctx := guard(t, deadlineWait)
 	var live []*life

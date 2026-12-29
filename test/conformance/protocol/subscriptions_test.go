@@ -30,6 +30,7 @@ import (
 const (
 	subscriptionDoc = "docs/architecture/07-multi-protocol.md#subscriptions"
 	eventsAloneDoc  = "docs/architecture/07-multi-protocol.md#clients-of-events-alone"
+	silenceDoc      = "docs/architecture/07-multi-protocol.md#silence-toward-a-client"
 	sessionWordsDoc = "docs/architecture/07-multi-protocol.md#messages-of-a-session"
 	pagesDoc        = "docs/architecture/07-multi-protocol.md#pages-of-other-origins"
 )
@@ -132,6 +133,8 @@ type broadcast struct {
 	image, apiKey string
 	// percent is limits.maxLongLivedPercent, its default when 0.
 	percent int
+	// quiet has the Node say nothing to a client in a silence.
+	quiet bool
 }
 
 // newBroadcast returns the Node, which has not started, and what its environment has to
@@ -150,6 +153,16 @@ func newBroadcast(t *testing.T) (n *broadcast, env []string) {
 func startBroadcast(t *testing.T) *broadcast {
 	t.Helper()
 	n, env := newBroadcast(t)
+	n.begin(t, env...)
+	return n
+}
+
+// startQuiet is startBroadcast for a test in which a long time passes at once: nothing but
+// what the test is about goes to a client then.
+func startQuiet(t *testing.T) *broadcast {
+	t.Helper()
+	n, env := newBroadcast(t)
+	n.quiet = true
 	n.begin(t, env...)
 	return n
 }
@@ -190,7 +203,11 @@ func (n *broadcast) programs(note string) []byte {
 	if n.percent > 0 {
 		limits += fmt.Sprintf(", maxLongLivedPercent: %d", n.percent)
 	}
-	b.gateway("subscriptions\n  labels: {note: "+note+"}", "  limits: {"+limits+"}\n"+n.telemetry)
+	policies := ""
+	if n.quiet {
+		policies = "  policies: [{name: quiet}]\n"
+	}
+	b.gateway("subscriptions\n  labels: {note: "+note+"}", "  limits: {"+limits+"}\n"+policies+n.telemetry)
 	fmt.Fprintf(&b.text, `---
 apiVersion: ruralz/v1alpha1
 kind: Plugin
@@ -216,6 +233,7 @@ spec:
   quotas: [{name: daily, unit: requests, limit: %d, window: 24h}]
 `, n.image, apiKeyHash(n.apiKey), admitted)
 	b.policy("few", "ratelimit", fmt.Sprintf("{limits: [{requests: %d, window: 24h}]}", admitted))
+	b.policy("quiet", "validation.graphql", "{keepAlive: 0s}")
 	b.policy("api-key", "auth.api-key", "{header: x-api-key}")
 	b.policy("daily", "quota", "{consumerQuota: daily}")
 	b.policy("bounds", "validation.graphql", fmt.Sprintf("{maxDepth: %d, maxSessionOperations: %d}", boundedDepth, boundedOperations))
@@ -704,6 +722,7 @@ func TestSubscriptions(t *testing.T) {
 		{"clients with the same subscription", subscriptionDoc, caseSubscribersApart},
 		{"the messages of graphql-transport-ws", sessionWordsDoc, caseModernWords},
 		{"the messages of graphql-ws", sessionWordsDoc, caseLegacyWords},
+		{"a silence toward a client", silenceDoc, caseSilence},
 		{"an operation that is refused", subscriptionDoc, caseOperationDenied},
 		{"the Rate Limit and the Quota of an operation", subscriptionDoc, caseOperationAdmission},
 		{"the bounds of a session", subscriptionDoc, caseSessionBounds},
@@ -1146,6 +1165,90 @@ func caseLegacyWords(t *testing.T, n *broadcast) {
 		second.released()
 		g.ends(1000, "", "")
 	})
+}
+
+// caseSilence checks clients of subscriptions without an event for a while, on a Route to
+// one Upstream and on a supergraph: 15 seconds behind the last message that it got, a session
+// of graphql-transport-ws gets a ping, whose pong is no operation, and an event stream a
+// comment. A session of graphql-ws gets a ka then, and from there on one in each interval.
+func caseSilence(t *testing.T, n *broadcast) {
+	needsTestClock(t)
+	const every = 15 * time.Second
+	for _, r := range []struct{ of, target, operation, event string }{
+		{"one Upstream", "/sockets-h1/" + bGraphQL, asksNews(newsText, "tea"), newsOf("one")},
+		{"a supergraph", "/graph/sockets-h1", operationBody("subscription { lent { id } }"), `{"data":{"lent":{"id":"l1"}}}`},
+	} {
+		t.Run(r.of, func(t *testing.T) {
+			var (
+				guests    []*guest
+				followers []*subscriber
+				services  []*publisher
+			)
+			for _, p := range h1Protos() {
+				for _, speaks := range []string{modernProtocol, legacyProtocol} {
+					g := n.meet(t, p, speaks, r.target, nil)
+					g.begins("a", r.operation)
+					guests, services = append(guests, g), append(services, g.services.take(firstWay()))
+				}
+			}
+			for _, p := range servedProtos() {
+				c := n.follow(t, p, posted(r.target, r.operation))
+				followers, services = append(followers, c), append(services, c.services.take(firstWay()))
+				c.opens()
+			}
+			event := func() {
+				for _, s := range services {
+					s.gives(r.event)
+				}
+				for _, g := range guests {
+					g.gets("a", r.event)
+				}
+				for _, c := range followers {
+					c.gets(r.event)
+				}
+			}
+			passes := func(d time.Duration) {
+				if err := n.top.Advance(guard(t, exchangeGuard), d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			silent := func() {
+				for _, g := range guests {
+					g.hears(said(g.word("ping", "ka"), "", ""))
+					if g.speaks == modernProtocol {
+						g.tells(said("pong", "", ""))
+					}
+				}
+				for _, c := range followers {
+					c.want(c.ctx(), ":\n\n")
+				}
+			}
+			event()
+			passes(every)
+			silent()
+			passes(every - 5*time.Second)
+			event()
+			passes(5 * time.Second)
+			for _, g := range guests {
+				if g.speaks == legacyProtocol {
+					g.hears(said("ka", "", ""))
+				}
+			}
+			event()
+			passes(every)
+			silent()
+			for _, s := range services {
+				s.completes()
+			}
+			for _, g := range guests {
+				g.completes("a")
+				g.leaves()
+			}
+			for _, c := range followers {
+				c.completes(3)
+			}
+		})
+	}
 }
 
 // caseOperationDenied checks operations that a check of the Route refuses: each ends with

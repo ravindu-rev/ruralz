@@ -360,12 +360,13 @@ func (w *watched) ends() {
 	}
 }
 
-// reading returns a node whose PassThrough sends what it gets to l.
-func reading(tb testing.TB, l Sender) (*node, *PassThrough, *clocktest.Fake) {
+// reading returns a node whose PassThrough sends what it gets to l, for a Route with these
+// Policies.
+func reading(tb testing.TB, l Sender, policies ...*snapshot.Policy) (*node, *PassThrough, *clocktest.Fake) {
 	tb.Helper()
 	n, clk := newNode(tb, 1<<20), clocktest.New(epoch())
 	p, err := NewPassThrough(Config{
-		Route: "live", Forward: l, Store: n.cache, Sockets: websocket.NewEngine(clk),
+		Route: "live", Forward: l, Policies: policies, Store: n.cache, Sockets: websocket.NewEngine(clk),
 		Engine: NewEngine(tb.Context(), EngineConfig{Clock: clk, Budget: n.budget, Logger: n.logger()}), Limits: snapshot.Limits{MaxChunkBytes: chunkBytes},
 	})
 	if err != nil {

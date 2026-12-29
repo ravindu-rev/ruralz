@@ -467,7 +467,7 @@ func TestSubscriptionEventsEnd(t *testing.T) {
 	} {
 		for transport, lines := range transports() {
 			t.Run(tt.name+" over "+transport, func(t *testing.T) {
-				n := talks{route: tt.route, upstream: lines}.open(t)
+				n := talks{route: tt.route, upstream: lines, quiet: true}.open(t)
 				defer n.resting()()
 				n.streaming()
 				c := n.follow("/graphql", watch)

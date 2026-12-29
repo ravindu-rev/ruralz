@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -14,16 +15,23 @@ import (
 func TestSessionOf(t *testing.T) {
 	t.Parallel()
 	n := func(n int32) *int32 { return &n }
+	d := func(d time.Duration) *v1alpha1.Duration { return (*v1alpha1.Duration)(&d) }
+	const usual = 15 * time.Second
 	for _, tt := range []struct {
 		name   string
 		config *v1alpha1.ValidationGraphQLConfig
 		want   Session
 	}{
-		{"no config", nil, Session{Operations: 20, PerSecond: 10}},
-		{"nothing set", &v1alpha1.ValidationGraphQLConfig{}, Session{Operations: 20, PerSecond: 10}},
-		{"operations", &v1alpha1.ValidationGraphQLConfig{MaxSessionOperations: n(3)}, Session{Operations: 3, PerSecond: 10}},
-		{"the rate", &v1alpha1.ValidationGraphQLConfig{SessionOperationsPerSecond: n(4)}, Session{Operations: 20, PerSecond: 4}},
-		{"both", &v1alpha1.ValidationGraphQLConfig{MaxSessionOperations: n(100), SessionOperationsPerSecond: n(200)}, Session{Operations: 100, PerSecond: 200}},
+		{"no config", nil, Session{Operations: 20, PerSecond: 10, KeepAlive: usual}},
+		{"nothing set", &v1alpha1.ValidationGraphQLConfig{}, Session{Operations: 20, PerSecond: 10, KeepAlive: usual}},
+		{"operations", &v1alpha1.ValidationGraphQLConfig{MaxSessionOperations: n(3)}, Session{Operations: 3, PerSecond: 10, KeepAlive: usual}},
+		{"the rate", &v1alpha1.ValidationGraphQLConfig{SessionOperationsPerSecond: n(4)}, Session{Operations: 20, PerSecond: 4, KeepAlive: usual}},
+		{"the silence", &v1alpha1.ValidationGraphQLConfig{KeepAlive: d(5 * time.Second)}, Session{Operations: 20, PerSecond: 10, KeepAlive: 5 * time.Second}},
+		{"any silence", &v1alpha1.ValidationGraphQLConfig{KeepAlive: d(0)}, Session{Operations: 20, PerSecond: 10}},
+		{
+			"all", &v1alpha1.ValidationGraphQLConfig{MaxSessionOperations: n(100), SessionOperationsPerSecond: n(200), KeepAlive: d(time.Minute)},
+			Session{Operations: 100, PerSecond: 200, KeepAlive: time.Minute},
+		},
 	} {
 		if got := SessionOf(tt.config); got != tt.want {
 			t.Errorf("SessionOf with %s = %+v, want %+v", tt.name, got, tt.want)
@@ -36,20 +44,50 @@ func TestSessionOf(t *testing.T) {
 func TestSessionBy(t *testing.T) {
 	t.Parallel()
 	of := func(operations, perSecond int) Rules {
-		return Rules{Session: Session{Operations: operations, PerSecond: perSecond}}
+		return Rules{Session: Session{Operations: operations, PerSecond: perSecond, KeepAlive: time.Second}}
 	}
 	for _, tt := range []struct {
 		name  string
 		rules []Rules
 		want  Session
 	}{
-		{"no Policy", nil, Session{Operations: 20, PerSecond: 10}},
-		{"one that allows more than the defaults", []Rules{of(50, 60)}, Session{Operations: 50, PerSecond: 60}},
-		{"two", []Rules{of(5, 60), of(50, 6)}, Session{Operations: 5, PerSecond: 6}},
-		{"the defaults and more", []Rules{DefaultRules(), of(50, 60)}, Session{Operations: 20, PerSecond: 10}},
+		{"no Policy", nil, Session{Operations: 20, PerSecond: 10, KeepAlive: 15 * time.Second}},
+		{"one that allows more than the defaults", []Rules{of(50, 60)}, Session{Operations: 50, PerSecond: 60, KeepAlive: time.Second}},
+		{"two", []Rules{of(5, 60), of(50, 6)}, Session{Operations: 5, PerSecond: 6, KeepAlive: time.Second}},
+		{"the defaults and more", []Rules{DefaultRules(), of(50, 60)}, Session{Operations: 20, PerSecond: 10, KeepAlive: time.Second}},
 	} {
 		if got := SessionBy(tt.rules...); got != tt.want {
 			t.Errorf("SessionBy with %s = %+v, want %+v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestSilence checks how long a session may be silent to which several Policies apply: the
+// least that one of them sets, in any order. With 0 one of them asks for nothing, so another
+// one decides.
+func TestSilence(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name  string
+		rules []time.Duration
+		want  time.Duration
+	}{
+		{"one", []time.Duration{time.Minute}, time.Minute},
+		{"none", []time.Duration{0}, 0},
+		{"two", []time.Duration{5 * time.Second, time.Minute}, 5 * time.Second},
+		{"one and none", []time.Duration{time.Minute, 0}, time.Minute},
+		{"none twice", []time.Duration{0, 0}, 0},
+		{"three", []time.Duration{time.Minute, 0, time.Second}, time.Second},
+	} {
+		var rules []Rules
+		for _, d := range tt.rules {
+			rules = append(rules, Rules{Session: Session{KeepAlive: d}})
+		}
+		for range rules {
+			if got := SessionBy(rules...).KeepAlive; got != tt.want {
+				t.Errorf("%s: a session may be silent for %v by %v, want %v", tt.name, got, rules, tt.want)
+			}
+			rules = append(rules[1:], rules[0])
 		}
 	}
 }

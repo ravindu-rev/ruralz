@@ -24,12 +24,13 @@ const (
 	MessageError     = "error"
 	MessageComplete  = "complete"
 	// graphql-ws, the protocol from before it, has other names for some of them
-	// and two that it leaves out.
+	// and three that it leaves out.
 	MessageStart     = "start"
 	MessageStop      = "stop"
 	MessageData      = "data"
 	MessageRefused   = "connection_error"
 	MessageTerminate = "connection_terminate"
+	MessageKeepAlive = "ka"
 )
 
 // Misread says what is wrong with a message that ReadMessage does not take. The words are
@@ -63,7 +64,7 @@ type Message struct {
 func typeOf(raw []byte) string {
 	for _, t := range [...]string{
 		MessageInit, MessageAck, MessagePing, MessagePong, MessageSubscribe, MessageNext, MessageError, MessageComplete,
-		MessageStart, MessageStop, MessageData, MessageRefused, MessageTerminate,
+		MessageStart, MessageStop, MessageData, MessageRefused, MessageTerminate, MessageKeepAlive,
 	} {
 		if jsonval.TextIs(raw, t) {
 			return t

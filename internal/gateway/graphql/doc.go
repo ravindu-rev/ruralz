@@ -111,9 +111,10 @@
 // A sessions is the snapshot.Server of a Route on which clients send operations over
 // WebSocket, in graphql-transport-ws or in graphql-ws, the older one (dialect). The Node
 // answers the handshake itself. Each session has two Tasks on the loop of package
-// websocket: listen reads what the client says and begins the operations, and reap has all
-// of them end with the session. What it takes to read a message waits for its memory
-// (patient), as the message itself does, and the client waits with it.
+// websocket: listen reads what the client says and begins the operations, and reap breaks
+// the silence of the session and has all of them end with it. What it takes to read a
+// message waits for its memory (patient), as the message itself does, and the client waits
+// with it.
 //
 // Each operation runs on a goroutine and on an exchange of its own (snapshot.Call.Operation)
 // and is admitted like a request: by the bounds of the session, by those of the Node, by
@@ -126,6 +127,15 @@
 // still holds its unit and its memory until that message is out and its service has had its
 // goodbye. session.held bounds how many operations do, and while it is full the session
 // reads nothing of its client.
+//
+// # Silence toward a client
+//
+// A proxy may cut a connection on which nothing goes by. So a session, and a response with a
+// subscription, says something without content each time that it had nothing else to say for
+// as long as the validation.graphql Policies let it (graphql.Session.KeepAlive). The Task
+// reap does that for a session, since it waits for the end of that anyway, and live.Next for a
+// response, with a piece that is no message (stream.Piece.Idle), while the goroutine of the
+// subscription keeps the turn. Neither holds more for it than a timer.
 //
 // # Policies that read a response body
 //

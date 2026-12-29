@@ -276,6 +276,9 @@
 //   - A Source whose messages stand between words of their protocol frames each
 //     behind the Policies, which see the message alone, and has the last word where
 //     the stream is complete (stream.Framer).
+//   - A Source may say something of its own while its service is silent, such as a
+//     comment that keeps the connection busy (stream.Piece.Idle). It goes out as it is,
+//     and no Policy sees it.
 //   - The result of a GraphQL query or mutation goes out as a stream of that one message
 //     to a client that takes events alone, in the place of its body behind onResponse,
 //     and a refusal in the words of GraphQL as a body of events (replyEvents).

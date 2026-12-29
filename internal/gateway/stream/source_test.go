@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -115,6 +116,39 @@ func TestReader(t *testing.T) {
 				t.Errorf("a read after Close = %v", err)
 			}
 		})
+	}
+}
+
+// idling is a Source of lines that says something by itself before each one.
+type idling struct {
+	lines
+	idle bool
+}
+
+func (i *idling) Next(ctx context.Context, h *stream.Half) (stream.Piece, error) {
+	if i.idle = !i.idle; i.idle {
+		return stream.Piece{Data: []byte("nothing yet\n"), Idle: true}, nil
+	}
+	return i.lines.Next(ctx, h)
+}
+
+// TestReaderLeavesSilenceOut: what a Source says while it has nothing is no part of a
+// stream that is read whole, and no chunk that a subscriber sees.
+func TestReaderLeavesSilenceOut(t *testing.T) {
+	var seen []string
+	st := open(t, body.NewBudget(1<<20, nil), func(_ context.Context, c *stream.Chunk) error {
+		seen = append(seen, string(c.Data()))
+		return nil
+	})
+	r := stream.NewReader(t.Context(), &idling{lines: lines{strings.NewReader("a\nb\n")}}, st, new(closer))
+	if got, err := io.ReadAll(r); err != nil || string(got) != "a\nb\n" {
+		t.Errorf("read %q, %v, want the lines alone", got, err)
+	}
+	if want := []string{"a\n", "b\n"}; !slices.Equal(seen, want) || st.Half(stream.ToClient).Count() != 2 {
+		t.Errorf("a subscriber saw %q of %d chunks, want %q", seen, st.Half(stream.ToClient).Count(), want)
+	}
+	if err := r.Close(); err != nil {
+		t.Error(err)
 	}
 }
 

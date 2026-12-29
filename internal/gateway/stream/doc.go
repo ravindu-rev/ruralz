@@ -103,8 +103,9 @@
 // handler does the rest, deadlines, flushing, going away and the records included.
 // What decoding a chunk takes is the stream's too: Half.Work has it until Done,
 // Half.Grab without a wait for a Codec, and Half.Keep what stays with the Source
-// between two chunks. NewReader gives the same stream to a caller that reads it
-// whole.
+// between two chunks. While it has no chunk, it may say something of its own, so that
+// the connection of the client does not stay silent (Piece.Idle). NewReader gives the
+// same stream to a caller that reads it whole.
 //
 // # Going away
 //

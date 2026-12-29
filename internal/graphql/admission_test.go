@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
@@ -25,7 +26,7 @@ func TestRulesOf(t *testing.T) {
 	t.Parallel()
 	yes, no, depth := true, false, int32(3)
 	trusted := trustedOf(t, "{a}")
-	limits, session := DefaultLimits(), Session{Operations: 20, PerSecond: 10}
+	limits, session := DefaultLimits(), Session{Operations: 20, PerSecond: 10, KeepAlive: 15 * time.Second}
 	limits.MaxDepth = 3
 	for _, tt := range []struct {
 		name    string
@@ -40,7 +41,7 @@ func TestRulesOf(t *testing.T) {
 		{"trusted", &v1alpha1.ValidationGraphQLConfig{}, trusted, Rules{Limits: DefaultLimits(), Automatic: true, Trusted: trusted, Session: session}},
 		{
 			"a bound of a session", &v1alpha1.ValidationGraphQLConfig{MaxSessionOperations: &depth}, nil,
-			Rules{Limits: DefaultLimits(), Automatic: true, Session: Session{Operations: 3, PerSecond: 10}},
+			Rules{Limits: DefaultLimits(), Automatic: true, Session: Session{Operations: 3, PerSecond: 10, KeepAlive: 15 * time.Second}},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

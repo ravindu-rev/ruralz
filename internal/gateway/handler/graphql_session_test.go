@@ -101,6 +101,9 @@ type talks struct {
 	units int64
 	// env is the environment of the Node.
 	env map[string]string
+	// quiet has the Node leave a silent client alone, for a test in which a long time
+	// passes at once.
+	quiet bool
 }
 
 // open returns the Node with the Bundle b. Its services open the connection of each
@@ -123,7 +126,12 @@ func (b talks) open(t *testing.T) *served {
 			o.units = b.units
 		}
 	})
-	n.apply(nil, append(slices.Clone(b.docs), edge(b.edge), graphUpstream("shop", b.upstream), graphRoute("graphql", b.route))...)
+	docs := append(slices.Clone(b.docs), graphUpstream("shop", b.upstream), graphRoute("graphql", b.route))
+	if b.quiet {
+		docs = append(docs, operationRules("quiet", `{keepAlive: 0s}`, ""))
+		b.edge += attached("quiet")
+	}
+	n.apply(nil, append(docs, edge(b.edge))...)
 	return n
 }
 
@@ -521,7 +529,7 @@ func TestSessionWithoutAProtocol(t *testing.T) {
 // may leave it out.
 func TestSessionInitTimeout(t *testing.T) {
 	const within = 3 * time.Second
-	n := talks{}.open(t)
+	n := talks{quiet: true}.open(t)
 	defer n.resting()()
 	g := n.join("/graphql", modern)
 	g.tells(sayPing)

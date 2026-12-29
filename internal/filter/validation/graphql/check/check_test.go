@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/api/schema"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -19,12 +20,14 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// number returns v as a config holds it.
-func number(v int32) *int32 { return &v }
+// number returns v as a config holds it, and span d.
+func number(v int32) *int32                   { return &v }
+func span(d time.Duration) *v1alpha1.Duration { return (*v1alpha1.Duration)(&d) }
 
 // TestCheck: each number of the config may be its least, and one less is
 // RZ-CFG-005 at its field, which the Filter's Factory refuses in the same
-// words, the first one where there are several.
+// words, the first one where there are several. The same goes for keepAlive, which may be 0
+// beside that.
 func TestCheck(t *testing.T) {
 	tests := []struct {
 		name string
@@ -35,8 +38,10 @@ func TestCheck(t *testing.T) {
 		{"nothing set", &v1alpha1.ValidationGraphQLConfig{}, nil},
 		{"the least of each", &v1alpha1.ValidationGraphQLConfig{
 			MaxDepth: number(1), MaxAliases: number(0), MaxFields: number(1), MaxComplexity: number(1), DefaultListSize: number(1),
-			MaxSessionOperations: number(1), SessionOperationsPerSecond: number(1),
+			MaxSessionOperations: number(1), SessionOperationsPerSecond: number(1), KeepAlive: span(time.Second),
 		}, nil},
+		{"no keepAlive", &v1alpha1.ValidationGraphQLConfig{KeepAlive: span(0)}, nil},
+		{"a long keepAlive", &v1alpha1.ValidationGraphQLConfig{KeepAlive: span(24 * time.Hour)}, nil},
 		{"maxDepth", &v1alpha1.ValidationGraphQLConfig{MaxDepth: number(0)}, []string{"maxDepth: config.maxDepth is 0, and the least it may be is 1"}},
 		{"maxAliases", &v1alpha1.ValidationGraphQLConfig{MaxAliases: number(-1)}, []string{"maxAliases: config.maxAliases is -1, and the least it may be is 0"}},
 		{"maxFields", &v1alpha1.ValidationGraphQLConfig{MaxFields: number(0)}, []string{"maxFields: config.maxFields is 0, and the least it may be is 1"}},
@@ -44,9 +49,12 @@ func TestCheck(t *testing.T) {
 		{"defaultListSize", &v1alpha1.ValidationGraphQLConfig{DefaultListSize: number(0)}, []string{"defaultListSize: config.defaultListSize is 0, and the least it may be is 1"}},
 		{"maxSessionOperations", &v1alpha1.ValidationGraphQLConfig{MaxSessionOperations: number(0)}, []string{"maxSessionOperations: config.maxSessionOperations is 0, and the least it may be is 1"}},
 		{"sessionOperationsPerSecond", &v1alpha1.ValidationGraphQLConfig{SessionOperationsPerSecond: number(-7)}, []string{"sessionOperationsPerSecond: config.sessionOperationsPerSecond is -7, and the least it may be is 1"}},
-		{"two of them", &v1alpha1.ValidationGraphQLConfig{SessionOperationsPerSecond: number(0), MaxDepth: number(-1), MaxFields: number(5)}, []string{
+		{"keepAlive", &v1alpha1.ValidationGraphQLConfig{KeepAlive: span(time.Second - 1)}, []string{"keepAlive: config.keepAlive is 999.999999ms, and the least it may be is 1s, or 0 for none"}},
+		{"a keepAlive before 0", &v1alpha1.ValidationGraphQLConfig{KeepAlive: span(-time.Minute)}, []string{"keepAlive: config.keepAlive is -1m0s, and the least it may be is 1s, or 0 for none"}},
+		{"three of them", &v1alpha1.ValidationGraphQLConfig{KeepAlive: span(1), SessionOperationsPerSecond: number(0), MaxDepth: number(-1), MaxFields: number(5)}, []string{
 			"maxDepth: config.maxDepth is -1, and the least it may be is 1",
 			"sessionOperationsPerSecond: config.sessionOperationsPerSecond is 0, and the least it may be is 1",
+			"keepAlive: config.keepAlive is 1ns, and the least it may be is 1s, or 0 for none",
 		}},
 	}
 	for _, tt := range tests {
@@ -104,7 +112,7 @@ func TestCheckIgnoresOtherResources(t *testing.T) {
 
 // TestBoundsAreTheSchemas: the check has every number of the config, with the
 // least that the schema gives it, and the limits of a Route without the Policy
-// are the defaults of the schema.
+// and the bounds of its sessions are the defaults of the schema.
 func TestBoundsAreTheSchemas(t *testing.T) {
 	var doc struct {
 		Defs map[string]struct {
@@ -135,10 +143,11 @@ func TestBoundsAreTheSchemas(t *testing.T) {
 	if len(checked) == 0 || !maps.Equal(checked, least) {
 		t.Errorf("the check has the bounds %v, and the schema %v", checked, least)
 	}
-	l := graphql.DefaultLimits()
+	l, s := graphql.DefaultLimits(), graphql.SessionBy()
 	for name, want := range map[string]any{
 		"maxDepth": l.MaxDepth, "maxAliases": l.MaxAliases, "maxFields": l.MaxFields, "maxComplexity": l.MaxComplexity,
 		"defaultListSize": l.DefaultListSize, "introspection": l.Introspection,
+		"maxSessionOperations": s.Operations, "sessionOperationsPerSecond": s.PerSecond, "keepAlive": s.KeepAlive.String(),
 	} {
 		if n, ok := want.(int); ok {
 			want = float64(n)

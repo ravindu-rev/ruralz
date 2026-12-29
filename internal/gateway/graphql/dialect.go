@@ -67,6 +67,15 @@ func (d dialect) complete(id string) words {
 	return words{(&gql.Message{Type: gql.MessageComplete, ID: id}).Append(nil)}
 }
 
+// sign returns the message without content that a client gets in a silence.
+func (d dialect) sign() words {
+	typ := gql.MessagePing
+	if d.legacy {
+		typ = gql.MessageKeepAlive
+	}
+	return words{(&gql.Message{Type: typ}).Append(nil)}
+}
+
 // refused returns the messages that end the operation id for the reason r. The error of
 // graphql-ws is for an operation that did not run or broke off, and has one error. What
 // says that a service or the persisted queries protocol gave no data, and refuses

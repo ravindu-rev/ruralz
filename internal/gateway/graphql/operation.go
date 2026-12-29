@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -142,6 +143,11 @@ func (d described) Describe(s emit.Span) {
 	if d.name != "" {
 		s.SetAttr(catalog.AttrGraphQLOperationName, slog.StringValue(d.name))
 	}
+}
+
+// silence returns how long the client of the request x may hear nothing of its subscription.
+func (p *reader) silence(x filter.Exchange) time.Duration {
+	return gql.SessionBy(applying(p.policies, x.Vars())...).KeepAlive
 }
 
 // request is what the Node holds of one request with an operation. Filters get it

@@ -36,6 +36,7 @@ func TestReadMessage(t *testing.T) {
 		{name: "an id that is null", text: `{"type":"ping","id":null}`, typ: MessagePing, noPayload: true},
 		{name: "a type that neither protocol has", text: `{"type":"other"}`, noPayload: true},
 		{name: "a type with another one in it", text: `{"type":"pings"}`, noPayload: true},
+		{name: "a type of the older protocol", text: `{"type":"ka"}`, typ: MessageKeepAlive, noPayload: true},
 		{name: "a type without a character", text: `{"type":""}`, noPayload: true},
 		{name: "nothing", text: ``, err: errMessageStrict},
 		{name: "no JSON", text: `{"type":"ping"`, err: errMessageStrict},

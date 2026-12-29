@@ -41,6 +41,11 @@ type Piece struct {
 	// comment that keeps a connection busy: they are forwarded in their
 	// place, and no subscriber sees them.
 	Plain bool
+	// Idle marks words that a Source says by itself while it has no piece for its
+	// client, such as a comment in a silence of its service. They go to the client
+	// as they are, and the caller asks for the next piece at once, without Run, Sent
+	// and Done: what the Source waits for may be using the Half still.
+	Idle bool
 }
 
 // Splitter finds the pieces of a stream that arrives as bytes (Half.Scan).

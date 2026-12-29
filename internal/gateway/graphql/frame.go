@@ -26,6 +26,10 @@ const (
 	allResults   = "event: " + eventComplete + "\ndata:\n\n"
 )
 
+// comment is what the client of an event stream gets in a silence. It has no event, and
+// ends as one does.
+const comment = ":\n\n"
+
 // framing puts results in the events of GraphQL over Server-Sent Events, for the Source of
 // a response that hands them over one by one.
 type framing struct {

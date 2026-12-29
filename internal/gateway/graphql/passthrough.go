@@ -97,7 +97,7 @@ func (p *PassThrough) run(ctx context.Context, o *snapshot.Outbound) (*snapshot.
 	case err != nil:
 		return nil, err
 	case r.live:
-		return p.feeds.respond(ctx, func(ctx context.Context, t taker) { p.subscribe(ctx, o, t) })
+		return p.feeds.respond(ctx, p.silence(o.X), func(ctx context.Context, t taker) { p.subscribe(ctx, o, t) })
 	}
 	if err := p.settle(ctx, o); err != nil {
 		return nil, err
