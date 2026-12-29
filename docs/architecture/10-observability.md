@@ -237,7 +237,7 @@ One goroutine's sections never overlap, and parallel `aggregate` legs overlap on
 | `oci_sequence_mark_invalid` | The file-mode OCI sequence high-water mark, `${RURALZ_DATA_DIR}/lkg/sequence.json` ([Data plane](03-data-plane.md#last-known-good-files)), does not parse, carries an unknown `format` or names another Environment than the trust policy, so OCI pulls are refused |
 | `plugin_pool_degraded` | A pool is degraded after `RZ-PLG-008` |
 | `plugin_parked_bound_low` | A `state.*` Plugin pool's guaranteed parked bound is below 16 (target) |
-| `plugin_memlimit` | Plugins are active and the Go runtime has no memory limit, from `GOMEMLIMIT` or the Node's cgroup, or one below the Plugin memory cap plus [M_fix](../operations/03-capacity-planning.md#formulas) |
+| `plugin_memlimit` | Plugins are active and the Go runtime got no memory limit at start, from `GOMEMLIMIT` or the Node's cgroup, or one below the Plugin memory cap plus M_fix, K-5 of [Capacity planning](../operations/03-capacity-planning.md#coefficients) |
 | `plugin_compiler_missing` | wazero's compiler does not run on this platform, so the Node activates no Revision with a Plugin ([ADR-0004](../adr/0004-wasm-runtime-wazero.md)) |
 | `state_store_memory_fallback` | No State Store, Node count unknown |
 | `state_store_memory_multi_node` | `memory` in a multi-Node Cluster (pack 8.8) |

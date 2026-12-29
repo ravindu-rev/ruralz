@@ -66,7 +66,10 @@ type Options struct {
 	// Source fetches artifacts; nil fails every fetch with RZ-CFG-028.
 	Source Source
 	// MemLimit returns the Go runtime's memory limit; nil reads
-	// runtime/debug.SetMemoryLimit.
+	// runtime/debug.SetMemoryLimit. NewEngine asks it once: a handover lowers
+	// the limit for a while, which says nothing about the Node's settings
+	// (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md "In-place
+	// handover").
 	MemLimit func() int64
 	// Measure returns the native code a compile mapped, for the measured
 	// overrun check; nil measures on Linux and nowhere else.
@@ -96,8 +99,9 @@ type Engine struct {
 	rand    io.Reader
 	procs   int
 	source  Source
-	memLim  func() int64
 	measure func() (int64, bool)
+	// memLimit is the memory limit that the Go runtime got at start.
+	memLimit int64
 	// compileIn compiles an artifact in its digest's runtime.
 	compileIn compileFunc
 	started   time.Time
@@ -142,7 +146,7 @@ type Engine struct {
 func NewEngine(o Options) *Engine {
 	e := &Engine{
 		clk: o.Clock, log: o.Logger, status: o.Status, rand: o.Rand, procs: o.Procs, source: o.Source,
-		memLim: o.MemLimit, measure: o.Measure, compileIn: o.compileIn,
+		measure: o.Measure, compileIn: o.compileIn,
 		digests: map[revision.Digest]*digestEntry{},
 		pools:   map[poolKey]*pool{},
 		checks:  map[[32]byte]*configCheck{},
@@ -161,9 +165,10 @@ func NewEngine(o Options) *Engine {
 	if e.procs <= 0 {
 		e.procs = runtime.GOMAXPROCS(0)
 	}
-	if e.memLim == nil {
-		e.memLim = goMemLimit
+	if o.MemLimit == nil {
+		o.MemLimit = goMemLimit
 	}
+	e.memLimit = o.MemLimit()
 	if e.measure == nil {
 		e.measure = measureCode
 	}

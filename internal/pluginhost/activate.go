@@ -180,8 +180,8 @@ func (e *Engine) poolHealthChanged() {
 }
 
 // checkMemLimit raises plugin_memlimit while Plugins are active and the Go
-// runtime has no memory limit, from GOMEMLIMIT or the Node's cgroup, or one
-// below the Plugin memory cap plus M_fix
+// runtime got no memory limit at start, from GOMEMLIMIT or the Node's cgroup,
+// or one below the Plugin memory cap plus M_fix
 // (docs/operations/03-capacity-planning.md "Formulas"; ADR-0004).
 func (e *Engine) checkMemLimit() {
 	if e.status == nil {
@@ -191,18 +191,17 @@ func (e *Engine) checkMemLimit() {
 	active := len(e.pools) > 0
 	nodeCap := e.nodeCap
 	e.mu.Unlock()
-	lim := e.memLim()
-	low := lim <= 0 || lim == unsetMemLimit || lim < nodeCap+fixedMemory
+	low := e.memLimit <= 0 || e.memLimit == unsetMemLimit || e.memLimit < nodeCap+fixedMemory
 	e.status.SetDegraded(catalog.ReasonPluginMemlimit, "pluginhost", active && low)
 }
 
 // unsetMemLimit is the Go runtime's limit when nothing set one: math.MaxInt64.
 const unsetMemLimit = 1<<63 - 1
 
-// fixedMemory is M_fix, the Node's memory outside Plugins and bodies that
-// the capacity planning formulas add (docs/operations/03-capacity-
-// planning.md "Formulas").
-const fixedMemory = 512 << 20
+// fixedMemory is M_fix, the memory of a Node that depends neither on its Plugins
+// nor on its Routes and connections: K-5 of
+// docs/operations/03-capacity-planning.md "Coefficients".
+const fixedMemory = 1258 << 20
 
 // digest returns the digest entry of a Plugin, fetching, verifying and
 // checking its artifact on first use: the Source fetches and verifies by
