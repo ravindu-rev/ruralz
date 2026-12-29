@@ -195,17 +195,48 @@ func TestReceivedUncached(t *testing.T) {
 
 func TestUpstreamOfAComposition(t *testing.T) {
 	// The response of a composition is no one Upstream's for the Response Cache,
-	// while CEL has the Upstream of its last step.
+	// but may be one step's, while CEL has the Upstream of its last step.
 	f := newFixture(t)
-	for _, composed := range []bool{true, false} {
+	for _, want := range []expr.Upstream{
+		{Name: "orders", Endpoint: "e:80", Composed: true, Step: "last"},
+		{Name: "orders", Endpoint: "e:80", Composed: true},
+		{Name: "orders", Endpoint: "e:80"},
+	} {
 		x := f.routed(serverRequest(http.MethodGet, "/", "", nil), teeRoute(false))
-		x.SetResponse(&snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Upstream: "orders", Endpoint: "e:80", Composed: composed})
+		x.SetResponse(&snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Upstream: "orders", Endpoint: "e:80", Composed: want.Composed, Step: want.Step})
 		x.Enter(testPolicy("cache", 1, phase.ClassCache, phase.ScopeRoute, 1), phase.OnResponse, nil)
-		if got, want := x.Exchange().Vars().Upstream, (expr.Upstream{Name: "orders", Endpoint: "e:80", Composed: composed}); got == nil || *got != want {
+		if got := x.Exchange().Vars().Upstream; got == nil || *got != want {
 			t.Errorf("Vars().Upstream = %+v, want %+v", got, want)
 		}
 		f.pool.Put(x)
 	}
+}
+
+func TestValidatorsReachTheLegs(t *testing.T) {
+	// The Response Cache says in the client chain whose validators the preconditions of
+	// a request are, which its legs go by. A leg view changes nothing, and the next
+	// request on the pooled state knows nothing of it.
+	f := newFixture(t)
+	x := f.routed(serverRequest(http.MethodGet, "/", "", nil), teeRoute(false))
+	wants := func(when string, validating bool, step string) {
+		t.Helper()
+		if o := x.Outbound(); o.Validating != validating || o.StoredStep != step {
+			t.Errorf("%s: validating %v for the step %q, want %v for %q", when, o.Validating, o.StoredStep, validating, step)
+		}
+	}
+	wants("before", false, "")
+	x.Exchange().SetValidators("last")
+	wants("validated", true, "last")
+	l := x.Leg("inventory", "first")
+	l.Exchange().SetValidators("first")
+	wants("behind a leg", true, "last")
+	l.Release()
+	f.pool.Put(x)
+	x = f.routed(serverRequest(http.MethodGet, "/", "", nil), teeRoute(false))
+	wants("the next request", false, "")
+	x.Exchange().SetValidators("")
+	wants("for no step", true, "")
+	f.pool.Put(x)
 }
 
 func TestLegResponseKeptForTheStore(t *testing.T) {

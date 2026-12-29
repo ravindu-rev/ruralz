@@ -6,13 +6,16 @@
 package protocol
 
 import (
+	"fmt"
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/filter/cache"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
@@ -298,21 +301,30 @@ func caseCachedPages(t *testing.T, g *gateway, route string) {
 //
 //   - alone, a sequential one whose last step answers by itself, and short, whose last step
 //     never runs;
-//   - save, as alone, whose first step reads with GET what the last one changes.
+//   - save, as alone, whose first step reads with GET what the last one changes;
+//   - kept, as alone, with a cache Policy, and either, a conditional one with that Policy,
+//     whose first step runs for a client and whose last one for a replay, which has none.
 func conditionsBundle(o *origin) []byte {
 	const (
 		first = "{name: first, upstream: plain, path: /first}"
 		last  = "{name: last, upstream: plain, path: /last}"
+		kept  = "{name: cache}"
 	)
 	return []byte(string(smallBundle(&smallListener{http3: servesHTTP3()}, smallUpstream{name: "plain", address: o.addr(upH1)})) +
+		document("Policy", "cache", `
+  type: cache
+  config: {}`) +
+		compositionRoute("kept", "sequential", kept, first, last) +
+		compositionRoute("either", "conditional", kept, `{name: first, upstream: plain, path: /first, when: 'source.ip != ""'}`, last) +
 		compositionRoute("alone", "sequential", "", first, last) +
 		compositionRoute("short", "sequential", "", first, "{name: last, upstream: plain, path: /last, when: 'false'}") +
 		compositionRoute("save", "sequential", "", "{name: first, method: GET, upstream: plain, path: /first}", last))
 }
 
 // TestCompositionConditions checks which steps of a composition get the preconditions of a
-// request and its Range. Every Upstream goes by those that reach it, so one that gets them
-// where they speak of another answer spoils the request.
+// request and its Range, and which one the validators of a stored answer. Every Upstream goes
+// by those that reach it, so one that gets them where they speak of another answer spoils the
+// request, or keeps the wrong answer in the cache.
 func TestCompositionConditions(t *testing.T) {
 	t.Parallel()
 	top := newTopology(t)
@@ -320,14 +332,112 @@ func TestCompositionConditions(t *testing.T) {
 	g := startNode(t, top, o, conditionsBundle(o))
 	t.Logf("rule: %s", stepsDoc)
 	t.Run("of the client", func(t *testing.T) { caseClientConditions(t, g) })
+	t.Run("of a stored answer", func(t *testing.T) { caseStoredConditions(t, g) })
 }
 
-// versioned is an answer of the origin with a JSON object and an entity tag, which goes by the
-// preconditions and the Range of the request.
+// versioned is an answer of the origin with a JSON object and an entity tag, fresh for a
+// minute and then stale for an hour, which goes by the preconditions and the Range of the
+// request.
 func versioned(tag, body string) given {
-	a := object(http.Header{"Cache-Control": {"public, max-age=60"}, "Etag": {tag}}, body)
+	a := object(http.Header{"Cache-Control": {"public, max-age=60, stale-while-revalidate=3600"}, "Etag": {tag}}, body)
 	a.conditional = true
 	return a
+}
+
+// caseStoredConditions checks the validators of an answer that the Response Cache asks for
+// again: they go to the step that gave the answer, whose 304 keeps it, and to no other one,
+// whose 304 would speak of another answer. Every step has its answer under the same tag, and
+// for each round a new one, so a 304 for the wrong answer shows.
+func caseStoredConditions(t *testing.T, g *gateway) {
+	needsTestClock(t)
+	const tag, noCache = `"v1"`, "no-cache"
+	type round struct {
+		// directive is the Cache-Control of the client, which has the Node ask at once.
+		// Without one the answer gets stale, and a replay asks once the client has it.
+		directive string
+		// steps has the paths of the steps that run, each with the If-None-Match that it
+		// gets, and body is the answer that the client has in the end.
+		steps map[string]string
+		body  string
+	}
+	for _, c := range []struct {
+		name, route string
+		rounds      []round
+	}{
+		{"the step that gave the answer", "kept", []round{
+			{"", map[string]string{"/first": "", "/last": tag}, `{"last":1}`},
+			{noCache, map[string]string{"/first": "", "/last": tag}, `{"last":1}`},
+		}},
+		{"another step", "either", []round{
+			{"", map[string]string{"/last": ""}, `{"last":2}`},
+			{"", map[string]string{"/last": tag}, `{"last":2}`},
+			{noCache, map[string]string{"/first": ""}, `{"first":4}`},
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			id := g.origin.newCase()
+			give := func(version int) {
+				for _, step := range []string{"first", "last"} {
+					g.origin.answersAt(id, "/"+step, versioned(tag, fmt.Sprintf("{%q:%d}", step, version)))
+				}
+			}
+			ask := func(directives ...[2]string) (body string, ttl int, hit bool) {
+				r := g.do(t, h1, request{Target: "/" + c.route, Header: withCase(id, directives...)})
+				if r.Status != http.StatusOK {
+					t.Fatalf("%v, want 200", r)
+				}
+				n, hit := strings.CutPrefix(r.Header.Get("Cache-Status"), "ruralz;hit;ttl=")
+				ttl, _ = strconv.Atoi(n)
+				return string(r.Body), ttl, hit
+			}
+			// fresh asks until the cache has a fresh answer. The clock moves on by the time for
+			// which the Node may hold what it has read before.
+			fresh := func() string {
+				ctx := guard(t, holdWait)
+				for {
+					if body, ttl, hit := ask(); hit && ttl > 0 {
+						return body
+					}
+					if err := g.top.Advance(ctx, cache.HotHold); err != nil {
+						t.Fatal(err)
+					}
+					select {
+					case <-ctx.Done():
+						t.Fatal("the cache never has a fresh answer")
+					case <-time.After(topology.PollInterval):
+					}
+				}
+			}
+			give(1)
+			fresh()
+			for i, r := range c.rounds {
+				give(i + 2)
+				seen := len(g.origin.requests(id))
+				var body string
+				if r.directive != "" {
+					body, _, _ = ask([2]string{"Cache-Control", r.directive})
+				} else {
+					if err := g.top.Advance(guard(t, exchangeGuard), time.Minute+time.Second); err != nil {
+						t.Fatal(err)
+					}
+					if _, ttl, hit := ask(); !hit || ttl >= 0 {
+						t.Fatalf("round %d: the client gets no stale answer (hit: %v, ttl %d)", i+1, hit, ttl)
+					}
+					body = fresh()
+				}
+				if body != r.body {
+					t.Errorf("round %d: the client has %s, want %s", i+1, body, r.body)
+				}
+				got := map[string]string{}
+				for _, s := range g.origin.requests(id)[seen:] {
+					got[s.RequestURI] = s.Header.Get("If-None-Match")
+				}
+				if !maps.Equal(got, r.steps) {
+					t.Errorf("round %d: the steps that ran, and the If-None-Match of each: %q, want %q", i+1, got, r.steps)
+				}
+			}
+		})
+	}
 }
 
 // caseClientConditions checks those of the client, on every client protocol: of a GET they

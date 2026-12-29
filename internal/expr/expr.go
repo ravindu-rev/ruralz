@@ -849,8 +849,11 @@ type AttemptError struct{ Kind string }
 type Upstream struct {
 	Name, Endpoint string
 	// Composed is set beside the response of a composition, whose last leg the
-	// two others describe: the response is no one Upstream's. CEL does not read it.
+	// two others describe: the response is no one Upstream's. Step then names the
+	// step whose own response it is, "" for one that the Node has made. CEL reads
+	// neither.
 	Composed bool
+	Step     string
 }
 
 // Step is one completed composition step.

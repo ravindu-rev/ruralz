@@ -63,13 +63,14 @@
 // its validators through the Upstream's leg (filter.Replayer: upstream-leg
 // Policies, breaker, bulkhead and retries), or through the whole
 // composition for a composition entry, whose Job names no Upstream, all
-// within one [Deadline] (5 s, target), the life of the lease. An entry
-// without validators, such as a merged aggregate response, replays
-// unconditionally. A 304 that selects the stored response refreshes the
-// entry under the lease (statestore.LeaseRefresh); a full response that
-// the request-path store rules accept ([StorableStatus], [Storable], not
-// [Partial], the same Vary names, TTL left, [MaxEntry] and the memory
-// rules) replaces it under the lease, as the leg delivered it
+// within one [Deadline] (5 s, target), the life of the lease. Of a
+// composition only the step that gave the entry gets the validators
+// (Job.Step), and only its 304 counts, so an entry without a step, such as a
+// merged response, replays unconditionally. A 304 that selects the stored
+// response refreshes the entry under the lease (statestore.LeaseRefresh); a
+// full response that the request-path store rules accept ([StorableStatus],
+// [Storable], not [Partial], the same Vary names, TTL left, [MaxEntry] and
+// the memory rules) replaces it under the lease, as the leg delivered it
 // (Entry.Replace, statestore.LeaseRefresh); any other full response ends
 // the stale window unstored (statestore.LeaseEndStale). A 5xx status, a
 // replay that got no response or a body that could not be read leaves the

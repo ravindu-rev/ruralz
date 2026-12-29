@@ -140,8 +140,10 @@ type Job struct {
 	Replayer filter.Replayer
 	// Route and Upstream name the Route the entry was stored on and the
 	// Upstream whose response it holds: the replay's target. A composition
-	// entry has no Upstream: its replay runs the whole composition.
-	Route, Upstream string
+	// entry has no Upstream: its replay runs the whole composition. Step names
+	// the step that gave its response, which alone gets the stored validators;
+	// "" for none.
+	Route, Upstream, Step string
 	// Entry is the stale entry.
 	Entry Entry
 	// Metrics are the handles of the Route that queued the job
@@ -201,6 +203,8 @@ type Replacement struct {
 	Status int
 	Header http.Header
 	Body   []byte
+	// Step names the composition step whose own response it is; "" for none.
+	Step string
 	// Freshness is FreshnessOf(Header, Received).
 	Freshness Freshness
 	// InitialAge is InitialAge(Header, Requested, Received).
@@ -236,9 +240,9 @@ const (
 	// deleted unstored: a full response other than a 5xx that the store
 	// rules refuse (an unstorable status or header, a partial composition
 	// response, other Vary names, no TTL, the size cap or the memory
-	// rules), a 304 that does not select the stored response or leaves it
-	// unstorable, with other Vary names or no TTL, or an entry that could
-	// not be read or encoded.
+	// rules), a 304 that does not select the stored response, comes from
+	// another composition step or leaves the response unstorable, with other
+	// Vary names or no TTL, or an entry that could not be read or encoded.
 	OutcomeEnded
 	// OutcomeKept: the replay got a 5xx or no response (an error, the
 	// Deadline, a missing Route or Upstream); the entry stays for
@@ -718,12 +722,12 @@ func (r *Revalidator) revalidate(ctx context.Context, j *Job, start time.Time) O
 		return r.end(jctx, j, deadline, token)
 	}
 	// The stored validators replace the saved request's own preconditions
-	// and Range; an entry without validators, such as a merged aggregate
-	// response, replays unconditionally, so only a full response can
-	// renew it.
+	// and Range. Of a composition only the step that gave the entry gets
+	// them, so one without a step, such as a merged response, replays
+	// unconditionally, and only a full response can renew it.
 	Conditional(req.Header, stored)
 	requested := r.clk.Now()
-	resp, err := j.Replayer.Replay(jctx, j.Route, j.Upstream, req)
+	resp, step, err := j.Replayer.Replay(jctx, j.Route, j.Upstream, j.Step, req)
 	received := r.clk.Now()
 	if err != nil || resp == nil {
 		if err == nil {
@@ -739,22 +743,25 @@ func (r *Revalidator) revalidate(ctx context.Context, j *Job, start time.Time) O
 		}
 	}()
 	switch {
+	case resp.StatusCode == http.StatusNotModified && step != j.Step:
+		// It speaks of a response of another step.
+		return r.end(jctx, j, deadline, token)
 	case resp.StatusCode == http.StatusNotModified:
 		return r.refresh(jctx, j, deadline, token, stored, resp.Header, requested, received)
 	case resp.StatusCode >= http.StatusInternalServerError:
 		return OutcomeKept
 	default:
-		return r.replace(jctx, j, deadline, token, stored, resp, requested, received)
+		return r.replace(jctx, j, deadline, token, stored, resp, step, requested, received)
 	}
 }
 
-// replace applies a full response below 500: it replaces the entry under
-// the lease, as the leg delivered it, when the request-path store rules
-// accept it (a storable status and header, not a partial composition
-// response, the same Vary names, TTL left, the size cap and the memory
-// rules), and otherwise ends the stale window unstored. A body that
-// cannot be read whole is no response: the entry is kept.
-func (r *Revalidator) replace(ctx context.Context, j *Job, deadline time.Time, token uint64, stored http.Header, resp *http.Response, requested, received time.Time) Outcome {
+// replace applies a full response below 500, which the composition step named
+// step gave, if any: it replaces the entry under the lease, as the leg delivered
+// it, when the request-path store rules accept it (a storable status and header,
+// not a partial composition response, the same Vary names, TTL left, the size
+// cap and the memory rules), and otherwise ends the stale window unstored. A
+// body that cannot be read whole is no response: the entry is kept.
+func (r *Revalidator) replace(ctx context.Context, j *Job, deadline time.Time, token uint64, stored http.Header, resp *http.Response, step string, requested, received time.Time) Outcome {
 	h := resp.Header
 	if h == nil {
 		h = http.Header{}
@@ -782,7 +789,7 @@ func (r *Revalidator) replace(ctx context.Context, j *Job, deadline time.Time, t
 		return r.end(ctx, j, deadline, token)
 	}
 	entry, err := j.Entry.Replace(&Replacement{
-		Status: resp.StatusCode, Header: h, Body: body, Freshness: f, InitialAge: age,
+		Status: resp.StatusCode, Header: h, Body: body, Step: step, Freshness: f, InitialAge: age,
 		Requested: requested, Received: received,
 	})
 	switch {

@@ -47,15 +47,12 @@ func (f *Filter) startStore(x filter.Exchange, st *state) {
 		st.ticket.Abandon()
 		return
 	}
-	vars := x.Vars()
 	e := &st.pending
 	*e = entry{
 		status: status, initialAge: age, route: st.route, method: x.Method(),
 		reqHeader: f.savedRequest(x.Header()), header: storedHeader(lh, st.received),
 	}
-	if vars != nil && vars.Upstream != nil && !vars.Upstream.Composed {
-		e.upstream = vars.Upstream.Name
-	}
+	e.upstream, e.step = source(x)
 	e.target = target(x)
 	if st.credentialed {
 		e.flags |= flagCredentialed
@@ -86,6 +83,21 @@ func (f *Filter) startStore(x filter.Exchange, st *state) {
 	st.storeNames = Names(lh)
 	st.storeVariant = Variant(st.reqHeader, st.storeNames)
 	st.ticket.Streaming(tee.Stopped())
+}
+
+// source names whose response the leg response of x is: an Upstream's on a Route
+// with upstreams, and a step's on a composition Route, where one that the
+// composition has made is nobody's.
+func source(x filter.Exchange) (upstream, step string) {
+	v := x.Vars()
+	switch {
+	case v == nil || v.Upstream == nil:
+		return "", ""
+	case v.Upstream.Composed:
+		return "", v.Upstream.Step
+	default:
+		return v.Upstream.Name, ""
+	}
 }
 
 // finishStore completes the store startStore began: once the tee holds the

@@ -125,24 +125,36 @@ func TestLegWithholds(t *testing.T) {
 	}
 }
 
-// TestLegUnconditional checks a leg that leaves out the client's preconditions and
-// its Range (Outbound.Unconditional), and one that does not: every attempt goes by
-// it, the retry too. The Policies of the Upstream see the outgoing request without
-// the fields, and one that a Policy writes goes out. The client's own header section
-// keeps them.
-func TestLegUnconditional(t *testing.T) {
+// TestLegConditions checks which leg sends the preconditions and the Range of a
+// request: not one that they do not speak of (Outbound.Unconditional), and where they
+// are the validators of a stored response only the one that gave it, a composition step
+// by its name (Outbound.StoredStep). Every attempt goes by it, the retry too. The
+// Policies of the Upstream see the outgoing request without the fields, and one that a
+// Policy writes goes out. The header section of the request keeps them.
+func TestLegConditions(t *testing.T) {
 	client := http.Header{
 		"If-Match": {`"a"`}, "If-None-Match": {`"b"`, `W/"c"`}, "If-Modified-Since": {"Thu, 01 Oct 2026 11:00:00 GMT"},
 		"If-Unmodified-Since": {"Thu, 01 Oct 2026 11:30:00 GMT"}, "If-Range": {`"d"`}, "Range": {"bytes=0-3"},
 		"X-Other": {"1", "2"},
 	}
+	without := http.Header{"X-Other": {"1", "2"}}
 	for _, tt := range []struct {
-		name          string
-		unconditional bool
-		want          http.Header
+		name string
+		// step is the composition step of the leg, "" on a Route with upstreams.
+		step                      string
+		unconditional, validating bool
+		stored                    string
+		want                      http.Header
 	}{
-		{"left out", true, http.Header{"X-Other": {"1", "2"}}},
-		{"as the client sent them", false, client},
+		{"the client's, to a step", "first", false, false, "", client},
+		{"the client's, to a step that they do not speak of", "first", true, false, "", without},
+		{"the client's, on a Route with upstreams", "", false, false, "", client},
+		{"validators, to the step that gave the response", "first", false, true, "first", client},
+		{"validators, to another step", "first", false, true, "last", without},
+		{"validators, to a step for a response of none", "first", false, true, "", without},
+		{"validators, to the step that gave the response and does not answer the client by itself", "first", true, true, "first", without},
+		{"validators, on a Route with upstreams", "", false, true, "", client},
+		{"validators, on a Route with upstreams for the response of a step", "", false, true, "first", without},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var refused atomic.Bool
@@ -173,8 +185,8 @@ func TestLegUnconditional(t *testing.T) {
 				l.Request.Header["If-None-Match"] = []string{policy}
 				return nil
 			}})
-			o.Unconditional = tt.unconditional
-			r, err := f.upstream(s, "orders").Leg(t.Context(), o, Target{Step: "first"})
+			o.Unconditional, o.Validating, o.StoredStep = tt.unconditional, tt.validating, tt.stored
+			r, err := f.upstream(s, "orders").Leg(t.Context(), o, Target{Step: tt.step})
 			if err != nil {
 				t.Fatalf("Leg: %v", err)
 			}
@@ -190,7 +202,7 @@ func TestLegUnconditional(t *testing.T) {
 			for i, got := range reqs {
 				check("attempt "+strconv.Itoa(i+1), got.Header, sent)
 			}
-			check("the client's request", x.Hdr, client)
+			check("the request", x.Hdr, client)
 		})
 	}
 }

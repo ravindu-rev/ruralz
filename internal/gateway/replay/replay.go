@@ -111,18 +111,20 @@ type call struct {
 // Replay sends req, the saved request, to upstream on route in the
 // published snapshot (filter.Replayer): one leg to the named Upstream, on an
 // AI Route a model call, or for the entry of a Route that composes its answer,
-// whose upstream is empty, the whole of that. The path that the client asked for,
+// whose upstream is empty, the whole of that. The preconditions of req are the
+// validators of the entry, which only the step named step gets, and answered is the
+// step whose own response came. The path that the client asked for,
 // which request.pathParams are captures of, is the fragment of the URL of req where a
 // Policy rewrote it. The response holds the pin and the in-flight unit until the
 // caller closes its body; only StatusCode, Status, Header, Trailer
 // (filled once the body was read to its end), ContentLength, Body and
 // Request are set. req is not modified.
-func (p *Replayer) Replay(ctx context.Context, route, upstream string, req *http.Request) (*http.Response, error) {
+func (p *Replayer) Replay(ctx context.Context, route, upstream, step string, req *http.Request) (resp *http.Response, answered string, err error) {
 	if req == nil || req.URL == nil {
-		return nil, ErrNoRequest
+		return nil, "", ErrNoRequest
 	}
 	if !p.units.TryAcquire(1) {
-		return nil, fmt.Errorf("replay: the in-flight ceiling is full: %w", filter.ErrNotAvailable)
+		return nil, "", fmt.Errorf("replay: the in-flight ceiling is full: %w", filter.ErrNotAvailable)
 	}
 	c := &call{p: p, start: p.clk.Now(), stripe: p.snaps.ConnStripe()}
 	ctx, c.cancel = context.WithCancelCause(ctx)
@@ -132,18 +134,26 @@ func (p *Replayer) Replay(ctx context.Context, route, upstream string, req *http
 	if c.snap == nil {
 		cancel(nil)
 		p.units.Release(1)
-		return nil, fmt.Errorf("replay: no published snapshot: %w", filter.ErrNotAvailable)
+		return nil, "", fmt.Errorf("replay: no published snapshot: %w", filter.ErrNotAvailable)
 	}
-	resp, err := c.send(ctx, route, upstream, req)
+	u, err := c.send(ctx, route, upstream, step, req)
 	if err != nil {
 		c.finish()
-		return nil, err
+		return nil, "", err
 	}
-	return resp, nil
+	h := u.Header
+	if h == nil {
+		h = http.Header{}
+	}
+	return &http.Response{
+		Status: strconv.Itoa(u.Status) + " " + http.StatusText(u.Status), StatusCode: u.Status,
+		Header: h, Trailer: u.Trailer, ContentLength: contentLength(h),
+		Body: &respBody{c: c, rc: u.Body}, Request: req,
+	}, u.Step, nil
 }
 
 // send resolves the target in the pinned snapshot and runs it.
-func (c *call) send(ctx context.Context, route, upstreamName string, req *http.Request) (*http.Response, error) {
+func (c *call) send(ctx context.Context, route, upstreamName, step string, req *http.Request) (*snapshot.UpstreamResponse, error) {
 	if c.ended() {
 		return nil, fmt.Errorf("replay: the snapshot is ending: %w", filter.ErrNotAvailable)
 	}
@@ -214,6 +224,7 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 	c.run = c.p.exec.BeginLegs(x, c.snap.LegChains)
 	o := x.Outbound()
 	o.Trace, o.Deadline, o.Hooks, o.Replay = &c.decision, c.start.Add(rt.Timeout), c.run, true
+	o.Validating, o.StoredStep = true, step
 	o.Messages.MaxBytes = c.snap.Gateway.Limits.MaxResponseBodyBytes
 	if rt.Timeout > 0 {
 		cancel := c.cancel
@@ -253,15 +264,7 @@ func (c *call) send(ctx context.Context, route, upstreamName string, req *http.R
 		}
 		return nil, generated(u.Generated)
 	}
-	h := u.Header
-	if h == nil {
-		h = http.Header{}
-	}
-	return &http.Response{
-		Status: strconv.Itoa(u.Status) + " " + http.StatusText(u.Status), StatusCode: u.Status,
-		Header: h, Trailer: u.Trailer, ContentLength: contentLength(h),
-		Body: &respBody{c: c, rc: u.Body}, Request: req,
-	}, nil
+	return u, nil
 }
 
 // gate makes what the saved request r for path carries the body of its legs. Only

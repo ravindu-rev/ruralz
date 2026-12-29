@@ -637,8 +637,8 @@ type InternalResponse struct {
 // SetIdentity returns ErrNotAvailable, TeeResponse returns nil,
 // LegResponse and Final return the zero value (a leg ends before the
 // request does), Received describes the client request, Charge keeps no
-// record, ReplaceResponse, AddRateLimitField and SetCacheResult do nothing,
-// and Internal returns ErrNotAvailable.
+// record, ReplaceResponse, AddRateLimitField, SetCacheResult and SetValidators
+// do nothing, and Internal returns ErrNotAvailable.
 type Exchange interface {
 	// RequestID returns the 32-hex trace ID.
 	RequestID() string
@@ -740,6 +740,12 @@ type Exchange interface {
 	// ruralz_ai_semantic_cache_requests_total (hit, miss or bypass), a
 	// constant; a later call replaces an earlier one.
 	SetCacheResult(result string)
+	// SetValidators says that the preconditions in Header are the validators of a
+	// stored response, which the Response Cache has put in the place of the
+	// client's. step names the composition step that gave that response
+	// (expr.Upstream.Step), "" for one of a Route with upstreams, and no other leg of
+	// the request sends them.
+	SetValidators(step string)
 	// AddUsage records one model call of the request for the member ai of its
 	// access record (docs/architecture/10-observability.md "Usage in the
 	// access log"), with its attempts settled. No Filter has to: behind
@@ -975,12 +981,14 @@ type Component interface {
 // Response Cache revalidation. The implementation (internal/gateway/replay)
 // pins the currently published snapshot for the whole call and resolves
 // route and upstream by name in it; either being gone is ErrNotAvailable. An
-// empty upstream asks for the Route's whole composition. The URL of req has the
+// empty upstream asks for the Route's whole composition, of which only the step
+// named step gets the preconditions of req, and answered names the step whose own
+// response came, both "" for none (expr.Upstream.Step). The URL of req has the
 // path that the leg sends, and as its Fragment, decoded, the path that the client
 // asked for where the two differ, which request.pathParams are read from.
 // The caller closes the response body.
 type Replayer interface {
-	Replay(ctx context.Context, route, upstream string, req *http.Request) (*http.Response, error)
+	Replay(ctx context.Context, route, upstream, step string, req *http.Request) (resp *http.Response, answered string, err error)
 }
 
 // Limits are the effective Node limits a Filter may need.

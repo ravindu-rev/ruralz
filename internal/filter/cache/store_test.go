@@ -132,7 +132,8 @@ func TestSavedRequest(t *testing.T) {
 // TestSavedTarget checks what a store saves of where the request went: the path and
 // the query string that the leg sent, with the path that the client asked for beside
 // them only where a Policy rewrote it, so that a replay finds both; and the Upstream
-// that answered, but none for a composition, of which a replay runs every step.
+// that answered, but none for a composition, of which a replay runs every step, and
+// instead the step whose own response it is, if any.
 func TestSavedTarget(t *testing.T) {
 	const query = "page=2"
 	for _, tt := range []struct {
@@ -140,20 +141,22 @@ func TestSavedTarget(t *testing.T) {
 		// asked is the path of the client and sent that of the leg.
 		asked, sent, query string
 		composed           bool
+		step               string
 		target, upstream   string
 	}{
-		{"as the client asked", "/v1/a%2Fb", "/v1/a%2Fb", query, false, "https://shop.example/v1/a%2Fb?page=2", testUpstream},
-		{"a path that a Policy rewrote", "/v1/a%2Fb", "/items/a", query, false, "https://shop.example/items/a?page=2#%2Fv1%2Fa%252Fb", testUpstream},
-		{"a path and a query string that Policies rewrote", "/v1/a%23b", "/items/a", "", false, "https://shop.example/items/a#%2Fv1%2Fa%2523b", testUpstream},
-		{"a composition", "/v1/a", "/v1/a", query, true, "https://shop.example/v1/a?page=2", ""},
-		{"a composition for a path that a Policy rewrote", "/v1/a", "/items/a", query, true, "https://shop.example/items/a?page=2#%2Fv1%2Fa", ""},
+		{"as the client asked", "/v1/a%2Fb", "/v1/a%2Fb", query, false, "", "https://shop.example/v1/a%2Fb?page=2", testUpstream},
+		{"a path that a Policy rewrote", "/v1/a%2Fb", "/items/a", query, false, "", "https://shop.example/items/a?page=2#%2Fv1%2Fa%252Fb", testUpstream},
+		{"a path and a query string that Policies rewrote", "/v1/a%23b", "/items/a", "", false, "", "https://shop.example/items/a#%2Fv1%2Fa%2523b", testUpstream},
+		{"a composition that merges", "/v1/a", "/v1/a", query, true, "", "https://shop.example/v1/a?page=2", ""},
+		{"a composition step", "/v1/a", "/v1/a", query, true, "last", "https://shop.example/v1/a?page=2", ""},
+		{"a composition for a path that a Policy rewrote", "/v1/a", "/items/a", query, true, "last", "https://shop.example/items/a?page=2#%2Fv1%2Fa", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t)
 			x := h.get(nil)
 			x.PathV, x.VarsV.Request.Path = tt.asked, tt.sent
 			x.VarsV.Request.SetRawQuery(tt.query)
-			h.do(x, leg{status: http.StatusOK, header: header("max-age=60", t0), body: "x", composed: tt.composed})
+			h.do(x, leg{status: http.StatusOK, header: header("max-age=60", t0), body: "x", composed: tt.composed, step: tt.step})
 			ws := h.queue.recorded()
 			if len(ws) != 1 {
 				t.Fatalf("%d writes", len(ws))
@@ -162,8 +165,8 @@ func TestSavedTarget(t *testing.T) {
 			if err := decodeEntry(&e, ws[0].w.Cache.Entry); err != nil {
 				t.Fatal(err)
 			}
-			if e.target != tt.target || e.upstream != tt.upstream || e.flags&flagComposition != 0 != tt.composed {
-				t.Errorf("saved %s of the Upstream %q with the flags %d, want %s of %q", e.target, e.upstream, e.flags, tt.target, tt.upstream)
+			if e.target != tt.target || e.upstream != tt.upstream || e.step != tt.step || e.flags&flagComposition != 0 != tt.composed {
+				t.Errorf("saved %s of the Upstream %q and the step %q with the flags %d, want %s of %q and %q", e.target, e.upstream, e.step, e.flags, tt.target, tt.upstream, tt.step)
 			}
 			r, err := (&jobEntry{e: &e}).Request(t.Context())
 			if err != nil {

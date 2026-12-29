@@ -278,6 +278,8 @@ type Exchange struct {
 	Replaced    *filter.Response
 	RateLimits  []filter.RateLimitField
 	CacheResult string
+	// Validators has the step of each SetValidators call.
+	Validators  []string
 	Usage       []usage.Record
 	Annotations map[string]slog.Value
 	// Charged is the request's charged-counter record (Charge), made on
@@ -404,6 +406,9 @@ func (x *Exchange) AddRateLimitField(f filter.RateLimitField) {
 
 // SetCacheResult implements filter.Exchange.
 func (x *Exchange) SetCacheResult(result string) { x.CacheResult = result }
+
+// SetValidators implements filter.Exchange.
+func (x *Exchange) SetValidators(step string) { x.Validators = append(x.Validators, step) }
 
 // AddUsage implements filter.Exchange.
 func (x *Exchange) AddUsage(r usage.Record) { x.Usage = append(x.Usage, r) }
@@ -550,9 +555,9 @@ func (s *Store) Supports(c statestore.Capability) bool {
 func (*Store) RoundTrips() bool { return true }
 
 // ReplayFunc adapts a function to filter.Replayer.
-type ReplayFunc func(ctx context.Context, route, upstream string, req *http.Request) (*http.Response, error)
+type ReplayFunc func(ctx context.Context, route, upstream, step string, req *http.Request) (resp *http.Response, answered string, err error)
 
 // Replay implements filter.Replayer.
-func (f ReplayFunc) Replay(ctx context.Context, route, upstream string, req *http.Request) (*http.Response, error) {
-	return f(ctx, route, upstream, req)
+func (f ReplayFunc) Replay(ctx context.Context, route, upstream, step string, req *http.Request) (resp *http.Response, answered string, err error) {
+	return f(ctx, route, upstream, step, req)
 }

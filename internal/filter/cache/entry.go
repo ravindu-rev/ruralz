@@ -17,12 +17,17 @@ import (
 // 128 KiB, target), its header blocks and saved request included.
 const MaxEntry = 128 << 10
 
-// formatV1 is the entry format this release reads and writes
+// The entry formats this release reads and writes
 // (docs/architecture/11-scalability-and-distributed-state.md "Response
 // Cache layout", e:<V> row). No format is 2: with a MAC key that byte opens
 // the head a driver puts before the entry (keys.MAC.SealEntry), which a Node
 // that knows of no head reads as an entry of an unknown format.
-const formatV1 = 1
+const (
+	formatV1 = 1
+	// formatStep is that of a composition step's own response: format 1 with the
+	// step's name in the place of the Upstream's.
+	formatStep = 3
+)
 
 // Entry flags.
 const (
@@ -31,7 +36,8 @@ const (
 	// under stale-if-error.
 	flagCredentialed = 1 << 0
 	// flagComposition: the entry holds a composition Route's response and
-	// names no Upstream; its replay runs the whole composition.
+	// names no Upstream, but the step whose own response it is, if any; its
+	// replay runs the whole composition.
 	flagComposition = 1 << 1
 	// flagAuthorized: the storing request carried Authorization
 	// (revalidate.Storable).
@@ -46,9 +52,9 @@ var (
 	errCorrupt = errors.New("cache: corrupt entry")
 )
 
-// entry is one stored variant: format 1 of "Response Cache layout". A
-// decoded entry's body aliases the bytes it was decoded from, which must
-// not change while it is in use; its strings and header values are copies.
+// entry is one stored variant of "Response Cache layout". A decoded entry's
+// body aliases the bytes it was decoded from, which must not change while it is
+// in use; its strings and header values are copies.
 type entry struct {
 	// token is the generation token the entry was written under.
 	token statestore.Token
@@ -57,9 +63,10 @@ type entry struct {
 	// per RFC 9111 section 4.2.3, at millisecond precision).
 	status     int
 	initialAge time.Duration
-	// route and upstream name the Route the entry was stored on and the
-	// Upstream whose response it holds; no Upstream for a composition.
-	route, upstream string
+	// route names the Route the entry was stored on, and upstream the Upstream
+	// whose response it holds or, on a composition Route, step the step. A merged
+	// response has neither, and no composition entry in format 1 names a step.
+	route, upstream, step string
 	// method, target and reqHeader are the saved request: target in
 	// absolute form, reqHeader without credentials.
 	method, target string
@@ -77,17 +84,21 @@ func (e *entry) authorized() bool { return e.flags&flagAuthorized != 0 }
 // appendPrefix appends the encoding of e without its body: a format byte,
 // the 16 token bytes, then as unsigned varints or length-prefixed byte
 // strings the flags, the status, the initial age in milliseconds, the
-// Route, the Upstream, the saved request's method, target and header
+// Route, the Upstream or the step, the saved request's method, target and header
 // block, and the response header block. The body follows the prefix to the
 // end of the entry, so len(prefix) is what the body leaves of MaxEntry.
 func appendPrefix(dst []byte, e *entry) []byte {
-	dst = append(dst, formatV1)
+	format, from := byte(formatV1), e.upstream
+	if e.step != "" {
+		format, from = formatStep, e.step
+	}
+	dst = append(dst, format)
 	dst = append(dst, e.token[:]...)
 	dst = binary.AppendUvarint(dst, e.flags)
 	dst = binary.AppendUvarint(dst, uint64(max(e.status, 0)))
 	dst = binary.AppendUvarint(dst, uint64(max(e.initialAge.Milliseconds(), 0)))
 	dst = appendString(dst, e.route)
-	dst = appendString(dst, e.upstream)
+	dst = appendString(dst, from)
 	dst = appendString(dst, e.method)
 	dst = appendString(dst, e.target)
 	dst = appendBlock(dst, e.reqHeader)
@@ -135,7 +146,7 @@ func decodeEntry(e *entry, b []byte) error {
 	if len(b) == 0 {
 		return errCorrupt
 	}
-	if b[0] != formatV1 {
+	if b[0] != formatV1 && b[0] != formatStep {
 		return errFormat
 	}
 	d := decoder{b: b[1:]}
@@ -149,7 +160,12 @@ func decodeEntry(e *entry, b []byte) error {
 	status := d.uvarint()
 	age := d.uvarint()
 	out.route = d.str()
-	out.upstream = d.str()
+	if b[0] == formatStep {
+		out.step = d.str()
+		d.err = d.err || out.step == ""
+	} else {
+		out.upstream = d.str()
+	}
 	out.method = d.str()
 	out.target = d.str()
 	out.reqHeader = d.block()

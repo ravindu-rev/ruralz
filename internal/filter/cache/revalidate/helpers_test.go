@@ -232,26 +232,29 @@ func (e *testEntry) lastRefresh() *Refreshed {
 
 // replayCall is one Replay call.
 type replayCall struct {
-	route, upstream, method, url string
-	header                       http.Header
+	route, upstream, step, method, url string
+	header                             http.Header
 }
 
-// testReplayer records Replay calls and answers them with reply.
+// testReplayer records Replay calls and answers them with reply, as the response
+// of the composition step answers if any.
 type testReplayer struct {
-	mu     sync.Mutex
-	calls  []replayCall
-	reply  func(ctx context.Context, req *http.Request) (*http.Response, error)
-	called chan struct{}
+	mu      sync.Mutex
+	calls   []replayCall
+	reply   func(ctx context.Context, req *http.Request) (*http.Response, error)
+	answers string
+	called  chan struct{}
 }
 
 // Replay implements filter.Replayer.
-func (p *testReplayer) Replay(ctx context.Context, route, upstream string, req *http.Request) (*http.Response, error) {
+func (p *testReplayer) Replay(ctx context.Context, route, upstream, step string, req *http.Request) (resp *http.Response, answered string, err error) {
 	p.mu.Lock()
-	p.calls = append(p.calls, replayCall{route: route, upstream: upstream, method: req.Method, url: req.URL.String(), header: req.Header.Clone()})
-	reply := p.reply
+	p.calls = append(p.calls, replayCall{route: route, upstream: upstream, step: step, method: req.Method, url: req.URL.String(), header: req.Header.Clone()})
+	reply, answered := p.reply, p.answers
 	p.mu.Unlock()
 	p.called <- struct{}{}
-	return reply(ctx, req)
+	resp, err = reply(ctx, req)
+	return resp, answered, err
 }
 
 // setReply replaces the answer.

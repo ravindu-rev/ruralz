@@ -441,7 +441,7 @@ func (r *run) passthrough(i int) *snapshot.UpstreamResponse {
 	}
 	out := &snapshot.UpstreamResponse{
 		Status: res.status, Header: h, Trailer: res.trailer, Partial: r.partial,
-		Upstream: upstreamName, Endpoint: endpoint, Attempts: attempts,
+		Upstream: upstreamName, Endpoint: endpoint, Attempts: attempts, Step: st.name,
 	}
 	if restricted {
 		out.Trailer = withoutCaching(res.trailer)

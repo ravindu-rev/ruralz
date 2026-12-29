@@ -36,14 +36,16 @@
 // snapshot.LegRunner, with that Upstream's upstream-leg Policies, breaker, bulkhead
 // and retries; on an AI Route a model call of its Forwarder, which makes the legs to
 // the Upstream itself (snapshot.LegForwarder); on a Route that composes its answer
-// it runs the Route's Forwarder, every leg under the rules of that. What the last
-// two ask of a model is decoded as for the request of a client, and as no onLog
-// runs, no Token Budget is charged for it. Every leg removes the forwarding
-// fields of the saved request and adds none, and adds no Via entry, since a
-// replay has no client hop (snapshot.Outbound.Replay). The deadline is the call's
-// start plus the Route timeout on the Replayer's clock; the caller's context, the
-// revalidation worker's own bound, still cancels it, and so does the ending
-// protocol.
+// it runs the Route's Forwarder, every leg under the rules of that. Of a
+// composition only the step that gave the entry gets the preconditions of the saved
+// request, which are the validators of the entry (snapshot.Outbound.StoredStep), and
+// the caller learns which step has answered. What an AI Route and one that composes
+// ask of a model is decoded as for the request of a client, and as no onLog runs, no
+// Token Budget is charged for it. Every leg removes the forwarding fields of the
+// saved request and adds none, and adds no Via entry, since a replay has no client
+// hop (snapshot.Outbound.Replay). The deadline is the call's start plus the Route
+// timeout on the Replayer's clock; the caller's context, the revalidation worker's
+// own bound, still cancels it, and so does the ending protocol.
 //
 // The response is what a live leg would give the Response Cache: the messages
 // of a stream pass the onChunk Policies of the leg as the body is read, and

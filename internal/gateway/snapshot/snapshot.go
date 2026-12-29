@@ -665,6 +665,15 @@ type Outbound struct {
 	// A leg leaves them out before a Policy of its Upstream runs, so one that this
 	// Policy writes goes out.
 	Unconditional bool
+	// Validating says that the preconditions of the request are the validators of a
+	// stored response, which the Response Cache has put in the place of the client's,
+	// and StoredStep names the composition step that gave that response, "" for one
+	// of a Route with upstreams. Every other leg leaves them out as an Unconditional
+	// one does, since its 304 would speak of another response
+	// (docs/architecture/09-traffic-management-and-resilience.md "Response
+	// caching").
+	Validating bool
+	StoredStep string
 	// Withheld holds, by the name of a header field in canonical form, how
 	// many of its values, counted from the first, no Upstream may get: the
 	// credentials an internal request carries for the Policies of its Route
@@ -1030,6 +1039,9 @@ type UpstreamResponse struct {
 	// last step of a composition too: what the Response Cache keeps of it comes from a
 	// run of the whole and from none of its Upstreams alone.
 	Composed bool
+	// Step names the composition step whose own response this is; "" for one that the
+	// Node has merged, and on a Route without steps.
+	Step string
 	// Live says that the header section is all there is of the response as a
 	// response, and that it is the Node's own: what follows it are the events of a
 	// GraphQL subscription, or the messages of a session whose handshake the Node

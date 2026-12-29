@@ -771,8 +771,8 @@ type nopStatus struct{ emit.NodeStatus }
 // nopReplayer is a filter.Replayer that replays nothing.
 type nopReplayer struct{}
 
-func (nopReplayer) Replay(context.Context, string, string, *http.Request) (*http.Response, error) {
-	return nil, filter.ErrNotAvailable
+func (nopReplayer) Replay(context.Context, string, string, string, *http.Request) (resp *http.Response, answered string, err error) {
+	return nil, "", filter.ErrNotAvailable
 }
 
 // logRecorder is a slog.Handler that keeps every record's message.

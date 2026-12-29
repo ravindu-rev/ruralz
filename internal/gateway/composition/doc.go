@@ -46,6 +46,9 @@
 // Range go to the steps that they speak of: those of a GET or HEAD to a GET or HEAD
 // step that answers the client by itself, and those of any other request to every
 // step that is no GET or HEAD (snapshot.Outbound.Unconditional leaves them out).
+// Where the validators of a stored response have taken their place, only the step
+// that gave this response gets them (snapshot.Outbound.StoredStep). So a response
+// names the step whose own it is (snapshot.UpstreamResponse.Step).
 //
 // A step's target is its path or pathExpression result: the first "?" starts the
 // raw query, sent as it is, and without one the client's raw query (after the

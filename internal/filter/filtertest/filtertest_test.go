@@ -426,28 +426,28 @@ func TestStoreConcurrent(t *testing.T) {
 }
 
 func TestReplayFunc(t *testing.T) {
-	var gotRoute, gotUpstream string
-	var r filter.Replayer = ReplayFunc(func(_ context.Context, route, upstream string, req *http.Request) (*http.Response, error) {
-		gotRoute, gotUpstream = route, upstream
+	var got [3]string
+	var r filter.Replayer = ReplayFunc(func(_ context.Context, route, upstream, step string, req *http.Request) (*http.Response, string, error) {
+		got = [3]string{route, upstream, step}
 		if upstream == "gone" {
-			return nil, filter.ErrNotAvailable
+			return nil, "", filter.ErrNotAvailable
 		}
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(req.URL.Path))}, nil
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(req.URL.Path))}, "last", nil
 	})
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://inventory/items/7", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := r.Replay(t.Context(), "orders", "inventory", req)
+	resp, answered, err := r.Replay(t.Context(), "orders", "inventory", "first", req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
-	if gotRoute != "orders" || gotUpstream != "inventory" || string(body) != "/items/7" {
-		t.Fatalf("Replay passed %s/%s, body %q", gotRoute, gotUpstream, body)
+	if got != [3]string{"orders", "inventory", "first"} || answered != "last" || string(body) != "/items/7" {
+		t.Fatalf("Replay passed %q, body %q of the step %q", got, body, answered)
 	}
-	gone, err := r.Replay(t.Context(), "orders", "gone", req)
+	gone, _, err := r.Replay(t.Context(), "orders", "gone", "", req)
 	if gone != nil {
 		_ = gone.Body.Close()
 	}

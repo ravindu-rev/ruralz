@@ -1390,7 +1390,7 @@ func TestTelemetryOfRevalidation(t *testing.T) {
 			if tt.upstream != "" {
 				request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", http.NoBody)
 			}
-			resp, err := p.Replay(t.Context(), tt.route, tt.upstream, request)
+			resp, _, err := p.Replay(t.Context(), tt.route, tt.upstream, "", request)
 			if tt.fails != (err != nil) {
 				t.Fatalf("Replay = %v, want an error %t", err, tt.fails)
 			}

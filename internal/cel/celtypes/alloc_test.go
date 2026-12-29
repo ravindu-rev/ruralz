@@ -25,7 +25,7 @@ import (
 // celFields maps each view's Go fields to the CEL field that reads it.
 // Prepared is the CEL implementation's cache, QuotaByName is for the quota
 // Policies (CEL reads Quotas), TierIndex for the metrics (CEL reads Tier) and
-// Composed for the Response Cache; none is a variable field.
+// Composed and Step for the Response Cache; none is a variable field.
 func celFields() map[reflect.Type]map[string]string {
 	return map[reflect.Type]map[string]string{
 		reflect.TypeFor[expr.Vars](): {
@@ -43,7 +43,7 @@ func celFields() map[reflect.Type]map[string]string {
 		reflect.TypeFor[expr.Auth]():         {"Method": "method", "Claims": "claims"},
 		reflect.TypeFor[expr.Response]():     {"Status": "status", "Header": "headers", "Body": "body", "Code": "code"},
 		reflect.TypeFor[expr.AttemptError](): {"Kind": "kind"},
-		reflect.TypeFor[expr.Upstream]():     {"Name": "name", "Endpoint": "endpoint", "Composed": ""},
+		reflect.TypeFor[expr.Upstream]():     {"Name": "name", "Endpoint": "endpoint", "Composed": "", "Step": ""},
 		reflect.TypeFor[expr.Step]():         {"Status": "status", "Header": "headers", "Body": "body"},
 		reflect.TypeFor[expr.AI]():           {"Model": "model", "EstimatedInputTokens": "estimatedInputTokens", "MaxOutputTokens": "maxOutputTokens", "Stream": "stream"},
 	}

@@ -38,10 +38,12 @@
 // hit; stale inside stale-while-revalidate or the request's max-stale at
 // once, queuing a background revalidation (revalidate.Revalidator); or
 // after a request-path validation, which forwards the stored validators in
-// place of the client's own preconditions and Range. A credentialed entry
-// is never revalidated in the background: it validates on the request
-// path. A served response is filter.Response Cached, so onResponse runs
-// every Policy on it: a 304 when the client's own preconditions validate
+// place of the client's own preconditions and Range, on a composition Route
+// to the step that gave the response and to no other one
+// (filter.Exchange.SetValidators). A credentialed entry is never
+// revalidated in the background: it validates on the request path. A
+// served response is filter.Response Cached, so onResponse runs every
+// Policy on it: a 304 when the client's own preconditions validate
 // its copy, a 206 for one satisfiable byte range, else the stored
 // response, each with Age; an unsatisfiable range is 416 RZ-RT-026. Where a
 // Policy of the Route reads the body of the response (filter.Received.Whole)
@@ -74,7 +76,8 @@
 // its bytes (else memory). The saved request is what the leg sent, its path
 // and its query string as the request Phases left them, with the path that the
 // client asked for beside it where the two differ; the response of a
-// composition names no Upstream, so a replay runs the whole Route
+// composition names no Upstream but the step whose own it is, if any, so a
+// replay runs the whole Route and only that step gets the stored validators
 // (filter.Replayer). It keeps no credentials: a request that carried
 // Authorization, Proxy-Authorization, Cookie or an auth.api-key field, or that
 // auth.api-key or auth.basic authenticated, stores a credentialed entry.

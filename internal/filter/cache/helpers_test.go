@@ -188,8 +188,8 @@ func newHarness(t *testing.T, opts ...option) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.replay = filtertest.ReplayFunc(func(context.Context, string, string, *http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusNotModified, Header: http.Header{}, Body: http.NoBody}, nil
+	h.replay = filtertest.ReplayFunc(func(_ context.Context, _, _, step string, _ *http.Request) (*http.Response, string, error) {
+		return &http.Response{StatusCode: http.StatusNotModified, Header: http.Header{}, Body: http.NoBody}, step, nil
 	})
 	h.f = h.build(opts...)
 	return h
@@ -262,8 +262,10 @@ type leg struct {
 	failed int
 	// incomplete stops the tee before the body ends; noTee refuses it.
 	incomplete, noTee bool
-	// composed marks the response of a composition whose last step it is.
+	// composed marks the response of a composition, whose own it is or that of
+	// step.
 	composed bool
+	step     string
 }
 
 // outcome is what a client received.
@@ -320,7 +322,7 @@ func (h *harness) respond(ctx context.Context, x *filtertest.Exchange, l leg, o 
 		}
 		x.LegStatusV, x.LegHeaderV = l.status, hdr.Clone()
 		x.Msg = &filtertest.Message{Hdr: hdr.Clone(), Code: l.status, Raw: []byte(l.body)}
-		x.VarsV.Upstream = &expr.Upstream{Name: testUpstream, Composed: l.composed}
+		x.VarsV.Upstream = &expr.Upstream{Name: testUpstream, Composed: l.composed, Step: l.step}
 		if !l.noTee {
 			x.TeeV = &filtertest.Tee{Body: []byte(l.body), Complete: !l.incomplete}
 		}

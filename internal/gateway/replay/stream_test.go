@@ -81,7 +81,7 @@ func TestReplayReadsAStream(t *testing.T) {
 			rt.Policies = []*snapshot.Policy{onChunk("client", phase.ScopeRoute, never)}
 			rt.Legs = map[string][]*snapshot.Policy{"orders": {onChunk("leg", phase.ScopeUpstream, tt.do)}}
 			f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{rt}})
-			resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/v1", http.Header{}))
+			resp, _, err := f.p.Replay(t.Context(), "orders", "orders", "", saved(t, "http://api.example/v1", http.Header{}))
 			var got []byte
 			if err == nil {
 				got, err = io.ReadAll(resp.Body)

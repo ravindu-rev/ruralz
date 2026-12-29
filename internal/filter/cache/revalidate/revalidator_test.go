@@ -373,10 +373,9 @@ func TestUnreadableReplacementKeepsEntry(t *testing.T) {
 	wantEntry(h, k, "stale")
 }
 
-// TestUnconditionalReplay checks that an entry without validators, such
-// as a merged aggregate response, replays unconditionally, without the
-// saved request's own preconditions or Range, and that a full response
-// then renews it.
+// TestUnconditionalReplay checks that an entry without validators replays
+// unconditionally, without the saved request's own preconditions or Range,
+// and that a full response then renews it.
 func TestUnconditionalReplay(t *testing.T) {
 	h := newHarness(t)
 	k := testKey(1)
@@ -397,23 +396,54 @@ func TestUnconditionalReplay(t *testing.T) {
 }
 
 // TestCompositionJob checks that a composition entry's job, which names no
-// Upstream, is accepted and replays the whole Route.
+// Upstream, is accepted and replays the whole Route, with the step that gave the
+// stored response. A 304 of that step refreshes the entry. One of another step
+// speaks of another response, also where its entity tag is the same, so it ends the
+// stale window. A full response replaces the entry whichever step gives it, and the
+// entry then names that step.
 func TestCompositionJob(t *testing.T) {
-	h := newHarness(t)
-	k := testKey(1)
-	h.seed(k)
-	h.reply304(http.Header{"Etag": {`"v1"`}})
-	j := h.job(k, entry(staleHeader()))
-	j.Upstream = ""
-	h.run()
-	if !h.rv.Enqueue(j) {
-		t.Fatal("Enqueue refused a composition job")
-	}
-	if o := h.next(); o != OutcomeRefreshed {
-		t.Fatalf("outcome %v, want refreshed", o)
-	}
-	if calls := h.rp.replays(); len(calls) != 1 || calls[0].route != testRoute || calls[0].upstream != "" {
-		t.Errorf("replays %+v, want one of Route %s without an Upstream", calls, testRoute)
+	for _, tt := range []struct {
+		name string
+		// gave is the step that the entry names, and answers the one that runs now.
+		gave, answers string
+		status        int
+		want          Outcome
+		entry         string
+	}{
+		{"a 304 of the step that gave the entry", "last", "last", http.StatusNotModified, OutcomeRefreshed, "refreshed max-age=60"},
+		{"a 304 of another step", "last", "first", http.StatusNotModified, OutcomeEnded, ""},
+		{"a 304 for an entry without a step", "", "last", http.StatusNotModified, OutcomeEnded, ""},
+		{"a full response of the same step", "last", "last", http.StatusOK, OutcomeReplaced, "replaced 200 payload"},
+		{"a full response of another step", "last", "first", http.StatusOK, OutcomeReplaced, "replaced 200 payload"},
+		{"a merged response", "last", "", http.StatusOK, OutcomeReplaced, "replaced 200 payload"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			k := testKey(1)
+			h.seed(k)
+			h.rp.answers = tt.answers
+			h.rp.setReply(func(context.Context, *http.Request) (*http.Response, error) {
+				r, _ := respond(tt.status, http.Header{"Etag": {`"v1"`}, "Cache-Control": {"max-age=60"}})
+				return r, nil
+			})
+			e := entry(staleHeader())
+			j := h.job(k, e)
+			j.Upstream, j.Step = "", tt.gave
+			h.run()
+			if !h.rv.Enqueue(j) {
+				t.Fatal("Enqueue refused a composition job")
+			}
+			if o := h.next(); o != tt.want {
+				t.Fatalf("outcome %v, want %v", o, tt.want)
+			}
+			if calls := h.rp.replays(); len(calls) != 1 || calls[0].route != testRoute || calls[0].upstream != "" || calls[0].step != tt.gave {
+				t.Errorf("replays %+v, want one of Route %s with the step %q and no Upstream", calls, testRoute, tt.gave)
+			}
+			if r := e.lastReplace(); tt.want == OutcomeReplaced && r.Step != tt.answers {
+				t.Errorf("the replacement names the step %q, want %q", r.Step, tt.answers)
+			}
+			wantEntry(h, k, tt.entry)
+		})
 	}
 }
 
