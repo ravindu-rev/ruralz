@@ -477,10 +477,11 @@ func (x *Request) SetFinal(f filter.Final, d time.Duration) {
 // received returns the client request as it arrived (filter.Received):
 // the Host it named, its raw query before any Policy rewrote it, its
 // declared body length, whether the Node made it for a Filter, whether the
-// protocol of its Route keeps it out of the Response Cache, whether it carried
-// Authorization, whether a Policy of its Route reads the body of the client
-// response (BodyNeeds.ResponseGate and DocumentGate), and whether it is the
-// handshake of a session, with credentials or without (SetUpgrade).
+// protocol of its Route keeps it out of the Response Cache, whether it runs a
+// mutation of its Route, whether it carried Authorization, whether a Policy of its
+// Route reads the body of the client response (BodyNeeds.ResponseGate and
+// DocumentGate), and whether it is the handshake of a session, with credentials or
+// without (SetUpgrade).
 func (x *Request) received() filter.Received {
 	r := x.hreq
 	if r == nil {
@@ -488,6 +489,7 @@ func (x *Request) received() filter.Received {
 	}
 	out := filter.Received{
 		Authority: r.Host, ContentLength: r.ContentLength, Internal: x.made, Uncached: x.uncached, Authorized: x.authorized,
+		Mutates: x.route != nil && x.route.Mutates,
 		Whole:   x.route != nil && (x.route.Body.ResponseGate || x.route.Body.DocumentGate),
 		Upgrade: x.upgrade, Credentials: x.credentials,
 	}

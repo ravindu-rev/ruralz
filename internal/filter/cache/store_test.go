@@ -530,6 +530,51 @@ func TestInvalidation(t *testing.T) {
 	}
 }
 
+// TestMutatingRequests checks the requests of a Route that runs a GraphQL mutation for
+// each of them (filter.Received.Mutates): to the cache they are POSTs, whatever their
+// method is. None is answered from the store, which here has the answer of a query that
+// the Route ran before, and none by the 504 of only-if-cached. None is stored or has a
+// result. A success bumps the generation key of the URI, and a failure does not.
+func TestMutatingRequests(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			h := newHarness(t)
+			h.prime(nil, header("max-age=60, stale-while-revalidate=300, stale-if-error=300", t0), "old")
+			before := h.count()
+			run := func(status int, hdr http.Header) {
+				t.Helper()
+				x := h.request(method, "page=2", hdr)
+				x.ReceivedV.Mutates = true
+				x.FinalV = filter.Final{Status: status, LegStatus: status}
+				o := h.do(x, leg{status: status, header: header("max-age=60", t0), body: "changed"})
+				h.f.Invalidate(t.Context(), x)
+				if !o.forwarded || o.cached || o.status != status || string(o.body) != "changed" {
+					t.Errorf("forwarded %v, from the cache %v: %d %q; want the answer of the mutation", o.forwarded, o.cached, o.status, o.body)
+				}
+				if x.CacheResult != "" || len(cacheStatus(o.header)) != 0 || x.TeeLimit != 0 || h.count() != before {
+					t.Errorf("result %q, Cache-Status %q, %d bytes copied for a store; want nothing of the cache", x.CacheResult, cacheStatus(o.header), x.TeeLimit)
+				}
+			}
+			run(http.StatusBadGateway, nil)
+			if n := len(h.queue.recorded()); n != 1 {
+				t.Fatalf("%d writes after a failure, want none beyond the store", n)
+			}
+			if o := h.do(h.get(nil), leg{}); string(o.body) != "old" {
+				t.Errorf("after a failure the cache has %q, want its entry", o.body)
+			}
+			before = h.count()
+			run(http.StatusOK, http.Header{"Cache-Control": {"only-if-cached"}})
+			ws := h.queue.recorded()
+			if len(ws) != 2 || ws[1].class != statestore.ClassInvalidate || ws[1].w.Invalidate != ws[0].w.Cache.Key.URI {
+				t.Fatalf("%d writes after a success, want an invalidation beyond the store", len(ws))
+			}
+			if o := h.do(h.get(nil), leg{status: http.StatusNotFound}); !o.forwarded {
+				t.Error("after a success the cache still has its entry")
+			}
+		})
+	}
+}
+
 // TestInvalidationDropsHotToken checks that the invalidating Node forgets
 // the URI's held token at once, so its own next lookup reads the new one.
 func TestInvalidationDropsHotToken(t *testing.T) {

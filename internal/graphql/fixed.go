@@ -60,6 +60,10 @@ func ParseFixed(document string) (*Fixed, error) {
 // own.
 func (f *Fixed) Operation() *Operation { return f.operation }
 
+// Mutates reports whether the operation is a mutation, which changes something for
+// each request that runs it, whatever the method of that.
+func (f *Fixed) Mutates() bool { return f.operation.Definition.Type == syntax.Mutation }
+
 // Declares reports whether the operation declares the variable name.
 func (f *Fixed) Declares(name string) bool {
 	for i := range f.operation.Definition.Variables {

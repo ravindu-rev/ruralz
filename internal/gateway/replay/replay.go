@@ -161,6 +161,9 @@ func (c *call) send(ctx context.Context, route, upstreamName, step string, req *
 	if rt == nil {
 		return nil, fmt.Errorf("replay: route %q: %w", route, filter.ErrNotAvailable)
 	}
+	if rt.Mutates {
+		return nil, fmt.Errorf("replay: route %q now runs a mutation: %w", route, filter.ErrNotAvailable)
+	}
 	composed := snapshot.Composes(rt.Forward)
 	own, whole := rt.Forward.(snapshot.LegForwarder)
 	switch {

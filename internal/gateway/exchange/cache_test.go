@@ -179,6 +179,23 @@ func TestReceivedCredentials(t *testing.T) {
 	}
 }
 
+func TestReceivedMutates(t *testing.T) {
+	// Received tells the requests of a Route that runs a mutation for each of them, on
+	// their legs too, and those of no other Route.
+	f := newFixture(t)
+	changing, plain := testRoute("changing", snapshot.BodyNeeds{}), testRoute("plain", snapshot.BodyNeeds{})
+	changing.Mutates = true
+	for _, rt := range []*snapshot.Route{changing, plain} {
+		x := f.routed(serverRequest(http.MethodGet, "/", "", nil), rt)
+		l := x.Leg("orders", "")
+		if got, onLeg := x.Exchange().Received().Mutates, l.Exchange().Received().Mutates; got != rt.Mutates || onLeg != rt.Mutates {
+			t.Errorf("Route %s: Received().Mutates = %t, on a leg %t, want %t", rt.Name, got, onLeg, rt.Mutates)
+		}
+		l.Release()
+		f.pool.Put(x)
+	}
+}
+
 // asked is a Decoder that has some requests kept out of the Response Cache.
 type asked struct {
 	snapshot.Decoder

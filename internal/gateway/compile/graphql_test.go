@@ -112,7 +112,7 @@ func operationDoc(name, expression, extra string) string {
 // gated, and held to strict JSON, for a variable or a Policy that reads it, and for
 // no other reason: the validation.graphql Policies have checked the operation when
 // the Bundle was validated. The Route has the mirrors that it names, for the one
-// request that the operation becomes.
+// request that the operation becomes, and says so where that changes something.
 func TestServingFixedOperation(t *testing.T) {
 	h := servingHarness(t)
 	s := h.mustCompile(h.validate(
@@ -120,13 +120,15 @@ func TestServingFixedOperation(t *testing.T) {
 		operationDoc("path", `request.path`, "  mirrors:\n    - upstream: stock\n"+attach("own")),
 		operationDoc("body", `request.body.id`, ""),
 		operationDoc("rule", `request.path`, attach("rule")),
+		strings.Replace(operationDoc("change", `request.path`, ""), "'query($id: ID)", "'mutation($id: ID)", 1),
 		policyDoc("limits", "validation.graphql", `{"maxDepth":3}`, ""), policyDoc("own", "validation.graphql", `{"maxDepth":4}`, "  slot: own\n"),
 		policyDoc("rule", "authz.cel", `{"rule":"request.body != null"}`, ""),
 	), nil).Snapshot
 	for name, want := range map[string]snapshot.BodyNeeds{
-		"path": {},
-		"body": {RequestGate: true, StrictJSON: true},
-		"rule": {RequestGate: true, StrictJSON: true},
+		"path":   {},
+		"body":   {RequestGate: true, StrictJSON: true},
+		"rule":   {RequestGate: true, StrictJSON: true},
+		"change": {},
 	} {
 		rt := routeOf(t, s, name)
 		if _, ok := rt.Forward.(*composition.Composition); !ok || rt.Decoder != nil || rt.Upgrade != nil || rt.Calls != nil {
@@ -137,6 +139,9 @@ func TestServingFixedOperation(t *testing.T) {
 		}
 		if rt.Protocol != v1alpha1.UpstreamProtocolGraphQL {
 			t.Errorf("Route %s: protocol %s, want graphql", name, rt.Protocol)
+		}
+		if want := name == "change"; rt.Mutates != want {
+			t.Errorf("Route %s: Mutates = %t, want %t", name, rt.Mutates, want)
 		}
 	}
 	if got, want := mirrorsOfRoute(routeOf(t, s, "path")), []string{"stock 100 1000"}; !slices.Equal(got, want) {

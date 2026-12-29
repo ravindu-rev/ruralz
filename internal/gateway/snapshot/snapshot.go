@@ -330,6 +330,11 @@ type Route struct {
 	// nil on a redirect Route, on one an ai.mcp Policy answers and on one
 	// whose every request Upgrade or Calls serves.
 	Forward Forwarder
+	// Mutates says that Forward runs a GraphQL mutation of the Bundle for every
+	// request, so that a GET changes something as a POST does
+	// (docs/architecture/07-multi-protocol.md "Fixed operations"). The Response Cache
+	// answers none of them, and the Node repeats none by itself.
+	Mutates bool
 	// Redirect answers a redirect Route's requests after onRequestHeaders
 	// (docs/architecture/09-traffic-management-and-resilience.md
 	// "Redirects"); nil on a Route that forwards.

@@ -422,6 +422,25 @@ func TestReplayStep(t *testing.T) {
 	}
 }
 
+// TestReplayRunsNoMutation checks the replay for an entry that is older than the mutation
+// which its Route runs now: a worker may have waited with it while the Route changed. The
+// Node changes nothing that no client asks for.
+func TestReplayRunsNoMutation(t *testing.T) {
+	f := newFixture(t, 4)
+	c := &composer{}
+	route := plainRoute(0)
+	route.Forward, route.Mutates = c, true
+	snap := f.publish(handlertest.Spec{Routes: []handlertest.Route{route}})
+	resp, _, err := f.p.Replay(t.Context(), "orders", "", "", saved(t, "http://api.example/v1", http.Header{}))
+	closeResponse(resp)
+	if !errors.Is(err, filter.ErrNotAvailable) || len(c.got) != 0 {
+		t.Errorf("Replay = %v with %d runs, want ErrNotAvailable and none", err, len(c.got))
+	}
+	if f.units.InUse() != 0 || pins(snap) != 0 {
+		t.Errorf("units %d, pins %d in the end, want none", f.units.InUse(), pins(snap))
+	}
+}
+
 // TestReplayRechecksComposed checks a saved request on a Route that composes its
 // answer and whose protocol decodes requests, as a supergraph's does: the Decoder
 // holds the request to its rules, and what it makes of the request reaches the

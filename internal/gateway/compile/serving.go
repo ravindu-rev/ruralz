@@ -34,8 +34,9 @@ type serving struct {
 	transcoder snapshot.Transcoder
 	upgrade    snapshot.Server
 	calls      snapshot.Server
-	// gate is set when a composition gates the client request body.
-	gate bool
+	// gate is set when a composition gates the client request body, and mutates when
+	// every request runs a mutation of the Bundle.
+	gate, mutates bool
 }
 
 // gatesRequest reports whether what the Route serves with needs the client

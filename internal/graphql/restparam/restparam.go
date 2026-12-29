@@ -85,7 +85,7 @@ func Of(o *v1alpha1.GraphQLOperation, policies []*hub.Resource, references func(
 		return nil, fmt.Errorf("restparam: %w", err)
 	}
 	operation := f.Operation().Definition
-	r := &Request{Mutation: operation.Type == syntax.Mutation}
+	r := &Request{Mutation: f.Mutates()}
 	texts, body := map[expr.Part]parameters{}, member{}
 	reads := false
 	for _, name := range slices.Sorted(maps.Keys(o.Variables)) {

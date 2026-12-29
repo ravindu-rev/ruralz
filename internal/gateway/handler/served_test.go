@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -97,7 +98,8 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 	if err != nil {
 		t.Fatal(err)
 	}
-	table, err := builtintest.New(builtin.Options{Clock: n.clk, Rand: lowDraws{}, CEL: tools.cel})
+	// The Response Cache tells its generations apart by what it draws.
+	table, err := builtintest.New(builtin.Options{Clock: n.clk, Rand: rand.NewPCG(1, 2), CEL: tools.cel})
 	if err != nil {
 		t.Fatal(err)
 	}

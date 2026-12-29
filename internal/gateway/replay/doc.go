@@ -15,7 +15,8 @@
 // name in the pinned snapshot: a Route the snapshot no longer holds as the
 // entry knew it (one that composes its answer for an entry without an Upstream,
 // one with upstreams otherwise, a path template that does not match the
-// path of the client), an Upstream it no longer holds, a full
+// path of the client, a fixed GraphQL operation that is a mutation now), an
+// Upstream it no longer holds, a full
 // in-flight ceiling, no published snapshot, or a snapshot the ending
 // protocol already ended is filter.ErrNotAvailable.
 //

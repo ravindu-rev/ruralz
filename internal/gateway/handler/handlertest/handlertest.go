@@ -57,6 +57,8 @@ type Route struct {
 	Listeners []string
 	// Forward answers the requests that reach the Upstream layer.
 	Forward snapshot.Forwarder
+	// Mutates says that Forward runs a mutation for every request.
+	Mutates bool
 	// Redirect answers a redirect Route's requests after onRequestHeaders;
 	// nil for a Route that forwards.
 	Redirect snapshot.Redirector
@@ -193,7 +195,7 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 		rt := &snapshot.Route{
 			Index: int32(i), Name: r.Name, View: &expr.Route{Name: r.Name}, Listeners: r.Listeners,
 			Protocol: r.Protocol, Timeout: r.Timeout, StreamTimeout: r.StreamTimeout,
-			Forward: r.Forward, Decoder: r.Decoder, Transcoder: r.Transcoder, Upgrade: r.Upgrade, Calls: r.Calls, Redirect: r.Redirect,
+			Forward: r.Forward, Mutates: r.Mutates, Decoder: r.Decoder, Transcoder: r.Transcoder, Upgrade: r.Upgrade, Calls: r.Calls, Redirect: r.Redirect,
 			Mirrors: r.Mirrors, Internal: r.Internal, Body: r.Body, Metrics: r.Metrics, Captures: captures,
 		}
 		if rt.Protocol == "" {

@@ -127,6 +127,11 @@ type Received struct {
 	// Response Cache, for its lookups as for its stores. It is set on a Route with
 	// a cache Policy only.
 	Uncached bool
+	// Mutates marks a request that changes something whatever its method says, since
+	// its Route answers each one with a GraphQL mutation of its Bundle
+	// (docs/architecture/07-multi-protocol.md "Fixed operations"). To the Response
+	// Cache it is a POST.
+	Mutates bool
 	// Authorized reports that the request carried Authorization, whatever a
 	// Policy has made of the field since. A shared cache may keep the answer
 	// to such a request only under public, s-maxage or must-revalidate (RFC
@@ -874,7 +879,8 @@ type Finisher interface {
 
 // Invalidator is implemented by Filters that act after every request on
 // their Route, whatever spec.when decided: the Response Cache bumps the
-// URI's generation after a 2xx or 3xx to an unsafe method
+// URI's generation after a 2xx or 3xx to an unsafe method, or to a request that
+// ran a mutation (Received.Mutates)
 // (docs/architecture/09-traffic-management-and-resilience.md "Response
 // caching", Invalidation row), which applies even when the client left
 // before commit. The executor calls Invalidate for every client-scope

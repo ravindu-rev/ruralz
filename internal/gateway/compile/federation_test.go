@@ -133,6 +133,36 @@ func TestServingFederation(t *testing.T) {
 	}
 }
 
+// TestMutatingFederation: of the Routes with a supergraph the one whose fixed operation is
+// a mutation says that each of its requests changes something. One on which clients send
+// their own operations does not, since only some of these do.
+func TestMutatingFederation(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "graphql", "supergraph", "testdata", "v2-three.graphql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdl := string(b)
+	library := func(name, document string) string {
+		more := ""
+		if document != "" {
+			more = "    operation:\n      document: '" + document + "'\n"
+		}
+		return doc("Route", name, "  match:\n    path:\n      prefix: /"+name+"\n  graphql:\n"+
+			"    supergraph:\n      file: library.graphql\n      digest: \""+pinnedDigest(sdl)+"\"\n"+
+			"    subgraphs: [{name: books, upstream: books}, {name: loans, upstream: loans}, {name: people, upstream: people}]\n"+more)
+	}
+	h := federationHarness(t)
+	s := h.mustCompile(runPinning(t, h.tc.pipe, map[string]string{"library.graphql": sdl},
+		gateway(""), graphQLDoc("books"), graphQLDoc("loans"), graphQLDoc("people"),
+		library("change", `mutation { lend(isbn: "2", to: "p1") { id } }`), library("read", "{ version }"), library("graph", ""),
+	), nil).Snapshot
+	for name, want := range map[string]bool{"change": true, "read": false, "graph": false} {
+		if got := routeOf(t, s, name).Mutates; got != want {
+			t.Errorf("Route %s: Mutates = %t, want %t", name, got, want)
+		}
+	}
+}
+
 // TestInternalRequestsOfFixedOperations: a Route with a fixed operation, on an Upstream
 // or on a supergraph, answers the internal requests of a Filter, and one on which clients
 // send their own does not. The Filter learns what the requests of the former hold for the

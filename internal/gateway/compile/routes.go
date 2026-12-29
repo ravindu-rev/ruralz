@@ -198,6 +198,7 @@ func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, err
 				}
 			}
 			out.Forward, out.Decoder, out.Transcoder, out.Upgrade, out.Calls = sv.forward, sv.decoder, sv.transcoder, sv.upgrade, sv.calls
+			out.Mutates = sv.mutates
 			gate = sv.gatesRequest()
 			if len(rt.Spec.Upstreams) > 0 {
 				out.Mirrors = b.mirrorsOf(rt, inFlight)

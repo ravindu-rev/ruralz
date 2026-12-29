@@ -157,7 +157,7 @@ func (b *build) fixedServing(rt *v1alpha1.Route, res *hub.Resource, c graphql.Fi
 	if err != nil {
 		return serving{}, &refusal{res: res, path: at("variables"), err: err}
 	}
-	return serving{forward: f, gate: gate}, nil
+	return serving{forward: f, gate: gate, mutates: op.Mutates()}, nil
 }
 
 // operation is what the requests of one Route hold for its fixed operation. The Filters

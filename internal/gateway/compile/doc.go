@@ -142,7 +142,9 @@
 // Decoder, so its body needs are those of an http Route, and a variable that reads
 // request.body gates the body. Its validation.graphql Policies have held the operation
 // to their limits when the Bundle was validated, so they gate nothing. On a supergraph
-// they also bound what it costs with the values of a request.
+// they also bound what it costs with the values of a request. Where the operation is a
+// mutation, the Route says that each of its requests changes something
+// (snapshot.Route.Mutates), for the Response Cache and its background revalidations.
 //
 // # Invalidating Routes
 //

@@ -59,8 +59,10 @@ const (
 	// persistedBytes how much of them the Node keeps.
 	maxPersisted   = 64 << 10
 	persistedBytes = 32 << 20
-	// routeField is the field that names the Route of an answer.
-	routeField = "X-Route"
+	// routeField is the field that names the Route of an answer, and changeField that of a
+	// request that runs a mutation.
+	routeField  = "X-Route"
+	changeField = "X-Change"
 	// nobodyAddress is the Endpoint of an Upstream that nobody answers for.
 	nobodyAddress = "127.0.0.1:1"
 )
@@ -261,6 +263,8 @@ func toUpstream(upstream string) string { return "  upstreams: [{name: " + upstr
 //     /cached/graphql the Response Cache;
 //   - /products/, /partial/, /failed/, /refused/ and /text/ run a fixed operation
 //     each;
+//   - /orders/ is that of two Routes with the Response Cache, one with a fixed query and,
+//     for the requests with changeField, one with a fixed mutation;
 //   - /mirrored/graphql and /mirrored-product/, with a fixed operation, have a mirror.
 func (n *operationNode) bundle() []byte {
 	var b graphQLBundle
@@ -302,19 +306,25 @@ func (n *operationNode) bundle() []byte {
 	b.route("strict", "path: {exact: /strict/graphql}", toUpstream("graphql-h1"), "strict")
 	b.route("trusted", "path: {exact: /trusted/graphql}", toUpstream("graphql-h1"), "documents")
 	b.route("cached", "path: {exact: /cached/graphql}", toUpstream("graphql-h1"), "keep")
-	fixed := func(path, name, more string) {
-		b.route("fixed-"+path, `path: {template: "/`+path+`/{id}"}`, toUpstream("graphql-h1")+more+fmt.Sprintf(`  graphql:
+	runs := func(operation string) string {
+		return fmt.Sprintf(`  graphql:
     operation:
-      document: 'query %s($id: ID!) { product(id: $id) { id name } }'
+      document: '%s($id: ID!) { product(id: $id) { id name } }'
       variables: {id: request.pathParams.id}
       target: product
-`, name))
+`, operation)
+	}
+	fixed := func(path, name, more string) {
+		b.route("fixed-"+path, `path: {template: "/`+path+`/{id}"}`, toUpstream("graphql-h1")+more+runs("query "+name))
 	}
 	for path, name := range map[string]string{"products": "Get", "partial": partialOperation, "failed": failedOperation, "refused": refusedOperation, "text": textOperation} {
 		fixed(path, name, "")
 	}
 	b.route("mirrored", "path: {exact: /mirrored/graphql}", toUpstream("graphql-h1")+mirroredTo("graphql-h2"), "tenant")
 	fixed("mirrored-product", "Get", mirroredTo("graphql-h2"))
+	const orders = `path: {template: "/orders/{id}"}`
+	b.route("orders", orders, toUpstream("graphql-h1")+runs("query Get"), "keep")
+	b.route("changed-orders", orders+", headers: [{name: "+changeField+", present: true}]", toUpstream("graphql-h1")+runs("mutation Change"), "keep")
 	return []byte(b.text.String())
 }
 
@@ -417,6 +427,7 @@ func TestOperations(t *testing.T) {
 		{"a body whose beginning does not come", graphQLSelect, caseSlowOperation},
 		{"fixed operations", graphQLFixed, caseFixedOperation},
 		{"the Response Cache", graphQLDoc, caseCachedOperation},
+		{"fixed mutations beside the Response Cache", graphQLFixed, caseCachedMutation},
 		{"mirrors of operations", routesDoc + "#mirroring", caseMirroredOperations},
 		{"documents that clients leave on the Node", graphQLRules, casePersisted},
 		{"clients that leave them at once", graphQLRules, casePersistedAtOnce},
@@ -758,6 +769,45 @@ func caseCachedOperation(t *testing.T, n *operationNode) {
 		wantResult(t, n.ask(t, h1, target, operationBody(document, persistedBy(hashOf(document))), [2]string{caseHeader, id}), want)
 		n.origin.only(t, id)
 	}
+}
+
+// caseCachedMutation checks a Route whose fixed operation is a mutation, beside one with a
+// query at the same address: each request on the former runs the mutation, a GET and one
+// that asks for a stored answer alone too, and a success ends the answer that the latter
+// has in the Response Cache.
+func caseCachedMutation(t *testing.T, n *operationNode) {
+	eachProto(t, protos(), func(t *testing.T, p proto) {
+		target := "/orders/" + p.String()
+		// cached reports whether the query is answered from the cache.
+		cached := func() bool {
+			r := n.do(t, p, request{Target: target})
+			if r.Status != http.StatusOK || r.Header.Get("Cache-Status") == "" {
+				t.Fatalf("the query has the response %v with the fields %v, want one by the cache Policy", r, r.Header)
+			}
+			return strings.Contains(r.Header.Get("Cache-Status"), "hit")
+		}
+		ctx := guard(t, exchangeGuard)
+		for !cached() {
+			if ctx.Err() != nil {
+				t.Fatal("the answer to the query is never kept")
+			}
+		}
+		for _, method := range []string{http.MethodGet, http.MethodGet, http.MethodHead} {
+			id := n.origin.newCase()
+			r := n.do(t, p, request{Method: method, Target: target, Header: withCase(id, [2]string{changeField, "1"}, [2]string{"Cache-Control", "only-if-cached"})})
+			if r.Status != http.StatusOK || r.Header["Cache-Status"] != nil {
+				t.Errorf("a %s that runs the mutation has the response %v with Cache-Status %q, want 200 and none", method, r, r.Header["Cache-Status"])
+			}
+			if s := n.origin.only(t, id); !strings.HasPrefix(string(s.Body), `{"query":"mutation Change(`) {
+				t.Errorf("the service got %s, want the mutation", s.Body)
+			}
+		}
+		for cached() {
+			if ctx.Err() != nil {
+				t.Fatal("a mutation that succeeded has left the answer to the query in the cache")
+			}
+		}
+	})
 }
 
 // casePersisted checks the documents that clients leave on the Node: the Node asks

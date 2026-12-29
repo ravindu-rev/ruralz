@@ -13,7 +13,8 @@
 // # Keys
 //
 // A GET or HEAD is looked up in onRequestHeaders, after auth, authz and
-// admission. [URIDigest] gives U from the request as it arrived, its
+// admission, unless it runs a mutation of its Route (filter.Received.Mutates): like
+// a POST, that one goes on and only invalidates. [URIDigest] gives U from the request as it arrived, its
 // query's escapes normalized; [PartitionDigest] gives P from the Route
 // name and the partition value: config.key's result, else the principal
 // of an authenticated request, else "". Requests the Node makes for a
@@ -101,9 +102,10 @@
 // # Invalidation
 //
 // Invalidate bumps the URI's generation key to a fresh token after a 2xx
-// or 3xx leg response to an unsafe method, whatever spec.when decided, so
-// no entry written under an earlier token hits again; hot-entry layers of
-// other Nodes may serve the old generation for up to HotHold.
+// or 3xx leg response to an unsafe method, or to a request that ran a mutation,
+// whatever spec.when decided, so no entry written under an earlier token hits
+// again; hot-entry layers of other Nodes may serve the old generation for up to
+// HotHold.
 //
 // # Telemetry
 //

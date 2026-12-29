@@ -64,11 +64,11 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 
 // request decides a GET or HEAD in onRequestHeaders: bypass, serve a
 // stored response, revalidate it on the request path, or forward a miss,
-// alone or within a coalesced flight. Every other method continues: the
-// Policy only invalidates for it.
+// alone or within a coalesced flight. Every other method continues, and so does a
+// request that runs a mutation: the Policy only invalidates for it.
 func (f *Filter) request(ctx context.Context, x filter.Exchange) filter.Result {
-	method := x.Method()
-	if method != http.MethodGet && method != http.MethodHead {
+	method, rcv := x.Method(), x.Received()
+	if method != http.MethodGet && method != http.MethodHead || rcv.Mutates {
 		return filter.Next()
 	}
 	st := f.f.state()
@@ -79,7 +79,6 @@ func (f *Filter) request(ctx context.Context, x filter.Exchange) filter.Result {
 	if r := x.Route(); r != nil {
 		st.route = r.Name
 	}
-	rcv := x.Received()
 	st.whole = rcv.Whole
 	if rcv.ContentLength != 0 || rcv.Uncached || st.req.NoStore {
 		return f.bypass(x, st)
@@ -493,7 +492,8 @@ func (f *Filter) staleIfError(x filter.Exchange, st *state, status int, now time
 
 // Invalidate bumps the URI's generation key to a fresh token after a 2xx
 // or 3xx leg response to an unsafe method, any method other than GET,
-// HEAD, OPTIONS and TRACE (filter.Invalidator; RFC 9111 section 4.4), so
+// HEAD, OPTIONS and TRACE, or to a request that ran a mutation, whatever its
+// method (filter.Invalidator; RFC 9111 section 4.4), so
 // no entry written under an earlier token hits again. It runs whatever
 // spec.when decided, also when the client left before commit; the bump
 // goes to the invalidation class of the post-commit queue, and this
@@ -501,7 +501,9 @@ func (f *Filter) staleIfError(x filter.Exchange, st *state, status int, now time
 func (f *Filter) Invalidate(ctx context.Context, x filter.Exchange) {
 	switch x.Method() {
 	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
-		return
+		if !x.Received().Mutates {
+			return
+		}
 	}
 	if s := x.Final().LegStatus; s < http.StatusOK || s >= http.StatusBadRequest {
 		return

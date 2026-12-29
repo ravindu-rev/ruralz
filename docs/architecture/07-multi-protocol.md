@@ -649,7 +649,7 @@ cases:
 | Milestone | Planned (M3: gRPC and GraphQL) |
 | Use cases | One API over several services (federation); pass-through with limits; subscriptions; REST clients calling GraphQL |
 | Kind mapping | `Route.spec.match` on `path`, plus `match.graphql` for non-upgrade requests; `Upstream.spec.protocol: graphql` per subgraph or service; federation through `Route.spec.graphql.supergraph` and `graphql.subgraphs`; one fixed operation through `graphql.operation` |
-| Policy applicability | Header-Phase types as for HTTP; `onRequestBody` types see each normalized operation; `validation.graphql` sets the operation limits; `cache` only for a `GET` with a persisted-query hash, which any other request bypasses, and on a fixed operation as for HTTP ([Response caching](09-traffic-management-and-resilience.md#response-caching)) |
+| Policy applicability | Header-Phase types as for HTTP; `onRequestBody` types see each normalized operation; `validation.graphql` sets the operation limits; `cache` only for a `GET` with a persisted-query hash, which any other request bypasses, on a fixed query as for HTTP, and on a fixed mutation as for a `POST` ([Response caching](09-traffic-management-and-resilience.md#response-caching)) |
 | Limits | Rules below; `maxRequestBodyBytes`; a federated result and the subgraph answers it is made of, each within `maxResponseBodyBytes`; each event a reserved chunk, subscriber or not; subscriptions end at the Route `timeout` |
 
 ### Engine
@@ -938,6 +938,7 @@ A fixed operation runs and answers like one step of a composition ([Composition 
 | `errors` in the result, other than an empty list | With a value at `target`, 200 with `ruralz-partial: true`; with null or nothing there, 502 `RZ-RT-015` |
 | An Upstream's answer other than 2xx | 502 `RZ-UP-011` |
 | An Upstream's 2xx answer that is no GraphQL result in strict JSON under one JSON media type | 502 `RZ-RT-015` |
+| [Response Cache](09-traffic-management-and-resilience.md#response-caching) | The answer to a query is stored and served as that of any REST Route. A mutation changes something each time it runs, so to the cache every request of its Route is a `POST`, whatever its method is: each one runs the mutation, also with `only-if-cached`, no answer is stored, and a success ends the entries of that address. The Node never runs one on its own, such as to refresh an entry that a query of the Route left before a Hot Reload |
 
 For its clients the Route is a REST Route. So the exports of a Bundle describe it ([Bundle exports](../reference/01-cli-and-api-surface.md#bundle-exports)), and a tool of an `ai.mcp` Policy may call it ([MCP Server](06-ai-llm-gateway.md#mcp-server)). Its parameters are what the expressions of `variables` read of a request:
 

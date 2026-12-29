@@ -192,6 +192,113 @@ func TestRevalidatedInTheBackground(t *testing.T) {
 	}
 }
 
+// TestCachedMutation covers a Route whose fixed operation is a mutation
+// (docs/architecture/07-multi-protocol.md "Fixed operations"). Every request runs it,
+// whatever its method and its Cache-Control are: no answer stands in for that, neither one
+// that another Route at the address has left in the Response Cache nor one of a query that
+// the Route ran before a Hot Reload, and none is kept. A success ends what the cache has at
+// the address, and a failure does not. The last two hold for a Route without a cache
+// Policy too.
+func TestCachedMutation(t *testing.T) {
+	const run = "X-Run"
+	one := func(extra string) (query, mutation string) {
+		query = fixedRoute(byID(), "product.id", extra)
+		return query, strings.Replace(query, "query GetProduct", "mutation GetProduct", 1)
+	}
+	graph := func(extra string) (query, mutation string) {
+		return fixedLibrary(t, "{ version }", nil, "version", extra), fixedLibrary(t, `mutation { lend(isbn: "2", to: "p1") { id } }`, nil, "lend.id", extra)
+	}
+	for _, tt := range []struct {
+		name, target, path string
+		// rest returns the Route rest with a query, and with a mutation.
+		rest   func(extra string) (query, mutation string)
+		cached bool
+	}{
+		{"one Upstream", "/products/7", `template: "/products/{id}"`, one, true},
+		{"one Upstream, without a Policy", "/products/7", `template: "/products/{id}"`, one, false},
+		{"a supergraph", "/rest", "exact: /rest", graph, true},
+		{"a supergraph, without a Policy", "/rest", "exact: /rest", graph, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Each answer has its number, at the target of whatever operation.
+			answer, down := numbered(func(i int) string {
+				return strings.ReplaceAll(`{"data":{"product":{"id":"N"},"version":"N","lend":{"id":"N"}}}`, "N", strconv.Itoa(i))
+			}), false
+			n := newServed(t, nil, func(s sent) reply {
+				if down {
+					return reply{status: http.StatusServiceUnavailable}
+				}
+				r := answer(s)
+				r.header.Set("Cache-Control", "max-age=86400")
+				return r
+			})
+			extra := ""
+			if tt.cached {
+				extra = attached("keep")
+			}
+			query, mutation := tt.rest(extra)
+			// The Route rest gets the requests with X-Run, and the Route pages all others.
+			serve := func(rest string) {
+				t.Helper()
+				n.apply(map[string]string{graphFile: supergraph(t, version2)},
+					edge(""), policy("keep", v1alpha1.PolicyTypeCache, `{}`, ""),
+					graphUpstream("shop", ""), graphUpstream("books", ""), graphUpstream("loans", ""), graphUpstream("people", ""),
+					resource("Upstream", "web", "  protocol: http\n  endpoints:\n    - address: \"web.example:80\"\n"),
+					resource("Route", "pages", "  match:\n    path:\n      "+tt.path+"\n  upstreams:\n    - name: web\n"+attached("keep")),
+					strings.Replace(rest, "  match:\n", "  match:\n    headers: [{name: "+run+", present: true}]\n", 1))
+			}
+			// runs checks that a request on the Route rest runs the mutation once.
+			runs := func(method string, status int, fields ...string) {
+				t.Helper()
+				res := n.do(n.request(method, tt.target, "", append(fields, run, "1")...))
+				sent := n.ups.take()
+				if len(sent) != 1 || !strings.Contains(sent[0].body, `{"query":"mutation`) || res.Code != status {
+					t.Fatalf("%s: answered %d %s after %+v; want %d for one mutation", method, res.Code, res.Body, sent, status)
+				}
+				if rec := n.last(); rec.Route != "rest" || rec.Cache != "" || res.Header()["Cache-Status"] != nil {
+					t.Errorf("%s: the Route %s has the cache result %q and Cache-Status %q, want none on the Route rest", method, rec.Route, rec.Cache, res.Header()["Cache-Status"])
+				}
+			}
+			// kept reports whether the cache has an answer for a client with these header
+			// fields, past the time for which the Node keeps what it has just read of it.
+			kept := func(fields ...string) bool {
+				n.clk.Advance(2 * time.Second)
+				res := n.do(n.request(http.MethodGet, tt.target, "", append(fields, "Cache-Control", "only-if-cached")...))
+				return res.Code == http.StatusOK
+			}
+
+			serve(mutation)
+			for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodOptions} {
+				if res := n.get(tt.target); res.Code != http.StatusOK || len(n.ups.take()) != 1 {
+					t.Fatalf("the Route pages answered %d %s, want an answer that its Upstream gave", res.Code, res.Body)
+				}
+				waitUntil(t, "the store", func() bool { return kept() })
+				down = true
+				runs(method, http.StatusBadGateway)
+				down = false
+				if !kept() {
+					t.Fatalf("%s: a mutation that failed has ended the entry of the address", method)
+				}
+				runs(method, http.StatusOK, "Cache-Control", "only-if-cached")
+				waitUntil(t, "the end of the entry after a "+method, func() bool { return !kept() })
+			}
+			if !tt.cached {
+				return
+			}
+
+			serve(query)
+			if res := n.do(n.request(http.MethodGet, tt.target, "", run, "1")); res.Code != http.StatusOK || len(n.ups.take()) != 1 {
+				t.Fatalf("the query answered %d %s, want an answer of its Upstream", res.Code, res.Body)
+			}
+			waitUntil(t, "the store", func() bool { return kept(run, "1") })
+			serve(mutation)
+			runs(http.MethodGet, http.StatusOK)
+			serve(query)
+			waitUntil(t, "the end of the answer to the query", func() bool { return !kept(run, "1") })
+		})
+	}
+}
+
 // inQuery returns the target of a GET on /graphql with the parameters given as name
 // and value.
 func inQuery(pairs ...string) string {
