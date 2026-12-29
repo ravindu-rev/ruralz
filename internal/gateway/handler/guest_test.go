@@ -121,6 +121,15 @@ func (g *guest) tells(messages ...string) {
 	}
 }
 
+// hands sends a message in two fragments. The Node reads the second one only once it has the
+// message in hand, and a session that is told to go away waits for what is in hand.
+func (g *guest) hands(message string) {
+	g.n.t.Helper()
+	g.Send(wspeer.Text, message[:1])
+	g.Send(wspeer.Fin|wspeer.Continuation, message[1:])
+	g.told++
+}
+
 // hears checks the next messages of the Node.
 func (g *guest) hears(messages ...string) {
 	g.n.t.Helper()

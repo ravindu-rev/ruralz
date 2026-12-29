@@ -19,7 +19,7 @@ import (
 )
 
 // taker is who a subscription is for: the response to a request, or an operation of a
-// session. One goroutine calls it, over at the last, whatever became of the
+// session. One goroutine calls it, refused or over at the last, whatever became of the
 // subscription.
 type taker interface {
 	holder
@@ -35,6 +35,8 @@ type taker interface {
 	// answered gives the client the answer u of a service that has opened no
 	// subscription, and sees to the end of u.
 	answered(ctx context.Context, u *snapshot.UpstreamResponse) error
+	// refused says why no leg of the subscription begins.
+	refused(ctx context.Context, err error)
 	// over says how the subscription ended, nil for one that is complete, as soon as that
 	// is known: the service may have a goodbye to take still.
 	over(ctx context.Context, err error)
@@ -103,7 +105,7 @@ func (p *PassThrough) subscribe(ctx context.Context, o *snapshot.Outbound, t tak
 		text, err = o.X.Message().Body(ctx)
 	}
 	if err != nil {
-		t.over(ctx, err)
+		t.refused(ctx, err)
 		return
 	}
 	var f *feed
@@ -135,7 +137,7 @@ func (p *PassThrough) subscribe(ctx context.Context, o *snapshot.Outbound, t tak
 func (f *Federated) subscribe(ctx context.Context, o *snapshot.Outbound, t taker) {
 	graph, call, err := f.ready(ctx, o)
 	if err != nil {
-		t.over(ctx, err)
+		t.refused(ctx, err)
 		return
 	}
 	// The plan has the values of the variables, for the requests of each event.
@@ -151,7 +153,7 @@ func (f *Federated) subscribe(ctx context.Context, o *snapshot.Outbound, t taker
 func (s *Supergraph) subscribe(ctx context.Context, o *snapshot.Outbound, call *planner.Call, t taker) {
 	defer rethrow()
 	if err := bodiless(ctx, o); err != nil {
-		t.over(ctx, err)
+		t.refused(ctx, err)
 		return
 	}
 	of := &run{o: o, fetches: make([]fetch, call.Requests), hold: t}

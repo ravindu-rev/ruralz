@@ -523,8 +523,8 @@ type AIRouteShape struct {
 	SemanticCache bool
 }
 
-// No-op handles of the AI metrics, for what a resource never records; those
-// of emit's callers in tests too.
+// No-op handles of the AI metrics, and of those of GraphQL sessions, for what a
+// resource never records; those of emit's callers in tests too.
 type (
 	noopAICounter   struct{}
 	noopAIGauge     struct{}

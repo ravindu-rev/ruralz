@@ -627,9 +627,10 @@ func caseGuestOverCap(_ *testing.T, open func() *life) {
 // TestSubscriptionTimeout checks that the Route timeout bounds a session of operations and
 // the subscriptions on it, and an event stream, and what the Node measures of each, which
 // no other request of its Node gets in the way of: one request with a protocol of its own,
-// which lasted that long (docs/architecture/10-observability.md "Metric catalog"). A query
-// on a session has the time of a request, and the session outlasts it. The timers run on
-// the Node clock, which the test moves.
+// which lasted that long, and the subscriptions of the sessions, which their end cancels
+// (docs/architecture/10-observability.md "Metric catalog"). A query on a session has the time
+// of a request, fails past it, and the session outlasts it. The timers run on the Node clock,
+// which the test moves.
 func TestSubscriptionTimeout(t *testing.T) {
 	t.Parallel()
 	needsTestClock(t)
@@ -639,8 +640,11 @@ func TestSubscriptionTimeout(t *testing.T) {
 	var live []*life
 	ended := map[string]float64{}
 	routes := map[string]map[string]float64{}
+	// begun has the subscriptions that the sessions on each Route have.
+	begun := map[string]float64{}
 	for _, s := range n.scenes() {
-		live = append(live, s.live(t, "brief/"+s.way.String()))
+		l := s.live(t, "brief/"+s.way.String())
+		live = append(live, l)
 		protocol, class := "graphql", "1xx"
 		if s.speaks == "" {
 			protocol, class = "sse", "2xx"
@@ -651,6 +655,12 @@ func TestSubscriptionTimeout(t *testing.T) {
 			routes[route] = map[string]float64{}
 		}
 		routes[route][class]++
+		if l.g != nil {
+			begun[route]++
+		}
+		if l.beside != nil {
+			begun[route]++
+		}
 	}
 	if err := n.top.Advance(ctx, briefTimeout); err != nil {
 		t.Fatal(err)
@@ -667,6 +677,16 @@ func TestSubscriptionTimeout(t *testing.T) {
 		n.waitMetric(ctx, t, "ruralz_http_session_duration_seconds_count", promtext.L("protocol", protocol), count)
 	}
 	m := n.waitMetric(ctx, t, "ruralz_http_active_requests", nil, 0)
+	// operated checks how many operations of the sessions on a Route came to a result, each of
+	// which is of the type typ and took as long as each.
+	operated := func(route, result, typ string, count float64, each time.Duration) {
+		t.Helper()
+		got := m.Sum("ruralz_graphql_session_operations_total", promtext.L("route", route, "result", result))
+		took := m.Sum("ruralz_graphql_session_operation_duration_seconds_sum", promtext.L("route", route, "type", typ))
+		if all := m.Sum("ruralz_graphql_session_operations_total", promtext.L("route", route)); got != count || all != count || took != count*each.Seconds() {
+			t.Errorf("the Route %s counts %v of %v operations as %s, and each %s took %v s of all, want %v of %v", route, got, all, result, typ, took, count, each)
+		}
+	}
 	for protocol, count := range ended {
 		class := map[string]string{"graphql": "1xx", "sse": "2xx"}[protocol]
 		if got, want := m.Sum("ruralz_http_session_duration_seconds_sum", promtext.L("protocol", protocol)), count*briefTimeout.Seconds(); got != want {
@@ -682,6 +702,7 @@ func TestSubscriptionTimeout(t *testing.T) {
 				t.Errorf("the Route %s counts %v requests with the status class %s, want %v", route, got, class, count)
 			}
 		}
+		operated(route, "canceled", "subscription", begun[route], briefTimeout)
 	}
 	if got := m.Sum("ruralz_http_request_duration_seconds_count", nil); got != 0 {
 		t.Errorf("the Node measures %v requests that are neither a session nor an event stream", got)
@@ -702,6 +723,8 @@ func TestSubscriptionTimeout(t *testing.T) {
 		}
 		g.leaves()
 	}
+	m = n.metrics(ctx, t)
+	operated("held", "failed", "query", 2, requestTime)
 }
 
 // taken reads the results of the operation "a" that are on their way to the client, each of

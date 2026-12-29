@@ -80,7 +80,7 @@ func routeDashboard() dashboardDef {
 	sel := `{route=~"$route"}`
 	return dashboardDef{
 		uid: "ruralz-route-detail", title: dashRoute,
-		description: "Rate, errors, duration with exemplars, and Response Cache results and revalidations of the selected Routes.",
+		description: "Rate, errors, duration with exemplars, Response Cache results and revalidations, and the operations of GraphQL sessions of the selected Routes.",
 		vars:        []queryVar{{name: "route", label: "Route", metric: catalog.HTTPRequestsTotal}},
 		panels: []panelDef{
 			ts("Requests by status class", unitReqps,
@@ -102,6 +102,13 @@ func routeDashboard() dashboardDef {
 			ts("Response Cache revalidations", unitOps,
 				q(`sum by (route, result) (rate(ruralz_cache_revalidations_total`+sel+rateWindow+`))`, "{{route}} {{result}}")).
 				withDescription("Background revalidations of stale entries by outcome: refreshed by a 304, ended, kept after a 5xx or no response, or skipped without a change."),
+			ts("Operations of GraphQL sessions", unitOps,
+				q(`sum by (route, result) (rate(ruralz_graphql_session_operations_total`+sel+rateWindow+`))`, "{{route}} {{result}}")).
+				withDescription("What became of the operations that clients sent on GraphQL sessions: completed, those with errors of their services included; refused before a service was asked; failed from then on; canceled, since the client let go of the operation or the session ended."),
+			ts("Duration of the operations of GraphQL sessions", unitSeconds,
+				q(`histogram_quantile(0.5, sum by (le, route, type) (rate(ruralz_graphql_session_operation_duration_seconds_bucket`+sel+rateWindow+`)))`, "p50 {{route}} {{type}}"),
+				q(`histogram_quantile(0.99, sum by (le, route, type) (rate(ruralz_graphql_session_operation_duration_seconds_bucket`+sel+rateWindow+`)))`, "p99 {{route}} {{type}}")).
+				withDescription("From the client's message to the end of its operation, for all but refused ones. A subscription takes as long as it goes on."),
 		},
 	}
 }

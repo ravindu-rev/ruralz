@@ -139,6 +139,28 @@ func TestServingFixedOperation(t *testing.T) {
 	}
 }
 
+// TestSessionRoutes covers the Routes that get the label sets of the operations of GraphQL
+// sessions: those with the operations of clients, in either mode, which a GET can open a
+// session on.
+func TestSessionRoutes(t *testing.T) {
+	sdl := shop(t)
+	on := func(name, methods string) string {
+		return doc("Route", name, "  match:\n    path:\n      prefix: /"+name+"\n"+methods+"  upstreams:\n    - name: shop\n")
+	}
+	h := federationHarness(t)
+	h.mustCompile(runPinning(t, h.tc.pipe, map[string]string{"shop.graphql": sdl},
+		gateway(""), graphQLDoc("shop"), graphQLDoc("products"), graphQLDoc("reviews"), upstreamDoc("orders", "127.0.0.1:9001", ""),
+		on("any", ""), on("both", "    methods: [POST, GET]\n"), on("posts", "    methods: [POST]\n"), operationDoc("fixed", "request.path", ""),
+		shopDoc("federated", sdl, "", ""), shopDoc("composed", sdl, shopOperation("request.path"), ""),
+		routeDoc("web", "/web", "orders", ""), redirectRouteDoc("    prefix: /v2\n"),
+	), nil)
+	got := h.meter.lastShape(t).SessionRoutes
+	slices.Sort(got)
+	if want := []string{"any", "both", "federated"}; !slices.Equal(got, want) {
+		t.Errorf("SessionRoutes = %v, want %v", got, want)
+	}
+}
+
 // TestServingFixedOperationRefusals covers what keeps a fixed operation from being
 // compiled, each at its own field.
 func TestServingFixedOperationRefusals(t *testing.T) {

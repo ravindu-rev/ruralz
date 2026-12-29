@@ -20,8 +20,9 @@ import (
 var update = flag.Bool("update", false, "rewrite the golden files under testdata")
 
 // fixedShape is the registry of the name identity gate: two listeners,
-// three Routes (one cached, one an AI Route with a Semantic Cache), two
-// Upstreams and Policies at each scope, so that every family has a series.
+// three Routes (one cached, one with GraphQL sessions, one an AI Route with a
+// Semantic Cache), two Upstreams and Policies at each scope, so that every
+// family has a series.
 func fixedShape() emit.Shape {
 	mini := emit.AICallShape{Provider: "openai-prod", Model: "gpt-4.1-mini", Currency: "USD"}
 	claude := emit.AICallShape{Provider: "anthropic-prod", Model: "claude-sonnet-4-5", Currency: "USD"}
@@ -39,8 +40,9 @@ func fixedShape() emit.Shape {
 			{Name: "guard", Type: "ai.guardrail", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnResponse)},
 			{Name: "tools", Type: "ai.mcp", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestHeaders, phase.OnRequestBody), Tools: []string{"get_order"}},
 		},
-		CachedRoutes: []string{"orders"},
-		GatedRoutes:  []string{"stock"},
+		CachedRoutes:  []string{"orders"},
+		GatedRoutes:   []string{"stock"},
+		SessionRoutes: []string{"stock"},
 		AI: emit.AIShape{
 			Tiers:  []string{"", "gold"},
 			Models: []emit.AIModelShape{{Name: "support-chat", Candidates: []emit.AICallShape{mini, claude}}},

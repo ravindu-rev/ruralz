@@ -783,6 +783,22 @@ ruralz_plugin_guest_logs_total{policy="tenant-default",result="dropped"} 0 start
 # ruralz_sse_buffered_total counter {responses} monotonic=true cumulative=true
 ruralz_sse_buffered_total{route="_overflow"} 0 start=0s
 ruralz_sse_buffered_total{route="orders"} 1 start=0s
+# ruralz_graphql_session_operations_total counter {operations} monotonic=true cumulative=true
+ruralz_graphql_session_operations_total{result="completed",route="_overflow"} 0 start=0s
+ruralz_graphql_session_operations_total{result="refused",route="_overflow"} 0 start=0s
+ruralz_graphql_session_operations_total{result="failed",route="_overflow"} 0 start=0s
+ruralz_graphql_session_operations_total{result="canceled",route="_overflow"} 0 start=0s
+ruralz_graphql_session_operations_total{result="completed",route="users"} 2 start=0s
+ruralz_graphql_session_operations_total{result="refused",route="users"} 1 start=0s
+ruralz_graphql_session_operations_total{result="failed",route="users"} 0 start=0s
+ruralz_graphql_session_operations_total{result="canceled",route="users"} 1 start=0s
+# ruralz_graphql_session_operation_duration_seconds histogram s bounds=[0.01 0.05 0.1 0.25 0.5 1 2 5 10 30 60 120 3600] cumulative=true
+ruralz_graphql_session_operation_duration_seconds{route="_overflow",type="query"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_graphql_session_operation_duration_seconds{route="_overflow",type="mutation"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_graphql_session_operation_duration_seconds{route="_overflow",type="subscription"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_graphql_session_operation_duration_seconds{route="users",type="query"} count=1 sum=0.04 buckets=[0 1 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_graphql_session_operation_duration_seconds{route="users",type="mutation"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_graphql_session_operation_duration_seconds{route="users",type="subscription"} count=1 sum=90 buckets=[0 0 0 0 0 0 0 0 0 0 0 1 0 0] start=0s
 # ruralz_config_revision_info gauge 1
 ruralz_config_revision_info{revision="rev-0123456789ab",role="active"} 1 start=1s
 # ruralz_config_activations_total counter {activations} monotonic=true cumulative=true
@@ -918,6 +934,8 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_memory_reserved_byt
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_guest_events_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_guest_logs_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_sse_buffered_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_graphql_session_operations_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_graphql_session_operation_duration_seconds"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_tokens_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_cost_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_unpriced_requests_total"} 0 start=0s
@@ -943,7 +961,7 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_rpc_errors_total"} 
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_tool_duration_seconds"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_tool_errors_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 3257 start=0s
+ruralz_telemetry_series{state="live"} 3363 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s

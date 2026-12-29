@@ -114,6 +114,10 @@ type session struct {
 	// for a client that has chosen none.
 	speak dialect
 	known bool
+	// counts are the handles of the Route for what becomes of the operations, and stripe is
+	// that of the session.
+	counts *emit.SessionOperationMetrics
+	stripe emit.Stripe
 	// header is the header section of each operation, which is what the request Phases
 	// have left of that of the session, and bounds what the client may have on it.
 	header http.Header
@@ -163,9 +167,10 @@ func (on *sessions) Serve(ctx context.Context, c snapshot.Call) {
 		return
 	}
 	defer messages.Close()
+	x := c.Exchange()
 	s := &session{
-		of: on, c: c, header: operationHeader(c.Exchange().Header()), inbox: messages.Half(stream.ToUpstream),
-		bounds: gql.SessionBy(applying(on.policies, c.Exchange().Vars())...), operations: map[string]*operation{},
+		of: on, c: c, header: operationHeader(x.Header()), inbox: messages.Half(stream.ToUpstream), counts: &x.RouteMetrics().Operations, stripe: x.Stripe(),
+		bounds: gql.SessionBy(applying(on.policies, x.Vars())...), operations: map[string]*operation{},
 	}
 	s.pace, s.held = paceOf(s.bounds.PerSecond), make(chan struct{}, heldFactor*s.bounds.Operations)
 	u := &snapshot.UpstreamResponse{Status: http.StatusSwitchingProtocols, Header: http.Header{}, Live: true}
@@ -264,8 +269,9 @@ func (s *session) leave() {
 	s.over = true
 	left := slices.Collect(maps.Values(s.operations))
 	s.mu.Unlock()
-	if s.c.Ended() == "" {
-		for _, o := range left {
+	goodbye := s.c.Ended() == ""
+	for _, o := range left {
+		if o.count(emit.OperationCanceled); goodbye {
 			o.op.Cancel()
 		}
 	}
@@ -455,6 +461,7 @@ func (s *session) find(id string) (o *operation, ending bool) {
 // drop lets go of o as its client has said. Nothing of it goes out any more once this
 // returns, so the id is free for another operation.
 func (s *session) drop(o *operation) {
+	o.count(emit.OperationCanceled)
 	s.forget(o)
 	o.hush()
 	o.op.Cancel()
@@ -477,10 +484,15 @@ func (s *session) forget(o *operation) {
 	}
 }
 
+// count has the metrics of the Route know what became of an operation, by the
+// emit.Operation* result. Each one that a client asks for counts once.
+func (s *session) count(result int) { s.counts.Results[result].Add(s.stripe, 1) }
+
 // start begins the operation that m asks for. One that the bounds of the session or of
 // the Node do not allow gets its error, and leaves the session and its other operations
 // alone.
 func (s *session) start(ctx, work context.Context, m *gql.Message) *websocket.End {
+	asked := s.of.feeds.clk.Now()
 	switch {
 	case m.ID == "":
 		return s.wrong(work, "", errNameless)
@@ -496,6 +508,7 @@ func (s *session) start(ctx, work context.Context, m *gql.Message) *websocket.En
 		select {
 		case <-o.gone:
 		case <-work.Done():
+			s.count(emit.OperationCanceled)
 			return nil
 		}
 	case s.speak.legacy:
@@ -508,6 +521,7 @@ func (s *session) start(ctx, work context.Context, m *gql.Message) *websocket.En
 		select {
 		case s.held <- struct{}{}:
 		case <-work.Done():
+			s.count(emit.OperationCanceled)
 			return nil
 		}
 	}
@@ -516,12 +530,14 @@ func (s *session) start(ctx, work context.Context, m *gql.Message) *websocket.En
 		if err == nil {
 			<-s.held
 		}
+		s.count(emit.OperationCanceled)
 		return nil
 	}
 	if err == nil {
-		err = s.begin(ctx, work, m)
+		err = s.begin(ctx, work, m, asked)
 	}
 	if err != nil {
+		s.count(emit.OperationRefused)
 		s.of.feeds.failed(ctx, "", err)
 		for _, w := range s.speak.refused(m.ID, s.of.feeds.refusal(err)) {
 			_ = s.say(work, w)
@@ -544,9 +560,9 @@ func (s *session) bounded() error {
 	}
 }
 
-// begin admits the operation that m asks for to the Node, and has it run. It has its
-// place in held, which finish gives back. The error is why there is none.
-func (s *session) begin(ctx, work context.Context, m *gql.Message) error {
+// begin admits the operation that m has asked for at that time to the Node, and has it run.
+// It has its place in held, which finish gives back. The error is why there is none.
+func (s *session) begin(ctx, work context.Context, m *gql.Message, asked time.Time) error {
 	h := maps.Clone(s.header)
 	h["Content-Length"] = []string{strconv.Itoa(len(m.Payload))}
 	opCtx, op, err := s.c.Operation(ctx, h, m.Payload)
@@ -560,12 +576,13 @@ func (s *session) begin(ctx, work context.Context, m *gql.Message) error {
 		return err
 	}
 	o := &operation{
-		s: s, id: m.ID, op: op, half: op.Stream().Half(stream.ToClient), gone: make(chan struct{}), inHand: true,
+		s: s, id: m.ID, op: op, half: op.Stream().Half(stream.ToClient), asked: asked, gone: make(chan struct{}), inHand: true,
 		head: (&gql.Message{Type: s.speak.result, ID: m.ID}).AppendHead(nil),
 		cut:  func() bool { return ctx.Err() != nil || work.Err() != nil },
 		say:  func(w words) error { return s.say(work, w) },
 	}
 	if !s.add(opCtx, o) {
+		s.count(emit.OperationCanceled)
 		s.finish(opCtx, op, 0, "")
 		s.loop.Leave()
 	}

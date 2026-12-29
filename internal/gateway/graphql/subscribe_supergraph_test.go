@@ -396,11 +396,11 @@ func TestSubscribeRefused(t *testing.T) {
 			if err := w.o.X.Message().SetBody(t.Context(), []byte(`{"query":"{ latestReviews { body } }"}`)); err != nil {
 				t.Fatal(err)
 			}
-		}, nil, "over RZ-RT-033"},
-		{"its request was not decoded", func(w *watching) { w.o.X = undecoded{w.o.X} }, nil, "over " + errNotDecoded.Error()},
+		}, nil, "refused RZ-RT-033"},
+		{"its request was not decoded", func(w *watching) { w.o.X = undecoded{w.o.X} }, nil, "refused " + errNotDecoded.Error()},
 		{"a Policy reads the body of the response", func(w *watching) {
 			w.o.Hooks = &policies{refusal: &filter.Response{Status: http.StatusBadGateway, Code: "RZ-RT-012"}}
-		}, nil, "over RZ-RT-012"},
+		}, nil, "refused RZ-RT-012"},
 	} {
 		t.Run(tt.name, func(*testing.T) {
 			w := s.watch(f, s.clk, added(), tt.mod)

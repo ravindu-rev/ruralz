@@ -212,6 +212,9 @@ func (l *live) answered(_ context.Context, u *snapshot.UpstreamResponse) error {
 	return nil
 }
 
+// refused implements taker: the request learns of it as of any other end.
+func (l *live) refused(ctx context.Context, err error) { l.over(ctx, err) }
+
 // over implements taker. The log has why a subscription failed, but nothing of a client that
 // left.
 func (l *live) over(ctx context.Context, err error) {

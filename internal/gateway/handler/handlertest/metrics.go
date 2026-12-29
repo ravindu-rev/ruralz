@@ -175,6 +175,10 @@ type RouteHandles struct {
 	Cache    [emit.NumCacheResults]*Counter
 	// Buffered is RouteMetrics.SSEBuffered.
 	Buffered *Counter
+	// Operations are RouteMetrics.Operations.Results, by the emit.Operation* result, and
+	// Lasted its Durations, by the emit.Operation* type.
+	Operations [emit.NumOperationResults]*Counter
+	Lasted     [emit.NumOperationTypes]*Histogram
 }
 
 // NewRoute returns readable Route handles.
@@ -187,6 +191,14 @@ func NewRoute() *RouteHandles {
 	}
 	for i := range r.M.Revalidations {
 		r.M.Revalidations[i] = &Counter{}
+	}
+	for i := range r.Operations {
+		r.Operations[i] = &Counter{}
+		r.M.Operations.Results[i] = r.Operations[i]
+	}
+	for i := range r.Lasted {
+		r.Lasted[i] = &Histogram{}
+		r.M.Operations.Durations[i] = r.Lasted[i]
 	}
 	return r
 }

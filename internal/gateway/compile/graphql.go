@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"sync"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/graphql/restparam"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -54,6 +56,16 @@ func (b *build) graphQLServing(rt *v1alpha1.Route, res *hub.Resource) (serving, 
 		return serving{}, &refusal{res: res, path: specPath("upstreams"), err: err}
 	}
 	return serving{forward: p, decoder: p, upgrade: p.Sessions()}, nil
+}
+
+// hasSessions reports whether clients send the Route GraphQL operations on WebSocket
+// sessions (docs/architecture/07-multi-protocol.md "Operations of a session"): it runs
+// those of its clients and none of its own, and it matches the GET that opens a session.
+func (b *build) hasSessions(rt *v1alpha1.Route) bool {
+	if b.protocolOf(rt) != v1alpha1.UpstreamProtocolGraphQL || rt.Spec.GraphQL != nil && rt.Spec.GraphQL.Operation != nil {
+		return false
+	}
+	return routematch.MethodMatch(rt.Spec.Match.Methods, http.MethodGet)
 }
 
 // federatedServing returns the serving of a Route with a supergraph.

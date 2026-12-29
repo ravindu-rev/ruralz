@@ -310,7 +310,7 @@ func (x *Exchange) Stripe() emit.Stripe { return 0 }
 
 // RouteMetrics implements filter.Exchange: metrics no test reads.
 func (x *Exchange) RouteMetrics() *emit.RouteMetrics {
-	return &emit.RouteMetrics{AI: emit.NoopRouteAI()}
+	return &emit.RouteMetrics{Operations: emit.NoopSessionOperations(), AI: emit.NoopRouteAI()}
 }
 
 // StateBudget implements filter.Exchange: one minute for the request.

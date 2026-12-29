@@ -47,6 +47,8 @@ func TestLabelIndexes(t *testing.T) {
 		{catalog.ListenerConnectionsTotal, "result", map[int]string{ConnAccepted: "accepted", ConnTLSFailure: "tls_failure", ConnRefused: "refused"}, NumConnResults},
 		{catalog.CacheRequestsTotal, "result", map[int]string{CacheHit: "hit", CacheMiss: "miss", CacheBypass: "bypass", CacheStale: "stale", CacheStaleError: "stale_error", CacheCoalesced: "coalesced"}, NumCacheResults},
 		{catalog.CacheRevalidationsTotal, "result", map[int]string{RevalidationRefreshed: "refreshed", RevalidationEnded: "ended", RevalidationKept: "kept", RevalidationSkipped: "skipped"}, NumRevalidationResults},
+		{catalog.GraphQLSessionOperationsTotal, "result", map[int]string{OperationCompleted: "completed", OperationRefused: "refused", OperationFailed: "failed", OperationCanceled: "canceled"}, NumOperationResults},
+		{catalog.GraphQLSessionOperationSeconds, "type", map[int]string{OperationQuery: "query", OperationMutation: "mutation", OperationSubscription: "subscription"}, NumOperationTypes},
 		{catalog.RateLimitDecisionsTotal, "result", map[int]string{RateLimitAllow: "allow", RateLimitDenyLocal: "deny_local", RateLimitDenyGlobal: "deny_global", RateLimitFailOpen: "fail_open", RateLimitFailClosed: "fail_closed", RateLimitAllowLocal: "allow_local"}, NumRateLimitResults},
 		{catalog.RateLimitBucketEvictionsTotal, "segment", map[int]string{BucketSegmentMain: "main", BucketSegmentLocalOnly: "local_only"}, NumBucketSegments},
 		{catalog.QuotaDecisionsTotal, "result", map[int]string{QuotaAllow: "allow", QuotaDeny: "deny", QuotaNoQuota: "no_quota", QuotaFailOpen: "fail_open", QuotaFailClosed: "fail_closed"}, NumQuotaResults},

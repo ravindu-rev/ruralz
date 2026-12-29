@@ -154,6 +154,25 @@ const (
 	NumMirrorResults
 )
 
+// Results of an operation on a GraphQL session: completed, refused, failed,
+// canceled (catalog.SessionOperationResults).
+const (
+	OperationCompleted = iota
+	OperationRefused
+	OperationFailed
+	OperationCanceled
+	NumOperationResults
+)
+
+// Types of an operation on a GraphQL session: query, mutation, subscription
+// (catalog.SessionOperationTypes).
+const (
+	OperationQuery = iota
+	OperationMutation
+	OperationSubscription
+	NumOperationTypes
+)
+
 // Rate limit results: allow, deny_local, deny_global, fail_open,
 // fail_closed, allow_local (a local-only entry or a localOnly Policy).
 const (
@@ -358,8 +377,35 @@ type RouteMetrics struct {
 	// response body gate reads whole before the client gets any of them, each
 	// as the gate begins, whatever becomes of it.
 	SSEBuffered Counter
+	// Operations are what the GraphQL sessions of its clients record.
+	Operations SessionOperationMetrics
 	// AI is what the Policies of the Route record about AI requests.
 	AI RouteAIMetrics
+}
+
+// SessionOperationMetrics are the handles of one Route for the operations that
+// clients send on GraphQL sessions
+// (docs/architecture/07-multi-protocol.md "Operations of a session").
+type SessionOperationMetrics struct {
+	// Results counts ruralz_graphql_session_operations_total by the Operation*
+	// result: each operation once.
+	Results [NumOperationResults]Counter
+	// Durations records ruralz_graphql_session_operation_duration_seconds by the
+	// Operation* type.
+	Durations [NumOperationTypes]Histogram
+}
+
+// NoopSessionOperations returns handles of a Route for the operations of sessions
+// that record nothing.
+func NoopSessionOperations() SessionOperationMetrics {
+	var m SessionOperationMetrics
+	for i := range m.Results {
+		m.Results[i] = noopAICounter{}
+	}
+	for i := range m.Durations {
+		m.Durations[i] = noopAIHistogram{}
+	}
+	return m
 }
 
 // MirrorMetrics are one Route mirror's handles: ruralz_upstream_mirrors_total
@@ -510,6 +556,12 @@ type Shape struct {
 	// ruralz_sse_buffered_total label set; every other Route's
 	// RouteMetrics.SSEBuffered is a no-op handle.
 	GatedRoutes []string
+	// SessionRoutes are the names (a subset of Routes) of the Routes whose clients
+	// send GraphQL operations on sessions. Only these get the label sets of
+	// ruralz_graphql_session_operations_total and
+	// ruralz_graphql_session_operation_duration_seconds; every other Route's
+	// RouteMetrics.Operations holds no-op handles.
+	SessionRoutes []string
 	// Mirrors are the Route mirrors, each named by its Route (one of
 	// Routes) and the Upstream it copies requests to: each gets the label
 	// sets of ruralz_upstream_mirrors_total.

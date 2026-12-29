@@ -175,7 +175,7 @@ func (f *Federated) resolve(ctx context.Context, o *snapshot.Outbound) (*snapsho
 func (f *Federated) answer(ctx context.Context, o *snapshot.Outbound, t *operation) {
 	graph, call, err := f.ready(ctx, o)
 	if err != nil {
-		t.over(ctx, err)
+		t.refused(ctx, err)
 		return
 	}
 	defer graph.free()

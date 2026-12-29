@@ -59,6 +59,14 @@ func wireRoute(m *emit.RouteMetrics, name string, hs handleSet) {
 		}
 	case catalog.SSEBufferedTotal:
 		m.SSEBuffered = hs.counter(0)
+	case catalog.GraphQLSessionOperationsTotal:
+		for i := range m.Operations.Results {
+			m.Operations.Results[i] = hs.counter(i)
+		}
+	case catalog.GraphQLSessionOperationSeconds:
+		for i := range m.Operations.Durations {
+			m.Operations.Durations[i] = hs.hist(i)
+		}
 	case catalog.AISemanticCacheRequestsTotal:
 		for i := range m.AI.SemanticCache {
 			m.AI.SemanticCache[i] = hs.counter(i)

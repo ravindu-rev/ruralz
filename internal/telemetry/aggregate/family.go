@@ -580,19 +580,9 @@ func (f *family) overflowPhases() []int8 {
 
 // hasUnmatched reports whether the family records requests no Route
 // matched (route="_unmatched"): the Route request counter and duration
-// histogram, never the cache families.
+// histogram, never what only some Routes record.
 func (f *family) hasUnmatched() bool {
-	if f.role != roleRoute {
-		return false
-	}
-	switch f.layout {
-	case layoutStatus:
-		return true
-	case layoutValues:
-		return f.hist
-	case layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode, layoutEvents, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed, layoutMoney:
-	}
-	return false
+	return f.cat.Name == catalog.HTTPRequestsTotal || f.cat.Name == catalog.HTTPRequestDurationSeconds
 }
 
 // hotSets is the number of label sets in a group's striped block: the

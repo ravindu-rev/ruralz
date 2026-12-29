@@ -123,12 +123,13 @@ func inJSON(o *snapshot.Outbound) *snapshot.Outbound {
 // answer has one of the Route's Upstreams answer the query or the mutation that the
 // request of o has on a session, for t.
 func (p *PassThrough) answer(ctx context.Context, o *snapshot.Outbound, t *operation) {
-	err := p.settle(ctx, o)
+	if err := p.settle(ctx, o); err != nil {
+		t.refused(ctx, err)
+		return
+	}
+	u, err := p.forward.ForwardTo(ctx, o, upstream.Target{})
 	if err == nil {
-		var u *snapshot.UpstreamResponse
-		if u, err = p.forward.ForwardTo(ctx, o, upstream.Target{}); err == nil {
-			err = t.answered(ctx, u)
-		}
+		err = t.answered(ctx, u)
 	}
 	t.over(ctx, err)
 }

@@ -460,7 +460,7 @@ func (x *Exchange) Stripe() emit.Stripe { return x.StripeV }
 // RouteMetrics implements filter.Exchange.
 func (x *Exchange) RouteMetrics() *emit.RouteMetrics {
 	if x.RouteMetricsV == nil {
-		x.RouteMetricsV = &emit.RouteMetrics{AI: emit.NoopRouteAI()}
+		x.RouteMetricsV = &emit.RouteMetrics{Operations: emit.NoopSessionOperations(), AI: emit.NoopRouteAI()}
 	}
 	return x.RouteMetricsV
 }

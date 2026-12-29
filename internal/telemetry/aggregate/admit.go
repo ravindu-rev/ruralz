@@ -53,9 +53,10 @@ type normShape struct {
 	policies  []emit.PolicyShape
 	// plugins are the Plugins the plugin Policies name, sorted, each once.
 	plugins []string
-	// cached holds the Routes with a cache Policy (Shape.CachedRoutes),
-	// gated those with a response body gate (Shape.GatedRoutes).
-	cached, gated map[string]bool
+	// cached holds the Routes with a cache Policy (Shape.CachedRoutes), gated
+	// those with a response body gate (Shape.GatedRoutes) and sessions those with
+	// GraphQL sessions (Shape.SessionRoutes).
+	cached, gated, sessions map[string]bool
 	// mirrors are the Route mirrors (Shape.Mirrors), sorted by Route, then
 	// Upstream.
 	mirrors []emit.MirrorShape
@@ -65,9 +66,9 @@ type normShape struct {
 // normalize sorts every list by name bytes, sorts and deduplicates each
 // Policy's codes, and rejects empty, reserved and duplicate names, a
 // plugin Policy without a Plugin and another one with it, a tool of a Policy
-// that is no MCP Server, a cached or gated Route that is not a Route and a
-// mirror of a Route that is not a Route, so any permutation of a Shape admits
-// identically. A cached or gated Route may repeat (a Route with cache Policies
+// that is no MCP Server, a marked Route (cached, gated or with sessions) that is
+// not a Route and a mirror of a Route that is not a Route, so any permutation of a
+// Shape admits identically. A marked Route may repeat (a Route with cache Policies
 // at two scopes): it is marked once, as Policy codes are deduplicated. The tools
 // of a Policy keep their order, which their handles have.
 func normalize(s emit.Shape) (normShape, error) {
@@ -83,6 +84,9 @@ func normalize(s emit.Shape) (normShape, error) {
 		return n, err
 	}
 	if n.gated, err = markedRoutes("gated", s.GatedRoutes, n.routes); err != nil {
+		return n, err
+	}
+	if n.sessions, err = markedRoutes("session", s.SessionRoutes, n.routes); err != nil {
 		return n, err
 	}
 	if n.upstreams, err = sortedNames("Upstream", s.Upstreams); err != nil {
@@ -158,7 +162,8 @@ func markedRoutes(kind string, names, routes []string) (map[string]bool, error) 
 // records reports whether the Route named name records family f: the
 // Response Cache families only with a cache Policy, those of the Semantic
 // Cache only with an ai.semantic-cache one, the count of buffered event
-// streams only with a response body gate, and every other one always.
+// streams only with a response body gate, those of the operations of GraphQL
+// sessions only with such sessions, and every other one always.
 func (n *normShape) records(f *family, name string) bool {
 	switch f.cat.Name {
 	case catalog.AISemanticCacheRequestsTotal, catalog.AISemanticCacheStoreSkippedTotal:
@@ -167,6 +172,8 @@ func (n *normShape) records(f *family, name string) bool {
 		return n.cached[name]
 	case catalog.SSEBufferedTotal:
 		return n.gated[name]
+	case catalog.GraphQLSessionOperationsTotal, catalog.GraphQLSessionOperationSeconds:
+		return n.sessions[name]
 	default:
 		return true
 	}

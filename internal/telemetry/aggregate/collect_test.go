@@ -103,6 +103,8 @@ func goldenRegistry(t testing.TB) *Registry {
 		// Every Route is cached, so the golden covers the cache family.
 		CachedRoutes: []string{"orders", "users", "legacy"},
 		GatedRoutes:  []string{"orders"},
+		// A GraphQL Route whose clients have sessions.
+		SessionRoutes: []string{"users"},
 		AI: emit.AIShape{
 			Tiers: []string{"", "gold"},
 			Models: []emit.AIModelShape{{Name: "support-chat", Candidates: []emit.AICallShape{
@@ -146,6 +148,12 @@ func goldenRegistry(t testing.TB) *Registry {
 	})
 	orders.Cache[emit.CacheMiss].Add(0, 1)
 	orders.SSEBuffered.Add(0, 1)
+	operations := &p2.Route("users").Operations
+	operations.Results[emit.OperationCompleted].Add(0, 2)
+	operations.Results[emit.OperationRefused].Add(0, 1)
+	operations.Results[emit.OperationCanceled].Add(1, 1)
+	operations.Durations[emit.OperationQuery].Record(0, 40_000_000)
+	operations.Durations[emit.OperationSubscription].Record(1, 90_000_000_000)
 	p2.Route(Unmatched).Requests.Inc(0, 404)
 	up := p2.Upstream("orders-svc")
 	up.Attempts.Inc(0, 200, emit.ErrNone)

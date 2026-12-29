@@ -126,7 +126,9 @@
 // on the way, since the client can begin another one as soon as it has that. What is over
 // still holds its unit and its memory until that message is out and its service has had its
 // goodbye. session.held bounds how many operations do, and while it is full the session
-// reads nothing of its client.
+// reads nothing of its client. The metrics of the Route count each operation once
+// (operation.count), as soon as the Node knows what became of it, so that goodbye is no
+// part of its time.
 //
 // # Silence toward a client
 //

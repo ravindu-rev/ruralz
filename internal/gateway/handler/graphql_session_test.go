@@ -976,7 +976,7 @@ func TestSessionEndedOperations(t *testing.T) {
 	// goodbye.
 	waits := func(t *testing.T, g *guest) {
 		t.Helper()
-		g.tells(begins("a", watch))
+		g.hands(begins("a", watch))
 		other := g.n.meet()
 		other.tells(begins("a", me))
 		other.hears(gets("a", mine), ended("a"))

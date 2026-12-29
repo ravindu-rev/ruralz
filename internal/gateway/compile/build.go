@@ -331,7 +331,8 @@ func readsEstimate(r expr.Refs) bool { return r.InputTokens }
 // reaches, each Policy with the scopes and Phases it runs in; a Route
 // whose chain holds a cache Policy gets the Response Cache label sets, one
 // that gates a response body for a Policy the count of buffered event
-// streams, each mirror of a Route with upstreams the mirror label sets, each
+// streams, one with GraphQL sessions those of their operations, each mirror
+// of a Route with upstreams the mirror label sets, each
 // AI Route those of what it calls a provider for (aiShape), and an AIProvider
 // that something calls those of the credentials that the Node fetches for it.
 func (b *build) shape() emit.Shape {
@@ -348,6 +349,9 @@ func (b *build) shape() emit.Shape {
 		// A redirect Route has no response of an Upstream to gate.
 		if ch != nil && rt.Spec.Redirect == nil && b.gatesResponse(ch) {
 			s.GatedRoutes = append(s.GatedRoutes, rt.Metadata.Name)
+		}
+		if b.hasSessions(rt) {
+			s.SessionRoutes = append(s.SessionRoutes, rt.Metadata.Name)
 		}
 		if len(rt.Spec.Upstreams) > 0 {
 			for _, m := range rt.Spec.Mirrors {

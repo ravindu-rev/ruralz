@@ -8,13 +8,17 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // operation is one operation of a session: a query, a mutation or a subscription. A
@@ -35,8 +39,9 @@ type operation struct {
 	// when none goes out any more.
 	say func(words) error
 	cut func() bool
-	// gone is closed once the id is free again.
-	gone chan struct{}
+	// asked is when its client asked for it, and gone is closed once the id is free again.
+	asked time.Time
+	gone  chan struct{}
 	// ending is set, under the mu of the session, once nothing but the last message is
 	// left to say.
 	ending bool
@@ -51,6 +56,11 @@ type operation struct {
 	told          bool
 	status        int
 	code          string
+
+	// counted is set once the metrics have what became of the operation, and took has the
+	// time that those of its type take, nil before that is known.
+	counted atomic.Bool
+	took    atomic.Pointer[emit.Histogram]
 
 	// mu is held while a message of the operation goes out, and quiet is set once none
 	// may, since the client has let go of it.
@@ -70,13 +80,14 @@ func (o *operation) run(ctx context.Context) {
 	// Whatever does not come to its end is a fault.
 	o.code = codeFault
 	defer func() {
+		o.count(emit.OperationFailed)
 		o.s.finish(ctx, o.op, o.status, o.code)
 		o.release()
 	}()
 	if gen, err := o.perform(ctx); gen != nil {
 		o.replied(ctx, gen)
 	} else if err != nil {
-		o.over(ctx, err)
+		o.refused(ctx, err)
 	}
 }
 
@@ -92,6 +103,7 @@ func (o *operation) perform(ctx context.Context) (*filter.Response, error) {
 		return nil, err
 	}
 	o.op.SetProtocol(r)
+	o.took.Store(&o.s.counts.Durations[typeIndex(r.admission.Operation().Type())])
 	if r.live {
 		if err := o.op.LongLived(); err != nil {
 			return nil, err
@@ -110,14 +122,39 @@ func (o *operation) perform(ctx context.Context) (*filter.Response, error) {
 	return nil, nil
 }
 
-// replied ends the operation with the response gen of a Policy.
+// typeIndex returns the emit.Operation* type of t.
+func typeIndex(t syntax.OperationType) int {
+	switch t {
+	case syntax.Mutation:
+		return emit.OperationMutation
+	case syntax.Subscription:
+		return emit.OperationSubscription
+	case syntax.Query:
+	}
+	return emit.OperationQuery
+}
+
+// count has the metrics of the Route know what became of the operation, by the
+// emit.Operation* result, unless they do.
+func (o *operation) count(result int) {
+	if o.counted.Swap(true) {
+		return
+	}
+	o.s.count(result)
+	if took := o.took.Load(); took != nil && result != emit.OperationRefused {
+		(*took).Record(o.s.stripe, uint64(max(o.s.of.feeds.clk.Since(o.asked), 0)))
+	}
+}
+
+// replied ends the operation with the response gen of a Policy, before a leg of it began.
 func (o *operation) replied(ctx context.Context, gen *filter.Response) {
 	result, err := answerOf(gen, o.memory())
-	if err == nil {
-		o.op.Answered(&snapshot.UpstreamResponse{Status: gen.Status, Header: gen.Header, Live: true}, nil)
-		err = o.next(ctx, result)
+	if err != nil {
+		o.refused(ctx, err)
+		return
 	}
-	o.over(ctx, err)
+	o.op.Answered(&snapshot.UpstreamResponse{Status: gen.Status, Header: gen.Header, Live: true}, nil)
+	o.over(ctx, o.next(ctx, result))
 }
 
 // enter implements holder: the session waits for the message that is in hand.
@@ -204,7 +241,7 @@ func (o *operation) failed(ctx context.Context, list []byte) error {
 		}
 	case left.Errors != nil:
 		o.told, o.status = true, http.StatusOK
-		o.last(o.s.speak.refused(o.id, refusal{list: left.Errors})...)
+		o.last(emit.OperationCompleted, o.s.speak.refused(o.id, refusal{list: left.Errors})...)
 	}
 	return end
 }
@@ -284,23 +321,31 @@ func (o *operation) reviewed(ctx context.Context, text []byte, has gql.Outcome) 
 	}
 }
 
-// over implements taker: the client and the Policies learn how the operation ended, which
-// is complete or has the error, and the log what is behind that. A client that has let go
-// of it, or whose session ends, is told nothing.
-func (o *operation) over(ctx context.Context, err error) {
+// refused implements taker.
+func (o *operation) refused(ctx context.Context, err error) {
+	o.ended(ctx, err, emit.OperationRefused)
+}
+
+// over implements taker.
+func (o *operation) over(ctx context.Context, err error) { o.ended(ctx, err, emit.OperationFailed) }
+
+// ended has the client and the Policies learn how the operation ended, which is complete or
+// has the error err, and the log what is behind that. A client that has let go of it, or
+// whose session ends, is told nothing. result is that of an operation with an error.
+func (o *operation) ended(ctx context.Context, err error, result int) {
 	if err != nil {
 		o.op.Answered(nil, err)
 	}
 	var end []words
 	switch {
 	case err == nil || errors.Is(err, stream.ErrEnd):
-		o.code = ""
+		o.code, result = "", emit.OperationCompleted
 		if o.status == 0 {
 			o.status = http.StatusOK
 		}
 		end = []words{o.s.speak.complete(o.id)}
 	case errors.Is(err, errLeft) || o.cut() || o.hushed():
-		o.code = ""
+		o.code, result = "", emit.OperationCanceled
 	default:
 		o.s.of.feeds.failed(ctx, o.from, err)
 		r := o.s.of.feeds.refusal(err)
@@ -311,14 +356,15 @@ func (o *operation) over(ctx context.Context, err error) {
 		end = o.s.speak.refused(o.id, r)
 	}
 	if !o.told {
-		o.last(end...)
+		o.last(result, end...)
 	}
 }
 
 // last writes the last messages of the operation, none for a client that is told nothing,
 // and lets go of its id. It counts among those of the session until its client can know
-// that it is over, and no longer.
-func (o *operation) last(end ...words) {
+// that it is over, and no longer. By then the metrics have its result.
+func (o *operation) last(result int, end ...words) {
+	o.count(result)
 	o.s.settle(o)
 	if len(end) > 0 && o.enter() {
 		_ = o.write(end...)

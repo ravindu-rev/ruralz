@@ -478,6 +478,42 @@ func TestDashboardPack(t *testing.T) {
 	}
 }
 
+// TestSessionOperationPanels: Route detail charts the operations of GraphQL
+// sessions per selected Route, by what became of them and by the time that
+// those of each type took.
+func TestSessionOperationPanels(t *testing.T) {
+	quantile := func(of string) string {
+		return "histogram_quantile(" + of + ", sum by (le, route, type) (rate(" + catalog.GraphQLSessionOperationSeconds +
+			`_bucket{route=~"$route"}` + rateWindow + ")))"
+	}
+	for title, want := range map[string]struct{ unit, description, exprs string }{
+		"Operations of GraphQL sessions": {
+			unitOps, strings.Join(catalog.SessionOperationResults(), " "),
+			"sum by (route, result) (rate(" + catalog.GraphQLSessionOperationsTotal + `{route=~"$route"}` + rateWindow + "))",
+		},
+		"Duration of the operations of GraphQL sessions": {unitSeconds, "subscription", quantile("0.5") + "\n" + quantile("0.99")},
+	} {
+		i := slices.IndexFunc(routeDashboard().panels, func(p panelDef) bool { return p.title == title })
+		if i < 0 {
+			t.Errorf("Route detail has no panel %q", title)
+			continue
+		}
+		p := routeDashboard().panels[i]
+		var exprs []string
+		for _, target := range p.targets {
+			exprs = append(exprs, target.expr)
+		}
+		if got := strings.Join(exprs, "\n"); got != want.exprs || p.unit != want.unit {
+			t.Errorf("Route detail panel %q charts\n%s\nin %s, want\n%s\nin %s", title, got, p.unit, want.exprs, want.unit)
+		}
+		for _, word := range strings.Fields(want.description) {
+			if !strings.Contains(p.description, word) {
+				t.Errorf("the description of Route detail panel %q does not name %s", title, word)
+			}
+		}
+	}
+}
+
 // TestCachePanels: Route detail charts the Response Cache's background
 // revalidations per selected Route and result, and the State Store
 // dashboard the Node's dropped revalidations by reason beside the

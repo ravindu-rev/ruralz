@@ -447,6 +447,63 @@ func TestGatedRoutes(t *testing.T) {
 	}
 }
 
+// Only the Routes whose clients have GraphQL sessions have label sets of what
+// becomes of their operations and of how long these last. Those of one Route fold
+// together, every other Route records nothing, and a request that no Route matched
+// counts in the families of requests alone.
+func TestSessionRoutes(t *testing.T) {
+	// Each of the two families fits two Routes: a and c come first, and e folds.
+	r, clk := newTestRegistry(t, func(o *Options) {
+		o.Limits = Limits{CounterFamily: 2 * emit.NumOperationResults, HistogramFamily: 2 * emit.NumOperationTypes}
+	})
+	pl, bind := admitBind(t, r, emit.Shape{
+		Routes: []string{"e", "d", "c", "b", "a"}, SessionRoutes: []string{"e", "a", "c", "a"},
+	})
+	defer bind.Release()
+	for i, name := range []string{"a", "b", "c", "d", "e", Unmatched} {
+		m := pl.Route(name)
+		m.Operations.Results[emit.OperationFailed].Add(0, uint64(i+1))
+		m.Operations.Durations[emit.OperationMutation].Record(0, 1)
+		m.Duration.Record(0, 1)
+	}
+	points := collectNow(t, r, clk)
+	for _, tt := range []struct {
+		family, label string
+		sets          int
+		// at are the points of a, c and _overflow under the label.
+		at [3]float64
+	}{
+		{catalog.GraphQLSessionOperationsTotal, `result="failed",route=%q`, emit.NumOperationResults, [3]float64{1, 3, 5}},
+		{catalog.GraphQLSessionOperationSeconds, `route=%q,type="mutation"`, emit.NumOperationTypes, [3]float64{1, 1, 1}},
+	} {
+		if got := pl.Folded(tt.family); got != tt.sets {
+			t.Errorf("%s: %d label sets folded, want the %d of e", tt.family, got, tt.sets)
+		}
+		if got := familySeries(points, tt.family); len(got) != 3*tt.sets {
+			t.Errorf("%s has %d label sets, want those of a, c and _overflow, %d", tt.family, len(got), 3*tt.sets)
+		}
+		for i, route := range []string{"a", "c", Overflow} {
+			p := mustGet(t, points, fmt.Sprintf("%s{"+tt.label+"}", tt.family, route))
+			if got := p.value + float64(p.count); got != tt.at[i] {
+				t.Errorf("%s of %s = %v, want %v", tt.family, route, got, tt.at[i])
+			}
+		}
+	}
+	if p := mustGet(t, points, fmt.Sprintf(`%s{route=%q}`, catalog.HTTPRequestDurationSeconds, Unmatched)); p.count != 1 {
+		t.Errorf("%d requests without a Route were timed, want 1", p.count)
+	}
+	for _, s := range []emit.Shape{
+		{Routes: []string{"a"}, SessionRoutes: []string{"b"}},
+		{SessionRoutes: []string{"a"}},
+		{Routes: []string{"a"}, SessionRoutes: []string{""}},
+		{Routes: []string{"a"}, SessionRoutes: []string{Overflow}},
+	} {
+		if _, err := r.Admit(s); !errors.Is(err, ErrShape) {
+			t.Errorf("Admit(%+v) err = %v, want ErrShape", s, err)
+		}
+	}
+}
+
 // TestRouteMirrors: ruralz_upstream_mirrors_total has one label set per
 // result for each Route mirror the Shape names, keyed by the Route and the
 // mirror's Upstream, admitted after the Routes' own families in (Route,

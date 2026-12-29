@@ -187,8 +187,8 @@ type viewer struct {
 	st *stream.Stream
 	// heard has what it got, one after the other.
 	heard chan string
-	// denied is the error of open, and refused that of next.
-	denied, refused error
+	// denied is the error of open, and ends that of next.
+	denied, ends error
 	// inHand is how many messages of the service it waits for, and leaving is set for one
 	// that waits for none any more.
 	inHand  int
@@ -214,7 +214,7 @@ func (v *viewer) open(_ context.Context, u *snapshot.UpstreamResponse) (*stream.
 func (v *viewer) next(_ context.Context, result []byte) error {
 	v.heard <- "next " + string(result)
 	v.st.Half(stream.ToClient).Done()
-	return v.refused
+	return v.ends
 }
 
 func (v *viewer) failed(_ context.Context, list []byte) error {
@@ -235,6 +235,8 @@ func (v *viewer) answered(_ context.Context, u *snapshot.UpstreamResponse) error
 	v.heard <- "answered " + http.StatusText(u.Status) + " " + text
 	return nil
 }
+
+func (v *viewer) refused(_ context.Context, err error) { v.heard <- "refused " + endOf(err) }
 
 func (v *viewer) over(_ context.Context, err error) {
 	if v.told != nil {
@@ -702,8 +704,8 @@ func TestSubscribeRefusedByClient(t *testing.T) {
 		end  string
 	}{
 		{"at the beginning", func(w *watching) { w.v.denied = refusal }, nil, "over RZ-RT-005"},
-		{"at an event", func(w *watching) { w.v.refused = refusal }, []string{"next " + reviewEvent}, "over RZ-RT-005"},
-		{"by a Policy that ends the stream on purpose", func(w *watching) { w.v.refused = stream.ErrEnd }, []string{"next " + reviewEvent}, "over complete"},
+		{"at an event", func(w *watching) { w.v.ends = refusal }, []string{"next " + reviewEvent}, "over RZ-RT-005"},
+		{"by a Policy that ends the stream on purpose", func(w *watching) { w.v.ends = stream.ErrEnd }, []string{"next " + reviewEvent}, "over complete"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			l, services := dialing(t)
@@ -1007,9 +1009,9 @@ func TestSubscribeBodyPolicy(t *testing.T) {
 		client  []string
 		asked   int
 	}{
-		{"that refuses it", refusal, "", []string{"over RZ-RT-012"}, 1},
+		{"that refuses it", refusal, "", []string{"refused RZ-RT-012"}, 1},
 		{"that lets it pass", nil, "", []string{"open reviews-upstream", "over complete"}, 1},
-		{"for what is no subscription", refusal, `{"query":"{ reviews }"}`, []string{"over RZ-RT-033"}, 0},
+		{"for what is no subscription", refusal, `{"query":"{ reviews }"}`, []string{"refused RZ-RT-033"}, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			l := streaming(t, "event: complete\n\n", nil)
@@ -1291,7 +1293,7 @@ func TestSubscribeSettles(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	w.want("over RZ-RT-033")
+	w.want("refused RZ-RT-033")
 	w.ends()
 	if len(l.got) != 0 {
 		t.Errorf("the service got %d requests for what is no subscription any more", len(l.got))
