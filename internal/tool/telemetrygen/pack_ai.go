@@ -11,10 +11,10 @@ import (
 )
 
 // aiDashboard charts the AI gateway: what the calls to providers use, cost and
-// take, where they fail and fall back, whether their usage was reported, and
-// what Token Budgets, the Semantic Cache and guardrails decide. Costs are
-// never added up over currencies, nor reasoning tokens to the output tokens
-// that they are a part of.
+// take, where they fail and fall back, whether their usage was reported, what
+// Token Budgets, the Semantic Cache and guardrails decide, and what MCP Servers
+// are asked for and answer. Costs are never added up over currencies, nor
+// reasoning tokens to the output tokens that they are a part of.
 func aiDashboard() dashboardDef {
 	const (
 		onRoute  = `route=~"$route"`
@@ -32,24 +32,31 @@ func aiDashboard() dashboardDef {
 	share := func(name, by, part, whole string) string {
 		return fmt.Sprintf("sum by (%[1]s) (rate(%[2]s%[3]s)) / sum by (%[1]s) (rate(%[2]s%[4]s))", by, name, sel(part), sel(whole))
 	}
-	// quantiles charts quantiles of the histogram name per model.
-	quantiles := func(name, matchers string, qs ...int) []targetDef {
+	// quantilesBy charts quantiles of the histogram name per value of the two
+	// labels by, and quantiles per model.
+	quantilesBy := func(by [2]string, name, matchers string, qs ...int) []targetDef {
 		var out []targetDef
 		for _, p := range qs {
-			out = append(out, q(fmt.Sprintf("histogram_quantile(%s, sum by (le, provider, model) (rate(%s_bucket%s)))",
-				scaled(p*objectiveScale/100), name, sel(matchers)), fmt.Sprintf("p%d {{provider}} {{model}}", p)))
+			out = append(out, q(fmt.Sprintf("histogram_quantile(%s, sum by (le, %s, %s) (rate(%s_bucket%s)))",
+				scaled(p*objectiveScale/100), by[0], by[1], name, sel(matchers)), fmt.Sprintf("p%d {{%s}} {{%s}}", p, by[0], by[1])))
 		}
 		return out
+	}
+	quantiles := func(name, matchers string, qs ...int) []targetDef {
+		return quantilesBy([2]string{"provider", "model"}, name, matchers, qs...)
 	}
 	// costPer charts the cost per hour by the given label and currency.
 	costPer := func(label string) targetDef {
 		return q(fmt.Sprintf("3600 * sum by (%s, currency) (rate(%s%s))", label, catalog.AICostTotal, sel(onRoute+","+called)),
 			"{{"+label+"}} {{currency}}")
 	}
-	const tokens, cache = catalog.AITokensTotal, catalog.AISemanticCacheRequestsTotal
+	const (
+		tokens, cache = catalog.AITokensTotal, catalog.AISemanticCacheRequestsTotal
+		toolCalls     = `sum by (policy, tool) (rate(` + catalog.AIMCPToolDurationSeconds + `_count` + rateWindow + `))`
+	)
 	return dashboardDef{
 		uid: "ruralz-ai-gateway", title: dashAI,
-		description: "Tokens, cost, attempts and their times, Provider Fallbacks and failures, lost usage, and Token Budget, Semantic Cache and guardrail decisions of the selected AIModels and AIProviders; only tokens, cost and the Semantic Cache have a Route.",
+		description: "Tokens, cost, attempts and their times, Provider Fallbacks and failures, lost usage, and Token Budget, Semantic Cache and guardrail decisions of the selected AIModels and AIProviders; only tokens, cost and the Semantic Cache have a Route. The messages and tool calls of every MCP Server.",
 		vars: []queryVar{
 			{name: "route", label: "Route", metric: catalog.AITokensTotal},
 			{name: "aimodel", label: "AIModel", metric: catalog.AITokensTotal},
@@ -126,6 +133,22 @@ func aiDashboard() dashboardDef {
 			ts("Prompt Cache markers dropped", unitShort,
 				q(`sum by (provider, model) (increase(`+catalog.AICacheMarkersDroppedTotal+sel(called)+`)) > 0`, "{{provider}} {{model}}")).
 				withDescription("Markers that the API of the answering provider has no place for."),
+			ts("MCP messages by method", unitOps,
+				q(`sum by (policy, method) (rate(`+catalog.AIMCPMessagesTotal+rateWindow+`))`, "{{policy}} {{method}}")).
+				withDescription("_OTHER: a method that the MCP Server does not have."),
+			ts("MCP messages by protocol version", unitOps,
+				q(`sum by (policy, version) (rate(`+catalog.AIMCPMessagesTotal+rateWindow+`))`, "{{policy}} {{version}}")).
+				withDescription("_OTHER: a message in no version, or in one that the MCP Server does not speak."),
+			ts("MCP messages refused", unitOps,
+				q(`sum by (policy, error) (rate(`+catalog.AIMCPRPCErrorsTotal+rateWindow+`)) > 0`, "{{policy}} {{error}}")).
+				withDescription("By JSON-RPC error. -32700: no JSON. -32600: no message. -32601: an unknown method. -32602: an unknown tool or wrong params. -32020: a header field that is missing or differs from the body. -32022: a version not spoken."),
+			ts("Calls of MCP tools", unitOps, q(toolCalls, "{{policy}} {{tool}}")),
+			ts("Duration of the calls of MCP tools", unitSeconds,
+				quantilesBy([2]string{"policy", "tool"}, catalog.AIMCPToolDurationSeconds, "", 50, 99)...).
+				withDescription("From the message of a call until its result, the request to the Route of the tool included."),
+			ts("Share of the calls of MCP tools that failed", unitPercent,
+				q(`sum by (policy, tool) (rate(`+catalog.AIMCPToolErrorsTotal+rateWindow+`)) / `+toolCalls, "{{policy}} {{tool}}")).
+				withDescription("Results with isError: the arguments did not fit, or the Route of the tool did not answer with a success."),
 		},
 	}
 }

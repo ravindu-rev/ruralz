@@ -124,3 +124,33 @@ func TestAIShapeEmpty(t *testing.T) {
 		t.Errorf("AI shape %+v, want an empty one", s.AI)
 	}
 }
+
+// TestMCPShape: metric admission gets the tools of an ai.mcp Policy by their names,
+// in the order of its config, and the handles that the Factory gets stand in the same
+// order. No other Policy has tools.
+func TestMCPShape(t *testing.T) {
+	h := newHarness(t)
+	tool := func(name string) string {
+		return `{"name":"` + name + `","route":"orders","method":"GET","description":"An order.",` +
+			`"inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}`
+	}
+	h.mustCompile(h.validate(
+		gateway(""), upstreamDoc("orders", "127.0.0.1:9001", ""),
+		doc("Route", "mcp", "  match:\n    hosts: [mcp.example]\n    path:\n      exact: /mcp\n"+attach("tools", "gw-hdr")),
+		doc("Route", "orders", "  match:\n    hosts: [api.example]\n    path:\n      template: /orders/{id}\n  upstreams:\n    - name: orders\n"),
+		policyDoc("gw-hdr", "headers", headersConfig, ""),
+		policyDoc("tools", "ai.mcp", `{"serverName":"shop","tools":[`+tool("get_order")+`,`+tool("cancel_order")+`,`+tool("a_third")+`]}`, ""),
+	), nil)
+	tools := map[string][]string{}
+	for _, p := range h.meter.lastShape(t).Policies {
+		tools[p.Name] = p.Tools
+	}
+	want := []string{"get_order", "cancel_order", "a_third"}
+	if len(tools) != 2 || !slices.Equal(tools["tools"], want) || tools["gw-hdr"] != nil {
+		t.Errorf("the Policies have the tools %q, want tools with %q alone", tools, want)
+	}
+	envs := h.buildsOf("tools")
+	if len(envs) != 1 || len(envs[0].Metrics.AI.MCP.Tools) != len(want) {
+		t.Fatalf("%d builds of the Policy, want one with the handles of %d tools", len(envs), len(want))
+	}
+}

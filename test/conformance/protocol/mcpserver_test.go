@@ -229,24 +229,7 @@ func TestMCPServer(t *testing.T) {
 	t.Parallel()
 	node.NeedServed(t, agentTraffic())
 	t.Logf("rule: %s", mcpServerDoc)
-	top := newTopology(t)
-	o := startOrigin(t, top)
-	c := &credentials{apiKey: top.Canary()}
-	var err error
-	if c.idp, err = top.StartIDP(mockidp.Config{}); err != nil {
-		t.Fatal(err)
-	}
-	cert, key, err := top.ServerCertificate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{
-		Bundle: toolsBundle(o, c), Secrets: map[string][]byte{refMainCert: cert, refMainKey: key},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := &gateway{top: top, node: nodes[0], origin: o, tls: top.ClientTLS(), creds: c}
+	g := startTools(t, newTopology(t), "")
 	t.Run("a conversation in each version", func(t *testing.T) { caseConversations(t, g) })
 	t.Run("what the server refuses", func(t *testing.T) { caseServerRefusals(t, g) })
 	t.Run("a call is a request of the Node", func(t *testing.T) { caseToolRequests(t, g) })
@@ -259,6 +242,31 @@ func TestMCPServer(t *testing.T) {
 	// The last two change the Bundle.
 	t.Run("a client behind a proxy", func(t *testing.T) { caseToolBehindProxy(t, g) })
 	t.Run("a Revision with other tools", func(t *testing.T) { caseToolRevision(t, g) })
+}
+
+// startTools starts one Node on toolsBundle, with the lines telemetry in its
+// Gateway, and the origin and the issuer of tokens behind it.
+func startTools(t testing.TB, top *topology.Topology, telemetry string) *gateway {
+	t.Helper()
+	o := startOrigin(t, top)
+	c := &credentials{apiKey: top.Canary()}
+	var err error
+	if c.idp, err = top.StartIDP(mockidp.Config{}); err != nil {
+		t.Fatal(err)
+	}
+	cert, key, err := top.ServerCertificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fields = "spec:\n  admin:\n"
+	bundle := bytes.Replace(toolsBundle(o, c), []byte(fields), []byte("spec:\n"+telemetry+"  admin:\n"), 1)
+	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{
+		Bundle: bundle, Secrets: map[string][]byte{refMainCert: cert, refMainKey: key},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &gateway{top: top, node: nodes[0], origin: o, tls: top.ClientTLS(), creds: c}
 }
 
 // caller returns the header section of the Consumer of the MCP Route.

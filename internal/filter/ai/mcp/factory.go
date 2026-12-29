@@ -14,11 +14,14 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/ai/mcp/check"
 	"github.com/ravindu-rev/ruralz/internal/filter/validation/jsonschema"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -64,6 +67,10 @@ func (Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter, e
 		tools: make(map[string]*tool, len(cfg.Tools)), schemas: map[[32]byte]*jsonschema.Schema{},
 		limits: env.Limits, longestTarget: int(min(cmp.Or(max(env.Limits.MaxRequestHeaderBytes, 0), defaultHeaderBytes), math.MaxInt32)),
 		arguments: decoders(env.Limits.MaxRequestBodyBytes), results: decoders(env.Limits.MaxResponseBodyBytes),
+		clock: env.Clock, metrics: metricsOf(env, len(cfg.Tools)), methods: catalog.MCPMethods(),
+	}
+	if f.clock == nil {
+		f.clock = clock.Real()
 	}
 	for _, o := range cfg.AllowOrigins {
 		f.origins[o] = struct{}{}
@@ -83,6 +90,7 @@ func (Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter, e
 		if err != nil {
 			return nil, errcode.Errorf(CodeConfig, "ai.mcp: config.tools[name=%s]: %w", t.Name, err)
 		}
+		compiled.metrics = f.metrics.Tools[i]
 		f.tools[t.Name] = compiled
 		targets[t.Route] = struct{}{}
 		f.longestName = max(f.longestName, len(t.Name))
@@ -93,6 +101,19 @@ func (Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter, e
 		return nil, errcode.Errorf(CodeConfig, "ai.mcp: %w", err)
 	}
 	return f, nil
+}
+
+// metricsOf returns the handles of a Policy with tools, which record nothing in a
+// build without metrics.
+func metricsOf(env filter.BuildEnv, tools int) emit.AIMCPMetrics {
+	m := emit.NoopPolicyAI().MCP
+	if env.Metrics != nil {
+		m = env.Metrics.AI.MCP
+	}
+	if len(m.Tools) != tools {
+		m.Tools = emit.NoopAIMCPTools(tools)
+	}
+	return m
 }
 
 // decoders returns a pool of decoders for bodies under a limit of raw bytes.

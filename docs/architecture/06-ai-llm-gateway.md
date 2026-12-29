@@ -1585,6 +1585,8 @@ Telemetry is OpenTelemetry-first ([ADR-0018](../adr/0018-telemetry-opentelemetry
 
 Prompts and completions are recorded only for an `AIModel` with `captureContent: true`, on the attempt's span, as the guardrails left them ([Content capture](10-observability.md#content-capture)).
 
+The span and the metrics of an `ai.mcp` Policy follow the conventions for MCP: the method, the protocol version, the tool and the kind of error of each message, never its arguments or its result ([MCP requests](10-observability.md#mcp-requests)).
+
 [Observability](10-observability.md#ai-metrics) owns AI metric names, types, labels and label values; model labels are `aimodel`, `provider` and `model`.
 
 The access log adds Consumer, candidate chain, per-attempt usage and cost, and cache and guardrail results ([Usage in the access log](10-observability.md#usage-in-the-access-log)), never prompt or completion text, whatever `captureContent` says.

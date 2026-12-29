@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -23,7 +24,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mcpclient"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockup"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promrules"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
@@ -802,6 +805,13 @@ func TestAICapturedText(t *testing.T) {
 // Semantic Cache, which needs a State Store with vector search.
 func TestAIQueries(t *testing.T) {
 	n := newAINode(t)
+	orders, err := n.top.StartMockUpstream(mockup.Config{Behavior: mockup.Behavior{Status: http.StatusNotFound}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := orders.SetRoute("/orders/1", mockup.Behavior{ContentType: "application/json", Body: []byte(`{"id":"1"}`)}); err != nil {
+		t.Fatal(err)
+	}
 	n.start(nil,
 		n.provider("acme", v1alpha1.AIDialectOpenAI, "large"), n.provider("claude", v1alpha1.AIDialectAnthropic, "small"), n.provider("side", v1alpha1.AIDialectOpenAI),
 		aiModelDoc("chat", "", "acme/large", "claude/small"), aiModelDoc("alone", "", "acme/large"), aiUpstreamDoc("facade", v1alpha1.AISurfaceOpenAI, "chat", "alone"),
@@ -810,6 +820,9 @@ func TestAIQueries(t *testing.T) {
 		resourceDoc("Policy", "keys", `{type: ai.guardrail, config: {action: redact, detectors: [{name: keys, pattern: "sk-live-[0-9]{4}"}]}}`),
 		resourceDoc("Policy", "moderated", "{type: ai.guardrail, config: {detectors: [{name: omni, moderation: {provider: side, model: omni}}]}}"),
 		aiRouteDoc("facade", "facade", "budget", "keys"), aiRouteDoc("tight", "facade", "tight"), aiRouteDoc("moderated", "facade", "moderated"),
+		upstreamDoc(orders.Addr()), resourceDoc("Route", "order", "{match: {hosts: [shop.example], path: {template: \"/orders/{id}\"}, methods: [GET]}, upstreams: [{name: u}]}"),
+		resourceDoc("Policy", "tools", "{type: ai.mcp, config: {serverName: orders, tools: [{name: get_order, route: order, description: Returns an order., inputSchemaFrom: openapi}]}}"),
+		resourceDoc("Route", "agents", "{match: {path: {exact: /mcp}}, policies: [{name: tools}]}"),
 	)
 	before := scrape(t, n.top, n.node)
 
@@ -832,6 +845,17 @@ func TestAIQueries(t *testing.T) {
 	}
 	ask("moderated", hello)
 	n.ask(http.StatusTooManyRequests, "tight", completions, hello)
+	// An agent calls a tool that answers, one that fails and one that the server does not have.
+	agent := mcpclient.New(mcpclient.Options{HTTP: n.client, URL: n.node.URL("web") + "/mcp", Version: mcpclient.Stateless})
+	for id, fails := range map[string]bool{"1": false, "2": true} {
+		if r, err := agent.Call(t.Context(), "get_order", map[string]any{"id": id}); err != nil || r.IsError != fails {
+			t.Fatalf("the tool get_order says %+v of the order %s (%v), want an error: %v", r, id, err, fails)
+		}
+	}
+	var refused *mcpclient.RPCError
+	if _, err := agent.Call(t.Context(), "no_such_tool", nil); !errors.As(err, &refused) {
+		t.Fatalf("a tool that does not exist: %v, want a JSON-RPC error", err)
+	}
 	gate := mockai.NewGate()
 	n.answer(openai, mockai.Answer{Holds: []mockai.Hold{{At: mockai.BeforeHeaders(), Gate: gate}}})
 	late := make(chan reply, 1)

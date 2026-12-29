@@ -83,3 +83,7 @@ gen_ai.skill.name string
 gen_ai.skill.description string
 gen_ai.skill.source.uri string
 gen_ai.skill.resource.name string
+mcp.method.name enum notifications/cancelled initialize notifications/initialized notifications/progress ping resources/list resources/templates/list resources/read notifications/resources/list_changed resources/subscribe resources/unsubscribe notifications/resources/updated prompts/list prompts/get notifications/prompts/list_changed tools/list tools/call notifications/tools/list_changed logging/setLevel notifications/message sampling/createMessage completion/complete roots/list notifications/roots/list_changed elicitation/create
+mcp.session.id string
+mcp.resource.uri string
+mcp.protocol.version string

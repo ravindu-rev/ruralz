@@ -104,6 +104,7 @@ const (
 	labelTier     = "tier"
 	labelFrom     = "from"
 	labelTo       = "to"
+	labelTool     = "tool"
 )
 
 // labelSep separates the values of the labels in a key; no label value
@@ -134,6 +135,7 @@ const (
 	typePlugin         = "plugin"
 	typeTokenBudget    = "ai.token-budget"
 	typeGuardrail      = "ai.guardrail"
+	typeMCP            = "ai.mcp"
 )
 
 // Phase indexes the aggregates need (phase.Phase values; checked by a test).
@@ -234,6 +236,12 @@ func (f *family) perCall() bool {
 	return f.role == roleRoute && len(f.labels) > 1 && f.labels[1] == labelAIModel
 }
 
+// perTool reports whether the label sets of a Policy family belong to its tools,
+// one per emit.PolicyShape.Tools.
+func (f *family) perTool() bool {
+	return f.role == rolePolicy && len(f.labels) > 1 && f.labels[1] == labelTool
+}
+
 // overflowKey returns the key of the _overflow group that the label sets of
 // key fold into. Every label they have in common reads _overflow, except the
 // currency of an amount of money: two currencies have no sum.
@@ -324,7 +332,7 @@ func keyLabels(r role) [][]string {
 	case roleUpstream:
 		return [][]string{{labelUpstream}}
 	case rolePolicy:
-		return [][]string{{labelPolicy}}
+		return [][]string{{labelPolicy, labelTool}, {labelPolicy}}
 	case rolePlugin:
 		return [][]string{{labelPlugin}}
 	case roleAIModel:
@@ -538,6 +546,8 @@ func policyApplies(f *family, typ string) bool {
 		return typ == typeTokenBudget
 	case catalog.AIGuardrailDecisionsTotal:
 		return typ == typeGuardrail
+	case catalog.AIMCPMessagesTotal, catalog.AIMCPRPCErrorsTotal, catalog.AIMCPToolDurationSeconds, catalog.AIMCPToolErrorsTotal:
+		return typ == typeMCP
 	case catalog.PluginCallDurationSeconds, catalog.PluginCallOverheadSeconds, catalog.PluginPoolWaitSeconds,
 		catalog.PluginFailuresTotal, catalog.PluginPoolInstances, catalog.PluginGuestEventsTotal, catalog.PluginGuestLogsTotal:
 		return typ == typePlugin

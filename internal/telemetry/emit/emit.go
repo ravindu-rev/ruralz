@@ -534,6 +534,8 @@ type PolicyShape struct {
 	// the embedding of an ai.semantic-cache or the moderations of an
 	// ai.guardrail.
 	Calls []AICallShape
+	// Tools name the tools of an ai.mcp Policy, in config order.
+	Tools []string
 }
 
 // Plan is the admission result of one Revision: handles for every

@@ -175,6 +175,26 @@ func wirePolicy(m *emit.PolicyMetrics, name string, ph int8, hs handleSet) {
 		for i := range m.AI.Guardrail[ph] {
 			m.AI.Guardrail[ph][i] = hs.counter(i)
 		}
+	case catalog.AIMCPMessagesTotal:
+		for method := range m.AI.MCP.Messages {
+			for version := range m.AI.MCP.Messages[method] {
+				m.AI.MCP.Messages[method][version] = hs.counter(method*emit.NumAIMCPVersions + version)
+			}
+		}
+	case catalog.AIMCPRPCErrorsTotal:
+		for i := range m.AI.MCP.Errors {
+			m.AI.MCP.Errors[i] = hs.counter(i)
+		}
+	}
+}
+
+// wireTool stores the handles of one tool of an MCP Server.
+func wireTool(m *emit.AIMCPToolMetrics, name string, hs handleSet) {
+	switch name {
+	case catalog.AIMCPToolDurationSeconds:
+		m.Duration = hs.hist(0)
+	case catalog.AIMCPToolErrorsTotal:
+		m.Errors = hs.counter(0)
 	}
 }
 

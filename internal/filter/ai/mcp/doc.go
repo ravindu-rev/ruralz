@@ -67,6 +67,15 @@
 // tool, is read where it stands in the body. Past limits.maxBufferedBytes the
 // request ends with 503 RZ-RT-004.
 //
+// # Telemetry
+//
+// The span and the metrics of the Policy follow the OpenTelemetry conventions for
+// MCP (docs/architecture/10-observability.md "MCP requests"). They tell which
+// message a request was, which error it was answered with, and which tool ran for
+// how long. Every name in them is one of the server's: a method, a version or a
+// tool that only the client named is _OTHER or left out, and no argument, no
+// result and no id of a message is told at all.
+//
 // # Configuration
 //
 // Every finding is RZ-CFG-005: those of internal/filter/ai/mcp/check, and a tool

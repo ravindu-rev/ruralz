@@ -18,12 +18,16 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // tool is one tool: what a client may give it, and the request a call makes of
 // that.
 type tool struct {
+	// name is the name of the tool, and metrics are its handles.
+	name    string
+	metrics emit.AIMCPToolMetrics
 	// route is the Route a call runs. method and host are the method and the
 	// host of its request.
 	route, method, host string
@@ -63,7 +67,7 @@ func newTool(t *v1alpha1.MCPTool, b *hub.Bundle, input, output *jsonschema.Schem
 		return nil, fmt.Errorf("there is no Route %q", t.Route)
 	}
 	m := &r.Spec.Match
-	out := &tool{route: t.Route, method: t.Method, captures: map[string]struct{}{}, input: input, output: output}
+	out := &tool{name: t.Name, route: t.Route, method: t.Method, captures: map[string]struct{}{}, input: input, output: output}
 	if out.method == "" {
 		if len(m.Methods) != 1 {
 			return nil, fmt.Errorf("it has no method, and Route %q lists %d", t.Route, len(m.Methods))

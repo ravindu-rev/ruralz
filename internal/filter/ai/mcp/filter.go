@@ -13,11 +13,13 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/validation/jsonschema"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 const (
@@ -67,6 +69,12 @@ type Filter struct {
 	// for both kinds of versions.
 	info, discovery, handshake, list, statelessList []byte
 
+	clock clock.Clock
+	// metrics are the handles of the Policy but those of its tools, which each tool
+	// has, and methods the names of catalog.MCPMethods.
+	metrics emit.AIMCPMetrics
+	methods []string
+
 	readers *sync.Pool // of *reader
 	// arguments and results decode under the limits of a request and of a
 	// response.
@@ -109,14 +117,24 @@ func (f *Filter) admit(x filter.Exchange) filter.Result {
 	return filter.Next()
 }
 
-// serve reads the message of the body, checks it in the order of
-// docs/architecture/06-ai-llm-gateway.md "MCP Server" (Checks) and answers it.
+// serve answers the message of the body and tells what it was, and what has become
+// of it, in the metrics and the span of the Policy.
 func (f *Filter) serve(ctx context.Context, x filter.Exchange) filter.Result {
+	a := &answer{f: f, x: x, seen: seen{method: noMethod, version: emit.AIMCPVersionOther}}
+	r := f.respond(ctx, a)
+	f.tell(a, r)
+	return r
+}
+
+// respond reads the message of the body, checks it in the order of
+// docs/architecture/06-ai-llm-gateway.md "MCP Server" (Checks) and answers it.
+func (f *Filter) respond(ctx context.Context, a *answer) filter.Result {
+	x := a.x
 	msg := x.Message()
 	if msg == nil {
 		return filter.Undecided(CodeUndecided, errNoMessage)
 	}
-	a, h := &answer{f: f, x: x}, msg.Header()
+	h := msg.Header()
 	if !jsonval.IsJSONContent(h["Content-Type"]) {
 		return a.refuse(http.StatusBadRequest, rpcInvalidRequest, "Invalid Request: the body is not application/json")
 	}
@@ -127,6 +145,7 @@ func (f *Filter) serve(ctx context.Context, x filter.Exchange) filter.Result {
 	if err != nil {
 		return filter.Undecided(CodeUndecided, fmt.Errorf("ai.mcp: request body: %w", err))
 	}
+	a.start = f.clock.Now()
 	m, is, err := f.read(body, x)
 	if err != nil {
 		return filter.Undecided(CodeUndecided, fmt.Errorf("ai.mcp: request body: %w", err))
@@ -139,8 +158,10 @@ func (f *Filter) serve(ctx context.Context, x filter.Exchange) filter.Result {
 	case readMessage:
 	}
 	a.id = m.id
+	a.read(f.methods, &m)
 
 	v, fault, served := versionOf(h, &m)
+	a.speaks(v)
 	switch {
 	case fault != "":
 		return a.refuse(http.StatusBadRequest, rpcHeaderMismatch, "Header mismatch: "+fault)
@@ -153,6 +174,7 @@ func (f *Filter) serve(ctx context.Context, x filter.Exchange) filter.Result {
 		return filter.Undecided(CodeUndecided, err)
 	}
 	defer c.drop(x)
+	a.tool = c.tool
 	if a.stateless {
 		if fault := mirrored(h, &m, c.tool, c.args); fault != "" {
 			return a.refuse(http.StatusBadRequest, rpcHeaderMismatch, "Header mismatch: "+fault)
@@ -194,6 +216,7 @@ func (f *Filter) request(ctx context.Context, a *answer, m *message, c *toolCall
 		if m.params.version.is(versionJune) {
 			v = versionJune
 		}
+		a.speaks(v)
 		return a.result(raw(`"protocolVersion":"`+v+`",`), piece{text: f.handshake})
 	case m.method.is(methodPing) && !a.stateless:
 		return a.result()
@@ -277,6 +300,7 @@ func (f *Filter) call(ctx context.Context, a *answer, c *toolCall) filter.Result
 	if err := ctx.Err(); err != nil {
 		return filter.Undecided(CodeUndecided, err)
 	}
+	a.ran = true
 	t := c.tool
 	at, ok, err := t.input.ValidateReserved(c.args, c.held, f.limits.MaxRequestBodyBytes, a.x)
 	switch {

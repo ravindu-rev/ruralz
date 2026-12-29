@@ -495,6 +495,7 @@ func TestTypeAndPhaseConstants(t *testing.T) {
 		typePlugin:         v1alpha1.PolicyTypePlugin,
 		typeTokenBudget:    v1alpha1.PolicyTypeAITokenBudget,
 		typeGuardrail:      v1alpha1.PolicyTypeAIGuardrail,
+		typeMCP:            v1alpha1.PolicyTypeAIMCP,
 	} {
 		if got != string(want) {
 			t.Errorf("type %q, want %q", got, want)
@@ -533,7 +534,7 @@ func TestFamilyClassification(t *testing.T) {
 			applies := false
 			for _, typ := range []string{
 				"auth.jwt", "auth.api-key", "authz.cel", "auth.upstream-oauth2", "ratelimit", "quota", "cache", "headers", "plugin",
-				"ai.token-budget", "ai.guardrail",
+				"ai.token-budget", "ai.guardrail", "ai.mcp",
 			} {
 				applies = applies || policyApplies(f, typ)
 			}

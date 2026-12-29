@@ -38,6 +38,14 @@ func aiFamilySpecs() []family {
 		{AISemanticCacheStoreSkippedTotal, Counter, BoundsNone, "{stores}", labels("route", "reason=error|truncated|blocked|size_limit|buffer_budget|cap|memory|queue_full"), R, false},
 		{AIGuardrailDecisionsTotal, Counter, BoundsNone, "{decisions}", labels("policy", ph, "action=block|redact|flag|skip"), P, false},
 		{AICacheMarkersDroppedTotal, Counter, BoundsNone, "{markers}", labels(aiModelLabels), M, false},
+		{
+			AIMCPMessagesTotal, Counter, BoundsNone, "{messages}",
+			labels("policy", "method=server/discover|initialize|ping|tools/list|tools/call|notifications/initialized|notifications/cancelled|_OTHER", "version=2026-07-28|2025-11-25|2025-06-18|_OTHER"), //nolint:misspell // the name in MCP.
+			P, false,
+		},
+		{AIMCPRPCErrorsTotal, Counter, BoundsNone, "{errors}", labels("policy", "error=-32700|-32600|-32601|-32602|-32020|-32022"), P, false},
+		{AIMCPToolDurationSeconds, Histogram, BoundsControl, "s", labels("policy tool"), P, false},
+		{AIMCPToolErrorsTotal, Counter, BoundsNone, "{errors}", labels("policy tool"), P, false},
 	}
 }
 
@@ -76,5 +84,25 @@ func TestAIFamilies(t *testing.T) {
 		if f.Class == ClassAIModel || f.Class == ClassAIProvider {
 			t.Errorf("%s folds per AIModel or AIProvider", f.Name)
 		}
+	}
+}
+
+// TestMCPMethods: the names that a span can have begin with those of the metric, in
+// its order, so one search finds both, each stands there once, and every other name is
+// MCPOther in both.
+func TestMCPMethods(t *testing.T) {
+	served, all := AIMCPMethods(), MCPMethods()
+	n := len(served) - 1
+	if served[n] != MCPOther || len(all) <= n || !slices.Equal(all[:n], served[:n]) {
+		t.Errorf("the metric has the methods %q, the span %q: want the first ones the same", served, all)
+	}
+	if slices.Contains(all, MCPOther) {
+		t.Errorf("%s stands for the methods without a name and is one", MCPOther)
+	}
+	if sorted := slices.Sorted(slices.Values(all)); len(slices.Compact(sorted)) != len(all) {
+		t.Errorf("a method stands twice in %q", all)
+	}
+	if v := AIMCPVersions(); v[len(v)-1] != MCPOther {
+		t.Errorf("the versions %q do not end with %s", v, MCPOther)
 	}
 }

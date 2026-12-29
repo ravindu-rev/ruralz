@@ -308,6 +308,8 @@ ruralz_filter_duration_seconds{phase="onResponse",policy="cors-default"} count=0
 ruralz_filter_duration_seconds{phase="onRequestBody",policy="guardrail-support"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onResponse",policy="headers-default"} count=1 sum=9e-06 buckets=[1 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onRequestHeaders",policy="jwt-default"} count=1 sum=4e-05 buckets=[0 0 1 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_filter_duration_seconds{phase="onRequestHeaders",policy="mcp-orders"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_filter_duration_seconds{phase="onRequestBody",policy="mcp-orders"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onRequestHeaders",policy="quota-default"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onLog",policy="quota-default"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_filter_duration_seconds{phase="onRequestHeaders",policy="ratelimit-default"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
@@ -353,6 +355,16 @@ ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="jwt-default"
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="jwt-default",status_class="3xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="jwt-default",status_class="4xx"} 1 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="jwt-default",status_class="5xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="mcp-orders",status_class="1xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="mcp-orders",status_class="2xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="mcp-orders",status_class="3xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="mcp-orders",status_class="4xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="mcp-orders",status_class="5xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="mcp-orders",status_class="1xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="mcp-orders",status_class="2xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="mcp-orders",status_class="3xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="mcp-orders",status_class="4xx"} 0 start=0s
+ruralz_filter_short_circuits_total{phase="onRequestBody",policy="mcp-orders",status_class="5xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="quota-default",status_class="1xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="quota-default",status_class="2xx"} 0 start=0s
 ruralz_filter_short_circuits_total{phase="onRequestHeaders",policy="quota-default",status_class="3xx"} 0 start=0s
@@ -399,6 +411,10 @@ ruralz_filter_failures_total{mode="open",phase="onResponse",policy="headers-defa
 ruralz_filter_failures_total{mode="closed",phase="onResponse",policy="headers-default"} 0 start=0s
 ruralz_filter_failures_total{mode="open",phase="onRequestHeaders",policy="jwt-default"} 0 start=0s
 ruralz_filter_failures_total{mode="closed",phase="onRequestHeaders",policy="jwt-default"} 0 start=0s
+ruralz_filter_failures_total{mode="open",phase="onRequestHeaders",policy="mcp-orders"} 0 start=0s
+ruralz_filter_failures_total{mode="closed",phase="onRequestHeaders",policy="mcp-orders"} 0 start=0s
+ruralz_filter_failures_total{mode="open",phase="onRequestBody",policy="mcp-orders"} 0 start=0s
+ruralz_filter_failures_total{mode="closed",phase="onRequestBody",policy="mcp-orders"} 0 start=0s
 ruralz_filter_failures_total{mode="open",phase="onRequestHeaders",policy="quota-default"} 0 start=0s
 ruralz_filter_failures_total{mode="closed",phase="onRequestHeaders",policy="quota-default"} 0 start=0s
 ruralz_filter_failures_total{mode="open",phase="onRequestHeaders",policy="ratelimit-default"} 0 start=0s
@@ -919,8 +935,12 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_semantic_cache_requests
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_semantic_cache_store_skipped_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_guardrail_decisions_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_cache_markers_dropped_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_messages_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_rpc_errors_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_tool_duration_seconds"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_tool_errors_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 3072 start=0s
+ruralz_telemetry_series{state="live"} 3249 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s
@@ -1129,3 +1149,89 @@ ruralz_ai_guardrail_decisions_total{action="skip",phase="onRequestBody",policy="
 ruralz_ai_cache_markers_dropped_total{aimodel="_overflow",model="_overflow",provider="_overflow"} 0 start=0s
 ruralz_ai_cache_markers_dropped_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod"} 1 start=0s
 ruralz_ai_cache_markers_dropped_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod"} 0 start=0s
+# ruralz_ai_mcp_messages_total counter {messages} monotonic=true cumulative=true
+ruralz_ai_mcp_messages_total{method="server/discover",policy="_overflow",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="server/discover",policy="_overflow",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="server/discover",policy="_overflow",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="server/discover",policy="_overflow",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="initialize",policy="_overflow",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="initialize",policy="_overflow",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="initialize",policy="_overflow",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="initialize",policy="_overflow",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="ping",policy="_overflow",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="ping",policy="_overflow",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="ping",policy="_overflow",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="ping",policy="_overflow",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/list",policy="_overflow",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/list",policy="_overflow",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/list",policy="_overflow",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/list",policy="_overflow",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/call",policy="_overflow",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/call",policy="_overflow",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/call",policy="_overflow",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/call",policy="_overflow",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/initialized",policy="_overflow",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/initialized",policy="_overflow",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/initialized",policy="_overflow",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/initialized",policy="_overflow",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/cancelled",policy="_overflow",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/cancelled",policy="_overflow",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/cancelled",policy="_overflow",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/cancelled",policy="_overflow",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="_OTHER",policy="_overflow",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="_OTHER",policy="_overflow",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="_OTHER",policy="_overflow",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="_OTHER",policy="_overflow",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="server/discover",policy="mcp-orders",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="server/discover",policy="mcp-orders",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="server/discover",policy="mcp-orders",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="server/discover",policy="mcp-orders",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="initialize",policy="mcp-orders",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="initialize",policy="mcp-orders",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="initialize",policy="mcp-orders",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="initialize",policy="mcp-orders",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="ping",policy="mcp-orders",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="ping",policy="mcp-orders",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="ping",policy="mcp-orders",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="ping",policy="mcp-orders",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/list",policy="mcp-orders",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/list",policy="mcp-orders",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/list",policy="mcp-orders",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/list",policy="mcp-orders",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/call",policy="mcp-orders",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/call",policy="mcp-orders",version="2025-11-25"} 2 start=0s
+ruralz_ai_mcp_messages_total{method="tools/call",policy="mcp-orders",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="tools/call",policy="mcp-orders",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/initialized",policy="mcp-orders",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/initialized",policy="mcp-orders",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/initialized",policy="mcp-orders",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/initialized",policy="mcp-orders",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/cancelled",policy="mcp-orders",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/cancelled",policy="mcp-orders",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/cancelled",policy="mcp-orders",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="notifications/cancelled",policy="mcp-orders",version="_OTHER"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="_OTHER",policy="mcp-orders",version="2026-07-28"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="_OTHER",policy="mcp-orders",version="2025-11-25"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="_OTHER",policy="mcp-orders",version="2025-06-18"} 0 start=0s
+ruralz_ai_mcp_messages_total{method="_OTHER",policy="mcp-orders",version="_OTHER"} 0 start=0s
+# ruralz_ai_mcp_rpc_errors_total counter {errors} monotonic=true cumulative=true
+ruralz_ai_mcp_rpc_errors_total{error="-32700",policy="_overflow"} 0 start=0s
+ruralz_ai_mcp_rpc_errors_total{error="-32600",policy="_overflow"} 0 start=0s
+ruralz_ai_mcp_rpc_errors_total{error="-32601",policy="_overflow"} 0 start=0s
+ruralz_ai_mcp_rpc_errors_total{error="-32602",policy="_overflow"} 0 start=0s
+ruralz_ai_mcp_rpc_errors_total{error="-32020",policy="_overflow"} 0 start=0s
+ruralz_ai_mcp_rpc_errors_total{error="-32022",policy="_overflow"} 0 start=0s
+ruralz_ai_mcp_rpc_errors_total{error="-32700",policy="mcp-orders"} 0 start=0s
+ruralz_ai_mcp_rpc_errors_total{error="-32600",policy="mcp-orders"} 0 start=0s
+ruralz_ai_mcp_rpc_errors_total{error="-32601",policy="mcp-orders"} 0 start=0s
+ruralz_ai_mcp_rpc_errors_total{error="-32602",policy="mcp-orders"} 1 start=0s
+ruralz_ai_mcp_rpc_errors_total{error="-32020",policy="mcp-orders"} 0 start=0s
+ruralz_ai_mcp_rpc_errors_total{error="-32022",policy="mcp-orders"} 0 start=0s
+# ruralz_ai_mcp_tool_duration_seconds histogram s bounds=[0.01 0.05 0.1 0.25 0.5 1 2 5 10 30 60 120 3600] cumulative=true
+ruralz_ai_mcp_tool_duration_seconds{policy="_overflow",tool="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_ai_mcp_tool_duration_seconds{policy="mcp-orders",tool="get-order"} count=1 sum=0.014 buckets=[0 1 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_ai_mcp_tool_duration_seconds{policy="mcp-orders",tool="list-orders"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+# ruralz_ai_mcp_tool_errors_total counter {errors} monotonic=true cumulative=true
+ruralz_ai_mcp_tool_errors_total{policy="_overflow",tool="_overflow"} 0 start=0s
+ruralz_ai_mcp_tool_errors_total{policy="mcp-orders",tool="get-order"} 1 start=0s
+ruralz_ai_mcp_tool_errors_total{policy="mcp-orders",tool="list-orders"} 0 start=0s

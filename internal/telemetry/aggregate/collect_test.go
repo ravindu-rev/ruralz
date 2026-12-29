@@ -79,7 +79,8 @@ func encodeReference(sm []metricdata.ScopeMetrics) string {
 // goldenRegistry records a fixed workload: two listeners, three Routes of
 // which one folds by the retiring ceiling, two Upstreams, the five Gateway
 // Policies of the configuration model worked example, an AI Route with a
-// Semantic Cache, a Token Budget and a guardrail, and Node-wide families.
+// Semantic Cache, a Token Budget and a guardrail, an MCP Server, and Node-wide
+// families.
 func goldenRegistry(t testing.TB) *Registry {
 	r, clk := newTestRegistry(t, func(o *Options) {
 		o.Limits = Limits{Retiring: 20}
@@ -96,6 +97,8 @@ func goldenRegistry(t testing.TB) *Registry {
 		}, emit.PolicyShape{
 			Name: "guardrail-support", Type: typeGuardrail, Phases: phases(phase.OnRequestBody),
 			Calls: []emit.AICallShape{call("openai-prod", "omni-moderation-latest", "")},
+		}, emit.PolicyShape{
+			Name: "mcp-orders", Type: typeMCP, Phases: phases(phase.OnRequestHeaders, phase.OnRequestBody), Tools: []string{"list-orders", "get-order"},
 		}),
 		// Every Route is cached, so the golden covers the cache family.
 		CachedRoutes: []string{"orders", "users", "legacy"},
@@ -170,6 +173,11 @@ func goldenRegistry(t testing.TB) *Registry {
 	tenant.GuestEvents.Add(0, "tenant_seen", 3)
 	tenant.GuestLogs[emit.GuestLogWritten].Add(0, 1)
 	tenant.MemoryReserved.Set(33_554_432)
+	mcp := p2.Policy("mcp-orders").AI.MCP
+	mcp.Messages[emit.AIMCPToolsCall][emit.AIMCPVersion2025November].Add(0, 2)
+	mcp.Errors[emit.AIMCPErrorInvalidParams].Add(0, 1)
+	mcp.Tools[1].Duration.Record(0, 14_000_000)
+	mcp.Tools[1].Errors.Add(0, 1)
 	support, answers := p2.AIModel("users", "support-chat"), p2.Route("users")
 	answers.AI.Lookup(0, usage.CacheMiss)
 	answers.AI.StoreSkipped[emit.AISkipTruncated].Add(0, 1)

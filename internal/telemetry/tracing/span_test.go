@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 
+	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -221,5 +223,42 @@ func TestSpanAttributeBuffer(t *testing.T) {
 	match, _ := byName(spans, catalog.SpanRouteMatch)
 	if len(match.Attributes) != 0 {
 		t.Fatalf("match attributes %v", match.Attributes)
+	}
+}
+
+// TestErrorTypeAttribute: a Filter that answers may say that what it did for the
+// client failed, such as a tool call. Its span is then an error, as one of a Filter
+// that could not decide, whose own reason comes before the attribute.
+func TestErrorTypeAttribute(t *testing.T) {
+	tr, mem := newMemTracer(t, Options{})
+	for _, tt := range []struct {
+		name, set, end, want string
+		status               codes.Code
+	}{
+		{"nothing failed", "", "", "", codes.Unset},
+		{"what it did failed", "tool_error", "", "tool_error", codes.Error},
+		{"it could not decide", "", "deadline", "deadline", codes.Error},
+		{"both", "tool_error", "deadline", "deadline", codes.Error},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mem.Reset()
+			var d emit.Decision
+			tr.Decide(nil, 1, &d)
+			sctx, server := tr.StartServer(t.Context(), &d, http.MethodPost, emit.ServerAttrs{})
+			_, f := tr.StartFilter(sctx, catalog.FilterSpanName("mcp"), emit.FilterAttrs{PolicyType: "ai.mcp", Phase: phase.OnRequestBody})
+			if tt.set != "" {
+				f.SetAttr(catalog.AttrErrorType, slog.StringValue(tt.set))
+			}
+			f.End(http.StatusOK, "", tt.end)
+			server.End(http.StatusOK, "", "")
+			spans := flushed(t.Context(), t, tr, mem)
+			got, ok := byName(spans, catalog.FilterSpanName("mcp"))
+			if !ok || got.Status.Code != tt.status || attrs(got)[catalog.AttrErrorType].AsString() != tt.want {
+				t.Errorf("the span has status %v and error.type %q, want %v and %q", got.Status.Code, attrs(got)[catalog.AttrErrorType].AsString(), tt.status, tt.want)
+			}
+			if s, _ := byName(spans, http.MethodPost); s.Status.Code != codes.Unset {
+				t.Errorf("the server span has status %v", s.Status.Code)
+			}
+		})
 	}
 }

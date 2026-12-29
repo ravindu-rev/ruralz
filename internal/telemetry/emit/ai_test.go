@@ -37,6 +37,9 @@ func TestAILabelIndexes(t *testing.T) {
 		{catalog.AISemanticCacheRequestsTotal, "result", "hit miss bypass", []int{AICacheHit, AICacheMiss, AICacheBypass}, NumAICacheResults},
 		{catalog.AISemanticCacheStoreSkippedTotal, "reason", "error truncated blocked size_limit buffer_budget cap memory queue_full", []int{AISkipError, AISkipTruncated, AISkipBlocked, AISkipSizeLimit, AISkipBufferBudget, AISkipCap, AISkipMemory, AISkipQueueFull}, NumAISkipReasons},
 		{catalog.AIGuardrailDecisionsTotal, "action", "block redact flag skip", []int{AIGuardrailBlock, AIGuardrailRedact, AIGuardrailFlag, AIGuardrailSkip}, NumAIGuardrailActions},
+		{catalog.AIMCPMessagesTotal, "method", "server/discover initialize ping tools/list tools/call notifications/initialized notifications/cancelled _OTHER", []int{AIMCPDiscover, AIMCPInitialize, AIMCPPing, AIMCPToolsList, AIMCPToolsCall, AIMCPInitialized, AIMCPCancelled, AIMCPMethodOther}, NumAIMCPMethods}, //nolint:misspell // the name in MCP.
+		{catalog.AIMCPMessagesTotal, "version", "2026-07-28 2025-11-25 2025-06-18 _OTHER", []int{AIMCPVersion2026July, AIMCPVersion2025November, AIMCPVersion2025June, AIMCPVersionOther}, NumAIMCPVersions},
+		{catalog.AIMCPRPCErrorsTotal, "error", "-32700 -32600 -32601 -32602 -32020 -32022", []int{AIMCPErrorParse, AIMCPErrorInvalidRequest, AIMCPErrorMethodNotFound, AIMCPErrorInvalidParams, AIMCPErrorHeaderMismatch, AIMCPErrorUnsupportedVersion}, NumAIMCPErrors},
 	} {
 		t.Run(tt.family+"/"+tt.label, func(t *testing.T) {
 			values, want := labelValues(t, tt.family, tt.label), strings.Fields(tt.want)
@@ -413,4 +416,20 @@ func TestAINoops(t *testing.T) {
 	p := NoopPolicyAI()
 	p.Budget[AIBudgetReserved].Add(0, 1)
 	p.Decided(0, usage.Guardrail{Phase: phase.OnRequestBody, Action: usage.GuardrailBlock})
+	for _, versions := range p.MCP.Messages {
+		for _, c := range versions {
+			c.Add(0, 1)
+		}
+	}
+	for _, c := range p.MCP.Errors {
+		c.Add(0, 1)
+	}
+	tools := NoopAIMCPTools(2)
+	if len(p.MCP.Tools) != 0 || len(tools) != 2 {
+		t.Fatalf("%d tools of no Policy and %d, want none and 2", len(p.MCP.Tools), len(tools))
+	}
+	for _, tool := range tools {
+		tool.Duration.Record(0, 1)
+		tool.Errors.Add(0, 1)
+	}
 }

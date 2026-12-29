@@ -687,7 +687,7 @@ func randomShape(rng *rand.Rand, n int) emit.Shape {
 	}
 	types := []string{
 		"auth.jwt", "auth.api-key", "authz.cel", "auth.upstream-oauth2", "ratelimit", "quota", "cache", "headers", "cors", "plugin",
-		typeTokenBudget, typeGuardrail, "ai.semantic-cache",
+		typeTokenBudget, typeGuardrail, "ai.semantic-cache", typeMCP,
 	}
 	codes := []string{"RZ-AUTH-001", "RZ-AUTH-002", "RZ-AUTH-003", "RZ-AUTH-010"}
 	s := emit.Shape{
@@ -727,6 +727,9 @@ func randomShape(rng *rand.Rand, n int) emit.Shape {
 		}
 		if p.Type == typeGuardrail || p.Type == "ai.semantic-cache" {
 			p.Calls = randomCalls(rng, rng.IntN(3))
+		}
+		if p.Type == typeMCP {
+			p.Tools = names("t", 1+rng.IntN(5))
 		}
 		s.Policies = append(s.Policies, p)
 	}
@@ -775,7 +778,8 @@ func randomAI(rng *rand.Rand, s emit.Shape, models []string) emit.AIShape {
 
 // permute returns s with every list shuffled whose order has no meaning, and
 // with it the candidates of the AIModels and the calls of the Policies, whose
-// order admission does not see. The order of the Tiers stays.
+// order admission does not see. The order of the Tiers stays, and that of the tools
+// of a Policy.
 func permute(rng *rand.Rand, s emit.Shape) emit.Shape {
 	shuffle := func(in []string) []string {
 		out := slices.Clone(in)

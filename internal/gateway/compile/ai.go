@@ -131,6 +131,20 @@ func (b *build) callingPolicies(ch *hub.Chain) []string {
 	return out
 }
 
+// toolNames returns the names of the tools of the Policy res, an MCP Server, as
+// emit.PolicyShape.Tools: in the order of its config.
+func toolNames(res *hub.Resource) []string {
+	c, ok := res.Config.(*v1alpha1.AIMCPConfig)
+	if !ok {
+		return nil
+	}
+	out := make([]string, len(c.Tools))
+	for i := range c.Tools {
+		out[i] = c.Tools[i].Name
+	}
+	return out
+}
+
 // providerCalls returns the calls that the Policy res makes to an AIProvider
 // itself, as emit.PolicyShape.Calls: the embedding of an ai.semantic-cache,
 // or the moderations of an ai.guardrail in the order of its detectors.

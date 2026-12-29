@@ -35,6 +35,7 @@ type answer struct {
 	// stateless is set for a message of the stateless version, whose results
 	// say more.
 	stateless bool
+	seen
 }
 
 // piece is a part of the JSON text of an answer: text as it is, or, when quoted
@@ -87,6 +88,7 @@ func (a *answer) result(ps ...piece) filter.Result {
 // content of the request, in a response with status. data are further members of
 // error.data, JSON text that ends in a comma.
 func (a *answer) refuse(status, rpc int, message string, data ...piece) filter.Result {
+	a.rpc = rpc
 	out := make([]piece, 0, len(data)+6)
 	out = append(out, raw(`{"jsonrpc":"2.0"`))
 	if a.id != nil {
@@ -100,6 +102,7 @@ func (a *answer) refuse(status, rpc int, message string, data ...piece) filter.R
 // content returns the result of a tool call: one text part that holds the pieces
 // text, then structured, the JSON text of structuredContent, unless it is nil.
 func (a *answer) content(isError bool, structured []byte, text ...[]byte) filter.Result {
+	a.failed = isError
 	ps := make([]piece, 0, len(text)+4)
 	ps = append(ps, raw(`"content":[{"type":"text","text":"`))
 	for _, t := range text {

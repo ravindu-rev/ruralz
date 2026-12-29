@@ -270,10 +270,11 @@ func TestLabels(t *testing.T) {
 	// registered RZ codes; names are snake_case.
 	name := regexp.MustCompile(`^[a-z][a-z_]*$`)
 	// name is the event name a Plugin's guest gives. tier and currency are
-	// those of Consumers and AIProviders, and from and to are AIProviders.
+	// those of Consumers and AIProviders, from and to are AIProviders, and tool is
+	// one of an ai.mcp Policy.
 	resource := []string{
 		"route", "upstream", "policy", "plugin", "listener", "revision", "instrument", "name",
-		"aimodel", "provider", "model", "tier", "currency", "from", "to",
+		"aimodel", "provider", "model", "tier", "currency", "from", "to", "tool",
 	}
 	for _, f := range Families() {
 		seen := map[string]bool{}

@@ -23,6 +23,10 @@ const (
 	AISemanticCacheStoreSkippedTotal = "ruralz_ai_semantic_cache_store_skipped_total"
 	AIGuardrailDecisionsTotal        = "ruralz_ai_guardrail_decisions_total"
 	AICacheMarkersDroppedTotal       = "ruralz_ai_cache_markers_dropped_total"
+	AIMCPMessagesTotal               = "ruralz_ai_mcp_messages_total"
+	AIMCPRPCErrorsTotal              = "ruralz_ai_mcp_rpc_errors_total"
+	AIMCPToolDurationSeconds         = "ruralz_ai_mcp_tool_duration_seconds"
+	AIMCPToolErrorsTotal             = "ruralz_ai_mcp_tool_errors_total"
 )
 
 // AITokenTypes returns the type values of ruralz_ai_tokens_total in label
@@ -98,15 +102,36 @@ const KeyResult = "result"
 // ruralz_ai_guardrail_decisions_total in label order.
 func AIGuardrailActions() []string { return []string{"block", "redact", "flag", "skip"} }
 
+// AIMCPMethods returns the method values of ruralz_ai_mcp_messages_total in
+// label order: the requests that an MCP Server answers, the notifications about
+// them, and MCPOther for any other method, whose name is a client's.
+func AIMCPMethods() []string { return append(mcpServed(), MCPOther) }
+
+// AIMCPVersions returns the version values of ruralz_ai_mcp_messages_total in
+// label order: the protocol versions that an MCP Server speaks, newest first,
+// and MCPOther for a message in another version or in none.
+func AIMCPVersions() []string {
+	return []string{"2026-07-28", "2025-11-25", "2025-06-18", MCPOther}
+}
+
+// AIMCPErrors returns the error values of ruralz_ai_mcp_rpc_errors_total in
+// label order: the codes of the JSON-RPC errors that an MCP Server answers with
+// (docs/architecture/06-ai-llm-gateway.md "MCP Server").
+func AIMCPErrors() []string {
+	return []string{"-32700", "-32600", "-32601", "-32602", "-32020", "-32022"}
+}
+
 // aiFamilies returns the families of the AI gateway. The label aimodel is
 // empty on what a Policy calls a provider for: a cache embedding or a
-// moderation has no virtual model.
+// moderation has no virtual model. The label tool holds the name of a tool as an
+// ai.mcp Policy declares it, never one that only a client gave.
 func aiFamilies() []Family {
 	route := Label{Name: "route"}
 	pol := Label{Name: "policy"}
 	aimodel := Label{Name: "aimodel"}
 	provider := Label{Name: "provider"}
 	model := Label{Name: "model"}
+	tool := Label{Name: "tool"}
 	return []Family{
 		{AITokensTotal, Counter, BoundsNone, "{tokens}", []Label{route, aimodel, provider, model, {Name: "type", Values: AITokenTypes()}}, ClassRoute, false},
 		{AICostTotal, Counter, BoundsNone, "{currency_units}", []Label{route, aimodel, provider, model, {Name: "tier"}, {Name: "currency"}}, ClassRoute, false},
@@ -125,5 +150,9 @@ func aiFamilies() []Family {
 		{AISemanticCacheStoreSkippedTotal, Counter, BoundsNone, "{stores}", []Label{route, {Name: "reason", Values: AISemanticCacheSkipReasons()}}, ClassRoute, false},
 		{AIGuardrailDecisionsTotal, Counter, BoundsNone, "{decisions}", []Label{pol, phaseLabel(), {Name: "action", Values: AIGuardrailActions()}}, ClassPolicy, false},
 		{AICacheMarkersDroppedTotal, Counter, BoundsNone, "{markers}", []Label{aimodel, provider, model}, ClassAIModel, false},
+		{AIMCPMessagesTotal, Counter, BoundsNone, "{messages}", []Label{pol, {Name: "method", Values: AIMCPMethods()}, {Name: "version", Values: AIMCPVersions()}}, ClassPolicy, false},
+		{AIMCPRPCErrorsTotal, Counter, BoundsNone, "{errors}", []Label{pol, {Name: "error", Values: AIMCPErrors()}}, ClassPolicy, false},
+		{AIMCPToolDurationSeconds, Histogram, BoundsControl, "s", []Label{pol, tool}, ClassPolicy, false},
+		{AIMCPToolErrorsTotal, Counter, BoundsNone, "{errors}", []Label{pol, tool}, ClassPolicy, false},
 	}
 }

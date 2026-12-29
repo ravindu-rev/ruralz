@@ -22,8 +22,8 @@ import (
 //     AICallMetrics, and the Provider Fallbacks between them.
 //   - Plan.Route(route).AI is what a Route records about its Semantic Cache
 //     and about the provider calls that its Policies make.
-//   - Plan.Policy(policy).AI is what a Token Budget and a guardrail record,
-//     with the IDs of the provider calls that the Policy makes.
+//   - Plan.Policy(policy).AI is what a Token Budget, a guardrail and an MCP
+//     Server record, with the IDs of the provider calls that the Policy makes.
 //
 // During a request, a streamed answer records the time to its first content
 // event and between the content events (AIModelCallMetrics), and a Provider
@@ -118,6 +118,43 @@ const (
 	AIGuardrailFlag
 	AIGuardrailSkip
 	NumAIGuardrailActions
+)
+
+// Methods of a message to an MCP Server, in catalog.AIMCPMethods() order:
+// server/discover, initialize, ping, tools/list, tools/call, the two
+// notifications, _OTHER.
+const (
+	AIMCPDiscover = iota
+	AIMCPInitialize
+	AIMCPPing
+	AIMCPToolsList
+	AIMCPToolsCall
+	AIMCPInitialized
+	AIMCPCancelled
+	AIMCPMethodOther
+	NumAIMCPMethods
+)
+
+// Protocol versions of a message to an MCP Server, in catalog.AIMCPVersions()
+// order: 2026-07-28, 2025-11-25, 2025-06-18, _OTHER.
+const (
+	AIMCPVersion2026July = iota
+	AIMCPVersion2025November
+	AIMCPVersion2025June
+	AIMCPVersionOther
+	NumAIMCPVersions
+)
+
+// JSON-RPC errors of an MCP Server, in catalog.AIMCPErrors() order: -32700,
+// -32600, -32601, -32602, -32020, -32022.
+const (
+	AIMCPErrorParse = iota
+	AIMCPErrorInvalidRequest
+	AIMCPErrorMethodNotFound
+	AIMCPErrorInvalidParams
+	AIMCPErrorHeaderMismatch
+	AIMCPErrorUnsupportedVersion
+	NumAIMCPErrors
 )
 
 // MoneyCounter is a monotonic counter of money in one currency. It adds
@@ -338,8 +375,8 @@ func (m *RouteAIMetrics) Call(id AICallID) *AICallMetrics {
 	return NoopAICall()
 }
 
-// PolicyAIMetrics are the handles of an ai.token-budget, ai.guardrail or
-// ai.semantic-cache Policy, which its Factory takes from
+// PolicyAIMetrics are the handles of an ai.token-budget, ai.guardrail,
+// ai.semantic-cache or ai.mcp Policy, which its Factory takes from
 // filter.BuildEnv.Metrics.AI. Those that its type never records are no-ops.
 type PolicyAIMetrics struct {
 	// Budget counts ruralz_ai_budget_decisions_total by the AIBudget* result:
@@ -351,6 +388,31 @@ type PolicyAIMetrics struct {
 	Guardrail [phase.Count][NumAIGuardrailActions]Counter
 	// Calls are the calls of the Policy, in the order of PolicyShape.Calls.
 	Calls []AICallID
+	// MCP is what an ai.mcp Policy records.
+	MCP AIMCPMetrics
+}
+
+// AIMCPMetrics are the handles of an MCP Server.
+type AIMCPMetrics struct {
+	// Messages counts ruralz_ai_mcp_messages_total by the AIMCP* method and the
+	// AIMCPVersion* version: each JSON-RPC message that the server could read,
+	// whatever became of it.
+	Messages [NumAIMCPMethods][NumAIMCPVersions]Counter
+	// Errors counts ruralz_ai_mcp_rpc_errors_total by the AIMCPError* code: the
+	// JSON-RPC errors that the server answered with.
+	Errors [NumAIMCPErrors]Counter
+	// Tools are the handles of the tools, in the order of PolicyShape.Tools.
+	Tools []AIMCPToolMetrics
+}
+
+// AIMCPToolMetrics are the handles of one tool of an MCP Server.
+type AIMCPToolMetrics struct {
+	// Duration records ruralz_ai_mcp_tool_duration_seconds: one call of the tool,
+	// from its message to its result.
+	Duration Histogram
+	// Errors counts ruralz_ai_mcp_tool_errors_total: the calls whose result says
+	// that they failed.
+	Errors Counter
 }
 
 // Decided counts one decision of an ai.guardrail Policy, as the usage record
@@ -511,6 +573,24 @@ func NoopPolicyAI() PolicyAIMetrics {
 		for i := range m.Guardrail[p] {
 			m.Guardrail[p][i] = noopAICounter{}
 		}
+	}
+	for method := range m.MCP.Messages {
+		for version := range m.MCP.Messages[method] {
+			m.MCP.Messages[method][version] = noopAICounter{}
+		}
+	}
+	for i := range m.MCP.Errors {
+		m.MCP.Errors[i] = noopAICounter{}
+	}
+	return m
+}
+
+// NoopAIMCPTools returns the handles of tools of an MCP Server that record
+// nothing.
+func NoopAIMCPTools(tools int) []AIMCPToolMetrics {
+	m := make([]AIMCPToolMetrics, tools)
+	for i := range m {
+		m[i] = AIMCPToolMetrics{Duration: noopAIHistogram{}, Errors: noopAICounter{}}
 	}
 	return m
 }

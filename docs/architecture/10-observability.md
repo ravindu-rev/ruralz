@@ -112,8 +112,8 @@ spec:
 ### Naming and label rules
 
 - Names follow `ruralz_<component>_<name>_<unit>` (pack 2): base units, a counted noun for gauges, `total` for counters, `ratio` for fractions, `info` for 1-or-0 gauges. Instruments register UCUM units; `/metrics` MUST NOT append suffixes.
-- `route`, `upstream`, `policy`, `plugin` and `listener` are resource or listener names (`route="_unmatched"` without a match); `phase` is a Phase; `code` a registered `RZ` code; `status_class` `1xx` to `5xx`, so a request whose client went away before any response, which has no status, counts in no `status_class` series; `protocol` `http1`, `http2`, `sse`, `grpc` and `graphql` (Planned (M3: gRPC and GraphQL)), `websocket`, `http3` (Planned (M3: HTTP/3)), or `kafka`, `nats` or `mqtt` (Planned (M4)). A request whose response is an event stream with content counts under `sse`, whatever HTTP version carries it and also when a gate buffered it. A gRPC, gRPC-Web or Connect call counts under `grpc`, with the `status_class` of the HTTP status that its gRPC status stands for ([Status mapping](07-multi-protocol.md#status-mapping)), or `2xx` once a stream has its response headers. Where a Route [transcodes](07-multi-protocol.md#httpjson-transcoding-and-reflection), what the client sent decides, a request with the HTTP status of its response or a call. A request on a Route that takes GraphQL operations from its clients counts under `graphql`, a refused one too, and a subscription over Server-Sent Events under `sse` once its stream has begun. A WebSocket session on such a Route is one request under `graphql`, whatever its operations, which have no metric of their own ([OQ-multi-protocol-58](07-multi-protocol.md#open-questions)). Of the other requests on GraphQL Routes, one that is refused before its Route is found, and one of a Route with a [fixed operation](07-multi-protocol.md#fixed-operations), whose clients speak plain HTTP, count under their HTTP version. Other labels are enumerations in their row or a named registry.
-- Never a label: Consumer, credential, client address, method, path, query, host, trace ID, `node.id` or any user-supplied string other than Plugin guest event names (O5). Tier is allowed (Bundle-bounded).
+- `route`, `upstream`, `policy`, `plugin` and `listener` are resource or listener names (`route="_unmatched"` without a match); `tool` is the name that an `ai.mcp` Policy gives a tool; `phase` is a Phase; `code` a registered `RZ` code; `status_class` `1xx` to `5xx`, so a request whose client went away before any response, which has no status, counts in no `status_class` series; `protocol` `http1`, `http2`, `sse`, `grpc` and `graphql` (Planned (M3: gRPC and GraphQL)), `websocket`, `http3` (Planned (M3: HTTP/3)), or `kafka`, `nats` or `mqtt` (Planned (M4)). A request whose response is an event stream with content counts under `sse`, whatever HTTP version carries it and also when a gate buffered it. A gRPC, gRPC-Web or Connect call counts under `grpc`, with the `status_class` of the HTTP status that its gRPC status stands for ([Status mapping](07-multi-protocol.md#status-mapping)), or `2xx` once a stream has its response headers. Where a Route [transcodes](07-multi-protocol.md#httpjson-transcoding-and-reflection), what the client sent decides, a request with the HTTP status of its response or a call. A request on a Route that takes GraphQL operations from its clients counts under `graphql`, a refused one too, and a subscription over Server-Sent Events under `sse` once its stream has begun. A WebSocket session on such a Route is one request under `graphql`, whatever its operations, which have no metric of their own ([OQ-multi-protocol-58](07-multi-protocol.md#open-questions)). Of the other requests on GraphQL Routes, one that is refused before its Route is found, and one of a Route with a [fixed operation](07-multi-protocol.md#fixed-operations), whose clients speak plain HTTP, count under their HTTP version. Other labels are enumerations in their row or a named registry.
+- Never a label: Consumer, credential, client address, HTTP method, path, query, host, trace ID, `node.id` or any user-supplied string other than Plugin guest event names (O5). Tier is allowed (Bundle-bounded).
 - The stream of an AI Route counts as an event stream in every framing of a model API, newline-delimited JSON and the AWS event stream included.
 - Histograms use five sets of 13 boundaries (16 series per label set); every SLO threshold is a boundary:
 
@@ -299,6 +299,7 @@ A sampled request has a server span `<method> <route>` (`_OTHER` for methods out
 - A string attribute holds at most 256 bytes of UTF-8 (target): a longer value is cut, and bytes that are not UTF-8 read U+FFFD, so no client's header keeps the spans of its batch from the collector. An attribute that is a list holds at most 32 such strings (target), the first ones. Captured AI content has a limit of its own ([Content capture](#content-capture)).
 - State Store calls are attributes of the calling Filter's span; a shared round trip is recorded on the first Filter's span and named by the others in `ruralz.state.batch`.
 - The span of an `ai.semantic-cache` Policy in `onRequestBody` says in `ruralz.semantic_cache.result` whether the request is a hit, a miss or a bypass, and in `ruralz.semantic_cache.reason` why it [bypasses the cache](06-ai-llm-gateway.md#requests-that-bypass-the-semantic-cache), wants no entry, or gets nothing of the entry found. It says nothing of the question.
+- The span of an `ai.mcp` Policy in `onRequestBody` says which message the request was and how it ended, in the attributes of the conventions for MCP ([MCP requests](#mcp-requests)).
 
 *Figure 2: the 15 Ruralz spans of one sampled request to the Configuration model's `orders-summary` Route, which aggregates two Upstreams.*
 
@@ -450,6 +451,23 @@ No signal holds prompts or completions by default. An `AIModel` with `captureCon
 
 The telemetry backend then holds personal data that clients put into prompts, in whatever Region it runs, which `allowedRegions` does not cover. TB-12 requires TLS on the way there. `ruralz bundle audit` reports each such `AIModel` under `ai-content-capture`, and says whether the collector's connection uses TLS ([CLI and API surface](../reference/01-cli-and-api-surface.md#bundle-audit)).
 
+### MCP requests
+
+The span `ruralz.filter.<name>` of an `ai.mcp` Policy in `onRequestBody` stands for the message that its [MCP Server](06-ai-llm-gateway.md#mcp-server) answers. It has the attributes that the conventions of the pinned commit give the span of a server ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/mcp.md)):
+
+| Attribute | Value |
+|---|---|
+| `mcp.method.name` | The method of the message: `server/discover` or one that the conventions list, `_OTHER` for any other |
+| `mcp.protocol.version` | The protocol version of the message, for an answered `initialize` that of the answer; left out for one that the server does not speak |
+| `gen_ai.operation.name` | `execute_tool` for `tools/call`, else left out |
+| `gen_ai.tool.name` | The tool that the message calls; left out for one that the server does not have |
+| `rpc.status_code` | The code of the JSON-RPC error in the answer, else left out |
+| `error.type` | `tool_error` when the result of a call has `isError: true`, the code for the JSON-RPC errors `-32020` and `-32022`, else left out |
+
+- **Errors.** A span with `error.type` has the status Error. The codes `-32700`, `-32600`, `-32601` and `-32602` set none: by the conventions they say that a client asked for what the server cannot serve. A body that is no message has the code alone.
+- **Calls.** The request that a call makes of its tool's Route has a server span of its own under that of the MCP request ([Upstream layer](03-data-plane.md#upstream-layer)).
+- **What only the client chose.** The arguments and the result of a call, the `id` of a message and any name that is none of the server's stand in no span and no metric. The server keeps no session, so there is no `mcp.session.id`, and the trace is that of the HTTP request, whatever `traceparent` the `_meta` of a message holds.
+
 ### AI metrics
 
 `aimodel` and `provider` are the names of the `AIModel` and the `AIProvider`, and `model` is the identifier that the provider knows the model by. Only token, cost and Semantic Cache counters carry `route`. No AI metric carries a Consumer label; per-Consumer usage lives in the access log, whose usage records `ruralz ai cost` adds up.
@@ -473,6 +491,10 @@ The telemetry backend then holds personal data that clients put into prompts, in
 | `ruralz_ai_semantic_cache_store_skipped_total` | Counter | stores | `route`, `reason` | error, truncated, blocked, size_limit, buffer_budget, cap, memory, queue_full; memory covers the memory and store-rate rules, and `RuralzAISemanticCacheMemory` tickets on it |
 | `ruralz_ai_guardrail_decisions_total` | Counter | decisions | `policy`, `phase`, `action` | block, redact, flag, skip |
 | `ruralz_ai_cache_markers_dropped_total` | Counter | markers | `aimodel`, `provider`, `model` | Prompt Cache markers lost |
+| `ruralz_ai_mcp_messages_total` | Counter | messages | `policy`, `method`, `version` | `server/discover`, `initialize`, `ping`, `tools/list`, `tools/call`, `notifications/initialized`, `notifications/cancelled`, `_OTHER`; 2026-07-28, 2025-11-25, 2025-06-18, `_OTHER` |
+| `ruralz_ai_mcp_rpc_errors_total` | Counter | errors | `policy`, `error` | The code of the JSON-RPC error: -32700, -32600, -32601, -32602, -32020, -32022 |
+| `ruralz_ai_mcp_tool_duration_seconds` | Histogram, control | seconds | `policy`, `tool` | `mcp.server.operation.duration` of `tools/call` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/mcp.md)) |
+| `ruralz_ai_mcp_tool_errors_total` | Counter | errors | `policy`, `tool` | Calls whose result has `isError: true` |
 
 - **Tokens.** `input` leaves out the tokens that a Prompt Cache served or stored, which `cache_read` and `cache_write` count; the three add up to the input of a request. `reasoning` is a part of `output`, so a sum over `type` leaves it out.
 - **Cost.** `tier` is the Tier of the Consumer, empty without one. The counter adds costs up exactly, in units of 10^-18 of the currency. OTLP and `/metrics` carry a float64, so what they export is the float64 nearest to that sum, exact to about 15 digits; the exact cost of an attempt is the decimal text of its [usage record](#usage-in-the-access-log). A model without an entry in the `pricing` of its `AIProvider` has no cost label set, and each attempt at it that reached the provider counts in `ruralz_ai_unpriced_requests_total`.
@@ -483,6 +505,7 @@ The telemetry backend then holds personal data that clients put into prompts, in
 - **Guardrails.** `action` says what has become of what an `ai.guardrail` Policy has found, not what its config asks for: `block` where the message has ended, `redact` where a marker has taken the place of a match, and `flag` where it has gone on ([Guardrail failures and decisions](06-ai-llm-gateway.md#guardrail-failures-and-decisions)). `skip` is a streamed answer that the `moderation` detectors of a Policy with `streaming: incremental` do not read. A Policy counts each action once for a request, an answer or a stream. At `debug` the process log has a line `guardrail decided` for each but `skip`, with the Policy, the Phase, the action, the detectors and the classes of uninspected input.
 - **Calls of Policies.** A cache embedding and a moderation call carry the `route` of their request and an empty `aimodel`. They record tokens, cost or a missing price, duration and settlement. A moderation endpoint reports no tokens, so a call it answered counts as settled.
 - **Semantic Cache.** Each request for an answer of a model that reaches an `ai.semantic-cache` Policy counts once in `ruralz_ai_semantic_cache_requests_total`, whatever becomes of it then. Each miss ends as a store that the post-commit queue takes, or as one count of `ruralz_ai_semantic_cache_store_skipped_total` with the [reason](06-ai-llm-gateway.md#answers-that-the-semantic-cache-does-not-keep); a store from the queue that meets a cap in the State Store counts as `cap`. At `debug` the process log has a line `semantic cache decided` for each request, with the Policy, the result and its reason, and a line `semantic cache store skipped` for each answer that is not stored.
+- **MCP Server.** Each body that is one JSON-RPC message counts once in `ruralz_ai_mcp_messages_total`, whatever becomes of it, and each JSON-RPC error in `ruralz_ai_mcp_rpc_errors_total`. A method and a version that the server does not know are `_OTHER`. The duration of a call runs from when its message was there until its result was made, and is recorded for every call that ran, so its count is the number of calls and `ruralz_ai_mcp_tool_errors_total` divided by it the share that failed. A call that a JSON-RPC error answers ran no tool and has no duration. A request refused in `onRequestHeaders` is no message: it counts in `ruralz_filter_short_circuits_total`, as every answer of the Policy does. The request that a call makes counts in the metrics of its Route and Upstream too.
 
 ### Usage in the access log
 
@@ -554,7 +577,7 @@ Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the He
 | SLO burn rates | Budget remaining and burn rate per SLO |
 | Plugins | Call latency and overhead, pool wait, instances, failures, memory, degraded reasons, guest events and log lines |
 | Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag, retired replicas; Git divergence, Revision builds, Enrollments, REST API, Control Streams, relay; conversion webhook, Planned (M3); revocation entries, revoked keys still served |
-| AI gateway | Tokens and Prompt Cache share, cost by `AIModel`, Route and Tier, attempts without a price; duration, time to first token and per output chunk; Provider Fallbacks, failures, lost usage, estimate error; Token Budget, Semantic Cache and guardrail decisions, calls of Policies, degraded reasons |
+| AI gateway | Tokens and Prompt Cache share, cost by `AIModel`, Route and Tier, attempts without a price; duration, time to first token and per output chunk; Provider Fallbacks, failures, lost usage, estimate error; Token Budget, Semantic Cache and guardrail decisions, calls of Policies, degraded reasons; messages, JSON-RPC errors, tool calls, their duration and failures of MCP Servers |
 
 ### SLO definitions
 
@@ -755,7 +778,7 @@ Under O5 the compiler admits label sets in deterministic order within admission 
 4. what a Route shares with another resource, after every Route's own: the three `ruralz_upstream_mirrors_total` label sets of each mirror, by Route and mirror Upstream, which are never sharded, then the tokens and the cost of each call of an AI Route, by Route, `AIModel`, `AIProvider` and model;
 5. each `Upstream`.
 
-A family admits or folds together what belongs to one of them: the label sets of a Route or a Policy, the tokens of one call of a Route, its cost in every Tier, or every Provider Fallback of an `AIModel`. The SLIs of SLO-GW-4 (`policy`, `phase`) and SLO-AI-1 (`provider`, `model`) can fold, and their sums stay exact because folding moves only later records. The compiler reserves 16 `ruralz_plugin_guest_events_total` series per Plugin Policy; names bind first come at runtime, may differ between Nodes and never fold further, since the Plugin ABI refuses a 17th; the Policies that fold share one series, its `name` `_overflow` too, whatever names their guests give.
+A family admits or folds together what belongs to one of them: the label sets of a Route or of a Policy, those of its tools included, the tokens of one call of a Route, its cost in every Tier, or every Provider Fallback of an `AIModel`. The SLIs of SLO-GW-4 (`policy`, `phase`) and SLO-AI-1 (`provider`, `model`) can fold, and their sums stay exact because folding moves only later records. The compiler reserves 16 `ruralz_plugin_guest_events_total` series per Plugin Policy; names bind first come at runtime, may differ between Nodes and never fold further, since the Plugin ABI refuses a 17th; the Policies that fold share one series, its `name` `_overflow` too, whatever names their guests give.
 
 A label set only retired or closing snapshots reference is retiring; with K = 2 retired plus one closing snapshot ([Data plane](03-data-plane.md#configuration-snapshots-and-hot-reload)), streams can pin four disjoint Route name sets for hours. A Node-wide ceiling of 25,000 retiring series (target) caps a Node at 125,000 series: beyond it the oldest retiring sets fold; per-Revision admission ignores retiring sets, so live folding stays identical on every Node. A retiring set is released when its last snapshot is freed; a returning name restarts from 0.
 
@@ -767,19 +790,19 @@ The table counts the worst case of one Revision (hypothesis):
 
 - 1,000 Routes, 400 with a Response Cache and 600 that each serve one `AIModel`, 100 of those with a Semantic Cache; 300 Upstreams;
 - 50 `AIModel`s of two candidates with a price, no model twice, and four Tiers;
-- 300 Policy and Phase pairs: 50 `plugin` Policies in one Phase, and 25 Policies each of `auth.jwt`, `ratelimit`, `quota`, `ai.token-budget` and `ai.guardrail` in every Phase of their type.
+- 320 Policy and Phase pairs: 50 `plugin` Policies in one Phase, 25 Policies each of `auth.jwt`, `ratelimit`, `quota`, `ai.token-budget` and `ai.guardrail` in every Phase of their type, and 10 `ai.mcp` Policies of 20 tools each in both of theirs.
 
-It is about 74,400 series per Node (hypothesis):
+It is about 78,600 series per Node (hypothesis):
 
 | Families | Series |
 |---|---|
 | Route duration histogram; Route status counter | 16,000; 5,000 (hypothesis) |
-| Filter, upstream attempt, Plugin and AI histograms | 4,800; 4,800; 2,400; 6,400 (hypothesis) |
-| AI token and cost counters at their limits; other AI counters | 12,000; 3,225 (hypothesis) |
+| Filter, upstream attempt, MCP tool, Plugin and AI histograms | 5,120; 4,800; 3,200; 2,400; 6,400 (hypothesis) |
+| AI token and cost counters at their limits; other AI counters | 12,000; 3,805 (hypothesis) |
 | Cache counters; Plugin guest events; guest logs | 5,100; 800; 150 (hypothesis) |
-| Upstream-scoped; Policy-scoped; listeners, enumerations and `_overflow` sets | 8,100; 2,775; 2,800 (hypothesis) |
+| Upstream-scoped; Policy-scoped; listeners, enumerations and `_overflow` sets | 8,100; 2,915; 2,850 (hypothesis) |
 
-With the Route histogram at its limit it is about 90,300 (hypothesis): about 9.0 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12).
+With the Route histogram at its limit it is about 94,600 (hypothesis): about 9.5 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12).
 
 ## Open questions
 

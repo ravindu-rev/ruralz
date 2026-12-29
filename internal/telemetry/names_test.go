@@ -37,6 +37,7 @@ func fixedShape() emit.Shape {
 			{Name: "tenant", Type: "plugin", Plugin: "tenant-header", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestHeaders)},
 			{Name: "budget", Type: "ai.token-budget", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnLog)},
 			{Name: "guard", Type: "ai.guardrail", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestBody, phase.OnChunk, phase.OnResponse)},
+			{Name: "tools", Type: "ai.mcp", Scopes: phase.Scopes(phase.ScopeRoute), Phases: phase.Of(phase.OnRequestHeaders, phase.OnRequestBody), Tools: []string{"get_order"}},
 		},
 		CachedRoutes: []string{"orders"},
 		GatedRoutes:  []string{"stock"},

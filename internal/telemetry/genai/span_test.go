@@ -128,6 +128,29 @@ func TestNamesOfThePinnedConventions(t *testing.T) {
 	}
 }
 
+// TestMCPNamesOfThePinnedConventions holds the names on the span of an ai.mcp
+// Policy to the conventions for MCP at the same commit. The Node adds one method
+// to theirs, server/discover, which only MCP 2026-07-28 has.
+func TestMCPNamesOfThePinnedConventions(t *testing.T) {
+	known, onSpan := attributes(t), strings.Fields(string(conventions(t, "mcp-spans.txt")))
+	for _, key := range []string{
+		catalog.AttrMCPMethod, catalog.AttrMCPVersion, catalog.AttrMCPTool, catalog.AttrMCPStatus, catalog.AttrErrorType,
+		catalog.AttrGenAIOperation,
+	} {
+		if !slices.Contains(onSpan, key) {
+			t.Errorf("%s is no attribute of a span of MCP, which has %q", key, onSpan)
+		}
+	}
+	if a := known[catalog.AttrGenAIOperation]; !slices.Contains(a.values, catalog.GenAIOperationExecuteTool) {
+		t.Errorf("%q is no operation of the conventions, which have %q", catalog.GenAIOperationExecuteTool, a.values)
+	}
+	got, want := catalog.MCPMethods(), append([]string{"server/discover"}, known[catalog.AttrMCPMethod].values...)
+	slices.Sort(got)
+	if slices.Sort(want); !slices.Equal(got, want) {
+		t.Errorf("methods of MCP on a span\n%q\nwant those of the conventions and server/discover\n%q", got, want)
+	}
+}
+
 // TestStart checks what the span of an attempt says of the call before its
 // answer: the operation, whose API it is and the model the provider knows,
 // beside the names of the Bundle.

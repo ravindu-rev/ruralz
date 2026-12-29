@@ -642,8 +642,8 @@ func TestAIPanels(t *testing.T) {
 			t.Errorf("no panel charts %s", f.Name)
 		}
 	}
-	if n != 17 {
-		t.Errorf("the catalog has %d AI families, want 17", n)
+	if n != 21 {
+		t.Errorf("the catalog has %d AI families, want 21", n)
 	}
 	vars := map[string]string{"route": "route", "aimodel": "aimodel", "provider": "provider", "from": "provider"}
 	for _, p := range d.panels {
@@ -688,6 +688,8 @@ func TestAIPanels(t *testing.T) {
 		"Share of requests a Token Budget refused": `sum by (policy) (rate(ruralz_ai_budget_decisions_total{result=~"denied|no_quota|fail_closed"}` + w +
 			`)) / sum by (policy) (rate(ruralz_ai_budget_decisions_total` + w + `))`,
 		"Semantic Cache degraded reasons": `max by (instance, reason) (ruralz_node_degraded_info{reason=~"semantic_cache_unsupported|state_store_eviction_policy"}) > 0`,
+		"Share of the calls of MCP tools that failed": `sum by (policy, tool) (rate(ruralz_ai_mcp_tool_errors_total` + w +
+			`)) / sum by (policy, tool) (rate(ruralz_ai_mcp_tool_duration_seconds_count` + w + `))`,
 	}
 	for _, p := range d.panels {
 		if expr, ok := want[p.title]; ok {
