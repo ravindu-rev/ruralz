@@ -487,15 +487,14 @@ func TestStripes(t *testing.T) {
 // indexes match internal/phase.
 func TestTypeAndPhaseConstants(t *testing.T) {
 	for got, want := range map[string]v1alpha1.PolicyType{
-		typeAuthJWT:        v1alpha1.PolicyTypeAuthJWT,
-		typeUpstreamOAuth2: v1alpha1.PolicyTypeAuthUpstreamOAuth2,
-		typeRateLimit:      v1alpha1.PolicyTypeRateLimit,
-		typeQuota:          v1alpha1.PolicyTypeQuota,
-		typeCache:          v1alpha1.PolicyTypeCache,
-		typePlugin:         v1alpha1.PolicyTypePlugin,
-		typeTokenBudget:    v1alpha1.PolicyTypeAITokenBudget,
-		typeGuardrail:      v1alpha1.PolicyTypeAIGuardrail,
-		typeMCP:            v1alpha1.PolicyTypeAIMCP,
+		typeAuthJWT:     v1alpha1.PolicyTypeAuthJWT,
+		typeRateLimit:   v1alpha1.PolicyTypeRateLimit,
+		typeQuota:       v1alpha1.PolicyTypeQuota,
+		typeCache:       v1alpha1.PolicyTypeCache,
+		typePlugin:      v1alpha1.PolicyTypePlugin,
+		typeTokenBudget: v1alpha1.PolicyTypeAITokenBudget,
+		typeGuardrail:   v1alpha1.PolicyTypeAIGuardrail,
+		typeMCP:         v1alpha1.PolicyTypeAIMCP,
 	} {
 		if got != string(want) {
 			t.Errorf("type %q, want %q", got, want)
@@ -536,7 +535,7 @@ func TestFamilyClassification(t *testing.T) {
 				"auth.jwt", "auth.api-key", "authz.cel", "auth.upstream-oauth2", "ratelimit", "quota", "cache", "headers", "plugin",
 				"ai.token-budget", "ai.guardrail", "ai.mcp",
 			} {
-				applies = applies || policyApplies(f, typ)
+				applies = applies || policyApplies(f, emit.PolicyShape{Type: typ, Fetches: typ == "auth.upstream-oauth2"})
 			}
 			if !applies {
 				t.Errorf("Policy family %s applies to no type", f.cat.Name)

@@ -226,14 +226,25 @@ func TestModelTelemetry(t *testing.T) {
 // counted fails unless the series of name with the label values labels holds want.
 func (h *harness) counted(want float64, name string, labels ...string) {
 	h.t.Helper()
+	if got, ok := h.series(name, labels...); !ok || got != want {
+		h.t.Errorf("%s%q = %v, %t, want %v", name, labels, got, ok, want)
+	}
+}
+
+// series returns what the series of name with the label values labels holds, and whether
+// the Node has it.
+func (h *harness) series(name string, labels ...string) (float64, bool) {
+	h.t.Helper()
 	registry, ok := h.meter.Meter.(*aggregate.Registry)
 	if !ok {
 		h.t.Fatalf("the Meter is a %T", h.meter.Meter)
 	}
 	h.clk.Advance(aggregate.ReuseWindow)
-	if got, ok, err := aggregatetest.Value(h.t.Context(), registry, name, labels...); err != nil || !ok || got != want {
-		h.t.Errorf("%s%q = %v, %t, %v, want %v", name, labels, got, ok, err, want)
+	v, ok, err := aggregatetest.Value(h.t.Context(), registry, name, labels...)
+	if err != nil {
+		h.t.Fatal(err)
 	}
+	return v, ok
 }
 
 // TestModelReport covers what a Node counts of model routing

@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -123,6 +124,43 @@ func TestMetricShape(t *testing.T) {
 	}
 	if !slices.Equal(s.CachedRoutes, []string{"a"}) {
 		t.Errorf("CachedRoutes = %v, want [a]", s.CachedRoutes)
+	}
+}
+
+// TestFetchedCredentials covers which Policies count failed fetches and report the age
+// of what the Node fetches for them: an auth.upstream-oauth2 and an auth.upstream-sigv4
+// without keys, and none that signs with static keys.
+func TestFetchedCredentials(t *testing.T) {
+	h := newHarness(t)
+	h.env.set("RURALZ_SECRET_OAUTH", "k1")
+	h.env.set("RURALZ_SECRET_AWS", "k2")
+	const sigv4 = `{"region":"eu-central-1","service":"execute-api",`
+	docs := []string{
+		gateway(""),
+		policyDoc("token", "auth.upstream-oauth2", `{"tokenUrl":"https://id.example.com/token","clientId":"ruralz","clientSecret":{"secretRef":{"provider":"env","name":"RURALZ_SECRET_OAUTH"}}}`, ""),
+		policyDoc("web", "auth.upstream-sigv4", sigv4+`"credentials":"web-identity","roleArn":"arn:aws:iam::123456789012:role/gateway"}`, ""),
+		policyDoc("instance", "auth.upstream-sigv4", sigv4+`"credentials":"instance-metadata"}`, ""),
+		policyDoc("static", "auth.upstream-sigv4", sigv4+`"credentials":"static","accessKeyId":"AKIAEXAMPLE","secretAccessKey":{"secretRef":{"provider":"env","name":"RURALZ_SECRET_AWS"}}}`, ""),
+	}
+	policies := []string{"token", "web", "instance", "static"}
+	for _, name := range policies {
+		docs = append(docs, upstreamDoc(name, "127.0.0.1:9001", attach(name)), routeDoc(name, "/"+name, name, ""))
+	}
+	c := h.mustCompile(h.validate(docs...), nil)
+	t.Cleanup(h.meter.Bind(c.Snapshot.Metrics).Release)
+	for i, name := range policies {
+		m := h.buildsOf(name)[0].Metrics
+		m.UpstreamRefreshes.Add(0, uint64(i+1))
+		m.UpstreamTokenAge.Set(int64(10 * (i + 1)))
+	}
+	for i, name := range policies[:3] {
+		h.counted(float64(i+1), catalog.AuthUpstreamRefreshFailuresTotal, name)
+		h.counted(float64(10*(i+1)), catalog.AuthUpstreamTokenAgeSeconds, name)
+	}
+	for _, name := range []string{catalog.AuthUpstreamRefreshFailuresTotal, catalog.AuthUpstreamTokenAgeSeconds} {
+		if v, ok := h.series(name, "static"); ok {
+			t.Errorf("%s of a Policy with static keys = %v, want no such series", name, v)
+		}
 	}
 }
 

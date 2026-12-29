@@ -355,7 +355,8 @@ func (b *build) shape() emit.Shape {
 		ps := byName[a.key.policy]
 		if ps == nil {
 			ps = &emit.PolicyShape{
-				Name: a.key.policy, Type: string(a.pol.Spec.Type), Plugin: a.pol.Spec.Plugin, Calls: b.providerCalls(a.res), Tools: toolNames(a.res),
+				Name: a.key.policy, Type: string(a.pol.Spec.Type), Plugin: a.pol.Spec.Plugin, Fetches: fetchesCredentials(a.res),
+				Calls: b.providerCalls(a.res), Tools: toolNames(a.res),
 			}
 			byName[a.key.policy] = ps
 		}
@@ -368,6 +369,21 @@ func (b *build) shape() emit.Shape {
 	}
 	s.AI.Credentials = b.fetchedCredentials(&s)
 	return s
+}
+
+// fetchesCredentials reports, as emit.PolicyShape.Fetches, whether the Node
+// fetches what the Policy res gives an Upstream: always the token of an
+// auth.upstream-oauth2, and the credentials of an auth.upstream-sigv4 unless its
+// config holds static keys.
+func fetchesCredentials(res *hub.Resource) bool {
+	switch c := res.Config.(type) {
+	case *v1alpha1.AuthUpstreamOAuth2Config:
+		return true
+	case *v1alpha1.AuthUpstreamSigV4Config:
+		return c.Credentials != v1alpha1.SigV4CredentialsStatic
+	default:
+		return false
+	}
 }
 
 // gatesResponse reports whether a Policy of chain ch, on its client leg or

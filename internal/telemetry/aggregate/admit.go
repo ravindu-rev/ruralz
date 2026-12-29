@@ -257,7 +257,7 @@ func (r *Registry) decide(n normShape) []unit {
 	units = r.decideResources(b, units, rolePlugin, n.plugins, nil, 0)
 	for _, p := range n.policies {
 		for _, f := range r.fams {
-			if f.role != rolePolicy || !policyApplies(f, p.Type) {
+			if f.role != rolePolicy || !policyApplies(f, p) {
 				continue
 			}
 			u := unit{fam: f, kind: rolePolicy, res: p.Name, keys: policyKeys(f, p)}

@@ -128,7 +128,6 @@ const (
 	typeAuthzPrefix    = "authz."
 	typeUpstreamPrefix = "auth.upstream-"
 	typeAuthJWT        = "auth.jwt"
-	typeUpstreamOAuth2 = "auth.upstream-oauth2"
 	typeRateLimit      = "ratelimit"
 	typeQuota          = "quota"
 	typeCache          = "cache"
@@ -529,8 +528,9 @@ func (f *family) index(values []string) (int, bool) {
 	return i, true
 }
 
-// policyApplies reports whether a Policy of type typ records family f.
-func policyApplies(f *family, typ string) bool {
+// policyApplies reports whether the Policy p records family f.
+func policyApplies(f *family, p emit.PolicyShape) bool {
+	typ := p.Type
 	switch f.cat.Name {
 	case catalog.FilterDurationSeconds, catalog.FilterShortCircuitsTotal, catalog.FilterFailuresTotal:
 		return true
@@ -542,7 +542,7 @@ func policyApplies(f *family, typ string) bool {
 	case catalog.AuthJWKSAgeSeconds:
 		return typ == typeAuthJWT
 	case catalog.AuthUpstreamTokenAgeSeconds, catalog.AuthUpstreamRefreshFailuresTotal:
-		return typ == typeUpstreamOAuth2
+		return p.Fetches
 	case catalog.RateLimitDecisionsTotal, catalog.RateLimitBucketEvictionsTotal:
 		return typ == typeRateLimit
 	case catalog.QuotaDecisionsTotal:

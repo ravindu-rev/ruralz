@@ -102,7 +102,9 @@ func TestPolicyFamiliesByType(t *testing.T) {
 	all := phases(phase.OnRequestHeaders, phase.OnRequestBody, phase.OnUpstreamResponseHeaders, phase.OnResponse, phase.OnLog)
 	shape := emit.Shape{Policies: []emit.PolicyShape{
 		{Name: "jwt", Type: "auth.jwt", Phases: all, Codes: []string{"RZ-AUTH-003", "RZ-AUTH-001", "RZ-AUTH-003"}},
-		{Name: "oauth", Type: "auth.upstream-oauth2", Phases: phases(phase.OnUpstreamRequest)},
+		{Name: "oauth", Type: "auth.upstream-oauth2", Phases: phases(phase.OnUpstreamRequest), Fetches: true},
+		{Name: "keyless", Type: "auth.upstream-sigv4", Phases: phases(phase.OnUpstreamRequest), Fetches: true},
+		{Name: "static", Type: "auth.upstream-sigv4", Phases: phases(phase.OnUpstreamRequest)},
 		{Name: "ipallow", Type: "authz.ip", Phases: phases(phase.OnRequestHeaders), Codes: []string{"RZ-AUTH-013"}},
 		{Name: "rl", Type: "ratelimit", Phases: phases(phase.OnRequestHeaders)},
 		{Name: "q", Type: "quota", Phases: phases(phase.OnRequestHeaders, phase.OnLog)},
@@ -136,6 +138,11 @@ func TestPolicyFamiliesByType(t *testing.T) {
 		{catalog.AuthUpstreamTokenAgeSeconds, "oauth", 1},
 		{catalog.AuthUpstreamRefreshFailuresTotal, "oauth", 1},
 		{catalog.FilterShortCircuitsTotal, "oauth", 5},
+		{catalog.AuthUpstreamTokenAgeSeconds, "keyless", 1},
+		{catalog.AuthUpstreamRefreshFailuresTotal, "keyless", 1},
+		{catalog.AuthUpstreamTokenAgeSeconds, "static", 0},
+		{catalog.AuthUpstreamRefreshFailuresTotal, "static", 0},
+		{catalog.FilterShortCircuitsTotal, "static", 5},
 		{catalog.AuthDecisionsTotal, "ipallow", 1},
 		{catalog.RateLimitDecisionsTotal, "rl", 6},
 		{catalog.RateLimitBucketEvictionsTotal, "rl", 2}, // main, local_only
@@ -171,6 +178,9 @@ func TestPolicyFamiliesByType(t *testing.T) {
 	pl.Policy("c").StoreSkipped[emit.SkipMemory].Add(0, 1)
 	pl.Policy("oauth").UpstreamRefreshes.Add(0, 1)
 	pl.Policy("oauth").UpstreamTokenAge.Set(5)
+	pl.Policy("keyless").UpstreamRefreshes.Add(0, 2)
+	pl.Policy("keyless").UpstreamTokenAge.Set(7)
+	pl.Policy("static").UpstreamRefreshes.Add(0, 1) // records nothing
 	pl.Policy("rl").BucketEvictions[emit.BucketSegmentMain].Add(0, 3)
 	pl.Policy("rl").BucketEvictions[emit.BucketSegmentLocalOnly].Add(0, 2)
 	pts = collectNow(t, r, clk)
@@ -186,6 +196,8 @@ func TestPolicyFamiliesByType(t *testing.T) {
 		catalog.CacheStoreSkippedTotal + `{policy="c",reason="memory"}`:                                 1,
 		catalog.AuthUpstreamRefreshFailuresTotal + `{policy="oauth"}`:                                   1,
 		catalog.AuthUpstreamTokenAgeSeconds + `{policy="oauth"}`:                                        5,
+		catalog.AuthUpstreamRefreshFailuresTotal + `{policy="keyless"}`:                                 2,
+		catalog.AuthUpstreamTokenAgeSeconds + `{policy="keyless"}`:                                      7,
 		catalog.RateLimitBucketEvictionsTotal + `{policy="rl",segment="main"}`:                          3,
 		catalog.RateLimitBucketEvictionsTotal + `{policy="rl",segment="local_only"}`:                    2,
 	} {
@@ -686,7 +698,7 @@ func randomShape(rng *rand.Rand, n int) emit.Shape {
 		return out
 	}
 	types := []string{
-		"auth.jwt", "auth.api-key", "authz.cel", "auth.upstream-oauth2", "ratelimit", "quota", "cache", "headers", "cors", "plugin",
+		"auth.jwt", "auth.api-key", "authz.cel", "auth.upstream-oauth2", "auth.upstream-sigv4", "ratelimit", "quota", "cache", "headers", "cors", "plugin",
 		typeTokenBudget, typeGuardrail, "ai.semantic-cache", typeMCP,
 	}
 	codes := []string{"RZ-AUTH-001", "RZ-AUTH-002", "RZ-AUTH-003", "RZ-AUTH-010"}
@@ -715,6 +727,7 @@ func randomShape(rng *rand.Rand, n int) emit.Shape {
 		if p.Type == typePlugin {
 			p.Plugin = fmt.Sprintf("g%d", rng.IntN(n+1))
 		}
+		p.Fetches = strings.HasPrefix(p.Type, typeUpstreamPrefix) && rng.IntN(2) == 0
 		for ph := range phase.Count {
 			if rng.IntN(2) == 0 {
 				p.Phases = p.Phases.Add(ph)

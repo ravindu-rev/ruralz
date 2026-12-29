@@ -533,6 +533,9 @@ type PolicyShape struct {
 	Phases  phase.Set
 	Codes   []string
 	Gateway bool // attached at Gateway scope: its hot label sets are striped
+	// Fetches is set when the Node fetches the credentials that the Policy gives
+	// an Upstream: a token or keyless AWS credentials.
+	Fetches bool
 	// Calls are the provider calls the Policy makes itself, in config order:
 	// the embedding of an ai.semantic-cache or the moderations of an
 	// ai.guardrail.
