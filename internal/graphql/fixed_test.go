@@ -106,6 +106,85 @@ func TestFixedVariables(t *testing.T) {
 	}
 }
 
+// TestUnselected checks which targets name something that a document selects: by the
+// alias of a field or its name without one, in fragments too, with a number or "*" for
+// the elements of what may be a list, and anything below a field without selections.
+// Of any other target it gives the segment that names nothing, and what is there.
+func TestUnselected(t *testing.T) {
+	t.Parallel()
+	f := fixedOf(t, `query Q {
+		product { id title: name reviews { body author { id } } }
+		found: search { __typename ... on Book { isbn ...Shown } ... on Film { minutes ...Shown } }
+		...More
+	}
+	fragment More on Query { product { price } stock }
+	fragment Shown on Item { label { text } }`)
+	const root, product, found = "product found stock", "id title reviews price", "__typename isbn label minutes"
+	for _, tt := range []struct {
+		target string
+		at     int // -1 for a target that names something
+		keys   string
+	}{
+		{"product", -1, ""},
+		{"product.id", -1, ""},
+		{"product.title", -1, ""},
+		{"product.price", -1, ""},
+		{"product.reviews.body", -1, ""},
+		{"product.reviews.0.body", -1, ""},
+		{"product.reviews.*.author.id", -1, ""},
+		{"product.0.reviews.*.*.body", -1, ""},
+		{"product.*", -1, ""},
+		{"found.isbn", -1, ""},
+		{"found.*.minutes", -1, ""},
+		{"found.7.label.text", -1, ""},
+		{"found.__typename", -1, ""},
+		{"stock", -1, ""},
+		{`stock.of\.it.2.*.\*`, -1, ""},
+		{"id", 0, root},
+		{"search", 0, root},
+		{"data.product", 0, root},
+		{"*", 0, root},
+		{"*.product", 0, root},
+		{"0.product", 0, root},
+		{"product.name", 1, product},
+		{"product.0.name", 2, product},
+		{"product.Title", 1, product},
+		{"product.99999999999999999999", 1, product},
+		{`product.\*`, 1, product},
+		{"product.reviews.*.title", 3, "body author"},
+		{"product.reviews.*.author.name", 4, "id"},
+		{"found.body", 1, found},
+		{`found.label\.text`, 1, found},
+	} {
+		target, err := jsonval.ParseDotPath(tt.target)
+		if err != nil {
+			t.Fatalf("ParseDotPath(%s): %v", tt.target, err)
+		}
+		if at, keys := f.Unselected(target); at != tt.at || strings.Join(keys, " ") != tt.keys {
+			t.Errorf("Unselected(%s) = %d, %q, want %d, %q", tt.target, at, keys, tt.at, tt.keys)
+		}
+	}
+	if at, keys := f.Unselected(nil); at != -1 || keys != nil {
+		t.Errorf("without a target Unselected() = %d, %q, want -1", at, keys)
+	}
+}
+
+// TestUnselectedInExplosiveDocument checks a target in a document whose fragments double
+// 600 times: every level is walked once.
+func TestUnselectedInExplosiveDocument(t *testing.T) {
+	t.Parallel()
+	f := fixedOf(t, strings.ReplaceAll(explosive(600), "y:a", "x:a"))
+	for last, want := range map[string]int{"a": -1, "b": 599} {
+		target, err := jsonval.ParseDotPath(strings.Repeat("x.", 599) + last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at, keys := f.Unselected(target); at != want || want >= 0 && strings.Join(keys, " ") != "a" {
+			t.Errorf("Unselected of 599 levels and %s = %d, %q, want %d", last, at, keys, want)
+		}
+	}
+}
+
 // TestWriteRequest checks the body a fixed operation sends: the canonical
 // text, its name and the variables in the order of their names.
 func TestWriteRequest(t *testing.T) {

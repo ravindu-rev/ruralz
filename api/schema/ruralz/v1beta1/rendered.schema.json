@@ -2775,7 +2775,7 @@
     },
     "GraphQLOperation": {
       "additionalProperties": false,
-      "description": "GraphQLOperation is the fixed GraphQL operation of a Route. A document that does not parse, holds no or more than one operation or a subscription, or breaks the Route's operation limits, a variables name the operation does not declare, a non-null variable without a default or an entry, and a target that is no dot path are RZ-CFG-005.",
+      "description": "GraphQLOperation is the fixed GraphQL operation of a Route. A document that does not parse, holds no or more than one operation or a subscription, or breaks the Route's operation limits, a variables name the operation does not declare, a non-null variable without a default or an entry, and a target that is no dot path or names nothing that the document selects are RZ-CFG-005.",
       "properties": {
         "document": {
           "description": "Document is the GraphQL document: exactly one query or mutation, with the fragments it uses.",
@@ -2783,7 +2783,7 @@
           "type": "string"
         },
         "target": {
-          "description": "Target is a dot path into the result's data that becomes the response body; default all of data.",
+          "description": "Target is a dot path into the result's data, by fields that the document selects, whose value becomes the response body; default all of data.",
           "type": "string"
         },
         "variables": {

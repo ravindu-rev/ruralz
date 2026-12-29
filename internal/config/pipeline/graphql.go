@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/config/validate"
 	"github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -103,9 +104,9 @@ type trustingRoutes struct {
 // whose effective Filter Chains are chains, each finding RZ-CFG-005
 // (docs/architecture/07-multi-protocol.md "Fixed operations" and "Depth,
 // complexity and persisted queries"): the document of each graphql.operation
-// with its variables, and each trusted document of a validation.graphql Policy
-// that some request brings, at its trustedDocuments, graphql.MaxFindings of a
-// Policy at most.
+// with its variables and its target, and each trusted document of a
+// validation.graphql Policy that some request brings, at its trustedDocuments,
+// graphql.MaxFindings of a Policy at most.
 //
 // A document has to run on its Route: under the limits of the
 // validation.graphql Policies in the Route's chain, else the defaults, and
@@ -338,8 +339,9 @@ func (g *graphQLStage) limitsOf(rt *graphQLRoute) []limitSet {
 }
 
 // fixed checks the graphql.operation of the Route rt: its document, which is
-// one query or mutation that runs on the Route, and its variables, each of
-// which the document declares, with one for each that it needs.
+// one query or mutation that runs on the Route; its variables, each of which the
+// document declares, with one for each that it needs; and its target, which
+// names something that the document selects.
 func (g *graphQLStage) fixed(ctx context.Context, rt *graphQLRoute) (diag.List, error) {
 	at := diag.Path{diag.Field("spec"), diag.Field("graphql"), diag.Field("operation")}
 	document, variables := at.Append(diag.Field("document")), at.Append(diag.Field("variables"))
@@ -364,6 +366,18 @@ func (g *graphQLStage) fixed(ctx context.Context, rt *graphQLRoute) (diag.List, 
 			report(variables, "the operation needs the variable "+quoted(name)+", which has no entry", "its type is non-null, and it has no default")
 		}
 	}
+	// Stage H reports a target that is no dot path, and without one the answer is
+	// all of the data.
+	if target, err := jsonval.ParseDotPath(rt.operation.Target); err == nil {
+		if i, keys := f.Unselected(target); i >= 0 {
+			segment := target[i].Name
+			if target[i].Star {
+				segment = "*"
+			}
+			report(at.Append(diag.Field("target")), "target "+quoted(rt.operation.Target)+" names nothing that the document selects",
+				"in the place of "+quoted(segment)+" it selects "+listed(keys))
+		}
+	}
 	policy, err := g.run(ctx, rt, g.limitsOf(rt), f.Operation())
 	if err == nil {
 		return ds, nil
@@ -372,21 +386,29 @@ func (g *graphQLStage) fixed(ctx context.Context, rt *graphQLRoute) (diag.List, 
 	return append(ds, no...), err
 }
 
-// declared lists the variables that the operation o declares, the first few of
-// many, for a hint.
+// declared lists the variables that the operation o declares, for a hint.
 func declared(o *graphql.Operation) string {
-	const most = 10
 	vs := o.Definition.Variables
 	if len(vs) == 0 {
 		return "it declares none"
 	}
-	names := make([]string, 0, most)
-	for i := range vs[:min(len(vs), most)] {
-		names = append(names, quoted(vs[i].Name))
+	names := make([]string, len(vs))
+	for i := range vs {
+		names[i] = vs[i].Name
 	}
-	list := "it declares " + strings.Join(names, ", ")
-	if len(vs) > most {
-		list += " and " + strconv.Itoa(len(vs)-most) + " more"
+	return "it declares " + listed(names)
+}
+
+// listed returns names in quotes, the first few of many.
+func listed(names []string) string {
+	const most = 10
+	quotes := make([]string, 0, most)
+	for _, name := range names[:min(len(names), most)] {
+		quotes = append(quotes, quoted(name))
+	}
+	list := strings.Join(quotes, ", ")
+	if len(names) > most {
+		list += " and " + strconv.Itoa(len(names)-most) + " more"
 	}
 	return list
 }

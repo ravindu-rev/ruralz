@@ -82,6 +82,75 @@ func (f *Fixed) Required() []string {
 	return names
 }
 
+// Unselected returns the place in target of the first segment that names nothing
+// of what the document selects, with the response keys that stand there, or -1.
+// A segment is a response key, or "*" or a number for the elements of a list, as
+// in ReadResult. What the document leaves open passes: an element of any field,
+// which may be a list, and everything in a field without selections, which may be
+// a scalar that holds an object.
+func (f *Fixed) Unselected(target jsonval.DotPath) (at int, keys []string) {
+	sets := [][]syntax.Selection{f.operation.Definition.Selections}
+	for i, seg := range target {
+		if _, number := seg.Index(); i > 0 && (seg.Star || number) {
+			continue
+		}
+		var under [][]syntax.Selection
+		leaf := false
+		f.fields(sets, func(s *syntax.Selection) {
+			if !seg.Star && s.ResponseKey() == seg.Name {
+				under, leaf = append(under, s.Selections), leaf || len(s.Selections) == 0
+			}
+		})
+		switch {
+		case leaf:
+			return -1, nil
+		case len(under) == 0:
+			return i, f.keys(sets)
+		default:
+			sets = under
+		}
+	}
+	return -1, nil
+}
+
+// fields calls visit for each field of the selection sets, those of their
+// fragments included. A fragment that they spread in several places counts once.
+func (f *Fixed) fields(sets [][]syntax.Selection, visit func(s *syntax.Selection)) {
+	seen := map[string]bool{}
+	var walk func(ss []syntax.Selection)
+	walk = func(ss []syntax.Selection) {
+		for i := range ss {
+			s := &ss[i]
+			switch {
+			case s.Kind == syntax.Field:
+				visit(s)
+			case s.Kind != syntax.Spread:
+				walk(s.Selections)
+			case !seen[s.Name]:
+				seen[s.Name] = true
+				walk(f.operation.Fragment(s.Name).Selections)
+			default:
+			}
+		}
+	}
+	for _, ss := range sets {
+		walk(ss)
+	}
+}
+
+// keys returns the response keys of the fields of the selection sets, each once.
+func (f *Fixed) keys(sets [][]syntax.Selection) []string {
+	var keys []string
+	seen := map[string]bool{}
+	f.fields(sets, func(s *syntax.Selection) {
+		if key := s.ResponseKey(); !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	})
+	return keys
+}
+
 // undeclared returns the offset of the first use of a variable that the
 // operation does not declare, or -1.
 func (f *Fixed) undeclared() int {

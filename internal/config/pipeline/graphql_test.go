@@ -52,9 +52,10 @@ func deep(n int) string { return strings.Repeat("{ a ", n) + strings.Repeat("}",
 // TestFixedOperations covers the rules of a graphql.operation that goes to a
 // graphql Upstream, each RZ-CFG-005: one query or mutation that uses no
 // variable it does not declare; entries for the variables it declares alone,
-// and for all it needs; and the limits of the Route's validation.graphql
-// Policies, or the defaults. The finding sits at its character of a plain or
-// quoted scalar, and else at the field with the place in the message.
+// and for all it needs; a target that names something it selects; and the limits
+// of the Route's validation.graphql Policies, or the defaults. The finding sits at
+// its character of a plain or quoted scalar, and else at the field with the place
+// in the message.
 func TestFixedOperations(t *testing.T) {
 	const attach, gatewayAttach = "policies: [{name: limits}]", "  policies: [{name: limits}]\n"
 	tests := []struct {
@@ -98,6 +99,30 @@ func TestFixedOperations(t *testing.T) {
 		}},
 		{"no variables where one is needed", "", []string{fixedRoute([]string{`document: "query Q($id: ID!) { a(id: $id) }"`})}, []string{
 			`r.yaml:12:7 error RZ-CFG-005 Route/fixed spec.graphql.operation.variables: the operation needs the variable "id", which has no entry (its type is non-null, and it has no default)`,
+		}},
+		{"a target by an alias and through a list", "", []string{fixedRoute([]string{`document: "{ item: product { reviews { ...R } } } fragment R on Review { body }"`, `target: item.reviews.*.body`})}, nil},
+		{"a target by an index, and below a scalar", "", []string{fixedRoute([]string{`document: "{ products { data } }"`, `target: products.0.data.color`})}, nil},
+		{"a target by the name behind an alias", "", []string{fixedRoute([]string{`document: "{ item: product { name } }"`, `target: product.name`})}, []string{
+			`r.yaml:13:15 error RZ-CFG-005 Route/fixed spec.graphql.operation.target: target "product.name" names nothing that the document selects (in the place of "product" it selects "item")`,
+		}},
+		{"a target that a list has none of", "", []string{fixedRoute([]string{`document: "{ product { reviews { body author { id } } } }"`, `target: "product.reviews.*.title"`})}, []string{
+			`r.yaml:13:15 error RZ-CFG-005 Route/fixed spec.graphql.operation.target: target "product.reviews.*.title" names nothing that the document selects (in the place of "title" it selects "body", "author")`,
+		}},
+		{"a target that takes the data for a list", "", []string{fixedRoute([]string{`document: "{ product { name } }"`, `target: "*.name"`})}, []string{
+			`r.yaml:13:15 error RZ-CFG-005 Route/fixed spec.graphql.operation.target: target "*.name" names nothing that the document selects (in the place of "*" it selects "product")`,
+		}},
+		{"a target beside more fields than a hint lists", "", []string{fixedRoute([]string{`document: "{ a b c d e f g h i j k l }"`, `target: m`})}, []string{
+			`r.yaml:13:15 error RZ-CFG-005 Route/fixed spec.graphql.operation.target: target "m" names nothing that the document selects (in the place of "m" it selects "a", "b", "c", "d", "e", "f", "g", "h", "i", "j" and 2 more)`,
+		}},
+		{"a target that is no dot path, which stage H reports", "", []string{fixedRoute([]string{`document: "{ product { name } }"`, `target: products..name`})}, []string{
+			`r.yaml:13:15 error RZ-CFG-005 Route/fixed spec.graphql.operation.target: target "products..name" is not a valid dot path (empty segment) ("." separates segments; "\." writes a literal dot, "\*" a literal star and "\\" a backslash)`,
+		}},
+		{"a target in a document that is no GraphQL", "", []string{fixedRoute([]string{`document: "{ product { name }"`, `target: other`})}, []string{
+			`r.yaml:12:36 error RZ-CFG-005 Route/fixed spec.graphql.operation.document: expected a selection, found the end of the document`,
+		}},
+		{"a target and a variable, both wrong", "", []string{fixedRoute([]string{`document: "query Q($id: ID!) { product(id: $id) { name } }"`, `target: item`})}, []string{
+			`r.yaml:12:7 error RZ-CFG-005 Route/fixed spec.graphql.operation.variables: the operation needs the variable "id", which has no entry (its type is non-null, and it has no default)`,
+			`r.yaml:13:15 error RZ-CFG-005 Route/fixed spec.graphql.operation.target: target "item" names nothing that the document selects (in the place of "item" it selects "product")`,
 		}},
 		{"as deep as the default", "", []string{fixedRoute([]string{`document: "` + deep(12) + `"`})}, nil},
 		{"the limits of a Route Policy", "", []string{fixedRoute([]string{`document: "{ a b c }"`}, attach), limitsPolicy("limits", "{maxDepth: 1, maxFields: 2}")}, []string{
@@ -217,6 +242,13 @@ func TestFixedOperationsOfASupergraph(t *testing.T) {
 		}},
 		{"more points by the default size of a list", []string{`document: "{ latestReviews { body } }"`}, "{maxComplexity: 5, defaultListSize: 5}", graph, []string{
 			`r.yaml:10:18 error RZ-CFG-005 Route/shop spec.graphql.operation.document: the operation costs 6 points, over the limit of 5 (config.maxComplexity of a validation.graphql Policy sets the limit) (limit set in r.yaml:19:27)`,
+		}},
+		{"a target in the fields of two subgraphs", []string{`document: ` + both, `target: "topProducts.*.reviews.0.body"`}, "{}", graph, nil},
+		{"a target that the document does not select", []string{`document: ` + both, `target: topProducts.0.price`}, "{}", graph, []string{
+			`r.yaml:11:15 error RZ-CFG-005 Route/shop spec.graphql.operation.target: target "topProducts.0.price" names nothing that the document selects (in the place of "price" it selects "name", "reviews")`,
+		}},
+		{"a target that it does not select, and content that is not at hand", []string{`document: ` + both, `target: products`}, "{}", nil, []string{
+			`r.yaml:11:15 error RZ-CFG-005 Route/shop spec.graphql.operation.target: target "products" names nothing that the document selects (in the place of "products" it selects "topProducts")`,
 		}},
 		{"content that is not at hand", []string{`document: "{ topProducts { stock } }"`}, "{maxComplexity: 1, maxFields: 1}", nil, nil},
 		{"content that is not at hand, too deep", []string{`document: "{ topProducts { stock } }"`}, "{maxDepth: 1}", nil, []string{

@@ -1,0 +1,40 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 35,
+    "column": 15,
+    "resource": {
+      "kind": "Route",
+      "name": "product"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "operation",
+      "target"
+    ],
+    "message": "target \"product\" names nothing that the document selects",
+    "hint": "in the place of \"product\" it selects \"item\""
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 50,
+    "column": 15,
+    "resource": {
+      "kind": "Route",
+      "name": "top-products"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "operation",
+      "target"
+    ],
+    "message": "target \"topProducts.*.reviews.0.author\" names nothing that the document selects",
+    "hint": "in the place of \"author\" it selects \"body\""
+  }
+]

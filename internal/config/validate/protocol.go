@@ -207,7 +207,7 @@ func (u *unit) protocolMatch(sp *v1alpha1.RouteSpec, t *routeTarget) {
 // name graphql Upstreams (RZ-CFG-062); and its operation, which goes to the
 // supergraph or to graphql upstreams and whose target is a dot path
 // (RZ-CFG-005). Stage K reads the document of the operation, which the
-// limits of the Route's Policies bound.
+// limits of the Route's Policies bound, and holds the target against it.
 func (u *unit) graphQL(sp *v1alpha1.RouteSpec, t *routeTarget) {
 	g := sp.GraphQL
 	if g == nil {
