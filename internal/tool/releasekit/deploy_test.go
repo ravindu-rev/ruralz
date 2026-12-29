@@ -380,7 +380,8 @@ func TestSystemdSysusers(t *testing.T) {
 	}
 }
 
-// TestSysctlConf: 99-ruralzd.conf sets net.ipv4.tcp_migrate_req = 1 and
+// TestSysctlConf: 99-ruralzd.conf sets net.ipv4.tcp_migrate_req = 1, the
+// largest socket buffers to the 7 MiB of an HTTP/3 listener's UDP sockets, and
 // nothing else.
 func TestSysctlConf(t *testing.T) {
 	var settings []string
@@ -389,8 +390,10 @@ func TestSysctlConf(t *testing.T) {
 			settings = append(settings, l)
 		}
 	}
-	if !slices.Equal(settings, []string{"net.ipv4.tcp_migrate_req = 1"}) {
-		t.Errorf("sysctl settings = %q", settings)
+	buffer := strconv.Itoa(7 << 20)
+	want := []string{"net.ipv4.tcp_migrate_req = 1", "net.core.rmem_max = " + buffer, "net.core.wmem_max = " + buffer}
+	if !slices.Equal(settings, want) {
+		t.Errorf("sysctl settings = %q, want %q", settings, want)
 	}
 }
 

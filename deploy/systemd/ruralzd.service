@@ -12,7 +12,7 @@
 #   /etc/sysusers.d/ruralzd.conf           from ruralzd.sysusers: the user ruralz
 #   /etc/ruralzd/ruralzd.env               from ruralzd.env; sets RURALZ_CONFIG
 #   /etc/ruralzd/admin-token               the admin operator token, mode 0640
-#   /etc/sysctl.d/99-ruralzd.conf          net.ipv4.tcp_migrate_req = 1
+#   /etc/sysctl.d/99-ruralzd.conf          kernel settings of the host
 #
 # then run `systemd-sysusers` to create the system user and group ruralz,
 # and `chgrp ruralz /etc/ruralzd/admin-token` so the service reads its token.
