@@ -175,6 +175,23 @@ func TestPostmanGolden(t *testing.T) {
 	golden(t, "postman.json", string(out))
 }
 
+// TestCompositionGolden pins both documents of the example Bundle that asks two
+// models one question: for a client its Route is one POST with a JSON body, which
+// the validation Policy of the Route describes, whatever the steps send.
+func TestCompositionGolden(t *testing.T) {
+	v := validatedDir(t, examplesDir+"/model-comparison-bundle")
+	api := apiOf(t, v)
+	if len(api.Skips) != 0 {
+		t.Errorf("skips = %q, want none", api.Skips)
+	}
+	golden(t, "openapi-composition.yaml", encodeYAML(t, OpenAPI(v, api)))
+	out, err := Postman(v, api.Operations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "postman-composition.json", string(out))
+}
+
 // TestPostmanShape decodes the collection: its schema, its name, the
 // items in the document's order and the collection variable baseUrl of
 // the first listener by name, secure (https on 8443) before web.

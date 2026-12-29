@@ -37,8 +37,8 @@ func keysOf(ops []Operation) []opKey {
 
 // TestOperationsQualify: a Route whose match sets no grpc, graphql or
 // topic, whose path is exact or template, which no ai.mcp Policy answers and
-// whose Upstreams all speak http exports its path; every other Route is a Skip
-// naming why.
+// which has Upstreams that speak http, a redirect or a composition exports its
+// path; every other Route is a Skip naming why.
 func TestOperationsQualify(t *testing.T) {
 	get := "    methods: [GET]\n"
 	tests := []struct {
@@ -66,6 +66,11 @@ func TestOperationsQualify(t *testing.T) {
       - {name: stock, upstream: stock, path: /stock, group: stock}
 `)},
 			want: []opKey{{"summary", "GET", "/v1/orders/{id}", "id", "summary", false}},
+		},
+		{
+			name: "a redirect exports its path",
+			docs: []string{routeYAML("old", "    path: {exact: /old}\n"+get, "  redirect: {path: /new}\n")},
+			want: []opKey{{"old", "GET", "/old", "", "old", false}},
 		},
 		{
 			name: "match.grpc has no operation",
@@ -108,14 +113,19 @@ func TestOperationsQualify(t *testing.T) {
 			skip: `feed: Upstream "feed" speaks websocket, not http`,
 		},
 		{
-			name: "a composition step to an Upstream of another protocol",
-			docs: []string{upstreamYAML("orders", "http"), aiUpstreamYAML("writer"), routeYAML("summary", "    path: {exact: /summary}\n", `  composition:
+			name: "an ai Upstream, whose paths and bodies are those of an API of models",
+			docs: []string{aiUpstreamYAML("writer"), routeYAML("chat", "    path: {exact: /v1/chat/completions}\n    methods: [POST]\n", toUpstream("writer"))},
+			skip: `chat: Upstream "writer" speaks ai, not http`,
+		},
+		{
+			name: "a composition with a step to an ai Upstream exports its path",
+			docs: []string{upstreamYAML("orders", "http"), aiUpstreamYAML("writer"), routeYAML("summary", "    path: {template: \"/v1/orders/{id}/summary\"}\n"+get, `  composition:
     mode: sequential
     steps:
       - {name: order, upstream: orders, path: /orders}
       - {name: text, upstream: writer, path: /v1/chat/completions, method: POST}
 `)},
-			skip: `summary: Upstream "writer" speaks ai, not http`,
+			want: []opKey{{"summary", "GET", "/v1/orders/{id}/summary", "id", "summary", false}},
 		},
 		{
 			name: "an MCP Server has no operation, its tool's Route has",

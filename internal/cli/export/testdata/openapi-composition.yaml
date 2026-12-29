@@ -1,0 +1,22 @@
+openapi: "3.1.0"
+info:
+  title: edge
+  version: rev-13cfec707ccb
+paths:
+  /v1/advice/compare:
+    post:
+      operationId: compare-advice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                question:
+                  maxLength: 2000
+                  minLength: 1
+                  type: string
+              required:
+                - question
+              type: object

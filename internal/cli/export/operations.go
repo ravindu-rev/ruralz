@@ -206,9 +206,10 @@ func (c *collector) skipMethod(route, method string) {
 // qualify returns the OpenAPI path of the Route rt named name, the exact path
 // or the template as written, or the reason it has no operation: a grpc,
 // graphql or topic match, a path that is not exact or template, an exact path
-// holding a brace, an ai.mcp Policy, which answers JSON-RPC, or an Upstream it
-// reaches that does not speak http, unless the Route runs a fixed GraphQL operation:
-// its clients speak HTTP then, whatever its Upstreams do.
+// holding a brace, an ai.mcp Policy, which answers JSON-RPC, or an Upstream that
+// answers its requests and does not speak http. The Upstreams of a composition and
+// of a fixed GraphQL operation get requests of their own, so the clients of these
+// Routes speak HTTP whatever the Upstreams do.
 func qualify(v *hub.Validated, name string, rt *v1alpha1.Route) (path, reason string) {
 	m := rt.Spec.Match
 	switch {
@@ -239,7 +240,7 @@ func qualify(v *hub.Validated, name string, rt *v1alpha1.Route) (path, reason st
 	if policy, ok := firstPolicy(v, name, v1alpha1.PolicyTypeAIMCP); ok {
 		return "", fmt.Sprintf("ai.mcp Policy %s answers MCP messages, which have no OpenAPI operation", strconv.Quote(policy))
 	}
-	if fixedOperation(rt) != nil {
+	if rt.Spec.Composition != nil || fixedOperation(rt) != nil {
 		return path, ""
 	}
 	for _, upstream := range reached(rt) {
