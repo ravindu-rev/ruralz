@@ -267,6 +267,21 @@ func (n *semanticNode) keep(v []float32, text string) {
 	}
 }
 
+// refill puts an entry until it is stored, the Node clock a second further each
+// time. Where the server was another one, the connection of the stores may have to
+// wait for a dial of the next second, after the first of the lookups', and a store
+// fails until then.
+func (n *semanticNode) refill(v []float32, text string) {
+	n.t.Helper()
+	n.until("a store of "+text, func() bool {
+		k := n.put(v, text)
+		if k.err != nil {
+			n.t.Logf("a store of %q: %v", text, k.err)
+		}
+		return k.err == nil && k.outcome == statestore.SemanticStored
+	})
+}
+
 // admitted reports whether the memory rules let an entry of the size of v's
 // be stored.
 func (n *semanticNode) admitted(v []float32) bool {
@@ -579,7 +594,7 @@ func TestSemanticCacheRestart(t *testing.T) {
 			n.keep(v, "lost")
 			moveTo(t, p, after)
 			n.eventually("an empty cache", v, func(c *statestore.Call) bool { return c.Err == nil && !c.Semantic.Found })
-			n.keep(v, "anew")
+			n.refill(v, "anew")
 			if l := n.look(v); !holds(l, "anew") {
 				t.Errorf("after the restart: %+v", l)
 			}
@@ -642,7 +657,7 @@ func TestSemanticCacheFailover(t *testing.T) {
 				return ran == before && hits("kept")(c)
 			})
 			w := statestoretest.Embedding("w", semanticDims)
-			n.keep(w, "stored")
+			n.refill(w, "stored")
 			if l := n.look(w); !holds(l, "stored") {
 				t.Errorf("a store after the failover: %+v", l)
 			}
