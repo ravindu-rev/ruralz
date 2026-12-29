@@ -143,6 +143,8 @@
 // and refused as above, in a registry entry of the AIProvider's own, so the
 // Node keeps one token per provider; Tokens.Authorization returns the value
 // of the Authorization field, or an error with RZ-AUTH-020, which fails the
-// attempt, not the request. Check reports the rules of the config at
-// spec.credentials.oauth2.
+// attempt, not the request. The metrics of an AIProvider are
+// ruralz_ai_provider_token_age_seconds and
+// ruralz_ai_provider_refresh_failures_total, which counts a failed fetch by its
+// reason. Check reports the rules of the config at spec.credentials.oauth2.
 package upstreamoauth2

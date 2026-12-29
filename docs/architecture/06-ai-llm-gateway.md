@@ -1669,7 +1669,7 @@ An `apiKey` is read from the Revision's secret table at every attempt and trimme
 | `bedrock` | `authorization`, as a bearer token ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html)) |
 | `ollama` | `authorization`, as a bearer token ([source](https://docs.ollama.com/api/authentication)) |
 
-A credential that the Node cannot obtain, under `oauth2` as under `sigv4`, and a key that is empty or holds anything but visible ASCII fail the attempt with `RZ-AUTH-020`, which names no secret. That is a provider credential failure, so the next candidate is tried ([Provider Fallback](#provider-fallback)).
+A credential that the Node cannot obtain, under `oauth2` as under `sigv4`, and a key that is empty or holds anything but visible ASCII fail the attempt with `RZ-AUTH-020`, which names no secret. That is a provider credential failure, so the next candidate is tried ([Provider Fallback](#provider-fallback)). The age of what a Node has fetched and each failed fetch have metrics by `provider` ([AI metrics](10-observability.md#ai-metrics)), and a failed fetch [alerts](10-observability.md#alert-rules) while the Node still holds a valid credential.
 
 **Bedrock.** A Bedrock API key is a bearer token governed by `bedrock:CallWithBearerToken` ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html)). `credentials.sigv4` instead signs each attempt, its body included, with AWS Signature Version 4 for the service `bedrock`, through the signer and the transport-time hook of `auth.upstream-sigv4` ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). The field sits on the provider rather than on the Upstream, so one `AIModel` can fall back between AWS Regions and accounts.
 

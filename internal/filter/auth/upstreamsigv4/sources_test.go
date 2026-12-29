@@ -31,6 +31,7 @@ import (
 	sigv4check "github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamsigv4/check"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/awssig"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
@@ -94,6 +95,31 @@ type (
 func (g *recGauge) Add(_ emit.Stripe, d int64)    { g.v.Add(d) }
 func (g *recGauge) Set(v int64)                   { g.v.Store(v); g.sets.Add(1) }
 func (c *recCounter) Add(_ emit.Stripe, n uint64) { c.n.Add(n) }
+
+// recReasons records the failed fetches of each reason.
+type recReasons [emit.NumAIRefreshFailureReasons]recCounter
+
+// handles returns the counters for a Holder.
+func (r *recReasons) handles() (out [emit.NumAIRefreshFailureReasons]emit.Counter) {
+	for i := range r {
+		out[i] = &r[i]
+	}
+	return out
+}
+
+// only fails unless one failed fetch counts, for reason.
+func (r *recReasons) only(t *testing.T, reason int) {
+	t.Helper()
+	for i, name := range catalog.AIRefreshFailureReasons() {
+		want := uint64(0)
+		if i == reason {
+			want = 1
+		}
+		if n := r[i].n.Load(); n != want {
+			t.Errorf("%d failed fetches count as %s, want %d", n, name, want)
+		}
+	}
+}
 
 // lockedBuffer is a log destination safe for concurrent writes.
 type lockedBuffer struct {
@@ -221,10 +247,10 @@ func imdsIssue(t *testing.T, creds func(n int) string) func(int, awsRequest, htt
 }
 
 // imdsCreds returns an IMDSv2 credentials document.
-func imdsCreds(code, id, key, token, expiration string) string {
+func imdsCreds(code, key, token, expiration string) string {
 	b, _ := json.Marshal(map[string]string{
 		"Code": code, "LastUpdated": "2026-06-07T08:00:00Z", "Type": "AWS-HMAC",
-		"AccessKeyId": id, "SecretAccessKey": key, "Token": token, "Expiration": expiration,
+		"AccessKeyId": imdsKeyID, "SecretAccessKey": key, "Token": token, "Expiration": expiration,
 	})
 	return string(b)
 }
@@ -250,7 +276,7 @@ func newKeyless(t *testing.T) *keylessHarness {
 	h := &keylessHarness{t: t, clk: clocktest.New(keylessStart()), logs: &lockedBuffer{}, fetchSig: make(chan struct{}, 1)}
 	h.sts = newAWSServer(t, true, stsIssue())
 	h.imds = newAWSServer(t, false, imdsIssue(t, func(int) string {
-		return imdsCreds("Success", imdsKeyID, "imds-secret", "imds-token", keylessStart().Add(6*time.Hour).Format(time.RFC3339))
+		return imdsCreds("Success", "imds-secret", "imds-token", keylessStart().Add(6*time.Hour).Format(time.RFC3339))
 	}))
 	h.reg = upstreamcred.NewRegistry(upstreamcred.Options{
 		Clock:  h.clk,
@@ -570,13 +596,13 @@ func TestInstanceMetadataFailures(t *testing.T) {
 			return func(_ int, _ awsRequest, w http.ResponseWriter) { writeBody(w, http.StatusOK, "text/plain", "a b") }
 		}, errIMDSToken},
 		{"code", func(t *testing.T) func(int, awsRequest, http.ResponseWriter) {
-			return imdsIssue(t, func(int) string { return imdsCreds("Failure", imdsKeyID, "k", "t", exp) })
+			return imdsIssue(t, func(int) string { return imdsCreds("Failure", "k", "t", exp) })
 		}, errIMDSCode},
 		{"not json", func(t *testing.T) func(int, awsRequest, http.ResponseWriter) {
 			return imdsIssue(t, func(int) string { return "<xml/>" })
 		}, errIMDSMalformed},
 		{"no secret", func(t *testing.T) func(int, awsRequest, http.ResponseWriter) {
-			return imdsIssue(t, func(int) string { return imdsCreds("Success", imdsKeyID, "", "t", exp) })
+			return imdsIssue(t, func(int) string { return imdsCreds("Success", "", "t", exp) })
 		}, errNoKeys},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

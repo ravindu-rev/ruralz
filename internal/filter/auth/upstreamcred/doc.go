@@ -65,7 +65,10 @@
 // A Lease records into its Holder's handles: the age of the held
 // credential in whole seconds, after each fetch and, when it changed, on
 // the request path; each failed fetch adds one to the failures counter and
-// logs one warning, MsgFetchFailed, with the name of the Policy or the
-// AIProvider and the failure, never a credential. A Credential prints as
-// secret.Redacted.
+// to the counter of its reason, and logs one warning, MsgFetchFailed, with
+// the name of the Policy or the AIProvider and the failure, never a
+// credential. A Source gives the reason of what it knows of (Failure): a
+// secret it cannot use, an answer other than 200 (ReasonOfStatus) and one
+// that holds no credential; the Registry finds that of a request without an
+// answer. A Credential prints as secret.Redacted.
 package upstreamcred

@@ -212,6 +212,19 @@ func TestModelTelemetry(t *testing.T) {
 	}
 }
 
+// counted fails unless the series of name with the label values labels holds want.
+func (h *harness) counted(want float64, name string, labels ...string) {
+	h.t.Helper()
+	registry, ok := h.meter.Meter.(*aggregate.Registry)
+	if !ok {
+		h.t.Fatalf("the Meter is a %T", h.meter.Meter)
+	}
+	h.clk.Advance(aggregate.ReuseWindow)
+	if got, ok, err := aggregatetest.Value(h.t.Context(), registry, name, labels...); err != nil || !ok || got != want {
+		h.t.Errorf("%s%q = %v, %t, %v, want %v", name, labels, got, ok, err, want)
+	}
+}
+
 // TestModelReport covers what a Node counts of model routing
 // (docs/architecture/10-observability.md "AI metrics"): a Provider Fallback by its
 // AIModel, the AIProviders that it leads from and to and the class of the failure, and a
@@ -225,21 +238,10 @@ func TestModelReport(t *testing.T) {
 		"name: gold, provider: openai, model: gpt-4.1, when: 'request.headers[\"x-tier\"] == \"gold\"'", "name: backup, provider: anthropic, model: claude-sonnet-4-5")
 	b := builtOf(h, h.validate(docs...))
 	h.meter.Bind(b.plan)
-	registry, ok := h.meter.Meter.(*aggregate.Registry)
-	if !ok {
-		t.Fatalf("the Meter is a %T", h.meter.Meter)
-	}
-	counted := func(want float64, name string, labels ...string) {
-		t.Helper()
-		h.clk.Advance(aggregate.ReuseWindow)
-		if got, ok, err := aggregatetest.Value(t.Context(), registry, name, labels...); err != nil || !ok || got != want {
-			t.Errorf("%s%q = %v, %t, %v, want %v", name, labels, got, ok, err, want)
-		}
-	}
 	const from, to = "openai", "anthropic"
-	counted(0, catalog.AIFallbacksTotal, "chat", from, to, "rate_limit")
-	counted(0, catalog.UpstreamCELErrorsTotal, "llm", "when")
-	counted(0, catalog.UpstreamCELErrorsTotal, "spare", "when")
+	h.counted(0, catalog.AIFallbacksTotal, "chat", from, to, "rate_limit")
+	h.counted(0, catalog.UpstreamCELErrorsTotal, "llm", "when")
+	h.counted(0, catalog.UpstreamCELErrorsTotal, "spare", "when")
 
 	routes := map[string]*v1alpha1.Route{}
 	for _, rt := range b.b.Routes() {
@@ -268,9 +270,9 @@ func TestModelReport(t *testing.T) {
 		}
 		h.clk.Advance(time.Minute)
 	}
-	counted(1, catalog.AIFallbacksTotal, "chat", from, to, "rate_limit")
-	counted(2, catalog.AIFallbacksTotal, "chat", from, to, "server_error")
-	counted(0, catalog.AIFallbacksTotal, "chat", to, from, "rate_limit")
-	counted(3, catalog.UpstreamCELErrorsTotal, "llm", "when")
-	counted(1, catalog.UpstreamCELErrorsTotal, "spare", "when")
+	h.counted(1, catalog.AIFallbacksTotal, "chat", from, to, "rate_limit")
+	h.counted(2, catalog.AIFallbacksTotal, "chat", from, to, "server_error")
+	h.counted(0, catalog.AIFallbacksTotal, "chat", to, from, "rate_limit")
+	h.counted(3, catalog.UpstreamCELErrorsTotal, "llm", "when")
+	h.counted(1, catalog.UpstreamCELErrorsTotal, "spare", "when")
 }

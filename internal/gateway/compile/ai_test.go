@@ -4,11 +4,16 @@
 package compile
 
 import (
+	"context"
+	"net/http"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -111,6 +116,79 @@ func TestAIShape(t *testing.T) {
 	}; !reflect.DeepEqual(calls, want) {
 		t.Errorf("the Policies call %+v, want %+v", calls, want)
 	}
+}
+
+// awsProviderDoc returns the AIProvider name of dialect bedrock with the fields
+// sigv4 of its credentials.
+func awsProviderDoc(name, sigv4 string) string {
+	return doc("AIProvider", name, "  dialect: bedrock\n  baseUrl: https://bedrock-runtime.eu-central-1.amazonaws.com\n"+
+		"  credentials:\n    sigv4: {region: eu-central-1, "+sigv4+"}\n")
+}
+
+// TestAIShapeCredentials covers which AIProviders get the label sets of the
+// credentials that the Node fetches: those with an access token or keyless AWS
+// credentials that a candidate or a Policy of a Route calls, each once, and none with
+// a key of the Revision or that nothing calls.
+func TestAIShapeCredentials(t *testing.T) {
+	h := aiHarness(t)
+	h.env.set("RURALZ_SECRET_AWS", "k3")
+	const role = "roleArn: \"arn:aws:iam::123456789012:role/gateway\""
+	h.mustCompile(h.validate(
+		gateway(""),
+		tokenProviderDoc("token"), tokenProviderDoc("moderation"), tokenProviderDoc("uncalled"),
+		aiProviderDoc("anthropic", "anthropic", ""),
+		awsProviderDoc("web", "source: web-identity, "+role), awsProviderDoc("instance", "source: instance-metadata"),
+		awsProviderDoc("static", "source: static, accessKeyId: AKIAEXAMPLE, secretAccessKey: {secretRef: {provider: env, name: RURALZ_SECRET_AWS}}"),
+		aiModelDoc("chat", "  limits: {maxOutputTokens: 256}\n", "name: a, provider: token, model: gpt-4.1-mini", "name: b, provider: anthropic, model: claude-sonnet-4-5",
+			"name: c, provider: web, model: amazon.nova-pro-v1:0", "name: d, provider: static, model: amazon.nova-pro-v1:0", "name: e, provider: token, model: gpt-4.1-nano"),
+		aiModelDoc("other", "", "name: a, provider: instance, model: amazon.nova-pro-v1:0"),
+		aiModelDoc("idle", "", "name: a, provider: uncalled, model: gpt-4.1-mini"),
+		aiUpstreamDoc("llm", "chat", "other"), routeDoc("a", "/a", "llm", attach("moderate")),
+		policyDoc("moderate", "ai.guardrail", `{"detectors":[{"name":"a","moderation":{"provider":"moderation","model":"omni-moderation-latest"}}]}`, ""),
+	), nil)
+	if got, want := h.meter.lastShape(t).AI.Credentials, []string{"instance", "moderation", "token", "web"}; !slices.Equal(got, want) {
+		t.Errorf("the Node fetches the credentials of %q, want %q", got, want)
+	}
+}
+
+// TestCredentialMetrics: what the Node fetches for an AIProvider records in the label
+// sets of that AIProvider.
+func TestCredentialMetrics(t *testing.T) {
+	h := aiHarness(t)
+	c := h.mustCompile(h.validate(
+		gateway(""),
+		awsProviderDoc("aws", "source: web-identity, roleArn: \"arn:aws:iam::123456789012:role/gateway\", webIdentityTokenFile: "+filepath.ToSlash(filepath.Join(t.TempDir(), "absent"))),
+		aiModelDoc("chat", "", "name: only, provider: aws, model: amazon.nova-pro-v1:0"),
+		aiUpstreamDoc("llm", "chat"), routeDoc("a", "/a", "llm", ""),
+	), nil)
+	bind := h.meter.Bind(c.Snapshot.Metrics)
+	t.Cleanup(bind.Release)
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- h.tokens.Run(ctx) }()
+	var creds []*credential.Credential
+	for _, held := range c.opened.models {
+		if cred, ok := held.(*credential.Credential); ok {
+			creds = append(creds, cred)
+		}
+	}
+	if len(creds) != 1 {
+		t.Fatalf("the snapshot holds %d credentials, want that of aws", len(creds))
+	}
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://bedrock-runtime.eu-central-1.amazonaws.com/model/m/converse", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := creds[0].Attach(t.Context(), emit.NoopExcluder(), r); err == nil {
+		t.Error("Attach got credentials without a token file")
+	}
+	stop()
+	if err := <-done; err != nil {
+		t.Errorf("Run = %v", err)
+	}
+	h.counted(1, catalog.AIProviderRefreshFailuresTotal, "aws", "secret")
+	h.counted(0, catalog.AIProviderRefreshFailuresTotal, "aws", "connect")
+	h.counted(0, catalog.AIProviderTokenAgeSeconds, "aws")
 }
 
 // TestAIShapeEmpty covers a Revision without an AI Route, which has nothing

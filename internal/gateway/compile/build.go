@@ -326,8 +326,9 @@ func readsEstimate(r expr.Refs) bool { return r.InputTokens }
 // reaches, each Policy with the scopes and Phases it runs in; a Route
 // whose chain holds a cache Policy gets the Response Cache label sets, one
 // that gates a response body for a Policy the count of buffered event
-// streams, each mirror of a Route with upstreams the mirror label sets, and
-// each AI Route those of what it calls a provider for (aiShape).
+// streams, each mirror of a Route with upstreams the mirror label sets, each
+// AI Route those of what it calls a provider for (aiShape), and an AIProvider
+// that something calls those of the credentials that the Node fetches for it.
 func (b *build) shape() emit.Shape {
 	s := emit.Shape{Upstreams: slices.Clone(b.upstreams), AI: b.aiShape()}
 	for _, l := range b.gw.Spec.Listeners {
@@ -365,6 +366,7 @@ func (b *build) shape() emit.Shape {
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
 		s.Policies = append(s.Policies, *byName[name])
 	}
+	s.AI.Credentials = b.fetchedCredentials(&s)
 	return s
 }
 

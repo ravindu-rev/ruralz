@@ -96,6 +96,12 @@ func aiDashboard() dashboardDef {
 				q(`sum by (provider, model, error_class) (rate(`+catalog.AIFailedAttemptsTotal+sel(provider)+`)) > 0`, "failed {{provider}} {{model}} {{error_class}}"),
 				q(`sum by (provider, model) (rate(`+catalog.AIAbandonedAttemptsTotal+sel(provider)+`))`, "abandoned {{provider}} {{model}}")).
 				withDescription("failed: an error status, or the provider was never reached. The first one for a credential tickets (RuralzAIProviderCredential). abandoned: Provider Fallback went on, and the provider may bill what it had done."),
+			ts("Age of fetched credentials", unitSeconds,
+				q(`max by (provider) (`+catalog.AIProviderTokenAgeSeconds+`{`+provider+`})`, "{{provider}}")).
+				withDescription("The access token or the keyless AWS credentials that the last attempt used. A Node fetches the next ones at two thirds of their lifetime."),
+			ts("Failed fetches of credentials", unitShort,
+				q(`sum by (provider, reason) (increase(`+catalog.AIProviderRefreshFailuresTotal+sel(provider)+`)) > 0`, "{{provider}} {{reason}}")).
+				withDescription("Each one tickets (RuralzAIProviderRefresh). The Node uses the credentials it holds until they expire; attempts without any fail with the class credential."),
 			ts("Settled and missing usage", unitOps,
 				q(`sum by (provider) (rate(`+catalog.AISettlementsTotal+sel(provider)+`))`, "settled {{provider}}"),
 				q(`sum by (provider, reason) (rate(`+catalog.AIUsageMissingTotal+sel(provider)+`)) > 0`, "{{reason}} {{provider}}")).

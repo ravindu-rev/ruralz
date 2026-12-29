@@ -549,6 +549,10 @@ type Plan interface {
 	Mirror(route, upstream string) *MirrorMetrics
 	// AIModel returns the handles of the AIModel aimodel as route serves it.
 	AIModel(route, aimodel string) *AIModelMetrics
+	// AICredential returns the handles of the token or the keyless credentials
+	// that the Node fetches for the AIProvider provider; those of one with an API
+	// key or static keys record nothing.
+	AICredential(provider string) *AICredentialMetrics
 }
 
 // Binding tracks which label sets a snapshot references.

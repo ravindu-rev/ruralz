@@ -74,7 +74,8 @@ const (
 	// ClassAIModel families fold per AIModel: per model it calls at a
 	// provider, and its fallbacks together.
 	ClassAIModel
-	// ClassAIProvider families fold per model of an AIProvider.
+	// ClassAIProvider families fold per model of an AIProvider, or per
+	// AIProvider.
 	ClassAIProvider
 )
 

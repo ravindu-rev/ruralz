@@ -576,7 +576,8 @@ func TestFamilyClassification(t *testing.T) {
 	}
 	for name, f := range map[string]catalog.Family{
 		"an AIModel family without the AIProvider": {Name: "x", Kind: catalog.Counter, Class: catalog.ClassAIModel, Labels: free("aimodel", "model")},
-		"an AIProvider family without the model":   {Name: "x", Kind: catalog.Counter, Class: catalog.ClassAIProvider, Labels: free("provider")},
+		"an AIProvider family without the name":    {Name: "x", Kind: catalog.Counter, Class: catalog.ClassAIProvider, Labels: free("model")},
+		"an AIProvider family with another label":  {Name: "x", Kind: catalog.Counter, Class: catalog.ClassAIProvider, Labels: free("provider", "region")},
 		"an AIModel family with one label too many": {
 			Name: "x", Kind: catalog.Counter, Class: catalog.ClassAIModel, Labels: free("aimodel", "provider", "model", "region"),
 		},

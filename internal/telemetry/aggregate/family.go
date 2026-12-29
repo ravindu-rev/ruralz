@@ -29,8 +29,8 @@ const (
 	roleUpstream
 	rolePolicy
 	rolePlugin
-	// roleAIModel and roleAIProvider families are keyed by an AIModel or by
-	// a model of an AIProvider and fold like those.
+	// roleAIModel and roleAIProvider families are keyed by an AIModel, or by
+	// an AIProvider or a model of one, and fold like those.
 	roleAIModel
 	roleAIProvider
 )
@@ -242,6 +242,13 @@ func (f *family) perTool() bool {
 	return f.role == rolePolicy && len(f.labels) > 1 && f.labels[1] == labelTool
 }
 
+// perCredential reports whether the label sets of an AIProvider family belong
+// to the token or the credentials that the Node fetches for the AIProvider,
+// not to one of its models.
+func (f *family) perCredential() bool {
+	return f.role == roleAIProvider && len(f.labels) == 1
+}
+
 // overflowKey returns the key of the _overflow group that the label sets of
 // key fold into. Every label they have in common reads _overflow, except the
 // currency of an amount of money: two currencies have no sum.
@@ -338,7 +345,7 @@ func keyLabels(r role) [][]string {
 	case roleAIModel:
 		return [][]string{{labelAIModel, labelProvider, labelModel}, {labelAIModel, labelFrom, labelTo}}
 	case roleAIProvider:
-		return [][]string{{labelProvider, labelModel}}
+		return [][]string{{labelProvider, labelModel}, {labelProvider}}
 	case roleNode:
 	}
 	return nil

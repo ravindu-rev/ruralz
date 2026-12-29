@@ -28,6 +28,9 @@ type aiShape struct {
 	models []aiModel
 	// providers are the models of AIProviders that anything calls, sorted.
 	providers []aiProvider
+	// credentials are the AIProviders of these that the Node fetches a token or
+	// credentials for, sorted.
+	credentials []string
 	// policyCalls are the calls of the Policies: those of the first Policy by
 	// name in config order, then those of the next. The index of one is its
 	// emit.AICallID, and ofPolicy those of a Policy.
@@ -133,6 +136,9 @@ func normalizeAI(s emit.AIShape, routes []string, policies []emit.PolicyShape) (
 	}
 	slices.SortFunc(a.models, func(x, y aiModel) int { return cmp.Compare(x.name, y.name) })
 	a.collect()
+	if err := a.setCredentials(s.Credentials); err != nil {
+		return a, err
+	}
 	return a, a.setRoutes(s.Routes, routes)
 }
 
@@ -230,6 +236,21 @@ func (a *aiShape) collect() {
 	a.providers = slices.CompactFunc(a.providers, func(x, y aiProvider) bool { return x.provider == y.provider && x.model == y.model })
 }
 
+// setCredentials sets the AIProviders that the Node fetches a token or
+// credentials for, checking that something calls each.
+func (a *aiShape) setCredentials(in []string) error {
+	var err error
+	if a.credentials, err = sortedNames("AIProvider", in); err != nil {
+		return err
+	}
+	for _, name := range a.credentials {
+		if !slices.ContainsFunc(a.providers, func(p aiProvider) bool { return p.provider == name }) {
+			return fmt.Errorf("%w: nothing calls AIProvider %q, whose credentials the Node fetches", ErrShape, name)
+		}
+	}
+	return nil
+}
+
 // compareBool orders false before true.
 func compareBool(a, b bool) int {
 	switch {
@@ -317,7 +338,8 @@ func policyCallRecords(f *family) bool {
 }
 
 // decideAI appends the units of the AIModels, those of the calls of the
-// Policies first, and then of the AIProviders.
+// Policies first, then of the models of the AIProviders, and then of the
+// credentials that the Node fetches for these.
 func (r *Registry) decideAI(b *budget, units []unit, a *aiShape) []unit {
 	add := func(u unit) {
 		b.admit(&u)
@@ -345,8 +367,15 @@ func (r *Registry) decideAI(b *budget, units []unit, a *aiShape) []unit {
 	for _, p := range a.providers {
 		res := joinLabels(p.provider, p.model)
 		for _, f := range r.fams {
-			if f.role == roleAIProvider && (p.estimated || f.cat.Name != catalog.AIEstimateErrorRatio) {
+			if f.role == roleAIProvider && !f.perCredential() && (p.estimated || f.cat.Name != catalog.AIEstimateErrorRatio) {
 				add(unit{fam: f, kind: roleAIProvider, res: res, keys: oneKey(res), fan: f.n})
+			}
+		}
+	}
+	for _, name := range a.credentials {
+		for _, f := range r.fams {
+			if f.perCredential() {
+				add(unit{fam: f, kind: roleAIProvider, res: name, keys: oneKey(name), fan: f.n})
 			}
 		}
 	}
@@ -442,11 +471,13 @@ func (a *aiShape) callsOf(route *aiRoute) []int {
 // as joinLabels joins them.
 type aiPlan struct {
 	a *aiShape
-	// providers are the handles by AIProvider and model, models by AIModel,
-	// AIProvider and model, and fallbacks by AIModel.
-	providers map[string]*emit.AIProviderMetrics
-	models    map[string]*emit.AIModelCallMetrics
-	fallbacks map[string]*emit.AIFallbackMetrics
+	// providers are the handles by AIProvider and model, credentials by
+	// AIProvider, models by AIModel, AIProvider and model, and fallbacks by
+	// AIModel.
+	providers   map[string]*emit.AIProviderMetrics
+	credentials map[string]*emit.AICredentialMetrics
+	models      map[string]*emit.AIModelCallMetrics
+	fallbacks   map[string]*emit.AIFallbackMetrics
 	// folded are the handles of a call whose label sets of a Route are
 	// folded, by AIModel, AIProvider and model. Every Route shares them, and
 	// so do the AIModels in shared, by name.
@@ -462,17 +493,21 @@ type aiPlan struct {
 // newAIPlan returns handles of everything in a that record nothing.
 func newAIPlan(a *aiShape) *aiPlan {
 	p := &aiPlan{
-		a:         a,
-		providers: make(map[string]*emit.AIProviderMetrics, len(a.providers)),
-		models:    make(map[string]*emit.AIModelCallMetrics),
-		fallbacks: make(map[string]*emit.AIFallbackMetrics, len(a.models)),
-		folded:    make(map[string]*emit.AICallMetrics),
-		shared:    make(map[string]*emit.AIModelMetrics, len(a.models)),
-		own:       make(map[string]*emit.AICallMetrics),
-		served:    make(map[string]*emit.AIModelMetrics),
+		a:           a,
+		providers:   make(map[string]*emit.AIProviderMetrics, len(a.providers)),
+		credentials: make(map[string]*emit.AICredentialMetrics, len(a.credentials)),
+		models:      make(map[string]*emit.AIModelCallMetrics),
+		fallbacks:   make(map[string]*emit.AIFallbackMetrics, len(a.models)),
+		folded:      make(map[string]*emit.AICallMetrics),
+		shared:      make(map[string]*emit.AIModelMetrics, len(a.models)),
+		own:         make(map[string]*emit.AICallMetrics),
+		served:      make(map[string]*emit.AIModelMetrics),
 	}
 	for _, v := range a.providers {
 		p.providers[joinLabels(v.provider, v.model)] = emit.NoopAIProvider()
+	}
+	for _, name := range a.credentials {
+		p.credentials[name] = emit.NoopAICredential()
 	}
 	for i := range a.models {
 		m := &a.models[i]
@@ -532,6 +567,8 @@ func (p *aiPlan) fold(r *Registry, now time.Time) {
 // AIProvider.
 func (p *aiPlan) wire(u *unit, k int, hs handleSet) {
 	switch name := u.fam.cat.Name; {
+	case u.fam.perCredential():
+		wireAICredential(p.credentials[u.res], name, hs)
 	case u.kind == roleAIProvider:
 		wireAIProvider(p.providers[u.res], name, hs)
 	case name == catalog.AIFallbacksTotal:
@@ -637,6 +674,28 @@ func (p *aiPlan) model(route, aimodel string) *emit.AIModelMetrics {
 		return p.shared[aimodel]
 	}
 	return emit.NoopAIModel(0)
+}
+
+// credential returns the handles of the credentials that the Node fetches for
+// the AIProvider provider.
+func (p *aiPlan) credential(provider string) *emit.AICredentialMetrics {
+	if m := p.credentials[provider]; m != nil {
+		return m
+	}
+	return emit.NoopAICredential()
+}
+
+// wireAICredential stores the handles of a family of the credentials that the
+// Node fetches for an AIProvider.
+func wireAICredential(m *emit.AICredentialMetrics, name string, hs handleSet) {
+	switch name {
+	case catalog.AIProviderTokenAgeSeconds:
+		m.Age = hs.gauge(0)
+	case catalog.AIProviderRefreshFailuresTotal:
+		for i := range m.Failures {
+			m.Failures[i] = hs.counter(i)
+		}
+	}
 }
 
 // wireAIProvider stores the handles of a family of a model of an AIProvider.

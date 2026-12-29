@@ -15,6 +15,8 @@ const (
 	AIFallbacksTotal                 = "ruralz_ai_fallbacks_total"
 	AIFailedAttemptsTotal            = "ruralz_ai_failed_attempts_total"
 	AIAbandonedAttemptsTotal         = "ruralz_ai_abandoned_attempts_total"
+	AIProviderTokenAgeSeconds        = "ruralz_ai_provider_token_age_seconds" //nolint:gosec // G101: a metric name, not a credential.
+	AIProviderRefreshFailuresTotal   = "ruralz_ai_provider_refresh_failures_total"
 	AIBudgetDecisionsTotal           = "ruralz_ai_budget_decisions_total"
 	AISettlementsTotal               = "ruralz_ai_settlements_total"
 	AIUsageMissingTotal              = "ruralz_ai_usage_missing_total"
@@ -53,6 +55,16 @@ func AIErrorClasses() []string {
 // then that of a request that the provider refuses for what it is, after which
 // no other candidate is tried.
 func AIAttemptErrorClasses() []string { return append(AIErrorClasses(), "invalid_request") }
+
+// AIRefreshFailureReasons returns the reason values of
+// ruralz_ai_provider_refresh_failures_total in label order: the Node lacks what
+// it would show the endpoint, or cannot use it; it got no connection, or one that
+// broke; no answer came in time; the endpoint refused what it was shown, or could
+// not serve the request; or its answer holds no token or credentials that the Node
+// can use.
+func AIRefreshFailureReasons() []string {
+	return []string{"secret", "connect", "timeout", "denied", "unavailable", "invalid"}
+}
 
 // AIBudgetResults returns the result values of
 // ruralz_ai_budget_decisions_total in label order: a Token Budget reserved
@@ -142,6 +154,8 @@ func aiFamilies() []Family {
 		{AIFallbacksTotal, Counter, BoundsNone, "{fallbacks}", []Label{aimodel, {Name: "from"}, {Name: "to"}, {Name: "error_class", Values: AIErrorClasses()}}, ClassAIModel, false},
 		{AIFailedAttemptsTotal, Counter, BoundsNone, "{attempts}", []Label{provider, model, {Name: "error_class", Values: AIAttemptErrorClasses()}}, ClassAIProvider, false},
 		{AIAbandonedAttemptsTotal, Counter, BoundsNone, "{attempts}", []Label{provider, model}, ClassAIProvider, false},
+		{AIProviderTokenAgeSeconds, Gauge, BoundsNone, "s", []Label{provider}, ClassAIProvider, false},
+		{AIProviderRefreshFailuresTotal, Counter, BoundsNone, "{failures}", []Label{provider, {Name: "reason", Values: AIRefreshFailureReasons()}}, ClassAIProvider, false},
 		{AIBudgetDecisionsTotal, Counter, BoundsNone, "{decisions}", []Label{pol, {Name: "result", Values: AIBudgetResults()}}, ClassPolicy, false},
 		{AISettlementsTotal, Counter, BoundsNone, "{settlements}", []Label{provider, model}, ClassAIProvider, false},
 		{AIUsageMissingTotal, Counter, BoundsNone, "{requests}", []Label{provider, model, {Name: "reason", Values: AIUsageMissingReasons()}}, ClassAIProvider, false},

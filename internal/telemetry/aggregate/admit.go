@@ -636,6 +636,13 @@ func (p *Plan) Mirror(route, upstream string) *emit.MirrorMetrics {
 // candidates.
 func (p *Plan) AIModel(route, aimodel string) *emit.AIModelMetrics { return p.ai.model(route, aimodel) }
 
+// AICredential implements emit.Plan: the handles of the credentials that the
+// Node fetches for the AIProvider provider. One the Shape does not name in
+// emit.AIShape.Credentials records nothing.
+func (p *Plan) AICredential(provider string) *emit.AICredentialMetrics {
+	return p.ai.credential(provider)
+}
+
 // Policy implements emit.Plan; an unknown name records nothing.
 func (p *Plan) Policy(name string) *emit.PolicyMetrics {
 	if m := p.policies[name]; m != nil {

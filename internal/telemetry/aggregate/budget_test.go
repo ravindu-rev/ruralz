@@ -22,12 +22,12 @@ import (
 // docs/architecture/10-observability.md "Cardinality budget" counts: 1,000
 // Routes, 400 with a Response Cache and 600 that each serve one of 50
 // AIModels, 100 of those with a Semantic Cache; 300 Upstreams; AIModels of
-// two candidates with a price, no model twice, and four Tiers; and 320 Policy
-// and Phase pairs, of 50 plugin Policies in one Phase, 25 Policies of each
-// type of policyTypes in all Phases of the type, and 10 MCP Servers of 20 tools
-// in both of theirs.
+// two candidates with a price, no model twice, at two AIProviders whose tokens
+// the Node fetches, and four Tiers; and 320 Policy and Phase pairs, of 50 plugin
+// Policies in one Phase, 25 Policies of each type of policyTypes in all Phases of
+// the type, and 10 MCP Servers of 20 tools in both of theirs.
 func budgetShape() emit.Shape {
-	s := emit.Shape{Listeners: []string{"http", "admin"}, AI: emit.AIShape{Tiers: []string{"", "a", "b", "c", "d"}}}
+	s := emit.Shape{Listeners: []string{"http", "admin"}, AI: emit.AIShape{Tiers: []string{"", "a", "b", "c", "d"}, Credentials: []string{"a", "b"}}}
 	for i := range 1000 {
 		s.Routes = append(s.Routes, fmt.Sprintf("r%03d", i))
 	}

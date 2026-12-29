@@ -483,6 +483,8 @@ The span `ruralz.filter.<name>` of an `ai.mcp` Policy in `onRequestBody` stands 
 | `ruralz_ai_fallbacks_total` | Counter | fallbacks | `aimodel`, `from`, `to`, `error_class` | `AIProvider` names; connect, rate_limit, spend_cap, server_error, pre_content, credential, context_window, content_policy, unknown_model |
 | `ruralz_ai_failed_attempts_total` | Counter | attempts | `provider`, `model`, `error_class` | Error status, or the provider was never reached; the classes of `ruralz_ai_fallbacks_total`, and invalid_request; `RuralzAIProviderCredential` tickets on credential |
 | `ruralz_ai_abandoned_attempts_total` | Counter | attempts | `provider`, `model` | Canceled by Provider Fallback, usage lost |
+| `ruralz_ai_provider_token_age_seconds` | Gauge | seconds | `provider` | Age of the token or the keyless AWS credentials that the last attempt used, for an `AIProvider` whose credentials the Node fetches |
+| `ruralz_ai_provider_refresh_failures_total` | Counter | failures | `provider`, `reason` | Failed fetches of these: secret, connect, timeout, denied, unavailable, invalid; `RuralzAIProviderRefresh` tickets on each |
 | `ruralz_ai_budget_decisions_total` | Counter | decisions | `policy`, `result` | reserved, denied, no_quota, fail_closed, fail_open; a Policy that takes an earlier Policy's decision for a Consumer quota already charged counts that decision; a request for the model list has none |
 | `ruralz_ai_settlements_total` | Counter | settlements | `provider`, `model` | Attempts settled with reported usage |
 | `ruralz_ai_usage_missing_total` | Counter | requests | `provider`, `model`, `reason` | disconnect, interrupted, none_reported, abandoned, oversized |
@@ -502,6 +504,7 @@ The span `ruralz.filter.<name>` of an `ai.mcp` Policy in `onRequestBody` stands 
 - **Provider Fallback.** `from` and `to` are the `AIProvider`s of the candidate that failed and of the one that followed, which can be the same. Another try at the same candidate is no fallback, nor is a failure that no candidate follows. The label sets of every pair that the candidates of an `AIModel` can form exist at 0 from the activation of the Revision that serves it.
 - **Settlement.** Each attempt counts once, by the [settlement](06-ai-llm-gateway.md#settlement) of its usage record: in `ruralz_ai_settlements_total`, in `ruralz_ai_usage_missing_total`, or in `ruralz_ai_failed_attempts_total` when it got an error status or never reached the provider. One that Provider Fallback abandoned counts in `ruralz_ai_abandoned_attempts_total` too. What an attempt used, cost and took is counted with its settlement, as the next attempt begins or the call is over, so the tokens of a stream show at its end. `ruralz_ai_estimate_error_ratio` divides the input tokens that the Node estimated by those that the provider reported, the ones of its Prompt Cache included.
 - **Failed attempts.** `error_class` is the class of the failure in the [trigger matrix](06-ai-llm-gateway.md#provider-fallback), whether another candidate follows or not: the one that a Provider Fallback counts, or `invalid_request` for a request that the provider calls invalid, after which none is tried. An attempt that was given up before it was sent, as when its client left, counts as `connect`. So `credential` counts each refusal of a provider credential, also for the only candidate of an `AIModel`, for its last one and for a call of a Policy.
+- **Fetched credentials.** A Node fetches the access token of `credentials.oauth2` and, unless its source is `static`, the AWS credentials of `credentials.sigv4` ([Credentials and trust boundaries](06-ai-llm-gateway.md#credentials-and-trust-boundaries)). Only an `AIProvider` with one of these that something calls has the two metrics, at 0 from the activation of the Revision. The age counts from the time the fetch was sent. A failed fetch counts once and logs one warning. Its `reason` is `secret` when the Node has no usable secret, key or token file to show, `connect` when it gets no connection or loses it, `timeout` when no answer comes in time, `denied` when the endpoint refuses what it is shown, `unavailable` when it answers with 408, 429 or 5xx or says so in its error code, and `invalid` when its answer has no credentials that the Node can use. What the Node holds serves until it expires, so attempts fail, with the class `credential`, only after that.
 - **Guardrails.** `action` says what has become of what an `ai.guardrail` Policy has found, not what its config asks for: `block` where the message has ended, `redact` where a marker has taken the place of a match, and `flag` where it has gone on ([Guardrail failures and decisions](06-ai-llm-gateway.md#guardrail-failures-and-decisions)). `skip` is a streamed answer that the `moderation` detectors of a Policy with `streaming: incremental` do not read. A Policy counts each action once for a request, an answer or a stream. At `debug` the process log has a line `guardrail decided` for each but `skip`, with the Policy, the Phase, the action, the detectors and the classes of uninspected input.
 - **Calls of Policies.** A cache embedding and a moderation call carry the `route` of their request and an empty `aimodel`. They record tokens, cost or a missing price, duration and settlement. A moderation endpoint reports no tokens, so a call it answered counts as settled.
 - **Semantic Cache.** Each request for an answer of a model that reaches an `ai.semantic-cache` Policy counts once in `ruralz_ai_semantic_cache_requests_total`, whatever becomes of it then. Each miss ends as a store that the post-commit queue takes, or as one count of `ruralz_ai_semantic_cache_store_skipped_total` with the [reason](06-ai-llm-gateway.md#answers-that-the-semantic-cache-does-not-keep); a store from the queue that meets a cap in the State Store counts as `cap`. At `debug` the process log has a line `semantic cache decided` for each request, with the Policy, the result and its reason, and a line `semantic cache store skipped` for each answer that is not stored.
@@ -577,7 +580,7 @@ Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the He
 | SLO burn rates | Budget remaining and burn rate per SLO |
 | Plugins | Call latency and overhead, pool wait, instances, failures, memory, degraded reasons, guest events and log lines |
 | Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag, retired replicas; Git divergence, Revision builds, Enrollments, REST API, Control Streams, relay; conversion webhook, Planned (M3); revocation entries, revoked keys still served |
-| AI gateway | Tokens and Prompt Cache share, cost by `AIModel`, Route and Tier, attempts without a price; duration, time to first token and per output chunk; Provider Fallbacks, failures, lost usage, estimate error; Token Budget, Semantic Cache and guardrail decisions, calls of Policies, degraded reasons; messages, JSON-RPC errors, tool calls, their duration and failures of MCP Servers |
+| AI gateway | Tokens and Prompt Cache share, cost by `AIModel`, Route and Tier, attempts without a price; duration, time to first token and per output chunk; Provider Fallbacks, failures, fetched credentials, lost usage, estimate error; Token Budget, Semantic Cache and guardrail decisions, calls of Policies, degraded reasons; messages, JSON-RPC errors, tool calls, their duration and failures of MCP Servers |
 
 ### SLO definitions
 
@@ -600,7 +603,7 @@ For SLO-AI-1, `disconnect` and `abandoned` are not lost usage and leave both ter
 
 ### Alert rules
 
-Every enumeration label set an alert rule references exists at 0 before its first event: Node and R series from process start, L series from the moment leadership is acquired. That covers, for each Cluster, the `state` values of `ruralz_control_rollouts_total`, the `kind` values and the `RZ-CFG-027` code of `ruralz_control_nacks_total`, and the `all-at-once` and `le100` set of `ruralz_control_rollout_duration_seconds` that SLO-CP-1 counts, and every `ruralz_node_degraded_info` reason. `ruralz_control_cluster_nodes` alone has no series until its count is published, so its rule compares a published count with the one of an hour before. The label sets of the AI families hold resource names, so they exist at 0 from the activation of the Revision that names those resources, and the rule over `ruralz_ai_failed_attempts_total` keeps the new-series clause below for a failure before their first scrape. A CI test checks that each alerted series exists at 0 after start and after a leader failover, and that each rule fires on a first event recorded before the first scrape.
+Every enumeration label set an alert rule references exists at 0 before its first event: Node and R series from process start, L series from the moment leadership is acquired. That covers, for each Cluster, the `state` values of `ruralz_control_rollouts_total`, the `kind` values and the `RZ-CFG-027` code of `ruralz_control_nacks_total`, and the `all-at-once` and `le100` set of `ruralz_control_rollout_duration_seconds` that SLO-CP-1 counts, and every `ruralz_node_degraded_info` reason. `ruralz_control_cluster_nodes` alone has no series until its count is published, so its rule compares a published count with the one of an hour before. The label sets of the AI families hold resource names, so they exist at 0 from the activation of the Revision that names those resources, and the rules over `ruralz_ai_failed_attempts_total` and `ruralz_ai_provider_refresh_failures_total` keep the new-series clause below for a failure before their first scrape. A CI test checks that each alerted series exists at 0 after start and after a leader failover, and that each rule fires on a first event recorded before the first scrape.
 
 `ruralz_security_cleartext_hops{hop}` stays the audit signal, and `cleartext_hop` still marks a Node degraded as [Security and identity](08-security-and-identity.md#transport-security) requires, but only `state_store`, `telemetry` and `admin` hops raise a ticket. `client` and `upstream` cleartext, which Security and identity allows behind a TLS-terminating load balancer, chart on the Node runtime and configuration Grafana dashboard, and the overview shows `cleartext_hop` apart from other reasons. This document's example Gateway, with cleartext on 8080, and the cleartext client and Upstream hops of the [Configuration model example Bundle](02-configuration-model.md#gateway) therefore raise no alert; that Bundle's `http://` OTLP endpoint tickets, because TB-12 requires TLS. Which hops warrant an alert is OQ-observability-21.
 
@@ -638,6 +641,9 @@ groups:
         labels: {severity: ticket}
       - alert: RuralzAIProviderCredential      # AI gateway; provider credential failures (RZ-AUTH)
         expr: increase(ruralz_ai_failed_attempts_total{error_class="credential"}[15m]) > 0 or (ruralz_ai_failed_attempts_total{error_class="credential"} > 0 unless ruralz_ai_failed_attempts_total{error_class="credential"} offset 15m)
+        labels: {severity: ticket}
+      - alert: RuralzAIProviderRefresh         # AI gateway; a failed fetch of a token or of keyless AWS credentials, before attempts fail
+        expr: increase(ruralz_ai_provider_refresh_failures_total[15m]) > 0 or (ruralz_ai_provider_refresh_failures_total > 0 unless ruralz_ai_provider_refresh_failures_total offset 15m)
         labels: {severity: ticket}
       - alert: RuralzAISemanticCacheMemory     # AI gateway; lasting skips only, since a burst over the store rate passes
         expr: rate(ruralz_ai_semantic_cache_store_skipped_total{reason="memory"}[5m]) > 0
@@ -773,7 +779,7 @@ The metrics memory estimate assumes 120 bytes per counter or gauge series and 30
 Under O5 the compiler admits label sets in deterministic order within admission limits (target) of 6,000 per counter or gauge family, 2,000 per histogram family and 100,000 series per Revision; the rest fold into `_overflow`, identically on every Node. Listener and enumeration families are admitted first and never fold; they carry the SLIs of SLO-GW-1 to SLO-GW-3 and SLO-GW-5 to SLO-GW-7. The label sets of resources follow by kind, then `metadata.name` bytes:
 
 1. each `AIModel`: one set or more per `AIProvider` and model that its candidates call, the calls of Policies, whose `aimodel` is empty, before all others;
-2. each `AIProvider`, by the models that anything calls;
+2. each `AIProvider`, by the models that anything calls, and after them each one whose credentials the Node fetches;
 3. each `Plugin`, each `Policy` and each `Route`;
 4. what a Route shares with another resource, after every Route's own: the three `ruralz_upstream_mirrors_total` label sets of each mirror, by Route and mirror Upstream, which are never sharded, then the tokens and the cost of each call of an AI Route, by Route, `AIModel`, `AIProvider` and model;
 5. each `Upstream`.
@@ -789,20 +795,20 @@ A CI test of 1,000 Hot Reloads, each renaming every Route, MUST keep `ruralz_tel
 The table counts the worst case of one Revision (hypothesis):
 
 - 1,000 Routes, 400 with a Response Cache and 600 that each serve one `AIModel`, 100 of those with a Semantic Cache; 300 Upstreams;
-- 50 `AIModel`s of two candidates with a price, no model twice, and four Tiers;
+- 50 `AIModel`s of two candidates with a price, no model twice, at two `AIProvider`s whose tokens the Node fetches, and four Tiers;
 - 320 Policy and Phase pairs: 50 `plugin` Policies in one Phase, 25 Policies each of `auth.jwt`, `ratelimit`, `quota`, `ai.token-budget` and `ai.guardrail` in every Phase of their type, and 10 `ai.mcp` Policies of 20 tools each in both of theirs.
 
-It is about 78,600 series per Node (hypothesis):
+It is about 78,700 series per Node (hypothesis):
 
 | Families | Series |
 |---|---|
 | Route duration histogram; Route status counter | 16,000; 5,000 (hypothesis) |
 | Filter, upstream attempt, MCP tool, Plugin and AI histograms | 5,120; 4,800; 3,200; 2,400; 6,400 (hypothesis) |
-| AI token and cost counters at their limits; other AI counters | 12,000; 3,805 (hypothesis) |
+| AI token and cost counters at their limits; other AI counters | 12,000; 3,819 (hypothesis) |
 | Cache counters; Plugin guest events; guest logs | 5,100; 800; 150 (hypothesis) |
 | Upstream-scoped; Policy-scoped; listeners, enumerations and `_overflow` sets | 8,100; 2,915; 2,850 (hypothesis) |
 
-With the Route histogram at its limit it is about 94,600 (hypothesis): about 9.5 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12).
+With the Route histogram at its limit it is about 94,700 (hypothesis): about 9.5 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12).
 
 ## Open questions
 

@@ -29,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -100,6 +101,31 @@ func (g *recGauge) Set(v int64)                { g.v.Store(v); g.sets.Add(1) }
 type recCounter struct{ n atomic.Uint64 }
 
 func (c *recCounter) Add(_ emit.Stripe, n uint64) { c.n.Add(n) }
+
+// recReasons records the failed fetches of each reason.
+type recReasons [emit.NumAIRefreshFailureReasons]recCounter
+
+// handles returns the counters for a Holder.
+func (r *recReasons) handles() (out [emit.NumAIRefreshFailureReasons]emit.Counter) {
+	for i := range r {
+		out[i] = &r[i]
+	}
+	return out
+}
+
+// only fails unless one failed fetch counts, for reason.
+func (r *recReasons) only(t *testing.T, reason int) {
+	t.Helper()
+	for i, name := range catalog.AIRefreshFailureReasons() {
+		want := uint64(0)
+		if i == reason {
+			want = 1
+		}
+		if n := r[i].n.Load(); n != want {
+			t.Errorf("%d failed fetches count as %s, want %d", n, name, want)
+		}
+	}
+}
 
 // syncBuffer is a log destination safe for concurrent writes.
 type syncBuffer struct {

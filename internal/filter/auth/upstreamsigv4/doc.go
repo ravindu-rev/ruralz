@@ -121,5 +121,8 @@
 // as the Filter does, for the service bedrock and the Region of the field,
 // always over the body. Its keyless credentials have a registry entry of
 // the AIProvider's own, and a failure is an error with RZ-AUTH-020 instead
-// of a Result: it fails the attempt, not the request.
+// of a Result: it fails the attempt, not the request. Their metrics are
+// ruralz_ai_provider_token_age_seconds and
+// ruralz_ai_provider_refresh_failures_total, which counts a failed fetch by its
+// reason.
 package upstreamsigv4

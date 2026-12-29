@@ -606,8 +606,8 @@ func TestEndedFetchFailsWithCause(t *testing.T) {
 				<-ctx.Done()
 				return Credential{}, errLate
 			})
-			failures := &recCounter{}
-			l := h.reg.Acquire(Key{Policy: testPolicy, Params: testParams{}, Timeout: tc.timeout}, func() Source { return src }, Holder{Failures: failures})
+			failures, reasons := &recCounter{}, &recReasons{}
+			l := h.reg.Acquire(Key{Policy: testPolicy, Params: testParams{}, Timeout: tc.timeout}, func() Source { return src }, Holder{Failures: failures, Reasons: reasons.handles()})
 			t.Cleanup(l.Close)
 			ch := getAsync(t.Context(), l)
 			src.waitArrival(t, 1)
@@ -625,13 +625,16 @@ func TestEndedFetchFailsWithCause(t *testing.T) {
 			if !deadline {
 				t.Error("the fetch context had no deadline")
 			}
-			wantN, wantW := uint64(0), 0
+			wantN, wantW, wantR := uint64(0), 0, (&recReasons{}).values()
 			if tc.failed {
-				wantN, wantW = 1, 1
+				wantN, wantW, wantR = 1, 1, only(emit.AIRefreshTimeout)
 			}
 			logs := string(h.logs.Bytes())
 			if n, w := failures.n.Load(), strings.Count(logs, MsgFetchFailed); n != wantN || w != wantW {
 				t.Errorf("failures = %d with %d warnings, want %d", n, w, wantW)
+			}
+			if got := reasons.values(); got != wantR {
+				t.Errorf("failures by reason = %v, want %v", got, wantR)
 			}
 			if strings.Contains(logs, errLate.Error()) || (tc.failed && !strings.Contains(logs, tc.want.Error())) {
 				t.Errorf("logs = %s, want the cause and never the late answer", logs)

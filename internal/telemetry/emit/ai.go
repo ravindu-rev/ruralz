@@ -24,6 +24,8 @@ import (
 //     and about the provider calls that its Policies make.
 //   - Plan.Policy(policy).AI is what a Token Budget, a guardrail and an MCP
 //     Server record, with the IDs of the provider calls that the Policy makes.
+//   - Plan.AICredential(provider) is what the Node records about the token or
+//     the keyless credentials that it fetches for an AIProvider.
 //
 // During a request, a streamed answer records the time to its first content
 // event and between the content events (AIModelCallMetrics), and a Provider
@@ -61,6 +63,19 @@ const (
 	AIErrorInvalidRequest
 	NumAIAttemptErrorClasses
 	NumAIErrorClasses = AIErrorInvalidRequest
+)
+
+// Reasons for a failed fetch of the token or the keyless credentials of an
+// AIProvider, in catalog.AIRefreshFailureReasons() order: secret, connect,
+// timeout, denied, unavailable, invalid.
+const (
+	AIRefreshSecret = iota
+	AIRefreshConnect
+	AIRefreshTimeout
+	AIRefreshDenied
+	AIRefreshUnavailable
+	AIRefreshInvalid
+	NumAIRefreshFailureReasons
 )
 
 // Token Budget results, in catalog.AIBudgetResults() order: reserved,
@@ -178,6 +193,17 @@ type AIProviderMetrics struct {
 	// EstimateError records ruralz_ai_estimate_error_ratio, for
 	// AICallMetrics.Estimated.
 	EstimateError Histogram
+}
+
+// AICredentialMetrics are the handles of the token or the keyless credentials
+// that the Node fetches for one AIProvider.
+type AICredentialMetrics struct {
+	// Age records ruralz_ai_provider_token_age_seconds: how long ago the one that
+	// an attempt used was asked for.
+	Age Gauge
+	// Failures count ruralz_ai_provider_refresh_failures_total by the AIRefresh*
+	// reason.
+	Failures [NumAIRefreshFailureReasons]Counter
 }
 
 // AIModelCallMetrics are the handles of one model of an AIProvider as a
@@ -444,6 +470,10 @@ type AIShape struct {
 	// Routes are the Routes that serve an AIModel or have a Policy with
 	// PolicyShape.Calls or a Semantic Cache.
 	Routes []AIRouteShape
+	// Credentials name the AIProviders of all these calls for which the Node
+	// fetches a token or keyless credentials, each once: only they get the label
+	// sets of AICredentialMetrics.
+	Credentials []string
 }
 
 // AIModelShape describes one AIModel for admission.
@@ -483,12 +513,19 @@ type AIRouteShape struct {
 // of emit's callers in tests too.
 type (
 	noopAICounter   struct{}
+	noopAIGauge     struct{}
 	noopAIMoney     struct{}
 	noopAIHistogram struct{}
 )
 
 // Add implements Counter.
 func (noopAICounter) Add(Stripe, uint64) {}
+
+// Add implements Gauge.
+func (noopAIGauge) Add(Stripe, int64) {}
+
+// Set implements Gauge.
+func (noopAIGauge) Set(int64) {}
 
 // Add implements MoneyCounter.
 func (noopAIMoney) Add(Stripe, price.Cost) {}
@@ -508,6 +545,16 @@ func NoopAIProvider() *AIProviderMetrics {
 	}
 	for i := range m.UsageMissing {
 		m.UsageMissing[i] = noopAICounter{}
+	}
+	return m
+}
+
+// NoopAICredential returns handles of the credentials of an AIProvider that
+// record nothing.
+func NoopAICredential() *AICredentialMetrics {
+	m := &AICredentialMetrics{Age: noopAIGauge{}}
+	for i := range m.Failures {
+		m.Failures[i] = noopAICounter{}
 	}
 	return m
 }

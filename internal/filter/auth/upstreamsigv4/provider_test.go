@@ -235,6 +235,85 @@ func TestSignerKeylessFailure(t *testing.T) {
 	}
 }
 
+// TestSignerRecordsFailures: a failed fetch for an AIProvider counts by what kept
+// the Node from credentials: a token file it cannot use, no connection, an endpoint
+// that refuses it or cannot serve it now, or an answer without usable credentials.
+func TestSignerRecordsFailures(t *testing.T) {
+	const web, instance = v1alpha1.SigV4CredentialsWebIdentity, v1alpha1.SigV4CredentialsInstanceMetadata
+	in := func(d time.Duration) string { return keylessStart().Add(d).Format(time.RFC3339) }
+	answer := func(status int, body string) func(int, awsRequest, http.ResponseWriter) {
+		return func(_ int, _ awsRequest, w http.ResponseWriter) { writeBody(w, status, "text/plain", body) }
+	}
+	// steps answers IMDSv2: the session token, the listing and the credentials.
+	steps := func(bodies ...string) func(int, awsRequest, http.ResponseWriter) {
+		return func(n int, _ awsRequest, w http.ResponseWriter) {
+			writeBody(w, http.StatusOK, "text/plain", bodies[n-1])
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		source v1alpha1.SigV4Credentials
+		// respond answers in place of the endpoint of the source; nil leaves it.
+		respond func(int, awsRequest, http.ResponseWriter)
+		set     func(*keylessHarness)
+		want    int
+	}{
+		{"no token file", web, nil, func(h *keylessHarness) { h.tokens += "-absent" }, emit.AIRefreshSecret},
+		{"an empty token file", web, nil, func(h *keylessHarness) { h.writeToken(" \n") }, emit.AIRefreshSecret},
+		{"a token file that is too long", web, nil, func(h *keylessHarness) { h.writeToken(strings.Repeat("t", MaxResponseBytes+1)) }, emit.AIRefreshSecret},
+		{"a certificate that does not verify", web, nil, func(h *keylessHarness) { h.src.TLS = nil }, emit.AIRefreshConnect},
+		{"an address that the guard refuses", instance, nil, func(h *keylessHarness) { h.src.Guard = nil }, emit.AIRefreshConnect},
+		{"a connection that breaks", web, func(int, awsRequest, http.ResponseWriter) { panic(http.ErrAbortHandler) }, nil, emit.AIRefreshConnect},
+		{"refused by STS", web, stsError(http.StatusForbidden, "AccessDenied"), nil, emit.AIRefreshDenied},
+		{"an expired token", web, stsError(http.StatusBadRequest, "ExpiredTokenException"), nil, emit.AIRefreshDenied},
+		{"refused by IMDSv2", instance, answer(http.StatusForbidden, ""), nil, emit.AIRefreshDenied},
+		{"STS is down", web, answer(http.StatusBadGateway, ""), nil, emit.AIRefreshUnavailable},
+		{"STS throttles", web, stsError(http.StatusBadRequest, "Throttling"), nil, emit.AIRefreshUnavailable},
+		{"STS does not reach the identity provider", web, stsError(http.StatusBadRequest, "IDPCommunicationError"), nil, emit.AIRefreshUnavailable},
+		{"STS fails", web, stsError(http.StatusBadRequest, "InternalFailure"), nil, emit.AIRefreshUnavailable},
+		{"STS is unavailable by its code", web, stsError(http.StatusBadRequest, "ServiceUnavailable"), nil, emit.AIRefreshUnavailable},
+		{"no XML", web, answer(http.StatusOK, "{}"), nil, emit.AIRefreshInvalid},
+		{"no session token", web, answer(http.StatusOK, stsBody(stsKeyID, "k", "", in(time.Hour))), nil, emit.AIRefreshInvalid},
+		{"a key ID of other characters", web, answer(http.StatusOK, stsBody("ASIA X", "k", "t", in(time.Hour))), nil, emit.AIRefreshInvalid},
+		{"no time of expiry", web, answer(http.StatusOK, stsBody(stsKeyID, "k", "t", "tomorrow")), nil, emit.AIRefreshInvalid},
+		{"expired", web, answer(http.StatusOK, stsBody(stsKeyID, "k", "t", in(0))), nil, emit.AIRefreshInvalid},
+		{"too long", web, answer(http.StatusOK, strings.Repeat(" ", MaxResponseBytes+1)), nil, emit.AIRefreshInvalid},
+		{"a redirect", web, func(_ int, _ awsRequest, w http.ResponseWriter) {
+			w.Header().Set("Location", "https://127.0.0.1:1/")
+			w.WriteHeader(http.StatusFound)
+		}, nil, emit.AIRefreshInvalid},
+		{"a session token of other characters", instance, steps("a b"), nil, emit.AIRefreshInvalid},
+		{"no role", instance, steps("session", "\n"), nil, emit.AIRefreshInvalid},
+		{"no JSON", instance, steps("session", "role", "<xml/>"), nil, emit.AIRefreshInvalid},
+		{"credentials that failed", instance, steps("session", "role", imdsCreds("Failure", "k", "t", in(time.Hour))), nil, emit.AIRefreshInvalid},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newKeyless(t)
+			endpoint := h.sts
+			if tt.source == instance {
+				endpoint = h.imds
+			}
+			if tt.respond != nil {
+				endpoint.setResponder(tt.respond)
+			}
+			if tt.set != nil {
+				tt.set(h)
+			}
+			cfg := &v1alpha1.AISigV4{Region: "eu-west-1", Source: tt.source}
+			if tt.source == web {
+				cfg.RoleARN, cfg.WebIdentityTokenFile = testRoleARN, h.tokens
+			}
+			reasons := &recReasons{}
+			g := signer(t, h.src, cfg, upstreamcred.Holder{Reasons: reasons.handles()})
+			if err := g.Sign(t.Context(), emit.NoopExcluder(), converse("{}"), h.clk.Now()); err == nil {
+				t.Fatal("Sign got credentials, want a failed fetch")
+			}
+			h.waitFetches(1)
+			reasons.only(t, tt.want)
+		})
+	}
+}
+
 // TestSignerRefusals: Signer refuses the credentials.sigv4 that validation
 // refuses, a static secret the Revision does not hold and a keyless source
 // without a registry, each naming the field of the AIProvider.

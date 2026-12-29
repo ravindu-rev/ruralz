@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/awspartition"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -56,19 +57,29 @@ const (
 // Fetch failures. Their messages are fixed: a response is never echoed,
 // since it may carry credentials, and a token never reaches one.
 var (
-	errTokenFileSize = errors.New("web identity token file exceeds 64 KiB")
-	errNoWebToken    = errors.New("web identity token file is empty")
-	errSTSMalformed  = errors.New("STS response is not an AssumeRoleWithWebIdentity result")
-	errIMDSMalformed = errors.New("IMDSv2 credentials response is not a JSON object")
-	errIMDSToken     = errors.New("IMDSv2 answered no session token of visible ASCII characters")
-	errNoRole        = errors.New("IMDSv2 lists no IAM role for the instance")
-	errIMDSCode      = errors.New("IMDSv2 credentials Code is not Success")
-	errNoKeys        = errors.New("response has no access key ID, secret access key or session token")
-	errKeyChars      = errors.New("response access key ID or session token is not visible ASCII")
-	errExpiration    = errors.New("response Expiration is not an RFC 3339 time")
-	errResponseSize  = errors.New("response exceeds 64 KiB")
+	errTokenFileSize = tokenFile(errors.New("web identity token file exceeds 64 KiB"))
+	errNoWebToken    = tokenFile(errors.New("web identity token file is empty"))
+	errSTSMalformed  = invalid("STS response is not an AssumeRoleWithWebIdentity result")
+	errIMDSMalformed = invalid("IMDSv2 credentials response is not a JSON object")
+	errIMDSToken     = invalid("IMDSv2 answered no session token of visible ASCII characters")
+	errNoRole        = invalid("IMDSv2 lists no IAM role for the instance")
+	errIMDSCode      = invalid("IMDSv2 credentials Code is not Success")
+	errNoKeys        = invalid("response has no access key ID, secret access key or session token")
+	errKeyChars      = invalid("response access key ID or session token is not visible ASCII")
+	errExpiration    = invalid("response Expiration is not an RFC 3339 time")
+	errResponseSize  = invalid("response exceeds 64 KiB")
 	errKeyless       = errors.New("the source is not keyless")
 )
+
+// tokenFile returns err as the failure of a fetch that has no web identity token
+// to send.
+func tokenFile(err error) error { return upstreamcred.Failure(emit.AIRefreshSecret, err) }
+
+// invalid returns the failure of a fetch whose response holds no usable
+// credentials.
+func invalid(text string) error {
+	return upstreamcred.Failure(emit.AIRefreshInvalid, errors.New(text))
+}
 
 // statusError is an answer other than 200.
 type statusError struct {
@@ -85,6 +96,17 @@ func (e *statusError) Error() string {
 		msg += " with error " + e.code
 	}
 	return msg
+}
+
+// reason returns the reason that the fetch counts as: that of the status, or
+// unavailable for an error code that asks for another try.
+func (e *statusError) reason() int {
+	switch e.code {
+	case "IDPCommunicationError", "InternalFailure", "ServiceUnavailable", "Throttling":
+		return emit.AIRefreshUnavailable
+	default:
+		return upstreamcred.ReasonOfStatus(e.status)
+	}
 }
 
 // knownSTSCodes returns the STS error codes a fetch failure may name: the
@@ -189,12 +211,12 @@ func (a *awsSource) webIdentity(ctx context.Context) (*Credentials, time.Time, e
 func readToken(path string) ([]byte, error) {
 	f, err := os.Open(path) //nolint:gosec // G304: config.webIdentityTokenFile, the path the Revision names for the token
 	if err != nil {
-		return nil, fmt.Errorf("web identity token file: %w", err)
+		return nil, tokenFile(fmt.Errorf("web identity token file: %w", err))
 	}
 	defer func() { _ = f.Close() }()
 	b, err := io.ReadAll(io.LimitReader(f, MaxResponseBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("web identity token file: %w", err)
+		return nil, tokenFile(fmt.Errorf("web identity token file: %w", err))
 	}
 	if len(b) > MaxResponseBytes {
 		clear(b)
@@ -294,7 +316,7 @@ func (a *awsSource) roundTrip(req *http.Request, service string) ([]byte, error)
 		if service == "STS" {
 			se.code = stsCodeOf(body)
 		}
-		return nil, se
+		return nil, upstreamcred.Failure(se.reason(), se)
 	}
 	return body, nil
 }

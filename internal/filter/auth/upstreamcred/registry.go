@@ -99,7 +99,7 @@ func (*Registry) Name() string { return ComponentName }
 // newest holder. It fetches nothing: the first Get does. Close the Lease
 // once its snapshot retires, or the entry keeps refreshing.
 func (r *Registry) Acquire(k Key, newSource func() Source, h Holder) *Lease {
-	hd := &holder{secrets: h.Secrets, log: h.Log, age: h.Age, failures: h.Failures}
+	hd := &holder{secrets: h.Secrets, log: h.Log, age: h.Age, failures: h.Failures, reasons: h.Reasons}
 	if hd.log == nil {
 		hd.log = r.log
 	}
@@ -108,6 +108,11 @@ func (r *Registry) Acquire(k Key, newSource func() Source, h Holder) *Lease {
 	}
 	if hd.failures == nil {
 		hd.failures = nopCounter{}
+	}
+	for i := range hd.reasons {
+		if hd.reasons[i] == nil {
+			hd.reasons[i] = nopCounter{}
+		}
 	}
 	r.mu.Lock()
 	e := r.entries[k]

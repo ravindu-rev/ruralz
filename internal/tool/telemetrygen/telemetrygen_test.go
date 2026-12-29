@@ -295,8 +295,8 @@ func TestRulesMatchDocument(t *testing.T) {
 			got = append(got, documentedRule{group: g.name, name: r.name, expr: r.expr, forDur: r.forDur, severity: r.severity})
 		}
 	}
-	if len(want) != 18 {
-		t.Errorf("the document lists %d rules, want 18", len(want))
+	if len(want) != 19 {
+		t.Errorf("the document lists %d rules, want 19", len(want))
 	}
 	for i := range max(len(got), len(want)) {
 		var g, w documentedRule
@@ -642,8 +642,8 @@ func TestAIPanels(t *testing.T) {
 			t.Errorf("no panel charts %s", f.Name)
 		}
 	}
-	if n != 21 {
-		t.Errorf("the catalog has %d AI families, want 21", n)
+	if n != 23 {
+		t.Errorf("the catalog has %d AI families, want 23", n)
 	}
 	vars := map[string]string{"route": "route", "aimodel": "aimodel", "provider": "provider", "from": "provider"}
 	for _, p := range d.panels {
@@ -806,6 +806,9 @@ func TestPromtoolFixtureCoverage(t *testing.T) {
 	}
 	for _, c := range catalog.AIAttemptErrorClasses() {
 		want = append(want, `ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="`+c+`"}'`+"\n        values: '0x40'")
+	}
+	for _, r := range catalog.AIRefreshFailureReasons() {
+		want = append(want, `ruralz_ai_provider_refresh_failures_total{instance="n1",provider="openai-prod",reason="`+r+`"}'`+"\n        values: '0x40'")
 	}
 	for _, r := range catalog.AISemanticCacheSkipReasons() {
 		want = append(want, `ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="`+r+`"}'`+"\n        values: '0x40'")
