@@ -78,7 +78,6 @@ func (c *runCommand) runBundle(ctx context.Context, sio command.IO, files []*cas
 	})
 	err = c.launched(ctx, sio, launchParts{errw: errw, sup: sup, renderer: renderer, ws: ws, bin: bin, lo: lo}, files, out)
 	sup.ShutdownAtOnce(ctx)
-	sup.Close()
 	if rmErr := ws.Remove(); rmErr != nil {
 		_ = errw.Line("warning: " + rmErr.Error())
 	}
@@ -121,10 +120,7 @@ func (c *runCommand) launched(ctx context.Context, sio command.IO, lp launchPart
 	if err != nil {
 		return err
 	}
-	if err := lp.renderer.Swap(rend); err != nil {
-		return err
-	}
-	if sup.Admin, err = launch.NewAdmin(sio, rend.AdminURL(), lp.ws, lp.lo); err != nil {
+	if err := sup.Swap(lp.renderer, rend); err != nil {
 		return err
 	}
 	if sup.Child, err = launch.Start(ctx, launch.StartOptions{

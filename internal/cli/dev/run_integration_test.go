@@ -34,6 +34,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
+	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
 // Tests for ruralz dev run with the real ruralzd: the controllable-clock
@@ -573,6 +574,100 @@ func TestRunRejectedReload(t *testing.T) {
 	d.driveNode("the Drain", d.exited)
 	if code := d.inv.wait(t); code != command.ExitInterrupted {
 		t.Errorf("dev run = exit %d, want 130", code)
+	}
+}
+
+// TestRunFollowsTheAdminPort: without --ephemeral-ports an edit of admin.port
+// moves ruralzd's admin API, and the command goes with it: it reports the edit
+// active with the new admin URL. While another process has the port, ruralzd
+// refuses the edit and the command stays at the port before; once the port is
+// free, after the ready timeout, ruralzd takes it and the command follows.
+func TestRunFollowsTheAdminPort(t *testing.T) {
+	up := upstream(t)
+	listener, first, second, third := proc.FreePort(t), proc.FreePort(t), proc.FreePort(t), proc.FreePort(t)
+	bundle := func(admin int) string {
+		return strings.Replace(devBundle(up, "one"), "      port: 8080\n", fmt.Sprintf("      port: %d\n  admin: {port: %d}\n", listener, admin), 1)
+	}
+	at := func(port int) string { return "http://127.0.0.1:" + strconv.Itoa(port) }
+	dir := t.TempDir()
+	src := writeFile(t, dir, "bundle.yaml", bundle(first))
+	d := startDevRun(t, nil, src, "--ready-timeout", "2m")
+	r := d.readyBlock()
+	if r.admin != at(first) || r.listeners["http"] != at(listener) || r.mapping != nil {
+		t.Fatalf("readiness block %+v, want the ports of the Bundle and no mapping", r)
+	}
+	// ruralzd goes on serving the connections that it holds on a port that it
+	// left, so each request takes a new one.
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	// answers fails unless ruralzd's admin API answers at port, and nothing at
+	// the ports left.
+	answers := func(port int, left ...int) {
+		t.Helper()
+		if code, _, _ := get(t, client, at(port)+"/readyz"); code != http.StatusOK {
+			t.Errorf("GET %s/readyz = %d", at(port), code)
+		}
+		for _, p := range left {
+			if code, _, _ := get(t, client, at(p)+"/readyz"); code != 0 {
+				t.Errorf("GET %s/readyz = %d, want no answer", at(p), code)
+			}
+		}
+	}
+	before := d.inv.stdout.String()
+	added := func() string { return strings.TrimPrefix(d.inv.stdout.String(), before) }
+	// moved fails unless the command has printed that ruralzd serves an edit
+	// with its admin API at port, and returns the Revision.
+	moved := func(port int) string {
+		t.Helper()
+		form := regexp.MustCompile(`^active (rev-[0-9a-f]{12})\nadmin: ` + regexp.QuoteMeta(at(port)) +
+			`\nruralz dev tap --admin ` + regexp.QuoteMeta(at(port)) + ` --admin-token-file ` + regexp.QuoteMeta(r.tokenFile) + `\n$`)
+		parts := form.FindStringSubmatch(added())
+		if parts == nil {
+			t.Fatalf("after the edit of admin.port to %d: %q", port, added())
+		}
+		before = d.inv.stdout.String()
+		return parts[1]
+	}
+	told := func() bool { return strings.Contains(added(), "ruralz dev tap ") }
+
+	writeFile(t, dir, "bundle.yaml", bundle(second))
+	d.drive("the activation", told)
+	rev := moved(second)
+	answers(second, first)
+
+	busy, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:"+strconv.Itoa(third))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = busy.Close() }()
+	writeFile(t, dir, "bundle.yaml", bundle(third))
+	d.drive("ruralzd to refuse the busy port", func() bool { return strings.Contains(d.inv.stderr.String(), "RZ-CFG-039") })
+	polls := d.clk.Now().Add(3 * launch.ReadyInterval)
+	d.drive("a few polls", func() bool { return d.clk.Now().After(polls) })
+	if out := added(); out != "" {
+		t.Errorf("before the ready timeout: %q, want nothing, since ruralzd tries again", out)
+	}
+	d.expire("the ready timeout", func() bool { return strings.HasSuffix(added(), "\n") })
+	if out := added(); !strings.HasPrefix(out, "rejected, still serving "+rev+": RZ-CFG-039 ") || strings.Count(out, "\n") != 1 {
+		t.Errorf("once the ready timeout has passed: %q", out)
+	}
+	answers(second)
+	before = d.inv.stdout.String()
+	_ = busy.Close()
+	d.expire("ruralzd to take the port", told)
+	moved(third)
+	answers(third, second)
+
+	writeFile(t, dir, "bundle.yaml", bundle(first))
+	d.drive("the change back", told)
+	if rev := moved(first); rev != r.revision {
+		t.Errorf("the change back activated %s, want %s", rev, r.revision)
+	}
+	answers(first, third)
+	d.signal(os.Interrupt)
+	d.signal(os.Interrupt)
+	d.driveNode("the Drain", d.exited)
+	if code := d.inv.wait(t); code != command.ExitInterrupted {
+		t.Errorf("dev run = exit %d, want 130\n%s", code, d.inv.stderr)
 	}
 }
 

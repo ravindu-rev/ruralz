@@ -38,9 +38,10 @@ var ErrExited = errors.New("ruralzd exited")
 // signal, or without one when no client uses the child, SIGKILL after the
 // exit bound.
 type Supervisor struct {
-	// Child and Admin are the launched child and its admin client; nil
-	// before the launch.
+	// Child is the launched child, nil before the launch.
 	Child *Child
+	// Admin is the client of the child's admin API, which knows where that is
+	// from the test renders that Swap gave the child.
 	Admin *Admin
 
 	clock clock.Clock
@@ -58,7 +59,19 @@ type Supervisor struct {
 // ws, receiving the CLI's signals on sigs; warn reports a SIGTERM that
 // could not be sent.
 func NewSupervisor(ws *Workspace, bin string, lo Options, sigs <-chan os.Signal, warn func(error)) *Supervisor {
-	return &Supervisor{clock: lo.timer(), ws: ws, bin: bin, lo: lo, sigs: sigs, warn: warn}
+	return &Supervisor{Admin: &Admin{ws: ws, o: lo}, clock: lo.timer(), ws: ws, bin: bin, lo: lo, sigs: sigs, warn: warn}
+}
+
+// Swap makes rend, which r staged, the test render that the child loads: the
+// first one before the launch, a later one with a Hot Reload. rend then lets go
+// of its content: its Bundle, its diagnostics and what the child reads from
+// files.
+func (s *Supervisor) Swap(r *Renderer, rend *Render) error {
+	if err := r.swap(rend); err != nil {
+		return err
+	}
+	s.Admin.follow(rend)
+	return nil
 }
 
 // Wait waits for t, the child's exit or a stop request.
@@ -237,13 +250,6 @@ func (s *Supervisor) Interruption(ctx context.Context) error {
 		return cause
 	}
 	return context.Canceled
-}
-
-// Close closes the admin client.
-func (s *Supervisor) Close() {
-	if s.Admin != nil {
-		s.Admin.Close()
-	}
 }
 
 // ExitedError is the exit 2 of a child that exited on its own, naming

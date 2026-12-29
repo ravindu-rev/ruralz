@@ -215,6 +215,9 @@ type Options struct {
 	// Version is the CLI's build version, sent in User-Agent and compared
 	// with a Node's ruralz-version; empty is buildinfo.Get().Version.
 	Version string
+	// Dial opens the TCP connection of a call; nil is net.Dialer's
+	// DialContext.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // Client calls the admin API of one Node. It is safe for concurrent use.
@@ -230,8 +233,7 @@ type Client struct {
 	version   string
 	stderr    io.Writer
 	limits    limits
-	// dial opens the TCP connection of a call; tests replace it before
-	// the first call.
+	// dial is Options.Dial; tests replace it before the first call.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	randMu sync.Mutex
@@ -280,8 +282,11 @@ func New(cfg Config, opts Options) (*Client, error) {
 		version:   opts.Version,
 		stderr:    opts.Stderr,
 		limits:    defaultLimits(),
-		dial:      (&net.Dialer{}).DialContext,
+		dial:      opts.Dial,
 		rand:      opts.Rand,
+	}
+	if c.dial == nil {
+		c.dial = (&net.Dialer{}).DialContext
 	}
 	if c.clock == nil {
 		c.clock = clock.Real()

@@ -25,8 +25,9 @@ const (
 // (docs/reference/01-cli-and-api-surface.md "Output formats and exit
 // codes"): the event and the test render ruralzd serves after it, the one
 // it activated for ready and active, the one it still serves for
-// rejected. Only a rejected event has the code and the message, those of the
-// first error of the load that ruralzd rejected, once ruralzd told it.
+// rejected, with the admin URL where it answers now. Only a rejected event has
+// the code and the message, those of the first error of the load that ruralzd
+// rejected, once ruralzd told it.
 type runEvent struct {
 	Event          string          `json:"event"`
 	Revision       string          `json:"revision"`
@@ -57,7 +58,7 @@ type eventPort struct {
 func (r *runner) event(name string, rend *launch.Render) runEvent {
 	ev := runEvent{
 		Event: name, Revision: rend.Revision.Short(), Digest: rend.Revision.String(),
-		TestDigest: rend.TestDigest.String(), Admin: rend.AdminURL(), AdminTokenFile: r.ws.TokenFile(),
+		TestDigest: rend.TestDigest.String(), Admin: r.sup.Admin.URL(), AdminTokenFile: r.ws.TokenFile(),
 		Listeners: []eventListener{}, Ports: []eventPort{},
 	}
 	for _, l := range rend.Listeners {
@@ -77,29 +78,44 @@ func (r *runner) printReady(rend *launch.Render) error {
 	if r.json {
 		return r.writeEvent(r.event(eventReady, rend))
 	}
+	r.admin = r.sup.Admin.URL()
 	lines := []string{
 		"revision: " + rend.Revision.Short() + " " + rend.Revision.String(),
 		"testDigest: " + rend.TestDigest.String(),
-		"admin: " + rend.AdminURL(),
+		"admin: " + r.admin,
 		"adminTokenFile: " + r.ws.TokenFile(),
 	}
 	for _, l := range rend.Listeners {
 		lines = append(lines, "listener "+l.Name+": "+l.URL())
 	}
-	lines = append(lines, rend.Mapping()...)
-	lines = append(lines, "ruralz dev tap --admin "+shellWord(rend.AdminURL())+" --admin-token-file "+shellWord(r.ws.TokenFile()))
+	lines = append(append(lines, rend.Mapping()...), r.tapLine())
 	return r.writeLines(lines)
 }
 
-// printActive reports an activated swap: "active rev-<12 hex>", then the
-// port mapping when it changed; or the active event.
+// tapLine returns a ruralz dev tap command line for the printed admin URL.
+func (r *runner) tapLine() string {
+	return "ruralz dev tap --admin " + shellWord(r.admin) + " --admin-token-file " + shellWord(r.ws.TokenFile())
+}
+
+// printActive reports that ruralzd serves rend and no longer prev: "active
+// rev-<12 hex>", then the lines of the readiness block that this changed, in
+// their order there; or the active event.
 func (r *runner) printActive(rend, prev *launch.Render) error {
 	if r.json {
 		return r.writeEvent(r.event(eventActive, rend))
 	}
 	lines := []string{"active " + rend.Revision.Short()}
+	admin := r.sup.Admin.URL()
+	moved := admin != r.admin
+	if moved {
+		r.admin = admin
+		lines = append(lines, "admin: "+admin)
+	}
 	if !rend.SameMapping(prev) {
 		lines = append(lines, rend.Mapping()...)
+	}
+	if moved {
+		lines = append(lines, r.tapLine())
 	}
 	return r.writeLines(lines)
 }

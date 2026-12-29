@@ -43,11 +43,11 @@
 // Revision digest; with nothing rewritten the two are equal. A render that
 // fails returns its diagnostics.
 //
-// A test render pins what its source pins. Swap copies the pinned files that
-// the render verified beside it, and removes those it no longer pins, before
-// it replaces the test render, so ruralzd finds them when it loads it. A pin
-// whose file would lie at the test render's own path fails the render,
-// RZ-CFG-063.
+// A test render pins what its source pins. A Supervisor's Swap copies the
+// pinned files that the render verified beside it, and removes those it no
+// longer pins, before it replaces the test render, so ruralzd finds them when
+// it loads it. A pin whose file would lie at the test render's own path fails
+// the render, RZ-CFG-063.
 //
 // # Child
 //
@@ -63,13 +63,18 @@
 // RURALZ_ADMIN_TLS_DIR and RURALZ_ADMIN_METRICS_TOKEN_FILE removed, so its
 // admin port serves plain HTTP on loopback, where the generated token works.
 //
-// A Supervisor's AwaitReady polls the admin port's /readyz every 0.5 s (target) until it
+// A Supervisor's AwaitReady polls /readyz every 0.5 s (target) until it
 // answers 200, within the ready timeout counted from the launch; when the
 // timeout passes first it returns the last answer's reasons, and a child
-// that exits first ends the wait at once. AwaitActive polls /readyz after a
-// swap until its revision names the new test render, within the ready
-// timeout; when it passes first the child still serves its earlier
-// Revision, the cause being in its log.
+// that exits first ends the wait at once.
+//
+// The child's admin API moves: it listens on the admin port of the test render
+// that the child serves. A Supervisor's Admin follows it, for the readiness
+// wait, for what ruralz dev run asks after a swap (Served, LastRejected), for
+// the URL that it prints and for the stop. It asks where the child answered
+// last, then at the admin ports of the test renders that Swap gave the child,
+// the newest first, and takes an answer from another port only when it names
+// one of these test renders.
 //
 // Terminate sends the child SIGTERM, which starts a Drain; a second call
 // sends a second SIGTERM, which jumps the Drain to its deadline; the child
@@ -81,7 +86,9 @@
 package launch
 
 import (
+	"context"
 	"io"
+	"net"
 	"os"
 	"time"
 
@@ -153,6 +160,10 @@ type Options struct {
 	// its own copies, so the child's exit ends their peers' streams. The
 	// CLI passes none.
 	ExtraFiles []*os.File
+	// Dial opens the connections to the child's admin API; nil is the
+	// system's network, which the CLI uses. Tests give the child a loopback
+	// of their own (launchtest.Loopback).
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // timer returns the configured clock, or the real one.

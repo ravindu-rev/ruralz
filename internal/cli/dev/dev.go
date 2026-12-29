@@ -56,12 +56,16 @@
 // is valid, prints a readiness block (or a ready NDJSON event with --output
 // json), then polls the source every 500 ms (target) and swaps a new test
 // render in by atomic rename once a change has settled for 250 ms (target).
-// It reports each swap as active, or as rejected with the first error of the
-// load: at once when ruralzd does not try the load again (lastRejected of
-// /debug/snapshots), else once --ready-timeout has passed. Ctrl-C sends
-// ruralzd SIGTERM, which starts a Drain, a second Ctrl-C a second SIGTERM,
-// and SIGKILL follows once the 30 s exit bound (target) passes; a SIGTERM
-// the CLI receives is forwarded the same way. The command removes the
+// It then asks ruralzd what it serves, at the admin port to which the
+// activations have taken it (launch.Admin), until ruralzd serves the newest
+// test render. It reports each one that ruralzd activates as active, with the
+// addresses that changed, and one that ruralzd does not serve as rejected, with
+// the first error of the load: at once when ruralzd does not try the load again
+// (lastRejected of /debug/snapshots), else once --ready-timeout has passed.
+//
+// Ctrl-C sends ruralzd SIGTERM, which starts a Drain, a second Ctrl-C a second
+// SIGTERM, and SIGKILL follows once the 30 s exit bound (target) passes; a
+// SIGTERM the CLI receives is forwarded the same way. The command removes the
 // private directory once ruralzd has exited and ends with 130, or 143 after
 // SIGTERM; a ruralzd that exits on its own ends it with 2.
 package dev

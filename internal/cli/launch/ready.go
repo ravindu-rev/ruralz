@@ -4,51 +4,13 @@
 package launch
 
 import (
-	"context"
 	"errors"
 	"io/fs"
 	"strings"
 
-	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/cli/adminclient"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 )
-
-// Admin is the CLI's admin client of its child: plain HTTP to the
-// loopback admin port, with the generated operator token.
-type Admin struct {
-	client *adminclient.Client
-}
-
-// NewAdmin returns the admin client of the child whose admin port url
-// names, authenticating with ws's operator token.
-func NewAdmin(sio command.IO, url string, ws *Workspace, o Options) (*Admin, error) {
-	c, err := adminclient.New(adminclient.Config{
-		URL: url, TokenFile: ws.TokenFile(), Timeout: adminclient.DefaultTimeout,
-	}, adminclient.Options{Stderr: sio.Stderr, Clock: o.timer(), Rand: o.Rand, Version: o.version()})
-	if err != nil {
-		return nil, err
-	}
-	return &Admin{client: c}, nil
-}
-
-// URL returns the child's admin base URL.
-func (a *Admin) URL() string { return a.client.URL() }
-
-// Readyz returns one /readyz answer of the child.
-func (a *Admin) Readyz(ctx context.Context) (adminclient.Readiness, error) {
-	return a.client.Readyz(ctx)
-}
-
-// LastRejected returns the last load that the child rejected, as
-// /debug/snapshots tells it; nil without one.
-func (a *Admin) LastRejected(ctx context.Context) (*adminapi.Rejection, error) {
-	s, err := a.client.Snapshots(ctx)
-	return s.LastRejected, err
-}
-
-// Close closes what the client's calls left open.
-func (a *Admin) Close() { a.client.Close() }
 
 // Reasons returns the reasons of a /readyz answer on one line: each
 // "<reason>[ <code>][: <detail>]", joined by "; ".

@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,7 +24,6 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
-	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 )
 
@@ -51,9 +51,9 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// fakeNode is a ruralzd with an admin port, whose URL it prints first. It then
-// prints each SIGTERM that it takes and each answer that it gives on /readyz,
-// and exits at its second SIGTERM.
+// fakeNode is a ruralzd with an admin port, whose URL it prints first, that
+// serves the test render given(how). It then prints each SIGTERM that it takes
+// and each answer that it gives on /readyz, and exits at its second SIGTERM.
 func fakeNode(how string) int {
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, syscall.SIGTERM)
@@ -75,7 +75,7 @@ func fakeNode(how string) int {
 			answer(w, http.StatusServiceUnavailable, `{"status":"not_ready","reasons":[{"reason":"`+adminapi.ReasonDraining+`"}]}`)
 		default:
 			fmt.Println("ready")
-			answer(w, http.StatusOK, `{"status":"ready"}`)
+			answer(w, http.StatusOK, `{"status":"ready","revision":"`+given(how, 0).TestDigest.Short()+`"}`)
 			if n == 3 {
 				close(answered)
 			}
@@ -124,7 +124,9 @@ func (b *lockedBuffer) String() string {
 }
 
 // superviseFake launches a fakeNode that stops as how says, on clk, and returns
-// its Supervisor and its log. The Supervisor receives the signals sigs.
+// its Supervisor and its log. The Supervisor receives the signals sigs. The
+// child has moved to its admin port from that of an earlier test render, where
+// nothing listens any more.
 func superviseFake(t *testing.T, how string, clk *clocktest.Fake, sigs <-chan os.Signal) (*Supervisor, *lockedBuffer) {
 	t.Helper()
 	self, err := os.Executable()
@@ -136,7 +138,13 @@ func superviseFake(t *testing.T, how string, clk *clocktest.Fake, sigs <-chan os
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ws.Remove() })
-	lo, logs := Options{Clock: clk}, &lockedBuffer{}
+	const left = 9901
+	lo, logs := Options{Clock: clk, Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == "127.0.0.1:"+strconv.Itoa(left) {
+			return nil, syscall.ECONNREFUSED
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}}, &lockedBuffer{}
 	sup := NewSupervisor(ws, self, lo, sigs, func(err error) { t.Errorf("a SIGTERM was not sent: %v", err) })
 	// A child built for coverage has a place for its counters, without which it
 	// warns on standard error.
@@ -148,11 +156,12 @@ func superviseFake(t *testing.T, how string, clk *clocktest.Fake, sigs <-chan os
 		sup.Child.Kill()
 		<-sup.Child.Done()
 	})
-	url := awaitLine(t, sup.Child, logs, `admin (\S+)`)[1]
-	if sup.Admin, err = NewAdmin(command.NewIO(io.Discard, io.Discard, nil, clk.Now, "linux"), url, ws, lo); err != nil {
+	port, err := strconv.Atoi(awaitLine(t, sup.Child, logs, `admin http://127\.0\.0\.1:(\d+)`)[1])
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(sup.Close)
+	sup.Admin.follow(given("earlier", left))
+	sup.Admin.follow(given(how, port))
 	return sup, logs
 }
 

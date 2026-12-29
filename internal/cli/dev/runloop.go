@@ -39,6 +39,10 @@ type runner struct {
 	// active is the test render ruralzd serves, as the command last saw, and
 	// swapped the newest one it swapped in.
 	active, swapped *launch.Render
+	// watch is the watch of the newest swap, nil once ruralzd serves it.
+	watch *activation
+	// admin is the admin URL that the command printed last.
+	admin string
 	// last is the sources as the last render (render) read them.
 	last snapshot
 }
@@ -48,7 +52,6 @@ type runner struct {
 // private directory is removed once the child has exited.
 func (r *runner) run(ctx context.Context) error {
 	err := r.runChild(ctx)
-	r.sup.Close()
 	if r.sup.Child != nil && !r.sup.Child.Exited() {
 		// An error after the launch: stop the child before leaving.
 		r.sup.Shutdown()
@@ -70,10 +73,7 @@ func (r *runner) runChild(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := r.renderer.Swap(rend); err != nil {
-		return err
-	}
-	if r.sup.Admin, err = launch.NewAdmin(r.sio, rend.AdminURL(), r.ws, r.lo); err != nil {
+	if err := r.sup.Swap(r.renderer, rend); err != nil {
 		return err
 	}
 	if r.sup.Child, err = launch.Start(ctx, launch.StartOptions{
@@ -143,7 +143,8 @@ func (r *runner) awaitChange(ctx context.Context) error {
 	}
 }
 
-// activation is a swap whose test render /readyz has not named yet.
+// activation is the watch of the newest swap: it lasts until ruralzd serves
+// that test render, or a newer swap replaces it.
 type activation struct {
 	rend     *launch.Render
 	deadline time.Time
@@ -153,34 +154,50 @@ type activation struct {
 	// marked says that seen is known, as it is once ruralzd has answered.
 	seen   string
 	marked bool
-	// refused is set once a rejection was printed.
-	refused bool
+	// cause is the newest rejected load that was not printed yet, nil for
+	// none.
+	cause *adminapi.Rejection
+	// refused is set once a rejection was printed, and explained once that of
+	// a load that ruralzd tries again was.
+	refused, explained bool
 }
 
 // mark takes rej, nil for none, as a rejection that tells nothing new.
 func (a *activation) mark(rej *adminapi.Rejection) {
-	a.seen, a.marked = "", true
+	a.seen, a.marked, a.cause = "", true, nil
 	if rej != nil {
 		a.seen = rej.At
 	}
 }
 
-// serve watches the sources and swaps each new valid test render in,
-// reporting its activation or rejection, until a stop request or the
-// child's exit. A swap that a newer one replaces before /readyz names it
-// reports neither, as ruralzd keeps only the newest pending Revision.
+// note takes rej, the last load that ruralzd rejected, as the cause when it
+// tells something new about the swap: a load of its test render, or one that
+// failed before it had a digest.
+func (a *activation) note(rej *adminapi.Rejection) {
+	switch {
+	case !a.marked:
+		// It may be older than the swap.
+		a.mark(rej)
+	case rej != nil && rej.At != a.seen && (rej.Digest == nil || *rej.Digest == a.rend.TestDigest.String()):
+		a.cause = rej
+	}
+}
+
+// serve watches the sources and swaps each new valid test render in, reporting
+// what ruralzd serves and what it rejects, until a stop request or the child's
+// exit. A swap that a newer one replaces before ruralzd serves it reports
+// neither, as ruralzd keeps only the newest pending Revision.
 func (r *runner) serve(ctx context.Context) error {
 	poll := r.clock.NewTimer(launch.PollInterval)
 	var settle clock.Timer
 	var settling snapshot
-	var act *activation
 	for {
-		var settleC, actC <-chan time.Time
+		var settleC, watchC <-chan time.Time
 		if settle != nil {
 			settleC = settle.C()
 		}
-		if act != nil {
-			actC = act.timer.C()
+		if r.watch != nil {
+			watchC = r.watch.timer.C()
 		}
 		select {
 		case <-poll.C():
@@ -195,25 +212,12 @@ func (r *runner) serve(ctx context.Context) error {
 				continue
 			}
 			settle, r.last = nil, snap
-			next, err := r.rerender(ctx)
-			if err != nil {
+			if err := r.rerender(ctx); err != nil {
 				return err
 			}
-			if next != nil {
-				if act != nil {
-					act.timer.Stop()
-				}
-				act = next
-			}
-		case <-actC:
-			done, err := r.checkActivation(ctx, act)
-			if err != nil {
+		case <-watchC:
+			if err := r.checkActivation(ctx); err != nil {
 				return err
-			}
-			if done {
-				act = nil
-			} else {
-				act.timer = r.clock.NewTimer(launch.ReadyInterval)
 			}
 		case <-r.sup.Child.Done():
 			return launch.ExitedError(r.sup.Child, true)
@@ -226,96 +230,102 @@ func (r *runner) serve(ctx context.Context) error {
 	}
 }
 
-// rerender renders the changed sources and swaps a new test render in,
-// returning its activation; a failed render prints its diagnostics and
-// keeps the active Revision. While ruralzd serves the newest swapped test
-// render, one with the same digest only copies its secret files again, so
-// ruralzd's file watch rotates them. Otherwise even the same one is swapped
-// again: ruralzd then tries it at once, as with a secret file that was
-// missing or refused before.
-func (r *runner) rerender(ctx context.Context) (*activation, error) {
+// rerender renders the changed sources, swaps a new test render in and watches
+// it; a failed render prints its diagnostics and keeps the active Revision.
+// While ruralzd serves the newest swapped test render, one with the same digest
+// only copies its secret files again, so ruralzd's file watch rotates them.
+// Otherwise even the same one is swapped again: ruralzd then tries it at once,
+// as with a secret file that was missing or refused before.
+func (r *runner) rerender(ctx context.Context) error {
 	rend, err := r.render(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, r.sup.Stop(ctx)
+			return r.sup.Stop(ctx)
 		}
 		r.printFailure(err)
-		return nil, nil
+		return nil
 	}
 	r.printWarnings(rend)
+	// Look before the swap, so that no rejection of the swap is taken for an
+	// older one.
+	rej, answered, err := r.look(ctx)
+	if err != nil {
+		return err
+	}
 	if r.swapped == r.active && rend.TestDigest == r.active.TestDigest {
 		if err := r.renderer.RefreshSecrets(rend); err != nil {
 			r.printFailure(err)
 		}
-		return nil, nil
+		return nil
 	}
-	act := &activation{rend: rend}
-	// Read before the swap, so that no rejection of the swap is taken for an
-	// older one.
-	if rej, err := r.sup.Admin.LastRejected(ctx); err == nil {
-		act.mark(rej)
-	}
-	if ctx.Err() != nil {
-		return nil, r.sup.Stop(ctx)
-	}
-	if err := r.renderer.Swap(rend); err != nil {
+	if err := r.sup.Swap(r.renderer, rend); err != nil {
 		r.printFailure(err)
-		return nil, nil
+		return nil
+	}
+	if r.watch != nil {
+		r.watch.timer.Stop()
 	}
 	r.swapped = rend
-	act.deadline, act.timer = r.clock.Now().Add(r.readyTimeout), r.clock.NewTimer(launch.ReadyInterval)
-	return act, nil
+	r.watch = &activation{rend: rend, deadline: r.clock.Now().Add(r.readyTimeout), timer: r.clock.NewTimer(launch.ReadyInterval)}
+	if answered {
+		r.watch.mark(rej)
+	}
+	return nil
 }
 
-// checkActivation asks ruralzd once what became of act: when /readyz names
-// the new test render, the swap is active. A load that ruralzd rejected and
-// does not try again is printed at once, and one that it tries again only when
-// the ready timeout passes first, as the swap without any answer is. It reports
-// whether the watch of act ends: once it is active or the timeout passes. A
-// printed rejection does not end it, since a load that failed before it had a
-// digest may be that of an older swap.
-func (r *runner) checkActivation(ctx context.Context, act *activation) (bool, error) {
-	ans, err := r.sup.Admin.Readyz(ctx)
-	if ctx.Err() != nil {
-		return false, r.sup.Stop(ctx)
+// look asks ruralzd, wherever its admin port is now, which test render it
+// serves, and prints one that it did not serve at the last look as active,
+// even when a newer swap has replaced it meanwhile. It returns the last load
+// that ruralzd rejected, nil for none, and whether ruralzd answered.
+func (r *runner) look(ctx context.Context) (*adminapi.Rejection, bool, error) {
+	var rej *adminapi.Rejection
+	served, err := r.sup.Admin.Served(ctx)
+	if served != nil {
+		if prev := r.active; served != prev {
+			r.active = served
+			if err := r.printActive(served, prev); err != nil {
+				return nil, false, err
+			}
+		}
+		rej, err = r.sup.Admin.LastRejected(ctx)
 	}
-	if err == nil && ans.Revision == act.rend.TestDigest.Short() {
-		prev := r.active
-		r.active = act.rend
-		return true, r.printActive(act.rend, prev)
-	}
-	rej := r.rejection(ctx, act)
 	if ctx.Err() != nil {
-		return false, r.sup.Stop(ctx)
+		return nil, false, r.sup.Stop(ctx)
+	}
+	return rej, served != nil && err == nil, nil
+}
+
+// checkActivation asks ruralzd once what became of the newest swap, and ends
+// its watch once ruralzd serves it. A load that ruralzd rejected and does not
+// try again is printed at once. One that it tries again is printed once, when
+// the ready timeout has passed, and so is a swap without an answer by then.
+// Neither ends the watch: ruralzd may serve the swap later, as once a busy port
+// is free, and a load that failed before it had a digest may be that of an
+// older swap.
+func (r *runner) checkActivation(ctx context.Context) error {
+	rej, answered, err := r.look(ctx)
+	if err != nil {
+		return err
+	}
+	if r.active == r.swapped {
+		r.watch = nil
+		return nil
+	}
+	act := r.watch
+	act.timer = r.clock.NewTimer(launch.ReadyInterval)
+	if answered {
+		act.note(rej)
 	}
 	expired := !r.clock.Now().Before(act.deadline)
-	switch {
-	case rej != nil && (expired || rej.RetryAt == nil):
-		act.mark(rej)
-		act.refused = true
-		return expired, r.printRejected(rej)
+	switch cause := act.cause; {
+	case cause != nil && (cause.RetryAt == nil || expired && !act.explained):
+		act.mark(cause)
+		act.refused, act.explained = true, act.explained || cause.RetryAt != nil
+		return r.printRejected(cause)
 	case expired && !act.refused:
-		return true, r.printRejected(nil)
+		act.refused = true
+		return r.printRejected(nil)
 	default:
-		return expired, nil
-	}
-}
-
-// rejection returns the last load that ruralzd rejected when it tells
-// something new about act, else nil: a load of its test render, or one that
-// failed before it had a digest.
-func (r *runner) rejection(ctx context.Context, act *activation) *adminapi.Rejection {
-	rej, err := r.sup.Admin.LastRejected(ctx)
-	switch {
-	case err != nil:
 		return nil
-	case !act.marked:
-		// It may be older than the swap.
-		act.mark(rej)
-		return nil
-	case rej == nil || rej.At == act.seen || rej.Digest != nil && *rej.Digest != act.rend.TestDigest.String():
-		return nil
-	default:
-		return rej
 	}
 }
