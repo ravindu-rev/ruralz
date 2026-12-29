@@ -444,11 +444,16 @@ func (b *Builder) revision(ctx context.Context, r *Rendered, source fleet.Source
 	if err != nil {
 		return controlstore.Proposal{}, err
 	}
+	sizes := map[string]int64{}
+	maps.Copy(sizes, r.state.ImageBytes)
+	for _, f := range r.state.PinnedFiles {
+		sizes[f.Digest.String()] = int64(len(f.Data))
+	}
 	content := r.state.Revision.Content
 	meta, err := json.Marshal(fleet.RevisionMeta{
 		Source: source, Levels: unsigned(map[string]int{v1alpha1.APIVersion: r.state.Level}), Impacts: delta.Summary.Impact.Strings(),
 		GrantsCapability: slices.ContainsFunc(delta.Resources, func(c diff.Resource) bool { return c.Flags&diff.FlagCapabilityGrant != 0 }),
-		Bytes:            int64(len(content)), Artifacts: refs, Signatures: b.signatures(refs),
+		Bytes:            int64(len(content)), Artifacts: refs, Signatures: b.signatures(refs), PinnedBytes: sizes,
 	})
 	if err != nil {
 		return controlstore.Proposal{}, fmt.Errorf("builder: %w", err)

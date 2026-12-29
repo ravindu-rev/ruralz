@@ -444,4 +444,7 @@ type Validated struct {
 	// digest and in order of the digests: what travels beside the Revision.
 	// A run that reads no pinned content (pinned.Unread) leaves it empty.
 	PinnedFiles []PinnedFile
+	// ImageBytes holds the size of the content of every image the Bundle
+	// pins, by its PinnedName, once the online stage has fetched it.
+	ImageBytes map[string]int64
 }

@@ -277,33 +277,60 @@ func holdsPin(b []byte) bool {
 	return bytes.Contains(b, []byte(`"descriptors":{`)) || bytes.Contains(b, []byte(`"supergraph":{`)) || bytes.Contains(b, []byte(`"trustedDocuments":{`))
 }
 
-// InContent returns the pins of ruralz.canonical.v1 content without running
-// it through the pipeline: what travels beside the Revision, and what a
-// Node's artifact cache keeps for it. The error is of content that is no JSON
-// of that form.
-func InContent(content []byte) (Pins, error) {
+// Holder is a resource of canonical content with what it pins; a resource
+// pins at most one content.
+type Holder struct {
+	Kind v1alpha1.Kind
+	Name string
+	Pin  v1alpha1.PinnedContent
+}
+
+// Holders returns the resources of ruralz.canonical.v1 content that pin
+// content, in their order there, without running it through the pipeline. The
+// error is of content that is no JSON of that form.
+func Holders(content []byte) ([]Holder, error) {
 	if !holdsPin(content) {
-		return Pins{}, nil
+		return nil, nil
 	}
 	var doc struct {
 		Resources []struct {
-			Kind v1alpha1.Kind   `json:"kind"`
+			Kind     v1alpha1.Kind `json:"kind"`
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
 			Spec json.RawMessage `json:"spec"`
 		} `json:"resources"`
 	}
 	if err := json.Unmarshal(content, &doc); err != nil {
-		return Pins{}, fmt.Errorf("pinned: read the pins of canonical content: %w", err)
+		return nil, fmt.Errorf("pinned: read the pins of canonical content: %w", err)
 	}
-	var g gather
+	var out []Holder
 	for _, r := range doc.Resources {
 		if !holdsPin(r.Spec) {
 			continue
 		}
 		c, err := pinOf(r.Kind, r.Spec)
 		if err != nil {
-			return Pins{}, fmt.Errorf("pinned: read the pins of canonical content: %w", err)
+			return nil, fmt.Errorf("pinned: read the pins of canonical content: %w", err)
 		}
-		g.add(c)
+		if c != nil {
+			out = append(out, Holder{Kind: r.Kind, Name: r.Metadata.Name, Pin: *c})
+		}
+	}
+	return out, nil
+}
+
+// InContent returns the pins of ruralz.canonical.v1 content as Holders finds
+// them: what travels beside the Revision, and what a Node's artifact cache
+// keeps for it.
+func InContent(content []byte) (Pins, error) {
+	holders, err := Holders(content)
+	if err != nil {
+		return Pins{}, err
+	}
+	var g gather
+	for i := range holders {
+		g.add(&holders[i].Pin)
 	}
 	return g.pins(), nil
 }

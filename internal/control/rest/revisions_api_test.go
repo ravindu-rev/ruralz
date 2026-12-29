@@ -12,9 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/config/canonical"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 )
 
 // push pushes the files of a Bundle to an Environment and returns the
@@ -233,12 +235,56 @@ func TestRevisionLookup(t *testing.T) {
 	r.refuses(t, refused)
 }
 
+// TestRevisionPins lists what a Revision pins by digest: each file and image
+// as its resources name it, with its size and the resources that pin it. Of a
+// Revision whose record holds no sizes the list says the rest.
+func TestRevisionPins(t *testing.T) {
+	r := newFleetRig(t)
+	editor, viewer := r.scoped(t, "eve", access.RoleEditor, access.Global()), r.scoped(t, "vic", access.RoleViewer, access.Global())
+	const image, manifest = "ghcr.io/acme/stock:2@", "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	cart := descriptortest.Named("cart")
+	digest := controlstore.Sum([]byte(cart)).String()
+	upstream := func(name, pin string) string {
+		return "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec: {protocol: grpc, endpoints: [{address: \"" + name + ":9090\"}], grpc: {descriptors: {" + pin + "}}}\n"
+	}
+	d := r.push(t, "dev", editor, shopBundle(map[string]string{
+		"grpc.yaml": upstream("stock", `image: "`+image+manifest+`"`) + upstream("cart-us", `file: pb/us/cart.pb, digest: "`+digest+`"`) +
+			upstream("cart-eu", `file: pb/cart.pb, digest: "`+digest+`"`) + upstream("cart", `file: pb/cart.pb, digest: "`+digest+`"`),
+		"pb/cart.pb": cart, "pb/us/cart.pb": cart,
+	}))
+	r.record(t, "prod", d, fleet.RevisionMeta{Artifacts: []string{"ghcr.io/acme/stock@" + manifest}})
+	want := func(file, layer string) string {
+		return `[{"file":"pb/cart.pb","digest":"` + digest + `"` + file + `,"resources":[{"kind":"Upstream","name":"cart"},{"kind":"Upstream","name":"cart-eu"}]},` +
+			`{"file":"pb/us/cart.pb","digest":"` + digest + `"` + file + `,"resources":[{"kind":"Upstream","name":"cart-us"}]},` +
+			`{"image":"` + image + manifest + `","digest":"` + manifest + `"` + layer + `,"resources":[{"kind":"Upstream","name":"stock"}]}]`
+	}
+	size := func(content string) string { return fmt.Sprintf(`,"bytes":%d`, len(content)) }
+	for _, tt := range []struct {
+		name, path, want string
+	}{
+		{"files and an image", d.String() + "?environment=dev", want(size(cart), size(descriptortest.Named("stock")))},
+		{"without their sizes", d.String() + "?environment=prod", want("", "")},
+		{"nothing", r.push(t, "dev", editor, shopBundle(nil)).String(), `[]`},
+	} {
+		var got struct {
+			Pinned json.RawMessage `json:"pinned"`
+		}
+		if r.get(t, "/api/v1/revisions/"+tt.path, viewer).into(t, http.StatusOK, &got); string(got.Pinned) != tt.want {
+			t.Errorf("%s: the Revision pins\n%s\nwant\n%s", tt.name, got.Pinned, tt.want)
+		}
+	}
+}
+
 // TestRevisionState shows what a Revision's record does not hold: whether
 // it is in use, tombstoned and programmed.
 func TestRevisionState(t *testing.T) {
 	r := newFleetRig(t)
 	viewer := r.scoped(t, "vic", access.RoleViewer, access.Global())
 	d := digestOf("a")
+	// Its content, which stands for one that pins nothing.
+	if err := r.store.PutContent(t.Context(), controlstore.Object{Kind: controlstore.KindRevision, Format: canonical.Format, Data: []byte("a")}); err != nil {
+		t.Fatal(err)
+	}
 	r.record(t, "prod", d, fleet.RevisionMeta{
 		Source: commitOf("c1"), Levels: map[string]uint32{"ruralz/v1alpha1": 3}, Impacts: []string{"security", "traffic"}, GrantsCapability: true, Bytes: 17,
 		Artifacts: []string{"registry.example/acme/waf@" + digestOf("b").String()}, Signatures: []fleet.ArtifactSignature{{Artifact: "registry.example/acme/waf@" + digestOf("b").String(), Signers: []string{"key x"}}},
@@ -247,7 +293,7 @@ func TestRevisionState(t *testing.T) {
 		return `{"environment":"prod","digest":"<a>","id":"rev-` + d.String()[7:19] + `","recordedAt":"2026-12-01T12:00:00Z","source":` + sourceJSON("c1") + `,"bytes":17,
 			"schemaLevels":{"ruralz/v1alpha1":3},"impacts":["security","traffic"],"grantsCapability":true,"artifacts":["registry.example/acme/waf@<b>"],
 			"signatures":[{"artifact":"registry.example/acme/waf@<b>","signers":["key x"]}],"inUse":` + inUse + `,"tombstoned":` + tombstoned + `,
-			"conditions":[{"type":"Accepted","status":"True","reason":"Accepted"},{"type":"ResolvedRefs","status":"True","reason":"ResolvedRefs"},` + programmed + `],"environments":["prod"]}`
+			"conditions":[{"type":"Accepted","status":"True","reason":"Accepted"},{"type":"ResolvedRefs","status":"True","reason":"ResolvedRefs"},` + programmed + `],"environments":["prod"],"pinned":[]}`
 	}
 	path := "/api/v1/revisions/" + d.String()
 	r.get(t, path, viewer).is(t, "before its Rollout", http.StatusOK, want("false", "false", `{"type":"Programmed","status":"False","reason":"RolloutPending","message":"the Rollout to Cluster prod-eu is pending"}`))

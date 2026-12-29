@@ -289,7 +289,7 @@ func (p *Pipeline) readPinned(ctx context.Context, src pinned.Source, fs []*read
 // a Node's activation do with a pinned image
 // (docs/architecture/02-configuration-model.md "Content pinned by digest").
 // v.Bundle then holds the values, and the checks stages H, I and K run on a
-// file run on them.
+// file run on them. v.ImageBytes holds the sizes.
 //
 // An image that cannot be fetched, of another layout or without a valid
 // signature is RZ-CFG-063 at the pin's field, one whose bytes do not hash to
@@ -316,7 +316,7 @@ func (p *Pipeline) fetchPinned(ctx context.Context, v *hub.Validated, images hub
 		name := hub.PinnedName(pin.Content)
 		f := byName[name]
 		if f == nil {
-			f = &pinnedImage{ref: pin.Image()}
+			f = &pinnedImage{name: name, ref: pin.Image()}
 			byName[name] = f
 			order = append(order, f)
 		}
@@ -340,7 +340,11 @@ func (p *Pipeline) fetchPinned(ctx context.Context, v *hub.Validated, images hub
 		return nil, false, err
 	}
 	run := &pinnedRun{locate: files, limit: p.limits.MaxSourceBytes}
+	v.ImageBytes = make(map[string]int64, len(order))
 	for _, f := range order {
+		if f.err == nil {
+			v.ImageBytes[f.name] = f.size
+		}
 		for _, h := range f.hooked {
 			switch {
 			case f.passes():
@@ -372,10 +376,10 @@ func (p *Pipeline) fetchPinned(ctx context.Context, v *hub.Validated, images hub
 
 // pinnedImage is one image of a run, fetched once however many pins name it.
 type pinnedImage struct {
-	// ref is the reference of the first pin, and hooked has the pins by
-	// field.
-	ref    string
-	hooked []*hookRun
+	// name is the content's PinnedName, ref the reference of the first pin,
+	// and hooked has the pins by field.
+	name, ref string
+	hooked    []*hookRun
 	// asked reports a fetch: size is how many bytes the image has, or err why
 	// they are not at hand.
 	asked bool

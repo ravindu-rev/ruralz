@@ -6,6 +6,7 @@ package builder
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -45,10 +46,10 @@ func (r *rig) record(t *testing.T, d controlstore.Digest) controlstore.RevisionR
 
 // TestPinnedFiles records what a Revision pins beside it: one object per
 // distinct digest, whichever paths and resources pin it, which its record
-// names, while the source files keep only what no object of its own holds. A
-// file that only the overlay of another Environment names is in neither, so
-// no reader of either sees it, whatever its pin says. A comparison of
-// recorded Revisions needs none of them.
+// names with its size, while the source files keep only what no object of its
+// own holds. A file that only the overlay of another Environment names is in
+// neither, so no reader of either sees it, whatever its pin says. A comparison
+// of recorded Revisions needs none of them.
 func TestPinnedFiles(t *testing.T) {
 	r := newRig(t)
 	const secret = "TOKEN=canary"
@@ -67,6 +68,10 @@ func TestPinnedFiles(t *testing.T) {
 	slices.SortFunc(want, func(a, b controlstore.Digest) int { return slices.Compare(a[:], b[:]) })
 	if !slices.Equal(rec.Pinned, want) {
 		t.Errorf("the record names %v, want each distinct file once: %v", rec.Pinned, want)
+	}
+	sizes := map[string]int64{controlstore.Sum([]byte(cart)).String(): int64(len(cart)), controlstore.Sum([]byte(stock)).String(): int64(len(stock))}
+	if got := r.meta(t, one.Digest).PinnedBytes; !maps.Equal(got, sizes) {
+		t.Errorf("the record has the sizes %v, want %v", got, sizes)
 	}
 	for _, data := range []string{cart, stock} {
 		o, err := r.store.Content(t.Context(), controlstore.Sum([]byte(data)))
@@ -157,10 +162,10 @@ func (f *imagesFake) Fetch(_ context.Context, image string, _ int64) ([]byte, er
 
 // TestPinnedImages fetches a pinned image with the online check, once for
 // all that pin it, and names it in the record with its signers as every
-// artifact. An image nobody can vouch for fails the build with RZ-CFG-063, which
-// is audited for each resource that pins it; like any failure of the online
-// check that one is tried again. One that passes
-// the source limit is RZ-CFG-001 and stays that, so it is not. A preview without
+// artifact, and with its size. An image nobody can vouch for fails the build
+// with RZ-CFG-063, which is audited for each resource that pins it; like any
+// failure of the online check that one is tried again. One that passes the
+// source limit is RZ-CFG-001 and stays that, so it is not. A preview without
 // the online check fetches nothing.
 func TestPinnedImages(t *testing.T) {
 	images := &imagesFake{data: descriptortest.Named("cart")}
@@ -183,6 +188,9 @@ func TestPinnedImages(t *testing.T) {
 	meta := r.meta(t, b.Digest)
 	if !slices.Equal(meta.Artifacts, []string{named}) || len(meta.Signatures) != 1 || meta.Signatures[0].Artifact != named || len(r.record(t, b.Digest).Pinned) != 0 {
 		t.Errorf("the record names the artifacts %v with the signatures %+v", meta.Artifacts, meta.Signatures)
+	}
+	if want := map[string]int64{strings.Replace(pinnedImage, ":2.1@", "@", 1): int64(len(images.data))}; !maps.Equal(meta.PinnedBytes, want) {
+		t.Errorf("the record has the sizes %v, want %v", meta.PinnedBytes, want)
 	}
 	for name, tt := range map[string]struct {
 		err   error

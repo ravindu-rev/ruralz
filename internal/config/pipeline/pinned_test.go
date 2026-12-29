@@ -704,12 +704,12 @@ func TestPinnedValueReachesStageI(t *testing.T) {
 }
 
 // TestPinnedImages covers the online stage's half for pinned images: each is
-// fetched once, whatever its tag and however many resources pin it, and
-// reaches the hook of each field; a failure is reported at every pin, with
-// its own code or as a registry that did not answer.
+// fetched once, whatever its tag and however many resources pin it, reaches
+// the hook of each field and leaves its size; a failure is reported at every
+// pin, with its own code or as a registry that did not answer.
 func TestPinnedImages(t *testing.T) {
 	api := imageOf("api")
-	untagged := strings.Replace(api, ":1@", "@", 1)
+	untagged, graph := strings.Replace(api, ":1@", "@", 1), strings.Replace(imageOf("graph"), ":1@", "@", 1)
 	retagged := strings.Replace(api, ":1@", ":2@", 1)
 	files := map[string]string{
 		"ruralz.yaml": gatewayDoc,
@@ -774,6 +774,9 @@ func TestPinnedImages(t *testing.T) {
 			}
 			if tt.images != nil && len(tt.images.fetches) != 2 {
 				t.Errorf("fetches %q, want each image once", tt.images.fetches)
+			}
+			if want := map[string]int64{untagged: int64(len(apiPB)), graph: int64(len(shopSDL))}; tt.want == nil && !maps.Equal(res.Validated.ImageBytes, want) {
+				t.Errorf("the sizes of the images are %v, want %v", res.Validated.ImageBytes, want)
 			}
 			values := valuesOf(res.Validated)
 			if tt.want == nil && (values["Upstream/b"] != "grpc.descriptors="+apiPB || values["Policy/docs"] != "trustedDocuments="+apiPB || values["Route/shop"] != "graphql.supergraph="+shopSDL || len(log.calls()) != 3) {

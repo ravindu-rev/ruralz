@@ -4,6 +4,8 @@
 package rest
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,11 +13,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/builder"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // revisionsResource is the recorded Revisions: what each came from, its
@@ -80,10 +86,26 @@ type revisionView struct {
 }
 
 // revisionDetail is a Revision with every Environment the principal's roles
-// cover that records it.
+// cover that records it, and the content it pins by digest.
 type revisionDetail struct {
 	revisionView
-	Environments []string `json:"environments"`
+	Environments []string     `json:"environments"`
+	Pinned       []pinnedView `json:"pinned"`
+}
+
+// pinnedView is content that resources of a Revision pin by digest.
+type pinnedView struct {
+	// File is the path of a pinned file below the Bundle root, or Image the
+	// reference of a pinned image, whose one layer is the content.
+	File  string `json:"file,omitempty"`
+	Image string `json:"image,omitempty"`
+	// Digest is that of the file's bytes, or of the image's manifest.
+	Digest string `json:"digest"`
+	// Bytes is the size of the content, missing for a Revision whose record
+	// does not hold it.
+	Bytes *int64 `json:"bytes,omitempty"`
+	// Resources are those that pin it.
+	Resources []diag.ResourceID `json:"resources"`
 }
 
 const (
@@ -252,19 +274,21 @@ func (s *Server) named(req *request) (controlstore.RevisionRecord, error) {
 // getRevision answers one Revision.
 func (s *Server) getRevision(w http.ResponseWriter, req *request) error {
 	out := revisionDetail{Environments: []string{}}
+	var record controlstore.RevisionRecord
 	if err := s.read(func(v controlstore.View) error {
 		records, err := s.revision(v, req, req.r.PathValue("digest"), req.r.URL.Query().Get("environment"))
 		if err != nil {
 			return err
 		}
+		record = records[0]
 		programming, err := fleet.NewProgramming(v, s.o.Live)
 		if err != nil {
 			return err
 		}
-		if out.revisionView, err = viewRevision(v, programming, records[0]); err != nil {
+		if out.revisionView, err = viewRevision(v, programming, record); err != nil {
 			return err
 		}
-		for _, r := range covered(v, req, "", func(r controlstore.RevisionRecord) bool { return r.Digest == records[0].Digest }) {
+		for _, r := range covered(v, req, "", func(r controlstore.RevisionRecord) bool { return r.Digest == record.Digest }) {
 			out.Environments = append(out.Environments, r.Environment)
 		}
 		slices.Sort(out.Environments)
@@ -272,7 +296,56 @@ func (s *Server) getRevision(w http.ResponseWriter, req *request) error {
 	}); err != nil {
 		return err
 	}
+	var err error
+	if out.Pinned, err = s.pinnedBy(req.r.Context(), record); err != nil {
+		return err
+	}
 	return writeJSON(w, http.StatusOK, out)
+}
+
+// pinnedBy returns what a Revision pins by digest: the files by path, then
+// the images. The canonical content says which resource pins what, and the
+// Revision's record how large it is.
+func (s *Server) pinnedBy(ctx context.Context, r controlstore.RevisionRecord) ([]pinnedView, error) {
+	out := []pinnedView{}
+	meta, err := fleet.MetaOf(r)
+	if err != nil {
+		return nil, err
+	}
+	// The record names every pinned file, and every image among its artifacts,
+	// so most Revisions need no look at their content.
+	if len(r.Pinned) == 0 && len(meta.Artifacts) == 0 {
+		return out, nil
+	}
+	o, err := s.o.Store.Content(ctx, r.Digest)
+	if err != nil {
+		return nil, err
+	}
+	holders, err := pinned.Holders(o.Data)
+	if err != nil {
+		return nil, fmt.Errorf("rest: the content of Revision %s: %w", r.Digest, err)
+	}
+	at := map[v1alpha1.PinnedContent]int{}
+	for _, h := range holders {
+		i, seen := at[h.Pin]
+		if !seen {
+			i = len(out)
+			at[h.Pin] = i
+			view := pinnedView{File: h.Pin.File, Image: h.Pin.Image, Digest: h.Pin.Digest}
+			if _, digest, ok := strings.Cut(h.Pin.Image, "@"); ok {
+				view.Digest = digest
+			}
+			if size, ok := meta.PinnedBytes[hub.PinnedName(&h.Pin)]; ok {
+				view.Bytes = &size
+			}
+			out = append(out, view)
+		}
+		out[i].Resources = append(out[i].Resources, diag.ResourceID{Kind: string(h.Kind), Name: h.Name})
+	}
+	slices.SortFunc(out, func(a, b pinnedView) int {
+		return cmp.Or(strings.Compare(a.Image, b.Image), strings.Compare(a.File, b.File), strings.Compare(a.Digest, b.Digest))
+	})
+	return out, nil
 }
 
 // revisionContent answers a Revision's exact ruralz.canonical.v1 bytes,

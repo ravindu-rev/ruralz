@@ -193,6 +193,36 @@ describe("a Revision", () => {
     ]);
   });
 
+  test("shows the content that its resources pin by digest", async () => {
+    const image = `ghcr.io/acme/stock:2@${digestOf("c")}`;
+    const { user } = opened({
+      pinned: [
+        {
+          file: "pb/cart.pb",
+          digest: digestOf("b"),
+          bytes: 1536,
+          resources: Array.from({ length: 11 }, (_, i) => ({
+            kind: "Upstream",
+            name: `cart-${i}`,
+          })),
+        },
+        { image, digest: digestOf("c"), resources: [{ kind: "Route", name: "shop" }] },
+      ],
+    });
+    const table = await tableOf("Content that the resources pin by digest");
+    const [file, other] = rowsOf(table);
+    expect(file?.slice(0, 3)).toEqual(["File pb/cart.pb", "sha256:bbbbbbbbbbbb…Copy", "1.5 KiB"]);
+    expect(other).toEqual([
+      `Image ${image}`,
+      "sha256:cccccccccccc…Copy",
+      "Not recorded",
+      "Route shop",
+    ]);
+    expect(within(table).getAllByRole("listitem")).toHaveLength(11);
+    await user.click(within(table).getByRole("button", { name: "Show more" }));
+    within(table).getByText("Upstream cart-10");
+  });
+
   test("that is tombstoned says that nothing returns to it", async () => {
     opened({ tombstoned: true, inUse: false });
     await screen.findByText("It holds the hash of a revoked API key, so no Cluster returns to it.");
@@ -205,6 +235,7 @@ describe("a Revision", () => {
     expect(factsOf()).not.toHaveProperty("Use");
     expect(factsOf()).not.toHaveProperty("Recorded by others");
     expect(screen.queryByRole("table", { name: "Plugin and policy artifacts" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Pinned content" })).toBeNull();
   });
 
   test("that is not recorded says so", async () => {
