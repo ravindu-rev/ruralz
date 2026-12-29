@@ -1,0 +1,101 @@
+{{- /*
+Copyright 2026 Revington
+SPDX-License-Identifier: Apache-2.0
+
+The clean-up Job: helm uninstall runs it once it has deleted the release. The
+CustomResourceDefinitions of ruralz.io stay, and the Job takes the release's
+conversion webhook, which nobody serves any more, out of them. The release's
+own accounts and roles are gone by then, so the Job brings its own: Helm
+creates them before it and deletes all four once it succeeded.
+*/ -}}
+{{- if include "ruralz.cleanupJob" . }}
+{{- $name := printf "%s-control-cleanup" .Release.Name }}
+{{- $labels := dict "root" . "component" "control-cleanup" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+  annotations:
+    {{- include "ruralz.cleanupHook" -2 | nindent 4 }}
+automountServiceAccountToken: false
+---
+# Cluster-scoped, so its name holds the release's namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+  annotations:
+    {{- include "ruralz.cleanupHook" -2 | nindent 4 }}
+rules:
+  # These ten by name, and no other definition of the cluster.
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: [customresourcedefinitions]
+    resourceNames: [{{ include "ruralz.definitions" . }}]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ $name }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+  annotations:
+    {{- include "ruralz.cleanupHook" -1 | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+  annotations:
+    {{- include "ruralz.cleanupHook" 0 | nindent 4 }}
+spec:
+  # Three tries of a minute end within the 5 minutes that helm uninstall waits
+  # by default. A Job that failed stays a day, for its log.
+  backoffLimit: 2
+  activeDeadlineSeconds: 240
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        {{- include "ruralz.selector" $labels | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: true
+      restartPolicy: Never
+      securityContext:
+        {{- include "ruralz.podSecurity" . | nindent 8 }}
+      containers:
+        - name: cleanup
+          {{- include "ruralz.helper" . | nindent 10 }}
+          command: ["/usr/local/bin/ruralz-control-kube"]
+          args:
+            - cleanup
+            - --service={{ .Release.Namespace }}/{{ .Release.Name }}-control-webhook
+            - --definitions={{ include "ruralz.definitions" . }}
+          env:
+            {{- include "ruralz.logLevel" . | nindent 12 }}
+          resources:
+            {{- include "ruralz.jobResources" . | nindent 12 }}
+{{- end }}
+
+{{- define "ruralz.cleanupHook" -}}
+helm.sh/hook: post-delete
+helm.sh/hook-weight: {{ . | quote }}
+helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+{{- end }}

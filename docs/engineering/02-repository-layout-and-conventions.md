@@ -65,7 +65,7 @@ github.com/ravindu-rev/ruralz
 │   │                            listener, upstream, grpc, admin, reload, lkg, drain, handover (Package layers)
 │   ├── control/                 ruralz-control's replica: configuration, REST API, Control Stream server, Git and
 │   │                            CRD sources, Revision builds, Rollouts, revocation, keys, backup (Package layers)
-│   ├── chart/                   the Helm chart's helper: init containers volume and join, both Jobs
+│   ├── chart/                   the Helm chart's helper: init containers volume and join, the Jobs
 │   ├── controlstore/            the Control Store's contract; raft (default), postgres (Planned (M4))
 │   ├── controlstream/           the Control Stream's transport, both ends
 │   ├── signed/                  signed objects: canonical payloads, envelopes, the offline root's chain

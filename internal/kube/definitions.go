@@ -29,6 +29,10 @@ const (
 	definitionKind     = "CustomResourceDefinition"
 )
 
+// ConversionManager is the field manager of every spec.conversion that Ruralz
+// Control and the Helm chart write.
+const ConversionManager = "ruralz-control-webhook"
+
 // ErrNoDefinition is a CustomResourceDefinition that is not installed.
 var ErrNoDefinition = errors.New("it is not installed")
 
@@ -60,6 +64,12 @@ type ConversionWebhook struct {
 	CABundle []byte
 	// ReviewVersions are the versions of ConversionReview it takes.
 	ReviewVersions []string
+}
+
+// LeadsTo reports whether w is a webhook of the Service name in namespace,
+// whatever else a definition says of it.
+func (w *ConversionWebhook) LeadsTo(namespace, name string) bool {
+	return w != nil && w.URL == "" && w.Namespace == namespace && w.Service == name
 }
 
 // definitionObject is the part of a CustomResourceDefinition that a

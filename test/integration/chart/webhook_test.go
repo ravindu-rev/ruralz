@@ -14,10 +14,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
@@ -128,7 +130,7 @@ func TestConversionWebhookOfTheRelease(t *testing.T) {
 // and that nothing else changes with it: a Service that leads to the port 8093
 // of the replicas that are ready, and the right to read and change the ten
 // definitions of ruralz-crds.yaml by their names, for a release that reads
-// objects.
+// objects. TestCleanupJob holds the Job of an uninstall.
 func TestConversionWebhook(t *testing.T) {
 	off, on := webhookChart(t, false), webhookChart(t, true)
 	cases := map[string][]string{"objects without the cluster-scoped kinds": {"--set-json", bindings}}
@@ -185,6 +187,9 @@ func TestConversionWebhook(t *testing.T) {
 			rest := func(m manifest) map[string]string {
 				out := map[string]string{}
 				for _, o := range m.objects {
+					if component(o) == componentCleanup {
+						continue
+					}
 					switch o := o.(type) {
 					case *corev1.Service:
 						if o.Name == webhookName {
@@ -221,26 +226,109 @@ func TestConversionWebhook(t *testing.T) {
 	}
 }
 
+// TestCleanupJob holds the T4 row "Clean-up Job": helm uninstall runs it once
+// the release is gone, with an account and rights of its own, and it takes the
+// release's webhook out of the definitions that stay.
+func TestCleanupJob(t *testing.T) {
+	const name = release + "-control-cleanup"
+	chart := webhookChart(t, true)
+	m := renderChart(t, chart, "", "large", "--set-json", bindings)
+	j := get[*batchv1.Job](t, m, name)
+	spec := j.Spec.Template.Spec
+	c := container(t, spec, "cleanup")
+	t.Run("Helm creates its account first and deletes everything after it", func(t *testing.T) {
+		weights := map[string]int{}
+		for _, o := range m.objects {
+			if component(o) != componentCleanup {
+				continue
+			}
+			a := o.GetAnnotations()
+			equal(t, kind(o)+": hook", a["helm.sh/hook"], "post-delete")
+			equal(t, kind(o)+": delete policy", a["helm.sh/hook-delete-policy"], "before-hook-creation,hook-succeeded")
+			weight, err := strconv.Atoi(a["helm.sh/hook-weight"])
+			if err != nil {
+				t.Errorf("%s: %v", kind(o), err)
+			}
+			weights[kind(o)] = weight
+		}
+		// Helm runs the hooks of one event by their weight.
+		equal(t, "weights", weights, map[string]int{"ServiceAccount": -2, "ClusterRole": -2, "ClusterRoleBinding": -1, "Job": 0})
+		equal(t, "account", spec.ServiceAccountName, name)
+		for _, p := range pods(m) {
+			if p.template.Spec.ServiceAccountName == name && p.owner != "Job "+name {
+				t.Errorf("%s runs as the clean-up Job's account", p.owner)
+			}
+		}
+	})
+	t.Run("it ends while helm uninstall waits, and leaves the log of a failure", func(t *testing.T) {
+		if deadline := *j.Spec.ActiveDeadlineSeconds; deadline >= 5*60 {
+			t.Errorf("activeDeadlineSeconds is %d, and helm uninstall waits 5 minutes by default", deadline)
+		}
+		equal(t, "backoffLimit", *j.Spec.BackoffLimit, int32(2))
+		equal(t, "restartPolicy", spec.RestartPolicy, corev1.RestartPolicyNever)
+		equal(t, "ttlSecondsAfterFinished", *j.Spec.TTLSecondsAfterFinished, int32(24*60*60))
+	})
+	t.Run("it runs the image of the release", func(t *testing.T) {
+		equal(t, "image", c.Image, container(t, get[*appsv1.StatefulSet](t, m, release+"-control").Spec.Template.Spec, "ruralz-control").Image)
+	})
+	t.Run("it looks for the webhook of the release in every definition", func(t *testing.T) {
+		s := get[*corev1.Service](t, m, webhookName)
+		equal(t, "command", c.Command, []string{"/usr/local/bin/ruralz-control-kube"})
+		equal(t, "number of arguments", len(c.Args), 3)
+		equal(t, "subcommand and Service", c.Args[:2], []string{"cleanup", "--service=" + s.Namespace + "/" + s.Name})
+		names := strings.Split(strings.TrimPrefix(c.Args[2], "--definitions="), ",")
+		slices.Sort(names)
+		equal(t, "definitions", names, definitionNames(t))
+	})
+	t.Run("only a release that may name its webhook has it", func(t *testing.T) {
+		with := func(args ...string) []string { return append([]string{"--set-json", bindings}, args...) }
+		for _, tt := range []struct {
+			name, chart string
+			args        []string
+			want        bool
+		}{
+			{"a release that reads objects", chart, with(), true},
+			{"the values of an earlier chart, which lack the value", chart, with("--set", "control.cleanupJob=null"), true},
+			{"turned off", chart, with("--set", "control.cleanupJob=false"), false},
+			{"no objects to read", chart, nil, false},
+			{"no conversion webhook", webhookChart(t, false), with(), false},
+			{"no Ruralz Control", chart, with("--set", "control.enabled=false,nodes.config=/etc/ruralzd/files/bundle.yaml"), false},
+		} {
+			n := 0
+			for _, o := range renderChart(t, tt.chart, "", "", tt.args...).objects {
+				if component(o) == componentCleanup {
+					n++
+				}
+			}
+			equal(t, tt.name+": objects", n, map[bool]int{true: 4}[tt.want])
+		}
+	})
+}
+
 // TestConversionWebhookNotes holds what an install prints of the definitions
 // to a release that reads objects and has the webhook: which file to apply and
-// when, the Service that the definitions name, and what an uninstall leaves.
+// when, the Service that the definitions name, and who takes it out after an
+// uninstall.
 func TestConversionWebhookNotes(t *testing.T) {
 	const heading = "CUSTOM RESOURCE DEFINITIONS"
 	off, on := webhookChart(t, false), webhookChart(t, true)
 	equal(t, "without the webhook", section(notesOf(t, off, "crd"), heading), "")
 	equal(t, "without objects to read", section(notesOf(t, on, "defaults"), heading), "")
-	all := notesOf(t, on, "crd")
-	text := section(all, heading)
-	for _, want := range []string{
-		"kubectl apply -f ruralz-crds.yaml\n", "ruralz control finalize", webhookName, "GET /api/v1/sources", "kubectl replace -f ruralz-crds.yaml\n",
-	} {
-		if !strings.Contains(text, want) {
-			t.Errorf("the notes lack %q:\n%s", want, text)
+	for name, args := range map[string][]string{"with the clean-up Job": nil, "without the clean-up Job": {"--set", "control.cleanupJob=false"}} {
+		all := notesOf(t, on, "crd", args...)
+		text := section(all, heading)
+		for _, want := range []string{
+			"kubectl apply -f ruralz-crds.yaml\n", "ruralz control finalize", webhookName, "GET /api/v1/sources", "kubectl replace -f ruralz-crds.yaml\n",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: the notes lack %q:\n%s", name, want, text)
+			}
 		}
-	}
-	for line := range strings.Lines(all) {
-		if n := len(strings.TrimRight(line, "\n")); n > 90 {
-			t.Errorf("a line has %d characters: %s", n, line)
+		equal(t, name+": the notes name the Job", strings.Contains(text, "the Job "+release+"-control-cleanup "), args == nil)
+		for line := range strings.Lines(all) {
+			if n := len(strings.TrimRight(line, "\n")); n > 90 {
+				t.Errorf("%s: a line has %d characters: %s", name, n, line)
+			}
 		}
 	}
 }

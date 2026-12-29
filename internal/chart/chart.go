@@ -5,7 +5,7 @@
 // chart deploy/helm (docs/operations/01-deployment-topologies.md "T4"). It
 // ships only in the ruralz-control image, which has no shell, and runs as
 // the two init containers of each ruralz-control pod and in the chart's
-// two Jobs:
+// three Jobs:
 //
 //   - volume decides whether the pod's replica serves or joins, and reports
 //     it with the fingerprint of the public key its port 8090 will serve;
@@ -14,7 +14,9 @@
 //     pin the Nodes' first dial, mints the join tokens of the further
 //     replicas with the bootstrap credential and writes the install marker;
 //   - replace, run every minute, keeps the fingerprints current and gives a
-//     replica that lost its volume a new join token.
+//     replica that lost its volume a new join token;
+//   - cleanup, run once the release is uninstalled, takes its conversion
+//     webhook out of the CustomResourceDefinitions that stay.
 //
 // Every object name, address and path comes from a flag the chart's
 // templates set, so the templates alone name them; the process settings
@@ -23,13 +25,13 @@
 //
 // # What a Job trusts
 //
-// A Job lists the ruralz-control pods through the API server, which it
-// verifies and authenticates to with its service account, and dials a
-// pod's 8090 at its address over TLS 1.3. It accepts the peer only when
-// the certificate's public key has the fingerprint the pod's volume
-// container reported, which the API server serves in the pod's status, or
-// when the chain holds the server CA the fingerprint ConfigMap pins. Only
-// then does it send its credential.
+// Each Job verifies the API server and authenticates to it with its service
+// account; cleanup calls nobody else. The other two list the ruralz-control
+// pods through it and dial a pod's 8090 at its address over TLS 1.3. They
+// accept the peer only when the certificate's public key has the fingerprint
+// the pod's volume container reported, which the API server serves in the
+// pod's status, or when the chain holds the server CA the fingerprint
+// ConfigMap pins. Only then do they send their credential.
 package chart
 
 import (
@@ -109,6 +111,9 @@ const (
 // terminationLog is where a container leaves its termination message.
 const terminationLog = "/dev/termination-log"
 
+// userAgent names the helper to the Kubernetes API server.
+const userAgent = "ruralz-control-kube"
+
 // usage is the text written with a usage error.
 const usage = `usage: ruralz-control-kube COMMAND [flags]
 
@@ -119,6 +124,8 @@ operator command. Commands:
   join       redeem this pod's join token
   bootstrap  bring up the install's further replicas
   replace    replace the replicas that lost their volume
+  cleanup    take the conversion webhook of a release that is gone out of
+             the CustomResourceDefinitions
 `
 
 // environment is what a command takes from its process and the network;
@@ -130,8 +137,8 @@ type environment struct {
 	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 	// dial opens a TCP connection to a replica.
 	dial func(ctx context.Context, network, address string) (net.Conn, error)
-	// kube are the Kubernetes client's options; its Clock and Logger are
-	// set here.
+	// kube are the Kubernetes client's options; its UserAgent, Clock and
+	// Logger are set here.
 	kube kube.Options
 }
 
@@ -163,7 +170,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, env environment) int {
 	p := &program{environment: env}
 	commands := map[string]func(context.Context, []string) error{
-		"volume": p.volume, "join": p.join, "bootstrap": p.bootstrap, "replace": p.replace,
+		"volume": p.volume, "join": p.join, "bootstrap": p.bootstrap, "replace": p.replace, "cleanup": p.cleanup,
 	}
 	var command func(context.Context, []string) error
 	if len(args) > 0 {
@@ -222,6 +229,14 @@ func (p *program) startLogs(ctx context.Context, component string, stdout io.Wri
 		case <-t.C():
 		}
 	}, nil
+}
+
+// inCluster returns the client of the Kubernetes API that a Job calls as its
+// pod's service account.
+func (p *program) inCluster() (*kube.Client, error) {
+	opts := p.kube
+	opts.UserAgent, opts.Clock, opts.Logger = userAgent, p.clock, p.log
+	return kube.NewInCluster(opts)
 }
 
 // dialReplica opens a TCP connection to a replica within dialTimeout.

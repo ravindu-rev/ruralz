@@ -30,6 +30,12 @@ control:
   # Only ordinals from this number on take a new version: to upgrade, set it
   # to the number of replicas and lower it one at a time.
   partition: 0
+  # The Job that helm uninstall runs last. The CustomResourceDefinitions of
+  # ruralz.io stay, and the Job takes the release's conversion webhook out of
+  # them, so that every object stays readable. Only a release that has the
+  # webhook and control.config.crd.bindings runs it. With false, do it by
+  # hand: kubectl replace -f ruralz-crds.yaml.
+  cleanupJob: true
   # The process configuration of ruralz-control, as in
   # docs/architecture/04-control-plane-and-gitops.md, "Process
   # configuration". Every file it names is a key of the Secret

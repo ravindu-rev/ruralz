@@ -30,7 +30,7 @@ func newChart(t *testing.T, rules ...kubeapi.Rule) (*kubeapi.Server, *Chart) {
 		t.Fatal(err)
 	}
 	env := s.Env()
-	client, err := NewInCluster(Options{LookupEnv: func(n string) (string, bool) { v, ok := env[n]; return v, ok }, ServiceAccountDir: dir, QPS: -1})
+	client, err := NewInCluster(Options{LookupEnv: func(n string) (string, bool) { v, ok := env[n]; return v, ok }, ServiceAccountDir: dir, UserAgent: "ruralz-control-kube", QPS: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,8 +96,8 @@ func TestChartPods(t *testing.T) {
 		if r.Verb == "list" {
 			lists++
 		}
-		if !strings.HasPrefix(r.UserAgent, chartUserAgent) {
-			t.Errorf("the User-Agent is %q, want %s", r.UserAgent, chartUserAgent)
+		if r.UserAgent != "ruralz-control-kube" {
+			t.Errorf("the User-Agent is %q, want that of the client's options", r.UserAgent)
 		}
 	}
 	if lists != 3 {

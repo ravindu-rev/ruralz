@@ -185,9 +185,32 @@ ruralz-control://{{ .Release.Name }}-control-stream.{{ .Release.Namespace }}.svc
 ruralz.conversionWebhook is "true" in the chart of a release that serves more
 than one version of ruralz.io, whose ruralz-control answers the conversion
 requests of the API server on 8093, Planned (M3). It brings the port, its
-Service and the right to name that in the CustomResourceDefinitions.
+Service, the right to name that in the CustomResourceDefinitions and the Job
+that takes it out again.
 */ -}}
 {{- define "ruralz.conversionWebhook" -}}
+{{- end }}
+
+{{- /*
+ruralz.definitions are the names of the CustomResourceDefinitions of
+ruralz.io, separated by commas.
+*/ -}}
+{{- define "ruralz.definitions" -}}
+{{- list "gateways" "routes" "upstreams" "policies" "plugins" "consumers" "aiproviders" "aimodels" "environments" "clusters" | join ".ruralz.io," -}}.ruralz.io
+{{- end }}
+
+{{- /*
+ruralz.cleanupJob is "true" when an uninstall runs the clean-up Job:
+control.cleanupJob is not false, which is also so when the values of an
+earlier chart lack it, and the release's leader may name its webhook in the
+CustomResourceDefinitions.
+*/ -}}
+{{- define "ruralz.cleanupJob" -}}
+{{- $control := .Values.control -}}
+{{- $wanted := or (not (hasKey $control "cleanupJob")) $control.cleanupJob -}}
+{{- if and $wanted $control.enabled (get $control.config "crd" | default dict).bindings (include "ruralz.conversionWebhook" .) -}}
+true
+{{- end -}}
 {{- end }}
 
 {{- /*
@@ -215,7 +238,8 @@ Secret to a container that needs nothing else of it.
 {{- end }}
 
 {{- /*
-ruralz.jobFlags are the flags both Jobs of the helper take.
+ruralz.jobFlags are the flags that both the bootstrap and the replacement Job
+take.
 */ -}}
 {{- define "ruralz.jobFlags" -}}
 {{- $release := .Release.Name -}}

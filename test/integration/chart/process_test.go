@@ -421,7 +421,9 @@ func TestControlPods(t *testing.T) {
 // two versions of ruralz.io. With the rights that the chart grants it the
 // leader names the chart's Service in all ten, and the API server converts
 // through it: an object can be read and changed in either version, whichever
-// replica answers, and while the replicas restart one by one.
+// replica answers, and while the replicas restart one by one. The clean-up Job
+// of an uninstall then takes the webhook out of the ten, and an object can
+// still be read in either version.
 func TestConversionWebhookPods(t *testing.T) {
 	bins, ok := inNetwork(t, binaries.BuildOptions{Commands: []string{binaries.RuralzControl, binaries.RuralzControlKube}, Preview: true})
 	if !ok {
@@ -444,13 +446,17 @@ func TestConversionWebhookPods(t *testing.T) {
 	}
 	ready(t, "every replica is ready", pods)
 
-	eventually(t, "every definition names the webhook of the release", func() bool {
-		return !slices.ContainsFunc(definitionNames(t), func(name string) bool {
+	names := definitionNames(t)
+	// named returns how many definitions name a webhook, and that of the
+	// release.
+	named := func() (webhooks, ours int) {
+		for _, name := range names {
 			o, _ := k.Definition(name)
 			b, err := json.Marshal(o["spec"])
 			var spec struct {
 				Conversion struct {
-					Webhook struct {
+					Strategy string
+					Webhook  struct {
 						ClientConfig struct{ Service corev1.ObjectReference }
 					}
 				}
@@ -458,8 +464,18 @@ func TestConversionWebhookPods(t *testing.T) {
 			if err != nil || json.Unmarshal(b, &spec) != nil {
 				t.Fatalf("the definition %s: %v", name, o)
 			}
-			return spec.Conversion.Webhook.ClientConfig.Service.Name != webhookName
-		})
+			if spec.Conversion.Strategy == "Webhook" {
+				webhooks++
+			}
+			if spec.Conversion.Webhook.ClientConfig.Service.Name == webhookName {
+				ours++
+			}
+		}
+		return webhooks, ours
+	}
+	eventually(t, "every definition names the webhook of the release", func() bool {
+		_, ours := named()
+		return ours == len(names)
 	})
 	versions := []string{"v1alpha1", "v1beta1"}
 	readable := func(when, timeout string) {
@@ -497,6 +513,22 @@ func TestConversionWebhookPods(t *testing.T) {
 			t.Errorf("a conversion by the webhook = %+v", c)
 		}
 	}
+
+	// helm uninstall deletes the release, and with it who serves the webhook,
+	// and then runs the hook.
+	for _, p := range pods {
+		p.stop()
+	}
+	if _, err := k.Get(t.Context(), "ruralz.io/v1beta1", "routes", bound, "orders"); err == nil {
+		t.Error("the Route is read in the version that is not stored, and nobody serves the webhook")
+	}
+	cleanup := get[*batchv1.Job](t, m, release+"-control-cleanup")
+	if code, message := k.start(cleanup.Name+"-1", "", cleanup.Spec.Template, nil).wait(); code != 0 {
+		t.Fatalf("the clean-up Job ended with %d: %s", code, message)
+	}
+	webhooks, _ := named()
+	equal(t, "definitions that name a webhook after an uninstall", webhooks, 0)
+	readable("after an uninstall", "2s")
 }
 
 // TestNodePod runs a Node of the chart with the real ruralzd: it reads the

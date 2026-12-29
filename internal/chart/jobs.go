@@ -51,7 +51,8 @@ const (
 	maxCredential = 4 << 10
 )
 
-// jobOptions are the flags both Jobs take.
+// jobOptions are the flags that both the bootstrap and the replacement Job
+// take.
 type jobOptions struct {
 	statefulSet string
 	selector    string
@@ -75,7 +76,7 @@ func (o *jobOptions) define(fs *flag.FlagSet) {
 	fs.StringVar(&o.standing, "replacement-secret", "", "name of the Secret of the replacement Job's API token")
 }
 
-// job is one run of a Job.
+// job is one run of the bootstrap or the replacement Job.
 type job struct {
 	p *program
 	o jobOptions
@@ -92,9 +93,7 @@ func (p *program) newJob(o jobOptions) (*job, error) {
 		}
 		labels[k] = v
 	}
-	opts := p.kube
-	opts.Clock, opts.Logger = p.clock, p.log
-	client, err := kube.NewInCluster(opts)
+	client, err := p.inCluster()
 	if err != nil {
 		return nil, err
 	}

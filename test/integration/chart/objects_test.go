@@ -32,7 +32,7 @@ import (
 // TestObjects holds every object of every render to what they share: a name
 // used once, the release's namespace unless it is a Role of another one or
 // has none, the labels, and no Helm hook, which helm install --wait would
-// deadlock on.
+// deadlock on. Those of the clean-up Job are hooks of an uninstall alone.
 func TestObjects(t *testing.T) {
 	eachValues(t, func(t *testing.T, _ string, m manifest) {
 		seen := map[string]bool{}
@@ -58,12 +58,13 @@ func TestObjects(t *testing.T) {
 			} {
 				equal(t, id+": label "+k, l[k], v)
 			}
-			if c := l["app.kubernetes.io/component"]; !slices.Contains([]string{componentControl, componentBootstrap, componentReplacement, componentNodes, componentMonitoring}, c) {
+			c := component(o)
+			if !slices.Contains([]string{componentControl, componentBootstrap, componentReplacement, componentCleanup, componentNodes, componentMonitoring}, c) {
 				t.Errorf("%s: component %q", id, c)
 			}
-			for k := range o.GetAnnotations() {
-				if strings.HasPrefix(k, "helm.sh/hook") {
-					t.Errorf("%s is a Helm hook", id)
+			for k, v := range o.GetAnnotations() {
+				if strings.HasPrefix(k, "helm.sh/hook") && (c != componentCleanup || k == "helm.sh/hook" && v != "post-delete") {
+					t.Errorf("%s is a Helm hook: %s: %s", id, k, v)
 				}
 			}
 		}
@@ -373,8 +374,9 @@ func TestReplacementJob(t *testing.T) {
 }
 
 // TestHelperArguments holds the names the helper gets to the objects the
-// pods mount: both Jobs write the Secret and the ConfigMaps the init
-// containers and the Nodes read, and look at the pods of the StatefulSet.
+// pods mount: the bootstrap and the replacement Job write the Secret and the
+// ConfigMaps the init containers and the Nodes read, and look at the pods of
+// the StatefulSet.
 func TestHelperArguments(t *testing.T) {
 	m := render(t, "defaults")
 	control := get[*appsv1.StatefulSet](t, m, release+"-control")
@@ -845,9 +847,6 @@ func TestRBAC(t *testing.T) {
 	}
 	for _, webhook := range []bool{false, true} {
 		cluster := crds(control...)
-		if webhook {
-			cluster = append(cluster, "get,patch customresourcedefinitions.apiextensions.k8s.io ["+strings.Join(names, " ")+"]")
-		}
 		want := map[string]map[string][]string{
 			"defaults": jobs, "large": jobs, "nodes-only": {}, "file-path": {},
 			"crd": with(map[string][]string{
@@ -862,6 +861,11 @@ func TestRBAC(t *testing.T) {
 				"Role payments/shop-nodes-discovery":  {"list,watch endpointslices.discovery.k8s.io"},
 				"ServiceAccount token of shop-nodes ": nil,
 			},
+		}
+		if webhook {
+			definitions := "get,patch customresourcedefinitions.apiextensions.k8s.io [" + strings.Join(names, " ") + "]"
+			want["crd"]["ClusterRole /edge-shop-control-crds"] = append(cluster, definitions)
+			want["crd"]["ClusterRole /edge-shop-control-cleanup"] = []string{definitions}
 		}
 		chart := webhookChart(t, webhook)
 		for _, name := range valuesFiles(t) {
@@ -956,7 +960,7 @@ func TestUpgradeReplacesNoPodByItself(t *testing.T) {
 // its object, a Job and a Service 63 characters and a CronJob 52.
 func TestNames(t *testing.T) {
 	long := strings.Repeat("r", 32)
-	out, errs, err := helm(t, "", "template", long, webhookChart(t, true), "--namespace", strings.Repeat("n", 63))
+	out, errs, err := helm(t, "", "template", long, webhookChart(t, true), "--namespace", strings.Repeat("n", 63), "--set-json", bindings)
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, errs)
 	}

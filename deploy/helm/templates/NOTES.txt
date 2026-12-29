@@ -71,8 +71,14 @@ no version of ruralz.io, and after ruralz control finalize of one that adds one.
 The API server converts objects from one version to another through the Service
 {{ $release }}-control-webhook, which Ruralz Control names in the definitions
 within a minute. GET /api/v1/sources of port 8090 says how each of them stands.
+{{- if include "ruralz.cleanupJob" . }}
+When this release is uninstalled, the Job {{ $release }}-control-cleanup takes that
+name out again. If helm uninstall reports that the Job failed, do it by hand: until
+then objects are read in their stored version alone.
+{{- else }}
 Once this release is uninstalled, objects are read in their stored version alone
 until the definitions name no webhook:
+{{- end }}
 
   kubectl replace -f ruralz-crds.yaml
 {{- end }}

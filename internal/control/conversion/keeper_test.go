@@ -370,8 +370,8 @@ func TestKeeperNamesTheWebhook(t *testing.T) {
 		t.Errorf("state = %+v with the next look in %s, want %+v in %s", got, l.next, want, LookInterval)
 	}
 	o, _ := c.Definition(routesDefinition)
-	if got := fmt.Sprint(o["metadata"].(map[string]any)["managedFields"]); !strings.Contains(got, FieldManager) {
-		t.Errorf("no field manager %s: %s", FieldManager, got)
+	if got := fmt.Sprint(o["metadata"].(map[string]any)["managedFields"]); !strings.Contains(got, kube.ConversionManager) {
+		t.Errorf("no field manager %s: %s", kube.ConversionManager, got)
 	}
 	before := c.versions()
 	for range 3 {

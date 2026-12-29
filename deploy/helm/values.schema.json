@@ -46,6 +46,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "cleanupJob": {
+          "description": "The Job that takes the release's conversion webhook out of the CustomResourceDefinitions after an uninstall.",
+          "type": "boolean"
+        },
         "config": {
           "description": "The process configuration file of ruralz-control.",
           "type": "object",
