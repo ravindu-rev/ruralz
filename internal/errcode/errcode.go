@@ -179,6 +179,7 @@ func All() []Code {
 		{ID: "RZ-CFG-062", Area: AreaCFG, Meaning: "A Route's `graphql.supergraph` is missing, does not parse or needs what Ruralz does not support, or one of its subgraphs is unmapped, unknown or mapped to an Upstream that is not `graphql`"},
 		{ID: "RZ-CFG-063", Area: AreaCFG, Meaning: "Content pinned by digest is unavailable or cannot be verified"},
 		{ID: "RZ-CFG-064", Area: AreaCFG, Meaning: "A Route's effective Filter Chain, or that of its Upstream, holds a Policy that the Route's protocol cannot run"},
+		{ID: "RZ-CFG-065", Area: AreaCFG, Meaning: "Warning: an `ai.guardrail` Policy has a `moderation` detector that reads no streamed answer"},
 		{ID: "RZ-RT-001", Area: AreaRT, Status: 404, Meaning: "No Route matched on this listener, or nothing behind the Route can take a gRPC call"},
 		{ID: "RZ-RT-002", Area: AreaRT, Status: 431, Meaning: "Request target and headers exceed `limits.maxRequestHeaderBytes`"},
 		{ID: "RZ-RT-003", Area: AreaRT, Status: 413, Meaning: "Request body exceeds `limits.maxRequestBodyBytes`"},

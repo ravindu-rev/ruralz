@@ -350,7 +350,7 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 
 	// Stage K: effective-chain rules, and the GraphQL documents the Bundle
 	// holds or pins, which the limits of a chain bound.
-	keep.add(stageK, 0, chainRules(b, chains, in.files))
+	keep.add(stageK, 0, p.chainRules(b, chains, in.files))
 	gds, err := p.graphQLRules(ctx, b, chains, in.files, text)
 	if err != nil {
 		return err

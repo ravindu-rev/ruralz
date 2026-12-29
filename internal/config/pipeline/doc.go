@@ -140,7 +140,7 @@
 //
 // # Stage K
 //
-// Two rules hold the AIModels that a Route whose effective chain holds an
+// Two rules are about the AIModels that a Route whose effective chain holds an
 // ai.token-budget Policy reaches, through the ai.models of an ai Upstream
 // it names. RZ-CFG-034: a model without limits.maxOutputTokens, reported
 // once at its limits, or at the resource, with each such Route as a related
@@ -149,6 +149,13 @@
 // quotas its consumerQuota names, reported once per candidate and currency,
 // at the candidate; stage H raises the code for the prices of strategy
 // cost.
+//
+// RZ-CFG-065 warns at each moderation detector of an ai.guardrail Policy that
+// misses the streamed answers of a Route, with the first such Route as a related
+// location: the Policy has streaming: incremental, and no Policy of the Route's
+// effective chain has the Node hold a stream, as an ai.guardrail with streaming:
+// buffer does and any other that reads the body of the response whole
+// (registry.Registry.GatesResponse).
 //
 // RZ-CFG-005: the GraphQL documents that a Bundle holds or pins, each of
 // which has to run (docs/architecture/07-multi-protocol.md "Fixed

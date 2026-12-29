@@ -498,6 +498,72 @@ func TestModelOptions(t *testing.T) {
 	}
 }
 
+// TestUnreadStreams: validation warns of a moderation detector that reads no streamed
+// answer (RZ-CFG-065) on exactly the Routes whose streams the Node does not hold for a
+// Policy (docs/architecture/06-ai-llm-gateway.md "Guardrail hooks").
+func TestUnreadStreams(t *testing.T) {
+	h := aiHarness(t)
+	h.env.set(signingKeyEnv, "unread")
+	const moderation = `{"detectors":[{"name":"harm","moderation":{"provider":"openai","model":"omni"}}]`
+	policies := map[string]string{
+		"moderated": policyDoc("moderated", "ai.guardrail", moderation+`}`, ""),
+		"buffered":  policyDoc("buffered", "ai.guardrail", moderation+`,"streaming":"buffer"}`, ""),
+		"whole":     policyDoc("whole", "ai.guardrail", `{"detectors":[{"name":"a","pattern":"x"}],"streaming":"buffer"}`, ""),
+		"events":    policyDoc("events", "ai.guardrail", `{"detectors":[{"name":"a","pattern":"x"}]}`, ""),
+		"rewrite":   policyDoc("rewrite", "transform.response", `{"remove":[{"target":"body","name":"secret"}]}`, ""),
+		"stamp":     policyDoc("stamp", "transform.response", `{"remove":[{"target":"header","name":"x-secret"}]}`, ""),
+		"seen":      policyDoc("seen", "transform.response", `{"remove":[{"target":"header","name":"x-secret"}]}`, "  when: \"has(response.body.id)\"\n"),
+		"sign":      policyDoc("sign", "auth.jwt-sign", signConfig("ES256"), ""),
+		"answers":   policyDoc("answers", "ai.semantic-cache", `{"embedding":{"provider":"openai","model":"text-embedding-3-small","dimensions":256}}`, ""),
+		"budget":    policyDoc("budget", "ai.token-budget", `{"limits":[{"tokens":1000,"window":"1h"}]}`, ""),
+		"words":     pluginDoc("chunk-module", "onChunk", "") + "---\n" + pluginPolicyDoc("words", "chunk-module"),
+	}
+	for _, tt := range []struct {
+		attached []string
+		// upstream are the Policies of the Upstream.
+		upstream []string
+		held     bool
+	}{
+		{attached: []string{"moderated"}},
+		{attached: []string{"buffered"}, held: true},
+		{attached: []string{"moderated", "buffered"}, held: true},
+		{attached: []string{"whole", "moderated"}, held: true},
+		{attached: []string{"moderated", "events"}},
+		{attached: []string{"moderated", "rewrite"}, held: true},
+		{attached: []string{"moderated", "stamp"}},
+		{attached: []string{"moderated", "seen"}, held: true},
+		{attached: []string{"moderated", "sign"}, held: true},
+		{attached: []string{"moderated", "answers"}},
+		{attached: []string{"moderated", "budget"}},
+		{attached: []string{"moderated", "words"}},
+		{attached: []string{"moderated"}, upstream: []string{"rewrite"}},
+	} {
+		t.Run(strings.Join(slices.Concat(tt.attached, tt.upstream), " "), func(t *testing.T) {
+			h.t = t
+			up := aiUpstreamDoc("llm", "chat")
+			docs := chatDocs(routeDoc("a", "/a", "llm", attach(tt.attached...)))
+			for _, name := range slices.Concat(tt.attached, tt.upstream) {
+				docs = append(docs, policies[name])
+			}
+			if len(tt.upstream) > 0 {
+				docs[slices.Index(docs, up)] = up + attach(tt.upstream...)
+			}
+			res := h.validate(docs...)
+			b := builtOf(h, res)
+			rt, ok := b.b.Route("a")
+			if !ok {
+				t.Fatal("no Route a")
+			}
+			if got := b.modelOptions(rt).HoldStreams; got != tt.held {
+				t.Errorf("the Node holds the streams of the Route: %v, want %v", got, tt.held)
+			}
+			if warned := strings.Contains(text(res.Diagnostics), " RZ-CFG-065 Policy/moderated "); warned == tt.held {
+				t.Errorf("validation warns: %v, want %v; it reports\n%s", warned, !tt.held, text(res.Diagnostics))
+			}
+		})
+	}
+}
+
 // TestGuardrailDigest: what tells the Semantic Caches of two Routes apart by their
 // guardrails is the spec of each ai.guardrail and of each Plugin of class validation with
 // that of its Plugin, in the order in which they run, and nothing else of the Route.

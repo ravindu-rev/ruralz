@@ -177,7 +177,7 @@ func (p *Pipeline) graphQLRules(ctx context.Context, b *hub.Bundle, chains map[s
 func (g *graphQLStage) read(maxRequest int64) {
 	for _, r := range g.b.Resources() {
 		if gw, ok := hub.Object[v1alpha1.Gateway](r); ok && gw != nil && g.gateway == nil {
-			g.gateway, g.attached = r, g.holds(gw.Spec.Policies)
+			g.gateway, g.attached = r, hasPolicies(g.b, gw.Spec.Policies)
 			if l := gw.Spec.Limits; l != nil && l.MaxRequestBodyBytes != nil {
 				maxRequest = int64(*l.MaxRequestBodyBytes)
 			}
@@ -204,19 +204,11 @@ func (g *graphQLStage) read(maxRequest int64) {
 	}
 }
 
-// holds reports whether the Bundle has every Policy that refs name.
-func (g *graphQLStage) holds(refs []v1alpha1.PolicyRef) bool {
-	return !slices.ContainsFunc(refs, func(ref v1alpha1.PolicyRef) bool {
-		_, ok := g.b.Policy(ref.Name)
-		return !ok
-	})
-}
-
 // route adds the Route r, whose spec is spec, and joins it to the maps of
 // trusted documents that its requests use. index has these maps by the name of
 // their Policy: in canonical order every Policy comes before the Routes.
 func (g *graphQLStage) route(r *hub.Resource, spec *v1alpha1.RouteSpec, index map[string]*trustedMap) {
-	rt := &graphQLRoute{r: r, settled: g.holds(spec.Policies) && g.holds(spec.ExcludePolicies)}
+	rt := &graphQLRoute{r: r, settled: hasPolicies(g.b, spec.Policies) && hasPolicies(g.b, spec.ExcludePolicies)}
 	// missing is set when an Upstream that may be a graphql one failed an
 	// earlier stage.
 	missing := false

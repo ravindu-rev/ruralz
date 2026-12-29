@@ -1,0 +1,1 @@
+ruralz.yaml:62:9 warning RZ-CFG-065 Policy/moderation spec.config.detectors[name=harm]: moderation detector "harm" reads no streamed answer, since streaming: incremental gives it to the client as it arrives (set streaming: buffer, so that the Node holds a stream until every detector has read it) (run by Route "chat" in ruralz.yaml:40:1)

@@ -72,3 +72,4 @@ spec:
   config:
     detectors:
       - {name: harm, moderation: {provider: openai-us, model: omni-moderation-latest}}
+    streaming: buffer

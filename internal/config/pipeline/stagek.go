@@ -6,22 +6,30 @@ package pipeline
 import (
 	"slices"
 	"strconv"
+	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/provider"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/config/validate"
+	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
+// CodeUnreadStream is RZ-CFG-065, the warning about a moderation detector of
+// an ai.guardrail Policy that reads no streamed answer.
+const CodeUnreadStream = "RZ-CFG-065"
+
 // chainRules is stage K: the effective-chain rules of b, whose effective
 // Filter Chains are chains (docs/architecture/02-configuration-model.md,
-// Figure 3). Both are about the AIModels that a Route whose chain holds an
+// Figure 3). Two are about the AIModels that a Route whose chain holds an
 // ai.token-budget Policy reaches: the output cap a Token Budget reserves
-// (outputCaps) and the price it charges (budgetPrices).
-func chainRules(b *hub.Bundle, chains map[string]*hub.Chain, files *tree.FileTable) diag.List {
-	return append(outputCaps(b, chains, files), budgetPrices(b, chains, files)...)
+// (outputCaps) and the price it charges (budgetPrices). The third is about the
+// streamed answers that a moderation detector does not read (unreadStreams).
+func (p *Pipeline) chainRules(b *hub.Bundle, chains map[string]*hub.Chain, files *tree.FileTable) diag.List {
+	return slices.Concat(outputCaps(b, chains, files), budgetPrices(b, chains, files), p.unreadStreams(b, chains, files))
 }
 
 // outputCaps returns the RZ-CFG-034 findings, from the configuration
@@ -267,6 +275,105 @@ func authoredAt(files *tree.FileTable, r *hub.Resource, path diag.Path) diag.Loc
 		}
 	}
 	return r.Source.Start
+}
+
+// unreadStreams returns the RZ-CFG-065 warnings. A moderation detector reads
+// whole answers alone, so it misses a stream that the client gets as it arrives
+// (docs/architecture/06-ai-llm-gateway.md "Guardrail hooks"). Each detector that
+// misses the streams of a Route is one warning, with the first such Route in
+// canonical order.
+//
+// A Route misses none where the Node holds its streams for one of its Policies
+// (holdsStreams). A list that names a Policy which the Bundle lacks says nothing
+// about that, so the Routes with such a list have no warning.
+func (p *Pipeline) unreadStreams(b *hub.Bundle, chains map[string]*hub.Chain, files *tree.FileTable) diag.List {
+	// left are the Policies with such detectors that have no warning yet.
+	left := map[string]*hub.Resource{}
+	for _, r := range b.Resources() {
+		if cfg, ok := r.Config.(*v1alpha1.AIGuardrailConfig); ok && cfg != nil && !buffersStreams(cfg) && slices.ContainsFunc(cfg.Detectors, moderates) {
+			left[r.Name] = r
+		}
+	}
+	gw := b.Gateway()
+	if len(left) == 0 || gw == nil || !hasPolicies(b, gw.Spec.Policies) {
+		return nil
+	}
+	s := sites{cel: p.cel, reg: p.reg, cache: new(sync.Map)}
+	var ds diag.List
+	for _, r := range b.Resources() {
+		rt, ok := hub.Object[v1alpha1.Route](r)
+		c := chains[r.Name]
+		if !ok || rt == nil || c == nil || !decodesAI(b, r.Name) || !hasPolicies(b, rt.Spec.Policies) {
+			continue
+		}
+		// Every guardrail runs in onResponse, and so does each Policy that the Node
+		// holds a stream for.
+		runs := c.Client[phase.OnResponse]
+		if slices.ContainsFunc(runs, func(e hub.Entry) bool { return s.holdsStreams(b, e) }) {
+			continue
+		}
+		for _, e := range runs {
+			if policy := left[e.Policy]; policy != nil {
+				delete(left, e.Policy)
+				ds = append(ds, unreadBy(policy, r, files)...)
+			}
+		}
+	}
+	return ds
+}
+
+// unreadBy returns one RZ-CFG-065 warning for each moderation detector of the
+// ai.guardrail Policy, whose Route r gives the client its streams as they arrive.
+func unreadBy(policy, r *hub.Resource, files *tree.FileTable) diag.List {
+	cfg, _ := policy.Config.(*v1alpha1.AIGuardrailConfig)
+	var ds diag.List
+	for _, d := range cfg.Detectors {
+		if !moderates(d) {
+			continue
+		}
+		path := diag.Path{diag.Field("spec"), diag.Field("config"), diag.Field("detectors"), diag.Keyed("name", d.Name)}
+		ds = append(ds, diag.Diagnostic{
+			Code: CodeUnreadStream, Severity: diag.SeverityWarning, Location: authoredAt(files, policy, path), Resource: policy.ResourceID(), Path: path,
+			Message: "moderation detector " + diag.Quote(d.Name) + " reads no streamed answer, since streaming: incremental gives it to the client as it arrives",
+			Hint:    "set streaming: buffer, so that the Node holds a stream until every detector has read it",
+			Related: []diag.Related{{Location: r.Source.Start, Message: "run by Route " + strconv.Quote(r.Name) + " in"}},
+		})
+	}
+	return ds
+}
+
+// moderates reports whether the detector d asks a provider for a moderation.
+func moderates(d v1alpha1.GuardrailDetector) bool { return d.Moderation != nil }
+
+// buffersStreams reports whether the ai.guardrail config cfg has the Node hold a
+// streamed answer to its end.
+func buffersStreams(cfg *v1alpha1.AIGuardrailConfig) bool {
+	return cfg.Streaming != nil && *cfg.Streaming == v1alpha1.GuardrailStreamingBuffer
+}
+
+// holdsStreams reports whether the Node holds the streamed answers of a Route for
+// the Policy of e, an entry of its client leg: for an ai.guardrail with streaming:
+// buffer, and for any other Policy that reads the body of the response whole
+// (registry.Registry.GatesResponse). Every guardrail of the Route reads them then.
+func (s *sites) holdsStreams(b *hub.Bundle, e hub.Entry) bool {
+	r, ok := b.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: e.Policy})
+	if !ok {
+		return false
+	}
+	if cfg, ok := r.Config.(*v1alpha1.AIGuardrailConfig); ok {
+		return cfg != nil && buffersStreams(cfg)
+	}
+	p, _ := hub.Object[v1alpha1.Policy](r)
+	gates, err := s.reg.GatesResponse(registry.Attachment{Policy: p, Config: r.Config, Scope: e.Scope}, e.Phases, s)
+	return err == nil && gates
+}
+
+// hasPolicies reports whether b has every Policy that refs name.
+func hasPolicies(b *hub.Bundle, refs []v1alpha1.PolicyRef) bool {
+	return !slices.ContainsFunc(refs, func(ref v1alpha1.PolicyRef) bool {
+		_, ok := b.Policy(ref.Name)
+		return !ok
+	})
 }
 
 // holdsTokenBudget reports whether the effective chain c runs an

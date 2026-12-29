@@ -55,6 +55,7 @@ spec:
       - {name: threats, moderation: {provider: provider, model: omni-moderation-latest}}
       - {name: minors, moderation: {provider: provider, model: omni-moderation-latest}}
       - {name: graphic, moderation: {provider: provider, model: omni-moderation-latest}}
+    streaming: buffer
 ---
 apiVersion: ruralz/v1alpha1
 kind: Route
