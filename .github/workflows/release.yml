@@ -57,6 +57,12 @@ concurrency:
   group: ruralz-release
   cancel-in-progress: false
 
+# The shell that fails a step when any command of a pipe fails; GitHub's own
+# default looks at the last one alone.
+defaults:
+  run:
+    shell: bash
+
 # No workflow-level GOTOOLCHAIN: setup-go reads the go.mod toolchain line only
 # while GOTOOLCHAIN is unset, then sets GOTOOLCHAIN=local itself.
 
@@ -78,11 +84,13 @@ jobs:
         with:
           go-version-file: go.mod
       - id: next
+        name: The version due, or none
         env:
           SHA: ${{ github.sha }}
         # The decision also goes to the run summary, so a push that releases
         # nothing says why.
-        run: go run ./internal/tool/releasekit next -to "$SHA" -outputs "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          go run ./internal/tool/releasekit next -to "$SHA" -outputs "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
   pr:
     name: pr

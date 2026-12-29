@@ -104,6 +104,22 @@ func TestReleaseWorkflowJobs(t *testing.T) {
 	}
 }
 
+// workflowShell is the shell of every workflow's steps: with it, a step fails
+// when any command of a pipe does. GitHub's own default looks at the last one
+// alone, so a version that releasekit next refuses, piped into the run
+// summary, would release nothing in a run that passes.
+const workflowShell = "\ndefaults:\n  run:\n    shell: bash\n\n"
+
+// TestWorkflowShell: every workflow runs all its steps in that shell.
+func TestWorkflowShell(t *testing.T) {
+	for _, file := range []string{prWorkflow, releaseWorkflow, releaseBuildWorkflow} {
+		text := readRepo(t, file)
+		if shells := strings.Count(text, " shell: "); !strings.Contains(text, workflowShell) || shells != 1 {
+			t.Errorf("%s names a shell %d times, want bash as the default of its steps and no other", file, shells)
+		}
+	}
+}
+
 // TestPRWorkflowJobs: the jobs of the PR pipeline run in the documented
 // order (docs/engineering/02-repository-layout-and-conventions.md, "CI
 // stages"), and pr, the one required check, needs each of them. Together the

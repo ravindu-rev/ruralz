@@ -64,6 +64,12 @@ on:
 permissions:
   contents: read
 
+# The shell that fails a step when any command of a pipe fails; GitHub's own
+# default looks at the last one alone.
+defaults:
+  run:
+    shell: bash
+
 # No workflow-level GOTOOLCHAIN: setup-go reads the go.mod toolchain line only
 # while GOTOOLCHAIN is unset, then sets GOTOOLCHAIN=local itself.
 
