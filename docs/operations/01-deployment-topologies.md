@@ -166,7 +166,7 @@ The chart, `deploy/helm/`, installs Ruralz Control and Nodes, or Nodes alone, as
 | `control.enabled` | `true` | `false` installs Nodes alone; `nodes.config` is then required |
 | `control.replicas` | 3 | Three voters, or five ([Sizing defaults](#sizing-defaults)) |
 | `control.image.tag`, `nodes.image.tag` | The chart's `appVersion` | A tag of `ghcr.io/ravindu-rev/ruralz-control` and `ghcr.io/ravindu-rev/ruralzd`, with or without a digest: `TAG` or `TAG@sha256:<64 hex>` |
-| `control.resources`, `nodes.resources` | 2 vCPU and 4 GiB; 4 vCPU and 4 GiB (hypothesis) | The container's `requests` and `limits`, which [Capacity planning](03-capacity-planning.md)'s formulas replace; the memory limit is required, and `GOMEMLIMIT` is 90% of it (target) |
+| `control.resources`, `nodes.resources` | 2 vCPU and 4 GiB; 4 vCPU and 4 GiB (hypothesis) | The container's `requests` and `limits`, which [Capacity planning](03-capacity-planning.md)'s formulas replace; the memory limit is required, and the chart sets `GOMEMLIMIT` to 90% of it (target), the share that `ruralz-control` and `ruralzd` take by themselves where the variable is unset |
 | `control.persistence.size`, `nodes.persistence.size` | 20 GiB (target); 1 GiB (hypothesis) | The volume of each pod, fixed at install: Kubernetes refuses a change of a StatefulSet's volume claim templates |
 | `control.partition` | 0 | Only ordinals from this number on take a new version |
 | `control.cleanupJob` | `true` | `false` leaves the clean-up Job out of the chart, Planned (M3): the operator then takes the conversion webhook out of the CRDs after an uninstall ([Operating a release](#operating-a-release)) |
@@ -384,6 +384,8 @@ runuser -u ruralz-control -- ruralz control join --data-dir /var/lib/ruralz-cont
   --advertise control-2.example.internal:8092 --join-token-file /etc/ruralz-control/join-token
 systemctl enable --now ruralz-control
 ```
+
+The unit has no memory limit. Give it one with a drop-in that sets `MemoryMax=`, of which `ruralz-control` takes 90% (target) for the Go runtime at start, or set `GOMEMLIMIT` in `ruralz-control.env` ([Capacity planning](03-capacity-planning.md#formulas)).
 
 `systemctl reload ruralz-control` applies a changed process configuration, as the file's change does by itself. `systemctl stop` and `systemctl restart` send SIGTERM, on which a leader hands its leadership over before its ports close; an upgrade replaces the binary and restarts one replica at a time ([Control plane upgrades](02-zero-downtime-upgrades-and-hot-reload.md#control-plane-upgrades)).
 
@@ -628,7 +630,7 @@ Starting points; [Capacity planning](03-capacity-planning.md) replaces them with
 |---|---|---|
 | Node container | 4 vCPU (target); 4 GiB (hypothesis) fits only idle TLS connections and the default buffered-bytes and state-table ceilings; the fixed ceilings' worst case, about 19 GiB plus snapshots, needs 32 GiB (hypothesis, [Bounded resources](../architecture/03-data-plane.md#bounded-resources)). Size memory by `GOMEMLIMIT` below; an L4 connection cap does not bound it (OQ-capacity-planning-5). Plugins add `limits.maxPluginMemoryBytes`, 2 GiB by default (target) | [Capacity planning](03-capacity-planning.md); [Data plane](../architecture/03-data-plane.md#bounded-resources) |
 | Planning throughput | 16,000 rps per 4-vCPU Node of HTTP/1.1 traffic with `auth.jwt` and `ratelimit`, at half saturation (target) | [Capacity planning](03-capacity-planning.md#coefficients) |
-| `GOMEMLIMIT` | At least max(M_node, M_flood), 90% of the container limit (target), which `ruralzd` sets itself where it is unset | [Capacity planning](03-capacity-planning.md#formulas) |
+| `GOMEMLIMIT` | 90% of the container limit (target), which `ruralzd` and `ruralz-control` set themselves where it is unset; for a Node at least max(M_node, M_flood) | [Capacity planning](03-capacity-planning.md#formulas) |
 | Nodes per Cluster | At least three in two or more equal zones (target), scaling out at 40% CPU with two zones, 53% with three, 60% with four (target); unequal zones at 80% × (N − N_largest_zone) / N (target) | [Autoscaling signals](../architecture/11-scalability-and-distributed-state.md#autoscaling-signals) |
 | Nodes per Cell | 1,000 at most (target) | [Cell sizing](../architecture/11-scalability-and-distributed-state.md#cell-sizing) |
 | State Store calls per Cell | 800,000 per second (hypothesis), binding at about 160 Nodes of 5,000 calls per second (hypothesis) | [Bottlenecks](../architecture/11-scalability-and-distributed-state.md#cell-and-cluster-bottlenecks) |

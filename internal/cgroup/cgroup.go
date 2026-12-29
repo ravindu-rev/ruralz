@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package cgroup reads the memory limit that the cgroups of Linux, version 1 or
-// version 2, set for the process, and gives the share of it that the Go runtime
-// keeps to (docs/operations/03-capacity-planning.md "Formulas").
+// version 2, set for the process, and has the Go runtime keep to a share of it
+// (docs/operations/03-capacity-planning.md "Formulas").
 //
 // What a process takes counts in its own cgroup and in every one above it, so the
 // lowest limit up to the root is the one that ends the process. A container sees
