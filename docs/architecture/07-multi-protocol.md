@@ -530,6 +530,7 @@ To its client such a Route is one of calls, in all three protocols and both code
 | Policies of the Gateway and the Route | They work on the call, as [Policies on calls](#policies-on-calls) says |
 | Policies of the Upstream | They work on the messages of the API: the request that the call became, and the response with the events of one that streams. A 2xx that such a Policy answers itself is read as the response of the API, and any other status ends the call by the table above, or with the `grpc-status` that the Policy sets |
 | `retryOn`, `failureWhen` and passive ejection | `response` is that of the API with its own status, and `request` that of the client. A call is a POST, so the default `retryOn` repeats one after an error of kind `connect` alone, and a Connect GET as any GET |
+| `mirrors` | Each gets the request that the first attempt sends, whatever descriptors its Upstream has ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) |
 | Metrics, access record and spans | Those of a call; the spans of the attempts are those of HTTP requests ([Span model](10-observability.md#span-model)) |
 
 | Part of the request | Rule |

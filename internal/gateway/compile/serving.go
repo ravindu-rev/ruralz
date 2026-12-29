@@ -11,7 +11,6 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
-	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/validate"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
@@ -98,9 +97,6 @@ func (b *build) servingOf(ctx context.Context, rt *v1alpha1.Route, res *hub.Reso
 	case v1alpha1.UpstreamProtocolHTTP:
 		if !calls {
 			return b.httpServing(rt, res)
-		}
-		if len(rt.Spec.Mirrors) > 0 {
-			return serving{}, unserved(res, specPath("mirrors"), "this release mirrors no calls that become requests")
 		}
 		return b.reverseServing(ctx, rt, res)
 	case v1alpha1.UpstreamProtocolWebSocket:
@@ -208,11 +204,6 @@ func (b *build) httpServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *re
 		return serving{}, r
 	}
 	return serving{forward: f}, nil
-}
-
-// unserved returns the RZ-CFG-040 of resource res at path.
-func unserved(res *hub.Resource, path diag.Path, message string) *refusal {
-	return &refusal{res: res, path: path, err: errcode.Errorf(registry.CodeUnserved, "%s", message)}
 }
 
 // grpcServing returns the serving of a match.grpc Route to grpc Upstreams: the

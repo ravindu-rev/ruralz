@@ -221,3 +221,50 @@ func TestMirroredTranscodedRequests(t *testing.T) {
 	}
 	n.wantCopies(copies)
 }
+
+// TestMirroredRequestsOfCalls: the request that the Node makes of a call goes to the
+// mirror of its Route as it goes to the API, after the Policies of the API's Upstream, in
+// every client protocol, and the client has the reply of the API. A call that becomes no
+// request goes to neither.
+func TestMirroredRequestsOfCalls(t *testing.T) {
+	var got, copied notes
+	serves := func(of *notes, status int, body string) string {
+		return api(t, func(w http.ResponseWriter, r *http.Request) {
+			of.request(t, r)
+			of.add(r.Header.Get("X-Tenant"))
+			answers(status, http.Header{"Content-Type": {mediaJSON}}, body)(w, r)
+		})
+	}
+	b := calls(t, mirrored)
+	b.docs[0] = apiDoc("api", described(b.files[shopFile])+attached("tenant"), serves(&got, http.StatusOK, `{"name":"ink"}`))
+	n, copies := newNode(t, b.with(
+		apiDoc("shadow", "", serves(&copied, http.StatusInternalServerError, `{"name":"cap"}`)),
+		policyDoc("tenant", "headers", "{request: {set: [{name: x-tenant, value: acme}]}}", ""),
+	)), 0
+	for _, tc := range []struct {
+		name, path, message string
+		code                connect.Code
+		want                []string
+	}{
+		{name: "path and query", path: storeGet, message: item("pen", 7), want: []string{"GET /v1/items/pen?count=7", "", "", "acme"}},
+		{name: "a body", path: storeAdd, message: item("pen", 7), want: []string{"POST /v1/items", mediaJSON, `{"name":"pen","count":"7"}`, "acme"}},
+		{name: "a message that no rule carries", path: storeGet, code: connect.CodeInvalidArgument},
+		{name: "a method without a rule", path: storeCount, message: item("pen", 7), code: connect.CodeUnimplemented},
+	} {
+		for _, p := range n.pairs() {
+			r := p.w.client(p.p).call(within(t), tc.path, unaryKind, nil, tc.message)
+			if tc.want == nil {
+				if r.code != tc.code {
+					t.Errorf("the call with %s in %s ended with %v, want %v", tc.name, p, r, tc.code)
+				}
+			} else if copies++; r.err != nil || !slices.Equal(r.msgs, []string{item("ink", 0)}) {
+				t.Errorf("the call with %s in %s ended with %v, want the reply of the API", tc.name, p, r)
+			}
+			n.settled()
+			if g, c := got.take(), copied.take(); !slices.Equal(g, tc.want) || !slices.Equal(c, tc.want) {
+				t.Errorf("of the call with %s in %s the API got %q and the mirror %q, want %q of both", tc.name, p, g, c, tc.want)
+			}
+		}
+	}
+	n.wantCopies(copies)
+}

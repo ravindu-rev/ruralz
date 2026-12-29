@@ -175,6 +175,8 @@ func (g *callNode) restBundle(file string, set []byte, loop string) []byte {
 		upstream("api-"+u.String(), "http", once+strings.TrimPrefix(u.spec()+"\n", "\n"), g.origin.addr(u))
 		calls(overUp(u), "api-"+u.String(), callTimeout)
 	}
+	calls(sMirrored, "api-"+upH1.String(), callTimeout)
+	fmt.Fprintf(&b, "  mirrors: [{upstream: api-%s}]\n", upH2)
 	calls(sSlow, "api-"+upH1.String(), briefCall)
 	upstream("api-loop", "http", once, loop)
 	calls(sLoop, "api-loop", callTimeout)
@@ -225,6 +227,7 @@ func TestTranscoding(t *testing.T) {
 		{reverseDoc, "the status of an API", caseAPIStatuses},
 		{reverseDoc, "a google.api.HttpBody", caseAPIFiles},
 		{reverseDoc, "calls without a request, and responses that are no reply", caseAPIRefusals},
+		{routesDoc + "#mirroring", "mirrors of calls that become requests", caseMirroredCallsOfAPI},
 		{reverseDoc, "the end of one side reaches the other", caseAPIAborts},
 		{reverseDoc, "a call that becomes a request that becomes a call", caseBothDirections},
 	} {

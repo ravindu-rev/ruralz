@@ -73,33 +73,21 @@ func grpcRoute(name, extra string, ups ...string) string {
 	return doc("Route", name, "  match:\n    grpc: {service: shop.v1.Cart}\n  upstreams: ["+strings.Join(ups, ", ")+"]\n"+extra)
 }
 
-// TestGRPCUnserved: the mirrors of a Route whose calls become requests are refused with
-// RZ-CFG-040 at the field that asks for them.
-func TestGRPCUnserved(t *testing.T) {
-	h := newGRPCHarness(t)
-	set := cartSet(t)
-	got := h.rejects(runPinning(t, h.tc.pipe, map[string]string{"cart.pb": set},
-		gateway(""), upstreamDoc("web", "127.0.0.1:9000", ""), describedUpstream("items", "http", set),
-		grpcRoute("r", "  mirrors:\n    - upstream: web\n", "{name: items}")))
-	const want = "RZ-CFG-040 Route/r spec.mirrors: this release mirrors no calls that become requests"
-	if len(got) != 1 || !strings.HasSuffix(got[0], want) {
-		t.Errorf("findings\n%s\nwant one that ends in\n%s", strings.Join(got, "\n"), want)
-	}
-}
-
-// TestMirrorsOfCalls: a Route whose requests are calls, or become calls, has the mirrors
-// that it names, and the Upstream of a mirror needs no descriptors.
+// TestMirrorsOfCalls: a Route whose requests are calls, become calls or are made of
+// calls has the mirrors that it names, and the Upstream of a mirror needs no
+// descriptors.
 func TestMirrorsOfCalls(t *testing.T) {
 	h := newGRPCHarness(t)
 	set := cartSet(t)
 	const mirrors = "  mirrors:\n    - {upstream: copy, percent: 30, maxInFlight: 5}\n"
-	for _, tc := range []struct{ name, route string }{
-		{"calls", grpcRoute("r", mirrors, "{name: cart}")},
-		{"requests that become calls", routeDoc("r", "/v1", "cart", mirrors)},
+	for _, tc := range []struct{ name, protocol, mirror, route string }{
+		{"calls", "grpc", grpcUpstream("copy"), grpcRoute("r", mirrors, "{name: cart}")},
+		{"requests that become calls", "grpc", grpcUpstream("copy"), routeDoc("r", "/v1", "cart", mirrors)},
+		{"calls that become requests", "http", upstreamDoc("copy", "127.0.0.1:9000", ""), grpcRoute("r", mirrors, "{name: cart}")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := h.mustCompile(runPinning(t, h.tc.pipe, map[string]string{"cart.pb": set},
-				gateway(""), grpcUpstream("copy"), describedUpstream("cart", "grpc", set), tc.route), nil)
+				gateway(""), tc.mirror, describedUpstream("cart", tc.protocol, set), tc.route), nil)
 			if got, want := mirrorsOfRoute(routeOf(t, c.Snapshot, "r")), []string{"copy 30 5"}; !slices.Equal(got, want) {
 				t.Errorf("mirrors = %q, want %q", got, want)
 			}
