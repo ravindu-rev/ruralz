@@ -71,10 +71,10 @@ func (s *shelf) add(b *inbox, n int) {
 	s.data[takes(n)] = weak.Make(&b.last.data[0])
 }
 
-// TestInboxBounds checks what a client that takes nothing costs: the messages that
-// limits.maxChunkBytes has room for with what each takes beside its payload, one
-// message at least however long it is, and an end at once for the session with the one
-// that is too many.
+// TestInboxBounds checks what a client that takes nothing costs: the message on its way
+// out, which counts for nothing, and behind it those that limits.maxChunkBytes has room
+// for with what each takes beside its payload, one at least however long it is. The one
+// that is too many ends the session at once.
 func TestInboxBounds(t *testing.T) {
 	const most = 1000
 	limit, budget := Both(CodeTryAgain, stream.CodeTooLarge), Both(CodeTryAgain, codeSlow)
@@ -98,18 +98,21 @@ func TestInboxBounds(t *testing.T) {
 		{name: "two that fit", before: []int{most/2 - messageCost}, next: most/2 - messageCost},
 		{name: "two that do not", before: []int{most/2 - messageCost}, next: most/2 - messageCost + 1, now: limit, end: limit},
 		{name: "a short one behind one at the cap", before: []int{most}, next: 1, now: limit, end: limit},
-		{name: "one behind another on its way out", before: []int{most}, busy: true, next: 1, now: limit, end: limit},
+		{name: "one at the cap behind another on its way out", before: []int{most}, busy: true, next: most},
+		{name: "two that fit behind one on its way out", before: []int{most, most/2 - messageCost}, busy: true, next: most/2 - messageCost},
+		{name: "two that do not", before: []int{most, most/2 - messageCost}, busy: true, next: most/2 - messageCost + 1, now: limit, end: limit},
+		{name: "a short one behind one at the cap that waits itself", before: []int{10, most}, busy: true, next: 1, now: limit, end: limit},
 		{name: "one that the budget has no bytes for", before: []int{10}, next: 10, full: true, now: budget, end: budget},
 		{name: "one whose envelope the budget had no bytes for", before: []int{10}, lost: lossBudget, now: budget, end: budget},
 	} {
 		b, s := newShelf(t, most)
 		held := 0
-		for _, n := range tt.before {
+		for i, n := range tt.before {
 			s.add(b, n)
 			held += takes(n)
-		}
-		if tt.busy {
-			b.front()
+			if i == 0 && tt.busy {
+				b.front()
+			}
 		}
 		s.full = tt.full
 		now, err := b.put(textOf(strings.Repeat("b", tt.next)), tt.lost)
