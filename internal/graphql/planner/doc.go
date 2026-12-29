@@ -14,8 +14,8 @@
 // memory of the text. A Graph depends on nothing else, so one serves the
 // checks of a Bundle and every Route that pins the text. Those checks know it
 // as a graphql.Federation: Graph.Mapping compares its subgraphs with those that
-// a Route maps, and Graph.Check says whether an operation of the Bundle can
-// run.
+// a Route maps, Graph.Check says whether an operation of the Bundle can run, and
+// Graph.Types has the types of what one answers.
 //
 // The engine reads nothing that a client or an operator wrote. The schemas
 // and the operations it gets are those that package supergraph writes, so how

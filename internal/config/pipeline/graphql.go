@@ -344,7 +344,8 @@ func (g *graphQLStage) limitsOf(rt *graphQLRoute) []limitSet {
 // fixed checks the graphql.operation of the Route rt: its document, which is
 // one query or mutation that runs on the Route; its variables, each of which the
 // document declares, with one for each that it needs; and its target, which
-// names something that the document selects.
+// names something that the document selects and, by the types of a supergraph at hand,
+// that a value there can have.
 func (g *graphQLStage) fixed(ctx context.Context, rt *graphQLRoute) (diag.List, error) {
 	at := diag.Path{diag.Field("spec"), diag.Field("graphql"), diag.Field("operation")}
 	document, variables := at.Append(diag.Field("document")), at.Append(diag.Field("variables"))
@@ -372,13 +373,13 @@ func (g *graphQLStage) fixed(ctx context.Context, rt *graphQLRoute) (diag.List, 
 	// Stage H reports a target that is no dot path, and without one the answer is
 	// all of the data.
 	if target, err := jsonval.ParseDotPath(rt.operation.Target); err == nil {
-		if i, keys := f.Unselected(target); i >= 0 {
-			segment := target[i].Name
-			if target[i].Star {
-				segment = "*"
-			}
-			report(at.Append(diag.Field("target")), "target "+quoted(rt.operation.Target)+" names nothing that the document selects",
-				"in the place of "+quoted(segment)+" it selects "+listed(keys))
+		var types graphql.Types
+		if rt.graph != nil {
+			types = rt.graph.Types()
+		}
+		if no := f.Miss(target, types); no != nil {
+			fault, hint := targetFault(rt.operation.Target, target[no.At], no)
+			report(at.Append(diag.Field("target")), "target "+quoted(rt.operation.Target)+" "+fault, hint)
 		}
 	}
 	policy, err := g.run(ctx, rt, g.limitsOf(rt), f.Operation())
@@ -387,6 +388,29 @@ func (g *graphQLStage) fixed(ctx context.Context, rt *graphQLRoute) (diag.List, 
 	}
 	no, err := g.document(rt, document, policy, err)
 	return append(ds, no...), err
+}
+
+// targetFault returns what is wrong with target, whose segment seg names nothing by no,
+// and the hint about it.
+func targetFault(target string, seg jsonval.DotSegment, no *graphql.Miss) (fault, hint string) {
+	segment := quoted(seg.Name)
+	if seg.Star {
+		segment = `"*"`
+	}
+	if no.In == nil {
+		return "names nothing that the document selects", "in the place of " + segment + " it selects " + listed(no.Keys)
+	}
+	// The segments before it name something, so none of them has a dot of its own.
+	above := strings.Join(strings.Split(target, ".")[:no.At], ".")
+	value := quoted(above) + " has the type " + quoted(no.In.String())
+	switch {
+	case no.In.Elem != nil:
+		return "names a field of a list", value + `: write a number or "*" before ` + segment + " for its elements"
+	case no.Keys != nil:
+		return "names an element of an object", value + ": in the place of " + segment + " the document selects " + listed(no.Keys)
+	default:
+		return "names a part of a plain value", value
+	}
 }
 
 // declared lists the variables that the operation o declares, for a hint.

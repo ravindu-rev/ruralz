@@ -87,6 +87,9 @@ func (g *Graph) Check(ctx context.Context, o *graphql.Operation, l graphql.Limit
 	return nil
 }
 
+// Types returns the types that the clients of the supergraph see.
+func (g *Graph) Types() graphql.Types { return g.engine.of }
+
 // outcome plans prepared. Its error is that of ctx.
 func (e *engine) outcome(ctx context.Context, prepared *supergraph.Prepared) (*outcome, error) {
 	made, err := e.plan(ctx, prepared, &meter{over: ctx.Done()})

@@ -4,6 +4,7 @@
 package graphql
 
 import (
+	"cmp"
 	"errors"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
@@ -82,67 +83,166 @@ func (f *Fixed) Required() []string {
 	return names
 }
 
-// Unselected returns the place in target of the first segment that names nothing
-// of what the document selects, with the response keys that stand there, or -1.
-// A segment is a response key, or "*" or a number for the elements of a list, as
-// in ReadResult. What the document leaves open passes: an element of any field,
-// which may be a list, and everything in a field without selections, which may be
-// a scalar that holds an object.
-func (f *Fixed) Unselected(target jsonval.DotPath) (at int, keys []string) {
-	sets := [][]syntax.Selection{f.operation.Definition.Selections}
-	for i, seg := range target {
-		if _, number := seg.Index(); i > 0 && (seg.Star || number) {
-			continue
-		}
-		var under [][]syntax.Selection
-		leaf := false
-		f.fields(sets, func(s *syntax.Selection) {
-			if !seg.Star && s.ResponseKey() == seg.Name {
-				under, leaf = append(under, s.Selections), leaf || len(s.Selections) == 0
-			}
-		})
-		switch {
-		case leaf:
-			return -1, nil
-		case len(under) == 0:
-			return i, f.keys(sets)
-		default:
-			sets = under
-		}
-	}
-	return -1, nil
+// Miss is the first segment of a target that names nothing in any result of a
+// fixed operation.
+type Miss struct {
+	// At is the place of the segment in the target.
+	At int
+	// In is the type of the value above the segment, where the two do not fit: a name
+	// in a list, "*" or a number in an object, and either in a value that has nothing
+	// in it. It is nil for a segment that the document alone shows to be wrong, since
+	// it selects no such field there.
+	In *syntax.Type
+	// Keys are the response keys that the document selects in that value, none in a
+	// list and in a value that has nothing in it.
+	Keys []string
 }
 
-// fields calls visit for each field of the selection sets, those of their
-// fragments included. A fragment that they spread in several places counts once.
-func (f *Fixed) fields(sets [][]syntax.Selection, visit func(s *syntax.Selection)) {
+// Miss returns the first segment of target that names nothing in any result of the
+// operation, or nil without one. A segment is the response key of a field that the
+// document selects, or "*" or a number for the elements of a list, as in ReadResult.
+//
+// types says which fields are lists, and which have nothing in them. With nil, and
+// where the document does not fit the types, everything passes that the document leaves
+// open: an element of any field, which may be a list, and all that stands in a field
+// without selections, which may be a scalar that holds an object.
+func (f *Fixed) Miss(target jsonval.DotPath, types Types) *Miss {
+	root := selected{fields: f.operation.Definition.Selections}
+	if types != nil {
+		root.on = types.RootType(f.operation.Type())
+	}
+	at := part{sets: []selected{root}}
+	for i, seg := range target {
+		_, number := seg.Index()
+		element := seg.Star || number
+		switch {
+		case at.typ != nil && at.typ.Elem != nil:
+			if !element {
+				return &Miss{At: i, In: at.typ}
+			}
+			at.typ = at.typ.Elem
+		case element && at.typ == nil && i > 0:
+			// It is not known whether this is a list.
+		case at.plain:
+			return &Miss{At: i, In: at.typ}
+		case at.sets == nil:
+			return nil
+		case element:
+			return &Miss{At: i, In: at.typ, Keys: f.keys(at.sets)}
+		default:
+			next, ok := f.under(at.sets, seg.Name, types)
+			if !ok {
+				return &Miss{At: i, Keys: f.keys(at.sets)}
+			}
+			at = next
+		}
+	}
+	return nil
+}
+
+// part is what the first segments of a target name: a value of the result.
+type part struct {
+	// typ is the type of the value, nil where it is not known.
+	typ *syntax.Type
+	// plain is set where typ, without its lists, has nothing in its values.
+	plain bool
+	// sets are what the document selects in the value or, in a list, in what it holds,
+	// and nil for a field without selections.
+	sets []selected
+}
+
+// selected is a selection set on the type called on, which is empty where the type
+// is not known.
+type selected struct {
+	on     string
+	fields []syntax.Selection
+}
+
+// under returns the value at the response key key of an object that sets select in, and
+// false where no field of them has this key. In a valid document all fields with one key
+// are alike: they have as many lists, of objects or of the same scalar or enum. So the
+// type of the first one stands for all, and fields that are not alike have none.
+func (f *Fixed) under(sets []selected, key string, types Types) (p part, found bool) {
+	leaf := false
+	f.fields(sets, func(on string, s *syntax.Selection) {
+		if s.ResponseKey() != key {
+			return
+		}
+		t, plain := fieldType(types, on, s)
+		if !found {
+			p.typ, p.plain = t, plain
+		} else if p.plain != plain || !sameLists(p.typ, t) {
+			p.typ, p.plain = nil, false
+		}
+		in := selected{fields: s.Selections}
+		if t != nil {
+			in.on = t.Named()
+		}
+		p.sets = append(p.sets, in)
+		found, leaf = true, leaf || len(s.Selections) == 0
+	})
+	if leaf {
+		p.sets = nil
+	}
+	return p, found
+}
+
+// fieldType returns the type of s, a field on the type called on, and whether that has
+// nothing in its values, or nil where types does not know the field or the document
+// selects something in such a value.
+func fieldType(types Types, on string, s *syntax.Selection) (t *syntax.Type, plain bool) {
+	if types == nil {
+		return nil, false
+	}
+	if t = types.FieldType(on, s.Name); t == nil {
+		return nil, false
+	}
+	if plain = types.PlainType(t.Named()); plain && len(s.Selections) > 0 {
+		return nil, false
+	}
+	return t, plain
+}
+
+// sameLists reports whether a and b have as many lists, or are both nil.
+func sameLists(a, b *syntax.Type) bool {
+	for a != nil && b != nil {
+		a, b = a.Elem, b.Elem
+	}
+	return a == b
+}
+
+// fields calls visit for each field of the selection sets with the name of the type
+// that it is a field of, those of their fragments included. A fragment that they
+// spread in several places counts once.
+func (f *Fixed) fields(sets []selected, visit func(on string, s *syntax.Selection)) {
 	seen := map[string]bool{}
-	var walk func(ss []syntax.Selection)
-	walk = func(ss []syntax.Selection) {
+	var walk func(on string, ss []syntax.Selection)
+	walk = func(on string, ss []syntax.Selection) {
 		for i := range ss {
 			s := &ss[i]
 			switch {
 			case s.Kind == syntax.Field:
-				visit(s)
+				visit(on, s)
 			case s.Kind != syntax.Spread:
-				walk(s.Selections)
+				walk(cmp.Or(s.Name, on), s.Selections)
 			case !seen[s.Name]:
 				seen[s.Name] = true
-				walk(f.operation.Fragment(s.Name).Selections)
+				fragment := f.operation.Fragment(s.Name)
+				walk(fragment.On, fragment.Selections)
 			default:
 			}
 		}
 	}
-	for _, ss := range sets {
-		walk(ss)
+	for _, set := range sets {
+		walk(set.on, set.fields)
 	}
 }
 
 // keys returns the response keys of the fields of the selection sets, each once.
-func (f *Fixed) keys(sets [][]syntax.Selection) []string {
+func (f *Fixed) keys(sets []selected) []string {
 	var keys []string
 	seen := map[string]bool{}
-	f.fields(sets, func(s *syntax.Selection) {
+	f.fields(sets, func(_ string, s *syntax.Selection) {
 		if key := s.ResponseKey(); !seen[key] {
 			seen[key] = true
 			keys = append(keys, key)

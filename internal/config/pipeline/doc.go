@@ -173,8 +173,8 @@
 //   - The document of a graphql.operation is one query or mutation that runs
 //     on its Route; its variables have an entry for each that the document
 //     needs, and none for another name; its target names something that the
-//     document selects. A finding about a place in the document sits by the
-//     rule of stage J.
+//     document selects and, by the types of the supergraph, that a value there can
+//     have. A finding about a place in the document sits by the rule of stage J.
 //   - Each trusted document of a Policy whose map is at hand runs on one of
 //     the Routes that have the Policy and take the documents of clients, and
 //     passes the limits of them all. A Policy without such a Route is held to

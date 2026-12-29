@@ -6,6 +6,7 @@ package graphql
 import (
 	"errors"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -106,11 +107,35 @@ func TestFixedVariables(t *testing.T) {
 	}
 }
 
-// TestUnselected checks which targets name something that a document selects: by the
-// alias of a field or its name without one, in fragments too, with a number or "*" for
-// the elements of what may be a list, and anything below a field without selections.
-// Of any other target it gives the segment that names nothing, and what is there.
-func TestUnselected(t *testing.T) {
+// missOf returns the Miss of target in f as a text: the place of the segment, the type
+// that it does not fit, and the response keys there. It is empty for a target that names
+// something.
+func missOf(t *testing.T, f *Fixed, target string, types Types) string {
+	t.Helper()
+	path, err := jsonval.ParseDotPath(target)
+	if err != nil {
+		t.Fatalf("ParseDotPath(%s): %v", target, err)
+	}
+	no := f.Miss(path, types)
+	if no == nil {
+		return ""
+	}
+	text := strconv.Itoa(no.At)
+	if no.In != nil {
+		text += " in " + no.In.String()
+	}
+	if len(no.Keys) > 0 {
+		text += ": " + strings.Join(no.Keys, " ")
+	}
+	return text
+}
+
+// TestMiss checks which targets name something that a document selects, where no types
+// are known: by the alias of a field or its name without one, in fragments too, with a
+// number or "*" for the elements of what may be a list, and anything below a field
+// without selections. Of any other target it gives the segment that names nothing, and
+// what is there.
+func TestMiss(t *testing.T) {
 	t.Parallel()
 	f := fixedOf(t, `query Q {
 		product { id title: name reviews { body author { id } } }
@@ -119,68 +144,306 @@ func TestUnselected(t *testing.T) {
 	}
 	fragment More on Query { product { price } stock }
 	fragment Shown on Item { label { text } }`)
-	const root, product, found = "product found stock", "id title reviews price", "__typename isbn label minutes"
-	for _, tt := range []struct {
-		target string
-		at     int // -1 for a target that names something
-		keys   string
-	}{
-		{"product", -1, ""},
-		{"product.id", -1, ""},
-		{"product.title", -1, ""},
-		{"product.price", -1, ""},
-		{"product.reviews.body", -1, ""},
-		{"product.reviews.0.body", -1, ""},
-		{"product.reviews.*.author.id", -1, ""},
-		{"product.0.reviews.*.*.body", -1, ""},
-		{"product.*", -1, ""},
-		{"found.isbn", -1, ""},
-		{"found.*.minutes", -1, ""},
-		{"found.7.label.text", -1, ""},
-		{"found.__typename", -1, ""},
-		{"stock", -1, ""},
-		{`stock.of\.it.2.*.\*`, -1, ""},
-		{"id", 0, root},
-		{"search", 0, root},
-		{"data.product", 0, root},
-		{"*", 0, root},
-		{"*.product", 0, root},
-		{"0.product", 0, root},
-		{"product.name", 1, product},
-		{"product.0.name", 2, product},
-		{"product.Title", 1, product},
-		{"product.99999999999999999999", 1, product},
-		{`product.\*`, 1, product},
-		{"product.reviews.*.title", 3, "body author"},
-		{"product.reviews.*.author.name", 4, "id"},
-		{"found.body", 1, found},
-		{`found.label\.text`, 1, found},
+	const root, product, found = ": product found stock", ": id title reviews price", ": __typename isbn label minutes"
+	for _, tt := range []struct{ target, want string }{
+		{"product", ""},
+		{"product.id", ""},
+		{"product.title", ""},
+		{"product.price", ""},
+		{"product.reviews.body", ""},
+		{"product.reviews.0.body", ""},
+		{"product.reviews.*.author.id", ""},
+		{"product.0.reviews.*.*.body", ""},
+		{"product.*", ""},
+		{"found.isbn", ""},
+		{"found.*.minutes", ""},
+		{"found.7.label.text", ""},
+		{"found.__typename", ""},
+		{"stock", ""},
+		{`stock.of\.it.2.*.\*`, ""},
+		{"id", "0" + root},
+		{"search", "0" + root},
+		{"data.product", "0" + root},
+		{"*", "0" + root},
+		{"*.product", "0" + root},
+		{"0.product", "0" + root},
+		{"product.name", "1" + product},
+		{"product.0.name", "2" + product},
+		{"product.Title", "1" + product},
+		{"product.99999999999999999999", "1" + product},
+		{`product.\*`, "1" + product},
+		{"product.reviews.*.title", "3: body author"},
+		{"product.reviews.*.author.name", "4: id"},
+		{"found.body", "1" + found},
+		{`found.label\.text`, "1" + found},
 	} {
-		target, err := jsonval.ParseDotPath(tt.target)
-		if err != nil {
-			t.Fatalf("ParseDotPath(%s): %v", tt.target, err)
-		}
-		if at, keys := f.Unselected(target); at != tt.at || strings.Join(keys, " ") != tt.keys {
-			t.Errorf("Unselected(%s) = %d, %q, want %d, %q", tt.target, at, keys, tt.at, tt.keys)
+		if got := missOf(t, f, tt.target, nil); got != tt.want {
+			t.Errorf("Miss(%s) = %q, want %q", tt.target, got, tt.want)
 		}
 	}
-	if at, keys := f.Unselected(nil); at != -1 || keys != nil {
-		t.Errorf("without a target Unselected() = %d, %q, want -1", at, keys)
+	if no := f.Miss(nil, nil); no != nil {
+		t.Errorf("without a target Miss() = %+v, want nil", no)
 	}
 }
 
-// TestUnselectedInExplosiveDocument checks a target in a document whose fragments double
-// 600 times: every level is walked once.
-func TestUnselectedInExplosiveDocument(t *testing.T) {
+// schemaTypes are the types of a schema document, as those of a supergraph.
+type schemaTypes map[string]*syntax.Definition
+
+// typesOf returns the types of the schema sdl.
+func typesOf(t *testing.T, sdl string) schemaTypes {
+	t.Helper()
+	s, err := syntax.ParseSchema(sdl)
+	if err != nil {
+		t.Fatalf("ParseSchema: %v", err)
+	}
+	types := schemaTypes{}
+	for i := range s.Definitions {
+		types[s.Definitions[i].Name] = &s.Definitions[i]
+	}
+	return types
+}
+
+// RootType returns the type of that name, as Query for a query.
+func (s schemaTypes) RootType(t syntax.OperationType) string {
+	for name := range s {
+		if strings.EqualFold(name, string(t)) {
+			return name
+		}
+	}
+	return ""
+}
+
+// FieldType reads the definition of on.
+func (s schemaTypes) FieldType(on, name string) *syntax.Type {
+	d := s[on]
+	if d == nil {
+		return nil
+	}
+	if name == "__typename" {
+		return &syntax.Type{Name: "String", NonNull: true}
+	}
+	for i := range d.Fields {
+		if d.Fields[i].Name == name {
+			return d.Fields[i].Type
+		}
+	}
+	return nil
+}
+
+// PlainType takes a scalar without a definition for one of GraphQL itself.
+func (s schemaTypes) PlainType(name string) bool {
+	return s[name] == nil || s[name].Kind == syntax.EnumDefinition
+}
+
+// missSchema is what the operations of TestMissByTypes run on.
+const missSchema = `
+type Query {
+  me: User users: [User!]! matrix: [[Cell!]!]! grid: [[Int]] search: [Found!]
+  node: Node nodes: [Node] meta: JSON metas: [JSON!]
+}
+type Mutation { rename(to: String): User renameAll(to: String): [User!] }
+interface Node { id: ID! tags: [String] owner: User }
+type User implements Node { id: ID! tags: [String] owner: User name: String! friends: [User] role: Role roles: [Role!]! }
+type Film implements Node { id: ID! tags: [String] owner: User minutes: Int cast: [User] }
+union Found = User | Film
+type Cell { value: Float at: [Int!] }
+enum Role { ADMIN GUEST }
+scalar JSON
+`
+
+// TestMissByTypes checks which targets name something once the types of the fields are
+// known. A list has elements alone, and one of lists has lists; an object has fields
+// alone, whether its type is an object type, an interface or a union, and wherever a
+// fragment selects them; a scalar of GraphQL itself and an enum have nothing in them,
+// and another scalar may have anything.
+func TestMissByTypes(t *testing.T) {
+	t.Parallel()
+	query := fixedOf(t, `query Q {
+		me { id name role roles friends { name } }
+		people: users { ...Person owner { name } }
+		matrix { value at }
+		grid
+		search { __typename ... on User { name friends { name } } ... on Film { minutes cast { name } } ...Tagged }
+		node { id tags ... @include(if: true) { owner { id } } ... on Film { cast { id } } }
+		nodes { owner { friends { id } } }
+		meta
+		metas
+	}
+	fragment Person on User { label: name marks: tags owner { ...Owner } }
+	fragment Owner on Node { id tags }
+	fragment Tagged on Node { tags }`)
+	mutation := fixedOf(t, `mutation($to: String) { rename(to: $to) { name } all: renameAll(to: $to) { name } }`)
+	for _, tt := range []struct {
+		name string
+		f    *Fixed
+		// targets has what is wrong with each target.
+		targets map[string]string
+	}{
+		{"an object", query, map[string]string{
+			"me": "", "me.id": "", "me.name": "",
+			"me.0":      "1 in User: id name role roles friends",
+			"me.*":      "1 in User: id name role roles friends",
+			"me.*.name": "1 in User: id name role roles friends",
+			"me.title":  "1: id name role roles friends",
+		}},
+		{"a list", query, map[string]string{
+			"me.friends": "", "me.friends.0": "", "me.friends.*": "", "me.friends.0.name": "", "me.friends.*.name": "",
+			"me.friends.name":                 "2 in [User]",
+			"me.friends.99999999999999999999": "2 in [User]",
+			`me.friends.\*`:                   "2 in [User]",
+			"me.friends.title":                "2 in [User]",
+			"me.friends.0.0":                  "3 in User: name",
+			"me.friends.*.*":                  "3 in User: name",
+			"me.friends.*.title":              "3: name",
+		}},
+		{"a list of lists", query, map[string]string{
+			"matrix": "", "matrix.0": "", "matrix.0.1": "", "matrix.*.*.value": "", "matrix.0.*.at.1": "", "grid.0.1": "", "grid.*.*": "",
+			"matrix.value":          "1 in [[Cell!]!]!",
+			"matrix.0.value":        "2 in [Cell!]!",
+			"matrix.*.value":        "2 in [Cell!]!",
+			"matrix.0.1.2":          "3 in Cell!: value at",
+			"matrix.*.*.*":          "3 in Cell!: value at",
+			"matrix.0.1.at.2.value": "5 in Int!",
+			"grid.0.value":          "2 in [Int]",
+			"grid.0.1.2":            "3 in Int",
+		}},
+		{"a plain value", query, map[string]string{
+			"me.roles.0": "", "me.role": "",
+			"me.name.first":       "2 in String!",
+			"me.name.0":           "2 in String!",
+			"me.name.*":           "2 in String!",
+			"me.id.of.it":         "2 in ID!",
+			"me.role.ADMIN":       "2 in Role",
+			"me.roles.ADMIN":      "2 in [Role!]!",
+			"me.roles.0.ADMIN":    "3 in Role!",
+			"me.friends.*.name.0": "4 in String!",
+		}},
+		{"an alias, and a fragment", query, map[string]string{
+			"people.*.label": "", "people.*.marks.0": "", "people.0.owner.name": "", "people.0.owner.id": "", "people.0.owner.tags.*": "",
+			"people.label":          "1 in [User!]!",
+			"people.*.label.first":  "3 in String!",
+			"people.*.marks.first":  "3 in [String]",
+			"people.*.tags":         "2: label marks owner",
+			"people.0.owner.0.id":   "3 in User: id tags name",
+			"people.0.owner.id.0":   "4 in ID!",
+			"people.0.owner.tags.a": "4 in [String]",
+			"users.0":               "0: me people matrix grid search node nodes meta metas",
+		}},
+		{"a union", query, map[string]string{
+			"search.*.name": "", "search.*.minutes": "", "search.*.cast.*.name": "", "search.0.friends.1.name": "", "search.0.tags.0": "", "search.0.__typename": "",
+			"search.name":           "1 in [Found!]",
+			"search.0.1":            "2 in Found!: __typename name friends minutes cast tags",
+			"search.*.cast.name":    "3 in [User]",
+			"search.*.minutes.0":    "3 in Int",
+			"search.*.tags.first":   "3 in [String]",
+			"search.*.__typename.0": "3 in String!",
+			"search.*.id":           "2: __typename name friends minutes cast tags",
+		}},
+		{"an interface", query, map[string]string{
+			"node.id": "", "node.tags.0": "", "node.cast.*.id": "", "node.owner.id": "", "nodes.*.owner.friends.*.id": "",
+			"node.0":                   "1 in Node: id tags owner cast",
+			"node.id.0":                "2 in ID!",
+			"node.tags.first":          "2 in [String]",
+			"node.owner.0":             "2 in User: id",
+			"node.cast.id":             "2 in [User]",
+			"nodes.owner":              "1 in [Node]",
+			"nodes.*.owner.friends.id": "4 in [User]",
+		}},
+		{"a scalar of the schema", query, map[string]string{
+			"meta": "", "meta.any": "", "meta.0": "", "meta.*.any.0.thing": "", "metas.0": "", "metas.*.any": "", "metas.0.1.any": "",
+			"metas.any": "1 in [JSON!]",
+		}},
+		{"a mutation", mutation, map[string]string{
+			"rename.name": "", "all.*.name": "",
+			"rename.0":           "1 in User: name",
+			"all.name":           "1 in [User!]",
+			"rename.name.length": "2 in String!",
+		}},
+		{"the data itself", query, map[string]string{
+			"0":    "0: me people matrix grid search node nodes meta metas",
+			"*.me": "0: me people matrix grid search node nodes meta metas",
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			types := typesOf(t, missSchema)
+			for target, want := range tt.targets {
+				if got := missOf(t, tt.f, target, types); got != want {
+					t.Errorf("Miss(%s) = %q, want %q", target, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestMissWithoutAFit checks targets in documents that do not fit the types, which have
+// a finding of their own: where they do not, only what the document itself says counts.
+func TestMissWithoutAFit(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, document string
+		targets        map[string]string
+	}{
+		{"a field that its type does not have", "{ me { nick { a } name } }", map[string]string{
+			"me.nick.a": "", "me.nick.0.a": "", "me.nick.a.0.b": "",
+			"me.nick.b":   "2: a",
+			"me.name.a":   "2 in String!",
+			"me.nick.*.b": "3: a",
+		}},
+		{"fields of a plain value", "{ me { name { a } } }", map[string]string{
+			"me.name.a": "", "me.name.0.a": "",
+			"me.name.b": "2: a",
+		}},
+		{"an object without its fields", "{ me users }", map[string]string{
+			"me.name": "", "me.0": "", "users.0.name": "",
+			"users.name": "1 in [User!]!",
+		}},
+		{"a fragment on a type that there is not", "{ me { ... on Person { names { a } } } }", map[string]string{
+			"me.names.a": "", "me.names.0.a": "",
+			"me.0": "1 in User: names",
+		}},
+		{"a response key of an object and of a list", "{ x: me { name } x: users { name } }", map[string]string{
+			"x.name": "", "x.0.name": "",
+			"x.*.id":   "2: name",
+			"x.name.0": "2 in String!",
+		}},
+		{"a response key of a list, of an object and of a list", "{ x: users { name } x: me { name } x: users { id } }", map[string]string{
+			"x.name": "", "x.0.id": "",
+		}},
+		{"a response key of plain values and of others", "{ node { ... on User { x: name } ... on Film { x: owner { id } } } node { y: id y: meta } }", map[string]string{
+			"node.x.id": "", "node.x.0": "", "node.y.any": "",
+		}},
+		{"an operation that the schema does not have", "mutation { me { name } }", map[string]string{
+			"me.0.name": "", "me.name.first": "",
+			"me.id": "1: name",
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			types := typesOf(t, missSchema)
+			if strings.HasPrefix(tt.document, "mutation") {
+				delete(types, "Mutation")
+			}
+			f := fixedOf(t, tt.document)
+			for target, want := range tt.targets {
+				if got := missOf(t, f, target, types); got != want {
+					t.Errorf("Miss(%s) = %q, want %q", target, got, want)
+				}
+			}
+		})
+	}
+}
+
+// TestMissInExplosiveDocument checks a target in a document whose fragments double 600
+// times: every level is walked once, with types and without.
+func TestMissInExplosiveDocument(t *testing.T) {
 	t.Parallel()
 	f := fixedOf(t, strings.ReplaceAll(explosive(600), "y:a", "x:a"))
-	for last, want := range map[string]int{"a": -1, "b": 599} {
-		target, err := jsonval.ParseDotPath(strings.Repeat("x.", 599) + last)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if at, keys := f.Unselected(target); at != want || want >= 0 && strings.Join(keys, " ") != "a" {
-			t.Errorf("Unselected of 599 levels and %s = %d, %q, want %d", last, at, keys, want)
+	for _, types := range []Types{nil, typesOf(t, "type Query { a: T } type T { a: T }")} {
+		for last, want := range map[string]string{"a": "", "b": "599: a"} {
+			if got := missOf(t, f, strings.Repeat("x.", 599)+last, types); got != want {
+				t.Errorf("Miss of 599 levels and %s = %q, want %q", last, got, want)
+			}
 		}
 	}
 }

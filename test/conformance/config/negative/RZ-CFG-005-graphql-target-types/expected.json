@@ -1,0 +1,59 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 40,
+    "column": 15,
+    "resource": {
+      "kind": "Route",
+      "name": "product-initial"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "operation",
+      "target"
+    ],
+    "message": "target \"product.name.0\" names a part of a plain value",
+    "hint": "\"product.name\" has the type \"String!\""
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 59,
+    "column": 15,
+    "resource": {
+      "kind": "Route",
+      "name": "product-name"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "operation",
+      "target"
+    ],
+    "message": "target \"product.0.name\" names an element of an object",
+    "hint": "\"product\" has the type \"Product\": in the place of \"0\" the document selects \"name\""
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 78,
+    "column": 15,
+    "resource": {
+      "kind": "Route",
+      "name": "product-scores"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "operation",
+      "target"
+    ],
+    "message": "target \"product.reviews.score\" names a field of a list",
+    "hint": "\"product.reviews\" has the type \"[Review!]!\": write a number or \"*\" before \"score\" for its elements"
+  }
+]

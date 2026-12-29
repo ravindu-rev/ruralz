@@ -344,6 +344,7 @@ func outOfNamespace() map[string]unreachable {
 		"RZ-CFG-004-custom-tag":                   noText,
 		"RZ-CFG-004-tag-directive":                noText,
 		"RZ-CFG-005-graphql-operation-supergraph": noPinned,
+		"RZ-CFG-005-graphql-target-types":         noPinned,
 		"RZ-CFG-005-missing-name":                 noName,
 		"RZ-CFG-005-overlay-patch":                noOverlay,
 		"RZ-CFG-005-root-not-mapping":             noText,

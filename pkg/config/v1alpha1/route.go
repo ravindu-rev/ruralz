@@ -86,8 +86,8 @@ type RouteSubgraph struct {
 // that does not parse, holds no or more than one operation or a
 // subscription, or breaks the Route's operation limits, a variables name the
 // operation does not declare, a non-null variable without a default or an
-// entry, and a target that is no dot path or names nothing that the document
-// selects are RZ-CFG-005.
+// entry, and a target that is no dot path, names nothing that the document
+// selects or does not fit the types of the supergraph are RZ-CFG-005.
 type GraphQLOperation struct {
 	// Document is the GraphQL document: exactly one query or mutation, with the fragments it uses.
 	// +ruralz:required
@@ -98,7 +98,7 @@ type GraphQLOperation struct {
 	// +ruralz:cel=request,source,route,consumer,auth,now:dyn
 	// +ruralz:since=2
 	Variables map[string]string `json:"variables,omitempty"`
-	// Target is a dot path into the result's data, by fields that the document selects, whose value becomes the response body; default all of data.
+	// Target is a dot path into the result's data, by fields that the document selects, with a number or * for the elements of a list, whose value becomes the response body; default all of data.
 	// +ruralz:since=2
 	Target string `json:"target,omitempty"`
 }
