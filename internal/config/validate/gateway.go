@@ -56,10 +56,13 @@ func (u *unit) gateway() {
 		}
 		u.zones("stateStore.zones", base, s.Zones)
 		if len(s.Zones) > 0 {
-			u.redisOnly(base, s, "zones")
+			u.redisOnly(base, s, "zones", "applies to driver redis only, and this State Store uses ", "remove zones or use driver redis")
 		}
-		if s.Nodes != nil {
-			u.redisOnly(base, s, "nodes")
+		// The Nodes share a server of either connection, and the cache
+		// connection is always redis.
+		if s.Nodes != nil && s.Cache == nil {
+			u.redisOnly(base, s, "nodes", "counts the Nodes that share a server, and this State Store names none: it has no cache and uses ",
+				"remove nodes, use driver redis or set stateStore.cache")
 		}
 		if c := s.Cache; c != nil {
 			cache := base.Append(diag.Field("cache"))
@@ -119,9 +122,10 @@ func (u *unit) zones(field string, base diag.Path, zones []v1alpha1.StateStoreZo
 
 // redisOnly checks that field, a stateStore field that is set, stands beside
 // driver redis: the memory driver has no servers for a zone map to name, and
-// no other Node shares its store. The driver is the materialized default
-// memory when unset.
-func (u *unit) redisOnly(base diag.Path, s *v1alpha1.StateStore, field string) {
+// no other Node shares its store. rule says so in the finding, before the
+// driver in use, which is the materialized default memory when unset; hint
+// says what to change.
+func (u *unit) redisOnly(base diag.Path, s *v1alpha1.StateStore, field, rule, hint string) {
 	driver := v1alpha1.StateStoreDriverMemory
 	if s.Driver != nil {
 		driver = *s.Driver
@@ -130,13 +134,13 @@ func (u *unit) redisOnly(base diag.Path, s *v1alpha1.StateStore, field string) {
 		return
 	}
 	dp := base.Append(diag.Field("driver"))
-	msg := "stateStore." + field + " applies to driver redis only, and this State Store uses the default driver " + string(driver)
+	uses := "the default driver " + string(driver)
 	var related []diag.Related
 	if n := u.f.node(dp); n != nil && n.Style != tree.StyleDefaulted {
-		msg = "stateStore." + field + " applies to driver redis only, and this State Store uses driver " + string(driver)
+		uses = "driver " + string(driver)
 		related = []diag.Related{{Location: u.f.path(dp), Message: "driver set in"}}
 	}
-	u.report(CodeSchema, base.Append(diag.Field(field)), msg, "remove "+field+" or use driver redis", related)
+	u.report(CodeSchema, base.Append(diag.Field(field)), "stateStore."+field+" "+rule+uses, hint, related)
 }
 
 // otlp checks the OTLP exporter: an endpoint the Node's telemetry

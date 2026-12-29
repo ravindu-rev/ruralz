@@ -461,7 +461,7 @@ spec:
                         - redis
                       type: string
                     nodes:
-                      description: "Nodes is how many Nodes share this State Store and that of cache. The caches size what one Node may write by it. A Node of a Cluster learns the number from Ruralz Control and does not read it; without either, a Node counts with 1000. Driver redis only."
+                      description: "Nodes is how many Nodes share this State Store and that of cache. The caches size what one Node may write by it. A Node of a Cluster learns the number from Ruralz Control and does not read it; without either, a Node counts with 1000. Refused where neither driver redis nor cache names a server."
                       minimum: 1
                       type: integer
                     timeout:

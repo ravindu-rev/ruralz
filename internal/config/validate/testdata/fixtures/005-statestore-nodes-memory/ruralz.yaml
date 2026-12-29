@@ -20,7 +20,5 @@ spec:
   stateStore:
     driver: memory
     nodes: 3
-    cache:
-      url: {secretRef: {provider: env, name: RURALZ_SECRET_CACHE_URL}}
   policies:
     - name: jwt

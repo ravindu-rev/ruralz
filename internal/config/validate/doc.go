@@ -36,11 +36,12 @@
 //     clientCertificate and clientKey together; stateStore.zones and
 //     stateStore.cache.zones hosts that are hostnames or IP literals,
 //     named once per map after case folding and IP canonicalization
-//     (internal/netaddr.CanonicalHost), and stateStore.zones and
-//     stateStore.nodes only beside driver redis; Route path and header
-//     criteria the Router compiles and a non-empty grpc service; no when
-//     on an aggregate step; a literal step path that passes the hardening
-//     of the client path with no dot segment, a step target that is a dot
+//     (internal/netaddr.CanonicalHost), stateStore.zones only beside
+//     driver redis, and stateStore.nodes only beside driver redis or
+//     stateStore.cache; Route path and header criteria the Router compiles
+//     and a non-empty grpc service; no when on an aggregate step; a literal
+//     step path that passes the hardening of the client path with no dot
+//     segment, a step target that is a dot
 //     path, and a non-empty group beside collection: true (step); mirrors
 //     only beside upstreams of protocol http, grpc or graphql, each to an
 //     Upstream of the same protocol; a redirect status of 301, 302, 307 or

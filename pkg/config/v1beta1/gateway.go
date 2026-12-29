@@ -254,7 +254,7 @@ type StateStore struct {
 	// Zones maps the server hosts of this connection to failure zones, which the Node compares with its RURALZ_ZONE to label each State Store call's duration same, cross or unknown. Driver redis only. A host the connection never dials has no effect, and a server whose host has no entry is unknown.
 	// +ruralz:list=map,key=host
 	Zones []StateStoreZone `json:"zones,omitempty"`
-	// Nodes is how many Nodes share this State Store and that of cache. The caches size what one Node may write by it. A Node of a Cluster learns the number from Ruralz Control and does not read it; without either, a Node counts with 1000. Driver redis only.
+	// Nodes is how many Nodes share this State Store and that of cache. The caches size what one Node may write by it. A Node of a Cluster learns the number from Ruralz Control and does not read it; without either, a Node counts with 1000. Refused where neither driver redis nor cache names a server.
 	// +ruralz:minimum=1
 	Nodes *int32 `json:"nodes,omitempty"`
 	// Cache is a second connection that serves only the caches: the Response Cache and the Semantic Cache. Without it they share this connection under the State Store memory protection rules, and a Node warns at each activation when they share it with limit Policies.

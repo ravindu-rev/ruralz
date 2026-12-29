@@ -13,12 +13,12 @@
 // driver memory (the default) or redis; for redis, topology standalone
 // (the default), cluster or sentinel, the resolved url, the TLS block,
 // the zone map and the number of Nodes; timeout, 50 ms by default, where 0
-// attempts no call; and the optional cache connection, a second redis
-// connection only the Response Cache and the Semantic Cache use, with its own
-// TLS block and zone map and the main timeout and number of Nodes. Without
-// stateStore the Node uses RURALZ_STATE_STORE_URL, when it resolved, as a
-// standalone redis URL without a zone map or a number of Nodes, else the
-// memory driver.
+// attempts no call; and, beside either driver, the optional cache connection,
+// a second redis connection only the Response Cache and the Semantic Cache use,
+// with its own TLS block and zone map and with the timeout and the number of
+// Nodes of stateStore. Without stateStore the Node uses RURALZ_STATE_STORE_URL,
+// when it resolved, as a standalone redis URL without a zone map or a number of
+// Nodes, else the memory driver.
 //
 // # Zones and the number of Nodes
 //

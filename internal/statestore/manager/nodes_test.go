@@ -69,9 +69,10 @@ func sharedSpec(n int64) Spec {
 }
 
 // TestSpecOfNodes checks where stateStore.nodes goes: to the redis main
-// connection and to the cache connection, which share what the caches may
-// write among as many Nodes; to no memory driver, beside which validation
-// refuses it, nor to the fallback URL, which no stateStore configures.
+// connection and to the cache connection, whichever driver stands beside it,
+// which share what the caches may write among as many Nodes; to no memory
+// driver, whose store no other Node shares, nor to the fallback URL, which no
+// stateStore configures.
 func TestSpecOfNodes(t *testing.T) {
 	redis, memory := v1alpha1.StateStoreDriverRedis, v1alpha1.StateStoreDriverMemory
 	url := &v1alpha1.SecretValue{SecretRef: mainRef}
@@ -84,7 +85,9 @@ func TestSpecOfNodes(t *testing.T) {
 		{"redis with a cache connection", &v1alpha1.StateStore{Driver: &redis, URL: url, Nodes: ptr(int32(12)), Cache: cache}, 12, 12},
 		{"redis alone", &v1alpha1.StateStore{Driver: &redis, URL: url, Nodes: ptr(int32(1))}, 1, 0},
 		{"redis without the field", &v1alpha1.StateStore{Driver: &redis, URL: url, Cache: cache}, 0, 0},
-		{"memory", &v1alpha1.StateStore{Driver: &memory, Nodes: ptr(int32(12)), Cache: cache}, 0, 0},
+		{"memory with a cache connection", &v1alpha1.StateStore{Driver: &memory, Nodes: ptr(int32(12)), Cache: cache}, 0, 12},
+		{"the default driver with a cache connection", &v1alpha1.StateStore{Nodes: ptr(int32(12)), Cache: cache}, 0, 12},
+		{"memory alone", &v1alpha1.StateStore{Driver: &memory, Nodes: ptr(int32(12))}, 0, 0},
 		{"the fallback URL", nil, 0, 0},
 	}
 	for _, tt := range tests {
@@ -95,6 +98,9 @@ func TestSpecOfNodes(t *testing.T) {
 			}
 			if spec.Main.Nodes != tt.main {
 				t.Errorf("the main connection counts with %d Nodes, want %d", spec.Main.Nodes, tt.main)
+			}
+			if (spec.Cache != nil) != (tt.ss != nil && tt.ss.Cache != nil) {
+				t.Fatalf("SpecOf returned the cache connection %+v", spec.Cache)
 			}
 			if spec.Cache != nil && spec.Cache.Nodes != tt.cache {
 				t.Errorf("the cache connection counts with %d Nodes, want %d", spec.Cache.Nodes, tt.cache)

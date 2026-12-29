@@ -85,8 +85,9 @@ type Config struct {
 	Zones Zones
 	// Nodes is Gateway spec.stateStore.nodes, how many Nodes share the State
 	// Store and that of cache; 0 without it, for the fallback URL and for
-	// the memory driver. Like the zone map it is not part of a driver's
-	// identity (NodeSetter).
+	// the memory driver, also where the cache connection beside it has the
+	// number. Like the zone map it is not part of a driver's identity
+	// (NodeSetter).
 	Nodes          int64
 	DefaultTimeout time.Duration
 	Source         Source
@@ -142,8 +143,9 @@ type ZoneSetter interface {
 // and, without one, by Config.Nodes. A Hot Reload that changes only
 // stateStore.nodes keeps the driver, and the Manager hands it the newer
 // number when it hands it the zone map (ZoneSetter). A memory store has one
-// writer (stateStore.nodes beside driver memory is RZ-CFG-005), so the memory
-// driver does not implement it.
+// writer, its own Node, so the memory driver does not implement it: beside it
+// stateStore.nodes counts for the cache connection alone, and is RZ-CFG-005
+// without one.
 type NodeSetter interface {
 	// SetNodes replaces Config.Nodes, 0 for none. It is safe for
 	// concurrent use with calls.
