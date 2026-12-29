@@ -103,6 +103,8 @@ type PrepareOptions struct {
 	// KEK wraps the new online key: process configuration's
 	// keyEncryptionKeyFile.
 	KEK *keys.KEK
+	// BinaryVersion is the preparing binary's product version.
+	BinaryVersion string
 	// Clock times the key; nil is clock.Real().
 	Clock clock.Clock
 }
@@ -110,7 +112,9 @@ type PrepareOptions struct {
 // Prepare verifies a backup with the backup private key, generates the
 // restored deployment's online key wrapped under the key-encryption key
 // into the data directory, and returns the anchor set and retirement
-// record the offline root signs. Failures are RZ-CP-015.
+// record the offline root signs. It refuses a backup in a Control Store
+// version above the binary's, so the root never signs for a restore that
+// cannot run. Failures are RZ-CP-015.
 func Prepare(_ context.Context, o PrepareOptions) (Preparation, error) {
 	fail := func(err error) (Preparation, error) { return Preparation{}, errcode.Wrap(CodeBackup, err) }
 	if o.Clock == nil {
@@ -119,7 +123,7 @@ func Prepare(_ context.Context, o PrepareOptions) (Preparation, error) {
 	if err := prepareDir(o.DataDir); err != nil {
 		return fail(err)
 	}
-	opened, err := openFile(o.Backup, o.Key)
+	opened, err := openFile(o.Backup, o.Key, o.BinaryVersion)
 	if err != nil {
 		return fail(err)
 	}
@@ -170,18 +174,39 @@ func prepareDir(dir string) error {
 	return nil
 }
 
-// openFile verifies a backup file with a private key.
-func openFile(path string, k Key) (*Opened, error) {
+// openFile verifies a backup file with a private key and checks its version
+// against that of the binary, its product version.
+func openFile(path string, k Key, binary string) (*Opened, error) {
+	known, err := controlstore.ParseVersion(binary)
+	if err != nil {
+		return nil, fmt.Errorf("this binary's version: %w", err)
+	}
 	f, err := os.Open(path) //nolint:gosec // G304: the backup file the operator names.
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
 	o, err := Open(f, k)
+	if err == nil {
+		err = checkVersion(o.Header, known)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return o, nil
+}
+
+// checkVersion refuses a backup in a Control Store version above known, the
+// newest one that the binary reads.
+func checkVersion(h Header, known controlstore.Version) error {
+	v, err := controlstore.ParseVersion(h.Version)
+	if err != nil {
+		return err
+	}
+	if v.Compare(known) > 0 {
+		return fmt.Errorf("the backup's Control Store version %s is above this binary's %s: restore it with ruralz %s", v, known, v)
+	}
+	return nil
 }
 
 // RestoreOptions configure Restore.
@@ -228,16 +253,17 @@ type Restored struct {
 // Restore restores a backup into an empty data directory under the
 // restore rules (docs/architecture/04-control-plane-and-gitops.md
 // "Backup, restore and postgres"). It verifies the backup with the backup
-// private key, anchors its trust in the root that signed the new anchor
-// set, which must open a storeEpoch above the backup's and list the
-// prepared key, and verifies the revocation list and retirement record
-// when given. The Control Store it writes has this replica as its one
-// voter under a new server ID, the backup's members and pending members
-// revoked, sessions, API tokens and unredeemed enrollment, join and
-// bootstrap tokens dropped, the prepared key active, the control.restored
-// audit entry appended, the restore hold set and the retirement record
-// stored; the replica's peer certificate comes from the restored peer CA.
-// Every failure is RZ-CP-015 and leaves only the prepared key behind.
+// private key, refuses one in a Control Store version above the binary's,
+// anchors its trust in the root that signed the new anchor set, which must
+// open a storeEpoch above the backup's and list the prepared key, and
+// verifies the revocation list and retirement record when given. The
+// Control Store it writes has this replica as its one voter under a new
+// server ID, the backup's members and pending members revoked, sessions,
+// API tokens and unredeemed enrollment, join and bootstrap tokens dropped,
+// the prepared key active, the control.restored audit entry appended, the
+// restore hold set and the retirement record stored; the replica's peer
+// certificate comes from the restored peer CA. Every failure is RZ-CP-015
+// and leaves only the prepared key behind.
 func Restore(ctx context.Context, o RestoreOptions) (Restored, error) {
 	fail := func(err error) (Restored, error) { return Restored{}, errcode.Wrap(CodeBackup, err) }
 	if o.Clock == nil {
@@ -256,7 +282,7 @@ func Restore(ctx context.Context, o RestoreOptions) (Restored, error) {
 	if err := pk.Check(o.KEK, o.PreviousKEK); err != nil {
 		return fail(err)
 	}
-	opened, err := openFile(o.Backup, o.Key)
+	opened, err := openFile(o.Backup, o.Key, o.BinaryVersion)
 	if err != nil {
 		return fail(err)
 	}

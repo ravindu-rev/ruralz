@@ -140,11 +140,12 @@ REST, in two runs, reading the key-encryption keys from the replica's
 RURALZ_CONFIG file.
 
 With --prepare it verifies FILE with --backup-key-file, the private key
-matching one of the backup's recipients, generates the restored
-deployment's online key in --data-dir, wrapped under the key-encryption
-key, and prints in JSON the key, an unsigned anchor set holding it and an
-unsigned retirement record naming the backed-up deployment, for the
-offline root to sign with ruralz trust sign.
+matching one of the backup's recipients, and refuses a backup in a
+Control Store version above this release's. It then generates the
+restored deployment's online key in --data-dir, wrapped under the
+key-encryption key, and prints in JSON the key, an unsigned anchor set
+holding it and an unsigned retirement record naming the backed-up
+deployment, for the offline root to sign with ruralz trust sign.
 
 Without it, it verifies FILE again, requires --anchor-set, root-signed,
 opening a storeEpoch above the backup's and listing the prepared key,
@@ -206,7 +207,9 @@ func (c *restoreCommand) Run(ctx context.Context, sio command.IO, args []string)
 	}
 	clk := c.opts.Clock
 	if c.prepare {
-		p, err := backup.Prepare(ctx, backup.PrepareOptions{Backup: args[0], DataDir: dir, Key: key, KEK: kek, Clock: clk})
+		p, err := backup.Prepare(ctx, backup.PrepareOptions{
+			Backup: args[0], DataDir: dir, Key: key, KEK: kek, BinaryVersion: buildinfo.Get().Version, Clock: clk,
+		})
 		if err != nil {
 			return command.NoResult(err)
 		}

@@ -35,6 +35,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
@@ -71,8 +72,9 @@ type Header struct {
 	// ID is the backup's ULID.
 	ID      string    `json:"id"`
 	Created time.Time `json:"created"`
-	// Index is the Raft index the backup is consistent at, Version its
-	// Control Store version and BinaryVersion the writing binary's.
+	// Index is the Raft index the backup is consistent at. Version is its
+	// Control Store version, which no older binary restores, and
+	// BinaryVersion the writing binary's.
 	Index         uint64 `json:"index"`
 	Version       string `json:"version"`
 	BinaryVersion string `json:"binaryVersion"`
@@ -113,6 +115,9 @@ func (h Header) validate() error {
 		return errors.New("the anchor set and root chain are required")
 	case len(h.Recipients) == 0:
 		return errors.New("no recipients")
+	}
+	if _, err := controlstore.ParseVersion(h.Version); err != nil {
+		return fmt.Errorf("version: %w", err)
 	}
 	if _, err := ulid.Parse(h.ID); err != nil {
 		return fmt.Errorf("id: %w", err)

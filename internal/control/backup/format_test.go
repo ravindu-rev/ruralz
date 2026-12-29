@@ -203,6 +203,7 @@ func TestHeaderRefusals(t *testing.T) {
 		{"no index", func(h *Header) { h.Index = 0 }, "index 0"},
 		{"no creation time", func(h *Header) { h.Created = time.Time{} }, "created, version and binaryVersion are required"},
 		{"no version", func(h *Header) { h.Version = "" }, "created, version and binaryVersion are required"},
+		{"a malformed version", func(h *Header) { h.Version = "0" }, `version: controlstore: invalid: version "0" is not MAJOR.MINOR`},
 		{"no binary version", func(h *Header) { h.BinaryVersion = "" }, "created, version and binaryVersion are required"},
 		{"a malformed fingerprint", func(h *Header) { h.ServerCAFingerprint = "sha256:AB" }, `serverCaFingerprint "sha256:AB"`},
 		{"no anchor set", func(h *Header) { h.AnchorSet = signed.Envelope{} }, "the anchor set and root chain are required"},
