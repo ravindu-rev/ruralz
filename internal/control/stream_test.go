@@ -261,12 +261,17 @@ func (g *gateway) enroll(n *node, token string) (*controlv1.EnrollResponse, erro
 }
 
 // enroll has a new Node enroll at a replica with a token and its pins, and
-// checks what the enrollment gives it as a Node does.
+// checks what the enrollment gives it as a Node does, which asks again while no
+// replica leads.
 func (h *harness) enroll(t *testing.T, n *node, token string, pins enrollcred.Pins) *gateway {
 	t.Helper()
 	g := h.newGateway(t, pins.ServerCA)
 	var err error
-	if g.res, err = g.enroll(n, token); err != nil {
+	waitFor(t, "a leader to enroll the Node", func() bool {
+		g.res, err = g.enroll(n, token)
+		return !coded(err, controlstore.CodeNoLeader)
+	})
+	if err != nil {
 		t.Fatalf("enroll: %v", err)
 	}
 	if g.res.GetCluster() != shop || g.res.GetEnvironment() != production {
@@ -477,7 +482,10 @@ type nodeAnswer struct {
 	} `json:"status"`
 }
 
-// waitNode polls nodes.get until the Node satisfies cond.
+// waitNode polls nodes.get until the Node satisfies cond. A report that did not
+// reach the leader goes out again after a second, so the clock moves with the
+// polls, but no faster than real time: a test's Node sends no Heartbeat by itself,
+// and its stream ends once it was silent for 45 s.
 func (c *apiClient) waitNode(id, what string, auth map[string]string, cond func(nodeAnswer) bool) {
 	c.t.Helper()
 	var rep reply
@@ -492,7 +500,11 @@ func (c *apiClient) waitNode(id, what string, auth map[string]string, cond func(
 		if rep.status == http.StatusOK {
 			rep.json(c.t, &got)
 		}
-		return rep.status == http.StatusOK && cond(got)
+		if rep.status == http.StatusOK && cond(got) {
+			return true
+		}
+		c.n.h.walk(pollPause)
+		return false
 	})
 }
 
