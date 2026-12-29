@@ -323,7 +323,7 @@ func TestConnSetExternal(t *testing.T) {
 // TestConnTake takes the slots of a QUIC connection at once and refuses,
 // taking none, when fewer are free, and a Return wakes a waiting Accept.
 func TestConnTake(t *testing.T) {
-	if QUICSlots != 16 || DefaultConnections/QUICSlots != 1250 {
+	if QUICSlots != 40 || DefaultConnections/QUICSlots != 500 {
 		t.Fatalf("a QUIC connection takes %d slots, so %d fit", QUICSlots, DefaultConnections/QUICSlots)
 	}
 	c := NewConnLimiter(2*QUICSlots + 1)

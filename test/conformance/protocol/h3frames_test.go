@@ -34,8 +34,9 @@ const (
 	// bytes below processHeaderCeiling.
 	h3HeaderCeiling = processHeaderCeiling - 512
 	// h3ConnMemory is what a QUIC connection holds at most before a handler
-	// runs: its 16 connection slots of 592 KiB.
-	h3ConnMemory = 16 * 592 << 10
+	// runs: the header sections of its streams, its receive window, and
+	// 256 KiB of buffers.
+	h3ConnMemory = h3MaxStreams*processHeaderCeiling + h3ConnWindow + 256<<10
 	// h3Flood is the number of requests of the rapid-reset flood.
 	h3Flood = 2000
 )
@@ -312,7 +313,7 @@ func (g *gateway) liveHeap(ctx context.Context, t testing.TB) int64 {
 
 // caseH3Memory checks the per-connection memory before a handler runs: with
 // 32 header sections at the ceiling that lack their last byte, a connection
-// holds no more than its 16 connection slots stand for. The Node resets the
+// holds no more than the document gives it. The Node resets the
 // streams after ReadHeaderTimeout, so a machine too slow to fill them until
 // then gets another try.
 func caseH3Memory(t *testing.T, _ *gateway) {

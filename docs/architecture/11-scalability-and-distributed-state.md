@@ -129,7 +129,7 @@ Scale out on the first signal over its threshold; scale in only when all are und
 |---|---|---|
 | CPU | Container CPU utilization | 80% × (Z − 1) / Z over 2 minutes for Z zones: 40% at two, 53% at three, 60% at four (target) |
 | In-flight units | `ruralz_http_active_requests` (requests only) against 20,000 | 50% of the ceiling (target) |
-| Client connections | `ruralz_listener_open_connections` against 20,000, a connection of `protocol="http3"`, Planned (M3: HTTP/3), counted 16 times for the slots it takes ([Bounded resources](03-data-plane.md#bounded-resources)) | 50% of the ceiling (target) |
+| Client connections | `ruralz_listener_open_connections` against 20,000, a connection of `protocol="http3"`, Planned (M3: HTTP/3), counted 40 times for the slots it takes ([Bounded resources](03-data-plane.md#bounded-resources)) | 50% of the ceiling (target) |
 | Buffered bytes | `ruralz_node_buffered_bytes` against `limits.maxBufferedBytes` | 50% of the budget (target) |
 | Gateway-added latency | `ruralz_http_gateway_duration_seconds` p99 | Over 1 ms, the threshold of [SLO-GW-2](10-observability.md#slo-definitions), for 5 minutes (target) |
 

@@ -37,9 +37,10 @@ const (
 	// all client listeners.
 	DefaultConnections = 20_000
 	// QUICSlots is how many slots of DefaultConnections one QUIC connection
-	// takes: its worst case is 9.25 MiB, 16 × the 592 KiB of an HTTP/2
-	// connection, so at most 1,250 are open.
-	QUICSlots = 16
+	// takes. Its worst case is about 23 MiB, 40 × the 592 KiB of an HTTP/2
+	// connection: 9.25 MiB of requests, and 14.5 MB of responses that its
+	// client has not acknowledged. So at most 500 are open.
+	QUICSlots = 40
 	// AdminConnections is the admin listener's own connection ceiling; the
 	// admin listener is not counted against DefaultConnections.
 	AdminConnections = 256
