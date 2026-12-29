@@ -83,6 +83,8 @@ func (m *Manager) putOut(oh *outHeader) {
 //   - the Outbound's Via entry after the Via entries the client sent
 //     (docs/architecture/07-multi-protocol.md "HTTP intermediary
 //     behavior");
+//   - none of the client's preconditions, Range and If-Range for a composition
+//     step that they do not speak of (Outbound.Unconditional);
 //   - Accept-Encoding: identity in place of the client's, and none of its
 //     Accept-Charset, Range, If-Range and A-IM, when the Node reads the
 //     response (Outbound.Readable), as it does that of a transcoded request;
@@ -132,6 +134,11 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 		} else {
 			oh.via[0] = v
 			h[headerVia] = oh.via[:1:1]
+		}
+	}
+	if ls.o.Unconditional {
+		for _, f := range [...]string{"If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", headerIfRange, headerRange} {
+			delete(h, f)
 		}
 	}
 	if ls.o.Readable || ls.o.Transcoded != nil {

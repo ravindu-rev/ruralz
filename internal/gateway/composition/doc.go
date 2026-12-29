@@ -42,11 +42,15 @@
 // A step's method is its own, else the incoming one; a step whose method
 // is the incoming one sends the client body and any other sends none. A step
 // that gates its response asks for one the engine can read, whole and in no
-// content coding (snapshot.Outbound.Readable). Its target is its path or
-// pathExpression result: the first "?" starts the raw query, sent as it is, and
-// without one the client's raw query (after the request Phases) is forwarded. A
-// computed path that is not a hardened path, or a computed query holding a raw
-// control byte, fails the step with RZ-RT-015.
+// content coding (snapshot.Outbound.Readable). The client's preconditions and its
+// Range go to the steps that they speak of: those of a GET or HEAD to a GET or HEAD
+// step that answers the client by itself, and those of any other request to every
+// step that is no GET or HEAD (snapshot.Outbound.Unconditional leaves them out).
+//
+// A step's target is its path or pathExpression result: the first "?" starts the
+// raw query, sent as it is, and without one the client's raw query (after the
+// request Phases) is forwarded. A computed path that is not a hardened path, or a
+// computed query holding a raw control byte, fails the step with RZ-RT-015.
 //
 // A step fails on a leg without a response (its RZ-UP code, or RZ-RT-007
 // for a step started past the Route deadline), a CEL runtime error, a

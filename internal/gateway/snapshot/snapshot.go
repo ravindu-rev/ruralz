@@ -658,6 +658,13 @@ type Outbound struct {
 	// 3229) (docs/architecture/02-configuration-model.md "Body buffering and
 	// limits").
 	Readable bool
+	// Unconditional has every leg leave out the client's preconditions and its
+	// Range: If-Match, If-None-Match, If-Modified-Since, If-Unmodified-Since,
+	// If-Range and Range. The composition engine sets it for each step that they
+	// do not speak of (docs/architecture/03-data-plane.md "Composition engine").
+	// A leg leaves them out before a Policy of its Upstream runs, so one that this
+	// Policy writes goes out.
+	Unconditional bool
 	// Withheld holds, by the name of a header field in canonical form, how
 	// many of its values, counted from the first, no Upstream may get: the
 	// credentials an internal request carries for the Policies of its Route

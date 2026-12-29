@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // headerPartial is the field a response carries when an optional step was
@@ -61,6 +62,7 @@ func (r *run) exec(ctx context.Context, i int) {
 		// The engine reads this body, whatever representation the client takes.
 		res.out.Readable = true
 	}
+	res.out.Unconditional = !r.getsConditions(i, method)
 	t := upstream.Target{Step: st.name, Method: method, Path: path, RawQuery: query, MaxBodyBytes: st.maxBody}
 	clk := r.c.e.clk
 	res.sent = clk.Now()
@@ -73,6 +75,30 @@ func (r *run) exec(ctx context.Context, i int) {
 	}
 	r.responded(ctx, i, resp)
 }
+
+// getsConditions reports whether step i, sent with method, gets the client's
+// preconditions and its Range (docs/architecture/03-data-plane.md "Composition
+// engine"):
+//
+//   - Those of a GET or HEAD speak of an answer that the client has. They go to
+//     the step that answers by itself, when it is sent with GET or HEAD: in a
+//     sequential composition the last one of the list, since of an earlier one
+//     nobody knows yet whether it is the last to run, and in a conditional
+//     composition the one that runs.
+//   - Those of any other request guard what it changes. They go to every step
+//     that is no GET or HEAD.
+func (r *run) getsConditions(i int, method string) bool {
+	if !reads(r.incoming) {
+		return !reads(method)
+	}
+	if !reads(method) || r.c.steps[i].merges {
+		return false
+	}
+	return r.c.mode == v1alpha1.CompositionModeConditional || i == len(r.c.steps)-1
+}
+
+// reads reports whether method asks for an answer and changes nothing: GET or HEAD.
+func reads(method string) bool { return method == http.MethodGet || method == http.MethodHead }
 
 // take keeps the response resp: the leg Filter's, whose body, when it has
 // one, nobody reads, or the Upstream's with its unread body.

@@ -620,6 +620,9 @@ type given struct {
 	// the response off behind the body, and flaky that the first request of the case
 	// gets a 503.
 	held, cut, flaky bool
+	// conditional says that the origin goes by the preconditions and the Range of a
+	// request, against the ETag in header, so another status can take the place of 200.
+	conditional bool
 }
 
 // answers has the origin answer every request of case id with a, but those for a path
@@ -657,6 +660,10 @@ func (o *origin) give(w http.ResponseWriter, r *http.Request, id string, attempt
 		}
 	}
 	maps.Copy(w.Header(), a.header)
+	if a.conditional {
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(a.body))
+		return true
+	}
 	w.WriteHeader(a.status)
 	_, _ = io.WriteString(w, a.body)
 	if a.cut || len(a.trailer) > 0 {

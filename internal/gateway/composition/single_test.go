@@ -99,8 +99,8 @@ func TestSingle(t *testing.T) {
 				t.Fatalf("the leg ran %d times, want once", len(calls))
 			}
 			target := upstream.Target{Method: http.MethodPost, Path: "/graphql", MaxBodyBytes: f.limits.MaxResponseBodyBytes}
-			if c := calls[0]; c.target != target || c.sendsBody || !c.readable {
-				t.Errorf("the leg got %+v (client body %v, readable %v), want %+v without the body, readable", c.target, c.sendsBody, c.readable, target)
+			if c := calls[0]; c.target != target || c.sendsBody || !c.readable || !c.unconditional {
+				t.Errorf("the leg got %+v (client body %v, readable %v, unconditional %v), want %+v without the body and the preconditions, readable", c.target, c.sendsBody, c.readable, c.unconditional, target)
 			}
 		})
 	}

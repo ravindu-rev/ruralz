@@ -16,9 +16,25 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
-// mergeRulesDoc is the document of the rules by which the answer of a composition says for
-// how long somebody may keep it.
-const mergeRulesDoc = "docs/architecture/03-data-plane.md#merge-rules"
+const (
+	// mergeRulesDoc is the document of the rules by which the answer of a composition says
+	// for how long somebody may keep it.
+	mergeRulesDoc = "docs/architecture/03-data-plane.md#merge-rules"
+	// stepsDoc is the document of what the steps of a composition send.
+	stepsDoc = "docs/architecture/03-data-plane.md#composition-engine"
+)
+
+// compositionRoute renders a Route behind the path of its name with a composition of steps.
+func compositionRoute(name, mode, policies string, steps ...string) string {
+	return document("Route", name, `
+  match:
+    path: {exact: /`+name+`}
+  policies: [`+policies+`]
+  composition:
+    mode: `+mode+`
+    steps:
+      - `+strings.Join(steps, "\n      - "))
+}
 
 // cachingBundle renders a Bundle with sequential compositions of two steps, each behind the
 // path of its name:
@@ -68,15 +84,7 @@ func cachingBundle(o *origin) []byte {
     - address: "`+o.addr(upH1)+`"
   policies: [{name: freshness}]`))
 	for _, r := range routes {
-		b.WriteString(document("Route", r.name, `
-  match:
-    path: {exact: /`+r.name+`}
-  policies: [`+r.policies+`]
-  composition:
-    mode: sequential
-    steps:
-      - `+r.first+`
-      - `+r.last))
+		b.WriteString(compositionRoute(r.name, "sequential", r.policies, r.first, r.last))
 	}
 	return []byte(b.String())
 }
@@ -283,4 +291,87 @@ func caseCachedPages(t *testing.T, g *gateway, route string) {
 	}
 	own(t, "bob")
 	own(t, "ann")
+}
+
+// conditionsBundle renders a Bundle with compositions of two steps, each behind the path of
+// its name:
+//
+//   - alone, a sequential one whose last step answers by itself, and short, whose last step
+//     never runs;
+//   - save, as alone, whose first step reads with GET what the last one changes.
+func conditionsBundle(o *origin) []byte {
+	const (
+		first = "{name: first, upstream: plain, path: /first}"
+		last  = "{name: last, upstream: plain, path: /last}"
+	)
+	return []byte(string(smallBundle(&smallListener{http3: servesHTTP3()}, smallUpstream{name: "plain", address: o.addr(upH1)})) +
+		compositionRoute("alone", "sequential", "", first, last) +
+		compositionRoute("short", "sequential", "", first, "{name: last, upstream: plain, path: /last, when: 'false'}") +
+		compositionRoute("save", "sequential", "", "{name: first, method: GET, upstream: plain, path: /first}", last))
+}
+
+// TestCompositionConditions checks which steps of a composition get the preconditions of a
+// request and its Range. Every Upstream goes by those that reach it, so one that gets them
+// where they speak of another answer spoils the request.
+func TestCompositionConditions(t *testing.T) {
+	t.Parallel()
+	top := newTopology(t)
+	o := startOrigin(t, top)
+	g := startNode(t, top, o, conditionsBundle(o))
+	t.Logf("rule: %s", stepsDoc)
+	t.Run("of the client", func(t *testing.T) { caseClientConditions(t, g) })
+}
+
+// versioned is an answer of the origin with a JSON object and an entity tag, which goes by the
+// preconditions and the Range of the request.
+func versioned(tag, body string) given {
+	a := object(http.Header{"Cache-Control": {"public, max-age=60"}, "Etag": {tag}}, body)
+	a.conditional = true
+	return a
+}
+
+// caseClientConditions checks those of the client, on every client protocol: of a GET they
+// go to the last step of a sequential composition and to no other one, and of a PUT to the
+// step that changes something.
+func caseClientConditions(t *testing.T, g *gateway) {
+	const (
+		first, last = `{"step":"first"}`, `{"step":"last"}`
+		// Each step knows its own tag only.
+		firstTag, lastTag = `"first"`, `"last"`
+	)
+	for _, c := range []struct {
+		name, route, method, field, value string
+		status                            int
+		body                              string
+		// steps has the paths of the steps that run, and whether they get the field.
+		steps map[string]bool
+	}{
+		{"a GET for an answer that the client has", "alone", http.MethodGet, "If-None-Match", firstTag + ", " + lastTag, http.StatusNotModified, "", map[string]bool{"/first": false, "/last": true}},
+		{"a GET for a part", "alone", http.MethodGet, "Range", "bytes=2-5", http.StatusPartialContent, "step", map[string]bool{"/first": false, "/last": true}},
+		{"a GET whose last step does not run", "short", http.MethodGet, "If-None-Match", firstTag + ", " + lastTag, http.StatusOK, first, map[string]bool{"/first": false}},
+		{"a PUT to what the client knows", "save", http.MethodPut, "If-Match", lastTag, http.StatusOK, last, map[string]bool{"/first": false, "/last": true}},
+		{"a PUT to what has changed since", "save", http.MethodPut, "If-Match", firstTag, http.StatusPreconditionFailed, "", map[string]bool{"/first": false, "/last": true}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			eachProto(t, servedProtos(), func(t *testing.T, p proto) {
+				id := g.origin.newCase()
+				g.origin.answersAt(id, "/first", versioned(firstTag, first))
+				g.origin.answersAt(id, "/last", versioned(lastTag, last))
+				req := request{Method: c.method, Target: "/" + c.route, Header: withCase(id, [2]string{c.field, c.value})}
+				if c.method == http.MethodPut {
+					req.Body = []byte(`{}`)
+				}
+				if r := g.do(t, p, req); r.Status != c.status || string(r.Body) != c.body {
+					t.Errorf("%v, want %d with the body %q", r, c.status, c.body)
+				}
+				got := map[string]bool{}
+				for _, s := range g.origin.requests(id) {
+					got[s.RequestURI] = s.Header.Get(c.field) == c.value
+				}
+				if !maps.Equal(got, c.steps) {
+					t.Errorf("the steps that ran, and whether they got %s: %v, want %v", c.field, got, c.steps)
+				}
+			})
+		})
+	}
 }
