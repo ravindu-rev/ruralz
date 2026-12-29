@@ -480,8 +480,9 @@ func TestEndsOfModelCalls(t *testing.T) {
 			},
 		},
 		{
-			name:  "the timeout of the Route before any answer",
-			route: "timeout: 9m",
+			name:     "the timeout of the Route before any answer",
+			route:    "timeout: 9m",
+			upstream: "retries: {attempts: 0}",
 			answers: func(g [2]*mockai.Gate) (acme, spare mockai.Answer) {
 				acme.Holds = []mockai.Hold{holdAt(mockai.BeforeHeaders(), g[0])}
 				return acme, spare

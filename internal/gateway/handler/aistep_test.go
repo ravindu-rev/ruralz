@@ -91,7 +91,8 @@ const prompt = `{"messages":[{"role":"user","content":"Say hello."}]}`
 
 // twoModels gives n the models quick and deep, each at a provider of its own that says
 // who it is, and the Policy books. It returns the documents, for which each model has an
-// Upstream of its name, and what the Policy keeps.
+// Upstream of its name without retries, so that an attempt has all of the time, and what
+// the Policy keeps.
 func twoModels(n *modelNode) (docs []string, books *judge) {
 	n.t.Helper()
 	for name, d := range map[string]v1alpha1.AIDialect{"one": v1alpha1.AIDialectOpenAI, "two": v1alpha1.AIDialectAnthropic} {
@@ -102,8 +103,8 @@ func twoModels(n *modelNode) (docs []string, books *judge) {
 	books = &judge{}
 	n.scripts["books"] = books
 	return []string{
-		aiModel("quick", "", "one"), aiUpstreamNamed("quick", v1alpha1.AISurfaceOpenAI, "policies: [{name: ask-quick}]", "quick"), choosing("ask-quick", "quick"),
-		aiModel("deep", "limits: {maxOutputTokens: 40}", "two"), aiUpstreamNamed("deep", v1alpha1.AISurfaceOpenAI, "policies: [{name: ask-deep}]", "deep"), choosing("ask-deep", "deep"),
+		aiModel("quick", "", "one"), aiUpstreamNamed("quick", v1alpha1.AISurfaceOpenAI, "retries: {attempts: 0}, policies: [{name: ask-quick}]", "quick"), choosing("ask-quick", "quick"),
+		aiModel("deep", "limits: {maxOutputTokens: 40}", "two"), aiUpstreamNamed("deep", v1alpha1.AISurfaceOpenAI, "retries: {attempts: 0}, policies: [{name: ask-deep}]", "deep"), choosing("ask-deep", "deep"),
 		bookkeeping(),
 	}, books
 }
