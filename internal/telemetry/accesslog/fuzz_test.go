@@ -52,7 +52,8 @@ func TestMaxFraming(t *testing.T) {
 
 // FuzzAccessLogRecord checks that arbitrary field bytes give exactly one
 // line that encoding/json parses, without a raw newline, with at most
-// 4 KiB of string values plus framing, and never a query string.
+// 4 KiB of string values plus framing, a consumer and a tier that are cut only
+// if the two alone pass the 4 KiB, and never a query string.
 func FuzzAccessLogRecord(f *testing.F) {
 	f.Add("GET", "example.com", "/a?b=c", "curl", "route", "policy", int64(200), 3)
 	f.Add("", "", "", "", "", "", int64(0), 0)
@@ -61,7 +62,7 @@ func FuzzAccessLogRecord(f *testing.F) {
 	f.Fuzz(func(t *testing.T, method, host, path, ua, route, policy string, status int64, nfm int) {
 		r := &emit.AccessRecord{
 			Method: method, Host: host, Path: path, UserAgent: ua, Route: route, Listener: route,
-			Consumer: policy, Upstream: host, Endpoint: path, Status: int(status),
+			Consumer: policy, Tier: route, Upstream: host, Endpoint: path, Status: int(status),
 			Duration: time.Duration(status), ShortCircuitPolicy: policy, Code: ua, Cache: method,
 		}
 		for i := range nfm % 16 {
@@ -73,6 +74,10 @@ func FuzzAccessLogRecord(f *testing.F) {
 		line := e.appendLine(nil, nodeMember(route))
 		if values > MaxRecordBytes {
 			t.Fatalf("string values take %d bytes", values)
+		}
+		who := len(appendEscaped(appendEscaped(nil, []byte(policy)), []byte(route)))
+		if cut := e.truncated&(1<<fieldConsumer|1<<fieldTier) != 0; cut != (who > MaxRecordBytes) {
+			t.Fatalf("consumer and tier take %d bytes, and one of them being cut is %t", who, cut)
 		}
 		if len(line) > values+maxFraming+len(route)*6 {
 			t.Fatalf("line of %d bytes exceeds %d of values plus framing", len(line), values)
