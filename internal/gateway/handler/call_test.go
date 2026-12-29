@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -94,6 +95,74 @@ func TestCallExchange(t *testing.T) {
 	}
 	if ev := k.plan.ListenerHandles(handlertest.ListenerName).Requests.Events(); len(ev) != 1 || ev[0].Status != http.StatusCreated || ev[0].Origin != emit.OriginUpstream {
 		t.Errorf("listener requests = %+v, want one 201 from the Upstream", ev)
+	}
+}
+
+// TestCallMirrors checks which exchanges of a Server go to the mirrors of their Route: a
+// unary call, whose message the mirror gets, and neither a stream nor a session. A Route
+// without mirrors offers nothing, nor does a Node that runs none.
+func TestCallMirrors(t *testing.T) {
+	call := func(t *testing.T, ctx context.Context, c snapshot.Call) {
+		if gen, live := c.GateMessage(ctx, &snapshot.Message{Forms: quotes(false), Body: strings.NewReader("pen"), Length: -1}); gen != nil || !live {
+			t.Errorf("GateMessage = %+v, %t, want the message", gen, live)
+		}
+	}
+	session := func(t *testing.T, _ context.Context, c snapshot.Call) {
+		if err := c.LongLived(snapshot.LongLived{}); err != nil {
+			t.Errorf("LongLived: %v", err)
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		kind func(*testing.T, context.Context, snapshot.Call)
+		// bare is a Route without mirrors, and idle a Node that runs none.
+		bare, idle bool
+		want       []string
+	}{
+		{name: "a unary call", kind: call, want: []string{"pen"}},
+		{name: "a stream or a session", kind: session},
+		{name: "a Route without mirrors", kind: call, bare: true},
+		{name: "a Node that runs none", kind: call, idle: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			k := newKit(t, func(o *kitOptions) { o.mirrors = !tt.idle })
+			legs := newMirrorLegs()
+			close(legs.release)
+			rt := callRoute(func(ctx context.Context, c snapshot.Call) {
+				tt.kind(t, ctx, c)
+				if o := c.Outbound(); o.Mirror != nil {
+					b, err := o.Body.Open()
+					if err != nil {
+						t.Errorf("Open: %v", err)
+						return
+					}
+					o.Mirror.MirrorAttempt(&http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/pkg.Service/Method"}, Header: http.Header{}, Body: b, ContentLength: -1})
+				}
+				c.Respond(ctx, textResp(http.StatusOK, "ok"))
+				c.Answer(ctx)
+			})
+			if !tt.bare {
+				rt.Mirrors = []*snapshot.Mirror{routeMirror(k, "r")}
+			}
+			s := k.publish(handlertest.Spec{MirrorLegs: legs, Routes: []handlertest.Route{rt}})
+			if res := k.do(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://api.example/pkg.Service/Method", nil)); res.Code != http.StatusOK {
+				t.Errorf("status = %d, want 200", res.Code)
+			}
+			waitUntil(t, "the end of the mirrors", func() bool { return pins(s) == 0 })
+			legs.mu.Lock()
+			defer legs.mu.Unlock()
+			var got []string
+			for _, c := range legs.copies {
+				b, err := io.ReadAll(c.Request.Body)
+				if err != nil {
+					t.Errorf("the copy of the message: %v", err)
+				}
+				got = append(got, string(b))
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("the mirror got %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

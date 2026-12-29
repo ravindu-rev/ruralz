@@ -15,8 +15,9 @@
 // The Upstream layer offers the first attempt that a plain upstreams leg
 // sends, after its onUpstreamRequest Policies and before it goes out, to
 // the request handler's snapshot.MirrorSink, which hands it to
-// Runner.Offer on the request's goroutine. For each mirror, in Upstream
-// name order:
+// Runner.Offer on the request's goroutine. The handler gives a stream, a
+// subscription and a WebSocket session no sink, so nothing of them is offered.
+// For each mirror, in Upstream name order:
 //
 //  1. The request is sampled: a draw from the injected random source below
 //     percent of 100 (percent 100 always, 0 never, without a draw). A
@@ -28,7 +29,8 @@
 //     reserved from limits.maxBufferedBytes as its bytes arrive
 //     (body.Account, Gate kind, so it never takes the stream share): a
 //     buffered body (the gate, or a body an onUpstreamRequest Policy wrote)
-//     is copied at once through the request's GetBody; a streamed one as
+//     is copied at once through the request's GetBody, and the message of a
+//     unary call (transport.Message) at once as it is; a streamed body as
 //     the attempt sends it, through a reader the offer puts in place of the
 //     request's body, which never blocks on a mirror. A reservation the
 //     budget refuses drops every mirror of the copy, and so does a streamed
@@ -63,7 +65,8 @@
 //
 // Each sampled copy ends with exactly one result of
 // ruralz_upstream_mirrors_total, on the Route and the mirror's Upstream:
-// sent when the leg got response headers, whatever their status; dropped
+// sent when the leg got response headers, whatever their status, which it has
+// of a unary call once that is over; dropped
 // when the Node never handed it to the mirror's Upstream (past
 // maxInFlight, a body copy that could not complete, the Drain deadline
 // passed, the leg ended before its copy completed); failed when the

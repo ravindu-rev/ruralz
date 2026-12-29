@@ -691,8 +691,8 @@ type Outbound struct {
 	// composition step never relays.
 	Hints EarlyHints
 	// Mirror receives the first attempt of a plain upstreams leg on a Route
-	// with mirrors; nil mirrors nothing, and a composition step never
-	// mirrors.
+	// with mirrors; nil mirrors nothing, as for a stream, a subscription and a
+	// session, and a composition step never mirrors.
 	Mirror MirrorSink
 	// Admit is asked about the final response of a plain upstreams leg, by
 	// its status and header section, before an onUpstreamResponseBody Policy

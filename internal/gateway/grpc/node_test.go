@@ -50,6 +50,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -420,9 +421,14 @@ func newNode(t testing.TB, b bundle) *node {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mirrors, err := mirror.New(mirror.Deps{Snapshots: n.holder, Budget: n.budget, Clock: clk, Logger: n.rt.Logger("mirror")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	running.Go(func() { _ = mirrors.Run(ctx) })
 	h, err := handler.New(handler.Deps{
 		Snapshots: n.holder, Units: n.units, PreRouting: admission.NewPreRouting(admission.DefaultPreRouting, clock.Real()),
-		Exchanges: exchanges, Executor: exec, Tracer: n.tracer, AccessLog: n.access, Node: meter.Node(), Streams: n.streams,
+		Exchanges: exchanges, Executor: exec, Tracer: n.tracer, AccessLog: n.access, Node: meter.Node(), Mirrors: mirrors, Streams: n.streams,
 		Clock: clk, Wall: clock.Real(), Logger: n.rt.Logger("handler"),
 	})
 	if err != nil {

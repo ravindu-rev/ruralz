@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/transport"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -30,6 +31,9 @@ var errRefused = errors.New("mirror: the buffer budget refused the body copy")
 type bodyCopy struct {
 	// done is closed once the copy ended, complete or not.
 	done chan struct{}
+	// message says that the body is the message of a unary call, so the mirrors
+	// send a message, too.
+	message bool
 
 	// mu guards the fields below: the transport's reader and the legs
 	// reach them from their own goroutines.
@@ -43,12 +47,12 @@ type bodyCopy struct {
 }
 
 // copyBody copies the body of req for refs mirrors and reports whether the
-// copy can still complete: no body needs none (nil); a buffered body, one
-// with GetBody (the gate, or a body an onUpstreamRequest Policy wrote), is
-// read through GetBody at once; a streamed body is copied as the attempt
-// reads it, through a reader put in place of req.Body. A buffered body
-// whose copy the budget refuses, or that GetBody cannot read, is false. A
-// declared length sizes the copy, and reserves it, at once.
+// copy can still complete: no body needs none (nil); the message of a unary
+// call is copied at once, and so is a buffered body, one with GetBody (the
+// gate, or a body an onUpstreamRequest Policy wrote); a streamed body is
+// copied as the attempt reads it, through a reader put in place of req.Body.
+// A copy made at once that the budget refuses, or that GetBody cannot read, is
+// false. A declared length sizes the copy, and reserves it, at once.
 func (r *Runner) copyBody(req *http.Request, stripe emit.Stripe, refs int) (*bodyCopy, bool) {
 	if req.Body == nil || req.Body == http.NoBody {
 		return nil, true
@@ -58,23 +62,35 @@ func (r *Runner) copyBody(req *http.Request, stripe emit.Stripe, refs int) (*bod
 	if n := req.ContentLength; n > 0 && !c.grow(n) {
 		return nil, false
 	}
-	if req.GetBody == nil {
+	m, isMessage := req.Body.(transport.Message)
+	switch {
+	case isMessage:
+		// GetBody would give the content of the call, where the prefix of gRPC
+		// stands before the message.
+		c.message = true
+		c.end(c.write(m.Message()))
+	case req.GetBody == nil:
 		req.Body = &teeBody{rc: req.Body, c: c}
 		return c, true
+	default:
+		c.end(c.fill(req.GetBody))
 	}
-	rc, err := req.GetBody()
-	if err != nil {
-		c.drop()
-		return nil, false
-	}
-	_, err = io.Copy(copyWriter{c}, rc)
-	_ = rc.Close()
-	c.end(err == nil)
 	if !c.isComplete() {
 		c.drop()
 		return nil, false
 	}
 	return c, true
+}
+
+// fill copies the body that open gives, and reports whether it came whole.
+func (c *bodyCopy) fill(open func() (io.ReadCloser, error)) bool {
+	rc, err := open()
+	if err != nil {
+		return false
+	}
+	_, err = io.Copy(copyWriter{c}, rc)
+	_ = rc.Close()
+	return err == nil
 }
 
 // grow raises the copy's capacity to hold n bytes, reserving the new
@@ -176,8 +192,13 @@ func (c *bodyCopy) bytes() []byte {
 	return c.buf
 }
 
-// reader returns a reader of b, the complete copy, for one request.
-func (c *bodyCopy) reader(b []byte) io.ReadCloser { return io.NopCloser(bytes.NewReader(b)) }
+// reader returns b, the complete copy, as the body of one request.
+func (c *bodyCopy) reader(b []byte) io.ReadCloser {
+	if c.message {
+		return body.NewMessage(b)
+	}
+	return io.NopCloser(bytes.NewReader(b))
+}
 
 // release gives back one mirror's share; the last share returns the
 // reservation and ends a copy still filling, so what the attempt still

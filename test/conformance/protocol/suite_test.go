@@ -60,18 +60,18 @@
 // "Termination per protocol", in gRPC, both forms of gRPC-Web and Connect, which the
 // suite writes and reads itself, on every client protocol that carries them, and with
 // the clients of grpc-go and connect-go. The Upstreams are servers of
-// internal/testkit/mockgrpc behind Routes with descriptors and without. The time of a
-// call, the share of the in-flight units, a Drain, Hot Reloads and health checks have
-// a Node each.
+// internal/testkit/mockgrpc behind Routes with descriptors and without, and one of them
+// is the mirror of a Route. The time of a call, the share of the in-flight units, a
+// Drain, Hot Reloads and health checks have a Node each.
 //
 // Transcoding: docs/architecture/07-multi-protocol.md "HTTP/JSON transcoding and
 // reflection" in both directions, on every client protocol, with the servers of the
 // gRPC calls and the origin as Upstreams: a request as the call that reaches the server,
 // a call as the request that reaches the origin, the answers and statuses of both, what
 // no rule takes, what does not fit and what is over a limit, files, Policies, the
-// Response Cache, retries and the end of one side; and a call that becomes a request
-// that becomes a call, which ends as one that the server gets at once. The time of a
-// call and Hot Reloads to other descriptors have a Node each.
+// Response Cache, retries, mirrors and the end of one side; and a call that becomes a
+// request that becomes a call, which ends as one that the server gets at once. The time
+// of a call and Hot Reloads to other descriptors have a Node each.
 //
 // Agent traffic: docs/architecture/06-ai-llm-gateway.md "MCP and A2A stance"
 // and "MCP Server", on the example Bundles those sections show and on some of the

@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/transport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
@@ -114,6 +115,9 @@ type sentCopy struct {
 	header, trailer              http.Header
 	body                         string
 	length                       int64
+	// message is what the body gives a transport of calls; "" for one that is no
+	// message.
+	message string
 	// replay is what GetBody returns; "" without GetBody.
 	replay   string
 	key      snapshot.MirrorKey
@@ -155,6 +159,9 @@ func (l *legs) Mirror(ctx context.Context, upstream string, c *snapshot.MirrorCo
 		upstream: upstream, method: r.Method, path: r.URL.Path, rawPath: r.URL.RawPath, query: r.URL.RawQuery,
 		header: r.Header, trailer: r.Trailer, body: string(b), length: r.ContentLength,
 		key: c.Key, deadline: c.Deadline, stripe: c.Stripe,
+	}
+	if m, ok := r.Body.(transport.Message); ok {
+		s.message = string(m.Message())
 	}
 	if r.GetBody != nil {
 		rc, err := r.GetBody()
@@ -267,6 +274,16 @@ func attempt(method, b string, gated bool) *http.Request {
 			r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(b)), nil }
 		}
 	}
+	return r
+}
+
+// call returns the attempt of a unary call with msg as the Upstream layer sends it:
+// its body is the message, GetBody gives the content of the call, and length is what
+// the attempt says that the content has.
+func call(msg string, length int64) *http.Request {
+	r := attempt(http.MethodPost, "", false)
+	r.Body, r.ContentLength = body.NewMessage([]byte(msg)), length
+	r.GetBody = func() (io.ReadCloser, error) { return body.Framed([]byte(msg)), nil }
 	return r
 }
 
@@ -514,6 +531,47 @@ func TestBufferedBodyCopy(t *testing.T) {
 	}
 }
 
+// TestMessageCopy: a leg sends the message of a unary call as a message, without the
+// prefix that stands before it in the content of the call. The copy is made at Offer and
+// reserved from the budget while a leg holds it, and the attempt keeps its own message. An
+// empty message needs none.
+func TestMessageCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name, msg string
+		length    int64
+		held      int64
+	}{
+		{"with a length", "hello mirror", 12, body.Increment},
+		{"without a length", "hello mirror", -1, body.Increment},
+		{"an empty one", "", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, nil, 1<<20)
+			var held atomic.Int64
+			f.legs.send = func(context.Context, *snapshot.MirrorCopy) error {
+				held.Store(f.budget.Used())
+				return nil
+			}
+			m, req := newMirror("shadow", 100, 1000), call(tc.msg, tc.length)
+			orig := req.Body
+			f.offer(req, m)
+			if req.Body != orig {
+				t.Error("Offer replaced the message of the attempt")
+			}
+			f.stop()
+			if got := m.counts(); got != sent {
+				t.Fatalf("counts = %v, want 1 sent", got)
+			}
+			if s := f.legs.list()[0]; s.message != tc.msg || s.body != tc.msg || s.length != int64(len(tc.msg)) {
+				t.Errorf("leg message %q body %q length %d, want the message %q in both", s.message, s.body, s.length, tc.msg)
+			}
+			if held.Load() != tc.held || f.budget.Used() != 0 {
+				t.Errorf("budget used %d during the leg and %d after, want %d and 0", held.Load(), f.budget.Used(), tc.held)
+			}
+		})
+	}
+}
+
 // TestStreamedBodyCopy: a streamed body is copied as the attempt reads it,
 // through a reader Offer puts in its place, and the leg is sent once the
 // attempt read it to its end, with the trailer values the attempt sent.
@@ -611,8 +669,8 @@ func TestStreamedBodyIncomplete(t *testing.T) {
 }
 
 // TestBudgetRefusesCopy: a copy the buffer budget refuses drops its
-// mirrors, at Offer for a declared length, mid-stream for a chunked body,
-// whose attempt still sends every byte.
+// mirrors, at Offer for a declared length and for the message of a call,
+// mid-stream for a chunked body, whose attempt still sends every byte.
 func TestBudgetRefusesCopy(t *testing.T) {
 	t.Run("declared length", func(t *testing.T) {
 		f := newFixture(t, nil, 2*body.Increment)
@@ -626,6 +684,21 @@ func TestBudgetRefusesCopy(t *testing.T) {
 		f.stop()
 		if len(f.legs.list()) != 0 || f.budget.Used() != 0 {
 			t.Errorf("legs %d, budget %d; want none and 0", len(f.legs.list()), f.budget.Used())
+		}
+	})
+	t.Run("message", func(t *testing.T) {
+		f := newFixture(t, nil, 2*body.Increment)
+		m, req := newMirror("shadow", 100, 1000), call(strings.Repeat("a", 1<<20), -1)
+		f.offer(req, m)
+		if m.counts() != dropped || m.InFlight.Load() != 0 {
+			t.Errorf("counts %v, in flight %d; want dropped at Offer", m.counts(), m.InFlight.Load())
+		}
+		f.stop()
+		if len(f.legs.list()) != 0 || f.budget.Used() != 0 {
+			t.Errorf("legs %d, budget %d; want none and 0", len(f.legs.list()), f.budget.Used())
+		}
+		if got := req.Body.(transport.Message).Message(); len(got) != 1<<20 {
+			t.Errorf("the attempt has %d bytes of its message, want all", len(got))
 		}
 	})
 	t.Run("chunked", func(t *testing.T) {

@@ -159,6 +159,9 @@
 // Server that returns without an answer is a fault, 500 RZ-RT-025, unless
 // the client went away, when the request aborts.
 //
+// The legs of a unary call (Unary) have the mirrors of the Route, as those of an HTTP
+// exchange do. Nothing of a stream or a session is mirrored.
+//
 // Operation begins an operation that a session carries, such as a GraphQL
 // operation (docs/architecture/07-multi-protocol.md "Subscriptions"), which is
 // admitted like a request: a POST with the body its Server read, from the client

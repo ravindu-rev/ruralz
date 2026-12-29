@@ -883,8 +883,8 @@ func requestCode(err error) string {
 }
 
 // outbound returns the input of the request's legs, without what only an
-// HTTP exchange hands on: the client's trailers, the 103 relay, the
-// admission of an event stream and the mirrors.
+// HTTP exchange hands on: the client's trailers, the 103 relay and the
+// admission of an event stream; and without the mirrors (withMirrors).
 func (st *state) outbound() *snapshot.Outbound {
 	o := st.x.Outbound()
 	o.Trace, o.Deadline, o.Hooks, o.Via = &st.decision, st.deadline, st.run, viaEntry(st.r)
@@ -896,6 +896,14 @@ func (st *state) outbound() *snapshot.Outbound {
 		o.Readable, o.Withheld = true, st.withheld()
 	}
 	return o
+}
+
+// withMirrors has o, the input of the request's leg, offer the leg's first attempt
+// to the mirrors of the Route, if it has any.
+func (st *state) withMirrors(o *snapshot.Outbound) {
+	if len(st.route.Mirrors) > 0 && st.h.mirror != nil {
+		o.Mirror = st
+	}
 }
 
 // forward runs the Route's Forwarder after the request Phases and makes
@@ -935,9 +943,7 @@ func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.Respo
 		}
 		o.Admit, o.Gates = st.admitFn, x
 	}
-	if len(rt.Mirrors) > 0 && st.h.mirror != nil {
-		o.Mirror = st
-	}
+	st.withMirrors(o)
 	// The Forwarder reads the request as the last request Phase has it, whichever
 	// Policy ran last.
 	x.Enter(nil, phase.OnRoute, nil)

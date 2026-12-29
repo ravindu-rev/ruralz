@@ -169,8 +169,9 @@
 // leg's copy as one attempt of the mirror Upstream (Upstream.mirror):
 // balancing over Set.MirrorKey's ring-hash key, pools, health, breaker,
 // and the bulkhead only when a slot is free and nothing waits, with no
-// Policy, no retry and no span. Every leg Phase runs under its attempt's span, so
-// upstream-scoped Policies are children of their leg's span
+// Policy, no retry and no span. To a grpc Upstream it is a unary call, which has
+// the attempt's deadline to its end. Every leg Phase runs under its attempt's span,
+// so upstream-scoped Policies are children of their leg's span
 // (docs/architecture/10-observability.md "Span model"): the Phases that run
 // on the leg's context, onUpstreamResponseHeaders of an attempt without a
 // response and onUpstreamResponseBody, get it through

@@ -157,7 +157,7 @@ A call is unary or a stream by its protocol, and by what the descriptors say of 
 
 Over HTTP/1.x a request ends before its response begins, so every enveloped call there is half-duplex, native gRPC over HTTP/1.1 included; connect-go clients refuse a bidirectional stream over HTTP/1.1 before sending. A unary or half-duplex call without a message, or with a second one, gets `UNIMPLEMENTED`, as gRPC has it for a server whose method takes one ([source](https://github.com/grpc/grpc/blob/master/doc/statuscodes.md)). Native gRPC over HTTP/1.0 or HTTP/3 gets the same status.
 
-The Node reads a call before it picks one of the Route's Upstreams, so the descriptors of all of them count. They describe a method when each set declares it, and prove it unary, a stream of requests with one reply, or free of side effects only when each says so. Messages have the types of the first Upstream in the list, and an `Any` those of every set. A Connect GET is served for a method that is marked `NO_SIDE_EFFECTS`, and gets `UNIMPLEMENTED` for any other.
+The Node reads a call before it picks one of the Route's Upstreams, so the descriptors of all of them count. They describe a method when each set declares it, and prove it unary, a stream of requests with one reply, or free of side effects only when each says so. Messages have the types of the first Upstream in the list, and an `Any` those of every set. A Connect GET is served for a method that is marked `NO_SIDE_EFFECTS`, and gets `UNIMPLEMENTED` for any other. The [mirrors](09-traffic-management-and-resilience.md#mirroring) of a Route get its unary calls and none of its streams.
 
 Active health checks of a `grpc` Upstream call `grpc.health.v1` for the service that `healthCheck.active.service` names ([Health checking](09-traffic-management-and-resilience.md#health-checking-and-outlier-detection)).
 
@@ -308,6 +308,7 @@ The transcoder takes the request as its request Phases leave it, just before `on
 | Header fields | The metadata of the call, by the rules of [Metadata and status](#metadata-and-status), as `onRoute` leaves them |
 | Policies of the Gateway and the Route | Every type works as on a Route to an `http` Upstream: `cors` answers the preflight, `cache` stores the HTTP response, and the body Policies read and write the client's JSON |
 | `retryOn`, `failureWhen` and passive ejection | `request` is that of the client, so a GET is repeated by default where a call is not; `response.status` is the HTTP status of the gRPC status |
+| `mirrors` | Each gets the call that the first attempt sends ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) |
 | Metrics, access record and spans | The HTTP version of the client and the HTTP status of the response; the spans of the attempts are those of calls ([Span model](10-observability.md#span-model)) |
 
 Every Upstream of a Route that transcodes pins descriptors. A Node reads a request before it picks one of the Upstreams, so the rules and the types of the first one in the list say what a request means, for the methods that the sets of all of them declare unary. A call becomes a request once the Upstream is picked, and by the rules of that one.

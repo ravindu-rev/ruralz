@@ -73,25 +73,38 @@ func grpcRoute(name, extra string, ups ...string) string {
 	return doc("Route", name, "  match:\n    grpc: {service: shop.v1.Cart}\n  upstreams: ["+strings.Join(ups, ", ")+"]\n"+extra)
 }
 
-// TestGRPCUnserved: the mirrors of a Route whose requests are calls, or become calls or
-// come from them, are refused with RZ-CFG-040 at the field that asks for them.
+// TestGRPCUnserved: the mirrors of a Route whose calls become requests are refused with
+// RZ-CFG-040 at the field that asks for them.
 func TestGRPCUnserved(t *testing.T) {
 	h := newGRPCHarness(t)
 	set := cartSet(t)
-	ups := []string{
-		gateway(""), upstreamDoc("web", "127.0.0.1:9000", ""), grpcUpstream("copy"),
-		describedUpstream("cart", "grpc", set), describedUpstream("items", "http", set),
+	got := h.rejects(runPinning(t, h.tc.pipe, map[string]string{"cart.pb": set},
+		gateway(""), upstreamDoc("web", "127.0.0.1:9000", ""), describedUpstream("items", "http", set),
+		grpcRoute("r", "  mirrors:\n    - upstream: web\n", "{name: items}")))
+	const want = "RZ-CFG-040 Route/r spec.mirrors: this release mirrors no calls that become requests"
+	if len(got) != 1 || !strings.HasSuffix(got[0], want) {
+		t.Errorf("findings\n%s\nwant one that ends in\n%s", strings.Join(got, "\n"), want)
 	}
-	const mirrorsNoCalls = "RZ-CFG-040 Route/r spec.mirrors: this release mirrors no gRPC calls"
+}
+
+// TestMirrorsOfCalls: a Route whose requests are calls, or become calls, has the mirrors
+// that it names, and the Upstream of a mirror needs no descriptors.
+func TestMirrorsOfCalls(t *testing.T) {
+	h := newGRPCHarness(t)
+	set := cartSet(t)
+	const mirrors = "  mirrors:\n    - {upstream: copy, percent: 30, maxInFlight: 5}\n"
 	for _, tc := range []struct{ name, route string }{
-		{"a mirror of calls", grpcRoute("r", "  mirrors:\n    - upstream: copy\n", "{name: cart}")},
-		{"a mirror of requests that become calls", routeDoc("r", "/v1", "cart", "  mirrors:\n    - upstream: copy\n")},
-		{"a mirror of calls that become requests", grpcRoute("r", "  mirrors:\n    - upstream: web\n", "{name: items}")},
+		{"calls", grpcRoute("r", mirrors, "{name: cart}")},
+		{"requests that become calls", routeDoc("r", "/v1", "cart", mirrors)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := h.rejects(runPinning(t, h.tc.pipe, map[string]string{"cart.pb": set}, append(slices.Clone(ups), tc.route)...))
-			if len(got) != 1 || !strings.HasSuffix(got[0], mirrorsNoCalls) {
-				t.Errorf("findings\n%s\nwant one that ends in\n%s", strings.Join(got, "\n"), mirrorsNoCalls)
+			c := h.mustCompile(runPinning(t, h.tc.pipe, map[string]string{"cart.pb": set},
+				gateway(""), grpcUpstream("copy"), describedUpstream("cart", "grpc", set), tc.route), nil)
+			if got, want := mirrorsOfRoute(routeOf(t, c.Snapshot, "r")), []string{"copy 30 5"}; !slices.Equal(got, want) {
+				t.Errorf("mirrors = %q, want %q", got, want)
+			}
+			if _, ok := c.Upstreams.Upstream("copy"); !ok {
+				t.Error("the Upstream of the mirror is not compiled")
 			}
 		})
 	}

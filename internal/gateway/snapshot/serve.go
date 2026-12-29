@@ -369,8 +369,9 @@ type Call interface {
 	// until the next Problem.
 	Problem(code string) *filter.Response
 	// Outbound returns the input of the request's legs, filled as for a
-	// Route's Forwarder but for Trailer, Hints and Mirror, which belong to
-	// HTTP exchanges.
+	// Route's Forwarder but for Trailer and Hints, which belong to HTTP
+	// exchanges. Only a unary call (Unary, GateMessage) has a Mirror, since no
+	// stream and no session is mirrored.
 	Outbound() *Outbound
 	// Respond makes u, what a leg returned, the client response, runs the
 	// response Phases on it and returns what they left. On a Route that

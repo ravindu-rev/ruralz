@@ -100,15 +100,12 @@ func (b *build) servingOf(ctx context.Context, rt *v1alpha1.Route, res *hub.Reso
 			return b.httpServing(rt, res)
 		}
 		if len(rt.Spec.Mirrors) > 0 {
-			return serving{}, unserved(res, specPath("mirrors"), mirrorsNoCalls)
+			return serving{}, unserved(res, specPath("mirrors"), "this release mirrors no calls that become requests")
 		}
 		return b.reverseServing(ctx, rt, res)
 	case v1alpha1.UpstreamProtocolWebSocket:
 		return b.webSocketServing(rt, res)
 	case v1alpha1.UpstreamProtocolGRPC:
-		if len(rt.Spec.Mirrors) > 0 {
-			return serving{}, unserved(res, specPath("mirrors"), mirrorsNoCalls)
-		}
 		if calls {
 			return b.grpcServing(rt, res)
 		}
@@ -212,10 +209,6 @@ func (b *build) httpServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *re
 	}
 	return serving{forward: f}, nil
 }
-
-// mirrorsNoCalls says why the release refuses the mirrors of a Route that serves
-// calls, or makes them.
-const mirrorsNoCalls = "this release mirrors no gRPC calls"
 
 // unserved returns the RZ-CFG-040 of resource res at path.
 func unserved(res *hub.Resource, path diag.Path, message string) *refusal {

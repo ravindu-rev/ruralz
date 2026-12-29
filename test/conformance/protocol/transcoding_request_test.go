@@ -417,6 +417,40 @@ func caseRequestAttempts(t *testing.T, g *callNode) {
 	})
 }
 
+// caseMirroredRequests checks the mirror of a Route whose requests become calls: a server
+// gets the call that the one of the Upstream got, with the message that the Policies of
+// that Upstream left, and the client has the answer of the Upstream.
+func caseMirroredRequests(t *testing.T, g *callNode) {
+	eachProto(t, protos(), func(t *testing.T, p proto) {
+		for _, m := range []struct{ method, target, body, rpc, msg string }{
+			{http.MethodGet, "/items/pen?count=2", "", mGet, item("pen", 2)},
+			{http.MethodPut, "/items/pen", `{"count":2}`, mPut, counted(2) + named("pen")},
+		} {
+			ctx, id := guard(t, exchangeGuard), g.shop.newCase()
+			req := request{Method: m.method, Target: apiPath(sMirrored) + m.target, Header: asCase(id)}
+			if m.body != "" {
+				req.Header, req.Body = append(req.Header, jsonBody()), []byte(m.body)
+			}
+			r := g.do(t, p, req)
+			if got := r.Header.Get(serverName); r.Status != http.StatusOK || got != shopPlain {
+				t.Errorf("%s: the client has %v of %q, want the answer of the Upstream", m.rpc, r, got)
+			}
+			var servers []string
+			for n := range 2 {
+				v := g.shop.visit(ctx, t, id, n+1)
+				v.wantWhole(ctx, t, []string{tagged(m.msg, "count of pen is 2")})
+				if v.Procedure != "/"+shopPackage+"."+sMirrored+"/"+m.rpc {
+					t.Errorf("the server %s got %s, want a call of %s", v.server, v.Procedure, m.rpc)
+				}
+				servers = append(servers, v.server)
+			}
+			if slices.Sort(servers); !slices.Equal(servers, []string{shopPlain, shopTwin}) {
+				t.Errorf("%s: the calls went to %q, want one to the Upstream and one to the mirror", m.rpc, servers)
+			}
+		}
+	})
+}
+
 // caseRequestAborts checks that a client that gives its request up ends the call that it
 // became.
 func caseRequestAborts(t *testing.T, g *callNode) {

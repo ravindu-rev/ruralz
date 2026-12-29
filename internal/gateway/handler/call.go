@@ -176,8 +176,15 @@ func (c *call) Phase(ctx context.Context, ph phase.Phase) *filter.Response {
 // Problem implements snapshot.Call.
 func (c *call) Problem(code string) *filter.Response { return c.st.nodeResponse(code) }
 
-// Outbound implements snapshot.Call.
-func (c *call) Outbound() *snapshot.Outbound { return c.st.outbound() }
+// Outbound implements snapshot.Call. The mirrors of the Route get a unary call,
+// and nothing of a stream or a session.
+func (c *call) Outbound() *snapshot.Outbound {
+	o := c.st.outbound()
+	if c.st.unary {
+		c.st.withMirrors(o)
+	}
+	return o
+}
 
 // Respond implements snapshot.Call.
 func (c *call) Respond(ctx context.Context, u *snapshot.UpstreamResponse) (snapshot.Reply, bool) {
