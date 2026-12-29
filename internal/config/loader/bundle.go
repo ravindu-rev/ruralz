@@ -532,7 +532,7 @@ func (b *Bundle) union(ctx context.Context) error {
 					outsideGates++
 					b.keep.add(stepUnion, item, diag.List{b.gatewayOutside(r, "a Gateway is declared only in "+RootFile+", the Bundle root")})
 				case gateway != nil:
-					d := b.gatewayOutside(r, "a Bundle has exactly one Gateway, and "+b.root+" already declares "+idText(gateway.ID))
+					d := b.gatewayOutside(r, "a Bundle has exactly one Gateway, and "+idText(gateway.ID)+" is declared already")
 					d.Related = []diag.Related{{Location: b.files.Location(namePos(gateway)), Message: "first declared in"}}
 					b.keep.add(stepUnion, item, diag.List{d})
 				default:
@@ -549,7 +549,7 @@ func (b *Bundle) union(ctx context.Context) error {
 	case outsideGates == 0 && !rootTainted:
 		b.keep.add(stepUnion, item+1, diag.List{{
 			Code: CodeGateway, Severity: diag.SeverityError, Location: diag.Location{File: b.root},
-			Message: "the Bundle has no Gateway: " + b.root + " declares exactly one",
+			Message: "the Bundle has no Gateway: it needs exactly one",
 		}})
 	}
 	return b.checkBase(ctx)

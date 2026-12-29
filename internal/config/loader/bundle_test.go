@@ -122,15 +122,15 @@ func TestGatewayPlacement(t *testing.T) {
 
 	m = mapFS(map[string]string{RootFile: docs(gateway, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: second\nspec: {}\n")})
 	wantTexts(t, "two in the root", load(t, l, m).Diagnostics,
-		"ruralz.yaml:12:7 error RZ-CFG-016 Gateway/second kind: a Bundle has exactly one Gateway, and ruralz.yaml already declares Gateway/edge (first declared in ruralz.yaml:4:9)")
+		"ruralz.yaml:12:7 error RZ-CFG-016 Gateway/second kind: a Bundle has exactly one Gateway, and Gateway/edge is declared already (first declared in ruralz.yaml:4:9)")
 
 	m = mapFS(map[string]string{RootFile: upstream("orders")})
 	wantTexts(t, "none", load(t, l, m).Diagnostics,
-		"ruralz.yaml error RZ-CFG-016: the Bundle has no Gateway: ruralz.yaml declares exactly one")
+		"ruralz.yaml error RZ-CFG-016: the Bundle has no Gateway: it needs exactly one")
 
 	m = mapFS(map[string]string{RootFile: ""})
 	wantTexts(t, "empty root", load(t, l, m).Diagnostics,
-		"ruralz.yaml error RZ-CFG-016: the Bundle has no Gateway: ruralz.yaml declares exactly one")
+		"ruralz.yaml error RZ-CFG-016: the Bundle has no Gateway: it needs exactly one")
 }
 
 // TestNoGatewayCascade covers the root file losing documents: when

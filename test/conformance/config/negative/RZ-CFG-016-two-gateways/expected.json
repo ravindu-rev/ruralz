@@ -12,7 +12,7 @@
     "path": [
       "kind"
     ],
-    "message": "a Bundle has exactly one Gateway, and ruralz.yaml already declares Gateway/edge",
+    "message": "a Bundle has exactly one Gateway, and Gateway/edge is declared already",
     "related": [
       {
         "file": "ruralz.yaml",
