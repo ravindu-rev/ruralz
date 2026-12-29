@@ -514,7 +514,8 @@ type SessionOperation interface {
 	// Route has for a request.
 	LongLived() error
 	// Outbound returns the input of the operation's legs, whose responses the Node
-	// reads itself (Outbound.Readable).
+	// reads itself (Outbound.Readable). Unless LongLived came before it, the mirrors
+	// of the Route get the first attempt (Outbound.Mirror).
 	Outbound() *Outbound
 	// Stream returns the stream whose messages to the client pass the onChunk
 	// Policies of the client chain. End closes it.

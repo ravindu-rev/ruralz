@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 )
 
@@ -44,7 +45,10 @@ type sessionOp struct {
 	shared bool
 }
 
-var _ snapshot.SessionOperation = (*sessionOp)(nil)
+var (
+	_ snapshot.SessionOperation = (*sessionOp)(nil)
+	_ snapshot.MirrorSink       = (*sessionOp)(nil)
+)
 
 // Operation implements snapshot.Call.
 func (c *call) Operation(ctx context.Context, header http.Header, payload []byte) (context.Context, snapshot.SessionOperation, error) {
@@ -128,13 +132,27 @@ func (o *sessionOp) LongLived() error {
 }
 
 // Outbound implements snapshot.SessionOperation. What the legs wait for is time of
-// the session's Upstreams, and their spans are children of its server span.
+// the session's Upstreams, and their spans are children of its server span. The mirrors
+// of the Route get an operation as they get a request, unless it lasts.
 func (o *sessionOp) Outbound() *snapshot.Outbound {
 	st, out := o.st, o.x.Outbound()
 	out.Trace, out.Deadline, out.Hooks, out.Via = &st.decision, o.deadline, o.run, viaEntry(st.r)
 	out.Excluder, out.Reached, out.Gone, out.Readable = &st.up, &o.reached, o.gone, true
 	out.Messages.MaxBytes = st.snap.Gateway.Limits.MaxResponseBodyBytes
+	if !o.shared {
+		st.withMirrors(out, o)
+	}
 	return out
+}
+
+// MirrorAttempt implements snapshot.MirrorSink. The operations of a session run at the
+// same time, so each makes an offer of its own.
+func (o *sessionOp) MirrorAttempt(r *http.Request) {
+	st := o.st
+	st.h.mirror.Offer(&mirror.Offer{
+		Snapshot: st.snap, Mirrors: st.route.Mirrors, Request: r, Vars: o.x.Exchange().Vars(),
+		Deadline: o.deadline, Stripe: st.stripe,
+	})
 }
 
 // gone reports whether nobody waits for the answer to the operation any more.

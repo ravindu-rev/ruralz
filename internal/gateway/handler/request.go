@@ -898,11 +898,11 @@ func (st *state) outbound() *snapshot.Outbound {
 	return o
 }
 
-// withMirrors has o, the input of the request's leg, offer the leg's first attempt
-// to the mirrors of the Route, if it has any.
-func (st *state) withMirrors(o *snapshot.Outbound) {
+// withMirrors has o, the input of a leg, offer the leg's first attempt to the
+// mirrors of the Route through sink, if it has any.
+func (st *state) withMirrors(o *snapshot.Outbound, sink snapshot.MirrorSink) {
 	if len(st.route.Mirrors) > 0 && st.h.mirror != nil {
-		o.Mirror = st
+		o.Mirror = sink
 	}
 }
 
@@ -943,7 +943,10 @@ func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.Respo
 		}
 		o.Admit, o.Gates = st.admitFn, x
 	}
-	st.withMirrors(o)
+	if !st.shared {
+		// No mirror gets what the Decoder found to be a stream.
+		st.withMirrors(o, st)
+	}
 	// The Forwarder reads the request as the last request Phase has it, whichever
 	// Policy ran last.
 	x.Enter(nil, phase.OnRoute, nil)

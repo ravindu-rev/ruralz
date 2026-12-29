@@ -138,9 +138,8 @@ func (b *build) legChain(leg *hub.Leg) *snapshot.LegChain {
 // its match.when, chain, what its protocol serves it with and its mirrors,
 // or its redirect, body needs, timeouts and State Store bound, recording
 // each refusal. Without an Upstream set (an Upstream was refused)
-// forwarders and mirrors are left out. No request of a Route to graphql
-// Upstreams is mirrored. It returns the compiled match.when of each Route by
-// name, for the Routers, or ctx's error.
+// forwarders and mirrors are left out. It returns the compiled match.when of
+// each Route by name, for the Routers, or ctx's error.
 func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, error) {
 	routes := b.b.Routes()
 	whens := make(map[string]expr.Program, len(routes))
@@ -200,7 +199,7 @@ func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, err
 			}
 			out.Forward, out.Decoder, out.Transcoder, out.Upgrade, out.Calls = sv.forward, sv.decoder, sv.transcoder, sv.upgrade, sv.calls
 			gate = sv.gatesRequest()
-			if rt.Spec.Composition == nil && protocol != v1alpha1.UpstreamProtocolGraphQL {
+			if len(rt.Spec.Upstreams) > 0 {
 				out.Mirrors = b.mirrorsOf(rt, inFlight)
 			}
 		}

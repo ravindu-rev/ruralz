@@ -71,10 +71,10 @@
 // it has HTTP criteria and grpc Upstreams, or match.grpc and http Upstreams, the
 // google.api.http rules within its reach (validate.Reach), compiled from the
 // descriptors that the Upstreams pin, once for every Route that uses a set; the
-// mirrors of a Route with upstreams of any protocol but graphql, in Upstream name
-// order, each with the in-flight counter of the previous snapshot's mirror of the
-// same Route and Upstream, so maxInFlight bounds the Node across Hot Reloads, and
-// its ruralz_upstream_mirrors_total handles; its Route timeout (15 s); the
+// mirrors of a Route with upstreams, in Upstream name order, each with the
+// in-flight counter of the previous snapshot's mirror of the same Route and
+// Upstream, so maxInFlight bounds the Node across Hot Reloads, and its
+// ruralz_upstream_mirrors_total handles; its Route timeout (15 s); the
 // largest stateStoreTimeout of its State Store Policies; and its body
 // needs: the request body is gated when a client Policy gates it (an
 // onRequestBody Policy, a transform.request whose config needs the body),

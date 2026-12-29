@@ -405,11 +405,12 @@ type Mirror struct {
 }
 
 // MirrorSink receives what the first attempt of a plain upstreams leg sends
-// on a Route with mirrors: the handler implements it per request, and the
-// Upstream layer calls MirrorAttempt once per request, on the request's
-// goroutine, after the attempt's onUpstreamRequest Policies and before the
-// attempt is sent. MirrorAttempt may replace r.Body with a reader that
-// copies what the attempt sends; it never blocks on a mirror.
+// on a Route with mirrors: the handler implements it per request, one that an
+// operation of a session makes included, and the Upstream layer calls
+// MirrorAttempt once per request, on the request's goroutine, after the
+// attempt's onUpstreamRequest Policies and before the attempt is sent.
+// MirrorAttempt may replace r.Body with a reader that copies what the attempt
+// sends; it never blocks on a mirror.
 type MirrorSink interface {
 	MirrorAttempt(r *http.Request)
 }

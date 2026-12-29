@@ -113,14 +113,15 @@
 // fields the client's Connection field named, which are hop-by-hop in the
 // trailer section too: httpfield.StripNamed) and, on a Route with upstreams
 // for an HTTP/1.1 or later client, the 103 Early Hints relay, and, on a Route
-// with mirrors when the Node runs a mirror Runner, the request as the
-// snapshot.MirrorSink its first sent attempt is offered to, which hands it to
-// the Runner with the request's snapshot, Base variables, Route deadline and
-// stripe (upstream/mirror); a composition keeps Ruralz-Partial on the response
-// it builds when an optional step was left out. A streamed body cut at its
-// limit while a leg sent it is 413 RZ-RT-003; one whose read fails while a leg
-// sends it (its framing broke, it ended short of its declared length, its read
-// deadline passed) is no Upstream failure, and the request aborts. A leg
+// with mirrors when the Node runs a mirror Runner, unless the Decoder found a
+// request for a stream, the request as the snapshot.MirrorSink its first sent
+// attempt is offered to, which hands it to the Runner with the request's
+// snapshot, Base variables, Route deadline and stripe (upstream/mirror); a
+// composition keeps Ruralz-Partial on the response it builds when an optional
+// step was left out. A streamed body cut at its limit while a leg sent it is
+// 413 RZ-RT-003; one whose read fails while a leg sends it (its framing broke,
+// it ended short of its declared length, its read deadline passed) is no
+// Upstream failure, and the request aborts. A leg
 // failure becomes the problem document of its RZ code; one with an RZ-UP code,
 // or that of a model for which no provider answers, is an Upstream failure, on
 // which the Response Cache may still serve stale-if-error. A Forwarder that has
@@ -159,8 +160,9 @@
 // Server that returns without an answer is a fault, 500 RZ-RT-025, unless
 // the client went away, when the request aborts.
 //
-// The legs of a unary call (Unary) have the mirrors of the Route, as those of an HTTP
-// exchange do. Nothing of a stream or a session is mirrored.
+// The leg of a unary call (Unary) has the mirrors of the Route, as that of an HTTP
+// exchange does. No mirror gets a stream or a session, whose operations are mirrored
+// one by one.
 //
 // Operation begins an operation that a session carries, such as a GraphQL
 // operation (docs/architecture/07-multi-protocol.md "Subscriptions"), which is
@@ -171,8 +173,9 @@
 // other Policy of that Phase, then onRequestBody, its legs and, for each of its
 // messages, onChunk. The one result of a query or a mutation passes the onResponse
 // Policies that read a response body before that (Result), while the others ran on
-// the 101 of the session. It has the Route's timeout for a request, unless LongLived
-// makes it one that lasts with its session. At its end a quota settles what it
+// the 101 of the session. It has the Route's timeout for a request and the Route's
+// mirrors, unless LongLived makes it one that lasts with its session, as a
+// subscription does, which no mirror gets. At its end a quota settles what it
 // reserved; onLog runs for the session alone, whose access record tells what the
 // Policies of all its operations did and which leg answered last.
 //

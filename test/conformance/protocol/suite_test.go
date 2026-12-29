@@ -126,10 +126,10 @@
 // GraphQL operations: docs/architecture/07-multi-protocol.md "GraphQL" for Routes to
 // one graphql Upstream: the request that a service gets of what a client sent, on
 // every client protocol and to every transport, the requests that are refused, the
-// choice among Routes by the operation, fixed operations, trusted documents, and the
-// documents that clients leave on the Node, at once and more than it keeps. The
-// service of the origin reads a request with the standard library alone, so its
-// result says what somebody else understands.
+// choice among Routes by the operation, fixed operations, the mirror of a Route, trusted
+// documents, and the documents that clients leave on the Node, at once and more than it
+// keeps. The service of the origin reads a request with the standard library alone, so
+// its result says what somebody else understands.
 //
 // GraphQL federation: the same section for Routes with a supergraph, of either version
 // of federation, whose subgraphs are the services of internal/testkit/mockgraph: what
@@ -144,8 +144,9 @@
 // an event stream; a service has a connection or an event stream for each subscription,
 // and the test plays that too. The operations of a session side by side and the ones that
 // are refused, the bounds of a session, the pages that may open one, the Policies on each
-// result, and one case for every row of "End of an operation" and "End of a session of
-// operations", which TestSubscriptionEndsCovered holds to the document.
+// result, what the mirror of a Route gets of a session, and one case for every row of "End
+// of an operation" and "End of a session of operations", which TestSubscriptionEndsCovered
+// holds to the document.
 //
 // Phase mapping: the HTTP, SSE, WebSocket and gRPC columns and those of GraphQL, the query
 // for an attempt and for a request to a subgraph and the subscription on a session and in

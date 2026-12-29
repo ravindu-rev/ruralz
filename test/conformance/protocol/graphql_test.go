@@ -258,7 +258,8 @@ func toUpstream(upstream string) string { return "  upstreams: [{name: " + upstr
 //     persisted queries, /trusted/graphql one that pins documents, and
 //     /cached/graphql the Response Cache;
 //   - /products/, /partial/, /failed/, /refused/ and /text/ run a fixed operation
-//     each.
+//     each;
+//   - /mirrored/graphql and /mirrored-product/, with a fixed operation, have a mirror.
 func (n *operationNode) bundle() []byte {
 	var b graphQLBundle
 	b.gateway("operations", "  policies: [{name: shallow}]\n"+n.telemetry)
@@ -294,14 +295,19 @@ func (n *operationNode) bundle() []byte {
 	b.route("strict", "path: {exact: /strict/graphql}", toUpstream("graphql-h1"), "strict")
 	b.route("trusted", "path: {exact: /trusted/graphql}", toUpstream("graphql-h1"), "documents")
 	b.route("cached", "path: {exact: /cached/graphql}", toUpstream("graphql-h1"), "keep")
-	for path, name := range map[string]string{"products": "Get", "partial": partialOperation, "failed": failedOperation, "refused": refusedOperation, "text": textOperation} {
-		b.route("fixed-"+path, `path: {template: "/`+path+`/{id}"}`, toUpstream("graphql-h1")+fmt.Sprintf(`  graphql:
+	fixed := func(path, name, more string) {
+		b.route("fixed-"+path, `path: {template: "/`+path+`/{id}"}`, toUpstream("graphql-h1")+more+fmt.Sprintf(`  graphql:
     operation:
       document: 'query %s($id: ID!) { product(id: $id) { id name } }'
       variables: {id: request.pathParams.id}
       target: product
 `, name))
 	}
+	for path, name := range map[string]string{"products": "Get", "partial": partialOperation, "failed": failedOperation, "refused": refusedOperation, "text": textOperation} {
+		fixed(path, name, "")
+	}
+	b.route("mirrored", "path: {exact: /mirrored/graphql}", toUpstream("graphql-h1")+mirroredTo("graphql-h2"), "tenant")
+	fixed("mirrored-product", "Get", mirroredTo("graphql-h2"))
 	return []byte(b.text.String())
 }
 
@@ -384,6 +390,7 @@ func TestOperations(t *testing.T) {
 		{"a body whose beginning does not come", graphQLSelect, caseSlowOperation},
 		{"fixed operations", graphQLFixed, caseFixedOperation},
 		{"the Response Cache", graphQLDoc, caseCachedOperation},
+		{"mirrors of operations", routesDoc + "#mirroring", caseMirroredOperations},
 		{"documents that clients leave on the Node", graphQLRules, casePersisted},
 		{"clients that leave them at once", graphQLRules, casePersistedAtOnce},
 		{"more documents than the Node keeps", graphQLRules, casePersistedOverflow},

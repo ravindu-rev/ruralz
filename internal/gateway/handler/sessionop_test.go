@@ -8,8 +8,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -365,6 +367,76 @@ func TestCallOperationTime(t *testing.T) {
 		lasts.End(ctx, http.StatusOK, "RZ-UP-009")
 		late.End(ctx, 0, "")
 	}, snapshot.BodyNeeds{})
+}
+
+// TestCallOperationMirrors checks what the mirrors of a Route get of a session: the first
+// attempt of each operation, with its own variables and the time that it has, also when
+// two of them send theirs at once, and nothing of an operation that lasts or of the session
+// itself.
+func TestCallOperationMirrors(t *testing.T) {
+	k := newKit(t, func(o *kitOptions) { o.mirrors = true })
+	legs := newMirrorLegs()
+	close(legs.release)
+	rt := sessionRoute(func(ctx context.Context, c snapshot.Call) {
+		if err := c.LongLived(snapshot.LongLived{}); err != nil {
+			t.Fatal(err)
+		}
+		begin := func() snapshot.SessionOperation {
+			t.Helper()
+			_, op, err := c.Operation(ctx, jsonPost(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return op
+		}
+		subscription := begin()
+		if err := subscription.LongLived(); err != nil {
+			t.Fatal(err)
+		}
+		if c.Outbound().Mirror != nil || subscription.Outbound().Mirror != nil {
+			t.Error("a session or a subscription is offered to the mirrors")
+		}
+		subscription.End(ctx, http.StatusOK, "")
+		var ops []snapshot.SessionOperation
+		var all sync.WaitGroup
+		for _, name := range []string{"first", "second"} {
+			k.clk.Advance(time.Second)
+			op := begin()
+			ops = append(ops, op)
+			sink := op.Outbound().Mirror
+			if sink == nil {
+				t.Fatal("a query is not offered to the mirrors")
+			}
+			all.Go(func() {
+				sink.MirrorAttempt(&http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/" + name}, Header: http.Header{}, Body: http.NoBody})
+			})
+		}
+		all.Wait()
+		for _, op := range ops {
+			op.End(ctx, http.StatusOK, "")
+		}
+		c.Refuse(ctx, &filter.Response{Status: http.StatusNoContent})
+		c.Answer(ctx)
+	})
+	rt.Mirrors = []*snapshot.Mirror{routeMirror(k, "r")}
+	s := k.publish(handlertest.Spec{MirrorLegs: legs, Routes: []handlertest.Route{rt}})
+	k.get("/graph")
+	waitUntil(t, "the end of the mirrors", func() bool { return pins(s) == 0 })
+	legs.mu.Lock()
+	defer legs.mu.Unlock()
+	got := map[string]time.Duration{}
+	for _, c := range legs.copies {
+		if c.Stripe != k.conn.StripeV {
+			t.Errorf("the copy of %s counts on stripe %d, want %d", c.Request.URL.Path, c.Stripe, k.conn.StripeV)
+		}
+		got[c.Request.URL.Path] = c.Deadline.Sub(epoch())
+	}
+	if want := map[string]time.Duration{"/first": 6 * time.Second, "/second": 7 * time.Second}; !maps.Equal(got, want) {
+		t.Errorf("the mirror got copies with the deadlines %v, want %v", got, want)
+	}
+	if !slices.Equal(legs.keys, []string{"shadow /graph", "shadow /graph"}) {
+		t.Errorf("the ring-hash keys are over %q, want the variables of the two operations", legs.keys)
+	}
 }
 
 // TestCallOperationCanceled checks an operation that its client lets go of: its

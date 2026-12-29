@@ -178,8 +178,8 @@ func behind(lines, upstream string) string {
 //   - /masked/<place>/ and /masked/graph/<place> hide what a client may not see: a
 //     transform.response Policy on the Route, on the Route under failureMode open, or on
 //     the Upstream;
-//   - /brief/<way>/ has a timeout of briefTimeout, /nobody/ an Upstream that nobody
-//     answers for, and /held/hold a service that holds each query.
+//   - /brief/<way>/ has a timeout of briefTimeout, /mirrored/<way>/ a mirror, /nobody/ an
+//     Upstream that nobody answers for, and /held/hold a service that holds each query.
 //
 // note tells two Revisions apart.
 func (n *broadcast) programs(note string) []byte {
@@ -242,6 +242,7 @@ spec:
 		b.route("marked-"+w.String(), "path: {exact: /marked/"+w.String()+"/graphql}", toUpstream(w.String()), "mark")
 		b.route("open-"+w.String(), "path: {exact: /open/"+w.String()+"/graphql}", toUpstream(w.String()), "mark-open")
 		b.route("brief-"+w.String(), "path: {exact: /brief/"+w.String()+"/graphql}", toUpstream(w.String())+"  timeout: "+briefTimeout.String()+"\n")
+		b.route("mirrored-"+w.String(), "path: {exact: /mirrored/"+w.String()+"/graphql}", toUpstream(w.String())+mirroredTo("events-h2"))
 	}
 	for name, policies := range map[string][]string{"limited": {"few"}, "quota": {"api-key", "daily"}, "bounds": {"bounds"}, "pages": {"pages"}} {
 		b.route(name, "path: {exact: /"+name+"/graphql}", toUpstream("sockets-h1"), policies...)
@@ -706,6 +707,7 @@ func TestSubscriptions(t *testing.T) {
 		{"the cap of an event", subscriptionDoc, caseEventCap},
 		{"onChunk runs per result", subscriptionDoc, caseResultsMarked},
 		{"a field that a Policy hides", subscriptionDoc, caseMaskedAnswers},
+		{"mirrors of the operations on a session", routesDoc + "#mirroring", caseMirroredSession},
 		{"the pages of other origins", pagesDoc, caseOtherPages},
 	} {
 		t.Run(c.rule, func(t *testing.T) {

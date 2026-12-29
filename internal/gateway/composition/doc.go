@@ -145,8 +145,9 @@
 // (docs/architecture/07-multi-protocol.md "Fixed operations"). The leg runs and
 // fails as a step that merges does, and the response has the header fields of a
 // merged one over what was read, without a decoded copy of the body. To the rest
-// of the Node such a Route is a composition Route: it relays no 103 and mirrors
-// nothing, and the Response Cache runs it whole to revalidate an entry.
+// of the Node such a Route is a composition Route: it relays no 103, and the
+// Response Cache runs it whole to revalidate an entry. But its leg is no step, so
+// the mirrors of the Route get what its first attempt sends.
 //
 // # Bodies and resources
 //

@@ -6,6 +6,7 @@ package compile
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,13 +27,13 @@ func graphQLDoc(name string) string {
 // TestServingGraphQL covers a Route to graphql Upstreams: one PassThrough reads
 // its requests before the first onRequestBody Policy, for which their bodies are
 // gated, and sends them on, and it serves the sessions of clients. The Decoder refuses a
-// body that is no strict JSON itself, a subscription may take an hour, and no request is
-// mirrored.
+// body that is no strict JSON itself, a subscription may take an hour, and the Route has
+// the mirrors that it names, as one to http Upstreams has.
 func TestServingGraphQL(t *testing.T) {
 	h := servingHarness(t)
 	s := h.mustCompile(h.validate(
 		gateway(attach("limits")), graphQLDoc("shop"), graphQLDoc("stock"), upstreamDoc("orders", "127.0.0.1:9001", ""),
-		routeDoc("graph", "/graph", "shop", "    - name: stock\n  mirrors:\n    - upstream: stock\n"+attach("rule")),
+		routeDoc("graph", "/graph", "shop", "    - name: stock\n  mirrors:\n    - {upstream: stock, percent: 30, maxInFlight: 5}\n    - upstream: shop\n"+attach("rule")),
 		routeDoc("web", "/web", "orders", "  mirrors:\n    - upstream: orders\n"+attach("rule")),
 		policyDoc("limits", "validation.graphql", `{"maxDepth":3}`, ""),
 		policyDoc("rule", "authz.cel", `{"rule":"request.body != null"}`, ""),
@@ -48,8 +49,12 @@ func TestServingGraphQL(t *testing.T) {
 	if want := (snapshot.BodyNeeds{RequestGate: true, DecodedJSON: true}); rt.Body != want {
 		t.Errorf("Route graph: Body = %+v, want %+v", rt.Body, want)
 	}
-	if web := routeOf(t, s, "web"); len(web.Mirrors) != 1 || len(rt.Mirrors) != 0 || !web.Body.StrictJSON {
-		t.Errorf("mirrors: %d on Route web, %d on Route graph; want 1 and none", len(web.Mirrors), len(rt.Mirrors))
+	web := routeOf(t, s, "web")
+	if got, want := mirrorsOfRoute(rt), []string{"shop 100 1000", "stock 30 5"}; !slices.Equal(got, want) {
+		t.Errorf("Route graph has the mirrors %q, want %q", got, want)
+	}
+	if got, want := mirrorsOfRoute(web), []string{"orders 100 1000"}; !slices.Equal(got, want) || !web.Body.StrictJSON {
+		t.Errorf("Route web has the mirrors %q and Body %+v, want %q and strict JSON", got, web.Body, want)
 	}
 	for name, want := range map[string]int{"graph": 2, "web": 1} {
 		if got := routeOf(t, s, name).Chain.Policies; len(got) != want {
@@ -101,12 +106,13 @@ func operationDoc(name, expression, extra string) string {
 // one leg answers it, and nothing reads the client's request as GraphQL. Its body is
 // gated, and held to strict JSON, for a variable or a Policy that reads it, and for
 // no other reason: the validation.graphql Policies have checked the operation when
-// the Bundle was validated.
+// the Bundle was validated. The Route has the mirrors that it names, for the one
+// request that the operation becomes.
 func TestServingFixedOperation(t *testing.T) {
 	h := servingHarness(t)
 	s := h.mustCompile(h.validate(
-		gateway(attach("limits")), graphQLDoc("shop"),
-		operationDoc("path", `request.path`, attach("own")),
+		gateway(attach("limits")), graphQLDoc("shop"), graphQLDoc("stock"),
+		operationDoc("path", `request.path`, "  mirrors:\n    - upstream: stock\n"+attach("own")),
 		operationDoc("body", `request.body.id`, ""),
 		operationDoc("rule", `request.path`, attach("rule")),
 		policyDoc("limits", "validation.graphql", `{"maxDepth":3}`, ""), policyDoc("own", "validation.graphql", `{"maxDepth":4}`, "  slot: own\n"),
@@ -127,6 +133,9 @@ func TestServingFixedOperation(t *testing.T) {
 		if rt.Protocol != v1alpha1.UpstreamProtocolGraphQL {
 			t.Errorf("Route %s: protocol %s, want graphql", name, rt.Protocol)
 		}
+	}
+	if got, want := mirrorsOfRoute(routeOf(t, s, "path")), []string{"stock 100 1000"}; !slices.Equal(got, want) {
+		t.Errorf("Route path has the mirrors %q, want %q", got, want)
 	}
 }
 

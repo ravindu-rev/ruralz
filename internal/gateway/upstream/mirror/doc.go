@@ -16,8 +16,9 @@
 // sends, after its onUpstreamRequest Policies and before it goes out, to
 // the request handler's snapshot.MirrorSink, which hands it to
 // Runner.Offer on the request's goroutine. The handler gives a stream, a
-// subscription and a WebSocket session no sink, so nothing of them is offered.
-// For each mirror, in Upstream name order:
+// subscription and a WebSocket session no sink, so nothing of them is offered,
+// while a query or a mutation on a session is a request of its own. For each
+// mirror, in Upstream name order:
 //
 //  1. The request is sampled: a draw from the injected random source below
 //     percent of 100 (percent 100 always, 0 never, without a draw). A
