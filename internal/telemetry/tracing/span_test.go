@@ -16,7 +16,9 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 
+	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -31,6 +33,21 @@ func TestNoopSpans(t *testing.T) {
 	}
 	if (noopSpan{}).SpanID() != ([8]byte{}) || (*noopServer)(&d).SpanID() != d.ServerSpanID {
 		t.Fatal("no-op span IDs")
+	}
+}
+
+// TestOperationKeys: the keys by which a Node names the attributes of a GraphQL operation,
+// and the types that operations have, are those of the OpenTelemetry conventions.
+func TestOperationKeys(t *testing.T) {
+	if got, want := attribute.Key(catalog.AttrGraphQLOperationName), semconv.GraphQLOperationNameKey; got != want {
+		t.Errorf("the name of an operation is %q, want %q", got, want)
+	}
+	for typ, want := range map[syntax.OperationType]attribute.KeyValue{
+		syntax.Query: semconv.GraphQLOperationTypeQuery, syntax.Mutation: semconv.GraphQLOperationTypeMutation, syntax.Subscription: semconv.GraphQLOperationTypeSubscription,
+	} {
+		if got := attribute.String(catalog.AttrGraphQLOperationType, string(typ)); got != want {
+			t.Errorf("a %s has the attribute %v, want %v", typ, got, want)
+		}
 	}
 }
 

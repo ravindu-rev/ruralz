@@ -800,6 +800,15 @@ const (
 // RPCSystemGRPC is the value of AttrRPCSystem.
 const RPCSystemGRPC = "grpc"
 
+// Span attribute keys of the OpenTelemetry conventions for GraphQL, on the server
+// span of a request whose operation the Node has read: its type, query, mutation or
+// subscription, and its name, which an anonymous one has none of. No metric has either
+// as a label.
+const (
+	AttrGraphQLOperationType = "graphql.operation.type"
+	AttrGraphQLOperationName = "graphql.operation.name"
+)
+
 // EventStreamEnded names the event on the span of an onChunk Policy whose
 // closed failure ended the stream; it has ruralz.code.
 const EventStreamEnded = "ruralz.stream.ended"

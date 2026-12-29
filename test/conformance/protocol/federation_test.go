@@ -942,13 +942,13 @@ func TestFederatedTrace(t *testing.T) {
 }
 
 // TestFederatedText checks that no signal of a Node holds a word of an operation on a
-// supergraph: not of its document, of the names and values in it, or of what a subgraph
-// says of these in an error, which goes to the client. All of them are canaries here, as
-// in TestOperationText.
+// supergraph but its type and its name: not of its document, of the other names and the
+// values in it, or of what a subgraph says of these in an error, which goes to the client.
+// All of them are canaries here, as in TestOperationText.
 func TestFederatedText(t *testing.T) {
 	t.Parallel()
 	n := newLibrary(t)
-	t.Logf("rule: %s", signalsDoc)
+	t.Logf("rules: %s, %s", signalsDoc, spansDoc)
 	top := newTopology(t, n.pins)
 	sink, err := top.StartOTLPSink(otlpsink.Config{})
 	if err != nil {
@@ -959,45 +959,48 @@ func TestFederatedText(t *testing.T) {
 
 	const (
 		target = "/" + version2 + "/h1"
-		theirs = "00f067aa0ba902b7" // The span of the client.
+		// shown is what the span of a request says that has the operation Shown.
+		shown = "query Shown"
 	)
 	value := top.Canary()
 	name := strings.ReplaceAll(value, "-", "_")
 	top.Secret("a name in the operation", name)
-	document := "query " + name + "($" + name + ":ID!){" + name + ":book(isbn:$" + name + "){title}other:book(isbn:\"1\"){rating}add:search(text:" + quoted(value) + "){__typename}}#" + value
-	members := []string{`"operationName":` + quoted(name), `"variables":{` + quoted(name) + `:` + quoted(value) + `}`}
+	document := shown + "($" + name + ":ID!){" + name + ":book(isbn:$" + name + "){title}other:book(isbn:\"1\"){rating}add:search(text:" + quoted(value) + "){__typename}}#" + value
+	members := []string{`"operationName":"Shown"`, `"variables":{` + quoted(name) + `:` + quoted(value) + `}`}
 	whole := operationBody(document, members...)
 	post := func(target, body string, header ...[2]string) request {
 		return request{Method: http.MethodPost, Target: target, Header: append([][2]string{{"Content-Type", jsonType}}, header...), Body: []byte(body)}
 	}
 	fails := func(what string) [2]string { return [2]string{subgraphField, "loans=" + what} }
-	var traces []string
+	var requests []traced
 	for _, c := range []struct {
 		name   string
 		r      request
 		status int
+		// says is what the server span says of the operation.
+		says string
 		// repeats says that the answer has names of the client's.
 		repeats bool
 	}{
-		{"a POST", post(target, whole), http.StatusOK, true},
-		{"a GET", request{Target: target + "?" + url.Values{"query": {document}, "operationName": {name}, "variables": {`{` + quoted(name) + `:` + quoted(value) + `}`}, name: {value}}.Encode()}, http.StatusOK, true},
-		{"a document that the Node keeps", post(target, operationBody(document, append(members, persistedBy(hashOf(document)))...)), http.StatusOK, true},
-		{"a subgraph with an error of its own", post(target, whole, fails(serviceFails)), http.StatusOK, true},
-		{"a subgraph that answers with a page", post(target, whole, fails(servicePage)), http.StatusOK, true},
-		{"a subgraph that breaks its answer off", post(target, whole, fails(serviceCut)), http.StatusOK, true},
-		{"a subgraph that nobody answers for", post("/unreached", whole), http.StatusOK, true},
-		{"answers that are too long", post(target, whole, fails(serviceFull)), http.StatusBadGateway, false},
-		{"an operation past a limit", post("/limited", whole), http.StatusBadRequest, false},
-		{"a field that there is not", post(target, operationBody("{"+name+"(by:"+quoted(value)+")}")), http.StatusBadRequest, false},
-		{"a value that is none of its type", post(target, operationBody("{books(by:"+name+"){title}}")), http.StatusBadRequest, false},
-		{"a value of a variable that is none of its type", post(target, operationBody("query($"+name+":Int){books(take:$"+name+"){title}}", members[1])), http.StatusBadRequest, false},
-		{"a document that the Route does not trust", post("/trusted", whole), http.StatusBadRequest, false},
-		{"a fixed operation", request{Target: "/books/1?" + name + "=" + value}, http.StatusOK, false},
-		{"a value of a fixed operation", post("/loans", `{"isbn":`+quoted(value)+`,"to":"p1"}`), http.StatusOK, false},
-		{"one that it does not take", post("/loans", `{"isbn":"1","to":{`+quoted(name)+`:`+quoted(value)+`}}`), http.StatusBadRequest, false},
+		{"a POST", post(target, whole), http.StatusOK, shown, true},
+		{"a GET", request{Target: target + "?" + url.Values{"query": {document}, "operationName": {"Shown"}, "variables": {`{` + quoted(name) + `:` + quoted(value) + `}`}, name: {value}}.Encode()}, http.StatusOK, shown, true},
+		{"a document that the Node keeps", post(target, operationBody(document, append(members, persistedBy(hashOf(document)))...)), http.StatusOK, shown, true},
+		{"a subgraph with an error of its own", post(target, whole, fails(serviceFails)), http.StatusOK, shown, true},
+		{"a subgraph that answers with a page", post(target, whole, fails(servicePage)), http.StatusOK, shown, true},
+		{"a subgraph that breaks its answer off", post(target, whole, fails(serviceCut)), http.StatusOK, shown, true},
+		{"a subgraph that nobody answers for", post("/unreached", whole), http.StatusOK, shown, true},
+		{"answers that are too long", post(target, whole, fails(serviceFull)), http.StatusBadGateway, shown, false},
+		{"an operation past a limit", post("/limited", whole), http.StatusBadRequest, shown, false},
+		{"a field that there is not", post(target, operationBody("{"+name+"(by:"+quoted(value)+")}")), http.StatusBadRequest, "query", false},
+		{"a value that is none of its type", post(target, operationBody("{books(by:"+name+"){title}}")), http.StatusBadRequest, "query", false},
+		{"a value of a variable that is none of its type", post(target, operationBody("query($"+name+":Int){books(take:$"+name+"){title}}", members[1])), http.StatusBadRequest, "query", false},
+		{"a document that the Route does not trust", post("/trusted", whole), http.StatusBadRequest, shown, false},
+		{"a fixed operation", request{Target: "/books/1?" + name + "=" + value}, http.StatusOK, "", false},
+		{"a value of a fixed operation", post("/loans", `{"isbn":`+quoted(value)+`,"to":"p1"}`), http.StatusOK, "", false},
+		{"one that it does not take", post("/loans", `{"isbn":"1","to":{`+quoted(name)+`:`+quoted(value)+`}}`), http.StatusBadRequest, "", false},
 	} {
 		trace := newTraceID(t)
-		c.r.Header = withCase(n.origin.newCase(), append(c.r.Header, [2]string{"Traceparent", "00-" + trace + "-" + theirs + "-01"})...)
+		c.r.Header = withCase(n.origin.newCase(), append(c.r.Header, [2]string{"Traceparent", "00-" + trace + "-" + theirSpan + "-01"})...)
 		conn := n.dialH1(t, h1)
 		r := conn.exchange(guard(t, exchangeGuard), c.r.method(), c.r.h1Bytes(n.addr(h1)))
 		conn.close()
@@ -1012,15 +1015,7 @@ func TestFederatedText(t *testing.T) {
 		}
 		n.capture(r)
 		n.record(t, trace)
-		traces = append(traces, trace)
+		requests = append(requests, traced{c.name, trace, c.says})
 	}
-	ctx := guard(t, spanWait)
-	for _, trace := range traces {
-		if err := advancing(ctx, top, func() error {
-			_, err := sink.WaitSpans(ctx, 1, func(s otlpsink.Span) bool { return s.TraceID() == trace && s.ParentSpanID() == theirs })
-			return err
-		}); err != nil {
-			t.Fatalf("the server span of trace %s: %v", trace, err)
-		}
-	}
+	wantOnSpans(t, top, sink, requests)
 }

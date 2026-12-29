@@ -8,7 +8,9 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -16,6 +18,8 @@ import (
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -111,11 +115,41 @@ func newReader(of []*snapshot.Policy, store gql.Store, on *Supergraph, f feeds) 
 	return reader{policies: policies, documents: known, store: store, on: on, feeds: f}, nil
 }
 
+// maxSpanName is how many bytes of the name of an operation a span shows, the most that a
+// string attribute holds.
+const maxSpanName = 256
+
+// described is what the server span of a request says of the operation that its client
+// sent, whatever a Policy makes of that. It is all that is left of a request which was
+// refused once its operation was read.
+type described struct {
+	typ  syntax.OperationType
+	name string
+}
+
+var _ snapshot.Described = described{}
+
+// describe returns what a span says of the operation o. The name is a copy, since that of
+// o is a part of the text of its whole document.
+func describe(o *gql.Operation) described {
+	name := o.Name()
+	return described{typ: o.Type(), name: strings.Clone(name[:min(len(name), maxSpanName)])}
+}
+
+// Describe implements snapshot.Described. An anonymous operation has a type alone.
+func (d described) Describe(s emit.Span) {
+	s.SetAttr(catalog.AttrGraphQLOperationType, slog.StringValue(string(d.typ)))
+	if d.name != "" {
+		s.SetAttr(catalog.AttrGraphQLOperationName, slog.StringValue(d.name))
+	}
+}
+
 // request is what the Node holds of one request with an operation. Filters get it
 // from filter.Exchange.Protocol as the gql.Checker that it is, and no other word of
 // the operation: the variables stood in the body that the client sent, whose memory
 // another request may have by then.
 type request struct {
+	described
 	admission *gql.Admission
 	// graph is what the operation is on the supergraph of the Route, nil on a
 	// Route without one.
@@ -138,8 +172,9 @@ type request struct {
 }
 
 var (
-	_ gql.Checker       = (*request)(nil)
-	_ snapshot.Streamed = (*request)(nil)
+	_ gql.Checker        = (*request)(nil)
+	_ snapshot.Streamed  = (*request)(nil)
+	_ snapshot.Described = (*request)(nil)
 )
 
 // Check implements gql.Checker.
@@ -173,51 +208,60 @@ func (r *request) fits(o *gql.Operation) error {
 // The rules of the Policies are for those to check, in their place among the
 // others. Only a Route without any has the defaults checked here, and a request
 // whose document nobody knows is answered here, since there is nothing to check.
+//
+// When it refuses a request whose operation it has read, it returns what the server span
+// says of that too.
 func (p *reader) Decode(ctx context.Context, x filter.Exchange) (any, *filter.Response) {
 	accept := x.Message().Header()["Accept"]
 	r, err := p.decode(ctx, x, gql.AcceptsEvents(accept) && !x.Received().Internal)
-	if err != nil {
-		p.feeds.refused(ctx, err)
+	if err == nil {
+		return r, nil
+	}
+	p.feeds.refused(ctx, err)
+	if r == nil {
 		return nil, Refusal(accept, err)
 	}
-	return r, nil
+	return r.described, Refusal(accept, err)
 }
 
 // decode is Decode with the error that refuses the request, of which the log has nothing.
-// events says that the client takes the results of a subscription.
-func (p *reader) decode(ctx context.Context, x filter.Exchange, events bool) (_ *request, err error) {
+// events says that the client takes the results of a subscription. A request that comes
+// with the error is one whose operation was read: nothing but its described is left of it.
+func (p *reader) decode(ctx context.Context, x filter.Exchange, events bool) (r *request, err error) {
 	m := x.Message()
 	h := m.Header()
 	b, err := m.Body(ctx)
 	if err != nil {
 		return nil, err
 	}
-	r := &request{get: x.Method() == http.MethodGet, query: m.RawQuery()}
-	client, err := gql.Read(x.Method(), h, r.query, b, x)
+	query := m.RawQuery()
+	client, err := gql.Read(x.Method(), h, query, b, x)
 	if err != nil {
 		return nil, err
 	}
-	if r.admission, err = gql.Admit(ctx, client, p.documents); err != nil {
+	admission, err := gql.Admit(ctx, client, p.documents)
+	if err != nil {
 		return nil, p.unknown(x, err)
 	}
+	o := admission.Operation()
+	r = &request{described: describe(o), admission: admission, get: x.Method() == http.MethodGet, query: query}
 	defer func() {
 		if err != nil {
 			r.free()
 		}
 	}()
-	r.live = events && r.admission.Operation().Type() == syntax.Subscription
+	r.live = events && o.Type() == syntax.Subscription
 	if err := p.begin(r, x); err != nil {
-		return nil, err
+		return r, err
 	}
 	if len(p.policies) == 0 {
 		if err := r.Check(gql.DefaultRules()); err != nil {
-			return nil, err
+			return r, err
 		}
 	}
-	o := r.admission.Operation()
 	normalized, held, err := o.Body(x)
 	if err != nil {
-		return nil, err
+		return r, err
 	}
 	if !r.get {
 		// The variables and the extensions of a POST are parts of the body that goes.
@@ -230,7 +274,7 @@ func (p *reader) decode(ctx context.Context, x filter.Exchange, events bool) (_ 
 	}
 	if err := m.SetReservedBody(ctx, normalized, held); err != nil {
 		x.Release(held)
-		return nil, err
+		return r, err
 	}
 	return r, nil
 }

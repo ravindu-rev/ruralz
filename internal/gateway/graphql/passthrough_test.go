@@ -6,6 +6,8 @@ package graphql
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -376,6 +378,77 @@ func TestRefusedBeforePolicies(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// shown is a span that keeps its attributes.
+type shown map[string]string
+
+func (s shown) SetAttr(key string, v slog.Value) { s[key] = v.String() }
+func (shown) Event(string, string)               {}
+func (shown) SpanID() [8]byte                    { return [8]byte{} }
+func (shown) End(int, string, string)            {}
+
+// TestDescribed covers what the server span says of a request
+// (docs/architecture/10-observability.md "Span model"): the type of the operation that it
+// has read, and its name as far as an attribute holds one, whether the request is refused
+// after that or not.
+func TestDescribed(t *testing.T) {
+	const known = "query Known{a}"
+	long := strings.Repeat("Long", 65)
+	live := post(`{"query":"subscription News{a}"}`)
+	live.Header.Set("Accept", "text/event-stream")
+	for _, tt := range []struct {
+		name      string
+		r         *http.Request
+		refused   bool
+		typ, says string
+	}{
+		{"a query", post(`{"query":"query Get{a}"}`), false, "query", "Get"},
+		{"an anonymous query", post(`{"query":"{a}"}`), false, "query", ""},
+		{"a mutation", post(`{"query":"mutation Pay{a}"}`), false, "mutation", "Pay"},
+		{"a subscription", live, false, "subscription", "News"},
+		{"one of two operations", post(`{"query":"query Get{a}mutation Pay{a}","operationName":"Pay"}`), false, "mutation", "Pay"},
+		{"a GET", get("query", "query Get{a}"), false, "query", "Get"},
+		{"a document that the Node has", post(`{"extensions":` + persisted(known) + `}`), false, "query", "Known"},
+		{"a long name", post(`{"query":"query ` + long + `{a}"}`), false, "query", long[:256]},
+		{"a subscription for one result", post(`{"query":"subscription News{a}"}`), true, "subscription", "News"},
+		{"an operation past a limit", post(`{"query":"query Deep` + strings.Repeat("{a", 13) + strings.Repeat("}", 13) + `"}`), true, "query", "Deep"},
+		{"a document that does not parse", post(`{"query":"query Get{a"}`), true, "", ""},
+		{"an operation that is not there", post(`{"query":"query Get{a}","operationName":"Pay"}`), true, "", ""},
+		{"a hash that nobody knows", post(`{"operationName":"Get","extensions":` + persisted("{b}") + `}`), true, "", ""},
+		{"no operation", post(`{}`), true, "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newNode(t, 1<<20)
+			if err := n.cache.Register(t.Context(), gql.Hash(known), known); err != nil {
+				t.Fatal(err)
+			}
+			p, _ := n.passThrough()
+			x := n.begin(tt.r)
+			x.Enter(nil, phase.OnRequestBody, nil)
+			v, refused := p.Decode(t.Context(), x.Exchange())
+			if (refused != nil) != tt.refused {
+				t.Fatalf("Decode refuses the request with %+v, want a refusal: %t", refused, tt.refused)
+			}
+			if tt.typ == "" {
+				if v != nil {
+					t.Errorf("Decode = %+v, want nothing", v)
+				}
+				return
+			}
+			d, ok := v.(snapshot.Described)
+			if !ok {
+				t.Fatalf("Decode = %T, which says nothing on a span", v)
+			}
+			got, want := shown{}, shown{"graphql.operation.type": tt.typ}
+			if tt.says != "" {
+				want["graphql.operation.name"] = tt.says
+			}
+			if d.Describe(got); !maps.Equal(got, want) {
+				t.Errorf("the span says %v, want %v", got, want)
+			}
+		})
 	}
 }
 

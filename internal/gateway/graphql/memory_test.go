@@ -99,6 +99,8 @@ func passings() []passing {
 	return []passing{
 		{name: "a common request", r: of("query Q($a: Int) { a(b: $a) { ...F c d } } fragment F on T { e f }", `,"operationName":"Q","variables":{"a": 1}`)},
 		{name: "a long document", r: of(long, "")},
+		{name: "a long document with a name", r: of("query Long"+long, "")},
+		{name: "a long document past a limit", code: gql.CodeRefused, r: of("query Long"+long[:len(long)-1]+strings.Repeat("{a", 12)+strings.Repeat("}", 13), "")},
 		{name: "a long document that a Policy writes anew", r: of(long, ""), written: anew},
 		{name: "a document that a Policy takes the place of", r: of(long, ""), written: func(to *jsonval.Buffer, _ []byte) { to.AppendText(`{"query":"{a}"}`) }},
 		{name: "a document that a Policy breaks", code: gql.CodeRefused, r: of(long, ""), written: func(to *jsonval.Buffer, b []byte) {
@@ -149,10 +151,11 @@ func (p *passing) pass(tb testing.TB, of *PassThrough, x *exchange.Request, look
 	x.Enter(nil, phase.OnRequestBody, nil)
 	look()
 	v, refused := of.Decode(ctx, x.Exchange())
+	// What a refusal leaves of the request is there until its response has gone out.
+	x.SetProtocol(v)
 	if refused != nil {
 		return refused
 	}
-	x.SetProtocol(v)
 	look()
 	if p.query != "" {
 		m.SetRawQuery(p.query)

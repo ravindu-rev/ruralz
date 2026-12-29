@@ -995,11 +995,13 @@ func TestSubscriptionRetired(t *testing.T) {
 // subscription say to each other, on a session and over Server-Sent Events: of the
 // operation, its id and its variables, of what a client says of itself, of the events and
 // the errors of a service, or of a message that either should not have sent. All of them
-// are canaries here, as in TestOperationText.
+// are canaries here, as in TestOperationText. Only the span of a request over Server-Sent
+// Events has the type and the name of its operation. That of a session has neither, nor any
+// other span of it, so the name is a canary there too.
 func TestSubscriptionText(t *testing.T) {
 	t.Parallel()
 	n, env := newBroadcast(t)
-	t.Logf("rule: %s", signalsDoc)
+	t.Logf("rules: %s, %s", signalsDoc, spansDoc)
 	sink, err := n.top.StartOTLPSink(otlpsink.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -1016,7 +1018,7 @@ func TestSubscriptionText(t *testing.T) {
 	whole, broken := operationBody(document, members...), operationBody("{"+name+"(by:"+quoted(value)+"]")
 	event := `{"data":{` + quoted(name) + `:{"title":` + quoted(value) + `}}}`
 	list := `[{"message":` + quoted(value) + `,"extensions":{"code":` + quoted(value) + `}}]`
-	var traces []string
+	var requests []traced
 
 	for _, speaks := range []string{modernProtocol, legacyProtocol} {
 		// begin opens a session whose client says who it is.
@@ -1024,7 +1026,7 @@ func TestSubscriptionText(t *testing.T) {
 			g := n.arrive(t, h1, speaks, target, nil)
 			g.tells(said("connection_init", "", `{`+quoted(name)+`:`+quoted(value)+`}`))
 			g.hears(said("connection_ack", "", ""))
-			traces = append(traces, g.trace)
+			requests = append(requests, traced{"a session of " + speaks, g.trace, ""})
 			return g
 		}
 		g := begin(target)
@@ -1097,18 +1099,22 @@ func TestSubscriptionText(t *testing.T) {
 		}
 	}
 	const nobody = "/nobody/" + bGraphQL
+	const shown = "subscription Shown"
+	document = shown + strings.TrimPrefix(document, "subscription "+name)
+	whole = operationBody(document, `"operationName":"Shown"`, members[1])
 	variables := `{` + quoted(name) + `:` + quoted(value) + `}`
 	for _, c := range []struct {
+		name string
 		r    request
 		code string
 	}{
-		{posted(target, whole), ""},
-		{queried(target, document, name, variables), ""},
-		{posted(nobody, whole), "RZ-UP-001"},
-		{queried(nobody, document, name, variables), "RZ-UP-001"},
+		{"a POST", posted(target, whole), ""},
+		{"a GET", queried(target, document, "Shown", variables), ""},
+		{"a POST to a service that nobody answers for", posted(nobody, whole), "RZ-UP-001"},
+		{"a GET to one", queried(nobody, document, "Shown", variables), "RZ-UP-001"},
 	} {
 		s := n.follow(t, h1, c.r)
-		traces = append(traces, s.trace)
+		requests = append(requests, traced{c.name, s.trace, shown})
 		if c.code != "" {
 			wantProblem(t, s.instead(http.StatusBadGateway, c.code), http.StatusBadGateway, c.code)
 			continue
@@ -1122,13 +1128,5 @@ func TestSubscriptionText(t *testing.T) {
 		s.gets(`{"errors":` + list + `}`)
 		s.completes(2)
 	}
-	ctx := guard(t, spanWait)
-	for _, trace := range traces {
-		if err := advancing(ctx, n.top, func() error {
-			_, err := sink.WaitSpans(ctx, 1, func(s otlpsink.Span) bool { return s.TraceID() == trace && s.ParentSpanID() == "00f067aa0ba902b7" })
-			return err
-		}); err != nil {
-			t.Fatalf("the server span of trace %s: %v", trace, err)
-		}
-	}
+	wantOnSpans(t, n.top, sink, requests)
 }

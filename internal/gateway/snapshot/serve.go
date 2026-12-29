@@ -15,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/problem"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // Reply is the client response as onResponse left it, which the handler
@@ -56,10 +57,10 @@ type Reply struct {
 // It returns the value every later Filter of the request reads from
 // filter.Exchange.Protocol, or the response that refuses the request, which
 // runs the response Phases as any generated response. A value that comes with a
-// refusal is what the Decoder knew by then, for the Policies of those Phases and
-// for Problems. x is the client view in onRequestBody: its Message holds the
-// request with its body, and a Decoder whose request feeds CEL variables sets
-// them in x.Vars.
+// refusal is what the Decoder knew by then, for the Policies of those Phases, for
+// Problems and for the server span (Described). x is the client view in
+// onRequestBody: its Message holds the request with its body, and a Decoder whose
+// request feeds CEL variables sets them in x.Vars.
 //
 // The value describes the body the client sent. A Policy that replaces the
 // body afterwards leaves it as it is, so the Route's Forwarder decodes the
@@ -77,6 +78,16 @@ type Decoder interface {
 // (Route.StreamTimeout).
 type Streamed interface {
 	Streamed() bool
+}
+
+// Described is what the value of a Decoder implements that says something of its
+// request on the server span, as the type and the name of a GraphQL operation
+// (docs/architecture/10-observability.md "Span model"). The handler asks it at the end of
+// a sampled request, whether the Decoder has refused that or not.
+type Described interface {
+	// Describe sets the attributes on s, the server span. What they hold is no part
+	// of a text of the request, whose memory a span would keep until it is exported.
+	Describe(s emit.Span)
 }
 
 // Cacheable is what a Decoder implements when the Response Cache is for some

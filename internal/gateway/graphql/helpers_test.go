@@ -137,8 +137,8 @@ func (n *node) run(p *PassThrough, l *legs, r *http.Request, phases ...func(x fi
 	x := n.begin(r)
 	x.Enter(nil, phase.OnRequestBody, nil)
 	v, refused := p.Decode(n.tb.Context(), x.Exchange())
-	if (v == nil) == (refused == nil) {
-		n.tb.Fatalf("Decode = %v and %v, want exactly one of the two", v, refused)
+	if _, ok := v.(*request); ok == (refused != nil) {
+		n.tb.Fatalf("Decode = %v and %v, want a request or a refusal", v, refused)
 	}
 	if refused != nil {
 		return nil, refused

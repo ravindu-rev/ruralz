@@ -14,6 +14,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -237,8 +238,9 @@ func (st *state) publishTap(status int, dur time.Duration) {
 
 // endSpan ends the server span with the Revision, the Consumer and Tier
 // when authenticated, the virtual model and the candidates that were tried
-// when the request called one, the method and the gRPC status of a call, the
-// status and the RZ code.
+// when the request called one, what the Decoder of the Route says of the
+// request, the method and the gRPC status of a call, the status and the RZ
+// code.
 func (st *state) endSpan(status int) {
 	s := st.span
 	if s == nil || st.spanEnded {
@@ -256,6 +258,9 @@ func (st *state) endSpan(status int) {
 	}
 	if st.decision.Sampled {
 		genai.Request(s, st.x.ModelCalls())
+		if v, ok := st.x.Exchange().Protocol().(snapshot.Described); ok {
+			v.Describe(s)
+		}
 	}
 	if st.proto == emit.ProtoGRPC {
 		end := transcode.Code(max(st.finalStatus(status), 0)) //nolint:gosec // G115: a gRPC status, which is a uint32.

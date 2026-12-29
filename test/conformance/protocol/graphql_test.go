@@ -23,6 +23,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
@@ -36,6 +37,7 @@ const (
 	graphQLSelect = "docs/architecture/07-multi-protocol.md#route-selection-by-operation"
 	graphQLRules  = "docs/architecture/07-multi-protocol.md#depth-complexity-and-persisted-queries"
 	signalsDoc    = "docs/architecture/10-observability.md#observability-principles"
+	spansDoc      = "docs/architecture/10-observability.md#span-model"
 )
 
 // graphQLRoutes returns the item whose release serves GraphQL Routes.
@@ -851,8 +853,35 @@ func caseTrustedOperations(t *testing.T, n *operationNode) {
 	wantOperationError(t, n.ask(t, h1, target, `{"variables":{"id":"7"},`+persistedBy(hashOf(trustedGet))+`}`), http.StatusBadRequest, "RZ-RT-033", jsonType)
 }
 
-// TestOperationText checks that no signal of a Node holds a word of a client's
-// operation: not the text of the document, the names in it, the values of the
+// traced is a request whose trace is sampled, and says what its server span says of an
+// operation: the type and the name with a space in between, "" for nothing.
+type traced struct{ name, trace, says string }
+
+// theirSpan is the span of the client of a traced request.
+const theirSpan = "00f067aa0ba902b7"
+
+// wantOnSpans waits for the server span of each of the requests, and checks what it says of
+// an operation.
+func wantOnSpans(t *testing.T, top *topology.Topology, sink *otlpsink.Sink, requests []traced) {
+	t.Helper()
+	ctx := guard(t, spanWait)
+	for _, r := range requests {
+		var spans []otlpsink.Span
+		if err := advancing(ctx, top, func() (err error) {
+			spans, err = sink.WaitSpans(ctx, 1, func(s otlpsink.Span) bool { return s.TraceID() == r.trace && s.ParentSpanID() == theirSpan })
+			return err
+		}); err != nil {
+			t.Fatalf("%s: the server span of trace %s: %v", r.name, r.trace, err)
+		}
+		if got := strings.TrimSpace(spans[0].AttrString(catalog.AttrGraphQLOperationType) + " " + spans[0].AttrString(catalog.AttrGraphQLOperationName)); got != r.says {
+			t.Errorf("%s: the server span says %q of the operation, want %q", r.name, got, r.says)
+		}
+	}
+}
+
+// TestOperationText checks that no signal of a Node holds a word of a client's operation
+// but its type and its name, which the server span of the request has once the Node has
+// read the operation: not the text of the document, any other name in it, the values of the
 // variables or the query string, whether the request goes on or not. All of these are
 // canaries here, for which the harness searches the output of the Node, its spans and
 // the answers of its admin listener at the end of the test
@@ -861,7 +890,7 @@ func caseTrustedOperations(t *testing.T, n *operationNode) {
 func TestOperationText(t *testing.T) {
 	t.Parallel()
 	node.NeedServed(t, graphQLRoutes())
-	t.Logf("rule: %s", signalsDoc)
+	t.Logf("rules: %s, %s", signalsDoc, spansDoc)
 	n := &operationNode{pins: pinned{}}
 	n.trust(t, trustedAll)
 	top := newTopology(t, n.pins)
@@ -873,58 +902,63 @@ func TestOperationText(t *testing.T) {
 	n.start(t, top, n.bundle, "RURALZ_LOG_LEVEL=debug")
 
 	const (
-		target  = "/graphql/h1/" + bGraphQL
-		nobody  = "/nobody/" + bGraphQL
-		theirs  = "00f067aa0ba902b7" // The span of the client.
-		sampled = "-" + theirs + "-01"
+		target = "/graphql/h1/" + bGraphQL
+		nobody = "/nobody/" + bGraphQL
+		// shown is what the span of a request says that has the operation Shown.
+		shown = "query Shown"
 	)
 	value := top.Canary()
 	name := strings.ReplaceAll(value, "-", "_")
 	top.Secret("a name in the operation", name)
-	document := "query " + name + "($" + name + ":String){me(by:" + quoted(value) + ",x:$" + name + "){" + name + ":id}}#" + value
-	broken := "{" + name + "(by:" + quoted(value) + "]"
+	document := shown + "($" + name + ":String){me(by:" + quoted(value) + ",x:$" + name + "){" + name + ":id}}#" + value
+	broken := "query " + name + "{" + name + "(by:" + quoted(value) + "]"
 	variables := `{` + quoted(name) + `:` + quoted(value) + `}`
-	members := []string{`"operationName":` + quoted(name), `"variables":` + variables}
+	members := []string{`"operationName":"Shown"`, `"variables":` + variables}
+	another := []string{`"operationName":` + quoted(name), members[1]}
 	whole := operationBody(document, members...)
 	persisted := func(hash string) string { return operationBody(document, append(members, persistedBy(hash))...) }
 	get := func(target string) request {
-		return request{Target: target + "?" + url.Values{"query": {document}, "operationName": {name}, "variables": {variables}, name: {value}}.Encode()}
+		return request{Target: target + "?" + url.Values{"query": {document}, "operationName": {"Shown"}, "variables": {variables}, name: {value}}.Encode()}
 	}
 	post := func(target, body string, header ...[2]string) request {
 		return request{Method: http.MethodPost, Target: target, Header: append([][2]string{{"Content-Type", jsonType}}, header...), Body: []byte(body)}
 	}
-	var traces []string
+	var requests []traced
 	for _, c := range []struct {
 		name   string
 		r      request
 		status int
+		// says is what the server span says of the operation.
+		says string
 		// repeats says that the service answers, which repeats what it read.
 		repeats bool
 	}{
-		{"a POST that goes on", post(target, whole), http.StatusOK, true},
-		{"a GET that goes on", get(target), http.StatusOK, true},
-		{"a request that its operation brings to a Route", post("/selected/"+bGraphQL, whole), http.StatusOK, true},
-		{"a document that the Node keeps", post(target, persisted(hashOf(document))), http.StatusOK, true},
-		{"a POST to a service that nobody answers for", post(nobody, whole), http.StatusBadGateway, false},
-		{"a GET to one", get(nobody), http.StatusBadGateway, false},
-		{"an operation past a limit", post(target, operationBody("{"+name+"{a{a{a{a{a(by:"+quoted(value)+")}}}}}}")), http.StatusBadRequest, false},
-		{"a document that does not parse", post(target, operationBody(broken)), http.StatusBadRequest, false},
-		{"one that does not parse before the match", post("/selected/"+bGraphQL, operationBody(broken)), http.StatusBadRequest, false},
-		{"an operation that is not there", post(target, operationBody("query A{a}query B{b}", members...)), http.StatusBadRequest, false},
-		{"a body that is no strict JSON", post(target, `{`+quoted(value)+`:1,`+quoted(value)+`:2}`), http.StatusBadRequest, false},
-		{"variables that are none", post(target, operationBody("{me}", `"variables":`+quoted(value))), http.StatusBadRequest, false},
-		{"a part of the request in the query string of a POST", post(target+"?query="+value, whole), http.StatusBadRequest, false},
-		{"a hash that nobody knows", post(target, "{"+strings.Join(append(members, persistedBy(hashOf(value))), ",")+"}"), http.StatusOK, false},
-		{"a hash that is none", post(target, persisted(value)), http.StatusBadRequest, false},
-		{"the hash of another document", post(target, persisted(hashOf(value))), http.StatusBadRequest, false},
-		{"a document that the Route does not trust", post("/trusted/"+bGraphQL, whole), http.StatusBadRequest, false},
-		{"a charset", request{Method: http.MethodPost, Target: target, Header: [][2]string{{"Content-Type", jsonType + ";charset=" + value}}, Body: []byte(whole)}, http.StatusBadRequest, false},
-		{"a content coding", post(target, whole, [2]string{"Content-Encoding", value}), http.StatusBadRequest, false},
-		{"a fixed operation", request{Target: "/products/7?" + name + "=" + value}, http.StatusOK, false},
-		{"a fixed operation that fails", request{Target: "/failed/7?" + name + "=" + value}, http.StatusBadGateway, false},
+		{"a POST that goes on", post(target, whole), http.StatusOK, shown, true},
+		{"a GET that goes on", get(target), http.StatusOK, shown, true},
+		{"a request that its operation brings to a Route", post("/selected/"+bGraphQL, whole), http.StatusOK, shown, true},
+		{"a document that the Node keeps", post(target, persisted(hashOf(document))), http.StatusOK, shown, true},
+		{"its hash alone", post(target, "{"+strings.Join(append(members, persistedBy(hashOf(document))), ",")+"}"), http.StatusOK, shown, true},
+		{"a mutation", post(target, operationBody("mutation Pay{pay(by:"+quoted(value)+")}")), http.StatusOK, "mutation Pay", true},
+		{"a POST to a service that nobody answers for", post(nobody, whole), http.StatusBadGateway, shown, false},
+		{"a GET to one", get(nobody), http.StatusBadGateway, shown, false},
+		{"an operation past a limit", post(target, operationBody("{"+name+"{a{a{a{a{a(by:"+quoted(value)+")}}}}}}")), http.StatusBadRequest, "query", false},
+		{"a document that does not parse", post(target, operationBody(broken)), http.StatusBadRequest, "", false},
+		{"one that does not parse before the match", post("/selected/"+bGraphQL, operationBody(broken)), http.StatusBadRequest, "", false},
+		{"an operation that is not there", post(target, operationBody("query A{a}query B{b}", another...)), http.StatusBadRequest, "", false},
+		{"a body that is no strict JSON", post(target, `{`+quoted(value)+`:1,`+quoted(value)+`:2}`), http.StatusBadRequest, "", false},
+		{"variables that are none", post(target, operationBody("{me}", `"variables":`+quoted(value))), http.StatusBadRequest, "", false},
+		{"a part of the request in the query string of a POST", post(target+"?query="+value, whole), http.StatusBadRequest, "", false},
+		{"a hash that nobody knows", post(target, "{"+strings.Join(append(another, persistedBy(hashOf(value))), ",")+"}"), http.StatusOK, "", false},
+		{"a hash that is none", post(target, persisted(value)), http.StatusBadRequest, "", false},
+		{"the hash of another document", post(target, persisted(hashOf(value))), http.StatusBadRequest, "", false},
+		{"a document that the Route does not trust", post("/trusted/"+bGraphQL, whole), http.StatusBadRequest, shown, false},
+		{"a charset", request{Method: http.MethodPost, Target: target, Header: [][2]string{{"Content-Type", jsonType + ";charset=" + value}}, Body: []byte(whole)}, http.StatusBadRequest, "", false},
+		{"a content coding", post(target, whole, [2]string{"Content-Encoding", value}), http.StatusBadRequest, "", false},
+		{"a fixed operation", request{Target: "/products/7?" + name + "=" + value}, http.StatusOK, "", false},
+		{"a fixed operation that fails", request{Target: "/failed/7?" + name + "=" + value}, http.StatusBadGateway, "", false},
 	} {
 		trace := newTraceID(t)
-		c.r.Header = withCase(n.origin.newCase(), append(c.r.Header, [2]string{"Traceparent", "00-" + trace + sampled})...)
+		c.r.Header = withCase(n.origin.newCase(), append(c.r.Header, [2]string{"Traceparent", "00-" + trace + "-" + theirSpan + "-01"})...)
 		conn := n.dialH1(t, h1)
 		r := conn.exchange(guard(t, exchangeGuard), c.r.method(), c.r.h1Bytes(n.addr(h1)))
 		conn.close()
@@ -939,15 +973,7 @@ func TestOperationText(t *testing.T) {
 		}
 		n.capture(r)
 		n.record(t, trace)
-		traces = append(traces, trace)
+		requests = append(requests, traced{c.name, trace, c.says})
 	}
-	ctx := guard(t, spanWait)
-	for _, trace := range traces {
-		if err := advancing(ctx, top, func() error {
-			_, err := sink.WaitSpans(ctx, 1, func(s otlpsink.Span) bool { return s.TraceID() == trace && s.ParentSpanID() == theirs })
-			return err
-		}); err != nil {
-			t.Fatalf("the server span of trace %s: %v", trace, err)
-		}
-	}
+	wantOnSpans(t, top, sink, requests)
 }
