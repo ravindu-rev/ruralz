@@ -418,6 +418,9 @@ const (
 	ControlRelayCacheBytes           = "ruralz_control_relay_cache_bytes"
 	ControlRevocationEntries         = "ruralz_control_revocation_entries"
 	ControlRevokedKeysServed         = "ruralz_control_revoked_keys_served"
+	// The conversion webhook.
+	ControlCRDConversionsTotal          = "ruralz_control_crd_conversions_total"
+	ControlCRDConversionDurationSeconds = "ruralz_control_crd_conversion_duration_seconds"
 	// GitOps and Rollouts.
 	ControlBuildFailuresTotal     = "ruralz_control_build_failures_total"
 	ControlGitFetchesTotal        = "ruralz_control_git_fetches_total"
@@ -457,6 +460,14 @@ func RelayRequestResults() []string { return []string{"served", "refused", "fail
 func RelayFetchResults() []string {
 	return []string{"fetched", "not_found", "denied", "unavailable", "invalid"}
 }
+
+// CRDConversionResults returns the result values of
+// ruralz_control_crd_conversions_total in label order: the Kubernetes API
+// server got every object of its request converted; it asked for what the
+// release does not convert, or in a way that cannot be read; it was told to
+// come back, since the bounds of all requests left no room for this one; or
+// Ruralz Control failed.
+func CRDConversionResults() []string { return []string{"converted", "refused", "busy", "failed"} }
 
 // RolloutStates returns the state values of
 // ruralz_control_rollout_state_info in label order, the Rollout states of
@@ -570,6 +581,8 @@ func ControlFamilies() []Family {
 		{ControlRelayRequestsTotal, Counter, BoundsNone, "{requests}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayRequestResults()}}, ClassListener, false},
 		{ControlRelayFetchesTotal, Counter, BoundsNone, "{fetches}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayFetchResults()}}, ClassListener, false},
 		{ControlRelayCacheBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},
+		{ControlCRDConversionsTotal, Counter, BoundsNone, "{conversions}", []Label{{Name: "result", Values: CRDConversionResults()}}, ClassListener, false},
+		{ControlCRDConversionDurationSeconds, Histogram, BoundsRequest, "s", nil, ClassListener, false},
 		{ControlBuildFailuresTotal, Counter, BoundsNone, "{failures}", []Label{{Name: "environment"}, code}, ClassNamed, false},
 		{ControlGitFetchesTotal, Counter, BoundsNone, "{fetches}", []Label{{Name: "result", Values: []string{"success", "failure"}}}, ClassListener, false},
 		{ControlGitDivergenceSeconds, Gauge, BoundsNone, "s", []Label{cluster}, ClassNamed, false},

@@ -366,14 +366,14 @@ func pluginsDashboard() dashboardDef {
 
 // controlDashboard charts Ruralz Control: its leader and replicas, the
 // Rollouts, Drift and Node count of the selected Clusters, the audit export,
-// the revocation feeds, the REST API, Control Streams and the Plugin pull
-// relay. Leader series are
-// read through max, so a former leader's last samples never count twice.
+// the revocation feeds, the REST API, Control Streams, the Plugin pull relay
+// and the conversion webhook. Leader series are read through max, so a former
+// leader's last samples never count twice.
 func controlDashboard() dashboardDef {
 	sel := `{cluster=~"$cluster"}`
 	return dashboardDef{
 		uid: "ruralz-control", title: dashControl,
-		description: "Leader and replicas, Rollouts, NACKs, Drift and Node count of the selected Clusters, Revision builds, audit export, revocation feeds, REST API, Control Streams and Plugin pull relay.",
+		description: "Leader and replicas, Rollouts, NACKs, Drift and Node count of the selected Clusters, Revision builds, audit export, revocation feeds, REST API, Control Streams, Plugin pull relay and conversion webhook.",
 		vars:        []queryVar{{name: "cluster", label: "Cluster", metric: catalog.ControlClusterNodes}},
 		panels: []panelDef{
 			ts("Leader", unitShort,
@@ -450,6 +450,12 @@ func controlDashboard() dashboardDef {
 				q(`sum by (kind, result) (rate(ruralz_control_relay_fetches_total`+rateWindow+`))`, "{{kind}} {{result}}")),
 			ts("Relay disk cache", unitBytes,
 				q(`max by (instance) (ruralz_control_relay_cache_bytes)`, "{{instance}}")),
+			ts("CRD conversions", unitOps,
+				q(`sum by (result) (rate(ruralz_control_crd_conversions_total`+rateWindow+`))`, "{{result}}")).
+				withDescription("Requests of the Kubernetes API server to the conversion webhook. refused: the request names what the release does not convert, or cannot be read, as the log tells; busy: the API server was told to come back."),
+			ts("CRD conversion time p99", unitSeconds,
+				q(`histogram_quantile(0.99, sum by (le, instance) (rate(ruralz_control_crd_conversion_duration_seconds_bucket`+rateWindow+`)))`, "{{instance}}")).
+				withDescription("From a request's arrival to its answer, its wait for a turn included. The API server waits 30 s."),
 			ts("Process configuration", unitShort,
 				q(`max by (instance, digest) (ruralz_control_config_info) > 0`, "{{instance}} {{digest}}"),
 				q(`sum by (instance, result) (increase(ruralz_control_config_reloads_total`+rateWindow+`))`, "reload {{result}} {{instance}}")).

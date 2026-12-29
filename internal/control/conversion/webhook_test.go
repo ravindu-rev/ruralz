@@ -189,8 +189,9 @@ func TestWebhookReadsTheContract(t *testing.T) {
 }
 
 // moved is a converter of a version that has the hub's field spec.host as
-// spec.address, keeps what it cannot say in the annotation and refuses an
-// object whose spec.refuse is there.
+// spec.address, keeps what it cannot say in the annotation, refuses an object
+// whose spec.refuse is there and makes one that is no JSON of an object whose
+// spec.broken is.
 type moved struct{}
 
 func (moved) APIVersion() string { return "ruralz/v2" }
@@ -215,9 +216,12 @@ func rename(doc *tree.Node, from, to string) (*tree.Node, diag.List) {
 			{Code: "RZ-CFG-005", Severity: diag.SeverityError, Message: "and another"},
 		}
 	}
-	for i := range spec.Members {
-		if spec.Members[i].Key == from {
+	for i, m := range spec.Members {
+		switch m.Key {
+		case from:
 			spec.Members[i].Key = to
+		case "broken":
+			spec.Members[i].Value = &tree.Node{Kind: tree.KindString, Text: "\xff"}
 		}
 	}
 	return doc, nil

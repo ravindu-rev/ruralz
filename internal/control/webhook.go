@@ -63,7 +63,9 @@ func (r *replica) serveWebhook() {
 	if r.webhook == nil {
 		return
 	}
-	h := conversion.NewWebhook(conversion.WebhookOptions{Converters: r.converters(), Clock: r.clk, Logger: r.rt.Logger(componentConversion)})
+	h := conversion.NewWebhook(conversion.WebhookOptions{
+		Converters: r.converters(), Clock: r.clk, Logger: r.rt.Logger(componentConversion), Metrics: r.met.conversions,
+	})
 	r.webhook.srv, r.webhook.ln = h.Server(r.webhook.ln, r.creds.webhook.get, r.rt.ErrorLog(componentConversion))
 	r.serveOn(r.webhook.srv, r.webhook.ln, true)
 }

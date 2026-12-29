@@ -553,7 +553,7 @@ Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the He
 | Telemetry health | Drops, capped traces, folded and retiring series |
 | SLO burn rates | Budget remaining and burn rate per SLO |
 | Plugins | Call latency and overhead, pool wait, instances, failures, memory, degraded reasons, guest events and log lines |
-| Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag, retired replicas; Git divergence, Revision builds, Enrollments, REST API, Control Streams, relay; revocation entries, revoked keys still served |
+| Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag, retired replicas; Git divergence, Revision builds, Enrollments, REST API, Control Streams, relay; conversion webhook, Planned (M3); revocation entries, revoked keys still served |
 | AI gateway | Tokens and Prompt Cache share, cost by `AIModel`, Route and Tier, attempts without a price; duration, time to first token and per output chunk; Provider Fallbacks, failures, lost usage, estimate error; Token Budget, Semantic Cache and guardrail decisions, calls of Policies, degraded reasons |
 
 ### SLO definitions
@@ -709,6 +709,8 @@ Ruralz Control exports signals like a Node, with the same aggregates and limits.
 | `ruralz_control_relay_requests_total` | Counter | requests | `kind`, `result` | R | manifest, blob, referrers; served, refused, failed: Nodes' requests to the [Plugin pull relay](04-control-plane-and-gitops.md#plugin-pull-relay) |
 | `ruralz_control_relay_fetches_total` | Counter | fetches | `kind`, `result` | R | fetched, not_found, denied, unavailable, invalid: the relay's registry requests |
 | `ruralz_control_relay_cache_bytes` | Gauge | bytes | none | R | The relay's disk cache, s_relay of [Capacity planning](../operations/03-capacity-planning.md) |
+| `ruralz_control_crd_conversions_total` | Counter | conversions | `result` | R | converted, refused, busy, failed: the Kubernetes API server's requests to the [conversion webhook](04-control-plane-and-gitops.md#conversion-webhook), each for one object or a list, Planned (M3) |
+| `ruralz_control_crd_conversion_duration_seconds` | Histogram, request | seconds | none | R | From the arrival of each of these requests to its answer, Planned (M3) |
 | `ruralz_control_retired_info` | Gauge | info | none | R | 1 while this replica or relay holds a retirement record naming its own deployment and has stopped serving ([A retired deployment](04-control-plane-and-gitops.md#a-retired-deployment)) |
 | `ruralz_control_raft_commit_duration_seconds` | Histogram, request | seconds | none | R | Raft commit time |
 | `ruralz_control_config_reloads_total` | Counter | reloads | `result` | R | applied, refused: [process configuration](04-control-plane-and-gitops.md#process-configuration) reloads, a refused file keeping the previous settings |
