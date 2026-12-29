@@ -194,18 +194,24 @@ func routeBedrock(method, path string) *request {
 	return q
 }
 
+// stages is the filter of the list of anthropic by the stage of life of a model.
+const stages = "lifecycle[]"
+
 // parameters returns the query parameters that the provider takes: the switch of the
 // beta calls of anthropic, the format of an answer of gemini, and those that page
-// through a list of models
+// through a list of models or filter it
 // (https://developers.openai.com/api/reference/resources/models/methods/list,
 // https://platform.claude.com/docs/en/api/models/list,
-// https://ai.google.dev/api/models#method:-models.list).
+// https://ai.google.dev/api/models#method:-models.list,
+// https://docs.mistral.ai/openapi.yaml).
 func (q *request) parameters(d v1alpha1.AIDialect) []string {
 	switch {
 	case d == v1alpha1.AIDialectOpenAI && q.op == ListModels:
 		return []string{"limit", "order", "after"}
 	case d == v1alpha1.AIDialectAnthropic && q.op == ListModels:
-		return []string{"limit", "before_id", "after_id"}
+		return []string{"limit", "before_id", "after_id", stages}
+	case d == v1alpha1.AIDialectMistral && q.op == ListModels:
+		return []string{"provider", "model"}
 	case d == v1alpha1.AIDialectAnthropic && q.op == Generate:
 		return []string{"beta"}
 	case d == v1alpha1.AIDialectGemini && q.op == ListModels:
@@ -227,8 +233,16 @@ func (q *request) read(d v1alpha1.AIDialect, r *http.Request, body []byte, known
 		return refuse(Invalid, "the query %q does not parse", r.URL.RawQuery)
 	}
 	for _, name := range slices.Sorted(maps.Keys(query)) {
-		if !slices.Contains(q.parameters(d), name) || len(query[name]) != 1 {
+		if !slices.Contains(q.parameters(d), name) || len(query[name]) != 1 && name != stages {
 			return refuse(Invalid, "unknown query parameter %q", name)
+		}
+	}
+	if len(query[stages]) > 3 {
+		return refuse(Invalid, "%s: a list of at most 3 items is required", stages)
+	}
+	for _, stage := range query[stages] {
+		if stage != "active" && stage != "deprecated" && stage != "retired" {
+			return refuse(Invalid, "%s: %q is no stage of a model", stages, stage)
 		}
 	}
 	q.array = q.stream && q.wire == wireGemini && query.Get("alt") != "sse"

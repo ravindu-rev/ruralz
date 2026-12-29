@@ -366,6 +366,7 @@ func nativeCalls() []nativeCall {
 		{name: "models of anthropic", dialect: anthropic, op: list, path: "/v1/models"},
 		{name: "a page of the models of anthropic", dialect: anthropic, op: list, path: "/v1/models?limit=5&after_id=claude-of-acme"},
 		{name: "the page before of the models of anthropic", dialect: anthropic, op: list, path: "/v1/models?before_id=claude-of-acme"},
+		{name: "the models of anthropic in two stages", dialect: anthropic, op: list, path: "/v1/models?lifecycle[]=active&limit=5&lifecycle[]=retired"},
 		{name: "generateContent", dialect: gemini, op: generate, path: "/v1beta/models/%m:generateContent", body: `{` + contents + `,%c}`, asks: wants, sent: gets},
 		{name: "streamGenerateContent as events", dialect: gemini, op: generate, path: "/v1beta/models/%m:streamGenerateContent?alt=sse", stream: true, body: `{` + contents + `,%c}`, asks: wants, sent: gets},
 		{name: "streamGenerateContent as an array", dialect: gemini, op: generate, path: "/v1/models/%m:streamGenerateContent", stream: true, body: `{` + contents + `%c}`, sent: `,` + gets},
@@ -383,6 +384,7 @@ func nativeCalls() []nativeCall {
 		{name: "chat of mistral, streamed", dialect: mistral, op: generate, path: chat, stream: true, body: `{` + said + `,"stream":true,"model":"%m"%c}`, sent: `,` + nodeTokens},
 		{name: "embeddings of mistral", dialect: mistral, op: embed, path: "/v1/embeddings", body: texts},
 		{name: "models of mistral", dialect: mistral, op: list, path: "/v1/models"},
+		{name: "the models of mistral of one name and provider", dialect: mistral, op: list, path: "/v1/models?provider=acme&model=mistral-of-acme"},
 		{name: "chat of ollama", dialect: ollama, op: generate, path: "/api/chat", body: `{` + said + `,"stream":false, "model":"%m","options":{"num_ctx":4096,%c}}`, asks: `"num_predict":` + clientCap, sent: `"num_predict":` + nodeCap},
 		{name: "chat of ollama, streamed", dialect: ollama, op: generate, path: "/api/chat", stream: true, body: `{` + said + `, "model":"%m"%c}`, sent: `,"options":{"num_predict":` + nodeCap + `}`},
 		{name: "embeddings of ollama", dialect: ollama, op: embed, path: "/api/embed", body: texts},
@@ -567,6 +569,8 @@ func caseNativeCalls(t *testing.T, n *dialectNode) {
 		{dialect: v1alpha1.AIDialectAnthropic, op: mockai.ListModels, path: "/v1/models?limit=5&limit=6"},
 		{dialect: v1alpha1.AIDialectOpenAI, op: mockai.ListModels, path: "/v1/models?after_id=gpt-of-acme"},
 		{dialect: v1alpha1.AIDialectMistral, op: mockai.ListModels, path: "/v1/models?limit=5"},
+		{dialect: v1alpha1.AIDialectMistral, op: mockai.ListModels, path: "/v1/models?model=a&model=b"},
+		{dialect: v1alpha1.AIDialectOpenAI, op: mockai.ListModels, path: "/v1/models?lifecycle[]=active"},
 	} {
 		t.Run("refused "+string(c.dialect)+" "+strings.ReplaceAll(c.path, n.secret, "secret"), func(t *testing.T) {
 			before := n.count(c.dialect)
