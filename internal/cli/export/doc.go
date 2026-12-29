@@ -17,7 +17,8 @@
 // grpc, graphql or topic, its path is exact or template, its effective client
 // chain runs no ai.mcp Policy, and every Upstream it reaches, through
 // spec.upstreams, a composition step or graphql.subgraphs, has protocol http,
-// or the Route runs a fixed GraphQL operation, whose clients speak HTTP;
+// or the Route runs a fixed GraphQL operation, whose clients speak HTTP, or
+// its Upstreams have protocol grpc (below);
 // any other Route is a Skip naming the reason. The OpenAPI
 // path is the exact path, or the template with its {name} captures as
 // written; an exact path holding a brace has none. OpenAPI holds one path
@@ -49,6 +50,41 @@
 // method, else "<route>-<method in lower case>", and one an earlier operation
 // already uses gains "-2", "-3" and so on.
 //
+// # gRPC methods
+//
+// A Route whose Upstreams have protocol grpc makes calls of its requests
+// (docs/architecture/07-multi-protocol.md "HTTP/JSON transcoding and
+// reflection"), and qualifies whatever its path is. It has an operation for
+// each rule of the descriptors, in their order, and each HTTP method and path
+// that the Route takes for it: the path of the rule in its normalized form, as
+// far as the Route lets it through. The rules are those that the Node goes by
+// (internal/grpc/transcode), so a method that streams, one that not every
+// Upstream has and a rule behind another one have none. A wildcard has the name
+// of the Route's capture in its place, else that of the field it sets, or where
+// it sets a part of one of the literal before it, as in shelves/{shelves}. A
+// custom verb stands behind it: /v1/orders/{id}:cancel.
+//
+// The parameters and the body are what internal/grpc/argschema says of the
+// request message: that of an MCP tool with the Route, each part in its place. A
+// message in the query has a parameter for each of its fields, filter.author,
+// sorted by name. The body schema refers to the message types and the enums of
+// the descriptors, which are the Types of the API: under their full names, and
+// with "-2" behind those of a descriptor set that has another type of a name
+// than a set before it. A google.api.HttpBody is a body of any content. A
+// Description says which parameters exclude one another. No Policy of the chain
+// changes any of this.
+//
+// A rule is a Skip whose path has any number of segments, or values that
+// match.path.regex says, or whose parameters and body have more than 256 KiB,
+// and so is the whole Route when its descriptors are an image or a
+// transform.request Policy writes the path that the rules read. The operations
+// of all these Routes have at most 16 MiB together. One that an earlier Route
+// exported is counted in one Skip for that Route.
+//
+// The operationId is the Route name for the only operation of a Route, else
+// "<route>-<gRPC method>", with "-<method in lower case>" behind it when the
+// Route takes several HTTP methods for that one.
+//
 // # OpenAPI
 //
 // OpenAPI builds the OpenAPI 3.1.0 document of the operations as a value
@@ -56,11 +92,12 @@
 // verbatim: info.title is the Gateway's metadata.name and info.version the
 // Revision's rev-<12 hex>; paths are sorted bytewise and each path item
 // holds its operations in method order. An operation has its operationId,
-// its parameters, each with its place, its schema, that of a string where
-// nothing else is known, and required: true where it is, as for every
-// capture, and an application/json request body with the body schema when it
-// has one, required: true unless the operation runs without it. The document
-// names no servers, responses or security.
+// its description, its parameters, each with its place, its schema, that of a
+// string where nothing else is known, and required: true where it is, as for
+// every capture, and an application/json request body with the body schema when
+// it has one, or a */* one without a schema for any content, required: true
+// unless the operation runs without it. The Types are components.schemas,
+// sorted by name. The document names no servers, responses or security.
 //
 // # Postman
 //
@@ -69,12 +106,15 @@
 // Gateway, each item after its operation's operationId, and its request
 // carries the method and the URL {{baseUrl}} followed by the path, each
 // capture written :name in the raw URL and the path segments and listed
-// in url.variable with an empty value. A query parameter is in url.query
+// in url.variable with an empty value. A capture with a custom verb behind it
+// is no whole segment, which a path variable is, so it is written {{name}} and
+// is an empty variable of the collection. A query parameter is in url.query
 // under its percent-encoded name, and a header field in the header list,
 // both with an empty value. One that is not required is disabled, so that
 // Postman does not send it, and such a query parameter is not in the raw URL
 // either. An operation with a body schema also sends content-type
-// application/json and an empty raw JSON body. The collection variable baseUrl
+// application/json and an empty raw JSON body, and one with any content a file
+// that its user picks. The collection variable baseUrl
 // is <protocol>://localhost:<port> of the Gateway's first listener by name.
 //
 // # DOT

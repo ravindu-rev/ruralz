@@ -5,6 +5,7 @@ package export
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -34,34 +36,53 @@ func methodRank(method string) int {
 	return len(all)
 }
 
+// API is what the Routes of a Bundle offer to HTTP clients.
+type API struct {
+	// Operations are the HTTP operations, the Routes in canonical order by name.
+	Operations []Operation
+	// Types are the schemas of gRPC message types and enums, under the names by which
+	// the schemas of the operations refer to them: "#/components/schemas/<name>".
+	Types map[string]*tree.Node
+	// Skips are the Routes, or parts of them, that have no operation, in the same order.
+	Skips []Skip
+}
+
 // Operation is one HTTP operation of a Route: a path and a method.
 type Operation struct {
 	// Route is the metadata.name of the Route.
 	Route string
 	// Method is the HTTP method, one of the eight OpenAPI describes.
 	Method string
-	// Path is the OpenAPI path: the Route's exact path, or its template,
-	// or the path an earlier Route of the same hierarchy exported.
+	// Path is the OpenAPI path: the Route's exact path, or its template, or
+	// for a gRPC method that of its google.api.http rule as far as the Route
+	// goes, or the path an earlier Route of the same hierarchy exported.
 	Path string
-	// Params are its parameters: Path's template captures, in order, then
-	// the query parameters and the header fields that the variables of a
-	// fixed GraphQL operation read.
+	// Params are its parameters: Path's captures, in order, then the
+	// parameters of the query and the header fields that a gRPC method or
+	// the variables of a fixed GraphQL operation read.
 	Params []Parameter
 	// Body is the config.schema of the first validation.json-schema
 	// Policy of the Route's effective client chain, in the validated
 	// Bundle's normalized form (numbers exact, members sorted), or else
-	// what the variables of a fixed GraphQL operation read of the body; nil
-	// without either. It may be the validated Bundle's own node: read it,
-	// never change it.
+	// what the variables of a fixed GraphQL operation read of the body, or
+	// for a gRPC method the part of its request message that is the body; nil
+	// without any. It may be the validated Bundle's own node: read it, never
+	// change it.
 	Body *tree.Node
+	// AnyBody is set for a body of any content, which has no Body.
+	AnyBody bool
 	// BodyOptional is set when the operation also runs without a body.
 	BodyOptional bool
-	// OperationID is the Route name when the Route exports one method,
-	// else "<route>-<method in lower case>", made unique by "-2", "-3".
+	// Description says what the schemas do not, or is "".
+	Description string
+	// OperationID is the Route name when the Route exports one operation,
+	// else "<route>-<method in lower case>", or for a gRPC method
+	// "<route>-<gRPC method>", with the HTTP method behind it when it has
+	// several, made unique by "-2", "-3".
 	OperationID string
 }
 
-// Skip is a Route, or one method of it, that has no operation.
+// Skip is a Route, or a part of one, that has no operation.
 type Skip struct {
 	// Route is the metadata.name of the Route.
 	Route string
@@ -69,77 +90,117 @@ type Skip struct {
 	Reason string
 }
 
+// collector gathers what a document holds.
+type collector struct {
+	v   *hub.Validated
+	cel expr.Compiler
+	api API
+	// taken maps "<METHOD> <shape>" to the Route that exported it, and
+	// exported the shape of a path to the path text that holds it.
+	taken, exported map[string]string
+	// ids are the operationIds, for unique.
+	ids map[string]int
+	// types has those of each descriptor set, and sets the same in the order
+	// in which the Routes name them.
+	types map[*transcode.Shared]*typeSet
+	sets  []*typeSet
+	// left is how many bytes the calls of gRPC methods may still have.
+	left int
+}
+
 // Operations returns the HTTP operations of v's Routes and the Routes or
 // methods that have none, the Routes in canonical order by name and each
-// Route's methods in OpenAPI order (package documentation, "Operations"). cel
-// tells what the expressions of a fixed GraphQL operation read.
-func Operations(v *hub.Validated, cel expr.Compiler) ([]Operation, []Skip) {
-	if v == nil || v.Bundle == nil {
-		return nil, nil
+// Route's methods in OpenAPI order, for gRPC methods those of one rule after
+// another (package documentation, "Operations" and "gRPC methods"). cel tells
+// what the expressions of a fixed GraphQL operation read. The error is that of
+// ctx.
+func Operations(ctx context.Context, v *hub.Validated, cel expr.Compiler) (API, error) {
+	return collect(ctx, v, cel, maxCallBytes)
+}
+
+// collect is Operations for a document whose calls of gRPC methods have at the
+// most limit bytes.
+func collect(ctx context.Context, v *hub.Validated, cel expr.Compiler, limit int) (API, error) {
+	c := &collector{
+		v: v, cel: cel, api: API{Types: map[string]*tree.Node{}}, left: limit,
+		taken: map[string]string{}, exported: map[string]string{}, ids: map[string]int{},
+		types: map[*transcode.Shared]*typeSet{},
 	}
-	var (
-		ops   []Operation
-		skips []Skip
-		// taken maps "<METHOD> <shape>" to the Route that exported it.
-		taken = map[string]string{}
-		// exported maps a path's shape to the path text that holds it.
-		exported = map[string]string{}
-		ids      = map[string]bool{}
-	)
+	if v == nil || v.Bundle == nil {
+		return c.api, nil
+	}
 	for _, r := range v.Bundle.Resources() {
 		rt, ok := hub.Object[v1alpha1.Route](r)
 		if r.Kind != v1alpha1.KindRoute || !ok {
 			continue
 		}
-		own, reason := qualify(v, r.Name, rt)
-		if reason != "" {
-			skips = append(skips, Skip{Route: r.Name, Reason: reason})
-			continue
+		if transcodes(v, rt) {
+			c.transcoded(ctx, r.Name, rt)
+		} else {
+			c.served(r.Name, rt)
 		}
-		holds, err := requestOf(v, r.Name, rt, cel)
-		if err != nil {
-			skips = append(skips, Skip{Route: r.Name, Reason: err.Error()})
-			continue
-		}
-		known, unknown := routeMethods(rt.Spec.Match.Methods)
-		for _, m := range unknown {
-			skips = append(skips, Skip{Route: r.Name, Reason: "method " + quoteMethod(m) + " has no OpenAPI operation"})
-		}
-		shape := shapeOf(own)
-		path, shared := exported[shape]
-		if !shared {
-			path = own
-		}
-		var methodsOut []string
-		for _, m := range known {
-			key := m + " " + shape
-			if other, ok := taken[key]; ok {
-				skips = append(skips, Skip{Route: r.Name, Reason: fmt.Sprintf("%s %s is already exported by Route %s", m, own, strconv.Quote(other))})
-				continue
-			}
-			taken[key] = r.Name
-			methodsOut = append(methodsOut, m)
-		}
-		if len(methodsOut) == 0 {
-			continue
-		}
-		if !shared {
-			exported[shape] = path
-		}
-		params := holds.parameters(path, own)
-		for _, m := range methodsOut {
-			id := r.Name
-			if len(methodsOut) > 1 {
-				id += "-" + strings.ToLower(m)
-			}
-			op := Operation{Route: r.Name, Method: m, Path: path, Params: params, OperationID: unique(ids, id)}
-			if !holds.optional || hasContent(m) {
-				op.Body, op.BodyOptional = holds.body, holds.optional
-			}
-			ops = append(ops, op)
+		if err := ctx.Err(); err != nil {
+			return API{}, err
 		}
 	}
-	return ops, skips
+	c.nameTypes()
+	return c.api, nil
+}
+
+// served adds the operations of the Route rt, whose name is name: one for each of its
+// methods on its own path.
+func (c *collector) served(name string, rt *v1alpha1.Route) {
+	own, reason := qualify(c.v, name, rt)
+	if reason != "" {
+		c.skip(name, reason)
+		return
+	}
+	holds, err := requestOf(c.v, name, own, rt, c.cel)
+	if err != nil {
+		c.skip(name, err.Error())
+		return
+	}
+	known, unknown := routeMethods(rt.Spec.Match.Methods)
+	for _, m := range unknown {
+		c.skipMethod(name, m)
+	}
+	first := len(c.api.Operations)
+	for _, m := range known {
+		if other, ok := c.taken[m+" "+shapeOf(own)]; ok {
+			c.skip(name, fmt.Sprintf("%s %s is already exported by Route %s", m, own, strconv.Quote(other)))
+			continue
+		}
+		c.api.Operations = append(c.api.Operations, holds.operation(name, m, c.claim(name, m, own)))
+	}
+	ops := c.api.Operations[first:]
+	for i := range ops {
+		id := name
+		if len(ops) > 1 {
+			id += "-" + strings.ToLower(ops[i].Method)
+		}
+		ops[i].OperationID = unique(c.ids, id)
+	}
+}
+
+// claim gives a method on the path own to a Route, and returns the path of the document
+// for it: OpenAPI holds one path per hierarchy, so it is the first one of its shape.
+func (c *collector) claim(route, method, own string) string {
+	shape := shapeOf(own)
+	c.taken[method+" "+shape] = route
+	if _, ok := c.exported[shape]; !ok {
+		c.exported[shape] = own
+	}
+	return c.exported[shape]
+}
+
+// skip notes why a Route, or a part of it, has no operation.
+func (c *collector) skip(route, reason string) {
+	c.api.Skips = append(c.api.Skips, Skip{Route: route, Reason: reason})
+}
+
+// skipMethod notes that a Route takes a method that OpenAPI does not describe.
+func (c *collector) skipMethod(route, method string) {
+	c.skip(route, "method "+quoteMethod(method)+" has no OpenAPI operation")
 }
 
 // qualify returns the OpenAPI path of the Route rt named name, the exact path
@@ -266,44 +327,51 @@ func isTChar(c byte) bool {
 	}
 }
 
-// shapeOf returns the hierarchy of an OpenAPI path: every {name} segment
+// shapeOf returns the hierarchy of an OpenAPI path: every {name} capture
 // written {}, so templates that differ only in their capture names, which
 // OpenAPI holds to be one path, share it.
 func shapeOf(path string) string {
 	segs := strings.Split(path, "/")
 	for i, s := range segs {
-		if isCapture(s) {
-			segs[i] = "{}"
+		if _, verb, ok := cutCapture(s); ok {
+			segs[i] = "{}" + verb
 		}
 	}
 	return strings.Join(segs, "/")
 }
 
-// captures returns the names of path's {name} segments, in order.
+// captures returns the names of path's {name} captures, in order.
 func captures(path string) []string {
 	var out []string
 	for _, s := range strings.Split(path, "/") {
-		if isCapture(s) {
-			out = append(out, s[1:len(s)-1])
+		if name, _, ok := cutCapture(s); ok {
+			out = append(out, name)
 		}
 	}
 	return out
 }
 
-// isCapture reports whether a path segment is a whole-segment {name}
-// capture, the only form a Route template holds.
-func isCapture(seg string) bool {
-	return len(seg) > 2 && seg[0] == '{' && seg[len(seg)-1] == '}'
+// cutCapture returns the name of a path segment that is a {name} capture. In
+// the path of a google.api.http rule a custom verb may stand behind it, which
+// verb has with its colon, as in {name}:cancel.
+func cutCapture(seg string) (name, verb string, ok bool) {
+	if !strings.HasPrefix(seg, "{") {
+		return "", "", false
+	}
+	name, verb, ok = strings.Cut(seg[1:], "}")
+	return name, verb, ok && name != ""
 }
 
 // unique returns id, or id with the first of "-2", "-3", ... that ids
-// lacks, and records it in ids.
-func unique(ids map[string]bool, id string) string {
+// lacks, and records it in ids, where each name has the last number that
+// stood behind it, 1 for none.
+func unique(ids map[string]int, id string) string {
 	out := id
-	for n := 2; ids[out]; n++ {
-		out = id + "-" + strconv.Itoa(n)
+	for ids[out] > 0 {
+		ids[id]++
+		out = id + "-" + strconv.Itoa(ids[id])
 	}
-	ids[out] = true
+	ids[out] = 1
 	return out
 }
 
@@ -357,6 +425,18 @@ func clientPolicies(c *hub.Chain) []string {
 			if !slices.Contains(out, e.Policy) {
 				out = append(out, e.Policy)
 			}
+		}
+	}
+	return out
+}
+
+// chainPolicies returns the Policies of route's effective client chain in
+// execution order.
+func chainPolicies(v *hub.Validated, route string) []*hub.Resource {
+	var out []*hub.Resource
+	for _, name := range clientPolicies(v.Chains[route]) {
+		if r, ok := v.Bundle.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: name}); ok {
+			out = append(out, r)
 		}
 	}
 	return out

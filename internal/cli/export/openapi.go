@@ -4,6 +4,8 @@
 package export
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
@@ -13,12 +15,12 @@ import (
 // OpenAPIVersion is the openapi member of every exported document.
 const OpenAPIVersion = "3.1.0"
 
-// OpenAPI returns the OpenAPI 3.1.0 document of ops, the operations
-// Operations returned for v, as a value tree (package documentation,
-// "OpenAPI"). Write it with internal/config/profile's encoders and
+// OpenAPI returns the OpenAPI 3.1.0 document of api, what Operations
+// returned for v, as a value tree (package documentation, "OpenAPI").
+// Write it with internal/config/profile's encoders and
 // EncodeOptions.Verbatim, so its strings stay as they are. The schemas
 // are copies, so the document shares no node with v.
-func OpenAPI(v *hub.Validated, ops []Operation) *tree.Node {
+func OpenAPI(v *hub.Validated, api API) *tree.Node {
 	title, version := "", ""
 	if v != nil && v.Bundle != nil {
 		title, version = gatewayName(v.Bundle), v.Revision.Digest.Short()
@@ -26,7 +28,7 @@ func OpenAPI(v *hub.Validated, ops []Operation) *tree.Node {
 	paths := mapping()
 	var item *tree.Node
 	last := ""
-	for _, op := range documentOrder(ops) {
+	for _, op := range documentOrder(api.Operations) {
 		if item == nil || op.Path != last {
 			item = mapping()
 			paths.Members = append(paths.Members, member(op.Path, item))
@@ -34,18 +36,29 @@ func OpenAPI(v *hub.Validated, ops []Operation) *tree.Node {
 		}
 		item.Members = append(item.Members, member(strings.ToLower(op.Method), operation(op)))
 	}
-	return mapping(
+	doc := mapping(
 		member("openapi", str(OpenAPIVersion)),
 		member("info", mapping(member("title", str(title)), member("version", str(version)))),
 		member("paths", paths),
 	)
+	if len(api.Types) > 0 {
+		schemas := mapping()
+		for _, name := range slices.Sorted(maps.Keys(api.Types)) {
+			schemas.Members = append(schemas.Members, member(name, api.Types[name].Clone()))
+		}
+		doc.Members = append(doc.Members, member("components", mapping(member("schemas", schemas))))
+	}
+	return doc
 }
 
-// operation returns the Operation Object of op: its operationId, its parameters
-// and, with a body schema, a JSON request body. required stands where it is true,
-// which is not its default.
+// operation returns the Operation Object of op: its operationId, its description
+// when it has one, its parameters and, with a body schema, a JSON request body, or
+// one of any media type. required stands where it is true, which is not its default.
 func operation(op Operation) *tree.Node {
 	n := mapping(member("operationId", str(op.OperationID)))
+	if op.Description != "" {
+		n.Members = append(n.Members, member("description", str(op.Description)))
+	}
 	if len(op.Params) > 0 {
 		params := list()
 		for _, p := range op.Params {
@@ -58,12 +71,15 @@ func operation(op Operation) *tree.Node {
 		}
 		n.Members = append(n.Members, member("parameters", params))
 	}
-	if op.Body != nil {
-		body := mapping()
+	if op.Body != nil || op.AnyBody {
+		body, content := mapping(), member("*/*", mapping())
+		if op.Body != nil {
+			content = member("application/json", mapping(member("schema", op.Body.Clone())))
+		}
 		if !op.BodyOptional {
 			body.Members = append(body.Members, member("required", boolean(true)))
 		}
-		body.Members = append(body.Members, member("content", mapping(member("application/json", mapping(member("schema", op.Body.Clone()))))))
+		body.Members = append(body.Members, member("content", mapping(content)))
 		n.Members = append(n.Members, member("requestBody", body))
 	}
 	return n

@@ -12,8 +12,10 @@ package tree
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -375,6 +377,36 @@ func (n *Node) JSONValue() any {
 		return l
 	default:
 		return nil
+	}
+}
+
+// FromJSON returns the tree of a value that [Node.JSONValue] can return, a map with its
+// members by name. A number with a point or an exponent is a KindFloat.
+func FromJSON(v any) *Node {
+	switch v := v.(type) {
+	case map[string]any:
+		n := &Node{Kind: KindMap, Members: make([]Member, 0, len(v))}
+		for _, name := range slices.Sorted(maps.Keys(v)) {
+			n.Members = append(n.Members, Member{Key: name, Value: FromJSON(v[name])})
+		}
+		return n
+	case []any:
+		n := &Node{Kind: KindList, Items: make([]*Node, len(v))}
+		for i, item := range v {
+			n.Items[i] = FromJSON(item)
+		}
+		return n
+	case string:
+		return &Node{Kind: KindString, Text: v}
+	case json.Number:
+		if strings.ContainsAny(v.String(), ".eE") {
+			return &Node{Kind: KindFloat, Text: v.String()}
+		}
+		return &Node{Kind: KindInt, Text: v.String()}
+	case bool:
+		return &Node{Kind: KindBool, Bool: v}
+	default:
+		return &Node{Kind: KindNull}
 	}
 }
 

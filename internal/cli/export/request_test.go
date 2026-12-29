@@ -181,10 +181,10 @@ func TestFixedOperationThatDoesNotCompile(t *testing.T) {
 		routeYAML("orders", "    path: {exact: /v1/orders}\n    methods: [GET]\n", toUpstream("orders")),
 		fixedYAML("one", "    path: {exact: /one}\n", "query($id: ID) { one(id: $id) { id } }", map[string]string{"id": "request.query.id"}, ""),
 	))
-	ops, skips := Operations(v, refusing{})
+	api, err := Operations(t.Context(), v, refusing{})
 	want := []Skip{{Route: "one", Reason: "its GraphQL operation does not compile: restparam: variable id: no expression reads"}}
-	if len(ops) != 1 || ops[0].Route != "orders" || !slices.Equal(skips, want) {
-		t.Errorf("Operations() = %+v, %+v; want that of orders and %+v", ops, skips, want)
+	if err != nil || len(api.Operations) != 1 || api.Operations[0].Route != "orders" || !slices.Equal(api.Skips, want) {
+		t.Errorf("Operations() = %+v, %v; want that of orders and %+v", api, err, want)
 	}
 }
 
@@ -224,9 +224,9 @@ func fixedBundle() map[string]string {
 // whose requests have one takes where the operation runs without it.
 func TestFixedOperationGolden(t *testing.T) {
 	v := validated(t, fixedBundle())
-	ops, _ := operationsOf(t, v)
-	golden(t, "openapi-operations.yaml", encodeYAML(t, OpenAPI(v, ops)))
-	out, err := Postman(v, ops)
+	api := apiOf(t, v)
+	golden(t, "openapi-operations.yaml", encodeYAML(t, OpenAPI(v, api)))
+	out, err := Postman(v, api.Operations)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -138,6 +138,40 @@ func TestForward(t *testing.T) {
 	}
 }
 
+// TestForwardRules yields the rules within reach that make a call: none of a method that
+// streams or that an Upstream lacks.
+func TestForwardRules(t *testing.T) {
+	one := newService(t, carts)
+	get := newService(t, `service Carts { rpc Get(Cart) returns (Cart); rpc Watch(Cart) returns (Cart); } message Cart { string id = 1; }`)
+	for _, tt := range []struct {
+		name     string
+		criteria *routematch.Criteria
+		sets     []*service
+		want     string
+	}{
+		{"every rule", path(""), []*service{one}, "Get 0, Put 0, Put 1"},
+		{"the rules within reach", path("/v1/carts", "PUT"), []*service{one}, "Put 0"},
+		{"the methods of every Upstream", path(""), []*service{one, get}, "Get 0"},
+	} {
+		f, err := transcode.NewForward(reach.New(tt.criteria), transcoders(tt.sets)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for b := range f.Rules() {
+			got = append(got, fmt.Sprintf("%s %d", b.Method().Name(), b.Index()))
+		}
+		if strings.Join(got, ", ") != tt.want {
+			t.Errorf("%s: Rules() = %q, want %q", tt.name, got, tt.want)
+		}
+		for b := range f.Rules() {
+			if b != nil {
+				break
+			}
+		}
+	}
+}
+
 // TestForwardFindAll finds the rule that all requests of an exact path or a template
 // have, or says that the values of the parameters decide.
 func TestForwardFindAll(t *testing.T) {

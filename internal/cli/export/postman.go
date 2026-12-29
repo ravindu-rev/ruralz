@@ -46,10 +46,12 @@ type item struct {
 
 // itemRequest is an item's request.
 type itemRequest struct {
-	Method string     `json:"method"`
-	Header []pair     `json:"header,omitempty"`
-	Body   *rawBody   `json:"body,omitempty"`
-	URL    requestURL `json:"url"`
+	Method string `json:"method"`
+	Header []pair `json:"header,omitempty"`
+	// Body is a rawBody, a fileBody or nil.
+	Body        any        `json:"body,omitempty"`
+	URL         requestURL `json:"url"`
+	Description string     `json:"description,omitempty"`
 }
 
 // pair is one request header or query parameter. Postman does not send a
@@ -75,6 +77,18 @@ type bodyOptions struct {
 // rawOptions name the language of a raw body.
 type rawOptions struct {
 	Language string `json:"language"`
+}
+
+// fileBody is a request body that is the content of a file.
+type fileBody struct {
+	Mode string     `json:"mode"`
+	File fileSource `json:"file"`
+}
+
+// fileSource says which file: null for one that the user of the collection
+// picks.
+type fileSource struct {
+	Src *string `json:"src"`
 }
 
 // requestURL is a request's URL: its raw form, host and path segments,
@@ -105,6 +119,10 @@ func Postman(v *hub.Validated, ops []Operation) ([]byte, error) {
 	}
 	for _, op := range documentOrder(ops) {
 		c.Item = append(c.Item, item{Name: op.OperationID, Request: postmanRequest(op)})
+		name, verb, ok := cutCapture(op.Path[strings.LastIndexByte(op.Path, '/')+1:])
+		if ok && verb != "" && !slices.ContainsFunc(c.Variable, func(v variable) bool { return v.Key == variableOf(name) }) {
+			c.Variable = append(c.Variable, variable{Key: variableOf(name)})
+		}
 	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -116,30 +134,48 @@ func Postman(v *hub.Validated, ops []Operation) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// postmanRequest returns the request of op: its method and URL, its query
-// parameters and header fields, each with an empty value and disabled unless the
-// operation needs it, and with a body schema a JSON content-type and an empty raw
-// JSON body.
+// variableOf returns the name of the collection variable for a capture that a
+// path variable of Postman cannot be, since that is a whole segment: one with a
+// custom verb behind it.
+func variableOf(capture string) string {
+	if capture == baseURLVariable {
+		return capture + "-2"
+	}
+	return capture
+}
+
+// postmanRequest returns the request of op: its method, its URL and what is to be
+// said of it, its query parameters and header fields, each with an empty value and
+// disabled unless the operation needs it, and with a body schema a JSON
+// content-type and an empty raw JSON body, or a file for a body of any content.
 func postmanRequest(op Operation) itemRequest {
 	segs := strings.Split(strings.TrimPrefix(op.Path, "/"), "/")
+	var variables []variable
 	for i, s := range segs {
-		if isCapture(s) {
-			segs[i] = ":" + s[1:len(s)-1]
+		switch name, verb, ok := cutCapture(s); {
+		case ok && verb == "":
+			segs[i] = ":" + name
+			variables = append(variables, variable{Key: name})
+		case ok:
+			segs[i] = "{{" + variableOf(name) + "}}" + verb
 		}
 	}
 	host := "{{" + baseURLVariable + "}}"
-	r := itemRequest{Method: op.Method, URL: requestURL{
-		Raw: host + "/" + strings.Join(segs, "/"), Host: []string{host}, Path: segs,
+	r := itemRequest{Method: op.Method, Description: op.Description, URL: requestURL{
+		Raw: host + "/" + strings.Join(segs, "/"), Host: []string{host}, Path: segs, Variable: variables,
 	}}
-	if op.Body != nil {
+	switch {
+	case op.Body != nil:
 		r.Header = []pair{{Key: "content-type", Value: "application/json"}}
-		r.Body = &rawBody{Mode: "raw", Options: bodyOptions{Raw: rawOptions{Language: "json"}}}
+		r.Body = rawBody{Mode: "raw", Options: bodyOptions{Raw: rawOptions{Language: "json"}}}
+	case op.AnyBody:
+		r.Body = fileBody{Mode: "file"}
 	}
 	before := "?"
 	for _, p := range op.Params {
 		switch p.In {
 		case InPath:
-			r.URL.Variable = append(r.URL.Variable, variable{Key: p.Name})
+			// It is in the path above.
 		case InHeader:
 			r.Header = append(r.Header, pair{Key: p.Name, Disabled: !p.Required})
 		case InQuery:

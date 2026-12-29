@@ -1,11 +1,13 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-// Package argschema describes the requests of a google.api.http rule as one JSON object:
-// the arguments of a tool whose Route transcodes HTTP to gRPC
+// Package argschema describes the requests of a google.api.http rule in JSON Schema. [Of]
+// says them as one JSON object: the arguments of a tool whose Route transcodes HTTP to gRPC
 // (docs/architecture/06-ai-llm-gateway.md "MCP Server"). The object has a member for each
 // parameter of the Route's path, and one for each field of the request message that the
-// rest of a request sets.
+// rest of a request sets. [Types.Parts] says each part of them on its own: the parameters
+// and the body of an operation in the export of a Bundle
+// (docs/reference/01-cli-and-api-surface.md "Exports of gRPC methods").
 //
 // A field of the body has the JSON form of its type
 // (https://protobuf.dev/programming-guides/json/). A field beside the body is a parameter
@@ -130,15 +132,19 @@ type use struct {
 	in      form
 }
 
-// writer writes one schema.
+// writer writes one schema, or those of the [Parts] of a rule.
 type writer struct {
 	// left is how many bytes the schema may still have, by the least that its members
 	// take. Nothing is written once it is below 0.
 	left int
 	// body is the form of a field that is the body.
 	body form
-	// types are the message types that fields refer to.
-	types map[use]*definition
+	// types are the message types that fields refer to. It is nil for a schema whose types
+	// stand in a [Types]: ref is then what a reference has before the name of a type, and
+	// refers are the types that the schema refers to.
+	types  map[use]*definition
+	ref    string
+	refers []named
 }
 
 // member counts a member of a name.
@@ -461,16 +467,24 @@ func (d *definition) value(f *descriptor.Field, in form) map[string]any {
 
 // enum returns the schema of a value of e: its name.
 func (d *definition) enum(e *descriptor.Enum, in form) map[string]any {
-	if e.Null() && in == inBody {
+	switch {
+	case e.Null() && in == inBody:
 		return map[string]any{"type": "null"}
+	case d.w.types == nil:
+		return d.w.reference(e)
 	}
 	if d.w.left -= e.Numbers(); d.w.left < 0 {
 		return map[string]any{}
 	}
+	return d.w.names(e)
+}
+
+// names returns the schema of the names of e.
+func (w *writer) names(e *descriptor.Enum) map[string]any {
 	names := e.ValueNames()
 	values := make([]any, len(names))
 	for i, name := range names {
-		d.w.left -= len(name) + len(`""`)
+		w.left -= len(name) + len(`""`)
 		values[i] = name
 	}
 	return map[string]any{"type": "string", "enum": values}
@@ -526,6 +540,9 @@ func free(m *descriptor.Message) map[string]any {
 // refer returns the schema of a value of the message type m, which [definition.settle]
 // fills, or nil for one of which a query sets nothing.
 func (d *definition) refer(m *descriptor.Message, in form) map[string]any {
+	if d.w.types == nil {
+		return d.w.reference(m)
+	}
 	u := use{message: m, in: in}
 	t := d.w.types[u]
 	if t == nil {

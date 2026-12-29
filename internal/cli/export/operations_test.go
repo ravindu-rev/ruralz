@@ -437,8 +437,8 @@ func TestOperationsOfAGraph(t *testing.T) {
 // TestOperationsNoBundle: a call without a validated Bundle has no
 // operation and no Skip.
 func TestOperationsNoBundle(t *testing.T) {
-	if ops, skips := Operations(nil, nil); ops != nil || skips != nil {
-		t.Errorf("Operations(nil, nil) = %v, %v; want nil, nil", ops, skips)
+	if api, err := Operations(t.Context(), nil, nil); err != nil || api.Operations != nil || api.Skips != nil {
+		t.Errorf("Operations() of no Bundle = %+v, %v; want nothing", api, err)
 	}
 }
 
@@ -449,8 +449,14 @@ func TestHelpers(t *testing.T) {
 	if got := shapeOf("/v1/{a}/x/{b}/"); got != "/v1/{}/x/{}/" {
 		t.Errorf("shapeOf = %q", got)
 	}
+	if got := shapeOf("/v1/{a}/{b}:cancel"); got != "/v1/{}/{}:cancel" {
+		t.Errorf("shapeOf of a path with a verb = %q", got)
+	}
 	if got := captures("/v1/{a}/x/{b}"); !slices.Equal(got, []string{"a", "b"}) {
 		t.Errorf("captures = %q", got)
+	}
+	if got := captures("/v1/x:cancel/{a}/{b}:cancel"); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("captures of a path with a verb = %q", got)
 	}
 	if got := captures("/v1/{}/x"); got != nil {
 		t.Errorf("captures of an empty brace pair = %q, want none", got)
@@ -463,8 +469,8 @@ func TestHelpers(t *testing.T) {
 			t.Errorf("quoteMethod(%q) = %s, want %s", in, got, want)
 		}
 	}
-	ids := map[string]bool{}
-	if got := []string{unique(ids, "x"), unique(ids, "x"), unique(ids, "x")}; !slices.Equal(got, []string{"x", "x-2", "x-3"}) {
+	ids := map[string]int{}
+	if got := []string{unique(ids, "x"), unique(ids, "x-3"), unique(ids, "x"), unique(ids, "x"), unique(ids, "x-2")}; !slices.Equal(got, []string{"x", "x-3", "x-2", "x-4", "x-2-2"}) {
 		t.Errorf("unique = %q", got)
 	}
 }

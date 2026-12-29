@@ -35,40 +35,69 @@ type Parameter struct {
 	Schema *tree.Node
 }
 
-// request is what the requests of one Route hold.
+// request is what the requests of operations hold that differ in the HTTP method alone.
 type request struct {
-	// fixed is what the variables of its fixed GraphQL operation read, nil for a Route
-	// without one.
-	fixed *restparam.Request
-	// body is the JSON Schema of the body, nil for none, and optional is set when the
-	// Route answers a request without a body too.
-	body     *tree.Node
-	optional bool
+	// path has the schema of each capture of the path, from left to right, and others are
+	// the parameters of the query, then the header fields, each group by name.
+	path   []*tree.Node
+	others []Parameter
+	// body is the JSON Schema of the body, nil for none, anyBody is set for a body of any
+	// content, and optional where the Route answers a request without a body too.
+	body              *tree.Node
+	anyBody, optional bool
+	// description says what the schemas do not, or is "".
+	description string
+	// bytes is about how many bytes the schemas have, for the calls of gRPC methods.
+	bytes int
 }
 
-// requestOf returns what the requests of the Route rt hold, whose name is name. The body
-// schema that a Policy of the Route has goes before what the expressions tell of the body.
-// The error is that of a fixed operation that does not compile, which no validated Bundle
-// has.
-func requestOf(v *hub.Validated, name string, rt *v1alpha1.Route, cel expr.Compiler) (request, error) {
-	r := request{body: bodySchema(v, name)}
+// operation returns the operation of a Route for an HTTP method on path, whose captures
+// have the names of the document.
+func (r *request) operation(route, method, path string) Operation {
+	op := Operation{Route: route, Method: method, Path: path, Description: r.description}
+	for i, name := range captures(path) {
+		op.Params = append(op.Params, Parameter{Name: name, In: InPath, Required: true, Schema: r.path[i]})
+	}
+	op.Params = append(op.Params, r.others...)
+	if !r.optional || hasContent(method) {
+		op.Body, op.AnyBody, op.BodyOptional = r.body, r.anyBody, r.optional
+	}
+	return op
+}
+
+// requestOf returns what the requests of the Route rt hold, whose name is name and whose
+// path is own. The body schema that a Policy of the Route has goes before what the
+// expressions of a fixed GraphQL operation tell of the body. The error is that of one that
+// does not compile, which no validated Bundle has.
+func requestOf(v *hub.Validated, name, own string, rt *v1alpha1.Route, cel expr.Compiler) (*request, error) {
+	r := &request{body: bodySchema(v, name)}
+	for range captures(own) {
+		r.path = append(r.path, mapping(member("type", str("string"))))
+	}
 	o := fixedOperation(rt)
 	if o == nil {
 		return r, nil
 	}
-	var policies []*hub.Resource
-	for _, p := range clientPolicies(v.Chains[name]) {
-		if res, ok := v.Bundle.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: p}); ok {
-			policies = append(policies, res)
-		}
-	}
-	of, err := restparam.Of(o, policies, func(source string) (expr.Refs, error) {
+	of, err := restparam.Of(o, chainPolicies(v, name), func(source string) (expr.Refs, error) {
 		return cel.References(expr.Site{Place: expr.PlaceOperationVariables}, source)
 	})
 	if err != nil {
-		return request{}, fmt.Errorf("its GraphQL operation does not compile: %w", err)
+		return nil, fmt.Errorf("its GraphQL operation does not compile: %w", err)
 	}
-	if r.fixed = of; r.body == nil && of.Body != nil {
+	for i, capture := range captures(own) {
+		if at := slices.IndexFunc(of.Path, func(p restparam.Parameter) bool { return p.Name == capture }); at >= 0 {
+			r.path[i] = of.Path[at].Schema
+		}
+	}
+	for _, p := range of.Query {
+		r.others = append(r.others, Parameter{Name: p.Name, In: InQuery, Required: p.Needed, Schema: p.Schema})
+	}
+	for _, p := range of.Header {
+		if describes(p.Name) {
+			r.others = append(r.others, Parameter{Name: p.Name, In: InHeader, Required: p.Needed, Schema: p.Schema})
+		}
+	}
+	if r.body == nil && of.Body != nil {
 		r.body, r.optional = of.Body.Schema, !of.Body.Needed
 	}
 	return r, nil
@@ -80,35 +109,6 @@ func fixedOperation(rt *v1alpha1.Route) *v1alpha1.GraphQLOperation {
 		return nil
 	}
 	return rt.Spec.GraphQL.Operation
-}
-
-// parameters returns the parameters of the operations on path, whose captures are in the
-// places of those of own, the path of the Route itself: the captures in order, then the
-// parameters of the query and the header fields that a fixed operation reads, by name.
-func (r request) parameters(path, own string) []Parameter {
-	var out []Parameter
-	names := captures(own)
-	for i, name := range captures(path) {
-		p := Parameter{Name: name, In: InPath, Required: true, Schema: mapping(member("type", str("string")))}
-		if r.fixed != nil {
-			if at := slices.IndexFunc(r.fixed.Path, func(p restparam.Parameter) bool { return p.Name == names[i] }); at >= 0 {
-				p.Schema = r.fixed.Path[at].Schema
-			}
-		}
-		out = append(out, p)
-	}
-	if r.fixed == nil {
-		return out
-	}
-	for _, p := range r.fixed.Query {
-		out = append(out, Parameter{Name: p.Name, In: InQuery, Required: p.Needed, Schema: p.Schema})
-	}
-	for _, p := range r.fixed.Header {
-		if describes(p.Name) {
-			out = append(out, Parameter{Name: p.Name, In: InHeader, Required: p.Needed, Schema: p.Schema})
-		}
-	}
-	return out
 }
 
 // describes reports whether an operation has a parameter for the header field name, which is

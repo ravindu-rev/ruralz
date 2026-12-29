@@ -5,9 +5,7 @@ package validate
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 	"sync"
 
@@ -226,32 +224,5 @@ func (c *toolCheck) messageSchema(at diag.Path, r *hub.Resource, rt *v1alpha1.Ro
 			return nil
 		}
 	}
-	return schemaNode(doc)
-}
-
-// schemaNode returns a decoded JSON document as a tree, the members of its objects in the
-// order of their names. Its numbers are integers.
-func schemaNode(v any) *tree.Node {
-	switch v := v.(type) {
-	case map[string]any:
-		n := &tree.Node{Kind: tree.KindMap, Members: make([]tree.Member, 0, len(v))}
-		for _, name := range slices.Sorted(maps.Keys(v)) {
-			n.Members = append(n.Members, tree.Member{Key: name, Value: schemaNode(v[name])})
-		}
-		return n
-	case []any:
-		n := &tree.Node{Kind: tree.KindList, Items: make([]*tree.Node, len(v))}
-		for i, item := range v {
-			n.Items[i] = schemaNode(item)
-		}
-		return n
-	case string:
-		return &tree.Node{Kind: tree.KindString, Text: v}
-	case json.Number:
-		return &tree.Node{Kind: tree.KindInt, Text: v.String()}
-	case bool:
-		return &tree.Node{Kind: tree.KindBool, Bool: v}
-	default:
-		return &tree.Node{Kind: tree.KindNull}
-	}
+	return tree.FromJSON(doc)
 }

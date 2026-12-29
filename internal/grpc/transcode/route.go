@@ -6,6 +6,7 @@ package transcode
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -104,6 +105,19 @@ func (f *Forward) Find(method, path string) (*httprule.Binding, error) {
 	return b, f.callable(b.Method())
 }
 
+// Rules yields the rules within reach whose method can be called, in the order of
+// [httprule.CompileAll]. The requests of one may all have another rule, which goes before
+// it: [Forward.Find] says which rule a request has.
+func (f *Forward) Rules() iter.Seq[*httprule.Binding] {
+	return func(yield func(*httprule.Binding) bool) {
+		for _, b := range f.reached {
+			if f.callable(b.Method()) == nil && !yield(b) {
+				return
+			}
+		}
+	}
+}
+
 // callable returns why no request is a call of m, or nil.
 func (f *Forward) callable(m *descriptor.Method) error {
 	if !m.Unary() {
@@ -143,10 +157,7 @@ func (f *Forward) FindAll(method string, p *routematch.PathCriteria) (*httprule.
 	if err == nil || t.Params() == 0 {
 		return b, err
 	}
-	for _, other := range f.reached {
-		if f.callable(other.Method()) != nil {
-			continue
-		}
+	for other := range f.Rules() {
 		// Of all paths of the template this one leads to other first.
 		if found, _ := f.table.Find(method, stand(&t, other.Template().Segments())); found == other {
 			return nil, ErrVaries
