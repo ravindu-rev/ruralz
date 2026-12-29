@@ -39,6 +39,10 @@ type conn struct {
 	// waits are the goroutines that wait for the memory of a message.
 	waits sync.WaitGroup
 
+	// begun is the number of the last stream of which a byte went to the connection.
+	// The streams go there in the order of their numbers.
+	begun atomic.Uint32
+
 	// writing is held by whoever writes to the connection, and guards out.
 	writing sync.Mutex
 	out     outgoingFrames
@@ -145,6 +149,9 @@ func (c *conn) Write(b []byte) (int, error) {
 			break
 		}
 		from := at - o.have
+		if o.head[3] == typeHeaders {
+			c.begun.Store(o.stream())
+		}
 		if stream, size, ok := o.window(); ok && !c.let(stream, size) {
 			if from > done {
 				if _, err := c.Conn.Write(b[done:from]); err != nil {
@@ -181,10 +188,11 @@ const (
 	unstatedStreams = 1000
 )
 
-// Parts of an HTTP/2 frame (RFC 9113 sections 4.1, 6.5 and 6.9).
+// Parts of an HTTP/2 frame (RFC 9113 sections 4.1, 6.2, 6.5 and 6.9).
 const (
 	frameHeader          = 9
 	settingSize          = 6
+	typeHeaders          = 1
 	typeSettings         = 4
 	maxConcurrentStreams = 3
 	windowSize           = 4
@@ -275,6 +283,9 @@ func (o *outgoingFrames) length() int {
 	return int(o.head[0])<<16 | int(o.head[1])<<8 | int(o.head[2])
 }
 
+// stream returns the stream of the current frame, 0 for the whole connection.
+func (o *outgoingFrames) stream() uint32 { return binary.BigEndian.Uint32(o.head[5:]) }
+
 // opens reports whether the current frame opens a window.
 func (o *outgoingFrames) opens() bool {
 	return o.head[3] == typeWindowUpdate && o.length() == windowSize
@@ -307,7 +318,7 @@ func (o *outgoingFrames) window() (stream, size uint32, ok bool) {
 	if !o.opens() {
 		return 0, 0, false
 	}
-	stream = binary.BigEndian.Uint32(o.head[5:])
+	stream = o.stream()
 	return stream, binary.BigEndian.Uint32(o.head[frameHeader:]), stream != 0
 }
 

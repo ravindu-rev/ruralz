@@ -120,9 +120,8 @@ func (c codec) Unmarshal(data mem.BufferSlice, v any) error {
 	return nil
 }
 
-// events takes from grpc-go what its API does not say about a call: whether it
-// went out at all, whether the server itself ended it, and that the server took
-// no notice of it.
+// events takes from grpc-go what its API does not say about a call: whether the
+// server itself ended it, and that the server took no notice of it.
 type events struct{}
 
 var _ stats.Handler = events{}
@@ -143,8 +142,6 @@ func (events) HandleRPC(ctx context.Context, e stats.RPCStats) {
 			// the server took no notice of.
 			c.ignored.Store(true)
 		}
-	case *stats.OutHeader:
-		c.opened.Store(true)
 	case *stats.InTrailer:
 		c.answered.Store(true)
 	}

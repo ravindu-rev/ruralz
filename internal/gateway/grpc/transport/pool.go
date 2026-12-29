@@ -83,8 +83,8 @@ type Pool struct {
 	// members are the connections that take calls, oldest first.
 	members []*member
 	dials   []*dialing
-	// waiters are the calls without a connection, in order. There are none
-	// while a member has a place.
+	// waiters are the calls without a connection, in order. No member has a
+	// place for one of them.
 	waiters []*waiter
 }
 
@@ -126,6 +126,8 @@ type dialing struct {
 
 // waiter is a call without a connection.
 type waiter struct {
+	// not are the connections that it does not take.
+	not []*member
 	// got receives its grant, once.
 	got  chan grant
 	dial *dialing
@@ -164,19 +166,19 @@ func (p *Pool) CloseIdleConnections() {
 	}
 }
 
-// place returns a place for one more call on a connection, waiting for one to
-// have room or to open.
-func (p *Pool) place(ctx context.Context) (grant, error) {
+// place returns a place for one more call on a connection that is none of not,
+// waiting for one to have room or to open.
+func (p *Pool) place(ctx context.Context, not []*member) (grant, error) {
 	if ctx.Err() != nil {
 		return grant{}, context.Cause(ctx)
 	}
 	p.mu.Lock()
-	if m := p.roomLocked(); m != nil {
+	if m := p.roomLocked(not); m != nil {
 		g := p.takeLocked(m)
 		p.mu.Unlock()
 		return g, nil
 	}
-	w := &waiter{got: make(chan grant, 1)}
+	w := &waiter{not: not, got: make(chan grant, 1)}
 	p.waiters = append(p.waiters, w)
 	p.planLocked(ctx, w)
 	p.mu.Unlock()
@@ -205,10 +207,11 @@ func (p *Pool) unplace(w *waiter) {
 	}
 }
 
-// roomLocked returns the oldest connection with a place left, or nil.
-func (p *Pool) roomLocked() *member {
+// roomLocked returns the oldest connection with a place left that is none of
+// not, or nil.
+func (p *Pool) roomLocked(not []*member) *member {
 	for _, m := range p.members {
-		if m.placed < m.limit() {
+		if m.placed < m.limit() && !slices.Contains(not, m) {
 			return m
 		}
 	}
@@ -259,12 +262,14 @@ func (p *Pool) serve() {
 
 // serveLocked is serve for a caller that holds the mutex.
 func (p *Pool) serveLocked() {
-	for len(p.waiters) > 0 {
-		m := p.roomLocked()
+	for i := 0; i < len(p.waiters) && p.roomLocked(nil) != nil; {
+		m := p.roomLocked(p.waiters[i].not)
 		if m == nil {
-			return
+			// The places are on connections that this one does not take.
+			i++
+			continue
 		}
-		p.unwaitLocked(0).got <- p.takeLocked(m)
+		p.unwaitLocked(i).got <- p.takeLocked(m)
 	}
 }
 
