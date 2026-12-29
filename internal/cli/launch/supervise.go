@@ -40,8 +40,8 @@ var ErrExited = errors.New("ruralzd exited")
 type Supervisor struct {
 	// Child is the launched child, nil before the launch.
 	Child *Child
-	// Admin is the client of the child's admin API, which knows where that is
-	// from the test renders that Swap and Refresh gave the child.
+	// Admin is the client of the child's admin API, which knows the test renders
+	// that Swap and Refresh gave the child.
 	Admin *Admin
 
 	clock clock.Clock
@@ -116,10 +116,12 @@ func (s *Supervisor) Signal(sig os.Signal) {
 }
 
 // AwaitReady polls the child's /readyz every ReadyInterval until it
-// answers 200, and checks its holder.json version once it appears. When
-// timeout, counted from the call, passes first, it returns the last
-// answer's reasons, exit 2; a child that exits first is exit 2 at once,
-// and a stop request stops the child (Stop).
+// answers 200, and checks its holder.json version once it appears. A child
+// that refused the Bundle and does not try it again is exit 2 at once, with a
+// RefusedError. When timeout, counted from the call, passes first, AwaitReady
+// returns the last answer's reasons, exit 2, with the cause of a load that the
+// child still tries again; a child that exits first is exit 2 at once, and a
+// stop request stops the child (Stop).
 func (s *Supervisor) AwaitReady(ctx context.Context, timeout time.Duration) error {
 	deadline := s.clock.Now().Add(timeout)
 	held := false
@@ -154,6 +156,16 @@ func (s *Supervisor) AwaitReady(ctx context.Context, timeout time.Duration) erro
 			return nil
 		case err == nil:
 			last = Reasons(ans)
+			rej := s.rejected(ctx, held)
+			if rej == nil {
+				break
+			}
+			if rej.RetryAt == nil {
+				return command.NoResult(&RefusedError{Rejection: *rej})
+			}
+			if !slices.ContainsFunc(ans.Reasons, func(r adminapi.ReadyReason) bool { return r.Code == rej.Code }) {
+				last += "; " + Cause(*rej)
+			}
 		default:
 			last = err.Error()
 		}
@@ -161,6 +173,21 @@ func (s *Supervisor) AwaitReady(ctx context.Context, timeout time.Duration) erro
 			return command.NoResultf("ruralzd is not ready after %s: %s", command.FormatDuration(timeout), last)
 		}
 	}
+}
+
+// rejected returns the load of the Bundle that the child, which is not ready,
+// rejected last; nil for none, and while the child does not tell. It asks no
+// child whose version is not checked yet (held): of one of another release the
+// user must learn that first.
+func (s *Supervisor) rejected(ctx context.Context, held bool) *adminapi.Rejection {
+	if !held {
+		return nil
+	}
+	rej, err := s.Admin.LastRejected(ctx)
+	if err != nil || rej == nil || !s.Admin.newest().RejectedBy(*rej) {
+		return nil
+	}
+	return rej
 }
 
 // Stop ends the run on a stop request: it sends the child SIGTERM, a
@@ -225,9 +252,8 @@ func (s *Supervisor) awaitDrain(ctx context.Context) {
 	defer cancel()
 	bound := s.clock.AfterFunc(DrainBound, cancel)
 	defer bound.Stop()
-	draining := func(r adminapi.ReadyReason) bool { return r.Reason == adminapi.ReasonDraining }
 	for {
-		if ans, err := s.Admin.Readyz(ctx); err == nil && slices.ContainsFunc(ans.Reasons, draining) {
+		if s.Admin.Draining(ctx) {
 			return
 		}
 		t := s.clock.NewTimer(DrainInterval)

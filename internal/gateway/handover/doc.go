@@ -119,11 +119,11 @@
 // writes holder.json and sends MAINPID= with READY=1 and STATUS=
 // ([Notifier]), in that order, so the ExecReload= helper exits 0 and the
 // service manager follows the new main process: [OutcomeHolder]. Only then
-// does the process start its watchdog (internal/gateway), with its own
-// interval when its environment enables one, else with the holder's, so
-// no ping precedes the lock. A follower goes on applying the old holder's
-// usage reports and restores the ceilings and the process's own memory
-// limit once the old holder is gone.
+// does the process record its admin port in admin.json and start its watchdog
+// (internal/gateway), with its own interval when its environment enables one,
+// else with the holder's, so no ping precedes the lock. A follower goes on
+// applying the old holder's usage reports and restores the ceilings and the
+// process's own memory limit once the old holder is gone.
 //
 // A connection that ends after accepted and before released, as when
 // the holder crashed, makes the new process take the lock, retrying

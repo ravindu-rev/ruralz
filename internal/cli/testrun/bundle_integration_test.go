@@ -285,6 +285,33 @@ func TestBundleRunStopsAtOnce(t *testing.T) {
 	}
 }
 
+// TestBundleRunRefused: a Bundle that ruralzd refuses for good, here one with an
+// Upstream of a protocol that no build serves before milestone M4, ends the
+// command at once, though the ready timeout is far away: no case runs, and it
+// exits 2 with the cause on standard error, in both forms of the output.
+func TestBundleRunRefused(t *testing.T) {
+	const cause = `RZ-CFG-040 protocol "kafka" is not served by this release (Planned (M4))`
+	dir := t.TempDir()
+	write(t, dir, "bundle/ruralz.yaml", bundleYAML+"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: events}\n"+
+		"spec:\n  protocol: kafka\n  endpoints: [{address: \"127.0.0.1:9092\"}]\n")
+	cases := write(t, dir, "redirects.yaml", bundleCases)
+	for _, output := range []string{"text", "json"} {
+		t.Run(output, func(t *testing.T) {
+			r := startCases(t, nil, nil, filepath.Join(dir, "bundle"), "--ready-timeout", "10h", "--output", output, cases)
+			r.until("ruralzd to refuse the Bundle", func() { time.Sleep(10 * time.Millisecond) }, func() bool { return r.logged("revision rejected") })
+			// The clock of ruralzd stands still, so it tries nothing again.
+			r.until("the command to stop ruralzd", func() { r.clk.Advance(step); time.Sleep(step) }, func() bool { return r.logged(drainRecord) })
+			code, stdout, stderr := r.end()
+			if code != command.ExitNoResult || stdout != "" || !strings.HasSuffix(stderr, "\nruralz test run: ruralzd refused the Bundle: "+cause+"\n") {
+				t.Errorf("exit %d, want 2 with the cause\n--- stdout ---\n%s\n--- stderr ---\n%s", code, stdout, stderr)
+			}
+			if entries, _ := os.ReadDir(os.TempDir()); len(entries) != 0 {
+				t.Errorf("the private directory stays: %v", entries)
+			}
+		})
+	}
+}
+
 // TestBundleRunInterrupted: a Ctrl-C while a case waits for its answer sends one
 // SIGTERM, so ruralzd keeps the whole time of its Drain, and exits 130.
 func TestBundleRunInterrupted(t *testing.T) {

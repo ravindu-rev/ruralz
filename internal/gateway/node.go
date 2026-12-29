@@ -174,6 +174,10 @@ type node struct {
 	components *supervisor
 	stopComps  context.CancelFunc
 
+	// recording is held by a recordAdmin, from reading the addresses of the
+	// admin sockets to writing them.
+	recording sync.Mutex
+
 	mu sync.Mutex
 	// holderSrv serves the handover socket while the process holds the
 	// lock; successorRun is a successor's handover.
@@ -567,7 +571,7 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 		return fail("admin server: %w", err)
 	}
 	n.adminSock, err = reload.NewAdminSocket(reload.AdminSocketConfig{
-		Server: n.adminSrv, Hosts: n.hosts, Steer: !n.successor, Fail: n.failed,
+		Server: n.adminSrv, Hosts: n.hosts, Steer: !n.successor, Listening: n.recordAdmin, Fail: n.failed,
 		Logger: rt.Logger(componentAdmin),
 	})
 	if err != nil {

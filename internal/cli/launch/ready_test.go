@@ -12,8 +12,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/cli/adminclient"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
-	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
 // TestReasons checks the one-line form of a /readyz answer's reasons.
@@ -46,28 +46,11 @@ func TestCheckHolder(t *testing.T) {
 	if held, err := CheckHolder(ws, "ruralzd", o); held || err != nil {
 		t.Fatalf("CheckHolder without holder.json = %v, %v", held, err)
 	}
-	id, err := ulid.Parse("01ARYZ6S41TSV4RRFFQ69G5FAV")
-	if err != nil {
-		t.Fatal(err)
-	}
-	write := func(version string) {
-		h, err := nodedir.NewHolder(id, version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := h.Encode()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(ws.DataDir(), nodedir.HolderFile), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	write("0.4.0")
+	launchtest.Hold(t, ws.DataDir(), "0.4.0")
 	if held, err := CheckHolder(ws, "ruralzd", o); !held || err != nil {
 		t.Fatalf("CheckHolder with the same version = %v, %v", held, err)
 	}
-	write("0.3.9")
+	launchtest.Hold(t, ws.DataDir(), "0.3.9")
 	held, err := CheckHolder(ws, "/opt/ruralzd", o)
 	want := "/opt/ruralzd is version 0.3.9, but this ruralz is 0.4.0; launch the ruralzd of the same release with --ruralzd PATH"
 	if !held || command.Code(t.Context(), err) != command.ExitNoResult || err.Error() != want {

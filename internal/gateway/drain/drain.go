@@ -40,7 +40,7 @@ type Notifier interface {
 // Lock is the data-directory lock the Node holds (nodedir.Lock). A
 // handover wraps it to send released once Release returns.
 type Lock interface {
-	// Release removes holder.json and drops the lock.
+	// Release removes holder.json and admin.json and drops the lock.
 	Release() error
 }
 
@@ -425,7 +425,7 @@ func (d *Drainer) awaitStart(ctx context.Context) (kind, time.Time, bool) {
 // begin runs the Drain's start: a handover's Drain mutes the Notifier
 // first; readiness fails; a stop signal sends STOPPING=1 with
 // STATUS=draining and a failure STATUS=draining; the source stops; the
-// lock and holder.json are released.
+// lock, holder.json and admin.json are released.
 func (d *Drainer) begin(ctx context.Context, k kind, s schedule) {
 	d.mu.Lock()
 	failErr := d.failErr

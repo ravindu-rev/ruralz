@@ -9,15 +9,20 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/cli/adminclient"
+	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
 // Loopback is a loopback interface of the test's own: what listens on a port
@@ -120,29 +125,84 @@ func bearer(r *http.Request) bool {
 
 // Node is the admin API of a ruralzd, as far as the launcher and ruralz dev
 // run read it: /readyz for anybody and /debug/snapshots with a token. It
-// listens nowhere until Move.
+// listens nowhere until Move, and says where in the admin.json of its data
+// directory.
 type Node struct {
-	lo *Loopback
+	t       testing.TB
+	lo      *Loopback
+	dataDir string
 
 	mu       sync.Mutex
 	port     int
+	moves    int
 	revision string
+	reasons  []adminapi.ReadyReason
 	rejected *adminapi.Rejection
 	broken   bool
 }
 
-// NewNode returns a Node on lo that serves no Revision.
-func NewNode(lo *Loopback) *Node { return &Node{lo: lo} }
+// NewNode returns a Node on lo, with the data directory dataDir, that serves no
+// Revision.
+func NewNode(t testing.TB, lo *Loopback, dataDir string) *Node {
+	return &Node{t: t, lo: lo, dataDir: dataDir, reasons: []adminapi.ReadyReason{{Reason: adminapi.ReasonNoRevision}}}
+}
 
-// Move moves the admin API to port, away from the port before.
+// Hold writes the holder.json of a ruralzd of version in its data directory, as
+// ruralzd does before its admin API listens.
+func Hold(t testing.TB, dataDir, version string) {
+	t.Helper()
+	id, err := ulid.Parse("01ARYZ6S41TSV4RRFFQ69G5FAV")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := nodedir.NewHolder(id, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := h.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, nodedir.HolderFile), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Move moves the admin API to port, away from the port before, in the order of a
+// ruralzd: it listens at port, says so in admin.json, and leaves the port
+// before.
 func (n *Node) Move(port int) {
+	n.t.Helper()
 	n.mu.Lock()
 	before := n.port
 	n.port = port
+	n.moves++
+	moves := n.moves
 	n.mu.Unlock()
+	if before == port {
+		return
+	}
 	n.lo.Listen(port, n)
-	if before != 0 && before != port {
+	SayAdmin(n.t, n.dataDir, port, time.Date(2026, 12, 1, 0, 0, moves, 0, time.UTC))
+	if before != 0 {
 		n.lo.Listen(before, nil)
+	}
+}
+
+// SayAdmin writes the admin.json of a ruralzd whose admin API listens on port
+// since since into its data directory.
+func SayAdmin(t testing.TB, dataDir string, port int, since time.Time) {
+	t.Helper()
+	rec := nodedir.Admin{Format: nodedir.AdminFormat, Since: since}
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		rec.Addresses = append(rec.Addresses, netip.MustParseAddrPort(net.JoinHostPort(host, strconv.Itoa(port))))
+	}
+	data, err := rec.Encode()
+	if err == nil {
+		err = nodedir.WriteFileAtomic(dataDir, nodedir.AdminFile, data, nodedir.FilePerm)
+	}
+	if err != nil {
+		t.Error(err)
 	}
 }
 
@@ -152,6 +212,14 @@ func (n *Node) Name(revision string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.revision = revision
+}
+
+// Lack makes reasons those for which the Node is not ready, no_revision alone
+// before the first call.
+func (n *Node) Lack(reasons ...adminapi.ReadyReason) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.reasons = reasons
 }
 
 // Reject makes rej lastRejected of /debug/snapshots, nil for none.
@@ -179,7 +247,7 @@ func (n *Node) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.URL.Path == adminclient.PathReadyz && n.revision == "":
-		answer(http.StatusServiceUnavailable, adminapi.Readyz{Status: "not_ready", Reasons: []adminapi.ReadyReason{{Reason: adminapi.ReasonNoRevision}}})
+		answer(http.StatusServiceUnavailable, adminapi.Readyz{Status: "not_ready", Reasons: n.reasons})
 	case r.URL.Path == adminclient.PathReadyz:
 		answer(http.StatusOK, adminapi.Readyz{Status: "ready", Revision: n.revision})
 	case r.URL.Path != adminclient.PathSnapshots:

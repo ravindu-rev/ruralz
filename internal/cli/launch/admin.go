@@ -5,29 +5,42 @@ package launch
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
 	"slices"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/cli/adminclient"
+	"github.com/ravindu-rev/ruralz/internal/nodedir"
 )
 
 // maxRenders is how many test renders an Admin keeps: the one that the child
 // served last and the newest others.
 const maxRenders = 64
 
+// Why a call did not reach the child.
+var (
+	errNotListening = errors.New("its admin API does not listen yet: there is no admin.json in its data directory")
+	errMoved        = errors.New("its admin API moved while the CLI connected to it")
+)
+
 // Admin is the client of a child's admin API, plain HTTP on loopback, and the
 // only place that knows where it is
 // (docs/reference/01-cli-and-api-surface.md "Local ruralzd launched by the
 // CLI", Admin address). The child listens on the admin port of the test render
 // that it serves, so it moves there when it activates one, at a time that only
-// the child knows. An Admin therefore keeps the test renders that the child
-// was given (Supervisor.Swap). It asks where the child answered last, then at
-// the admin ports of these test renders, the newest first. It is not safe for
-// concurrent use.
+// the child knows, and another process may have that port before or after. So
+// every call goes where the child itself says that it listens, in the admin.json
+// of its data directory, in which nobody else can write, and sends nothing
+// before that is certain (dial): the operator token reaches the child alone. The
+// test renders that the child was given (Supervisor.Swap) tell which one its
+// answer names. An Admin is not safe for concurrent use.
 type Admin struct {
 	ws *Workspace
 	o  Options
-	// url is where the child answered last, at first where it will answer.
+	// url is where the child was last, at first where it will be.
 	url string
 	// renders are the test renders that the child was given, the newest last,
 	// and served the one that it named last, nil before that.
@@ -58,7 +71,11 @@ func (a *Admin) URL() string { return a.url }
 
 // Readyz returns one /readyz answer of the child, or why there is none.
 func (a *Admin) Readyz(ctx context.Context) (adminclient.Readiness, error) {
-	ans, _, err := a.ask(ctx)
+	var ans adminclient.Readiness
+	err := a.call("", func(c *adminclient.Client) (err error) {
+		ans, err = c.Readyz(ctx)
+		return err
+	})
 	return ans, err
 }
 
@@ -66,79 +83,105 @@ func (a *Admin) Readyz(ctx context.Context) (adminclient.Readiness, error) {
 // digest that /readyz names, nil when it names none that the child was given,
 // as while the child is not ready.
 func (a *Admin) Served(ctx context.Context) (*Render, error) {
-	_, rend, err := a.ask(ctx)
-	return rend, err
-}
-
-// LastRejected returns the last load that the child rejected, as
-// /debug/snapshots tells it; nil without one. It sends the operator token to
-// where the child answered last, so a caller first asks what the child serves
-// (Served).
-func (a *Admin) LastRejected(ctx context.Context) (*adminapi.Rejection, error) {
-	c, err := a.client(a.url, a.ws.TokenFile())
-	if err != nil {
+	ans, err := a.Readyz(ctx)
+	if err != nil || !ans.Ready {
 		return nil, err
 	}
-	defer c.Close()
-	s, err := c.Snapshots(ctx)
+	for _, r := range slices.Backward(a.renders) {
+		if ans.Revision == r.TestDigest.Short() {
+			a.served = r
+			return r, nil
+		}
+	}
+	return nil, nil
+}
+
+// newest returns the newest test render that the child was given.
+func (a *Admin) newest() *Render { return a.renders[len(a.renders)-1] }
+
+// LastRejected returns the last load that the child rejected, as
+// /debug/snapshots tells it for the operator token; nil without one.
+func (a *Admin) LastRejected(ctx context.Context) (*adminapi.Rejection, error) {
+	var s adminapi.Snapshots
+	err := a.call(a.ws.TokenFile(), func(c *adminclient.Client) (err error) {
+		s, err = c.Snapshots(ctx)
+		return err
+	})
 	return s.LastRejected, err
 }
 
-// ask finds the child and returns its /readyz answer with the test render that
-// the answer names, nil for none. On a port that the child left, or could not
-// take, another process may answer: only an answer that names a test render
-// shows that the child is there. Without one, ask returns what came from where
-// the child answered last. Its calls send no token, which /readyz does not
-// need, so no other process sees it.
-func (a *Admin) ask(ctx context.Context) (adminclient.Readiness, *Render, error) {
-	first, err := a.readyz(ctx, a.url)
-	if rend := a.named(first); err == nil && rend != nil {
-		a.served = rend
-		return first, rend, nil
+// Draining reports whether /readyz shows that the child drains. The child
+// removes its admin.json as its Drain starts and goes on answering, so this
+// asks where it was last. Another process may answer there, which is why the
+// question carries no token.
+func (a *Admin) Draining(ctx context.Context) bool {
+	if at, err := a.ws.Admin(); err == nil {
+		a.url = urlOf(at)
 	}
-	asked := []string{a.url}
-	for _, r := range slices.Backward(a.renders) {
-		if ctx.Err() != nil {
-			break
-		}
-		url := r.adminURL()
-		if slices.Contains(asked, url) {
-			continue
-		}
-		asked = append(asked, url)
-		ans, askErr := a.readyz(ctx, url)
-		if rend := a.named(ans); askErr == nil && rend != nil {
-			a.url, a.served = url, rend
-			return ans, rend, nil
-		}
+	c, err := a.client(a.url, "", a.o.Dial)
+	if err != nil {
+		return false
 	}
-	return first, nil, err
+	defer c.Close()
+	ans, err := c.Readyz(ctx)
+	return err == nil && slices.ContainsFunc(ans.Reasons, func(r adminapi.ReadyReason) bool { return r.Reason == adminapi.ReasonDraining })
 }
 
-// named returns the newest test render that ans names, nil for none.
-func (a *Admin) named(ans adminclient.Readiness) *Render {
-	for _, r := range slices.Backward(a.renders) {
-		if ans.Ready && ans.Revision == r.TestDigest.Short() {
-			return r
-		}
+// call has ask put a question to the child, with the operator token in
+// tokenFile, "" for none. A child that moves meanwhile gives no answer, and the
+// next call finds it.
+func (a *Admin) call(tokenFile string, ask func(*adminclient.Client) error) error {
+	at, err := a.ws.Admin()
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return errNotListening
+	case err != nil:
+		return fmt.Errorf("read admin.json: %w", err)
 	}
+	c, err := a.client(urlOf(at), tokenFile, a.dial(at))
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if err := ask(c); err != nil {
+		return err
+	}
+	a.url = urlOf(at)
 	return nil
 }
 
-// readyz returns the /readyz answer at url.
-func (a *Admin) readyz(ctx context.Context, url string) (adminclient.Readiness, error) {
-	c, err := a.client(url, "")
-	if err != nil {
-		return adminclient.Readiness{}, err
+// dial connects to the child, which said that it listens at at. The child takes
+// that back before it stops listening there. So when it still says the same once
+// the connection stands, the connection is the child's, else it is closed before
+// a byte is sent.
+func (a *Admin) dial(at nodedir.Admin) dialFunc {
+	connect := a.o.Dial
+	if connect == nil {
+		connect = (&net.Dialer{}).DialContext
 	}
-	defer c.Close()
-	return c.Readyz(ctx)
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := connect(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		if now, err := a.ws.Admin(); err != nil || !now.Equal(at) {
+			_ = conn.Close()
+			return nil, errMoved
+		}
+		return conn, nil
+	}
 }
 
-// client returns a client of the admin API at url with the operator token in
-// tokenFile, "" for none. The child has the CLI's own version (CheckHolder), so
-// there is no version skew for the client to warn of.
-func (a *Admin) client(url, tokenFile string) (*adminclient.Client, error) {
+// dialFunc opens a connection, as Options.Dial does.
+type dialFunc = func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// urlOf returns the base URL of the admin API at at.
+func urlOf(at nodedir.Admin) string { return "http://" + at.Addresses[0].String() }
+
+// client returns a client of the admin API at url, which it reaches with dial,
+// with the operator token in tokenFile, "" for none. The child has the CLI's own
+// version (CheckHolder), so there is no version skew for the client to warn of.
+func (a *Admin) client(url, tokenFile string, dial dialFunc) (*adminclient.Client, error) {
 	return adminclient.New(adminclient.Config{URL: url, TokenFile: tokenFile, Timeout: adminclient.DefaultTimeout},
-		adminclient.Options{Clock: a.o.timer(), Rand: a.o.Rand, Version: a.o.version(), Dial: a.o.Dial})
+		adminclient.Options{Clock: a.o.timer(), Rand: a.o.Rand, Version: a.o.version(), Dial: dial})
 }

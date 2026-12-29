@@ -9,7 +9,9 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"math"
 	"net"
 	"net/http"
@@ -22,10 +24,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockidp"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
@@ -83,6 +87,16 @@ func (f fixture) lastKnownGood(ctx context.Context) string {
 	}
 	_ = json.Unmarshal([]byte(body), &v)
 	return v.LastKnownGood
+}
+
+// adminAt returns where the Node's admin.json says that its admin API listens,
+// "" when it says nothing.
+func (f fixture) adminAt() string {
+	rec, err := nodedir.ReadAdminAt(f.data)
+	if err != nil {
+		return ""
+	}
+	return rec.Addresses[0].String()
 }
 
 // env returns the settings of a Node on f.
@@ -608,6 +622,95 @@ func TestRunAdminPortBusyExitsRuntime(t *testing.T) {
 	}
 }
 
+// TestRunRecordsTheAdminAddress: admin.json says where the admin API listens,
+// from the boot on and after a Hot Reload that moves admin.port, and says nothing
+// once the Drain started, while the port still answers /readyz.
+func TestRunRecordsTheAdminAddress(t *testing.T) {
+	up := upstreamServer(t)
+	f := newFixture(t, up.Listener.Addr().String())
+	n := startNode(t, f.env(nil))
+	at := func() string { return "127.0.0.1:" + strconv.Itoa(f.adminPort) }
+	readyz := func() (int, string) {
+		code, _, body := get(t.Context(), "http://"+at()+admin.PathReadyz, false)
+		return code, body
+	}
+	n.eventually("/readyz ready", func() bool { code, _ := readyz(); return code == http.StatusOK })
+	if got := f.adminAt(); got != at() {
+		t.Fatalf("admin.json says %q, want %s", got, at())
+	}
+	rec, err := nodedir.ReadAdminAt(f.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Since.Before(epoch()) || rec.Since.After(n.clk.Now()) {
+		t.Errorf("since is %v, want a time of the Node's clock from %v to %v", rec.Since, epoch(), n.clk.Now())
+	}
+	for _, a := range rec.Addresses {
+		if code, _, body := get(t.Context(), "http://"+a.String()+admin.PathHealthz, false); code != http.StatusOK {
+			t.Errorf("admin.json names %v, which answers %d %s", a, code, body)
+		}
+	}
+
+	left := at()
+	f.adminPort = proc.FreePort(t)
+	f.write(t, "/")
+	n.eventually("admin.json with the new port", func() bool { return f.adminAt() == at() })
+	n.eventually("the former port closed", func() bool {
+		code, _, _ := get(t.Context(), "http://"+left+admin.PathHealthz, false)
+		return code == 0
+	})
+	if code, body := readyz(); code != http.StatusOK {
+		t.Errorf("/readyz at the new port = %d %s", code, body)
+	}
+
+	// The clock stands still, so the Drain stays at its start.
+	n.cancel()
+	n.still("no admin.json", func() bool { return f.adminAt() == "" })
+	if _, err := os.Lstat(filepath.Join(f.data, nodedir.AdminFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("admin.json in the Drain: %v, want none", err)
+	}
+	if code, body := readyz(); code != http.StatusServiceUnavailable || !strings.Contains(body, adminapi.ReasonDraining) {
+		t.Errorf("/readyz in the Drain = %d %s, want 503 with %s", code, body, adminapi.ReasonDraining)
+	}
+	if code := n.stop(); code != ExitOK {
+		t.Errorf("Run() = %d, want %d", code, ExitOK)
+	}
+}
+
+// TestRunWithoutAnAdminRecord: a Node that cannot write where its admin port moved
+// logs that and serves there, and admin.json does not name the former port.
+func TestRunWithoutAnAdminRecord(t *testing.T) {
+	up := upstreamServer(t)
+	f := newFixture(t, up.Listener.Addr().String())
+	n := startNode(t, f.env(nil))
+	ready := func() bool {
+		code, _, _ := get(t.Context(), "http://127.0.0.1:"+strconv.Itoa(f.adminPort)+admin.PathReadyz, false)
+		return code == http.StatusOK
+	}
+	n.eventually("/readyz ready", ready)
+	// A directory that holds something can be neither replaced nor removed.
+	path := filepath.Join(f.data, nodedir.AdminFile)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "busy"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.adminPort = proc.FreePort(t)
+	f.write(t, "/")
+	n.eventually("/readyz ready at the new port", ready)
+	waitLog(t, n, "admin.json does not say where the admin API listens")
+	if got := f.adminAt(); got != "" {
+		t.Errorf("admin.json says %s", got)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if code := n.stop(); code != ExitOK {
+		t.Errorf("Run() = %d, want %d", code, ExitOK)
+	}
+}
+
 // handOver moves both process clocks until the holder exits, having handed
 // over to succ, a second process on its locked data directory: once succ
 // booted the holder's candidate it takes the lock and the holder drains
@@ -650,6 +753,8 @@ func TestRunHandsOverToSuccessor(t *testing.T) {
 	succ := startNode(t, f.env(nil))
 	handOver(t, holder, succ)
 	succ.eventually("the successor ready", ready)
+	// The holder removed its admin.json before it released the lock.
+	succ.eventually("the successor's admin.json", func() bool { return f.adminAt() == "127.0.0.1:"+strconv.Itoa(f.adminPort) })
 	if code, _, body := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.webPort)+"/d", false); code != http.StatusOK || body != "orders:/d" {
 		t.Errorf("GET /d = %d %q on the successor", code, body)
 	}

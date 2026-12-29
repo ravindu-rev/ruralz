@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
@@ -112,19 +111,7 @@ func DecodeHolder(data []byte) (Holder, error) {
 // a holder.json that is a symbolic link, a hard link (more than one
 // link), a FIFO or anything else but a regular file (on Unix).
 func ReadHolderAt(root string) (Holder, error) {
-	path := filepath.Join(root, HolderFile)
-	data, err := readLimited(path, MaxHolderBytes, true)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return Holder{}, fmt.Errorf("%w in %s: %w", ErrNoHolder, root, err)
-	case err != nil:
-		return Holder{}, fmt.Errorf("%w: %w", ErrHolderInvalid, err)
-	}
-	h, err := DecodeHolder(data)
-	if err != nil {
-		return Holder{}, fmt.Errorf("%s: %w", path, err)
-	}
-	return h, nil
+	return readRecord(root, HolderFile, MaxHolderBytes, DecodeHolder, ErrNoHolder, ErrHolderInvalid)
 }
 
 // ReadHolder reads this directory's holder.json with ReadHolderAt.

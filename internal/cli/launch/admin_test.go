@@ -4,12 +4,17 @@
 package launch
 
 import (
+	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -18,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/adminclient"
 	"github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/nodedir"
 )
 
 // given returns a test render of content whose admin port is port.
@@ -28,8 +34,8 @@ func given(content string, port int) *Render {
 // followed returns the Admin of a child on a loopback of the test's own.
 func followed(t *testing.T) (*Admin, *launchtest.Loopback, *launchtest.Node) {
 	t.Helper()
-	lo := launchtest.NewLoopback(t)
-	return &Admin{ws: newTestWorkspace(t), o: Options{Dial: lo.Dial}}, lo, launchtest.NewNode(lo)
+	lo, ws := launchtest.NewLoopback(t), newTestWorkspace(t)
+	return &Admin{ws: ws, o: Options{Dial: lo.Dial}}, lo, launchtest.NewNode(t, lo, ws.DataDir())
 }
 
 // answering is another process that answers every request with status and body.
@@ -42,8 +48,8 @@ func answering(status int, body string) http.Handler {
 }
 
 // TestAdminFollowsTheChild: the Admin finds the child wherever the activations
-// of its test renders took it, asks nowhere else while the child is where it
-// was, and takes no other process for the child.
+// of its test renders took it, with one question, and asks no other process,
+// whatever it answers on a port of a test render.
 func TestAdminFollowsTheChild(t *testing.T) {
 	// The first test render, and three later ones: a and c share an admin port.
 	const portA, portB, portD = 9901, 9902, 9903
@@ -52,18 +58,15 @@ func TestAdminFollowsTheChild(t *testing.T) {
 	// step is what happens, and then what one question to the child finds.
 	type step struct {
 		// give is given to the child, which then listens on port, 0 for where
-		// it was, and names name, nil for what it named; quit has it listen
-		// nowhere.
+		// it was, and names name, nil for what it named.
 		give *Render
 		port int
 		name *Render
-		// want is the test render that the child is found to serve, on port at,
-		// and asked the ports that were asked and answered.
-		want  *Render
-		at    int
-		asked []int
+		// want is the test render that the child is found to serve, on port at.
+		want *Render
+		at   int
 	}
-	start := step{give: a, port: portA, name: a, want: a, at: portA, asked: []int{portA}}
+	start := step{give: a, port: portA, name: a, want: a, at: portA}
 	for _, tc := range []struct {
 		name string
 		// other is what listens on otherPort as soon as the child does not.
@@ -71,52 +74,56 @@ func TestAdminFollowsTheChild(t *testing.T) {
 		other     http.Handler
 		steps     []step
 	}{
-		{name: "one test render", steps: []step{start, {want: a, at: portA, asked: []int{portA}}}},
-		{name: "the port stays", steps: []step{start, {give: c, name: c, want: c, at: portA, asked: []int{portA}}}},
+		{name: "one test render", steps: []step{start, {want: a, at: portA}}},
+		{name: "the port stays", steps: []step{start, {give: c, name: c, want: c, at: portA}}},
 		{name: "the port moves", steps: []step{
 			start,
-			{give: b, want: a, at: portA, asked: []int{portA}},
-			{port: portB, name: b, want: b, at: portB, asked: []int{portB}},
-			{want: b, at: portB, asked: []int{portB}},
+			{give: b, want: a, at: portA},
+			{port: portB, name: b, want: b, at: portB},
+			{want: b, at: portB},
 		}},
 		{name: "the port moves before the Revision is named", steps: []step{
 			start,
-			{give: b, port: portB, want: a, at: portB, asked: []int{portB}},
-			{name: b, want: b, at: portB, asked: []int{portB}},
+			{give: b, port: portB, want: a, at: portB},
+			{name: b, want: b, at: portB},
 		}},
 		{name: "a second one before the first is active", steps: []step{
 			start,
-			{give: b, want: a, at: portA, asked: []int{portA}},
-			{give: d, port: portB, name: b, want: b, at: portB, asked: []int{portB}},
-			{port: portD, name: d, want: d, at: portD, asked: []int{portD}},
+			{give: b, want: a, at: portA},
+			{give: d, port: portB, name: b, want: b, at: portB},
+			{port: portD, name: d, want: d, at: portD},
 		}},
 		{name: "a second one instead of the first", steps: []step{
 			start,
-			{give: b, want: a, at: portA, asked: []int{portA}},
-			{give: d, port: portD, name: d, want: d, at: portD, asked: []int{portD}},
+			{give: b, want: a, at: portA},
+			{give: d, port: portD, name: d, want: d, at: portD},
 		}},
 		{name: "back", steps: []step{
 			start,
-			{give: b, port: portB, name: b, want: b, at: portB, asked: []int{portB}},
-			{give: back, want: b, at: portB, asked: []int{portB}},
-			{port: portA, name: back, want: back, at: portA, asked: []int{portA}},
+			{give: b, port: portB, name: b, want: b, at: portB},
+			{give: back, want: b, at: portB},
+			{port: portA, name: back, want: back, at: portA},
 		}},
 		{name: "back before the child moved", steps: []step{
-			start, {give: b, want: a, at: portA, asked: []int{portA}}, {give: back, want: back, at: portA, asked: []int{portA}},
+			start, {give: b, want: a, at: portA}, {give: back, want: back, at: portA},
 		}},
 		{name: "refused, another process has the port", otherPort: portB, other: answering(http.StatusOK, `{"status":"ready"}`), steps: []step{
-			start, {give: b, want: a, at: portA, asked: []int{portA}},
+			start, {give: b, want: a, at: portA},
 		}},
 		{name: "another process takes the port that the child left", otherPort: portA, other: answering(http.StatusOK, `{"status":"ready","revision":"rev-0123456789ab"}`), steps: []step{
 			start,
-			{give: b, port: portB, name: b, want: b, at: portB, asked: []int{portA, portB}},
-			{want: b, at: portB, asked: []int{portB}},
+			{give: b, port: portB, name: b, want: b, at: portB},
+			{want: b, at: portB},
+		}},
+		{name: "another process names a test render that the child served", otherPort: portA, other: answering(http.StatusOK, `{"status":"ready","revision":"`+a.TestDigest.Short()+`"}`), steps: []step{
+			start,
+			{give: b, port: portB, name: b, want: b, at: portB},
 		}},
 		{name: "another process that is not ready", otherPort: portA, other: answering(http.StatusServiceUnavailable, `{"status":"not_ready"}`), steps: []step{
-			start, {give: b, port: portB, name: b, want: b, at: portB, asked: []int{portA, portB}},
+			start, {give: b, port: portB, name: b, want: b, at: portB},
 		}},
 		{name: "another process without an admin API", otherPort: portA, other: answering(http.StatusNotFound, "no such page"), steps: []step{
-			start, {give: b, port: portB, name: b, want: b, at: portB, asked: []int{portA, portB}},
+			start, {give: b, port: portB, name: b, want: b, at: portB},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -143,65 +150,151 @@ func TestAdminFollowsTheChild(t *testing.T) {
 				if url := "http://127.0.0.1:" + strconv.Itoa(s.at); admin.URL() != url {
 					t.Errorf("step %d: the admin API is at %s, want %s", i+1, admin.URL(), url)
 				}
-				var asked []int
-				for _, call := range lo.Calls() {
-					asked = append(asked, call.Port)
-					if call.Token || call.Path != adminclient.PathReadyz {
-						t.Errorf("step %d: %+v, want /readyz without a token", i+1, call)
-					}
-				}
-				if !slices.Equal(asked, s.asked) {
-					t.Errorf("step %d: the ports %v answered, want %v", i+1, asked, s.asked)
+				if calls, want := lo.Calls(), []launchtest.Call{{Port: s.at, Path: adminclient.PathReadyz}}; !slices.Equal(calls, want) {
+					t.Errorf("step %d: the calls were %+v, want %+v", i+1, calls, want)
 				}
 			}
 		})
 	}
 }
 
-// TestAdminWithoutTheChild: while no answer names a test render, Readyz gives
-// what came from where the child answered last, or will answer first, and the
-// address stays.
-func TestAdminWithoutTheChild(t *testing.T) {
-	const portA, portB = 9901, 9902
-	at := "http://127.0.0.1:" + strconv.Itoa(portA)
+// TestAdminWithoutARevision: an answer that names no test render is none that the
+// child serves, and Readyz gives it as it is. Without an answer it says why, and
+// no other process is asked, though it has the port and says that it is ready.
+func TestAdminWithoutARevision(t *testing.T) {
+	const port = 9901
+	at := "http://127.0.0.1:" + strconv.Itoa(port)
+	first := given("first", port)
+	other := answering(http.StatusOK, `{"status":"ready","revision":"`+first.TestDigest.Short()+`"}`)
+	broken := func(t *testing.T, ws *Workspace) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(ws.DataDir(), nodedir.AdminFile), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, tc := range []struct {
 		name string
-		// there listens on the first port, nil for nothing, and other on the
-		// second.
-		there, other http.Handler
-		// ready and reason are the answer, refused that there is none.
+		// child is what the child does.
+		child func(t *testing.T, admin *Admin, lo *launchtest.Loopback, node *launchtest.Node)
+		// ready and reasons are the answer, err the error in its place.
 		ready   bool
-		reason  string
-		refused bool
+		reasons string
+		err     []string
 	}{
-		{name: "nothing listens", refused: true},
-		{name: "another process on the next port", other: answering(http.StatusOK, `{"status":"ready","revision":"rev-0123456789ab"}`), refused: true},
-		{name: "not ready yet", there: answering(http.StatusServiceUnavailable, `{"status":"not_ready","reasons":[{"reason":"no_revision"}]}`), reason: adminapi.ReasonNoRevision},
-		{name: "a Drain", there: answering(http.StatusServiceUnavailable, `{"status":"not_ready","reasons":[{"reason":"draining"}]}`), other: answering(http.StatusOK, `{"status":"ready"}`), reason: adminapi.ReasonDraining},
-		{name: "an unknown Revision", there: answering(http.StatusOK, `{"status":"ready","revision":"rev-0123456789ab"}`), ready: true},
+		{name: "not ready yet", reasons: adminapi.ReasonNoRevision, child: func(_ *testing.T, _ *Admin, _ *launchtest.Loopback, node *launchtest.Node) {
+			node.Move(port)
+		}},
+		{name: "a Drain", reasons: adminapi.ReasonDraining, child: func(_ *testing.T, _ *Admin, _ *launchtest.Loopback, node *launchtest.Node) {
+			node.Lack(adminapi.ReadyReason{Reason: adminapi.ReasonDraining})
+			node.Move(port)
+		}},
+		{name: "an unknown Revision", ready: true, child: func(_ *testing.T, _ *Admin, _ *launchtest.Loopback, node *launchtest.Node) {
+			node.Name("rev-0123456789ab")
+			node.Move(port)
+		}},
+		{name: "no admin.json", err: []string{errNotListening.Error()}, child: func(_ *testing.T, _ *Admin, lo *launchtest.Loopback, _ *launchtest.Node) {
+			lo.Listen(port, other)
+		}},
+		{name: "an admin.json that cannot be read", err: []string{"read admin.json: "}, child: func(t *testing.T, admin *Admin, lo *launchtest.Loopback, _ *launchtest.Node) {
+			lo.Listen(port, other)
+			broken(t, admin.ws)
+		}},
+		{name: "nothing listens any more", err: []string{at, syscall.ECONNREFUSED.Error()}, child: func(_ *testing.T, _ *Admin, lo *launchtest.Loopback, node *launchtest.Node) {
+			node.Move(port)
+			lo.Listen(port, nil)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			admin, lo, _ := followed(t)
-			admin.follow(given("a", portA))
-			admin.follow(given("b", portB))
-			lo.Listen(portA, tc.there)
-			lo.Listen(portB, tc.other)
-			rend, err := admin.Served(t.Context())
-			if rend != nil || (err != nil) != tc.refused {
+			admin, lo, node := followed(t)
+			admin.follow(first)
+			tc.child(t, admin, lo, node)
+			if rend, err := admin.Served(t.Context()); rend != nil || (err != nil) != (tc.err != nil) {
 				t.Errorf("Served = %+v, %v", rend, err)
 			}
 			ans, err := admin.Readyz(t.Context())
-			if tc.refused {
-				if err == nil || !strings.Contains(err.Error(), at) || !strings.Contains(err.Error(), syscall.ECONNREFUSED.Error()) {
-					t.Errorf("Readyz = %+v, %v; want that %s refused the connection", ans, err, at)
+			for _, want := range tc.err {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("Readyz = %+v, %v; want an error with %q", ans, err, want)
 				}
-			} else if err != nil || ans.Ready != tc.ready || tc.reason != "" && Reasons(ans) != tc.reason {
-				t.Errorf("Readyz = %+v, %v; want ready %v, reason %q", ans, err, tc.ready, tc.reason)
+			}
+			if tc.err == nil && (err != nil || ans.Ready != tc.ready || tc.reasons != "" && Reasons(ans) != tc.reasons) {
+				t.Errorf("Readyz = %+v, %v; want ready %v, reasons %q", ans, err, tc.ready, tc.reasons)
+			}
+			if calls := lo.Calls(); tc.err != nil && len(calls) != 0 {
+				t.Errorf("another process was asked: %+v", calls)
 			}
 			if admin.URL() != at {
 				t.Errorf("the admin API is at %s, want %s", admin.URL(), at)
 			}
 		})
+	}
+}
+
+// TestAdminSendsNothingToAnotherProcess: a child that leaves its port while the
+// CLI connects to it is not taken for the one that has the port next, though the
+// connection stands: nothing is sent, the operator token least of all. The next
+// question reaches the child where it is then.
+func TestAdminSendsNothingToAnotherProcess(t *testing.T) {
+	const portA, portB = 9901, 9902
+	first := given("first", portA)
+	for _, tc := range []struct {
+		name string
+		// leave is what the child does, and now where it is then, 0 for nowhere.
+		leave func(t *testing.T, ws *Workspace, node *launchtest.Node)
+		now   int
+	}{
+		{name: "it moves", now: portB, leave: func(_ *testing.T, _ *Workspace, node *launchtest.Node) { node.Move(portB) }},
+		{name: "it moves and comes back", now: portA, leave: func(_ *testing.T, _ *Workspace, node *launchtest.Node) {
+			node.Move(portB)
+			node.Move(portA)
+		}},
+		{name: "it drains", leave: func(t *testing.T, ws *Workspace, _ *launchtest.Node) {
+			t.Helper()
+			if err := os.Remove(filepath.Join(ws.DataDir(), nodedir.AdminFile)); err != nil {
+				t.Error(err)
+			}
+		}},
+		{name: "its admin.json cannot be read", leave: func(t *testing.T, ws *Workspace, _ *launchtest.Node) {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(ws.DataDir(), nodedir.AdminFile), []byte("{"), 0o600); err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		for _, question := range []struct {
+			name string
+			ask  func(ctx context.Context, admin *Admin) error
+		}{
+			{"readyz", func(ctx context.Context, admin *Admin) error { _, err := admin.Readyz(ctx); return err }},
+			{"lastRejected", func(ctx context.Context, admin *Admin) error { _, err := admin.LastRejected(ctx); return err }},
+		} {
+			t.Run(tc.name+", "+question.name, func(t *testing.T) {
+				admin, lo, node := followed(t)
+				admin.follow(first)
+				node.Name(first.TestDigest.Short())
+				node.Move(portA)
+				leave := sync.OnceFunc(func() { tc.leave(t, admin.ws, node) })
+				admin.o.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					conn, err := lo.Dial(ctx, network, addr)
+					leave()
+					return conn, err
+				}
+				if err := question.ask(t.Context(), admin); !errors.Is(err, errMoved) {
+					t.Errorf("the question ended with %v, want %v", err, errMoved)
+				}
+				if calls := lo.Calls(); len(calls) != 0 {
+					t.Errorf("the calls were %+v, want none", calls)
+				}
+				err := question.ask(t.Context(), admin)
+				if calls := lo.Calls(); tc.now == 0 {
+					if err == nil || len(calls) != 0 {
+						t.Errorf("the next question ended with %v and the calls %+v, want an error and none", err, calls)
+					}
+				} else if err != nil || len(calls) != 1 || calls[0].Port != tc.now {
+					t.Errorf("the next question ended with %v and the calls %+v, want one at port %d", err, calls, tc.now)
+				}
+			})
+		}
 	}
 }
 
@@ -232,26 +325,33 @@ func TestAdminKeepsWhatTheChildServes(t *testing.T) {
 }
 
 // TestAdminLastRejected: the rejected load comes from where the child is, for
-// the operator token.
+// the operator token, which the process that took the port before never gets.
 func TestAdminLastRejected(t *testing.T) {
 	const portA, portB = 9901, 9902
 	admin, lo, node := followed(t)
 	a, b := given("a", portA), given("b", portB)
 	admin.follow(a)
+	node.Move(portA)
+	node.Name(a.TestDigest.Short())
+	if got, err := admin.Served(t.Context()); got != a || err != nil {
+		t.Fatalf("Served = %+v, %v", got, err)
+	}
 	admin.follow(b)
 	node.Move(portB)
 	node.Name(b.TestDigest.Short())
 	node.Reject(&adminapi.Rejection{Code: "RZ-CFG-040", Message: "not served", At: "t1"})
-	if got, err := admin.Served(t.Context()); got != b || err != nil {
-		t.Fatalf("Served = %+v, %v", got, err)
-	}
+	lo.Listen(portA, answering(http.StatusOK, `{"status":"ready","revision":"`+a.TestDigest.Short()+`"}`))
 	lo.Calls()
+	if got, err := admin.Served(t.Context()); got != b || err != nil {
+		t.Errorf("Served after the move = %+v, %v", got, err)
+	}
 	rej, err := admin.LastRejected(t.Context())
 	if err != nil || rej == nil || rej.Code != "RZ-CFG-040" {
 		t.Errorf("LastRejected = %+v, %v", rej, err)
 	}
-	if calls := lo.Calls(); len(calls) != 1 || calls[0] != (launchtest.Call{Port: portB, Path: adminclient.PathSnapshots, Token: true}) {
-		t.Errorf("calls %+v, want /debug/snapshots with the token at port %d", calls, portB)
+	want := []launchtest.Call{{Port: portB, Path: adminclient.PathReadyz}, {Port: portB, Path: adminclient.PathSnapshots, Token: true}}
+	if calls := lo.Calls(); !slices.Equal(calls, want) {
+		t.Errorf("the calls were %+v, want %+v", calls, want)
 	}
 	node.Reject(nil)
 	if rej, err := admin.LastRejected(t.Context()); rej != nil || err != nil {
@@ -306,7 +406,7 @@ func TestSupervisorRefresh(t *testing.T) {
 	if err := sup.Swap(r, first); err != nil {
 		t.Fatal(err)
 	}
-	node := launchtest.NewNode(lo)
+	node := launchtest.NewNode(t, lo, ws.DataDir())
 	node.Move(first.Admin.TestPort)
 	node.Name(first.TestDigest.Short())
 	old := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)

@@ -545,6 +545,37 @@ func TestRunRefusedReload(t *testing.T) {
 	}
 }
 
+// TestRunRefusedBundle: a first Bundle that ruralzd refuses for good, here one
+// with a feature of a later milestone, ends the command at once, though the
+// ready timeout is far away: exit 2 with the cause, ruralzd stopped and the
+// private directory removed. --output json has one rejected event with the
+// cause, which names no test render.
+func TestRunRefusedBundle(t *testing.T) {
+	src := writeFile(t, t.TempDir(), "bundle.yaml", devBundle("127.0.0.1:9000", "one")+laterUpstream)
+	for name, tc := range map[string]struct {
+		args   []string
+		stdout string
+	}{
+		"text": {},
+		"JSON": {args: []string{"--output", "json"}, stdout: `{"event":"rejected","revision":"","digest":"","testDigest":"","admin":"","adminTokenFile":"",` +
+			`"listeners":[],"ports":[],"code":"RZ-CFG-040","message":` + strconv.Quote(laterMessage) + "}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := startDevRun(t, nil, append([]string{src, "--ephemeral-ports", "--ready-timeout", "10h"}, tc.args...)...)
+			d.awaitLog("the refusal", "revision rejected")
+			d.drive("the command to stop ruralzd", func() bool { return strings.Contains(d.inv.stderr.String(), drainRecord) })
+			d.driveNode("the stop", d.exited)
+			code, stdout, stderr := d.inv.wait(t), d.inv.stdout.String(), d.inv.stderr.String()
+			if code != command.ExitNoResult || stdout != tc.stdout || !strings.HasSuffix(stderr, "\nruralz dev run: ruralzd refused the Bundle: RZ-CFG-040 "+laterMessage+"\n") {
+				t.Errorf("dev run = exit %d, want 2\n--- stdout ---\n%s\n--- stderr ---\n%s", code, stdout, stderr)
+			}
+			if entries, _ := os.ReadDir(d.tmp); len(entries) != 0 {
+				t.Errorf("the private directory stays: %v", entries)
+			}
+		})
+	}
+}
+
 // TestRunRejectedReload: a render ruralzd cannot activate and tries again, here
 // one whose env secret is unset, keeps the active Revision: only once the ready
 // timeout passes the command prints that it still serves it, and why.

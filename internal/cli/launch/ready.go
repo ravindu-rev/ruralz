@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/cli/adminclient"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 )
@@ -33,6 +34,28 @@ func Reasons(r adminclient.Readiness) string {
 		parts = append(parts, s)
 	}
 	return strings.Join(parts, "; ")
+}
+
+// RefusedError is the end of a wait for the child's readiness: the child
+// refused the Bundle and does not try it again.
+type RefusedError struct {
+	// Rejection is what the child says of that load.
+	Rejection adminapi.Rejection
+}
+
+// Error names the code and the message of the load.
+func (e *RefusedError) Error() string { return "ruralzd refused the Bundle: " + Cause(e.Rejection) }
+
+// Cause returns the code and the message of a load that the child rejected,
+// "<code> <message>", on one printable line.
+func Cause(rej adminapi.Rejection) string {
+	return command.Printable(strings.TrimSpace(rej.Code + " " + rej.Message))
+}
+
+// RejectedBy reports whether rej tells of a load of r: it names its digest, or
+// none, as the load failed before it had one.
+func (r *Render) RejectedBy(rej adminapi.Rejection) bool {
+	return rej.Digest == nil || *rej.Digest == r.TestDigest.String()
 }
 
 // CheckHolder reads the holder.json the child writes in its data

@@ -129,7 +129,7 @@ func TestLockWriteFile(t *testing.T) {
 	if err := lk.Remove("lkg/lkg.json"); err != nil {
 		t.Fatalf("Remove of a missing file: %v", err)
 	}
-	for _, rel := range []string{"../escape", "/abs", "", "lock", "holder.json", "identity/node-id", "lkg/../lock"} {
+	for _, rel := range []string{"../escape", "/abs", "", "lock", "holder.json", "admin.json", "identity/node-id", "lkg/../lock"} {
 		if err := lk.WriteFile(rel, nil); !errors.Is(err, ErrBadName) {
 			t.Errorf("WriteFile(%q) err = %v, want ErrBadName", rel, err)
 		}
@@ -252,7 +252,7 @@ func TestAppendFile(t *testing.T) {
 	if got, _ := os.ReadFile(d.Path(rel)); string(got) != "one\ntwo\nthree\n" {
 		t.Errorf("a refused append changed the file to %q", got)
 	}
-	for _, name := range []string{"../escape", "lock", "holder.json", "identity/node-id"} {
+	for _, name := range []string{"../escape", "lock", "holder.json", "admin.json", "identity/node-id"} {
 		if err := lk.AppendFile(name, 0, nil); !errors.Is(err, ErrBadName) {
 			t.Errorf("AppendFile(%q) err = %v, want ErrBadName", name, err)
 		}

@@ -6,6 +6,7 @@
 package reload
 
 import (
+	"context"
 	"net"
 	"strconv"
 	"testing"
@@ -52,5 +53,46 @@ func TestAdminSocketSuccessorListensOnlyWhenAccepted(t *testing.T) {
 	}
 	if err := a.SteerToSuccessor(); err != nil {
 		t.Fatalf("SteerToSuccessor = %v", err)
+	}
+}
+
+// TestAdminSocketSuccessorTellsOnceItListens: a handover successor tells of its
+// admin port when it comes to listen there, by Listen or by a move held until
+// then, and not when it binds it.
+func TestAdminSocketSuccessorTellsOnceItListens(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		srv := &testServer{}
+		told := 0
+		a, err := NewAdminSocket(AdminSocketConfig{Server: srv, Hosts: []string{"127.0.0.1"}, Listening: func(context.Context) { told++ }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			srv.close()
+			_ = a.Close()
+		})
+		if err := a.Bind(t.Context(), proc.FreePort(t)); err != nil {
+			t.Fatal(err)
+		}
+		if told != 0 {
+			t.Errorf("told of a port that does not listen yet")
+		}
+		if held {
+			sw, err := a.Prepare(t.Context(), adminCompiled(proc.FreePort(t)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := sw.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			if err := a.Listen(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if told != 1 {
+			t.Errorf("with a held move %v: told %d times once it listens, want 1", held, told)
+		}
 	}
 }

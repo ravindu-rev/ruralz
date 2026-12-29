@@ -4,6 +4,7 @@
 package dev
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -63,7 +64,7 @@ func newLoop(t *testing.T, content string, asJSON bool, req launch.Request) *loo
 		t.Fatal(err)
 	}
 	l := &loop{t: t, clk: clocktest.New(epoch()), net: launchtest.NewLoopback(t), stdout: &syncBuffer{}, stderr: &syncBuffer{}}
-	l.node = launchtest.NewNode(l.net)
+	l.node = launchtest.NewNode(t, l.net, ws.DataDir())
 	o := testOptions(l.clk)
 	o.Launch.Dial = l.net.Dial
 	lo := o.launchOptions()
@@ -500,8 +501,8 @@ func TestFollowsTheAdminPort(t *testing.T) {
 			l.net.Calls()
 			l.expect("once ruralzd serves the change", tick, l.moved(rend, second))
 			for _, c := range l.net.Calls() {
-				if c.Port == first && c.Token {
-					l.t.Errorf("another process got the operator token with %s", c.Path)
+				if c.Port != second {
+					l.t.Errorf("another process was asked for %s, with the token: %v", c.Path, c.Token)
 				}
 			}
 		}},
@@ -805,6 +806,51 @@ func TestRejectedEvent(t *testing.T) {
 	l.refuse(l.change(otherBundle("9002")), "t2", "RZ-CFG-019", "line one\nline two", false)
 	l.expect("with a cause", launch.ReadyInterval,
 		strings.TrimSuffix(string(served), "}")+`,"code":"RZ-CFG-019","message":"line one\nline two"}`+"\n")
+}
+
+// TestRefusedFirstBundle: a first Bundle that ruralzd refuses for good ends the
+// wait at its first poll, with exit 2 and the cause. --output json has a
+// rejected event with the cause as received, which names no test render, as
+// ruralzd serves none; the text form prints nothing on standard output.
+func TestRefusedFirstBundle(t *testing.T) {
+	for name, tc := range map[string]struct {
+		json   bool
+		stdout string
+	}{
+		"text": {},
+		"JSON": {json: true, stdout: `{"event":"rejected","revision":"","digest":"","testDigest":"","admin":"","adminTokenFile":"",` +
+			`"listeners":[],"ports":[],"code":"RZ-CFG-019","message":"line one\nline two"}` + "\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newLoop(t, helloBundle, tc.json, ephemeral())
+			first := l.active
+			l.active, l.swapped = nil, nil
+			l.node.Name("")
+			l.refuse(first, "t1", "RZ-CFG-019", "line one\nline two", false)
+			launchtest.Hold(t, l.ws.DataDir(), testVersion)
+			done := make(chan error, 1)
+			go func() { done <- l.awaitReady(t.Context()) }()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			if err := l.clk.BlockUntilDue(ctx, l.clk.Now().Add(launch.ReadyInterval)); err != nil {
+				t.Fatal(err)
+			}
+			l.clk.Advance(launch.ReadyInterval)
+			var err error
+			select {
+			case err = <-done:
+			case <-ctx.Done():
+				t.Fatal("the wait goes on")
+			}
+			const want = "ruralzd refused the Bundle: RZ-CFG-019 line one\ufffdline two"
+			if command.Code(t.Context(), err) != command.ExitNoResult || err.Error() != want {
+				t.Errorf("awaitReady = %v, want exit 2 with %q", err, want)
+			}
+			if got := l.printed(); got != tc.stdout {
+				t.Errorf("standard output is\n%s\nwant\n%s", got, tc.stdout)
+			}
+		})
+	}
 }
 
 // TestChangeAfterARefusal: once ruralzd has refused a change, one that returns

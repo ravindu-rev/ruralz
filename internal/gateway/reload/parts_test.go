@@ -163,6 +163,77 @@ func TestAdminSocketMovesThePort(t *testing.T) {
 	}
 }
 
+// TestAdminSocketTellsWhereItListens: Listening is called once the admin API
+// listens at the boot port and at each port it moves to, while the port that it
+// leaves still answers; a port that stays, is busy or was given up tells
+// nothing.
+func TestAdminSocketTellsWhereItListens(t *testing.T) {
+	srv := &testServer{}
+	var a *AdminSocket
+	var told []string
+	a, err := NewAdminSocket(AdminSocketConfig{Server: srv, Hosts: []string{"127.0.0.1"}, Steer: true, Listening: func(context.Context) {
+		told = append(told, a.Addr().String())
+		for _, addr := range told {
+			if got := get(t, addr); got != "admin" { //nolint:contextcheck // the question is the test's.
+				t.Errorf("told of %s, %s answers %q", a.Addr(), addr, got)
+			}
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		srv.close()
+		_ = a.Close()
+	})
+	first, second := proc.FreePort(t), proc.FreePort(t)
+	if err := a.Bind(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Listen(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	same, err := a.Prepare(t.Context(), adminCompiled(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := same.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var lc net.ListenConfig
+	busy, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = busy.Close() }()
+	if _, err := a.Prepare(t.Context(), adminCompiled(busy.Addr().(*net.TCPAddr).Port)); err == nil {
+		t.Fatal("a busy port was prepared")
+	}
+	given, err := a.Prepare(t.Context(), adminCompiled(second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	given.Abort()
+	want := []string{net.JoinHostPort("127.0.0.1", strconv.Itoa(first))}
+	if !slices.Equal(told, want) {
+		t.Fatalf("before the move told of %v, want %v", told, want)
+	}
+	moved, err := a.Prepare(t.Context(), adminCompiled(second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := moved.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	want = append(want, net.JoinHostPort("127.0.0.1", strconv.Itoa(second)))
+	if !slices.Equal(told, want) {
+		t.Fatalf("after the move told of %v, want %v", told, want)
+	}
+	if got := get(t, want[0]); got != "" {
+		t.Errorf("the former port still answers %q", got)
+	}
+}
+
 func TestAdminSocketBusyPortRejectsTheRevision(t *testing.T) {
 	a, _ := newAdminSocket(t, true, nil)
 	if err := a.Bind(t.Context(), proc.FreePort(t)); err != nil {

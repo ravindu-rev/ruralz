@@ -41,7 +41,7 @@
 //	0 s         readiness fails (/readyz 503 draining); STOPPING=1 and
 //	            STATUS=draining; the source stops, so nothing more
 //	            activates and a pending Revision is dropped; the
-//	            data-directory lock and holder.json are released
+//	            data-directory lock, holder.json and admin.json are released
 //	0 to 5 s    accept window, while balancers observe /readyz
 //	5 s         stop accepting: each client listener's dispatching
 //	            listener closes

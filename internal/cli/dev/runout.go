@@ -26,9 +26,11 @@ const (
 // (docs/reference/01-cli-and-api-surface.md "Output formats and exit
 // codes"): the event and the test render ruralzd serves after it, the one
 // it activated for ready and active, the one it still serves for
-// rejected, with the admin URL where it answers now. Only a rejected event has
-// the code and the message, those of the first error of the load that ruralzd
-// rejected, once ruralzd told it.
+// rejected, with the admin URL where it answers now. The rejected event of the
+// first Bundle, after which the run ends, names no test render: its strings are
+// empty, its lists too. Only a rejected event has the code and the message,
+// those of the first error of the load that ruralzd rejected, once ruralzd told
+// it.
 type runEvent struct {
 	Event          string          `json:"event"`
 	Revision       string          `json:"revision"`
@@ -55,13 +57,15 @@ type eventPort struct {
 	TestPort int    `json:"testPort"`
 }
 
-// event returns the NDJSON object of name for rend.
+// event returns the NDJSON object of name for rend, the test render that
+// ruralzd serves, nil for none.
 func (r *runner) event(name string, rend *launch.Render) runEvent {
-	ev := runEvent{
-		Event: name, Revision: rend.Revision.Short(), Digest: rend.Revision.String(),
-		TestDigest: rend.TestDigest.String(), Admin: r.sup.Admin.URL(), AdminTokenFile: r.ws.TokenFile(),
-		Listeners: []eventListener{}, Ports: []eventPort{},
+	ev := runEvent{Event: name, Listeners: []eventListener{}, Ports: []eventPort{}}
+	if rend == nil {
+		return ev
 	}
+	ev.Revision, ev.Digest, ev.TestDigest = rend.Revision.Short(), rend.Revision.String(), rend.TestDigest.String()
+	ev.Admin, ev.AdminTokenFile = r.sup.Admin.URL(), r.ws.TokenFile()
 	for _, l := range rend.Listeners {
 		ev.Listeners = append(ev.Listeners, eventListener{Name: l.Name, URL: l.URL()})
 	}
@@ -143,7 +147,7 @@ func (r *runner) printRejected(rej *adminapi.Rejection) error {
 	}
 	line := "rejected, still serving " + r.active.Revision.Short()
 	if rej != nil {
-		line += ": " + command.Printable(strings.TrimSpace(rej.Code+" "+rej.Message))
+		line += ": " + launch.Cause(*rej)
 	}
 	return r.writeLines([]string{line})
 }

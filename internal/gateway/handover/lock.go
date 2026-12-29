@@ -16,9 +16,9 @@ import (
 // the lock once the process takes it, at start or as a handover's new
 // process. Release, at the Drain's start, first stops the holder's socket
 // and removes handover.sock while the lock is still held, so it never
-// removes a successor's socket, then releases the lock (holder.json
-// removed, the flock dropped), then has the handover in progress send
-// released. Its methods are safe for concurrent use.
+// removes a successor's socket, then releases the lock (holder.json and
+// admin.json removed, the flock dropped), then has the handover in progress
+// send released. Its methods are safe for concurrent use.
 type Lock struct {
 	mu       sync.Mutex
 	held     *nodedir.Lock
@@ -48,8 +48,8 @@ func (l *Lock) Take(nl *nodedir.Lock) bool {
 }
 
 // Held returns the data-directory lock the process holds, for the writes
-// only the lock holder makes (holder.json, Last-Known-Good); nil before
-// Take and after Release.
+// only the lock holder makes (holder.json, admin.json, Last-Known-Good); nil
+// before Take and after Release.
 func (l *Lock) Held() *nodedir.Lock {
 	l.mu.Lock()
 	defer l.mu.Unlock()

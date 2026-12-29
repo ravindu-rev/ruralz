@@ -12,8 +12,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -25,6 +27,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/nodedir"
 )
 
 // envFakeNode makes the test binary act as a ruralzd that stops as the
@@ -51,9 +54,10 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// fakeNode is a ruralzd with an admin port, whose URL it prints first, that
-// serves the test render given(how). It then prints each SIGTERM that it takes
-// and each answer that it gives on /readyz, and exits at its second SIGTERM.
+// fakeNode is a ruralzd with an admin port, which it names in its admin.json and
+// whose URL it prints first, that serves the test render given(how). It then
+// prints each SIGTERM that it takes and each answer that it gives on /readyz,
+// removes its admin.json at its first SIGTERM and exits at its second.
 func fakeNode(how string) int {
 	sigs := make(chan os.Signal, 2)
 	signal.Notify(sigs, syscall.SIGTERM)
@@ -86,12 +90,21 @@ func fakeNode(how string) int {
 		fmt.Println(err)
 		return 1
 	}
+	record := filepath.Join(os.Getenv(envDataDir), nodedir.AdminFile)
+	if err := recordAdmin(record, ln.Addr()); err != nil {
+		fmt.Println(err)
+		return 1
+	}
 	fmt.Printf("admin http://%s\n", ln.Addr())
 	go func() { _ = srv.Serve(ln) }()
 	if how == slow {
 		<-answered
 	}
 	<-sigs
+	if err := os.Remove(record); err != nil { //nolint:gosec // G703: a file of the test's own data directory.
+		fmt.Println(err)
+		return 1
+	}
 	fmt.Println("SIGTERM")
 	close(drains)
 	if how == short {
@@ -102,8 +115,19 @@ func fakeNode(how string) int {
 	return 0
 }
 
-// epoch is the time at which the clock of the CLI starts.
-func epoch() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) }
+// recordAdmin writes the admin.json path of a ruralzd whose admin API listens at
+// at.
+func recordAdmin(path string, at net.Addr) error {
+	addr, err := netip.ParseAddrPort(at.String())
+	if err != nil {
+		return err
+	}
+	data, err := nodedir.Admin{Format: nodedir.AdminFormat, Addresses: []netip.AddrPort{addr}, Since: epoch()}.Encode()
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o600) //nolint:gosec // G703: a file of the test's own data directory.
+}
 
 // lockedBuffer is a buffer safe for concurrent use.
 type lockedBuffer struct {
@@ -148,7 +172,7 @@ func superviseFake(t *testing.T, how string, clk *clocktest.Fake, sigs <-chan os
 	sup := NewSupervisor(ws, self, lo, sigs, func(err error) { t.Errorf("a SIGTERM was not sent: %v", err) })
 	// A child built for coverage has a place for its counters, without which it
 	// warns on standard error.
-	env := []string{envFakeNode + "=" + how, "GOCOVERDIR=" + t.TempDir()}
+	env := []string{envFakeNode + "=" + how, envDataDir + "=" + ws.DataDir(), "GOCOVERDIR=" + t.TempDir()}
 	if sup.Child, err = Start(t.Context(), StartOptions{Binary: self, Environ: env, Logs: logs}, lo); err != nil {
 		t.Fatal(err)
 	}

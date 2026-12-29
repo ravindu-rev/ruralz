@@ -232,7 +232,7 @@ Before, Kubernetes    preStop sleep hook: 5 s                                   
 0 s                   readiness failure at once: /readyz returns 503 draining;
                       STOPPING=1 after a stop signal; in Control mode the last
                       Heartbeat sets draining and the Control Stream closes,
-                      within 1 s; lock and holder.json released                         (target)
+                      within 1 s; lock, holder.json and admin.json released             (target)
 0 to 5 s              accept window while balancers observe /readyz: 5 s                (target)
 5 s                   stop accepting: each client listener's dispatching listener
                       closes, so its server shards take no new connection; Planned

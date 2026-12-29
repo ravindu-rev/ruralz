@@ -70,15 +70,18 @@
 // A Supervisor's AwaitReady polls /readyz every 0.5 s (target) until it
 // answers 200, within the ready timeout counted from the launch; when the
 // timeout passes first it returns the last answer's reasons, and a child
-// that exits first ends the wait at once.
+// that exits first ends the wait at once. So does one that refused the Bundle
+// and does not try it again, as lastRejected of /debug/snapshots tells: the
+// error is then a RefusedError. One that tries it again keeps its wait.
 //
 // The child's admin API moves: it listens on the admin port of the test render
-// that the child serves. A Supervisor's Admin follows it, for the readiness
-// wait, for what ruralz dev run asks after a swap (Served, LastRejected), for
-// the URL that it prints and for the stop. It asks where the child answered
-// last, then at the admin ports of the test renders that the child was given,
-// the newest first, and takes an answer from another port only when it names
-// one of these test renders.
+// that the child serves, and says where in the admin.json of its data
+// directory, for as long as it listens there. A Supervisor's Admin goes by
+// that, for the readiness wait, for what ruralz dev run asks after a swap
+// (Served, LastRejected) and for the URL that it prints. Another process may
+// have such a port before the child or after it, so an Admin that has connected
+// reads admin.json again and sends nothing unless it says the same. The
+// operator token therefore goes to the child alone.
 //
 // Terminate sends the child SIGTERM, which starts a Drain; a second call
 // sends a second SIGTERM, which jumps the Drain to its deadline; the child

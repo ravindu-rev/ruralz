@@ -108,13 +108,14 @@ func within[T any](t *testing.T, read func() (T, error)) (T, error) {
 	}
 }
 
-// TestReadersRefuseSpecialFiles covers the readers of holder.json and
-// node-id: a FIFO, a symbolic link or a directory in their place is
-// refused without blocking and without reading through the link. ruralz
-// node drain may run as root against a data dir another user owns, so a
-// planted link must not let it read, or echo in a JSON error, another
-// file; ReadHolderAt reports ErrHolderInvalid, never ErrNoHolder, and
-// NodeID neither generates nor rewrites an identity.
+// TestReadersRefuseSpecialFiles covers the readers of holder.json,
+// admin.json and node-id: a FIFO, a symbolic link or a directory in their
+// place is refused without blocking and without reading through the link.
+// ruralz node drain may run as root against a data dir another user owns, so
+// a planted link must not let it read, or echo in a JSON error, another
+// file; ReadHolderAt reports ErrHolderInvalid, never ErrNoHolder,
+// ReadAdminAt likewise, and NodeID neither generates nor rewrites an
+// identity.
 func TestReadersRefuseSpecialFiles(t *testing.T) {
 	validHolder := `{"format":"ruralz.holder.v1","pid":7,"nodeId":"01ARYZ6S41TSV4RRFFQ69G5FAV"}`
 	cases := []struct {
@@ -159,6 +160,18 @@ func TestReadersRefuseSpecialFiles(t *testing.T) {
 				t.Errorf("err %q lacks %q", err, tc.msg)
 			}
 		})
+		t.Run("admin.json "+tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			target := filepath.Join(t.TempDir(), "other.json")
+			if err := os.WriteFile(target, adminGolden(t), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tc.plant(t, filepath.Join(root, AdminFile), target)
+			a, err := within(t, func() (Admin, error) { return ReadAdminAt(root) })
+			if !errors.Is(err, ErrAdminInvalid) || errors.Is(err, ErrNoAdmin) || !strings.Contains(err.Error(), tc.msg) {
+				t.Fatalf("ReadAdminAt = %+v, %v; want ErrAdminInvalid with %q", a, err, tc.msg)
+			}
+		})
 		t.Run("node-id "+tc.name, func(t *testing.T) {
 			d, err := Open(filepath.Join(t.TempDir(), "data"))
 			if err != nil {
@@ -190,20 +203,25 @@ func TestReadersRefuseSpecialFiles(t *testing.T) {
 	}
 }
 
-// TestReadHolderAtRefusesHardLink: a hard link planted in place of
-// holder.json is refused before its content is parsed or echoed.
-func TestReadHolderAtRefusesHardLink(t *testing.T) {
+// TestReadersRefuseHardLink: a hard link planted in place of holder.json or
+// admin.json is refused before its content is parsed or echoed.
+func TestReadersRefuseHardLink(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(t.TempDir(), "other.json")
 	if err := os.WriteFile(target, []byte(`{"format":"TOPSECRET-VALUE"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Link(target, filepath.Join(root, HolderFile)); err != nil {
-		t.Skipf("hard link: %v", err)
+	for _, name := range []string{HolderFile, AdminFile} {
+		if err := os.Link(target, filepath.Join(root, name)); err != nil {
+			t.Skipf("hard link: %v", err)
+		}
 	}
-	_, err := ReadHolderAt(root)
-	if !errors.Is(err, ErrHolderInvalid) || strings.Contains(err.Error(), "TOPSECRET") || !strings.Contains(err.Error(), "hard links") {
-		t.Errorf("ReadHolderAt = %v; want ErrHolderInvalid naming the link count, without the content", err)
+	_, holderErr := ReadHolderAt(root)
+	_, adminErr := ReadAdminAt(root)
+	for _, tc := range []struct{ err, want error }{{holderErr, ErrHolderInvalid}, {adminErr, ErrAdminInvalid}} {
+		if !errors.Is(tc.err, tc.want) || strings.Contains(tc.err.Error(), "TOPSECRET") || !strings.Contains(tc.err.Error(), "hard links") {
+			t.Errorf("err = %v; want %v naming the link count, without the content", tc.err, tc.want)
+		}
 	}
 }
 

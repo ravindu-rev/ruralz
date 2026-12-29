@@ -56,7 +56,11 @@
 // is valid, prints a readiness block (or a ready NDJSON event with --output
 // json), then polls the source every 500 ms (target) and swaps a new test
 // render in by atomic rename once a change has settled for 250 ms (target).
-// It then asks ruralzd what it serves, at the admin port to which the
+// A first Bundle that ruralzd refuses and does not try again ends the command
+// at once instead, exit 2 with the first error of the load, which --output json
+// also gives as a rejected event without a test render.
+//
+// After a swap it asks ruralzd what it serves, at the admin port to which the
 // activations have taken it (launch.Admin), until ruralzd serves the newest
 // test render. It reports each one that ruralzd activates as active, with the
 // URLs of the ports that changed, and one that ruralzd does not serve as

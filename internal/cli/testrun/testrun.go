@@ -60,11 +60,12 @@
 // ruralz dev run does, awaits its readiness within --ready-timeout and sends
 // the cases to its first http listener and those with tls to its first https
 // one, then stops it at once, cutting its Drain short, since nobody else uses
-// it; Ctrl-C lets it drain, as under ruralz dev run. A Bundle without a
-// listener that its cases need exits 2. A gRPC case without descriptors of its
-// own takes those that the Bundle's Upstreams pin. With --memory-state-store
-// the test render holds the driver memory in place of the Gateway's
-// stateStore, so the cases need no server of a State Store.
+// it; Ctrl-C lets it drain, as under ruralz dev run. A Bundle that ruralzd
+// refuses and does not try again exits 2 at once with the first error of the
+// load, and one without a listener that its cases need exits 2 too. A gRPC case
+// without descriptors of its own takes those that the Bundle's Upstreams pin.
+// With --memory-state-store the test render holds the driver memory in place of
+// the Gateway's stateStore, so the cases need no server of a State Store.
 //
 // # Output
 //

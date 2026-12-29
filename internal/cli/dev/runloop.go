@@ -84,7 +84,7 @@ func (r *runner) runChild(ctx context.Context) error {
 	}, r.lo); err != nil {
 		return err
 	}
-	if err := r.sup.AwaitReady(ctx, r.readyTimeout); err != nil {
+	if err := r.awaitReady(ctx); err != nil {
 		return err
 	}
 	r.active, r.swapped = rend, rend
@@ -92,6 +92,19 @@ func (r *runner) runChild(ctx context.Context) error {
 		return err
 	}
 	return r.serve(ctx)
+}
+
+// awaitReady waits until ruralzd serves the first Bundle. One that ruralzd
+// refuses and does not try again ends the run, whose error names the cause;
+// --output json has a rejected event for it too.
+func (r *runner) awaitReady(ctx context.Context) error {
+	err := r.sup.AwaitReady(ctx, r.readyTimeout)
+	var refused *launch.RefusedError
+	if r.json && errors.As(err, &refused) {
+		// Standard error gets the cause even if the event cannot be written.
+		_ = r.printRejected(&refused.Rejection)
+	}
+	return err
 }
 
 // firstRender renders until a render is valid, printing each failure and
@@ -178,7 +191,7 @@ func (a *activation) note(rej *adminapi.Rejection) {
 	case !a.marked:
 		// It may be older than the swap.
 		a.mark(rej)
-	case rej != nil && rej.At != a.seen && (rej.Digest == nil || *rej.Digest == a.rend.TestDigest.String()):
+	case rej != nil && rej.At != a.seen && a.rend.RejectedBy(*rej):
 		a.cause = rej
 	}
 }
