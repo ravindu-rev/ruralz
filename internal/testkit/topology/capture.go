@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -71,10 +72,16 @@ func (t *Topology) Capture(source string, data []byte) {
 // HTTPClient returns a client for requests to the Nodes or the mocks: it
 // trusts the harness's CAs, follows no redirect and captures every
 // response body it reads for the teardown leak scan.
+//
+// It keeps the connections of requests that ran at the same time for the
+// next ones. One that it closed would keep its port for a minute, so a test
+// that sends thousands of requests would use up the ports of the machine,
+// also for the containers and servers of the suites beside it.
 func (t *Topology) HTTPClient() *http.Client {
 	tr := &http.Transport{
-		TLSClientConfig:   t.ClientTLS(),
-		ForceAttemptHTTP2: true,
+		TLSClientConfig:     t.ClientTLS(),
+		ForceAttemptHTTP2:   true,
+		MaxIdleConnsPerHost: math.MaxInt,
 	}
 	t.track(func() { t.transports = append(t.transports, tr) })
 	return &http.Client{
