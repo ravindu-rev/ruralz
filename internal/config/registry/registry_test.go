@@ -321,7 +321,7 @@ func TestTableSpecRows(t *testing.T) {
 		v1alpha1.PolicyTypeValidationJSONSchema: {phase.ClassValidation, rqB, 0, scR, "validation", closed, false, true},
 		// GraphQL operation limits run on the request body, at Gateway
 		// and Route scope, in a slot of their own.
-		v1alpha1.PolicyTypeValidationGraphQL: {phase.ClassValidation, rqB, 0, scG, "graphql", closed, false, false},
+		v1alpha1.PolicyTypeValidationGraphQL: {phase.ClassValidation, rqB, 0, scG, "graphql", closed, false, true},
 		// CORS runs on request headers and on the response.
 		v1alpha1.PolicyTypeCORS: {phase.ClassCORS, phase.Of(phase.OnRequestHeaders, phase.OnResponse), 0, scG, "cors", closed, false, true},
 		// Cache: Route scope only, on request headers and the response.
@@ -384,34 +384,14 @@ func TestEntryProtocol(t *testing.T) {
 	}
 }
 
-// TestServedSet: RZ-CFG-040 applies to exactly validation.graphql; every type
-// of M1 and M2, the milestones the release holds, and of the AI gateway, the
-// track of M3 that has exited, is served.
+// TestServedSet: the release serves every Policy type, since those of M1 and M2,
+// the milestones that it holds, and those of the AI gateway and of gRPC and
+// GraphQL, the tracks of M3 that have exited, are all there are.
 func TestServedSet(t *testing.T) {
-	unserved := []v1alpha1.PolicyType{v1alpha1.PolicyTypeValidationGraphQL}
-	served := []v1alpha1.PolicyType{
-		v1alpha1.PolicyTypeAuthJWT, v1alpha1.PolicyTypeAuthAPIKey, v1alpha1.PolicyTypeAuthBasic,
-		v1alpha1.PolicyTypeAuthMTLS, v1alpha1.PolicyTypeAuthJWTSign, v1alpha1.PolicyTypeAuthzCEL, v1alpha1.PolicyTypeAuthzIP,
-		v1alpha1.PolicyTypeAuthzOPA, v1alpha1.PolicyTypeAuthzCedar, v1alpha1.PolicyTypeAuthzGeoIP,
-		v1alpha1.PolicyTypeRateLimit, v1alpha1.PolicyTypeQuota, v1alpha1.PolicyTypeValidationJSONSchema,
-		v1alpha1.PolicyTypeCORS, v1alpha1.PolicyTypeCache, v1alpha1.PolicyTypeHeaders,
-		v1alpha1.PolicyTypeTransformRequest, v1alpha1.PolicyTypeTransformResponse,
-		v1alpha1.PolicyTypeAuthUpstreamOAuth2, v1alpha1.PolicyTypeAuthUpstreamSigV4, v1alpha1.PolicyTypePlugin,
-		v1alpha1.PolicyTypeAITokenBudget, v1alpha1.PolicyTypeAISemanticCache,
-		v1alpha1.PolicyTypeAIGuardrail, v1alpha1.PolicyTypeAIMCP,
-	}
 	reg := New()
-	if len(served)+len(unserved) != len(reg.Types()) {
-		t.Fatalf("served table covers %d types, registry has %d", len(served)+len(unserved), len(reg.Types()))
-	}
-	for _, typ := range served {
+	for _, typ := range reg.Types() {
 		if !reg.Served(typ) {
 			t.Errorf("%s not served", typ)
-		}
-	}
-	for _, typ := range unserved {
-		if reg.Served(typ) {
-			t.Errorf("%s served, want RZ-CFG-040", typ)
 		}
 	}
 	if reg.Served("rateLimit") {

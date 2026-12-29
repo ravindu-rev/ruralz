@@ -100,20 +100,29 @@ spec:
   listeners:
     - {name: http, protocol: http, port: 8080, proxyProtocol: true}
 `, nil},
-		{"route matches", `apiVersion: ruralz/v1alpha1
+		{"topic match", `apiVersion: ruralz/v1alpha1
 kind: Route
 metadata: {name: r}
 spec:
   match:
-    grpc: {service: shop.Cart}
-    graphql: {operationType: query}
     topic: orders
   upstreams: [{name: up}]
-`, []string{
-			`gw.yaml:6:11 error RZ-CFG-040 Route/r spec.match.grpc: field "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`,
-			`gw.yaml:7:14 error RZ-CFG-040 Route/r spec.match.graphql: field "graphql" is not served by this release (Planned (M3: gRPC and GraphQL))`,
-			`gw.yaml:8:12 error RZ-CFG-040 Route/r spec.match.topic: field "topic" is not served by this release (Planned (M4))`,
-		}},
+`, []string{`gw.yaml:6:12 error RZ-CFG-040 Route/r spec.match.topic: field "topic" is not served by this release (Planned (M4))`}},
+		{"served grpc match", `apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: r}
+spec:
+  match: {grpc: {service: shop.Cart}}
+  upstreams: [{name: up}]
+`, nil},
+		{"served graphql match and operation", `apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: r}
+spec:
+  match: {graphql: {operationType: query}}
+  graphql: {operation: {document: "{a}"}}
+  upstreams: [{name: up}]
+`, nil},
 		{"served route", `apiVersion: ruralz/v1alpha1
 kind: Route
 metadata: {name: r}
@@ -121,13 +130,23 @@ spec:
   match: {path: {prefix: /}, methods: [GET]}
   upstreams: [{name: up}]
 `, nil},
-		{"grpc upstream", `apiVersion: ruralz/v1alpha1
+		{"served grpc upstream", `apiVersion: ruralz/v1alpha1
 kind: Upstream
 metadata: {name: up}
 spec:
   protocol: grpc
   endpoints: [{address: up.internal:80}]
-`, []string{`gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`}},
+  grpc: {descriptors: {file: api.pb}}
+  healthCheck: {active: {service: shop.Cart}}
+`, nil},
+		{"served graphql upstream", `apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: up}
+spec:
+  protocol: graphql
+  endpoints: [{address: up.internal:80}]
+  graphql: {subscriptions: sse}
+`, nil},
 		{"messaging", `apiVersion: ruralz/v1alpha1
 kind: Upstream
 metadata: {name: up}
@@ -357,13 +376,6 @@ spec:
   listeners:
     - {name: https, protocol: https, port: 8443, http3: true}
 `
-	const upstream = `apiVersion: ruralz/v1alpha1
-kind: Upstream
-metadata: {name: up}
-spec:
-  protocol: grpc
-  endpoints: [{address: up.internal:80}]
-`
 	const route = `apiVersion: ruralz/v1alpha1
 kind: Route
 metadata: {name: r}
@@ -373,30 +385,23 @@ spec:
 `
 	const (
 		noHTTP3 = `gw.yaml:6:57 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`
-		noGRPC  = `gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`
 		noTopic = `gw.yaml:5:18 error RZ-CFG-040 Route/r spec.match.topic: field "topic" is not served by this release (Planned (M4))`
 	)
-	after := func(tracks ...milestone.Track) milestone.Serving {
-		return milestone.Serving{Release: 2, Exited: append([]milestone.Track{milestone.AI, milestone.WebSocketSSE}, tracks...)}
-	}
+	before := []milestone.Track{milestone.AI, milestone.GRPCGraphQL, milestone.WebSocketSSE}
 	tests := []struct {
-		name              string
-		serving           milestone.Serving
-		gateway, upstream []string
+		name    string
+		serving milestone.Serving
+		gateway []string
 	}{
-		{"neither track exited", after(), []string{noHTTP3}, []string{noGRPC}},
-		{"gRPC and GraphQL exited", after(milestone.GRPCGraphQL), []string{noHTTP3}, nil},
-		{"HTTP/3 exited", after(milestone.HTTP3), nil, []string{noGRPC}},
-		{"M3 exited", milestone.Serving{Release: 3}, nil, nil},
-		{"the preview build", milestone.Preview(), nil, nil},
+		{"HTTP/3 not exited", milestone.Serving{Release: 2, Exited: before}, []string{noHTTP3}},
+		{"HTTP/3 exited", milestone.Serving{Release: 2, Exited: append(slices.Clone(before), milestone.HTTP3)}, nil},
+		{"M3 exited", milestone.Serving{Release: 3}, nil},
+		{"the preview build", milestone.Preview(), nil},
 	}
 	for _, tc := range tests {
 		reg := NewFor(tc.serving)
 		if got := checkDoc(t, reg, "gw.yaml", gateway); !slices.Equal(got, tc.gateway) {
 			t.Errorf("%s: Gateway findings %v, want %v", tc.name, got, tc.gateway)
-		}
-		if got := checkDoc(t, reg, "gw.yaml", upstream); !slices.Equal(got, tc.upstream) {
-			t.Errorf("%s: Upstream findings %v, want %v", tc.name, got, tc.upstream)
 		}
 		if got := checkDoc(t, reg, "gw.yaml", route); !slices.Equal(got, []string{noTopic}) {
 			t.Errorf("%s: Route findings %v, want %s", tc.name, got, noTopic)

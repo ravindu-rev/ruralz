@@ -995,7 +995,7 @@ spec:
                     - address
                   x-kubernetes-list-type: map
                 graphql:
-                  description: "GraphQL says how a graphql Upstream serves subscriptions. Planned (M3: gRPC and GraphQL)."
+                  description: "GraphQL says how a graphql Upstream serves subscriptions."
                   properties:
                     subscriptions:
                       description: "Subscriptions is the transport on which the service serves subscriptions: websocket or sse. Default: \"websocket\"."
@@ -1006,7 +1006,7 @@ spec:
                   type: object
                   x-kubernetes-map-type: atomic
                 grpc:
-                  description: "GRPC holds the protobuf descriptors of a grpc Upstream, or of an http one that gRPC clients call. Planned (M3: gRPC and GraphQL)."
+                  description: "GRPC holds the protobuf descriptors of a grpc Upstream, or of an http one that gRPC clients call."
                   properties:
                     descriptors:
                       description: "Descriptors is a binary protobuf FileDescriptorSet, pinned by digest: it tells the Node which methods are unary and carries the google.api.http annotations of transcoding. A Route that transcodes to an Upstream without usable descriptors is RZ-CFG-061. Mirrors of a match.grpc Route to an Upstream without them miss calls (RZ-CFG-066, a warning)."
@@ -1048,7 +1048,7 @@ spec:
                           description: "Path is the probe path. Default: \"/\"."
                           type: string
                         service:
-                          description: "Service is the service a grpc.health.v1 check of a grpc Upstream names; default the whole server. Planned (M3: gRPC and GraphQL)."
+                          description: "Service is the service a grpc.health.v1 check of a grpc Upstream names; default the whole server."
                           type: string
                         timeout:
                           description: "Timeout is the probe deadline. Default: \"2s\"."
@@ -3067,7 +3067,7 @@ spec:
                     - name
                   x-kubernetes-list-type: map
                 graphql:
-                  description: "GraphQL federates a supergraph instead of forwarding to upstreams, or sends one fixed operation for REST clients. Planned (M3: gRPC and GraphQL)."
+                  description: "GraphQL federates a supergraph instead of forwarding to upstreams, or sends one fixed operation for REST clients."
                   properties:
                     operation:
                       description: "Operation is one fixed operation the Node sends for every request, to the supergraph or to the Route's graphql upstreams, so a REST client calls GraphQL."
@@ -3144,7 +3144,7 @@ spec:
                   minProperties: 1
                   properties:
                     graphql:
-                      description: "GraphQL matches a GraphQL operation. Planned (M3: gRPC and GraphQL)."
+                      description: "GraphQL matches a GraphQL operation."
                       properties:
                         operationName:
                           description: "OperationName is the operation name."
@@ -3158,7 +3158,7 @@ spec:
                           type: string
                       type: object
                     grpc:
-                      description: "GRPC matches a gRPC service and method. Planned (M3: gRPC and GraphQL)."
+                      description: "GRPC matches a gRPC service and method."
                       properties:
                         method:
                           description: "Method is the method name; default any."

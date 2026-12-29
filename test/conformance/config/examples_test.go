@@ -930,9 +930,7 @@ func TestExampleBundlesServed(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantServe := []string{
-		`routes/cart-grpc.yaml:9:7 error RZ-CFG-040 Route/cart-grpc spec.match.grpc: field "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`,
 		`ruralz.yaml:15:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`,
-		`upstreams/services.yaml:42:13 error RZ-CFG-040 Upstream/cart spec.protocol: protocol "grpc" is not served by this release (Planned (M3: gRPC and GraphQL))`,
 	}
 	if got := strings.Split(strings.TrimSuffix(texts(ds), "\n"), "\n"); !slices.Equal(got, wantServe) {
 		t.Errorf("the serve check of the shop-bundle =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantServe, "\n"))
@@ -947,10 +945,10 @@ func TestExampleBundlesServed(t *testing.T) {
 	}
 }
 
-// TestProtocolBundlesServed checks that a Node which serves the milestone in
-// progress serves the Bundles of agent traffic, of model traffic, of transcoding and
-// of a federated graph in every render, with secretRefs that need no Kubernetes. The
-// release serves those of agent and model traffic as well.
+// TestProtocolBundlesServed checks that a Node of the release and one which serves
+// the milestone in progress serve the Bundles of agent traffic, of model traffic, of
+// transcoding and of a federated graph in every render, with secretRefs that need no
+// Kubernetes.
 func TestProtocolBundlesServed(t *testing.T) {
 	s := mustSuite(t)
 	preview, err := pipeline.New(pipeline.Options{
@@ -968,8 +966,8 @@ func TestProtocolBundlesServed(t *testing.T) {
 		{a2aBundle, []*pipeline.Pipeline{s.node, preview}},
 		{mcpServerBundle, []*pipeline.Pipeline{s.node, preview}},
 		{modelComparisonBundle, []*pipeline.Pipeline{s.node, preview}},
-		{transcodingBundle, []*pipeline.Pipeline{preview}},
-		{graphQLBundle, []*pipeline.Pipeline{preview}},
+		{transcodingBundle, []*pipeline.Pipeline{s.node, preview}},
+		{graphQLBundle, []*pipeline.Pipeline{s.node, preview}},
 	} {
 		renders := exampleRenders(t, s, tc.bundle)
 		for _, r := range sortedKeys(renders) {

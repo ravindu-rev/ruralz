@@ -16,14 +16,14 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 
 | Ingress | `http` | `grpc` | `graphql` | `websocket` | `kafka` | `nats` | `mqtt` | `ai` |
 |---|---|---|---|---|---|---|---|---|
-| REST and plain HTTP over HTTP/1.1, HTTP/2 or h2c | Yes | Planned (M3: gRPC and GraphQL) | Planned (M3: gRPC and GraphQL) | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Yes |
+| REST and plain HTTP over HTTP/1.1, HTTP/2 or h2c | Yes | Yes | Yes | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Yes |
 | REST and plain HTTP over HTTP/3 | Planned (M3: HTTP/3) | Planned (M3: HTTP/3) | Planned (M3: HTTP/3) | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Planned (M3: HTTP/3) |
-| gRPC | Planned (M3: gRPC and GraphQL) | Planned (M3: gRPC and GraphQL) | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
-| gRPC-Web and Connect | Planned (M3: gRPC and GraphQL) | Planned (M3: gRPC and GraphQL) | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
-| GraphQL query and mutation | Not planned | Not planned | Planned (M3: gRPC and GraphQL) | N/A | Not planned | Not planned | Not planned | N/A |
-| GraphQL subscription | N/A | N/A | Planned (M3: gRPC and GraphQL) | N/A | Not planned | Not planned | Not planned | N/A |
+| gRPC | Yes | Yes | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
+| gRPC-Web and Connect | Yes | Yes | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
+| GraphQL query and mutation | Not planned | Not planned | Yes | N/A | Not planned | Not planned | Not planned | N/A |
+| GraphQL subscription | N/A | N/A | Yes | N/A | Not planned | Not planned | Not planned | N/A |
 | WebSocket | N/A | N/A | N/A | Yes | Not planned | Not planned | Not planned | N/A |
-| Server-Sent Events | Yes | Not planned | Planned (M3: gRPC and GraphQL) | N/A | Not planned | Not planned | Not planned | Yes |
+| Server-Sent Events | Yes | Not planned | Yes | N/A | Not planned | Not planned | Not planned | Yes |
 | MQTT, embedded broker mode | Planned (M4) | Not planned | Not planned | N/A | Planned (M4) | Planned (M4) | Planned (M4) | N/A |
 | Topic consumption from Kafka, NATS or MQTT | Planned (M4) | Not planned | Not planned | N/A | Planned (M4) | Planned (M4) | Planned (M4) | N/A |
 | Kafka or NATS wire protocol from clients | N/A | N/A | N/A | N/A | Not planned | Not planned | N/A | N/A |
@@ -47,10 +47,10 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 
 | Route after the match | Handler | Planned |
 |---|---|---|
-| `match.grpc` | gRPC, gRPC-Web and Connect calls ([gRPC](#grpc)) | Planned (M3: gRPC and GraphQL) |
-| `path` match to a `grpc` Upstream | HTTP/JSON transcoder | Planned (M3: gRPC and GraphQL) |
-| `Upgrade: websocket` to a `websocket` or `graphql` Upstream or a supergraph, without `graphql.operation` | WebSocket session | To a `graphql` Upstream or a supergraph Planned (M3: gRPC and GraphQL) |
-| Other requests to a `graphql` Upstream or a supergraph | GraphQL pass-through, or with a supergraph the engine, with the client's operation or that of `graphql.operation` | Planned (M3: gRPC and GraphQL) |
+| `match.grpc` | gRPC, gRPC-Web and Connect calls ([gRPC](#grpc)) | |
+| `path` match to a `grpc` Upstream | HTTP/JSON transcoder | |
+| `Upgrade: websocket` to a `websocket` or `graphql` Upstream or a supergraph, without `graphql.operation` | WebSocket session | |
+| Other requests to a `graphql` Upstream or a supergraph | GraphQL pass-through, or with a supergraph the engine, with the client's operation or that of `graphql.operation` | |
 | `ai` Upstream | AI surface decoder ([Surface decoder](06-ai-llm-gateway.md#surface-decoder)) | |
 | No Upstream, an `ai.mcp` Policy | MCP Server ([MCP Server](06-ai-llm-gateway.md#mcp-server)) | |
 | `kafka`, `nats` or `mqtt` Upstream | Publisher | Planned (M4) |
@@ -122,7 +122,6 @@ Each WebSocket session, streamed gRPC call, SSE response and GraphQL subscriptio
 
 | Aspect | Design |
 |---|---|
-| Milestone | Planned (M3: gRPC and GraphQL) |
 | Use cases | Service and mobile RPC; browsers through gRPC-Web or Connect; REST clients through transcoding |
 | Kind mapping | `Route.spec.match.grpc.service`, optional `method`, or `path` and `methods` for transcoding; `Upstream.spec.protocol: grpc` (`http` for reverse transcoding); descriptors in `Upstream.spec.grpc.descriptors` |
 | Policy applicability | Header-Phase types read metadata as headers, and so does a `transform.request` that needs no body; all other body-Phase types and `cache` only on unary calls ([Policies on calls](#policies-on-calls)); `cors` only for browser clients. On requests that become calls, every type as on HTTP ([HTTP/JSON transcoding](#httpjson-transcoding-and-reflection)) |
@@ -646,7 +645,6 @@ cases:
 
 | Aspect | Design |
 |---|---|
-| Milestone | Planned (M3: gRPC and GraphQL) |
 | Use cases | One API over several services (federation); pass-through with limits; subscriptions; REST clients calling GraphQL |
 | Kind mapping | `Route.spec.match` on `path`, plus `match.graphql` for non-upgrade requests; `Upstream.spec.protocol: graphql` per subgraph or service; federation through `Route.spec.graphql.supergraph` and `graphql.subgraphs`; one fixed operation through `graphql.operation` |
 | Policy applicability | Header-Phase types as for HTTP; `onRequestBody` types see each normalized operation; `validation.graphql` sets the operation limits; `cache` only for a `GET` with a persisted-query hash, which any other request bypasses, on a fixed query as for HTTP, and on a fixed mutation as for a `POST` ([Response caching](09-traffic-management-and-resilience.md#response-caching)) |
@@ -1155,7 +1153,7 @@ A retired snapshot and a Drain let what is in hand pass first, for up to 5 s (ta
 
 ### Depth, complexity and persisted queries
 
-A `validation.graphql` Policy, Planned (M3: gRPC and GraphQL), sets the limits of one Route, or from the Gateway those of every Route with a `graphql` Upstream or a supergraph. Without the Policy its defaults apply, as they do for a request that the `when` of every such Policy leaves out:
+A `validation.graphql` Policy sets the limits of one Route, or from the Gateway those of every Route with a `graphql` Upstream or a supergraph. Without the Policy its defaults apply, as they do for a request that the `when` of every such Policy leaves out:
 
 | Control | Rule | Field and default |
 |---|---|---|

@@ -204,7 +204,7 @@ Ruralz Control deployment
              each digest once, and s_pin: the Plugin pull relay cache under
              ${RURALZ_DATA_DIR}
   s_pin    = the files retained Revisions pin by digest, each digest once, in the
-             content store; Planned (M3: gRPC and GraphQL)
+             content store
   s_git    = 256 MiB per tracked Git branch, twice that while one is fetched:
              ${RURALZ_DATA_DIR}/git, on every replica that led                         (target)
   days kept = audit.retentionDays, 365 by default (target); a segment past it is pruned
@@ -219,11 +219,11 @@ Where `GOMEMLIMIT` is unset or empty, `ruralzd` sets the limit, and so does `rur
 
 Every `https` listener negotiates HTTP/2 by ALPN and every `http` listener accepts h2c ([Listeners](../architecture/03-data-plane.md#listeners-and-protocols)), so 80 connections can hold all 20,000 units (target): an L4 connection cap alone does not bound memory, and M_flood charges I_max × m_u, 6,250 MiB (hypothesis), on every Node until OQ-capacity-planning-5 closes. `ruralz_http_active_requests` counts requests and sessions, not parallel steps or the GraphQL operations of a session, undercounting units by (1 + q_r) on composition Routes and by u_s on such sessions.
 
-A call to a `grpc` Upstream, Planned (M3: gRPC and GraphQL), takes up to 64 KiB more than m_unit and m_u say, for what comes of its messages before the Node asks for it and for what waits to go out (hypothesis) ([Memory of messages](../architecture/07-multi-protocol.md#memory-of-messages)). M_flood grows by 1,250 MiB where every unit is such a call (hypothesis).
+A call to a `grpc` Upstream takes up to 64 KiB more than m_unit and m_u say, for what comes of its messages before the Node asks for it and for what waits to go out (hypothesis) ([Memory of messages](../architecture/07-multi-protocol.md#memory-of-messages)). M_flood grows by 1,250 MiB where every unit is such a call (hypothesis).
 
 A response over HTTP/2 or HTTP/3 whose client does not take it holds up to 256 KiB more than m_unit and m_u say, and an HTTP/2 connection to an Upstream up to 64 KiB more than m_up for the frames that it reads (target) ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)). M_flood grows by 5,000 MiB where every unit is such a response, and by 1,250 MiB more where each has a connection of its own (hypothesis).
 
-A Node whose Routes serve GraphQL, Planned (M3: gRPC and GraphQL), adds up to 32 MiB to M_fix for the documents that its clients register, and with a supergraph as much again for its plans (target) ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)).
+A Node whose Routes serve GraphQL adds up to 32 MiB to M_fix for the documents that its clients register, and with a supergraph as much again for its plans (target) ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)).
 
 A QUIC connection, Planned (M3: HTTP/3), is 40 connections of this model: it takes 40 slots of C_max, and its worst case is 40 × m_c, what its client has not acknowledged of the responses included (hypothesis). M_flood leaves out what request data takes beside its window ([Bounded resources](../architecture/03-data-plane.md#bounded-resources), OQ-data-plane-20). For planned traffic M_node holds: the 40 × m_tls it charges per QUIC connection, 3.75 MiB, leaves room for it (hypothesis).
 
@@ -504,7 +504,7 @@ Ruralz Control is off the request path, so its size follows Node count, Revision
 | Control Store content, n_keep = 50 (target), n_ref = 3 | 159 Revisions × 17.6 MiB ≈ 2.7 GiB (target) [H] |
 | Audit, Raft log, two Raft snapshots | 3.6 + 1 + 0.2 GiB (target) [H] |
 | Plugin pull relay cache s_relay | The Plugin artifacts retained Revisions reference, each digest once; add it to D_store when Revisions carry Plugins (target) |
-| Pinned files s_pin, Planned (M3: gRPC and GraphQL) | The files retained Revisions [pin by digest](../architecture/02-configuration-model.md#content-pinned-by-digest), each digest once; it counts in D_store and again in s_relay when Revisions pin files (target) |
+| Pinned files s_pin | The files retained Revisions [pin by digest](../architecture/02-configuration-model.md#content-pinned-by-digest), each digest once; it counts in D_store and again in s_relay when Revisions pin files (target) |
 | Tracked Git branches s_git | 0.5 GiB for one branch while it is fetched (target) |
 | Volume per replica | (D_store 7.5 GiB + s_git) / 0.7, so 20 GiB (target) [H] |
 | Audit at the 365-day default retention (target) | Bounded at the 3.6 GiB above; while backups fail, pruning stops and 10 MiB per day fills 70% of the volume after about 614 days (target) [H] |

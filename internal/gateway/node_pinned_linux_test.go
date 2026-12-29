@@ -38,8 +38,8 @@ func cachedBlob(data, content string) string {
 	return filepath.Join(data, filepath.FromSlash(artifact.CacheDir), "sha256", revision.Sum([]byte(content)).Hex())
 }
 
-// TestRunWithServing: of two Nodes of one Bundle with an item of M3, the one
-// whose Options serve M3 serves it, and the one whose Options stop at M2
+// TestRunWithServing: of two Nodes of one Bundle with a Policy type of M3, the
+// one whose Options serve M3 serves it, and the one whose Options stop at M2
 // refuses it with RZ-CFG-040 and never gets ready.
 func TestRunWithServing(t *testing.T) {
 	up := upstreamServer(t)
@@ -48,9 +48,8 @@ func TestRunWithServing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cart := descriptortest.Named("cart")
-	writeFile(t, filepath.Join(filepath.Dir(f.bundle), "cart.pb"), cart)
-	writeFile(t, f.bundle, string(b)+pinningUpstream("cart", `{file: cart.pb, digest: "`+revision.Sum([]byte(cart)).String()+`"}`))
+	writeFile(t, f.bundle, string(b)+"---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: limits}\n"+
+		"spec: {type: validation.graphql, config: {maxDepth: 4}}\n")
 	for _, tt := range []struct {
 		name    string
 		release int

@@ -36,9 +36,8 @@ type RouteSpec struct {
 	// +ruralz:list=map,key=upstream
 	// +ruralz:impact=routing,traffic
 	Mirrors []RouteMirror `json:"mirrors,omitempty"`
-	// GraphQL federates a supergraph instead of forwarding to upstreams, or sends one fixed operation for REST clients. Planned (M3: gRPC and GraphQL).
+	// GraphQL federates a supergraph instead of forwarding to upstreams, or sends one fixed operation for REST clients.
 	// +ruralz:impact=routing
-	// +ruralz:planned=M3:grpc-graphql
 	GraphQL *RouteGraphQL `json:"graphql,omitempty"`
 	// Timeout is the whole-request deadline.
 	// +ruralz:impact=traffic
@@ -49,7 +48,7 @@ type RouteSpec struct {
 // graphql Upstreams, one fixed operation, or both. A supergraph missing
 // beside subgraphs, or one that does not parse, and a subgraph that is
 // unmapped, unknown or mapped to an Upstream of another protocol are
-// RZ-CFG-062. Planned (M3: gRPC and GraphQL).
+// RZ-CFG-062.
 // +ruralz:atLeastOneOf=supergraph,operation
 type RouteGraphQL struct {
 	// Supergraph is the supergraph SDL the Node plans operations against, pinned by digest; it takes the place of upstreams.
@@ -179,11 +178,9 @@ type RouteMatch struct {
 	// Headers match request headers.
 	// +ruralz:list=map,key=name
 	Headers []HeaderMatch `json:"headers,omitempty"`
-	// GRPC matches a gRPC service and method. Planned (M3: gRPC and GraphQL).
-	// +ruralz:planned=M3:grpc-graphql
+	// GRPC matches a gRPC service and method.
 	GRPC *GRPCMatch `json:"grpc,omitempty"`
-	// GraphQL matches a GraphQL operation. Planned (M3: gRPC and GraphQL).
-	// +ruralz:planned=M3:grpc-graphql
+	// GraphQL matches a GraphQL operation.
 	GraphQL *GraphQLMatch `json:"graphql,omitempty"`
 	// Topic matches an event topic. Planned (M4); its ingress declaration is OQ-configuration-model-11.
 	// +ruralz:planned=M4

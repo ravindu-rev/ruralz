@@ -51,8 +51,7 @@ const buildTimeout = 10 * time.Minute
 var builtRuralzd binaries.Set
 
 // TestMain builds ruralzd once per test binary as the controllable-clock
-// build that serves the milestone in progress, and removes it when the tests
-// end.
+// build, and removes it when the tests end.
 func TestMain(m *testing.M) { os.Exit(runTests(m)) }
 
 func runTests(m *testing.M) int {
@@ -69,7 +68,7 @@ func runTests(m *testing.M) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
 	defer cancel()
-	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Preview: true, Commands: []string{binaries.Ruralzd}})
+	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Commands: []string{binaries.Ruralzd}})
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "dev: %v\n", err)
 		return 2
@@ -459,7 +458,7 @@ func TestRunPinnedFiles(t *testing.T) {
 	}
 }
 
-// laterUpstream is an Upstream of a protocol that no build serves before
+// laterUpstream is an Upstream of a protocol that no release serves before
 // milestone M4: the CLI renders it, and ruralzd refuses it for good.
 const laterUpstream = `---
 apiVersion: ruralz/v1alpha1

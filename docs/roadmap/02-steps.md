@@ -4,5 +4,4 @@ The work left in the current milestone, M3 AI gateway + gRPC/GraphQL/WS/SSE + HT
 
 | Step | Paths | Design |
 |---|---|---|
-| Exit checks of the gRPC and GraphQL track: protocol conformance and its Planned (M3: gRPC and GraphQL) Feature Catalog rows | `test/`, `docs/` | [Roadmap and milestones](01-roadmap-and-milestones.md) |
 | Exit checks of the HTTP/3 track and of M3: protocol conformance, every Planned (M3) Feature Catalog row, SM-14 | `test/`, `docs/` | [Roadmap and milestones](01-roadmap-and-milestones.md) |

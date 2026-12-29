@@ -999,7 +999,7 @@
     },
     "ActiveHealthCheck": {
       "additionalProperties": false,
-      "description": "ActiveHealthCheck probes Endpoints; its presence turns probing on. A probe is GET path, and a status of 200 to 399 within timeout succeeds; on a grpc Upstream it is a grpc.health.v1 check of service, Planned (M3: gRPC and GraphQL), and path stays at its default.",
+      "description": "ActiveHealthCheck probes Endpoints; its presence turns probing on. A probe is GET path, and a status of 200 to 399 within timeout succeeds; on a grpc Upstream it is a grpc.health.v1 check of service, and path stays at its default.",
       "properties": {
         "healthyThreshold": {
           "anyOf": [
@@ -1032,7 +1032,7 @@
           "type": "string"
         },
         "service": {
-          "description": "Service is the service a grpc.health.v1 check of a grpc Upstream names; default the whole server. Planned (M3: gRPC and GraphQL).",
+          "description": "Service is the service a grpc.health.v1 check of a grpc Upstream names; default the whole server.",
           "type": "string",
           "x-ruralz-since": 2
         },
@@ -4661,7 +4661,7 @@
           ]
         }
       ],
-      "description": "PinnedContent names content that is no resource, such as a supergraph, by a digest: exactly one of a file with its digest and an OCI image reference that holds one. The pin is part of the Revision; the content travels beside it. Content that does not hash to its pin is RZ-CFG-027, and content that is unavailable or cannot be verified RZ-CFG-063. Planned (M3: gRPC and GraphQL).",
+      "description": "PinnedContent names content that is no resource, such as a supergraph, by a digest: exactly one of a file with its digest and an OCI image reference that holds one. The pin is part of the Revision; the content travels beside it. Content that does not hash to its pin is RZ-CFG-027, and content that is unavailable or cannot be verified RZ-CFG-063.",
       "properties": {
         "digest": {
           "anyOf": [
@@ -6262,7 +6262,7 @@
           ]
         }
       ],
-      "description": "RouteGraphQL serves GraphQL on a Route: a supergraph federated over graphql Upstreams, one fixed operation, or both. A supergraph missing beside subgraphs, or one that does not parse, and a subgraph that is unmapped, unknown or mapped to an Upstream of another protocol are RZ-CFG-062. Planned (M3: gRPC and GraphQL).",
+      "description": "RouteGraphQL serves GraphQL on a Route: a supergraph federated over graphql Upstreams, one fixed operation, or both. A supergraph missing beside subgraphs, or one that does not parse, and a subgraph that is unmapped, unknown or mapped to an Upstream of another protocol are RZ-CFG-062.",
       "properties": {
         "operation": {
           "$ref": "#/$defs/GraphQLOperation",
@@ -6296,11 +6296,11 @@
       "properties": {
         "graphql": {
           "$ref": "#/$defs/GraphQLMatch",
-          "description": "GraphQL matches a GraphQL operation. Planned (M3: gRPC and GraphQL)."
+          "description": "GraphQL matches a GraphQL operation."
         },
         "grpc": {
           "$ref": "#/$defs/GRPCMatch",
-          "description": "GRPC matches a gRPC service and method. Planned (M3: gRPC and GraphQL)."
+          "description": "GRPC matches a gRPC service and method."
         },
         "headers": {
           "description": "Headers match request headers.",
@@ -6581,7 +6581,7 @@
         },
         "graphql": {
           "$ref": "#/$defs/RouteGraphQL",
-          "description": "GraphQL federates a supergraph instead of forwarding to upstreams, or sends one fixed operation for REST clients. Planned (M3: gRPC and GraphQL).",
+          "description": "GraphQL federates a supergraph instead of forwarding to upstreams, or sends one fixed operation for REST clients.",
           "x-ruralz-impact": [
             "routing"
           ],
@@ -7770,7 +7770,7 @@
     },
     "UpstreamGRPC": {
       "additionalProperties": false,
-      "description": "UpstreamGRPC configures a grpc Upstream, or an http one that gRPC clients call. Planned (M3: gRPC and GraphQL).",
+      "description": "UpstreamGRPC configures a grpc Upstream, or an http one that gRPC clients call.",
       "properties": {
         "descriptors": {
           "$ref": "#/$defs/PinnedContent",
@@ -7782,7 +7782,7 @@
     },
     "UpstreamGraphQL": {
       "additionalProperties": false,
-      "description": "UpstreamGraphQL configures a graphql Upstream. Planned (M3: gRPC and GraphQL).",
+      "description": "UpstreamGraphQL configures a graphql Upstream.",
       "properties": {
         "subscriptions": {
           "anyOf": [
@@ -7889,7 +7889,7 @@
         },
         "graphql": {
           "$ref": "#/$defs/UpstreamGraphQL",
-          "description": "GraphQL says how a graphql Upstream serves subscriptions. Planned (M3: gRPC and GraphQL).",
+          "description": "GraphQL says how a graphql Upstream serves subscriptions.",
           "x-ruralz-impact": [
             "traffic"
           ],
@@ -7897,7 +7897,7 @@
         },
         "grpc": {
           "$ref": "#/$defs/UpstreamGRPC",
-          "description": "GRPC holds the protobuf descriptors of a grpc Upstream, or of an http one that gRPC clients call. Planned (M3: gRPC and GraphQL).",
+          "description": "GRPC holds the protobuf descriptors of a grpc Upstream, or of an http one that gRPC clients call.",
           "x-ruralz-impact": [
             "routing"
           ],

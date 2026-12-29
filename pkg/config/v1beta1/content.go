@@ -7,8 +7,7 @@ package v1beta1
 // a digest: exactly one of a file with its digest and an OCI image reference
 // that holds one. The pin is part of the Revision; the content travels
 // beside it. Content that does not hash to its pin is RZ-CFG-027, and
-// content that is unavailable or cannot be verified RZ-CFG-063. Planned
-// (M3: gRPC and GraphQL).
+// content that is unavailable or cannot be verified RZ-CFG-063.
 // +ruralz:exactlyOneOf=file,image
 // +ruralz:exactlyOneOf=digest,image
 type PinnedContent struct {
