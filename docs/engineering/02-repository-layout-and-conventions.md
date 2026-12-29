@@ -225,7 +225,7 @@ L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    fil
       gateway/stream{,/sse}    gateway/grpc/{field,protocol}    signed    controlstore    graphql/planner
 L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
       telemetry/catalog    ai{,/estimate,/price,/provider,/usage,/mcpschema,/dialect,/dialect/eventstream}
-      ai/dialect/isolation    grpc/{wire,descriptor,httprule,message,transcode,reach}    gateway/websocket/handshake
+      ai/dialect/isolation    grpc/{wire,descriptor,httprule,message,transcode,reach,argschema}    gateway/websocket/handshake
       graphql{,/syntax,/lru,/supergraph}
       ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref    awspartition
       serviceaccount    sockbuf    cgroup    pkg/config/{v1alpha1,v1beta1}    api/{schema,openapi}    console

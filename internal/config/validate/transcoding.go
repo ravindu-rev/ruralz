@@ -25,17 +25,18 @@ import (
 // first. Validation and the snapshot compiler of a Node both go by it.
 func Reach(b *hub.Bundle, reg *registry.Registry, gw *v1alpha1.Gateway, rt *v1alpha1.Route) *reach.Route {
 	c := routematch.CriteriaOf(&rt.Spec.Match)
-	if (c.Path != nil || c.GRPC != nil) && rewritesPath(b, reg, gw, &rt.Spec) {
+	if (c.Path != nil || c.GRPC != nil) && RewritesPath(b, reg, gw, rt) {
 		c.Path, c.GRPC = nil, nil
 	}
 	return reach.New(&c)
 }
 
-// rewritesPath reports whether a Policy of the client leg of a Route is a
-// transform.request that writes the path: one of the Route's own, or one of the
-// Gateway's that the Route neither excludes nor replaces in its slot
+// RewritesPath reports whether a Policy of the client leg of the Route rt, in the Bundle
+// b with the Gateway gw, is a transform.request that writes the path: one of the Route's
+// own, or one of the Gateway's that the Route neither excludes nor replaces in its slot
 // (docs/architecture/02-configuration-model.md "Attachment and precedence").
-func rewritesPath(b *hub.Bundle, reg *registry.Registry, gw *v1alpha1.Gateway, sp *v1alpha1.RouteSpec) bool {
+func RewritesPath(b *hub.Bundle, reg *registry.Registry, gw *v1alpha1.Gateway, rt *v1alpha1.Route) bool {
+	sp := &rt.Spec
 	writes := func(ref v1alpha1.PolicyRef) bool {
 		r, _ := b.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: ref.Name})
 		if r == nil {
@@ -108,28 +109,24 @@ func (u *unit) transcoding(ctx context.Context, rt *v1alpha1.Route, t *routeTarg
 		pinned := []diag.Related{{
 			Location: u.l.newFinder(r, u.w).path(specPath(diag.Field("grpc"), diag.Field("descriptors"))), Message: "descriptors pinned in",
 		}}
-		v, _ := u.ix.bundle.PinnedValue(hub.PinnedDescriptors, up.Spec.GRPC.Descriptors)
-		shared, ok := v.(*transcode.Shared)
-		if !ok {
-			continue
-		}
-		by, err := shared.Transcoder(ctx)
+		by, err := u.ix.transcoder(ctx, up)
 		if err != nil {
 			u.unusable(entry, err, pinned)
-			continue
 		}
-		ts, pins = append(ts, by), append(pins, pinned)
+		if by != nil {
+			ts, pins = append(ts, by), append(pins, pinned)
+		}
 	}
 	if len(ts) < len(rt.Spec.Upstreams) || u.ix.badMatch[u.idx] {
 		return
 	}
-	by := Reach(u.ix.bundle, u.v.reg, u.ix.gw, rt)
 	if !calls {
-		if _, err := transcode.NewForward(by, ts...); err != nil {
+		if _, err := u.v.forward(u.ix, u.r.Name, rt, ts); err != nil {
 			u.unusable(at, err, pins[0])
 		}
 		return
 	}
+	by := Reach(u.ix.bundle, u.v.reg, u.ix.gw, rt)
 	if _, err := transcode.NewReverse(by, ts...); err != nil {
 		// Each Upstream gets requests by its own rules, so the finding may be about
 		// those of another than the first.

@@ -23,6 +23,9 @@ func (c *Codec) AppendEdited(dst []byte, m *descriptor.Message, data, text []byt
 	return appended(dst, func(to *jsonval.Buffer) error { return c.WriteEdited(to, m, data, text, limit) })
 }
 
+// CutName is cutName.
+func CutName(path []byte) (name, rest []byte, more bool) { return cutName(path) }
+
 // Append is [Builder.Write] behind dst.
 func (b *Builder) Append(dst []byte) ([]byte, error) { return appended(dst, b.Write) }
 

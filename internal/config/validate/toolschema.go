@@ -4,10 +4,12 @@
 package validate
 
 import (
+	"context"
 	"strconv"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/grpc/argschema"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -41,10 +43,14 @@ func (s *schemaStop) reached(resource, tool int) (past, here bool) {
 
 // limitSchemas returns the first tool, in canonical order, at which the input
 // schemas that inputSchemaFrom stands for pass Options.MaxContentBytes, nil for
-// none. Many tools may name one Route, and many Routes one body schema that the
-// Bundle holds once, so stage H builds none from that tool on.
-func (v *Validator) limitSchemas(ix *bundleIndex, w *work) *schemaStop {
-	total, sizes := int64(0), map[string]int64{}
+// none. Many tools may name one Route, and many Routes one body schema or one
+// descriptor set that the Bundle holds once, so stage H builds none from that tool
+// on.
+func (v *Validator) limitSchemas(ctx context.Context, ix *bundleIndex, w *work) *schemaStop {
+	// A schema depends on the Route, and on the HTTP method where that says which
+	// call a request is.
+	type source struct{ route, method string }
+	total, sizes := int64(0), map[source]int64{}
 	for i, r := range ix.resources {
 		w.charge(1)
 		if r == nil {
@@ -60,10 +66,14 @@ func (v *Validator) limitSchemas(ix *bundleIndex, w *work) *schemaStop {
 			if t.InputSchemaFrom != v1alpha1.MCPSchemaSourceOpenAPI {
 				continue
 			}
-			n, counted := sizes[t.Route]
+			if ctx.Err() != nil {
+				return nil
+			}
+			from := source{t.Route, t.Method}
+			n, counted := sizes[from]
 			if !counted {
-				n = schemaBytes(ix, t.Route, w)
-				sizes[t.Route] = n
+				n = v.schemaBytes(ctx, ix, t, w)
+				sizes[from] = n
 			}
 			if total += n; total > v.maxContent {
 				return &schemaStop{resource: i, tool: j, bytes: total}
@@ -73,14 +83,26 @@ func (v *Validator) limitSchemas(ix *bundleIndex, w *work) *schemaStop {
 	return nil
 }
 
-// schemaBytes returns about how many bytes the input schema of a tool of the
-// Route has: its body schema, and "name":{"type":"string"} and "name" for each
-// capture.
-func schemaBytes(ix *bundleIndex, route string, w *work) int64 {
-	r, _ := ix.lookup(v1alpha1.KindRoute, route)
+// schemaBytes returns about how many bytes the input schema of the tool t has: the
+// body schema of its Route, and "name":{"type":"string"} and "name" for each
+// capture; and for a Route that transcodes that of the request message, or the most
+// one may have where it has more.
+func (v *Validator) schemaBytes(ctx context.Context, ix *bundleIndex, t *v1alpha1.MCPTool, w *work) int64 {
+	r, _ := ix.lookup(v1alpha1.KindRoute, t.Route)
 	rt, ok := hub.Object[v1alpha1.Route](r)
 	if !ok || rt == nil {
 		return 0
+	}
+	if ix.transcodes(&rt.Spec, w) {
+		method := toolMethod(t, &rt.Spec)
+		b, err := v.toolRule(ctx, ix, t.Route, rt, method, w)
+		if err != nil {
+			return 0
+		}
+		path, _ := toolPath(rt.Spec.Match.Path)
+		_, n, _ := argschema.Of(b, method, path)
+		w.charge(n / 64)
+		return int64(n)
 	}
 	n := len(`{"type":"object"}`)
 	if _, body := ix.bodyPolicy(rt.Spec.Policies, w); body != nil {

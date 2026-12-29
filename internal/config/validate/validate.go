@@ -251,7 +251,7 @@ func (v *Validator) Run(ctx context.Context, b *hub.Bundle, files *tree.FileTabl
 		return Result{}, nil, nil
 	}
 	main := v.newWork()
-	ix := v.index(b, files, main)
+	ix := v.index(ctx, b, files, main)
 	rs := ix.resources
 	keep := newKeeper(v.maxDiagnostics + 1)
 	outs := make([]output, len(rs))

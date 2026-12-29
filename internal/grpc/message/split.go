@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"slices"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -253,12 +252,12 @@ func (w *splitter) empty(f *descriptor.Field) error {
 }
 
 // parameterName returns the name of the field f of m in a query: its JSON name,
-// or the name of the .proto file when a query reads the JSON name as something
-// else, for it has a point or begins as the name of an extension does. It
-// returns false for a field whose other name is the JSON name of another one.
+// or the name of the .proto file when a query does not read the JSON name as that
+// of one field. It returns false for a field whose other name is the JSON name of
+// another one.
 func parameterName(m *descriptor.Message, f *descriptor.Field) (string, bool) {
 	name := f.JSONName()
-	if f.Extension() || (!strings.Contains(name, ".") && !strings.HasPrefix(name, "[")) {
+	if f.Extension() || OneField(name) {
 		return name, true
 	}
 	return f.Name(), m.ByJSON([]byte(f.Name())) == f

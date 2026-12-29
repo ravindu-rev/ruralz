@@ -50,6 +50,13 @@
 // what the data plane adds itself. What the arguments make too long stops growing
 // once the Node is sure to refuse it.
 //
+// The other arguments are query parameters of GET, HEAD and DELETE, and the members of
+// a JSON body of any other method. For a Route that makes gRPC calls of its requests the
+// google.api.http rule decides instead, the one that the Route itself finds for the
+// request (filter.BuildEnv.Transcoding): the body holds all of them, or one alone, and the
+// others are in the query, where the members of an object are parameters of their own
+// under names such as filter.text. A body has them as the client wrote them.
+//
 // The input schema judges the arguments first. A call that fails it, or whose
 // arguments have no place in the request, and every response of the Route that is
 // no success, is a result with isError, which the model reads and corrects. The

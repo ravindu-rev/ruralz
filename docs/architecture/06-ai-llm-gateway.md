@@ -1048,10 +1048,10 @@ An `ai.mcp` Policy turns one Route into an MCP Server whose tools are existing R
 | `tools[].method` | string | HTTP method, one that the target Route's `match.methods` lists, or any where it lists none; default: its only entry |
 | `tools[].description` | string, required | Description the model reads |
 | `tools[].inputSchema` | JSON Schema (draft 2020-12) object | Inline schema whose root is `type: object` and lists every template capture of the target Route in `properties` and in `required`, since the argument of that name fills the capture |
-| `tools[].inputSchemaFrom` | `openapi` | Takes the input schema from the operation that `ruralz bundle export openapi` describes for that Route and method: one required property of type string per template capture, beside the properties of the body schema of an attached `validation.json-schema` Policy. The canonical form holds that schema in the place of this field, so the Revision digest covers it |
+| `tools[].inputSchemaFrom` | `openapi` | Takes the input schema from the operation that `ruralz bundle export openapi` describes for that Route and method: one required property of type string per template capture, beside the properties of the body schema of an attached `validation.json-schema` Policy. For a gRPC method, Planned (M3: gRPC and GraphQL), it takes that of the request message (Tools of gRPC methods, below). The canonical form holds that schema in the place of this field, so the Revision digest covers it |
 | `tools[].outputSchema` | JSON Schema object | Optional, its root `type: object`; listed in `tools/list`. A 2xx body is then also returned as `structuredContent` and MUST conform |
 
-Each tool has exactly one of `inputSchema` and `inputSchemaFrom`, and an `inputSchema` that leaves out a capture is RZ-CFG-005 as well. A target Route qualifies only when a request can match it on headers alone: its `listeners` include every listener of the MCP Route, `match.hosts` has an entry without `*.`, `match.path` is `exact` or `template`, and it sets no `headers`, `when`, `grpc`, `graphql` or `topic`. The first such entry of `match.hosts`, in the byte order of a `set`, is the host of every call, so each of those listeners that sets `hostnames` admits it. The Route uses `http` Upstreams or `composition` and carries no `ai.mcp` Policy, so dispatch never nests. Any other target is RZ-CFG-060.
+Each tool has exactly one of `inputSchema` and `inputSchemaFrom`, and an `inputSchema` that leaves out a capture is RZ-CFG-005 as well. A target Route qualifies only when a request can match it on headers alone: its `listeners` include every listener of the MCP Route, `match.hosts` has an entry without `*.`, `match.path` is `exact` or `template`, and it sets no `headers`, `when`, `grpc`, `graphql` or `topic`. The first such entry of `match.hosts`, in the byte order of a `set`, is the host of every call, so each of those listeners that sets `hostnames` admits it. The Route uses `http` Upstreams, a `composition` or, Planned (M3: gRPC and GraphQL), `grpc` Upstreams of which it makes [calls](07-multi-protocol.md#httpjson-transcoding-and-reflection), and carries no `ai.mcp` Policy, so dispatch never nests. Any other target is RZ-CFG-060.
 
 **Input schema of the Route.** `inputSchemaFrom` adds the captures to the body schema: as properties, first in `required` in path order, and counted by the root's `minProperties` and `maxProperties`. Every other keyword stays, so a call's arguments conform exactly when the body they leave does. A body schema that cannot give this is RZ-CFG-005 at the field, and the tool needs an `inputSchema` of its own:
 
@@ -1061,6 +1061,38 @@ Each tool has exactly one of `inputSchema` and `inputSchemaFrom`, and an `inputS
 - a value inside the object refers to the root, and would need the captures too.
 
 A few bytes of a tool may stand for a large schema, so these schemas count toward the size limit of the canonical form before one is built: the tool that passes it is RZ-CFG-001. In an input schema of either kind, an `x-mcp-header` annotation that breaks the rules of MCP ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)) is RZ-CFG-005 as well, since clients drop such a tool.
+
+**Tools of gRPC methods**, Planned (M3: gRPC and GraphQL). A tool may name a Route with HTTP criteria to `grpc` Upstreams. A call of it is a request of the [HTTP rule](07-multi-protocol.md#http-rules) that the tool's method and the Route's path have, and so a call of the unary method with that rule. The Route is RZ-CFG-060 when no rule takes such a request, when the method streams or is not on every Upstream, and when the body of the request is a message that is no object in JSON, such as a `google.protobuf.Timestamp`.
+
+The rule says where an argument goes that fills no capture:
+
+| Argument | Place in the request |
+|---|---|
+| Any, with `body: "*"` | A member of the JSON body |
+| The one for the field that `body` names | It alone is the body |
+| Any other, and any of a method without a body, such as `GET` and `DELETE` | A parameter of the query. An object becomes one for each of its members, under both names with a point between them |
+
+In a parameter a point separates the names of two fields. So a name in the query that holds a point itself, or that begins with the `[` of an extension, gives `isError` and no request, wherever it stands in the arguments: the call would set another field than the one that the input schema judged. In a JSON body every name is that of one member. A member and a parameter that are no field of the message are refused by the Route, whose 400 `RZ-RT-029` comes back as `isError`.
+
+With `inputSchemaFrom` the arguments are the fields of the request message that the descriptors declare:
+
+| Of the message | In the schema |
+|---|---|
+| A field that the path binds | The capture in its place, required and of the type of the field. A capture that is only a part of its value, or of no field, is a string |
+| Any other field | A property under its JSON name, or under its name in the `.proto` file when the JSON name holds a point or begins with `[`. It has the [JSON form](07-multi-protocol.md#json-form-of-messages) of its type, and an object has no other members than its fields |
+| A `oneof` | The description of the object says which of its members exclude one another |
+| What no request of the rule sets: a map, a list of messages or a `Struct` in the query, another field of a `oneof` that the path binds, and an extension | Nothing |
+
+RZ-CFG-005 at the field means that the descriptors do not say what the arguments are, and the tool needs an `inputSchema` of its own:
+
+- the values of the captures decide which rule a request has;
+- a capture has the name of a field that it does not fill, or the path binds a field more than 16 messages deep;
+- a `transform.request` Policy writes the path of the requests, which says what method they call. The arguments of such a tool go where they go for an `http` Upstream;
+- the body is a `google.api.HttpBody`, which takes any content. The request has the JSON text of the argument as that content;
+- the descriptors are an `image`, since the canonical form is made without asking a registry;
+- the schema is too large for a Node, which compiles at most 256 KiB of one.
+
+The body schema of a `validation.json-schema` Policy is no part of that schema, and the Policy judges the request all the same. An `inputSchema` of the tool's own should have `additionalProperties: false` in each object: a field answers to its name in the `.proto` file as well as to its JSON name, and a schema that lists one of them lets the other pass.
 
 **Protocol versions.** `ai.mcp` serves MCP 2026-07-28, which has neither a handshake nor sessions ([source](https://modelcontextprotocol.io/specification/2026-07-28/changelog)), and clients of 2025-11-25 and 2025-06-18, which start with `initialize`. It answers `initialize` with the requested version when that is one of those two, else with 2025-11-25. It does not serve 2025-03-26, which needs JSON-RPC batches ([source](https://modelcontextprotocol.io/specification/2025-06-18/changelog)). It never issues an `Mcp-Session-Id`, and ignores one it receives, as it does `Last-Event-ID`.
 
@@ -1101,9 +1133,11 @@ The `annotations` of a tool say what its method promises, by which a client deci
 | `PUT` | `false` | Left out: MCP's default is `true` | `true` |
 | Any other | `false` | Left out, likewise | Left out: MCP's default is `false` |
 
+What a gRPC method promises itself goes before that, Planned (M3: gRPC and GraphQL): `NO_SIDE_EFFECTS` as its `idempotency_level` gives the hints of `GET`, and `IDEMPOTENT` those of `PUT`. A method without one has the hints of its HTTP method, and so has a tool whose captures decide which method a call runs.
+
 `serverInfo` is `serverName` with the Revision's `rev-<12 hex>` as version. On 2026-07-28 every result carries `resultType: "complete"` and `serverInfo` in its `_meta`; `server/discover` and `tools/list` also carry the cache hints `ttlMs`, 60,000 (target), and `cacheScope: "private"` ([source](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching)). Every answer with a body carries `Cache-Control: no-store`. Every refusal of `ai.mcp` is `RZ-AI-002`: in `error.data.code` of a JSON-RPC error, one with status 200 included, and as a problem document for 403 and 405. Except for `data.requested`, no error of the server repeats text of the request, which a model might read as an instruction.
 
-**Dispatch.** An unknown tool, a `name` that is no string and `arguments` that are no object are JSON-RPC error -32602. Arguments that fail the tool's schema give a result with `isError: true` that names the keyword, which lets the model correct them ([source](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)). Otherwise `ai.mcp` builds an internal request: the tool's method, the first `match.hosts` entry without `*.` as host, and the Route's path with template captures filled from same-named arguments, percent-encoded. For `GET`, `HEAD` and `DELETE` the remaining arguments become query parameters in OpenAPI's default `form` style, an array as one parameter per element ([source](https://spec.openapis.org/oas/v3.1.1.html#style-values)); a nested object has no such form and gives `isError`. For any other method they become a JSON body.
+**Dispatch.** An unknown tool, a `name` that is no string and `arguments` that are no object are JSON-RPC error -32602. Arguments that fail the tool's schema give a result with `isError: true` that names the keyword, which lets the model correct them ([source](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)). Otherwise `ai.mcp` builds an internal request: the tool's method, the first `match.hosts` entry without `*.` as host, and the Route's path with template captures filled from same-named arguments, percent-encoded. For `GET`, `HEAD` and `DELETE` the remaining arguments become query parameters in OpenAPI's default `form` style, an array as one parameter per element ([source](https://spec.openapis.org/oas/v3.1.1.html#style-values)); a nested object has no such form and gives `isError`. For any other method they become a JSON body. The [HTTP rule](07-multi-protocol.md#http-rules) of a gRPC method decides that in their place.
 
 Arguments are all that a client chooses of that request, and each stays in its place:
 

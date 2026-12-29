@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -1037,6 +1038,12 @@ type BuildEnv struct {
 	Shared            Shared
 	// Replayer revalidates Response Cache entries (cache type only).
 	Replayer Replayer
+	// Transcoding says which gRPC call each request of the Route with a name is, for
+	// a Filter that makes requests for other Routes ([Dispatcher]). ok is false for a
+	// Route that makes no calls of its requests. rules is nil beside true where a
+	// Policy writes the path before the rules read it, so that the path of a request
+	// says nothing. A nil function stands for a build without such Routes.
+	Transcoding func(ctx context.Context, route string) (rules *transcode.Forward, ok bool)
 	// Previous is the Filter built for the same Policy identity and
 	// canonical config in the previous snapshot, for carry-over; nil if none.
 	Previous Filter

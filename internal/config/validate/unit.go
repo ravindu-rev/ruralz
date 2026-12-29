@@ -44,7 +44,7 @@ func (u *unit) validate(ctx context.Context) {
 	case v1alpha1.KindUpstream:
 		u.upstream()
 	case v1alpha1.KindPolicy:
-		u.policy()
+		u.policy(ctx)
 	case v1alpha1.KindPlugin:
 		u.plugin()
 	case v1alpha1.KindConsumer:

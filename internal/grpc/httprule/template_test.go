@@ -5,6 +5,7 @@ package httprule_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -41,6 +42,24 @@ func render(t *httprule.Template) string {
 		b.WriteString(" :" + t.Verb())
 	}
 	return b.String()
+}
+
+// TestVariableSpan: a variable binds the segments of the template that it stands for,
+// and those beside it are no part of them.
+func TestVariableSpan(t *testing.T) {
+	tmpl, err := httprule.ParseTemplate("/v1/{parent=shelves/*}/books/{book}/{rest=**}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for i := range tmpl.Variables() {
+		v := &tmpl.Variables()[i]
+		first, end := v.Span()
+		got = append(got, fmt.Sprintf("%s %d-%d", strings.Join(v.Path(), "."), first, end))
+	}
+	if want := []string{"parent 1-3", "book 4-5", "rest 5-6"}; !slices.Equal(got, want) {
+		t.Errorf("the variables bind %q, want %q", got, want)
+	}
 }
 
 func TestParseTemplate(t *testing.T) {

@@ -86,7 +86,7 @@ func (Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter, e
 			// The Revision holds the schema that inputSchemaFrom stands for.
 			return nil, errcode.Errorf(CodeConfig, "ai.mcp: config.tools[name=%s] has no inputSchema", t.Name)
 		}
-		compiled, err := newTool(t, env.Bundle, schemas.of(t.InputSchema), schemas.of(t.OutputSchema))
+		compiled, err := newTool(ctx, t, &env, schemas.of(t.InputSchema), schemas.of(t.OutputSchema))
 		if err != nil {
 			return nil, errcode.Errorf(CodeConfig, "ai.mcp: config.tools[name=%s]: %w", t.Name, err)
 		}
@@ -224,6 +224,6 @@ func (f *Filter) appendTool(dst []byte, t *v1alpha1.MCPTool) ([]byte, error) {
 	if compiled.output != nil {
 		members = append(members, [2]string{"outputSchema", string(compiled.output.Raw())})
 	}
-	members = append(members, [2]string{"annotations", compiled.annotations()})
+	members = append(members, [2]string{"annotations", compiled.hints})
 	return append(append(append(dst, '{'), object(members...)...), '}'), nil
 }

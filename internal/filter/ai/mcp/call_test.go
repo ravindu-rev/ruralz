@@ -55,6 +55,9 @@ func TestCallRequest(t *testing.T) {
 		{"a parameter that writes more parameters", f, "get_order", `{"orderId":"1","a&b=c":"d&e=f#g?h+i/%26"}`, filter.InternalRequest{
 			Route: "get-order", Method: "GET", Path: "/v1/Orders/1", RawQuery: "a%26b%3Dc=d%26e%3Df%23g%3Fh%2Bi%2F%2526",
 		}},
+		{"a name with a point", f, "get_order", `{"orderId":"1","filter.text":"a","[x":1,"a.b.":[2]}`, filter.InternalRequest{
+			Route: "get-order", Method: "GET", Path: "/v1/Orders/1", RawQuery: "%5Bx=1&a.b.=2&filter.text=a",
+		}},
 		{"line ends in a parameter", f, "get_order", `{"orderId":"1","a":"\r\nHost: x\u0000"}`, filter.InternalRequest{Route: "get-order", Method: "GET", Path: "/v1/Orders/1", RawQuery: "a=%0D%0AHost%3A%20x%00"}},
 		{"numbers keep their digits", f, "get_order", `{"orderId":12345678901234567890,"a":1.50,"b":1e2}`, filter.InternalRequest{
 			Route: "get-order", Method: "GET", Path: "/v1/Orders/12345678901234567890", RawQuery: "a=1.50&b=1e2",

@@ -254,15 +254,59 @@ func (b *build) transcodedServing(ctx context.Context, rt *v1alpha1.Route, res *
 	if r != nil {
 		return serving{}, r
 	}
-	by, r := b.transcodersOf(ctx, rt, res)
+	rules, r := b.forwardOf(ctx, rt, res)
 	if r != nil {
 		return serving{}, r
 	}
-	rules, err := transcode.NewForward(validate.Reach(b.b, b.c.reg, b.gw, rt), by...)
-	if err != nil {
-		return serving{}, &refusal{res: res, path: specPath("upstreams"), err: err}
-	}
 	return serving{forward: f, transcoder: b.c.grpc.Transcoder(rules, b.limits)}, nil
+}
+
+// transcoding is which call each request of one Route is. The Route and the Filters that
+// make requests for it share it, and the first that asks makes it.
+type transcoding struct {
+	once    sync.Once
+	rules   *transcode.Forward
+	refused *refusal
+}
+
+// transcodes reports whether rt makes gRPC calls of its HTTP requests.
+func (b *build) transcodes(rt *v1alpha1.Route) bool {
+	return rt.Spec.Match.GRPC == nil && b.protocolOf(rt) == v1alpha1.UpstreamProtocolGRPC
+}
+
+// forwardOf returns which call each request of rt is, a Route that transcodes and whose
+// resource is res, or the refusal of descriptors that serve it nothing.
+func (b *build) forwardOf(ctx context.Context, rt *v1alpha1.Route, res *hub.Resource) (*transcode.Forward, *refusal) {
+	t := b.transcodings[rt.Metadata.Name]
+	t.once.Do(func() {
+		by, r := b.transcodersOf(ctx, rt, res)
+		if r != nil {
+			t.refused = r
+			return
+		}
+		rules, err := transcode.NewForward(validate.Reach(b.b, b.c.reg, b.gw, rt), by...)
+		if err != nil {
+			t.refused = &refusal{res: res, path: specPath("upstreams"), err: err}
+			return
+		}
+		t.rules = rules
+	})
+	return t.rules, t.refused
+}
+
+// transcodingOf is the filter.BuildEnv.Transcoding of every Filter. It has no rules for a
+// Route that is refused, which ends the compile.
+func (b *build) transcodingOf(ctx context.Context, route string) (rules *transcode.Forward, ok bool) {
+	if b.transcodings[route] == nil {
+		return nil, false
+	}
+	res, _ := b.b.Get(hub.ID{Kind: v1alpha1.KindRoute, Name: route})
+	rt, ok := hub.Object[v1alpha1.Route](res)
+	if !ok || validate.RewritesPath(b.b, b.c.reg, b.gw, rt) {
+		return nil, true
+	}
+	rules, _ = b.forwardOf(ctx, rt, res)
+	return rules, true
 }
 
 // reverseServing returns the serving of a match.grpc Route to http Upstreams: a

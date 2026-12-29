@@ -309,7 +309,7 @@ func (f *Filter) call(ctx context.Context, a *answer, c *toolCall) filter.Result
 	case !ok:
 		return a.failure("The arguments do not conform to the input schema of the tool" + keyword(at))
 	}
-	path, query, refusal, err := t.target(a.x, c.args, f.longestTarget)
+	to, refusal, err := t.target(a.x, c.args, f.longestTarget)
 	// The Route runs without them.
 	c.drop(a.x)
 	switch {
@@ -318,13 +318,12 @@ func (f *Filter) call(ctx context.Context, a *answer, c *toolCall) filter.Result
 	case refusal != "":
 		return a.failure(refusal)
 	}
-	q := &filter.InternalRequest{Route: t.route, Method: t.method, Host: t.host, Path: path, RawQuery: query}
-	if !t.query {
-		body, err := f.content(a.x, t, c.raw)
-		if err != nil {
-			return filter.Undecided(CodeUndecided, err)
-		}
-		q.ContentType, q.Body = "application/json", body
+	q := &filter.InternalRequest{Route: t.route, Method: t.method, Host: t.host, Path: to.path, RawQuery: to.query}
+	if q.Body, err = f.content(a.x, t, to.rest, c.raw); err != nil {
+		return filter.Undecided(CodeUndecided, err)
+	}
+	if q.Body != nil {
+		q.ContentType = "application/json"
 	}
 	r, err := a.x.Internal(ctx, q)
 	switch {
@@ -336,21 +335,26 @@ func (f *Filter) call(ctx context.Context, a *answer, c *toolCall) filter.Result
 	return f.answerOf(ctx, a, t, r)
 }
 
-// content returns the JSON body of a call: the arguments as the client wrote
-// them, without those the path takes. A copy stays reserved until the request
-// ends.
-func (f *Filter) content(x filter.Exchange, t *tool, args []byte) ([]byte, error) {
+// content returns the JSON body of a call whose request has the arguments args in rest,
+// as the client wrote them: those the path does not take, or the one that is the body,
+// and nil for a request without a body. A copy stays reserved until the request ends.
+func (f *Filter) content(x filter.Exchange, t *tool, rest place, args []byte) ([]byte, error) {
 	switch {
+	case rest.query && rest.body == "":
+		return nil, nil
 	case args == nil:
 		return []byte("{}"), nil
-	case len(t.captures) == 0:
+	case !rest.query && len(t.captures) == 0:
 		return args, nil
+	}
+	r, _ := f.readers.Get().(*reader)
+	defer f.readers.Put(r)
+	if rest.query {
+		return r.member(args, rest.body)
 	}
 	if err := x.Reserve(jsonval.AllocSize(int64(len(args)), false)); err != nil {
 		return nil, fmt.Errorf("ai.mcp: body: %w", err)
 	}
-	r, _ := f.readers.Get().(*reader)
-	defer f.readers.Put(r)
 	return r.without(make([]byte, 0, len(args)), args, t.captures, t.longestCapture)
 }
 

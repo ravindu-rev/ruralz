@@ -108,6 +108,9 @@ type build struct {
 	byKey     map[attachKey]*attachment
 	upstreams []string
 	uses      map[diag.ResourceID][]hub.CELUse
+	// transcodings holds an entry for each Route that makes gRPC calls of its HTTP
+	// requests, by its name.
+	transcodings map[string]*transcoding
 	// limitPolicies reports a reached ratelimit, quota or ai.token-budget
 	// Policy, cachePolicies a reached cache Policy and semanticPolicies a
 	// reached ai.semantic-cache Policy.
@@ -182,15 +185,19 @@ func (c *Compiler) newBuild(in Input) (*build, error) {
 // effective chain runs, client and upstream legs alike, the indexes of its
 // Semantic Cache, and the Upstreams the Routes name in upstreams, a
 // composition step, a subgraph of their supergraph or a mirror. It indexes the
-// CEL expressions of the Revision by their resource.
+// CEL expressions of the Revision by their resource, and the Routes that transcode.
 func (b *build) collect() {
 	b.byKey = map[attachKey]*attachment{}
 	b.uses = map[diag.ResourceID][]hub.CELUse{}
+	b.transcodings = map[string]*transcoding{}
 	for _, u := range b.v.CEL {
 		b.uses[u.Resource] = append(b.uses[u.Resource], u)
 	}
 	ups := map[string]bool{}
 	for _, rt := range b.b.Routes() {
+		if b.transcodes(rt) {
+			b.transcodings[rt.Metadata.Name] = new(transcoding)
+		}
 		for _, u := range rt.Spec.Upstreams {
 			ups[u.Name] = true
 		}

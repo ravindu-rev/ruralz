@@ -64,10 +64,13 @@
 //     an AIProvider whose dialect embeds for ai.semantic-cache and
 //     moderates for ai.guardrail; an ai.mcp tool's method, one its Route
 //     allows, its inputSchema, whose root has and requires a property for each
-//     capture of the path, and the body schema its inputSchemaFrom names, a
+//     capture of the path, and what its inputSchemaFrom names: a body schema of
 //     type: object that takes the captures as further properties, without a
 //     keyword that would judge them as members of the body, and without an
-//     x-mcp-header annotation MCP forbids (internal/ai/mcpschema).
+//     x-mcp-header annotation MCP forbids (internal/ai/mcpschema); or, for a
+//     Route that transcodes, a request message that a schema describes
+//     (internal/grpc/argschema), of one google.api.http rule and of
+//     descriptors that are a file.
 //   - RZ-CFG-034: an AIModel without limits.maxOutputTokens and with a
 //     candidate of dialect anthropic behind an ai Upstream with ai.surface
 //     openai, the default.
@@ -87,7 +90,9 @@
 //   - RZ-CFG-060: an ai.mcp tool whose Route a request cannot match on its
 //     host, path and method alone, that is not on every listener of the MCP
 //     Route, whose host the hostnames of one leave out, or that neither http
-//     Upstreams nor a composition answer.
+//     or grpc Upstreams nor a composition answer; and one of a Route that
+//     transcodes whose requests no google.api.http rule takes, or the rule of a
+//     method that streams or that takes no JSON object.
 //   - RZ-CFG-001: the ai.mcp tool whose inputSchemaFrom takes the schemas that
 //     field stands for past the size of the canonical form.
 //   - RZ-CFG-061: a Route with HTTP criteria to a grpc Upstream, or with
@@ -161,8 +166,10 @@
 // Run builds the input schema that inputSchemaFrom of an ai.mcp tool stands
 // for (Result.ToolSchemas): the captures of its Route's path as required
 // properties of type string, beside the properties of the Route's body schema,
-// that of its validation.json-schema Policy, whose other keywords stay. The
-// pipeline writes it in the place of inputSchemaFrom before stage L, so the
+// that of its validation.json-schema Policy, whose other keywords stay. For a
+// Route that makes gRPC calls of its requests it is what the google.api.http rule
+// of the call and the request message of its method ask for (internal/grpc/argschema).
+// The pipeline writes it in the place of inputSchemaFrom before stage L, so the
 // digest covers it and a Node reads one form.
 //
 // # Output

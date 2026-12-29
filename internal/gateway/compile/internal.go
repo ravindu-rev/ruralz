@@ -62,10 +62,11 @@ func (b *build) internalRequests() {
 }
 
 // servesInternal reports whether rt can answer an internal request: an HTTP
-// exchange whose response comes from the Route's Upstreams. Validation holds
-// the targets of an ai.mcp Policy to that already (RZ-CFG-060).
+// exchange whose response comes from the Route's Upstreams, http ones or, where the
+// Route makes gRPC calls of its requests, grpc ones. Validation holds the targets of
+// an ai.mcp Policy to that already (RZ-CFG-060).
 func servesInternal(rt *snapshot.Route) bool {
-	return rt.Protocol == v1alpha1.UpstreamProtocolHTTP && rt.Forward != nil && rt.Calls == nil
+	return rt.Forward != nil && rt.Calls == nil && (rt.Protocol == v1alpha1.UpstreamProtocolHTTP || rt.Transcoder != nil)
 }
 
 // credentialFields returns the header fields, in canonical form, that

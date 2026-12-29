@@ -4,19 +4,18 @@
 package mcp
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/mcpschema"
-	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/validation/jsonschema"
-	"github.com/ravindu-rev/ruralz/internal/httpfield"
-	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
+	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -35,10 +34,17 @@ type tool struct {
 	path []part
 	// captures holds the arguments that the path takes, the longest of which has
 	// longestCapture bytes. The others are query parameters when query is set, else
-	// the members of a JSON body.
+	// the members of a JSON body, unless rules say otherwise.
 	captures       map[string]struct{}
 	longestCapture int
 	query          bool
+	// transcodes is set when the Route makes gRPC calls of its requests. rules are the
+	// google.api.http rules that it makes them by, nil where a Policy writes the path
+	// before they read it.
+	transcodes bool
+	rules      *transcode.Forward
+	// hints is the text of the tool's annotations in tools/list.
+	hints string
 	// params are the arguments that a client repeats in header fields.
 	params []param
 	// properties holds the names of the arguments that the input schema lists.
@@ -59,10 +65,10 @@ type param struct {
 	path  []string
 }
 
-// newTool returns the tool that t declares, whose Route is in b and whose
-// schemas are input and output.
-func newTool(t *v1alpha1.MCPTool, b *hub.Bundle, input, output *jsonschema.Schema) (*tool, error) {
-	r, ok := b.Route(t.Route)
+// newTool returns the tool that t declares, whose Route is in the Bundle of env and
+// whose schemas are input and output.
+func newTool(ctx context.Context, t *v1alpha1.MCPTool, env *filter.BuildEnv, input, output *jsonschema.Schema) (*tool, error) {
+	r, ok := env.Bundle.Route(t.Route)
 	if !ok || r == nil {
 		return nil, fmt.Errorf("there is no Route %q", t.Route)
 	}
@@ -87,6 +93,10 @@ func newTool(t *v1alpha1.MCPTool, b *hub.Bundle, input, output *jsonschema.Schem
 	if err := out.setPath(m.Path); err != nil {
 		return nil, fmt.Errorf("Route %q: %w", t.Route, err) //nolint:staticcheck // ST1005: Route is the name of a kind.
 	}
+	if env.Transcoding != nil {
+		out.rules, out.transcodes = env.Transcoding(ctx, t.Route)
+	}
+	out.hints = annotations(out.method, out.idempotency(m))
 	params, _ := mcpschema.Params(t.InputSchema)
 	for _, p := range params {
 		out.params = append(out.params, param{field: headerParamPrefix + p.Header, path: p.Path})
@@ -95,12 +105,34 @@ func newTool(t *v1alpha1.MCPTool, b *hub.Bundle, input, output *jsonschema.Schem
 	return out, nil
 }
 
-// annotations returns the hints about what a call of t does (MCP ToolAnnotations):
-// what HTTP promises of its method (RFC 9110 sections 9.2.1 and 9.2.2). A hint that
-// says nothing new is left out: a client then takes a tool that is not read-only for
-// one that may destroy, and whose second call has an effect of its own.
-func (t *tool) annotations() string {
-	switch t.method {
+// idempotency returns what the gRPC method promises that the calls of t run, whose Route
+// has the criteria m. It is unknown for a Route that makes no gRPC calls, and where the
+// arguments of a call say which method it runs.
+func (t *tool) idempotency(m *v1alpha1.RouteMatch) descriptor.Idempotency {
+	if t.rules == nil {
+		return descriptor.IdempotencyUnknown
+	}
+	b, err := t.rules.FindAll(t.method, routematch.CriteriaOf(m).Path)
+	if err != nil {
+		return descriptor.IdempotencyUnknown
+	}
+	return b.Method().Idempotency()
+}
+
+// annotations returns the hints about what a call does (MCP ToolAnnotations): what the
+// idempotency_level of its gRPC method promises, or for a method without one, and for
+// every other call, what HTTP promises of the HTTP method (RFC 9110 sections 9.2.1 and
+// 9.2.2). A hint that says nothing new is left out: a client then takes a tool that is not
+// read-only for one that may destroy, and whose second call has an effect of its own.
+func annotations(method string, level descriptor.Idempotency) string {
+	switch level {
+	case descriptor.NoSideEffects:
+		return `{"readOnlyHint":true}`
+	case descriptor.Idempotent:
+		return `{"readOnlyHint":false,"idempotentHint":true}`
+	case descriptor.IdempotencyUnknown:
+	}
+	switch method {
 	case http.MethodGet, http.MethodHead:
 		return `{"readOnlyHint":true}`
 	case http.MethodDelete:
@@ -154,194 +186,4 @@ func (t *tool) setPath(p *v1alpha1.PathMatch) error {
 		t.path = append(t.path, part{text: text.String()})
 	}
 	return nil
-}
-
-// target returns the escaped path and the raw query of a call with the arguments
-// args. refusal says, to the model, which argument the request has no place for;
-// it is "" for none. Building stops once the target has more than limit bytes,
-// which the Node refuses as it refuses any request that long, so no argument
-// makes it write more. What the target takes stays reserved of x until the request
-// ends; an error is that of x, which has no room.
-func (t *tool) target(x jsonval.Budget, args map[string]any, limit int) (path, query, refusal string, err error) {
-	if len(t.captures) == 0 {
-		// The path is there already, as one part.
-		path = t.path[0].text
-		if !t.query || len(args) == 0 {
-			return path, "", "", nil
-		}
-	}
-	// Each of the two is written into one array and then becomes a string. The
-	// segments that are compared are gone by then, each a part of the path.
-	inPath, inQuery := t.targetSize(args, limit)
-	size := jsonval.AllocSize(inPath, false) + jsonval.AllocSize(inQuery, false) + jsonval.AllocSize(max(inPath, inQuery), false)
-	if err := x.Reserve(size); err != nil {
-		return "", "", "", err
-	}
-	b, kept := make([]byte, 0, max(inPath, inQuery)), int64(0)
-	if len(t.captures) > 0 {
-		b, refusal = t.appendPath(b, args, limit)
-		path = string(b)
-		kept = jsonval.AllocSize(int64(len(path)), false)
-	}
-	if t.query && refusal == "" {
-		b, refusal, err = t.appendQuery(x, b[:0], args, limit-len(path))
-		query = string(b)
-		kept += jsonval.AllocSize(int64(len(query)), false)
-	}
-	if refusal != "" || err != nil {
-		path, query, kept = "", "", 0
-	}
-	x.Release(size - kept)
-	return path, query, refusal, err
-}
-
-// targetSize returns how many bytes the path and the query of a call with the
-// arguments args have at most, each of which target writes: a path without a capture
-// is there already.
-func (t *tool) targetSize(args map[string]any, limit int) (path, query int64) {
-	// A byte takes three when it is escaped, and building stops at the first past
-	// limit, but for the two that set a parameter apart.
-	most := 3 * (int64(limit) + 1)
-	if len(t.captures) > 0 {
-		var text, values int64
-		for _, p := range t.path {
-			text += int64(len(p.text))
-			if v, ok := scalar(args[p.capture]); ok && p.capture != "" {
-				values += 3 * int64(len(v))
-			}
-		}
-		path = text + min(values, most)
-	}
-	if !t.query {
-		return path, 0
-	}
-	for name, v := range args {
-		if _, taken := t.captures[name]; taken {
-			continue
-		}
-		var one [1]any
-		for _, v := range elements(v, &one) {
-			if v == nil {
-				continue
-			}
-			s, _ := scalar(v)
-			if query += 3*int64(len(name)+len(s)) + 2; query >= most+2 {
-				return path, most + 2
-			}
-		}
-	}
-	return path, query
-}
-
-// appendPath appends the escaped path of a call with the arguments args to b.
-func (t *tool) appendPath(b []byte, args map[string]any, limit int) (path []byte, refusal string) {
-	for _, p := range t.path {
-		b = append(b, p.text...)
-		if p.capture == "" {
-			continue
-		}
-		v, ok := scalar(args[p.capture])
-		if !ok || v == "" {
-			return b, "The argument " + p.capture + " is a segment of the path of the request, which takes a string, a number or a boolean that is not empty."
-		}
-		// The text before a capture ends in the slash that begins its segment.
-		start := len(b) - 1
-		b = escape(b, v, limit)
-		if !whole(string(b[start:])) {
-			return b, "The argument " + p.capture + " is a segment of the path of the request, which can neither be a dot segment nor hold a backslash or a control character."
-		}
-	}
-	return b, ""
-}
-
-// appendQuery appends the raw query of a call with the arguments args to b, but for
-// those that the path takes, by name. The list of the names is memory of x.
-func (t *tool) appendQuery(x jsonval.Budget, b []byte, args map[string]any, limit int) (query []byte, refusal string, err error) {
-	size := jsonval.AllocSize(int64(len(args))*nameBytes, true)
-	if err := x.Reserve(size); err != nil {
-		return b, "", err
-	}
-	defer x.Release(size)
-	names := make([]string, 0, len(args))
-	for name := range args {
-		if _, taken := t.captures[name]; !taken {
-			names = append(names, name)
-		}
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		var one [1]any
-		for _, v := range elements(args[name], &one) {
-			if v == nil {
-				continue
-			}
-			s, ok := scalar(v)
-			if !ok {
-				return b, t.named(name) + " is a query parameter of the request, which takes a string, a number, a boolean or a list of them.", nil
-			}
-			if len(b) > 0 {
-				b = append(b, '&')
-			}
-			b = escape(b, name, limit)
-			b = escape(append(b, '='), s, limit)
-			if len(b) > limit {
-				return b, "", nil
-			}
-		}
-	}
-	return b, "", nil
-}
-
-// nameBytes is what a list of names holds for each.
-const nameBytes = 16
-
-// elements returns the elements of v when it is a list, else v itself, in one.
-func elements(v any, one *[1]any) []any {
-	if list, ok := v.([]any); ok {
-		return list
-	}
-	one[0] = v
-	return one[:]
-}
-
-// named names an argument for the model: by its name when the input schema lists
-// it, so that no answer repeats a name that only the request gave.
-func (t *tool) named(argument string) string {
-	if _, ok := t.properties[argument]; !ok {
-		return "An argument that the input schema does not list"
-	}
-	return "The argument " + argument
-}
-
-// escape appends s to dst percent-encoded, as a path segment or a query name or
-// value. When dst cannot hold it within limit bytes, it appends only as much of
-// it as takes dst past them.
-func escape(dst []byte, s string, limit int) []byte {
-	if room := max(limit+1-len(dst), 0); len(s) > room {
-		s = s[:room]
-	}
-	return httpfield.AppendQueryEscape(dst, s)
-}
-
-// whole reports whether the escaped text seg, a slash and what follows it, stands in
-// a normalized path as it is, as one segment: normalization drops a dot segment and
-// refuses a backslash and a control byte.
-func whole(seg string) bool {
-	p, err := routematch.NormalizePath(seg)
-	return err == nil && p == seg
-}
-
-// scalar returns the text of an argument that is a string, a number, which keeps
-// the digits the client wrote, or a boolean.
-func scalar(v any) (text string, ok bool) {
-	switch v := v.(type) {
-	case string:
-		return v, true
-	case json.Number:
-		return v.String(), true
-	case bool:
-		return strconv.FormatBool(v), true
-	default:
-		return "", false
-	}
 }

@@ -4,6 +4,7 @@
 package validate
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/grpc/httprule"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -21,15 +23,19 @@ import (
 // (docs/architecture/06-ai-llm-gateway.md "MCP Server"): one that a request
 // matches on its headers alone and that can serve a tool (RZ-CFG-060), a
 // method the Route allows, and a schema that asks for the captures of its path:
-// an inputSchema that names them, or a body schema that inputSchemaFrom can merge
-// with them (each RZ-CFG-005). It records the schema that inputSchemaFrom stands
+// an inputSchema that names them, or, for inputSchemaFrom, a body schema that merges
+// with them or a request message whose fields a schema can describe (each
+// RZ-CFG-005). It records the schema that inputSchemaFrom stands
 // for (Result.ToolSchemas). Whatever else the tool schemas of the Policy break is
 // a finding of the injected check.
-func (u *unit) mcpTools(cfg *v1alpha1.AIMCPConfig) {
+func (u *unit) mcpTools(ctx context.Context, cfg *v1alpha1.AIMCPConfig) {
 	c := toolCheck{u: u, bodies: map[string]*bodySchema{}}
 	c.listeners = u.servedOn(u.ix.mcpRoutes[u.r.Name])
 	stop := u.ix.schemaStop
 	for i := range cfg.Tools {
+		if ctx.Err() != nil {
+			return
+		}
 		u.w.charge(1)
 		t := &cfg.Tools[i]
 		r, ok := u.ix.lookup(v1alpha1.KindRoute, t.Route)
@@ -42,7 +48,15 @@ func (u *unit) mcpTools(cfg *v1alpha1.AIMCPConfig) {
 		}
 		at := specPath(diag.Field("config"), diag.Field("tools"), diag.Keyed("name", t.Name))
 		c.route(at.Append(diag.Field("route")), r, &rt.Spec)
-		c.method(at.Append(diag.Field("method")), t, r, &rt.Spec)
+		method := c.method(at.Append(diag.Field("method")), t, r, &rt.Spec)
+		var (
+			rule *httprule.Binding
+			why  error
+		)
+		transcodes := u.ix.transcodes(&rt.Spec, u.w)
+		if transcodes {
+			rule, why = c.rule(ctx, at.Append(diag.Field("route")), r, rt, method)
+		}
 		if t.InputSchemaFrom != v1alpha1.MCPSchemaSourceOpenAPI {
 			c.captures(at.Append(diag.Field("inputSchema")), t, r, &rt.Spec)
 			continue
@@ -55,7 +69,13 @@ func (u *unit) mcpTools(cfg *v1alpha1.AIMCPConfig) {
 		} else if past {
 			continue
 		}
-		if s := c.schema(from, r, &rt.Spec); s != nil {
+		var s *tree.Node
+		if transcodes {
+			s = c.messageSchema(from, r, rt, method, rule, why)
+		} else {
+			s = c.schema(from, r, &rt.Spec)
+		}
+		if s != nil {
 			u.schemas = append(u.schemas, ToolSchema{Policy: u.r.Name, Tool: t.Name, Schema: s})
 		}
 	}
@@ -196,10 +216,10 @@ func (c *toolCheck) route(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec)
 	c.answer(refuse, sp)
 }
 
-// answer refuses a target Route whose requests neither http Upstreams nor a
+// answer refuses a target Route whose requests neither http or grpc Upstreams nor a
 // composition answer. A Route that nothing answers has a finding of its own.
 func (c *toolCheck) answer(refuse func(why, hint string, field ...diag.PathElem), sp *v1alpha1.RouteSpec) {
-	const goes = "a tool runs http Upstreams or a composition"
+	const goes = "a tool runs http or grpc Upstreams or a composition"
 	if mcp, _ := c.u.mcpPolicy(sp.Policies); mcp != "" {
 		refuse("its ai.mcp Policy "+quote(mcp)+" makes it an MCP Server, whose tools call none", "", diag.Field("policies"), diag.Keyed("name", mcp))
 		return
@@ -211,7 +231,7 @@ func (c *toolCheck) answer(refuse func(why, hint string, field ...diag.PathElem)
 		refuse("graphql.supergraph answers its requests, and "+goes, "", diag.Field("graphql"), diag.Field("supergraph"))
 	default:
 		for _, e := range sp.Upstreams {
-			if p, _, ok := c.u.protocolOf(e.Name); ok && p != v1alpha1.UpstreamProtocolHTTP {
+			if p, _, ok := c.u.protocolOf(e.Name); ok && p != v1alpha1.UpstreamProtocolHTTP && p != v1alpha1.UpstreamProtocolGRPC {
 				refuse("its Upstream "+quote(e.Name)+" has protocol "+string(p)+", and "+goes, "", diag.Field("upstreams"), diag.Keyed("name", e.Name))
 				return
 			}
@@ -220,14 +240,15 @@ func (c *toolCheck) answer(refuse func(why, hint string, field ...diag.PathElem)
 }
 
 // method checks the HTTP method of a tool: one that the Route allows, its
-// only one when the tool names none.
-func (c *toolCheck) method(at diag.Path, t *v1alpha1.MCPTool, r *hub.Resource, sp *v1alpha1.RouteSpec) {
+// only one when the tool names none. It returns the method, "" for one that it
+// refuses.
+func (c *toolCheck) method(at diag.Path, t *v1alpha1.MCPTool, r *hub.Resource, sp *v1alpha1.RouteSpec) string {
 	methods := sp.Match.Methods
 	related := []diag.Related{{Location: c.u.in(r, specPath(diag.Field("match"), diag.Field("methods"))), Message: "declared in"}}
 	switch {
 	case t.Method == "" && c.u.f.node(at) == nil:
 		if len(methods) == 1 {
-			return
+			return methods[0]
 		}
 		lists := "no method"
 		if len(methods) > 1 {
@@ -240,7 +261,9 @@ func (c *toolCheck) method(at diag.Path, t *v1alpha1.MCPTool, r *hub.Resource, s
 	case !routematch.MethodMatch(methods, t.Method):
 		c.u.report(CodeSchema, at, "Route "+quote(r.Name)+" does not list method "+quote(t.Method)+" in match.methods", "", related)
 	default:
+		return t.Method
 	}
+	return ""
 }
 
 // bodySchema is the schema of a Route's request body, from its

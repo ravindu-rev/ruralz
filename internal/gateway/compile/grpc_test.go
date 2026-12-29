@@ -4,6 +4,7 @@
 package compile
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -129,6 +131,59 @@ func TestTranscodedServing(t *testing.T) {
 	}
 	if rt.Protocol != v1alpha1.UpstreamProtocolGRPC || rt.Timeout != 15*time.Second {
 		t.Errorf("the Route has protocol %s and the timeout %v, want grpc and 15s", rt.Protocol, rt.Timeout)
+	}
+}
+
+// TestInternalRequestsThatTranscode: a Filter may make requests for a Route that makes
+// gRPC calls of them, and is told by which rules. It learns the same rules of a Route each
+// time it asks, no rules where a Policy writes the path before they read it, and nothing of
+// a Route that makes no calls of its requests, or that is not there.
+func TestInternalRequestsThatTranscode(t *testing.T) {
+	set := cartSet(t)
+	var envs []filter.BuildEnv
+	h := newHarnessOf(t, grpcToolchain, func(d *Deps) {
+		d.Descriptors = checks.Descriptors
+		d.Filters = filter.NewRegistry(map[v1alpha1.PolicyType]filter.Factory{
+			v1alpha1.PolicyTypeAIMCP: toolFactory{envs: &envs}, v1alpha1.PolicyTypeTransformRequest: plainFactory{},
+		})
+	})
+	const schema = `"description":"One.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}`
+	path := func(template string) string {
+		return "  match:\n    hosts: [api.example]\n    path:\n      template: " + template + "\n"
+	}
+	c := h.mustCompile(runPinning(t, h.tc.pipe, map[string]string{"cart.pb": set},
+		gateway(""), describedUpstream("cart", "grpc", set), upstreamDoc("web", "127.0.0.1:9000", ""),
+		doc("Route", "mcp", "  match:\n    hosts: [mcp.example]\n    path: {exact: /mcp}\n"+attach("tools")),
+		doc("Route", "items", path("/v1/items/{name}")+"  upstreams: [{name: cart}]\n"),
+		doc("Route", "written", path("/old/{name}")+"  upstreams: [{name: cart}]\n"+attach("write-path")),
+		doc("Route", "pages", path("/pages/{name}")+"  upstreams: [{name: web}]\n"),
+		policyDoc("write-path", "transform.request", `{"set":[{"target":"path","valueExpression":"'/v1/items/all'"}]}`, ""),
+		policyDoc("tools", "ai.mcp", `{"serverName":"shop","tools":[`+
+			`{"name":"item","route":"items","method":"GET",`+schema+`},`+
+			`{"name":"old","route":"written","method":"GET",`+schema+`},`+
+			`{"name":"page","route":"pages","method":"GET",`+schema+`}]}`, ""),
+	), nil)
+	want := map[string][]string{"items": {"Authorization"}, "written": {"Authorization"}, "pages": {"Authorization"}}
+	if in := routeOf(t, c.Snapshot, "mcp").Internal; in == nil || !maps.EqualFunc(in.Targets, want, slices.Equal) {
+		t.Errorf("the internal requests of the Route are %+v, want those for %v", in, want)
+	}
+	if len(envs) != 1 {
+		t.Fatalf("%d Filters were built, want 1", len(envs))
+	}
+	rules, ok := envs[0].Transcoding(t.Context(), "items")
+	if !ok || rules == nil {
+		t.Fatalf("Transcoding of the Route items = %v, %t, want its rules", rules, ok)
+	}
+	if b, err := rules.Find("GET", "/v1/items/pen"); err != nil || b.Method().FullName() != "shop.v1.Cart.Get" {
+		t.Errorf("the rules find %v, %v for GET /v1/items/pen, want that of shop.v1.Cart.Get", b, err)
+	}
+	if again, _ := envs[0].Transcoding(t.Context(), "items"); again != rules {
+		t.Error("the Filter gets other rules of the Route the second time")
+	}
+	for name, transcodes := range map[string]bool{"written": true, "pages": false, "mcp": false, "nobody": false} {
+		if rules, ok := envs[0].Transcoding(t.Context(), name); rules != nil || ok != transcodes {
+			t.Errorf("Transcoding of the Route %s = %v, %t, want no rules and %t", name, rules, ok, transcodes)
+		}
 	}
 }
 

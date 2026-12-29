@@ -198,6 +198,7 @@ func checkEnum(t *testing.T, got *descriptor.Enum, want protoreflect.EnumDescrip
 		t.Errorf("Enum(%q) = nil", want.FullName())
 		return
 	}
+	var names []string
 	for i := range want.Values().Len() {
 		v := want.Values().Get(i)
 		if n, ok := got.ValueNumber([]byte(v.Name())); !ok || n != int32(v.Number()) {
@@ -207,6 +208,12 @@ func checkEnum(t *testing.T, got *descriptor.Enum, want protoreflect.EnumDescrip
 		if name, ok := got.ValueName(int32(v.Number())); !ok || name != string(first) {
 			t.Errorf("%s: ValueName(%d) = %q, %t, want %q", want.FullName(), v.Number(), name, ok, first)
 		}
+		if v.Name() == first {
+			names = append(names, string(first))
+		}
+	}
+	if have := got.ValueNames(); !slices.Equal(have, names) {
+		t.Errorf("%s: ValueNames() = %q, want %q", want.FullName(), have, names)
 	}
 	if name, ok := got.ValueName(123456); ok {
 		t.Errorf("%s: ValueName(123456) = %q, want none", want.FullName(), name)

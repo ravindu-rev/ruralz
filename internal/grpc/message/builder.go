@@ -6,6 +6,7 @@ package message
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"unicode/utf8"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -239,6 +240,13 @@ func (b *Builder) add(name, text []byte) error {
 		}
 		m, name = f.Message(), rest
 	}
+}
+
+// OneField reports whether a query reads name as the name of one field, alone and in
+// a path of names: it has no point, which stands between two names, and does not begin
+// with the bracket of an extension, whose name has points itself.
+func OneField(name string) bool {
+	return !strings.Contains(name, ".") && !strings.HasPrefix(name, "[")
 }
 
 // cutName cuts the first name off a path of names. The name of an extension

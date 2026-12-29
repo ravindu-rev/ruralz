@@ -66,7 +66,7 @@ func unitsOf(t *testing.T, n int) (int, diag.List) {
 	t.Helper()
 	b, files := loadFiles(t, scaleFiles(t, n))
 	v := newValidator(t, func(o *Options) { o.MaxDiagnostics = 1 << 30 })
-	ix := v.index(b, files, &work{})
+	ix := v.index(t.Context(), b, files, &work{})
 	w := &work{}
 	keep := newKeeper(1 << 30)
 	l := locator{files: files}
