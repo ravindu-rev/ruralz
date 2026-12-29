@@ -113,6 +113,11 @@ func TestOperationsQualify(t *testing.T) {
 			skip: `feed: Upstream "feed" speaks websocket, not http`,
 		},
 		{
+			name: "what its Upstream speaks before what its path lacks",
+			docs: []string{upstreamYAML("feed", "websocket"), routeYAML("feed", "    path: {prefix: /feeds}\n", toUpstream("feed"))},
+			skip: `feed: Upstream "feed" speaks websocket, not http`,
+		},
+		{
 			name: "an ai Upstream, whose paths and bodies are those of an API of models",
 			docs: []string{aiUpstreamYAML("writer"), routeYAML("chat", "    path: {exact: /v1/chat/completions}\n    methods: [POST]\n", toUpstream("writer"))},
 			skip: `chat: Upstream "writer" speaks ai, not http`,

@@ -105,6 +105,84 @@ func TestExportGolden(t *testing.T) {
 	}
 }
 
+// TestExportLeavesOut: openapi and postman print a warning for each Route that an
+// HTTP client does not call, for each path and method that OpenAPI does not
+// describe, and for what an earlier Route has exported. The other Routes are in the
+// document.
+func TestExportLeavesOut(t *testing.T) {
+	route := func(match, tail string) string {
+		return "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: out}\nspec:\n  match:\n    " + match + "\n" + tail
+	}
+	to := func(up string) string { return "  upstreams: [{name: " + up + "}]\n" }
+	upstream := func(name, protocol string) string {
+		return "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: " + protocol + "\n  endpoints: [{address: \"" + name + ".internal:80\"}]\n"
+	}
+	const (
+		in = `apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: in}
+spec:
+  match:
+    hosts: [in.shop.example]
+    path: {exact: /in}
+    methods: [GET]
+  upstreams: [{name: orders}]
+`
+		model = `apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: writer}
+spec: {protocol: ai, ai: {models: [{name: writer}]}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata: {name: writer}
+spec: {strategy: fallback, candidates: [{name: only, provider: writer, model: llama}]}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: writer}
+spec: {dialect: ollama, baseUrl: "https://ollama.internal:11434"}
+`
+		tools = `  config:
+    serverName: shop
+    tools: [{name: read_in, route: in, description: Reads it., inputSchemaFrom: openapi}]
+`
+	)
+	for _, tc := range []struct {
+		name string
+		docs []string
+		want string // the reason of the only warning
+	}{
+		{"calls of gRPC clients", []string{upstream("cart", "grpc"), route("grpc: {service: shop.cart.v1.CartService}", to("cart"))}, "match.grpc has no OpenAPI operation"},
+		{"operations of GraphQL clients", []string{route("graphql: {operationType: query}", to("orders"))}, "match.graphql has no OpenAPI operation"},
+		{"messages of a topic", []string{route("topic: orders.created", to("orders"))}, "match.topic has no OpenAPI operation"},
+		{"WebSocket sessions", []string{upstream("feed", "websocket"), route("path: {exact: /feed}", to("feed"))}, `Upstream "feed" speaks websocket, not http`},
+		{"a GraphQL service", []string{upstream("graph", "graphql"), route("path: {exact: /graphql}", to("graph"))}, `Upstream "graph" speaks graphql, not http`},
+		{"the API of a model", []string{model, route("path: {exact: /v1/chat/completions}", to("writer"))}, `Upstream "writer" speaks ai, not http`},
+		{"an MCP Server", []string{policyDoc("tools", "ai.mcp", tools), route("path: {prefix: /mcp}", "  policies: [{name: tools}]\n")}, `ai.mcp Policy "tools" answers MCP messages, which have no OpenAPI operation`},
+		{"a prefix path", []string{route("path: {prefix: /v1}", to("orders"))}, "a prefix path has no OpenAPI path"},
+		{"a regex path", []string{route(`path: {regex: "/v[0-9]+"}`, to("orders"))}, "a regex path has no OpenAPI path"},
+		{"no path", []string{route("hosts: [out.shop.example]", to("orders"))}, "a Route without a path has no OpenAPI path"},
+		{"an exact path with a brace", []string{route(`path: {exact: "/v1/{id}"}`, to("orders"))}, "an exact path holding { or } has no OpenAPI path"},
+		{"a method that OpenAPI does not describe", []string{route("path: {exact: /cache}\n    methods: [PURGE]", to("orders"))}, "method PURGE has no OpenAPI operation"},
+		{"what an earlier Route has", []string{route("path: {exact: /in}\n    methods: [GET]", to("orders"))}, `GET /in is already exported by Route "in"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := exportBundle()
+			dir := writeBundle(t, map[string]string{"ruralz.yaml": files["ruralz.yaml"], "all.yaml": strings.Join(append(tc.docs, upstreamDoc(""), in), "---\n")})
+			for _, format := range []string{"openapi", "postman"} {
+				r := run(t, "bundle", "export", format, dir)
+				if want := "warning: Route/out: " + tc.want + "\n"; r.code != command.ExitOK || r.stderr != want {
+					t.Errorf("export %s = exit %d, stderr %q; want 0 and %q", format, r.code, r.stderr, want)
+				}
+				if !strings.Contains(r.stdout, "/in") || strings.Contains(r.stdout, "out") {
+					t.Errorf("export %s describes other Routes than in:\n%s", format, r.stdout)
+				}
+			}
+		})
+	}
+}
+
 // TestExportPostmanOutputJSON: postman takes --output json, its only
 // form, and writes the same collection as without it.
 func TestExportPostmanOutputJSON(t *testing.T) {

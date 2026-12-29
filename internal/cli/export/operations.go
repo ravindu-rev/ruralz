@@ -204,52 +204,56 @@ func (c *collector) skipMethod(route, method string) {
 }
 
 // qualify returns the OpenAPI path of the Route rt named name, the exact path
-// or the template as written, or the reason it has no operation: a grpc,
-// graphql or topic match, a path that is not exact or template, an exact path
-// holding a brace, an ai.mcp Policy, which answers JSON-RPC, or an Upstream that
-// answers its requests and does not speak http. The Upstreams of a composition and
-// of a fixed GraphQL operation get requests of their own, so the clients of these
-// Routes speak HTTP whatever the Upstreams do.
+// or the template as written, or the reason it has no operation. That its clients do
+// not speak HTTP comes first, since no other path would change it.
 func qualify(v *hub.Validated, name string, rt *v1alpha1.Route) (path, reason string) {
-	m := rt.Spec.Match
-	switch {
-	case m.GRPC != nil:
-		return "", "match.grpc has no OpenAPI operation"
-	case m.GraphQL != nil:
-		return "", "match.graphql has no OpenAPI operation"
-	case m.Topic != "":
-		return "", "match.topic has no OpenAPI operation"
+	if reason = notHTTP(v, name, rt); reason != "" {
+		return "", reason
 	}
-	switch p := m.Path; {
+	switch p := rt.Spec.Match.Path; {
 	case p == nil:
-		return "", "a Route without a path has no OpenAPI path"
 	case p.Prefix != "":
 		return "", "a prefix path has no OpenAPI path"
 	case p.Regex != "":
 		return "", "a regex path has no OpenAPI path"
+	case strings.ContainsAny(p.Exact, "{}"):
+		return "", "an exact path holding { or } has no OpenAPI path"
 	case p.Exact != "":
-		if strings.ContainsAny(p.Exact, "{}") {
-			return "", "an exact path holding { or } has no OpenAPI path"
-		}
-		path = p.Exact
+		return p.Exact, ""
 	case p.Template != "":
-		path = p.Template
+		return p.Template, ""
 	default:
-		return "", "a Route without a path has no OpenAPI path"
+	}
+	return "", "a Route without a path has no OpenAPI path"
+}
+
+// notHTTP returns what says that the clients of the Route rt do not speak HTTP, or "": a
+// grpc, graphql or topic match, an ai.mcp Policy, which answers JSON-RPC, or an Upstream
+// that answers their requests and does not speak http. The Upstreams of a composition
+// and of a fixed GraphQL operation get requests of their own, so what these speak does
+// not count.
+func notHTTP(v *hub.Validated, name string, rt *v1alpha1.Route) string {
+	switch m := &rt.Spec.Match; {
+	case m.GRPC != nil:
+		return "match.grpc has no OpenAPI operation"
+	case m.GraphQL != nil:
+		return "match.graphql has no OpenAPI operation"
+	case m.Topic != "":
+		return "match.topic has no OpenAPI operation"
 	}
 	if policy, ok := firstPolicy(v, name, v1alpha1.PolicyTypeAIMCP); ok {
-		return "", fmt.Sprintf("ai.mcp Policy %s answers MCP messages, which have no OpenAPI operation", strconv.Quote(policy))
+		return fmt.Sprintf("ai.mcp Policy %s answers MCP messages, which have no OpenAPI operation", strconv.Quote(policy))
 	}
 	if rt.Spec.Composition != nil || fixedOperation(rt) != nil {
-		return path, ""
+		return ""
 	}
 	for _, upstream := range reached(rt) {
 		up, ok := v.Bundle.Upstream(upstream)
 		if ok && up.Spec.Protocol != v1alpha1.UpstreamProtocolHTTP {
-			return "", fmt.Sprintf("Upstream %s speaks %s, not http", strconv.Quote(upstream), up.Spec.Protocol)
+			return fmt.Sprintf("Upstream %s speaks %s, not http", strconv.Quote(upstream), up.Spec.Protocol)
 		}
 	}
-	return path, ""
+	return ""
 }
 
 // reached returns the Upstreams rt sends to, in spec order, each once: its

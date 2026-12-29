@@ -19,11 +19,12 @@
 // protocol http, or it answers with a redirect, runs a composition, whose
 // steps may call ai Upstreams too, or a fixed GraphQL operation. One whose
 // upstreams have protocol grpc qualifies by rules of its own (below), and any
-// other Route is a Skip naming the reason. The OpenAPI path is the exact path,
-// or the template with its {name} captures as written; an exact path holding a
-// brace has none. OpenAPI holds one path per hierarchy, so a template of the
-// hierarchy of a path an earlier Route exported takes that path, whose capture
-// names its operations then use.
+// other Route is a Skip naming the reason: what its clients speak, before what
+// its path lacks. The OpenAPI path is the exact path, or the template with its
+// {name} captures as written; an exact path holding a brace has none. OpenAPI
+// holds one path per hierarchy, so a template of the hierarchy of a path an
+// earlier Route exported takes that path, whose capture names its operations
+// then use.
 //
 // The methods are the Route's match.methods, or for a Route without them
 // the eight methods OpenAPI describes, each in the order get, put, post,
