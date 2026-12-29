@@ -267,24 +267,27 @@ func TestValidatorsReachTheLegs(t *testing.T) {
 	// request on the pooled state knows nothing of it.
 	f := newFixture(t)
 	x := f.routed(serverRequest(http.MethodGet, "/", "", nil), teeRoute(false))
-	wants := func(when string, validating bool, step string) {
+	wants := func(when string, validating bool, upstream, step string) {
 		t.Helper()
-		if o := x.Outbound(); o.Validating != validating || o.StoredStep != step {
-			t.Errorf("%s: validating %v for the step %q, want %v for %q", when, o.Validating, o.StoredStep, validating, step)
+		if o := x.Outbound(); o.Validating != validating || o.StoredUpstream != upstream || o.StoredStep != step {
+			t.Errorf("%s: validating %v for the Upstream %q and the step %q, want %v for %q and %q",
+				when, o.Validating, o.StoredUpstream, o.StoredStep, validating, upstream, step)
 		}
 	}
-	wants("before", false, "")
-	x.Exchange().SetValidators("last")
-	wants("validated", true, "last")
+	wants("before", false, "", "")
+	x.Exchange().SetValidators("", "last")
+	wants("validated for a step", true, "", "last")
 	l := x.Leg("inventory", "first")
-	l.Exchange().SetValidators("first")
-	wants("behind a leg", true, "last")
+	l.Exchange().SetValidators("inventory", "first")
+	wants("behind a leg", true, "", "last")
 	l.Release()
 	f.pool.Put(x)
 	x = f.routed(serverRequest(http.MethodGet, "/", "", nil), teeRoute(false))
-	wants("the next request", false, "")
-	x.Exchange().SetValidators("")
-	wants("for no step", true, "")
+	wants("the next request", false, "", "")
+	x.Exchange().SetValidators("orders", "")
+	wants("validated for an Upstream", true, "orders", "")
+	x.Exchange().SetValidators("", "")
+	wants("for nobody", true, "", "")
 	f.pool.Put(x)
 }
 

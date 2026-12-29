@@ -86,7 +86,7 @@ func (m *Manager) putOut(oh *outHeader) {
 //   - none of the client's preconditions, Range and If-Range for a composition
 //     step that they do not speak of (Outbound.Unconditional), and none of the
 //     validators of a stored response for a leg that has not given it
-//     (Outbound.StoredStep);
+//     (conditional);
 //   - Accept-Encoding: identity in place of the client's, and none of its
 //     Accept-Charset, Range, If-Range and A-IM, when the Node reads the
 //     response (Outbound.Readable), as it does that of a transcoded request;
@@ -138,7 +138,7 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 			h[headerVia] = oh.via[:1:1]
 		}
 	}
-	if ls.o.Unconditional || ls.o.Validating && ls.o.StoredStep != ls.t.Step {
+	if !ls.conditional() {
 		for _, f := range [...]string{"If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", headerIfRange, headerRange} {
 			delete(h, f)
 		}
@@ -192,6 +192,22 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 	// request of its own.
 	rec.req = *r.WithContext(rctx)
 	return &rec.req
+}
+
+// conditional reports whether the leg sends the preconditions and the Range of its
+// request. Where they are the validators of a stored response, only the leg that gave
+// it does: a composition step goes by its own name, any other leg by its Upstream's.
+func (ls *legState) conditional() bool {
+	switch o, step := ls.o, ls.t.Step; {
+	case o.Unconditional:
+		return false
+	case !o.Validating:
+		return true
+	case step != "":
+		return step == o.StoredStep
+	default:
+		return ls.u.name == o.StoredUpstream
+	}
 }
 
 // withTrailer declares on r the client trailer fields an attempt that sends

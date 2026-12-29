@@ -278,8 +278,8 @@ type Exchange struct {
 	Replaced    *filter.Response
 	RateLimits  []filter.RateLimitField
 	CacheResult string
-	// Validators has the step of each SetValidators call.
-	Validators  []string
+	// Validators has the arguments of each SetValidators call.
+	Validators  []Validators
 	Usage       []usage.Record
 	Annotations map[string]slog.Value
 	// Charged is the request's charged-counter record (Charge), made on
@@ -287,6 +287,9 @@ type Exchange struct {
 	// share one.
 	Charged *Charges
 }
+
+// Validators are the arguments of one filter.Exchange.SetValidators call.
+type Validators struct{ Upstream, Step string }
 
 // Charges is a request's charged-counter record (filter.Exchange.Charge).
 type Charges struct {
@@ -408,7 +411,9 @@ func (x *Exchange) AddRateLimitField(f filter.RateLimitField) {
 func (x *Exchange) SetCacheResult(result string) { x.CacheResult = result }
 
 // SetValidators implements filter.Exchange.
-func (x *Exchange) SetValidators(step string) { x.Validators = append(x.Validators, step) }
+func (x *Exchange) SetValidators(upstream, step string) {
+	x.Validators = append(x.Validators, Validators{Upstream: upstream, Step: step})
+}
 
 // AddUsage implements filter.Exchange.
 func (x *Exchange) AddUsage(r usage.Record) { x.Usage = append(x.Usage, r) }

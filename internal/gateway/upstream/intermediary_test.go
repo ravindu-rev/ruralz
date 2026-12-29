@@ -127,10 +127,11 @@ func TestLegWithholds(t *testing.T) {
 
 // TestLegConditions checks which leg sends the preconditions and the Range of a
 // request: not one that they do not speak of (Outbound.Unconditional), and where they
-// are the validators of a stored response only the one that gave it, a composition step
-// by its name (Outbound.StoredStep). Every attempt goes by it, the retry too. The
-// Policies of the Upstream see the outgoing request without the fields, and one that a
-// Policy writes goes out. The header section of the request keeps them.
+// are the validators of a stored response only the one that gave it, by the name of its
+// Upstream (Outbound.StoredUpstream), and a composition step by its own
+// (Outbound.StoredStep). Every attempt goes by it, the retry too. The Policies of the
+// Upstream see the outgoing request without the fields, and one that a Policy writes
+// goes out. The header section of the request keeps them.
 func TestLegConditions(t *testing.T) {
 	client := http.Header{
 		"If-Match": {`"a"`}, "If-None-Match": {`"b"`, `W/"c"`}, "If-Modified-Since": {"Thu, 01 Oct 2026 11:00:00 GMT"},
@@ -143,18 +144,24 @@ func TestLegConditions(t *testing.T) {
 		// step is the composition step of the leg, "" on a Route with upstreams.
 		step                      string
 		unconditional, validating bool
-		stored                    string
-		want                      http.Header
+		// upstream and stored name the Upstream and the step that gave the stored
+		// response. The leg goes to the Upstream orders.
+		upstream, stored string
+		want             http.Header
 	}{
-		{"the client's, to a step", "first", false, false, "", client},
-		{"the client's, to a step that they do not speak of", "first", true, false, "", without},
-		{"the client's, on a Route with upstreams", "", false, false, "", client},
-		{"validators, to the step that gave the response", "first", false, true, "first", client},
-		{"validators, to another step", "first", false, true, "last", without},
-		{"validators, to a step for a response of none", "first", false, true, "", without},
-		{"validators, to the step that gave the response and does not answer the client by itself", "first", true, true, "first", without},
-		{"validators, on a Route with upstreams", "", false, true, "", client},
-		{"validators, on a Route with upstreams for the response of a step", "", false, true, "first", without},
+		{"the client's, to a step", "first", false, false, "", "", client},
+		{"the client's, to a step that they do not speak of", "first", true, false, "", "", without},
+		{"the client's, on a Route with upstreams", "", false, false, "", "", client},
+		{"validators, to the step that gave the response", "first", false, true, "", "first", client},
+		{"validators, to another step", "first", false, true, "", "last", without},
+		{"validators, to a step for a response of none", "first", false, true, "", "", without},
+		{"validators, to a step for the response of its Upstream on a Route with upstreams", "first", false, true, "orders", "", without},
+		{"validators, to the step that gave the response and does not answer the client by itself", "first", true, true, "", "first", without},
+		{"validators, to the Upstream that gave the response", "", false, true, "orders", "", client},
+		{"validators, to another Upstream", "", false, true, "inventory", "", without},
+		{"validators, on a Route with upstreams for a response that names no Upstream", "", false, true, "", "", without},
+		{"validators, on a Route with upstreams for the response of a step", "", false, true, "", "first", without},
+		{"validators, on a Route with upstreams for the response of a step with the name of the Upstream", "", false, true, "", "orders", without},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var refused atomic.Bool
@@ -185,7 +192,7 @@ func TestLegConditions(t *testing.T) {
 				l.Request.Header["If-None-Match"] = []string{policy}
 				return nil
 			}})
-			o.Unconditional, o.Validating, o.StoredStep = tt.unconditional, tt.validating, tt.stored
+			o.Unconditional, o.Validating, o.StoredUpstream, o.StoredStep = tt.unconditional, tt.validating, tt.upstream, tt.stored
 			r, err := f.upstream(s, "orders").Leg(t.Context(), o, Target{Step: tt.step})
 			if err != nil {
 				t.Fatalf("Leg: %v", err)

@@ -285,7 +285,7 @@ func (x *Exchange) AddRateLimitField(filter.RateLimitField) {}
 func (x *Exchange) SetCacheResult(string) {}
 
 // SetValidators implements filter.Exchange: a harness forwards nothing.
-func (x *Exchange) SetValidators(string) {}
+func (x *Exchange) SetValidators(string, string) {}
 
 // AddUsage implements filter.Exchange.
 func (x *Exchange) AddUsage(usage.Record) {}

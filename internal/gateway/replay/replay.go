@@ -224,7 +224,7 @@ func (c *call) send(ctx context.Context, route, upstreamName, step string, req *
 	c.run = c.p.exec.BeginLegs(x, c.snap.LegChains)
 	o := x.Outbound()
 	o.Trace, o.Deadline, o.Hooks, o.Replay = &c.decision, c.start.Add(rt.Timeout), c.run, true
-	o.Validating, o.StoredStep = true, step
+	o.Validating, o.StoredUpstream, o.StoredStep = true, upstreamName, step
 	o.Messages.MaxBytes = c.snap.Gateway.Limits.MaxResponseBodyBytes
 	if rt.Timeout > 0 {
 		cancel := c.cancel

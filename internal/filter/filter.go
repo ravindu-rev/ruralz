@@ -752,10 +752,11 @@ type Exchange interface {
 	SetCacheResult(result string)
 	// SetValidators says that the preconditions in Header are the validators of a
 	// stored response, which the Response Cache has put in the place of the
-	// client's. step names the composition step that gave that response
-	// (expr.Upstream.Step), "" for one of a Route with upstreams, and no other leg of
-	// the request sends them.
-	SetValidators(step string)
+	// client's. upstream names the Upstream that gave that response on a Route with
+	// upstreams (expr.Upstream.Name), and step the composition step on one that
+	// composes its answer (expr.Upstream.Step). No other leg of the request sends
+	// them, and none at all when both are "".
+	SetValidators(upstream, step string)
 	// AddUsage records one model call of the request for the member ai of its
 	// access record (docs/architecture/10-observability.md "Usage in the
 	// access log"), with its attempts settled. No Filter has to: behind

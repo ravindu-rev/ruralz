@@ -4,6 +4,7 @@
 package cache
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"slices"
@@ -262,6 +263,8 @@ type leg struct {
 	failed int
 	// incomplete stops the tee before the body ends; noTee refuses it.
 	incomplete, noTee bool
+	// upstream is the Upstream that answers, testUpstream when it is "".
+	upstream string
 	// composed marks the response of a composition, whose own it is or that of
 	// step.
 	composed bool
@@ -322,7 +325,7 @@ func (h *harness) respond(ctx context.Context, x *filtertest.Exchange, l leg, o 
 		}
 		x.LegStatusV, x.LegHeaderV = l.status, hdr.Clone()
 		x.Msg = &filtertest.Message{Hdr: hdr.Clone(), Code: l.status, Raw: []byte(l.body)}
-		x.VarsV.Upstream = &expr.Upstream{Name: testUpstream, Composed: l.composed, Step: l.step}
+		x.VarsV.Upstream = &expr.Upstream{Name: cmp.Or(l.upstream, testUpstream), Composed: l.composed, Step: l.step}
 		if !l.noTee {
 			x.TeeV = &filtertest.Tee{Body: []byte(l.body), Complete: !l.incomplete}
 		}

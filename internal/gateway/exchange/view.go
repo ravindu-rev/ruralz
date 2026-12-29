@@ -125,7 +125,9 @@ func (v *view) SetCacheResult(result string) { v.cache = result }
 
 // SetValidators implements filter.Exchange: the legs go by it
 // (snapshot.Outbound.Validating).
-func (v *view) SetValidators(step string) { v.out.Validating, v.out.StoredStep = true, step }
+func (v *view) SetValidators(upstream, step string) {
+	v.out.Validating, v.out.StoredUpstream, v.out.StoredStep = true, upstream, step
+}
 
 // AddUsage implements filter.Exchange.
 func (v *view) AddUsage(r usage.Record) { (*Request)(v).addUsage(r) }

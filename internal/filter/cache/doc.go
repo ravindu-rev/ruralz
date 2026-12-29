@@ -38,8 +38,8 @@
 // hit; stale inside stale-while-revalidate or the request's max-stale at
 // once, queuing a background revalidation (revalidate.Revalidator); or
 // after a request-path validation, which forwards the stored validators in
-// place of the client's own preconditions and Range, on a composition Route
-// to the step that gave the response and to no other one
+// place of the client's own preconditions and Range, to the Upstream that gave
+// the response, on a composition Route to the step that did, and to no other one
 // (filter.Exchange.SetValidators). A credentialed entry is never
 // revalidated in the background: it validates on the request path. A
 // served response is filter.Response Cached, so onResponse runs every

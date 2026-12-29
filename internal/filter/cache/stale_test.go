@@ -328,8 +328,8 @@ func TestValidationByStep(t *testing.T) {
 				l.body = "new"
 			}
 			o := h.do(h.get(nil), l)
-			if !slices.Equal(o.x.Validators, []string{tt.gave}) {
-				t.Errorf("the legs are told of the steps %q, want %q once", o.x.Validators, tt.gave)
+			if want := []filtertest.Validators{{Step: tt.gave}}; !slices.Equal(o.x.Validators, want) {
+				t.Errorf("the legs are told of %+v, want %+v", o.x.Validators, want)
 			}
 			if string(o.body) != tt.got || o.cached != (tt.got == "old") {
 				t.Errorf("%d %q, from the cache %v; want %q", o.status, o.body, o.cached, tt.got)
@@ -347,6 +347,68 @@ func TestValidationByStep(t *testing.T) {
 			var e entry
 			if err := decodeEntry(&e, ws[1].w.Cache.Entry); err != nil || e.step != tt.answers || string(e.body) != tt.got {
 				t.Errorf("the store has %q of the step %q (%v), want %q of %q", e.body, e.step, err, tt.got, tt.answers)
+			}
+		})
+	}
+}
+
+// TestValidationByUpstream checks the request-path validation on a Route with
+// upstreams: the legs are told which Upstream gave the entry, since no other one may
+// get its validators. A 304 of that Upstream refreshes the entry. One of another
+// Upstream speaks of another response, also where its entity tag is the same, and
+// passes through. A full response is stored with the Upstream that gave it, and in
+// place of a failure the entry serves, whichever Upstream fails. An entry that names no
+// Upstream, such as one of a composition that the Route had before, is nobody's to
+// validate and serves all the same.
+func TestValidationByUpstream(t *testing.T) {
+	const blue, green = "catalog-blue", "catalog-green"
+	for _, tt := range []struct {
+		name string
+		// gave is the Upstream that the entry names, and answers the one that the
+		// request goes to now.
+		gave, answers string
+		status        int
+		// got is the body that the client gets, and stored says that the answer goes to
+		// the store.
+		got    string
+		stored bool
+	}{
+		{"a 304 of the Upstream that gave the entry", blue, blue, http.StatusNotModified, "old", true},
+		{"a 304 of another Upstream", blue, green, http.StatusNotModified, "", false},
+		{"a 304 for an entry without an Upstream", "", green, http.StatusNotModified, "", false},
+		{"a full response of the Upstream that gave the entry", blue, blue, http.StatusOK, "new", true},
+		{"a full response of another Upstream", blue, green, http.StatusOK, "new", true},
+		{"a full response for an entry without an Upstream", "", green, http.StatusOK, "new", true},
+		{"a failure of another Upstream", blue, green, http.StatusServiceUnavailable, "old", false},
+		{"a failure for an entry without an Upstream", "", green, http.StatusServiceUnavailable, "old", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.do(h.get(nil), leg{status: http.StatusOK, header: header("max-age=60, stale-if-error=300", t0), body: "old", upstream: tt.gave, composed: tt.gave == ""})
+			if hit := h.do(h.get(nil), leg{}); hit.x.CacheResult != "hit" || string(hit.body) != "old" {
+				t.Fatalf("while fresh: %s %q, want a hit", hit.x.CacheResult, hit.body)
+			}
+			h.clk.Advance(2 * time.Minute)
+			l := leg{status: tt.status, header: fresh60(h.clk.Now()), upstream: tt.answers}
+			if tt.status != http.StatusNotModified {
+				l.body = "new"
+			}
+			o := h.do(h.get(nil), l)
+			if want := []filtertest.Validators{{Upstream: tt.gave}}; !slices.Equal(o.x.Validators, want) {
+				t.Errorf("the legs are told of %+v, want %+v", o.x.Validators, want)
+			}
+			if o.cached != (tt.got == "old") || string(o.body) != tt.got {
+				t.Errorf("%d %q, from the cache %v; want %q", o.status, o.body, o.cached, tt.got)
+			}
+			ws := h.queue.recorded()[1:]
+			if len(ws) == 0 && !tt.stored {
+				return
+			}
+			var e entry
+			if len(ws) != 1 || !tt.stored {
+				t.Errorf("%d writes beyond the store of the entry, want one %v", len(ws), tt.stored)
+			} else if err := decodeEntry(&e, ws[0].w.Cache.Entry); err != nil || e.upstream != tt.answers || string(e.body) != tt.got {
+				t.Errorf("the store has %q of the Upstream %q (%v), want %q of %q", e.body, e.upstream, err, tt.got, tt.answers)
 			}
 		})
 	}

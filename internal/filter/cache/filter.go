@@ -277,8 +277,9 @@ func (f *Filter) revalidateLater(x filter.Exchange, st *state, b []byte) {
 // validate forwards the request with the stored response's validators in
 // place of the client's own preconditions and Range, which st keeps for
 // the response the cache may serve in its place (Substitute); with
-// only-if-cached it answers 504 instead. Of a composition only the step that gave
-// the stored response gets them, so without one nobody does.
+// only-if-cached it answers 504 instead. Only the Upstream that gave the stored
+// response gets them, or of a composition the step that did, so nobody does where
+// the entry names neither.
 func (f *Filter) validate(x filter.Exchange, st *state) filter.Result {
 	st.result = emit.CacheMiss
 	if st.req.OnlyIfCached {
@@ -288,7 +289,7 @@ func (f *Filter) validate(x filter.Exchange, st *state) filter.Result {
 	st.reqHeader = h.Clone()
 	st.cond = conditions(h)
 	revalidate.Conditional(h, st.e.header)
-	x.SetValidators(st.e.step)
+	x.SetValidators(st.e.upstream, st.e.step)
 	st.validating, st.forward = true, true
 	st.requested = f.clk.Now()
 	f.setResult(x, st)
@@ -415,10 +416,10 @@ func (f *Filter) response(x filter.Exchange) {
 // storable under the same Vary names with TTL left, or, under
 // stale-if-error, the stored response in place of a 500, 502, 503 or 504,
 // from the Upstream or Node-generated for a failed leg. A 304 that selects
-// no stored response passes through, as does that of another composition step
-// than the one that gave the stored response. The served response applies the
-// client's own preconditions and Range; an unsatisfiable range gets the
-// whole response.
+// no stored response passes through, as does that of another Upstream or
+// composition step than the one that gave the stored response. The served
+// response applies the client's own preconditions and Range; an unsatisfiable
+// range gets the whole response.
 func (f *Filter) Substitute(_ context.Context, x filter.Exchange) *filter.Response {
 	st := stateOf(x)
 	if st == nil || st.e == nil || !st.validating || st.served {
@@ -430,7 +431,7 @@ func (f *Filter) Substitute(_ context.Context, x filter.Exchange) *filter.Respon
 	}
 	status := x.Message().Status()
 	if legStatus, legHdr := x.LegResponse(); legStatus == http.StatusNotModified && status == http.StatusNotModified {
-		if _, step := source(x); step != st.e.step {
+		if upstream, step := source(x); upstream != st.e.upstream || step != st.e.step {
 			return nil
 		}
 		if legHdr == nil {

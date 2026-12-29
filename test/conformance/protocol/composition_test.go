@@ -350,6 +350,59 @@ func versioned(tag, body string) given {
 	return a
 }
 
+// cached is an answer that the Response Cache keeps for case id, at target.
+type cached struct {
+	g          *gateway
+	id, target string
+}
+
+// ask asks for the answer with header, and says whether the cache had it and for how many
+// seconds it is fresh.
+func (c cached) ask(t *testing.T, header ...[2]string) (body string, ttl int, hit bool) {
+	t.Helper()
+	r := c.g.do(t, h1, request{Target: c.target, Header: withCase(c.id, header...)})
+	if r.Status != http.StatusOK {
+		t.Fatalf("%v, want 200", r)
+	}
+	n, hit := strings.CutPrefix(r.Header.Get("Cache-Status"), "ruralz;hit;ttl=")
+	ttl, _ = strconv.Atoi(n)
+	return string(r.Body), ttl, hit
+}
+
+// fresh asks until the cache has a fresh answer that is one of bodies, any without them,
+// and returns it. The clock moves on by the time for which the Node may hold what it has
+// read before.
+func (c cached) fresh(t *testing.T, bodies ...string) string {
+	t.Helper()
+	ctx := guard(t, holdWait)
+	for {
+		if body, ttl, hit := c.ask(t); hit && ttl > 0 && (len(bodies) == 0 || slices.Contains(bodies, body)) {
+			return body
+		}
+		if err := c.g.top.Advance(ctx, cache.HotHold); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the cache never has a fresh answer %s", bodies)
+		case <-time.After(topology.PollInterval):
+		}
+	}
+}
+
+// replayed lets the answer get stale and has a client ask for it, so that the Node asks
+// for it again by itself, and returns what the cache has then.
+func (c cached) replayed(t *testing.T) string {
+	t.Helper()
+	if err := c.g.top.Advance(guard(t, exchangeGuard), time.Minute+time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, ttl, hit := c.ask(t); !hit || ttl >= 0 {
+		t.Fatalf("the client gets no stale answer (hit: %v, ttl %d)", hit, ttl)
+	}
+	return c.fresh(t)
+}
+
 // caseStoredConditions checks the validators of an answer that the Response Cache asks for
 // again: they go to the step that gave the answer, whose 304 keeps it, and to no other one,
 // whose 304 would speak of another answer. Every step has its answer under the same tag, and
@@ -382,54 +435,22 @@ func caseStoredConditions(t *testing.T, g *gateway) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			id := g.origin.newCase()
+			answer := cached{g: g, id: id, target: "/" + c.route}
 			give := func(version int) {
 				for _, step := range []string{"first", "last"} {
 					g.origin.answersAt(id, "/"+step, versioned(tag, fmt.Sprintf("{%q:%d}", step, version)))
 				}
 			}
-			ask := func(directives ...[2]string) (body string, ttl int, hit bool) {
-				r := g.do(t, h1, request{Target: "/" + c.route, Header: withCase(id, directives...)})
-				if r.Status != http.StatusOK {
-					t.Fatalf("%v, want 200", r)
-				}
-				n, hit := strings.CutPrefix(r.Header.Get("Cache-Status"), "ruralz;hit;ttl=")
-				ttl, _ = strconv.Atoi(n)
-				return string(r.Body), ttl, hit
-			}
-			// fresh asks until the cache has a fresh answer. The clock moves on by the time for
-			// which the Node may hold what it has read before.
-			fresh := func() string {
-				ctx := guard(t, holdWait)
-				for {
-					if body, ttl, hit := ask(); hit && ttl > 0 {
-						return body
-					}
-					if err := g.top.Advance(ctx, cache.HotHold); err != nil {
-						t.Fatal(err)
-					}
-					select {
-					case <-ctx.Done():
-						t.Fatal("the cache never has a fresh answer")
-					case <-time.After(topology.PollInterval):
-					}
-				}
-			}
 			give(1)
-			fresh()
+			answer.fresh(t)
 			for i, r := range c.rounds {
 				give(i + 2)
 				seen := len(g.origin.requests(id))
 				var body string
 				if r.directive != "" {
-					body, _, _ = ask([2]string{"Cache-Control", r.directive})
+					body, _, _ = answer.ask(t, [2]string{"Cache-Control", r.directive})
 				} else {
-					if err := g.top.Advance(guard(t, exchangeGuard), time.Minute+time.Second); err != nil {
-						t.Fatal(err)
-					}
-					if _, ttl, hit := ask(); !hit || ttl >= 0 {
-						t.Fatalf("round %d: the client gets no stale answer (hit: %v, ttl %d)", i+1, hit, ttl)
-					}
-					body = fresh()
+					body = answer.replayed(t)
 				}
 				if body != r.body {
 					t.Errorf("round %d: the client has %s, want %s", i+1, body, r.body)

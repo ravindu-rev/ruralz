@@ -676,14 +676,16 @@ type Outbound struct {
 	// Policy writes goes out.
 	Unconditional bool
 	// Validating says that the preconditions of the request are the validators of a
-	// stored response, which the Response Cache has put in the place of the client's,
-	// and StoredStep names the composition step that gave that response, "" for one
-	// of a Route with upstreams. Every other leg leaves them out as an Unconditional
-	// one does, since its 304 would speak of another response
+	// stored response, which the Response Cache has put in the place of the client's.
+	// StoredUpstream names the Upstream that gave that response on a Route with
+	// upstreams, and StoredStep the composition step on one that composes its answer;
+	// both are "" for a response that is nobody's own. Every other leg leaves them out
+	// as an Unconditional one does, since its 304 would speak of another response
 	// (docs/architecture/09-traffic-management-and-resilience.md "Response
 	// caching").
-	Validating bool
-	StoredStep string
+	Validating     bool
+	StoredUpstream string
+	StoredStep     string
 	// Withheld holds, by the name of a header field in canonical form, how
 	// many of its values, counted from the first, no Upstream may get: the
 	// credentials an internal request carries for the Policies of its Route

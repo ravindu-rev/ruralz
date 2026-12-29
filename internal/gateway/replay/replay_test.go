@@ -100,7 +100,7 @@ type legCall struct {
 	upstream       string
 	replay         bool
 	validating     bool
-	stored         string
+	stored         [2]string
 	via            string
 	trace          emit.Decision
 	deadline       time.Time
@@ -128,7 +128,7 @@ type legRunner struct {
 func (l *legRunner) RunLeg(ctx context.Context, name string, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
 	x := o.X
 	c := legCall{
-		upstream: name, replay: o.Replay, validating: o.Validating, stored: o.StoredStep, via: o.Via, deadline: o.Deadline,
+		upstream: name, replay: o.Replay, validating: o.Validating, stored: [2]string{o.StoredUpstream, o.StoredStep}, via: o.Via, deadline: o.Deadline,
 		method: x.Method(), path: x.Path(), host: x.Host(), scheme: x.Scheme(), query: x.Received().RawQuery,
 		header: x.Header().Clone(), source: x.Source(), hooks: o.Hooks != nil, hinted: o.Hints != nil,
 	}
@@ -237,8 +237,8 @@ func TestReplayRunsUpstreamLeg(t *testing.T) {
 		t.Fatalf("legs = %d, want 1", len(calls))
 	}
 	c := calls[0]
-	if c.upstream != "orders" || !c.replay || !c.validating || c.stored != "" || c.via != "" || c.hinted || !c.hooks {
-		t.Errorf("leg = upstream %q replay %t validating %t for the step %q via %q hints %t hooks %t, want orders, a validating replay with hooks and nothing else", c.upstream, c.replay, c.validating, c.stored, c.via, c.hinted, c.hooks)
+	if c.upstream != "orders" || !c.replay || !c.validating || c.stored != [2]string{"orders", ""} || c.via != "" || c.hinted || !c.hooks {
+		t.Errorf("leg = upstream %q replay %t validating %t for the Upstream and the step %q via %q hints %t hooks %t, want orders, a replay validating its response with hooks and nothing else", c.upstream, c.replay, c.validating, c.stored, c.via, c.hinted, c.hooks)
 	}
 	if c.method != http.MethodGet || c.path != "/v1/orders" || c.host != "api.example" || c.scheme != "https" || c.query != "id=7" || c.route != "orders" {
 		t.Errorf("exchange = %s %s://%s%s?%s on %s, want the saved request on route orders", c.method, c.scheme, c.host, c.path, c.query, c.route)
@@ -380,11 +380,12 @@ func (d *strict) Recheck(_ context.Context, x filter.Exchange) (any, error) {
 }
 
 // composer is a Forwarder that composes its answer, that of its step last, and keeps
-// what the Decoder of its Route has made of the requests, and the steps whose
-// validators they have.
+// what the Decoder of its Route has made of the requests, the steps whose validators
+// they have, and whether they name an Upstream for them.
 type composer struct {
 	got    []any
 	stored []string
+	named  bool
 }
 
 // Composes implements snapshot.Composer.
@@ -394,7 +395,7 @@ func (*composer) Composes() bool { return true }
 func (c *composer) Forward(_ context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
 	c.got = append(c.got, o.X.Protocol())
 	if o.Validating {
-		c.stored = append(c.stored, o.StoredStep)
+		c.stored, c.named = append(c.stored, o.StoredStep), c.named || o.StoredUpstream != ""
 	}
 	return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Composed: true, Step: "last"}, nil
 }
@@ -416,8 +417,8 @@ func TestReplayStep(t *testing.T) {
 			t.Errorf("Replay for the step %q = %v with the answer of %q, want that of the step last", gave, err, answered)
 		}
 	}
-	if !slices.Equal(c.stored, steps) {
-		t.Errorf("the Forwarder got the validators of %q, want %q", c.stored, steps)
+	if !slices.Equal(c.stored, steps) || c.named {
+		t.Errorf("the Forwarder got the validators of %q, and of an Upstream %t; want %q and of none", c.stored, c.named, steps)
 	}
 }
 
