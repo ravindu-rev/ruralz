@@ -140,7 +140,7 @@ linters:
           files: ["$all", "!**/internal/kube/**", "!**/test/integration/chart/**"]
           deny:
             - pkg: k8s.io/
-              desc: client-go is wrapped by internal/kube; the Helm chart's suite decodes what it renders into the k8s.io/api types
+              desc: client-go is wrapped by internal/kube; the Helm chart's suite decodes what it renders into the k8s.io/api types and asks the API servers of Kubernetes
         gitclient:
           files: ["$all", "!**/internal/control/gitops/**", "!**/internal/testkit/gitserver/**"]
           deny:

@@ -85,9 +85,13 @@ func (c *client) convertBy(t *testing.T, manager, query, version string, convers
 }
 
 // A definition gets the versions of another release: each has the schema and
-// the rest of what the first one says, and only one that is alone says that its
-// objects do not convert.
+// the rest of what the first one says, but that it is deprecated, which each
+// says of itself and none that is alone, and only one that is alone says that
+// its objects do not convert.
 func TestInVersions(t *testing.T) {
+	old := func(text string) string {
+		return strings.Replace(text, `"name":"v1alpha1",`, `"name":"v1alpha1","deprecated":true,"deprecationWarning":"use v1beta1",`, 1)
+	}
 	for _, tc := range []struct {
 		name, definition string
 		versions         []string
@@ -96,6 +100,9 @@ func TestInVersions(t *testing.T) {
 		{"one more version", oneVersion(), []string{"v1alpha1", "v1beta1"}, twoVersions()},
 		{"one version", twoVersions(), []string{"v1alpha1"}, oneVersion()},
 		{"another storage version", twoVersions(), []string{"v1beta1", "v1alpha1"}, routesText("", "v1beta1", "v1alpha1")},
+		{"a deprecated version", old(twoVersions()), []string{"v1alpha1", "v1beta1"}, old(twoVersions())},
+		{"a deprecated version that is no longer stored", old(twoVersions()), []string{"v1beta1", "v1alpha1"}, old(routesText("", "v1beta1", "v1alpha1"))},
+		{"a deprecated version alone", old(twoVersions()), []string{"v1alpha1"}, oneVersion()},
 		{"no version left", oneVersion(), nil, ""},
 		{"none to begin with", `{"spec":{}}`, []string{"v1alpha1"}, ""},
 		{"no definition", `[]`, []string{"v1alpha1"}, ""},

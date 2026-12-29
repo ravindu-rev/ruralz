@@ -551,7 +551,8 @@ func integrationTests(more string) string {
 
 // TestMakeIntegration: make integration tests the packages with a file that
 // the integration tag adds, whose race tests differ from those of make
-// test-race, and no other. Without the list of packages it tests nothing.
+// test-race, and no other. Without the list of packages it tests nothing. The
+// API servers of Kubernetes come only with a run that asks for them.
 func TestMakeIntegration(t *testing.T) {
 	f := newMakeFixture(t)
 	got, _ := f.make(true, nil, "integration")
@@ -562,13 +563,22 @@ func TestMakeIntegration(t *testing.T) {
 		got, _ := f.make(false, []string{"FAIL=go list " + tags}, "integration")
 		wantCommands(t, got, buildPDKTypeScript())
 	}
+	servers := filepath.Join(f.root, "bin", "kubernetes")
+	if _, err := os.Stat(servers); err == nil {
+		t.Error("make integration installs the API servers of Kubernetes unasked")
+	}
+	got, _ = f.make(true, []string{"RURALZ_TEST_KUBERNETES=apiserver"}, "integration")
+	wantCommands(t, got, append(buildPDKTypeScript(), integrationTests("")))
+	if _, err := os.Stat(servers); err != nil {
+		t.Errorf("make integration with RURALZ_TEST_KUBERNETES: %v", err)
+	}
 }
 
 // TestMakeReleased: make released builds the programs of the previous
 // release, the highest release tag besides the commit's own, from the files
 // of that tag and with its version, the servers on the controllable clock,
-// and the integration tests get them. A clone without such a tag has none,
-// which fails in CI.
+// keeps its chart and the values files of its tests, and the integration tests
+// get them. A clone without such a tag has none, which fails in CI.
 func TestMakeReleased(t *testing.T) {
 	f := newMakeFixture(t)
 	const no = "this clone has no release tag before its commit"
@@ -585,7 +595,9 @@ func TestMakeReleased(t *testing.T) {
 
 	commits := map[string]string{}
 	for _, tag := range []string{"v0.9.0", "v0.10.0", "v0.10.1", "v0.11.0-rc.1", "v0.11"} {
-		writeFile(t, filepath.Join(f.root, "go.mod"), "module "+tag+"\n")
+		for _, name := range []string{"go.mod", chartSource + "/Chart.yaml", "test/integration/chart/testdata/values/defaults.yaml", "deploy/crds/ruralz-crds.yaml"} {
+			writeFile(t, filepath.Join(f.root, filepath.FromSlash(name)), "module "+tag+"\n")
+		}
 		f.commitAll()
 		commits[tag] = f.commit
 		gitIn(t, f.root, "tag", "-a", "-m", tag, tag)
@@ -605,11 +617,16 @@ func TestMakeReleased(t *testing.T) {
 		wantCommands(t, got, append(buildPDKTypeScript(),
 			build(want, "ruralzd", "ruralz_testclock"), build(want, "ruralz-control", "ruralz_testclock"), build(want, "ruralz", ""),
 			integrationTests("")+" with dist/released"))
-		if got, want := filesBelow(t, released), []string{"ruralz", "ruralz-control", "ruralzd"}; !slices.Equal(got, want) {
+		if got, want := filesBelow(t, released), []string{
+			"chart/Chart.yaml", "chart/files/grafana/dashboards/nodes.json", "chart/files/grafana/rules/nodes.rules.yaml",
+			"crds.yaml", "ruralz", "ruralz-control", "ruralzd", "values/defaults.yaml",
+		}; !slices.Equal(got, want) {
 			t.Errorf("at %s: make released leaves %q, want %q", at, got, want)
 		}
-		if text := string(readBack(t, filepath.Join(released, "ruralzd"))); text != "module "+want+"\n" {
-			t.Errorf("at %s: the programs are built from the files of %q, want those of %s", at, text, want)
+		for _, name := range []string{"ruralzd", "chart/Chart.yaml", "crds.yaml", "values/defaults.yaml"} {
+			if text := string(readBack(t, filepath.Join(released, filepath.FromSlash(name)))); text != "module "+want+"\n" {
+				t.Errorf("at %s: %s is of the files of %q, want those of %s", at, name, text, want)
+			}
 		}
 	}
 	if got, _ := f.make(false, []string{"FAIL=ruralz-control"}, "integration"); slices.ContainsFunc(got, func(c string) bool { return strings.HasPrefix(c, "go test ") }) {

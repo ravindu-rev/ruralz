@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -29,7 +30,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
@@ -48,9 +48,6 @@ const (
 // binDir is where both images hold their binaries.
 const binDir = "/usr/local/bin"
 
-// accountDir is where a pod finds its service account's token.
-const accountDir = "/var/run/secrets/kubernetes.io/serviceaccount"
-
 // kubelet stands in for what runs the chart's pods: the controllers that
 // create them, the scheduler, the kubelet and the container runtime of a
 // Kubernetes node, the cluster's Services and its DNS. It runs the rendered
@@ -60,8 +57,8 @@ const accountDir = "/var/run/secrets/kubernetes.io/serviceaccount"
 // arguments and variables its spec gives it, init containers first and one
 // by one, again when they fail. Secrets and ConfigMaps come from the API and
 // are mounted when they appear, with the modes and owners the kubelet gives
-// them; the pods' states go back to it. A field of a template it does not
-// know fails the test.
+// them, and so are the tokens of a pod's service account; the pods' states go
+// back to the API. A field of a template it does not know fails the test.
 type kubelet struct {
 	cluster
 
@@ -71,8 +68,10 @@ type kubelet struct {
 	images map[string][]string
 	// user runs the containers as the pods' user; it is false in a user
 	// namespace, which maps only the test's own.
-	user     bool
-	accounts map[string]kubeapi.Account
+	user bool
+	// open are what serves the addresses of the Services, until the test ends.
+	open []net.Listener
+	busy sync.WaitGroup
 
 	mu       sync.Mutex
 	pods     map[string]*podRun
@@ -83,9 +82,9 @@ type kubelet struct {
 	reached int
 }
 
-// newKubelet starts a cluster without pods, in the network namespace of a
-// test that inNetwork runs.
-func newKubelet(t *testing.T, images map[string][]string) *kubelet {
+// newKubelet starts a cluster without pods on a variant, in the network
+// namespace of a test that inNetworks runs.
+func newKubelet(t *testing.T, v variant, images map[string][]string) *kubelet {
 	t.Helper()
 	prefix := netip.PrefixFrom(netip.MustParseAddr(bridgeAddr), bridgeBits)
 	if err := proc.AddBridge(bridge, prefix); err != nil {
@@ -94,24 +93,19 @@ func newKubelet(t *testing.T, images map[string][]string) *kubelet {
 		}
 		t.Fatal(err)
 	}
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(bridgeAddr, "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	k := &kubelet{
 		t: t, dir: t.TempDir(), images: images,
-		user: os.Getenv(proc.EnvNetNSUser) != "1", accounts: map[string]kubeapi.Account{}, pods: map[string]*podRun{},
-		next: netip.MustParseAddr(firstPod),
+		user: os.Getenv(proc.EnvNetNSUser) != "1", pods: map[string]*podRun{}, next: netip.MustParseAddr(firstPod),
 	}
-	k.cluster = newClusterOf(t, kubeapi.Options{Listener: ln, Services: k.reach})
+	k.cluster = v.at(t, netip.AddrPortFrom(prefix.Addr(), 6443), k.reach)
+	k.SetData(kubeapi.ConfigMaps, rootCAs, map[string]string{"ca.crt": string(k.CA())})
 	dns, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", net.JoinHostPort(bridgeAddr, "53"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	var wg sync.WaitGroup
-	wg.Go(func() { k.answer(dns) })
-	wg.Go(func() { k.refresh(ctx) })
+	k.busy.Go(func() { k.answer(dns) })
+	k.busy.Go(func() { k.refresh(ctx) })
 	t.Cleanup(func() {
 		k.mu.Lock()
 		pods := slices.Collect(maps.Values(k.pods))
@@ -121,7 +115,10 @@ func newKubelet(t *testing.T, images map[string][]string) *kubelet {
 		}
 		cancel()
 		_ = dns.Close()
-		wg.Wait()
+		for _, ln := range k.open {
+			_ = ln.Close()
+		}
+		k.busy.Wait()
 		if t.Failed() {
 			k.dump()
 		}
@@ -166,61 +163,83 @@ func (k *kubelet) mkdir(name string, mode os.FileMode) string {
 	return name
 }
 
-// install creates in the API what Helm creates there and the pods' programs
-// reach: the Secrets, ConfigMaps and Services of m, and its service accounts
-// with what the Roles and ClusterRoles bound to them grant.
-func (k *kubelet) install(m manifest) {
+// install installs the chart in dir as api.install does, and has the Services
+// of the release lead to its pods.
+func (k *kubelet) install(dir, values string, args ...string) manifest {
 	k.t.Helper()
+	m := k.cluster.install(dir, values, args...)
 	k.mu.Lock()
 	k.services = all[*corev1.Service](m)
 	k.mu.Unlock()
-	for _, o := range all[*corev1.Secret](m) {
-		data := map[string]string{}
-		for key, v := range o.Data {
-			data[key] = string(v)
-		}
-		k.SetData(kubeapi.Secrets, o.Name, data)
+	for _, s := range k.addressed() {
+		k.expose(s)
 	}
-	for _, o := range all[*corev1.ConfigMap](m) {
-		k.SetData(kubeapi.ConfigMaps, o.Name, o.Data)
+	return m
+}
+
+// expose has the address of a Service lead to its pods, as kube-proxy does: an
+// API server calls the Service of a webhook by its address.
+func (k *kubelet) expose(s corev1.Service) {
+	k.t.Helper()
+	addr, err := netip.ParseAddr(s.Spec.ClusterIP)
+	if err == nil {
+		err = proc.AddAddress(bridge, netip.PrefixFrom(addr, addr.BitLen()))
 	}
-	for _, account := range all[*corev1.ServiceAccount](m) {
-		var granted []rbacv1.PolicyRule
-		bound := func(subjects []rbacv1.Subject) bool {
-			return slices.ContainsFunc(subjects, func(s rbacv1.Subject) bool { return s.Name == account.Name && s.Namespace == namespace })
+	if err != nil {
+		k.t.Fatalf("the address of the Service %s: %v", s.Name, err)
+	}
+	for _, p := range s.Spec.Ports {
+		if p.Protocol != corev1.ProtocolTCP {
+			continue
 		}
-		for _, b := range all[*rbacv1.RoleBinding](m) {
-			if bound(b.Subjects) {
-				granted = append(granted, get[*rbacv1.Role](k.t, m, b.RoleRef.Name).Rules...)
+		ln, err := (&net.ListenConfig{}).Listen(k.t.Context(), "tcp", netip.AddrPortFrom(addr, uint16(p.Port)).String()) //nolint:gosec // G115: a port of a Service.
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		k.open = append(k.open, ln)
+		k.busy.Go(func() { k.forward(ln, s.Name, int(p.Port)) })
+	}
+}
+
+// forward joins each connection to a port of a Service to one with a pod, until
+// ln closes. One without a pod ends at once.
+func (k *kubelet) forward(ln net.Listener, service string, port int) {
+	for {
+		client, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer func() { _ = client.Close() }()
+			ctx, cancel := context.WithTimeout(context.Background(), limit)
+			defer cancel()
+			pod, err := k.reach(ctx, namespace, service, port)
+			if err != nil {
+				return
 			}
-		}
-		for _, b := range all[*rbacv1.ClusterRoleBinding](m) {
-			if bound(b.Subjects) {
-				granted = append(granted, get[*rbacv1.ClusterRole](k.t, m, b.RoleRef.Name).Rules...)
-			}
-		}
-		var rules []kubeapi.Rule
-		for _, r := range granted {
-			for _, resource := range r.Resources {
-				rules = append(rules, kubeapi.Rule{Resource: resource, Verbs: r.Verbs, Names: r.ResourceNames})
-			}
-		}
-		k.accounts[account.Name] = k.Account(account.Name, rules...)
+			defer func() { _ = pod.Close() }()
+			go func() {
+				_, _ = io.Copy(pod, client)
+				_ = pod.(*net.TCPConn).CloseWrite()
+			}()
+			_, _ = io.Copy(client, pod)
+		}()
 	}
 }
 
 // podRun is one pod.
 type podRun struct {
 	k      *kubelet
+	n      int // counts the pods of the cluster
 	name   string
-	uid    string
+	pod    *corev1.Pod
 	addr   netip.Addr
 	domain string // the headless Service that names it, "" for none
 	labels map[string]string
 	spec   corev1.PodSpec
 	dir    string
 	net    *proc.NetNS
-	files  []keyedVolume
+	files  []mounted
 	init   []runnable
 	main   runnable
 	cancel context.CancelFunc
@@ -285,15 +304,15 @@ func (k *kubelet) claim(claim, pod string) string {
 // start creates a pod and runs it until it ends or the test stops it.
 func (k *kubelet) start(name, domain string, template corev1.PodTemplateSpec, claims map[string]string) *podRun {
 	k.t.Helper()
+	pod := k.createPod(name, template, keys(claims))
 	k.mu.Lock()
 	k.created++
 	n, addr := k.created, k.next
 	k.next = addr.Next()
 	k.mu.Unlock()
-	uid := fmt.Sprintf("00000000-0000-4000-8000-%012d", n)
 	p := &podRun{
-		k: k, name: name, uid: uid, domain: domain, labels: template.Labels, spec: template.Spec,
-		addr: addr, dir: k.mkdir(filepath.Join(k.dir, "pods", uid), 0o755), done: make(chan struct{}),
+		k: k, n: n, name: name, pod: pod, domain: domain, labels: pod.Labels, spec: pod.Spec,
+		addr: addr, dir: k.mkdir(filepath.Join(k.dir, "pods", strconv.Itoa(n)), 0o755), done: make(chan struct{}),
 	}
 	if len(p.spec.Containers) != 1 {
 		k.t.Fatalf("pod %s has %d containers, want one", name, len(p.spec.Containers))
@@ -318,52 +337,74 @@ func (k *kubelet) start(name, domain string, template corev1.PodTemplateSpec, cl
 	return p
 }
 
-// keyedVolume is a volume that holds the keys of a Secret or a ConfigMap.
-type keyedVolume struct {
-	dir            string
+// mounted is a volume whose files the kubelet writes.
+type mounted struct {
+	dir     string
+	mode    os.FileMode
+	sources []source
+}
+
+// source is a part of the files of a volume: the keys of a Secret or a
+// ConfigMap, or files that stay as they were at the pod's start.
+type source struct {
 	resource, name string
 	optional       bool
-	mode           os.FileMode
+	// items are the keys that the volume shows, each as a file of its path; nil
+	// shows every key.
+	items []corev1.KeyToPath
+	files map[string]string
 }
 
 // volumes creates the pod's volumes and returns their directories by name.
 func (p *podRun) volumes(claims map[string]string) map[string]string {
 	p.k.t.Helper()
-	dirs := maps.Clone(claims)
-	if dirs == nil {
-		dirs = map[string]string{}
-	}
-	keyed := func(name, resource, object string, optional *bool, mode *int32) {
-		v := keyedVolume{dir: p.k.mkdir(filepath.Join(p.dir, "volume-"+name), os.ModeSetgid|0o775), resource: resource, name: object, mode: 0o644}
-		v.optional = optional != nil && *optional
-		if mode != nil {
-			v.mode = os.FileMode(*mode) //nolint:gosec // G115: a file mode.
-		}
-		p.files = append(p.files, v)
-		dirs[name] = v.dir
+	dirs := map[string]string{}
+	keyed := func(resource, name string, optional *bool, items []corev1.KeyToPath) source {
+		return source{resource: resource, name: name, optional: optional != nil && *optional, items: items}
 	}
 	for _, v := range p.spec.Volumes {
+		var mode *int32
+		var sources []source
 		switch {
+		case v.PersistentVolumeClaim != nil:
+			dirs[v.Name] = claims[v.Name]
+			continue
 		case v.EmptyDir != nil:
 			dirs[v.Name] = p.k.mkdir(filepath.Join(p.dir, "volume-"+v.Name), os.ModeSetgid|0o777)
-		case v.Secret != nil && v.Secret.Items == nil:
-			keyed(v.Name, kubeapi.Secrets, v.Secret.SecretName, v.Secret.Optional, v.Secret.DefaultMode)
-		case v.ConfigMap != nil && v.ConfigMap.Items == nil:
-			keyed(v.Name, kubeapi.ConfigMaps, v.ConfigMap.Name, v.ConfigMap.Optional, v.ConfigMap.DefaultMode)
+			continue
+		case v.Secret != nil:
+			mode, sources = v.Secret.DefaultMode, []source{keyed(kubeapi.Secrets, v.Secret.SecretName, v.Secret.Optional, v.Secret.Items)}
+		case v.ConfigMap != nil:
+			mode, sources = v.ConfigMap.DefaultMode, []source{keyed(kubeapi.ConfigMaps, v.ConfigMap.Name, v.ConfigMap.Optional, v.ConfigMap.Items)}
+		case v.Projected != nil:
+			mode = v.Projected.DefaultMode
+			for _, s := range v.Projected.Sources {
+				switch {
+				case s.ServiceAccountToken != nil:
+					sources = append(sources, source{files: map[string]string{s.ServiceAccountToken.Path: p.k.token(p.pod, *s.ServiceAccountToken)}})
+				case s.Secret != nil:
+					sources = append(sources, keyed(kubeapi.Secrets, s.Secret.Name, s.Secret.Optional, s.Secret.Items))
+				case s.ConfigMap != nil:
+					sources = append(sources, keyed(kubeapi.ConfigMaps, s.ConfigMap.Name, s.ConfigMap.Optional, s.ConfigMap.Items))
+				case s.DownwardAPI != nil:
+					fields := map[string]string{}
+					for _, f := range s.DownwardAPI.Items {
+						fields[f.Path] = p.field(f.FieldRef.FieldPath)
+					}
+					sources = append(sources, source{files: fields})
+				default:
+					p.k.t.Fatalf("pod %s: the test's kubelet does not know the source %+v of volume %s", p.name, s, v.Name)
+				}
+			}
 		default:
 			p.k.t.Fatalf("pod %s: the test's kubelet does not know volume %+v", p.name, v)
 		}
-	}
-	if auto := p.spec.AutomountServiceAccountToken; auto == nil || *auto {
-		dir := filepath.Join(p.dir, "account")
-		if err := p.k.accounts[p.spec.ServiceAccountName].WriteFiles(dir); err != nil {
-			p.k.t.Fatal(err)
+		m := mounted{dir: p.k.mkdir(filepath.Join(p.dir, "volume-"+v.Name), os.ModeSetgid|0o775), mode: 0o644, sources: sources}
+		if mode != nil {
+			m.mode = os.FileMode(*mode) //nolint:gosec // G115: a file mode.
 		}
-		p.k.own(dir, 0o755)
-		for _, name := range []string{"token", "ca.crt", "namespace"} {
-			p.k.own(filepath.Join(dir, name), 0o640)
-		}
-		dirs[accountDir] = dir
+		p.files = append(p.files, m)
+		dirs[v.Name] = m.dir
 	}
 	return dirs
 }
@@ -421,9 +462,6 @@ func (p *podRun) resolve(c corev1.Container, dirs map[string]string) runnable {
 	for _, name := range keys(vars) {
 		r.env = append(r.env, name+"="+vars[name])
 	}
-	if dir, ok := dirs[accountDir]; ok {
-		r.mounts = append(r.mounts, proc.Mount{Source: dir, Target: accountDir, ReadOnly: true})
-	}
 	for _, m := range c.VolumeMounts {
 		dir, ok := dirs[m.Name]
 		if !ok || m.SubPath != "" {
@@ -443,7 +481,7 @@ func (p *podRun) field(name string) string {
 	case "metadata.namespace":
 		return namespace
 	case "metadata.uid":
-		return p.uid
+		return string(p.pod.UID)
 	case "status.podIPs":
 		return p.addr.String()
 	}
@@ -473,7 +511,7 @@ func (p *podRun) publish() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.k.SetPod(kubeapi.Pod{
-		Name: p.name, UID: p.uid, IP: p.addr.String(), Labels: p.labels, Ready: p.ready, Deleting: p.stopping, Init: slices.Clone(p.states),
+		Name: p.name, UID: string(p.pod.UID), IP: p.addr.String(), Labels: p.labels, Ready: p.ready, Deleting: p.stopping, Init: slices.Clone(p.states),
 	})
 }
 
@@ -528,6 +566,19 @@ func (p *podRun) run(ctx context.Context) {
 	}
 }
 
+// said reports whether a container of the pod wrote text to its log.
+func (p *podRun) said(text string) bool {
+	p.k.t.Helper()
+	logs, err := filepath.Glob(filepath.Join(p.k.dir, "logs", fmt.Sprintf("%s.%d.*", p.name, p.n)))
+	if err != nil {
+		p.k.t.Fatal(err)
+	}
+	return slices.ContainsFunc(logs, func(name string) bool {
+		b, err := os.ReadFile(name) //nolint:gosec // G304: a log of the test's processes.
+		return err == nil && strings.Contains(string(b), text)
+	})
+}
+
 // set changes the pod's state and publishes it.
 func (p *podRun) set(f func()) {
 	p.mu.Lock()
@@ -552,7 +603,7 @@ func (p *podRun) again(ctx context.Context) bool {
 // exec runs one container to its end and returns its exit code and its
 // termination message.
 func (p *podRun) exec(ctx context.Context, c runnable, attempt int) (int, string) {
-	name := fmt.Sprintf("%s.%s.%s.%d", p.name, p.uid[len(p.uid)-2:], c.spec.Name, attempt)
+	name := fmt.Sprintf("%s.%d.%s.%d", p.name, p.n, c.spec.Name, attempt)
 	k := p.k
 	message := filepath.Join(p.dir, name+".message")
 	resolv := filepath.Join(p.dir, "resolv.conf")
@@ -723,7 +774,7 @@ func (p *podRun) mount(ctx context.Context) bool {
 		changed := p.k.Changed()
 		missing := false
 		for _, v := range p.files {
-			missing = !p.k.project(v) && !v.optional || missing
+			missing = !p.k.project(v) || missing
 		}
 		if !missing {
 			return true
@@ -757,12 +808,39 @@ func (k *kubelet) refresh(ctx context.Context) {
 	}
 }
 
-// project writes the keys of a volume's object as the kubelet does, and
-// reports whether the object exists: the files of one version lie in a
-// directory of their own, which the link ..data names and a link per key
-// goes through, so a reader never sees half of a change.
-func (k *kubelet) project(v keyedVolume) bool {
-	data, ok := k.Data(v.resource, v.name)
+// content returns the files of a volume by their names, and false while it lacks
+// an object or a key that the pod does not start without.
+func (k *kubelet) content(v mounted) (map[string]string, bool) {
+	out := map[string]string{}
+	for _, s := range v.sources {
+		data, found := s.files, true
+		if s.resource != "" {
+			data, found = k.Data(s.resource, s.name)
+		}
+		if !found && !s.optional {
+			return nil, false
+		}
+		if s.items == nil {
+			maps.Copy(out, data)
+		}
+		for _, i := range s.items {
+			value, ok := data[i.Key]
+			if ok {
+				out[i.Path] = value
+			} else if !s.optional {
+				return nil, false
+			}
+		}
+	}
+	return out, true
+}
+
+// project writes the files of a volume as the kubelet does, and reports whether
+// it has all of them: those of one version lie in a directory of their own, which
+// the link ..data names and a link per file goes through, so a reader never sees
+// half of a change.
+func (k *kubelet) project(v mounted) bool {
+	data, ok := k.content(v)
 	if !ok {
 		return false
 	}

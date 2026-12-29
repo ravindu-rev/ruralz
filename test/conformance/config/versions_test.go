@@ -49,39 +49,28 @@ type webhook struct {
 	definitions []string
 }
 
-// newWebhook serves the webhook until t ends.
-func newWebhook(t testing.TB) (*webhook, error) {
+// serveConversion serves the webhook until t ends, at an address of its own,
+// with a certificate of leaf's names. It returns that address and the CA of the
+// certificate, PEM.
+func serveConversion(t testing.TB, leaf pki.LeafOptions) (address string, authority []byte, err error) {
 	t.Helper()
-	// The API server reads the certificate at the time of a run's clock.
-	since := cliEpoch().Add(-pki.DefaultBackdate)
-	until := since.Add(pki.DefaultValidity)
-	ca, err := pki.NewCA(pki.CAOptions{NotBefore: since, NotAfter: until})
+	ca, err := pki.NewCA(pki.CAOptions{NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter})
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	leaf, err := ca.Issue(pki.LeafOptions{DNSNames: []string{webhookName + "." + webhookNamespace + ".svc"}, Server: true, NotBefore: since, NotAfter: until})
+	leaf.Server = true
+	issued, err := ca.Issue(leaf)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	certificate, err := leaf.TLSCertificate()
+	certificate, err := issued.TLSCertificate()
 	if err != nil {
-		return nil, err
-	}
-	stanza, err := json.Marshal(map[string]any{"strategy": "Webhook", "webhook": map[string]any{
-		"conversionReviewVersions": []string{"v1"},
-		"clientConfig": map[string]any{
-			"service":  map[string]any{"namespace": webhookNamespace, "name": webhookName, "path": conversion.Path, "port": conversion.Port},
-			"caBundle": ca.CertPEM,
-		},
-	}})
-	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	w := &webhook{address: ln.Addr().String()}
 	h := conversion.NewWebhook(conversion.WebhookOptions{Converters: convert.DefaultFor(milestone.Preview())})
 	server, limited := h.Server(ln, func() (*tls.Certificate, error) { return &certificate, nil }, slog.DiscardHandler)
 	done := make(chan struct{})
@@ -93,6 +82,34 @@ func newWebhook(t testing.TB) (*webhook, error) {
 		_ = server.Close()
 		<-done
 	})
+	return ln.Addr().String(), ca.CertPEM, nil
+}
+
+// conversionBy returns the conversion of a definition whose webhook client
+// says how to reach.
+func conversionBy(client map[string]any) map[string]any {
+	return map[string]any{"strategy": "Webhook", "webhook": map[string]any{"conversionReviewVersions": []string{"v1"}, "clientConfig": client}}
+}
+
+// newWebhook serves the webhook until t ends.
+func newWebhook(t testing.TB) (*webhook, error) {
+	t.Helper()
+	// The API server reads the certificate at the time of a run's clock.
+	since := cliEpoch().Add(-pki.DefaultBackdate)
+	address, authority, err := serveConversion(t, pki.LeafOptions{
+		DNSNames: []string{webhookName + "." + webhookNamespace + ".svc"}, NotBefore: since, NotAfter: since.Add(pki.DefaultValidity),
+	})
+	if err != nil {
+		return nil, err
+	}
+	stanza, err := json.Marshal(conversionBy(map[string]any{
+		"service":  map[string]any{"namespace": webhookNamespace, "name": webhookName, "path": conversion.Path, "port": conversion.Port},
+		"caBundle": authority,
+	}))
+	if err != nil {
+		return nil, err
+	}
+	w := &webhook{address: address}
 	for _, k := range kubeapi.RuralzKinds() {
 		scope := "Namespaced"
 		if k.Cluster {
@@ -151,58 +168,76 @@ func converted(api *kubeapi.Server) error {
 // Control could build the Bundle from them. The documents of an overlay are
 // patches, which are no objects.
 func TestGoldenObjects(t *testing.T) {
-	s := mustSuite(t)
 	hook, err := newWebhook(t)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kinds := map[string]bool{}
-	check := func(t *testing.T, bundles map[string]string, control ...string) {
-		t.Helper()
-		docs := map[string][]profile.Document{}
-		for name, dir := range bundles {
-			docs[name] = resourcesOf(t, s, dir)
-		}
-		// The Environments and Clusters are in no namespace.
-		for _, file := range control {
-			docs[""] = append(docs[""], fileDocuments(t, file)...)
-		}
-		for _, ds := range docs {
-			for _, d := range ds {
-				kinds[string(resourceOf(d).ID.Kind)] = true
-			}
-		}
-		for _, written := range []string{storedVersion, laterVersion} {
-			checkObjects(t, hook, docs, written)
-		}
-	}
-	for _, e := range s.golden() {
-		t.Run(goldenName(e), func(t *testing.T) {
-			dir, envFile := entryDir(s, e)
-			bundles := map[string]string{}
-			for _, b := range e.Bundles {
-				bundles[b.Name] = filepath.Join(dir, b.Name)
-			}
-			if envFile == "" {
-				check(t, bundles)
-			} else {
-				check(t, bundles, envFile)
+	for _, g := range goldenResources(t, mustSuite(t)) {
+		t.Run(g.name, func(t *testing.T) {
+			for _, written := range []string{storedVersion, laterVersion} {
+				checkObjects(t, hook, g.docs, written)
 			}
 		})
+	}
+}
+
+// goldenGroup is what one entry of the golden corpus, or the examples
+// together, put into a cluster.
+type goldenGroup struct {
+	name string
+	// docs are the resources by their namespace, one for each Bundle, and in no
+	// namespace the Environments and Clusters.
+	docs map[string][]profile.Document
+}
+
+// goldenResources returns the resources of the golden Bundles and of the
+// examples, and checks that each of the ten kinds is among them.
+func goldenResources(t *testing.T, s *suite) []goldenGroup {
+	t.Helper()
+	group := func(name string, bundles map[string]string, control ...string) goldenGroup {
+		g := goldenGroup{name: name, docs: map[string][]profile.Document{}}
+		for bundle, dir := range bundles {
+			g.docs[bundle] = resourcesOf(t, s, dir)
+		}
+		for _, file := range control {
+			g.docs[""] = append(g.docs[""], fileDocuments(t, file)...)
+		}
+		return g
+	}
+	var out []goldenGroup
+	for _, e := range s.golden() {
+		dir, envFile := entryDir(s, e)
+		bundles := map[string]string{}
+		for _, b := range e.Bundles {
+			bundles[b.Name] = filepath.Join(dir, b.Name)
+		}
+		if envFile == "" {
+			out = append(out, group(goldenName(e), bundles))
+		} else {
+			out = append(out, group(goldenName(e), bundles, envFile))
+		}
 	}
 	examples := map[string]string{}
 	for _, x := range exampleBundles(t, s) {
 		examples[x] = s.path(examplesDir + "/" + x)
 	}
-	t.Run(examplesDir, func(t *testing.T) {
-		control := s.path(examplesDir + "/" + controlDir)
-		check(t, examples, filepath.Join(control, environmentsName), filepath.Join(control, "clusters.yaml"))
-	})
+	control := s.path(examplesDir + "/" + controlDir)
+	out = append(out, group(examplesDir, examples, filepath.Join(control, environmentsName), filepath.Join(control, "clusters.yaml")))
+
+	kinds := map[string]bool{}
+	for _, g := range out {
+		for _, ds := range g.docs {
+			for _, d := range ds {
+				kinds[string(resourceOf(d).ID.Kind)] = true
+			}
+		}
+	}
 	for _, k := range kubeapi.RuralzKinds() {
 		if !kinds[k.Kind] {
 			t.Errorf("no golden entry and no example holds a resource of the kind %s", k.Kind)
 		}
 	}
+	return out
 }
 
 // TestFindingsOfObjects checks which findings of ruralz the path of a

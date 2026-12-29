@@ -7,7 +7,6 @@ package chart
 
 import (
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -31,8 +30,7 @@ func notes(t *testing.T, name string, args ...string) string {
 // notesOf is notes for the chart in dir.
 func notesOf(t *testing.T, dir, name string, args ...string) string {
 	t.Helper()
-	all := append([]string{"install", release, dir, "--namespace", namespace, "--dry-run=client", "--values", filepath.Join(valuesDir, name+".yaml")}, args...)
-	out, errs, err := helm(t, "", all...)
+	out, errs, err := helm(t, "", arguments("install", dir, name, append([]string{"--dry-run=client"}, args...)...)...)
 	if err != nil {
 		t.Fatalf("helm install: %v\n%s", err, errs)
 	}
@@ -97,26 +95,27 @@ func TestNotes(t *testing.T) {
 	})
 	t.Run("the Secrets whose keys an upgrade follows", func(t *testing.T) {
 		intro, _, _ := strings.Cut(strings.TrimSpace(section(notes(t, "defaults"), "SECRETS")), "\n\n")
-		c := newCluster(t)
-		// The credential of an installed release, so that only the Secret
-		// under test changes what Helm renders.
-		c.SetData(kubeapi.Secrets, release+"-control-bootstrap", map[string]string{"credential": "rzboot1.x"})
-		before := c.render(t, "defaults")
-		followed := map[string]bool{}
-		for _, name := range operatorSecrets(before) {
-			c.SetData(kubeapi.Secrets, name, map[string]string{
-				"token": "x", "metrics-token": "x", "tls.crt": "x", "tls.key": "x", "state-store-mac-key": "x", "RURALZ_ZONE": "x", "RURALZ_VAULT_AUTH": "kubernetes",
-			})
-			if c.render(t, "defaults").text != before.text {
-				followed[name[strings.LastIndex(name, "-"):]] = true
-			}
-			c.Delete(kubeapi.Secrets, name)
-		}
 		named := map[string]bool{}
 		for _, suffix := range regexp.MustCompile(` (-[a-z]+)`).FindAllStringSubmatch(intro, -1) {
 			named[suffix[1]] = true
 		}
-		equal(t, "Secrets that take a helm upgrade", keys(named), keys(followed))
+		eachCluster(t, func(t *testing.T, c cluster) {
+			// The credential of an installed release, so that only the Secret
+			// under test changes what Helm renders.
+			c.SetData(kubeapi.Secrets, release+"-control-bootstrap", map[string]string{"credential": "rzboot1.x"})
+			before := c.render(t, "defaults")
+			followed := map[string]bool{}
+			for _, name := range operatorSecrets(before) {
+				c.SetData(kubeapi.Secrets, name, map[string]string{
+					"token": "x", "metrics-token": "x", "tls.crt": "x", "tls.key": "x", "state-store-mac-key": "x", "RURALZ_ZONE": "x", "RURALZ_VAULT_AUTH": "kubernetes",
+				})
+				if c.render(t, "defaults").text != before.text {
+					followed[name[strings.LastIndex(name, "-"):]] = true
+				}
+				c.Delete(kubeapi.Secrets, name)
+			}
+			equal(t, "Secrets that take a helm upgrade", keys(named), keys(followed))
+		})
 	})
 	t.Run("the files of each mode", func(t *testing.T) {
 		all := []string{"bundle.yaml", "trust-policy.yaml", "registry-auth.json", "state-store-mac-key"}

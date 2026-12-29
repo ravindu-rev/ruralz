@@ -68,9 +68,11 @@ type CA struct {
 
 // LeafOptions configures CA.Issue.
 type LeafOptions struct {
-	CommonName  string
-	DNSNames    []string
-	IPAddresses []net.IP
+	CommonName string
+	// Organizations are the subject's; "Ruralz tests" alone when empty.
+	Organizations []string
+	DNSNames      []string
+	IPAddresses   []net.IP
 	// URIs are URI SANs, for example "spiffe://example.org/ns/a".
 	URIs []string
 	// Server and Client select the extended key usages; with neither set
@@ -156,6 +158,9 @@ func (ca *CA) Root() *CA {
 
 // Issue signs a leaf certificate.
 func (ca *CA) Issue(o LeafOptions) (*Leaf, error) {
+	if len(o.Organizations) == 0 {
+		o.Organizations = []string{"Ruralz tests"}
+	}
 	key, err := newKey()
 	if err != nil {
 		return nil, err
@@ -167,7 +172,7 @@ func (ca *CA) Issue(o LeafOptions) (*Leaf, error) {
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: o.CommonName, Organization: []string{"Ruralz tests"}},
+		Subject:      pkix.Name{CommonName: o.CommonName, Organization: o.Organizations},
 		NotBefore:    nb,
 		NotAfter:     na,
 		KeyUsage:     x509.KeyUsageDigitalSignature,

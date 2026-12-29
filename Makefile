@@ -134,7 +134,10 @@ UNIT_TIMEOUT ?= 30m
 # make integration. RURALZ_TEST_STATESTORE (process, container or
 # process,container) and RURALZ_TEST_REDIS_SERVER select the State Store
 # flavors, the container one with the OCI registry and the Autobahn test suite
-# (docs/engineering/03-testing-and-quality-strategy.md, "Integration tests");
+# (docs/engineering/03-testing-and-quality-strategy.md, "Integration tests").
+# RURALZ_TEST_KUBERNETES=apiserver adds the official API servers of Kubernetes,
+# which make kubernetes then installs, to the Helm chart suite and the golden
+# tests of the CRDs ("API servers of Kubernetes" there).
 # INTEGRATION_TIMEOUT bounds each package. The slowest, the State Store suite,
 # takes 20 minutes beside the others on four cores, and longer on the slower
 # ones of CI.
@@ -149,7 +152,8 @@ INTEGRATION_TIMEOUT ?= 45m
 # the same with the tag and without it, and make test-race runs them.
 TEST_FILES := {{.ImportPath}} {{.TestGoFiles}} {{.XTestGoFiles}}
 
-# Where make released puts the programs of the previous release.
+# Where make released puts the programs, the Helm chart and the CRDs of the
+# previous release.
 RELEASED_DIR := $(DIST)/released
 
 # The release. NOTICES_DIR receives depgate's per-artifact NOTICE and
@@ -193,7 +197,7 @@ export NOTES_FROM NOTES_TO
 # -v.
 TEST_FLAGS ?=
 
-.PHONY: help tools lint fmt dco generate build test test-race test-nocgo \
+.PHONY: help tools kubernetes lint fmt dco generate build test test-race test-nocgo \
 	supply-chain integration released pdk-typescript console release-dry-run release release-binaries release-image \
 	release-chart release-scorecard release-package release-pdk clean
 
@@ -201,6 +205,11 @@ help: ## List targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
 tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(PROMTOOL) $(TINYGO) $(NODE) $(PNPM) $(WASI_SDK)/bin/clang $(HELM) $(H2SPEC) $(H3SPEC) ## Install the pinned, checksum-verified developer tools into bin/
+
+# The API servers, some 380 MB, which make tools leaves out: a run of make
+# integration that asks for them installs them.
+kubernetes: ## Install the pinned kube-apiserver, etcd and kubectl of each Kubernetes version that the integration tests run against into bin/
+	bash scripts/install-tools.sh kubernetes
 
 $(GOLANGCI_LINT): scripts/install-tools.sh
 	bash scripts/install-tools.sh golangci-lint
@@ -370,21 +379,23 @@ supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and 
 # come first on PATH, for the alert rule tests, the conformance guests of the
 # Go PDK and of the TypeScript PDK, which pdk-typescript builds, the packages
 # npm makes and publishes, the chart's render tests, the test that releasekit
-# reads what Scorecard writes and the protocol suite's external cases.
-integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2SPEC) $(H3SPEC) pdk-typescript released ## make pdk-typescript and make released, then the tests of every package with some behind the tag integration: the conformance suites (the Plugin ABI suite building each PDK's guests, the protocol suite running h2spec and h3spec), the State Store, CLI and Node suites, the topology suite with its upgrade from the previous release, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
+# reads what Scorecard writes and the protocol suite's external cases, and so do
+# the directories of the API servers that RURALZ_TEST_KUBERNETES asks for.
+integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2SPEC) $(H3SPEC) $(if $(RURALZ_TEST_KUBERNETES),kubernetes) pdk-typescript released ## make pdk-typescript and make released, then the tests of every package with some behind the tag integration: the conformance suites (the Plugin ABI suite building each PDK's guests, the protocol suite running h2spec and h3spec), the State Store, CLI and Node suites, the topology suite with its upgrade from the previous release, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
 	if [[ -d "$(RELEASED_DIR)" ]]; then export RURALZ_TEST_RELEASED_DIR="$(RELEASED_DIR)"; fi; \
 	export CGO_ENABLED=1; \
 	without=$$(go list -tags netgo,osusergo -f '$(TEST_FILES)' ./...); \
 	packages=$$(go list -tags integration,netgo,osusergo -f '$(TEST_FILES)' ./... | awk 'NR == FNR { seen[$$0]; next } !($$0 in seen) { print $$1 }' <(echo "$$without") -); \
 	PATH="$(BIN):$$PATH" RYUK_RECONNECTION_TIMEOUT=$(INTEGRATION_TIMEOUT) go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) $$packages
 
-# The programs that the topology suite upgrades to the ones under test
-# (docs/engineering/03-testing-and-quality-strategy.md, "Topology suite"),
-# built from the files of the highest vX.Y.Z tag that HEAD contains besides
-# its own, with the version of that tag and the controllable clock. A
-# contributor's clone can lack the tags, and the upgrade is skipped then; in
-# CI that fails.
-released: ## The programs of the previous release, from its tag, with the controllable clock, for the upgrade in the topology suite
+# What the topology suite and the Helm chart suite upgrade to the files under
+# test (docs/engineering/03-testing-and-quality-strategy.md, "Topology suite"
+# and "Helm chart suite"), from the highest vX.Y.Z tag that HEAD contains
+# besides its own: its programs, built with the version of that tag and the
+# controllable clock, its chart in chart/, and in values/ the values files
+# that tested it. A contributor's clone can lack the tags, and the upgrades are
+# skipped then; in CI that fails.
+released: ## The programs of the previous release, from its tag, with the controllable clock, and its Helm chart and CRDs, for the upgrades in the topology suite and the Helm chart suite
 	rm -rf $(RELEASED_DIR)
 	tag=$$(git tag --list 'v*' --merged HEAD --no-contains HEAD --sort=-version:refname | awk '/^v[0-9]+[.][0-9]+[.][0-9]+$$/ && !n++'); \
 	if [[ -z "$$tag" ]]; then \
@@ -394,6 +405,9 @@ released: ## The programs of the previous release, from its tag, with the contro
 	version=$${tag#v}; commit=$$(git rev-parse --verify "$$tag^{commit}"); \
 	src=$(RELEASED_DIR)/src; mkdir -p "$$src"; \
 	git archive --format=tar "$$commit" | tar -x -C "$$src" -f -; \
+	cp -R "$$src/$(CHART)" "$(RELEASED_DIR)/chart"; \
+	cp -R "$$src/test/integration/chart/testdata/values" "$(RELEASED_DIR)/values"; \
+	cp "$$src/deploy/crds/ruralz-crds.yaml" "$(RELEASED_DIR)/crds.yaml"; \
 	for bin in ruralzd ruralz-control ruralz; do \
 		tags=ruralz_testclock; [[ $$bin == ruralz ]] && tags=; \
 		echo "released: build $$bin $$version"; \

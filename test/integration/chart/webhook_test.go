@@ -38,9 +38,25 @@ const webhookName = release + "-control-webhook"
 // without the cluster-scoped kinds.
 const bindings = `control.config.crd={"bindings":[{"namespace":"shop-prod","environment":"prod"}]}`
 
+// servedVersions returns the versions of ruralz.io that the release serves, the
+// one first in which the API server stores the objects.
+func servedVersions() []string {
+	var out []string
+	for _, v := range convert.DefaultFor(milestone.Released()).Served() {
+		out = append(out, strings.TrimPrefix(v, "ruralz/"))
+	}
+	return out
+}
+
+// newestVersion returns the version of ruralz.io in which an author writes: the
+// last one that is not deprecated.
+func newestVersion() string {
+	return strings.TrimPrefix(convert.DefaultFor(milestone.Released()).Newest(), "ruralz/")
+}
+
 // severalVersions reports whether the release serves more than one version of
 // ruralz.io, and with it the conversion webhook.
-func severalVersions() bool { return len(convert.DefaultFor(milestone.Released()).Served()) > 1 }
+func severalVersions() bool { return len(servedVersions()) > 1 }
 
 // webhookChart copies the chart as that of a release with the conversion
 // webhook, or of one without it.
