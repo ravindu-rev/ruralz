@@ -763,7 +763,7 @@ A committed event stream carries the problem document in an `error` event; its `
 | RZ-RT-015 | 502 | A composition step, or a Route's fixed GraphQL operation, failed on a CEL runtime error, a computed path request hardening refuses, a body over `maxBodyBytes`, a body the merge rules cannot take or a recovered fault; or the subgraph answers to a federated GraphQL operation do not fit together or exceed their bound; or what a service sends for a GraphQL subscription, or for an operation on a session, is no GraphQL result or breaks the protocol of the subscription |
 | RZ-RT-016 | 503 before commit; stream ended after | The Drain deadline was reached |
 | RZ-RT-017 | 400 | Request target, framing or WebSocket handshake rejected by request hardening, or a gRPC call that breaks its protocol |
-| RZ-RT-018 | 504 | An `only-if-cached` request missed the Response Cache or the Semantic Cache |
+| RZ-RT-018 | 504 | An `only-if-cached` request got no answer from the Response Cache or the Semantic Cache |
 | RZ-RT-019 | 503 | The admin `/tap` subscriber limit is reached |
 | RZ-RT-020 | 404 | No admin endpoint at this path |
 | RZ-RT-021 | 405 | Method not allowed on this admin endpoint |

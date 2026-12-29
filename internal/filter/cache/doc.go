@@ -58,7 +58,8 @@
 // authenticated request without a principal or a request that the protocol of its
 // Route keeps out of the cache (filter.Received.Uncached) bypasses it. A
 // failed lookup is the State Store's RZ-STS failure under the Policy's
-// failureMode, recorded as a bypass.
+// failureMode, recorded as a bypass; with only-if-cached it is the 504
+// RZ-RT-018 of every other bypass, under either failureMode.
 //
 // # Misses and stores
 //

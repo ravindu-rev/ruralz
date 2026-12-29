@@ -31,8 +31,8 @@
 // (docs/architecture/09-traffic-management-and-resilience.md "Response caching"). max-age
 // and min-fresh bound the age of the entry that the State Store is asked for. Where no
 // entry would do, as with no-cache, the question is embedded without a lookup, so that the
-// answer of the model can be stored. With only-if-cached no model is asked: a miss and a
-// bypass end the request with RZ-RT-018.
+// answer of the model can be stored. With only-if-cached no model is asked: a miss, a
+// bypass and a failure end the request with RZ-RT-018, whatever failureMode says.
 //
 // # Hits
 //
@@ -59,7 +59,8 @@
 // code: a State Store without vector search is one of these. The State Store is asked
 // first whether it can look at all, so nobody pays for a vector that nothing is compared
 // with. limits.maxBufferedBytes without room for the cache is no failure of either, and
-// the request goes by under both modes.
+// the request goes by under both modes. Under only-if-cached neither mode has a say, since
+// the client takes no answer of a model.
 //
 // # Memory
 //

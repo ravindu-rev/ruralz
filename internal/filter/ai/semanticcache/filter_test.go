@@ -452,10 +452,20 @@ func TestNoGeneration(t *testing.T) {
 // zeros is a vector without a direction.
 func zeros() []float32 { return make([]float32, dimensions) }
 
-// TestFailures: where the provider or the State Store does not answer, failureMode
-// decides, with the code of who has failed. Nobody pays for a vector that the State Store
-// cannot search for.
-func TestFailures(t *testing.T) {
+// failure is a request that the Policy cannot decide about.
+type failure struct {
+	name    string
+	prepare func(fx *fixture, leave context.CancelFunc)
+	edit    func(*modelcalltest.Exchange)
+	// reason is the one of the verdict and code that of who has failed, "" for the end of
+	// the request, whose error.type is kind.
+	reason, code, kind string
+	// paid says that a provider is asked for a vector.
+	paid bool
+}
+
+// failures returns every way in which the provider or the State Store does not answer.
+func failures() []failure {
 	lost := errcode.Wrap(CodeEmbedding, errors.New("the provider cannot be reached"))
 	fail := func(err *statestore.Error) func(*fixture, context.CancelFunc) {
 		return func(fx *fixture, _ context.CancelFunc) {
@@ -465,49 +475,54 @@ func TestFailures(t *testing.T) {
 			}
 		}
 	}
-	for _, c := range []struct {
-		name    string
-		prepare func(fx *fixture, leave context.CancelFunc)
-		edit    func(*modelcalltest.Exchange)
-		want    string
-		paid    bool
-		// kind is the error.type of the end of a request.
-		kind string
-	}{
-		{name: "a provider that fails", prepare: func(fx *fixture, _ context.CancelFunc) { fx.embedder.err = lost }, want: `failure undecided "RZ-AI-014"`, paid: true},
-		{name: "a vector without a direction", prepare: func(fx *fixture, _ context.CancelFunc) { fx.embedder.means(france, zeros()) }, want: `failure undecided "RZ-AI-014"`, paid: true},
-		{name: "a State Store without vector search", prepare: func(fx *fixture, _ context.CancelFunc) { fx.store.Semantic = nil }, want: `failure undecided "RZ-STS-005"`},
-		{name: "a State Store behind an open breaker", prepare: func(fx *fixture, _ context.CancelFunc) { fx.store.hopeless = statestore.ErrBreakerOpen }, want: `failure undecided "RZ-STS-003"`},
-		{name: "a request without time left for the State Store", edit: func(x *modelcalltest.Exchange) { x.StateDeadline.Spend(time.Second) }, want: `failure undecided "RZ-STS-004"`},
-		{name: "a lookup that takes too long", prepare: fail(statestore.ErrTimeout), want: `failure undecided "RZ-STS-001"`, paid: true},
-		{name: "a lookup that fails", prepare: fail(statestore.ErrFailed), want: `failure undecided "RZ-STS-002"`, paid: true},
-		{name: "a client that leaves during the embedding", prepare: func(fx *fixture, leave context.CancelFunc) {
+	return []failure{
+		{name: "a provider that fails", prepare: func(fx *fixture, _ context.CancelFunc) { fx.embedder.err = lost }, reason: "failure", code: "RZ-AI-014", paid: true},
+		{name: "a vector without a direction", prepare: func(fx *fixture, _ context.CancelFunc) { fx.embedder.means(france, zeros()) }, reason: "failure", code: "RZ-AI-014", paid: true},
+		{name: "a State Store without vector search", prepare: func(fx *fixture, _ context.CancelFunc) { fx.store.Semantic = nil }, reason: "failure", code: "RZ-STS-005"},
+		{name: "a State Store behind an open breaker", prepare: func(fx *fixture, _ context.CancelFunc) { fx.store.hopeless = statestore.ErrBreakerOpen }, reason: "failure", code: "RZ-STS-003"},
+		{name: "a request without time left for the State Store", edit: func(x *modelcalltest.Exchange) { x.StateDeadline.Spend(time.Second) }, reason: "failure", code: "RZ-STS-004"},
+		{name: "a lookup that takes too long", prepare: fail(statestore.ErrTimeout), reason: "failure", code: "RZ-STS-001", paid: true},
+		{name: "a lookup that fails", prepare: fail(statestore.ErrFailed), reason: "failure", code: "RZ-STS-002", paid: true},
+		{name: "a request that ends during the embedding", prepare: func(fx *fixture, leave context.CancelFunc) {
 			fx.embedder.block = func(ctx context.Context) error {
 				leave()
 				return errcode.Wrap(CodeEmbedding, ctx.Err())
 			}
-		}, want: `canceled undecided ""`, paid: true, kind: "deadline"},
-		{name: "a client that leaves during the lookup", prepare: func(fx *fixture, leave context.CancelFunc) {
+		}, reason: "canceled", kind: "deadline", paid: true},
+		{name: "a request that ends during the lookup", prepare: func(fx *fixture, leave context.CancelFunc) {
 			fx.store.fault = func(c *statestore.Call, _ func()) {
 				leave()
 				c.Done, c.Err = false, statestore.ErrTimeout
 			}
-		}, want: `canceled undecided ""`, paid: true, kind: "deadline"},
-	} {
+		}, reason: "canceled", kind: "deadline", paid: true},
+	}
+}
+
+// begin asks flt the question about France with these lines of Cache-Control, and has the
+// Policy fail as f says.
+func (f *failure) begin(t *testing.T, fx *fixture, flt *Filter, lines ...string) *trip {
+	t.Helper()
+	ctx, leave := context.WithCancel(t.Context())
+	t.Cleanup(leave)
+	if f.prepare != nil {
+		f.prepare(fx, leave)
+	}
+	return fx.within(ctx, t, flt, directed(france, lines...), func(x *modelcalltest.Exchange) {
+		if f.edit != nil {
+			f.edit(x)
+		}
+	})
+}
+
+// TestFailures: where the provider or the State Store does not answer, failureMode
+// decides, with the code of who has failed. Nobody pays for a vector that the State Store
+// cannot search for.
+func TestFailures(t *testing.T) {
+	for _, c := range failures() {
 		t.Run(c.name, func(t *testing.T) {
 			fx := newFixture(t, Options{})
-			ctx, leave := context.WithCancel(t.Context())
-			defer leave()
-			if c.prepare != nil {
-				c.prepare(fx, leave)
-			}
-			flt := fx.build(t, config())
-			tr := fx.within(ctx, t, flt, facade().request(france, false), func(x *modelcalltest.Exchange) {
-				if c.edit != nil {
-					c.edit(x)
-				}
-			})
-			if got, want := tr.verdict(), "bypass "+c.want; got != want {
+			tr := c.begin(t, fx, fx.build(t, config()))
+			if got, want := tr.verdict(), fmt.Sprintf("bypass %s undecided %q", c.reason, c.code); got != want {
 				t.Errorf("the Policy says %s, want %s", got, want)
 			}
 			if paid := len(fx.embedder.calls) > 0; paid != c.paid {

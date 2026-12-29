@@ -95,6 +95,13 @@ func (f *Filter) request(ctx context.Context, x filter.Exchange) filter.Result {
 	st.variant = Variant(h, st.names)
 	lk, serr := f.lookup(ctx, x, st, now)
 	if serr != nil {
+		if st.req.OnlyIfCached {
+			// The client takes no answer but a stored one, so failureMode has
+			// nothing to decide.
+			f.log.DebugContext(ctx, "cache lookup failed; the request takes only a stored response",
+				catalog.KeyPolicy, f.policy, catalog.KeyError, serr.Error())
+			return f.bypass(x, st)
+		}
 		// Under open the executor skips the Policy for the rest of the
 		// request, under closed it answers 503 with the RZ-STS code;
 		// either way the request is a bypass, counted in Finish.

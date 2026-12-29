@@ -772,7 +772,7 @@ spec:
 | `no-cache` or `max-age=0` | A model answers, and its answer is stored, in the place of an entry with the same vector |
 | `max-age=<s>` | No entry that is older serves |
 | `min-fresh=<s>` | No entry serves whose `ttl` ends sooner. A value of the `ttl` or more acts as `no-cache` |
-| `only-if-cached` | No model answers. A miss and a bypass end with 504 `RZ-RT-018`, while `failureMode` decides about a failure |
+| `only-if-cached` | No model answers. A request without a hit ends with 504 `RZ-RT-018`, also where the embedding provider or the State Store fails or does not answer in time, whatever `failureMode` says |
 
 `max-stale` and `stale-if-error` change nothing, since no entry serves past its `ttl`. Whatever a client asks for, the answer to it is stored for the `ttl` of the `AIModel`.
 
@@ -804,7 +804,7 @@ A request that bypasses the cache goes to a model as if there were none, unless 
 | `request` | An earlier Policy has made its body into something that is no request, which the Node refuses once it calls a model |
 | `embeddings`, `lookups` | The Node has as many embedding calls, or lookups on the shard, under way as step 2 allows |
 | `buffer_budget` | `limits.maxBufferedBytes` has no room for the cache beside it. It has all that it needs itself, so it goes on under `closed`, too |
-| `failure` | The embedding provider or the State Store has failed. `failureMode` decides what becomes of it, and under `closed` the client gets the error |
+| `failure` | The embedding provider or the State Store has failed. `failureMode` decides what becomes of it, and under `closed` the client gets the error, unless the request has `only-if-cached` |
 | `canceled` | It has ended before the cache could answer |
 
 A miss has one of these reasons, or none where the cache found no entry for the question:

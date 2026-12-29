@@ -198,7 +198,7 @@ func All() []Code {
 		{ID: "RZ-RT-015", Area: AreaRT, Status: 502, Meaning: "A composition step, or a Route's fixed GraphQL operation, failed on a CEL runtime error, a computed path request hardening refuses, a body over `maxBodyBytes`, a body the merge rules cannot take or a recovered fault; or the subgraph answers to a federated GraphQL operation do not fit together or exceed their bound; or what a service sends for a GraphQL subscription, or for an operation on a session, is no GraphQL result or breaks the protocol of the subscription"},
 		{ID: "RZ-RT-016", Area: AreaRT, StatusNote: "503 before commit; stream ended after", Meaning: "The Drain deadline was reached"},
 		{ID: "RZ-RT-017", Area: AreaRT, Status: 400, Meaning: "Request target, framing or WebSocket handshake rejected by request hardening, or a gRPC call that breaks its protocol"},
-		{ID: "RZ-RT-018", Area: AreaRT, Status: 504, Meaning: "An `only-if-cached` request missed the Response Cache or the Semantic Cache"},
+		{ID: "RZ-RT-018", Area: AreaRT, Status: 504, Meaning: "An `only-if-cached` request got no answer from the Response Cache or the Semantic Cache"},
 		{ID: "RZ-RT-019", Area: AreaRT, Status: 503, Meaning: "The admin `/tap` subscriber limit is reached"},
 		{ID: "RZ-RT-020", Area: AreaRT, Status: 404, Meaning: "No admin endpoint at this path"},
 		{ID: "RZ-RT-021", Area: AreaRT, Status: 405, Meaning: "Method not allowed on this admin endpoint"},

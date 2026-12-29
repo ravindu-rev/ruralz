@@ -184,8 +184,8 @@ type verdict struct {
 	// err what is behind the reason, if anything is.
 	reason string
 	err    error
-	// failed says that the Policy cannot decide because of err, so its failureMode does,
-	// with code under closed.
+	// failed says that the Policy cannot decide because of err. Its failureMode does then,
+	// with code under closed, unless the client takes an answer of the cache only.
 	failed bool
 	code   string
 }
@@ -235,10 +235,12 @@ func (flt *Filter) request(ctx context.Context, x filter.Exchange, calls *modelc
 	st.keep(x, kept)
 	flt.tell(ctx, x, call, v, hit)
 	switch {
+	case hit == nil && st.only && !errors.Is(v.err, filter.ErrTooLarge):
+		// The client takes no other answer, so failureMode has nothing to decide. A body
+		// that is too large for the Node is refused as it is for any client.
+		return filter.Deny(http.StatusGatewayTimeout, CodeOnlyIfCached, nil)
 	case v.failed:
 		return filter.Undecided(v.code, v.err)
-	case hit == nil && st.only:
-		return filter.Deny(http.StatusGatewayTimeout, CodeOnlyIfCached, nil)
 	case hit == nil:
 		return filter.Next()
 	}

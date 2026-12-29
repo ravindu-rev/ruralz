@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/cache/revalidate"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -516,6 +517,37 @@ func TestOnlyIfCached(t *testing.T) {
 	nostore := http.Header{"Cache-Control": {"only-if-cached, no-store"}}
 	if o := h.do(h.get(nostore), leg{}); o.forwarded || o.status != http.StatusGatewayTimeout || o.x.CacheResult != "bypass" {
 		t.Errorf("bypass under only-if-cached: forwarded %v, status %d, result %q", o.forwarded, o.status, o.x.CacheResult)
+	}
+}
+
+// TestOnlyIfCachedUnderFailure checks that only-if-cached gets 504 RZ-RT-018 also
+// where the lookup fails or ends by its deadline: a decision of the Policy, on which
+// failureMode, open or closed, has no say. It is a bypass like any failed lookup.
+func TestOnlyIfCachedUnderFailure(t *testing.T) {
+	for _, serr := range []*statestore.Error{
+		statestore.ErrTimeout, statestore.ErrFailed, statestore.ErrBreakerOpen, statestore.ErrNotAttempted, statestore.ErrUnsupported,
+	} {
+		t.Run(serr.Code(), func(t *testing.T) {
+			h := newHarness(t)
+			h.prime(nil, fresh60(t0), "stored")
+			before := h.count()
+			h.store.readErr = serr
+			o := h.do(h.get(http.Header{"Cache-Control": {"only-if-cached"}}), leg{status: http.StatusOK, header: fresh60(t0), body: "new"})
+			if o.result.Outcome != filter.Respond || o.forwarded || o.status != http.StatusGatewayTimeout || o.result.Response.Code != CodeOnlyIfCached {
+				t.Fatalf("Result %+v, want 504 %s", o.result, CodeOnlyIfCached)
+			}
+			before[emit.CacheBypass]++
+			if o.x.CacheResult != "bypass" || h.count() != before {
+				t.Errorf("result %q, counts %v; want one more bypass, %v", o.x.CacheResult, h.count(), before)
+			}
+			if got := cacheStatus(o.header); !slices.Equal(got, []string{"ruralz"}) {
+				t.Errorf("Cache-Status %q, want one that names neither a hit nor a forward", got)
+			}
+			h.store.readErr = nil
+			if o := h.do(h.get(http.Header{"Cache-Control": {"only-if-cached"}}), leg{}); string(o.body) != "stored" {
+				t.Errorf("once the State Store answers: %+v, want the stored response", o.result)
+			}
+		})
 	}
 }
 

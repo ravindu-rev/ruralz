@@ -4,6 +4,7 @@
 package semanticcache
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"net/http"
@@ -177,25 +178,33 @@ func TestNewAnswerFails(t *testing.T) {
 	}
 }
 
+// only is the Cache-Control of a client that wants no answer but one of the cache.
+const only = "only-if-cached"
+
+// refuses checks that the Policy ends the request with the error 504 of only-if-cached
+// alone, with result in the usage record, and ends the request.
+func (tr *trip) refuses(tb testing.TB, result string) {
+	tb.Helper()
+	want := filter.Response{Status: http.StatusGatewayTimeout, Code: CodeOnlyIfCached}
+	if r := tr.result.Response; tr.result.Outcome != filter.Respond || r.Status != want.Status || r.Code != want.Code || r.Header != nil || r.Body != nil || r.Cached {
+		tb.Errorf("the Policy answers %+v, want the error %+v alone", tr.result, want)
+	}
+	if tr.Call.Hit() != nil || tr.Call.Record().Cache != usage.CacheResult(result) {
+		tb.Errorf("the usage record is %+v, want a %s", tr.Call.Record(), result)
+	}
+	tr.refuse(tb)
+}
+
 // TestOnlyIfCached: a client that wants no answer but one of the cache gets that, or the
 // error 504 where the cache has none for it, whatever keeps the request from the cache. A
-// request that ends so is counted as any other, and nothing of it is stored. Where the
-// provider or the State Store fails, failureMode decides, as for every request.
+// request that ends so is counted as any other, and nothing of it is stored.
 func TestOnlyIfCached(t *testing.T) {
-	const only = "only-if-cached"
-	refused := func(fx *fixture) {
-		fx.store.fault = func(c *statestore.Call, _ func()) {
-			c.Semantic.Reset()
-			c.Done, c.Err = false, statestore.ErrFailed
-		}
-	}
 	for _, c := range []struct {
 		name     string
 		question string
 		lines    []string
 		edit     func(*modelcalltest.Request)
 		who      func(*modelcalltest.Exchange)
-		prepare  func(*fixture)
 		want     string
 		// embedded is how many questions a provider has embedded.
 		embedded int
@@ -211,17 +220,12 @@ func TestOnlyIfCached(t *testing.T) {
 		{name: "an AIModel without cache.semantic", lines: []string{only}, edit: func(r *modelcalltest.Request) { r.Models = models(t, model{}) }, want: "bypass model"},
 		{name: "a parameter off the grid", lines: []string{only}, edit: body(`{`, `{"temperature":0.123,`), want: "bypass parameter"},
 		{name: "a buffer budget without room", lines: []string{only}, who: func(x *modelcalltest.Exchange) { x.Budget.Limit = x.Budget.Reserved + 1 }, want: "bypass buffer_budget"},
-		{name: "a provider that fails", lines: []string{only}, prepare: func(fx *fixture) { fx.embedder.err = errcode.Wrap(CodeEmbedding, errors.New("no provider")) }, want: `bypass failure undecided "RZ-AI-014"`, embedded: 1},
-		{name: "a State Store that fails", lines: []string{only}, prepare: refused, want: `bypass failure undecided "RZ-STS-002"`, embedded: 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fx := newFixture(t, Options{})
 			flt := fx.build(t, config())
 			fx.learn(t, flt, facade(), france, "Paris.")
 			fx.clk.Advance(10 * time.Minute)
-			if c.prepare != nil {
-				c.prepare(fx)
-			}
 			if c.question == "" {
 				c.question = france
 			}
@@ -243,24 +247,14 @@ func TestOnlyIfCached(t *testing.T) {
 			}
 			result, _, _ := strings.Cut(c.want, " ")
 			skipped := map[string]uint64{}
-			switch {
-			case result == "hit":
+			if result == "hit" {
 				tr.hit(t)
 				tr.end(t)
-			case tr.result.Outcome == filter.CannotDecide:
-				tr.end(t)
-			default:
-				want := filter.Response{Status: http.StatusGatewayTimeout, Code: CodeOnlyIfCached}
-				if r := tr.result.Response; tr.result.Outcome != filter.Respond || r.Status != want.Status || r.Code != want.Code || r.Header != nil || r.Body != nil || r.Cached {
-					t.Errorf("the Policy answers %+v, want the error %+v alone", tr.result, want)
-				}
-				if tr.Call.Hit() != nil || tr.Call.Record().Cache != usage.CacheResult(result) {
-					t.Errorf("the usage record is %+v, want a %s", tr.Call.Record(), result)
-				}
-				tr.refuse(t)
-				if result == "miss" {
-					skipped["error"] = 1
-				}
+			} else {
+				tr.refuses(t, result)
+			}
+			if result == "miss" {
+				skipped["error"] = 1
 			}
 			if stored := fx.flush(t); len(stored) != 0 {
 				t.Errorf("%d answers are stored, want none", len(stored))
@@ -274,6 +268,54 @@ func TestOnlyIfCached(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestOnlyIfCachedUnderFailure: a client that wants no answer but one of the cache gets the
+// error 504 also where the provider or the State Store fails, or has not answered when the
+// request ends. The Policy has decided then, so failureMode, open or closed, has no say. The
+// signals still tell the failure from a miss, and the cache does not count it as one.
+func TestOnlyIfCachedUnderFailure(t *testing.T) {
+	for _, c := range failures() {
+		t.Run(c.name, func(t *testing.T) {
+			fx := newFixture(t, Options{})
+			flt := fx.build(t, config())
+			fx.learn(t, flt, facade(), france, "Paris.")
+			before := fx.route.results()
+			fx.log.lines(t)
+			tr := c.begin(t, fx, flt, only)
+			if got, want := tr.verdict(), "bypass "+c.reason; got != want {
+				t.Errorf("the Policy says %s, want %s", got, want)
+			}
+			if lines := fx.log.lines(t); len(lines) != 1 || lines[0]["reason"] != c.reason || lines[0]["error"] == nil {
+				t.Errorf("the debug log has %v, want one line with the reason and the error", lines)
+			}
+			tr.refuses(t, "bypass")
+			if stored := fx.flush(t); len(stored) != 0 || len(fx.route.skipped()) != 0 {
+				t.Errorf("%d answers are stored and %v skipped, want none of either", len(stored), fx.route.skipped())
+			}
+			before["bypass"]++
+			if got := fx.route.results(); !maps.Equal(got, before) {
+				t.Errorf("the Route counts %v, want %v", got, before)
+			}
+		})
+	}
+}
+
+// oversized is a request whose body a Policy has made too large for the Node.
+type oversized struct{ filter.Message }
+
+// Body implements filter.Message.
+func (oversized) Body(context.Context) ([]byte, error) { return nil, filter.ErrTooLarge }
+
+// TestOnlyIfCachedBodyTooLarge: a body that is too large for the Node is refused as such,
+// whatever the client asks of the cache.
+func TestOnlyIfCachedBodyTooLarge(t *testing.T) {
+	fx := newFixture(t, Options{})
+	tr := fx.begin(t, fx.build(t, config()), directed(france, only), func(x *modelcalltest.Exchange) { x.Msg = oversized{x.Msg} })
+	if tr.result.Outcome != filter.CannotDecide || !errors.Is(tr.result.Err, filter.ErrTooLarge) {
+		t.Errorf("the Policy says %+v, want that the body is too large", tr.result)
+	}
+	tr.end(t)
 }
 
 // TestNewAnswerOfOtherWords: a client that asks for a new answer in other words than those
