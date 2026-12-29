@@ -132,7 +132,7 @@ func (s *Service) Mint(ctx context.Context, m MintRequest) (string, enrolltoken.
 		return "", enrolltoken.Token{}, shedError(minted[len(minted)-quota].Add(time.Hour).Sub(now), "Cluster %s minted its quota of %d Enrollment tokens within the last hour", m.Cluster, quota)
 	}
 	if limit := limits.NodeCap(m.Cluster); !t.capacity.room(m.Cluster, limit) {
-		return "", enrolltoken.Token{}, shedError(capacityAge, "Cluster %s holds as many Nodes as its cap of %d allows", m.Cluster, limit)
+		return "", enrolltoken.Token{}, fullError(m.Cluster, limit)
 	}
 	id, err := ulid.New(now, rand.Reader)
 	if err != nil {
@@ -183,6 +183,12 @@ func shedError(after time.Duration, format string, args ...any) error {
 	return &RetryError{After: max(time.Second, after), Err: errcode.Errorf(controlstream.CodeShed, format, args...)}
 }
 
+// fullError refuses a token, minted or presented, of a Cluster at its Node
+// cap, which has room again once the cap rises or a Node leaves.
+func fullError(cluster string, limit int) error {
+	return shedError(capacityAge, "Cluster %s holds as many Nodes as its cap of %d allows", cluster, limit)
+}
+
 // enrollRequest is an Enroll request on its way to the leader. The
 // receiving replica checked its form and has the claim of its one token: of
 // an Enrollment token, which the leader checks since only it can consume it,
@@ -218,8 +224,8 @@ type tokenClaim struct {
 // enrollAnswer is the leader's answer.
 type enrollAnswer struct {
 	refusal
-	// Kept says that the token of a refused request is good and was not
-	// used, as at the Node cap, so it is no rejected token.
+	// Kept marks the RZ-CP-001 of a leader of an earlier release for a good
+	// token at the Node cap: the token was not used.
 	Kept        bool     `json:"kept,omitempty"`
 	Cluster     string   `json:"cluster,omitempty"`
 	Environment string   `json:"environment,omitempty"`
@@ -254,8 +260,11 @@ func (s *Service) Enroll(ctx context.Context, source string, req *controlv1.Enro
 	if err := s.ask(ctx, kindEnroll, forward, &a); err != nil {
 		return nil, coded(err)
 	}
+	if a.Kept {
+		return nil, shedError(capacityAge, "%s", a.Detail)
+	}
 	if err := a.err(); err != nil {
-		if a.Code == controlstream.CodeToken && !a.Kept {
+		if a.Code == controlstream.CodeToken {
 			s.sources.fail(key)
 		}
 		return nil, err
@@ -452,16 +461,11 @@ func (t *term) enroll(ctx context.Context, _ controlstore.PeerIdentity, payload 
 	if code == "" {
 		return nil, err
 	}
-	a = refusalOf(err)
-	if a.Kept = errors.Is(err, errFull); code == controlstream.CodeToken && !a.Kept {
+	if code == controlstream.CodeToken {
 		t.sources.fail(key)
 	}
-	return a, nil
+	return refusalOf(err), nil
 }
-
-// errFull reports a Cluster at its Node cap: its tokens are good, so they
-// lock nobody out.
-var errFull = errors.New("the Cluster is at its Node cap")
 
 // redeem admits a Node with a request's token.
 func (t *term) redeem(ctx context.Context, req enrollRequest, pub *ecdsa.PublicKey) (enrollAnswer, error) {
@@ -552,7 +556,7 @@ func (t *term) redeemOnce(ctx context.Context, req enrollRequest, pub *ecdsa.Pub
 		limit := s.o.Limits().NodeCap(ad.cluster)
 		var ok bool
 		if release, ok = t.capacity.reserve(ad.cluster, limit); !ok {
-			return enrollAnswer{}, errcode.Wrap(controlstream.CodeToken, fmt.Errorf("%w: Cluster %s holds %d", errFull, ad.cluster, limit))
+			return enrollAnswer{}, fullError(ad.cluster, limit)
 		}
 	}
 	cert, err := s.o.CA.IssueNode(req.CSR, nodecert.Identity{Cluster: ad.cluster, NodeID: req.NodeID})

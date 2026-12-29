@@ -712,7 +712,7 @@ Any replica takes an `Enroll`, and the leader decides it. The leader consumes an
 | A token this `node.id` used with this key | The certificate it was issued, again, so an answer lost on the way costs no token |
 | A service account token of the account and Cluster this `node.id` enrolled with, and the key it enrolled with | Another certificate for that key, listed beside the earlier one as a renewal's is, so an answer lost on the way costs no `node.id`; not once the Node is revoked or may no longer open a stream |
 | A `nodeId` that is no ULID, or an unusable `csr` | `RZ-CP-001`, outside the lockout |
-| A Cluster at its `enrollment.nodeCap` | `RZ-CP-001` that names the cap; the token stays usable, outside the lockout |
+| A Cluster at its `enrollment.nodeCap` | `RZ-CP-010` that names the cap, outside the lockout; the token stays usable. The Node asks again by the redial backoff, so it enrolls within a minute of the cap rising or of a Node leaving the count |
 | An enrolled `node.id`, a revoked one included | `RZ-CP-002`; the token stays usable |
 | More than 20 requests a second after a burst of 100 (target) from one source address for one Cluster, or during the lockout | `RZ-CP-010`; the leader keeps the lockout for Enrollment tokens, and each replica one for the tokens it refuses itself, those of a wrong form and those of service accounts |
 | A service account token while the replica verifies 64 others (target), or while the issuer's keys cannot be read | `RZ-CP-010`, outside the lockout |

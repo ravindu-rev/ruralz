@@ -179,6 +179,9 @@ type replicaStore struct {
 	// that were answered or failed, and read the reads of each content.
 	sent, answered map[string]int
 	read           map[controlstore.Digest]int
+	// said is what the leader answers to a kind of request in the place of
+	// its service, as one of another release does.
+	said map[string]string
 	// stalled holds up the reads of a content until its channel closes.
 	stalled map[controlstore.Digest]chan struct{}
 	// before runs before each View when it is set.
@@ -247,6 +250,14 @@ func (s *replicaStore) setCut(cut bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cut = cut
+}
+
+// leaderSays has the leader answer each request of a kind from this replica
+// with the JSON document answer.
+func (s *replicaStore) leaderSays(kind, answer string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.said = map[string]string{kind: answer}
 }
 
 // delay holds up the replica's requests of a kind on their way to the
@@ -335,7 +346,7 @@ const maxFrame = 63 << 10
 // SendStatus asks the leader's service.
 func (s *replicaStore) SendStatus(ctx context.Context, kind string, payload json.RawMessage) (json.RawMessage, error) {
 	s.mu.Lock()
-	cut := s.cut
+	cut, said := s.cut, s.said[kind]
 	s.sent[kind]++
 	s.mu.Unlock()
 	defer func() {
@@ -354,6 +365,9 @@ func (s *replicaStore) SendStatus(ctx context.Context, kind string, payload json
 	s.d.mu.Unlock()
 	if cut || leader == nil {
 		return nil, controlstore.NotLeader("")
+	}
+	if said != "" {
+		return json.RawMessage(said), nil
 	}
 	raw, err := leader.s.Status()[kind](ctx, controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: s.id}, payload)
 	if err == nil && len(raw) > maxFrame {
