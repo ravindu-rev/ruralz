@@ -195,7 +195,7 @@ func TestPlacesAreSecret(t *testing.T) {
 func TestWritten(t *testing.T) {
 	for text, want := range map[string]int{
 		"0": 1, "-1234.5": 7, "1e0": 1, "1e10": 11, "1E10": 11, "1.5e+3": 6, "1.5e-3": 6, "-2.5E-300": 304, "1e0005": 6,
-		"1e4299": maxDigits, "1e4300": maxDigits + 1, "1e999999999999999999999999": maxDigits + 1, "1e-999999999999999999999999": maxDigits + 1,
+		"1e4299": maxDigits, "1e4300": maxDigits + 1, "1e999999999999999999999999": maxExponent + 1, "1e-999999999999999999999999": maxExponent + 1,
 	} {
 		if got := written(text); got != want {
 			t.Errorf("written(%s) = %d, want %d", text, got, want)

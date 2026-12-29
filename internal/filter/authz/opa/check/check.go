@@ -10,7 +10,7 @@
 // reads of a request, which places the Policy in its Phase; and the stage H
 // config rules. It links OPA's ast package alone, never the evaluator, so the
 // CLI and Ruralz Control validate Rego without linking what the evaluator
-// links, while the authz.opa Filter, which only ruralzd links, prepares what
+// links, while the authz.opa Filter, which only ruralzd links, evaluates what
 // this package compiled
 // (docs/engineering/01-tech-stack-and-libraries.md "Dependency graph").
 //
@@ -47,6 +47,14 @@
 // might read the body decides in onRequestBody, where the body exists. An inline module is
 // analyzed; a bundle declares it with readsBody, and Rego that reads the body of a bundle
 // without that declaration is RZ-CFG-053, since it would read null.
+//
+// # Built-ins
+//
+// A Node counts the work of the built-ins whose work grows with the values of a call
+// (docs/architecture/08-security-and-identity.md "Authorization"). So once the modules
+// or a query have compiled, each call of such a built-in, and each with that names it, gets
+// the name of the function that counts in the place of OPA's (Counted). What Rego may say
+// and what a message says of it is the same as without that.
 package check
 
 import (
@@ -90,8 +98,8 @@ const keyPrefix = "ruralz.authz.opa.v1\n"
 
 // Program is one compiled authz.opa engine: hub.CompiledEngine.Value.
 type Program struct {
-	// Compiler holds the modules compiled under Capabilities. It is read
-	// only: the Filter prepares queries on it.
+	// Compiler holds the modules compiled under Capabilities, which call the Counted
+	// built-ins by the names there. It is read only: the Filter compiles queries on it.
 	Compiler *ast.Compiler
 	// Data is the data document, an object.
 	Data ast.Object
@@ -106,16 +114,88 @@ func (p *Program) Reads(query string) *expr.Excerpt { return reads(p.Compiler, q
 // ReadsBody reports whether query can read input.request.body.
 func (p *Program) ReadsBody(query string) bool { return readsBody(p.Reads(query)) }
 
+// Query is a compiled query, as an evaluator runs it. It is read only.
+type Query struct {
+	// Compiler compiled the query, and Body is what it made of it. Like the Program,
+	// it calls the Counted built-ins by the names there.
+	Compiler ast.QueryCompiler
+	Body     ast.Body
+	// Value is the variable that holds the value of the query in a result of Body. A
+	// value that is not defined or false has no result.
+	Value ast.Var
+}
+
+// Query compiles query, a Rego reference into data (QueryProblem).
+func (p *Program) Query(query string) (*Query, error) {
+	ref, err := ast.ParseRef(query)
+	if err != nil {
+		return nil, err
+	}
+	value := ast.VarTerm(ast.WildcardPrefix + "value")
+	q := &Query{
+		Compiler: p.Compiler.QueryCompiler().WithContext(ast.NewQueryContext()).WithEnablePrintStatements(false),
+		Value:    value.Value.(ast.Var),
+	}
+	q.Body, err = q.Compiler.Compile(ast.NewBody(ast.Equality.Expr(ast.NewTerm(ref), value), ast.NewExpr(value)))
+	if err != nil {
+		return nil, err
+	}
+	count(q.Body, countedNames())
+	return q, nil
+}
+
 // Engine is the authz.opa hub.Engine. Build it with New; it is immutable
 // and safe for concurrent use.
 type Engine struct {
+	// caps are Capabilities and the declarations of the Counted built-ins.
 	caps *ast.Capabilities
+	// counted is countedNames.
+	counted map[string]*ast.Term
 }
 
 var _ hub.Engine = (*Engine)(nil)
 
 // New returns the authz.opa Engine.
-func New() *Engine { return &Engine{caps: Capabilities()} }
+func New() *Engine {
+	caps := Capabilities()
+	for _, b := range Counted() {
+		caps.Builtins = append(caps.Builtins, b)
+	}
+	return &Engine{caps: caps, counted: countedNames()}
+}
+
+// countedNames returns the name under which a Program calls each Counted built-in, by the
+// name that Rego has for it.
+func countedNames() map[string]*ast.Term {
+	out := map[string]*ast.Term{}
+	for name, b := range Counted() {
+		out[name] = ast.NewTerm(b.Ref())
+	}
+	return out
+}
+
+// count gives the Counted built-ins the names of countedNames in x, a compiled module or
+// query: where it calls one, and where a with replaces one or puts one in the place of
+// a function.
+func count(x any, names map[string]*ast.Term) {
+	rename := func(t **ast.Term) {
+		if ref, ok := (*t).Value.(ast.Ref); ok {
+			if name := names[ref.String()]; name != nil {
+				*t = name
+			}
+		}
+	}
+	ast.WalkExprs(x, func(e *ast.Expr) bool {
+		if e.IsCall() {
+			rename(&e.Terms.([]*ast.Term)[0])
+		}
+		for _, w := range e.With {
+			rename(&w.Target)
+			rename(&w.Value)
+		}
+		return false
+	})
+}
 
 // module is one Rego module: its name in messages and its source.
 type module struct {
@@ -319,6 +399,9 @@ func (e *Engine) compileModules(mods []module, data ast.Object) (*ast.Compiler, 
 	c.Compile(parsed)
 	if c.Failed() {
 		return nil, errorLines(c.Errors)
+	}
+	for _, m := range c.Modules {
+		count(m, e.counted)
 	}
 	return c, nil
 }

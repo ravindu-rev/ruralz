@@ -5,6 +5,7 @@ package check
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/open-policy-agent/opa/v1/ast"
 )
@@ -82,6 +83,38 @@ func Excluded() map[string]string {
 		"internal.print":                                         output,
 		"trace":                                                  output,
 	}
+}
+
+// constant returns the Allowed built-ins whose work does not grow with the values of a
+// call. A Node runs OPA's own functions for these.
+func constant() []string {
+	return []string{
+		"assign", "cast_boolean", "cast_null", "cast_object", "cast_string", "eq", "internal.test_case", "is_array",
+		"is_boolean", "is_null", "is_number", "is_object", "is_set", "is_string", "rego.metadata.chain",
+		"rego.metadata.rule", "type_name", "uuid.parse",
+	}
+}
+
+// Counted returns the Allowed built-ins of which a Node counts the work
+// (docs/architecture/08-security-and-identity.md "Authorization"), which are all whose
+// work grows with the values of a call. Each is there by the name that Rego has for it,
+// with the declaration under which a compiled Program calls it. Its own name is one
+// that no Rego can write, so that a Node can tell it from OPA's function.
+func Counted() map[string]*ast.Builtin {
+	out := map[string]*ast.Builtin{}
+	uncounted := constant()
+	for _, b := range Capabilities().Builtins {
+		if slices.Contains(uncounted, b.Name) {
+			continue
+		}
+		decl := *b
+		// A name without a dot is a reference of one part, whose text is the name.
+		decl.Name = "ruralz:" + strings.ReplaceAll(b.Name, ".", ":")
+		decl.Infix = ""
+		decl.CanSkipBctx = false // The context of a call holds what counts its work.
+		out[b.Name] = &decl
+	}
+	return out
 }
 
 // Capabilities returns the capabilities every authz.opa module compiles

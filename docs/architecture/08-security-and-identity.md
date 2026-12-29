@@ -369,7 +369,7 @@ Authorization runs in Filter class `authz`. Each type's slot defaults to its nam
 | Engine | When to use | Cost per request | Guardrails |
 |---|---|---|---|
 | CEL, `authz.cel` | Short rules over claims, Consumer, Tier, method and path; the default | Compiled per Revision; under 2 µs at p99 (target) | RZ-CFG-015; runtime `CostLimit` ([source](https://github.com/cel-expr/cel-go/blob/master/cel/options.go)), which alone bounds an evaluation |
-| OPA (Rego), `authz.opa` | Large or shared data-driven rule sets | `PrepareForEval` per Revision ([source](https://github.com/open-policy-agent/opa/blob/main/v1/rego/rego.go)); under 100 µs at p99 (hypothesis) | Deadline, and bounds on what a request can make outlast it ([OPA and Cedar schemas](#opa-and-cedar-schemas)); only allowlisted pure built-ins, so no `http.send`; 16 MiB data per Policy (target) |
+| OPA (Rego), `authz.opa` | Large or shared data-driven rule sets | Compiled per Revision; under 100 µs at p99 (hypothesis) | Deadline, a budget for the work of the built-ins, and bounds on the values of a request ([OPA and Cedar schemas](#opa-and-cedar-schemas)); only allowlisted pure built-ins, so no `http.send`; 16 MiB data per Policy (target) |
 | Cedar, `authz.cedar` | Principal, action and resource models with hierarchies | In process; under 100 µs at p99 (hypothesis) | 1,000 policies and 10,000 entities per Policy, ancestor depth at most 8 (target), transitive closure precomputed per Revision; a bound on the comparisons that a request can cause ([OPA and Cedar schemas](#opa-and-cedar-schemas)); no schema validator in cedar-go ([source](https://github.com/cedar-policy/cedar-go/blob/main/README.md)) |
 
 Identical engines compile once, by digest. A Revision-wide ceiling of 64 MiB of compiled engine memory and 50,000 entities (target), reported per snapshot, counts toward snapshot size, so peak engine memory is (K + 2) = 4 times it, 256 MiB (hypothesis) ([System overview](01-system-overview.md#compile-before-swap)); compilation counts against the 2 s compile time budget. A Policy over its engine's caps in the table, or engines over the ceiling, fail with RZ-CFG-046: in `ruralz bundle validate` for inline policies, and for an [OCI policy artifact](#opa-and-cedar-schemas) in the online stage of `ruralz bundle build`, Ruralz Control ingest and Node activation, where it is a NACK. CEL SHOULD come first; cedar-go is idle since 2026-06-01 ([source](https://github.com/cedar-policy/cedar-go)), so OPA is the fallback.
@@ -439,7 +439,7 @@ Rego modules parse as Rego v1 and may call only the allowlisted built-ins: every
 | `uuid.*` | `uuid.parse` |
 | `yaml.*` | `yaml.is_valid`, `yaml.marshal`, `yaml.unmarshal` |
 
-The query is prepared once per engine and query and evaluated with strict built-in errors, so a built-in's error is an evaluation error, RZ-AUTH-015, never an undefined result. The data document is immutable, behind a lock-free read-only store. An engine's caps count its canonical content: the sources of its Rego modules or Cedar policy files and the canonical JSON of its data or entities. OPA's 16 MiB of data per Policy (target) counts that JSON; the Revision-wide estimate of compiled engine memory is that content times 4, each distinct engine counted once, and the Node reports the active snapshot's in `ruralz_config_engine_memory_bytes` and `ruralz_config_engine_entities`. Cedar entities that repeat a uid or whose parents form a cycle are RZ-CFG-053; each entity's parents are closed over its ancestors once per Revision.
+The query is compiled once per engine and query and evaluated with strict built-in errors, so a built-in's error is an evaluation error, RZ-AUTH-015, never an undefined result. The data document is immutable, behind a lock-free read-only store. An engine's caps count its canonical content: the sources of its Rego modules or Cedar policy files and the canonical JSON of its data or entities. OPA's 16 MiB of data per Policy (target) counts that JSON; the Revision-wide estimate of compiled engine memory is that content times 4, each distinct engine counted once, and the Node reports the active snapshot's in `ruralz_config_engine_memory_bytes` and `ruralz_config_engine_entities`. Cedar entities that repeat a uid or whose parents form a cycle are RZ-CFG-053; each entity's parents are closed over its ancestors once per Revision.
 
 Modules, data, policies and entities are fixed per Revision and count toward the caps above; no engine fetches anything at request time.
 
@@ -462,9 +462,9 @@ Cedar requests use a fixed mapping:
 
 Ruralz adds the principal and resource entities per request, merging parents with a declared entity of the same `uid`, such as a Consumer in a group. Any policy error in the diagnostics is RZ-AUTH-015, so an erroring `forbid` never admits a request.
 
-In `onRequestBody` each engine reads values of its own, so what the policies read of the decoded body is in memory a second time while a Policy decides. A typical API document that they read whole takes 7 to 9 times its length there with OPA and 5 to 7 times with Cedar, and any body that passes its limits at most 18 times `limits.maxRequestBodyBytes` with OPA and 28 times with Cedar (target). The Node reserves the most that the shape of the body can take from `limits.maxBufferedBytes` before it converts ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)), and the text that a Cedar error quotes as well; without room the request gets 503 `RZ-RT-004`, and no decision is counted. What Rego makes while it runs, such as the parts of a string that it splits, is not reserved: the engine's deadline bounds it, which OPA checks between the steps of an evaluation.
+In `onRequestBody` each engine reads values of its own, so what the policies read of the decoded body is in memory a second time while a Policy decides. A typical API document that they read whole takes 7 to 9 times its length there with OPA and 5 to 7 times with Cedar, and any body that passes its limits at most 18 times `limits.maxRequestBodyBytes` with OPA and 28 times with Cedar (target). The Node reserves the most that the shape of the body can take from `limits.maxBufferedBytes` before it converts ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)), and the text that a Cedar error quotes as well; without room the request gets 503 `RZ-RT-004`, and no decision is counted. What Rego makes while it runs is not reserved: the [budget of its built-ins](#work-of-the-rego-built-ins) bounds what these make, such as the parts of a text, and the engine's deadline the rest.
 
-Neither engine can be stopped wherever it is. OPA does not look for its deadline while it converts the input, nor within one call of a built-in, and cedar-go takes no context. Both find a value by a hash without a secret, so a client can choose names, texts or numbers of which each is compared with all others, and OPA computes with every digit that an exponent stands for. The Node therefore bounds, in either Phase and before the policies run, what the values that they read can take beyond going through them once. A request over a bound cannot decide, 403 RZ-AUTH-015:
+Neither engine can be stopped wherever it is: OPA does not look for its deadline while it converts the input, and cedar-go takes no context. Nor does the size of a request tell what its values take, since both engines find a value by its hash, and OPA computes with every digit that an exponent stands for. The Node therefore bounds, in either Phase and before the policies run, what the values that they read can take beyond going through them once. A request over a bound cannot decide, 403 RZ-AUTH-015:
 
 | Engine | Bound (target) |
 |---|---|
@@ -475,7 +475,38 @@ Neither engine can be stopped wherever it is. OPA does not look for its deadline
 
 cedar-go gives an array the sum of its elements' hashes, so an ordinary body can be over the Cedar bound too where a policy names an array of some thousand short arrays of small numbers.
 
-What the Rego of a Policy does with a long array is its own: a call of `sort`, `sum` or `object.remove` runs to its end. So a module SHOULD check the `count` of an array of the request before it passes it to such a built-in.
+#### Work of the Rego built-ins
+
+An evaluation of Rego has a deadline of 5 ms, or of the time that the request has left where that is less (target). OPA looks for it between the steps of the evaluation, and one of these can be the call of a built-in, which goes through the values that it gets, whatever their length. So all built-ins of one evaluation share a budget as well: 524,288 steps, which take about as long as the deadline and make at most some 16 MiB (target). Each call counts what it does with its values. Once the budget is used up or the deadline is over, the evaluation ends, also in the middle of a call, and cannot decide, 403 RZ-AUTH-015.
+
+So a module need not check the `count` of an array of the request before it sorts or sums it. It MAY do so to deny a long one by a rule of its own. One call has room for a value of about this size when nothing else uses the budget; on a slow Node the deadline can be over before that:
+
+| Built-ins | Size of the value (target) |
+|---|---|
+| `count`, `contains`, `upper`, `sprintf`, `crypto.sha256`, `base64.decode` | A text of 2 MiB |
+| `split`, `replace` | A text of 680 KiB |
+| `regex.match`, `glob.match` | A text of 250 KiB with a simple pattern, one of 40 KiB with a pattern like that of a card number |
+| `regex.find_n`, `regex.replace`, `regex.split` | A text of 50 KiB |
+| `json.marshal`, `json.unmarshal` | 100 KiB of JSON |
+| `yaml.unmarshal` | 12 KiB of YAML |
+| `io.jwt.decode` | A token with 17 KiB of claims |
+| `sum`, `max`, `min`, `in`, `array.concat` | 120,000 integers; for `sum`, 18,000 numbers with a fraction |
+| `sort` | 11,000 numbers or short texts, 1,500 objects |
+| `object.keys`, `object.remove`, `object.union`, `union` | 12,000 members or elements |
+| `json.patch` | 900 operations |
+| `graphql.is_valid` | A query of 500 fields |
+
+The values of `data` count like those of the request. So a module SHOULD look up a name in a large object of `data` by a reference, such as `data.admins[input.auth.claims.sub]`, which takes nothing of the budget, and not search an array for it with `in`.
+
+A regular expression or a glob that is a constant in the Rego is compiled with the Policy, before its first request. One that an evaluation puts together counts when it is compiled, by its length and by how often its parts repeat. The Node keeps those that the evaluations of a Policy used last, at most 4 MiB of them (target).
+
+The results are those of OPA's own built-ins, within these bounds:
+
+- A number that a built-in makes, or reads out of a text, has at most 4,300 characters once it is written out (target), like one of the request. With a longer one the evaluation cannot decide.
+- An alias in a YAML text counts as much as all that stands between its anchor and the first alias of it.
+- A GraphQL query or schema that a rule gives as an object, in the place of a text, has the form that `graphql.parse` gives it, and no other members. With another object the evaluation cannot decide.
+
+What an evaluation does beside its built-ins, such as the iterations of a comprehension, is bounded by the deadline alone.
 
 ### IP filtering and GeoIP
 
@@ -597,7 +628,7 @@ These controls are always on ([System overview](01-system-overview.md#design-pri
 | Header floods | 256 field lines (target), RZ-RT-002, counted after the parse `maxRequestHeaderBytes` bounds, pseudo-header fields excluded and a joined `Cookie` as one; past 500 header values, the default of its `Server.MaxHeaderValueCount`, `net/http` stops the parse with a plain 431 ([source](https://go.dev/doc/go1.27)) (OQ-security-and-identity-20) |
 | Slow clients | Header-read and idle timeouts (OQ-security-and-identity-17); bounds of what the Node and the kernel hold for a client that takes nothing, or that sends what nobody reads ([Bounded resources](03-data-plane.md#bounded-resources)) |
 | Request smuggling | Conflicting framing never forwarded, 400 RZ-RT-017 when the handler detects it ([Data plane](03-data-plane.md#listeners-and-protocols)); hop-by-hop headers removed |
-| Values made to keep an authorization engine busy | 403 RZ-AUTH-015 before OPA or Cedar computes with them ([OPA and Cedar schemas](#opa-and-cedar-schemas)) |
+| Values that an authorization engine would take long for | 403 RZ-AUTH-015, before OPA or Cedar computes with them, or once the built-ins of a Rego policy have used up their budget ([OPA and Cedar schemas](#opa-and-cedar-schemas)) |
 | Path confusion | One normalized path for Router, CEL, `authz.*` and upstream; only a later `transform.request` `set[]` entry with target `path` rewrites it, under the same hardening, a result it refuses being the Policy's cannot decide ([Transform Policies](03-data-plane.md#transform-policies)). `%00`, raw or encoded backslashes and other encoded control bytes are 400 RZ-RT-017; `net/http` refuses a raw control byte or an invalid escape before any handler, with a plain 400 on HTTP/1.1 and `RST_STREAM` `PROTOCOL_ERROR` on HTTP/2 ([Data plane](03-data-plane.md#router)) |
 | Credential forwarding | `auth.api-key` and `auth.basic` strip their credential; `auth.jwt` forwards it |
 | Credentials of a tool call | The request the Node makes for a tool of an `ai.mcp` Policy carries the caller's `Authorization` and `auth.api-key` field for the target Route's Policies alone, and no leg of it sends them, whatever those Policies are, `auth.jwt` included: an MCP server must not pass the token it received through to an upstream API ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations)). A field a Policy writes itself goes out ([MCP Server](06-ai-llm-gateway.md#mcp-server)) |

@@ -10,22 +10,19 @@ import (
 )
 
 // The time that OPA takes for the values of a request. It looks for the deadline between
-// the steps of an evaluation, and not while it converts the input or within the call of a
-// built-in. Two things in a request can make either take a time that has nothing to do
-// with its size, and a request may have few of them:
+// the steps of an evaluation, and not while it converts the input. Of two things in the
+// input the size does not tell how long they take, so a request may have few of them:
 //
 //   - digits that only an exponent stands for: OPA computes with each of them, as with
-//     those that are written, so that 1e4000 takes as long as a number of 4,000 digits,
-//     and the time for one number grows with the square of its digits;
+//     those that are written;
 //   - names and texts whose hashes are equal or follow each other: OPA finds the members
-//     of an object and the elements of a set by xxHash64, which has no secret, and
-//     compares a new one with those that have the places after its hash. Texts of 16
-//     characters can be made for any hash, and a built-in such as object.keys then
-//     compares each of them with all others.
+//     of an object and the elements of a set by their hash, and compares those that are
+//     next to one another.
 const (
 	// maxDigits is the most characters that a number may have, written out without an
 	// exponent, and maxZeros the most that all exponents of a request may stand for.
-	maxDigits, maxZeros = 4300, 1 << 19
+	// maxExponent is more than any number has that OPA takes.
+	maxDigits, maxZeros, maxExponent = 4300, 1 << 19, 1 << 20
 	// maxNear is the most names and texts whose hash may be near that of another one,
 	// at most 1<<nearBits places from it. By chance none is.
 	maxNear, nearBits = 64, 20
@@ -33,14 +30,13 @@ const (
 	lastBits = 8
 )
 
-// Errors of a request with more of these than it may have.
+// Errors of an evaluation with more of these than it may have.
 var (
-	errDigits = errors.New("the numbers of the request have too many digits")
+	errDigits = errors.New("the numbers of the request or of a built-in have too many digits")
 	errHashes = errors.New("too many names or texts of the request have hashes next to each other")
 )
 
-// work finds in the values of a request what could keep OPA busy for longer than it
-// takes to go through them.
+// work finds in the values of a request what OPA takes longer for than to go through them.
 type work struct {
 	// secret is an odd number that no client knows. It picks the texts that are kept, so
 	// that a client cannot tell which text takes the place of another one.
@@ -83,7 +79,7 @@ func (w *work) err() error {
 }
 
 // written returns how many characters the JSON number text has when it is written out
-// without an exponent, or some number above maxDigits.
+// without an exponent, or at least maxExponent.
 func written(text string) int {
 	for i := range len(text) {
 		if text[i]|' ' != 'e' {
@@ -92,7 +88,7 @@ func written(text string) int {
 		exponent := 0
 		for _, c := range []byte(text[i+1:]) { // A sign, or a digit.
 			if c >= '0' && c <= '9' {
-				exponent = min(10*exponent+int(c-'0'), maxDigits)
+				exponent = min(10*exponent+int(c-'0'), maxExponent)
 			}
 		}
 		return i + exponent

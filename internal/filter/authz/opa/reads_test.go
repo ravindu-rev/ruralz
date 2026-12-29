@@ -130,8 +130,9 @@ func TestPartsDecideTheSame(t *testing.T) {
 		}
 		compiled++
 		f := build(t, Factory{}, filter.BuildEnv{Config: cfg, Engine: ce, Scope: phase.ScopeRoute, Phases: bodyOnly})
-		all := *f
-		all.query = &prepared{PreparedEvalQuery: f.query.PreparedEvalQuery, reads: expr.Whole()}
+		all, whole := *f, *f.query
+		whole.reads = expr.Whole()
+		all.query = &whole
 		if !f.query.reads.Has("no such member") {
 			parts++
 		}

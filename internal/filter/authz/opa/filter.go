@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package opa is the authz.opa Policy type: it authorizes a request with a
-// prepared Rego query over the Policy's modules and data
+// compiled Rego query over the Policy's modules and data
 // (docs/architecture/08-security-and-identity.md "Authorization" and "OPA
 // and Cedar schemas", docs/adr/0019-expressions-authorization-comprehension-
 // stop.md). It is an authz-class Filter, failureMode closed only, and
@@ -15,11 +15,11 @@
 // The Policy's modules arrive compiled (filter.BuildEnv.Engine): from its
 // inline module at stage J, or from its policy artifact, fetched and
 // verified at the activation, both under the built-in allowlist. Build
-// prepares config.query on that compiler once per engine and query
-// (rego.PrepareForEval), shared by the snapshot's Policies and carried
-// over from the previous snapshot. The data document is the engine's,
-// immutable, behind a lock-free read-only storage.Store, never
-// storage/inmem.
+// compiles config.query on that compiler once per engine and query
+// (check.Program.Query), shared by the snapshot's Policies and carried
+// over from the previous snapshot, and each request evaluates it with
+// OPA's topdown. The data document is the engine's, immutable, behind a
+// lock-free read-only storage.Store, never storage/inmem.
 //
 // # Decision
 //
@@ -52,13 +52,26 @@
 // # Time
 //
 // OPA looks for the deadline between the steps of an evaluation, and not while it converts
-// the input or within the call of a built-in. So a request that could make one of these
-// take long, whatever its size, cannot decide, 403 RZ-AUTH-015: one with a number of more
-// than 4,300 digits (target), those that its exponent stands for included, with exponents
-// that stand for more than 524,288 digits (target) in all, or with more than 64 names and
-// texts (target) that OPA's hash puts next to another one, which only happens on purpose.
-// What the Rego does not read of the request does not count. A module can still call a
-// built-in that takes long for a large body, such as sort.
+// the input. So a request whose values take longer than their size tells cannot decide, 403
+// RZ-AUTH-015: one with a number of more than 4,300 digits (target), those that its
+// exponent stands for included, with exponents that stand for more than 524,288 digits
+// (target) in all, or with more than 64 names and texts (target) that OPA's hash puts next
+// to another one, which only happens on purpose. What the Rego does not read of the request
+// does not count.
+//
+// # Built-ins
+//
+// A built-in goes through the values of its call, however long these are. So an evaluation
+// has 524,288 steps (target) for all that its built-ins do, each of some 10 ns and at most
+// some 32 bytes. Each call counts what it does, either before OPA's own function runs or in
+// a function of this package that gives the same results (budget). It ends the evaluation
+// once the steps are used up or the deadline is over, and where a number that it makes, or
+// reads out of a text, has more digits than one of the request may have. Such an evaluation
+// cannot decide either, 403 RZ-AUTH-015.
+//
+// Build compiles the regular expressions and globs that stand in the Rego as constants. An
+// evaluation counts what it takes to compile another one, and the prepared query keeps those
+// that were used last, some 4 MiB of them (target).
 //
 // # Memory
 //
@@ -71,9 +84,9 @@
 // the query's result nothing is made but whether it is true, so a rule whose value is a
 // part of the body does not copy that part.
 //
-// What the evaluation makes beside the input, such as the parts of a string that a
-// module splits, is not reserved. The deadline bounds it, between the steps of an
-// evaluation.
+// What the evaluation makes beside the input is not reserved. The steps of the built-ins
+// bound what these make, such as the parts of a text, to some 16 MiB (target), and the
+// deadline bounds the rest.
 package opa
 
 import (
@@ -81,10 +94,12 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/open-policy-agent/opa/v1/ast"
-	"github.com/open-policy-agent/opa/v1/rego"
+	"github.com/open-policy-agent/opa/v1/metrics"
 	"github.com/open-policy-agent/opa/v1/topdown"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -230,37 +245,34 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 
 // prepared is a query as a Filter evaluates it.
 type prepared struct {
-	rego.PreparedEvalQuery
-	// reads is the part of the input that it can read.
+	query    *check.Query
+	compiler *ast.Compiler
+	store    *store
+	// functions are those of the Counted built-ins, and patterns what they have compiled.
+	functions map[string]*topdown.Builtin
+	patterns  *patterns
+	// reads is the part of the input that the query can read.
 	reads *expr.Excerpt
 }
 
 // prepareQuery prepares query on prog's compiler over its data: RZ-CFG-053
 // when it does not prepare.
 func prepareQuery(ctx context.Context, prog *check.Program, query string) (*prepared, error) {
-	r := rego.New(
-		rego.Compiler(prog.Compiler),
-		rego.Store(newStore(prog.Data)),
-		rego.Query(query),
-		rego.StrictBuiltinErrors(true),
-		rego.GenerateJSON(isTrue),
-	)
-	pq, err := r.PrepareForEval(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	q, err := prog.Query(query)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
 		return nil, errcode.Errorf(hub.CodeEngineCompile, "authz.opa: config.query %q does not prepare: %v", query, err)
 	}
-	return &prepared{PreparedEvalQuery: pq, reads: prog.Reads(query)}, nil
-}
-
-// isTrue makes the result of a query from its value: whether that is the boolean
-// true, which is all that a decision reads. The value itself may be as large as the
-// request body.
-func isTrue(t *ast.Term, _ *rego.EvalContext) (any, error) {
-	b, ok := t.Value.(ast.Boolean)
-	return ok && bool(b), nil
+	rego := []any{q.Body}
+	for _, name := range slices.Sorted(maps.Keys(prog.Compiler.Modules)) {
+		rego = append(rego, prog.Compiler.Modules[name])
+	}
+	return &prepared{
+		query: q, compiler: prog.Compiler, store: newStore(prog.Data), functions: functions(), patterns: newPatterns(rego...),
+		reads: prog.Reads(query),
+	}, nil
 }
 
 // decisionPhase returns the Phase the query decides in: onRequestBody when
@@ -343,28 +355,39 @@ func (f *Filter) evaluate(ctx context.Context, in map[string]any) (bool, error) 
 	if err != nil {
 		return false, &evalError{kind: errTypeInput, err: err}
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	defer f.clk.AfterFunc(f.deadline, cancel).Stop()
-	rs, err := f.query.Eval(ctx, rego.EvalParsedInput(v))
+	if err := ctx.Err(); err != nil {
+		return false, &evalError{kind: errTypeDeadline, err: err}
+	}
+	q, b := f.query, newBudget(f.query.patterns)
+	defer context.AfterFunc(ctx, b.Cancel)()
+	defer f.clk.AfterFunc(f.deadline, b.Cancel).Stop()
+	results, last := 0, false
+	err = topdown.NewQuery(q.query.Body).
+		WithQueryCompiler(q.query.Compiler).
+		WithCompiler(q.compiler).
+		WithStore(q.store).
+		WithTransaction(readTxn{}).
+		WithBuiltins(q.functions).
+		WithStrictBuiltinErrors(true).
+		WithMetrics(metrics.NoOp()).
+		WithInput(ast.NewTerm(v)).
+		WithCancel(b).
+		Iter(ctx, func(r topdown.QueryResult) error {
+			results++
+			last = r[q.query.Value].Value == ast.Boolean(true)
+			return nil
+		})
 	if err != nil {
 		kind := errTypeEval
-		if ctx.Err() != nil {
+		switch {
+		case b.stopped.Load():
 			kind = errTypeDeadline
+		case b.err() != nil:
+			kind = errTypeInput
 		}
 		return false, &evalError{kind: kind, err: redact(err)}
 	}
-	return allowed(rs), nil
-}
-
-// allowed reports whether a query's results allow: exactly one result of
-// one expression, the boolean true (isTrue).
-func allowed(rs rego.ResultSet) bool {
-	if len(rs) != 1 || len(rs[0].Expressions) != 1 {
-		return false
-	}
-	b, ok := rs[0].Expressions[0].Value.(bool)
-	return ok && b
+	return results == 1 && last, nil
 }
 
 // redact keeps of an evaluation error what holds no request data: an OPA
