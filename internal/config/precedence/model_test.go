@@ -46,12 +46,10 @@ type modelItem struct {
 	request, response bool
 }
 
-// unfitClient reports whether no session or, with grpc set, no gRPC stream
-// can run the client-leg item: it caches responses or reads a body whole. The
-// upgrade of a session has onRequestBody for what reads none; a gRPC stream has
-// not.
-func (it modelItem) unfitClient(grpc bool) bool {
-	return it.typ == v1alpha1.PolicyTypeCache || it.request || it.response || (grpc && it.set.Has(phase.OnRequestBody))
+// unfitClient reports whether no stream, neither a session nor a gRPC call,
+// can run the client-leg item: it caches responses or reads a body whole.
+func (it modelItem) unfitClient() bool {
+	return it.typ == v1alpha1.PolicyTypeCache || it.request || it.response
 }
 
 // unfitLeg reports whether no session or, with grpc set, no gRPC stream can
@@ -427,7 +425,7 @@ func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwRes *hu
 			code = CodeProtocol
 		case composed(it):
 			code = CodeComposition
-		case (session || grpc) && it.unfitClient(grpc):
+		case (session || grpc) && it.unfitClient():
 			code = CodeProtocol
 		default:
 		}

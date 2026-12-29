@@ -17,8 +17,9 @@ import (
 // "Validation rules"). A stream, which is a WebSocket session or a gRPC
 // call that is not proven unary, has no body a Policy could read whole and
 // nothing to cache, and an ai.* type reads the one decoded request of its
-// Route. The upgrade that begins a session is a request like any other but
-// for its body, so a transform.request that reads none runs on it.
+// Route. The upgrade that begins a session and the header section that begins
+// a call are a request like any other but for its body, so a transform.request
+// that reads none runs on both.
 
 // MethodOracle reads the descriptor sets that Upstream.spec.grpc.descriptors
 // pins, which tell whether a method takes and returns one message each.
@@ -153,16 +154,14 @@ func (s *state) streamOf(w *worker, rt *v1alpha1.Route, v served, legs []hub.Leg
 	return nil
 }
 
-// clientNeed names what the client-leg entry it needs that a stream lacks,
+// clientNeed names what the client-leg entry it needs that no stream has,
 // or "": a response to cache, or a body to read whole, as every Policy does
-// that runs in onRequestBody but a transform.request, whose config decides. A
-// gRPC stream, with grpc set, lacks that Phase, so what fits one fits a
-// session too.
-func clientNeed(it *attached, grpc bool) string {
+// that runs in onRequestBody but a transform.request, whose config decides.
+func clientNeed(it *attached) string {
 	switch {
 	case it.entry.Type == v1alpha1.PolicyTypeCache:
 		return "needs a response to cache"
-	case it.entry.Phases.Has(phase.OnRequestBody) && (grpc || it.entry.Type != v1alpha1.PolicyTypeTransformRequest):
+	case it.entry.Phases.Has(phase.OnRequestBody) && it.entry.Type != v1alpha1.PolicyTypeTransformRequest:
 		return "needs onRequestBody"
 	case it.fit.request:
 		return "needs the whole request body"
@@ -342,7 +341,7 @@ func misfit(it *attached, composed *v1alpha1.Composition, str *stream) (code, ms
 		}
 	}
 	if str != nil {
-		if need := clientNeed(it, str.grpc); need != "" {
+		if need := clientNeed(it); need != "" {
 			return CodeProtocol, policyText(&it.entry) + " " + need + ", " + str.why(), str.hint()
 		}
 	}

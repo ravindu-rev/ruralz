@@ -58,11 +58,10 @@
 // does not serve the protocol, and, on a stream, a cache Policy or one that
 // reads a body whole. A stream is a session with a websocket Upstream, or a
 // call of a match.grpc Route unless the descriptors of each grpc Upstream
-// prove every matched method unary (Options.Methods); the latter has no
-// onRequestBody, and the former runs a transform.request on its upgrade that
-// reads no body. In the chain of a
-// composition that calls an ai Upstream, an ai.* Policy other than
-// ai.token-budget, and that one outside mode: aggregate, is RZ-CFG-005
+// prove every matched method unary (Options.Methods). A transform.request
+// that reads no body runs on both. In the chain of a composition that calls
+// an ai Upstream, an ai.* Policy other than ai.token-budget, and that one
+// outside mode: aggregate, is RZ-CFG-005
 // (docs/architecture/06-ai-llm-gateway.md "Several models in one Route").
 //
 // References that did not resolve (a missing Policy, Plugin or Upstream:

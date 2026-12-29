@@ -282,7 +282,7 @@ type state struct {
 	// gatewayCache indexes the cache entries of gateway.items, and
 	// gatewayOne those whose type reads one protocol, which join only the
 	// Routes that serve it. gatewayFit indexes those checkInherited reads:
-	// the ones that read ai requests, and the ones some stream cannot run.
+	// the ones that read ai requests, and the ones no stream can run.
 	gatewayCache, gatewayOne, gatewayFit []int
 	memo                                 phaseMemo
 
@@ -574,8 +574,7 @@ func (s *state) attachGateway() {
 		if it.fit.protocol != "" {
 			s.gatewayOne = append(s.gatewayOne, j)
 		}
-		// What fits a gRPC stream fits a session (clientNeed).
-		if it.fit.protocol == v1alpha1.UpstreamProtocolAI || (s.streams && clientNeed(it, true) != "") {
+		if it.fit.protocol == v1alpha1.UpstreamProtocolAI || (s.streams && clientNeed(it) != "") {
 			s.gatewayFit = append(s.gatewayFit, j)
 		}
 	}

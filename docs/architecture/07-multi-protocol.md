@@ -125,7 +125,7 @@ Each WebSocket session, streamed gRPC call, SSE response and GraphQL subscriptio
 | Milestone | Planned (M3: gRPC and GraphQL) |
 | Use cases | Service and mobile RPC; browsers through gRPC-Web or Connect; REST clients through transcoding |
 | Kind mapping | `Route.spec.match.grpc.service`, optional `method`, or `path` and `methods` for transcoding; `Upstream.spec.protocol: grpc` (`http` for reverse transcoding); descriptors in `Upstream.spec.grpc.descriptors` |
-| Policy applicability | Header-Phase types read metadata as headers; body-Phase types and `cache` only on unary calls ([Policies on calls](#policies-on-calls)); `cors` only for browser clients. On requests that become calls, every type as on HTTP ([HTTP/JSON transcoding](#httpjson-transcoding-and-reflection)) |
+| Policy applicability | Header-Phase types read metadata as headers, and so does a `transform.request` that needs no body; all other body-Phase types and `cache` only on unary calls ([Policies on calls](#policies-on-calls)); `cors` only for browser clients. On requests that become calls, every type as on HTTP ([HTTP/JSON transcoding](#httpjson-transcoding-and-reflection)) |
 | Limits | The message of a unary call is a body, held to `limits.maxRequestBodyBytes` and `maxResponseBodyBytes`; each message of any other call, a native unary call without descriptors included, is a chunk, held to `limits.maxChunkBytes`. The Route `timeout` clamps the time a client gives its call. Native gRPC needs HTTP/2, or HTTP/1.1 for a call with one request message |
 
 ### Libraries and pass-through
@@ -153,7 +153,7 @@ A call is unary or a stream by its protocol, and by what the descriptors say of 
 | Connect unary (`application/proto`, `application/json`, GET) | Unary | Replay rule ([System overview](01-system-overview.md#request-lifecycle)) |
 | Enveloped call to a method that the `grpc.descriptors` of every Upstream of the Route prove unary | Unary | Replay rule |
 | Other enveloped calls on HTTP/1.x | Half-duplex server stream: one request message, then responses; a second request message is an error | Before the request message is forwarded |
-| Other enveloped calls on HTTP/2 or HTTP/3, including all without descriptors | Bidirectional stream: `onChunk` per message; no body Phases or `cache` | Before the first request message is forwarded |
+| Other enveloped calls on HTTP/2 or HTTP/3, including all without descriptors | Bidirectional stream: `onChunk` per message; no body that a Policy could read, and no `cache` | Before the first request message is forwarded |
 
 Over HTTP/1.x a request ends before its response begins, so every enveloped call there is half-duplex, native gRPC over HTTP/1.1 included; connect-go clients refuse a bidirectional stream over HTTP/1.1 before sending. A unary or half-duplex call without a message, or with a second one, gets `UNIMPLEMENTED`, as gRPC has it for a server whose method takes one ([source](https://github.com/grpc/grpc/blob/master/doc/statuscodes.md)). Native gRPC over HTTP/1.0 or HTTP/3 gets the same status.
 
@@ -230,6 +230,8 @@ Which Phases run is in [Filter Chain applicability per protocol](#filter-chain-a
 | The Policy's own answer, any other status | The gRPC status of the table below, or the `grpc-status` that the Policy sets. The client gets no body |
 
 The JSON form is made when something first reads it, with [memory](#memory-of-messages) of its own beside the message. A Route on which nothing reads messages thus forwards those of a Protobuf client unread. On one where something does, a message that is none of its method, or has no JSON form, gets `INVALID_ARGUMENT` with `RZ-RT-029`, and a call to a method that the descriptors do not declare `UNIMPLEMENTED`, whatever its type.
+
+A stream has no body, so in `onRequestBody` it runs only a `transform.request` that needs none, before the Node reads the first message of the client. On every call such a Policy sets and removes metadata as header fields and may set the path, which names the method that the Upstream gets. The Node goes on treating the call as one to the method that its client named. No Upstream gets the query string of a call, so what a Policy sets there is only for the CEL fields that run after it.
 
 A Policy on `onChunk` gets each message of a stream as Protobuf bytes, for a JSON client too. The messages of both directions pass the Policies one at a time, those of the client only while an attempt waits for them, so none passes twice when the first attempt fails. A Policy that ends the stream behind a message of the client lets the Upstream have that message, and the client gets `OK`.
 
@@ -1862,7 +1864,7 @@ Ruralz Gateway mediates rather than proxying broker protocols, keeping every mes
 | Phase | HTTP | gRPC unary | gRPC stream | GraphQL query | GraphQL subscription | WebSocket | SSE | Topic publish | Topic ingress | MQTT embedded broker |
 |---|---|---|---|---|---|---|---|---|---|---|
 | `onRequestHeaders` | Once | Once, on metadata | Once, on metadata | Once | Once, at the upgrade or the request; `ratelimit` and `quota` also per operation on a session | Once, at upgrade | Once | Once | Per message, no `auth` slot | CONNECT: Gateway `auth` slot, proposed; PUBLISH: the rest |
-| `onRequestBody` | If subscribed | If subscribed, with descriptors | Skipped | Normalized operation | SSE: once; WebSocket: per operation | Once, at upgrade, for a `transform.request` that needs no body | If subscribed | Always | If subscribed | If subscribed, per PUBLISH |
+| `onRequestBody` | If subscribed | If subscribed, with descriptors | Once, on metadata, for a `transform.request` that needs no body | Normalized operation | SSE: once; WebSocket: per operation | Once, at upgrade, for a `transform.request` that needs no body | If subscribed | Always | If subscribed | If subscribed, per PUBLISH |
 | `onRoute` | Once | Once | Once | Once | Once | Once | Once | Once | Per message | Per PUBLISH |
 | `onUpstreamRequest` | Per attempt | Per attempt | Per attempt, before the first message | Per attempt or subgraph fetch | Per attempt to subscribe, and per subgraph fetch for an event | Per dial attempt | Per attempt | Per attempt | Per attempt | Per attempt |
 | `onUpstreamResponseHeaders` | Per attempt | Per attempt | Per attempt | Per attempt or subgraph fetch | As `onUpstreamRequest` | Per dial attempt | Per attempt | On acknowledgment | Per attempt | Per attempt |
@@ -1884,7 +1886,7 @@ An RZ-CFG-064 sits at the `PolicyRef` that attaches the Policy, with three excep
 | No response-body gate | Routes to `websocket` Upstreams | A gate would buffer an unbounded stream | RZ-CFG-064 |
 | No `onUpstreamResponseBody` Policy or Plugin, and no `transform.request` that needs the body | `policies` of `websocket` Upstreams | As on the Route. A signed `auth.upstream-sigv4` signs the upgrade, whose body is empty | RZ-CFG-064 |
 | No `onChunk` Policy or Plugin | `policies` of `websocket` Upstreams with `mode: multiplex` | They run once for a [shared connection](#shared-connections), and a message belongs to one client. On the Route or the Gateway the Policy sees every message | RZ-CFG-064 |
-| Body-Phase Policies and Plugins and `cache`, and on the Upstream a `transform.request` that needs the body and a signed `auth.upstream-sigv4`, need descriptors proving every matched method unary | `match.grpc` Routes to `grpc` Upstreams | Otherwise every enveloped call is a stream | RZ-CFG-064 |
+| Body-Phase Policies and Plugins, `cache` and a `transform.request` that needs the body, and on the Upstream a signed `auth.upstream-sigv4` too, need descriptors proving every matched method unary | `match.grpc` Routes to `grpc` Upstreams | Otherwise every enveloped call is a stream. A `transform.request` that sets the path, the query or header fields runs on its metadata | RZ-CFG-064 |
 | No response-body gate | Routes to `kafka`, `nats` and `mqtt` Upstreams | A broker answers with an acknowledgment, which has no body | RZ-CFG-064 |
 | No effective `auth`-slot, `quota`, `cors` or `cache` Policy, an `overridable: false` one included | Topic-ingress `match.topic` Routes | No per-message credential or Consumer (OQ-multi-protocol-18) | RZ-CFG-064 |
 | No Policy or Plugin with response Phases alone | Topic-ingress `match.topic` Routes | No client gets a response | RZ-CFG-064 |

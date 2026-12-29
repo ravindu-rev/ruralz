@@ -18,8 +18,10 @@
 //     That is a Connect call in its unary form, and an enveloped call to a method
 //     that the descriptors of every Upstream of the Route prove unary.
 //   - The messages of any other call stream. Each is a chunk of a stream
-//     (internal/gateway/stream), in either direction. Over HTTP/1.x, where a
-//     request ends before its response begins, such a call has one message.
+//     (internal/gateway/stream), in either direction. The request Phases are over
+//     before the first of them is read, onRequestBody among them, which runs a
+//     transform.request that reads no body. Over HTTP/1.x, where a request ends
+//     before its response begins, such a call has one message.
 //
 // Whatever the Node refuses about a call by itself waits until onRequestHeaders is
 // over, so the auth Policies decide before a byte of a message is read or
