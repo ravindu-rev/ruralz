@@ -255,13 +255,17 @@ type matcher struct {
 	// undecided is the graphql criterion that ended the match, since the
 	// request was not read for what it compares; nil for any other end.
 	undecided *operation
+	// calls is set once a call in JSON went past a Route with match.graphql: the next
+	// Route that matches it gets it only with match.grpc.
+	calls bool
 }
 
 // try checks rt's criteria beyond host and path, in the order of
 // docs/architecture/03-data-plane.md Figure 2. It reports whether matching
-// is over: rt won, its match.when failed, or the request is to be read for the
-// operation that its match.graphql compares, which comes last: no request is
-// read for a Route that its header section alone keeps from it.
+// is over: rt won, its match.when failed, rt matches a call in JSON that it may
+// not have, or the request is to be read for the operation that its match.graphql
+// compares, which comes last: no request is read for a Route that its header
+// section alone keeps from it.
 func (m *matcher) try(rt *route) bool {
 	q := m.q
 	if !routematch.MethodMatch(rt.methods, q.Method) && (m.preflight == "" || !slices.Contains(rt.methods, m.preflight)) {
@@ -298,8 +302,14 @@ func (m *matcher) try(rt *route) bool {
 			return true
 		}
 		if !ok {
+			m.calls = q.Operation.Call
 			return false
 		}
+	}
+	if m.calls && rt.grpc == "" {
+		// A Route in front of those for calls may be there to refuse, so none
+		// behind it gets the call.
+		return true
 	}
 	m.route, m.won = rt.index, params
 	return true

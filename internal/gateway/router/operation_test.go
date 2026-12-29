@@ -23,6 +23,10 @@ var (
 	nothing = graphql.Needs{}
 )
 
+// jsonCall stands for the operation of a gRPC, gRPC-Web or Connect call in JSON, which
+// carries none.
+var jsonCall = &graphql.Selector{Name: "a call in JSON"}
+
 // byOperation returns criteria for operations of a type and a name, either of
 // them empty for any.
 func byOperation(typ v1alpha1.GraphQLOperationType, name string) *v1alpha1.GraphQLMatch {
@@ -34,12 +38,12 @@ func op(typ syntax.OperationType, name string) *graphql.Selector {
 	return &graphql.Selector{Type: typ, Name: name}
 }
 
-// reveal tells o what a request that carries op, nil for none, was found to say
-// of needs, and nothing of the other members.
+// reveal tells o what a request that carries op, nil or jsonCall for none, was found to
+// say of needs, and nothing of the other members.
 func reveal(o *snapshot.Operation, op *graphql.Selector, needs graphql.Needs) {
 	o.Read = true
-	if op == nil {
-		o.None = true
+	if op == nil || op == jsonCall {
+		o.None, o.Call = true, op == jsonCall
 		return
 	}
 	if needs.Type {
@@ -181,6 +185,78 @@ func TestGraphQLCriteriaComeLast(t *testing.T) {
 	res, _ := choose(t, f.r, matchRequest(http.MethodPost, "shop.example", "/shops/acme/graphql", nil), op(syntax.Query, ""))
 	if want := []expr.Param{p("shop", "acme")}; !slices.Equal(res.Params, want) {
 		t.Errorf("captures of a Route chosen by its operation = %v, want %v", res.Params, want)
+	}
+}
+
+// TestCallInJSON checks which Route gets a gRPC, gRPC-Web or Connect call in JSON that
+// meets one with match.graphql: the next one that matches it, whatever its path or host
+// is, if that has match.grpc, and none if it does not, whatever stands behind it. Any
+// other request without an operation gets the next Route that matches, and so does a call
+// that has not come to a Route with match.graphql.
+func TestCallInJSON(t *testing.T) {
+	const get = "/shop.v1.Cart/Get"
+	operations := spec{"operations", v1alpha1.RouteMatch{Path: exactPath(get), GraphQL: &v1alpha1.GraphQLMatch{}}}
+	cart := spec{"cart", v1alpha1.RouteMatch{GRPC: &v1alpha1.GRPCMatch{Service: "shop.v1.Cart"}}}
+	plain := spec{"plain", v1alpha1.RouteMatch{Path: prefixPath("/")}}
+	for _, tc := range []struct {
+		name  string
+		specs []spec
+		// call and other are what a call in JSON gets, and another request.
+		call, other string
+	}{
+		{"a Route for calls", []spec{operations, cart}, "cart", "cart"},
+		{"a Route for calls before a plain one", []spec{
+			operations, {"cart", v1alpha1.RouteMatch{Path: prefixPath("/shop.v1.Cart/"), GRPC: cart.m.GRPC}}, plain,
+		}, "cart", "cart"},
+		{"a plain Route before that", []spec{operations, plain, cart}, "", "plain"},
+		{"a plain Route alone", []spec{operations, plain}, "", "plain"},
+		{"a plain Route of another method", []spec{
+			operations, {"pages", v1alpha1.RouteMatch{Path: prefixPath("/"), Methods: []string{http.MethodGet}}}, cart,
+		}, "cart", "cart"},
+		{"a plain Route of another header", []spec{
+			operations, {"gold", v1alpha1.RouteMatch{Path: prefixPath("/"), Headers: []v1alpha1.HeaderMatch{{Name: "X-Tier", Exact: "gold"}}}}, cart,
+		}, "cart", "cart"},
+		{"a plain Route whose match.when is false", []spec{
+			operations, {"pages", v1alpha1.RouteMatch{Path: prefixPath("/"), When: `request.method == "GET"`}}, cart,
+		}, "cart", "cart"},
+		{"more operations before that", []spec{
+			operations, {"more", v1alpha1.RouteMatch{Path: prefixPath("/"), GraphQL: byOperation("query", "")}}, cart,
+		}, "cart", "cart"},
+		{"a Route for calls of another service", []spec{
+			operations, plain, {"other", v1alpha1.RouteMatch{Path: prefixPath("/shop.v1.Cart"), GRPC: &v1alpha1.GRPCMatch{Service: "shop.v1.Other"}}},
+		}, "", "plain"},
+		{"a plain Route of any host", []spec{
+			{"operations", v1alpha1.RouteMatch{Hosts: []string{"shop.example"}, GraphQL: byOperation("query", "")}}, plain, cart,
+		}, "", "plain"},
+		{"a Route for operations and calls", []spec{
+			{"both", v1alpha1.RouteMatch{Path: exactPath(get), GRPC: cart.m.GRPC, GraphQL: &v1alpha1.GraphQLMatch{}}}, plain,
+		}, "", "plain"},
+		{"a match.when that fails", []spec{
+			operations, {"failing", v1alpha1.RouteMatch{Path: prefixPath("/shop.v1.Cart"), When: `request.headers["x-tier"] == "gold"`}}, cart,
+		}, codeWhen, codeWhen},
+		{"a match.when that fails on a Route for calls", []spec{
+			operations, {"failing", v1alpha1.RouteMatch{Path: prefixPath("/shop.v1.Cart/"), GRPC: cart.m.GRPC, When: `request.headers["x-tier"] == "gold"`}}, plain,
+		}, codeWhen, codeWhen},
+		{"a plain Route in front", []spec{
+			{"front", v1alpha1.RouteMatch{Path: exactPath(get)}}, {"operations", v1alpha1.RouteMatch{Path: prefixPath("/"), GraphQL: &v1alpha1.GraphQLMatch{}}}, cart,
+		}, "front", "front"},
+		{"match.graphql behind a match.when that is false", []spec{
+			{"operations", v1alpha1.RouteMatch{Path: exactPath(get), When: `request.method == "GET"`, GraphQL: &v1alpha1.GraphQLMatch{}}}, plain, cart,
+		}, "plain", "plain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, nil, tc.specs...)
+			for op, want := range map[*graphql.Selector]string{jsonCall: tc.call, nil: tc.other} {
+				res, asked := choose(t, f.r, matchRequest(http.MethodPost, "shop.example", get, nil), op)
+				got := errCode(res.Err)
+				if res.Route >= 0 {
+					got = f.names[res.Route]
+				}
+				if got != want || len(asked) > 1 {
+					t.Errorf("a call in JSON (%t) gets %q after asking %v, want %q after one time at most", op == jsonCall, got, asked, want)
+				}
+			}
+		})
 	}
 }
 

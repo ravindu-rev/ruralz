@@ -14,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/protocol"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
@@ -56,14 +57,18 @@ func (st *state) match(ctx context.Context, router snapshot.Router) (res snapsho
 // readOperation adds to op the members needs of the operation that the request
 // carries (docs/architecture/07-multi-protocol.md "Route selection by
 // operation"), or returns the answer to a request that has none that runs, or
-// whose operation does not show in time or in the beginning of its body. An
-// upgrade, whose session has operations of its own, a request in neither form of a
-// GraphQL request, and a GET that names no part of one and has no body carry none, and
-// no match.graphql matches them.
+// whose operation does not show in time or in the beginning of its body. No
+// match.graphql matches a request that carries none: an upgrade, whose session has
+// operations of its own, a request in neither form of a GraphQL request, a GET that
+// names no part of one and has no body, and a call in JSON, which is not read.
 func (st *state) readOperation(ctx context.Context, op *snapshot.Operation, needs gql.Needs) *filter.Response {
-	if !op.Read && !carriesOperation(st.r) {
-		op.Read, op.None = true, true
-		return nil
+	if !op.Read {
+		carries := carriesOperation(st.r)
+		op.Call = carries && callInJSON(st.r)
+		if op.None = op.Call || !carries; op.None {
+			op.Read = true
+			return nil
+		}
 	}
 	needs = gql.Needs{Type: needs.Type || op.Known.Type, Name: needs.Name || op.Known.Name}
 	seen, refused, err := st.selector(ctx, needs)
@@ -93,6 +98,14 @@ func carriesOperation(r *http.Request) bool {
 	default:
 		return r.Method == http.MethodPost && jsonval.ClaimsJSON(r.Header[headerContentType])
 	}
+}
+
+// callInJSON reports whether r is a gRPC, gRPC-Web or Connect call whose messages are
+// JSON. A unary Connect call has to say so in Connect-Protocol-Version: without it, it
+// is JSON like any other. What a GET is shows in its query string.
+func callInJSON(r *http.Request) bool {
+	c, ok := protocol.Sure(r)
+	return ok && !c.Get && c.Codec == protocol.JSON
 }
 
 // selector returns the operation of the request as far as needs asks. An error is

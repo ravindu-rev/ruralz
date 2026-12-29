@@ -252,6 +252,10 @@ type Operation struct {
 	// Read is set once the request was read for its operation, and None too
 	// when it can carry none, which no match.graphql matches.
 	Read, None bool
+	// Call is set beside None for a gRPC, gRPC-Web or Connect call in JSON. Behind a
+	// Route with match.graphql the next Route that matches it gets it only with
+	// match.grpc, since the header section of any request can say that it is one.
+	Call bool
 	// Known says which members of Selector are known, the others being empty.
 	Known graphql.Needs
 	graphql.Selector

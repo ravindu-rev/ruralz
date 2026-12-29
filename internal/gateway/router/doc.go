@@ -45,7 +45,9 @@
 // the result is Undecided and names the members that the Route compares. The
 // caller reads the request for them and matches again. A request that never
 // comes to such a Route is never read, and one is read no further than for the
-// Routes it comes to.
+// Routes it comes to. A gRPC, gRPC-Web or Connect call in JSON (Operation.Call)
+// goes past such a Route to one with match.grpc and to no other: where the next
+// Route that matches the call has none, matching ends with no Route.
 //
 // Match allocates nothing when params has room for MaxParams captures,
 // except to decode a percent-encoded capture, to join a repeated header

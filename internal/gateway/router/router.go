@@ -101,8 +101,8 @@ func (r *Router) MaxParams() int { return r.maxParams }
 
 // Match implements snapshot.Router: q.Path is the normalized path and
 // params is the caller's storage for the winner's captures. The result is
-// the winner, Route -1 when none is left (RZ-RT-001), Route -1 with an
-// RZ-RT-006 error when a match.when failed, or Route -1 and Undecided when a
+// the winner, Route -1 when no Route gets the request (RZ-RT-001), Route -1 with
+// an RZ-RT-006 error when a match.when failed, or Route -1 and Undecided when a
 // match.graphql compares what q.Operation does not say. On return q.Vars holds
 // the winner's captures, or none.
 func (r *Router) Match(q *snapshot.MatchRequest, params []expr.Param) snapshot.MatchResult {

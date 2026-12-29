@@ -30,8 +30,9 @@ import (
 // routematch.Compare, and the first whose other criteria hold wins; a
 // match.when error stops. A Route with match.graphql has the operation of the
 // request read, as far as it compares it, and only when everything else about
-// the Route matches. It shares only the routematch primitives with the Router,
-// not its trie or its lists.
+// the Route matches. Once a call in JSON came to such a Route, the first that matches
+// it gets it only with match.grpc. It shares only the routematch primitives with the
+// Router, not its trie or its lists.
 
 // refRoute is a Route as the reference matcher sees it.
 type refRoute struct {
@@ -52,7 +53,8 @@ type refResult struct {
 	known graphql.Needs
 }
 
-// referenceMatch answers one request, which carries op, nil for no operation.
+// referenceMatch answers one request, which carries op, nil or jsonCall for no
+// operation.
 func referenceMatch(hostnames []string, routes []refRoute, method, rawHost, path string, h http.Header, op *graphql.Selector) refResult {
 	none := refResult{route: -1}
 	host := routematch.NormalizeHost(rawHost)
@@ -105,6 +107,7 @@ func referenceMatch(hostnames []string, routes []refRoute, method, rawHost, path
 			return false
 		}
 	}
+	calls := false
 	for _, c := range cands {
 		if !methodOK(c.rt.c.Methods) {
 			continue
@@ -124,7 +127,11 @@ func referenceMatch(hostnames []string, routes []refRoute, method, rawHost, path
 			}
 		}
 		if g := c.rt.c.GraphQL; g != nil && !refGraphQL(g, op, &none) {
+			calls = calls || op == jsonCall
 			continue
+		}
+		if calls && c.rt.c.GRPC == nil {
+			return none
 		}
 		return refResult{route: c.rt.index, params: c.params, read: none.read, known: none.known}
 	}
@@ -135,6 +142,9 @@ func referenceMatch(hostnames []string, routes []refRoute, method, rawHost, path
 // takes to know that: nothing more once a member that is known already differs,
 // else every member that the criterion sets.
 func refGraphQL(g *routematch.GraphQLCriteria, op *graphql.Selector, got *refResult) bool {
+	if op == jsonCall {
+		op = nil
+	}
 	sameType := g.OperationType == "" || op != nil && string(op.Type) == string(g.OperationType)
 	sameName := g.OperationName == "" || op != nil && op.Name == g.OperationName
 	if op != nil && (got.known.Type && !sameType || got.known.Name && !sameName) {
@@ -349,9 +359,9 @@ func genMatch(g *gen) v1alpha1.RouteMatch {
 	return m
 }
 
-// genOperation returns the operation of a generated request, nil for none.
+// genOperation returns the operation of a generated request, nil or jsonCall for none.
 func genOperation(g *gen) *graphql.Selector {
-	switch g.n(6) {
+	switch g.n(7) {
 	case 1:
 		return &graphql.Selector{Type: syntax.Query}
 	case 2:
@@ -362,6 +372,8 @@ func genOperation(g *gen) *graphql.Selector {
 		return &graphql.Selector{Type: syntax.Mutation, Name: "Other"}
 	case 5:
 		return &graphql.Selector{Type: syntax.Subscription}
+	case 6:
+		return jsonCall
 	default:
 		return nil
 	}

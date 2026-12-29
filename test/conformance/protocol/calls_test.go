@@ -83,11 +83,14 @@ const (
 	// sCached keeps the answers of mGet, and sBrief gives a call briefCall.
 	sCached = "Cached"
 	sBrief  = "Brief"
+	// sBeside has a Route for operations on its paths, one behind that for a GET of the
+	// path of mPut and for any request on that of mGet, and one for its calls.
+	sBeside = "Beside"
 )
 
 // callServices returns the services whose descriptors the Node has.
 func callServices() []string {
-	return []string{sPlain, sSecure, sGuarded, sDenied, sRated, sStamped, sEdited, sTwins, sDead, sBroken, sCached, sBrief}
+	return []string{sPlain, sSecure, sGuarded, sDenied, sRated, sStamped, sEdited, sTwins, sDead, sBroken, sCached, sBrief, sBeside}
 }
 
 // callOptions vary the calls Bundle.
@@ -273,6 +276,16 @@ func (g *callNode) bundle(o callOptions) []byte {
 	route(sBroken, "", "broken", callTimeout)
 	route(sCached, mGet, "plain", callTimeout, "keep")
 	route(sBrief, "", "plain", briefCall)
+	route(sBeside, "", "plain", callTimeout)
+	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: pages}\nspec:\n  protocol: http\n  endpoints: [{address: %q}]\n", g.dead)
+	for _, r := range [][3]string{
+		{"put-operations", mPut, ", graphql: {}"},
+		{"put-pages", mPut, ", methods: [GET]"},
+		{"get-operations", mGet, ", graphql: {}"},
+		{"get-pages", mGet, ""},
+	} {
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: %s}\nspec:\n  match: {path: {exact: /%s.%s/%s}%s}\n  upstreams: [{name: pages}]\n", r[0], shopPackage, sBeside, r[1], r[2])
+	}
 	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: reflection}\nspec:\n  match: {grpc: {service: %s}}\n  upstreams: [{name: opaque}]\n", grpc_reflection_v1.ServerReflection_ServiceDesc.ServiceName)
 	return []byte(b.String())
 }
@@ -324,6 +337,7 @@ func TestCalls(t *testing.T) {
 		{callsDoc, "the text form of gRPC-Web", caseTextForm},
 		{callsDoc, "compression", caseCallCompression},
 		{callsDoc, "JSON calls", caseJSONCalls},
+		{graphQLSelect, "JSON calls on the paths of operations", caseCallsBesideOperations},
 		{callsDoc, "Connect GET and the Response Cache", caseConnectGet},
 		{callsDoc, "Policies on messages", caseEditedMessages},
 		{callsDoc, "messages over a limit", caseCallLimits},
@@ -708,6 +722,37 @@ func caseJSONCalls(t *testing.T, g *callNode) {
 			c.service, c.header, c.msgs = sPlain, asCase(g.shop.newCase()), []string{`{"color":"blue"}`}
 			c.wantRefused(t, g.invoke(t, p, c), codes.InvalidArgument, "RZ-RT-029", "")
 		}
+	})
+}
+
+// caseCallsBesideOperations checks calls in JSON on paths that a Route with match.graphql
+// has: they go past it, and past one that does not match them, to the Route with
+// match.grpc. Where the Route between matches them, no Route takes them: neither that one
+// nor the one behind it. JSON that does not say that it is a call is a GraphQL request
+// there.
+func caseCallsBesideOperations(t *testing.T, g *callNode) {
+	const pen = `{"name":"pen","count":2}`
+	eachCall(t, protos(), func(t *testing.T, p proto, by speaker) {
+		for _, gzip := range []bool{false, true} {
+			id := g.shop.newCase()
+			c := rpc{by: by, service: sBeside, method: mPut, header: asCase(id), msgs: []string{pen}, json: true, gzip: gzip}
+			c.wantReplies(t, g.invoke(t, p, c), []string{`{"name":"pen","count":"2","tags":["` + mPut + `"]}`})
+			if got, _ := g.shop.only(t, id).got(); !slices.Equal(got, []string{item("pen", 2)}) {
+				t.Errorf("%v: the Upstream got %q, want the message in protobuf", c, got)
+			}
+			id = g.shop.newCase()
+			c.method, c.header = mGet, asCase(id)
+			c.wantRefused(t, g.invoke(t, p, c), codes.Unimplemented, "RZ-RT-001", "")
+			if n := len(g.shop.calls(id)); n != 0 {
+				t.Errorf("%v: %d calls reached the Upstream, want none", c, n)
+			}
+		}
+	})
+	eachProto(t, protos(), func(t *testing.T, p proto) {
+		r := g.do(t, p, request{
+			Method: http.MethodPost, Target: "/" + shopPackage + "." + sBeside + "/" + mPut, Header: [][2]string{{"Content-Type", jsonType}}, Body: []byte(pen),
+		})
+		wantOperationError(t, r, http.StatusBadRequest, "RZ-RT-033", jsonType)
 	})
 }
 
