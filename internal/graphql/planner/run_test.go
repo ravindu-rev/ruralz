@@ -124,7 +124,7 @@ func eachItsOwn(t *testing.T, document string) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				g := &gate{}
-				graph, cache, r := mustGraph(t, mustRead(t, compose(accounts, "a", "b"))), NewCache(CacheBytes, 1), newResolver(t)
+				graph, cache, r := mustGraph(t, mustRead(t, compose(accounts, "a", "b"))), NewCache(CacheBytes, 1, nil), newResolver(t)
 				planners := map[string]*Planner{}
 				var clients [2]client
 				for i := range clients {

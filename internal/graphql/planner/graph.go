@@ -98,10 +98,10 @@ func (e *engine) outcome(ctx context.Context, prepared *supergraph.Prepared) (*o
 	return &outcome{plan: made}, nil
 }
 
-// planned returns the plan for prepared, which is what the operation o of a
-// request comes to: that of the cache if there is one. Its error
+// planned returns the outcome with the plan for prepared, which is what the operation o
+// of a request comes to: that of the cache if there is one. Its error
 // is a *graphql.Error for an operation without a plan, or that of ctx.
-func (e *engine) planned(ctx context.Context, o *graphql.Operation, prepared *supergraph.Prepared, cache *Cache) (*Plan, error) {
+func (e *engine) planned(ctx context.Context, o *graphql.Operation, prepared *supergraph.Prepared, cache *Cache) (*outcome, error) {
 	work := func() (*outcome, error) { return e.outcome(ctx, prepared) }
 	var out *outcome
 	var err error
@@ -116,5 +116,5 @@ func (e *engine) planned(ctx context.Context, o *graphql.Operation, prepared *su
 	if out.refused != nil {
 		return nil, out.refused.of(o)
 	}
-	return out.plan, nil
+	return out, nil
 }

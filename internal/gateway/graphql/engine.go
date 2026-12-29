@@ -33,7 +33,7 @@ type EngineConfig struct {
 	// clock.Real().
 	Clock clock.Clock
 	// Budget is limits.maxBufferedBytes, which holds the results and what they are
-	// made of.
+	// made of, and each plan that operations run, once for all of them.
 	Budget *body.Budget
 	// Units is the in-flight unit ceiling, of which each request to a subgraph
 	// takes one; nil takes none.
@@ -66,9 +66,11 @@ type Engine struct {
 // a slow subgraph holds back no operation but those that ask it
 // (docs/architecture/07-multi-protocol.md "Results").
 func NewEngine(ctx context.Context, c EngineConfig) *Engine {
+	plans := &body.Account{}
+	plans.Bind(c.Budget, body.Gate, 0)
 	e := &Engine{
 		clk: c.Clock, budget: c.Budget, units: c.Units, log: c.Logger, statuses: errcode.Statuses(),
-		plans:  planner.NewCache(planner.CacheBytes, planner.Workers()),
+		plans:  planner.NewCache(planner.CacheBytes, planner.Workers(), plans),
 		places: sync.OnceValue(func() *planner.Resolver { return planner.NewResolver(ctx, admission.DefaultUnits) }),
 	}
 	if e.clk == nil {

@@ -6,6 +6,7 @@ package planner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
 	"strings"
 	"sync"
@@ -38,7 +39,7 @@ func ask(ctx context.Context, c *Cache, k key, plan func() (*outcome, error)) <-
 // and for those that ask later.
 func TestCacheMakesOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := NewCache(1<<20, 4)
+		c := NewCache(1<<20, 4, nil)
 		k := key{graph: &engine{}, operation: [32]byte{1}}
 		c.open(k.graph)
 		var made atomic.Int32
@@ -76,7 +77,7 @@ func TestCacheMakesOnce(t *testing.T) {
 // before the plan is there. One of them plans the operation then.
 func TestCacheAfterTheFirst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := NewCache(1<<20, 1)
+		c := NewCache(1<<20, 1, nil)
 		k := key{graph: &engine{}, operation: [32]byte{1}}
 		c.open(k.graph)
 		first, end := context.WithCancel(t.Context())
@@ -120,7 +121,7 @@ func TestCacheAfterTheFirst(t *testing.T) {
 // TestCacheAfterAPanic lets others plan an operation whose first request ended
 // with a panic, and gives its slot back.
 func TestCacheAfterAPanic(t *testing.T) {
-	c := NewCache(1<<20, 1)
+	c := NewCache(1<<20, 1, nil)
 	k := key{graph: &engine{}}
 	c.open(k.graph)
 	func() {
@@ -141,7 +142,7 @@ func TestCacheAfterAPanic(t *testing.T) {
 // however many wait.
 func TestCacheSlots(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := NewCache(1<<20, 2)
+		c := NewCache(1<<20, 2, nil)
 		of := &engine{}
 		c.open(of)
 		var now, most atomic.Int32
@@ -189,7 +190,7 @@ func TestWorkers(t *testing.T) {
 			t.Errorf("Workers() = %d with %d CPUs, want %d", got, cpus, want)
 		}
 	}
-	if n := cap(NewCache(0, 0).slots); n != 1 {
+	if n := cap(NewCache(0, 0, nil).slots); n != 1 {
 		t.Errorf("a cache without workers has %d slots, want one", n)
 	}
 }
@@ -199,7 +200,7 @@ func TestWorkers(t *testing.T) {
 // request makes after that. A supergraph with the same text that was opened
 // anew has plans of its own.
 func TestCacheOfPlanners(t *testing.T) {
-	c := NewCache(1<<20, 1)
+	c := NewCache(1<<20, 1, nil)
 	g, other := mustGraph(t, mustRead(t, fixture(t, "v2-two"))), mustGraph(t, mustRead(t, fixture(t, "v2-two")))
 	nobody := func(*supergraph.Subgraph) Leg { return Leg{} }
 	first, second, third := New(g, nobody, c), New(g, nobody, c), New(other, nobody, c)
@@ -240,7 +241,7 @@ func TestCacheOfPlanners(t *testing.T) {
 // TestCachedRefusal keeps a refusal as it does a plan. Each document has the
 // place of its own operation in the error.
 func TestCachedRefusal(t *testing.T) {
-	c := NewCache(1<<20, 1)
+	c := NewCache(1<<20, 1, nil)
 	s := mustRead(t, compose(`
 type Query @join__type(graph: A) @join__type(graph: B) { rows: [[T]] @join__field(graph: A) }
 type T @join__type(graph: A, key: "id") @join__type(graph: B, key: "id") { id: ID! b: String @join__field(graph: B) }`, "a", "b"))
@@ -266,7 +267,7 @@ type T @join__type(graph: A, key: "id") @join__type(graph: B, key: "id") { id: I
 // TestCacheOfManyRequests plans operations of several requests at a time with
 // one Planner, whose plans they share.
 func TestCacheOfManyRequests(t *testing.T) {
-	c := NewCache(CacheBytes, 4)
+	c := NewCache(CacheBytes, 4, nil)
 	s := mustRead(t, fixture(t, "v2-three"))
 	w := newWorld(t, s)
 	p := mustPlanner(t, s, nil, c)
@@ -311,5 +312,170 @@ func TestCacheOfManyRequests(t *testing.T) {
 				t.Errorf("%s has the plan\n%swant\n%s", document, a, b)
 			}
 		}
+	}
+}
+
+// begins has a request run the document by p, and returns its budget over a Memory of its
+// own, with how many bytes the plan takes.
+func begins(t *testing.T, p *Planner, document string) (b *graphql.Budget, plan int64) {
+	t.Helper()
+	own := &bank{most: 1 << 30}
+	b = graphql.NewBudget(1<<30, own)
+	call, err := p.Plan(t.Context(), mustOperation(t, document), nil, wide(), b)
+	if err != nil {
+		t.Fatal(explained(err))
+	}
+	plan = planBytes + call.size
+	if own.held == 0 || own.held > plan/4 {
+		t.Errorf("the request has %d bytes of its own, and its plan %d: want some, and not the plan", own.held, plan)
+	}
+	return b, plan
+}
+
+// largely returns a document whose result has the field so often that its plan takes far
+// more than all else.
+func largely(field string) string {
+	return "{ topProducts { " + strings.ReplaceAll(listed(500, func(i int) string { return fmt.Sprintf("a%d: %s", i, field) }), ",", " ") + " } }"
+}
+
+// TestPlansAreHeldOnce runs plans in many requests at a time: the Memory of the Cache has
+// each once, from the first of its requests until the last, and none that no request runs.
+func TestPlansAreHeldOnce(t *testing.T) {
+	m := &bank{most: 1 << 30}
+	c := NewCache(CacheBytes, 1, m)
+	p := mustPlanner(t, mustRead(t, fixture(t, "v2-two")), nil, c)
+	holds := func(when string, want int64) {
+		t.Helper()
+		if m.held != want {
+			t.Errorf("%d bytes are held %s, want %d", m.held, when, want)
+		}
+	}
+	names, prices := largely("name"), largely("price")
+	for range 2 {
+		var running []*graphql.Budget
+		var one int64
+		for range 10 {
+			var b *graphql.Budget
+			b, one = begins(t, p, names)
+			running = append(running, b)
+			holds("while requests run the plan", one)
+		}
+		other, two := begins(t, p, prices)
+		holds("for two plans", one+two)
+		for _, b := range running[1:] {
+			b.Free()
+		}
+		holds("for one request of each", one+two)
+		running[0].Free()
+		holds("after the last request of one", two)
+		other.Free()
+		holds("after all requests", 0)
+	}
+	if n := c.Len(); n != 2 {
+		t.Errorf("the cache has %d plans, want 2", n)
+	}
+}
+
+// TestForgottenPlansAreHeld has a Cache let go of plans that requests run: they stay held
+// until the end of these, beside those that the next requests make.
+func TestForgottenPlansAreHeld(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		most int64
+		// ends closes the Planner once the first request has its plan.
+		ends bool
+	}{
+		{"as no Route has the supergraph any more", CacheBytes, true},
+		{"for want of room", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &bank{most: 1 << 30}
+			c := NewCache(tc.most, 1, m)
+			p := mustPlanner(t, mustRead(t, fixture(t, "v2-two")), nil, c)
+			first, plan := begins(t, p, largely("name"))
+			if tc.ends {
+				p.Close()
+			}
+			if c.Len() != 0 || m.held != plan {
+				t.Errorf("the cache has %d plans, and %d bytes are held, want none and %d", c.Len(), m.held, plan)
+			}
+			second, _ := begins(t, p, largely("name"))
+			if m.held != 2*plan {
+				t.Errorf("%d bytes are held for two plans, want %d", m.held, 2*plan)
+			}
+			if first.Free(); m.held != plan {
+				t.Errorf("%d bytes are held after the first request, want %d", m.held, plan)
+			}
+			if second.Free(); m.held != 0 {
+				t.Errorf("%d bytes are held after both", m.held)
+			}
+		})
+	}
+}
+
+// TestPlanWithoutRoom has room for one plan alone. A request that needs another one fails
+// with the error of the Memory and holds nothing, and any number run the one that is held.
+func TestPlanWithoutRoom(t *testing.T) {
+	m := &bank{}
+	c := NewCache(CacheBytes, 1, m)
+	p := mustPlanner(t, mustRead(t, fixture(t, "v2-two")), nil, c)
+	fails := func(document string, held int64) {
+		t.Helper()
+		own := &bank{most: 1 << 30}
+		b := graphql.NewBudget(1<<30, own)
+		if call, err := p.Plan(t.Context(), mustOperation(t, document), nil, wide(), b); !errors.Is(err, errNoMemory) || call != nil {
+			t.Errorf("Plan without room = %v, %v, want %v", call, explained(err), errNoMemory)
+		}
+		if b.Free(); own.held != 0 || m.held != held {
+			t.Errorf("%d bytes of the request and %d of plans are held after it, want none and %d", own.held, m.held, held)
+		}
+	}
+	names := largely("name")
+	fails(names, 0)
+	if c.Len() != 1 {
+		t.Errorf("the cache has %d plans, want the one that there was no room for", c.Len())
+	}
+	m.most = c.Bytes()
+	first, plan := begins(t, p, names)
+	fails(largely("price"), plan)
+	second, _ := begins(t, p, names)
+	first.Free()
+	fails(largely("price"), plan)
+	if second.Free(); m.held != 0 {
+		t.Errorf("%d bytes are held after all requests", m.held)
+	}
+}
+
+// TestPlansOfRequestsAtOnce has many requests begin and end at the same time, over a few
+// plans: never more than these are held, and nothing in the end.
+func TestPlansOfRequestsAtOnce(t *testing.T) {
+	m := &highest{}
+	p := mustPlanner(t, mustRead(t, fixture(t, "v2-two")), nil, NewCache(CacheBytes, 4, m))
+	documents := []string{largely("name"), largely("price"), `{ topProducts { name } }`}
+	var all int64
+	for _, document := range documents {
+		b := memory()
+		call, err := p.Plan(t.Context(), mustOperation(t, document), nil, wide(), b)
+		if err != nil {
+			t.Fatal(explained(err))
+		}
+		all += planBytes + call.size
+		b.Free()
+	}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			for j := range 30 {
+				b := memory()
+				if _, err := p.Plan(t.Context(), mustOperation(t, documents[(i+j)%len(documents)]), nil, wide(), b); err != nil {
+					t.Errorf("Plan = %v", explained(err))
+				}
+				b.Free()
+			}
+		})
+	}
+	wg.Wait()
+	if m.held != 0 || m.most > all {
+		t.Errorf("%d bytes were held at most, and %d are after all requests, want no more than %d and none", m.most, m.held, all)
 	}
 }

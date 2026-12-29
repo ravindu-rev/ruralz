@@ -6,6 +6,7 @@
 package protocol
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"path"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockgraph"
 )
 
@@ -109,4 +111,71 @@ func TestCrowdOfFederatedOperations(t *testing.T) {
 			}
 		},
 	}.come(t)
+}
+
+// crowdAliases is how many fields the operation of clients with one plan has. The plan
+// takes some 500 bytes for each (docs/architecture/07-multi-protocol.md "Planning"), so a
+// Node that a crowd comes to has room for no more than two dozen of such operations if each
+// has a plan of its own.
+const crowdAliases = 900
+
+// TestCrowdOfOnePlan checks clients that run the same large operation together. The Node
+// holds its plan once, so there is room for all of them, and nothing stays taken after the
+// last one.
+func TestCrowdOfOnePlan(t *testing.T) {
+	t.Parallel()
+	n := newLibrary(t)
+	t.Logf("rule: %s", graphPlanning)
+	n.start(t, newTopology(t, n.pins), func() []byte {
+		var b graphQLBundle
+		b.crowdGateway()
+		b.policy("generous", "validation.graphql", fmt.Sprintf("{maxAliases: %d, maxComplexity: 100000}", crowdAliases))
+		for name := range n.origin.library {
+			b.upstream(name+"-"+upH1.String(), "graphql", n.origin.addr(upH1), patientUpstream)
+		}
+		b.route("library", "path: {exact: /library}", n.onGraph(graphFile(version2), upH1, patientRoute()), "generous")
+		return []byte(b.text.String())
+	})
+	var fields, values []string
+	for i := range crowdAliases {
+		name := "a" + strconv.Itoa(i)
+		fields, values = append(fields, name+": id"), append(values, `"`+name+`":"l1"`)
+	}
+	type answer struct {
+		r   *response
+		err error
+	}
+	id, ctx, answers := n.origin.newCase(), guard(t, 2*holdWait), make(chan answer, crowdSize)
+	// No operation has its answer before the last one waits for the subgraph too.
+	waits, ended := context.WithCancel(ctx)
+	defer ended()
+	for i := range crowdSize {
+		go func() {
+			defer ended()
+			r, err := n.send(ctx, h1, request{
+				Method: http.MethodPost, Target: "/library",
+				Header: withCase(id, [2]string{"Content-Type", jsonType}, [2]string{subgraphField, mockgraph.Loans + "=" + serviceHolds}),
+				Body:   []byte(operationBody("{ overdue { " + strings.Join(fields, " ") + " } }")),
+			})
+			answers <- answer{r, err}
+		}()
+		if err := n.origin.waitHeld(waits, id, i+1); err != nil {
+			a := <-answers
+			t.Fatalf("operation %d of %d ends with %v, %v beside the others", i+1, crowdSize, a.r, a.err)
+		}
+	}
+	n.origin.releaseCase(id)
+	for range crowdSize {
+		a := <-answers
+		if a.err != nil {
+			t.Fatal(a.err)
+		}
+		wantData(t, a.r, `{"overdue":[{`+strings.Join(values, ",")+`}]}`)
+	}
+	for held := 1.0; held != 0; {
+		var err error
+		if held, err = n.metrics(ctx, t).Value(catalog.NodeBufferedBytes, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

@@ -66,7 +66,7 @@ type X%d implements N @join__implements(graph: A, interface: "N") @join__impleme
 		}, 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := NewCache(1<<30, 1)
+			c := NewCache(1<<30, 1, nil)
 			p := mustPlanner(t, s, nil, c)
 			plan := func(own string) {
 				t.Helper()

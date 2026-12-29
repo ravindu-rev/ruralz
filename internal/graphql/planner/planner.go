@@ -67,11 +67,12 @@ type Call struct {
 // Plan checks the operation o of a request with the JSON object variables,
 // nil for none, as supergraph.Supergraph.Prepare does, and returns how it
 // runs. What it writes for the request, the requests to the subgraphs
-// included, comes from b, and so does the memory of the plan. The memory that
-// planning takes meanwhile does not: that is bounded by the workers of the Cache.
-// Its error is a *graphql.Error, what the Memory of b returned, or that of ctx. A
-// caller that has the limits of several Policies to hold o to takes the steps one by
-// one, with Validate.
+// included, comes from b. The plan is in the Memory of the Cache, and b shares it
+// with the other requests that run it until Free. What planning takes meanwhile is
+// in neither: that is bounded by the workers of the Cache. Its error is a
+// *graphql.Error, what one of the two memories returned, or that of ctx. A caller
+// that has the limits of several Policies to hold o to takes the steps one by one,
+// with Validate.
 func (p *Planner) Plan(ctx context.Context, o *graphql.Operation, variables []byte, l graphql.Limits, b *graphql.Budget) (*Call, error) {
 	if err := l.Check(o); err != nil {
 		return nil, err
@@ -124,18 +125,20 @@ func (o *Operation) Plan(ctx context.Context) (*Call, error) {
 	if err != nil {
 		return nil, err
 	}
-	made, err := p.engine.planned(ctx, of, prepared, p.cache)
+	out, err := p.engine.planned(ctx, of, prepared, p.cache)
 	prepared.Drop()
 	if err != nil {
 		return nil, err
 	}
+	made := out.plan
 	opens, each := made.bytes(prepared.Variables)
 	if err := b.Take(opens + each); err != nil {
 		return nil, err
 	}
-	// Others may share the plan, but the Cache can let go of it while this request
-	// goes on.
-	keeps := made.size + jsonval.AllocSize(opens, false) - opens
+	if err := p.hold(out, b); err != nil {
+		return nil, err
+	}
+	keeps := jsonval.AllocSize(opens, false) - opens
 	if n := int64(len(prepared.Introspected)); n > 0 {
 		member := jsonval.SizeOf[string]() + jsonval.SizeOf[[]byte]()
 		keeps += jsonval.MapSizeOf(n, member) + jsonval.MapSpare(n, member)
@@ -151,4 +154,13 @@ func (o *Operation) Plan(ctx context.Context) (*Call, error) {
 		}
 	}
 	return c, nil
+}
+
+// hold has b hold the plan of out: with the other requests that run it, or alone where
+// no Cache has it for others.
+func (p *Planner) hold(out *outcome, b *graphql.Budget) error {
+	if p.cache == nil {
+		return b.Reserve(out.size())
+	}
+	return b.Share(&out.usage)
 }

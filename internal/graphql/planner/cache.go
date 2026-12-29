@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/lru"
 )
 
@@ -21,7 +22,9 @@ const CacheBytes = 32 << 20
 func Workers() int { return max(1, runtime.GOMAXPROCS(0)/2) }
 
 // Cache holds the plans of all supergraphs of a Node, and makes each once
-// however many requests ask for it at a time. It is safe for concurrent use.
+// however many requests ask for it at a time. It also has the one account of the
+// plans that requests run, those that it has let go of included. It is safe for
+// concurrent use.
 type Cache struct {
 	plans *lru.Cache[key, *outcome]
 	// slots has a place for each operation that is planned at a time.
@@ -33,6 +36,11 @@ type Cache struct {
 	// planners is how many Planners each Graph has that are not closed. The
 	// plans of the others go, and none of theirs is kept.
 	planners map[*engine]int
+
+	// memory has the plans that requests run, each once. using guards it, and the
+	// users of every plan.
+	using  sync.Mutex
+	memory graphql.Memory
 }
 
 // key is an operation on a supergraph.
@@ -46,6 +54,48 @@ type key struct {
 type outcome struct {
 	plan    *Plan
 	refused *refused
+	// usage is the memory of the plan for the requests that run it.
+	usage usage
+}
+
+// size returns how many bytes o takes in memory.
+func (o *outcome) size() int64 {
+	if o.plan == nil {
+		return planBytes
+	}
+	return planBytes + o.plan.size
+}
+
+// usage is the memory of a plan while requests run it, which are its users. The Cache
+// can let go of the plan meanwhile.
+type usage struct {
+	of    *Cache
+	size  int64
+	users int
+}
+
+var _ graphql.Shared = (*usage)(nil)
+
+// Use implements graphql.Shared.
+func (u *usage) Use() error {
+	u.of.using.Lock()
+	defer u.of.using.Unlock()
+	if u.users == 0 && u.of.memory != nil {
+		if err := u.of.memory.Reserve(u.size); err != nil {
+			return err
+		}
+	}
+	u.users++
+	return nil
+}
+
+// Leave implements graphql.Shared.
+func (u *usage) Leave() {
+	u.of.using.Lock()
+	defer u.of.using.Unlock()
+	if u.users--; u.users == 0 && u.of.memory != nil {
+		u.of.memory.Release(u.size)
+	}
 }
 
 // flight is an operation that some request is planning. out is set before
@@ -56,11 +106,13 @@ type flight struct {
 }
 
 // NewCache returns an empty Cache of at most maxBytes, that plans as many
-// operations at a time as there are workers.
-func NewCache(maxBytes int64, workers int) *Cache {
+// operations at a time as there are workers. Unless it is nil, m holds each plan that
+// requests run, once for all of them, from the first one until the last. The Cache
+// never asks it for two things at a time.
+func NewCache(maxBytes int64, workers int, m graphql.Memory) *Cache {
 	return &Cache{
 		plans: lru.New[key, *outcome](maxBytes), slots: make(chan struct{}, max(1, workers)),
-		flights: map[key]*flight{}, planners: map[*engine]int{},
+		flights: map[key]*flight{}, planners: map[*engine]int{}, memory: m,
 	}
 }
 
@@ -103,11 +155,7 @@ func (c *Cache) lead(ctx context.Context, k key, f *flight, plan func() (*outcom
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if f.out != nil && c.planners[k.graph] > 0 {
-			size := int64(planBytes)
-			if f.out.plan != nil {
-				size += f.out.plan.size
-			}
-			c.plans.Add(k, f.out, size)
+			c.plans.Add(k, f.out, f.out.size())
 		}
 		delete(c.flights, k)
 		close(f.done)
@@ -117,6 +165,9 @@ func (c *Cache) lead(ctx context.Context, k key, f *flight, plan func() (*outcom
 	}
 	defer func() { <-c.slots }()
 	out, err := plan()
+	if out != nil {
+		out.usage = usage{of: c, size: out.size()}
+	}
 	f.out = out
 	return out, err
 }

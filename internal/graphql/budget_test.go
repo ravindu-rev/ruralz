@@ -149,6 +149,56 @@ func TestBudgetFree(t *testing.T) {
 	}
 }
 
+// common is a Shared that counts its users.
+type common struct {
+	users int
+	none  error
+}
+
+func (c *common) Use() error {
+	if c.none != nil {
+		return c.none
+	}
+	c.users++
+	return nil
+}
+
+func (c *common) Leave() { c.users-- }
+
+// TestBudgetShares checks that a budget is a user of what it shares with others until
+// Free, which leaves nothing twice, and that this is none of its own memory.
+func TestBudgetShares(t *testing.T) {
+	t.Parallel()
+	m, of, beside := &bank{}, &common{}, &common{}
+	one, two := NewBudget(1, m), NewBudget(1, m)
+	wants := func(when string, users, others int) {
+		t.Helper()
+		if of.users != users || beside.users != others || len(m.asked) != 0 {
+			t.Errorf("%s there are %d and %d users, and the memory was asked for %v, want %d and %d users, and nothing", when, of.users, beside.users, m.asked, users, others)
+		}
+	}
+	for range 2 {
+		for b, all := range map[*Budget][]*common{one: {of}, two: {of, beside}} {
+			for _, s := range all {
+				if err := b.Share(s); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		wants("while both run", 2, 1)
+		beside.none = errors.New("no memory")
+		if err := one.Share(beside); !errors.Is(err, beside.none) {
+			t.Errorf("Share = %v, want %v", err, beside.none)
+		}
+		beside.none = nil
+		one.Free()
+		one.Free()
+		wants("after one of them", 1, 1)
+		two.Free()
+		wants("after both", 0, 0)
+	}
+}
+
 // TestBudgetReserves checks that a budget asks for memory before it is used,
 // in steps that grow with what it holds, and never for more than the budget has.
 func TestBudgetReserves(t *testing.T) {

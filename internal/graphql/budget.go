@@ -27,14 +27,24 @@ const (
 	budgetStep = 32 << 10
 )
 
-// Memory holds bytes for one request in the buffer budget of the Node, which
-// bounds what all requests have at a time. One goroutine at a time asks it for
-// some, and not always the same one.
+// Memory holds bytes in the buffer budget of the Node, which bounds what all
+// requests have at a time: those of one request, or what several share. One goroutine
+// at a time asks it for some, and not always the same one.
 type Memory interface {
 	// Reserve holds n bytes more, or returns why there are none.
 	Reserve(n int64) error
 	// Release gives n of them back.
 	Release(n int64)
+}
+
+// Shared is memory that several requests use at a time, such as that of a plan. It is
+// held once, however many they are.
+type Shared interface {
+	// Use counts one user more. The first one takes the memory: the error says why there
+	// is none, and nobody is counted then.
+	Use() error
+	// Leave counts one user less. The last one gives the memory back.
+	Leave()
 }
 
 // account counts what a Memory holds for one thing, so that all of it goes back at
@@ -89,6 +99,8 @@ func (a *account) backTo(held int64) { a.Release(a.held - held) }
 // heap. Take does both, for what takes as much as it counts. How much a client may
 // ask for depends on the bound alone, and never on how the memory is used.
 //
+// Share is for what the request uses together with others, such as its plan.
+//
 // Free gives back all of it at once. A Budget is for one request, and one
 // goroutine at a time uses it and those that it has made. For that goroutine it is
 // a Memory too.
@@ -97,6 +109,8 @@ type Budget struct {
 	most, used, own int64
 	// held is what the Memory has for b and for those that it has made.
 	held *held
+	// shared is what b uses together with others.
+	shared []Shared
 	// past refuses what there is no room for.
 	past Error
 }
@@ -242,6 +256,16 @@ func (b *Budget) Release(n int64) {
 	h.keep(budgetStep)
 }
 
+// Share makes b a user of s until Free. That counts toward no bound, and the memory is not
+// that of b. The error is that of s.
+func (b *Budget) Share(s Shared) error {
+	if err := s.Use(); err != nil {
+		return err
+	}
+	b.shared = append(b.shared, s)
+	return nil
+}
+
 // Settle gives back what is reserved ahead, for a text that is whole and may wait for
 // its reader.
 func (b *Budget) Settle() { b.held.keep(0) }
@@ -257,11 +281,15 @@ func (h *held) keep(spare int64) {
 // Used returns how many bytes are counted.
 func (b *Budget) Used() int64 { return b.used }
 
-// Free gives back all that b has, once nothing that was written for it is in use.
-// The budget is as it was at first then.
+// Free gives back all that b has, once nothing that was written for it is in use, and
+// leaves what it shares with others. The budget is as it was at first then.
 func (b *Budget) Free() {
 	h := b.held
 	h.used -= b.own
 	b.used, b.own = 0, 0
 	h.keep(0)
+	for _, s := range b.shared {
+		s.Leave()
+	}
+	b.shared = nil
 }

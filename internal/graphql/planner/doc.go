@@ -105,9 +105,10 @@
 //
 // So a Leg neither bounds nor reserves an answer. One that opens subscriptions
 // holds each event while next has it. The Budget of the request, which
-// Planner.Plan has, holds the texts of the requests and the plan itself, for the
-// Cache can let go of that while it runs. In no Budget is what the engine has of
-// its own for a result however large that is, less than 16 KiB (target).
+// Planner.Plan has, holds the texts of the requests. The plan is in the Memory of
+// the Cache while any request runs it, once for all of them: the Cache can let go
+// of a plan that is in use. In neither is what the engine has of its own for a
+// result however large that is, less than 16 KiB (target).
 //
 // # Errors
 //

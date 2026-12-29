@@ -92,7 +92,7 @@ type Review @join__type(graph: A) { body: String }`, "a")), nil, nil)
 func TestOperation(t *testing.T) {
 	s := mustRead(t, fixture(t, "v2-two"))
 	w := newWorld(t, s)
-	p := mustPlanner(t, s, w, NewCache(CacheBytes, 1))
+	p := mustPlanner(t, s, w, NewCache(CacheBytes, 1, nil))
 	const document, values = `query ($u: String!) { product(upc: $u) { name reviews { body } } topProducts { name } }`, `{"u":"1"}`
 	want := mustCall(t, p, document, values)
 	variables, b := []byte(values), memory()
@@ -147,7 +147,7 @@ func TestOperation(t *testing.T) {
 // its plan, or has got none, while its caller and the Call go on: the memory of it has
 // gone back.
 func TestPlannedGoes(t *testing.T) {
-	p := mustPlanner(t, mustRead(t, fixture(t, "v2-two")), nil, NewCache(CacheBytes, 1))
+	p := mustPlanner(t, mustRead(t, fixture(t, "v2-two")), nil, NewCache(CacheBytes, 1, nil))
 	gone, cancel := context.WithCancel(t.Context())
 	cancel()
 	for _, tc := range []struct {
@@ -182,7 +182,7 @@ func TestPlannedGoes(t *testing.T) {
 // budget of the request, whether its plan was there or not.
 func TestPlanTakesMemory(t *testing.T) {
 	s := mustRead(t, fixture(t, "v2-two"))
-	p := mustPlanner(t, s, nil, NewCache(CacheBytes, 1))
+	p := mustPlanner(t, s, nil, NewCache(CacheBytes, 1, nil))
 	const document = `query ($u: String!) { a: product(upc: $u) { name reviews { body } } b: product(upc: $u) { price } }`
 	variables := []byte(`{"u":"` + strings.Repeat("u", 10_000) + `"}`)
 	prepared := memory()

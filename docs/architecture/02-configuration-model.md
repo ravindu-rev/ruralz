@@ -392,7 +392,7 @@ A body decoded into Go values, for CEL (`request.body`, `response.body`, `steps[
 | List of empty objects, the highest cost | 21 | 27 | 5 times the raw limit (target) |
 | Objects of one member nested in each other, the most memory | 16 | 67 | 17 times the raw limit (target) |
 
-The merged aggregate output is one more copy, capped as the client response by `maxResponseBodyBytes`. A federated GraphQL operation follows the same rule on both sides: what its request becomes ([What a request becomes](07-multi-protocol.md#what-a-request-becomes)), and what the engine makes of the subgraphs' answers ([Results](07-multi-protocol.md#results)).
+The merged aggregate output is one more copy, capped as the client response by `maxResponseBodyBytes`. A federated GraphQL operation follows the same rule on both sides: what its request becomes ([What a request becomes](07-multi-protocol.md#what-a-request-becomes)), and what the engine makes of the subgraphs' answers ([Results](07-multi-protocol.md#results)). The plan that several operations run is reserved once for all of them ([Planning](07-multi-protocol.md#planning)).
 
 A step without `maxBodyBytes` gets an equal share of what `maxResponseBodyBytes` leaves after explicit values, so a Route's step bodies together fit in one `maxResponseBodyBytes`; explicit values that break this are RZ-CFG-032. Per request, raw buffering is at most `maxRequestBodyBytes` plus twice `maxResponseBodyBytes` (step bodies, then the response): 30 MiB with the proposed defaults (target), and 170 to 220 MiB with the decoded values of typical JSON.
 

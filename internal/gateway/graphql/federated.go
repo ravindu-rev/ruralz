@@ -185,7 +185,7 @@ func (f *Federated) answer(ctx context.Context, o *snapshot.Outbound, t *operati
 // ready ends the checks of the request of o and returns the call that it runs, with what
 // its operation is on the supergraph, which the caller frees once the call is over. Its
 // error says that the time of the request is over, whatever that has ended.
-func (f *Federated) ready(ctx context.Context, o *snapshot.Outbound) (*checked, *planner.Call, error) {
+func (f *Federated) ready(ctx context.Context, o *snapshot.Outbound) (_ *checked, call *planner.Call, err error) {
 	r, err := decoded(o)
 	if err != nil {
 		return nil, nil, err
@@ -193,15 +193,19 @@ func (f *Federated) ready(ctx context.Context, o *snapshot.Outbound) (*checked, 
 	if r.graph == nil {
 		return nil, nil, errNotDecoded
 	}
-	call, err := f.settle(ctx, o, r)
-	if err == nil {
-		return r.graph, call, nil
+	defer func() {
+		if call == nil {
+			// Behind a fault too, or its plan would stay taken for all others.
+			r.graph.free()
+		}
+	}()
+	if call, err = f.settle(ctx, o, r); err != nil {
+		if ctx.Err() != nil {
+			err = expired(false)
+		}
+		return nil, nil, err
 	}
-	r.graph.free()
-	if ctx.Err() != nil {
-		err = expired(false)
-	}
-	return nil, nil, err
+	return r.graph, call, nil
 }
 
 // settle ends the checks of the request r of o and returns what it runs: the

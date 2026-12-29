@@ -159,7 +159,8 @@
 // transcoded calls and in requests to models: many of them at once, to a Node that has
 // room for few. Its live heap stays within limits.maxBufferedBytes and a stated amount for
 // each request, every request gets its answer or the refusal of its protocol, and the Node
-// serves on afterwards.
+// serves on afterwards. Clients who run one large GraphQL operation on a supergraph share
+// its plan, so the Node has room for all of them.
 //
 // HTTP/2 frames: Ruralz-written cases on the golang.org/x/net/http2
 // Framer for the HTTP/2 rows of docs/architecture/03-data-plane.md

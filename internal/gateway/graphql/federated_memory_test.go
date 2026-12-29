@@ -6,6 +6,7 @@ package graphql
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"runtime"
@@ -328,5 +329,176 @@ func TestFederatedWithoutMemory(t *testing.T) {
 				t.Error("no room was too small for the request")
 			}
 		})
+	}
+}
+
+// decodes reads the operation of x, a request whose body is there, by of, and checks it
+// by the rules rs.
+func decodes(ctx context.Context, of snapshot.Decoder, x *exchange.Request, rs gql.Rules) (*snapshot.Outbound, error) {
+	x.Enter(nil, phase.OnRequestBody, nil)
+	v, refused := of.Decode(ctx, x.Exchange())
+	if refused != nil {
+		return nil, fmt.Errorf("%d %s: %s", refused.Status, refused.Code, refused.Body)
+	}
+	x.SetProtocol(v)
+	if err := (ruled{rs}).check(x.Exchange()); err != nil {
+		return nil, err
+	}
+	return x.Outbound(), nil
+}
+
+// TestPlanOfManyOperations has many operations run the same plan together, on a Node with
+// room for a few such plans. The budget holds the plan once, from the first of them to the
+// last, also when their Route is gone and the Node keeps the plan no more.
+func TestPlanOfManyOperations(t *testing.T) {
+	const many, each = 10, 128 << 10
+	fields := func(of string) string {
+		var b strings.Builder
+		for i := range 900 {
+			b.WriteString(" a" + strconv.Itoa(i) + ": " + of)
+		}
+		return b.String()
+	}
+	query := `{ product(upc: "1") {` + fields("name") + ` } }`
+	for _, tt := range []struct {
+		name string
+		// begins returns what runs the operation of a request until ctx ends. waiting gets a
+		// value once the operation waits for a subgraph.
+		begins func(t *testing.T, s *shop, waiting chan struct{}) (run func(ctx context.Context, x *exchange.Request) error)
+		r      func() *http.Request
+	}{
+		{"queries", func(_ *testing.T, s *shop, waiting chan struct{}) func(context.Context, *exchange.Request) error {
+			s.products.hangs = waiting
+			f := s.federated(limits(wide()))
+			return func(ctx context.Context, x *exchange.Request) error {
+				o, err := decodes(ctx, f, x, wide())
+				if err == nil {
+					_, err = f.Forward(ctx, o)
+				}
+				return err
+			}
+		}, func() *http.Request { return post(`{"query":` + quoted(query) + `}`) }},
+		{"subscriptions", func(t *testing.T, s *shop, waiting chan struct{}) func(context.Context, *exchange.Request) error {
+			_ = s.on.Close()
+			s.live = streaming(t, "", silence())
+			s.on = s.route("live")
+			f := s.federated(limits(wide()))
+			return func(ctx context.Context, x *exchange.Request) error {
+				o, err := decodes(ctx, f, x, wide())
+				if err != nil {
+					return err
+				}
+				u, err := f.Forward(ctx, o)
+				if err != nil {
+					return err
+				}
+				waiting <- struct{}{}
+				<-ctx.Done()
+				return u.Body.Close()
+			}
+		}, func() *http.Request {
+			r := post(`{"query":` + quoted(`subscription { reviewAdded(upc: "1") {`+fields("body")+` } }`) + `}`)
+			r.Header["Accept"] = []string{gql.MediaTypeEvents}
+			return r
+		}},
+		{"fixed operations", func(t *testing.T, s *shop, waiting chan struct{}) func(context.Context, *exchange.Request) error {
+			s.products.hangs = waiting
+			op, err := gql.ParseFixed(query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := newFixed(&FixedConfig{Route: "fixed", Operation: op, On: s.on, Policies: []*snapshot.Policy{limits(wide())}, Limits: s.on.limits})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return func(ctx context.Context, x *exchange.Request) error {
+				_, err := f.Leg(ctx, x.Outbound(), upstream.Target{})
+				return err
+			}
+		}, func() *http.Request { return get() }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, waiting := newShop(t), make(chan struct{})
+			s.budget.SetTotal(3 << 20)
+			run := tt.begins(t, s, waiting)
+			var ends []func()
+			for i := range many {
+				x, err := s.read(tt.r())
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				var ended error
+				over := make(chan struct{})
+				go func() { defer close(over); ended = run(ctx, x) }()
+				select {
+				case <-waiting:
+				case <-over:
+					t.Fatalf("operation %d ends with %v beside the others", i+1, ended)
+				}
+				ends = append(ends, func() {
+					cancel()
+					<-over
+					s.pool.Put(x)
+				})
+			}
+			// The budget counts in whole increments.
+			plan := (s.engine.plans.Bytes() + body.Increment - 1) / body.Increment * body.Increment
+			if n := s.engine.plans.Len(); n != 1 || many*plan < s.budget.Total() {
+				t.Fatalf("the Node has %d plans of %d bytes, want one so large that there is no room for %d of it", n, plan, many)
+			}
+			if used := s.budget.Used(); used < plan || used > plan+many*each {
+				t.Errorf("%d operations hold %d bytes, want the %d of the plan once and at most %d for each", many, used, plan, each)
+			}
+			if err := s.on.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for _, end := range ends[1:] {
+				end()
+			}
+			if used := s.budget.Used(); s.engine.plans.Len() != 0 || used < plan || used > plan+each {
+				t.Errorf("the last operation holds %d bytes, want the %d of the plan and at most %d, and the Node keeps %d plans, want none", used, plan, each, s.engine.plans.Len())
+			}
+			if ends[0](); s.budget.Used() != 0 {
+				t.Errorf("%d bytes stay taken", s.budget.Used())
+			}
+		})
+	}
+}
+
+// faulty is a gql.Store that has no document and panics when it gets one.
+type faulty struct{}
+
+func (faulty) Document(context.Context, string) (string, bool, error) { return "", false, nil }
+func (faulty) Register(context.Context, string, string) error         { panic("a bug") }
+
+// TestPlanBehindAFault covers a fault of the Node behind the plan of an operation, before
+// that runs: the operation lets go of the plan like any other.
+func TestPlanBehindAFault(t *testing.T) {
+	s := newShop(t)
+	f, err := NewFederated(FederatedConfig{On: s.on, Store: faulty{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, err := s.read(post(`{"query":` + quoted(shopDocument) + `,"extensions":` + persisted(shopDocument) + `}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := decodes(t.Context(), f, x, gql.DefaultRules())
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if v := recover(); v != "a bug" {
+				t.Errorf("Forward ends with the fault %v", v)
+			}
+		}()
+		_, err := f.Forward(t.Context(), o)
+		t.Errorf("Forward = %v, want a fault", err)
+	}()
+	s.pool.Put(x)
+	if n := s.engine.plans.Len(); n != 1 || s.budget.Used() != 0 {
+		t.Errorf("%d bytes stay taken, with %d plans, want none and one", s.budget.Used(), n)
 	}
 }

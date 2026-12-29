@@ -375,7 +375,14 @@ func TestSubscribeWithoutRoom(t *testing.T) {
 	l := streaming(t, "event: next\ndata: "+addedEvent+"\n\n", silence())
 	s, f := follows(t, l)
 	var back func()
-	w := s.watch(f, s.clk, added(), func(w *watching) { back = spend(s.node, w.v.st, int64(len(addedEvent)+64)) })
+	w := s.watch(f, s.clk, added(), func(w *watching) {
+		// The service is asked once there is a plan, which needs some memory too.
+		answer := l.answer
+		l.answer = func(ctx context.Context) (*snapshot.UpstreamResponse, error) {
+			back = spend(s.node, w.v.st, int64(len(addedEvent)+64))
+			return answer(ctx)
+		}
+	})
 	w.want("open reviews-upstream", "over RZ-RT-004")
 	back()
 	w.ends()

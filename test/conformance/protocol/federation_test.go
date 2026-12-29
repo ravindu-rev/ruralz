@@ -33,6 +33,7 @@ import (
 // Documents of the rules of Routes with a supergraph.
 const (
 	graphDoc      = "docs/architecture/07-multi-protocol.md#supergraph"
+	graphPlanning = "docs/architecture/07-multi-protocol.md#planning"
 	graphRequests = "docs/architecture/07-multi-protocol.md#subgraph-requests"
 	graphResults  = "docs/architecture/07-multi-protocol.md#results"
 	graphErrors   = "docs/architecture/07-multi-protocol.md#errors-in-a-result"
