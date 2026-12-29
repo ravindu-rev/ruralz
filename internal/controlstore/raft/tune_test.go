@@ -117,7 +117,7 @@ func TestAuditRetentionFollowsReload(t *testing.T) {
 // newest report with its process configuration digest; a follower holds
 // none.
 func TestLiveReportsCarryTheConfigDigest(t *testing.T) {
-	c := newCluster(t)
+	c := newGroup(t)
 	c.tweak = func(cfg *Config) {
 		id := cfg.ServerID
 		cfg.ConfigDigest = func() string { return "sha256:" + string(id) }

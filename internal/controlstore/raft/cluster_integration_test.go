@@ -160,7 +160,7 @@ func TestRemoveVoter(t *testing.T) {
 // follower is a no-op; with no other voter, or none taking over within
 // TransferWait, it is RZ-CP-004.
 func TestLeadershipTransfer(t *testing.T) {
-	c := newCluster(t)
+	c := newGroup(t)
 	solo := c.bootstrap()
 	c.leader()
 	if err := solo.store.TransferLeadership(boundedCtx(t), "r1"); !errors.Is(err, controlstore.ErrNoLeader) {
@@ -259,7 +259,7 @@ func TestRestartKeepsMembership(t *testing.T) {
 // at once, a handler's RZ code comes back, and DialLeader reaches the
 // leader's ForwardHandler.
 func TestForwardingClasses(t *testing.T) {
-	c := newCluster(t)
+	c := newGroup(t)
 	var mu sync.Mutex
 	seen := map[controlstore.ServerID][]controlstore.ServerID{}
 	c.tweak = func(cfg *Config) {

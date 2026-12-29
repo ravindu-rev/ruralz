@@ -771,7 +771,7 @@ func TestForwardedRequestWaitsForLivingReplica(t *testing.T) {
 // silent reports to the next one after 10 s, whose leader adds it to the
 // cluster.
 func TestReportGoesOnPastSilentPeer(t *testing.T) {
-	c := newCluster(t)
+	c := newGroup(t)
 	air := clocktest.New(testStart)
 	asked := make(chan struct{}, 1)
 	c.tweak = func(cfg *Config) {
