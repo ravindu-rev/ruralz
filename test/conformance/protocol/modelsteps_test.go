@@ -318,11 +318,12 @@ func TestModelComparisonBudget(t *testing.T) {
 }
 
 // The compositions of a dialectNode that ask more than its Route steps does: chain asks a
-// second model only where the first one says so, and everyone asks a model of each dialect
-// in its own API.
+// second model only where the first one says so, everyone asks a model of each dialect in its
+// own API, and pictures asks two models with a limit of their input.
 const (
 	chainHost    = "chain" + modelsHost
 	everyoneHost = "everyone" + modelsHost
+	picturesHost = "pictures" + modelsHost
 )
 
 // templatedStep is a step that calls the native API of a dialect. The client sends a form
@@ -378,11 +379,39 @@ func templatedSteps() []templatedStep {
 	}
 }
 
-// stepDocuments returns the documents of the Routes chain and everyone. Everyone has two
-// Token Budgets, one for a request with the header field X-Budget: tight, whose limit is
-// the sum of the output caps, and one for X-Budget: ample. Each counts by X-Case.
+// budgetsOf returns two Token Budgets for the Route name, and the lines of its policies: one
+// for a request with the header field X-Budget: tight, and one for X-Budget: ample, with so
+// many tokens. Each counts by X-Case.
+func budgetsOf(name, tight, ample string) (documents, policies string) {
+	for budget, limit := range map[string]string{"tight": tight, "ample": ample} {
+		documents += document("Policy", name+"-"+budget, "\n  type: ai.token-budget\n  when: 'request.headers[\"x-budget\"] == \""+budget+"\"'"+
+			"\n  config: {key: 'request.headers[\"x-case\"]', limits: [{tokens: "+limit+", window: 1h}]}")
+		policies += "\n    - name: " + name + "-" + budget
+	}
+	return documents, "\n  policies:" + policies
+}
+
+// pictureDocuments returns the documents of the Route pictures, whose two models take 1,000
+// and 2,000 tokens of input. The tight budget is one token short of these with both output
+// caps, and the ample one has 100 more.
+func pictureDocuments(n *dialectNode) string {
+	budgets, policies := budgetsOf("pictures", "3079", "3180")
+	var steps strings.Builder
+	for d, limit := range map[v1alpha1.AIDialect]string{v1alpha1.AIDialectOpenAI: "1000", v1alpha1.AIDialectAnthropic: "2000"} {
+		name := "see-" + string(d)
+		budgets += document("AIModel", name, "\n  strategy: fallback\n  limits: {maxInputTokens: "+limit+", maxOutputTokens: "+nodeCap+"}\n  candidates:\n    - {name: only, provider: "+string(d)+", model: "+n.accounts[d].model+"}") +
+			document("Policy", name, "\n  type: transform.request\n  config:\n    set:\n      - {target: body, name: model, valueExpression: \"'"+name+"'\"}") +
+			document("Upstream", name, "\n  protocol: ai\n  ai:\n    surface: openai\n    models: [{name: "+name+"}]\n  policies:\n    - name: "+name)
+		steps.WriteString("\n      - {name: " + string(d) + ", upstream: " + name + ", path: \"/v1/chat/completions?\", group: " + string(d) + "}")
+	}
+	return budgets + document("Route", "pictures", "\n  match:\n    hosts: ["+picturesHost+"]\n    path: {exact: /ask}\n    methods: [POST]"+policies+
+		"\n  composition:\n    mode: aggregate\n    steps:"+steps.String())
+}
+
+// stepDocuments returns the documents of the Routes chain and everyone, whose tight budget
+// is the sum of the output caps.
 func stepDocuments() string {
-	var b, steps, budgets strings.Builder
+	var b, steps strings.Builder
 	for _, s := range templatedSteps() {
 		name := "say-" + string(s.dialect)
 		b.WriteString(document("Policy", name, "\n  type: transform.request\n  config: {body: \""+s.template+"\""+s.more+"}"))
@@ -390,12 +419,9 @@ func stepDocuments() string {
 		fmt.Fprintf(&steps, "\n      - {name: %s, upstream: %s, path: \"%s?\", target: %s, select: [%s], rename: {%s: answer}, group: %s}",
 			s.dialect, name, s.path, s.target, s.member, s.member, s.dialect)
 	}
-	for name, limit := range map[string]string{"tight": "240", "ample": "400"} {
-		b.WriteString(document("Policy", "everyone-"+name, "\n  type: ai.token-budget\n  when: 'request.headers[\"x-budget\"] == \""+name+"\"'"+
-			"\n  config: {key: 'request.headers[\"x-case\"]', limits: [{tokens: "+limit+", window: 1h}]}"))
-		budgets.WriteString("\n    - name: everyone-" + name)
-	}
-	b.WriteString(document("Route", "everyone", "\n  match:\n    hosts: ["+everyoneHost+"]\n    path: {exact: /ask}\n    methods: [POST]\n  policies:"+budgets.String()+
+	budgets, policies := budgetsOf("everyone", "240", "400")
+	b.WriteString(budgets)
+	b.WriteString(document("Route", "everyone", "\n  match:\n    hosts: ["+everyoneHost+"]\n    path: {exact: /ask}\n    methods: [POST]"+policies+
 		"\n  composition:\n    mode: aggregate\n    steps:"+steps.String()))
 	b.WriteString(document("Route", "chain", "\n  match:\n    hosts: ["+chainHost+`]
     path: {exact: /ask}
@@ -484,6 +510,46 @@ func caseBudgetOfEach(t *testing.T, n *dialectNode) {
 		spend(t, "ample", "much", 30, false)
 		spend(t, "ample", "much", 30, true)
 	})
+}
+
+// casePictures checks that a Token Budget reserves limits.maxInputTokens of each model for a
+// picture that the client only names, whose size the Node cannot see: a budget below the sum
+// is a refusal before the first call. One that covers it is charged what the models have
+// used, so it serves another request.
+func casePictures(t *testing.T, n *dialectNode) {
+	needsTestClock(t)
+	const url = "https://images.example.com/bee.png"
+	both := []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic}
+	for _, c := range []struct {
+		budget string
+		// answered is how many requests the budget covers before it refuses one.
+		answered int
+	}{{"tight", 0}, {"ample", 2}} {
+		t.Run(c.budget, func(t *testing.T) {
+			ask := request{
+				Method: http.MethodPost, Target: "/ask", Host: picturesHost, Header: [][2]string{{"Content-Type", "application/json"}, {"X-Budget", c.budget}, {"X-Case", "pictures"}},
+				Body: []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"Which bee is it?"},{"type":"image_url","image_url":{"url":"` + url + `"}}]}]}`),
+			}
+			for range c.answered {
+				for _, d := range both {
+					n.enqueue(t, d, mockai.Generate, mockai.Answer{Text: []string{"A bumblebee."}, Usage: &ai.Usage{Input: 30, Output: 10}})
+				}
+				if r := n.do(t, h2c, ask); r.Status != http.StatusOK {
+					t.Fatalf("response %v, want the answers of both models", r)
+				}
+				for _, d := range both {
+					if call := n.called(t, d); !strings.Contains(string(call.Body), url) {
+						t.Errorf("the provider %s gets %s, want the picture", d, call.Body)
+					}
+				}
+			}
+			before := n.count(both[0]) + n.count(both[1])
+			wantProblem(t, n.do(t, h2c, ask), http.StatusTooManyRequests, "RZ-AI-006")
+			if got := n.count(both[0]) + n.count(both[1]) - before; got != 0 {
+				t.Errorf("the providers have got %d calls of the request that the budget denies", got)
+			}
+		})
+	}
 }
 
 // caseStepChooses checks a composition that asks a second model only where the first one

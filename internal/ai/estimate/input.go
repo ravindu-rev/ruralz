@@ -178,6 +178,10 @@ func (in *Input) Reference() error {
 	return in.check()
 }
 
+// HasReference reports whether a part was by reference. Without a limit E is
+// that of the other parts alone.
+func (in *Input) HasReference() bool { return in.reference }
+
 // check returns the error that refuses the request.
 func (in *Input) check() error {
 	if in.err == nil {

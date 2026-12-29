@@ -284,6 +284,16 @@ func (u *Upstream) Ratio() estimate.Ratio {
 	return r
 }
 
+// MaxInputTokens returns the largest limits.maxInputTokens of its models, and 0 where
+// none sets one.
+func (u *Upstream) MaxInputTokens() int64 {
+	n := int64(0)
+	for _, m := range u.Models {
+		n = max(n, m.MaxInputTokens())
+	}
+	return n
+}
+
 // Share returns what a Token Budget reserves for a step of a composition that
 // calls u, before the step has a request: input estimated tokens, the largest
 // limits.maxOutputTokens of its models, and the candidates of them all

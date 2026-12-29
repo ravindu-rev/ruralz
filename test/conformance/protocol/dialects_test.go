@@ -240,6 +240,7 @@ func (n *dialectNode) bundle() []byte {
 	}
 	doc("Route", "steps", "\n  match:\n    hosts: ["+stepsHost+"]\n    path: {exact: /digest}\n    methods: [POST]\n  composition:\n    mode: aggregate\n    steps:"+steps.String())
 	b.WriteString(stepDocuments())
+	b.WriteString(pictureDocuments(n))
 	return []byte(b.String())
 }
 
@@ -496,6 +497,7 @@ func TestDialects(t *testing.T) {
 		{"two models in one Route", severalModelsDoc, caseTwoModels},
 		{"a step in every API", promptTemplatesDoc, caseStepOfEach},
 		{"one budget for a step in every API", severalModelsDoc, caseBudgetOfEach},
+		{"a picture by reference for two models", severalModelsDoc, casePictures},
 		{"a model that chooses the next", severalModelsDoc, caseStepChooses},
 		{"a step that fails beside another", severalModelsDoc, caseStepFails},
 		{"callers on one account", sharedAccountsDoc, caseSharedAccount},

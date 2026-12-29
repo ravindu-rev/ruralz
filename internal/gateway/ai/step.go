@@ -106,9 +106,11 @@ func (s *Steps) Decode(ctx context.Context, x filter.Exchange) (v any, refused *
 // share fixes what each of calls may use of a Token Budget before its step has a request
 // (docs/architecture/06-ai-llm-gateway.md "Several models in one Route"): E of the body of
 // the client, where the step sends that, at the largest ratio among the models that it can
-// reach, with the largest cap and all the candidates of these. E is never less than what
-// the surface decoder makes of the request later, unless a Policy adds to that or the text
-// is so long that only samples of it are encoded, which are other ones each time.
+// reach, with the largest cap and all the candidates of these. Nobody knows the size of a
+// part by reference, so with one E is the largest limit of these models at least. E is never
+// less than what the surface decoder makes of the request later, unless a Policy adds to
+// that or the text is so long that only samples of it are encoded, which are other ones each
+// time.
 func (s *Steps) share(ctx context.Context, x filter.Exchange, calls *modelcall.Calls) error {
 	sent, err := x.Message().Body(ctx)
 	if err != nil {
@@ -138,6 +140,9 @@ func (s *Steps) share(ctx context.Context, x filter.Exchange, calls *modelcall.C
 				n, err := in.TokensAt(estimate.InputOptions{Ratio: st.Upstream.Ratio()})
 				if err != nil {
 					return err
+				}
+				if in.HasReference() {
+					n = max(n, st.Upstream.MaxInputTokens())
 				}
 				input = max(input, n)
 			}

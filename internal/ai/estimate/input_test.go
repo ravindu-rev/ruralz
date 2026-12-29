@@ -389,6 +389,19 @@ func TestInputTokensAt(t *testing.T) {
 	}
 }
 
+// TestInputHasReference: an Input remembers a part by reference, whatever comes after it.
+func TestInputHasReference(t *testing.T) {
+	in := newEstimator(clocktest.New(epoch())).Input(InputOptions{})
+	for i, part := range []feed{text("a"), media(), reference(), text("b")} {
+		if err := part(in); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := in.HasReference(), i >= 2; got != want {
+			t.Errorf("after part %d: %t, want %t", i, got, want)
+		}
+	}
+}
+
 // TestInputTokensAtAfterRefusal: once the request itself is refused, the
 // rest of it is not counted, so no step gets an estimate of what was.
 func TestInputTokensAtAfterRefusal(t *testing.T) {

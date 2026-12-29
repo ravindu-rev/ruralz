@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -231,6 +232,130 @@ func TestSharesOfOperations(t *testing.T) {
 			}
 			if got := calls.ListsModels(); got != tt.idle {
 				t.Errorf("the step can call no model: %t, want %t", got, tt.idle)
+			}
+		})
+	}
+}
+
+// seeing returns the messages of a chat with a text and a picture that the body only names.
+func seeing(text string) string {
+	return `"messages":[{"role":"user","content":[{"type":"text","text":"` + text + `"},{"type":"image_url","image_url":{"url":"https://images.example.com/bee.png"}}]}]`
+}
+
+// TestSharesOfUnknownSize: nobody knows the size of a part by reference, so with one in the
+// body of the client a step may use the largest limits.maxInputTokens among the models of its
+// Upstream, and what the texts make of the body where that is more or none has a limit. An
+// operation that reads no such part has only text.
+func TestSharesOfUnknownSize(t *testing.T) {
+	const chatPath, vectors = "/v1/chat/completions", "/v1/embeddings"
+	picture, long := "{"+seeing("Which bee is it?")+"}", "{"+seeing(strings.Repeat("Which bee is it?", 50))+"}"
+	g := newRig(t)
+	g.provider("acme", v1alpha1.AIDialectOpenAI)
+	for _, tt := range []struct {
+		name string
+		// limits are limits.maxInputTokens of the models, 0 for one without.
+		limits     []int64
+		path, body string
+		// want is E, and 0 for what the texts of the body make.
+		want int64
+	}{
+		{"one limit", []int64{5000}, chatPath, picture, 5000},
+		{"two limits", []int64{5000, 9000, 700}, chatPath, picture, 9000},
+		{"a limit between models without one", []int64{0, 5000, 0}, chatPath, picture, 5000},
+		{"no limit", []int64{0, 0}, chatPath, picture, 0},
+		{"a limit below what the texts make", []int64{100}, chatPath, long, 0},
+		{"no part by reference", []int64{5000}, chatPath, chat(""), 0},
+		{"an operation that reads none", []int64{5000}, vectors, picture, 0},
+		{"any operation", []int64{5000}, "", picture, 5000},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			share := func(limited bool) int64 {
+				up := &modelcall.Upstream{Name: "llm", Surface: v1alpha1.AISurfaceOpenAI, Dialect: v1alpha1.AIDialectOpenAI}
+				for i, n := range tt.limits {
+					l := v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(40))}
+					if n != 0 && limited {
+						l.MaxInputTokens = &n
+					}
+					up.Models = append(up.Models, g.model(fmt.Sprintf("m%d", i), limits(l), "acme"))
+				}
+				s := NewSteps(&g.env, Options{Budgeted: true})
+				s.Add(Step{Name: "ask", Upstream: &Upstream{Upstream: up}, Path: tt.path})
+				return inputOf(t, s, tt.body)
+			}
+			want := tt.want
+			if want == 0 {
+				want = share(false)
+			}
+			if got := share(true); got != want || got == 0 {
+				t.Errorf("the step may use %d tokens of input, want %d", got, want)
+			}
+		})
+	}
+}
+
+// TestStepsWithReferences: beside a Token Budget a step with a part by reference asks its
+// model where that has a limit which is reserved for the step. It is refused for a model
+// without one, and where only a Policy has put the part there, in the first attempt or a
+// later one, since nobody knew of it when the budget was asked.
+func TestStepsWithReferences(t *testing.T) {
+	asks := func(model, messages string) string { return `{"model":"` + model + `",` + messages + `}` }
+	const none = `"messages":[{"role":"user","content":"Which bee is it?"}]`
+	// adding is a Policy that puts the picture in at the attempt n.
+	adding := func(n int) *hooks {
+		return &hooks{request: func(leg *filter.Leg) *filter.Response {
+			if leg.Attempt == n {
+				swap(leg.Request, asks("chat", seeing("Which bee is it?")))
+			}
+			return nil
+		}}
+	}
+	for _, tt := range []struct {
+		name    string
+		options Options
+		body    string
+		hooks   *hooks
+		// failing says that the first candidate fails.
+		failing bool
+		status  int
+		detail  string
+	}{
+		{"a model with a limit", Options{Budgeted: true}, asks("chat", seeing("Which bee is it?")), nil, false, 200, ""},
+		{"for the second candidate too", Options{Budgeted: true}, asks("chat", seeing("Which bee is it?")), nil, true, 200, ""},
+		{"a body that a Policy writes anew", Options{Budgeted: true}, asks("", seeing("Which bee is it?")), adding(1), false, 200, ""},
+		{"a model without one", Options{Budgeted: true}, asks("free", seeing("Which bee is it?")), nil, false, 400, "which the model does not set"},
+		{"a model without one and no Token Budget", Options{}, asks("free", seeing("Which bee is it?")), nil, false, 200, ""},
+		{"a part that a Policy adds", Options{Budgeted: true}, asks("chat", none), adding(1), false, 400, "that a Policy has added"},
+		{"a part that a Policy adds without a Token Budget", Options{}, asks("chat", none), adding(1), false, 200, ""},
+		{"a part that a Policy adds for the second candidate", Options{Budgeted: true}, asks("chat", none), adding(2), true, 400, "that a Policy has added"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := newRig(t)
+			g.provider("acme", v1alpha1.AIDialectOpenAI)
+			g.provider("second", v1alpha1.AIDialectOpenAI)
+			served := "acme"
+			if tt.failing {
+				served = "second"
+				g.enqueue("acme", mockai.Answer{Failure: mockai.Overloaded})
+			}
+			r := g.route(setup{options: tt.options, spec: noRetry(), models: []*modelcall.Model{
+				g.model("chat", limits(v1alpha1.AIModelLimits{MaxInputTokens: ptr(int64(5000)), MaxOutputTokens: ptr(int64(40))}), "acme", "second"),
+				g.model("free", capped(), "acme"),
+			}})
+			s, _ := g.step(r, 1<<20, request{body: tt.body, hooks: tt.hooks})
+			if s.status != tt.status || !strings.Contains(s.detail, tt.detail) {
+				t.Fatalf("answered %d %s, %q (%v), want %d with %q", s.status, s.problem, s.detail, s.err, tt.status, tt.detail)
+			}
+			if tt.status == http.StatusOK {
+				if body := string(g.call(served, 0).Body); !strings.Contains(body, "bee.png") {
+					t.Errorf("the provider has got %s, want the picture in it", body)
+				}
+				return
+			}
+			if s.problem != "RZ-AI-002" || !strings.HasPrefix(s.detail, "messages[0].content[1].image_url.url ") {
+				t.Errorf("the step is refused with %s, %q, want RZ-AI-002 and the part", s.problem, s.detail)
+			}
+			if n := len(g.mocks[served].Calls()); n != 0 {
+				t.Errorf("the provider %s has got %d calls", served, n)
 			}
 		})
 	}

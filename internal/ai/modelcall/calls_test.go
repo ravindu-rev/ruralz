@@ -189,9 +189,11 @@ func TestReservation(t *testing.T) {
 }
 
 // TestShareOfAStep checks what a step reserves for an Upstream with several
-// models: the largest cap of the output, and any candidate.
+// models: the largest cap of the output, and any candidate, and of the input the largest
+// limit where nobody knows its size.
 func TestShareOfAStep(t *testing.T) {
-	small, large := two(t, &v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(100))}), two(t, &v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(700))})
+	small := two(t, &v1alpha1.AIModelLimits{MaxInputTokens: ptr(int64(9000)), MaxOutputTokens: ptr(int64(100))})
+	large := two(t, &v1alpha1.AIModelLimits{MaxInputTokens: ptr(int64(5000)), MaxOutputTokens: ptr(int64(700))})
 	u := &modelcall.Upstream{Name: "llm", Models: []*modelcall.Model{large, small}}
 	s := u.Share(50)
 	if s.Input != 50 || s.Output != 700 || len(s.Candidates) != 4 {
@@ -199,6 +201,13 @@ func TestShareOfAStep(t *testing.T) {
 	}
 	if u.Ratio() != estimate.One {
 		t.Errorf("Ratio() = %d, want %d", u.Ratio(), estimate.One)
+	}
+	if u.MaxInputTokens() != 9000 {
+		t.Errorf("MaxInputTokens() = %d, want 9000", u.MaxInputTokens())
+	}
+	u.Models = []*modelcall.Model{two(t, nil)}
+	if u.MaxInputTokens() != 0 {
+		t.Errorf("MaxInputTokens() = %d without a limit, want 0", u.MaxInputTokens())
 	}
 }
 
