@@ -145,13 +145,56 @@ func TestTimersAreNotCounted(t *testing.T) {
 	}
 }
 
+// TestGoroutinesAreNotCounted checks that no measure has the descriptors in it that the
+// runtime allocates for goroutines where none is left of one that has ended.
+func TestGoroutinesAreNotCounted(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	const few = 4
+	for _, m := range measures() {
+		end := make(chan struct{})
+		var ended sync.WaitGroup
+		work := func() {
+			defer ended.Done()
+			<-end
+		}
+		f := func() any {
+			ended.Add(few)
+			for range few {
+				go work()
+			}
+			// They are all there before the first one ends.
+			for range few {
+				end <- struct{}{}
+			}
+			ended.Wait()
+			return end
+		}
+		withoutRecords(func() {
+			if got := m.of(f); got != 0 {
+				t.Errorf("%s(%d goroutines) = %d, want 0", m.name, few, got)
+			}
+		})
+	}
+}
+
 // TestMeasureInAMeasure checks that one measure around another counts nothing that the
-// inner one does itself, whichever goroutine the scheduler lets go on first.
+// inner one does itself, whichever goroutine the scheduler lets go on first, and where
+// one that began before has not ended yet.
 func TestMeasureInAMeasure(t *testing.T) {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	end := make(chan struct{})
+	var ended sync.WaitGroup
+	late := func() {
+		defer ended.Done()
+		<-end
+	}
 	f := func() any {
+		ended.Add(1)
+		go late()
 		Bytes(func() {})
-		return nil
+		end <- struct{}{}
+		ended.Wait()
+		return end
 	}
 	for range 100 {
 		withoutRecords(func() {
@@ -162,22 +205,35 @@ func TestMeasureInAMeasure(t *testing.T) {
 	}
 }
 
-// withoutRecords calls f while the runtime has no record left for a goroutine that waits.
-// A collection leaves the records in the list of a P, 128 at most, and many goroutines
-// that wait at the same time take them all.
+// withoutRecords calls f while the runtime has no record left for a goroutine that waits,
+// and no descriptor of one that has ended. A collection leaves the records in the list of
+// a P, 128 at most, and many goroutines that wait at the same time take them all. They
+// take the descriptors too, and there are enough of them once one starts for which the
+// runtime allocates a new one.
 func withoutRecords(f func()) {
-	const waiters = 1000
+	const waiters, descriptor = 1000, 400
 	runtime.GC()
-	var waiting atomic.Int64
+	var waiting, started atomic.Int64
 	var all sync.WaitGroup
 	end := make(chan struct{})
-	for range waiters {
+	start := func() {
+		started.Add(1)
 		all.Go(func() {
 			waiting.Add(1)
 			<-end
 		})
 	}
-	for waiting.Load() < waiters {
+	for range waiters {
+		start()
+	}
+	for took := uint64(0); took < descriptor; {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start()
+		runtime.ReadMemStats(&after)
+		took = after.TotalAlloc - before.TotalAlloc
+	}
+	for waiting.Load() < started.Load() {
 		runtime.Gosched()
 	}
 	f()

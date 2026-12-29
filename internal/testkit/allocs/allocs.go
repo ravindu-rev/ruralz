@@ -11,13 +11,19 @@
 // cached, as the samples of runtime/metrics do not. The function runs at
 // GOMAXPROCS 1, as testing.AllocsPerRun has it: a collection wakes the other
 // Ps, and the runtime allocates up to 10 KiB for the threads that it starts
-// for them and for mark workers that wait for each other. Two more things that the
-// runtime does for a collection may take memory, and each measurement first sees to
-// it that they find what they need. Whoever waits for its end, as a reader of
-// runtime.MemStats does, takes a record of 112 bytes from the list of its P, like
-// any goroutine that waits, and the scavenger that gives memory back afterwards
-// sets a timer, which takes 16 bytes in another list. The runtime allocates a record
-// where the one list is empty, and a longer list where the other one is full.
+// for them and for mark workers that wait for each other.
+//
+// Three more things that the runtime does may take memory, and each measurement first
+// sees to it that they find what they need:
+//
+//   - A goroutine that waits takes a record of 112 bytes from the list of its P. So
+//     does whoever waits for the end of a collection, as a reader of runtime.MemStats
+//     does. Where the list is empty, the runtime allocates a record.
+//   - A timer takes 16 bytes in another list, as the one does that the scavenger sets
+//     to give memory back after a collection. Where that list is full, the runtime
+//     allocates a longer one.
+//   - A goroutine that starts takes the descriptor of one that has ended. Where none
+//     is left, the runtime allocates 480 bytes, which it never gives back.
 package allocs
 
 import (
@@ -29,8 +35,8 @@ import (
 	"time"
 )
 
-// spare is how many records and places for timers stock leaves for a measure. The
-// runtime needs few of them at a time.
+// spare is how many records, places for timers and descriptors stock leaves for a
+// measure. The runtime needs few of them at a time.
 const spare = 8
 
 // Bytes returns the bytes allocated while f runs, counted exactly. The caller's
@@ -53,7 +59,8 @@ func Bytes(f func()) uint64 {
 }
 
 // Held returns the bytes of the heap that are in use through what f returns,
-// below 0 where f let go of more than that, as InUse counts them. f may call Bytes.
+// below 0 where f let go of more than that, as InUse counts them. f may call Bytes,
+// for which twice as much is left as a measure takes.
 func Held(f func() any) int64 {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	stock(2 * spare)
@@ -66,12 +73,16 @@ func Held(f func() any) int64 {
 }
 
 // stock leaves n records of goroutines that wait in the list of the P that it runs on,
-// at GOMAXPROCS 1 the only one, and room for n more timers in its list of those.
+// at GOMAXPROCS 1 the only one, room for n more timers in its list of those, and the
+// descriptors of n goroutines that have ended.
 //
 // It has n timers at the same time, for which the list becomes long enough and stays so.
 // The runtime takes the ones that have stopped out of it when the next one is added,
 // and that one when it goes off. For the records it waits in n places at the same time,
-// which takes one for each, and leaves them all there when it goes on.
+// which takes one for each, and leaves them all there when it goes on. For the
+// descriptors it has n goroutines at the same time: none ends before all have started.
+// One of them may still be about to end when stock returns, where the scheduler lets
+// others go on first.
 func stock(n int) {
 	timers := make([]*time.Timer, n)
 	for i := range timers {
@@ -97,6 +108,13 @@ func stock(n int) {
 	})
 	reflect.Select(places)
 	next.Wait()
+	end := make(chan struct{})
+	var ended sync.WaitGroup
+	for range n {
+		ended.Go(func() { <-end })
+	}
+	close(end)
+	ended.Wait()
 }
 
 // Least returns the smallest of n measurements of f by Bytes, at least one: for
