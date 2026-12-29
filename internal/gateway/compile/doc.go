@@ -175,15 +175,14 @@
 //
 // A compile that succeeds returns a Compiled: the snapshot, its secret
 // table (which the listener Set prepares with), its Upstream set, the
-// activation warnings (a Revision that attaches cache and a limit Policy
-// type without stateStore.cache; the balancer budget's fallbacks) and the
-// summed circuitBreaker.maxConnections of its Upstreams. Activate, at the
-// snapshot swap, switches the Node's Upstream runtimes and secret
-// resolver to it; Discard releases one that is never published. A
-// rejected compile, a canceled one and one that panics close every
+// activation warnings (a Revision that attaches cache or ai.semantic-cache and
+// a limit Policy type on a redis State Store without stateStore.cache; the
+// balancer budget's fallbacks) and the summed circuitBreaker.maxConnections of
+// its Upstreams. Activate, at the snapshot swap, switches the Node's Upstream
+// runtimes and secret resolver to it; Discard releases one that is never
+// published. A rejected compile, a canceled one and one that panics close every
 // Filter, Upstream set, Credential, routing.Set, supergraph and State Store
-// handle they
-// opened, keeping every Filter the active snapshot shares.
+// handle they opened, keeping every Filter the active snapshot shares.
 //
 // A finding's error carries a registered RZ-CFG code; an error without
 // one, or a panic, is a fault of the release, which the caller rejects

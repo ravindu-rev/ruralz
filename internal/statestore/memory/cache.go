@@ -147,7 +147,7 @@ func (d *Driver) lookup(ctx context.Context, c *statestore.CacheLookup, now inst
 // generation key: genCreate creates it holding token unless a key exists,
 // genHold applies while it holds token and refreshes its 26 h TTL, and
 // genCheck applies while it holds token. applied is false when the key
-// does not qualify; ok is false for a full shard.
+// does not qualify; ok is false where the cache's half of the shard is full.
 func (d *Driver) generation(uri statestore.Digest, token statestore.Token, mode uint8, now instant) (applied, ok bool) {
 	s := d.shardOf(int(keys.DigestSlot(uri)))
 	s.mu.Lock()
@@ -159,7 +159,7 @@ func (d *Driver) generation(uri statestore.Digest, token statestore.Token, mode 
 		if live {
 			return false, true
 		}
-		if !d.room(s, 1, now.ms) {
+		if !d.cacheRoom(s, 1, now.ms) {
 			return false, false
 		}
 	case genHold, genCheck:
@@ -230,7 +230,7 @@ func (d *Driver) store(ctx context.Context, w *statestore.CacheStore, now instan
 	if delta > 0 && !d.reserveBytes(delta) {
 		return false, false
 	}
-	if !d.room(s, fresh, now.ms) {
+	if !d.cacheRoom(s, fresh, now.ms) {
 		d.bytes.Add(-max(delta, 0))
 		return false, false
 	}
@@ -289,7 +289,7 @@ func (d *Driver) lease(ctx context.Context, w *statestore.CacheLease, now instan
 		if l, held := s.lease[k]; held && !expired(l.exp, now.ms) {
 			return false, true
 		}
-		if !d.room(s, 1, now.ms) {
+		if !d.cacheRoom(s, 1, now.ms) {
 			return false, false
 		}
 		s.lease[k] = leaseEntry{token: w.Token, exp: now.ms + revalidateLeaseMs}
@@ -358,7 +358,7 @@ func (d *Driver) invalidate(uri statestore.Digest, token statestore.Token, now i
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e, held := s.gen[uri]
-	if live := held && !expired(e.exp, now.ms); !live && !d.room(s, 1, now.ms) {
+	if live := held && !expired(e.exp, now.ms); !live && !d.cacheRoom(s, 1, now.ms) {
 		return false, false
 	}
 	s.gen[uri] = genEntry{token: token, exp: now.ms + generationTTLMs}

@@ -261,7 +261,7 @@ type StateStore struct {
 	// +ruralz:minimum=1
 	// +ruralz:since=3
 	Nodes *int32 `json:"nodes,omitempty"`
-	// Cache is a second connection that serves only the caches: the Response Cache and the Semantic Cache. Without it they share this connection under the State Store memory protection rules, and a Node warns at each activation when they share it with limit Policies.
+	// Cache is a second connection that serves only the caches: the Response Cache and the Semantic Cache. Without it they share this connection under the State Store memory protection rules, and with driver redis a Node warns at each activation when they share it with limit Policies.
 	Cache *StateStoreCache `json:"cache,omitempty"`
 }
 

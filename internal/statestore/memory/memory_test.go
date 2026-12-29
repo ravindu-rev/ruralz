@@ -216,6 +216,82 @@ func TestEntryBound(t *testing.T) {
 	}
 }
 
+func TestCacheKeysLeaveRoomForCounters(t *testing.T) {
+	// Response Cache keys of every kind take at most half of a shard, so
+	// counters of every kind still find room in one that the cache has
+	// filled, and may take all that the cache leaves. Expired cache keys make
+	// room for the next ones.
+	limit := statestore.GCRALimit{Requests: 1, Window: time.Hour, Burst: 1}
+	digest := statestore.DigestOf
+	key := func(name string) statestore.CacheKey { return statestore.CacheKey{URI: digest(name)} }
+	f := newFixture(t, Options{Shards: 1, MaxEntries: 12, SweepInterval: time.Hour}, nil)
+	invalidate := func(name string) *statestore.Write {
+		w := &statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: time.Second, Invalidate: digest(name)}
+		f.write(w)
+		return w
+	}
+	take := func(name string) *statestore.Write {
+		w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{Key: key(name), Mode: statestore.LeaseTake, Token: 1}}
+		f.write(w)
+		return w
+	}
+	applied := func(what string, w *statestore.Write) {
+		t.Helper()
+		if w.Err != nil || !w.Applied {
+			t.Fatalf("%s: applied %v, Err %v", what, w.Applied, w.Err)
+		}
+	}
+	refused := func(what string, w *statestore.Write) {
+		t.Helper()
+		if w.Applied || w.Err != statestore.ErrFailed {
+			t.Fatalf("%s: applied %v, Err %v; want RZ-STS-002", what, w.Applied, w.Err)
+		}
+	}
+	// A store takes a generation, a partition and a lease.
+	applied("the first store", f.store(key("u"), "n", digest("u"), []byte("entry"), 1))
+	applied("an invalidation", invalidate("v"))
+	applied("a lease", take("v"))
+	// The sixth key is the last of the cache, so the next store has no
+	// partition.
+	refused("a store past the share of the cache", f.store(key("w"), "n", digest("w"), []byte("entry"), 1))
+	if f.lookup(key("w"), digest("w")).Lookup.Found {
+		t.Fatal("a refused store wrote its entry")
+	}
+	refused("an invalidation past the share of the cache", invalidate("x"))
+	refused("a lease past the share of the cache", take("x"))
+	applied("an invalidation of an address that has a generation", invalidate("u"))
+	if f.keys() != 6 {
+		t.Fatalf("the cache holds %d of 12 keys, want 6", f.keys())
+	}
+	for i, c := range []*statestore.Call{
+		gcraCall("p", digest("a"), limit), gcraCall("p", digest("b"), limit),
+		quotaCall(time.Hour, 5, digest("a")), quotaCall(time.Hour, 5, digest("b")),
+		budgetCall(1, time.Hour, 5, digest("a")), // a counter and a record
+	} {
+		if f.consume(c); c.Err != nil {
+			t.Fatalf("counter %d beside a full cache: %v", i+1, c.Err)
+		}
+	}
+	over := gcraCall("p", digest("c"), limit)
+	if f.consume(over); over.Err != statestore.ErrFailed || f.keys() != 12 {
+		t.Fatalf("a counter on a full shard of %d keys: %v, want RZ-STS-002", f.keys(), over.Err)
+	}
+	// Both leases end within 5 s, and their places stay the cache's.
+	f.clk.Advance(6 * time.Second)
+	applied("an invalidation after the leases ended", invalidate("x"))
+	applied("a lease after the leases ended", take("x"))
+
+	// Without cache keys the counters take the whole shard.
+	f = newFixture(t, Options{Shards: 1, MaxEntries: 4, SweepInterval: time.Hour}, nil)
+	for i := range 4 {
+		c := gcraCall("p", digest(strconv.Itoa(i)), limit)
+		if f.consume(c); c.Err != nil {
+			t.Fatalf("counter %d: %v", i+1, c.Err)
+		}
+	}
+	refused("an invalidation on a shard full of counters", invalidate("u"))
+}
+
 func TestFullShardScansOnlyAfterAnExpiry(t *testing.T) {
 	// A shard full of live keys refuses a new key without scanning its
 	// maps; the on-demand reclaim runs only once the server time passed

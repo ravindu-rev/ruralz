@@ -284,7 +284,7 @@ spec:
                   description: "StateStore is the State Store connection. Without it a Node reads RURALZ_STATE_STORE_URL, else uses memory."
                   properties:
                     cache:
-                      description: "Cache is a second connection that serves only the caches: the Response Cache and the Semantic Cache. Without it they share this connection under the State Store memory protection rules, and a Node warns at each activation when they share it with limit Policies."
+                      description: "Cache is a second connection that serves only the caches: the Response Cache and the Semantic Cache. Without it they share this connection under the State Store memory protection rules, and with driver redis a Node warns at each activation when they share it with limit Policies."
                       properties:
                         tls:
                           description: "TLS configures the client side of the cache connection's TLS, as stateStore.tls does the main connection's; the cache connection never uses stateStore.tls. Beside a cleartext url a Node refuses it (RZ-CFG-042)."

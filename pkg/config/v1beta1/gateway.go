@@ -257,7 +257,7 @@ type StateStore struct {
 	// Nodes is how many Nodes share this State Store and that of cache. The caches size what one Node may write by it. A Node of a Cluster learns the number from Ruralz Control and does not read it; without either, a Node counts with 1000. Refused where neither driver redis nor cache names a server.
 	// +ruralz:minimum=1
 	Nodes *int32 `json:"nodes,omitempty"`
-	// Cache is a second connection that serves only the caches: the Response Cache and the Semantic Cache. Without it they share this connection under the State Store memory protection rules, and a Node warns at each activation when they share it with limit Policies.
+	// Cache is a second connection that serves only the caches: the Response Cache and the Semantic Cache. Without it they share this connection under the State Store memory protection rules, and with driver redis a Node warns at each activation when they share it with limit Policies.
 	Cache *StateStoreCache `json:"cache,omitempty"`
 }
 

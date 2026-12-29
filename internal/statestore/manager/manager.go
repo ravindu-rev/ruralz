@@ -686,14 +686,12 @@ func sourceOf(ref *secret.Ref, secrets secret.Store) urlSource {
 }
 
 // sameDeployment reports whether the Response Cache's connection writes to
-// the deployment holding limit keys: one connection, or two redis
-// connections to one URL. m.mu is held.
+// the deployment holding limit keys: one redis connection, or two to one URL.
+// The memory driver keeps room for the counters beside its cache entries, so
+// there it does not. m.mu is held.
 func sameDeployment(main, cache *entry) bool {
-	if main == cache {
-		return true
-	}
 	a, b := main.key, cache.key
-	return a.driver != statestore.DriverMemory && a.driver == b.driver && a.topology == b.topology && a.url == b.url
+	return a.driver == statestore.DriverRedis && b.driver == statestore.DriverRedis && a.topology == b.topology && a.url == b.url
 }
 
 // countLocked adds d, 1 for an acquired handle and -1 for a released one, to

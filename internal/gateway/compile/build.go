@@ -119,6 +119,10 @@ type build struct {
 	// semantic is the indexes the Routes' Semantic Caches use.
 	semantic []statestore.SemanticUse
 
+	// sharedStore reports that the caches write to the servers that hold limit
+	// keys (stores).
+	sharedStore bool
+
 	stateTimeout time.Duration
 	limits       snapshot.Limits
 	secrets      secret.Store

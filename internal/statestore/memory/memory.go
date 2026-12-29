@@ -14,10 +14,11 @@
 // hash slot of each key's tag, so every limit of one call and every call
 // of one merged script (script_multi) runs under one lock, atomically.
 // Maps are keyed by comparable structs, so no key string is built. Bounds:
-// 1,048,576 counter, reservation, lease and cache keys and 64 MiB of cache
-// entry bytes; a full shard refuses new keys with RZ-STS-002, like a
-// noeviction server refusing writes. One sweeper goroutine, stopped by
-// Close, reclaims expired keys within 10 s of expiry.
+// 1,048,576 counter, reservation, lease and cache keys, of which Response
+// Cache keys take at most half of a shard, so counters find room beside them
+// (cacheRoom), and 64 MiB of cache entry bytes; a full shard refuses new keys
+// with RZ-STS-002, like a noeviction server refusing writes. One sweeper
+// goroutine, stopped by Close, reclaims expired keys within 10 s of expiry.
 //
 // Semantic Cache entries live beside the shards, behind a lock of their own
 // (semanticCache): a lookup compares its vector with every entry of its
@@ -74,7 +75,7 @@ type Options struct {
 	// Shards is the number of shards (DefaultShards).
 	Shards int
 	// MaxEntries bounds keys of every kind, split evenly over the shards
-	// (DefaultMaxEntries).
+	// (DefaultMaxEntries); Response Cache keys take at most half of each.
 	MaxEntries int
 	// MaxCacheBytes bounds cache entry bytes (DefaultMaxCacheBytes).
 	MaxCacheBytes int64

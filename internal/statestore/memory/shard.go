@@ -165,6 +165,10 @@ func (s *shard) keys() int {
 	return len(s.rl) + len(s.qt) + len(s.tr) + len(s.gen) + len(s.part) + len(s.lease) + len(s.plugin)
 }
 
+// cacheKeys returns the number of Response Cache keys held, expired ones
+// included.
+func (s *shard) cacheKeys() int { return len(s.gen) + len(s.part) + len(s.lease) }
+
 // reclaim deletes every expired key, recomputes s.next from the keys
 // left, and returns the cache entry bytes freed; the caller holds s.mu
 // and subtracts them from the driver total.
@@ -236,10 +240,26 @@ func (d *Driver) room(s *shard, n int, nowMs int64) bool {
 	if n <= 0 || s.keys()+n <= d.perShard {
 		return true
 	}
+	d.reclaimExpired(s, nowMs)
+	return s.keys()+n <= d.perShard
+}
+
+// cacheRoom is room for n new Response Cache keys, which hold at most half of
+// a shard: a new counter finds room however many addresses the cache has seen.
+func (d *Driver) cacheRoom(s *shard, n int, nowMs int64) bool {
+	share := d.perShard / 2
+	if s.cacheKeys()+n > share {
+		d.reclaimExpired(s, nowMs)
+	}
+	return s.cacheKeys()+n <= share && d.room(s, n, nowMs)
+}
+
+// reclaimExpired reclaims the expired keys of s once some key may have
+// expired.
+func (d *Driver) reclaimExpired(s *shard, nowMs int64) {
 	if expired(s.next, nowMs) {
 		d.bytes.Add(-s.reclaim(nowMs))
 	}
-	return s.keys()+n <= d.perShard
 }
 
 // shardOf returns the shard of a hash slot.

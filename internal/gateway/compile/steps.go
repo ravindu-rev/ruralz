@@ -144,6 +144,8 @@ func (b *build) stores(ctx context.Context) (diag.List, error) {
 		return nil, fmt.Errorf("compile: stateStore: %w", err)
 	}
 	spec.Limits, spec.Caches, spec.Semantic = b.limitPolicies, b.cachePolicies, b.semantic
+	// A Node that is its own State Store keeps room for the counters.
+	b.sharedStore = spec.Main.Driver == statestore.DriverRedis && spec.Cache == nil
 	hs, err := b.c.d.StateStores.Acquire(ctx, spec)
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil {

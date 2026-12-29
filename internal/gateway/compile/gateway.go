@@ -274,9 +274,10 @@ func altSvc(port int32) []string {
 
 // warningsOf returns the activation warnings: one when the Revision
 // attaches cache or ai.semantic-cache and a limit Policy type without
-// stateStore.cache, so that cache entries share the State Store that holds
-// limit keys (docs/architecture/11-scalability-and-distributed-state.md
-// "Distributed caches"), then the balancer budget's warnings, by Upstream.
+// stateStore.cache, so that cache entries share the servers that hold limit
+// keys (docs/architecture/11-scalability-and-distributed-state.md "Distributed
+// caches"), which no entry does on the memory driver, then the balancer
+// budget's warnings, by Upstream.
 func (b *build) warningsOf() []Warning {
 	var out []Warning
 	var types, caches []string
@@ -286,7 +287,7 @@ func (b *build) warningsOf() []Warning {
 	if b.semanticPolicies {
 		types, caches = append(types, string(v1alpha1.PolicyTypeAISemanticCache)), append(caches, "Semantic Cache")
 	}
-	if len(types) > 0 && b.limitPolicies && (b.gw.Spec.StateStore == nil || b.gw.Spec.StateStore.Cache == nil) {
+	if len(types) > 0 && b.limitPolicies && b.sharedStore {
 		out = append(out, Warning{
 			Resource: b.gwRes.ResourceID(),
 			Message: "the Revision attaches " + strings.Join(types, ", ") + " and limit Policies (ratelimit, quota or ai.token-budget) without stateStore.cache: " +

@@ -290,41 +290,56 @@ func TestListenerHTTP3(t *testing.T) {
 
 // TestWarnings covers the activation warnings: a Revision whose Routes
 // reach cache or ai.semantic-cache, whichever Routes these are, and a limit
-// Policy (ratelimit, quota or ai.token-budget) without stateStore.cache gets
-// one, naming the Gateway and each of the caches; with stateStore.cache, or
+// Policy (ratelimit, quota or ai.token-budget) on a redis State Store without
+// stateStore.cache gets one, naming the Gateway and each of the caches,
+// whether stateStore or RURALZ_STATE_STORE_URL names the server; with
+// stateStore.cache, on the memory driver, declared or the fallback, or
 // without either reached, none; and each Upstream the balancer budget
 // falls back for gets one naming it.
 func TestWarnings(t *testing.T) {
 	const quotaConsumer = "apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n" +
 		"      - name: k1\n        hash: \"sha256:abababababababababababababababababababababababababababababababab\"\n" +
 		"  quotas:\n    - name: daily\n      unit: requests\n      limit: 1000\n      window: 24h\n"
-	cacheSpec := "  stateStore:\n    driver: redis\n    url: {secretRef: {provider: env, name: RURALZ_SECRET_REDIS}}\n" +
-		"    cache:\n      url: {secretRef: {provider: env, name: RURALZ_SECRET_CACHE}}\n"
+	const (
+		redisSpec  = "  stateStore:\n    driver: redis\n    url: {secretRef: {provider: env, name: RURALZ_SECRET_REDIS}}\n"
+		memorySpec = "  stateStore:\n    driver: memory\n"
+		cacheSpec  = "    cache:\n      url: {secretRef: {provider: env, name: RURALZ_SECRET_CACHE}}\n"
+	)
 	none := []string{"hdr"}
 	for _, tc := range []struct {
 		name, spec string
+		// env is the value of RURALZ_STATE_STORE_URL.
+		env string
 		// attached are the Policies of the http Route, and chat those of the ai
 		// Route.
 		attached, chat []string
 		// types and caches are what the warning names, "" for none.
 		types, caches string
 	}{
-		{name: "cache and ratelimit", attached: []string{"cache", "rl"}, chat: none, types: "cache", caches: "Response Cache"},
-		{name: "cache and quota", attached: []string{"cache", "quota"}, chat: none, types: "cache", caches: "Response Cache"},
-		{name: "cache and ai.token-budget", attached: []string{"cache"}, chat: []string{"budget"}, types: "cache", caches: "Response Cache"},
-		{name: "ai.semantic-cache and ratelimit", attached: []string{"rl"}, chat: []string{"semantic"}, types: "ai.semantic-cache", caches: "Semantic Cache"},
-		{name: "ai.semantic-cache and quota", attached: none, chat: []string{"quota", "semantic"}, types: "ai.semantic-cache", caches: "Semantic Cache"},
-		{name: "ai.semantic-cache and ai.token-budget", attached: none, chat: []string{"budget", "semantic"}, types: "ai.semantic-cache", caches: "Semantic Cache"},
-		{name: "both caches", attached: []string{"cache", "rl"}, chat: []string{"budget", "semantic"}, types: "cache, ai.semantic-cache", caches: "Response Cache and Semantic Cache"},
-		{name: "cache connection", spec: cacheSpec, attached: []string{"cache", "rl"}, chat: []string{"budget", "semantic"}},
-		{name: "cache alone", attached: []string{"cache"}, chat: none},
-		{name: "ai.semantic-cache alone", attached: none, chat: []string{"semantic"}},
-		{name: "limits alone", attached: []string{"rl"}, chat: []string{"budget"}},
+		{name: "cache and ratelimit", spec: redisSpec, attached: []string{"cache", "rl"}, chat: none, types: "cache", caches: "Response Cache"},
+		{name: "cache and quota", spec: redisSpec, attached: []string{"cache", "quota"}, chat: none, types: "cache", caches: "Response Cache"},
+		{name: "cache and ai.token-budget", spec: redisSpec, attached: []string{"cache"}, chat: []string{"budget"}, types: "cache", caches: "Response Cache"},
+		{name: "ai.semantic-cache and ratelimit", spec: redisSpec, attached: []string{"rl"}, chat: []string{"semantic"}, types: "ai.semantic-cache", caches: "Semantic Cache"},
+		{name: "ai.semantic-cache and quota", spec: redisSpec, attached: none, chat: []string{"quota", "semantic"}, types: "ai.semantic-cache", caches: "Semantic Cache"},
+		{name: "ai.semantic-cache and ai.token-budget", spec: redisSpec, attached: none, chat: []string{"budget", "semantic"}, types: "ai.semantic-cache", caches: "Semantic Cache"},
+		{name: "both caches", spec: redisSpec, attached: []string{"cache", "rl"}, chat: []string{"budget", "semantic"}, types: "cache, ai.semantic-cache", caches: "Response Cache and Semantic Cache"},
+		{name: "both caches on RURALZ_STATE_STORE_URL", env: "redis://127.0.0.1:6379", attached: []string{"cache", "rl"}, chat: []string{"budget", "semantic"}, types: "cache, ai.semantic-cache", caches: "Response Cache and Semantic Cache"},
+		{name: "cache connection", spec: redisSpec + cacheSpec, attached: []string{"cache", "rl"}, chat: []string{"budget", "semantic"}},
+		{name: "memory driver", spec: memorySpec, attached: []string{"cache", "rl"}, chat: []string{"budget", "semantic"}},
+		{name: "memory driver and RURALZ_STATE_STORE_URL", spec: memorySpec, env: "redis://127.0.0.1:6379", attached: []string{"cache", "rl"}, chat: []string{"budget", "semantic"}},
+		{name: "memory driver with a cache connection", spec: memorySpec + cacheSpec, attached: []string{"cache", "rl"}, chat: []string{"budget", "semantic"}},
+		{name: "memory fallback", attached: []string{"cache", "rl"}, chat: []string{"budget", "semantic"}},
+		{name: "cache alone", spec: redisSpec, attached: []string{"cache"}, chat: none},
+		{name: "ai.semantic-cache alone", spec: redisSpec, attached: none, chat: []string{"semantic"}},
+		{name: "limits alone", spec: redisSpec, attached: []string{"rl"}, chat: []string{"budget"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := aiHarness(t)
 			h.env.set("RURALZ_SECRET_REDIS", "redis://u:p@main.internal:6379")
 			h.env.set("RURALZ_SECRET_CACHE", "redis://u:p@cache.internal:6379")
+			if tc.env != "" {
+				h.env.set("RURALZ_STATE_STORE_URL", tc.env)
+			}
 			c := h.mustCompile(h.validate(
 				gateway(tc.spec), upstreamDoc("up", "127.0.0.1:9000", ""), aiProviderDoc("openai", "openai", ""),
 				aiModelDoc("chat", "  limits: {maxOutputTokens: 256}\n  cache: {semantic: {similarityThreshold: 0.9, ttl: 1h}}\n", "name: only, provider: openai, model: gpt-4.1-mini"),

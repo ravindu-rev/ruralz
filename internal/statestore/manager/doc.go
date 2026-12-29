@@ -115,6 +115,6 @@
 // these to the Manager. It logs a warning when the memory fallback starts,
 // since memory multiplies every Rate Limit and Quota by the Node count,
 // when the memory driver starts serving a Cluster of several Nodes, and
-// when the Response Cache starts sharing the State Store that holds limit
+// when the Response Cache starts sharing the redis deployment that holds limit
 // keys.
 package manager

@@ -5908,7 +5908,7 @@
       "properties": {
         "cache": {
           "$ref": "#/$defs/StateStoreCache",
-          "description": "Cache is a second connection that serves only the caches: the Response Cache and the Semantic Cache. Without it they share this connection under the State Store memory protection rules, and a Node warns at each activation when they share it with limit Policies."
+          "description": "Cache is a second connection that serves only the caches: the Response Cache and the Semantic Cache. Without it they share this connection under the State Store memory protection rules, and with driver redis a Node warns at each activation when they share it with limit Policies."
         },
         "driver": {
           "$ref": "#/$defs/StateStoreDriver",
