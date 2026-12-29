@@ -722,7 +722,9 @@ type Store interface {
 	Write(ctx context.Context, batch []*Write)
 	// AdmitStoreBytes applies the Response Cache memory rules to key's shard.
 	AdmitStoreBytes(key CacheKey, n int) bool
-	// Supports reports whether the deployment offers c.
+	// Supports reports whether the deployment offers c. Scripts count as
+	// offered until a shard refuses them, and vector search only once every
+	// shard was found to offer it, which may be later than the first answers.
 	Supports(c Capability) bool
 	// RoundTrips is false for memory: its time stays gateway-added.
 	RoundTrips() bool

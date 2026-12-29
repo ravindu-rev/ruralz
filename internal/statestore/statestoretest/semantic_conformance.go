@@ -167,6 +167,20 @@ func (s *suite) keep(what string, want statestore.SemanticOutcome, st *statestor
 	}
 }
 
+// offersVectors waits until the driver reports vector search. Every shard's
+// server tells for itself what it offers, and a lookup has waited for the shard
+// of its own key alone.
+func (s *suite) offersVectors() {
+	s.t.Helper()
+	const step = time.Millisecond
+	for left := callTimeout; !s.d.Supports(statestore.CapVectorSets) && !s.d.Supports(statestore.CapValkeySearch); left -= step {
+		if left <= 0 {
+			s.t.Fatal("Supports reports no vector search")
+		}
+		s.h.Advance(s.t, s.d, step)
+	}
+}
+
 // nodeNow returns the time of the driver's Node clock, which no case that
 // uses it skews.
 func (s *suite) nodeNow() time.Time {
@@ -308,9 +322,7 @@ func semanticLookupCases() []semanticCase {
 			if s.h.Exact && l.Age != 0 {
 				s.t.Fatalf("age %v right after the store, want 0", l.Age)
 			}
-			if !s.d.Supports(statestore.CapVectorSets) && !s.d.Supports(statestore.CapValkeySearch) {
-				s.t.Fatal("Supports reports no vector search")
-			}
+			s.offersVectors()
 		}}},
 		{conformanceCase: conformanceCase{name: "empty-entry", skip: needVectors, run: func(s *suite) {
 			// An entry may have no completion, usage, cost or currency.

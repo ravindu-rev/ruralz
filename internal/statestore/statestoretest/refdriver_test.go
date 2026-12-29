@@ -39,6 +39,9 @@ type refDriver struct {
 
 	semantic *statestoretest.SemanticModel
 	uses     map[statestore.SemanticIndex]bool
+	// told is when the last shard has told that it offers vector search, a
+	// while after the driver answers for the first; zero without an index.
+	told time.Time
 	// off is what the Node clock is ahead of the store's.
 	off time.Duration
 }
@@ -81,6 +84,9 @@ func (r *refDriver) SetSemantic(uses []statestore.SemanticUse) {
 	r.uses = map[statestore.SemanticIndex]bool{}
 	for _, u := range uses {
 		r.uses[u.Index] = true
+	}
+	if r.told.IsZero() {
+		r.told = r.clk.Now().Add(20 * time.Millisecond)
 	}
 }
 
@@ -537,7 +543,13 @@ func (r *refDriver) delayMs(received time.Time) int64 {
 
 func (r *refDriver) AdmitStoreBytes(statestore.CacheKey, int) bool { return true }
 func (r *refDriver) Supports(c statestore.Capability) bool {
-	return (statestore.CapScripts|statestore.CapVectorSets)&c == c
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	has := statestore.CapScripts
+	if !r.told.IsZero() && !r.clk.Now().Before(r.told) {
+		has |= statestore.CapVectorSets
+	}
+	return has&c == c
 }
 func (r *refDriver) RoundTrips() bool { return true }
 func (r *refDriver) Status() statestore.Status {

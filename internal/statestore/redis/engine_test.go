@@ -280,6 +280,34 @@ func TestEngineAskedAgain(t *testing.T) {
 	})
 }
 
+// TestClusterSupportsOnceAllTold: a primary that did not say what it is leaves
+// the lookups of the others answered, and the deployment one whose vector
+// search is not known.
+func TestClusterSupportsOnceAllTold(t *testing.T) {
+	onEngines(t, func(t *testing.T, id fakeIdentity) {
+		f := newFixture(t, fixtureOptions{fake: fakeOptions{identity: id}, cluster: 3})
+		f.ready()
+		silent := f.nodes[2]
+		silent.inject(&fault{cmd: "INFO", err: "LOADING Redis is loading the dataset in memory"})
+		s := &semanticFixture{fixture: f, key: statestore.SemanticKey{Index: semanticIndex("a", 8)}}
+		f.d.SetSemantic(useOf(s.key.Index))
+		for i := range 2 {
+			s.semanticOn(i).keep(statestoretest.Embedding("v", 8), "x")
+		}
+		offered := func() bool {
+			return f.d.Supports(statestore.CapVectorSets) || f.d.Supports(statestore.CapValkeySearch)
+		}
+		if got := f.d.Status().SemanticSearch; got != statestore.Unknown || offered() {
+			t.Errorf("a primary says nothing: Status %v, Supports %v; want neither yes nor no", got, offered())
+		}
+		silent.clearFaults()
+		f.steps("vector search on every primary", offered, MaintenanceTick, recheckEvery/2)
+		if got := f.d.Status().SemanticSearch; got != statestore.Yes {
+			t.Errorf("Status: vector search %v once every primary told", got)
+		}
+	})
+}
+
 // TestInfoCommands checks what the vector client asks a new server for, and
 // that nothing of it reaches the connections of the State client.
 func TestInfoCommands(t *testing.T) {
