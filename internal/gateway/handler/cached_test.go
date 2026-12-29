@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -198,7 +199,8 @@ func TestRevalidatedInTheBackground(t *testing.T) {
 // that another Route at the address has left in the Response Cache nor one of a query that
 // the Route ran before a Hot Reload, and none is kept. A success ends what the cache has at
 // the address, and a failure does not. The last two hold for a Route without a cache
-// Policy too.
+// Policy too. No cache in front of the Node keeps an answer either, whatever the services
+// say of it: each has no-store and no other field on caching.
 func TestCachedMutation(t *testing.T) {
 	const run = "X-Run"
 	one := func(extra string) (query, mutation string) {
@@ -230,6 +232,8 @@ func TestCachedMutation(t *testing.T) {
 				}
 				r := answer(s)
 				r.header.Set("Cache-Control", "max-age=86400")
+				r.header.Set("Cdn-Cache-Control", "max-age=60")
+				r.header.Set("Surrogate-Control", "max-age=60")
 				return r
 			})
 			extra := ""
@@ -257,6 +261,9 @@ func TestCachedMutation(t *testing.T) {
 				}
 				if rec := n.last(); rec.Route != "rest" || rec.Cache != "" || res.Header()["Cache-Status"] != nil {
 					t.Errorf("%s: the Route %s has the cache result %q and Cache-Status %q, want none on the Route rest", method, rec.Route, rec.Cache, res.Header()["Cache-Status"])
+				}
+				if h := res.Header(); !slices.Equal(h["Cache-Control"], []string{"no-store"}) || h["Cdn-Cache-Control"] != nil || h["Surrogate-Control"] != nil {
+					t.Errorf("%s: a cache in front of the Node gets %v, want no-store alone", method, h)
 				}
 			}
 			// kept reports whether the cache has an answer for a client with these header
@@ -287,8 +294,12 @@ func TestCachedMutation(t *testing.T) {
 			}
 
 			serve(query)
-			if res := n.do(n.request(http.MethodGet, tt.target, "", run, "1")); res.Code != http.StatusOK || len(n.ups.take()) != 1 {
+			res := n.do(n.request(http.MethodGet, tt.target, "", run, "1"))
+			if res.Code != http.StatusOK || len(n.ups.take()) != 1 {
 				t.Fatalf("the query answered %d %s, want an answer of its Upstream", res.Code, res.Body)
+			}
+			if h := res.Header(); h.Get("Cache-Control") != "max-age=86400" || h.Get("Cdn-Cache-Control") != "max-age=60" || h.Get("Surrogate-Control") != "max-age=60" {
+				t.Errorf("a cache in front of the Node gets %v for the query, want what the service says", h)
 			}
 			waitUntil(t, "the store", func() bool { return kept(run, "1") })
 			serve(mutation)

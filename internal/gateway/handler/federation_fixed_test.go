@@ -106,8 +106,8 @@ func TestFixedOperationOnASupergraph(t *testing.T) {
 }
 
 // TestFixedOperationResultsOnASupergraph covers the answer for each result: the value at
-// target, also in part and then marked so and for no cache to keep, and 502 RZ-RT-015
-// where errors are all that there is.
+// target, also in part and then marked so, and 502 RZ-RT-015 where errors are all that
+// there is. No cache may keep a value in part, nor what a mutation answers.
 func TestFixedOperationResultsOnASupergraph(t *testing.T) {
 	down := func(sent) reply { return reply{status: http.StatusServiceUnavailable} }
 	for _, tt := range []struct {
@@ -146,7 +146,8 @@ func TestFixedOperationResultsOnASupergraph(t *testing.T) {
 				if got := res.Header().Get("Ruralz-Partial"); (got == "true") != tt.partial {
 					t.Errorf("Ruralz-Partial = %q, want it set: %t", got, tt.partial)
 				}
-				if got, want := res.Header().Get("Cache-Control"), map[bool]string{true: noStore, false: "max-age=60"}[tt.partial]; got != want {
+				never := tt.partial || strings.HasPrefix(tt.document, "mutation")
+				if got, want := res.Header().Get("Cache-Control"), map[bool]string{true: noStore, false: "max-age=60"}[never]; got != want {
 					t.Errorf("Cache-Control = %q, want %q", got, want)
 				}
 			}

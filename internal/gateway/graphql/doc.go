@@ -165,7 +165,9 @@
 // NewFixed returns the Forwarder of a Route that runs one operation of its Bundle
 // for clients that know nothing of GraphQL, as the one step of a composition
 // (composition.Engine.Single): the answer is a merged response, with its caching, its
-// ruralz-partial and its codes. The operation goes to one Upstream in a POST to /graphql
+// ruralz-partial and its codes. That of a mutation is no-store, since a cache in front of
+// the Node would give it to the next GET, which then runs none. The operation goes to one
+// Upstream in a POST to /graphql
 // that the Node words itself (snapshot.Outbound.Own), or runs on the supergraph of the
 // Route.
 //

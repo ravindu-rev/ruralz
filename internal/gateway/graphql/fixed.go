@@ -79,7 +79,7 @@ func NewFixed(c FixedConfig) (*composition.Composition, error) {
 		return nil, err
 	}
 	return c.Engine.Single(composition.Single{
-		Route: c.Route, Leg: f, Method: http.MethodPost, Path: Path, Read: f.read, Limits: c.Limits,
+		Route: c.Route, Leg: f, Method: http.MethodPost, Path: Path, Read: f.read, NoStore: c.Operation.Mutates(), Limits: c.Limits,
 	}), nil
 }
 

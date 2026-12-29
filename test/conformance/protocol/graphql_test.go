@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -774,7 +775,7 @@ func caseCachedOperation(t *testing.T, n *operationNode) {
 // caseCachedMutation checks a Route whose fixed operation is a mutation, beside one with a
 // query at the same address: each request on the former runs the mutation, a GET and one
 // that asks for a stored answer alone too, and a success ends the answer that the latter
-// has in the Response Cache.
+// has in the Response Cache. The answer to a mutation is for no cache in front of the Node.
 func caseCachedMutation(t *testing.T, n *operationNode) {
 	eachProto(t, protos(), func(t *testing.T, p proto) {
 		target := "/orders/" + p.String()
@@ -797,6 +798,9 @@ func caseCachedMutation(t *testing.T, n *operationNode) {
 			r := n.do(t, p, request{Method: method, Target: target, Header: withCase(id, [2]string{changeField, "1"}, [2]string{"Cache-Control", "only-if-cached"})})
 			if r.Status != http.StatusOK || r.Header["Cache-Status"] != nil {
 				t.Errorf("a %s that runs the mutation has the response %v with Cache-Status %q, want 200 and none", method, r, r.Header["Cache-Status"])
+			}
+			if got := r.Header["Cache-Control"]; !slices.Equal(got, []string{"no-store"}) {
+				t.Errorf("a %s that runs the mutation has Cache-Control %q, want no-store", method, got)
 			}
 			if s := n.origin.only(t, id); !strings.HasPrefix(string(s.Body), `{"query":"mutation Change(`) {
 				t.Errorf("the service got %s, want the mutation", s.Body)

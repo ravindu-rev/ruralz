@@ -106,6 +106,32 @@ func TestSingle(t *testing.T) {
 	}
 }
 
+// TestSingleNoStore checks the answer that no cache may give to another request: it has
+// no-store and none of the fields on caching of the response, neither those for some
+// caches alone nor Vary, and is else that of any Composition of one leg.
+func TestSingleNoStore(t *testing.T) {
+	f := newFixture(t, "a")
+	f.leg("a").fn = answer(func() *snapshot.UpstreamResponse {
+		r := jsonResp(http.StatusOK, `<1>!`)
+		for name, value := range map[string]string{
+			"Cache-Control": "public, max-age=60", "Cdn-Cache-Control": "max-age=60", "Surrogate-Control": "max-age=60",
+			"Edge-Control": "max-age=60", "X-Accel-Expires": "60", "Expires": "Thu, 01 Jan 2099 00:00:00 GMT", "Vary": "Accept",
+		} {
+			r.Header[name] = []string{value}
+		}
+		return r
+	})
+	c := f.e.Single(Single{Route: "r", Leg: f.leg("a"), Method: http.MethodPost, Path: "/graphql", Read: inner, NoStore: true, Limits: f.limits})
+	resp, err := c.Forward(t.Context(), f.outbound(exchange(http.MethodGet, "/v1/products/1", ""), ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := http.Header{"Content-Type": {"application/json"}, "Content-Length": {"1"}, "Cache-Control": {"no-store"}, "Ruralz-Partial": {"true"}}
+	if got := read(t, resp); got != "1" || resp.Status != http.StatusOK || resp.Upstream != "a" || !reflect.DeepEqual(resp.Header, want) {
+		t.Errorf("answered %d %v %s (Upstream %q), want 200 %v 1", resp.Status, resp.Header, got, resp.Upstream, want)
+	}
+}
+
 // TestSingleFails checks that the one leg fails as a step that merges does,
 // optional never, and leaves nothing reserved or open.
 func TestSingleFails(t *testing.T) {
