@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -573,7 +574,8 @@ func parseDirectives(field string, lines []string) (d directives, alike bool) {
 // (plain). Names ignore case.
 //
 //   - A max-age or s-maxage that is no number of seconds is 0, and such a
-//     stale-while-revalidate or stale-if-error is none. Only Cache-Control may quote one.
+//     stale-while-revalidate or stale-if-error is none. Only Cache-Control may quote one,
+//     and only a max-age of an older field may be a sum or have a unit (seconds).
 //   - Of a directive given twice the lesser value counts, since caches differ on which one
 //     they take.
 //   - An unknown directive says nothing (RFC 9111 section 5.2.3), but in an older field, whose
@@ -585,7 +587,7 @@ func (d *directives) read(field, item string) bool {
 		return false
 	}
 	name, value, valued := strings.Cut(item, "=")
-	alike := plain(name, value, valued)
+	alike := plain(field, name, value, valued)
 	name, value = strings.ToLower(strings.TrimSpace(name)), strings.TrimSpace(value)
 	if field == headerCacheControl {
 		value = unquote(value)
@@ -606,7 +608,7 @@ func (d *directives) read(field, item string) bool {
 	case "no-transform":
 		d.noTransform = true
 	case "max-age":
-		d.maxAge = lesser(d.maxAge, value, true)
+		d.maxAge = lesser(d.maxAge, seconds(field, value), true)
 	case "s-maxage":
 		d.sMaxAge = lesser(d.sMaxAge, value, true)
 	case "stale-while-revalidate":
@@ -628,16 +630,36 @@ func (d *directives) read(field, item string) bool {
 	return alike
 }
 
-// plain reports whether a directive is a name of small letters, alone or with a whole number.
-// A targeted field is a dictionary of such members (RFC 9213 section 2.1), and a cache passes
-// over a field that is none. Quoted strings and words could be in one too, but no directive
-// that makes a lifetime longer has them.
-func plain(name, value string, valued bool) bool {
+// plain reports whether a directive of field is a name of small letters, alone or with a
+// whole number. A targeted field is a dictionary of such members (RFC 9213 section 2.1), and
+// a cache passes over a field that is none. Quoted strings and words could be in one too, but
+// no directive that makes a lifetime longer has them. In an older field a max-age is plain as
+// a sum and with a unit too, unless a number is too long for its caches to count on.
+func plain(field, name, value string, valued bool) bool {
 	if name == "" || name[0] == '-' || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz-") != "" {
 		return false
 	}
+	if older(field) && name == "max-age" {
+		if l, ok := httpfield.ParseLifetime(value); ok && max(l.Fresh, l.Stale) < maxDelta {
+			return true
+		}
+	}
 	_, number := parseDigits(value)
 	return !valued || number && len(value) <= maxDigits
+}
+
+// seconds returns value, that of a max-age in field, as a number of seconds. The caches of the
+// older fields read a sum, such as 60+30, and a unit, such as 1d (httpfield.Lifetime). Of a
+// sum the first number counts: in the time of the second one the response is stale.
+func seconds(field, value string) string {
+	if !older(field) {
+		return value
+	}
+	l, ok := httpfield.ParseLifetime(value)
+	if !ok {
+		return value
+	}
+	return strconv.FormatInt(int64(l.Fresh/time.Second), 10)
 }
 
 // lesser returns the lesser of cur, when it is set, and value read as delta-seconds: an

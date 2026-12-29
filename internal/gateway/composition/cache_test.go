@@ -181,6 +181,8 @@ func TestMergedTargetedFields(t *testing.T) {
 		{"a line without a directive", []stepHeader{of(privately, "CDN-Cache-Control: max-age=30", "CDN-Cache-Control: ")}, []string{privately, "Cdn-Cache-Control: private, max-age=30"}},
 		{"a number that is too long", []stepHeader{of(privately, "CDN-Cache-Control: max-age=1000000000000000")}, []string{privately, "Cdn-Cache-Control: private, max-age=60"}},
 		{"a number in quotes", []stepHeader{of(privately, `CDN-Cache-Control: max-age="30"`)}, []string{privately, "Cdn-Cache-Control: private, max-age=0"}},
+		{"a unit that only the older fields know", []stepHeader{of(public, "CDN-Cache-Control: max-age=1d")}, []string{public, "Cdn-Cache-Control: max-age=0"}},
+		{"a sum that only the older fields know", []stepHeader{of(public, "CDN-Cache-Control: max-age=60+30")}, []string{public, "Cdn-Cache-Control: max-age=0"}},
 		{"a limit for some fields", []stepHeader{of(public, `CDN-Cache-Control: no-cache="X-User", max-age=30`)}, []string{public, "Cdn-Cache-Control: no-cache, max-age=30"}},
 		{"a public that is taken back", []stepHeader{of(public, "CDN-Cache-Control: public=?0, max-age=30")}, []string{public, "Cdn-Cache-Control: no-store"}},
 		{"a must-revalidate that is taken back", []stepHeader{of(public, "CDN-Cache-Control: must-revalidate=?0, max-age=30")}, []string{public, "Cdn-Cache-Control: no-store"}},
@@ -191,7 +193,15 @@ func TestMergedTargetedFields(t *testing.T) {
 		{"Surrogate-Control that is to ask each time", []stepHeader{of(public, "Surrogate-Control: no-cache, max-age=60")}, []string{public, "Surrogate-Control: no-store"}},
 		{"Surrogate-Control for remote caches", []stepHeader{of(public, "Surrogate-Control: max-age=60, no-store-remote")}, []string{public, "Surrogate-Control: no-store"}},
 		{"Surrogate-Control for one cache", []stepHeader{of(public, "Surrogate-Control: max-age=60, max-age=3600;edge")}, []string{public, "Surrogate-Control: max-age=0"}},
-		{"Surrogate-Control with more time behind a plus", []stepHeader{of(public, "Surrogate-Control: max-age=60+30")}, []string{public, "Surrogate-Control: max-age=0"}},
+		{"Surrogate-Control with more time behind a plus", []stepHeader{of(public, "Surrogate-Control: max-age=60+30")}, []string{public, "Surrogate-Control: max-age=60"}},
+		{"Surrogate-Control with such a sum alone for the caches in front", []stepHeader{of(privately, "Surrogate-Control: max-age=60+30")}, []string{privately, "Surrogate-Control: max-age=60"}},
+		{"Surrogate-Control with a sum of two steps", []stepHeader{of(public, "Surrogate-Control: max-age=60+30"), of(public, "Surrogate-Control: max-age=40+600")}, []string{public, "Surrogate-Control: max-age=40"}},
+		{"Surrogate-Control in hours", []stepHeader{of(privately, "Surrogate-Control: max-age=2h")}, []string{privately, "Surrogate-Control: max-age=7200"}},
+		{"Surrogate-Control in units and a sum", []stepHeader{of(privately, "Surrogate-Control: max-age=1h+1d")}, []string{privately, "Surrogate-Control: max-age=3600"}},
+		{"Surrogate-Control with a sum in capitals", []stepHeader{of(privately, "Surrogate-Control: Max-Age=60+30")}, []string{privately, "Surrogate-Control: no-store"}},
+		{"Surrogate-Control with a plus and no time behind it", []stepHeader{of(public, "Surrogate-Control: max-age=60+")}, []string{public, "Surrogate-Control: max-age=0"}},
+		{"Surrogate-Control with a plus and a word", []stepHeader{of(public, "Surrogate-Control: max-age=60+x")}, []string{public, "Surrogate-Control: max-age=0"}},
+		{"Surrogate-Control with a unit elsewhere", []stepHeader{of(public, "Surrogate-Control: max-age=60, s-maxage=1h, stale-if-error=1h")}, []string{public, "Surrogate-Control: max-age=0"}},
 		{"Surrogate-Control without a lifetime", []stepHeader{of(public, "Surrogate-Control: must-revalidate")}, []string{public, "Surrogate-Control: no-store"}},
 		{"Surrogate-Control with the shared lifetime", []stepHeader{of("Cache-Control: max-age=600, s-maxage=20"), of(public, "Surrogate-Control: max-age=60, stale-if-error=9")}, []string{"Cache-Control: max-age=600, s-maxage=20", "Surrogate-Control: max-age=20"}},
 		{"Surrogate-Control with all that both say", []stepHeader{of(public, "Surrogate-Control: max-age=60, immutable, proxy-revalidate, stale-while-revalidate=9"), of(public + ", stale-while-revalidate=5")}, []string{public, "Surrogate-Control: proxy-revalidate, max-age=60, stale-while-revalidate=5"}},
@@ -200,7 +210,19 @@ func TestMergedTargetedFields(t *testing.T) {
 		{"Surrogate-Control in capitals", []stepHeader{of(privately, "Surrogate-Control: Max-Age=60")}, []string{privately, "Surrogate-Control: no-store"}},
 
 		{"Edge-Control of the only step", []stepHeader{of(privately, "Edge-Control: max-age=60")}, []string{privately, "Edge-Control: max-age=60"}},
-		{"Edge-Control in days", []stepHeader{of(public, "Edge-Control: max-age=1d")}, []string{public, "Edge-Control: max-age=0"}},
+		{"Edge-Control in days", []stepHeader{of(public, "Edge-Control: max-age=1d")}, []string{public, "Edge-Control: max-age=86400"}},
+		{"Edge-Control in hours", []stepHeader{of(privately, "Edge-Control: max-age=3h")}, []string{privately, "Edge-Control: max-age=10800"}},
+		{"Edge-Control in minutes", []stepHeader{of(privately, "Edge-Control: max-age=5m")}, []string{privately, "Edge-Control: max-age=300"}},
+		{"Edge-Control in seconds", []stepHeader{of(privately, "Edge-Control: max-age=45s")}, []string{privately, "Edge-Control: max-age=45"}},
+		{"Edge-Control with a sum", []stepHeader{of(privately, "Edge-Control: max-age=60+30")}, []string{privately, "Edge-Control: max-age=60"}},
+		{"Edge-Control in days less the age of the step", []stepHeader{of(public, "Age: 400", "Edge-Control: max-age=1d")}, []string{"Cache-Control: public, max-age=200", "Edge-Control: max-age=86000"}},
+		{"Edge-Control in days beside a step without it", []stepHeader{of(public, "Edge-Control: max-age=1d"), of("Cache-Control: max-age=60")}, []string{"Cache-Control: max-age=60", "Edge-Control: max-age=60"}},
+		{"Edge-Control in the units of two steps", []stepHeader{of(public, "Edge-Control: max-age=1h"), of(public, "Edge-Control: max-age=30m")}, []string{public, "Edge-Control: max-age=1800"}},
+		{"Edge-Control twice in units", []stepHeader{of(public, "Edge-Control: max-age=1h, max-age=30m")}, []string{public, "Edge-Control: max-age=1800"}},
+		{"Edge-Control in two units at once", []stepHeader{of(public, "Edge-Control: max-age=1d12h")}, []string{public, "Edge-Control: max-age=0"}},
+		{"Edge-Control in a unit in capitals", []stepHeader{of(public, "Edge-Control: max-age=1D")}, []string{public, "Edge-Control: max-age=0"}},
+		{"Edge-Control in a unit that there is not", []stepHeader{of(public, "Edge-Control: max-age=1w")}, []string{public, "Edge-Control: max-age=0"}},
+		{"Edge-Control in more days than a cache may count", []stepHeader{of(public, "Edge-Control: max-age=99999d")}, []string{public, "Edge-Control: max-age=600"}},
 		{"Edge-Control that takes back a limit", []stepHeader{of(public, "Edge-Control: !no-store, max-age=60")}, []string{public, "Edge-Control: no-store"}},
 		{"Edge-Control past the cache", []stepHeader{of(public, "Edge-Control: max-age=60, bypass-cache")}, []string{public, "Edge-Control: no-store"}},
 		{"Edge-Control with a second lifetime", []stepHeader{of(public, "Edge-Control: max-age=60, cache-maxage=10")}, []string{public, "Edge-Control: no-store"}},
@@ -258,12 +280,17 @@ func goesBy(t *testing.T, h http.Header, names []string, strict bool) int {
 		case "no-store", "private":
 			return 0
 		case "max-age", "s-maxage":
-			n, err := strconv.Atoi(number)
+			// The second number of a sum is for a stale answer.
+			number, _, _ = strings.Cut(number, "+")
+			life, err := time.ParseDuration(number)
+			if err != nil {
+				life, err = time.ParseDuration(number + "s")
+			}
 			if err != nil {
 				t.Fatalf("cannot read %q", value)
 			}
 			if name == "s-maxage" || !shared {
-				seconds, shared = n, name == "s-maxage"
+				seconds, shared = int(life/time.Second), name == "s-maxage"
 			}
 		}
 	}
@@ -292,6 +319,9 @@ func TestNoCacheKeepsLonger(t *testing.T) {
 			{"Cache-Control: private, max-age=600", "CDN-Cache-Control: Max-Age=300", "Edge-Control: Max-Age=310"},
 			{"Cache-Control: no-store", "Acme-CDN-Cache-Control: max-age=300,"},
 			{"Cache-Control: private, max-age=600", "CDN-Cache-Control: max-age=320", "Surrogate-Control: Max-Age=330", "X-Accel-Expires: off"},
+			{"Cache-Control: private, max-age=600", "Edge-Control: max-age=2m", "Surrogate-Control: max-age=60+30"},
+			{"Cache-Control: public, max-age=600", "Edge-Control: max-age=1h+1h", "Surrogate-Control: max-age=65s"},
+			{"Cache-Control: public, max-age=600", "Edge-Control: Max-Age=1h", "Surrogate-Control: Max-Age=2m+60"},
 		}
 		caches = [][]string{
 			nil,
@@ -560,6 +590,7 @@ func TestSequentialCaching(t *testing.T) {
 		{"the older fields behind a cookie", []reply{says(public, "Set-Cookie: s=1"), says(public, "Surrogate-Control: max-age=60", "X-Accel-Expires: 60")}, []string{"Cache-Control: private, max-age=600", "Surrogate-Control: no-store", "X-Accel-Expires: 0"}},
 		{"the older fields behind a step to ask about each time", []reply{says("Cache-Control: no-cache, max-age=60"), says(public, "Surrogate-Control: max-age=60", "X-Accel-Expires: 60")}, []string{"Cache-Control: no-cache, max-age=60", "Surrogate-Control: no-store", "X-Accel-Expires: 0"}},
 		{"the older fields of public steps", []reply{says("Cache-Control: max-age=60, s-maxage=50"), says(public, "Edge-Control: max-age=3600", "Surrogate-Control: max-age=40", "X-Accel-Expires: 3600")}, []string{"Cache-Control: max-age=60, s-maxage=50", "Edge-Control: max-age=50", "Surrogate-Control: max-age=40", "X-Accel-Expires: 50"}},
+		{"the older fields in units and with a sum", []reply{says("Cache-Control: no-store", "Edge-Control: max-age=2h", "Surrogate-Control: max-age=90+30"), says(public, "Edge-Control: max-age=1d", "Surrogate-Control: max-age=2m")}, []string{"Cache-Control: no-store", "Edge-Control: max-age=7200", "Surrogate-Control: max-age=90"}},
 		{"the older fields of both", []reply{says("Cache-Control: no-store", "Surrogate-Control: max-age=30", "X-Accel-Expires: 20"), says(public, "Surrogate-Control: max-age=3600", "X-Accel-Expires: @"+unix(time.Hour))}, []string{"Cache-Control: no-store", "Surrogate-Control: max-age=30", "X-Accel-Expires: 20"}},
 		{"the older fields and the Age of the last step", []reply{says("Cache-Control: max-age=60"), says("Age: 100", "Cache-Control: max-age=600", "CDN-Cache-Control: max-age=600", "Surrogate-Control: max-age=600", "X-Accel-Expires: 130")}, []string{"Age: 100", "Cache-Control: max-age=160", "Cdn-Cache-Control: max-age=160", "Surrogate-Control: max-age=60", "X-Accel-Expires: 30"}},
 		{"the time that a step takes and the older fields", []reply{{header: fields(public), takes: 10 * time.Second}, {header: fields(public, "Surrogate-Control: max-age=40", "X-Accel-Expires: 700"), takes: 5 * time.Second}}, []string{"Cache-Control: public, max-age=585", "Surrogate-Control: max-age=35", "X-Accel-Expires: 585"}},

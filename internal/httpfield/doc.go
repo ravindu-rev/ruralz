@@ -52,6 +52,11 @@
 // for one that gets another content, and [WeakenETag] keeps the entity-tags of a
 // response whose content the Node rewrites, as weak ones.
 //
+// # Lifetimes
+//
+// [ParseLifetime] reads a max-age of Surrogate-Control or Edge-Control, which can be a sum
+// and have a unit. The merged caching of a composition goes by it.
+//
 // # Media types
 //
 // [MediaType] reads a value that is one well-formed media type (RFC 9110

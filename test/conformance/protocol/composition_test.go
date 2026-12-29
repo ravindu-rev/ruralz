@@ -174,6 +174,12 @@ func caseCachingFields(t *testing.T, g *gateway) {
 			http.Header{"Cache-Control": {"private, max-age=60"}, "Edge-Control": {"no-store"}, "Surrogate-Control": {"no-store"}, "X-Accel-Expires": {"0"}},
 		},
 		{
+			"steps that say how long in a sum and in units", "alone",
+			http.Header{"Cache-Control": {"public, max-age=600"}, "Edge-Control": {"max-age=1d"}, "Surrogate-Control": {"max-age=60+30"}},
+			http.Header{"Cache-Control": {"private, max-age=60"}, "Edge-Control": {"max-age=2h"}, "Surrogate-Control": {"max-age=5m"}},
+			http.Header{"Cache-Control": {"private, max-age=60"}, "Edge-Control": {"max-age=7200"}, "Surrogate-Control": {"max-age=60"}},
+		},
+		{
 			"no step before the last one", "single",
 			says("no-store"),
 			http.Header{"Cache-Control": {"public, max-age=60, immutable"}, "Expires": {expires}, "Surrogate-Control": {"max-age=60+30"}},
