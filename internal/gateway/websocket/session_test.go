@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -611,6 +612,51 @@ func TestSessionGoesAwayBehindItsAnswers(t *testing.T) {
 	}
 	if await(t, refused, "answer to another Enter") {
 		t.Error("a session that goes away has taken another answer in hand")
+	}
+}
+
+// arming is a clock that calls armed before it arms a timer of CloseTimeout.
+type arming struct {
+	clock.Clock
+	armed func()
+}
+
+// NewTimer implements clock.Clock.
+func (c arming) NewTimer(d time.Duration) clock.Timer {
+	if d == CloseTimeout {
+		c.armed()
+	}
+	return c.Clock.NewTimer(d)
+}
+
+// TestSessionBeginsNothingInItsLastTime checks a session asked to go away: from the
+// moment on in which its last CloseTimeout runs, it takes nothing in hand any more.
+func TestSessionBeginsNothingInItsLastTime(t *testing.T) {
+	var s *Session
+	began := make(chan bool, 1)
+	e := NewEngine(arming{Clock: clocktest.New(epoch()), armed: func() {
+		taken := s.Enter()
+		if taken {
+			s.Leave()
+		}
+		began <- taken
+	}})
+	client, far := clientHop(t, e, pipeSettings())
+	o, done := &owner{away: make(chan string, 1)}, make(chan End, 1)
+	s = e.NewSession(client, nil, o)
+	go func() {
+		done <- s.Run(t.Context(), func(ctx context.Context) End {
+			<-ctx.Done()
+			return End{}
+		})
+	}()
+	o.away <- "RZ-RT-014"
+	if await(t, began, "last time of the session") {
+		t.Error("a session whose last time runs has taken a message in hand")
+	}
+	far.wantGoodbye(Close{Code: CodeGoingAway})
+	if end := await(t, done, "end of the session"); end.Status != CodeGoingAway || end.Code != "" {
+		t.Errorf("the session ended with %+v, want 1001", end)
 	}
 }
 

@@ -344,8 +344,9 @@ func (s *Session) wait(ctx context.Context, done <-chan outcome, left int) (End,
 			away = nil
 			gone := Both(CodeGoingAway, "")
 			gone.cause = why
-			settle(gone)
+			// Nothing begins any more once its last time runs.
 			empty = s.gate.close()
+			settle(gone)
 		case <-empty:
 			return last, left
 		case <-limit:
