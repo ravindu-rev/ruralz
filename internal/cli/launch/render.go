@@ -117,8 +117,8 @@ func (l Listener) URL() string {
 	return scheme + "://127.0.0.1:" + strconv.Itoa(l.TestPort)
 }
 
-// Render is one test render, staged in the Workspace until Supervisor.Swap,
-// which takes its content.
+// Render is one test render, staged in the Workspace until Supervisor.Swap or
+// Supervisor.Refresh, which take its content.
 type Render struct {
 	// Revision is the digest of the unmodified rendered Bundle.
 	Revision revision.Digest
@@ -463,10 +463,10 @@ func (r *Renderer) swap(rend *Render) error {
 	return nil
 }
 
-// RefreshSecrets copies the secret files of rend again, for a render that
-// changed no byte of the test render but whose secret files changed:
+// refreshSecrets copies the secret files of rend again, for a render that
+// changed nothing in the test render but whose secret files may have changed:
 // ruralzd's file watch then rotates the secrets without a new Revision.
-func (r *Renderer) RefreshSecrets(rend *Render) error { return copySecrets(rend.secrets) }
+func (r *Renderer) refreshSecrets(rend *Render) error { return copySecrets(rend.secrets) }
 
 // sourceError maps an error of a pipeline run over the source: a source
 // the loader cannot read exits 2 naming it; ctx's errors and faults of

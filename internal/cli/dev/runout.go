@@ -6,6 +6,7 @@ package dev
 import (
 	"bytes"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
@@ -97,9 +98,11 @@ func (r *runner) tapLine() string {
 	return "ruralz dev tap --admin " + shellWord(r.admin) + " --admin-token-file " + shellWord(r.ws.TokenFile())
 }
 
-// printActive reports that ruralzd serves rend and no longer prev: "active
-// rev-<12 hex>", then the lines of the readiness block that this changed, in
-// their order there; or the active event.
+// printActive reports that ruralzd serves rend and no longer prev, as the
+// active event or as text: "active rev-<12 hex>", then the lines of the
+// readiness block that the change concerns. These are the admin line and each
+// listener line whose port in the Bundle or URL is new, the port mapping when
+// it changed, and the ruralz dev tap command line when the admin API moved.
 func (r *runner) printActive(rend, prev *launch.Render) error {
 	if r.json {
 		return r.writeEvent(r.event(eventActive, rend))
@@ -107,9 +110,15 @@ func (r *runner) printActive(rend, prev *launch.Render) error {
 	lines := []string{"active " + rend.Revision.Short()}
 	admin := r.sup.Admin.URL()
 	moved := admin != r.admin
-	if moved {
-		r.admin = admin
+	r.admin = admin
+	if moved || rend.Admin != prev.Admin {
 		lines = append(lines, "admin: "+admin)
+	}
+	for _, l := range rend.Listeners {
+		same := func(o launch.Listener) bool { return o.Port == l.Port && o.URL() == l.URL() }
+		if !slices.ContainsFunc(prev.Listeners, same) {
+			lines = append(lines, "listener "+l.Name+": "+l.URL())
+		}
 	}
 	if !rend.SameMapping(prev) {
 		lines = append(lines, rend.Mapping()...)

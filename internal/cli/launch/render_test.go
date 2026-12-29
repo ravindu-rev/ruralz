@@ -370,11 +370,11 @@ func TestRenderOverrides(t *testing.T) {
 	}
 
 	writeTestFile(t, dir, "local/tls.crt", "rotated-canary")
-	if err := r.RefreshSecrets(mustRender(t, r)); err != nil {
+	if err := r.refreshSecrets(mustRender(t, r)); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(cert); string(got) != "rotated-canary" { //nolint:gosec // G304: a copy in the test's private directory.
-		t.Errorf("RefreshSecrets left %q", got)
+		t.Errorf("refreshSecrets left %q", got)
 	}
 
 	writeTestFile(t, dir, "overrides.yaml", "env:RURALZ_STATE_STORE_URL: local/redis-url\n")

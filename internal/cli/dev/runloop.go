@@ -37,7 +37,7 @@ type runner struct {
 	sup *launch.Supervisor
 
 	// active is the test render ruralzd serves, as the command last saw, and
-	// swapped the newest one it swapped in.
+	// swapped the newest one that it gave ruralzd.
 	active, swapped *launch.Render
 	// watch is the watch of the newest swap, nil once ruralzd serves it.
 	watch *activation
@@ -230,12 +230,18 @@ func (r *runner) serve(ctx context.Context) error {
 	}
 }
 
-// rerender renders the changed sources, swaps a new test render in and watches
-// it; a failed render prints its diagnostics and keeps the active Revision.
-// While ruralzd serves the newest swapped test render, one with the same digest
-// only copies its secret files again, so ruralzd's file watch rotates them.
-// Otherwise even the same one is swapped again: ruralzd then tries it at once,
-// as with a secret file that was missing or refused before.
+// rerender renders the changed sources, swaps the new test render in and
+// watches it. A failed render prints its diagnostics and keeps the active
+// Revision.
+//
+// While ruralzd serves the newest swap, a test render that is the same is not
+// swapped in: only its secret files are copied again, which ruralzd's file watch
+// rotates. It is active at once, and printed when its Revision is another, as
+// after an edit of a port that is rewritten.
+//
+// While ruralzd does not, even the same test render is swapped in again:
+// ruralzd then tries it at once, as with a secret file that was missing or
+// refused before.
 func (r *runner) rerender(ctx context.Context) error {
 	rend, err := r.render(ctx)
 	if err != nil {
@@ -252,11 +258,16 @@ func (r *runner) rerender(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if r.swapped == r.active && rend.TestDigest == r.active.TestDigest {
-		if err := r.renderer.RefreshSecrets(rend); err != nil {
+	if prev := r.active; r.swapped == prev && rend.TestDigest == prev.TestDigest {
+		if err := r.sup.Refresh(r.renderer, rend); err != nil {
 			r.printFailure(err)
+			return nil
 		}
-		return nil
+		r.active, r.swapped = rend, rend
+		if rend.Revision == prev.Revision {
+			return nil
+		}
+		return r.printActive(rend, prev)
 	}
 	if err := r.sup.Swap(r.renderer, rend); err != nil {
 		r.printFailure(err)

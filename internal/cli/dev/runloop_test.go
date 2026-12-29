@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,6 +41,7 @@ type loop struct {
 	net    *launchtest.Loopback
 	node   *launchtest.Node
 	stdout *syncBuffer
+	stderr *syncBuffer
 	read   int
 }
 
@@ -59,17 +62,16 @@ func newLoop(t *testing.T, content string, asJSON bool, req launch.Request) *loo
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := &loop{t: t, clk: clocktest.New(epoch()), net: launchtest.NewLoopback(t), stdout: &syncBuffer{}}
+	l := &loop{t: t, clk: clocktest.New(epoch()), net: launchtest.NewLoopback(t), stdout: &syncBuffer{}, stderr: &syncBuffer{}}
 	l.node = launchtest.NewNode(l.net)
 	o := testOptions(l.clk)
 	o.Launch.Dial = l.net.Dial
 	lo := o.launchOptions()
 	req.Source = writeFile(t, t.TempDir(), "bundle.yaml", content)
-	stderr := &syncBuffer{}
 	l.runner = &runner{
-		sio: command.NewIO(l.stdout, stderr, nil, epoch, "linux"), clock: l.clk, lo: lo, ws: ws, src: req.Source,
+		sio: command.NewIO(l.stdout, l.stderr, nil, epoch, "linux"), clock: l.clk, lo: lo, ws: ws, src: req.Source,
 		json: asJSON, readyTimeout: launch.DefaultReadyTimeout,
-		out: command.NewLineWriter(l.stdout), errw: command.NewLineWriter(stderr),
+		out: command.NewLineWriter(l.stdout), errw: command.NewLineWriter(l.stderr),
 		sup:      launch.NewSupervisor(ws, "ruralzd", lo, nil, nil),
 		renderer: launch.NewRenderer(p, ws, req),
 	}
@@ -579,6 +581,213 @@ func TestMovedAdminInEvents(t *testing.T) {
 	l.refuse(next, "t2", "RZ-CFG-040", "not served", false)
 	if event, url := admin(l.poll(launch.ReadyInterval)); event != eventRejected || url != "http://127.0.0.1:9912" {
 		t.Errorf("after the refused change: %s with admin %s", event, url)
+	}
+}
+
+// httpPort is content with port as that of the listener http.
+func httpPort(content string, port int) string {
+	return strings.Replace(content, "port: 8080\n", "port: "+strconv.Itoa(port)+"\n", 1)
+}
+
+// twoListeners is helloBundle with the listener second before the listener http.
+func twoListeners() string {
+	return strings.Replace(helloBundle, "  listeners:\n", "  listeners:\n    - name: second\n      protocol: http\n      port: 8090\n", 1)
+}
+
+// tlsBundle is helloBundle whose listener http has the protocol https.
+func tlsBundle() string {
+	return strings.Replace(helloBundle, "      protocol: http\n      port: 8080\n", "      protocol: https\n      port: 8080\n      tls:\n        certificates:\n"+
+		"          - name: main\n            certificate: {secretRef: {provider: env, name: RURALZ_SECRET_CERT}}\n"+
+		"            privateKey: {secretRef: {provider: env, name: RURALZ_SECRET_KEY}}\n", 1)
+}
+
+// redisBundle is helloBundle with a redis State Store whose URL is in the
+// variable name.
+func redisBundle(name string) string {
+	return strings.Replace(helloBundle, "  listeners:\n", "  stateStore:\n    driver: redis\n    url: {secretRef: {provider: env, name: "+name+"}}\n  listeners:\n", 1)
+}
+
+// TestActiveURLs: with the active line the command prints the URL of each port
+// that the change touched and, for rewritten ports, their mapping. A change that
+// ruralzd has to load is active once ruralzd serves it, and one that the rewrite
+// hides from ruralzd at once.
+func TestActiveURLs(t *testing.T) {
+	fixed := launch.Request{}
+	for _, tc := range []struct {
+		name          string
+		req           launch.Request
+		before, after string
+		// loads says that ruralzd has to load the change.
+		loads bool
+		// want follows the active line: <http>, <second> and <admin> stand for
+		// the ports in ruralzd.
+		want string
+	}{
+		{
+			name: "a listener's port, rewritten", req: ephemeral(), before: helloBundle, after: httpPort(helloBundle, 8081),
+			want: "listener http: http://127.0.0.1:<http>\nhttp: 8081 -> <http>\nadmin: 9901 -> <admin>\n",
+		},
+		{
+			name: "admin.port, rewritten", req: ephemeral(), before: helloBundle, after: adminBundle(9902),
+			want: "admin: http://127.0.0.1:<admin>\nhttp: 8080 -> <http>\nadmin: 9902 -> <admin>\n",
+		},
+		{
+			name: "both ports, rewritten", req: ephemeral(), before: helloBundle, after: httpPort(adminBundle(9902), 8081),
+			want: "admin: http://127.0.0.1:<admin>\nlistener http: http://127.0.0.1:<http>\nhttp: 8081 -> <http>\nadmin: 9902 -> <admin>\n",
+		},
+		{
+			name: "one listener's port of two, rewritten", req: ephemeral(), before: twoListeners(), after: httpPort(twoListeners(), 8081),
+			want: "listener http: http://127.0.0.1:<http>\nsecond: 8090 -> <second>\nhttp: 8081 -> <http>\nadmin: 9901 -> <admin>\n",
+		},
+		{
+			name: "a listener's port with another change, rewritten", req: ephemeral(), before: helloBundle, after: httpPort(otherBundle("9001"), 8081), loads: true,
+			want: "listener http: http://127.0.0.1:<http>\nhttp: 8081 -> <http>\nadmin: 9901 -> <admin>\n",
+		},
+		{
+			name: "a new listener, rewritten", req: ephemeral(), before: helloBundle, after: twoListeners(), loads: true,
+			want: "listener second: http://127.0.0.1:<second>\nsecond: 8090 -> <second>\nhttp: 8080 -> <http>\nadmin: 9901 -> <admin>\n",
+		},
+		{
+			name: "a listener less, rewritten", req: ephemeral(), before: twoListeners(), after: helloBundle, loads: true,
+			want: "http: 8080 -> <http>\nadmin: 9901 -> <admin>\n",
+		},
+		{
+			name: "a listener's protocol, rewritten", req: ephemeral(), before: helloBundle, after: tlsBundle(), loads: true,
+			want: "listener http: https://127.0.0.1:<http>\n",
+		},
+		{name: "no port, rewritten", req: ephemeral(), before: helloBundle, after: otherBundle("9001"), loads: true},
+		{name: "a listener's port", req: fixed, before: helloBundle, after: httpPort(helloBundle, 8081), loads: true, want: "listener http: http://127.0.0.1:8081\n"},
+		{name: "a new listener", req: fixed, before: helloBundle, after: twoListeners(), loads: true, want: "listener second: http://127.0.0.1:8090\n"},
+		{name: "a listener less", req: fixed, before: twoListeners(), after: helloBundle, loads: true},
+		{name: "a listener's protocol", req: fixed, before: helloBundle, after: tlsBundle(), loads: true, want: "listener http: https://127.0.0.1:8080\n"},
+		{name: "no port", req: fixed, before: helloBundle, after: otherBundle("9001"), loads: true},
+		{
+			name: "the State Store, replaced with memory", req: launch.Request{MemoryStateStore: true},
+			before: redisBundle("RURALZ_SECRET_ONE"), after: redisBundle("RURALZ_SECRET_TWO"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLoop(t, tc.before, false, tc.req)
+			before := l.active
+			l.replaced()
+			rend := l.change(tc.after)
+			if swapped := rend != nil; swapped != tc.loads || l.replaced() != tc.loads {
+				t.Fatalf("ruralzd got the change to load: %v, want %v", swapped, tc.loads)
+			}
+			if tc.loads {
+				if out := l.printed(); out != "" {
+					t.Errorf("before ruralzd serves the change the command printed %q", out)
+				}
+				l.serves(rend)
+			}
+			out := l.poll(launch.ReadyInterval)
+			if l.active == before || l.active.Revision == before.Revision || l.watch != nil {
+				t.Errorf("the active Revision is %s, that before the change %s", l.active.Revision.Short(), before.Revision.Short())
+			}
+			ports := []string{"<admin>", strconv.Itoa(l.active.Admin.TestPort)}
+			for _, ls := range slices.Concat(before.Listeners, l.active.Listeners) {
+				ports = append(ports, "<"+ls.Name+">", strconv.Itoa(ls.TestPort))
+			}
+			if want := active(l.active) + strings.NewReplacer(ports...).Replace(tc.want); out != want {
+				t.Errorf("the command printed\n%s\nwant\n%s", out, want)
+			}
+		})
+	}
+}
+
+// TestActiveWithoutALoadInEvents: with --output json a change that only the
+// rewrite of the ports hides from ruralzd is an active event, with the ports of
+// the Bundle beside those that ruralzd serves.
+func TestActiveWithoutALoadInEvents(t *testing.T) {
+	l := newLoop(t, helloBundle, true, ephemeral())
+	listener, admin := l.active.Listeners[0].TestPort, l.active.Admin.TestPort
+	if l.change(httpPort(helloBundle, 8081)) != nil {
+		t.Fatal("the change was swapped in")
+	}
+	var ev runEvent
+	out := l.printed()
+	if err := json.Unmarshal([]byte(out), &ev); err != nil {
+		t.Fatalf("%v:\n%s", err, out)
+	}
+	if ev.Event != eventActive || ev.Revision != l.active.Revision.Short() || ev.Digest != l.active.Revision.String() || ev.TestDigest != l.active.TestDigest.String() {
+		t.Errorf("the event is %+v", ev)
+	}
+	if want := []eventListener{{Name: "http", URL: "http://127.0.0.1:" + strconv.Itoa(listener)}}; !slices.Equal(ev.Listeners, want) {
+		t.Errorf("listeners %+v, want %+v", ev.Listeners, want)
+	}
+	if want := []eventPort{{Name: "http", Port: 8081, TestPort: listener}, {Name: "admin", Port: 9901, TestPort: admin}}; !slices.Equal(ev.Ports, want) {
+		t.Errorf("ports %+v, want %+v", ev.Ports, want)
+	}
+}
+
+// TestActiveWithoutALoad: what follows a change that ruralzd did not have to
+// load: a changed comment prints nothing, and a later refusal names the
+// Revision of the newest active change.
+func TestActiveWithoutALoad(t *testing.T) {
+	l := newLoop(t, helloBundle, false, ephemeral())
+	listener, admin := strconv.Itoa(l.active.Listeners[0].TestPort), strconv.Itoa(l.active.Admin.TestPort)
+	// edited is what the command prints once rend is active, whose listener http
+	// has another port than the active Bundle before.
+	edited := func(rend *launch.Render) string {
+		return active(rend) + "listener http: http://127.0.0.1:" + listener +
+			"\nhttp: " + strconv.Itoa(rend.Listeners[0].Port.Port) + " -> " + listener + "\nadmin: 9901 -> " + admin + "\n"
+	}
+	l.change(httpPort(helloBundle, 8081))
+	served := l.active
+	if out := l.printed(); out != edited(served) {
+		t.Fatalf("after the edit of the port the command printed\n%s\nwant\n%s", out, edited(served))
+	}
+	if l.change(httpPort(helloBundle, 8081)+"# a comment\n") != nil || l.printed() != "" {
+		t.Error("a changed comment was swapped in or printed")
+	}
+	l.refuse(l.change(httpPort(otherBundle("9001"), 8081)), "t2", "RZ-CFG-040", "not served", false)
+	l.expect("after a refused change", launch.ReadyInterval, rejected(served, "RZ-CFG-040 not served"))
+
+	// An edit of the port of a Bundle that ruralzd refused is refused again.
+	again := l.change(httpPort(otherBundle("9001"), 8082))
+	if again == nil {
+		t.Fatal("while ruralzd refuses the newest change another one was not swapped in")
+	}
+	l.refuse(again, "t3", "RZ-CFG-040", "not served", false)
+	l.expect("after an edit of the port in the refused change", launch.ReadyInterval, rejected(served, "RZ-CFG-040 not served"))
+
+	// The change back, with an edit of the port, has the test render that
+	// ruralzd serves, though ruralzd has to find it in its source again.
+	back := l.change(httpPort(helloBundle, 8083))
+	if back == nil || back.TestDigest != served.TestDigest {
+		t.Fatal("the change back was not swapped in, or is not what ruralzd serves")
+	}
+	l.expect("after the change back", launch.ReadyInterval, edited(back))
+}
+
+// TestSecretFileNotCopied: a change that ruralzd need not load is not active
+// while the secret files cannot be copied: the command says why, and the next
+// change is active once they can.
+func TestSecretFileNotCopied(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "url", "redis://127.0.0.1:6379")
+	overrides := writeFile(t, dir, "overrides.yaml", "env:RURALZ_SECRET_ONE: url\n")
+	bundle := redisBundle("RURALZ_SECRET_ONE")
+	l := newLoop(t, bundle, false, launch.Request{EphemeralPorts: true, Overrides: overrides})
+	served := l.active
+	// A file stands where the directory of the copies belongs.
+	if err := os.RemoveAll(l.ws.SecretRoot()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(l.ws.SecretRoot(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if l.change(httpPort(bundle, 8081)) != nil || l.printed() != "" || l.active != served {
+		t.Error("the change is active, though its secret file could not be copied")
+	}
+	if msg := l.stderr.String(); !strings.HasPrefix(msg, "ruralz dev run: copy secret file "+filepath.Join(dir, "url")+": ") || strings.Count(msg, "\n") != 1 {
+		t.Errorf("standard error holds %q", msg)
+	}
+	if err := os.Remove(l.ws.SecretRoot()); err != nil {
+		t.Fatal(err)
+	}
+	if l.change(httpPort(bundle, 8082)) != nil || l.active == served || !strings.HasPrefix(l.printed(), active(l.active)+"listener http: ") {
+		t.Error("the change is not active, though its secret file can be copied")
 	}
 }
 

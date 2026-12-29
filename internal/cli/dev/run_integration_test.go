@@ -671,6 +671,73 @@ func TestRunFollowsTheAdminPort(t *testing.T) {
 	}
 }
 
+// TestRunFollowsTheListenerPort: an edit of only a listener's port is reported
+// active with the URL that serves the listener from then on. With
+// --ephemeral-ports that is the URL before, as the port in ruralzd stays, so
+// ruralzd loads nothing; without them ruralzd moves the listener.
+func TestRunFollowsTheListenerPort(t *testing.T) {
+	up := upstream(t)
+	// ruralzd goes on serving the connections that it holds on a port that it
+	// left, so each request takes a new one.
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	first, second, admin := proc.FreePort(t), proc.FreePort(t), proc.FreePort(t)
+	for _, tc := range []struct {
+		name string
+		args []string
+		// loads is how many Revisions ruralzd activates.
+		loads int
+		// url and mapping are what serves the listener after the edit, of what
+		// served it before.
+		url     func(before string) string
+		mapping func(before []string) string
+	}{
+		{
+			name: "rewritten", args: []string{"--ephemeral-ports"}, loads: 1,
+			url: func(before string) string { return before },
+			mapping: func(before []string) string {
+				return strings.Replace(strings.Join(before, "\n")+"\n", strconv.Itoa(first), strconv.Itoa(second), 1)
+			},
+		},
+		{
+			name: "as in the Bundle", loads: 2,
+			url:     func(string) string { return "http://127.0.0.1:" + strconv.Itoa(second) },
+			mapping: func([]string) string { return "" },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle := func(port int) string {
+				return strings.Replace(devBundle(up, "one"), "      port: 8080\n", fmt.Sprintf("      port: %d\n  admin: {port: %d}\n", port, admin), 1)
+			}
+			dir := t.TempDir()
+			src := writeFile(t, dir, "bundle.yaml", bundle(first))
+			d := startDevRun(t, nil, append([]string{src}, tc.args...)...)
+			r := d.readyBlock()
+			before := d.inv.stdout.String()
+			added := func() string { return strings.TrimPrefix(d.inv.stdout.String(), before) }
+
+			writeFile(t, dir, "bundle.yaml", bundle(second))
+			want := "listener http: " + tc.url(r.listeners["http"]) + "\n" + tc.mapping(r.mapping)
+			d.drive("the activation", func() bool { return strings.HasSuffix(added(), want) })
+			active, _, _ := strings.Cut(added(), "\n")
+			if !regexp.MustCompile(`^active rev-[0-9a-f]{12}$`).MatchString(active) || active == "active "+r.revision || added() != active+"\n"+want {
+				t.Errorf("after the edit: %q, want an active line with another Revision than %s, then %q", added(), r.revision, want)
+			}
+			if code, mark, _ := get(t, client, tc.url(r.listeners["http"])+"/"); code != http.StatusOK || mark != "one" {
+				t.Errorf("GET %s = %d, x-dev %q", tc.url(r.listeners["http"]), code, mark)
+			}
+			d.signal(os.Interrupt)
+			d.signal(os.Interrupt)
+			d.driveNode("the Drain", d.exited)
+			if code := d.inv.wait(t); code != command.ExitInterrupted {
+				t.Errorf("dev run = exit %d, want 130\n%s", code, d.inv.stderr)
+			}
+			if got := strings.Count(d.inv.stderr.String(), "revision activated"); got != tc.loads {
+				t.Errorf("ruralzd activated %d Revisions, want %d\n%s", got, tc.loads, d.inv.stderr)
+			}
+		})
+	}
+}
+
 // TestRunSecretOverrides: a TLS listener whose certificate and key come
 // from --secret-overrides serves with them.
 func TestRunSecretOverrides(t *testing.T) {

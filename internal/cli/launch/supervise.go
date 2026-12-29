@@ -41,7 +41,7 @@ type Supervisor struct {
 	// Child is the launched child, nil before the launch.
 	Child *Child
 	// Admin is the client of the child's admin API, which knows where that is
-	// from the test renders that Swap gave the child.
+	// from the test renders that Swap and Refresh gave the child.
 	Admin *Admin
 
 	clock clock.Clock
@@ -68,6 +68,17 @@ func NewSupervisor(ws *Workspace, bin string, lo Options, sigs <-chan os.Signal,
 // files.
 func (s *Supervisor) Swap(r *Renderer, rend *Render) error {
 	if err := r.swap(rend); err != nil {
+		return err
+	}
+	s.Admin.follow(rend)
+	return nil
+}
+
+// Refresh is Swap for a rend with the test digest of the newest test render.
+// The child has that file already, so only the secret files are copied again,
+// which the child rotates without a new Revision.
+func (s *Supervisor) Refresh(r *Renderer, rend *Render) error {
+	if err := r.refreshSecrets(rend); err != nil {
 		return err
 	}
 	s.Admin.follow(rend)

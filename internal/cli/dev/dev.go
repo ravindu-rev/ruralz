@@ -59,9 +59,11 @@
 // It then asks ruralzd what it serves, at the admin port to which the
 // activations have taken it (launch.Admin), until ruralzd serves the newest
 // test render. It reports each one that ruralzd activates as active, with the
-// addresses that changed, and one that ruralzd does not serve as rejected, with
-// the first error of the load: at once when ruralzd does not try the load again
-// (lastRejected of /debug/snapshots), else once --ready-timeout has passed.
+// URLs of the ports that changed, and one that ruralzd does not serve as
+// rejected, with the first error of the load: at once when ruralzd does not try
+// the load again (lastRejected of /debug/snapshots), else once --ready-timeout
+// has passed. A change that ruralzd need not load, as the test render stays the
+// same, is active at once.
 //
 // Ctrl-C sends ruralzd SIGTERM, which starts a Drain, a second Ctrl-C a second
 // SIGTERM, and SIGKILL follows once the 30 s exit bound (target) passes; a

@@ -49,6 +49,10 @@
 // it loads it. A pin whose file would lie at the test render's own path fails
 // the render, RZ-CFG-063.
 //
+// Two Revisions can have the same test render, as when only a port that is
+// rewritten differs. The child has nothing to load then: a Supervisor's Refresh
+// takes the newer one and only copies its secret files again.
+//
 // # Child
 //
 // Start runs ruralzd with no arguments in its own process group, its
@@ -72,7 +76,7 @@
 // that the child serves. A Supervisor's Admin follows it, for the readiness
 // wait, for what ruralz dev run asks after a swap (Served, LastRejected), for
 // the URL that it prints and for the stop. It asks where the child answered
-// last, then at the admin ports of the test renders that Swap gave the child,
+// last, then at the admin ports of the test renders that the child was given,
 // the newest first, and takes an answer from another port only when it names
 // one of these test renders.
 //

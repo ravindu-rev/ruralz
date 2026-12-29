@@ -6,11 +6,13 @@ package launch
 import (
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/cli/adminclient"
@@ -287,5 +289,55 @@ func TestSupervisorSwap(t *testing.T) {
 	}
 	if len(sup.Admin.renders) != 1 || digestOf(t, ws.Config()) != first.TestDigest {
 		t.Error("the test render whose swap failed counts as given to the child")
+	}
+}
+
+// TestSupervisorRefresh: a test render that the child has already, here of a
+// Bundle with another listener port, becomes the newest one without a new
+// file; one whose secret files cannot be copied does not.
+func TestSupervisorRefresh(t *testing.T) {
+	ws := newTestWorkspace(t)
+	dir := t.TempDir()
+	lo := launchtest.NewLoopback(t)
+	src := writeTestFile(t, dir, "bundle.yaml", testBundle)
+	r := NewRenderer(testPipeline(t), ws, Request{Source: src, EphemeralPorts: true})
+	sup := NewSupervisor(ws, "ruralzd", Options{Dial: lo.Dial}, nil, nil)
+	first := mustRender(t, r)
+	if err := sup.Swap(r, first); err != nil {
+		t.Fatal(err)
+	}
+	node := launchtest.NewNode(lo)
+	node.Move(first.Admin.TestPort)
+	node.Name(first.TestDigest.Short())
+	old := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(ws.Config(), old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	writeTestFile(t, dir, "bundle.yaml", strings.Replace(testBundle, "port: 8080", "port: 8081", 1))
+	second := mustRender(t, r)
+	if second.TestDigest != first.TestDigest || second.Revision == first.Revision {
+		t.Fatalf("another listener port gives test digest %s and Revision %s", second.TestDigest, second.Revision)
+	}
+	if err := sup.Refresh(r, second); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := sup.Admin.Served(t.Context()); got != second || err != nil {
+		t.Errorf("after the refresh the child serves %+v, %v; want the newest test render", got, err)
+	}
+	if fi, err := os.Stat(ws.Config()); err != nil || !fi.ModTime().Equal(old) {
+		t.Errorf("the refresh wrote the test render again: %v, %v", fi, err)
+	}
+	if second.Bundle != nil || second.bytes != nil {
+		t.Error("the refreshed test render holds its content")
+	}
+
+	third := mustRender(t, r)
+	third.secrets = []secretCopy{{src: dir, dst: "nowhere"}}
+	if err := sup.Refresh(r, third); err == nil {
+		t.Fatal("a test render whose secret is a directory was refreshed")
+	}
+	if got, err := sup.Admin.Served(t.Context()); got != second || err != nil {
+		t.Errorf("after the failed refresh the child serves %+v, %v", got, err)
 	}
 }
