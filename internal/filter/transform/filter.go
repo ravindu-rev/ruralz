@@ -723,7 +723,7 @@ func (r *run) commit() error {
 		r.h[e.key] = e.line
 	}
 	if validators {
-		weakenETag(r.h)
+		httpfield.WeakenETag(r.h)
 		delete(r.h, keyAcceptRanges)
 	}
 	if len(r.s.query) > 0 {

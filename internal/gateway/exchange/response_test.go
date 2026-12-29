@@ -334,6 +334,31 @@ func TestSetGeneratedResponse(t *testing.T) {
 	}
 }
 
+// TestAnswerInWords covers an answer in the words of the request's protocol: the handler
+// learns that it is one, until a Policy has another answer for the client, and onLog
+// reads the status that the client got in the place of that which the response had.
+func TestAnswerInWords(t *testing.T) {
+	const text = `{"errors":[{"message":"no"}]}`
+	f := newFixture(t)
+	x := f.begin(serverRequest(http.MethodPost, "/", "", nil))
+	defer f.pool.Put(x)
+	x.SetGenerated(&filter.Response{Status: http.StatusBadRequest, Code: "RZ-RT-033", Body: []byte(text), Words: true})
+	if r := x.Reply(); !r.Words || !r.Generated || !r.Buffered || string(r.Body) != text || r.Status != http.StatusBadRequest {
+		t.Errorf("Reply() = %+v, want the refusal in its own words", r)
+	}
+	status := func() int { return x.Exchange().Vars().Response.Status }
+	if got := status(); got != http.StatusBadRequest {
+		t.Errorf("response.status = %d before the commit, want 400", got)
+	}
+	if x.SetSent(http.StatusOK); status() != http.StatusOK || x.Reply().Status != http.StatusBadRequest {
+		t.Errorf("response.status = %d and the response has %d, want what the client got beside the 400", status(), x.Reply().Status)
+	}
+	x.SetGenerated(&filter.Response{Status: http.StatusForbidden, Code: "RZ-AUTH-020"})
+	if r := x.Reply(); r.Words || r.Status != http.StatusForbidden || status() != http.StatusForbidden {
+		t.Errorf("Reply() = %+v with response.status %d, want the words of a Policy", r, status())
+	}
+}
+
 // TestTeeResponse checks filter.Exchange.TeeResponse: in onResponse it
 // starts a copy the handler feeds (Tees); it is nil, counting
 // ruralz_cache_store_skipped_total{reason="size_limit"} on the calling

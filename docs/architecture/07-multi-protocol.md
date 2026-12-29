@@ -974,7 +974,7 @@ Clients subscribe over WebSocket or SSE, which runs the request Phases like a qu
 | Client | How it subscribes |
 |---|---|
 | WebSocket | On a session of `graphql-transport-ws` or `graphql-ws`, which has queries and mutations as well ([Messages of a session](#messages-of-a-session)) |
-| SSE | With a `GET` or `POST` whose `Accept` names `text/event-stream`, in the distinct connections mode of GraphQL over SSE ([source](https://github.com/graphql/graphql-over-http/blob/main/rfcs/GraphQLOverSSE.md)): one response for each operation. The single connection mode is OQ-multi-protocol-56 |
+| SSE | With a `GET` or `POST` whose `Accept` names `text/event-stream`, in the distinct connections mode of GraphQL over SSE ([source](https://github.com/graphql/graphql-over-http/blob/main/rfcs/GraphQLOverSSE.md)): one response for each operation, which may be a query or a mutation too ([Clients of events alone](#clients-of-events-alone)). The single connection mode is OQ-multi-protocol-56 |
 
 Toward the Upstream, `graphql.subscriptions` decides, whatever the client uses and for a single service as for a subgraph:
 
@@ -991,13 +991,29 @@ A service may also answer the request as it answers a query, with a whole respon
 
 Each event of a service is one GraphQL result in strict JSON of at most `limits.maxChunkBytes`. On a supergraph its data is the beginning of [a result](#results), and the requests of the plan add what other subgraphs have. An event that is no such result ends the operation with `RZ-RT-015`. The Node reads the next event once the client has taken the one before, so a slow client holds back its own service and nobody else.
 
-Each result is a chunk for the `onChunk` Policies: the result alone, without the message or the event around it. Those of an Upstream see the events of a subscription as its service sent them, those of the client chain every result on its way to the client, that of a query or a mutation on a session included. What they leave of one is a GraphQL result still, or nothing, else the operation ends with `RZ-PLG-007`.
+Each result is a chunk for the `onChunk` Policies: the result alone, without the message or the event around it. Those of an Upstream see the events of a subscription as its service sent them, those of the client chain every result on its way to the client, that of a query or a mutation on a session or in an event stream included. What they leave of one is a GraphQL result still, or nothing, else the operation ends with `RZ-PLG-007`.
 
 #### Subscriptions over Server-Sent Events
 
 The response begins once a service has the subscription. Its header section is the Node's own, with nothing of the service's: status 200, `Content-Type: text/event-stream`, `Cache-Control: no-store` and `Vary: Accept`, to which the response Phases add theirs. Each result is a `next` event with one line of data, in which a space stands for each line break between two tokens, and `complete`, with an empty line of data, is the last event. The Node sends no comments between events to keep the connection busy (OQ-multi-protocol-55).
 
-Until the response begins, a subscription is answered as a query is. A refusal is a 400 with a GraphQL error (OQ-multi-protocol-52), and a service that breaks the protocol first a 502 with one, `RZ-RT-015`. A failed leg is the problem document of its code, and in pass-through mode the whole response of a service is that to the client, as the response Phases leave it. A client whose `Accept` does not name `text/event-stream`, where a range such as `*/*` does not count, gets 400 `RZ-RT-033` for a subscription, since no other response can hold its results. `Accept` changes nothing for a query or a mutation: on a supergraph it gets one JSON result, and in pass-through mode what its service answers (OQ-multi-protocol-53).
+Until the response begins, a subscription is answered as a query is. A refusal is a 400 with a GraphQL error, and a service that breaks the protocol first a 502 with one, `RZ-RT-015`. A failed leg is the problem document of its code, and in pass-through mode the whole response of a service is that to the client, as the response Phases leave it. A client whose `Accept` does not name `text/event-stream`, where a range such as `*/*` does not count, gets 400 `RZ-RT-033` for a subscription, since no other response can hold its results.
+
+#### Clients of events alone
+
+The page behind a browser's `EventSource` learns nothing of a 400, and a client of GraphQL over SSE may send every operation so ([source](https://github.com/graphql/graphql-over-http/blob/main/rfcs/GraphQLOverSSE.md)). So a client whose `Accept` names `text/event-stream` and nothing else gets each answer of GraphQL itself as an event stream with status 200: one `next` event with the result or the error, then `complete`. A media type or a range beside it, such as `application/json` or `*/*`, brings the responses of any other client, unless its weight is 0.
+
+| Part | Rule |
+|---|---|
+| Answers of GraphQL | A refusal of the Node with a GraphQL error, the two answers of the [persisted queries](#depth-complexity-and-persisted-queries) protocol, and the result of a query or a mutation: that of a supergraph, a whole one of a service with any status, or one that the Response Cache has |
+| Other answers | They keep their status and their form: what a Policy denies or answers itself, a failed leg, a spent buffer budget, and a page of a service that is no GraphQL result |
+| Request to a service | It asks for a GraphQL result in JSON, in either of its media types |
+| Phases | The response Phases run on the response that any other client gets, with its status. Then the one result is a chunk for `onChunk`, as on a session. A refusal is none |
+| Size | The result counts as an event: one over `limits.maxChunkBytes` is an error with `RZ-RT-013` in its place |
+| Header section | That of the response without what describes its body, with `Content-Type: text/event-stream`, a weak `ETag` and `Vary: Accept`. `Cache-Control` stays, and is `no-store` for a response that had an error status and none |
+| Records | Status 200, protocol `sse`, and for a refusal its code |
+
+In pass-through mode the answer to a `GET` has `Vary: Accept` for every client, since a cache in front of the Node has to keep the two forms apart.
 
 #### Operations of a session
 
@@ -1021,7 +1037,7 @@ A Policy that reads the body of a response, such as a `transform.response` that 
 
 | Operation | What the Policy does |
 |---|---|
-| A query or a mutation over HTTP | It runs as on any response, on an event stream with which a service may answer as well ([Server-Sent Events](#server-sent-events)) |
+| A query or a mutation over HTTP | It runs as on any response, on an event stream with which a service may answer as well ([Server-Sent Events](#server-sent-events)), and before the result goes into an event for a [client of events alone](#clients-of-events-alone) |
 | A query or a mutation on a session | It runs on the one result as over HTTP: that of the Upstream in `onUpstreamResponseBody`, that of the Gateway or the Route in `onResponse`, once, before `onChunk`. Behind it there is a GraphQL result still, else the operation ends, for `onResponse` with `RZ-PLG-007`. Policies of `onResponse` that read header fields alone have run at the upgrade, and do not run again |
 | A subscription | It cannot decide, since the events are no response body. Under `failureMode: closed` the subscription is refused before a service hears of it, with `RZ-RT-012`: an `error` on a session, a 502 over SSE. Under `open` it goes on without that Phase of the Policy, which the span and the metrics show as any other failure |
 
@@ -1072,12 +1088,12 @@ What ends an operation leaves its session and the others on it alone. The last c
 | Its service completes it | `complete` | The `complete` event | 1000 |
 | Its service ends it with an `error` message | An `error` with the errors; for `graphql-ws` a result with them and `complete` | A `next` event with the errors, then `complete` | 1000 |
 | The client lets go of it or goes | Nothing | Nothing | `complete`, then 1000 |
-| A check, a Policy or a bound that refuses it | An `error` with its code | The response with its status | Nothing: it is not asked |
+| A check, a Policy or a bound that refuses it | An `error` with its code | The response with its status, or for a [client of events alone](#clients-of-events-alone) a `next` event with the error of GraphQL, then `complete` | Nothing: it is not asked |
 | A service that nobody reaches | An `error` with the `RZ-UP` code of the failed leg | The problem document of that code | Nothing |
 | A service that does not acknowledge the connection within 5 s (target) | An `error`, `RZ-UP-003` | The problem document of `RZ-UP-003` | 4504 `Connection acknowledgement timeout` |
 | A service that drops the connection, or ends it before the operation is over | An `error`, `RZ-UP-009`, or `RZ-UP-004` for a connection that it had not acknowledged | An `error` event, `RZ-UP-009`, or the problem document of `RZ-UP-004` | Its code, echoed, or 1002 or 1007 where it broke the protocol of WebSocket |
 | A service that takes nothing for 30 s (target) | An `error`, `RZ-UP-009`, or `RZ-UP-003` where it did not take the operation | An `error` event, or the problem document, with the same code | 1001 |
-| A service that breaks the protocol of the operation | An `error`, `RZ-RT-015` | An `error` event, `RZ-RT-015`, or a 502 with that code for a connection that it had not acknowledged | 4004 with what is wrong with the message |
+| A service that breaks the protocol of the operation | An `error`, `RZ-RT-015` | An `error` event, `RZ-RT-015`, or for a connection that it had not acknowledged a refusal with that code, a 502 or a `next` event | 4004 with what is wrong with the message |
 | An event that is no GraphQL result | An `error`, `RZ-RT-015` | An `error` event, `RZ-RT-015` | `complete`, then 1000 |
 | An event over `limits.maxChunkBytes` | An `error`, `RZ-RT-013` | An `error` event, `RZ-RT-013` | 1009; `complete`, then 1000 where only what other subgraphs add takes it over |
 | A result that the buffer budget has no room for | An `error`, `RZ-RT-004` | An `error` event, `RZ-RT-004` | `complete`, then 1000 |
@@ -1134,11 +1150,11 @@ A `validation.graphql` Policy, Planned (M3: gRPC and GraphQL), sets the limits o
 
 Checks run per operation in `onRequestBody`, before any Upstream call, each Policy's in its place in the Filter Chain. The Policies of `onRequestHeaders` have run by then, so a refused operation costs a token of a Rate Limit like any other request. The defaults of a Route without the Policy are checked before the first `onRequestBody` Policy, and those of a request that no Policy applied to after the last one. A Policy of the Upstream changes the request of its attempt after all checks, and none runs again: that is the word of whoever wrote the Bundle. A `cache` hit answers before the checks, which the operation of the stored answer has passed ([Response caching](09-traffic-management-and-resilience.md#response-caching)).
 
-A refused operation gets a GraphQL error with `RZ-RT-033` in `extensions.code`: the body of a 400 before commit, or an `error` message on a session. A body that is not strict JSON is 400 `RZ-RT-028`. An error is one line in fixed words with its place in the document, and never quotes the request.
+A refused operation gets a GraphQL error with `RZ-RT-033` in `extensions.code`: the body of a 400 before commit, an event for a [client of events alone](#clients-of-events-alone), or an `error` message on a session. A body that is not strict JSON is 400 `RZ-RT-028`. An error is one line in fixed words with its place in the document, and never quotes the request.
 
 Two answers are no refusals: `PersistedQueryNotFound` and `PersistedQueryNotSupported` ask the client to send the document with its hash. They go out as a result with status 200 and the codes of the protocol, `PERSISTED_QUERY_NOT_FOUND` and `PERSISTED_QUERY_NOT_SUPPORTED` ([source](https://www.apollographql.com/docs/apollo-server/data/errors)), since clients compare these. A document that does not have the hash it comes with is refused with `RZ-RT-033`, and so is an unknown hash where a Route has trusted documents.
 
-A result that Ruralz writes has the media type `application/graphql-response+json` for a client whose `Accept` names it, and `application/json` for any other ([source](https://http-spec.graphql.org/draft/)).
+A result that Ruralz writes has the media type `application/graphql-response+json` for a client whose `Accept` names it, and `application/json` for any other ([source](https://http-spec.graphql.org/draft/)). A [client of events alone](#clients-of-events-alone) gets it in an event.
 
 #### Complexity
 
@@ -1831,7 +1847,7 @@ Ruralz Gateway mediates rather than proxying broker protocols, keeping every mes
 | `onUpstreamResponseBody` | If subscribed | If subscribed, with descriptors | Skipped | Per attempt or subgraph fetch, if subscribed | Per subgraph fetch for an event, if subscribed; the events themselves are no body, so one of their Upstream refuses the subscription under `closed` | Skipped | If subscribed: buffers, 502 at the cap | Skipped | If subscribed | If subscribed |
 | `onResponse` | Once | Once | On response headers | Once | Once: SSE headers or 101; what reads a body also per query or mutation on a session, and it refuses a subscription under `closed` | Once, 101 | On response headers | Once, 202 | Skipped, no client | PUBACK reason code; none at QoS 0 |
 | `onLog` | Once | Once | At stream end | Once | At session end | At close | At stream end | Once | Per message | Per PUBLISH and at DISCONNECT |
-| `onChunk` | Skipped | Skipped | Per message, if subscribed | Skipped | Per event or result, if subscribed | Per data message, if subscribed | Per event, if subscribed | Skipped | Skipped | Skipped |
+| `onChunk` | Skipped | Skipped | Per message, if subscribed | Skipped; once for a [client of events alone](#clients-of-events-alone), if subscribed | Per event or result, if subscribed | Per data message, if subscribed | Per event, if subscribed | Skipped | Skipped | Skipped |
 
 ### Validation rules
 
@@ -1913,8 +1929,6 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 | OQ-multi-protocol-49 | Which origin was a handshake sent to that comes through a proxy? | (a) The one that a peer in `trustedProxies` reports in `Forwarded`, or in `X-Forwarded-Proto` and `X-Forwarded-Host` (current); (b) Always the scheme and `Host` that the Node got, so a site behind a load balancer that ends TLS needs a `cors` Policy for its own pages | security-and-identity | No |
 | OQ-multi-protocol-50 | How long may either side of a GraphQL connection take to begin: a client for its `connection_init`, and a service for its `connection_ack`? | (a) 3 s, the default of the library that defines the protocol ([source](https://github.com/enisdenjo/graphql-ws/blob/master/src/server.ts)), and 5 s, neither configurable (current); (b) A field of `validation.graphql` and one of `Upstream.spec.graphql` | multi-protocol | No |
 | OQ-multi-protocol-51 | What does a handshake get that offers no subprotocol the Node speaks, on a Route for GraphQL? | (a) A 101 without a subprotocol and a close frame with 4406, as from the library that defines the protocol (current); (b) 400 `RZ-RT-023` in the place of the 101 | multi-protocol | No |
-| OQ-multi-protocol-52 | How is a subscription over SSE refused? | (a) With 400 and a GraphQL error, as any other operation (current); (b) With status 200, the error in a `next` event and `complete`, which the RFC of GraphQL over SSE asks for, since a browser's `EventSource` tells nothing of a 400 ([source](https://github.com/graphql/graphql-over-http/blob/main/rfcs/GraphQLOverSSE.md)) | multi-protocol | No |
-| OQ-multi-protocol-53 | What does a client get for a query or a mutation whose `Accept` names `text/event-stream` alone? | (a) What any other client gets: one JSON result on a supergraph, and the answer of its service in pass-through mode (current); (b) One `next` event and `complete`, in both modes | multi-protocol | No |
 | OQ-multi-protocol-54 | How long may a query or a mutation on a session take? | (a) As long as over HTTP, by the `timeout` of the Route (current); (b) A time of its own, in a field of `validation.graphql`; (c) As long as its session | multi-protocol | No |
 | OQ-multi-protocol-55 | Should the Node keep a silent GraphQL session or event stream busy, for a proxy in front of it that cuts idle connections? | (a) No: a client on `graphql-transport-ws` can send its `ping` (current); (b) Yes, with `ping`, `ka` and comments at an interval in `validation.graphql` | multi-protocol | No |
 | OQ-multi-protocol-56 | Should a client get the single connection mode of GraphQL over SSE, where one stream has the results of all its operations? | (a) No, one response for each operation (current); (b) Yes, once each request of a client reaches the Node that has its stream | multi-protocol | No |

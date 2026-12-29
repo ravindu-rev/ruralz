@@ -674,7 +674,8 @@ func TestCacheable(t *testing.T) {
 
 // TestRecheck checks that a request the Response Cache kept is held to the rules of
 // every Policy, whatever its when says of a request without a client, or to the
-// defaults without one, and that it leaves nothing reserved.
+// defaults without one, that it leaves nothing reserved, and that the Upstream is asked for
+// JSON again where its client took an event stream alone.
 func TestRecheck(t *testing.T) {
 	const document = "query Q($a:Int){a(b:$a){c}}"
 	never := func(p *snapshot.Policy) *snapshot.Policy {
@@ -720,6 +721,20 @@ func TestRecheck(t *testing.T) {
 				t.Errorf("%d bytes are reserved after the check, %d before", left, before)
 			}
 		})
+	}
+	// The answer that the Node has kept is a result in JSON, whatever its client accepted.
+	for accept, want := range map[string]string{eventsAccept: accepted, "application/json, " + eventsAccept: "application/json, " + eventsAccept, "*/*": "*/*"} {
+		n := newNode(t, 1<<20)
+		p, _ := n.passThrough()
+		r := kept(document)
+		r.Header["Accept"] = []string{accept}
+		x := n.begin(r)
+		if _, err := p.Recheck(t.Context(), x.Exchange()); err != nil {
+			t.Errorf("Recheck = %v", err)
+		}
+		if got := x.Exchange().Header().Get("Accept"); got != want {
+			t.Errorf("the request of a client that accepted %q goes out again with %q, want %q", accept, got, want)
+		}
 	}
 	n := newNode(t, 128<<10)
 	p, _ := n.passThrough()

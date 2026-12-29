@@ -95,6 +95,17 @@
 // that of any request, and the answer of a service that opens none goes to the client as
 // such.
 //
+// # Clients of events alone
+//
+// A client that accepts an event stream and nothing else (graphql.OnlyEvents) gets every
+// answer of GraphQL in one. A PassThrough asks its service for JSON all the same (inJSON),
+// so the response Phases and the Response Cache have the result that any other client gets.
+// Once they are through, the handler puts it into events (InEvents): a refusal as the body
+// of its response, and the one result of a query or a mutation as the Source of a stream
+// (single), so that it passes the onChunk Policies of the client chain as it does on a
+// session. filter.Response.Words tells a refusal from what a Policy answers, which stays
+// as it is.
+//
 // # Sessions
 //
 // A sessions is the snapshot.Server of a Route on which clients send operations over

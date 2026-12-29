@@ -239,13 +239,17 @@ func (l *life) leaves() {
 }
 
 // instead returns the response in the place of an event stream, and checks that its
-// access record has the status and the code of a request that was refused.
+// access record has the status and the code of a request that was refused. One with status
+// 200 is an event stream too, with the error of GraphQL alone.
 func (s *subscriber) instead(status int, code string) *response {
 	s.t.Helper()
-	ctx := s.ctx()
+	ctx, protocol := s.ctx(), "graphql"
+	if status == http.StatusOK {
+		protocol = "sse"
+	}
 	s.begun(ctx)
 	body := s.rest(ctx)
-	if rec := s.g.record(s.t, s.trace); rec["status"] != float64(status) || rec["code"] != code || rec["protocol"] != "graphql" {
+	if rec := s.g.record(s.t, s.trace); rec["status"] != float64(status) || rec["code"] != code || rec["protocol"] != protocol {
 		s.t.Errorf("access record %v, want that of a subscription which was refused with %d %s", rec, status, code)
 	}
 	return &response{Status: s.status, Header: s.header, Body: []byte(body)}
@@ -522,7 +526,7 @@ func caseServiceBreaks(t *testing.T, s scene) {
 	service.says(said("next", "1", newsOf("too early")))
 	service.peer.WantGoodbye(4004, "the first message is no connection_ack")
 	if l.c != nil {
-		wantOperationError(t, l.c.instead(http.StatusBadGateway, "RZ-RT-015"), http.StatusBadGateway, "RZ-RT-015", jsonType)
+		wantErrorEvents(t, l.c.instead(http.StatusOK, "RZ-RT-015"), "RZ-RT-015")
 		return
 	}
 	l.g.denied("a", "RZ-RT-015")

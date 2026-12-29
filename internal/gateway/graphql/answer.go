@@ -21,13 +21,14 @@ const codeFault = "RZ-RT-025"
 // keeps from its Upstream. An *Error of internal/graphql is a GraphQL result with
 // that one error, in the media type that a client with these Accept fields takes
 // (docs/architecture/07-multi-protocol.md "Depth, complexity and persisted
-// queries"). Any other says nothing about the operation and gets a problem
-// document: RZ-RT-004 for a spent buffer budget, else that of a fault.
+// queries"), and goes out in an event stream to one that takes nothing else (InEvents).
+// Any other says nothing about the operation and gets a problem document: RZ-RT-004 for
+// a spent buffer budget, else that of a fault.
 func Refusal(accept []string, err error) *filter.Response {
 	var e *gql.Error
 	if errors.As(err, &e) {
 		status, h, b := e.Answer(accept)
-		return &filter.Response{Status: status, Header: h, Body: b, Code: e.Registered()}
+		return &filter.Response{Status: status, Header: h, Body: b, Code: e.Registered(), Words: true}
 	}
 	if errors.Is(err, filter.ErrBudget) {
 		return &filter.Response{Status: http.StatusServiceUnavailable, Code: body.CodeBudget}

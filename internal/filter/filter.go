@@ -80,6 +80,11 @@ type Response struct {
 	// as on an Upstream response, and Message.Generated reports false
 	// (docs/architecture/03-data-plane.md "Short-circuit"). Code is "".
 	Cached bool
+	// Words says that Body is an answer of the protocol that the request speaks, such as
+	// the GraphQL result that refuses an operation, and no word of a Policy: a client that
+	// reads such answers in one form alone gets it in that
+	// (docs/architecture/07-multi-protocol.md "Clients of events alone").
+	Words bool
 }
 
 // Target returns the path and the raw query that the legs of x's request ask their

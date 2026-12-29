@@ -360,6 +360,27 @@ func wantResult(t testing.TB, r *response, o operationSeen) {
 // media type given, with one error of code and no data.
 func wantOperationError(t testing.TB, r *response, status int, code, mediaType string) {
 	t.Helper()
+	if r.Status != status || r.Header.Get("Content-Type") != mediaType || r.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("response %v (%s, %s), want a %d result as %s that no cache keeps", r, r.Header.Get("Content-Type"), r.Header.Get("Cache-Control"), status, mediaType)
+	}
+	wantOneError(t, r, r.Body, code)
+}
+
+// wantErrorEvents is wantOperationError for a client that takes nothing but an event
+// stream: the result is one event of that, with status 200.
+func wantErrorEvents(t testing.TB, r *response, code string) {
+	t.Helper()
+	text, begins := strings.CutPrefix(string(r.Body), "event: next\ndata: ")
+	text, ends := strings.CutSuffix(text, "\n\n"+lastResult)
+	if h := r.Header; !begins || !ends || r.Status != http.StatusOK || h.Get("Content-Type") != eventStreamType || h.Get("Cache-Control") != "no-store" || h.Get("Vary") != "Accept" {
+		t.Fatalf("response %v with %v, want an event stream with one result that no cache keeps", r, r.Header)
+	}
+	wantOneError(t, r, []byte(text), code)
+}
+
+// wantOneError fails t unless text, the result in r, has one error of code and no data.
+func wantOneError(t testing.TB, r *response, text []byte, code string) {
+	t.Helper()
 	var doc struct {
 		Data   json.RawMessage
 		Errors []struct {
@@ -367,10 +388,7 @@ func wantOperationError(t testing.TB, r *response, status int, code, mediaType s
 			Extensions struct{ Code string }
 		}
 	}
-	if r.Status != status || r.Header.Get("Content-Type") != mediaType || r.Header.Get("Cache-Control") != "no-store" {
-		t.Fatalf("response %v (%s, %s), want a %d result as %s that no cache keeps", r, r.Header.Get("Content-Type"), r.Header.Get("Cache-Control"), status, mediaType)
-	}
-	if err := json.Unmarshal(r.Body, &doc); err != nil || len(doc.Errors) != 1 || doc.Errors[0].Extensions.Code != code || doc.Errors[0].Message == "" || doc.Data != nil {
+	if err := json.Unmarshal(text, &doc); err != nil || len(doc.Errors) != 1 || doc.Errors[0].Extensions.Code != code || doc.Errors[0].Message == "" || doc.Data != nil {
 		t.Fatalf("response %v (%v), want a result with one error of %s and no data", r, err, code)
 	}
 }

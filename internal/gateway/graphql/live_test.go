@@ -784,7 +784,7 @@ func TestLiveFrame(t *testing.T) {
 		{"no JSON", reviewEvent, "event: complete\n\n", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			l := &live{given: []byte(tt.given), half: half}
+			l := &live{framing: framing{given: []byte(tt.given), half: half}}
 			b := []byte(tt.left)
 			if tt.given == tt.left {
 				b = l.given
@@ -802,7 +802,7 @@ func TestLiveFrame(t *testing.T) {
 	}
 	t.Run("without room to read it", func(t *testing.T) {
 		defer spend(n, st, namesBytes-1)()
-		l := &live{given: []byte(reviewEvent), half: half}
+		l := &live{framing: framing{given: []byte(reviewEvent), half: half}}
 		if _, _, err := l.Frame([]byte(`{"data":null}`)); endOf(err) != "RZ-RT-004" {
 			t.Errorf("Frame = %v, want RZ-RT-004", err)
 		}

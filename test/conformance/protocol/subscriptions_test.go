@@ -6,6 +6,7 @@
 package protocol
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 // Documents of the rules of subscriptions.
 const (
 	subscriptionDoc = "docs/architecture/07-multi-protocol.md#subscriptions"
+	eventsAloneDoc  = "docs/architecture/07-multi-protocol.md#clients-of-events-alone"
 	sessionWordsDoc = "docs/architecture/07-multi-protocol.md#messages-of-a-session"
 	pagesDoc        = "docs/architecture/07-multi-protocol.md#pages-of-other-origins"
 )
@@ -697,6 +699,7 @@ func TestSubscriptions(t *testing.T) {
 	}{
 		{"operations on a session", subscriptionDoc, caseSessionOperations},
 		{"a subscription over Server-Sent Events", subscriptionDoc, caseServerSentSubscription},
+		{"other operations over Server-Sent Events", eventsAloneDoc, caseServerSentAnswers},
 		{"an event for several subgraphs", subscriptionDoc, caseFederatedSubscription},
 		{"clients with the same subscription", subscriptionDoc, caseSubscribersApart},
 		{"the messages of graphql-transport-ws", sessionWordsDoc, caseModernWords},
@@ -827,6 +830,68 @@ func caseServerSentSubscription(t *testing.T, n *broadcast) {
 				c.recorded(2)
 			}
 		})
+	})
+}
+
+// caseServerSentAnswers checks a client that takes nothing but an event stream and asks for
+// something else than a subscription, on a Route to one Upstream and on a supergraph. What
+// GraphQL answers, the result of a query or a mutation or a refusal, is what a client of JSON
+// gets, as one event with status 200. The service is asked for JSON. What a Policy denies,
+// and a leg that fails, is the response of any other client.
+func caseServerSentAnswers(t *testing.T, n *broadcast) {
+	const (
+		service, graph, bounds = "/sockets-h1/" + bGraphQL, "/graph/sockets-h1", "/bounds/" + bGraphQL
+		accept                 = resultType + ", " + jsonType + ";q=0.9"
+	)
+	eachProto(t, protos(), func(t *testing.T, p proto) {
+		for _, c := range []struct{ what, target, document string }{
+			{"a query", service, "query { me }"},
+			{"a mutation", service, "mutation { pay }"},
+			{"a query on a supergraph", graph, "{ overdue { id due } }"},
+			{"a mutation on a supergraph", graph, `mutation { lend(isbn: "2", to: "p1") { id } }`},
+		} {
+			t.Log(c.what)
+			plain := n.ask(t, p, c.target, operationBody(c.document))
+			if plain.Status != http.StatusOK || !json.Valid(plain.Body) || !bytes.Contains(plain.Body, []byte(`"data"`)) {
+				t.Fatalf("response %v, want a result", plain)
+			}
+			requests := []request{posted(c.target, operationBody(c.document))}
+			if !strings.HasPrefix(c.document, "mutation") {
+				requests = append(requests, request{Target: c.target + "?query=" + url.QueryEscape(c.document), Header: [][2]string{{"Accept", eventStreamType}}})
+			}
+			for _, r := range requests {
+				s := n.follow(t, p, r)
+				s.begun(s.ctx())
+				// The fields for caches are those of the result, the age of an answer taken off.
+				if h := s.header; s.status != http.StatusOK || h.Get("Content-Type") != eventStreamType || h.Get("Vary") != "Accept" || !strings.HasPrefix(h.Get("Cache-Control"), "max-age=") || h["Content-Length"] != nil {
+					t.Fatalf("%v: %d %v %s, want an event stream", s, s.status, h, s.rest(s.ctx()))
+				}
+				s.gets(string(plain.Body))
+				s.completes(1)
+				for _, asked := range n.origin.requests(s.id) {
+					if got := asked.Header.Get("Accept"); got != accept {
+						t.Errorf("the service is asked for %q, want %q", got, accept)
+					}
+				}
+			}
+		}
+
+		for _, r := range []struct{ what, target, body, code string }{
+			{"a document that does not parse", service, operationBody("{me"), "RZ-RT-033"},
+			{"a body that is no JSON", service, "{me}", "RZ-RT-028"},
+			{"a bound of the Policy", bounds, operationBody("{a{a{a}}}"), "RZ-RT-033"},
+			{"a hash that nobody knows", service, "{" + persistedBy(hashOf("{nobody}")) + "}", "PERSISTED_QUERY_NOT_FOUND"},
+			{"a field that there is not", graph, operationBody("{ shelves }"), "RZ-RT-033"},
+			{"a value past the limit", graph, operationBody("query($n: Int) { books(take: $n) { title } }", `"variables":{"n":5000}`), "RZ-RT-033"},
+		} {
+			t.Log(r.what)
+			id := n.origin.newCase()
+			wantErrorEvents(t, n.do(t, p, posted(r.target, r.body, [2]string{caseHeader, id})), r.code)
+			if got := n.origin.requests(id); len(got) != 0 {
+				t.Errorf("a service got %+v", got)
+			}
+		}
+		wantProblem(t, n.do(t, p, posted("/nobody/"+bGraphQL, operationBody("{me}"))), http.StatusBadGateway, "RZ-UP-001")
 	})
 }
 
@@ -1086,7 +1151,8 @@ func caseLegacyWords(t *testing.T, n *broadcast) {
 // caseOperationDenied checks operations that a check of the Route refuses: each ends with
 // an error of its own, which says why, and no service gets anything of it, while a
 // subscription on the same session goes on. Over Server-Sent Events a refused subscription
-// is the 400 of any operation.
+// is one event with the error, and for a client that takes a result as well the 400 of any
+// operation.
 func caseOperationDenied(t *testing.T, n *broadcast) {
 	const target = "/bounds/" + bGraphQL
 	deep := "{" + strings.Repeat("a{", boundedDepth) + "a" + strings.Repeat("}", boundedDepth) + "}"
@@ -1118,9 +1184,11 @@ func caseOperationDenied(t *testing.T, n *broadcast) {
 	eachProto(t, protos(), func(t *testing.T, p proto) {
 		id := n.origin.newCase()
 		r := posted(target, operationBody("subscription "+deep), [2]string{caseHeader, id})
-		wantOperationError(t, n.do(t, p, r), http.StatusBadRequest, "RZ-RT-033", jsonType)
-		r = queried(target, "mutation{pay}", "", "{}", [2]string{caseHeader, id})
-		wantOperationError(t, n.do(t, p, r), http.StatusBadRequest, "RZ-RT-033", jsonType)
+		wantErrorEvents(t, n.do(t, p, r), "RZ-RT-033")
+		for _, document := range []string{"subscription " + deep, "mutation{pay}"} {
+			r = queried(target, document, "", "{}", [2]string{caseHeader, id})
+			wantOperationError(t, n.do(t, p, r), http.StatusBadRequest, "RZ-RT-033", jsonType)
+		}
 		if got := n.origin.requests(id); len(got) != 0 {
 			t.Errorf("the service got %+v", got)
 		}

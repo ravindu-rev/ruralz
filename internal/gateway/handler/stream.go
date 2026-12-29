@@ -171,16 +171,21 @@ func (st *state) replayStream(ctx context.Context, reply *snapshot.Reply) *filte
 	if src == nil {
 		return nil
 	}
-	st.endChunks()
 	if sse.Coded(reply.Header) {
+		st.endChunks()
 		return st.run.Unread(ctx, nil)
 	}
-	if gen := st.open(src, st.run.Chunks(nil, nil)); gen != nil {
-		return gen
-	}
-	st.replay = true
 	reply.Buffered, reply.Body = false, nil
-	return nil
+	return st.openReplay(src)
+}
+
+// openReplay opens the stream of src, the messages of a response whose bytes the Node
+// holds already, over the onChunk Policies of the client chain. It returns the answer in
+// the place of one that finds no room.
+func (st *state) openReplay(src stream.Source) *filter.Response {
+	st.endChunks()
+	st.replay = true
+	return st.open(src, st.run.Chunks(nil, nil))
 }
 
 // replayed returns the messages of the body of reply, nil for one that is no

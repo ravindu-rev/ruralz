@@ -5,6 +5,7 @@ package graphql
 
 import (
 	"context"
+	"maps"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
@@ -60,13 +61,17 @@ func NewPassThrough(c Config) (*PassThrough, error) {
 }
 
 // Recheck implements snapshot.Cacheable. The kept request goes on the leg of an
-// Upstream as it is, so nothing of it is left once its operation has passed.
+// Upstream as it is, but for the Accept field of a client that took events alone
+// (inJSON), so nothing of it is left once its operation has passed.
 func (p *PassThrough) Recheck(_ context.Context, x filter.Exchange) (any, error) {
 	r, err := p.readmit(x)
 	if err != nil {
 		return nil, err
 	}
 	r.free()
+	if h := x.Message().Header(); gql.OnlyEvents(h["Accept"]) {
+		h["Accept"] = []string{accepted}
+	}
 	return nil, nil
 }
 
@@ -75,7 +80,7 @@ func (p *PassThrough) Recheck(_ context.Context, x filter.Exchange) (any, error)
 // the Node opens itself. What goes to the Upstream is the normalized request as the
 // Policies have left it, read once more where they changed it, and beside it the
 // parameters that they wrote into the query string. Whatever else the client sent there
-// stays behind.
+// stays behind. The request of a client that takes events alone asks for JSON (inJSON).
 func (p *PassThrough) Forward(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
 	u, err := p.run(ctx, o)
 	if err != nil {
@@ -97,7 +102,22 @@ func (p *PassThrough) run(ctx context.Context, o *snapshot.Outbound) (*snapshot.
 	if err := p.settle(ctx, o); err != nil {
 		return nil, err
 	}
-	return p.forward.ForwardTo(ctx, o, upstream.Target{})
+	return p.forward.ForwardTo(ctx, inJSON(o), upstream.Target{})
+}
+
+// inJSON returns o with a request for a result in JSON, in no content coding, where the
+// client takes events alone: a service may have none for a query or a mutation, and the
+// Node reads the result to put it into one (InEvents).
+func inJSON(o *snapshot.Outbound) *snapshot.Outbound {
+	h := o.X.Header()
+	if !gql.OnlyEvents(h["Accept"]) {
+		return o
+	}
+	h = maps.Clone(h)
+	h["Accept"] = []string{accepted}
+	own := *o
+	own.X, own.Readable = &outgoing{Exchange: o.X, header: h}, true
+	return &own
 }
 
 // answer has one of the Route's Upstreams answer the query or the mutation that the

@@ -34,6 +34,8 @@ type Reply struct {
 	// Code and Detail are a generated error response's RZ code and problem
 	// detail: without a Body, the handler writes the problem document.
 	Code, Detail string
+	// Words is that of a generated response (filter.Response).
+	Words bool
 	// Buffered is set when Body is the whole body: gated, set by a Filter,
 	// or a generated response's literal body. Body is the exchange's
 	// memory, valid until the request ends.

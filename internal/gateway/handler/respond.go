@@ -47,10 +47,16 @@ const (
 // already passes those Policies here too (replayStream), and one that cannot
 // is answered with a problem document of its own. Every write is bound by the
 // connection deadlines, not by the request context, and those of a stream by
-// their write window besides.
+// their write window besides. An answer of GraphQL goes out in an event stream to a
+// client that takes nothing else (replyEvents).
 func (st *state) commit(ctx context.Context) {
 	reply := st.x.Reply()
-	if gen := st.replayStream(ctx, &reply); gen != nil {
+	st.varyReply(&reply)
+	gen := st.replyEvents(&reply)
+	if gen == nil {
+		gen = st.replayStream(ctx, &reply)
+	}
+	if gen != nil {
 		st.x.SetGenerated(gen)
 		st.commitBareStatus(gen.Code, gen.Status)
 		return

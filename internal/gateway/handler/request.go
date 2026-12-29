@@ -1054,12 +1054,22 @@ func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) exe
 
 // gates reports whether u, the response of the request's leg, a stream of messages
 // or not, is read whole before the response Phases run: where a Policy of the
-// Route reads it so, for an internal request, whose caller gets it whole, and for a
+// Route reads it so, for an internal request, whose caller gets it whole, for a
 // unary call, whose reply is one message, that of a transcoded request included,
-// which may have no form in the client's protocol. One that is only the beginning of
-// something never is.
+// which may have no form in the client's protocol, and for a client that gets a
+// GraphQL result in an event stream alone (replyEvents). One that is only the
+// beginning of something never is.
 func (st *state) gates(u *snapshot.UpstreamResponse, streamed bool) bool {
-	return !u.Live && (st.caller != nil || st.unary || st.route.Body.ResponseGate || st.route.Transcoder != nil || st.route.Body.DocumentGate && !streamed)
+	switch {
+	case u.Live:
+		return false
+	case st.caller != nil, st.unary, st.route.Body.ResponseGate, st.route.Transcoder != nil:
+		return true
+	case streamed:
+		return false
+	default:
+		return st.route.Body.DocumentGate || bodyAllowed(st.r.Method, u.Status) && st.eventsAlone(false)
+	}
 }
 
 // redirectTo returns a redirect Route's answer, the response onResponse

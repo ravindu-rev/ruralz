@@ -49,7 +49,8 @@
 // # Content
 //
 // [DropContent] removes the fields that describe the bytes of a message's content,
-// for one that gets another content.
+// for one that gets another content, and [WeakenETag] keeps the entity-tags of a
+// response whose content the Node rewrites, as weak ones.
 //
 // # Media types
 //

@@ -31,6 +31,13 @@ func eventOf(result string) string { return "event: next\ndata: " + result + "\n
 
 const lastEvent = "event: complete\ndata:\n\n"
 
+// What the clients of an operation accept: eventsOnly has nothing but an event stream, and
+// eventsToo a result beside it.
+const (
+	eventsOnly = "text/event-stream"
+	eventsToo  = "application/json;q=0.9, text/event-stream"
+)
+
 // follow has a client ask for the subscription document, with the header fields given as
 // name and value.
 func (n *served) follow(target, document string, fields ...string) *liveClient {
@@ -261,7 +268,8 @@ func TestSubscriptionResponsePolicies(t *testing.T) {
 
 // TestSubscriptionRefused covers a subscription over Server-Sent Events that does not come to
 // an event stream: the client gets the reason in the place of the response, in the words of
-// GraphQL where it is one of the operation, and in a problem document else.
+// GraphQL where it is one of the operation, and in a problem document else. A client that
+// takes nothing but events gets these words in them, and nobody the status of the reason.
 func TestSubscriptionRefused(t *testing.T) {
 	// words are the reasons in the words of GraphQL.
 	words := func(code, message string) string { return `{"errors":[` + errorOf(code, message) + `]}` }
@@ -342,45 +350,59 @@ func TestSubscriptionRefused(t *testing.T) {
 			}
 		}, does: func(*testing.T, *served) {}, status: http.StatusBadGateway, code: "RZ-RT-015", body: words("RZ-RT-015", "the service answered with events that nobody can read")},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			n := tt.open(t)
-			if tt.before != nil {
-				tt.before(n)
-			}
-			n.ups.take()
-			defer n.resting()()
-			document := tt.document
-			if document == "" {
-				document = watch
-			}
-			came := make(chan result)
-			go func() {
-				came <- n.do(n.request(http.MethodPost, "/graphql", operation(document, ""), "Content-Type", "application/json", "Accept", "text/event-stream"))
-			}()
-			if tt.does != nil {
-				tt.does(t, n)
-			}
-			res := <-came
-			if tt.body != "" {
-				if ct := res.Header().Get("Content-Type"); res.Code != tt.status || res.Body.String() != tt.body || ct != "application/json" {
-					t.Errorf("answered %d %s %s, want %d with the result %s", res.Code, ct, res.Body, tt.status, tt.body)
+		for _, accept := range []string{eventsOnly, eventsToo} {
+			t.Run(tt.name+" for "+accept, func(t *testing.T) {
+				n := tt.open(t)
+				if tt.before != nil {
+					tt.before(n)
 				}
-			} else {
-				wantProblem(t, res, tt.status, tt.code)
-			}
-			if rec := n.last(); rec.Protocol != protoLabel(emit.ProtoGraphQL) || rec.Status != tt.status || rec.Code != tt.code || (rec.Upstream != "") != (tt.does != nil) {
-				t.Errorf("record = %+v, want a request of GraphQL that ended with %d %s", rec, tt.status, tt.code)
-			}
-			if got := n.ups.take(); tt.does == nil && len(got) != 0 {
-				t.Errorf("the service got %+v", got)
-			}
-		})
+				n.ups.take()
+				defer n.resting()()
+				document := tt.document
+				if document == "" {
+					document = watch
+				}
+				came := make(chan result)
+				go func() {
+					came <- n.do(n.request(http.MethodPost, "/graphql", operation(document, ""), "Content-Type", "application/json", "Accept", accept))
+				}()
+				if tt.does != nil {
+					tt.does(t, n)
+				}
+				res := <-came
+				status, protocol := tt.status, emit.ProtoGraphQL
+				switch {
+				case tt.body == "":
+					wantProblem(t, res, tt.status, tt.code)
+				case accept == eventsOnly:
+					status, protocol = http.StatusOK, emit.ProtoSSE
+					wantForm(t, res, status, eventsOnly, eventOf(tt.body)+lastEvent)
+				default:
+					wantForm(t, res, tt.status, "application/json", tt.body)
+				}
+				if rec := n.last(); rec.Protocol != protoLabel(protocol) || rec.Status != status || rec.Code != tt.code || (rec.Upstream != "") != (tt.does != nil) {
+					t.Errorf("record = %+v, want a request of %s that ended with %d %s", rec, protoLabel(protocol), status, tt.code)
+				}
+				if got := n.ups.take(); tt.does == nil && len(got) != 0 {
+					t.Errorf("the service got %+v", got)
+				}
+			})
+		}
+	}
+}
+
+// wantForm checks that res has this status, this Content-Type and this body.
+func wantForm(t *testing.T, res result, status int, contentType, body string) {
+	t.Helper()
+	if got := res.Header().Get("Content-Type"); res.Code != status || got != contentType || res.Body.String() != body {
+		t.Errorf("answered %d %s\n%q, want %d %s\n%q", res.Code, got, res.Body, status, contentType, body)
 	}
 }
 
 // TestSubscriptionAnsweredPlainly covers a service that answers a subscription with one
 // response of its own, over either transport: that is the client's, as the answer to any
-// other request, and the Policies that read the body of a response read this one.
+// other request, and the Policies that read the body of a response read this one. A client
+// that takes nothing but events gets a result in them, whatever status it came with.
 func TestSubscriptionAnsweredPlainly(t *testing.T) {
 	const text = `{"errors":[{"message":"not before 2026-10-01"}]}`
 	refusal := reply{status: http.StatusForbidden, header: http.Header{"Content-Type": {"application/graphql-response+json"}, "X-Reason": {"tenant"}}, body: text}
@@ -405,12 +427,21 @@ func TestSubscriptionAnsweredPlainly(t *testing.T) {
 				a.header = a.header.Clone()
 				return a
 			}
-			res := n.ask("/graphql", operation(watch, ""), "Accept", "text/event-stream")
-			if res.Code != tt.answer.status || res.Body.String() != tt.want || res.Header().Get("Content-Type") != tt.answer.header.Get("Content-Type") || res.Header().Get("X-Reason") != tt.answer.header.Get("X-Reason") {
-				t.Errorf("answered %d %v %s, want %d with %s", res.Code, res.Header(), res.Body, tt.answer.status, tt.want)
-			}
-			if rec := n.last(); rec.Protocol != protoLabel(emit.ProtoGraphQL) || rec.Status != tt.answer.status || rec.Code != "" || rec.Upstream != "shop" || rec.Messages {
-				t.Errorf("record = %+v, want the answer of the service", rec)
+			for _, accept := range []string{eventsToo, eventsOnly} {
+				res := n.ask("/graphql", operation(watch, ""), "Accept", accept)
+				status, protocol, alone := tt.answer.status, emit.ProtoGraphQL, accept == eventsOnly
+				if alone {
+					status, protocol = http.StatusOK, emit.ProtoSSE
+					wantForm(t, res, status, eventsOnly, eventOf(tt.want)+lastEvent)
+				} else {
+					wantForm(t, res, status, tt.answer.header.Get("Content-Type"), tt.want)
+				}
+				if got, want := res.Header().Get("X-Reason"), tt.answer.header.Get("X-Reason"); got != want {
+					t.Errorf("X-Reason is %q for %s, want %q", got, accept, want)
+				}
+				if rec := n.last(); rec.Protocol != protoLabel(protocol) || rec.Status != status || rec.Code != "" || rec.Upstream != "shop" || rec.Messages != alone {
+					t.Errorf("record = %+v, want the answer of the service for %s", rec, accept)
+				}
 			}
 		})
 	}

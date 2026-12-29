@@ -197,6 +197,26 @@ func ResultMediaType(accept []string) string {
 // that: a client that takes anything reads one result.
 func AcceptsEvents(accept []string) bool { return takes(accept, MediaTypeEvents) }
 
+// OnlyEvents reports whether a client that sent these Accept header fields takes nothing
+// but an event stream, as the EventSource of a browser does: they name MediaTypeEvents, and
+// beside it nothing that they do not refuse. A media range such as */* is something else.
+func OnlyEvents(accept []string) bool {
+	events := false
+	for _, line := range accept {
+		for part := range strings.SplitSeq(line, ",") {
+			t, params, _ := strings.Cut(part, ";")
+			switch t = strings.TrimSpace(t); {
+			case t == "" || refused(params):
+			case strings.EqualFold(t, MediaTypeEvents):
+				events = true
+			default:
+				return false
+			}
+		}
+	}
+	return events
+}
+
 // takes reports whether the Accept header fields in accept name mediaType, and
 // do not refuse it. A media range such as */* does not name it.
 func takes(accept []string, mediaType string) bool {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/httpfield"
 )
 
 // The body rules of a response another Policy rewrites the way the
@@ -55,6 +56,6 @@ func MarkRewritten(h http.Header, created bool) {
 	if created {
 		h[keyContentType] = []string{DefaultContentType}
 	}
-	weakenETag(h)
+	httpfield.WeakenETag(h)
 	delete(h, keyAcceptRanges)
 }

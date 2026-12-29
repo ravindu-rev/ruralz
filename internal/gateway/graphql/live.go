@@ -4,7 +4,6 @@
 package graphql
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -14,7 +13,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
-	"github.com/ravindu-rev/ruralz/internal/gateway/stream/sse"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 )
@@ -59,10 +57,9 @@ type live struct {
 	quit, free chan struct{}
 	closing    sync.Once
 
-	// half is that way, for the goroutine whose turn it is, and given the last result, for
+	// The way to the client is that of the goroutine whose turn it is, and the last result
 	// that of the request.
-	half  *stream.Half
-	given []byte
+	framing
 
 	// mu guards whether the stream has to go away, whether the Node has a message of a
 	// service in hand, for which a stream that has to waits, and the end of that wait.
@@ -275,51 +272,6 @@ func (l *live) outcome() error {
 		return coded(l.why)
 	}
 }
-
-// Sent implements stream.Source. What the client got is free with the next turn.
-func (*live) Sent([]byte) {}
-
-// Value implements stream.Codec: a Filter reads the bytes of a result.
-func (*live) Value(stream.Direction, []byte) any { return nil }
-
-// Tail implements stream.Codec: a result has its end in itself.
-func (*live) Tail(stream.Direction, []byte) string { return "" }
-
-// Frame implements stream.Framer: b, what the Policies have left of the last result, is a
-// result still, and one line of data.
-func (l *live) Frame(b []byte) (before, behind []byte, err error) {
-	if err := spoiled(l.given, b, &memory{half: l.half}); err != nil {
-		return nil, nil, err
-	}
-	oneLine(b)
-	return []byte("event: " + eventNext + "\ndata: "), []byte("\n\n"), nil
-}
-
-// oneLine puts a space in the place of each line break of the JSON text b, which has them
-// between its tokens alone.
-func oneLine(b []byte) {
-	for _, end := range [...]byte{'\n', '\r'} {
-		rest := b
-		for i := bytes.IndexByte(rest, end); i >= 0; i = bytes.IndexByte(rest, end) {
-			rest[i] = ' '
-			rest = rest[i+1:]
-		}
-	}
-}
-
-// Last implements stream.Framer. A client drops an event without data.
-func (*live) Last() []byte { return []byte("event: " + eventComplete + "\ndata:\n\n") }
-
-// End implements stream.Source.
-func (*live) End(e stream.End) []byte {
-	if e.Retry > 0 {
-		return (&sse.Position{}).AppendRetry(nil, e.Retry)
-	}
-	return sse.AppendError(nil, e.Problem)
-}
-
-// Resumable implements stream.Resumer: the client subscribes again.
-func (*live) Resumable() {}
 
 // Read implements io.Reader. Nobody reads the events so.
 func (*live) Read([]byte) (int, error) { return 0, errBody }

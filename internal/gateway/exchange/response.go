@@ -33,8 +33,10 @@ type response struct {
 	// Cached): no generated response, its literal body the stored one.
 	cached bool
 	// code and detail are a generated error response's RZ code and problem
-	// detail; literal is a generated response's literal body.
+	// detail, words says whose words its body has (filter.Response.Words), and literal
+	// is a generated response's literal body.
 	code, detail string
+	words        bool
 	literal      []byte
 	// stream is the Upstream body; the handler closes it whatever happens.
 	stream io.ReadCloser
@@ -111,6 +113,11 @@ func (x *Request) SetGenerated(r *filter.Response) {
 // reads. CEL upstream stays that of the last leg.
 func (x *Request) SetEnded(r *filter.Response) { x.setGenerated(r) }
 
+// SetSent makes status the CEL response.status of onLog and of accessLog.when, for a
+// response that its client gets with another one than the response Phases saw, as a refusal
+// is that goes out in an event stream.
+func (x *Request) SetSent(status int) { x.respV.Status = status }
+
 // setGenerated replaces the client response with r, keeping the Upstream
 // stream for the handler to close; any gate or Filter body is dropped.
 func (x *Request) setGenerated(r *filter.Response) {
@@ -123,7 +130,7 @@ func (x *Request) setGenerated(r *filter.Response) {
 	x.clearResponse()
 	x.resp = response{
 		set: true, status: r.Status, header: h, generated: !r.Cached, cached: r.Cached,
-		code: r.Code, detail: r.Detail, literal: r.Body, stream: stream,
+		code: r.Code, detail: r.Detail, words: r.Words, literal: r.Body, stream: stream,
 	}
 	if r.Cached {
 		x.resp.code, x.resp.detail = "", ""
@@ -486,7 +493,7 @@ func (x *Request) Reply() snapshot.Reply {
 	r := &x.resp
 	out := snapshot.Reply{
 		Status: r.status, Header: r.header, Generated: r.generated, Cached: r.cached,
-		Code: r.code, Detail: r.detail, Stream: r.stream,
+		Code: r.code, Detail: r.detail, Words: r.words, Stream: r.stream,
 	}
 	switch {
 	case r.gated:
