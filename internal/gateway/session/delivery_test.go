@@ -364,6 +364,7 @@ func TestOutcomes(t *testing.T) {
 	}{
 		{"a broken Revision", source.Outcome{Code: "RZ-CFG-012", Detail: "Route shop: no Upstream"}, deterministic, "Route shop: no Upstream"},
 		{"a Node-local failure", source.Outcome{Code: "RZ-CFG-026", Transient: true, Detail: "secret"}, transient, "secret"},
+		{"an unsigned artifact", source.Outcome{Code: "RZ-CFG-063", Detail: "no valid signature", SignatureFailed: true}, deterministic, "no valid signature"},
 		{"a detail over the limit", source.Outcome{Code: "RZ-CFG-012", Detail: long}, deterministic, strings.Repeat("é", 100)},
 	}
 	for _, tc := range cases {
@@ -376,6 +377,9 @@ func TestOutcomes(t *testing.T) {
 			nonce := st.Snapshot(t, content, r.srv.Deliver(t, revision.Sum(content), "", nil))
 			n := st.Nack(t)
 			wantNack(t, n, nonce, revision.Sum(content).String(), tc.outcome.Code, tc.class, tc.detail)
+			if n.GetSignatureFailed() != tc.outcome.SignatureFailed {
+				t.Errorf("the Nack says that a signature failed: %v, want %v", n.GetSignatureFailed(), tc.outcome.SignatureFailed)
+			}
 			if len(n.GetDetail()) > controlstream.MaxNackDetail || strings.Contains(n.GetDetail(), "\ufffd") {
 				t.Errorf("the detail has %d bytes, want at most %d and whole characters", len(n.GetDetail()), controlstream.MaxNackDetail)
 			}

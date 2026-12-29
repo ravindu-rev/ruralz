@@ -864,7 +864,7 @@ Every audit event carries time, actor, role, source address, target, outcome and
 | `node.quarantined`, `node.redelivered` | A Node is quarantined; its assignment is ordered sent again |
 | `credential.revoked` | A revocation entry is added, collected, removed by an operator or refused |
 | `trust-policy.changed` | The trust root is pinned, an online key is created or recorded, the key-encryption key is replaced, an anchor set or root link is accepted, or a Node presents a retirement record of this deployment |
-| `signature.failed` | A signature fails at ingest, on a Node, or on an uploaded anchor set or root link |
+| `signature.failed` | A signature fails at ingest or on a Node, that of a Plugin, a policy artifact or a pinned image included, or on an uploaded anchor set or root link |
 | `control.backup.created`, `control.restored` | A backup completes or fails, or the Node revocation list is downloaded; a restore completes |
 | `control.confirmed` | An operator confirms a restored Control Store, which ends its restore hold |
 | `control.config.applied` | A replica applies a process configuration file, at start or on reload, with the file's digest |

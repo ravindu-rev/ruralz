@@ -240,8 +240,9 @@ func TestStatedSizes(t *testing.T) {
 func digestOf(data []byte) string { return revision.Sum(data).String() }
 
 // TestFetchRefusals covers the refusals: an unsigned artifact, another
-// artifact type and a reference not pinned by digest are RZ-CFG-054; a
-// registry that does not answer carries no code.
+// artifact type and a reference not pinned by digest are RZ-CFG-054, and the
+// first alone says that a signature failed; a registry that does not answer
+// carries no code.
 func TestFetchRefusals(t *testing.T) {
 	g := newRegistry(t)
 	k := signingtest.NewKey(t)
@@ -258,6 +259,9 @@ func TestFetchRefusals(t *testing.T) {
 		_, err := s.Fetch(t.Context(), ref)
 		if code, _ := errcode.CodeOf(err); code != hub.CodeEngineArtifact {
 			t.Errorf("%s: Fetch = %v, want RZ-CFG-054", name, err)
+		}
+		if got := hub.SignatureFailed(err); got != (name == "unsigned") {
+			t.Errorf("%s: SignatureFailed(%v) = %v", name, err, got)
 		}
 	}
 	signed := g.push(t, hub.ArtifactTypePolicy, k, rego("b.rego", "package b"))
@@ -469,8 +473,8 @@ func TestPluginFetch(t *testing.T) {
 			dd = r.Digest
 		}
 		_, err := src.Fetch(t.Context(), tt.ref, dd)
-		if code, _ := errcode.CodeOf(err); code != tt.code {
-			t.Errorf("%s: Fetch = %v, want %s", name, err, tt.code)
+		if code, _ := errcode.CodeOf(err); code != tt.code || hub.SignatureFailed(err) != (name == "unsigned") {
+			t.Errorf("%s: Fetch = %v, want %s, and a failed signature of the unsigned one alone", name, err, tt.code)
 		}
 	}
 	warnDir := t.TempDir()

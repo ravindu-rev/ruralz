@@ -395,6 +395,7 @@ func (s *Session) nack(m *message, digest string, o source.Outcome) {
 	}
 	m.st.answer(nackMessage(&controlv1.Nack{
 		Nonce: m.nonce, Digest: digest, Code: o.Code, Class: class, Detail: controlstream.TruncateDetail(o.Detail),
+		SignatureFailed: o.SignatureFailed,
 	}))
 }
 

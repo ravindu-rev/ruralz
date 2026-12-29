@@ -190,12 +190,12 @@ func TestPinnedImageFailures(t *testing.T) {
 	noAnswer := errors.New("connection refused")
 	arts := &artifactsFake{
 		layers: map[string]string{opa: "opa"},
-		errs:   map[string]error{opaDown: noAnswer, opaUnsigned: errcode.Wrap(hub.CodeEngineArtifact, errors.New("no valid signature"))},
+		errs:   map[string]error{opaDown: noAnswer, opaUnsigned: errcode.Wrap(hub.CodeEngineArtifact, errcode.Errorf(hub.CodePluginSignature, "no valid signature"))},
 	}
 	images := &imagesFake{
 		contents: map[string]string{good: "api", bad: "bad api"},
 		errs: map[string]error{
-			down: noAnswer, unsigned: errcode.Wrap(hub.CodePinnedContent, errors.New("no valid signature")),
+			down: noAnswer, unsigned: errcode.Wrap(hub.CodePinnedContent, errcode.Errorf(hub.CodePluginSignature, "no valid signature")),
 			other: errcode.Wrap(hub.CodePinnedDigest, errors.New("other bytes")),
 		},
 	}
@@ -218,8 +218,8 @@ func TestPinnedImageFailures(t *testing.T) {
 		{"a registry that does not answer", down, opa, []string{atImage + down + " is unavailable: connection refused"}, ErrPinnedUnavailable},
 		{"no answer for either", down, opaDown, []string{atImage + down, atBundle + opaDown + " is unavailable"}, ErrTransient},
 		{"no answer beside a refused policy artifact", down, opaUnsigned, []string{atImage + down, atBundle + opaUnsigned}, nil},
-		{"a refused image beside no answer", unsigned, opaDown, []string{atImage + unsigned + ": no valid signature", atBundle + opaDown}, nil},
-		{"an image without a valid signature", unsigned, opa, []string{atImage + unsigned + ": no valid signature"}, nil},
+		{"a refused image beside no answer", unsigned, opaDown, []string{atImage + unsigned + ": RZ-CFG-033: no valid signature", atBundle + opaDown}, nil},
+		{"an image without a valid signature", unsigned, opa, []string{atImage + unsigned + ": RZ-CFG-033: no valid signature"}, nil},
 		{"an image of other bytes", other, opa, []string{" error RZ-CFG-027 Upstream/cart spec.grpc.descriptors: image " + other + ": other bytes"}, nil},
 		{"content that breaks the rules of its field", bad, opa, []string{" error RZ-CFG-062 Upstream/cart spec.grpc.descriptors: no Query type"}, nil},
 		{"a policy artifact alone", good, opaDown, []string{atBundle + opaDown + " is unavailable"}, ErrArtifactsUnavailable},
@@ -232,6 +232,9 @@ func TestPinnedImageFailures(t *testing.T) {
 			for i, got := range lines(ds) {
 				if !strings.Contains(got, tt.want[i]) {
 					t.Errorf("finding %d: %s, want %s", i, got, tt.want[i])
+				}
+				if ds[i].SignatureFailed != strings.Contains(got, "no valid signature") {
+					t.Errorf("finding %d: %s, says a signature failed: %v", i, got, ds[i].SignatureFailed)
 				}
 			}
 			if (tt.err == nil && err != nil) || !errors.Is(err, tt.err) || errors.Is(err, ErrTransient) != (tt.err != nil) {

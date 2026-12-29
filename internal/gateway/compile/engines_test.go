@@ -254,7 +254,7 @@ func TestPolicyEngineFailures(t *testing.T) {
 		layers: map[string]string{pinnedRef("bad", "b"): "bad", pinnedRef("more", "c"): "more"},
 		errs: map[string]error{
 			down:     errors.New("connection refused"),
-			unsigned: errcode.Wrap(hub.CodeEngineArtifact, errors.New("no valid signature")),
+			unsigned: errcode.Wrap(hub.CodeEngineArtifact, errcode.Errorf(hub.CodePluginSignature, "no valid signature")),
 		},
 	}
 	h := newHarness(t, func(d *Deps) {
@@ -284,6 +284,11 @@ func TestPolicyEngineFailures(t *testing.T) {
 			}
 			if ds[0].Code != tt.code || !strings.Contains(ds[0].Message, tt.msg) {
 				t.Errorf("findings %s, want %s naming %q", text(ds), tt.code, tt.msg)
+			}
+			for _, d := range ds {
+				if d.SignatureFailed != strings.Contains(d.Message, "no valid signature") {
+					t.Errorf("finding %+v says a signature failed: %v", d, d.SignatureFailed)
+				}
 			}
 		})
 	}

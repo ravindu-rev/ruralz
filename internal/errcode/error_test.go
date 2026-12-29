@@ -11,7 +11,8 @@ import (
 )
 
 // Tests that Error carries a code through %w chains, CodeOf finds the
-// outermost one and Status maps registered codes; plus the M1 code rows.
+// outermost one, Has any of them, and Status maps registered codes; plus the
+// M1 code rows.
 
 func TestErrorFormat(t *testing.T) {
 	cause := errors.New("dial tcp 10.0.0.7:8080: connection refused")
@@ -65,6 +66,43 @@ func TestCodeOf(t *testing.T) {
 				t.Fatalf("CodeOf = %q, %v; want %q, %v", code, ok, tt.code, tt.ok)
 			}
 		})
+	}
+}
+
+func TestHas(t *testing.T) {
+	const code = "RZ-CFG-033"
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"plain", errors.New(code), false},
+		{"direct", Wrap(code, nil), true},
+		{"another code", Wrap("RZ-CFG-054", io.EOF), false},
+		{"under another code", Wrap("RZ-CFG-054", fmt.Errorf("pull: %w", Wrap(code, io.EOF))), true},
+		{"over another code", Wrap(code, Wrap("RZ-CFG-054", nil)), true},
+		{"beside another code", errors.Join(Wrap("RZ-CFG-054", nil), fmt.Errorf("%w: %w", io.EOF, Wrap(code, nil))), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Has(tt.err, code); got != tt.want {
+				t.Fatalf("Has(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestIsAllocatesNothing: errors.Is on the errors of a refused request, for a
+// target that is no code, allocates nothing.
+func TestIsAllocatesNothing(t *testing.T) {
+	err := fmt.Errorf("leg: %w", Wrap("RZ-UP-005", fmt.Errorf("gate: %w", io.EOF)))
+	if n := testing.AllocsPerRun(100, func() {
+		if errors.Is(err, io.ErrUnexpectedEOF) || !errors.Is(err, io.EOF) {
+			t.Fatal("errors.Is does not see the cause")
+		}
+	}); n != 0 {
+		t.Errorf("errors.Is allocates %v times", n)
 	}
 }
 

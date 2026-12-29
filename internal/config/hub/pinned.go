@@ -194,9 +194,10 @@ type PinnedFinding struct {
 // registry the reference names with the binary's credentials, verified under
 // the Plugin trust policy. An error with CodePinnedLimit, CodePinnedDigest or
 // CodePinnedContent is lasting: more content than the caller takes, a digest
-// mismatch, another layout, a signature that does not pass or a registry that
-// may not be asked. Any other is the registry not answering within the fetch
-// limits, which a Node retries. Implementations are safe for concurrent use.
+// mismatch, another layout, a signature that does not pass (SignatureFailed) or
+// a registry that may not be asked. Any other is the registry not answering
+// within the fetch limits, which a Node retries. Implementations are safe for
+// concurrent use.
 type PinnedImages interface {
 	// Fetch returns the content of the image a pin names. More than limit
 	// bytes are CodePinnedLimit, told before any of them is fetched.

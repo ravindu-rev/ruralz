@@ -411,6 +411,35 @@ func TestRejectionAfterDigestKeepsWarnings(t *testing.T) {
 	}
 }
 
+// TestFailedSignatureComesFirst: a signature that does not pass gives a load
+// its code and stands first in its record, whatever other findings the Bundle
+// has before it; the others follow in the order of diagnostics.
+func TestFailedSignatureComesFirst(t *testing.T) {
+	r := newRig(t)
+	broken, late, unsigned := finding("RZ-CFG-028", 3, "an artifact of another kind"), finding("RZ-CFG-063", 7, "an artifact of another kind"), finding("RZ-CFG-063", 9, "no valid signature")
+	unsigned.SignatureFailed = true
+	r.comp.script(rev("B").Digest, findings(unsigned, late, broken))
+	r.start()
+	r.booted()
+	res := result("B")
+	warn := diag.Diagnostic{Code: "RZ-CFG-043", Severity: diag.SeverityWarning, Message: "a hot limit", Location: diag.Location{File: "ruralz.yaml", Line: 5, Column: 5}}
+	res.Diagnostics = diag.List{warn}
+	r.l.Offer(load(res))
+	waitFor(t, "the rejection", func() bool { return r.metrics.rejections("RZ-CFG-063") == 1 })
+	r.idle()
+	recs := r.logs.find("revision rejected")
+	if len(recs) != 1 || recs[0].attrs["code"] != "RZ-CFG-063" {
+		t.Fatalf("records %+v, want one rejection with the code of the failed signature", recs)
+	}
+	want := diag.List{unsigned, broken, warn, late}
+	if got, n := recordedFindings(t, recs); n != 4 || !reflect.DeepEqual(got, want) {
+		t.Errorf("the record carries %d of %d diagnostics:\n%+v\nwant\n%+v", len(got), n, got, want)
+	}
+	if lr := r.l.Snapshots().LastRejected; lr == nil || lr.Code != "RZ-CFG-063" {
+		t.Errorf("lastRejected %+v, want the code of the failed signature", lr)
+	}
+}
+
 func TestTransientRejectionIsRetried(t *testing.T) {
 	r := newRig(t)
 	secret := finding("RZ-CFG-026", 4, "file:/etc/ruralz/tls.key is unreadable")

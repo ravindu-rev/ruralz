@@ -96,6 +96,9 @@ type EngineFinding struct {
 	Message string
 	// Hint is optional.
 	Hint string
+	// SignatureFailed is set for a policy artifact whose signature does not
+	// pass (SignatureFailed).
+	SignatureFailed bool
 }
 
 // CompiledEngine is one Policy's engine compiled from its config's inline
@@ -161,8 +164,8 @@ func EngineBundle(cfg any) (string, bool) {
 // the Plugin trust policy, the manifest checked against the policy
 // artifact layout and every layer against its digest. An error with
 // CodeEngineArtifact is deterministic: a digest mismatch, a signature that
-// does not pass or a layout of another kind; any other error is the
-// registry not answering within the fetch limits, which a Node retries.
+// does not pass (SignatureFailed) or a layout of another kind; any other error
+// is the registry not answering within the fetch limits, which a Node retries.
 // Implementations are safe for concurrent use.
 type PolicyArtifacts interface {
 	// Fetch returns the layers of the artifact ref names, in manifest

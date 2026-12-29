@@ -248,6 +248,19 @@ func TestUnmarshalJSON(t *testing.T) {
 	}
 }
 
+// TestSignatureFailedIsNotShown: that a signature did not pass is for the audit
+// log, so it changes neither form of a diagnostic.
+func TestSignatureFailedIsNotShown(t *testing.T) {
+	d := everyForm()
+	d.SignatureFailed = true
+	if got, want := string(d.AppendText(nil)), string(everyForm().AppendText(nil)); got != want {
+		t.Errorf("AppendText = %s, want %s", got, want)
+	}
+	if got, want := string(encodeNoHTML(t, d)), string(encodeNoHTML(t, everyForm())); got != want {
+		t.Errorf("MarshalJSON = %s, want %s", got, want)
+	}
+}
+
 // encodeNoHTML encodes v as the log sink does: encoding/json without HTML
 // escaping, which json.Marshal would add around a Marshaler's output.
 func encodeNoHTML(t *testing.T, v any) []byte {

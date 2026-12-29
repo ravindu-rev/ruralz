@@ -119,6 +119,7 @@ func documentedFields() []field {
 		{"Nack", "code", 3, "string", "code", ""},
 		{"Nack", "class", 4, "enum " + pkg + "NackClass", "class", ""},
 		{"Nack", "detail", 5, "string", "detail", ""},
+		{"Nack", "signature_failed", 6, "bool", "signatureFailed", ""},
 
 		{"Heartbeat", "active_digest", 1, "string", "activeDigest", ""},
 		{"Heartbeat", "lkg_digest", 2, "string", "lkgDigest", ""},

@@ -89,7 +89,7 @@ func TestPinnedImage(t *testing.T) {
 // TestPinnedImageRefusals covers the images a Node does not take, each with
 // its code: those are lasting, and only a registry that does not answer
 // carries none (docs/architecture/02-configuration-model.md "Content pinned
-// by digest").
+// by digest"). Those whose signature does not pass say so under their code.
 func TestPinnedImageRefusals(t *testing.T) {
 	g := newRegistry(t)
 	k := signingtest.NewKey(t)
@@ -102,11 +102,11 @@ func TestPinnedImageRefusals(t *testing.T) {
 	g.s.Tamper(od.String(), []byte(`{"schemaVersion":2}`))
 	for _, tt := range []struct {
 		name, ref, code string
-		down            bool
+		down, signature bool
 	}{
 		{name: "two layers", ref: g.push(t, "application/vnd.acme", k, rego("a", "1"), rego("b", "2")), code: hub.CodePinnedContent},
-		{name: "unsigned", ref: unsigned, code: hub.CodePinnedContent},
-		{name: "signed by another key", ref: foreign, code: hub.CodePinnedContent},
+		{name: "unsigned", ref: unsigned, code: hub.CodePinnedContent, signature: true},
+		{name: "signed by another key", ref: foreign, code: hub.CodePinnedContent, signature: true},
 		{name: "a layer of other bytes", ref: changed, code: hub.CodePinnedDigest},
 		{name: "a manifest of other bytes", ref: other, code: hub.CodePinnedDigest},
 		{name: "not pinned", ref: g.s.Host() + "/acme/policies:1", code: hub.CodePinnedContent},
@@ -116,8 +116,8 @@ func TestPinnedImageRefusals(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g.down.Store(tt.down)
 			s := newStore(t, t.TempDir(), verifier(t, k), g)
-			if got, err := s.Pinned().Fetch(t.Context(), tt.ref, noLimit); !codeIs(err, tt.code) {
-				t.Errorf("Fetch = %q, %v, want code %q", got, err, tt.code)
+			if got, err := s.Pinned().Fetch(t.Context(), tt.ref, noLimit); !codeIs(err, tt.code) || hub.SignatureFailed(err) != tt.signature {
+				t.Errorf("Fetch = %q, %v, want code %q and a failed signature %v", got, err, tt.code, tt.signature)
 			}
 		})
 	}
@@ -125,8 +125,8 @@ func TestPinnedImageRefusals(t *testing.T) {
 	cause := errors.New("pluginTrustPolicy holds an unknown member")
 	s := newStore(t, t.TempDir(), verifier(t, k), g)
 	s.Distrust(cause)
-	if _, err := s.Pinned().Fetch(t.Context(), signed, noLimit); !codeIs(err, hub.CodePinnedContent) || !errors.Is(err, cause) {
-		t.Errorf("Fetch without a usable trust policy = %v, want RZ-CFG-063 with its cause", err)
+	if _, err := s.Pinned().Fetch(t.Context(), signed, noLimit); !codeIs(err, hub.CodePinnedContent) || !errors.Is(err, cause) || !hub.SignatureFailed(err) {
+		t.Errorf("Fetch without a usable trust policy = %v, want RZ-CFG-063 with its cause, as a failed signature", err)
 	}
 	if got, err := newStore(t, t.TempDir(), nil, g).Pinned().Fetch(t.Context(), unsigned, noLimit); err != nil || string(got) != "unsigned" {
 		t.Errorf("Fetch under a trust policy of mode off = %q, %v", got, err)

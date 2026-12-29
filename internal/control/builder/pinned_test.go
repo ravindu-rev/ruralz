@@ -157,8 +157,9 @@ func (f *imagesFake) Fetch(_ context.Context, image string, _ int64) ([]byte, er
 
 // TestPinnedImages fetches a pinned image with the online check, once for
 // all that pin it, and names it in the record with its signers as every
-// artifact. An image nobody can vouch for fails the build with RZ-CFG-063;
-// like any failure of the online check that one is tried again. One that passes
+// artifact. An image nobody can vouch for fails the build with RZ-CFG-063, which
+// is audited for each resource that pins it; like any failure of the online
+// check that one is tried again. One that passes
 // the source limit is RZ-CFG-001 and stays that, so it is not. A preview without
 // the online check fetches nothing.
 func TestPinnedImages(t *testing.T) {
@@ -189,7 +190,7 @@ func TestPinnedImages(t *testing.T) {
 		retry bool
 	}{
 		"no answer":      {errors.New("dial tcp: connection refused"), hub.CodePinnedContent, true},
-		"no signature":   {errcode.Errorf(hub.CodePinnedContent, "no Sigstore bundle referrer"), hub.CodePinnedContent, true},
+		"no signature":   {errcode.Wrap(hub.CodePinnedContent, errcode.Errorf(hub.CodePluginSignature, "no Sigstore bundle referrer")), hub.CodePinnedContent, true},
 		"another digest": {errcode.Errorf(hub.CodePinnedDigest, "the layer does not hash to its digest"), hub.CodePinnedDigest, true},
 		"past the limit": {errcode.Errorf(hub.CodePinnedLimit, "the layer has more bytes"), hub.CodePinnedLimit, false},
 	} {
@@ -198,6 +199,10 @@ func TestPinnedImages(t *testing.T) {
 		if err != nil || b.Code != tt.code || b.Retry != tt.retry {
 			t.Errorf("%s: Build = %+v, %v, want %s and another try %t", name, b, err, tt.code, tt.retry)
 		}
+	}
+	failed := slices.DeleteFunc(r.audits(t), func(e string) bool { return !strings.Contains(e, "signature.failed") })
+	if of := " of Environment prod at commit of no signature"; len(failed) != 2 || !strings.HasSuffix(failed[0], "|Upstream cart"+of) || !strings.HasSuffix(failed[1], "|Upstream cart-eu"+of) {
+		t.Errorf("the audit log has the failed signatures %q, want one of each Upstream", failed)
 	}
 }
 

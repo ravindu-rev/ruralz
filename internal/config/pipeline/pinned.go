@@ -59,6 +59,7 @@ func (r *pinnedRun) failed(p hub.Pin, subject string, err error) {
 		r.unanswered++
 	}
 	r.report(p, f)
+	r.ds[len(r.ds)-1].SignatureFailed = hub.SignatureFailed(err)
 }
 
 // passes adds the finding of content that takes what past the source limit.

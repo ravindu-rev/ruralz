@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -117,9 +118,6 @@ func (t *term) prepare(defined map[string]struct{}) {
 // last time.
 func (t *term) audit(ctx context.Context, now time.Time) {
 	entries := t.audits.take(now, string(t.s.o.Store.ServerID()))
-	if len(entries) == 0 {
-		return
-	}
 	raw := make([][]byte, 0, len(entries))
 	for _, e := range entries {
 		b, err := e.Encode()
@@ -129,8 +127,13 @@ func (t *term) audit(ctx context.Context, now time.Time) {
 		}
 		raw = append(raw, b)
 	}
-	if _, err := t.s.o.Store.Propose(ctx, controlstore.Proposal{Ops: []controlstore.Op{controlstore.AppendAudit{Entries: raw}}}); err != nil && ctx.Err() == nil {
-		t.s.log.WarnContext(ctx, "Node event audit", slog.String(catalog.KeyError, err.Error()))
+	for batch := range slices.Chunk(raw, auditBatch) {
+		if _, err := t.s.o.Store.Propose(ctx, controlstore.Proposal{Ops: []controlstore.Op{controlstore.AppendAudit{Entries: batch}}}); err != nil {
+			if ctx.Err() == nil {
+				t.s.log.WarnContext(ctx, "Node event audit", slog.String(catalog.KeyError, err.Error()))
+			}
+			return
+		}
 	}
 }
 
@@ -273,20 +276,44 @@ const auditInterval = 10 * time.Second
 
 // Bounds of what one audit interval gathers (targets).
 const (
-	maxAuditKeys  = 64
+	// maxAuditKeys is how many groups with a code and a Revision each Cluster
+	// has. They are its own: the reports of one Cluster, whose codes and digests
+	// come from its Nodes, never take the room of another.
+	maxAuditKeys = 16
+	// maxAuditNodes is how many Nodes an entry names.
 	maxAuditNodes = 5
+	// auditBatch bounds the audit entries of one Raft entry, which stays well
+	// under controlstore.MaxEntryBytes whatever the number of Clusters.
+	auditBatch = 200
 )
 
-// auditKey groups the Node events of one audit entry.
+// auditKey groups the Node events of one audit entry. The group of what does not
+// fit into a Cluster's own groups has an action and the Cluster alone.
 type auditKey struct {
-	kind, cluster, code, digest string
+	action, kind, cluster, code, digest string
 }
 
-// auditGroup is one group's action, count and first Nodes.
+// about says what the n events of a group are.
+func (k auditKey) about(n int) string {
+	what := "further reports of a signature that does not verify"
+	if k.action == audit.ActionRevisionRejected {
+		what = "further reports of a configuration that does not match its digest"
+	}
+	switch k.kind {
+	case eventNack:
+		what = "reports refused a configuration message with " + k.code
+	case eventRehash:
+		what = "reports failed the re-hash of a Node's configuration with " + k.code
+	case eventAck:
+		what = "reports acknowledged revocations with a signature that does not verify"
+	}
+	return fmt.Sprintf("Cluster %s: %d %s", k.cluster, n, what)
+}
+
+// auditGroup is one group's count and first Nodes.
 type auditGroup struct {
-	action string
-	n      int
-	nodes  []string
+	n     int
+	nodes []string
 }
 
 // auditor gathers the Node events the audit log records: signatures and
@@ -295,23 +322,38 @@ type auditor struct {
 	mu     sync.Mutex
 	order  []auditKey
 	groups map[auditKey]*auditGroup
+	// own counts the groups of each Cluster, without those of what did not fit.
+	own map[string]int
 }
 
-func newAuditor() *auditor { return &auditor{groups: map[auditKey]*auditGroup{}} }
+func newAuditor() *auditor {
+	return &auditor{groups: map[auditKey]*auditGroup{}, own: map[string]int{}}
+}
 
 // actionOf returns the audit action of an event, and false for one the log
-// does not record, as a Revision a Node cannot fetch or compile. A Node
-// refuses what is older than what it accepted with the code of a signature
-// that does not verify, but as transient: a stale replica sent it, and no
-// signature failed.
+// does not record, as a Revision a Node cannot fetch or compile.
 func actionOf(e event) (string, bool) {
 	switch {
-	case e.Kind == eventAck || e.Code == codeSignature && e.Deterministic:
+	case e.Kind == eventAck || signatureFailed(e):
 		return audit.ActionSignatureFailed, true
 	case e.Kind == eventRehash || e.Code == codeDigest:
 		return audit.ActionRevisionRejected, true
 	}
 	return "", false
+}
+
+// signatureFailed reports whether a NACK is one of a signature that did not
+// pass. The code comes from the Node, so only a code of such a failure counts.
+// A transient RZ-CFG-033 alone is none: a Node refuses with it what is older
+// than what it accepted, which a stale replica sent.
+func signatureFailed(e event) bool {
+	switch e.Code {
+	case codeSignature:
+		return e.Deterministic || e.SignatureFailed
+	case codePolicyArtifact, codePinned:
+		return e.SignatureFailed
+	}
+	return false
 }
 
 // add gathers an event.
@@ -322,17 +364,20 @@ func (a *auditor) add(e event) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	k := auditKey{kind: e.Kind, cluster: e.Cluster, code: e.Code, digest: e.Digest}
+	k := auditKey{action: action, kind: e.Kind, cluster: e.Cluster, code: e.Code, digest: e.Digest}
 	g := a.groups[k]
-	if g == nil && len(a.groups) >= maxAuditKeys {
-		// What does not fit is still counted, without its Revision.
-		k.digest = ""
+	if g == nil && a.own[e.Cluster] >= maxAuditKeys {
+		// What does not fit is still counted, in one group for each action.
+		k = auditKey{action: action, cluster: e.Cluster}
 		g = a.groups[k]
 	}
 	if g == nil {
-		g = &auditGroup{action: action}
+		g = &auditGroup{}
 		a.groups[k] = g
 		a.order = append(a.order, k)
+		if k.kind != "" {
+			a.own[k.cluster]++
+		}
 	}
 	g.n++
 	if len(g.nodes) < maxAuditNodes {
@@ -347,26 +392,19 @@ func (a *auditor) take(now time.Time, replica string) []audit.Entry {
 	out := make([]audit.Entry, 0, len(a.order))
 	for _, k := range a.order {
 		g := a.groups[k]
-		what := "refused a configuration message with " + k.code
-		switch k.kind {
-		case eventRehash:
-			what = "failed the re-hash of a Node's configuration with " + k.code
-		case eventAck:
-			what = "acknowledged revocations with a signature that does not verify"
-		}
-		target := fmt.Sprintf("Cluster %s: %d reports %s; Nodes %s", k.cluster, g.n, what, strings.Join(g.nodes, ", "))
+		target := k.about(g.n) + "; Nodes " + strings.Join(g.nodes, ", ")
 		if g.n > len(g.nodes) {
 			target += " and others"
 		}
 		e := audit.Entry{
-			Time: now, Actor: audit.Actor{Kind: audit.ActorReplica, Name: replica}, Action: g.action, Target: target, Result: audit.ResultFailure,
+			Time: now, Actor: audit.Actor{Kind: audit.ActorReplica, Name: replica}, Action: k.action, Target: target, Result: audit.ResultFailure,
 		}
 		if k.digest != "" {
 			e.Digests = []string{k.digest}
 		}
 		out = append(out, e)
 	}
-	a.order, a.groups = nil, map[auditKey]*auditGroup{}
+	a.order, a.groups, a.own = nil, map[auditKey]*auditGroup{}, map[string]int{}
 	return out
 }
 

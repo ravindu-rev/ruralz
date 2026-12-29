@@ -52,8 +52,6 @@ const (
 	// CodeMismatch is RZ-CFG-027: a pushed Bundle that renders to another
 	// digest than the push named.
 	CodeMismatch = "RZ-CFG-027"
-	// codeSignature is RZ-CFG-033: an artifact whose signature failed.
-	codeSignature = "RZ-CFG-033"
 	// CodeKey is RZ-CP-014: no usable online key, or one that did not sign.
 	CodeKey = "RZ-CP-014"
 	// CodeGate is RZ-CP-005: a push to an Environment that requires

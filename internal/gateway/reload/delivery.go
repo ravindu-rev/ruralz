@@ -251,7 +251,10 @@ func (l *Loader) servedLocked(c *candidate, h *rollout.Handle) {
 // that it reproduces (internal/gateway/session).
 func outcomeOf(r rejection) source.Outcome {
 	code := r.code()
-	return source.Outcome{Code: code, Transient: r.transient() || code == codeFault, Detail: detailOf(r.diags)}
+	first, _ := r.diags.FirstError()
+	return source.Outcome{
+		Code: code, Transient: r.transient() || code == codeFault, Detail: detailOf(r.diags), SignatureFailed: first.SignatureFailed,
+	}
 }
 
 // detailOf writes the errors of ds, then its warnings, one per line.

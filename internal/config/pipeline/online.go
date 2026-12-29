@@ -143,6 +143,7 @@ func (p *Pipeline) onlinePlugins(ctx context.Context, v *hub.Validated) (diag.Li
 			ds = append(ds, diag.Diagnostic{
 				Code: code, Severity: diag.SeverityError, Location: locatePath(nil, r, image), Resource: r.ResourceID(),
 				Path: image, Message: "Plugin " + strconv.Quote(r.Name) + " artifact " + pl.Spec.Image + ": " + err.Error(),
+				SignatureFailed: hub.SignatureFailed(err),
 			})
 			continue
 		}

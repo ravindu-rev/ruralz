@@ -19,7 +19,7 @@ import (
 )
 
 // rejection is why a load did not activate: the findings of the step that
-// failed, sorted as diagnostics, and for a fault the error and stack to
+// failed, in the order of sortFindings, and for a fault the error and stack to
 // log.
 type rejection struct {
 	// digest is the rejected Revision's, zero when the load failed before
@@ -84,10 +84,26 @@ func (r rejection) transient() bool {
 	return errs > 0
 }
 
+// sortFindings sorts the findings of a rejection as diagnostics, those of a
+// signature that does not pass first. The first error gives the rejection its
+// code, and Ruralz Control audits a failed signature by the code of the Nack.
+func sortFindings(ds diag.List) {
+	ds.Sort()
+	slices.SortStableFunc(ds, func(a, b diag.Diagnostic) int {
+		switch {
+		case a.SignatureFailed == b.SignatureFailed:
+			return 0
+		case a.SignatureFailed:
+			return -1
+		}
+		return 1
+	})
+}
+
 // findingsRejection rejects digest with ds, sorted.
 func findingsRejection(digest revision.Digest, ds diag.List) rejection {
 	ds = append(diag.List(nil), ds...)
-	ds.Sort()
+	sortFindings(ds)
 	return rejection{digest: digest, diags: ds}
 }
 
@@ -111,7 +127,7 @@ func withWarnings(c *candidate, r rejection) rejection {
 		return r
 	}
 	ds = append(ds, r.diags...)
-	ds.Sort()
+	sortFindings(ds)
 	r.diags = ds
 	return r
 }

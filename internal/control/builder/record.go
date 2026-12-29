@@ -33,7 +33,7 @@ import (
 )
 
 // maxSignatureEntries bounds the signature.failed audit entries of one
-// build, one per artifact.
+// build, one for each resource that names an unsigned artifact.
 const maxSignatureEntries = 16
 
 // Change is the source files of a Bundle and the change they came from.
@@ -552,8 +552,8 @@ func (b *Builder) reject(ctx context.Context, r *Rendered, c Change) (fleet.Buil
 }
 
 // rejection returns the audit entries of a change that records no Revision:
-// that it was rejected with a code and, once per artifact, each signature
-// that failed.
+// that it was rejected with a code and, for each resource that names an
+// artifact whose signature did not pass, that it failed.
 func (b *Builder) rejection(r *Rendered, c Change, code string) ([][]byte, error) {
 	by, source := c.by(), c.Source.Describe()
 	e := audit.Entry{
@@ -569,7 +569,7 @@ func (b *Builder) rejection(r *Rendered, c Change, code string) ([][]byte, error
 	}
 	out := [][]byte{first}
 	for _, d := range r.Findings {
-		if d.Code != codeSignature || len(out) > maxSignatureEntries {
+		if !d.SignatureFailed || len(out) > maxSignatureEntries {
 			continue
 		}
 		of := "an artifact"

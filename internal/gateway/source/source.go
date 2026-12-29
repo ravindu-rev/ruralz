@@ -164,6 +164,9 @@ type Outcome struct {
 	// Detail holds the findings of the rejection, the errors first, one
 	// per line.
 	Detail string
+	// SignatureFailed is set when Code is that of an artifact whose signature
+	// does not pass.
+	SignatureFailed bool
 }
 
 // Unavailable reports a load whose source could not be read.

@@ -287,6 +287,21 @@ func TestFilterRefusals(t *testing.T) {
 	}
 }
 
+// TestPluginSignatureRefusal: the finding of a Plugin whose signature does not
+// pass says so beside its code, and that of another Policy does not.
+func TestPluginSignatureRefusal(t *testing.T) {
+	h := newHarness(t)
+	h.behave(v1alpha1.PolicyTypeHeaders, "hdr", behavior{err: errcode.Errorf("RZ-CFG-033", "no valid signature")})
+	h.behave(v1alpha1.PolicyTypeRateLimit, "rl", behavior{err: errcode.Errorf("RZ-CFG-037", "the limit is refused")})
+	_, ds, err := h.compile(h.validate(
+		gateway(""), upstreamDoc("orders", "127.0.0.1:9001", ""), routeDoc("a", "/a", "orders", attach("hdr", "rl")),
+		policyDoc("hdr", "headers", headersConfig, ""), policyDoc("rl", "ratelimit", rateLimitConfig, ""),
+	), nil)
+	if err != nil || len(ds) != 2 || !ds[0].SignatureFailed || ds[0].Code != "RZ-CFG-033" || ds[1].SignatureFailed {
+		t.Errorf("Compile = %+v, %v, want the first of two findings of a failed signature", ds, err)
+	}
+}
+
 // transientError is a refusal that says whether the Revision reproduces
 // it, as the Plugin host's do.
 type transientError struct{ transient bool }

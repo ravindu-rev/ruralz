@@ -206,8 +206,11 @@ func New(cfg Config) (*Store, error) {
 func (s *Store) SetVerifier(v *signing.SigstoreVerifier) { s.trust.Store(&trust{verifier: v}) }
 
 // Distrust refuses every artifact, with cause, until SetVerifier: the
-// Plugin trust policy to follow is one this Node cannot use.
-func (s *Store) Distrust(cause error) { s.trust.Store(&trust{err: cause}) }
+// Plugin trust policy to follow is one this Node cannot use, so no signature
+// passes.
+func (s *Store) Distrust(cause error) {
+	s.trust.Store(&trust{err: errcode.Wrap(signing.CodeSignature, cause)})
+}
 
 // pass records that the artifact of digest d passed t.
 func (s *Store) pass(d revision.Digest, t *trust) {
