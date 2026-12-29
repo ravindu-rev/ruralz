@@ -546,7 +546,7 @@ func TestMakeTest(t *testing.T) {
 // fixture, with more flags. The stand-in of go lists one package besides, m/none,
 // which has the same files with the integration tag and without it.
 func integrationTests(more string) string {
-	return "go test -race -shuffle=on -tags integration,netgo,osusergo -timeout 30m " + more + "m/only m/some"
+	return "go test -race -shuffle=on -tags integration,netgo,osusergo -timeout 45m " + more + "m/only m/some"
 }
 
 // TestMakeIntegration: make integration tests the packages with a file that

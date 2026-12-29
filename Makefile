@@ -135,12 +135,14 @@ UNIT_TIMEOUT ?= 30m
 # process,container) and RURALZ_TEST_REDIS_SERVER select the State Store
 # flavors, the container one with the OCI registry and the Autobahn test suite
 # (docs/engineering/03-testing-and-quality-strategy.md, "Integration tests");
-# INTEGRATION_TIMEOUT bounds each package, the release tooling's among them.
+# INTEGRATION_TIMEOUT bounds each package. The slowest, the State Store suite,
+# takes 20 minutes beside the others on four cores, and longer on the slower
+# ones of CI.
 # The packages of a run share the container by which testcontainers removes
 # what a killed test leaves behind. By default it ends 10 s after the last
 # package that uses it, and a package that starts a container while Docker
 # removes that one fails, so here it waits INTEGRATION_TIMEOUT for the next.
-INTEGRATION_TIMEOUT ?= 30m
+INTEGRATION_TIMEOUT ?= 45m
 
 # What go list prints of a package for make integration, which tests those with
 # a file that the integration tag adds. The race tests of every other package are
