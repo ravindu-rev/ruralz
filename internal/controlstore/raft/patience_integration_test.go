@@ -148,7 +148,9 @@ func (l *lan) close() {
 // connection never opened reaches the new leader.
 func TestLeaderVanishes(t *testing.T) {
 	const held = "held"
-	c := newCluster(t)
+	c := newGroup(t)
+	// The leader stays the same until it is unplugged.
+	c.patience = time.Second
 	air, network := clocktest.New(testStart), newLAN()
 	var mu sync.Mutex
 	var old controlstore.ServerID
@@ -162,8 +164,6 @@ func TestLeaderVanishes(t *testing.T) {
 	asked, served := make(chan string, 4), make(chan error, 2)
 	c.tweak = func(cfg *Config) {
 		self := cfg.ServerID
-		// The leader stays the same until it is unplugged.
-		cfg.HeartbeatTimeout, cfg.ElectionTimeout, cfg.LeaderLeaseTimeout = time.Second, time.Second, time.Second
 		cfg.peerClock, cfg.Dial = air, network.dialer(cfg.Address)
 		cfg.StatusHandler = func(ctx context.Context, from controlstore.PeerIdentity, _ string, _ json.RawMessage) (json.RawMessage, error) {
 			if leads(self) {

@@ -22,8 +22,8 @@ func sonnet() *v1alpha1.Pricing {
 		Version:  "2026-09-01",
 		Models: []v1alpha1.ModelPrice{{
 			Model:                                   "claude-sonnet-4-5",
-			InputPerMillionTokens:                   dec("3.00"),
-			OutputPerMillionTokens:                  dec("15.00"),
+			InputPerMillionTokens:                   "3.00",
+			OutputPerMillionTokens:                  "15.00",
 			CachedInputPerMillionTokens:             dec("0.30"),
 			CacheWriteInputPerMillionTokens:         dec("3.75"),
 			ExtendedCacheWriteInputPerMillionTokens: dec("6.00"),
@@ -65,7 +65,7 @@ func only(set func(*v1alpha1.ModelPrice)) *v1alpha1.Pricing {
 // attribution".
 func TestCostOfUsage(t *testing.T) {
 	plain := only(func(m *v1alpha1.ModelPrice) {
-		m.InputPerMillionTokens, m.OutputPerMillionTokens = dec("3.00"), dec("15.00")
+		m.InputPerMillionTokens, m.OutputPerMillionTokens = "3.00", "15.00"
 	})
 	for _, tt := range []struct {
 		name        string
@@ -144,7 +144,7 @@ func TestCostOfUsage(t *testing.T) {
 		{
 			name: "an extended write price that longPrompt leaves out is its default write price",
 			pricing: only(func(m *v1alpha1.ModelPrice) {
-				m.InputPerMillionTokens, m.OutputPerMillionTokens = dec("1"), dec("1")
+				m.InputPerMillionTokens, m.OutputPerMillionTokens = "1", "1"
 				m.ExtendedCacheWriteInputPerMillionTokens = dec("2")
 				m.LongPrompt = &v1alpha1.LongPromptPrice{
 					AboveTokens: 10, InputPerMillionTokens: "10", OutputPerMillionTokens: "20", CacheWriteInputPerMillionTokens: dec("15"),
@@ -184,7 +184,7 @@ func TestCostOfUsage(t *testing.T) {
 		{
 			name: "a missing extended write price is the default write price",
 			pricing: only(func(m *v1alpha1.ModelPrice) {
-				m.InputPerMillionTokens, m.CacheWriteInputPerMillionTokens = dec("3.00"), dec("3.75")
+				m.InputPerMillionTokens, m.OutputPerMillionTokens, m.CacheWriteInputPerMillionTokens = "3.00", "15.00", dec("3.75")
 			}),
 			usage:       ai.Usage{ExtendedCacheWrite: 1_000},
 			want:        "0.00375",
@@ -212,22 +212,17 @@ func TestCostOfUsage(t *testing.T) {
 			approximate: true,
 		},
 		{
-			name:        "output without an output price costs nothing",
-			pricing:     only(func(m *v1alpha1.ModelPrice) { m.InputPerMillionTokens = dec("0.02") }),
-			usage:       ai.Usage{Input: 1_000, Output: 1_000},
-			want:        "0.00002",
-			approximate: true,
-		},
-		{
-			name:    "an embedding needs no output price",
-			pricing: only(func(m *v1alpha1.ModelPrice) { m.InputPerMillionTokens = dec("0.02") }),
-			usage:   ai.Usage{Input: 1_000},
-			want:    "0.00002",
+			name: "an embedding, whose model prices its output at zero",
+			pricing: only(func(m *v1alpha1.ModelPrice) {
+				m.InputPerMillionTokens, m.OutputPerMillionTokens = "0.02", "0"
+			}),
+			usage: ai.Usage{Input: 1_000},
+			want:  "0.00002",
 		},
 		{
 			name: "a price of zero is a price",
 			pricing: only(func(m *v1alpha1.ModelPrice) {
-				m.InputPerMillionTokens, m.OutputPerMillionTokens = dec("0"), dec("0.00")
+				m.InputPerMillionTokens, m.OutputPerMillionTokens = "0", "0.00"
 				m.CachedInputPerMillionTokens = dec("0")
 			}),
 			usage: ai.Usage{Input: 1_000, CacheRead: 1_000, Output: 1_000},
@@ -236,7 +231,7 @@ func TestCostOfUsage(t *testing.T) {
 		{
 			name: "prices of different and many decimals",
 			pricing: only(func(m *v1alpha1.ModelPrice) {
-				m.InputPerMillionTokens, m.OutputPerMillionTokens = dec("0.0375"), dec("0.000000000001")
+				m.InputPerMillionTokens, m.OutputPerMillionTokens = "0.0375", "0.000000000001"
 			}),
 			usage: ai.Usage{Input: 3, Output: 7},
 			want:  "0.000000112500000007",
@@ -284,8 +279,8 @@ func TestTable(t *testing.T) {
 func TestTableRefusesMalformedPrices(t *testing.T) {
 	const bad = "3,00"
 	for field, set := range map[string]func(*v1alpha1.Pricing){
-		"models[claude-sonnet-4-5].inputPerMillionTokens":                              func(p *v1alpha1.Pricing) { p.Models[0].InputPerMillionTokens = dec(bad) },
-		"models[claude-sonnet-4-5].outputPerMillionTokens":                             func(p *v1alpha1.Pricing) { p.Models[0].OutputPerMillionTokens = dec(bad) },
+		"models[claude-sonnet-4-5].inputPerMillionTokens":                              func(p *v1alpha1.Pricing) { p.Models[0].InputPerMillionTokens = bad },
+		"models[claude-sonnet-4-5].outputPerMillionTokens":                             func(p *v1alpha1.Pricing) { p.Models[0].OutputPerMillionTokens = bad },
 		"models[claude-sonnet-4-5].cachedInputPerMillionTokens":                        func(p *v1alpha1.Pricing) { p.Models[0].CachedInputPerMillionTokens = dec(bad) },
 		"models[claude-sonnet-4-5].cacheWriteInputPerMillionTokens":                    func(p *v1alpha1.Pricing) { p.Models[0].CacheWriteInputPerMillionTokens = dec(bad) },
 		"models[claude-sonnet-4-5].extendedCacheWriteInputPerMillionTokens":            func(p *v1alpha1.Pricing) { p.Models[0].ExtendedCacheWriteInputPerMillionTokens = dec(bad) },
@@ -300,25 +295,6 @@ func TestTableRefusesMalformedPrices(t *testing.T) {
 		set(p)
 		if _, err := NewTable(p); err == nil || !strings.HasPrefix(err.Error(), field+` "3,00"`) {
 			t.Errorf("NewTable with a malformed %s: %v", field, err)
-		}
-	}
-}
-
-// TestComplete: a model backs a Token Budget in currency only when both its
-// input and its output have a price.
-func TestComplete(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		set  func(*v1alpha1.ModelPrice)
-		want bool
-	}{
-		{"both", func(m *v1alpha1.ModelPrice) { m.InputPerMillionTokens, m.OutputPerMillionTokens = dec("0"), dec("1") }, true},
-		{"input only", func(m *v1alpha1.ModelPrice) { m.InputPerMillionTokens = dec("1") }, false},
-		{"output only", func(m *v1alpha1.ModelPrice) { m.OutputPerMillionTokens = dec("1") }, false},
-		{"neither", func(m *v1alpha1.ModelPrice) { m.CachedInputPerMillionTokens = dec("1") }, false},
-	} {
-		if got := model(t, only(tt.set)).Complete(); got != tt.want {
-			t.Errorf("Complete() with %s = %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }

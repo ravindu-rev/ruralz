@@ -119,7 +119,7 @@ func validCases() []configCase {
 		{typ: v1alpha1.PolicyTypeAuthJWTSign, name: "RSA", config: `{"paths":["t"],"algorithm":"PS256","signingKey":` + signRSARef + `}`},
 		{typ: v1alpha1.PolicyTypePlugin, name: "an empty config", config: `{}`},
 		{typ: v1alpha1.PolicyTypePlugin, name: "a config its configSchema and rule admit", config: `{"mode":"allow","limit":10}`},
-		{typ: v1alpha1.PolicyTypeAIMCP, name: "a tool with schemas of its own", config: mcpTool(`"inputSchema":{"type":"object","properties":{"id":{"type":"string"},"region":{"type":"string","x-mcp-header":"Region"}}},"outputSchema":{"type":"object"}`)},
+		{typ: v1alpha1.PolicyTypeAIMCP, name: "a tool with schemas of its own", config: mcpTool(`"inputSchema":{"type":"object","required":["id"],"properties":{"id":{"type":"string"},"region":{"type":"string","x-mcp-header":"Region"}}},"outputSchema":{"type":"object"}`)},
 		{typ: v1alpha1.PolicyTypeAIMCP, name: "every other field, and the schema of the Route", config: `{"serverName":"shop","instructions":"Ask for one order.","allowOrigins":["https://shop.example","null"],"tools":[{"name":"get_order","route":"` + toolRoute + `","method":"GET","description":"Return one order","inputSchemaFrom":"openapi"},{"name":"change_order","route":"` + toolRoute + `","method":"POST","description":"Change one order","inputSchemaFrom":"openapi"}]}`},
 		{typ: v1alpha1.PolicyTypeAITokenBudget, name: "a quota in tokens", config: `{"consumerQuota":"tokens"}`},
 		{typ: v1alpha1.PolicyTypeAITokenBudget, name: "a quota in a currency", config: `{"consumerQuota":"spend"}`},

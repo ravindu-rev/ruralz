@@ -1,0 +1,1 @@
+ruralz.yaml:46:23 error RZ-CFG-005 Policy/shop-tools spec.config.tools[name=get_order].inputSchema.properties: the input schema of tool "get_order" has no property "orderId", which fills the capture of that name in the path of Route "orders" (list every capture of match.path in properties and in required, at the root of the schema) (captured in ruralz.yaml:27:22)

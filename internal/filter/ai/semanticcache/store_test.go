@@ -65,6 +65,7 @@ func TestStored(t *testing.T) {
 		{name: "an answer at the cap on its output", end: ending{doc: strings.Replace(paris, `"stop"`, `"length"`, 1), end: stopped(dialect.StopLength)}, want: strings.Replace(paris, `"stop"`, `"length"`, 1)},
 		{name: "an answer that a guardrail has redacted", end: ending{wire: facade().doc("[REDACTED]"), decided: decided(phase.OnResponse, usage.GuardrailRedact)}, want: facade().doc("[REDACTED]")},
 		{name: "an answer that a guardrail has flagged", end: ending{doc: paris, decided: decided(phase.OnResponse, usage.GuardrailFlag)}},
+		{name: "a stream that no moderation detector has read", stream: true, end: ending{doc: paris, decided: decided(phase.OnChunk, usage.GuardrailSkip)}},
 		{name: "the answer to a request that a guardrail has redacted", end: ending{doc: paris, decided: decided(phase.OnRequestBody, usage.GuardrailRedact)}},
 		{name: "what the provider wrote, on a Route that rewrites it", rewritten: true, end: ending{leg: paris, wire: `<answer>Paris.</answer>`}},
 		{name: "the answer of another candidate after a refusal", end: ending{doc: paris, before: []modelcall.End{refused()}}},

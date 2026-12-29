@@ -465,7 +465,8 @@ func (w *tbWorld) estimate(req *tbRequest, parts []tbPart) bool {
 	}
 	req.calls = modelcall.New(modelcall.Options{Budgeted: true, Composition: len(req.steps) > 1})
 	if len(req.steps) == 0 {
-		req.calls.Add("", &modelcall.Upstream{Name: "llm"}).Decode(modelcall.Decoded{Request: &dialect.Request{}})
+		list := &dialect.Request{Endpoint: dialect.Endpoint{Operation: dialect.OpModels}}
+		req.calls.Add("", &modelcall.Upstream{Name: "llm"}).Decode(modelcall.Decoded{Request: list})
 	}
 	ref := new(big.Rat)
 	for i, s := range req.steps {
@@ -540,8 +541,12 @@ func (w *tbWorld) ask(p *tbPolicy, req *tbRequest) (a *tbAsk, code string) {
 
 // plan works out what the Policies have to do about req: the reservations they ask the
 // State Store for, in chain order, or the first answer that one of them gives on the
-// Node, which comes before any round trip.
+// Node, which comes before any round trip. A request for the model list costs nothing,
+// so it passes every one of them.
 func (w *tbWorld) plan(req *tbRequest) {
+	if len(req.steps) == 0 {
+		return
+	}
 	charged := map[string]bool{}
 	for _, p := range w.policies {
 		if p.spares && req.spare {

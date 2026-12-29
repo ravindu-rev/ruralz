@@ -158,7 +158,7 @@ func (w *tbWorld) model(i int) *tbModel {
 	for j := range providers {
 		in := w.r.Int64N(8) * 700
 		out := in * (1 + w.r.Int64N(6))
-		p := v1alpha1.ModelPrice{Model: "m", InputPerMillionTokens: tbDecimal(in), OutputPerMillionTokens: tbDecimal(out)}
+		p := v1alpha1.ModelPrice{Model: "m", InputPerMillionTokens: *tbDecimal(in), OutputPerMillionTokens: *tbDecimal(out)}
 		if w.r.IntN(2) == 0 {
 			p.CachedInputPerMillionTokens = tbDecimal(in / 10)
 		}
@@ -240,7 +240,7 @@ func (w *tbWorld) prices(p v1alpha1.ModelPrice) *tbPrices {
 		}
 		return &tbPrices{in: perToken(in, nil), out: perToken(out, nil), read: perToken(read, in), write: perToken(write, in), extended: perToken(extended, write)}
 	}
-	ref := tier(p.InputPerMillionTokens, p.OutputPerMillionTokens, p.CachedInputPerMillionTokens, p.CacheWriteInputPerMillionTokens, p.ExtendedCacheWriteInputPerMillionTokens)
+	ref := tier(&p.InputPerMillionTokens, &p.OutputPerMillionTokens, p.CachedInputPerMillionTokens, p.CacheWriteInputPerMillionTokens, p.ExtendedCacheWriteInputPerMillionTokens)
 	if l := p.LongPrompt; l != nil {
 		ref.above = l.AboveTokens
 		ref.long = tier(&l.InputPerMillionTokens, &l.OutputPerMillionTokens, l.CachedInputPerMillionTokens, l.CacheWriteInputPerMillionTokens, l.ExtendedCacheWriteInputPerMillionTokens)

@@ -469,7 +469,7 @@ access_programs{"added_later":...}	other text	other text
 access_programs{"added_later":{"items":[...]}}	other text	other text
 access_programs{...:true}	other text	-
 access_programs.cyber	other text	-
-background	other text	other text
+background	refused	refused
 background_options	other text	other text
 background_options{"added_later":...}	other text	other text
 background_options{"added_later":{"items":[...]}}	other text	other text

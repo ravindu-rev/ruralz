@@ -12,7 +12,7 @@ import (
 // The fields of the Responses API that the decoder reads
 // (https://github.com/openai/openai-python/tree/main/src/openai/types/responses).
 const (
-	responsesFields = "model input instructions max_output_tokens n stream tools tool_choice text reasoning " +
+	responsesFields = "model input instructions max_output_tokens n stream background tools tool_choice text reasoning " +
 		"previous_response_id conversation prompt prompt_cache_key prompt_cache_options moderation " +
 		"context_management access_programs background_options stream_options image " + responsesSettings
 	responsesSettings = "service_tier truncation include prompt_cache_retention"
@@ -53,6 +53,10 @@ func (d *decoder) responses() {
 			d.choices(v)
 		case "stream":
 			r.Stream = d.bool(v)
+		case "background":
+			if d.bool(v) {
+				d.forbid(v, "asks for an answer that comes later, whose usage could not be settled")
+			}
 		case "tools":
 			d.responsesTools(v)
 		case "tool_choice":
@@ -116,7 +120,7 @@ func (d *decoder) responsesPrompt(v jsonval.Pos) {
 	}
 	for _, e := range d.members(variables) {
 		if d.x.Kind(e) == jsonval.KindObjectStart {
-			d.responsesPart(e)
+			d.inRow(func() { d.responsesPart(e) })
 		} else {
 			d.text(KindText, "variable", e)
 		}
@@ -172,7 +176,7 @@ func (d *decoder) responsesItem(p jsonval.Pos) {
 		for _, list := range []string{"summary", "content"} {
 			d.content(d.get(p, list), func(e jsonval.Pos) {
 				d.typeOf(e)
-				d.text(KindReasoning, typ, d.get(e, "text"))
+				d.piece(KindReasoning, typ, d.get(e, "text"))
 			})
 		}
 		d.opaque(d.get(p, "encrypted_content"))
@@ -219,13 +223,15 @@ func (d *decoder) responsesPart(p jsonval.Pos) {
 	d.fields(p, responsesPartFields)
 	switch typ := d.typeOf(p); typ {
 	case "input_text", "output_text", "text":
-		d.text(KindText, typ, d.get(p, "text"))
-		d.annotations(d.get(p, "annotations"))
-		d.logprobs(d.get(p, "logprobs"))
+		d.piece(KindText, typ, d.get(p, "text"))
+		d.between(func() {
+			d.annotations(d.get(p, "annotations"))
+			d.logprobs(d.get(p, "logprobs"))
+		})
 	case "reasoning_text", "summary_text":
-		d.text(KindReasoning, typ, d.get(p, "text"))
+		d.piece(KindReasoning, typ, d.get(p, "text"))
 	case "refusal":
-		d.text(KindRefusal, typ, d.get(p, "refusal"))
+		d.piece(KindRefusal, typ, d.get(p, "refusal"))
 	case "input_image":
 		d.setting(d.get(p, "detail"))
 		d.media(typ, d.get(p, "image_url"), false)

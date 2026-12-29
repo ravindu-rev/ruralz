@@ -30,6 +30,7 @@ import (
 	"golang.org/x/net/http2/hpack"
 
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
@@ -595,9 +596,102 @@ const (
 	// h2DefaultWindow is the window of a new connection or stream
 	// (RFC 9113 section 6.9.2).
 	h2DefaultWindow = 65535
-	// h2EventBuffer bounds the frames the reader queues for the test.
-	h2EventBuffer = 1 << 16
 )
+
+// h2Events are the events that a connection has for its test, in order. There
+// is no bound to them, since a test may send for long before it reads. They
+// take room only as they come: a case can open a hundred connections, and
+// hundreds of cases run in one process.
+type h2Events struct {
+	mu     sync.Mutex
+	queued []h2Event
+	// some holds a token whenever an event came or was left.
+	some chan struct{}
+}
+
+func newH2Events() *h2Events { return &h2Events{some: make(chan struct{}, 1)} }
+
+// put queues ev.
+func (e *h2Events) put(ev h2Event) {
+	e.mu.Lock()
+	e.queued = append(e.queued, ev)
+	e.mu.Unlock()
+	e.signal()
+}
+
+// take returns the next event, for which it waits until ctx ends.
+func (e *h2Events) take(ctx context.Context) (h2Event, error) {
+	for {
+		if ev, ok := e.first(); ok {
+			return ev, nil
+		}
+		select {
+		case <-e.some:
+		case <-ctx.Done():
+			return h2Event{}, ctx.Err()
+		}
+	}
+}
+
+// first returns the first event, if there is one.
+func (e *h2Events) first() (h2Event, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.queued) == 0 {
+		return h2Event{}, false
+	}
+	ev := e.queued[0]
+	e.queued[0] = h2Event{}
+	e.queued = e.queued[1:]
+	if len(e.queued) > 0 {
+		e.signal() // another one may wait
+	}
+	return ev, true
+}
+
+func (e *h2Events) signal() {
+	select {
+	case e.some <- struct{}{}:
+	default:
+	}
+}
+
+// TestH2Events checks the queue between a connection and its test. Go's testing
+// keeps the connections of a parallel test until the last test of the suite has
+// ended, so one that waits for events may take little: a megabyte for each would
+// be more than the machine of the PR pipeline has.
+func TestH2Events(t *testing.T) {
+	var q *h2Events
+	if got := allocs.Least(3, func() { q = newH2Events() }); got > 1<<10 {
+		t.Errorf("a queue without an event takes %d bytes, want at most 1 KiB", got)
+	}
+	// More events than any connection of the suite gets, all before the
+	// first is read: nothing holds the reader of the connection back.
+	const n = 1 << 17
+	for i := range n {
+		q.put(h2Event{Increment: uint32(i)})
+	}
+	for i := range n {
+		if ev, err := q.take(t.Context()); err != nil || ev.Increment != uint32(i) {
+			t.Fatalf("event %d = %d, %v", i, ev.Increment, err)
+		}
+	}
+	ended, end := context.WithCancel(t.Context())
+	end()
+	if ev, err := q.take(ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("an event of an empty queue = %+v, %v, want %v", ev, err, context.Canceled)
+	}
+	// One that comes later wakes whoever waits.
+	got := make(chan uint32, 1)
+	go func() {
+		ev, _ := q.take(t.Context())
+		got <- ev.Increment
+	}()
+	q.put(h2Event{Increment: 7})
+	if v := <-got; v != 7 {
+		t.Errorf("the event that was waited for = %d, want 7", v)
+	}
+}
 
 // h2Conn is one HTTP/2 client connection on the Framer. A reader goroutine
 // decodes every frame into an event, answers SETTINGS and PING, and tracks
@@ -606,7 +700,7 @@ type h2Conn struct {
 	t      testing.TB
 	c      net.Conn
 	fr     *http2.Framer
-	events chan h2Event
+	events *h2Events
 	done   chan struct{}
 	exited chan struct{}
 	// preface is closed once the client preface is written: over TLS the
@@ -657,7 +751,7 @@ func (g *gateway) dialH2(t testing.TB, p proto, opts ...h2Options) *h2Conn {
 // newH2Conn starts the reader of an HTTP/2 connection over nc.
 func newH2Conn(t testing.TB, nc net.Conn, o h2Options) *h2Conn {
 	c := &h2Conn{
-		t: t, c: nc, events: make(chan h2Event, h2EventBuffer), done: make(chan struct{}), exited: make(chan struct{}),
+		t: t, c: nc, events: newH2Events(), done: make(chan struct{}), exited: make(chan struct{}),
 		preface: make(chan struct{}), nextID: 1, flow: newFlowWindows(),
 	}
 	c.enc = hpack.NewEncoder(&c.encBuf)
@@ -755,11 +849,7 @@ func (c *h2Conn) readLoop(ackSettings bool) {
 		if err != nil {
 			c.flow.fail()
 		}
-		select {
-		case c.events <- ev:
-		case <-c.done:
-			return
-		}
+		c.events.put(ev)
 		if err != nil {
 			return
 		}
@@ -832,18 +922,14 @@ func (c *h2Conn) afterPreface() bool {
 	}
 }
 
-// nextRaw returns the next event from the reader, ok false when ctx
-// ended or the connection's last event was read.
+// nextRaw returns the next event from the reader, ok false for the last one,
+// the end of the connection, and when ctx ended before it came.
 func (c *h2Conn) nextRaw(ctx context.Context) (h2Event, bool) {
-	select {
-	case ev, ok := <-c.events:
-		if !ok {
-			return h2Event{Err: io.EOF}, false
-		}
-		return ev, ev.Err == nil
-	case <-ctx.Done():
-		return h2Event{Err: ctx.Err()}, false
+	ev, err := c.events.take(ctx)
+	if err != nil {
+		return h2Event{Err: err}, false
 	}
+	return ev, ev.Err == nil
 }
 
 // next returns the next event, the pending ones first.

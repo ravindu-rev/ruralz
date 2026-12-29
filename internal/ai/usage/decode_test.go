@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,7 +30,7 @@ func full(t testing.TB) Record {
 			},
 		},
 		Guardrails: []Guardrail{
-			{Policy: "guardrail-support", Phase: phase.OnRequestBody, Action: GuardrailRedact},
+			{Policy: "guardrail-support", Phase: phase.OnRequestBody, Action: GuardrailRedact, Detectors: []string{"card-number", "code-names"}},
 			{Policy: "guardrail-support", Phase: phase.OnChunk, Action: GuardrailBlock},
 		},
 	}
@@ -48,7 +49,7 @@ func TestDecodeReadsWhatAppendWrites(t *testing.T) {
 		records = append(records, Record{AIModel: "support-chat", Cache: c})
 	}
 	for p := phase.OnRequestHeaders; p < phase.Count; p++ {
-		for _, a := range []GuardrailAction{GuardrailBlock, GuardrailRedact, GuardrailFlag} {
+		for _, a := range []GuardrailAction{GuardrailBlock, GuardrailRedact, GuardrailFlag, GuardrailSkip} {
 			records = append(records, Record{Guardrails: []Guardrail{{Policy: "g", Phase: p, Action: a}}})
 		}
 	}
@@ -85,6 +86,26 @@ func TestDecodeSum(t *testing.T) {
 	}
 }
 
+// TestDecodeDetectors: a guardrail decision is read with the names of its
+// detectors and without them.
+func TestDecodeDetectors(t *testing.T) {
+	for _, tt := range []struct {
+		name, members string
+		want          []string
+	}{
+		{"without the member", ``, nil},
+		{"an empty list", `,"detectors":[]`, nil},
+		{"one name", `,"detectors":["code-names"]`, []string{"code-names"}},
+		{"several names", `,"detectors":["card-number","code-names"]`, []string{"card-number", "code-names"}},
+	} {
+		got, err := Decode([]byte(`[{"guardrails":[{"policy":"g","phase":"onChunk","action":"flag"` + tt.members + `}]}]`))
+		want := []Record{{Guardrails: []Guardrail{{Policy: "g", Phase: phase.OnChunk, Action: GuardrailFlag, Detectors: tt.want}}}}
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: Decode = %+v, %v, want %+v", tt.name, got, err, want)
+		}
+	}
+}
+
 // TestDecodeUnknownMembers: a newer Node may write members this release does
 // not know, at every level.
 func TestDecodeUnknownMembers(t *testing.T) {
@@ -116,6 +137,9 @@ func TestDecodeRefuses(t *testing.T) {
 	)
 	attempt := func(members string) string {
 		return `[{"attempts":[{"provider":"p","model":"m","settlement":"reported",` + members + `}]}]`
+	}
+	decision := func(members string) string {
+		return `[{"guardrails":[{"policy":"g","phase":"onChunk","action":"flag",` + members + `}]}]`
 	}
 	for _, tt := range []struct{ name, in, want string }{
 		{"no list", `{"aimodel":"hunter2"}`, "ai: it is not a list"},
@@ -155,16 +179,22 @@ func TestDecodeRefuses(t *testing.T) {
 		{"a sum that names a version", `[{"attempts":[{"summed":2,"currency":"USD","pricing_version":"v1","cost":"1"}]}]`, "ai[0].attempts[0].pricing_version: " + single},
 		{"a sum that lost more than it has", `[{"attempts":[{"summed":2,"usage_missing":3}]}]`, "ai[0].attempts[0].usage_missing: it is more than the attempts added up"},
 		{"a single attempt that counts lost ones", attempt(`"usage_missing":1`), "ai[0].attempts[0].usage_missing: it is more than the attempts added up"},
-		{"a guardrail result without a Policy", `[{"guardrails":[{"phase":"onChunk","action":"flag"}]}]`, "ai[0].guardrails[0].policy: " + missing},
-		{"a guardrail result without a Phase", `[{"guardrails":[{"policy":"g","action":"flag"}]}]`, "ai[0].guardrails[0].phase: " + missing},
+		{"a guardrail decision without a Policy", `[{"guardrails":[{"phase":"onChunk","action":"flag"}]}]`, "ai[0].guardrails[0].policy: " + missing},
+		{"a guardrail decision without a Phase", `[{"guardrails":[{"policy":"g","action":"flag"}]}]`, "ai[0].guardrails[0].phase: " + missing},
 		{"an unknown Phase", `[{"guardrails":[{"policy":"g","phase":"hunter2","action":"flag"}]}]`, "ai[0].guardrails[0].phase: " + noValue},
-		{"a guardrail result without an action", `[{"guardrails":[{"policy":"g","phase":"onChunk"}]}]`, "ai[0].guardrails[0].action: " + missing},
+		{"a guardrail decision without an action", `[{"guardrails":[{"policy":"g","phase":"onChunk"}]}]`, "ai[0].guardrails[0].action: " + missing},
 		{"an unknown action", `[{"guardrails":[{"policy":"g","phase":"onChunk","action":"hunter2"}]}]`, "ai[0].guardrails[0].action: " + noValue},
+		{"detectors that are no list", decision(`"detectors":"hunter2"`), "ai[0].guardrails[0].detectors: it is not a list"},
+		{"a detector that is no text", decision(`"detectors":["a",7]`), "ai[0].guardrails[0].detectors[1]: " + noText},
+		{"a detector without a name", decision(`"detectors":[""]`), "ai[0].guardrails[0].detectors[0]: " + noText},
+		{"a detector with a name beyond the limit", decision(`"detectors":["` + strings.Repeat("a", 1025) + `"]`), "ai[0].guardrails[0].detectors[0]: it is longer than 1024 bytes"},
+		{"too many detectors", decision(`"detectors":[` + strings.Repeat(`"a",`, 1024) + `"a"]`), "ai[0].guardrails[0].detectors: it has too many entries"},
 		{"a truncated that is no list", `[{"truncated":"attempts"}]`, "ai[0].truncated: it is not a list"},
 		{"a truncated that names nothing", `[{"truncated":[""]}]`, "ai[0].truncated[0]: " + noText},
+		{"a truncated with a name beyond the limit", `[{"truncated":["` + strings.Repeat("a", 1025) + `"]}]`, "ai[0].truncated[0]: it is longer than 1024 bytes"},
 		{"too many records", "[" + strings.Repeat("{},", 1024) + "{}]", "ai: it has too many entries"},
 		{"too many attempts", `[{"attempts":[` + strings.Repeat("{},", 1024) + `{}]}]`, "ai[0].attempts: it has too many entries"},
-		{"too many guardrail results", `[{"guardrails":[` + strings.Repeat("{},", 1024) + `{}]}]`, "ai[0].guardrails: it has too many entries"},
+		{"too many guardrail decisions", `[{"guardrails":[` + strings.Repeat("{},", 1024) + `{}]}]`, "ai[0].guardrails: it has too many entries"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := Decode([]byte(tt.in))
@@ -250,13 +280,39 @@ func TestLostUsage(t *testing.T) {
 	}
 }
 
-// FuzzDecode: Decode never fails but with an error, and the usage and cost
-// of what it takes are the same once written and read again.
+// kept reports whether got are the first decisions of want, each with names of
+// its detectors in their order: all of them, unless missing says that some are
+// left out.
+func kept(got, want []Guardrail, missing []string) bool {
+	if len(got) > len(want) || len(got) < len(want) && !slices.Contains(missing, TruncatedGuardrails) {
+		return false
+	}
+	for i, g := range got {
+		names := want[i].Detectors
+		if g.Policy != want[i].Policy || g.Phase != want[i].Phase || g.Action != want[i].Action ||
+			len(g.Detectors) != len(names) && !slices.Contains(missing, TruncatedDetectors) {
+			return false
+		}
+		for _, name := range g.Detectors {
+			at := slices.Index(names, name)
+			if at < 0 {
+				return false
+			}
+			names = names[at+1:]
+		}
+	}
+	return true
+}
+
+// FuzzDecode: Decode never fails but with an error, and of what it takes the
+// usage, the cost and the guardrail decisions that fit are the same once
+// written and read again.
 func FuzzDecode(f *testing.F) {
 	f.Add(Append(nil, []Record{full(f)}))
 	f.Add(Append(nil, []Record{{Attempts: []Attempt{priced(f, strings.Repeat("p", 1000), 5, "USD", "0.1"), priced(f, "b", 9, "EUR", "7"), failed("c")}}}))
 	f.Add([]byte(`[{"attempts":[{"summed":2,"input":5}],"truncated":["attempts"]}]`))
 	f.Add([]byte(`[{"aimodel":"\u0000\ud83d\ude00","cache":"hit"}]`))
+	f.Add([]byte(`[{"guardrails":[{"policy":"g","phase":"onChunk","action":"flag","detectors":["a","` + strings.Repeat("b", 900) + `","c"]},{"policy":"h","phase":"onChunk","action":"block","detectors":["` + strings.Repeat("d", 200) + `"]}]}]`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		records, err := Decode(data)
 		if err != nil {
@@ -269,6 +325,9 @@ func FuzzDecode(f *testing.F) {
 		for i := range records {
 			if got, want := totals(again[i].Attempts), totals(records[i].Attempts); !reflect.DeepEqual(got, want) {
 				t.Errorf("record %d of %q adds up to %v once written again, want %v", i, data, got, want)
+			}
+			if got, want := again[i].Guardrails, records[i].Guardrails; !kept(got, want, again[i].Truncated) {
+				t.Errorf("record %d of %q has the decisions %+v and %q missing once written again, want %+v", i, data, got, again[i].Truncated, want)
 			}
 		}
 	})

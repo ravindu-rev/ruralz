@@ -603,7 +603,7 @@ func numberDocs(lit string) map[string]string {
 	return map[string]string{
 		"port":                envelope("Gateway", `{"listeners": [{"name": "a", "protocol": "http", "port": `+lit+`}]}`),
 		"traceSampling":       envelope("Gateway", `{"listeners": [{"name": "a", "protocol": "http", "port": 80}], "telemetry": {"traceSampling": `+lit+`}}`),
-		"similarityThreshold": envelope("AIModel", `{"candidates": [{"name": "a", "provider": "p", "model": "m"}], "cache": {"semantic": {"similarityThreshold": `+lit+`}}}`),
+		"similarityThreshold": envelope("AIModel", `{"candidates": [{"name": "a", "provider": "p", "model": "m"}], "cache": {"semantic": {"ttl": "10m", "similarityThreshold": `+lit+`}}}`),
 		"ByteSize":            envelope("Gateway", `{"listeners": [{"name": "a", "protocol": "http", "port": 80}], "limits": {"maxRequestBodyBytes": `+lit+`}}`),
 		"IntOrString":         envelope("Upstream", `{"protocol": "http", "discovery": {"type": "dns", "service": "a.example", "port": `+lit+`}}`),
 	}
@@ -1047,7 +1047,7 @@ func TestNumberFrontEnds(t *testing.T) {
 	v := testView(t)
 	yamlDocs := map[string]string{
 		"traceSampling":       "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: x\nspec:\n  listeners:\n  - name: http\n    port: 8080\n    protocol: http\n  telemetry:\n    traceSampling: %s\n",
-		"similarityThreshold": "apiVersion: ruralz/v1alpha1\nkind: AIModel\nmetadata:\n  name: x\nspec:\n  strategy: fallback\n  candidates:\n  - name: a\n    provider: p\n    model: m\n  cache:\n    semantic:\n      similarityThreshold: %s\n",
+		"similarityThreshold": "apiVersion: ruralz/v1alpha1\nkind: AIModel\nmetadata:\n  name: x\nspec:\n  strategy: fallback\n  candidates:\n  - name: a\n    provider: p\n    model: m\n  cache:\n    semantic:\n      ttl: 10m\n      similarityThreshold: %s\n",
 		"port":                "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: x\nspec:\n  listeners:\n  - name: http\n    protocol: http\n    port: %s\n",
 	}
 	parse := func(t *testing.T, src string, f profile.Format) (diag.List, *tree.FileTable) {
@@ -1092,7 +1092,7 @@ func TestNumberFrontEnds(t *testing.T) {
 			})
 		}
 	}
-	src := envelope("AIModel", `{"strategy": "fallback", "candidates": [{"name": "a", "provider": "p", "model": "m"}], "cache": {"semantic": {"similarityThreshold": "${R}"}}}`)
+	src := envelope("AIModel", `{"strategy": "fallback", "candidates": [{"name": "a", "provider": "p", "model": "m"}], "cache": {"semantic": {"ttl": "10m", "similarityThreshold": "${R}"}}}`)
 	for _, tc := range []struct{ value, want string }{
 		{"1e1000001", `must be at most 1; variable "R" was substituted into the value`},
 		{"-1e1000001", `must be at least 0; variable "R" was substituted into the value`},

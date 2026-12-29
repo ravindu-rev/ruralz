@@ -277,6 +277,8 @@ func (s *stamped) Read(b []byte) (int, error) {
 func (r *run) translate(ctx context.Context, resp *http.Response) {
 	in := stamped{r: resp.Body, clock: r.env.Clock}
 	if err := r.gate(ctx, &in, declared(resp), r.largest()); err != nil {
+		// There is no answer that could say so later.
+		r.attempt.FirstContent = in.first
 		r.fail(err, true)
 		return
 	}

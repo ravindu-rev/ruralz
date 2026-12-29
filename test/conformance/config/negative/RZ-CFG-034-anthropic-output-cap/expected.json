@@ -1,0 +1,37 @@
+[
+  {
+    "code": "RZ-CFG-034",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 39,
+    "column": 9,
+    "resource": {
+      "kind": "Upstream",
+      "name": "llm"
+    },
+    "path": [
+      "spec",
+      "ai",
+      "models",
+      {
+        "name": "chat"
+      }
+    ],
+    "message": "AIModel \"chat\" sets no limits.maxOutputTokens, and its candidate \"primary\" has dialect anthropic, which refuses a request without a cap; a client of ai.surface openai may leave it out",
+    "hint": "set limits.maxOutputTokens on the AIModel",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 25,
+        "column": 3,
+        "message": "AIModel declared in"
+      },
+      {
+        "file": "ruralz.yaml",
+        "line": 27,
+        "column": 7,
+        "message": "candidate declared in"
+      }
+    ]
+  }
+]

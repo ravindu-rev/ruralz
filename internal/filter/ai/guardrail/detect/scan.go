@@ -53,6 +53,20 @@ func (c *Scan) Text(ctx context.Context, text []byte) error {
 // of the text. There is nothing to redact under an action other than redact.
 func (c *Scan) Ranges() iter.Seq[Range] { return c.t.cover.ranges(0, c.t.pos) }
 
+// Within yields what of the Ranges is between the bytes from and to of the text, counted
+// from there. more says that the first one goes on from the text in front of from.
+func (c *Scan) Within(from, to int) (ranges iter.Seq[Range], more bool) {
+	return c.t.cover.ranges(from, to), from > 0 && c.t.cover.past(from-1, to) > from
+}
+
+// Add adds what another Scan has found in a part of the last text to the Ranges of that:
+// the part starts at the byte at, and its ranges count from there.
+func (c *Scan) Add(at int, ranges iter.Seq[Range]) {
+	for r := range ranges {
+		c.t.cover.add(at+r.From, at+r.To)
+	}
+}
+
 // Done reports whether nothing that is still to come can add a finding, so
 // the texts that are left need no look. Under action redact each needs one.
 func (c *Scan) Done() bool { return c.t.unsettled == 0 && !c.t.redact }
@@ -63,3 +77,15 @@ func (c *Scan) Found() int { return len(c.t.hits) }
 // Findings returns the first match of each detector that found something,
 // in the order of config.
 func (c *Scan) Findings() []Finding { return c.t.set.findings(c.t.hits) }
+
+// Start returns where in the last text the first of the Findings starts that are in it,
+// and math.MaxInt without one.
+func (c *Scan) Start() int {
+	at := math.MaxInt
+	for _, h := range c.t.hits {
+		if h.text == c.t.text {
+			at = min(at, h.start)
+		}
+	}
+	return at
+}

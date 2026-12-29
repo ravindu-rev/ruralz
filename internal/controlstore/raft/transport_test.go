@@ -300,7 +300,7 @@ func TestDialVerifiesPeer(t *testing.T) {
 // Config.Dial, those of raft and those of the other classes, so a test that
 // refuses them cuts the replica off.
 func TestConfigDial(t *testing.T) {
-	c := newCluster(t)
+	c := newGroup(t)
 	refused := errors.New("the test cut the replica off")
 	var mu sync.Mutex
 	var cut bool

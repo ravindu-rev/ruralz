@@ -63,30 +63,35 @@ func TestProtocolOf(t *testing.T) {
 // TestTimeoutsOf covers the effective timeouts of a Route: spec.timeout for
 // every request, else, and for 0, the defaults its protocol computes, 15 s
 // for one exchange and 1 h for a streamed gRPC call, a GraphQL subscription,
-// a WebSocket session and every ai request
+// a WebSocket session and every request of a Route that calls models, a
+// composition with an ai step included
 // (docs/architecture/09-traffic-management-and-resilience.md "Deadlines").
 func TestTimeoutsOf(t *testing.T) {
 	d := func(v time.Duration) *v1alpha1.Duration { x := v1alpha1.Duration(v); return &x }
 	const short, long = 15 * time.Second, time.Hour
 	for _, tc := range []struct {
 		protocol v1alpha1.UpstreamProtocol
+		models   bool
 		set      *v1alpha1.Duration
 		timeout  time.Duration
 		stream   time.Duration
 	}{
-		{v1alpha1.UpstreamProtocolHTTP, nil, short, short},
-		{v1alpha1.UpstreamProtocolGRPC, nil, short, long},
-		{v1alpha1.UpstreamProtocolGraphQL, nil, short, long},
-		{v1alpha1.UpstreamProtocolWebSocket, nil, long, long},
-		{v1alpha1.UpstreamProtocolAI, nil, long, long},
-		{v1alpha1.UpstreamProtocolGRPC, d(0), short, long},
-		{v1alpha1.UpstreamProtocolHTTP, d(3 * time.Second), 3 * time.Second, 3 * time.Second},
-		{v1alpha1.UpstreamProtocolGRPC, d(3 * time.Second), 3 * time.Second, 3 * time.Second},
-		{v1alpha1.UpstreamProtocolWebSocket, d(2 * time.Hour), 2 * time.Hour, 2 * time.Hour},
+		{v1alpha1.UpstreamProtocolHTTP, false, nil, short, short},
+		{v1alpha1.UpstreamProtocolGRPC, false, nil, short, long},
+		{v1alpha1.UpstreamProtocolGraphQL, false, nil, short, long},
+		{v1alpha1.UpstreamProtocolWebSocket, false, nil, long, long},
+		{v1alpha1.UpstreamProtocolAI, true, nil, long, long},
+		{v1alpha1.UpstreamProtocolHTTP, true, nil, long, long},
+		{v1alpha1.UpstreamProtocolHTTP, true, d(0), long, long},
+		{v1alpha1.UpstreamProtocolGRPC, false, d(0), short, long},
+		{v1alpha1.UpstreamProtocolHTTP, false, d(3 * time.Second), 3 * time.Second, 3 * time.Second},
+		{v1alpha1.UpstreamProtocolHTTP, true, d(3 * time.Second), 3 * time.Second, 3 * time.Second},
+		{v1alpha1.UpstreamProtocolGRPC, false, d(3 * time.Second), 3 * time.Second, 3 * time.Second},
+		{v1alpha1.UpstreamProtocolWebSocket, false, d(2 * time.Hour), 2 * time.Hour, 2 * time.Hour},
 	} {
-		timeout, stream := timeoutsOf(&v1alpha1.Route{Spec: v1alpha1.RouteSpec{Timeout: tc.set}}, tc.protocol)
+		timeout, stream := timeoutsOf(&v1alpha1.Route{Spec: v1alpha1.RouteSpec{Timeout: tc.set}}, tc.protocol, tc.models)
 		if timeout != tc.timeout || stream != tc.stream {
-			t.Errorf("timeoutsOf(%s, %v) = %v, %v; want %v, %v", tc.protocol, tc.set, timeout, stream, tc.timeout, tc.stream)
+			t.Errorf("timeoutsOf(%s, %v, models %t) = %v, %v; want %v, %v", tc.protocol, tc.set, tc.models, timeout, stream, tc.timeout, tc.stream)
 		}
 	}
 }

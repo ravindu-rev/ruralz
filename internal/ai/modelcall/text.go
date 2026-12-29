@@ -32,19 +32,29 @@ type Texts struct {
 	err error
 	// buffer is storage for what a text with escape sequences reads as.
 	buffer []byte
+	// asked says that they are those of a request, of which a text may stand in several
+	// parts of a message (Text.Parts), and signed that the API is one that signs its
+	// reasoning (Text.Signed).
+	asked, signed bool
 }
 
-// change gives the text with the number at other content.
+// change gives the text with the number at other content. With alone that is a string of
+// a text, and the other strings of the text stay as they are.
 type change struct {
-	at   int
-	with []byte
+	at    int
+	with  []byte
+	alone bool
 }
 
-// changeSize is the size of a change, and that of a dialect.Rewrite, in bytes.
-const changeSize = 32
+// The sizes of a change and of a dialect.Rewrite, in bytes.
+const (
+	changeSize  = 40
+	rewriteSize = 32
+)
 
-// listed returns what a list of n changes, or of n rewrites, takes.
-func listed(n int) int64 { return jsonval.AllocSize(int64(n)*changeSize, true) }
+// listed returns what a list of n changes takes, and rewriting that of n rewrites.
+func listed(n int) int64    { return jsonval.AllocSize(int64(n)*changeSize, true) }
+func rewriting(n int) int64 { return jsonval.AllocSize(int64(n)*rewriteSize, true) }
 
 // add puts c at the end of the changes.
 func (s *Texts) add(c change) {
@@ -262,20 +272,72 @@ func (t *Text) Set(with []byte) {
 		s.changes = s.changes[:n-1]
 	}
 	if !bytes.Equal(with, t.Bytes()) {
-		s.add(change{t.at, with})
+		s.add(change{at: t.at, with: with})
 	}
 }
 
-// Field returns the path of the text in its body, such as
-// messages[2].content[0].text: names of the API and positions only, never a value.
+// Signed reports whether the text is reasoning that its provider has signed. It refuses
+// one that comes back to it with another text, and takes an empty one, so whoever finds
+// something there empties the text and each piece of it
+// (docs/architecture/06-ai-llm-gateway.md "Guardrail hooks").
+func (t *Text) Signed() bool { return t.texts.signed && t.Kind == dialect.KindReasoning }
+
+// Part is the piece of a text that one part of a message has.
+type Part struct {
+	// From and To bound it in Text.Bytes.
+	From, To int
+	// at is the position of its string in the texts of the body.
+	at int
+}
+
+// InParts reports whether the text is one that stands in several parts of a message of a
+// request, side by side.
+func (t *Text) InParts() bool {
+	if !t.texts.asked || t.Kind == dialect.KindToolCall {
+		// The strings of partialArgs are pieces of one string of an argument.
+		return false
+	}
+	next, _ := t.content.Next(t.index)
+	return next >= 0
+}
+
+// Parts yields the pieces of a text that is InParts, in their order. Whoever changes such
+// a text does so with SetPart: a Set may move text from one part into another.
+func (t *Text) Parts() iter.Seq[Part] {
+	return func(yield func(Part) bool) {
+		from := 0
+		for i := t.index; i >= 0; i, _ = t.content.Next(i) {
+			to := from + t.content.TextLen(t.content.Texts[i])
+			if !yield(Part{From: from, To: to, at: i}) {
+				return
+			}
+			from = to
+		}
+	}
+}
+
+// SetPart is Set for the piece p of the text alone.
+func (t *Text) SetPart(p Part, with []byte) {
+	t.texts.add(change{at: p.at, with: with, alone: true})
+}
+
+// Field returns the path of the string in the body that has the byte n of the text, such
+// as messages[2].content[0].text: names of the API and positions only, never a value.
 // It is "" for a text of a stream that the Node holds, and for one that no event
 // has. It reads the body up to there, so a caller asks for the one text that it
 // reports.
-func (t *Text) Field() string {
+func (t *Text) Field(n int) string {
 	if t.content == nil {
 		return ""
 	}
-	return t.content.Field(t.content.Texts[t.index].Span)
+	i := t.index
+	for next, _ := t.content.Next(i); next >= 0; next, _ = t.content.Next(i) {
+		if n -= t.content.TextLen(t.content.Texts[i]); n < 0 {
+			break
+		}
+		i = next
+	}
+	return t.content.Field(t.content.Texts[i].Span)
 }
 
 // Budget is what memory is reserved from: limits.maxBufferedBytes, through the
@@ -340,15 +402,17 @@ func rewritten(b Budget, body []byte, content *dialect.Content, changes []change
 	// those that it has in pieces.
 	n, longest := 0, 0
 	for _, c := range changes {
-		if next, _ := content.Next(c.at); next >= 0 {
-			longest = max(longest, length(content, c.at))
+		if c.single(content) {
+			n++
+			continue
 		}
+		longest = max(longest, length(content, c.at))
 		for i := c.at; i >= 0; i, _ = content.Next(i) {
 			n++
 		}
 	}
 	err = Reserving(b, func(m dialect.Memory) (int64, error) {
-		if err := m(listed(n) + bufferSize(longest)); err != nil {
+		if err := m(rewriting(n) + bufferSize(longest)); err != nil {
 			return 0, err
 		}
 		rs, most, err := placed(content, changes, n, longest, changeBound(len(body)), m)
@@ -366,6 +430,12 @@ func rewritten(b Budget, body []byte, content *dialect.Content, changes []change
 	return out, held, nil
 }
 
+// single reports whether the change is that of one string of content.
+func (c *change) single(content *dialect.Content) bool {
+	next, _ := content.Next(c.at)
+	return c.alone || next < 0
+}
+
 // placed returns the changes as those of the n texts of content that they are for, in
 // the order of these. longest is the length of the longest one that the body has in
 // pieces. What the pieces get counts against most, and left is what stays of that. m
@@ -374,7 +444,7 @@ func placed(content *dialect.Content, changes []change, n, longest int, most int
 	rs = make([]dialect.Rewrite, 0, n)
 	buf := make([]byte, 0, longest)
 	for _, c := range changes {
-		if next, _ := content.Next(c.at); next < 0 {
+		if c.single(content) {
 			rs = append(rs, dialect.Rewrite{Text: c.at, With: c.with})
 			continue
 		}

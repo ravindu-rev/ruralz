@@ -26,18 +26,22 @@
 // Each class of failure is a row of the fallback trigger matrix, with the verdict
 // that it has there. A rate limit and a spend cap cool the candidate for as long as
 // the provider asks for, and where it says nothing for circuitBreaker.openDuration
-// of the Upstream.
+// of the Upstream. A request that got no answer for such limits alone learns from
+// modelcall.Routing.Cooldown when the first of its candidates is back.
 //
 // # State
 //
 // A State holds what a Node learns of the candidates from its own traffic: until
-// when each one cools, and how long it takes to its first token. No other Node
-// hears of it. It is kept for a candidate by its AIModel, its name, its provider
-// account and its model, whatever Upstreams serve the AIModel, so a Revision that
-// changes something else, its weight for one, finds it as it was, and a candidate
-// that is another account or another model starts anew. A snapshot holds a Set, the
-// part of the State that it names; what no open Set names is dropped. A candidate
-// takes a few hundred bytes, however many requests it gets.
+// when each one cools, and how long it takes to its first token. An attempt that ends
+// at its deadline without one counts with the time it took, where that is longer than
+// the average, so a candidate that hangs loses its place. No other Node hears of it.
+//
+// The State is kept for a candidate by its AIModel, its name, its provider account and
+// its model, whatever Upstreams serve the AIModel, so a Revision that changes something
+// else, its weight for one, finds it as it was, and a candidate that is another account
+// or another model starts anew. A snapshot holds a Set, the part of the State that it
+// names; what no open Set names is dropped. A candidate takes a few hundred bytes,
+// however many requests it gets.
 //
 // # Goroutines
 //

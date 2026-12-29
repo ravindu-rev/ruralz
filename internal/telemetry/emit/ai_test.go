@@ -31,11 +31,12 @@ func TestAILabelIndexes(t *testing.T) {
 	}{
 		{catalog.AITokensTotal, "type", "input cache_read cache_write output reasoning", []int{AITokensInput, AITokensCacheRead, AITokensCacheWrite, AITokensOutput, AITokensReasoning}, NumAITokenTypes},
 		{catalog.AIFallbacksTotal, "error_class", "connect rate_limit spend_cap server_error pre_content credential context_window content_policy unknown_model", []int{AIErrorConnect, AIErrorRateLimit, AIErrorSpendCap, AIErrorServer, AIErrorPreContent, AIErrorCredential, AIErrorContextWindow, AIErrorContentPolicy, AIErrorUnknownModel}, NumAIErrorClasses},
+		{catalog.AIFailedAttemptsTotal, "error_class", "connect rate_limit spend_cap server_error pre_content credential context_window content_policy unknown_model invalid_request", []int{AIErrorConnect, AIErrorRateLimit, AIErrorSpendCap, AIErrorServer, AIErrorPreContent, AIErrorCredential, AIErrorContextWindow, AIErrorContentPolicy, AIErrorUnknownModel, AIErrorInvalidRequest}, NumAIAttemptErrorClasses},
 		{catalog.AIBudgetDecisionsTotal, "result", "reserved denied no_quota fail_closed fail_open", []int{AIBudgetReserved, AIBudgetDenied, AIBudgetNoQuota, AIBudgetFailClosed, AIBudgetFailOpen}, NumAIBudgetResults},
 		{catalog.AIUsageMissingTotal, "reason", "disconnect interrupted none_reported abandoned oversized", []int{AIUsageDisconnect, AIUsageInterrupted, AIUsageNoneReported, AIUsageAbandoned, AIUsageOversized}, NumAIUsageMissingReasons},
 		{catalog.AISemanticCacheRequestsTotal, "result", "hit miss bypass", []int{AICacheHit, AICacheMiss, AICacheBypass}, NumAICacheResults},
 		{catalog.AISemanticCacheStoreSkippedTotal, "reason", "error truncated blocked size_limit buffer_budget cap memory queue_full", []int{AISkipError, AISkipTruncated, AISkipBlocked, AISkipSizeLimit, AISkipBufferBudget, AISkipCap, AISkipMemory, AISkipQueueFull}, NumAISkipReasons},
-		{catalog.AIGuardrailDecisionsTotal, "action", "block redact flag", []int{AIGuardrailBlock, AIGuardrailRedact, AIGuardrailFlag}, NumAIGuardrailActions},
+		{catalog.AIGuardrailDecisionsTotal, "action", "block redact flag skip", []int{AIGuardrailBlock, AIGuardrailRedact, AIGuardrailFlag, AIGuardrailSkip}, NumAIGuardrailActions},
 	} {
 		t.Run(tt.family+"/"+tt.label, func(t *testing.T) {
 			values, want := labelValues(t, tt.family, tt.label), strings.Fields(tt.want)
@@ -76,6 +77,7 @@ func TestAILabelsOfRecords(t *testing.T) {
 			t.Errorf("class %s has no label", c)
 		}
 	}
+	attempts := append(slices.Clone(classes), dialect.FailureInvalid.String())
 	if i := dialect.FailureClass(0).Label(); i != -1 {
 		t.Errorf("no class has the label index %d", i)
 	}
@@ -88,8 +90,9 @@ func TestAILabelsOfRecords(t *testing.T) {
 	}{
 		{catalog.AIUsageMissingTotal, "reason", lost},
 		{catalog.AIFallbacksTotal, "error_class", classes},
+		{catalog.AIFailedAttemptsTotal, "error_class", attempts},
 		{catalog.AISemanticCacheRequestsTotal, "result", []string{string(usage.CacheHit), string(usage.CacheMiss), string(usage.CacheBypass)}},
-		{catalog.AIGuardrailDecisionsTotal, "action", []string{string(usage.GuardrailBlock), string(usage.GuardrailRedact), string(usage.GuardrailFlag)}},
+		{catalog.AIGuardrailDecisionsTotal, "action", []string{string(usage.GuardrailBlock), string(usage.GuardrailRedact), string(usage.GuardrailFlag), string(usage.GuardrailSkip)}},
 	} {
 		if want := labelValues(t, tt.family, tt.label); !slices.Equal(tt.got, want) {
 			t.Errorf("%s{%s} takes %v, and the records hold %v", tt.family, tt.label, want, tt.got)
@@ -139,7 +142,10 @@ func newLedger(tiers int) (*AICallMetrics, *ledger) {
 		m.Cost = append(m.Cost, fakeMoney{l, fmt.Sprint("tier ", i)})
 	}
 	m.Unpriced = fakeCounter{l, "unpriced"}
-	m.Settled, m.Failed, m.Abandoned = fakeCounter{l, "settled"}, fakeCounter{l, "failed"}, fakeCounter{l, "abandoned"}
+	m.Settled, m.Abandoned = fakeCounter{l, "settled"}, fakeCounter{l, "abandoned"}
+	for i, v := range catalog.AIAttemptErrorClasses() {
+		m.Failed[i] = fakeCounter{l, "failed/" + v}
+	}
 	for i, v := range catalog.AIUsageMissingReasons() {
 		m.UsageMissing[i] = fakeCounter{l, "missing/" + v}
 	}
@@ -200,13 +206,18 @@ func TestAICallSettle(t *testing.T) {
 		},
 		{
 			name:    "without a price, never served",
-			attempt: usage.Attempt{Settlement: usage.SettlementFailed},
-			counts:  map[string]uint64{"failed": 1},
+			attempt: usage.Attempt{Settlement: usage.SettlementFailed, ErrorClass: "connect"},
+			counts:  map[string]uint64{"failed/connect": 1},
 		},
 		{
 			name: "failed", tiers: 1,
-			attempt: usage.Attempt{Settlement: usage.SettlementFailed, Currency: "USD"},
-			counts:  map[string]uint64{"failed": 1}, money: map[string]string{"tier 0": "+0"},
+			attempt: usage.Attempt{Settlement: usage.SettlementFailed, ErrorClass: "credential", Currency: "USD"},
+			counts:  map[string]uint64{"failed/credential": 1}, money: map[string]string{"tier 0": "+0"},
+		},
+		{
+			name:    "never sent, since the client left",
+			attempt: usage.Attempt{Settlement: usage.SettlementFailed},
+			counts:  map[string]uint64{"failed/connect": 1},
 		},
 		{
 			name: "the client left", tiers: 1,
@@ -240,6 +251,21 @@ func TestAICallSettle(t *testing.T) {
 				t.Errorf("costs %v, want %v", got.money, tt.money)
 			}
 		})
+	}
+}
+
+// TestErrorClassOfAnAttempt checks that an attempt which failed counts once for each
+// class of the catalog, under the name that a provider's failure has, and under no
+// other.
+func TestErrorClassOfAnAttempt(t *testing.T) {
+	want := map[string]uint64{}
+	m, got := newLedger(0)
+	for c := dialect.FailureInvalid; c <= dialect.FailureUnknownModel; c++ {
+		m.Settle(0, 0, &usage.Attempt{Settlement: usage.SettlementFailed, ErrorClass: c.String()})
+		want["failed/"+c.String()] = 1
+	}
+	if len(want) != NumAIAttemptErrorClasses || !maps.Equal(got.counts, want) {
+		t.Errorf("counted %v, want %d classes: %v", got.counts, NumAIAttemptErrorClasses, want)
 	}
 }
 
@@ -339,12 +365,13 @@ func TestPolicyAI(t *testing.T) {
 		{Policy: "pii", Phase: phase.OnRequestBody, Action: usage.GuardrailRedact},
 		{Policy: "pii", Phase: phase.OnChunk, Action: usage.GuardrailBlock},
 		{Policy: "pii", Phase: phase.OnResponse, Action: usage.GuardrailFlag},
+		{Policy: "pii", Phase: phase.OnChunk, Action: usage.GuardrailSkip},
 		{Policy: "pii", Phase: phase.OnResponse, Action: "allow"},
 		{Policy: "pii", Phase: phase.Count, Action: usage.GuardrailBlock},
 	} {
 		m.Decided(0, g)
 	}
-	want := map[string]uint64{"onRequestBody redact": 1, "onChunk block": 1, "onResponse flag": 1}
+	want := map[string]uint64{"onRequestBody redact": 1, "onChunk block": 1, "onResponse flag": 1, "onChunk skip": 1}
 	if !maps.Equal(got.counts, want) {
 		t.Errorf("counted %v, want %v", got.counts, want)
 	}

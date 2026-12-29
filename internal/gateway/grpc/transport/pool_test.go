@@ -209,14 +209,21 @@ func TestIgnoredCall(t *testing.T) {
 	for name, ignore := range ways {
 		for _, times := range []int{1, 2, 3} {
 			t.Run(name, func(t *testing.T) {
-				var got atomic.Int64
+				var mu sync.Mutex
+				var on []int
+				came := func(p *peer) int {
+					mu.Lock()
+					defer mu.Unlock()
+					on = append(on, p.n)
+					return len(on)
+				}
 				r := newRig(t, listen(t, func(p *peer) {
 					for {
 						s, ok := p.call()
 						if !ok {
 							return
 						}
-						if got.Add(1) <= int64(times) {
+						if came(p) <= times {
 							ignore(p, s)
 							continue
 						}
@@ -230,11 +237,198 @@ func TestIgnoredCall(t *testing.T) {
 				if times == maxTries && err == nil {
 					t.Errorf("a call that was ignored %d times returned %q, want an error", times, body)
 				}
-				if n := got.Load(); n != int64(min(times+1, maxTries)) {
-					t.Errorf("the call was sent %d times, want %d", n, min(times+1, maxTries))
+				mu.Lock()
+				defer mu.Unlock()
+				if want := []int{0, 1, 2}[:min(times+1, maxTries)]; !slices.Equal(on, want) {
+					t.Errorf("the call came on connections %v, want %v", on, want)
 				}
 			})
 		}
+	}
+}
+
+// TestCallsBesideARefusedOne checks that a connection whose server refused a call
+// goes on with those of others, one that waits behind the refused call included.
+func TestCallsBesideARefusedOne(t *testing.T) {
+	type stream struct {
+		p *peer
+		s uint32
+	}
+	streams := make(chan stream, 4)
+	hold := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	r := newRig(t, listen(t, func(p *peer) {
+		for {
+			s, ok := p.call()
+			if !ok {
+				return
+			}
+			streams <- stream{p, s}
+		}
+	}, func(n int) []byte {
+		if n > 0 {
+			<-hold
+		}
+		return maxStreams(1)
+	}), nil)
+	t.Cleanup(release)
+	var on []int
+	answer := func() {
+		c := <-streams
+		on = append(on, c.p.n)
+		c.p.answer(c.s, mockgrpc.Frame(nil))
+	}
+	refused := r.calls(t, 1)
+	c := <-streams
+	c.p.send(refuse(c.s))
+	eventually(t, "the refused call to ask for another connection", func() bool { return r.dials.Load() == 2 })
+	beside := r.calls(t, 1)
+	c = <-streams
+	behind := r.calls(t, 1)
+	eventually(t, "a call to wait behind the refused one", func() bool {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return len(r.waiters) == 2
+	})
+	streams <- c
+	answer()
+	beside()
+	answer()
+	behind()
+	release()
+	answer()
+	refused()
+	if want := []int{0, 0, 1}; !slices.Equal(on, want) || r.dials.Load() != 2 {
+		t.Errorf("the calls were answered on connections %v of %d, want %v of 2", on, r.dials.Load(), want)
+	}
+}
+
+// breaking is a connection of which a Write that stops accepts gets stuck until cut,
+// and then fails with the connection.
+type breaking struct {
+	net.Conn
+	stops func(b []byte) bool
+	armed atomic.Bool
+	// stuck takes a signal when a Write got stuck.
+	stuck, cut chan struct{}
+}
+
+func (c *breaking) Write(b []byte) (int, error) {
+	if !c.armed.Load() || !c.stops(b) {
+		return c.Conn.Write(b)
+	}
+	select {
+	case c.stuck <- struct{}{}:
+	default:
+	}
+	<-c.cut
+	_ = c.Close()
+	return 0, net.ErrClosed
+}
+
+// opens reports whether one of the frames of b opens a stream.
+func opens(b []byte) bool {
+	for len(b) >= frameHeader {
+		if b[3] == frameHeaders {
+			return true
+		}
+		b = b[min(frameHeader+(int(b[0])<<16|int(b[1])<<8|int(b[2])), len(b)):]
+	}
+	return false
+}
+
+// TestCallsOnABrokenConnection checks that a call goes to another connection when the
+// one it was given breaks before anything of the call was written, and that it fails when
+// the server may have got it.
+func TestCallsOnABrokenConnection(t *testing.T) {
+	unary := func(r *rig) (string, error) {
+		_, body, err := r.unary(t.Context(), &Call{}, nil, "m")
+		return body, err
+	}
+	streamed := func(r *rig) (string, error) {
+		resp, err := r.stream(t.Context(), &Call{}, sending())
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		return next(resp.Body)
+	}
+	for _, tt := range []struct {
+		name string
+		call func(r *rig) (string, error)
+		// waits has the call wait behind another frame.
+		waits bool
+		conns int64
+	}{
+		{"a call that waits to be written", unary, true, 2},
+		{"a stream that waits to be written", streamed, true, 2},
+		{"a call that was written", unary, false, 1},
+		{"a stream that was written", streamed, false, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			first := &breaking{stops: opens, stuck: make(chan struct{}, 1), cut: make(chan struct{})}
+			if tt.waits {
+				first.stops = func([]byte) bool { return true }
+			}
+			peers := make(chan *peer, 2)
+			r := newRig(t, listen(t, func(p *peer) {
+				peers <- p
+				for {
+					s, ok := p.call()
+					if !ok {
+						return
+					}
+					p.answer(s, mockgrpc.Frame([]byte("done")))
+				}
+			}, nil), nil)
+			open := r.o.Dial
+			r.o.Dial = func(ctx context.Context) (net.Conn, error) {
+				c, err := open(ctx)
+				if err != nil || r.dials.Load() > 1 {
+					return c, err
+				}
+				first.Conn = c
+				return first, nil
+			}
+			r.calls(t, 1)()
+			first.armed.Store(true)
+			if tt.waits {
+				(<-peers).send(ping())
+				<-first.stuck
+			}
+			type result struct {
+				body string
+				err  error
+			}
+			done := make(chan result, 1)
+			go func() {
+				body, err := tt.call(r)
+				done <- result{body, err}
+			}()
+			if tt.waits {
+				r.mu.Lock()
+				c := r.members[0].c
+				r.mu.Unlock()
+				eventually(t, "the call to have a stream", func() bool {
+					c.mu.Lock()
+					defer c.mu.Unlock()
+					return len(c.calls) == 1
+				})
+			} else {
+				<-first.stuck
+			}
+			close(first.cut)
+			got := <-done
+			if tt.waits && (got.err != nil || got.body != "done") {
+				t.Errorf("a call of which nothing was sent returned %q, %v; want its answer", got.body, got.err)
+			}
+			if !tt.waits && got.err == nil {
+				t.Errorf("a call that its server may have got was answered with %q, want an error", got.body)
+			}
+			if n := r.dials.Load(); n != tt.conns {
+				t.Errorf("the pool opened %d connections, want %d", n, tt.conns)
+			}
+		})
 	}
 }
 

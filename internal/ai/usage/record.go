@@ -27,9 +27,9 @@
 // value of the access record's member ai, which goes into the line as it is.
 // It keeps each object to MaxRecordBytes: attempts that do not fit are added
 // up by currency, so the usage and the cost of a request stay complete, and
-// guardrail results that do not fit are left out. Truncated names what was
-// cut. The Consumer, Tier, Route and Revision of a record are those of its
-// access record, which has members of its own for them.
+// guardrail decisions and names of detectors that do not fit are left out.
+// Truncated names what was cut. The Consumer, Tier, Route and Revision of a
+// record are those of its access record, which has members of its own for them.
 //
 // # Reading
 //
@@ -76,8 +76,11 @@ const (
 	TruncatedAIModel = memberAIModel
 	// TruncatedAttempts says that the last attempts are sums of others.
 	TruncatedAttempts = memberAttempts
-	// TruncatedGuardrails says that guardrail results are missing.
+	// TruncatedGuardrails says that guardrail decisions are missing.
 	TruncatedGuardrails = memberGuardrails
+	// TruncatedDetectors says that a guardrail decision lacks names of its
+	// detectors.
+	TruncatedDetectors = memberDetectors
 )
 
 // Attempt is one attempt at a provider or, when Summed is above zero, what
@@ -91,6 +94,10 @@ type Attempt struct {
 	Provider, Model string
 	// Settlement is how the attempt ended.
 	Settlement Settlement
+	// ErrorClass is why an attempt that ended as SettlementFailed has failed, under
+	// the name ruralz_ai_failed_attempts_total counts it by. It is for that metric
+	// alone: the object does not hold it.
+	ErrorClass string
 	// Usage is what the provider reported, the partial usage of an attempt
 	// that lost its final one included.
 	Usage ai.Usage
@@ -199,10 +206,15 @@ type Guardrail struct {
 	Phase phase.Phase
 	// Action is what it did.
 	Action GuardrailAction
+	// Detectors are the names of the detectors that have found something, or under
+	// GuardrailSkip of those that do not read the answer, sorted, each once. A
+	// decision about input that no detector reads has none.
+	Detectors []string
 }
 
-// GuardrailAction is what an ai.guardrail Policy did with what it found,
-// under the name ruralz_ai_guardrail_decisions_total counts it by.
+// GuardrailAction is what an ai.guardrail Policy did with what it found, or that
+// some of its detectors did not look, under the name
+// ruralz_ai_guardrail_decisions_total counts it by.
 type GuardrailAction string
 
 // Guardrail actions.
@@ -213,6 +225,9 @@ const (
 	GuardrailRedact GuardrailAction = "redact"
 	// GuardrailFlag only recorded it.
 	GuardrailFlag GuardrailAction = "flag"
+	// GuardrailSkip let a streamed answer pass by its moderation detectors, which
+	// read no events.
+	GuardrailSkip GuardrailAction = "skip"
 )
 
 // Names of the members of the object, in the order Append writes them.
@@ -247,10 +262,11 @@ const (
 	memberApproximate        = "approximate"
 )
 
-// Names of the members of a guardrail result, in the order Append writes
+// Names of the members of a guardrail decision, in the order Append writes
 // them.
 const (
-	memberPolicy = "policy"
-	memberPhase  = "phase"
-	memberAction = "action"
+	memberPolicy    = "policy"
+	memberPhase     = "phase"
+	memberAction    = "action"
+	memberDetectors = "detectors"
 )

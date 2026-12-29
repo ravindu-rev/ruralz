@@ -20,10 +20,11 @@ import (
 // mcpTools checks each tool of an ai.mcp Policy against the Route it calls
 // (docs/architecture/06-ai-llm-gateway.md "MCP Server"): one that a request
 // matches on its headers alone and that can serve a tool (RZ-CFG-060), a
-// method the Route allows, and a body schema that inputSchemaFrom can merge
-// with the captures of its path (both RZ-CFG-005). It records the schema that
-// inputSchemaFrom stands for (Result.ToolSchemas). The tool schemas the Policy
-// writes itself are the injected check's.
+// method the Route allows, and a schema that asks for the captures of its path:
+// an inputSchema that names them, or a body schema that inputSchemaFrom can merge
+// with them (each RZ-CFG-005). It records the schema that inputSchemaFrom stands
+// for (Result.ToolSchemas). Whatever else the tool schemas of the Policy break is
+// a finding of the injected check.
 func (u *unit) mcpTools(cfg *v1alpha1.AIMCPConfig) {
 	c := toolCheck{u: u, bodies: map[string]*bodySchema{}}
 	c.listeners = u.servedOn(u.ix.mcpRoutes[u.r.Name])
@@ -43,6 +44,7 @@ func (u *unit) mcpTools(cfg *v1alpha1.AIMCPConfig) {
 		c.route(at.Append(diag.Field("route")), r, &rt.Spec)
 		c.method(at.Append(diag.Field("method")), t, r, &rt.Spec)
 		if t.InputSchemaFrom != v1alpha1.MCPSchemaSourceOpenAPI {
+			c.captures(at.Append(diag.Field("inputSchema")), t, r, &rt.Spec)
 			continue
 		}
 		from := at.Append(diag.Field("inputSchemaFrom"))
@@ -367,6 +369,43 @@ func (c *toolCheck) schema(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec
 		}
 	}
 	return s
+}
+
+// captures checks that the schema a tool writes itself, at the path at, asks for
+// what the path of its Route r captures: the Node fills each capture from the
+// argument of the same name, so a call without that argument has no path. The root
+// of the schema therefore has a property for each capture and requires it, where a
+// model reads it. A root that is no object is a finding of the injected check.
+func (c *toolCheck) captures(at diag.Path, t *v1alpha1.MCPTool, r *hub.Resource, sp *v1alpha1.RouteSpec) {
+	names := captureNames(sp.Match.Path, c.u.w)
+	if len(names) == 0 || !mcpschema.IsObject(t.InputSchema) {
+		return
+	}
+	properties, _ := t.InputSchema["properties"].(map[string]any)
+	list, _ := t.InputSchema["required"].([]any)
+	c.u.w.charge(len(list) / 64)
+	required := make(map[string]bool, len(list))
+	for _, v := range list {
+		if name, ok := v.(string); ok {
+			required[name] = true
+		}
+	}
+	for _, name := range names {
+		c.u.w.charge(1)
+		field, why := "", ""
+		switch _, listed := properties[name]; {
+		case !listed:
+			field, why = "properties", "has no property "+quote(name)
+		case !required[name]:
+			field, why = "required", "does not require its property "+quote(name)
+		default:
+			continue
+		}
+		c.u.report(CodeSchema, at.Append(diag.Field(field)),
+			"the input schema of tool "+quote(t.Name)+" "+why+", which fills the capture of that name in the path of Route "+quote(r.Name),
+			"list every capture of match.path in properties and in required, at the root of the schema",
+			[]diag.Related{{Location: c.u.in(r, specPath(diag.Field("match"), diag.Field("path"), diag.Field("template"))), Message: "captured in"}})
+	}
 }
 
 // captureNames returns the names of the captures of the path a Route matches, in

@@ -49,8 +49,8 @@ type candidate struct {
 	dialect               v1alpha1.AIDialect
 	weight                *int32
 	when                  string
-	// input and output are what a million tokens cost in USD, "" where the
-	// account has no such price.
+	// input and output are what a million tokens cost in USD, both "" where the
+	// account does not price the model.
 	input, output string
 }
 
@@ -71,15 +71,10 @@ func aimodel(t testing.TB, spec v1alpha1.AIModelSpec, candidates ...candidate) *
 			}
 			accounts[c.provider] = account
 		}
-		if c.input != "" || c.output != "" {
-			p := v1alpha1.ModelPrice{Model: c.model}
-			if c.input != "" {
-				p.InputPerMillionTokens = ptr(v1alpha1.Decimal(c.input))
-			}
-			if c.output != "" {
-				p.OutputPerMillionTokens = ptr(v1alpha1.Decimal(c.output))
-			}
-			account.Pricing.Models = append(account.Pricing.Models, p)
+		if c.input != "" {
+			account.Pricing.Models = append(account.Pricing.Models, v1alpha1.ModelPrice{
+				Model: c.model, InputPerMillionTokens: v1alpha1.Decimal(c.input), OutputPerMillionTokens: v1alpha1.Decimal(c.output),
+			})
 		}
 		if c.when != "" {
 			conditions[i] = celtest.Program(t, celtest.At(expr.PlaceCandidateWhen), c.when)
@@ -167,8 +162,9 @@ type answer struct {
 	status int
 	header http.Header
 	body   string
-	// cut breaks the connection off behind the body.
-	cut bool
+	// cut breaks the connection off behind the body, and stalls keeps it open there
+	// until the deadline of the attempt ends that.
+	cut, stalls bool
 	// leaves is a client that goes away while it waits for this answer.
 	leaves bool
 	// meanwhile runs while the attempt waits.
@@ -265,6 +261,10 @@ type outcome struct {
 	client string
 	// body is the answer.
 	body string
+	// back is how long the client is told to stay away, "" where nobody knows, and
+	// weighed are the candidates without an attempt whose dialect decides that.
+	back    string
+	weighed []string
 	// told is what the Report heard.
 	told []string
 
@@ -359,8 +359,22 @@ func (n *node) forward(t testing.TB, x *modelcalltest.Exchange) *outcome {
 		Call: call, Vars: x.Vars(), Report: out,
 		Open: func(c *modelcall.Candidate) bool { return n.open[c.Name] },
 	})
+	write := func(c *modelcall.Candidate) (*dialect.Call, error) {
+		return request.Decoded.Call(x.Hdr, dialect.Attempt{Provider: c.Provider.Spec, Model: c.Model, OutputCap: output})
+	}
+	exhausted := func() *outcome {
+		d, known := routing.Cooldown(func(c *modelcall.Candidate) bool {
+			out.weighed = append(out.weighed, c.Name)
+			_, err := write(c)
+			return err == nil
+		})
+		if known {
+			out.back = d.String()
+		}
+		return out.exhausted(t)
+	}
 	for c := routing.Next(); c != nil; c = routing.Next() {
-		sent, err := request.Decoded.Call(x.Hdr, dialect.Attempt{Provider: c.Provider.Spec, Model: c.Model, OutputCap: output})
+		sent, err := write(c)
 		switch {
 		case call.Unfit(c, err):
 			continue
@@ -374,14 +388,14 @@ func (n *node) forward(t testing.TB, x *modelcalltest.Exchange) *outcome {
 			}
 			verdict := routing.Failed(a)
 			if verdict == modelcall.Fail {
-				return out.exhausted(t)
+				return exhausted()
 			}
 			if verdict != modelcall.Retry || !call.Another() || tries == n.retries {
 				break
 			}
 		}
 	}
-	return out.exhausted(t)
+	return exhausted()
 }
 
 // attempt makes the attempt a, and reports whether that ends the request: the client
@@ -440,8 +454,8 @@ func (n *node) attempt(t testing.TB, routing modelcall.Routing, format dialect.F
 			failure = modelcall.FailureOf(e.Failure, n.clk.Now())
 		}
 	}
-	if w.cut && failure == nil {
-		failure = &modelcall.Failure{Class: dialect.FailurePreContent}
+	if (w.cut || w.stalls) && failure == nil {
+		failure = &modelcall.Failure{Class: dialect.FailurePreContent, TimedOut: w.stalls}
 	}
 	used, reported := reader.Usage()
 	e := modelcall.End{Settlement: usage.SettlementReported, Usage: used, Stop: reader.Stop, Reason: reader.Reason}

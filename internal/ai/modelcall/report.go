@@ -50,11 +50,15 @@ func (c *Call) Unfit(to *Candidate, err error) bool {
 	if !errors.As(err, &refusal) {
 		return false
 	}
-	if c.unfit++; c.unfit == 1 {
+	if c.unfit = append(c.unfit, to); len(c.unfit) == 1 {
 		c.misfit = fmt.Errorf("candidate %s: %w", to.Name, err)
 	}
 	return true
 }
+
+// Misfit reports whether Unfit has found that the dialect of the candidate cannot
+// express the request.
+func (c *Call) Misfit(to *Candidate) bool { return slices.Contains(c.unfit, to) }
 
 // PolicyRefusal returns the attempt whose refusal for the content policy of its
 // provider the client gets where the call ends without an answer
@@ -90,7 +94,7 @@ func (a *Attempt) class() dialect.FailureClass {
 // that it could go to, and nil for any other end.
 func (c *Call) rejected() *StatusError {
 	if len(c.attempts) == 0 {
-		if c.unfit == 0 || c.unfit < c.eligible {
+		if len(c.unfit) == 0 || len(c.unfit) < c.eligible {
 			return nil
 		}
 		return &StatusError{Status: http.StatusBadRequest, Err: c.misfit}
@@ -105,5 +109,20 @@ func (c *Call) rejected() *StatusError {
 	if a := c.PolicyRefusal(); a != nil {
 		return says("RZ-AI-012", "refuses the request for its content policy", a)
 	}
+	if c.overlong() {
+		return says("RZ-AI-011", "finds the prompt too long", c.attempts[len(c.attempts)-1])
+	}
 	return nil
+}
+
+// overlong reports whether the prompt was too long for every candidate that got an
+// attempt, by the last one at each. The attempts at a candidate follow each other.
+func (c *Call) overlong() bool {
+	for i, a := range c.attempts {
+		last := i+1 == len(c.attempts) || c.attempts[i+1].Candidate != a.Candidate
+		if last && a.class() != dialect.FailureContextWindow {
+			return false
+		}
+	}
+	return true
 }

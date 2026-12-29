@@ -1,0 +1,1 @@
+ruralz.yaml:49:7 error RZ-CFG-005 Policy/moderation spec.config.detectors: there are 9 moderation detectors, more than 8 (each asks a provider for itself, one after the other; use one model that knows all the categories)

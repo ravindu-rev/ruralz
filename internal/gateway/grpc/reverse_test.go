@@ -449,12 +449,16 @@ func TestReverseMetadata(t *testing.T) {
 // its client, or that of the Route. An answer that comes later is too late.
 func TestReverseDeadline(t *testing.T) {
 	var asked atomic.Int64
-	n := newNode(t, calls(t, "  timeout: 10s\n", api(t, func(w http.ResponseWriter, r *http.Request) {
+	address := api(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		asked.Add(1)
 		<-r.Context().Done()
 		answers(http.StatusOK, http.Header{"Content-Type": {mediaJSON}}, "{}")(w, r)
-	})))
+	})
+	b := calls(t, "  timeout: 10s\n", address)
+	// With no retry to keep time for, the one attempt has all of it.
+	b.docs[0] = apiDoc("api", described(storeOf(t, storeProto))+"  retries: {attempts: 0}\n", address)
+	n := newNode(t, b)
 	for _, limit := range []time.Duration{0, 3 * time.Second} {
 		for _, p := range n.pairs() {
 			t.Run(fmt.Sprintf("%v in %s", limit, p), func(t *testing.T) {

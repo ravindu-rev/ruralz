@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"math"
 	"slices"
 	"strings"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/ai/guardrail/detect"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // inspect has all detectors look at the texts of a request or an answer: the
@@ -49,13 +51,13 @@ func (flt *Filter) search(ctx context.Context, p phase.Phase, x filter.Exchange,
 	}()
 	s := finder{flt: flt, memory: &m, phase: p}
 	for t := range texts.All() {
-		if s.done() {
+		if s.done(v) {
 			break
 		}
 		first := v.n == 0
 		err := s.text(ctx, x, t, v)
 		if first && v.n > 0 {
-			field = place(t)
+			field = place(t, s.start)
 		}
 		if err != nil {
 			return field, err
@@ -73,10 +75,11 @@ func (flt *Filter) search(ctx context.Context, p phase.Phase, x filter.Exchange,
 	return field, err
 }
 
-// place returns the path of t in its body. Where t is itself the name that the path
-// ends with, which a detector has found something in, that reads as *.
-func place(t *modelcall.Text) string {
-	field := t.Field()
+// place returns the path of the string that has the byte n of t in its body. Where t is
+// itself the name that the path ends with, which a detector has found something in, that
+// reads as *.
+func place(t *modelcall.Text, n int) string {
+	field := t.Field(n)
 	if from := strings.LastIndexByte(field, '.') + 1; t.Name && field[from:] == string(t.Bytes()) {
 		return field[:from] + "*"
 	}
@@ -89,16 +92,28 @@ type finder struct {
 	flt *Filter
 	*memory
 	phase phase.Phase
-	scan  *detect.Scan
-	// cost is what is reserved for scan, and noted how many of its detectors are
-	// in the verdict.
-	cost  int64
-	noted int
-	view  view
+	// whole looks through each text, and single through each part by itself of a text
+	// that stands in several.
+	whole, single scan
+	view          view
+	// start is where the first match starts in the last text, of those that have added
+	// a detector to the verdict.
+	start int
 }
 
-// done reports whether no text that is still to come can add anything.
-func (s *finder) done() bool { return s.scan != nil && s.scan.Done() }
+// scan is a detect.Scan of texts.
+type scan struct {
+	*detect.Scan
+	// cost is what is reserved for it, and noted how many of its detectors are in the
+	// verdict.
+	cost  int64
+	noted int
+}
+
+// done reports whether no text that is still to come can add anything to v.
+func (s *finder) done(v *verdict) bool {
+	return s.flt.action != v1alpha1.GuardrailActionRedact && v.n == s.flt.local
+}
 
 // text looks through t, and gives it a marker in the place of each match. Where
 // that cannot be done for all of t, it stays as it is and the message goes on, or
@@ -106,15 +121,19 @@ func (s *finder) done() bool { return s.scan != nil && s.scan.Done() }
 // request has been looked at there.
 func (s *finder) text(ctx context.Context, x filter.Exchange, t *modelcall.Text, v *verdict) error {
 	text := t.Bytes()
-	if t.Echo || len(text) == 0 || s.done() {
+	if t.Echo || len(text) == 0 || s.done(v) {
 		return nil
 	}
+	s.start = math.MaxInt
 	var with []byte
 	var err error
-	if t.JSON {
+	switch {
+	case t.JSON:
 		with, err = s.json(ctx, x, text, v)
-	} else {
-		with, err = s.plain(ctx, x, text, v)
+	case t.InParts():
+		err = s.parts(ctx, x, t, text, v)
+	default:
+		with, err = s.plain(ctx, x, t, text, v)
 	}
 	if err != nil {
 		return s.flt.lapse(ctx, s.phase, v, err)
@@ -126,31 +145,114 @@ func (s *finder) text(ctx context.Context, x filter.Exchange, t *modelcall.Text,
 	return nil
 }
 
-// plain looks through text, and returns it with a marker in the place of each match,
-// and nil without one.
-func (s *finder) plain(ctx context.Context, x filter.Exchange, text []byte, v *verdict) (with []byte, err error) {
-	if err := s.look(ctx, x, text, v); err != nil {
+// plain looks through text, which is t, and returns it with a marker in the place of each
+// match, or empty where its provider has signed it, and nil without a match.
+func (s *finder) plain(ctx context.Context, x filter.Exchange, t *modelcall.Text, text []byte, v *verdict) (with []byte, err error) {
+	if err := s.look(ctx, x, &s.whole, text, 0, v); err != nil {
 		return nil, err
 	}
-	if with, _, err = s.masked(x, text, s.scan.Ranges(), false); err != nil {
+	if t.Signed() {
+		if none(s.whole.Ranges()) {
+			return nil, nil
+		}
+		return []byte{}, nil
+	}
+	if with, _, err = s.masked(x, text, s.whole.Ranges(), false); err != nil {
 		v.left = true
 	}
 	return with, err
 }
 
-// look has the detectors look through text.
-func (s *finder) look(ctx context.Context, x filter.Exchange, text []byte, v *verdict) error {
-	cost := s.flt.set.Cost(len(text))
-	if err := s.take(x, cost-s.cost); err != nil {
+// parts looks through text, which is t and stands in several parts of a message, and puts
+// the markers into these. That of a match which goes over several parts is in the one
+// where it starts, and what the match leaves of each part stays there. Of parts that the
+// provider has signed each is emptied that has something of a match.
+//
+// The text beside a part may hide what the part alone shows: \b, ^ and $ find other edges
+// there, and one match takes the start of another. So the detectors look at all of the
+// text and at each part by itself, and what they find in either counts.
+func (s *finder) parts(ctx context.Context, x filter.Exchange, t *modelcall.Text, text []byte, v *verdict) error {
+	if err := s.look(ctx, x, &s.whole, text, 0, v); err != nil {
 		return err
 	}
-	if s.cost = max(s.cost, cost); s.scan == nil {
-		s.scan = s.flt.set.Scan()
+	for p := range t.Parts() {
+		if p.From == p.To {
+			continue
+		}
+		if err := s.look(ctx, x, &s.single, text[p.From:p.To], p.From, v); err != nil {
+			return err
+		}
+		s.whole.Add(p.From, s.single.Ranges())
 	}
-	err := s.scan.Text(ctx, text)
-	if n := s.scan.Found(); n > s.noted {
-		s.noted = n
-		s.flt.findings(v, s.scan.Findings())
+	if none(s.whole.Ranges()) {
+		return nil
+	}
+	if t.Signed() {
+		v.marked = true
+		for p := range t.Parts() {
+			if ranges, _ := s.whole.Within(p.From, p.To); !none(ranges) {
+				t.SetPart(p, nil)
+			}
+		}
+		return nil
+	}
+	size := 0
+	for p := range t.Parts() {
+		ranges, more := s.within(text, p)
+		n, _, _ := maskedLen(text[p.From:p.To], ranges, more)
+		size += n
+	}
+	if err := s.lend(x, allocated(size)); err != nil {
+		v.left = true
+		return err
+	}
+	out := make([]byte, 0, size)
+	for p := range t.Parts() {
+		from := len(out)
+		ranges, more := s.within(text, p)
+		if out = appendMasked(out, text[p.From:p.To], ranges, more); len(out) > from {
+			t.SetPart(p, out[from:len(out):len(out)])
+			v.marked = true
+		}
+	}
+	return nil
+}
+
+// none reports whether there is no range.
+func none(ranges iter.Seq[detect.Range]) bool {
+	for range ranges {
+		return false
+	}
+	return true
+}
+
+// within returns the ranges in the part p of text. more says that the first one has its
+// marker in a part before. A provider refuses a part without a text, so one of which that
+// would leave nothing but white space gets a marker of its own.
+func (s *finder) within(text []byte, p modelcall.Part) (ranges iter.Seq[detect.Range], more bool) {
+	if ranges, more = s.whole.Within(p.From, p.To); more {
+		for r := range ranges {
+			return ranges, len(bytes.TrimSpace(text[p.From+r.To:p.To])) > 0
+		}
+	}
+	return ranges, more
+}
+
+// look has the detectors of c look through text, which starts at the byte at of the last
+// text.
+func (s *finder) look(ctx context.Context, x filter.Exchange, c *scan, text []byte, at int, v *verdict) error {
+	cost := s.flt.set.Cost(len(text))
+	if err := s.take(x, cost-c.cost); err != nil {
+		return err
+	}
+	if c.cost = max(c.cost, cost); c.Scan == nil {
+		c.Scan = s.flt.set.Scan()
+	}
+	err := c.Text(ctx, text)
+	if n := c.Found(); n > c.noted {
+		c.noted = n
+		s.flt.findings(v, c.Findings())
+		s.start = min(s.start, at+c.Start())
 	}
 	return err
 }
@@ -167,14 +269,14 @@ func (s *finder) json(ctx context.Context, x filter.Exchange, text []byte, v *ve
 		if err != nil {
 			return nil, err
 		}
-		if err := s.look(ctx, x, reads, v); err != nil {
+		if err := s.look(ctx, x, &s.whole, reads, 0, v); err != nil {
 			return nil, err
 		}
-		if err := p.add(x, &args, as, s.scan.Ranges()); err != nil {
+		if err := p.add(x, &args, as, s.whole.Ranges()); err != nil {
 			v.left = true
 			return nil, err
 		}
-		if !two || s.done() {
+		if !two || s.done(v) {
 			break
 		}
 	}
@@ -198,7 +300,7 @@ type view struct{ buffer []byte }
 // next read.
 func (w *view) read(m *memory, x filter.Exchange, args *dialect.Arguments, text []byte, as dialect.Reading, last bool) (reads []byte, n int, two bool, err error) {
 	if len(text) > cap(w.buffer) && bytes.IndexByte(text, '\\') >= 0 {
-		size := room(cap(w.buffer), len(text))
+		size := room(cap(w.buffer), len(text), spareRoom)
 		if err := m.take(x, allocated(size)-allocated(cap(w.buffer))); err != nil {
 			return nil, 0, false, err
 		}
@@ -210,10 +312,14 @@ func (w *view) read(m *memory, x filter.Exchange, args *dialect.Arguments, text 
 	return reads, n, two, nil
 }
 
-// room returns the size of a buffer for n bytes that grows from the size had: with
-// room to spare up to 64 KiB, so that it grows a few times at most.
-func room(had, n int) int {
-	const least, spare = 256, 64 << 10
+// spareRoom is up to where a buffer has room to spare.
+const spareRoom = 64 << 10
+
+// room returns the size of a buffer for n bytes that grows from the size had: with room
+// to spare as long as that makes it no larger than spare, so that it grows a few times at
+// most.
+func room(had, n, spare int) int {
+	const least = 256
 	return max(n, min(2*max(had, n), spare), least)
 }
 
@@ -222,27 +328,46 @@ func room(had, n int) int {
 // has ended with, and gets none of its own. ends says that this text ends with a
 // range.
 func (m *memory) masked(x filter.Exchange, text []byte, ranges iter.Seq[detect.Range], more bool) (with []byte, ends bool, err error) {
-	size, some := len(text), false
-	for r := range ranges {
-		if size -= r.To - r.From; !more || r.From > 0 {
-			size += len(detect.Marker)
-		}
-		some, ends = true, r.To == len(text)
-	}
+	size, some, ends := maskedLen(text, ranges, more)
 	if !some {
 		return nil, false, nil
 	}
 	if err := m.lend(x, allocated(size)); err != nil {
 		return nil, false, err
 	}
-	out, at := make([]byte, 0, size), 0
+	return appendMasked(make([]byte, 0, size), text, ranges, more), ends, nil
+}
+
+// maskedLen returns the length of what appendMasked appends. some says that there is a
+// range, and ends that the text ends with one.
+func maskedLen(text []byte, ranges iter.Seq[detect.Range], more bool) (n int, some, ends bool) {
+	n = len(text)
+	for r := range ranges {
+		if n -= r.To - r.From; !more || r.From > 0 {
+			n += len(detect.Marker)
+		}
+		some, ends = true, r.To == len(text)
+	}
+	if !some {
+		n = 0
+	}
+	return n, some, ends
+}
+
+// appendMasked appends text to out with a marker in the place of each range, but for one
+// at the start with more. It appends nothing without a range.
+func appendMasked(out, text []byte, ranges iter.Seq[detect.Range], more bool) []byte {
+	at, some := 0, false
 	for r := range ranges {
 		if out = append(out, text[at:r.From]...); !more || r.From > 0 {
 			out = append(out, detect.Marker...)
 		}
-		at = r.To
+		at, some = r.To, true
 	}
-	return append(out, text[at:]...), ends, nil
+	if !some {
+		return out
+	}
+	return append(out, text[at:]...)
 }
 
 // replacementSize is what a dialect.Replacement takes, in bytes.

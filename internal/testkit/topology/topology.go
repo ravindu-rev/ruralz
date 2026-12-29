@@ -158,11 +158,12 @@ type Topology struct {
 	torn       bool
 	// watchers detach exited processes from the clock.
 	watchers sync.WaitGroup
-	// schemas indexes the served apiVersions for the test render's
-	// secret positions, loaded once.
-	schemasOnce sync.Once
-	schemas     *schemaidx.Set
-	schemasErr  error
+	// rendering guards what the test render of a Bundle needs, until the
+	// teardown lets go of it (forRender): the indexes of the embedded
+	// schemas, loaded once, and Config.Digest.
+	rendering sync.Mutex
+	schemas   *schemaidx.Set
+	digest    func(rendered []byte) (string, error)
 
 	teardownOnce sync.Once
 }
@@ -213,6 +214,8 @@ func newTopology(t testing.TB, c Config) (*Topology, error) {
 		_ = os.RemoveAll(root)
 		return nil, err
 	}
+	digest := c.Digest
+	c.Digest = nil // Topology.digest holds it.
 	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
 	topo := &Topology{
 		t:        t,
@@ -227,6 +230,7 @@ func newTopology(t testing.TB, c Config) (*Topology, error) {
 		captures: &captureStore{dir: filepath.Join(root, "captures")},
 		ports:    map[int]bool{},
 		stores:   map[string]*StateStore{},
+		digest:   digest,
 	}
 	if err := os.Mkdir(topo.captures.dir, 0o700); err != nil {
 		cancel()

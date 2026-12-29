@@ -66,6 +66,47 @@ func TestAccessLogWhen(t *testing.T) {
 	}
 }
 
+// TestAccessLogWhenOfAnEndedRequest checks that accessLog.when judges the answer that
+// the client got, not the one it stands for: the 503 of a Drain whose deadline passed
+// after the Upstream had answered.
+func TestAccessLogWhenOfAnEndedRequest(t *testing.T) {
+	const gone = `response.status == 503 && !("x-from" in response.headers)`
+	from := http.Header{"X-From": {"orders"}}
+	coded := eventHeader("Content-Encoding", "gzip", "X-From", "orders")
+	for _, tt := range []struct {
+		name   string
+		header http.Header
+		ps     []*snapshot.Policy
+		when   string
+	}{
+		{"in the place of a response", from, nil, gone + ` && upstream.name == "orders"`},
+		{"in the place of the Node's own answer", coded, []*snapshot.Policy{pass()}, gone},
+	} {
+		for _, when := range []string{tt.when, `response.status != 503`} {
+			t.Run(tt.name+", "+when, func(t *testing.T) {
+				k := newKit(t)
+				rt := route("r", handlertest.ForwardFunc(func(ctx context.Context, _ *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+					k.ended(ctx)
+					return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: tt.header, Body: newTracked("data: a\n\n"), Upstream: "orders"}, nil
+				}), tt.ps...)
+				rt.Body = snapshot.BodyNeeds{ResponseGate: tt.ps != nil}
+				k.publish(handlertest.Spec{AccessLogWhen: celtest.Program(t, expr.Site{Place: expr.PlaceAccessLogWhen}, when), Routes: []handlertest.Route{rt}})
+				wantProblem(t, k.get("/"), http.StatusServiceUnavailable, codeDrain)
+				want := 0
+				if when == tt.when {
+					want = 1
+				}
+				if n := len(k.alog.Records()); n != want {
+					t.Errorf("records = %d, want %d", n, want)
+				}
+				if n := k.node.CELErrors.Value(); n != 0 {
+					t.Errorf("access log CEL errors = %d, want 0", n)
+				}
+			})
+		}
+	}
+}
+
 // TestAccessLogOfModelCalls checks that a request with an attempt at an
 // AIProvider is logged with its usage records whatever accessLog.when selects,
 // without evaluating it, and whether or not it is sampled, and that one whose

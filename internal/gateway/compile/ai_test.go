@@ -52,12 +52,12 @@ func TestAIShape(t *testing.T) {
 	h.env.set("RURALZ_SECRET_ANTHROPIC", "k2")
 	res := h.validate(
 		gateway(attach("moderate")),
-		aiProviderDoc("openai", "openai", usd+price("gpt-4.1-mini", ", outputPerMillionTokens: \"4\"")+price("text-embedding-3-small", "")),
+		aiProviderDoc("openai", "openai", usd+price("gpt-4.1-mini", ", outputPerMillionTokens: \"4\"")+price("text-embedding-3-small", ", outputPerMillionTokens: \"0\"")),
 		aiProviderDoc("anthropic", "anthropic", ""),
 		doc("AIModel", "support-chat", "  strategy: fallback\n  candidates:\n"+
 			"    - {name: primary, provider: openai, model: gpt-4.1-mini}\n"+
 			"    - {name: backup, provider: anthropic, model: claude-sonnet-4-5}\n"+
-			"    - {name: cheap, provider: openai, model: gpt-4.1-nano}\n"),
+			"    - {name: cheap, provider: openai, model: gpt-4.1-nano}\n  limits: {maxOutputTokens: 1024}\n"),
 		doc("AIModel", "summary", "  strategy: fallback\n  candidates:\n    - {name: only, provider: openai, model: gpt-4.1-mini}\n"),
 		doc("AIModel", "unreached", "  strategy: fallback\n  candidates:\n    - {name: only, provider: openai, model: gpt-4.1-mini}\n"),
 		aiUpstreamDoc("llm", "support-chat", "summary"),

@@ -6,12 +6,12 @@ package guardrail
 import (
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall/modelcalltest"
-	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -19,9 +19,35 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
+// deed is a decision of the usage record, without the names of its detectors.
+type deed struct {
+	policy string
+	phase  phase.Phase
+	action v1alpha1.GuardrailAction
+}
+
 // decided returns the one decision of the Policy named guard.
-func decided(ph phase.Phase, action v1alpha1.GuardrailAction) []usage.Guardrail {
-	return []usage.Guardrail{{Policy: "guard", Phase: ph, Action: usage.GuardrailAction(action)}}
+func decided(ph phase.Phase, action v1alpha1.GuardrailAction) []deed {
+	return []deed{{"guard", ph, action}}
+}
+
+// decisions returns those of the usage record of x.
+func decisions(x *modelcalltest.Exchange) []deed {
+	var out []deed
+	for _, g := range x.Call.Guardrails() {
+		out = append(out, deed{g.Policy, g.Phase, v1alpha1.GuardrailAction(g.Action)})
+	}
+	return out
+}
+
+// detectorsOf returns the names of the detectors in the usage record of x: for each
+// decision its action, and behind it the names in their order there.
+func detectorsOf(x *modelcalltest.Exchange) []string {
+	var out []string
+	for _, g := range x.Call.Guardrails() {
+		out = append(out, strings.Join(append([]string{string(g.Action)}, g.Detectors...), " "))
+	}
+	return out
 }
 
 // TestRequest: every action on every text that the document names for each API. A
@@ -36,7 +62,7 @@ func TestRequest(t *testing.T) {
 				for _, c := range []struct {
 					action v1alpha1.GuardrailAction
 					want   string
-				}{{block, before}, {redact, texts("a " + mark + " b")}, {flag, before}} {
+				}{{block, before}, {redact, texts(left(s.ask, n, "a "+mark+" b"))}, {flag, before}} {
 					p := newPolicy(t, "guard", closed, detectors(c.action))
 					x := modelcalltest.New(t, s.request(before))
 					resp := ask(t.Context(), x, p)
@@ -51,7 +77,7 @@ func TestRequest(t *testing.T) {
 					if got := x.Body(t); got != c.want {
 						t.Errorf("%s: the body is\n%s\nwant\n%s", c.action, got, c.want)
 					}
-					if got, want := x.Call.Guardrails(), decided(phase.OnRequestBody, c.action); !slices.Equal(got, want) {
+					if got, want := decisions(x), decided(phase.OnRequestBody, c.action); !slices.Equal(got, want) {
 						t.Errorf("%s: the decisions are %v, want %v", c.action, got, want)
 					}
 				}
@@ -111,11 +137,11 @@ func TestRequestOrder(t *testing.T) {
 			if resp.Code != c.code || resp.Detail != c.detail && c.detail != "" {
 				t.Errorf("the response is %+v, want %s %q", resp, c.code, c.detail)
 			}
-			var want []usage.Guardrail
+			var want []deed
 			if c.decision != "" {
 				want = decided(phase.OnRequestBody, c.decision)
 			}
-			if got := x.Call.Guardrails(); !slices.Equal(got, want) {
+			if got := decisions(x); !slices.Equal(got, want) {
 				t.Errorf("the decisions are %v, want %v", got, want)
 			}
 			names := func(key string) string {
@@ -193,8 +219,294 @@ func TestRequestRedaction(t *testing.T) {
 	if resp == nil || resp.Status != http.StatusBadRequest || resp.Code != "RZ-AI-002" || strings.Contains(strings.ToLower(resp.Detail), secret) {
 		t.Errorf("two members that get one name: the response is %+v, want 400 RZ-AI-002 without the text", resp)
 	}
-	if got := x.Call.Guardrails(); !slices.Equal(got, decided(phase.OnRequestBody, block)) {
+	if got := decisions(x); !slices.Equal(got, decided(phase.OnRequestBody, block)) {
 		t.Errorf("two members that get one name: the decisions are %v, want one block", got)
+	}
+}
+
+// sideBySide is a request of an API with three text parts side by side in one message, an
+// @ in each, and the paths of these texts.
+type sideBySide struct {
+	name   string
+	s      surface
+	ask    string
+	fields [3]string
+}
+
+// rows returns requests of every API whose messages have parts.
+func rows() []sideBySide {
+	three := func(part string) string { return part + "," + part + "," + part }
+	fields := func(list string) (out [3]string) {
+		for i := range out {
+			out[i] = list + "[" + strconv.Itoa(i) + "].text"
+		}
+		return out
+	}
+	const text, input = `{"type":"text","text":"@"}`, `{"type":"input_text","text":"@"}`
+	said := chat(`{"role":"user","content":[` + three(text) + `]}`)
+	return []sideBySide{
+		{"the façade", named("the façade"), said, fields("messages[0].content")},
+		{"Chat Completions", chatSurface(), said, fields("messages[0].content")},
+		{
+			"Chat Completions, the result of a tool", chatSurface(),
+			chat(`{"role":"tool","tool_call_id":"t1","content":[` + three(text) + `]}`), fields("messages[0].content"),
+		},
+		{
+			"Mistral, with what a text cites", named("Mistral"),
+			chat(`{"role":"assistant","content":[` + text + `,{"type":"reference","reference_ids":[1]},` + text + `,` + text + `]}`),
+			[3]string{"messages[0].content[0].text", "messages[0].content[2].text", "messages[0].content[3].text"},
+		},
+		{
+			"Responses", named("Responses"), `{"model":"chat","input":[{"role":"user","content":[` + three(input) + `]}]}`,
+			fields("input[0].content"),
+		},
+		{
+			"Messages", named("Messages"), `{"model":"chat","max_tokens":5,"messages":[{"role":"user","content":[` + three(text) + `]}]}`,
+			fields("messages[0].content"),
+		},
+		{
+			"Messages, the system prompt", named("Messages"),
+			`{"model":"chat","max_tokens":5,"system":[` + three(text) + `],"messages":[{"role":"user","content":"hi"}]}`,
+			fields("system"),
+		},
+		{
+			"generateContent", geminiSurface(), `{"contents":[{"role":"user","parts":[` + three(`{"text":"@"}`) + `]}]}`,
+			fields("contents[0].parts"),
+		},
+		{
+			"Converse, with what a guardrail of the provider reads", named("Converse"),
+			`{"messages":[{"role":"user","content":[{"text":"@"},{"guardContent":{"text":{"text":"@"}}},{"text":"@"}]}]}`,
+			[3]string{"messages[0].content[0].text", "messages[0].content[1].guardContent.text.text", "messages[0].content[2].text"},
+		},
+	}
+}
+
+// TestRequestTextInParts: text parts side by side in one message are one text, so nobody
+// can split a phrase over them. A refusal names the part where the match starts, and a
+// redaction writes one marker there and leaves the rest of each part where it was. A part
+// that would be left without a text gets a marker too, since providers refuse such a part.
+func TestRequestTextInParts(t *testing.T) {
+	for _, r := range rows() {
+		for _, c := range []struct {
+			name string
+			// in are the texts of the parts, and out what a redaction leaves there.
+			in, out [3]string
+			// at is the part in which the first match starts.
+			at int
+		}{
+			{"over two parts", [3]string{"a night", "jar b", " c"}, [3]string{"a " + mark, " b", " c"}, 0},
+			{"over three parts", [3]string{"a nig", "htj", "ar b"}, [3]string{"a " + mark, mark, " b"}, 0},
+			{"behind the first part", [3]string{"fine, ", "a nightj", "ar"}, [3]string{"fine, ", "a " + mark, mark}, 1},
+			{"several matches", [3]string{"Nightjar, night", "jar and ", "nightjar b"}, [3]string{mark + ", " + mark, " and ", mark + " b"}, 0},
+			{"matches that touch", [3]string{secret, secret, secret}, [3]string{mark, mark, mark}, 0},
+			{"with white space behind it", [3]string{"a night", "jar \n", "b"}, [3]string{"a " + mark, mark + " \n", "b"}, 0},
+			{"with an empty part in it", [3]string{"a night", "", "jar b"}, [3]string{"a " + mark, "", " b"}, 0},
+			{"a pattern", [3]string{"a 4111 1111 ", "1111", " 1111."}, [3]string{"a " + mark, mark, "."}, 0},
+			{"in one part", [3]string{"fine, ", "a \"nightjar\"", " b"}, [3]string{"fine, ", `a "` + mark + `"`, " b"}, 1},
+		} {
+			t.Run(r.name+"/"+c.name, func(t *testing.T) {
+				before := fill(r.ask, c.in[:]...)
+				for _, a := range []struct {
+					action v1alpha1.GuardrailAction
+					want   string
+				}{{block, before}, {redact, fill(r.ask, c.out[:]...)}, {flag, before}} {
+					cfg := detectors(a.action)
+					cfg.Allow = []v1alpha1.GuardrailInput{reference}
+					x := modelcalltest.New(t, r.s.request(before))
+					resp := ask(t.Context(), x, newPolicy(t, "guard", closed, cfg))
+					if want := r.fields[c.at] + " holds text that a guardrail refuses"; a.action == block {
+						if resp == nil || resp.Status != http.StatusBadRequest || resp.Code != CodeBlocked || resp.Detail != want {
+							t.Errorf("block: the response is %+v, want 400 RZ-AI-010 with the detail %q", resp, want)
+						}
+					} else if resp != nil {
+						t.Errorf("%s: the response is %+v, want the request to go on", a.action, resp)
+					}
+					if got := x.Body(t); got != a.want {
+						t.Errorf("%s: the body is\n%s\nwant\n%s", a.action, got, a.want)
+					}
+					if got, want := decisions(x), decided(phase.OnRequestBody, a.action); !slices.Equal(got, want) {
+						t.Errorf("%s: the decisions are %v, want one: %v", a.action, got, want)
+					}
+					if a.action != redact {
+						continue
+					}
+					cfg.Action = ptr(block)
+					if resp := ask(t.Context(), x, newPolicy(t, "next", closed, cfg)); resp != nil {
+						t.Errorf("the next Policy finds something in %s", x.Body(t))
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestRequestPartsByThemselves: the text beside a part may hide what the part alone shows,
+// such as a word between two edges, and a part what only all of them do. So the detectors
+// look at both, and what they find in either counts: a refusal names the part where the
+// first match starts, one marker stands for matches that overlap or touch, and a detector is
+// named whichever look has found something for it.
+func TestRequestPartsByThemselves(t *testing.T) {
+	word := v1alpha1.GuardrailDetector{Name: "word", Pattern: `\bnightjar\b`}
+	all := v1alpha1.GuardrailDetector{Name: "all", Pattern: `^nightjar$`}
+	phrase := v1alpha1.GuardrailDetector{Name: "phrase", DenyList: []string{secret}}
+	four := v1alpha1.GuardrailDetector{Name: "four", Pattern: `[0-9]{4}`}
+	over := v1alpha1.GuardrailDetector{Name: "over", Pattern: `cnight`}
+	for _, r := range rows() {
+		for _, c := range []struct {
+			name      string
+			detectors []v1alpha1.GuardrailDetector
+			// in are the texts of the parts, and out what a redaction leaves there.
+			in, out [3]string
+			// at is the part in which the first match starts, and names the detectors that
+			// find something.
+			at    int
+			names string
+		}{
+			{"a word", []v1alpha1.GuardrailDetector{word}, [3]string{"abc", secret, "def"}, [3]string{"abc", mark, "def"}, 1, "word"},
+			{"a whole part", []v1alpha1.GuardrailDetector{all}, [3]string{"abc", secret, "def"}, [3]string{"abc", mark, "def"}, 1, "all"},
+			{"a phrase", []v1alpha1.GuardrailDetector{phrase}, [3]string{"abc", secret, "def"}, [3]string{"abc", mark, "def"}, 1, "phrase"},
+			{"a word at the end", []v1alpha1.GuardrailDetector{word}, [3]string{"abc", "def", secret + " "}, [3]string{"abc", "def", mark + " "}, 2, "word"},
+			{"a word in all parts alone", []v1alpha1.GuardrailDetector{word}, [3]string{"a night", "ja", "r b"}, [3]string{"a " + mark, mark, " b"}, 0, "word"},
+			{
+				"a word in all parts, and one in a part behind it",
+				[]v1alpha1.GuardrailDetector{word},
+				[3]string{"a night", "jar b", secret},
+				[3]string{"a " + mark, " b", mark},
+				0, "word",
+			},
+			{
+				"a word in all parts, and one in a part before it",
+				[]v1alpha1.GuardrailDetector{word},
+				[3]string{secret, "a night", "jar"},
+				[3]string{mark, "a " + mark, mark},
+				0, "word",
+			},
+			{"matches that overlap", []v1alpha1.GuardrailDetector{four}, [3]string{"a 12", "3456 b", "."}, [3]string{"a " + mark, " b", "."}, 0, "four"},
+			{"matches that touch", []v1alpha1.GuardrailDetector{word, over}, [3]string{"a", "cnight", secret}, [3]string{"a", mark, mark}, 1, "word,over"},
+			{"a detector for each look", []v1alpha1.GuardrailDetector{all, over}, [3]string{"abc", secret, "def"}, [3]string{"ab" + mark, mark, "def"}, 0, "all,over"},
+			{"no match in either", []v1alpha1.GuardrailDetector{word, all}, [3]string{"abc", "a nightjars", "def"}, [3]string{"abc", "a nightjars", "def"}, -1, ""},
+		} {
+			t.Run(r.name+"/"+c.name, func(t *testing.T) {
+				before := fill(r.ask, c.in[:]...)
+				for _, a := range []struct {
+					action v1alpha1.GuardrailAction
+					want   string
+				}{{block, before}, {redact, fill(r.ask, c.out[:]...)}, {flag, before}} {
+					cfg := &v1alpha1.AIGuardrailConfig{Action: &a.action, Detectors: c.detectors, Allow: []v1alpha1.GuardrailInput{reference}}
+					x := modelcalltest.New(t, r.s.request(before))
+					resp := ask(t.Context(), x, newPolicy(t, "guard", closed, cfg))
+					if a.action == block && c.at >= 0 {
+						if want := r.fields[c.at] + " holds text that a guardrail refuses"; resp == nil || resp.Code != CodeBlocked || resp.Detail != want {
+							t.Errorf("block: the response is %+v, want RZ-AI-010 with the detail %q", resp, want)
+						}
+					} else if resp != nil {
+						t.Errorf("%s: the response is %+v, want the request to go on", a.action, resp)
+					}
+					if got := x.Body(t); got != a.want {
+						t.Errorf("%s: the body is\n%s\nwant\n%s", a.action, got, a.want)
+					}
+					names := ""
+					if v, ok := x.Annotations[catalog.AttrGuardrailDetectors]; ok {
+						names = v.String()
+					}
+					if names != c.names {
+						t.Errorf("%s: the span names the detectors %q, want %q", a.action, names, c.names)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestRequestAnotherKindBetween: a phrase is one with an empty text of another kind between
+// its two halves, since the model reads nothing there. A text of another kind that says
+// something keeps them apart.
+func TestRequestAnotherKindBetween(t *testing.T) {
+	const text, refusal = `{"type":"text","text":"@"}`, `{"type":"refusal","refusal":"@"}`
+	said := func(between string) string {
+		return chat(`{"role":"assistant","content":[` + text + `,` + between + `,` + text + `]}`)
+	}
+	item := func(between string) string {
+		return `{"model":"chat","input":[{"role":"assistant","content":[{"type":"output_text","text":"@"},` + between + `,{"type":"output_text","text":"@"}]}]}`
+	}
+	for _, c := range []struct {
+		name string
+		s    surface
+		// ask has the two halves of a phrase around a part of another kind.
+		ask, field string
+	}{
+		{"the façade", named("the façade"), said(refusal), "messages[0].content[0].text"},
+		{"Chat Completions", chatSurface(), said(refusal), "messages[0].content[0].text"},
+		{"Mistral", named("Mistral"), said(`{"type":"thinking","thinking":[` + text + `]}`), "messages[0].content[0].text"},
+		{"Responses, a refusal", named("Responses"), item(refusal), "input[0].content[0].text"},
+		{"Responses, a thought", named("Responses"), item(`{"type":"reasoning_text","text":"@"}`), "input[0].content[0].text"},
+		{
+			"Messages", named("Messages"),
+			`{"model":"chat","max_tokens":5,"messages":[{"role":"assistant","content":[` + text + `,{"type":"thinking","thinking":"@","signature":"c2ln"},` + text + `]}]}`,
+			"messages[0].content[0].text",
+		},
+		{
+			"generateContent", geminiSurface(), `{"contents":[{"role":"model","parts":[{"text":"@"},{"text":"@","thought":true},{"text":"@"}]}]}`,
+			"contents[0].parts[0].text",
+		},
+		{
+			"Converse", named("Converse"),
+			`{"messages":[{"role":"assistant","content":[{"text":"@"},{"reasoningContent":{"reasoningText":{"text":"@","signature":"c2ln"}}},{"text":"@"}]}]}`,
+			"messages[0].content[0].text",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			empty, says := fill(c.ask, "a night", "", "jar b"), fill(c.ask, "a night", "so", "jar b")
+			x := modelcalltest.New(t, c.s.request(empty))
+			resp := ask(t.Context(), x, newPolicy(t, "guard", closed, detectors(block)))
+			if want := c.field + " holds text that a guardrail refuses"; resp == nil || resp.Code != CodeBlocked || resp.Detail != want {
+				t.Errorf("an empty part between: the response is %+v, want RZ-AI-010 with the detail %q", resp, want)
+			}
+			x = modelcalltest.New(t, c.s.request(empty))
+			if resp = ask(t.Context(), x, newPolicy(t, "guard", closed, detectors(redact))); resp != nil {
+				t.Errorf("an empty part between: the response is %+v, want the request to go on", resp)
+			}
+			if got, want := x.Body(t), fill(c.ask, "a "+mark, "", " b"); got != want {
+				t.Errorf("an empty part between: the body is\n%s\nwant\n%s", got, want)
+			}
+			x = modelcalltest.New(t, c.s.request(says))
+			if resp = ask(t.Context(), x, newPolicy(t, "guard", closed, detectors(block))); resp != nil {
+				t.Errorf("a part that says something between: the response is %+v, want the request to go on", resp)
+			}
+		})
+	}
+}
+
+// TestRequestTextsApart: a phrase is none where something that the model reads stands
+// between its two halves, or the end of the message.
+func TestRequestTextsApart(t *testing.T) {
+	const (
+		one, two = `{"type":"text","text":"a night"}`, `{"type":"text","text":"jar b"}`
+		image    = `{"type":"image_url","image_url":{"url":"data:image/png;base64,QQ=="}}`
+		use      = `{"type":"tool_use","id":"t1","name":"f","input":{}}`
+	)
+	messages := func(messages string) string { return `{"model":"chat","max_tokens":5,"messages":[` + messages + `]}` }
+	for _, c := range []struct {
+		name string
+		s    surface
+		body string
+	}{
+		{"an image", chatSurface(), chat(`{"role":"user","content":[` + one + `,` + image + `,` + two + `]}`)},
+		{"a tool call", named("Messages"), messages(`{"role":"assistant","content":[` + one + `,` + use + `,` + two + `]}`)},
+		{"another role", chatSurface(), chat(`{"role":"user","content":[` + one + `]},{"role":"assistant","content":[` + two + `]}`)},
+		{"another message of the same role", chatSurface(), chat(`{"role":"user","content":[` + one + `]},{"role":"user","content":[` + two + `]}`)},
+		{"another result of a tool", named("Messages"), messages(
+			`{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[` + one + `]},{"type":"tool_result","tool_use_id":"t2","content":[` + two + `]}]}`)},
+		{"another input", surface{dialect: v1alpha1.AIDialectOpenAI, path: "/v1/embeddings"}, `{"model":"chat","input":["a night","jar b"]}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := detectors(block)
+			cfg.Allow = []v1alpha1.GuardrailInput{media}
+			x := modelcalltest.New(t, c.s.request(c.body))
+			if resp := ask(t.Context(), x, newPolicy(t, "guard", closed, cfg)); resp != nil || len(decisions(x)) != 0 {
+				t.Errorf("the response is %+v with the decisions %v, want the request to go on", resp, decisions(x))
+			}
+		})
 	}
 }
 
@@ -303,12 +615,14 @@ func TestRequestWithoutACall(t *testing.T) {
 		ProtocolV: modelcalltest.Aggregate(map[string]modelcall.Share{"a": {}}, "a"), Msg: &filtertest.Message{},
 	}}
 	for _, ph := range phases() {
-		p := newPolicy(t, "guard", closed, detectors(block))
 		if ph == phase.OnResponse {
 			x.Msg = &filtertest.Message{Code: http.StatusOK}
 		}
-		if r := p.Handle(t.Context(), ph, x); r.Outcome != filter.CannotDecide || r.Code != CodeUndecided {
-			t.Errorf("%s: %+v, want RZ-AI-014", ph, r)
+		for _, cfg := range []*v1alpha1.AIGuardrailConfig{detectors(block), moderated(block, "asked")} {
+			p := newPolicy(t, "guard", closed, cfg)
+			if r := p.Handle(t.Context(), ph, x); r.Outcome != filter.CannotDecide || r.Code != CodeUndecided {
+				t.Errorf("%s: %+v, want RZ-AI-014", ph, r)
+			}
 		}
 	}
 }

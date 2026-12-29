@@ -56,7 +56,7 @@ func TestFallbackIsRecorded(t *testing.T) {
 	}
 	side := rec.AI[0].Attempts[1]
 	want := usage.Record{AIModel: "support", Attempts: []usage.Attempt{
-		{Candidate: "acme", Provider: "acme", Model: "acme-model", Settlement: usage.SettlementFailed},
+		{Candidate: "acme", Provider: "acme", Model: "acme-model", Settlement: usage.SettlementFailed, ErrorClass: "rate_limit"},
 		{Candidate: "side", Provider: "side", Model: "side-model", Settlement: usage.SettlementReported, Usage: side.Usage, Currency: "USD", PricingVersion: "7", Cost: side.Cost},
 	}}
 	if !reflect.DeepEqual(rec.AI[0], want) || side.Usage == (ai.Usage{}) || side.Cost.IsZero() {
@@ -116,6 +116,34 @@ func TestCoolingCandidateOnNode(t *testing.T) {
 	asks("acme side")
 	n.serve(aiModel("support", "", "side"), aiUpstream(v1alpha1.AISurfaceOpenAI, "", "support"), aiRoute(""))
 	asks("side")
+}
+
+// TestLimitedCandidatesOnNode covers a request for which each candidate is at a limit: its
+// client learns when the first of them is back, and so does the next one, which no
+// candidate gets.
+func TestLimitedCandidatesOnNode(t *testing.T) {
+	n := newModelNode(t, "")
+	for name, after := range map[string]string{"acme": "60", "side": "20"} {
+		limit := mockai.Answer{Failure: mockai.RateLimited, Header: http.Header{"Retry-After": {after}}}
+		if err := n.provider(name, v1alpha1.AIDialectOpenAI, "").SetAnswer(mockai.Generate, limit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n.serve(aiModel("support", "", "acme", "side"), aiUpstream(v1alpha1.AISurfaceOpenAI, "", "support"), aiRoute(""))
+	for _, then := range []struct {
+		after      time.Duration
+		code, back string
+	}{
+		{0, "RZ-AI-005", "20"},
+		{5 * time.Second, "RZ-AI-004", "15"},
+	} {
+		n.clk.Advance(then.after)
+		res := n.do(n.chatRequest(asking("support", "")))
+		wantProblem(t, res, http.StatusServiceUnavailable, then.code)
+		if got := res.Header().Get("Retry-After"); got != then.back {
+			t.Errorf("%s later Retry-After = %q, want %q", then.after, got, then.back)
+		}
+	}
 }
 
 // TestConditionOfACandidate covers a candidate whose when fails for a request, as one that

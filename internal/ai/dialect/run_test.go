@@ -67,6 +67,22 @@ func streamings() []streaming {
 			"event: content_block_delta\n" + `data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"x\"y"}}` + "\n\n",
 		},
 		{
+			// The signature is the end of the thinking of its own block alone.
+			"Messages, thinking", streamOf(anthropic, APIMessages),
+			[]string{
+				`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"a"}}`,
+				`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"a"}}`,
+				`{"type":"content_block_delta","index":2,"delta":{"type":"thinking_delta","thinking":"a"}}`,
+				`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"c2ln"}}`,
+				`{"type":"content_block_stop","index":0}`,
+				`{"type":"content_block_stop","index":1}`,
+				`{"type":"content_block_stop","index":2}`,
+			},
+			[]string{"4 reasoning 0/0 thinking", "6 text 0/1 text", "7 reasoning 0/2 thinking"},
+			"event: content_block_delta\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"x\"y"}}` + "\n\n",
+		},
+		{
 			"Gemini", streamOf(gemini, APIGemini),
 			[]string{
 				`{"candidates":[{"content":{"parts":[{"text":"a","thought":true}],"role":"model"}}],"modelVersion":"g","responseId":"r"}`,

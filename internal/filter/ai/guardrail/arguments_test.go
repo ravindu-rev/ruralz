@@ -131,7 +131,7 @@ func TestArgumentsInEscapes(t *testing.T) {
 						if read := strings.Join(f.runs, ""); f.code != CodeBlocked || !strings.HasPrefix(before, read) {
 							t.Errorf("block: the client reads %.80q and the code %q, want at most what is in front of the match", read, f.code)
 						}
-						if got := x.Call.Guardrails(); !slices.Equal(got, decided(phase.OnChunk, block)) {
+						if got := decisions(x); !slices.Equal(got, decided(phase.OnChunk, block)) {
 							t.Errorf("block: the decisions are %v, want one", got)
 						}
 					})
@@ -218,7 +218,7 @@ func TestArgumentsThatAreNoJSON(t *testing.T) {
 								t.Errorf("%s: the client reads %q and the code %q, want %q", action, read, f.code, c.args)
 							}
 						}
-						if got := len(x.Call.Guardrails()); got != map[bool]int{true: 1, false: 0}[found] {
+						if got := len(decisions(x)); got != map[bool]int{true: 1, false: 0}[found] {
 							t.Errorf("%s: there are %d decisions, want one: %v", action, got, found)
 						}
 					}

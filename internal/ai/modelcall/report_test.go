@@ -108,8 +108,14 @@ func TestUnfit(t *testing.T) {
 			m := two(t, nil)
 			x := modelcalltest.New(t, modelcalltest.Request{Body: chat, Models: []*modelcall.Model{m}})
 			for _, to := range m.Candidates {
+				if x.Call.Misfit(to) {
+					t.Errorf("Misfit(%s) = true before anybody has said so", to.Name)
+				}
 				if got := x.Call.Unfit(to, c.err); got != c.want {
 					t.Errorf("Unfit(%s, %v) = %v, want %v", to.Name, c.err, got, c.want)
+				}
+				if got := x.Call.Misfit(to); got != c.want {
+					t.Errorf("Misfit(%s) = %v behind %v, want %v", to.Name, got, c.err, c.want)
 				}
 			}
 			if got := x.Call.Exhausted().Status == http.StatusBadRequest; got != c.want {
@@ -163,6 +169,44 @@ func TestExhaustedByARefusal(t *testing.T) {
 			r, ok := x.Call.Refuse(err)
 			if !ok || r.Status != c.status || r.Code != c.code || r.Detail != c.detail {
 				t.Errorf("Exhausted() = %d %v, answered with %+v, want %d %s %q", err.Status, err, r, c.status, c.code, c.detail)
+			}
+		})
+	}
+}
+
+// TestPromptTooLong: a prompt that is too long for each candidate, by the last attempt at
+// each, is for the client to shorten. Any other failure among them may pass by itself.
+func TestPromptTooLong(t *testing.T) {
+	const cheap, dear = 0, 1
+	long, down, limit, policy, invalid := dialect.FailureContextWindow, dialect.FailureServer, dialect.FailureRateLimit, dialect.FailureContentPolicy, dialect.FailureInvalid
+	for _, c := range []struct {
+		name string
+		// at are the candidates of the attempts, each of which fails for its class.
+		at     []int
+		class  []dialect.FailureClass
+		status int
+		code   string
+	}{
+		{"for the only candidate tried", []int{cheap}, []dialect.FailureClass{long}, http.StatusBadRequest, "RZ-AI-011"},
+		{"for both", []int{cheap, dear}, []dialect.FailureClass{long, long}, http.StatusBadRequest, "RZ-AI-011"},
+		{"for both, the second time", []int{cheap, cheap, dear, dear}, []dialect.FailureClass{down, long, limit, long}, http.StatusBadRequest, "RZ-AI-011"},
+		{"for the first, and the second is down", []int{cheap, dear}, []dialect.FailureClass{long, down}, http.StatusBadGateway, "RZ-AI-005"},
+		{"for the second, and the first is down", []int{cheap, dear}, []dialect.FailureClass{down, long}, http.StatusBadGateway, "RZ-AI-005"},
+		{"for one that is down the second time", []int{cheap, cheap}, []dialect.FailureClass{long, down}, http.StatusBadGateway, "RZ-AI-005"},
+		{"for the first, and the second is at its limit", []int{cheap, dear}, []dialect.FailureClass{long, limit}, http.StatusBadGateway, "RZ-AI-005"},
+		{"for the second, and the first has refused it", []int{cheap, dear}, []dialect.FailureClass{policy, long}, http.StatusBadRequest, "RZ-AI-012"},
+		{"for the first, and the second calls the request invalid", []int{cheap, dear}, []dialect.FailureClass{long, invalid}, http.StatusBadRequest, "RZ-AI-011"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := two(t, nil)
+			x := modelcalltest.New(t, modelcalltest.Request{Body: chat, Models: []*modelcall.Model{m}})
+			x.Call.Routed(len(m.Candidates), nil)
+			for i, at := range c.at {
+				modelcalltest.Attempted(x.Call, m.Candidates[at], failed(c.class[i]))
+			}
+			err := x.Call.Exhausted()
+			if r, ok := x.Call.Refuse(err); !ok || r.Status != c.status || r.Code != c.code {
+				t.Errorf("Exhausted() = %d %v, answered with %+v, want %d %s", err.Status, err, r, c.status, c.code)
 			}
 		})
 	}

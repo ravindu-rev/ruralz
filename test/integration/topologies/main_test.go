@@ -31,20 +31,24 @@ type build struct {
 }
 
 // nextVersion is the version of the ruralzd that a scenario upgrades a Node
-// to, and envNext names that one for the run of the scenario in its
-// namespaces.
+// to. For the run of a scenario in its namespaces, envNext names that one, and
+// envNewer the directory with the programs that a whole deployment is
+// upgraded to.
 const (
 	nextVersion = "0.0.0-next"
 	envNext     = "RURALZ_TOPOLOGIES_NEXT"
+	envNewer    = "RURALZ_TOPOLOGIES_NEWER"
 )
 
 // The builds of a test binary: the controllable-clock one that every
-// scenario but the systemd one drives, the release one of that, and the
-// ruralzd of the next version of each. buildDir holds them.
+// scenario but the systemd one drives, the release one of that, the ruralzd
+// of the next version of each, and the programs as the release after the
+// previous one. buildDir holds them.
 var (
 	buildDir                    string
 	commanded, released         build
 	commandedNext, releasedNext build
+	afterRelease                build
 )
 
 // TestMain owns the directory of the builds and removes it when the tests

@@ -1,0 +1,31 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 60,
+    "column": 17,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "mirrors",
+      {
+        "upstream": "llm"
+      },
+      "upstream"
+    ],
+    "message": "mirror Upstream \"llm\" has protocol ai, and Upstream \"orders\", whose requests are copied, has protocol http",
+    "hint": "a copy goes out as it is, so both speak one protocol",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 30,
+        "column": 1,
+        "message": "declared in"
+      }
+    ]
+  }
+]

@@ -1,0 +1,1 @@
+ruralz.yaml:23:9 error RZ-CFG-005 AIProvider/provider spec.pricing.models[model=text-embedding-3-small]: missing required field outputPerMillionTokens

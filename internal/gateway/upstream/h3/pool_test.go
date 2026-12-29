@@ -9,8 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptrace"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -246,7 +248,7 @@ func TestPoolMovedRequestIsNotSent(t *testing.T) {
 		w.start(ok)
 		w.mustGet("/")
 		b := newBody(strings.NewReader("content"))
-		g, err := w.pool.place(t.Context())
+		g, err := w.pool.place(t.Context(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -365,8 +367,8 @@ func TestPoolConnectionsEndAtOnce(t *testing.T) {
 }
 
 // TestPoolRejectedRequest: a request the server rejects unprocessed is sent
-// again when that is possible, a bounded number of times; no other reset is
-// the pool's to repeat.
+// again on another connection when that is possible, a bounded number of
+// times; no other reset is the pool's to repeat.
 func TestPoolRejectedRequest(t *testing.T) {
 	const content = "content"
 	tests := []struct {
@@ -420,12 +422,61 @@ func TestPoolRejectedRequest(t *testing.T) {
 				if n := len(w.requests()); n != tt.sent {
 					t.Errorf("sent %d times, want %d", n, tt.sent)
 				}
-				if n := w.dials(); n != 1 {
-					t.Errorf("%d dials, want 1", n)
+				if n := w.dials(); n != tt.sent {
+					t.Errorf("%d dials, want %d", n, tt.sent)
 				}
 			})
 		})
 	}
+}
+
+// TestPoolBesideARejectedRequest: a connection whose server rejected a request
+// goes on with others, one that waits behind the rejected request included.
+func TestPoolBesideARejectedRequest(t *testing.T) {
+	bubble(t, func(t *testing.T, w *world) {
+		w.quic.MaxIncomingStreams = 1
+		g, dial := newGate(t), newGate(t)
+		var mu sync.Mutex
+		from := map[string][]string{}
+		w.start(func(rw http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			from[r.URL.Path] = append(from[r.URL.Path], r.RemoteAddr)
+			first := len(from[r.URL.Path]) == 1
+			mu.Unlock()
+			if first && r.URL.Path == "/rejected" {
+				str := rw.(http3.HTTPStreamer).HTTPStream()
+				str.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestRejected))
+				str.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestRejected))
+				return
+			}
+			holding(g)(rw, r)
+		})
+		w.onDial(func(ctx context.Context) (*Conn, error) {
+			if w.dials() > 0 {
+				<-dial.ch
+			}
+			return w.dial(ctx)
+		})
+		rejected := w.background(w.request(t.Context(), http.MethodGet, "/rejected", nil))
+		time.Sleep(time.Second)
+		held := w.hold(1)
+		time.Sleep(time.Second)
+		behind := w.background(w.request(t.Context(), http.MethodGet, "/behind", nil))
+		time.Sleep(time.Second)
+		g.open()
+		finish(t, append(held, behind))
+		dial.open()
+		finish(t, []<-chan reply{rejected})
+		mu.Lock()
+		defer mu.Unlock()
+		sent, one := from["/rejected"], from["/hold"]
+		if len(sent) != 2 || sent[0] != one[0] || sent[1] == one[0] {
+			t.Errorf("the rejected request came from %v, want the connection %v and another", sent, one)
+		}
+		if got := from["/behind"]; !slices.Equal(got, one) {
+			t.Errorf("the request behind it came from %v, want %v", got, one)
+		}
+	})
 }
 
 // TestPoolIdleTimeout: a connection closes once it had no request for the idle

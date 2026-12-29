@@ -91,7 +91,8 @@ const prompt = `{"messages":[{"role":"user","content":"Say hello."}]}`
 
 // twoModels gives n the models quick and deep, each at a provider of its own that says
 // who it is, and the Policy books. It returns the documents, for which each model has an
-// Upstream of its name, and what the Policy keeps.
+// Upstream of its name without retries, so that an attempt has all of the time, and what
+// the Policy keeps.
 func twoModels(n *modelNode) (docs []string, books *judge) {
 	n.t.Helper()
 	for name, d := range map[string]v1alpha1.AIDialect{"one": v1alpha1.AIDialectOpenAI, "two": v1alpha1.AIDialectAnthropic} {
@@ -102,8 +103,8 @@ func twoModels(n *modelNode) (docs []string, books *judge) {
 	books = &judge{}
 	n.scripts["books"] = books
 	return []string{
-		aiModel("quick", "", "one"), aiUpstreamNamed("quick", v1alpha1.AISurfaceOpenAI, "policies: [{name: ask-quick}]", "quick"), choosing("ask-quick", "quick"),
-		aiModel("deep", "limits: {maxOutputTokens: 40}", "two"), aiUpstreamNamed("deep", v1alpha1.AISurfaceOpenAI, "policies: [{name: ask-deep}]", "deep"), choosing("ask-deep", "deep"),
+		aiModel("quick", "", "one"), aiUpstreamNamed("quick", v1alpha1.AISurfaceOpenAI, "retries: {attempts: 0}, policies: [{name: ask-quick}]", "quick"), choosing("ask-quick", "quick"),
+		aiModel("deep", "limits: {maxOutputTokens: 40}", "two"), aiUpstreamNamed("deep", v1alpha1.AISurfaceOpenAI, "retries: {attempts: 0}, policies: [{name: ask-deep}]", "deep"), choosing("ask-deep", "deep"),
 		bookkeeping(),
 	}, books
 }
@@ -200,7 +201,7 @@ func TestModelStepRefusals(t *testing.T) {
 		status     int
 		code, says string
 	}{
-		{"stream of the façade", v1alpha1.AIDialectAnthropic, facade, "/v1/chat/completions", asking("chat", `"stream":true`), "", "", 400, "RZ-AI-002", "stream asks for a stream"},
+		{"stream of the façade", v1alpha1.AIDialectAnthropic, facade, "/v1/chat/completions", asking("chat", `"stream":true`), "", "limits: {maxOutputTokens: 40}", 400, "RZ-AI-002", "stream asks for a stream"},
 		{"stream of openai", v1alpha1.AIDialectOpenAI, native, "/v1/chat/completions", asking("chat", `"stream":true`), "", "", 400, "RZ-AI-002", "stream asks for a stream"},
 		{"stream of anthropic", v1alpha1.AIDialectAnthropic, native, "/v1/messages", asking("chat", `"max_tokens":9,"stream":true`), "", "", 400, "RZ-AI-002", "stream asks for a stream"},
 		{"stream of gemini", v1alpha1.AIDialectGemini, native, "/v1beta/models/chat:streamGenerateContent", contents, "", "", 400, "RZ-AI-002", "path asks for a stream"},
@@ -270,7 +271,7 @@ func TestPoliciesOfLaterCandidates(t *testing.T) {
 					t.Fatal(err)
 				}
 				two := n.provider("two", v1alpha1.AIDialectOpenAI, "")
-				n.serve(aiModel("chat", "", "one", "two"), aiUpstream(v1alpha1.AISurfaceOpenAI, "policies: [{name: sign}], retries: {attempts: 0}", "chat"), signed, route.doc)
+				n.serve(aiModel("chat", "limits: {maxOutputTokens: 40}", "one", "two"), aiUpstream(v1alpha1.AISurfaceOpenAI, "policies: [{name: sign}], retries: {attempts: 0}", "chat"), signed, route.doc)
 				if res := n.do(n.chatRequest(tt.body)); res.Code != http.StatusOK {
 					t.Fatalf("%d %s, want the answer of the second candidate", res.Code, res.Body)
 				}
@@ -320,18 +321,22 @@ func TestModelStepFailures(t *testing.T) {
 		spec    string
 		status  int
 		code    string
+		// after is the Retry-After of the client, which has none where it is "".
+		after   string
 		settled usage.Settlement
 	}{
-		{"broken", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Broken}, "", 502, "RZ-AI-005", usage.SettlementFailed},
-		{"broken in a merge", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Broken}, "group: ask", 502, "RZ-AI-005", usage.SettlementFailed},
-		{"rate limited", v1alpha1.AIDialectAnthropic, mockai.Answer{Failure: mockai.RateLimited}, "group: ask", 503, "RZ-AI-005", usage.SettlementFailed},
-		{"refused", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Invalid}, "group: ask", 400, "RZ-AI-011", usage.SettlementFailed},
-		{"content policy", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.PolicyRefused}, "group: ask", 400, "RZ-AI-012", usage.SettlementFailed},
-		{"cut", v1alpha1.AIDialectOpenAI, mockai.Answer{Fault: &mockai.Fault{At: mockai.BeforeUsage(), Kind: mockai.Cut}}, "", 502, "RZ-AI-005", usage.SettlementInterrupted},
-		{"too long", v1alpha1.AIDialectOpenAI, mockai.Answer{Text: []string{long}}, "maxBodyBytes: 64", 502, "RZ-RT-015", usage.SettlementOversized},
-		{"too long in a merge", v1alpha1.AIDialectAnthropic, mockai.Answer{Text: []string{long}}, "maxBodyBytes: 64, group: ask", 502, "RZ-RT-015", usage.SettlementOversized},
-		{"too long once translated", v1alpha1.AIDialectMistral, mockai.Answer{Text: []string{long}}, "maxBodyBytes: 400", 502, "RZ-RT-015", usage.SettlementReported},
-		{"left out", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Broken}, "optional: true, group: ask", 200, "", usage.SettlementFailed},
+		{"broken", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Broken}, "", 502, "RZ-AI-005", "", usage.SettlementFailed},
+		{"broken in a merge", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Broken}, "group: ask", 502, "RZ-AI-005", "", usage.SettlementFailed},
+		{"rate limited", v1alpha1.AIDialectAnthropic, mockai.Answer{Failure: mockai.RateLimited}, "group: ask", 503, "RZ-AI-005", "30", usage.SettlementFailed},
+		{"refused", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Invalid}, "group: ask", 400, "RZ-AI-011", "", usage.SettlementFailed},
+		{"a prompt too long", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.ContextExceeded}, "group: ask", 400, "RZ-AI-011", "", usage.SettlementFailed},
+		{"content policy", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.PolicyRefused}, "group: ask", 400, "RZ-AI-012", "", usage.SettlementFailed},
+		{"cut", v1alpha1.AIDialectOpenAI, mockai.Answer{Fault: &mockai.Fault{At: mockai.BeforeUsage(), Kind: mockai.Cut}}, "", 502, "RZ-AI-005", "", usage.SettlementInterrupted},
+		{"too long", v1alpha1.AIDialectOpenAI, mockai.Answer{Text: []string{long}}, "maxBodyBytes: 64", 502, "RZ-RT-015", "", usage.SettlementOversized},
+		{"too long in a merge", v1alpha1.AIDialectAnthropic, mockai.Answer{Text: []string{long}}, "maxBodyBytes: 64, group: ask", 502, "RZ-RT-015", "", usage.SettlementOversized},
+		{"too long once translated", v1alpha1.AIDialectMistral, mockai.Answer{Text: []string{long}}, "maxBodyBytes: 400", 502, "RZ-RT-015", "", usage.SettlementReported},
+		{"left out", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Broken}, "optional: true, group: ask", 200, "", "", usage.SettlementFailed},
+		{"rate limited and left out", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.RateLimited}, "optional: true, group: ask", 200, "", "", usage.SettlementFailed},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newModelNode(t, "")
@@ -347,6 +352,9 @@ func TestModelStepFailures(t *testing.T) {
 				wantProblem(t, res, tt.status, tt.code)
 			} else if res.Code != tt.status || res.Body.String() != "{}" || res.Header().Get("Ruralz-Partial") != "true" {
 				t.Errorf("%d %s with the header %v, want an empty merge that says so", res.Code, res.Body, res.Header())
+			}
+			if got := res.Header().Get("Retry-After"); got != tt.after {
+				t.Errorf("Retry-After = %q, want %q", got, tt.after)
 			}
 			if got, want := attemptsOf(books.records), []string{"ask: acme " + string(tt.settled)}; !slices.Equal(got, want) {
 				t.Errorf("the attempts are %q, want %q", got, want)

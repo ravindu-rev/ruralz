@@ -218,23 +218,25 @@ tests:
         values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_cache_markers_dropped_total"}'
         values: '0x40'
-      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="connect"}'
+      - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="connect"}'
         values: '0x40'
-      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="rate_limit"}'
+      - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="rate_limit"}'
         values: '0x40'
-      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="spend_cap"}'
+      - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="spend_cap"}'
         values: '0x40'
-      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="server_error"}'
+      - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="server_error"}'
         values: '0x40'
-      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="pre_content"}'
+      - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="pre_content"}'
         values: '0x40'
-      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="credential"}'
+      - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="credential"}'
         values: '0x40'
-      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="context_window"}'
+      - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="context_window"}'
         values: '0x40'
-      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="content_policy"}'
+      - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="content_policy"}'
         values: '0x40'
-      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="unknown_model"}'
+      - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="unknown_model"}'
+        values: '0x40'
+      - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="invalid_request"}'
         values: '0x40'
       - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="error"}'
         values: '0x40'
@@ -633,17 +635,20 @@ tests:
         alertname: RuralzSeriesFolded
         exp_alerts: []
 
-  # A Provider Fallback for a credential tickets at once, also one counted
-  # before the first scrape (the series starts at 1); it stops 15 minutes
-  # after the last one. Fallbacks for other reasons never do.
+  # An attempt that failed for its credential tickets at once, whether another
+  # candidate followed it or not, also one counted before the first scrape (the
+  # series starts at 1); it stops 15 minutes after the last one. Attempts that
+  # failed for other reasons never do.
   - name: provider credential
     interval: 1m
     input_series:
-      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="credential"}'
+      - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="credential"}'
         values: '1x29 2x30'
-      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="anthropic-prod",to="openai-prod",error_class="rate_limit"}'
+      - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="rate_limit"}'
         values: '1+1x60'
-      - series: 'ruralz_ai_fallbacks_total{instance="n1",aimodel="support-chat",from="openai-prod",to="anthropic-prod",error_class="credential"}'
+      - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="invalid_request"}'
+        values: '1+1x60'
+      - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="openai-prod",model="gpt-4.1-mini",error_class="credential"}'
         values: '0x60'
     alert_rule_test:
       - eval_time: 1m
@@ -652,13 +657,12 @@ tests:
           - exp_labels:
               severity: ticket
               instance: n1
-              aimodel: support-chat
-              from: anthropic-prod
-              to: openai-prod
+              provider: anthropic-prod
+              model: claude-sonnet-4-5
               error_class: credential
             exp_annotations:
               dashboard: AI gateway
-              summary: 'Node n1 has no working credential for AIProvider anthropic-prod: AIModel support-chat falls back to openai-prod'
+              summary: 'Node n1 has no working credential for AIProvider anthropic-prod: attempts at its model claude-sonnet-4-5 fail'
       - eval_time: 25m
         alertname: RuralzAIProviderCredential
         exp_alerts: []
@@ -668,13 +672,12 @@ tests:
           - exp_labels:
               severity: ticket
               instance: n1
-              aimodel: support-chat
-              from: anthropic-prod
-              to: openai-prod
+              provider: anthropic-prod
+              model: claude-sonnet-4-5
               error_class: credential
             exp_annotations:
               dashboard: AI gateway
-              summary: 'Node n1 has no working credential for AIProvider anthropic-prod: AIModel support-chat falls back to openai-prod'
+              summary: 'Node n1 has no working credential for AIProvider anthropic-prod: attempts at its model claude-sonnet-4-5 fail'
       - eval_time: 55m
         alertname: RuralzAIProviderCredential
         exp_alerts: []

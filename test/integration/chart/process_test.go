@@ -298,14 +298,16 @@ func trustRoot(t *testing.T) (file, fingerprint string) {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})), capin.Fingerprint(der)
 }
 
-// randomKey returns 32 random bytes.
+// randomKey returns a key file of 32 bytes. Its last byte is a letter, since a
+// Node takes a newline at the end of the file for the end of a line, not for a
+// byte of the key.
 func randomKey(t *testing.T) string {
 	t.Helper()
-	b := make([]byte, 32)
+	b := make([]byte, 31)
 	if _, err := rand.Read(b); err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	return string(b) + "k"
 }
 
 // TestControlPods installs the chart's own values and runs its pods with the

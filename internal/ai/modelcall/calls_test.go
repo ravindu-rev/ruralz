@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -151,10 +152,8 @@ func TestReservation(t *testing.T) {
 	m := two(t, &v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(1000))})
 	other := modelcalltest.Model(t, "other", v1alpha1.AIModelSpec{Candidates: []v1alpha1.AIModelCandidate{{Name: "eur", Provider: "c", Model: "m"}}},
 		[]*modelcall.Provider{modelcalltest.Provider(t, "c", modelcalltest.Priced(v1alpha1.AIDialectOpenAI, "m", "EUR", "1", "1"))})
-	halfPriced := modelcalltest.Priced(v1alpha1.AIDialectOpenAI, "m", "USD", "1", "1")
-	halfPriced.Pricing.Models[0].OutputPerMillionTokens = nil
-	half := modelcalltest.Model(t, "half", v1alpha1.AIModelSpec{Candidates: []v1alpha1.AIModelCandidate{{Name: "h", Provider: "c", Model: "m"}}},
-		[]*modelcall.Provider{modelcalltest.Provider(t, "c", halfPriced)})
+	unpriced := modelcalltest.Model(t, "unpriced", v1alpha1.AIModelSpec{Candidates: []v1alpha1.AIModelCandidate{{Name: "u", Provider: "c", Model: "m"}}},
+		[]*modelcall.Provider{modelcalltest.Provider(t, "c", modelcalltest.Priced(v1alpha1.AIDialectOpenAI, "another", "USD", "1", "1"))})
 	for _, c := range []struct {
 		name   string
 		steps  map[string]modelcall.Share
@@ -170,7 +169,7 @@ func TestReservation(t *testing.T) {
 		{"a step with a price in another currency", map[string]modelcall.Share{
 			"a": {Input: 3000, Output: 1000, Candidates: m.Candidates}, "b": {Input: 1, Output: 1, Candidates: other.Candidates},
 		}, []string{"a", "b"}, 4002, ""},
-		{"a candidate without a price for output", map[string]modelcall.Share{"a": {Input: 1, Output: 1, Candidates: half.Candidates}}, []string{"a"}, 2, ""},
+		{"a candidate without a price", map[string]modelcall.Share{"a": {Input: 1, Output: 1, Candidates: unpriced.Candidates}}, []string{"a"}, 2, ""},
 		{"nothing to reserve", map[string]modelcall.Share{"a": {Candidates: m.Candidates}}, []string{"a"}, 0, "0"},
 		{"as much as a budget holds", map[string]modelcall.Share{
 			"a": {Input: jsonval.MaxSafeInteger, Output: 1, Candidates: m.Candidates[:0]}, "b": {Input: math.MaxInt64 / 4, Candidates: m.Candidates[:0]},
@@ -337,6 +336,30 @@ func TestAttemptEndsOnce(t *testing.T) {
 	}
 }
 
+// TestErrorClassOfARecord: the record of an attempt that failed has the class of its
+// failure, which the metrics count it by. One whose client left before it was sent has no
+// failure, and one that failed behind the request has reached the provider, so it settles
+// otherwise.
+func TestErrorClassOfARecord(t *testing.T) {
+	m := two(t, nil)
+	x := modelcalltest.New(t, modelcalltest.Request{Body: chat, Models: []*modelcall.Model{m}})
+	for _, tt := range []struct {
+		name       string
+		settlement usage.Settlement
+		failure    *modelcall.Failure
+		want       string
+	}{
+		{"a refused credential", usage.SettlementFailed, &modelcall.Failure{Class: dialect.FailureCredential}, "credential"},
+		{"an invalid request", usage.SettlementFailed, &modelcall.Failure{Class: dialect.FailureInvalid}, "invalid_request"},
+		{"a client that left first", usage.SettlementFailed, nil, ""},
+		{"a stream that broke off", usage.SettlementInterrupted, &modelcall.Failure{Class: dialect.FailurePreContent}, ""},
+	} {
+		if got := modelcalltest.Attempted(x.Call, m.Candidates[0], modelcall.End{Settlement: tt.settlement, Failure: tt.failure}).Record(); got.ErrorClass != tt.want {
+			t.Errorf("%s: Record().ErrorClass = %q, want %q", tt.name, got.ErrorClass, tt.want)
+		}
+	}
+}
+
 // TestFailureOf keeps what a routing asks of a failure: its class, and how long the
 // provider wants to be left alone.
 func TestFailureOf(t *testing.T) {
@@ -390,6 +413,28 @@ func TestRecords(t *testing.T) {
 	unnamed.Add("", &modelcall.Upstream{})
 	if got := unnamed.Records(); len(got) != 0 {
 		t.Errorf("Records() of a request that was refused = %+v, want none", got)
+	}
+}
+
+// TestDecide: a second decision with the Policy, the Phase and the action of one that is
+// there gives that one its detectors, and any other stands behind it.
+func TestDecide(t *testing.T) {
+	x := modelcalltest.New(t, modelcalltest.Request{Body: chat})
+	first := usage.Guardrail{Policy: "g", Phase: phase.OnChunk, Action: usage.GuardrailRedact, Detectors: []string{"b"}}
+	with := func(change func(*usage.Guardrail)) usage.Guardrail {
+		g := first
+		change(&g)
+		return g
+	}
+	policy := with(func(g *usage.Guardrail) { g.Policy = "h" })
+	other := with(func(g *usage.Guardrail) { g.Phase = phase.OnResponse })
+	action := with(func(g *usage.Guardrail) { g.Action = usage.GuardrailFlag })
+	more := with(func(g *usage.Guardrail) { g.Detectors = []string{"a", "b"} })
+	for _, g := range []usage.Guardrail{first, policy, other, action, more} {
+		x.Call.Decide(g)
+	}
+	if got, want := x.Call.Guardrails(), []usage.Guardrail{more, policy, other, action}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Guardrails() = %+v, want %+v", got, want)
 	}
 }
 
@@ -488,6 +533,53 @@ func TestOf(t *testing.T) {
 	}
 	if s := steps.Step("a"); s.Model() != nil || s.Vars() != nil || s.Step() != "a" || s.Upstream().Name != "a" || s.Endpoint() != (dialect.Endpoint{}) {
 		t.Error("a step that has not run has a request")
+	}
+}
+
+// TestListsModels: a request asks for nothing but the list of models where that is what
+// the client has called, on either surface, and a composition where none of its steps can
+// call a model. One that reserves nothing may call one all the same.
+func TestListsModels(t *testing.T) {
+	asked := func(r modelcalltest.Request) *modelcall.Calls { return modelcalltest.New(t, r).Calls }
+	list := func(d v1alpha1.AIDialect, path string) *modelcall.Calls {
+		return asked(modelcalltest.Request{Method: http.MethodGet, Dialect: d, Path: path})
+	}
+	steps := func(shares ...modelcall.Share) *modelcall.Calls {
+		of, order := map[string]modelcall.Share{}, make([]string, len(shares))
+		for i, s := range shares {
+			order[i] = strconv.Itoa(i)
+			of[order[i]] = s
+		}
+		return modelcalltest.Aggregate(of, order...)
+	}
+	able := modelcall.Share{Candidates: two(t, nil).Candidates}
+	undecoded := modelcall.New(modelcall.Options{})
+	undecoded.Add("", &modelcall.Upstream{Name: "llm"})
+	for _, c := range []struct {
+		name  string
+		calls *modelcall.Calls
+		want  bool
+	}{
+		{"the list of the façade", list("", "/v1/models"), true},
+		{"the list of openai", list(v1alpha1.AIDialectOpenAI, "/v1/models"), true},
+		{"the list of anthropic", list(v1alpha1.AIDialectAnthropic, "/v1/models"), true},
+		{"the list of gemini", list(v1alpha1.AIDialectGemini, "/v1beta/models"), true},
+		{"the list of mistral", list(v1alpha1.AIDialectMistral, "/v1/models"), true},
+		{"the list of ollama", list(v1alpha1.AIDialectOllama, "/api/tags"), true},
+		{"a completion", asked(modelcalltest.Request{Body: chat, Input: 7}), false},
+		{"a completion that reserves nothing", asked(modelcalltest.Request{Body: chat, Output: ptr(int64(0))}), false},
+		{"embeddings", asked(modelcalltest.Request{Path: "/v1/embeddings", Body: `{"model":"chat","input":"hello"}`}), false},
+		{"steps that can call no model", steps(modelcall.Share{}, modelcall.Share{}), true},
+		{"steps of which one can, and reserves nothing", steps(modelcall.Share{}, able), false},
+		{"a request that is not decoded yet", undecoded, false},
+		{"no call", modelcall.New(modelcall.Options{}), false},
+		{"no request of an AI Route", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := c.calls.ListsModels(); got != c.want {
+				t.Errorf("ListsModels() = %t, want %t", got, c.want)
+			}
+		})
 	}
 }
 

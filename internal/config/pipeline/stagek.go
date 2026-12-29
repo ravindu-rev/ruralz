@@ -15,10 +15,6 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// CodeOutputCap is RZ-CFG-034: an AIModel reachable from a Route with an
-// ai.token-budget Policy sets no limits.maxOutputTokens.
-const CodeOutputCap = "RZ-CFG-034"
-
 // chainRules is stage K: the effective-chain rules of b, whose effective
 // Filter Chains are chains (docs/architecture/02-configuration-model.md,
 // Figure 3). Both are about the AIModels that a Route whose chain holds an
@@ -78,7 +74,7 @@ func outputCaps(b *hub.Bundle, chains map[string]*hub.Chain, files *tree.FileTab
 			related[i] = reachedFrom(r)
 		}
 		ds = append(ds, diag.Diagnostic{
-			Code: CodeOutputCap, Severity: diag.SeverityError, Location: loc, Resource: x.model.ResourceID(),
+			Code: validate.CodeOutputCap, Severity: diag.SeverityError, Location: loc, Resource: x.model.ResourceID(),
 			Path:    limits.Append(diag.Field("maxOutputTokens")),
 			Message: "AIModel " + strconv.Quote(name) + " sets no limits.maxOutputTokens, but a Route with an ai.token-budget Policy reaches it",
 			Hint:    "set limits.maxOutputTokens: a Token Budget reserves it as the output cap when a client sends none",

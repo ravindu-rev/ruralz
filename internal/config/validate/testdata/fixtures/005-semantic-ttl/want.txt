@@ -1,0 +1,1 @@
+extra.yaml:25:54 error RZ-CFG-005 AIModel/never-kept spec.cache.semantic.ttl: cache.semantic.ttl is zero, so no answer would be kept (write how long an answer may serve, or remove cache.semantic)

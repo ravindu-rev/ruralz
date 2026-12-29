@@ -94,7 +94,7 @@
           "x-ruralz-since": 2
         },
         "detectors": {
-          "description": "Detectors find text in requests and completions: at least one and at most 1,000, with at most 32,768 RE2 instructions of patterns and 1 MiB of phrases together, else RZ-CFG-005.",
+          "description": "Detectors find text in requests and completions: at least one and at most 1,000, of which at most 8 moderations, with at most 32,768 RE2 instructions of patterns and 1 MiB of phrases together, else RZ-CFG-005.",
           "items": {
             "$ref": "#/$defs/GuardrailDetector"
           },
@@ -224,10 +224,14 @@
       "properties": {
         "model": {
           "description": "Model is the provider's model identifier.",
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "name": {
           "description": "Name identifies the candidate.",
+          "maxLength": 63,
+          "minLength": 1,
           "type": "string"
         },
         "provider": {
@@ -282,7 +286,7 @@
           "type": "integer"
         },
         "maxOutputTokens": {
-          "description": "MaxOutputTokens caps output tokens and lowers a client's larger cap; required when a Route with ai.token-budget reaches this model (RZ-CFG-034).",
+          "description": "MaxOutputTokens caps output tokens and lowers a client's larger cap; required when a Route with ai.token-budget reaches this model, and when an Upstream with ai.surface openai offers it with a candidate of dialect anthropic (RZ-CFG-034).",
           "minimum": 1,
           "type": "integer"
         }
@@ -520,7 +524,7 @@
       "description": "AIProviderSpec is the spec of an AIProvider.",
       "properties": {
         "allowedBetas": {
-          "description": "AllowedBetas are the values a client may send in the provider's beta header, anthropic-beta or OpenAI-Beta, behind ai.surface native; the Node removes any other. Dialects anthropic and openai only.",
+          "description": "AllowedBetas are the beta values a client may send behind ai.surface native, in the header anthropic-beta or OpenAI-Beta or in the anthropic_beta of a Converse body; the Node removes any other. Dialects anthropic, openai and bedrock only.",
           "items": {
             "type": "string"
           },
@@ -535,7 +539,7 @@
           "x-ruralz-since": 2
         },
         "baseUrl": {
-          "description": "BaseURL overrides the dialect's default base URL; required for ollama. It is where credentials.apiKey is sent; it MUST be https (RZ-CFG-058).",
+          "description": "BaseURL overrides the dialect's default base URL; required for ollama. It is where credentials.apiKey is sent; it MUST be an https URL without user information, query and fragment (RZ-CFG-058).",
           "type": "string",
           "x-ruralz-impact": [
             "ai",
@@ -2528,6 +2532,7 @@
     },
     "Decimal": {
       "description": "Decimal is a non-negative decimal number written as a string, such as a price, so values never drift through floating point.",
+      "maxLength": 32,
       "pattern": "^[0-9]+(\\.[0-9]+)?$",
       "type": "string"
     },
@@ -2970,6 +2975,7 @@
       "properties": {
         "model": {
           "description": "Model is the provider's moderation model identifier.",
+          "maxLength": 256,
           "minLength": 1,
           "type": "string",
           "x-ruralz-since": 2
@@ -3646,7 +3652,7 @@
           "x-ruralz-since": 2
         },
         "inputSchema": {
-          "description": "InputSchema is the JSON Schema (draft 2020-12) of the tool's arguments, its root of type object.",
+          "description": "InputSchema is the JSON Schema (draft 2020-12) of the tool's arguments, its root of type object, whose properties and required name every template capture of the Route's path (RZ-CFG-005).",
           "type": "object",
           "x-ruralz-since": 2
         },
@@ -3741,15 +3747,19 @@
         },
         "model": {
           "description": "Model is the provider model identifier.",
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "outputPerMillionTokens": {
           "$ref": "#/$defs/Decimal",
-          "description": "OutputPerMillionTokens is the output token price."
+          "description": "OutputPerMillionTokens is the output token price, \"0\" for a model without output, such as one for embeddings."
         }
       },
       "required": [
-        "model"
+        "model",
+        "inputPerMillionTokens",
+        "outputPerMillionTokens"
       ],
       "type": "object"
     },
@@ -3759,6 +3769,8 @@
       "properties": {
         "model": {
           "description": "Model is the provider model identifier.",
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string",
           "x-ruralz-since": 2
         },
@@ -4823,6 +4835,8 @@
         },
         "version": {
           "description": "Version names the price table.",
+          "maxLength": 128,
+          "minLength": 1,
           "type": "string"
         }
       },
@@ -5494,7 +5508,7 @@
           "x-ruralz-since": 1
         },
         "upstream": {
-          "description": "Upstream is the metadata.name of the Upstream the copies go to.",
+          "description": "Upstream is the metadata.name of the Upstream the copies go to, one of the protocol of the Route's upstreams.",
           "type": "string",
           "x-ruralz-ref": "Upstream",
           "x-ruralz-since": 1
@@ -5687,7 +5701,7 @@
           ]
         },
         "mirrors": {
-          "description": "Mirrors send a copy of a sampled share of the requests to other Upstreams and discard their responses; valid only beside upstreams.",
+          "description": "Mirrors send a copy of a sampled share of the requests to other Upstreams and discard their responses; valid only beside upstreams, to Upstreams of the same protocol, and never on a Route to ai or websocket Upstreams (RZ-CFG-005).",
           "items": {
             "$ref": "#/$defs/RouteMirror"
           },
@@ -5888,9 +5902,13 @@
         },
         "ttl": {
           "$ref": "#/$defs/Duration",
-          "description": "TTL is how long an entry lives."
+          "description": "TTL is how long an entry lives; above 0."
         }
       },
+      "required": [
+        "similarityThreshold",
+        "ttl"
+      ],
       "type": "object"
     },
     "SemanticEmbedding": {
@@ -5906,6 +5924,7 @@
         },
         "model": {
           "description": "Model is the provider's embedding model identifier.",
+          "maxLength": 256,
           "minLength": 1,
           "type": "string",
           "x-ruralz-since": 2

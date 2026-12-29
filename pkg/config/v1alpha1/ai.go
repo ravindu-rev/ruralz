@@ -33,7 +33,7 @@ type AIProviderSpec struct {
 	// Dialect is the provider's wire dialect.
 	// +ruralz:required
 	Dialect AIDialect `json:"dialect"`
-	// BaseURL overrides the dialect's default base URL; required for ollama. It is where credentials.apiKey is sent; it MUST be https (RZ-CFG-058).
+	// BaseURL overrides the dialect's default base URL; required for ollama. It is where credentials.apiKey is sent; it MUST be an https URL without user information, query and fragment (RZ-CFG-058).
 	// +ruralz:impact=ai,security
 	BaseURL string `json:"baseUrl,omitempty"`
 	// Credentials authenticate to the provider; required except for ollama.
@@ -41,7 +41,7 @@ type AIProviderSpec struct {
 	Credentials *AICredentials `json:"credentials,omitempty"`
 	// Region is where the provider processes data, which data residency routing compares with AIModel allowedRegions.
 	Region string `json:"region,omitempty"`
-	// AllowedBetas are the values a client may send in the provider's beta header, anthropic-beta or OpenAI-Beta, behind ai.surface native; the Node removes any other. Dialects anthropic and openai only.
+	// AllowedBetas are the beta values a client may send behind ai.surface native, in the header anthropic-beta or OpenAI-Beta or in the anthropic_beta of a Converse body; the Node removes any other. Dialects anthropic, openai and bedrock only.
 	// +ruralz:list=set
 	// +ruralz:impact=ai,security
 	// +ruralz:since=2
@@ -131,6 +131,8 @@ type TokenEstimate struct {
 type ModelTokenEstimate struct {
 	// Model is the provider model identifier.
 	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:maxLength=256
 	// +ruralz:since=2
 	Model string `json:"model"`
 	// Ratio multiplies the local estimate for the model; a decimal string above zero.
@@ -147,6 +149,8 @@ type Pricing struct {
 	Currency string `json:"currency"`
 	// Version names the price table.
 	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:maxLength=128
 	Version string `json:"version"`
 	// Models are per-model prices.
 	// +ruralz:list=map,key=model
@@ -161,11 +165,15 @@ type Pricing struct {
 type ModelPrice struct {
 	// Model is the provider model identifier.
 	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:maxLength=256
 	Model string `json:"model"`
 	// InputPerMillionTokens is the input token price.
-	InputPerMillionTokens *Decimal `json:"inputPerMillionTokens,omitempty"`
-	// OutputPerMillionTokens is the output token price.
-	OutputPerMillionTokens *Decimal `json:"outputPerMillionTokens,omitempty"`
+	// +ruralz:required
+	InputPerMillionTokens Decimal `json:"inputPerMillionTokens"`
+	// OutputPerMillionTokens is the output token price, "0" for a model without output, such as one for embeddings.
+	// +ruralz:required
+	OutputPerMillionTokens Decimal `json:"outputPerMillionTokens"`
 	// CachedInputPerMillionTokens is the cached input token price.
 	CachedInputPerMillionTokens *Decimal `json:"cachedInputPerMillionTokens,omitempty"`
 	// CacheWriteInputPerMillionTokens is the price of input tokens written to the Prompt Cache at the provider's default lifetime.
@@ -288,6 +296,8 @@ type RegionName string
 type AIModelCandidate struct {
 	// Name identifies the candidate.
 	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:maxLength=63
 	Name string `json:"name"`
 	// Provider is the metadata.name of an AIProvider.
 	// +ruralz:required
@@ -295,6 +305,8 @@ type AIModelCandidate struct {
 	Provider string `json:"provider"`
 	// Model is the provider's model identifier.
 	// +ruralz:required
+	// +ruralz:minLength=1
+	// +ruralz:maxLength=256
 	Model string `json:"model"`
 	// Weight is the candidate's share of the first picks, for the weighted strategy
 	// only; a candidate without it counts as 1.
@@ -310,7 +322,7 @@ type AIModelLimits struct {
 	// MaxInputTokens caps estimated input tokens (RZ-AI-003).
 	// +ruralz:minimum=1
 	MaxInputTokens *int64 `json:"maxInputTokens,omitempty"`
-	// MaxOutputTokens caps output tokens and lowers a client's larger cap; required when a Route with ai.token-budget reaches this model (RZ-CFG-034).
+	// MaxOutputTokens caps output tokens and lowers a client's larger cap; required when a Route with ai.token-budget reaches this model, and when an Upstream with ai.surface openai offers it with a candidate of dialect anthropic (RZ-CFG-034).
 	// +ruralz:minimum=1
 	MaxOutputTokens *int64 `json:"maxOutputTokens,omitempty"`
 	// MaxAttempts caps the provider attempts of a request over all candidates; without it a Route with an ai.token-budget Policy allows 2, and any other what retries and the candidates give.
@@ -348,9 +360,11 @@ type PromptCache struct {
 // SemanticCache holds Semantic Cache parameters.
 type SemanticCache struct {
 	// SimilarityThreshold is the minimum similarity, 0 to 1, for a hit.
+	// +ruralz:required
 	// +ruralz:minimum=0
 	// +ruralz:maximum=1
-	SimilarityThreshold *float64 `json:"similarityThreshold,omitempty"`
-	// TTL is how long an entry lives.
-	TTL *Duration `json:"ttl,omitempty"`
+	SimilarityThreshold float64 `json:"similarityThreshold"`
+	// TTL is how long an entry lives; above 0.
+	// +ruralz:required
+	TTL Duration `json:"ttl"`
 }

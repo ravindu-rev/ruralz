@@ -131,8 +131,12 @@ func (flt *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange)
 // with the one reservation in all of them. A request without the Consumer quota
 // is denied 403 RZ-AI-007. One whose counters or R cannot be told applies
 // failureMode (RZ-AI-014 under closed). A Consumer quota that an earlier Policy
-// of the request reserved in takes that Policy's decision without a call.
+// of the request reserved in takes that Policy's decision without a call. A request
+// for the model list costs nothing, so it passes without a call and a decision.
 func (flt *Filter) Prepare(_ context.Context, x filter.Exchange, call *statestore.Call) (filter.Result, bool) {
+	if modelcall.Of(x).ListsModels() {
+		return filter.Next(), true
+	}
 	st := flt.state(x)
 	*st = reqState{}
 	digest, err := flt.plan(x.Vars(), st)

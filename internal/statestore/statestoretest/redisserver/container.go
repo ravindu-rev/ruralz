@@ -105,6 +105,13 @@ func (l *TestLog) Printf(format string, args ...any) {
 	}
 }
 
+// The size of a Dragonfly. By itself it takes a thread for each processor of its
+// host, and does not start where 256 MiB for each of them are not free.
+const (
+	dragonflyThreads = 4
+	dragonflyMemory  = 2 << 30
+)
+
 // startContainer starts a container-flavor deployment.
 func startContainer(tb testing.TB, k Kind) (*Deployment, error) {
 	ctx, cancel := context.WithTimeout(tb.Context(), containerTimeout)
@@ -146,8 +153,15 @@ func startContainer(tb testing.TB, k Kind) (*Deployment, error) {
 	default:
 		// modules/valkey starts valkey-server itself, past the entry point
 		// that loads the modules of ImageValkeySearch.
-		c, e := testcontainers.Run(ctx, k.Image(), logger, testcontainers.WithExposedPorts(respPort),
-			testcontainers.WithWaitStrategy(wait.ForListeningPort(respPort)))
+		opts := []testcontainers.ContainerCustomizer{
+			logger, testcontainers.WithExposedPorts(respPort),
+			testcontainers.WithWaitStrategy(wait.ForListeningPort(respPort)),
+		}
+		if k == Dragonfly {
+			opts = append(opts, testcontainers.WithCmd(
+				"--proactor_threads="+strconv.Itoa(dragonflyThreads), "--maxmemory="+strconv.Itoa(dragonflyMemory)))
+		}
+		c, e := testcontainers.Run(ctx, k.Image(), opts...)
 		if c != nil {
 			ctr = c
 		}

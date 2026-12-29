@@ -37,10 +37,12 @@ type Filter struct {
 	// open is failureMode open.
 	open bool
 	// set holds the pattern and denyList detectors, of which there are local, and
-	// moderators are the moderation ones.
+	// moderators are the moderation ones. These read no events: skip is the decision
+	// about an answer that comes in events.
 	set        *detect.Set
 	local      int
 	moderators []moderator
+	skip       usage.Guardrail
 	// names are those of all detectors in the order of the config, and places where
 	// each stands there.
 	names  []string
@@ -82,14 +84,28 @@ type verdict struct {
 	// the event at hand, or could not replace what it has found there, although that
 	// goes on (Filter.lapse).
 	failed error
-	// marked says that a marker has taken the place of a match there, and left that a
-	// match goes on as it is.
+	// marked says that a marker has taken the place of a match there, or that nothing of
+	// its text goes on, and left that a match goes on as it is.
 	marked, left bool
 
-	// decided are the actions that are recorded, and told is how many detectors the
-	// last record names.
-	decided []usage.GuardrailAction
-	told    int
+	// decided are the actions that are recorded.
+	decided []decision
+}
+
+// decision is an action of the Policy that is recorded, and named how many detectors the
+// record names.
+type decision struct {
+	action usage.GuardrailAction
+	named  int
+}
+
+// told returns how many detectors the last record names.
+func (v *verdict) told() int {
+	n := 0
+	for _, d := range v.decided {
+		n = max(n, d.named)
+	}
+	return n
 }
 
 // add notes that the detector at the place has found something.
@@ -111,18 +127,15 @@ func (flt *Filter) findings(v *verdict, found []detect.Finding) {
 }
 
 // detectors returns the names of the detectors that have found something, in the
-// order of the config, with commas in between.
-func (flt *Filter) detectors(v *verdict) string {
-	var out strings.Builder
+// order of the config.
+func (flt *Filter) detectors(v *verdict) []string {
+	out := make([]string, 0, v.n)
 	for i, name := range flt.names {
 		if i>>6 < len(v.found) && v.found[i>>6]>>(i&63)&1 == 1 {
-			if out.Len() > 0 {
-				out.WriteByte(',')
-			}
-			out.WriteString(name)
+			out = append(out, name)
 		}
 	}
-	return out.String()
+	return out
 }
 
 // blocks reports whether what v holds ends the request, the answer or the stream.
@@ -150,11 +163,11 @@ func (flt *Filter) lapse(ctx context.Context, p phase.Phase, v *verdict, err err
 
 // conclude records what has become of what v holds, in the Phase p, once that is
 // certain. on says that the message, or the event at hand, goes on. Under redact a
-// match that no marker has taken the place of is then only flagged, and where
-// nothing goes on it is as good as blocked.
+// match that is still there is then only flagged, and where nothing goes on it is as
+// good as blocked.
 func (flt *Filter) conclude(ctx context.Context, x filter.Exchange, call *modelcall.Call, p phase.Phase, v *verdict, on bool) {
 	switch {
-	case v.n == v.told && len(v.classes) == 0 && !v.marked && !v.left:
+	case v.n == v.told() && len(v.classes) == 0 && !v.marked && !v.left:
 		// Nothing has come to it.
 	case flt.action != v1alpha1.GuardrailActionRedact:
 		flt.decide(ctx, x, call, p, flt.action, v)
@@ -171,22 +184,29 @@ func (flt *Filter) conclude(ctx context.Context, x filter.Exchange, call *modelc
 }
 
 // decide records that the Policy has done action because of v, in the Phase p:
-// every decision goes through here. An action counts once for a request, an answer
-// or a stream, in the usage record of the call and in the metric. A stream that goes
-// on after its first finding adds the names of the detectors that find something
-// later to its span and to the debug log. Neither tells what was found.
+// every decision about what was found goes through here. An action counts once for a
+// request, an answer or a stream, in the usage record of the call and in the metric. A
+// stream that goes on after its first finding adds the names of the detectors that find
+// something later to the usage record, to its span and to the debug log. None of them
+// tells what was found.
 func (flt *Filter) decide(ctx context.Context, x filter.Exchange, call *modelcall.Call, p phase.Phase, action v1alpha1.GuardrailAction, v *verdict) {
 	done := usage.GuardrailAction(action)
-	if first := !slices.Contains(v.decided, done); first {
-		v.decided = append(v.decided, done)
-		g := usage.Guardrail{Policy: flt.name, Phase: p, Action: done}
-		call.Decide(g)
-		flt.metrics.Decided(x.Stripe(), g)
-	} else if v.n == v.told {
+	i := slices.IndexFunc(v.decided, func(d decision) bool { return d.action == done })
+	first := i < 0
+	if first {
+		i = len(v.decided)
+		v.decided = append(v.decided, decision{action: done})
+	} else if v.decided[i].named == v.n {
 		return
 	}
-	v.told = v.n
-	detectors, classes := flt.detectors(v), strings.Join(v.classes, ",")
+	v.decided[i].named = v.n
+	names := flt.detectors(v)
+	g := usage.Guardrail{Policy: flt.name, Phase: p, Action: done, Detectors: slices.Sorted(slices.Values(names))}
+	call.Decide(g)
+	if first {
+		flt.metrics.Decided(x.Stripe(), g)
+	}
+	detectors, classes := strings.Join(names, ","), strings.Join(v.classes, ",")
 	x.Annotate(catalog.AttrGuardrailAction, slog.StringValue(string(action)))
 	if detectors != "" {
 		x.Annotate(catalog.AttrGuardrailDetectors, slog.StringValue(detectors))

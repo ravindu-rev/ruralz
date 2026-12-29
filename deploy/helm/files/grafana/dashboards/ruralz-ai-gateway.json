@@ -600,7 +600,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Provider Fallbacks",
-      "description": "From the AIProvider that failed to the one that followed. The first one for a credential tickets (RuralzAIProviderCredential).",
+      "description": "From the AIProvider that failed to the one that followed.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -709,7 +709,7 @@
       "id": 13,
       "type": "timeseries",
       "title": "Failed and abandoned attempts",
-      "description": "failed: an error status, or the provider was never reached. abandoned: Provider Fallback went on, and the provider may bill what it had done.",
+      "description": "failed: an error status, or the provider was never reached. The first one for a credential tickets (RuralzAIProviderCredential). abandoned: Provider Fallback went on, and the provider may bill what it had done.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -754,8 +754,8 @@
             "uid": "${datasource}"
           },
           "exemplar": false,
-          "expr": "sum by (provider, model) (rate(ruralz_ai_failed_attempts_total{provider=~\"$provider\"}[$__rate_interval]))",
-          "legendFormat": "failed {{provider}} {{model}}",
+          "expr": "sum by (provider, model, error_class) (rate(ruralz_ai_failed_attempts_total{provider=~\"$provider\"}[$__rate_interval])) > 0",
+          "legendFormat": "failed {{provider}} {{model}} {{error_class}}",
           "refId": "A"
         },
         {

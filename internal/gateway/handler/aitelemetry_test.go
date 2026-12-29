@@ -480,8 +480,9 @@ func TestEndsOfModelCalls(t *testing.T) {
 			},
 		},
 		{
-			name:  "the timeout of the Route before any answer",
-			route: "timeout: 9m",
+			name:     "the timeout of the Route before any answer",
+			route:    "timeout: 9m",
+			upstream: "retries: {attempts: 0}",
 			answers: func(g [2]*mockai.Gate) (acme, spare mockai.Answer) {
 				acme.Holds = []mockai.Hold{holdAt(mockai.BeforeHeaders(), g[0])}
 				return acme, spare
@@ -556,8 +557,8 @@ func TestEndsOfModelCalls(t *testing.T) {
 			status: http.StatusBadGateway, code: "RZ-AI-005",
 			usage: `[{"aimodel":"chat","attempts":[` + attempted("acme", "failed", "", "0") + "," + attempted("spare", "failed", "", "") + `]}]`,
 			moved: `
-				failed_attempts_total acme/acme-model 1
-				failed_attempts_total spare/spare-model 1
+				failed_attempts_total acme/acme-model/server_error 1
+				failed_attempts_total spare/spare-model/rate_limit 1
 				fallbacks_total chat/acme/spare/server_error 1
 				request_duration_seconds chat/acme/acme-model 1x 0
 				request_duration_seconds chat/spare/spare-model 1x 0`,
@@ -572,7 +573,7 @@ func TestEndsOfModelCalls(t *testing.T) {
 			status: http.StatusBadRequest, code: "RZ-AI-011",
 			usage: `[{"aimodel":"chat","attempts":[` + attempted("acme", "failed", "", "0") + `]}]`,
 			moved: `
-				failed_attempts_total acme/acme-model 1
+				failed_attempts_total acme/acme-model/invalid_request 1
 				request_duration_seconds chat/acme/acme-model 1x 0`,
 			spans: []string{"server: candidates=[chat/acme] request.model=chat", acme + asks},
 		},
@@ -603,7 +604,7 @@ func TestEndsOfModelCalls(t *testing.T) {
 				attempted("acme", "reported", `"input":2,"output":1`, "0.000012") + `]}]`,
 			moved: `
 				cost_total chat/chat/acme/acme-model//USD 1.2e-05
-				failed_attempts_total acme/acme-model 1
+				failed_attempts_total acme/acme-model/server_error 1
 				request_duration_seconds chat/acme/acme-model 2x 0
 				settlements_total acme/acme-model 1
 				tokens_total chat/chat/acme/acme-model/input 2
@@ -632,7 +633,7 @@ func TestEndsOfModelCalls(t *testing.T) {
 			policies: []string{"guard"},
 			docs:     []string{document("Policy", "guard", "{type: ai.guardrail, config: {detectors: [{name: words, denyList: [say hello]}]}}")},
 			status:   http.StatusBadRequest, code: "RZ-AI-010",
-			usage: `[{"aimodel":"chat","guardrails":[{"policy":"guard","phase":"onRequestBody","action":"block"}]}]`,
+			usage: `[{"aimodel":"chat","guardrails":[{"policy":"guard","phase":"onRequestBody","action":"block","detectors":["words"]}]}]`,
 			moved: `guardrail_decisions_total guard/onRequestBody/block 1`,
 			spans: []string{"server: request.model=chat"},
 		},
@@ -646,7 +647,7 @@ func TestEndsOfModelCalls(t *testing.T) {
 			},
 			status: http.StatusBadRequest, code: "RZ-AI-010",
 			usage: `[{"aimodel":"chat","attempts":[` + attempted("acme", "reported", `"input":2,"output":1`, "0.000012") +
-				`],"guardrails":[{"policy":"guard","phase":"onResponse","action":"block"}]}]`,
+				`],"guardrails":[{"policy":"guard","phase":"onResponse","action":"block","detectors":["words"]}]}]`,
 			moved: `
 				cost_total chat/chat/acme/acme-model//USD 1.2e-05
 				guardrail_decisions_total guard/onResponse/block 1
@@ -667,7 +668,7 @@ func TestEndsOfModelCalls(t *testing.T) {
 			},
 			status: http.StatusOK, code: "RZ-AI-010",
 			usage: `[{"aimodel":"chat","attempts":[` + attempted("acme", "interrupted", "", "0") +
-				`],"guardrails":[{"policy":"guard","phase":"onChunk","action":"block"}]}]`,
+				`],"guardrails":[{"policy":"guard","phase":"onChunk","action":"block","detectors":["words"]}]}]`,
 			moved: `
 				guardrail_decisions_total guard/onChunk/block 1
 				request_duration_seconds chat/acme/acme-model 1x 0
@@ -770,7 +771,7 @@ func TestTelemetryOfSteps(t *testing.T) {
 	usageOfBoth := `[{"step":"first","aimodel":"quick","attempts":[` + attempted("acme", "failed", "", "0") + "," + attempted("spare", "reported", `"input":2,"output":1`, "") + `]},` +
 		`{"step":"second","aimodel":"deep","attempts":[` + attempted("spare", "reported", `"input":2,"output":1`, "") + `]}]`
 	const movedByBoth = `
-		failed_attempts_total acme/acme-model 1
+		failed_attempts_total acme/acme-model/rate_limit 1
 		fallbacks_total quick/acme/spare/rate_limit 1
 		request_duration_seconds deep/spare/spare-model 1x 0
 		request_duration_seconds quick/acme/acme-model 1x 0
@@ -820,7 +821,7 @@ func TestTelemetryOfSteps(t *testing.T) {
 			status: http.StatusBadGateway, code: "RZ-AI-005",
 			usage: `[{"step":"first","aimodel":"quick","attempts":[` + attempted("acme", "failed", "", "0") + "," + attempted("spare", "interrupted", "", "") + `]}]`,
 			moved: `
-				failed_attempts_total acme/acme-model 1
+				failed_attempts_total acme/acme-model/rate_limit 1
 				fallbacks_total quick/acme/spare/rate_limit 1
 				request_duration_seconds quick/acme/acme-model 1x 0
 				request_duration_seconds quick/spare/spare-model 1x 0
@@ -908,7 +909,7 @@ func TestTextBehindGuardrails(t *testing.T) {
 				n := newMeteredNode(t, "")
 				acme := n.provider("acme", surface.dialect, "")
 				n.answer("acme", mockai.Answer{Text: pieces})
-				n.serve(aiModel("chat", "captureContent: true", "acme"), aiUpstream(surface.surface, "", "chat"), aiRoute("", "guard"),
+				n.serve(aiModel("chat", "captureContent: true, limits: {maxOutputTokens: 40}", "acme"), aiUpstream(surface.surface, "", "chat"), aiRoute("", "guard"),
 					document("Policy", "guard", `{type: ai.guardrail, config: {action: `+tt.action+`, streaming: `+tt.streaming+`, detectors: [{name: keys, pattern: "sk-live-[0-9]{4}"}]}}`))
 				tapped := subscribe(t, n.kit)
 				r := n.chatRequest(fmt.Sprintf(`{"model":"chat","max_tokens":40,"stream":%v,"messages":[{"role":"user","content":%q}]}`, tt.stream, tt.prompt), "Anthropic-Version", "2023-06-01")
@@ -1095,16 +1096,24 @@ func TestToolThatAsksAModel(t *testing.T) {
 
 // TestTelemetryOfModeration: a call that a guardrail makes of a provider account has a
 // usage record of its own, which names no AIModel, and moves the metrics of the Route
-// with an empty aimodel. It is no attempt, so it has no span, and its text is in none.
+// with an empty aimodel. It is no attempt, so it has no span, and its text is in none. A
+// streamed answer makes no such call: the guardrail has one decision skip about it,
+// whichever candidate gives it, and none about a stream that the client got nothing of.
 func TestTelemetryOfModeration(t *testing.T) {
 	const (
 		asked    = `{"attempts":[{"provider":"side","model":"omni","settlement":"reported"}]}`
+		skipped  = `"guardrails":[{"policy":"guard","phase":"onChunk","action":"skip","detectors":["omni"]}]`
 		attempt  = "upstream in server: candidate=acme operation.name=chat provider.name=openai provider=acme request.model=acme-model "
+		second   = "upstream in server: candidate=spare operation.name=chat provider.name=anthropic provider=spare request.model=spare-model "
 		answered = "cost_total chat/chat/acme/acme-model//USD 1.2e-05\n request_duration_seconds chat/acme/acme-model 1x 0\n settlements_total acme/acme-model 1\n" +
 			"tokens_total chat/chat/acme/acme-model/input 2\n tokens_total chat/chat/acme/acme-model/output 1\n"
 	)
 	for _, tt := range []struct {
-		name         string
+		name string
+		// more are further members of the body of the request, and fault is how the answer
+		// of the first candidate breaks.
+		more         string
+		fault        *mockai.Fault
 		side         mockai.Answer
 		flag         string
 		status       int
@@ -1123,7 +1132,7 @@ func TestTelemetryOfModeration(t *testing.T) {
 		},
 		{
 			name: "a prompt that the provider flags", flag: "Say hello", status: http.StatusBadRequest, code: "RZ-AI-010",
-			usage: `[{"aimodel":"chat","guardrails":[{"policy":"guard","phase":"onRequestBody","action":"block"}]},` + asked + "]",
+			usage: `[{"aimodel":"chat","guardrails":[{"policy":"guard","phase":"onRequestBody","action":"block","detectors":["omni"]}]},` + asked + "]",
 			moved: `
 				guardrail_decisions_total guard/onRequestBody/block 1
 				request_duration_seconds /side/omni 1x 0
@@ -1135,15 +1144,56 @@ func TestTelemetryOfModeration(t *testing.T) {
 			name: "a call that fails", side: mockai.Answer{Failure: mockai.Broken}, status: http.StatusServiceUnavailable, code: "RZ-AI-014",
 			usage: `[{"aimodel":"chat"},{"attempts":[{"provider":"side","model":"omni","settlement":"failed"}]}]`,
 			moved: `
-				failed_attempts_total side/omni 1
+				failed_attempts_total side/omni/server_error 1
 				request_duration_seconds /side/omni 1x 0`,
 			spans: []string{"server: request.model=chat"},
+		},
+		{
+			name: "a stream", more: `"stream":true`, status: http.StatusOK,
+			usage: `[{"aimodel":"chat","attempts":[` + attempted("acme", "reported", `"input":2,"output":1`, "0.000012") + `],` + skipped + `},` + asked + "]",
+			moved: answered + `
+				guardrail_decisions_total guard/onChunk/skip 1
+				request_duration_seconds /side/omni 1x 0
+				settlements_total side/omni 1
+				time_per_output_chunk_seconds chat/acme/acme-model 1x 0
+				time_to_first_token_seconds chat/acme/acme-model 1x 0
+				unpriced_requests_total /side/omni 1`,
+			spans: []string{
+				"server: candidates=[chat/acme] request.model=chat",
+				attempt + `request.stream=true response.finish_reasons=[stop] usage.input_tokens=2 usage.output_tokens=1 asks "Say hello." says "Hello."`,
+			},
+		},
+		{
+			name: "a stream behind one that breaks off without content", more: `"stream":true`,
+			fault: &mockai.Fault{At: mockai.BeforeContent(), Kind: mockai.Cut}, status: http.StatusOK,
+			usage: `[{"aimodel":"chat","attempts":[` + attempted("acme", "interrupted", "", "0") + "," + attempted("spare", "reported", `"input":2,"output":1`, "") +
+				`],` + skipped + `},` + asked + "]",
+			moved: `
+				fallbacks_total chat/acme/spare/pre_content 1
+				guardrail_decisions_total guard/onChunk/skip 1
+				request_duration_seconds /side/omni 1x 0
+				request_duration_seconds chat/acme/acme-model 1x 0
+				request_duration_seconds chat/spare/spare-model 1x 0
+				settlements_total side/omni 1
+				settlements_total spare/spare-model 1
+				time_to_first_token_seconds chat/spare/spare-model 1x 0
+				tokens_total chat/chat/spare/spare-model/input 2
+				tokens_total chat/chat/spare/spare-model/output 1
+				unpriced_requests_total /side/omni 1
+				unpriced_requests_total chat/spare/spare-model 1
+				usage_missing_total acme/acme-model/interrupted 1`,
+			spans: []string{
+				"server: candidates=[chat/acme chat/spare] request.model=chat",
+				attempt + `request.stream=true response.finish_reasons=[error]`,
+				second + `request.stream=true response.finish_reasons=[stop] usage.input_tokens=2 usage.output_tokens=1 asks "Say hello." says "Hello."`,
+			},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newMeteredNode(t, "")
 			n.accounts()
-			n.answer("acme", mockai.Answer{Text: []string{"Hello."}})
+			n.answer("acme", mockai.Answer{Text: []string{"Hello."}, Fault: tt.fault})
+			n.answer("spare", mockai.Answer{Text: []string{"Hello."}})
 			side := n.provider("side", v1alpha1.AIDialectOpenAI, "")
 			if err := side.SetAnswer(mockai.Moderate, tt.side); err != nil {
 				t.Fatal(err)
@@ -1153,9 +1203,9 @@ func TestTelemetryOfModeration(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			n.serve(aiModel("chat", "captureContent: true", "acme"), aiUpstream(v1alpha1.AISurfaceOpenAI, "", "chat"), aiRoute("", "guard"),
+			n.serve(aiModel("chat", "captureContent: true, limits: {maxOutputTokens: 40}", "acme", "spare"), aiUpstream(v1alpha1.AISurfaceOpenAI, "", "chat"), aiRoute("", "guard"),
 				document("Policy", "guard", "{type: ai.guardrail, config: {detectors: [{name: omni, moderation: {provider: side, model: omni}}]}}"))
-			res := n.do(n.chatRequest(asking("chat", "")))
+			res := n.do(n.chatRequest(asking("chat", tt.more)))
 			if rec := n.record(); res.Code != tt.status || rec.Code != tt.code {
 				t.Errorf("%d %q: %s, want %d %q", res.Code, rec.Code, res.Body, tt.status, tt.code)
 			}
@@ -1266,7 +1316,7 @@ func TestTelemetryOfRevalidation(t *testing.T) {
 		{
 			name: "a composition whose model has no answer", route: "digest", answer: mockai.Answer{Failure: mockai.Broken}, fails: true,
 			moved: `
-				failed_attempts_total acme/acme-model 1
+				failed_attempts_total acme/acme-model/server_error 1
 				request_duration_seconds chat/acme/acme-model 1x 0`,
 		},
 		{

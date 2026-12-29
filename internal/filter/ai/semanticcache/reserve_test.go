@@ -55,7 +55,7 @@ type load struct {
 func (l *load) request(t *testing.T, acc modelcall.Accounts) modelcalltest.Request {
 	r := l.a.request("", l.stream)
 	r.Body = l.body
-	r.Models = models(t, model{dialect: l.a.dialect, cache: semantic(threshold, ttl)})
+	r.Models = models(t, model{dialect: l.a.dialect, cache: semantic(threshold)})
 	r.Options.Accounts, r.Options.Rewritten = acc, l.leg != ""
 	return r
 }

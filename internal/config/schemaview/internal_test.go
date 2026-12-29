@@ -42,7 +42,7 @@ func TestFieldSyntax(t *testing.T) {
 		},
 		{
 			"decimal", envelope("AIProvider", `{"dialect": "openai", "pricing": {"currency": "EUR", "version": "1", "models": [{"model": "m", "inputPerMillionTokens": "1,50"}]}}`),
-			finding{CodeSchema, "spec.pricing.models[model=m].inputPerMillionTokens", `must be a decimal number written as a string, such as "1.50"`, ""},
+			finding{CodeSchema, "spec.pricing.models[model=m].inputPerMillionTokens", `must be a decimal number of at most 32 characters, written as a string, such as "1.50"`, ""},
 		},
 		{
 			"name too long", `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "` + strings.Repeat("a", 64) + `"}, "spec": {"type": "cors", "config": {}}}`,

@@ -421,9 +421,18 @@ func (d *deployment) backup(t *testing.T, by *person) export {
 	return e
 }
 
-// controlStore is what GET /api/v1/control-store says of a restore.
+// controlStore is what GET /api/v1/control-store says of an upgrade and of a
+// restore.
 type controlStore struct {
-	Hold *struct {
+	Version  string `json:"version"`
+	Replicas []struct {
+		BinaryVersion string `json:"binaryVersion"`
+	} `json:"replicas"`
+	// Ready reports whether the version may be finalized, else Blockers says
+	// what stands in the way.
+	Ready    bool     `json:"ready"`
+	Blockers []string `json:"blockers"`
+	Hold     *struct {
 		Reason   string     `json:"reason"`
 		Clusters []adoption `json:"clusters"`
 	} `json:"hold"`

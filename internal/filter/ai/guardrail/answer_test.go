@@ -31,7 +31,7 @@ func TestAnswer(t *testing.T) {
 				for _, c := range []struct {
 					action v1alpha1.GuardrailAction
 					want   string
-				}{{block, ""}, {redact, texts("a " + mark + " b")}, {flag, before}} {
+				}{{block, ""}, {redact, texts(left(s.answer, n, "a "+mark+" b"))}, {flag, before}} {
 					p := newPolicy(t, "guard", closed, detectors(c.action))
 					x := modelcalltest.New(t, s.request(fill(s.ask, "fine")))
 					x.Answer("application/json", before)
@@ -46,7 +46,7 @@ func TestAnswer(t *testing.T) {
 					if got := x.Body(t); got != c.want {
 						t.Errorf("%s: the body is\n%s\nwant\n%s", c.action, got, c.want)
 					}
-					if got, want := x.Call.Guardrails(), decided(phase.OnResponse, c.action); !slices.Equal(got, want) {
+					if got, want := decisions(x), decided(phase.OnResponse, c.action); !slices.Equal(got, want) {
 						t.Errorf("%s: the decisions are %v, want %v", c.action, got, want)
 					}
 				}
@@ -145,7 +145,7 @@ func TestAnswerInLists(t *testing.T) {
 				if got != code || x.Body(t) != want {
 					t.Errorf("the client gets the code %q and\n%s\nwant %q and\n%s", got, x.Body(t), code, want)
 				}
-				if got := x.Call.Guardrails(); !slices.Equal(got, did) {
+				if got := decisions(x); !slices.Equal(got, did) {
 					t.Errorf("the decisions are %v, want %v", got, did)
 				}
 			})
@@ -235,12 +235,12 @@ func TestAnswerAsItsStream(t *testing.T) {
 							read = s.read(t, x.Format(), got, true)
 						}
 					}
-					var decisions []usage.Guardrail
+					var did []deed
 					if c.found {
-						decisions = decided(ph, action)
+						did = decided(ph, action)
 					}
-					if got := x.Call.Guardrails(); !slices.Equal(got, decisions) {
-						t.Errorf("the decisions are %v, want %v", got, decisions)
+					if got := decisions(x); !slices.Equal(got, did) {
+						t.Errorf("the decisions are %v, want %v", got, did)
 					}
 					if c.found && action == block {
 						if code != CodeBlocked {
@@ -341,7 +341,7 @@ func TestAnswerHeldStream(t *testing.T) {
 							t.Errorf("the client gets %q with the response %+v, want what the provider sent", got, resp)
 						}
 					}
-					if got, want := x.Call.Guardrails(), decided(phase.OnResponse, action); !slices.Equal(got, want) {
+					if got, want := decisions(x), decided(phase.OnResponse, action); !slices.Equal(got, want) {
 						t.Errorf("the decisions are %v, want %v", got, want)
 					}
 				})
@@ -367,6 +367,7 @@ func TestHeldStreamGoesOut(t *testing.T) {
 			{"the Route buffers", incremental, buffered(detectors(redact)), []v1alpha1.GuardrailAction{redact}},
 			{"both buffer", buffered(detectors(flag)), buffered(detectors(flag)), []v1alpha1.GuardrailAction{flag, flag}},
 			{"a provider is asked", incremental, buffered(moderated(flag, "asked")), []v1alpha1.GuardrailAction{redact}},
+			{"a provider is asked for the other", moderated(flag, "asked"), buffered(detectors(flag)), []v1alpha1.GuardrailAction{flag}},
 		} {
 			for _, mode := range []v1alpha1.FailureMode{closed, open} {
 				t.Run(s.name+"/"+c.name+"/"+string(mode), func(t *testing.T) {
@@ -434,7 +435,7 @@ func TestAnswerReplayed(t *testing.T) {
 				case action == flag && got != body, action == redact && got != want, resp != nil:
 					t.Errorf("the client gets %q with the response %+v, want %q", got, resp, want)
 				}
-				if got, want := x.Call.Guardrails(), decided(phase.OnResponse, action); !slices.Equal(got, want) {
+				if got, want := decisions(x), decided(phase.OnResponse, action); !slices.Equal(got, want) {
 					t.Errorf("the decisions are %v, want %v", got, want)
 				}
 			})
@@ -465,7 +466,7 @@ func TestAnswerTooLarge(t *testing.T) {
 			if resp := respond(t.Context(), x, p); resp == nil || resp.Status != http.StatusBadGateway || resp.Code != "RZ-AI-013" {
 				t.Errorf("%s under %s: the response is %+v, want 502 RZ-AI-013", name, mode, resp)
 			}
-			if got := x.Call.Guardrails(); len(got) != 0 || len(p.failed) != 0 {
+			if got := decisions(x); len(got) != 0 || len(p.failed) != 0 {
 				t.Errorf("%s under %s: the decisions are %v and the failures %+v, want none", name, mode, got, p.failed)
 			}
 		}
@@ -489,8 +490,8 @@ func TestAnswerOfNoModel(t *testing.T) {
 		c.msg.Raw = []byte(`{"error":{"message":"a nightjar"}}`)
 		x.Msg = &c.msg
 		p := newPolicy(t, "guard", closed, detectors(block))
-		if resp := respond(t.Context(), x, p); resp != nil || len(p.failed) != 0 || len(x.Call.Guardrails()) != 0 {
-			t.Errorf("%s: the response is %+v, the failures %+v and the decisions %v, want it to go on", c.name, resp, p.failed, x.Call.Guardrails())
+		if resp := respond(t.Context(), x, p); resp != nil || len(p.failed) != 0 || len(decisions(x)) != 0 {
+			t.Errorf("%s: the response is %+v, the failures %+v and the decisions %v, want it to go on", c.name, resp, p.failed, decisions(x))
 		}
 	}
 }
@@ -593,28 +594,28 @@ func TestAnswerOfTwoPolicies(t *testing.T) {
 		cfg.Detectors = cfg.Detectors[i : i+1]
 		return cfg
 	}
-	guard := func(policy string, action v1alpha1.GuardrailAction) usage.Guardrail {
-		return usage.Guardrail{Policy: policy, Phase: phase.OnResponse, Action: usage.GuardrailAction(action)}
+	guard := func(policy string, action v1alpha1.GuardrailAction) deed {
+		return deed{policy, phase.OnResponse, action}
 	}
 	s := chatSurface()
 	for _, c := range []struct {
 		name           string
 		gateway, route *v1alpha1.AIGuardrailConfig
 		code, want     string
-		decisions      []usage.Guardrail
+		decisions      []deed
 	}{
 		{
 			"both redact", only(redact, 0), only(redact, 1), "", "a " + mark + " with " + mark + ", b",
-			[]usage.Guardrail{guard("route", redact), guard("gateway", redact)},
+			[]deed{guard("route", redact), guard("gateway", redact)},
 		},
-		{"both redact the same", only(redact, 0), only(redact, 0), "", "a " + mark + " with " + card + ", b", []usage.Guardrail{guard("route", redact)}},
-		{"the one of the Route redacts and the other blocks the same", only(block, 0), only(redact, 0), "", "a " + mark + " with " + card + ", b", []usage.Guardrail{guard("route", redact)}},
+		{"both redact the same", only(redact, 0), only(redact, 0), "", "a " + mark + " with " + card + ", b", []deed{guard("route", redact)}},
+		{"the one of the Route redacts and the other blocks the same", only(block, 0), only(redact, 0), "", "a " + mark + " with " + card + ", b", []deed{guard("route", redact)}},
 		{
 			"the one of the Route redacts and the other blocks", only(block, 0), only(redact, 1), CodeBlocked, "",
-			[]usage.Guardrail{guard("route", redact), guard("gateway", block)},
+			[]deed{guard("route", redact), guard("gateway", block)},
 		},
-		{"the one of the Route blocks", only(redact, 0), only(block, 1), CodeBlocked, "", []usage.Guardrail{guard("route", block)}},
-		{"both flag", only(flag, 0), only(flag, 1), "", written, []usage.Guardrail{guard("route", flag), guard("gateway", flag)}},
+		{"the one of the Route blocks", only(redact, 0), only(block, 1), CodeBlocked, "", []deed{guard("route", block)}},
+		{"both flag", only(flag, 0), only(flag, 1), "", written, []deed{guard("route", flag), guard("gateway", flag)}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			x := modelcalltest.New(t, s.request(fill(s.ask, "fine")))
@@ -626,7 +627,7 @@ func TestAnswerOfTwoPolicies(t *testing.T) {
 			if got := x.Body(t); c.code == "" && got != fill(s.answer, c.want, "fine") {
 				t.Errorf("the body is\n%s\nwant\n%s", got, fill(s.answer, c.want, "fine"))
 			}
-			if got := x.Call.Guardrails(); !slices.Equal(got, c.decisions) {
+			if got := decisions(x); !slices.Equal(got, c.decisions) {
 				t.Errorf("the decisions are %v, want %v", got, c.decisions)
 			}
 		})

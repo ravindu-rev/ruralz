@@ -32,9 +32,13 @@ import (
 // in progress, or the build RURALZ_TEST_BIN_DIR names.
 var bins binaries.Set
 
+// digest names the Revision of a Bundle (revisionDigest). TestMain sets it once: the
+// configuration pipeline behind it takes seconds to build under the race detector.
+var digest func([]byte) (string, error)
+
 func TestMain(m *testing.M) { os.Exit(runSuite(m)) }
 
-// runSuite builds the binaries, runs the tests and removes the build.
+// runSuite builds the binaries and digest, runs the tests and removes the build.
 func runSuite(m *testing.M) int {
 	dir, err := os.MkdirTemp("", "rz-cel-bin-")
 	if err != nil {
@@ -51,6 +55,10 @@ func runSuite(m *testing.M) int {
 		TestClock: true, Preview: true, Commands: []string{binaries.Ruralzd},
 	})
 	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	if digest, err = revisionDigest(); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -73,11 +81,10 @@ func epoch() time.Time { return time.Date(2026, time.March, 1, 12, 0, 0, 0, time
 // revisionDigest returns the topology's digest function: the Revision
 // digest the configuration pipeline computes for a one-file Bundle, as a
 // file-mode Node of the build under test loads it without ${VAR} values.
-func revisionDigest(t *testing.T) func([]byte) (string, error) {
-	t.Helper()
+func revisionDigest() (func([]byte) (string, error), error) {
 	celc, err := cel.New()
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	serving := milestone.Released()
 	if bins.Preview {
@@ -88,7 +95,7 @@ func revisionDigest(t *testing.T) func([]byte) (string, error) {
 		GRPCMethods: checks.GRPCMethods(), CEL: celc, Serving: &serving, Now: epoch,
 	})
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	return func(rendered []byte) (string, error) {
 		res, err := p.Run(context.Background(), pipeline.Request{
@@ -107,13 +114,13 @@ func revisionDigest(t *testing.T) func([]byte) (string, error) {
 			return "", errors.New("the Bundle renders no Revision:\n" + b.String())
 		}
 		return res.Validated.Revision.Digest.String(), nil
-	}
+	}, nil
 }
 
 // newTopology returns a topology over the ruralzd under test.
 func newTopology(t *testing.T, c topology.Config) *topology.Topology {
 	t.Helper()
-	c.Binary, c.TestClock, c.Digest = bins.Ruralzd, bins.TestClock, revisionDigest(t)
+	c.Binary, c.TestClock, c.Digest = bins.Ruralzd, bins.TestClock, digest
 	return topology.New(t, c)
 }
 

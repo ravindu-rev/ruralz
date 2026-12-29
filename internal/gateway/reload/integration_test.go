@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/builtintest"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
@@ -105,7 +106,7 @@ func newNode(t *testing.T, clk *clocktest.Fake, dir *nodedir.Dir, lock *nodedir.
 	if err != nil {
 		t.Fatal(err)
 	}
-	filters, err := builtin.New(builtin.Options{Clock: clk})
+	filters, err := builtintest.New(builtin.Options{Clock: clk})
 	if err != nil {
 		t.Fatal(err)
 	}

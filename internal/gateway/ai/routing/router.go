@@ -67,7 +67,7 @@ func (r *router) sort(call *modelcall.Call, candidates []*modelcall.Candidate) {
 		input, _ := call.Input()
 		output, _ := call.Output()
 		ascending(candidates, price.Cost.Cmp, func(c *modelcall.Candidate) (price.Cost, bool) {
-			if c.Price == nil || !c.Price.Complete() {
+			if c.Price == nil {
 				return price.Cost{}, false
 			}
 			return c.Price.Estimate(input, output), true
@@ -114,8 +114,8 @@ type routing struct {
 	open   func(*modelcall.Candidate) bool
 	report modelcall.Report
 	// left are the eligible candidates that Next has not returned, in the order of
-	// the strategy.
-	left []*modelcall.Candidate
+	// the strategy, and asked those that it has.
+	left, asked []*modelcall.Candidate
 	// drawn says that the strategy latency has decided whether this request
 	// explores, and over that no other attempt may follow.
 	drawn, over bool
@@ -129,7 +129,7 @@ func (r *routing) Next() *modelcall.Candidate {
 	now := r.router.state.clk.Now()
 	free := make([]*modelcall.Candidate, 0, len(r.left))
 	for _, c := range r.left {
-		if (r.open == nil || !r.open(c)) && !r.router.entries[c.Index].cooling(now) {
+		if !r.barred(c) && !r.router.entries[c.Index].cooling(now) {
 			free = append(free, c)
 		}
 	}
@@ -137,9 +137,12 @@ func (r *routing) Next() *modelcall.Candidate {
 		return nil
 	}
 	c := free[r.pick(free)]
-	r.left = slices.DeleteFunc(r.left, func(o *modelcall.Candidate) bool { return o == c })
+	r.left, r.asked = slices.DeleteFunc(r.left, func(o *modelcall.Candidate) bool { return o == c }), append(r.asked, c)
 	return c
 }
+
+// barred reports whether the circuit breaker of the candidate is open.
+func (r *routing) barred(c *modelcall.Candidate) bool { return r.open != nil && r.open(c) }
 
 // pick returns the index of the candidate that is next among those that are free,
 // which are in the order of the strategy: the first, unless the strategy draws the
@@ -178,13 +181,16 @@ func (r *routing) Failed(a *modelcall.Attempt) modelcall.Verdict {
 	if r.report != nil {
 		r.report.Failed(a)
 	}
-	f := a.Failure
+	f, e := a.Failure, r.router.entries[a.Candidate.Index]
 	if cools(f.Class) {
 		wait := r.router.openDuration
 		if f.Stated {
 			wait = f.Cooldown
 		}
-		r.router.entries[a.Candidate.Index].cool(a.Ended.Add(wait))
+		e.cool(a.Ended.Add(wait))
+	}
+	if f.TimedOut && a.FirstContent.IsZero() {
+		e.hung(r.call.Streamed(), a.Ended.Sub(a.Started), a.Ended)
 	}
 	v := verdict(f.Class, r.call.Model().ContentPolicyFallback())
 	if r.over = r.over || v == modelcall.Fail; r.over {
@@ -199,6 +205,73 @@ func (r *routing) Served(a *modelcall.Attempt) {
 	if !a.FirstContent.IsZero() {
 		r.router.entries[a.Candidate.Index].answered(r.call.Streamed(), a.FirstContent.Sub(a.Started), a.FirstContent)
 	}
+}
+
+// pause is how long a candidate keeps the client waiting.
+type pause struct {
+	candidate *modelcall.Candidate
+	// rest is what is left of its cooldown, and stopped where something else has kept
+	// the request from it.
+	rest time.Duration
+	// tried says that it got an attempt, so its dialect can express the request.
+	tried bool
+}
+
+// stopped is less than any rest of a cooldown.
+const stopped = time.Duration(-1)
+
+// Cooldown implements modelcall.Routing.
+func (r *routing) Cooldown(fits func(*modelcall.Candidate) bool) (time.Duration, bool) {
+	now := r.router.state.clk.Now()
+	pauses := make([]pause, 0, len(r.asked)+len(r.left))
+	for _, c := range r.asked {
+		if last := r.last(c); last != nil {
+			pauses = append(pauses, pause{c, r.after(last, now), true})
+		} else if !r.call.Misfit(c) {
+			// Something has ended its leg before the attempt, such as a full queue.
+			pauses = append(pauses, pause{c, stopped, false})
+		}
+	}
+	for _, c := range r.left {
+		rest := r.router.entries[c.Index].rest(now)
+		if rest <= 0 || r.barred(c) {
+			rest = stopped
+		}
+		pauses = append(pauses, pause{c, rest, false})
+	}
+	// Those that something else has stopped come first, then those that are back sooner:
+	// the first one that could have taken the request decides.
+	slices.SortStableFunc(pauses, func(a, b pause) int { return cmp.Compare(a.rest, b.rest) })
+	for _, p := range pauses {
+		if p.tried || fits(p.candidate) {
+			return max(p.rest, 0), p.rest != stopped
+		}
+	}
+	return 0, false
+}
+
+// after returns how long the candidate of a, which is its last attempt, still cools, and
+// stopped where a has failed for no limit, or nobody knows when that one ends.
+func (r *routing) after(a *modelcall.Attempt, now time.Time) time.Duration {
+	f := a.Failure
+	if f == nil || !cools(f.Class) || r.barred(a.Candidate) {
+		return stopped
+	}
+	rest := r.router.entries[a.Candidate.Index].rest(now)
+	if rest <= 0 && !f.Stated && r.router.openDuration == 0 {
+		return stopped
+	}
+	return max(rest, 0)
+}
+
+// last returns the last attempt at the candidate, and nil without one.
+func (r *routing) last(c *modelcall.Candidate) *modelcall.Attempt {
+	for _, a := range slices.Backward(r.call.Attempts()) {
+		if a.Candidate == c {
+			return a
+		}
+	}
+	return nil
 }
 
 // cools reports whether a failure of the class keeps requests off the candidate for

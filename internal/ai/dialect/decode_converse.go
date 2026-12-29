@@ -11,7 +11,8 @@ import (
 // (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html).
 const (
 	converseFields = "messages system inferenceConfig toolConfig guardrailConfig additionalModelRequestFields " +
-		"additionalModelResponseFieldPaths promptVariables outputConfig performanceConfig serviceTier"
+		"additionalModelResponseFieldPaths promptVariables outputConfig performanceConfig serviceTier " +
+		"projectIdentifier"
 	converseBlockFields = "text image document video audio toolUse toolResult guardContent cachePoint " +
 		"reasoningContent citationsContent searchResult json"
 	converseDocumentFields = "format name source context citations"
@@ -28,7 +29,7 @@ const (
 	extraChoices = "n num_generations numResults candidateCount"
 	// extraConfigs are the objects that hold them in some of those APIs.
 	extraConfigs = "inferenceConfig textGenerationConfig generationConfig"
-	extraFields  = "anthropic_beta cache_control tools"
+	extraFields  = "anthropic_beta cache_control tools fallbacks"
 )
 
 // converse reads the body of a Converse or ConverseStream request.
@@ -81,6 +82,8 @@ func (d *decoder) converse() {
 			d.converseFormat(d.get(v, "textFormat", "structure", "jsonSchema"))
 		case "performanceConfig", "serviceTier":
 			d.shape(v, "", "latency type")
+		case "projectIdentifier":
+			d.forbid(v, "names a project, which is up to the operator")
 		default:
 		}
 	}
@@ -112,6 +115,12 @@ func (d *decoder) converseMessage(m jsonval.Pos) {
 // one with a cache marker holds nothing else, and taking out the marker
 // takes out no content. With pieces the texts of the list are the pieces of one.
 func (d *decoder) converseBlocks(blocks jsonval.Pos, pieces bool) {
+	d.inRow(func() { d.converseList(blocks, pieces) })
+}
+
+// converseList is converseBlocks for a list inside of a block, whose texts go on in those
+// of the blocks beside that.
+func (d *decoder) converseList(blocks jsonval.Pos, pieces bool) {
 	if !d.array(blocks) {
 		return
 	}
@@ -139,7 +148,7 @@ func (d *decoder) converseBlocks(blocks jsonval.Pos, pieces bool) {
 func (d *decoder) converseBlock(typ string, v jsonval.Pos, own bool) {
 	switch typ {
 	case "text":
-		d.text(KindText, typ, v)
+		d.piece(KindText, typ, v)
 	case "json":
 		d.value(KindToolResult, typ, v)
 	case "image", "video", "audio":
@@ -196,7 +205,7 @@ func (d *decoder) converseBlock(typ string, v jsonval.Pos, own bool) {
 	case "citationsContent":
 		if d.object(v) {
 			d.fields(v, "content citations")
-			d.converseBlocks(d.get(v, "content"), own)
+			d.converseList(d.get(v, "content"), own)
 			d.shape(d.get(v, "citations"), converseCitationNames, "")
 		}
 	default:
@@ -224,7 +233,7 @@ func (d *decoder) converseGuarded(v jsonval.Pos) {
 			for _, q := range d.elements(qualifiers) {
 				grounds = grounds || d.x.Is(q, "grounding_source")
 			}
-			add := func() { d.text(KindText, typ, d.get(e, "text")) }
+			add := func() { d.piece(KindText, typ, d.get(e, "text")) }
 			if grounds {
 				d.sources(add)
 			} else {
@@ -248,7 +257,7 @@ func (d *decoder) converseReasoning(v jsonval.Pos) {
 	case "reasoningText":
 		if d.object(e) {
 			d.fields(e, "text signature")
-			d.text(KindReasoning, typ, d.get(e, "text"))
+			d.piece(KindReasoning, typ, d.get(e, "text"))
 			d.opaque(d.get(e, "signature"))
 		}
 	default:
@@ -314,8 +323,8 @@ func (d *decoder) converseTools(tools jsonval.Pos) {
 }
 
 // converseExtra reads additionalModelRequestFields, which Bedrock adds to
-// the request the model gets. A cap, a choice count, a beta, a tool or a
-// cache marker counts there as it does in its own place, and every other
+// the request the model gets. A cap, a choice count, a beta, fallbacks, a tool
+// or a cache marker counts there as it does in its own place, and every other
 // text in it is input.
 func (d *decoder) converseExtra(p jsonval.Pos) {
 	d.converseLimits(p)
@@ -327,6 +336,8 @@ func (d *decoder) converseExtra(p jsonval.Pos) {
 			d.converseBetas(d.member(p, k, v), v)
 		case name == "cache_control":
 			d.memberMarker(p, name)
+		case name == "fallbacks":
+			d.forbid(v, otherModels)
 		case name == "tools" && d.x.Kind(v) == jsonval.KindArrayStart:
 			d.messagesTools(v)
 		}

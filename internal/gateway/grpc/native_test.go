@@ -165,7 +165,9 @@ func TestReflection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := st.Send(r); err != nil {
+		// A call that the Node refuses may be over before its message goes out: Send
+		// returns io.EOF then, and Recv the status.
+		if err := st.Send(r); err != nil && !errors.Is(err, io.EOF) {
 			t.Fatal(err)
 		}
 		res, err := st.Recv()

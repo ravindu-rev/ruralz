@@ -512,33 +512,53 @@ func caseStepChooses(t *testing.T, n *dialectNode) {
 
 // caseStepFails checks that a step which fails ends the call of the one beside it, whose
 // provider has begun to write: the client gets the failure without waiting for the other,
-// and that provider sees the Node leave.
+// with the time to come back where a limit is why, and that provider sees the Node leave.
 func caseStepFails(t *testing.T, n *dialectNode) {
-	eachProto(t, servedProtos(), func(t *testing.T, p proto) {
-		ctx := guard(t, exchangeGuard)
-		writes, fails := mockai.NewGate(), mockai.NewGate()
-		t.Cleanup(writes.Open)
-		t.Cleanup(fails.Open)
-		n.enqueue(t, v1alpha1.AIDialectOpenAI, mockai.Generate, mockai.Answer{Text: []string{"Hello", " there."}, Holds: []mockai.Hold{{At: mockai.AfterPiece(1), Gate: writes}}})
-		n.enqueue(t, v1alpha1.AIDialectAnthropic, mockai.Generate, mockai.Answer{Failure: mockai.Broken, Holds: []mockai.Hold{{At: mockai.BeforeHeaders(), Gate: fails}}})
-		other := n.accounts[v1alpha1.AIDialectOpenAI].mock
-		ended := other.Stats().Ended
-		answer := n.ask(ctx, t, p, request{
-			Method: http.MethodPost, Target: "/digest", Host: stepsHost, Header: [][2]string{{"Content-Type", "application/json"}},
-			Body: []byte(`{"messages":[{"role":"user","content":"Say hello."}]}`),
+	for _, c := range []struct {
+		name   string
+		answer mockai.Answer
+		status int
+		// back is the Retry-After that the client gets.
+		back []string
+	}{
+		{"a provider that fails", mockai.Answer{Failure: mockai.Broken}, http.StatusBadGateway, nil},
+		// It asks for no pause, which would keep the requests of the next cases from it.
+		{"a provider at its limit", mockai.Answer{Failure: mockai.RateLimited, Header: http.Header{"Retry-After": {"0"}}}, http.StatusServiceUnavailable, []string{"1"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			eachProto(t, servedProtos(), func(t *testing.T, p proto) {
+				ctx := guard(t, exchangeGuard)
+				writes, fails := mockai.NewGate(), mockai.NewGate()
+				t.Cleanup(writes.Open)
+				t.Cleanup(fails.Open)
+				failure := c.answer
+				failure.Holds = []mockai.Hold{{At: mockai.BeforeHeaders(), Gate: fails}}
+				n.enqueue(t, v1alpha1.AIDialectOpenAI, mockai.Generate, mockai.Answer{Text: []string{"Hello", " there."}, Holds: []mockai.Hold{{At: mockai.AfterPiece(1), Gate: writes}}})
+				n.enqueue(t, v1alpha1.AIDialectAnthropic, mockai.Generate, failure)
+				other := n.accounts[v1alpha1.AIDialectOpenAI].mock
+				ended := other.Stats().Ended
+				answer := n.ask(ctx, t, p, request{
+					Method: http.MethodPost, Target: "/digest", Host: stepsHost, Header: [][2]string{{"Content-Type", "application/json"}},
+					Body: []byte(`{"messages":[{"role":"user","content":"Say hello."}]}`),
+				})
+				for _, g := range []*mockai.Gate{writes, fails} {
+					if err := g.Wait(ctx, 1); err != nil {
+						t.Fatal(err)
+					}
+				}
+				fails.Open()
+				r := answer()
+				wantProblem(t, r, c.status, "RZ-AI-005")
+				if got := r.Header.Values("Retry-After"); !slices.Equal(got, c.back) {
+					t.Errorf("Retry-After = %q, want %q", got, c.back)
+				}
+				if err := other.WaitEnded(ctx, ended+1); err != nil {
+					t.Fatalf("the call beside the one that failed goes on: %v", err)
+				}
+				if calls := other.Calls(); calls[len(calls)-1].Outcome != mockai.Abandoned {
+					t.Errorf("the call beside the one that failed is %s, want it %s", calls[len(calls)-1].Outcome, mockai.Abandoned)
+				}
+			})
 		})
-		for _, g := range []*mockai.Gate{writes, fails} {
-			if err := g.Wait(ctx, 1); err != nil {
-				t.Fatal(err)
-			}
-		}
-		fails.Open()
-		wantProblem(t, answer(), http.StatusBadGateway, "RZ-AI-005")
-		if err := other.WaitEnded(ctx, ended+1); err != nil {
-			t.Fatalf("the call beside the one that failed goes on: %v", err)
-		}
-		if calls := other.Calls(); calls[len(calls)-1].Outcome != mockai.Abandoned {
-			t.Errorf("the call beside the one that failed is %s, want it %s", calls[len(calls)-1].Outcome, mockai.Abandoned)
-		}
-	})
+	}
 }

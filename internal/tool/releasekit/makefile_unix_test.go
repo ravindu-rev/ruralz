@@ -111,6 +111,14 @@ for ((i = 0; i < $#; i++)); do
 done
 case "$line" in
 "docker info"* | "docker buildx version"* | "docker buildx inspect"*) exit "${NO_DOCKER:-0}" ;;
+"go build -C "*) cp "${args[2]}/go.mod" "$out" ;;
+"go list "*)
+	some=some_test.go
+	[[ "$line" != *" integration,"* ]] || { some="$some some_integration_test.go"; echo "m/only [] [only_test.go]"; }
+	echo "m/some [$some] []"; echo "m/none [none_test.go] []"
+	[[ -z "${FAIL:-}" || "$line" != *"$FAIL"* ]]
+	exit ;;
+"go test "*) [[ -z "${RURALZ_TEST_RELEASED_DIR:-}" ]] || line="$line with ${RURALZ_TEST_RELEASED_DIR#"$ROOT"/}" ;;
 "go build "*) mkdir -p "$(dirname "$out")"; echo "$(git status --porcelain)" >"$out"; line="go build ${GOOS:-}/${GOARCH:-} ${args[$# - 1]} -o ${out#"$ROOT"/}" ;;
 "go run ./internal/tool/releasekit image "*) echo "sha256:$(basename "$dir")" ;;
 "go run ./internal/tool/releasekit chart "*) mkdir -p "$out"; echo layout >"$out/index.json"; echo sha256:chart ;;
@@ -516,11 +524,97 @@ func TestMakePDKTypeScript(t *testing.T) {
 		t.Errorf("engine.wasm: %v, %v; want the mode of a file no program runs", info, err)
 	}
 
-	tests := "go test -race -shuffle=on -tags integration,netgo,osusergo -timeout 30m ./..."
 	got, _ = f.make(true, nil, "integration")
-	wantCommands(t, got, append(buildPDKTypeScript(), tests))
+	wantCommands(t, got, append(buildPDKTypeScript(), integrationTests("")))
 	got, _ = f.make(false, []string{"FAIL=cargo clippy"}, "integration")
 	wantCommands(t, got, buildPDKTypeScript()[:3])
+}
+
+// TestMakeTest: each half of the unit tests runs alone, as the jobs of the PR
+// pipeline run it, and make test runs both.
+func TestMakeTest(t *testing.T) {
+	f := newMakeFixture(t)
+	race := []string{"go test -race -shuffle=on -tags netgo,osusergo -timeout 30m ./...", "go test -race -shuffle=on ./..."}
+	nocgo := []string{"go test -shuffle=on -cover -timeout 30m ./...", "go test -shuffle=on ./...", "cargo test --locked --all-features"}
+	for target, want := range map[string][]string{"test-race": race, "test-nocgo": nocgo, "test": slices.Concat(race, nocgo)} {
+		got, _ := f.make(true, nil, target)
+		wantCommands(t, got, want)
+	}
+}
+
+// integrationTests is the test command that make integration ends with in a
+// fixture, with more flags. The stand-in of go lists one package besides, m/none,
+// which has the same files with the integration tag and without it.
+func integrationTests(more string) string {
+	return "go test -race -shuffle=on -tags integration,netgo,osusergo -timeout 45m " + more + "m/only m/some"
+}
+
+// TestMakeIntegration: make integration tests the packages with a file that
+// the integration tag adds, whose race tests differ from those of make
+// test-race, and no other. Without the list of packages it tests nothing.
+func TestMakeIntegration(t *testing.T) {
+	f := newMakeFixture(t)
+	got, _ := f.make(true, nil, "integration")
+	wantCommands(t, got, append(buildPDKTypeScript(), integrationTests("")))
+	got, _ = f.make(true, nil, "integration", "TEST_FLAGS=-run X")
+	wantCommands(t, got, append(buildPDKTypeScript(), integrationTests("-run X ")))
+	for _, tags := range []string{"-tags netgo,osusergo -f", "-tags integration,netgo,osusergo -f"} {
+		got, _ := f.make(false, []string{"FAIL=go list " + tags}, "integration")
+		wantCommands(t, got, buildPDKTypeScript())
+	}
+}
+
+// TestMakeReleased: make released builds the programs of the previous
+// release, the highest release tag besides the commit's own, from the files
+// of that tag and with its version, the servers on the controllable clock,
+// and the integration tests get them. A clone without such a tag has none,
+// which fails in CI.
+func TestMakeReleased(t *testing.T) {
+	f := newMakeFixture(t)
+	const no = "this clone has no release tag before its commit"
+	released := filepath.Join(f.root, "dist", "released")
+	writeFile(t, filepath.Join(released, "ruralzd"), "an earlier build\n")
+	got, out := f.make(true, nil, "integration")
+	wantCommands(t, got, append(buildPDKTypeScript(), integrationTests("")))
+	if _, err := os.Stat(released); !os.IsNotExist(err) || !strings.Contains(out, "released: skip: "+no) {
+		t.Errorf("without a release: %v, %s", err, out)
+	}
+	if got, out := f.make(false, []string{"CI=true"}, "released"); len(got) != 0 || !strings.Contains(out, "released: "+no) {
+		t.Errorf("in CI without a release: ran %q: %s", got, out)
+	}
+
+	commits := map[string]string{}
+	for _, tag := range []string{"v0.9.0", "v0.10.0", "v0.10.1", "v0.11.0-rc.1", "v0.11"} {
+		writeFile(t, filepath.Join(f.root, "go.mod"), "module "+tag+"\n")
+		f.commitAll()
+		commits[tag] = f.commit
+		gitIn(t, f.root, "tag", "-a", "-m", tag, tag)
+	}
+	gitIn(t, f.root, "checkout", "--quiet", "-b", "other", "v0.9.0")
+	writeFile(t, filepath.Join(f.root, "go.mod"), "module elsewhere\n")
+	f.commitAll()
+	gitIn(t, f.root, "tag", "v0.12.0") // of a commit that the one under test does not contain
+	build := func(tag, bin, tags string) string {
+		const bi = " -X github.com/ravindu-rev/ruralz/internal/buildinfo."
+		return "go build -C dist/released/src -trimpath -tags " + tags + " -ldflags -s -w" + bi + "version=" + strings.TrimPrefix(tag, "v") + bi + "commit=" + commits[tag] + bi + "flavor=default" +
+			" -o dist/released/" + bin + " ./cmd/" + bin
+	}
+	for at, want := range map[string]string{"v0.11": "v0.10.1", "v0.10.1": "v0.10.0", "v0.10.0": "v0.9.0"} {
+		gitIn(t, f.root, "checkout", "--quiet", "--detach", at)
+		got, _ := f.make(true, []string{"CI=true"}, "integration")
+		wantCommands(t, got, append(buildPDKTypeScript(),
+			build(want, "ruralzd", "ruralz_testclock"), build(want, "ruralz-control", "ruralz_testclock"), build(want, "ruralz", ""),
+			integrationTests("")+" with dist/released"))
+		if got, want := filesBelow(t, released), []string{"ruralz", "ruralz-control", "ruralzd"}; !slices.Equal(got, want) {
+			t.Errorf("at %s: make released leaves %q, want %q", at, got, want)
+		}
+		if text := string(readBack(t, filepath.Join(released, "ruralzd"))); text != "module "+want+"\n" {
+			t.Errorf("at %s: the programs are built from the files of %q, want those of %s", at, text, want)
+		}
+	}
+	if got, _ := f.make(false, []string{"FAIL=ruralz-control"}, "integration"); slices.ContainsFunc(got, func(c string) bool { return strings.HasPrefix(c, "go test ") }) {
+		t.Errorf("the integration tests run without the programs: %q", got)
+	}
 }
 
 // TestMakeSupplyChain: the gates of the module come first, then what each

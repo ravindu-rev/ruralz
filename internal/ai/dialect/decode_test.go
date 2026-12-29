@@ -258,6 +258,28 @@ func refusals() []refused {
 		{"n of another kind", openai, chatPath, `{"model":"m","n":"many"}`, "n"},
 		{"n with a fraction", openai, chatPath, `{"model":"m","n":1.5}`, "n"},
 
+		// What goes around the configuration of the operator.
+		{"background", openai, responsesPath, `{"model":"m","background":true}`, "background"},
+		{"background of a stream", openai, responsesPath, `{"model":"m","stream":true,"background":true}`, "background"},
+		{"background of another kind", openai, responsesPath, `{"model":"m","background":"true"}`, "background"},
+		{"case background", openai, responsesPath, `{"model":"m","Background":true}`, "Background"},
+		{"fallbacks", anthropic, messagesPath, `{"model":"m","fallbacks":[{"model":"n"}]}`, "fallbacks"},
+		{"the fallbacks of the provider", anthropic, messagesPath, `{"model":"m","fallbacks":"default"}`, "fallbacks"},
+		{"a list without fallbacks", anthropic, messagesPath, `{"model":"m","fallbacks":[]}`, "fallbacks"},
+		{"case fallbacks", anthropic, messagesPath, `{"model":"m","Fallbacks":"default"}`, "Fallbacks"},
+		{
+			"fallbacks for the model of Bedrock", bedrock, conversePath,
+			`{"additionalModelRequestFields":{"fallbacks":[{"model":"n"}]}}`, "additionalModelRequestFields.fallbacks",
+		},
+		{
+			"case fallbacks for the model of Bedrock", bedrock, conversePath,
+			`{"additionalModelRequestFields":{"FALLBACKS":"default"}}`, "additionalModelRequestFields.FALLBACKS",
+		},
+		{"a project", bedrock, conversePath, `{"projectIdentifier":"proj_1"}`, "projectIdentifier"},
+		{"the default project", bedrock, conversePath, `{"projectIdentifier":"default"}`, "projectIdentifier"},
+		{"a project of a stream", bedrock, "/model/m/converse-stream", `{"projectIdentifier":"proj_1"}`, "projectIdentifier"},
+		{"case project", bedrock, conversePath, `{"ProjectIdentifier":"proj_1"}`, "ProjectIdentifier"},
+
 		// Caps the Node cannot compare with its own.
 		{"cap below zero", openai, chatPath, `{"model":"m","max_tokens":-1}`, "max_tokens"},
 		{"cap with a fraction", anthropic, messagesPath, `{"model":"m","max_tokens":1.5}`, "max_tokens"},
@@ -382,6 +404,12 @@ func TestDecodeAccepts(t *testing.T) {
 		{"Ollama streams with null", v1alpha1.AIDialectOllama, ollamaPath, `{"model":"m","stream":null}`, want{"m", true, -1}},
 		{"Ollama told not to stream", v1alpha1.AIDialectOllama, ollamaPath, `{"model":"m","stream":false}`, want{"m", false, -1}},
 		{"no cap of Ollama", v1alpha1.AIDialectOllama, ollamaPath, `{"model":"m","options":{"num_predict":-1}}`, want{"m", true, -1}},
+		{"an answer that is not in the background", v1alpha1.AIDialectOpenAI, responsesPath, `{"model":"m","background":false}`, want{"m", false, -1}},
+		{"null for the background", v1alpha1.AIDialectOpenAI, responsesPath, `{"model":"m","background":null}`, want{"m", false, -1}},
+		{"the background of an image", v1alpha1.AIDialectOpenAI, responsesPath, `{"model":"m","tools":[{"type":"image_generation","background":"transparent"}]}`, want{"m", false, -1}},
+		{"null for fallbacks", v1alpha1.AIDialectAnthropic, messagesPath, `{"model":"m","fallbacks":null}`, want{"m", false, -1}},
+		{"null for a project and for the fallbacks of its model", v1alpha1.AIDialectBedrock, conversePath, `{"projectIdentifier":null,"additionalModelRequestFields":{"fallbacks":null}}`, want{"m", false, -1}},
+		{"the same names in the client's own data", v1alpha1.AIDialectAnthropic, messagesPath, `{"model":"m","metadata":{"background":true,"fallbacks":"x","projectIdentifier":"y"}}`, want{"m", false, -1}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r, err := Decode(c.dialect, Input{Method: "POST", Path: c.path, Body: []byte(c.body)}, Options{})
@@ -427,6 +455,28 @@ func TestDecodeRefusesBeforeTheBody(t *testing.T) {
 		{"alt twice", v1alpha1.AIDialectGemini, "POST", geminiPath, "alt=json&alt=json", "", "query.alt"},
 		{"alt=proto", v1alpha1.AIDialectGemini, "POST", geminiPath, "alt=proto", "", "query.alt"},
 		{"alt=sse without a stream", v1alpha1.AIDialectGemini, "POST", geminiPath, "alt=sse", "", "query.alt"},
+		{"beta=false", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "beta=false", "", "query.beta"},
+		{"beta without a value", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "beta", "", "query.beta"},
+		{"beta twice", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "beta=true&beta=true", "", "query.beta"},
+		{"beta beside a key", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "beta=true&key=x", "", "query"},
+		{"beta of another name", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "Beta=true", "", "query"},
+		{"beta of the model list", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "beta=true", "", "query"},
+		{"beta of Responses", v1alpha1.AIDialectOpenAI, "POST", responsesPath, "beta=true", "", "query"},
+		{"a page of messages", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "limit=5", "", "query"},
+		{"a page of chats", v1alpha1.AIDialectOpenAI, "POST", chatPath, "limit=5", "", "query"},
+		{"a page of contents", v1alpha1.AIDialectGemini, "POST", geminiPath, "pageSize=5", "", "query"},
+		{"a page of openai twice", v1alpha1.AIDialectOpenAI, "GET", "/v1/models", "after=a&limit=5&after=b", "", "query.after"},
+		{"a page of anthropic twice", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "limit=5&limit=6", "", "query.limit"},
+		{"a page of gemini twice", v1alpha1.AIDialectGemini, "GET", "/v1beta/models", "pageToken=a&pageToken=a", "", "query.pageToken"},
+		{"a page of openai at anthropic", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "after=a", "", "query"},
+		{"a page of anthropic at gemini", v1alpha1.AIDialectGemini, "GET", "/v1beta/models", "limit=5", "", "query"},
+		{"a page of mistral", v1alpha1.AIDialectMistral, "GET", "/v1/models", "limit=5", "", "query"},
+		{"a page of ollama", v1alpha1.AIDialectOllama, "GET", "/api/tags", "limit=5", "", "query"},
+		{"a filter of the models of anthropic", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "lifecycle[]=active", "", "query"},
+		{"a key at the model list", v1alpha1.AIDialectGemini, "GET", "/v1beta/models", "pageSize=5&key=x", "", "query"},
+		{"alt=sse at the model list", v1alpha1.AIDialectGemini, "GET", "/v1beta/models", "alt=sse&pageSize=5", "", "query.alt"},
+		{"a space in the query", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "limit=5 HTTP/1.1", "", "query"},
+		{"a byte outside ASCII in the query", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "after_id=\xe9", "", "query"},
 		{"coding", v1alpha1.AIDialectOpenAI, "POST", chatPath, "", "gzip", "header.content-encoding"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -451,6 +501,9 @@ func TestDecodeFacadeRefuses(t *testing.T) {
 	if err != nil || r.Operation != OpModels || !r.Facade {
 		t.Errorf("the model list is %+v, %v", r, err)
 	}
+	// The Node answers the list itself, and whole.
+	_, err = DecodeFacade(Input{Method: "GET", Path: "/v1/models", Query: "limit=5"}, Options{})
+	checkRefusal(t, err, "query")
 }
 
 // texts returns what the texts of r read as.

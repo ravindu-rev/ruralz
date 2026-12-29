@@ -293,7 +293,7 @@ A sampled request has a server span `<method> <route>` (`_OTHER` for methods out
 - `headers` and `transform` run, and create spans, only in the Phases their config uses ([Configuration model](02-configuration-model.md#worked-example)).
 - The server span of a gRPC, gRPC-Web or Connect call, Planned (M3: gRPC and GraphQL), and the spans of its attempts also carry `rpc.system.name` `grpc`, the full `rpc.method` and `rpc.response.status_code`, the name of the gRPC status. That status may come behind the response headers of a 200, so the span's status goes by it: Error on the server span for `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE` and `DATA_LOSS`, and on the span of an attempt for every status but `OK`, with the name as `error.type` ([source](https://github.com/open-telemetry/semantic-conventions/blob/v1.43.0/docs/rpc/grpc.md)). Where a Route [transcodes](07-multi-protocol.md#httpjson-transcoding-and-reflection), each span is that of what was sent: a request that becomes a call has these attributes on the spans of its attempts alone, and a call that becomes a request on its server span alone.
 - `onChunk` creates one span per subscribed Policy per stream, both directions of a gRPC call included, from the first chunk the Policy sees to the end of the stream, with the number of its chunks, `ruralz.chunk.count`, and the time its calls took, `ruralz.chunk.duration`; a `failureMode: closed` ending adds the span event `ruralz.stream.ended` with `ruralz.code`.
-- The span of an `ai.guardrail` Policy that has decided has its last action in `ruralz.guardrail.action`, the names of the detectors that have found something in `ruralz.guardrail.detectors`, and the classes of input that none has read in `ruralz.guardrail.uninspected`, each a list with commas. It never holds the text that was found.
+- The span of an `ai.guardrail` Policy that has decided has its last action but `skip` in `ruralz.guardrail.action`, the names of the detectors that have found something in `ruralz.guardrail.detectors`, and the classes of input that none has read in `ruralz.guardrail.uninspected`, each a list with commas. It never holds the text that was found.
 - `onLog` creates no span.
 - A mirror leg creates no span: its copy carries the trace context fields the primary attempt sent, so the mirror Upstream's spans join the trace under that attempt's `ruralz.upstream.<name>` span.
 - A string attribute holds at most 256 bytes of UTF-8 (target): a longer value is cut, and bytes that are not UTF-8 read U+FFFD, so no client's header keeps the spans of its batch from the collector. An attribute that is a list holds at most 32 such strings (target), the first ones. Captured AI content has a limit of its own ([Content capture](#content-capture)).
@@ -369,7 +369,7 @@ A URL in a process record, such as a JWKS, token or Endpoint URL, carries no use
 
 ### Access logs
 
-A Node writes one access log record per request in `onLog`, or per session at close; `Gateway.spec.telemetry.accessLog.when` (CEL over the base variables, `response`, `upstream` and `duration`) selects them, and a runtime error writes the entry and counts in `ruralz_telemetry_access_log_cel_errors_total`, which the request handler records. Without it every request is logged, possibly tens of MB per second per Node (hypothesis), so busy Nodes SHOULD set an errors-only `when`. A request with an attempt at an `AIProvider`, whether for its answer, a cache embedding or a moderation and even when it failed, is logged whatever `when` selects, since `ruralz ai cost` reads its usage from the record ([Cost tracking and attribution](06-ai-llm-gateway.md#cost-tracking-and-attribution)). Destination, format and sampling are OQ-observability-3.
+A Node writes one access log record per request in `onLog`, or per session at close; `Gateway.spec.telemetry.accessLog.when` (CEL over the base variables, `response`, `upstream` and `duration`) selects them, and a runtime error writes the entry and counts in `ruralz_telemetry_access_log_cel_errors_total`, which the request handler records. `response` is what the client got, also where the deadline of a Drain put a 503 in the place of another answer. Without `when` every request is logged, possibly tens of MB per second per Node (hypothesis), so busy Nodes SHOULD set an errors-only `when`. A request with an attempt at an `AIProvider`, whether for its answer, a cache embedding or a moderation and even when it failed, is logged whatever `when` selects, since `ruralz ai cost` reads its usage from the record ([Cost tracking and attribution](06-ai-llm-gateway.md#cost-tracking-and-attribution)). Destination, format and sampling are OQ-observability-3.
 
 Pre-routing responses run no Filter Chain. `RZ-RT-001`, `RZ-RT-002`, `RZ-RT-006` and `RZ-RT-017` still get a record, selected by the pinned snapshot's `when`, and a `/tap` event; 503 `RZ-RT-005`, decided before any snapshot is pinned, gets neither, so overload adds no log work. Every pre-routing response counts in `ruralz_http_listener_requests_total`, `ruralz_http_node_responses_total` and, under `route="_unmatched"`, `ruralz_http_requests_total`.
 
@@ -461,14 +461,15 @@ The telemetry backend then holds personal data that clients put into prompts, in
 | `ruralz_ai_time_to_first_token_seconds` | Histogram, request | seconds | `aimodel`, `provider`, `model` | `gen_ai.client.inference.time_to_first_chunk` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)) |
 | `ruralz_ai_time_per_output_chunk_seconds` | Histogram, request | seconds | `aimodel`, `provider`, `model` | `gen_ai.client.inference.time_per_output_chunk` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/client-inference.md)); added here |
 | `ruralz_ai_fallbacks_total` | Counter | fallbacks | `aimodel`, `from`, `to`, `error_class` | `AIProvider` names; connect, rate_limit, spend_cap, server_error, pre_content, credential, context_window, content_policy, unknown_model |
-| `ruralz_ai_failed_attempts_total`, `ruralz_ai_abandoned_attempts_total` | Counter | attempts | `provider`, `model` | Error status or abandoned, no usage |
-| `ruralz_ai_budget_decisions_total` | Counter | decisions | `policy`, `result` | reserved, denied, no_quota, fail_closed, fail_open; a Policy that takes an earlier Policy's decision for a Consumer quota already charged counts that decision |
+| `ruralz_ai_failed_attempts_total` | Counter | attempts | `provider`, `model`, `error_class` | Error status, or the provider was never reached; the classes of `ruralz_ai_fallbacks_total`, and invalid_request; `RuralzAIProviderCredential` tickets on credential |
+| `ruralz_ai_abandoned_attempts_total` | Counter | attempts | `provider`, `model` | Canceled by Provider Fallback, usage lost |
+| `ruralz_ai_budget_decisions_total` | Counter | decisions | `policy`, `result` | reserved, denied, no_quota, fail_closed, fail_open; a Policy that takes an earlier Policy's decision for a Consumer quota already charged counts that decision; a request for the model list has none |
 | `ruralz_ai_settlements_total` | Counter | settlements | `provider`, `model` | Attempts settled with reported usage |
 | `ruralz_ai_usage_missing_total` | Counter | requests | `provider`, `model`, `reason` | disconnect, interrupted, none_reported, abandoned, oversized |
 | `ruralz_ai_estimate_error_ratio` | Histogram, ratio | ratio | `provider`, `model` | Estimate divided by actual input |
 | `ruralz_ai_semantic_cache_requests_total` | Counter | requests | `route`, `result` | hit, miss, bypass |
 | `ruralz_ai_semantic_cache_store_skipped_total` | Counter | stores | `route`, `reason` | error, truncated, blocked, size_limit, buffer_budget, cap, memory, queue_full; memory covers the memory and store-rate rules, and `RuralzAISemanticCacheMemory` tickets on it |
-| `ruralz_ai_guardrail_decisions_total` | Counter | decisions | `policy`, `phase`, `action` | block, redact, flag |
+| `ruralz_ai_guardrail_decisions_total` | Counter | decisions | `policy`, `phase`, `action` | block, redact, flag, skip |
 | `ruralz_ai_cache_markers_dropped_total` | Counter | markers | `aimodel`, `provider`, `model` | Prompt Cache markers lost |
 
 - **Tokens.** `input` leaves out the tokens that a Prompt Cache served or stored, which `cache_read` and `cache_write` count; the three add up to the input of a request. `reasoning` is a part of `output`, so a sum over `type` leaves it out.
@@ -476,7 +477,8 @@ The telemetry backend then holds personal data that clients put into prompts, in
 - **Time.** The duration is that of one attempt, from the time its request was sent until its answer was received whole or it ended otherwise. Only streamed answers record the other two: the time from the sending of the request to the first content event, and from each content event to the next. What a provider sends in one event counts as one, and the event that takes an answer over its output cap counts in neither. A Node reads a stream no faster than its client takes it, so a slow client shows in the duration and in the time from event to event.
 - **Provider Fallback.** `from` and `to` are the `AIProvider`s of the candidate that failed and of the one that followed, which can be the same. Another try at the same candidate is no fallback, nor is a failure that no candidate follows. The label sets of every pair that the candidates of an `AIModel` can form exist at 0 from the activation of the Revision that serves it.
 - **Settlement.** Each attempt counts once, by the [settlement](06-ai-llm-gateway.md#settlement) of its usage record: in `ruralz_ai_settlements_total`, in `ruralz_ai_usage_missing_total`, or in `ruralz_ai_failed_attempts_total` when it got an error status or never reached the provider. One that Provider Fallback abandoned counts in `ruralz_ai_abandoned_attempts_total` too. What an attempt used, cost and took is counted with its settlement, as the next attempt begins or the call is over, so the tokens of a stream show at its end. `ruralz_ai_estimate_error_ratio` divides the input tokens that the Node estimated by those that the provider reported, the ones of its Prompt Cache included.
-- **Guardrails.** `action` says what has become of what an `ai.guardrail` Policy has found, not what its config asks for: `block` where the message has ended, `redact` where a marker has taken the place of a match, and `flag` where it has gone on ([Guardrail failures and decisions](06-ai-llm-gateway.md#guardrail-failures-and-decisions)). A Policy counts each action once for a request, an answer or a stream. At `debug` the process log has a line `guardrail decided` for each, with the Policy, the Phase, the action, the detectors and the classes of uninspected input.
+- **Failed attempts.** `error_class` is the class of the failure in the [trigger matrix](06-ai-llm-gateway.md#provider-fallback), whether another candidate follows or not: the one that a Provider Fallback counts, or `invalid_request` for a request that the provider calls invalid, after which none is tried. An attempt that was given up before it was sent, as when its client left, counts as `connect`. So `credential` counts each refusal of a provider credential, also for the only candidate of an `AIModel`, for its last one and for a call of a Policy.
+- **Guardrails.** `action` says what has become of what an `ai.guardrail` Policy has found, not what its config asks for: `block` where the message has ended, `redact` where a marker has taken the place of a match, and `flag` where it has gone on ([Guardrail failures and decisions](06-ai-llm-gateway.md#guardrail-failures-and-decisions)). `skip` is a streamed answer that the `moderation` detectors of a Policy with `streaming: incremental` do not read. A Policy counts each action once for a request, an answer or a stream. At `debug` the process log has a line `guardrail decided` for each but `skip`, with the Policy, the Phase, the action, the detectors and the classes of uninspected input.
 - **Calls of Policies.** A cache embedding and a moderation call carry the `route` of their request and an empty `aimodel`. They record tokens, cost or a missing price, duration and settlement. A moderation endpoint reports no tokens, so a call it answered counts as settled.
 - **Semantic Cache.** Each request for an answer of a model that reaches an `ai.semantic-cache` Policy counts once in `ruralz_ai_semantic_cache_requests_total`, whatever becomes of it then. Each miss ends as a store that the post-commit queue takes, or as one count of `ruralz_ai_semantic_cache_store_skipped_total` with the [reason](06-ai-llm-gateway.md#answers-that-the-semantic-cache-does-not-keep); a store from the queue that meets a cap in the State Store counts as `cap`. At `debug` the process log has a line `semantic cache decided` for each request, with the Policy, the result and its reason, and a line `semantic cache store skipped` for each answer that is not stored.
 
@@ -494,8 +496,8 @@ An object holds the virtual model, the candidates tried with the usage and cost 
 | `aimodel` | The `AIModel`, the virtual model that was called |
 | `cache` | What the Semantic Cache answered: `hit`, `miss` or `bypass` |
 | `attempts` | The attempts at a provider, in order, each an object of the members below; none when the Semantic Cache answered or the request was refused before one |
-| `guardrails` | The decisions of the `ai.guardrail` Policies, each with its `policy`, `phase` and `action`: `block`, `redact` or `flag`, as `ruralz_ai_guardrail_decisions_total` counts them |
-| `truncated` | What was cut to fit: `step` or `aimodel` for a shortened name, `attempts` for attempts added up, `guardrails` for decisions left out |
+| `guardrails` | The decisions of the `ai.guardrail` Policies, each with its `policy`, `phase` and `action`: `block`, `redact`, `flag` or `skip`, as `ruralz_ai_guardrail_decisions_total` counts them; and in `detectors`, sorted, the names of the detectors that have found something, or for `skip` those of the `moderation` detectors, which have not read the answer. A decision about [uninspected input](06-ai-llm-gateway.md#uninspected-input) alone has no `detectors` |
+| `truncated` | What was cut to fit: `step` or `aimodel` for a shortened name, `attempts` for attempts added up, `guardrails` for decisions left out, `detectors` for decisions that lack names of their detectors |
 
 | Member of an attempt | Content |
 |---|---|
@@ -523,12 +525,12 @@ This is the `ai` field of a request whose first candidate failed, with the price
         "currency": "USD", "pricing_version": "2026-09-01", "cost": "0.0071148"
       }
     ],
-    "guardrails": [{"policy": "redact-pii", "phase": "onRequestBody", "action": "redact"}]
+    "guardrails": [{"policy": "redact-pii", "phase": "onRequestBody", "action": "redact", "detectors": ["card-number"]}]
   }
 ]
 ```
 
-An object is at most 1 KiB (target), which does not count toward the record's 4 KiB, and its `step` and `aimodel` take at most 128 bytes each (target). Attempts that do not fit are added up into one last entry per currency, flagged in `truncated`, so the usage and cost of a request are always complete; only such entries in many currencies make an object longer. They hold no `candidate`, `provider`, `model`, `settlement` or `pricing_version`. An attempt too long for any object is added up first, then those that used nothing, those that lost their usage and last those with reported usage, the earliest of each first. Guardrail decisions get the room the attempts leave.
+An object is at most 1 KiB (target), which does not count toward the record's 4 KiB, and its `step` and `aimodel` take at most 128 bytes each (target). Attempts that do not fit are added up into one last entry per currency, flagged in `truncated`, so the usage and cost of a request are always complete; only such entries in many currencies make an object longer. They hold no `candidate`, `provider`, `model`, `settlement` or `pricing_version`. An attempt too long for any object is added up first, then those that used nothing, those that lost their usage and last those with reported usage, the earliest of each first. Guardrail decisions get the room the attempts leave, and the names of their detectors the room that is left then.
 
 In the OTLP export the attribute `ai` of the log record holds the same list, as an array of maps. `ruralz ai cost` reads both forms ([CLI and API surface](../reference/01-cli-and-api-surface.md#ai-verbs-in-detail)). A reader MUST ignore members it does not know.
 
@@ -573,7 +575,7 @@ For SLO-AI-1, `disconnect` and `abandoned` are not lost usage and leave both ter
 
 ### Alert rules
 
-Every enumeration label set an alert rule references exists at 0 before its first event: Node and R series from process start, L series from the moment leadership is acquired. That covers, for each Cluster, the `state` values of `ruralz_control_rollouts_total`, the `kind` values and the `RZ-CFG-027` code of `ruralz_control_nacks_total`, and the `all-at-once` and `le100` set of `ruralz_control_rollout_duration_seconds` that SLO-CP-1 counts, and every `ruralz_node_degraded_info` reason. `ruralz_control_cluster_nodes` alone has no series until its count is published, so its rule compares a published count with the one of an hour before. The label sets of the AI families hold resource names, so they exist at 0 from the activation of the Revision that names those resources, and the rule over `ruralz_ai_fallbacks_total` keeps the new-series clause below for a fallback before their first scrape. A CI test checks that each alerted series exists at 0 after start and after a leader failover, and that each rule fires on a first event recorded before the first scrape.
+Every enumeration label set an alert rule references exists at 0 before its first event: Node and R series from process start, L series from the moment leadership is acquired. That covers, for each Cluster, the `state` values of `ruralz_control_rollouts_total`, the `kind` values and the `RZ-CFG-027` code of `ruralz_control_nacks_total`, and the `all-at-once` and `le100` set of `ruralz_control_rollout_duration_seconds` that SLO-CP-1 counts, and every `ruralz_node_degraded_info` reason. `ruralz_control_cluster_nodes` alone has no series until its count is published, so its rule compares a published count with the one of an hour before. The label sets of the AI families hold resource names, so they exist at 0 from the activation of the Revision that names those resources, and the rule over `ruralz_ai_failed_attempts_total` keeps the new-series clause below for a failure before their first scrape. A CI test checks that each alerted series exists at 0 after start and after a leader failover, and that each rule fires on a first event recorded before the first scrape.
 
 `ruralz_security_cleartext_hops{hop}` stays the audit signal, and `cleartext_hop` still marks a Node degraded as [Security and identity](08-security-and-identity.md#transport-security) requires, but only `state_store`, `telemetry` and `admin` hops raise a ticket. `client` and `upstream` cleartext, which Security and identity allows behind a TLS-terminating load balancer, chart on the Node runtime and configuration Grafana dashboard, and the overview shows `cleartext_hop` apart from other reasons. This document's example Gateway, with cleartext on 8080, and the cleartext client and Upstream hops of the [Configuration model example Bundle](02-configuration-model.md#gateway) therefore raise no alert; that Bundle's `http://` OTLP endpoint tickets, because TB-12 requires TLS. Which hops warrant an alert is OQ-observability-21.
 
@@ -610,7 +612,7 @@ groups:
         expr: delta(ruralz_telemetry_folded_label_sets[15m]) > 0
         labels: {severity: ticket}
       - alert: RuralzAIProviderCredential      # AI gateway; provider credential failures (RZ-AUTH)
-        expr: increase(ruralz_ai_fallbacks_total{error_class="credential"}[15m]) > 0 or (ruralz_ai_fallbacks_total{error_class="credential"} > 0 unless ruralz_ai_fallbacks_total{error_class="credential"} offset 15m)
+        expr: increase(ruralz_ai_failed_attempts_total{error_class="credential"}[15m]) > 0 or (ruralz_ai_failed_attempts_total{error_class="credential"} > 0 unless ruralz_ai_failed_attempts_total{error_class="credential"} offset 15m)
         labels: {severity: ticket}
       - alert: RuralzAISemanticCacheMemory     # AI gateway; lasting skips only, since a burst over the store rate passes
         expr: rate(ruralz_ai_semantic_cache_store_skipped_total{reason="memory"}[5m]) > 0
@@ -763,17 +765,17 @@ The table counts the worst case of one Revision (hypothesis):
 - 50 `AIModel`s of two candidates with a price, no model twice, and four Tiers;
 - 300 Policy and Phase pairs: 50 `plugin` Policies in one Phase, and 25 Policies each of `auth.jwt`, `ratelimit`, `quota`, `ai.token-budget` and `ai.guardrail` in every Phase of their type.
 
-It is about 73,400 series per Node (hypothesis):
+It is about 74,400 series per Node (hypothesis):
 
 | Families | Series |
 |---|---|
 | Route duration histogram; Route status counter | 16,000; 5,000 (hypothesis) |
 | Filter, upstream attempt, Plugin and AI histograms | 4,800; 4,800; 2,400; 6,400 (hypothesis) |
-| AI token and cost counters at their limits; other AI counters | 12,000; 2,250 (hypothesis) |
+| AI token and cost counters at their limits; other AI counters | 12,000; 3,225 (hypothesis) |
 | Cache counters; Plugin guest events; guest logs | 5,100; 800; 150 (hypothesis) |
 | Upstream-scoped; Policy-scoped; listeners, enumerations and `_overflow` sets | 8,100; 2,775; 2,800 (hypothesis) |
 
-With the Route histogram at its limit it is about 89,400 (hypothesis): about 8.9 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12).
+With the Route histogram at its limit it is about 90,300 (hypothesis): about 9.0 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12).
 
 ## Open questions
 

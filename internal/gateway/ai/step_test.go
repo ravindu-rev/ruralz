@@ -35,9 +35,10 @@ type stepped struct {
 	status int
 	header http.Header
 	got    string
-	// problem is the code of a refusal, or that of the error of the step.
-	problem string
-	err     error
+	// problem is the code of a refusal, or that of the error of the step, and detail
+	// what the refusal says.
+	problem, detail string
+	err             error
 	// attempts are those of the record that the onLog Policies read, as
 	// "<candidate> <settlement>".
 	attempts []string
@@ -100,7 +101,7 @@ func (g *rig) step(r *Route, most int64, q request) (s *stepped, fault any) {
 		s.err = err
 		s.problem, _ = errcode.CodeOf(err)
 	case u.Generated != nil:
-		s.status, s.problem, left.generated = u.Generated.Status, u.Generated.Code, true
+		s.status, s.header, s.problem, s.detail, left.generated = u.Generated.Status, u.Generated.Header, u.Generated.Code, u.Generated.Detail, true
 	default:
 		s.status, s.header = u.Status, u.Header
 		read := q.read

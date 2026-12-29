@@ -6,11 +6,14 @@ package topology
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"weak"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockup"
@@ -135,6 +138,40 @@ func TestFailureEvidence(t *testing.T) {
 	}
 	topo.Capture("cli", []byte("ruralz printed this"))
 	rtb.Errorf("forced failure")
+}
+
+// A topology whose test has ended holds neither the schemas nor what computes
+// its digests, though the topology itself is still held, as Go's testing holds
+// it for a parallel test. It renders no Bundle any more.
+func TestTeardownLetsGoOfRender(t *testing.T) {
+	behindDigest := new([1 << 20]byte)
+	kept := weak.Make(behindDigest)
+	var topo *Topology
+	var node *Node
+	t.Run("topology", func(t *testing.T) {
+		topo = standinTopology(t, func(c *Config) {
+			digest, state := c.Digest, behindDigest
+			c.Digest = func(rendered []byte) (string, error) {
+				runtime.KeepAlive(state)
+				return digest(rendered)
+			}
+		})
+		node = addNodes(t, topo, 1, nodeOptions(t, topo))[0]
+		if topo.schemas == nil {
+			t.Error("a Node was rendered without the schemas")
+		}
+	})
+	behindDigest = nil
+	runtime.GC()
+	if kept.Value() != nil {
+		t.Error("the digest function is held after the teardown")
+	}
+	if topo.schemas != nil {
+		t.Error("the schemas are held after the teardown")
+	}
+	if _, err := node.renderBundle(t.Context(), []byte(testBundle)); !errors.Is(err, errTorn) {
+		t.Errorf("a render after the teardown = %v, want %v", err, errTorn)
+	}
 }
 
 // A passing test keeps no evidence under RURALZ_TEST_ARTIFACT_DIR.

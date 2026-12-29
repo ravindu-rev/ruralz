@@ -95,7 +95,7 @@ func TestSubstitutedVariablesNamed(t *testing.T) {
 			[]finding{{CodeSchema, "spec.listeners[name=http].port", `must be an integer, not a string; variable "HTTP_PORT" was substituted into the value`, ""}},
 		},
 		{
-			"number", rendered, envelope("AIModel", `{"strategy": "fallback", "candidates": [{"name": "a", "provider": "p", "model": "m"}], "cache": {"semantic": {"similarityThreshold": "${RATIO}"}}}`),
+			"number", rendered, envelope("AIModel", `{"strategy": "fallback", "candidates": [{"name": "a", "provider": "p", "model": "m"}], "cache": {"semantic": {"ttl": "10m", "similarityThreshold": "${RATIO}"}}}`),
 			map[string]string{"RATIO": "half"},
 			[]finding{{CodeSchema, "spec.cache.semantic.similarityThreshold", `must be a number, not a string; variable "RATIO" was substituted into the value`, ""}},
 		},
@@ -193,9 +193,9 @@ func TestSubstitutedVariablesNamed(t *testing.T) {
 			[]finding{{CodeSchema, "spec.limits.maxRequestBodyBytes", `must be an integer or quantity such as 10Mi; variable "SIZE" was substituted into the value`, ""}},
 		},
 		{
-			"Decimal", rendered, envelope("AIProvider", `{"dialect": "openai", "credentials": {"apiKey": {"secretRef": {"provider": "env", "name": "KEY"}}}, "pricing": {"currency": "EUR", "version": "1", "models": [{"model": "m", "inputPerMillionTokens": "${PRICE}"}]}}`),
+			"Decimal", rendered, envelope("AIProvider", `{"dialect": "openai", "credentials": {"apiKey": {"secretRef": {"provider": "env", "name": "KEY"}}}, "pricing": {"currency": "EUR", "version": "1", "models": [{"model": "m", "inputPerMillionTokens": "${PRICE}", "outputPerMillionTokens": "2"}]}}`),
 			map[string]string{"PRICE": "1,50"},
-			[]finding{{CodeSchema, "spec.pricing.models[model=m].inputPerMillionTokens", `must be a decimal number written as a string, such as "1.50"; variable "PRICE" was substituted into the value`, ""}},
+			[]finding{{CodeSchema, "spec.pricing.models[model=m].inputPerMillionTokens", `must be a decimal number of at most 32 characters, written as a string, such as "1.50"; variable "PRICE" was substituted into the value`, ""}},
 		},
 		// Field syntaxes.
 		{

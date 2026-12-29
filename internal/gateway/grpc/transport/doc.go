@@ -60,6 +60,7 @@
 // are sent, neither to keep a connection alive nor to measure it, because a
 // default grpc-go server ends connections that ping often.
 //
-// A call that the server took no notice of, because the connection was closing,
-// is sent again on another connection, as net/http does with an HTTP/2 request.
+// A call that the server took no notice of, because the connection was closing or
+// the server refused the stream, is sent again on another connection, on three in all
+// at most.
 package transport

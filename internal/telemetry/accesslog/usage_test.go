@@ -45,7 +45,10 @@ func calls(t testing.TB) []usage.Record {
 					Currency: "USD", PricingVersion: "2026-09-01", Cost: cost, Approximate: true,
 				},
 			},
-			Guardrails: []usage.Guardrail{{Policy: "redact-pii", Phase: phase.OnRequestBody, Action: usage.GuardrailRedact}},
+			Guardrails: []usage.Guardrail{
+				{Policy: "redact-pii", Phase: phase.OnRequestBody, Action: usage.GuardrailRedact, Detectors: []string{"card-number", "email"}},
+				{Policy: "media", Phase: phase.OnRequestBody, Action: usage.GuardrailFlag},
+			},
 		},
 	}
 }

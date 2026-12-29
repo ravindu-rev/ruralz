@@ -140,6 +140,11 @@ type Options struct {
 	// return when it is built: a Control-mode Node learns its Environment
 	// when it enrolls, and enrolls again under another node.id.
 	Environment, NodeID func() string
+	// RateLimitTable and QuotaDenials size the rate-limit key table and the
+	// quota denial cache, which take their whole room at once; zero fields
+	// take the target sizes. Only tests change them (builtintest).
+	RateLimitTable ratelimit.TableOptions
+	QuotaDenials   quota.CacheOptions
 }
 
 // New returns the table of the built-in Filters: a Factory for every
@@ -186,11 +191,12 @@ func New(o Options) (*filter.Registry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("builtin: %w", err)
 	}
-	limits, err := ratelimit.NewTable(o.Clock, o.NodeCount, ratelimit.TableOptions{Status: o.Status})
+	o.RateLimitTable.Status = o.Status
+	limits, err := ratelimit.NewTable(o.Clock, o.NodeCount, o.RateLimitTable)
 	if err != nil {
 		return nil, fmt.Errorf("builtin: %w", err)
 	}
-	denials, err := quota.NewCache(quota.CacheOptions{})
+	denials, err := quota.NewCache(o.QuotaDenials)
 	if err != nil {
 		return nil, fmt.Errorf("builtin: %w", err)
 	}

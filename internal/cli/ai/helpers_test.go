@@ -193,8 +193,9 @@ spec:
           inputPerMillionTokens: "6.00"
           outputPerMillionTokens: "22.50"
           cachedInputPerMillionTokens: "0.60"
-      - model: claude-input-only
+      - model: claude-small-2026
         inputPerMillionTokens: "1.00"
+        outputPerMillionTokens: "5.00"
 `
 
 // openaiDoc is an AIProvider without prices and without a region.
@@ -225,15 +226,15 @@ spec:
           region == "eu"
 `
 
-// draftDoc is an AIModel named before support-chat, with a candidate that
-// has only one of the two prices.
+// draftDoc is an AIModel named before support-chat, with one candidate, which
+// has no weight.
 const draftDoc = `apiVersion: ruralz/v1alpha1
 kind: AIModel
 metadata: {name: draft}
 spec:
   strategy: fallback
   candidates:
-    - {name: only, provider: anthropic-prod, model: claude-input-only}
+    - {name: only, provider: anthropic-prod, model: claude-small-2026}
 `
 
 // modelsBundle is a Bundle of two AIModels, support-chat before draft in

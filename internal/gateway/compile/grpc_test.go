@@ -72,8 +72,7 @@ func grpcRoute(name, extra string, ups ...string) string {
 }
 
 // TestGRPCUnserved: the mirrors of a Route whose requests are calls, or become calls or
-// come from them, and a mirror for which a request would have to become a call, are
-// refused with RZ-CFG-040 at the field that asks for them.
+// come from them, are refused with RZ-CFG-040 at the field that asks for them.
 func TestGRPCUnserved(t *testing.T) {
 	h := newGRPCHarness(t)
 	set := cartSet(t)
@@ -82,21 +81,15 @@ func TestGRPCUnserved(t *testing.T) {
 		describedUpstream("cart", "grpc", set), describedUpstream("items", "http", set),
 	}
 	const mirrorsNoCalls = "RZ-CFG-040 Route/r spec.mirrors: this release mirrors no gRPC calls"
-	for _, tc := range []struct{ name, route, want string }{
-		{
-			"a grpc mirror of requests", routeDoc("r", "/", "web", "  mirrors:\n    - upstream: copy\n"),
-			"RZ-CFG-040 Route/r spec.mirrors[upstream=copy]: Upstream copy has protocol grpc, and this release mirrors to http Upstreams only",
-		},
-		{"a mirror of calls", grpcRoute("r", "  mirrors:\n    - upstream: copy\n", "{name: cart}"), mirrorsNoCalls},
-		{"an http mirror of calls", grpcRoute("r", "  mirrors:\n    - upstream: web\n", "{name: cart}"), mirrorsNoCalls},
-		{"a mirror of requests that become calls", routeDoc("r", "/v1", "cart", "  mirrors:\n    - upstream: copy\n"), mirrorsNoCalls},
-		{"an http mirror of requests that become calls", routeDoc("r", "/v1", "cart", "  mirrors:\n    - upstream: web\n"), mirrorsNoCalls},
-		{"a mirror of calls that become requests", grpcRoute("r", "  mirrors:\n    - upstream: web\n", "{name: items}"), mirrorsNoCalls},
+	for _, tc := range []struct{ name, route string }{
+		{"a mirror of calls", grpcRoute("r", "  mirrors:\n    - upstream: copy\n", "{name: cart}")},
+		{"a mirror of requests that become calls", routeDoc("r", "/v1", "cart", "  mirrors:\n    - upstream: copy\n")},
+		{"a mirror of calls that become requests", grpcRoute("r", "  mirrors:\n    - upstream: web\n", "{name: items}")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := h.rejects(runPinning(t, h.tc.pipe, map[string]string{"cart.pb": set}, append(slices.Clone(ups), tc.route)...))
-			if len(got) != 1 || !strings.HasSuffix(got[0], tc.want) {
-				t.Errorf("findings\n%s\nwant one that ends in\n%s", strings.Join(got, "\n"), tc.want)
+			if len(got) != 1 || !strings.HasSuffix(got[0], mirrorsNoCalls) {
+				t.Errorf("findings\n%s\nwant one that ends in\n%s", strings.Join(got, "\n"), mirrorsNoCalls)
 			}
 		})
 	}

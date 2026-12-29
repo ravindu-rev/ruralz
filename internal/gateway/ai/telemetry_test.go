@@ -53,7 +53,7 @@ type tally struct {
 	missing   [emit.NumAIUsageMissingReasons]int64
 	unpriced  int64
 	settled   int64
-	failed    int64
+	failed    [emit.NumAIAttemptErrorClasses]int64
 	abandoned int64
 	durations []uint64
 }
@@ -65,11 +65,14 @@ func tallied(h *handlertest.AICallHandles) tally {
 		sum = sum.Add(m.Value())
 	}
 	t := tally{
-		cost: sum.String(), unpriced: h.Unpriced.Value(), settled: h.Settled.Value(), failed: h.Failed.Value(),
+		cost: sum.String(), unpriced: h.Unpriced.Value(), settled: h.Settled.Value(),
 		abandoned: h.Abandoned.Value(), durations: h.Duration.Values(),
 	}
 	for i := range t.tokens {
 		t.tokens[i] = h.Tokens[i].Value()
+	}
+	for i := range t.failed {
+		t.failed[i] = h.Failed[i].Value()
 	}
 	for i := range t.missing {
 		t.missing[i] = h.UsageMissing[i].Value()
@@ -113,7 +116,11 @@ func (g *rig) counted() {
 				case a.Settlement == usage.SettlementReported:
 					t.settled++
 				case a.Settlement == usage.SettlementFailed:
-					t.failed++
+					class := emit.AIErrorConnect
+					if a.Failure != nil {
+						class = slices.Index(catalog.AIAttemptErrorClasses(), a.Failure.Class.String())
+					}
+					t.failed[class]++
 				default:
 					g.t.Errorf("the attempt %d at %s ends with the settlement %q", a.Number, a.Candidate.Name, a.Settlement)
 				}
@@ -130,6 +137,17 @@ func (g *rig) counted() {
 			g.t.Errorf("the metrics of a candidate count\n%+v\nand its attempts are\n%+v", got, *t)
 		}
 	}
+}
+
+// failures returns the attempts at the candidate number i of m that the metrics count as
+// failed, as "<error class> <count>".
+func (g *rig) failures(m *modelcall.Model, i int) (out []string) {
+	for class, name := range catalog.AIAttemptErrorClasses() {
+		if n := g.metrics[m].Candidates[i].Failed[class].Value(); n != 0 {
+			out = append(out, fmt.Sprintf("%s %d", name, n))
+		}
+	}
+	return out
 }
 
 // told is what a request leaves behind for those who read its trace.

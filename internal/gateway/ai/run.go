@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -296,7 +297,7 @@ func (r *run) answered(ctx context.Context, g *filter.Response) *snapshot.Upstre
 
 // none returns the response where no candidate gives an answer: what the Node itself
 // has ended the last attempt for, a refusal for the content policy as its provider
-// gave it, or why the call has none.
+// gave it, or why the call has none, and when to come back where that is known.
 func (r *run) none(ctx context.Context) (*snapshot.UpstreamResponse, error) {
 	var last *modelcall.Failure
 	if attempts := r.call.Attempts(); len(attempts) > 0 {
@@ -313,10 +314,22 @@ func (r *run) none(ctx context.Context) (*snapshot.UpstreamResponse, error) {
 	switch g.Code {
 	case codeInvalid:
 		g.Detail = "the provider refuses the request" + said(last)
+		if last.Class == dialect.FailureContextWindow {
+			g.Detail = "the prompt is too long: " + g.Detail
+		}
 	case codePolicy:
 		g.Detail = "the content policy of the provider refuses the request" + said(declined.Failure)
+	case codeNone, codeExhausted:
+		if d, known := r.routing.Cooldown(r.fits); known {
+			g.Header = http.Header{"Retry-After": {seconds(d)}}
+		}
 	}
 	return r.answered(ctx, g), nil
+}
+
+// seconds returns d as a Retry-After has it: in whole seconds, rounded up and at least 1.
+func seconds(d time.Duration) string {
+	return strconv.FormatInt(max(1, int64((d+time.Second-1)/time.Second)), 10)
 }
 
 // ownEnd returns the response to a request whose last attempt the Node itself has
@@ -390,6 +403,8 @@ func (r *run) hand(ctx context.Context, u *snapshot.UpstreamResponse) {
 		r.drop()
 	}
 	u.Attempts = len(r.call.Attempts())
+	s, _ := u.Source.(*events)
+	r.call.Passes(s != nil && s.shown != nil)
 	if u.Leg == nil {
 		// Whoever reads the answer ends the leg, and with it the attempt, before the
 		// onLog Policies ask what that has used.

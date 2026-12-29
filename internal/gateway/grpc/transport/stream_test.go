@@ -314,7 +314,7 @@ func TestStreamHooks(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			addr := listen(t, func(p *peer) {
-				first := tt.refused
+				first := tt.refused && p.n == 0
 				for {
 					s, ok := p.call()
 					if !ok {

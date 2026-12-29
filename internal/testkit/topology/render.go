@@ -88,7 +88,7 @@ func (n *Node) renderBundle(ctx context.Context, src []byte) (*Render, error) {
 	if len(diags) > 0 {
 		return nil, fmt.Errorf("topology: %s: the rendered Bundle does not parse: %s", n.name, diagText(diags))
 	}
-	schemas, err := n.t.schemaSet()
+	schemas, digest, err := n.t.forRender()
 	if err != nil {
 		return nil, err
 	}
@@ -165,10 +165,10 @@ func (n *Node) renderBundle(ctx context.Context, src []byte) (*Render, error) {
 		return nil, fmt.Errorf("topology: %s: %w", n.name, err)
 	}
 	r.Bytes = out.Bytes()
-	if r.Revision, err = n.t.cfg.Digest(src); err != nil {
+	if r.Revision, err = digest(src); err != nil {
 		return nil, fmt.Errorf("topology: %s: Revision digest: %w", n.name, err)
 	}
-	if r.TestDigest, err = n.t.cfg.Digest(r.Bytes); err != nil {
+	if r.TestDigest, err = digest(r.Bytes); err != nil {
 		return nil, fmt.Errorf("topology: %s: test digest: %w", n.name, err)
 	}
 	return r, nil
@@ -320,15 +320,32 @@ func (n *Node) rewriteRef(ref *tree.Node) (SecretRef, error) {
 	return sr, nil
 }
 
-// schemaSet loads the embedded schema indexes once.
-func (t *Topology) schemaSet() (*schemaidx.Set, error) {
-	t.schemasOnce.Do(func() {
-		t.schemas, t.schemasErr = schemaidx.Embedded()
-		if t.schemasErr != nil {
-			t.schemasErr = fmt.Errorf("topology: %w", t.schemasErr)
+// forRender returns the indexes of the embedded schemas, which name the
+// secret positions, and the function that computes a Revision's digest.
+func (t *Topology) forRender() (*schemaidx.Set, func(rendered []byte) (string, error), error) {
+	t.rendering.Lock()
+	defer t.rendering.Unlock()
+	if t.digest == nil {
+		return nil, nil, errTorn
+	}
+	if t.schemas == nil {
+		schemas, err := schemaidx.Embedded()
+		if err != nil {
+			return nil, nil, fmt.Errorf("topology: %w", err)
 		}
-	})
-	return t.schemas, t.schemasErr
+		t.schemas = schemas
+	}
+	return t.schemas, t.digest, nil
+}
+
+// letGoOfRender drops what forRender returns. Go's testing keeps the
+// cleanups of a parallel test, and the topology with them, until the last
+// test of the package has ended. A suite has hundreds of topologies, and the
+// schemas and the pipeline behind the digest take megabytes for each.
+func (t *Topology) letGoOfRender() {
+	t.rendering.Lock()
+	t.schemas, t.digest = nil, nil
+	t.rendering.Unlock()
 }
 
 // text returns the string member key of a map node, or "".

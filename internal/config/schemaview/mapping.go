@@ -48,7 +48,7 @@ func syntaxText(def string) (string, bool) {
 	case "ByteSize":
 		return "must be an integer or quantity such as 10Mi", true
 	case "Decimal":
-		return `must be a decimal number written as a string, such as "1.50"`, true
+		return `must be a decimal number of at most 32 characters, written as a string, such as "1.50"`, true
 	default:
 		return "", false
 	}

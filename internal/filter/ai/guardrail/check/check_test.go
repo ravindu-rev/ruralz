@@ -33,8 +33,9 @@ func check(t *testing.T, cfg any) []string {
 // TestCheck: every rule of a detector the schema cannot state is reported
 // at its own field: a pattern over 1 KiB in bytes or that RE2 refuses, a
 // phrase of a denyList that is empty or over 1 KiB and a moderation without
-// time to run; then, at all detectors, more of them, of the instructions of
-// their patterns or of the bytes of their phrases than a Policy may have;
+// time to run; then, at all detectors, more of them, of the moderations among
+// them, of the instructions of their patterns or of the bytes of their phrases
+// than a Policy may have;
 // and action redact beside a moderation, whose result has no position.
 func TestCheck(t *testing.T) {
 	pattern := func(name, p string) v1alpha1.GuardrailDetector {
@@ -93,6 +94,10 @@ func TestCheck(t *testing.T) {
 		}},
 		{"1,000 detectors", "", many(MaxDetectors, phrases("a", "x")), nil},
 		{"more detectors", "", many(MaxDetectors+1, phrases("a", "x")), []string{"detectors: there are 1001 detectors, more than 1000"}},
+		{"8 moderations", "", append(many(MaxModerations, moderation("m")), phrases("a", "x")), nil},
+		{"more moderations", "", append(many(MaxModerations+1, moderation("m")), phrases("a", "x")), []string{
+			"detectors: there are 9 moderation detectors, more than 8",
+		}},
 		{"patterns of 32,768 instructions", "", many(32, pattern("a", "a{1000}a{22}")), nil},
 		{"patterns of more", "", append(many(32, pattern("a", "a{1000}a{22}")), pattern("b", "x")), []string{
 			"detectors: the patterns together take 32771 RE2 instructions, more than 32768",

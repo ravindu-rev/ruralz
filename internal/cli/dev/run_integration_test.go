@@ -436,10 +436,13 @@ func TestRunPinnedFiles(t *testing.T) {
 		if code, got, _ := get(t, client, r.listeners["http"]+"/"); code != http.StatusOK || got != mark {
 			t.Errorf("GET = %d, x-dev %q, want %q", code, got, mark)
 		}
-		held, err := filepath.Glob(filepath.Join(d.tmp, "*", "data", "cache", "oci", "sha256", revision.Sum([]byte(content)).Hex()))
-		if err != nil || len(held) != 1 {
-			t.Errorf("the artifact cache holds %q, %v, want the file with the descriptors of Bundle %s", held, err, mark)
-		}
+		// ruralzd fills its artifact cache once the Revision is active
+		// (docs/architecture/03-data-plane.md "Activation", step 6).
+		file := filepath.Join(d.tmp, "*", "data", "cache", "oci", "sha256", revision.Sum([]byte(content)).Hex())
+		waitFor(t, "the descriptors of Bundle "+mark+" in the artifact cache", func() bool {
+			held, err := filepath.Glob(file)
+			return err == nil && len(held) == 1
+		})
 	}
 	serves("one", first)
 	before := d.inv.stdout.String()

@@ -146,16 +146,12 @@ stored ID foreign "profile_1" at user_profile_id
 -1.16  other text fallback_credit_token at fallback_credit_token
 	name "fallback_credit_token"
 	text "a token"
--1.17  other text fallbacks at fallbacks
-	name "fallbacks"
-	name "model"
-	text "claude-haiku-5-5"
--1.18  other text metadata at metadata
+-1.17  other text metadata at metadata
 	name "metadata"
 	name "user_id"
 	text "user 42"
--1.19  other text stop_sequences at stop_sequences
+-1.18  other text stop_sequences at stop_sequences
 	name "stop_sequences"
 	text "END OF"
--1.20  other text name at tool_choice.name
+-1.19  other text name at tool_choice.name
 	text "look_up"

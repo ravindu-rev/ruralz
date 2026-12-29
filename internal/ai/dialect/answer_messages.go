@@ -164,6 +164,7 @@ func (a *answer) messagesDelta(d jsonval.Pos) {
 	case "thinking_delta":
 		a.text(KindReasoning, typ, a.get(d, "thinking"))
 	case "signature_delta":
+		a.signed = a.block + 1
 		a.opaque(a.get(d, "signature"))
 	case "citations_delta":
 		a.citation(a.get(d, "citation"))

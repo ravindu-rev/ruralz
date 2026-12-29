@@ -1026,7 +1026,11 @@ func TestLead(t *testing.T) {
 	step(RetryInterval, nil, RetryInterval, 0, "")
 	step(time.Second, func() { l.err, refused = nil, errors.New("no cluster") }, LookInterval, 0, "")
 	step(time.Second, func() {}, LookInterval-time.Second, 0, "")
-	step(LookInterval-time.Second, func() { refused = nil }, LookInterval, 1, Named)
+	// Nobody tells the leader that the cluster answers again, so it does before the look.
+	mu.Lock()
+	refused = nil
+	mu.Unlock()
+	step(LookInterval-time.Second, nil, LookInterval, 1, Named)
 	step(time.Second, func() {}, LookInterval-time.Second, 0, Named)
 	step(time.Second, func() { l.serve = l.serve[:1] }, LookInterval, 1, Early)
 	step(LookInterval, nil, LookInterval, 1, Early)

@@ -102,8 +102,10 @@ func TestHotReloadKeepsConnections(t *testing.T) {
 }
 
 // held is an Upstream of the lifecycle tests, which keeps its calls open: Watch sends
-// its message back at once and again for every value of more, Chat says nothing, and
-// Put gets its reply once reply is closed. A call of Get is over at once.
+// its message back at once and once again when more is closed, Chat says nothing, and
+// Put gets its reply when reply is closed. A call of Get is over at once. The channels
+// are closed, never sent to: the Upstream may not know yet that a call has ended, and
+// such a call could take a value that is meant for another.
 type held struct{ more, reply chan struct{} }
 
 // newHeld returns a held Upstream.
@@ -136,6 +138,7 @@ func (h held) serve(c *mockgrpc.Call) error {
 		if err := c.Send(m); err != nil || c.Procedure != cartWatch {
 			return err
 		}
+		next = nil
 	}
 }
 
@@ -276,6 +279,7 @@ func TestRetiredSnapshot(t *testing.T) {
 
 	// Those of the configurations behind it go on.
 	close(h.reply)
+	close(h.more)
 	for _, o := range kept {
 		switch o.path {
 		case cartPut:
@@ -283,11 +287,6 @@ func TestRetiredSnapshot(t *testing.T) {
 				t.Errorf("%s ended with %v although its configuration is kept", o.name, r)
 			}
 		case cartWatch:
-			h.more <- struct{}{}
-		}
-	}
-	for _, o := range kept {
-		if o.st != nil {
 			o.receive(t)
 		}
 	}
@@ -342,9 +341,7 @@ func TestDrain(t *testing.T) {
 			return r.err != nil && !strings.Contains(r.message, "RZ-")
 		})
 	}
-	for range parties {
-		h.more <- struct{}{}
-	}
+	close(h.more)
 	for _, o := range calls {
 		if o.st != nil {
 			o.receive(t)

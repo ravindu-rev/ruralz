@@ -13,15 +13,20 @@ import (
 )
 
 // aiUpstream checks what only an Upstream of protocol ai has: Policies that
-// leave its AIProviders' credentials alone (RZ-CFG-057), and one dialect
-// behind each model of the native surface (RZ-CFG-055).
+// leave its AIProviders' credentials alone (RZ-CFG-057), one dialect behind each
+// model of the native surface (RZ-CFG-055), and an output cap for each model of
+// the openai surface, the default, that Anthropic serves (RZ-CFG-034).
 func (u *unit) aiUpstream(sp *v1alpha1.UpstreamSpec) {
 	if sp.Protocol != v1alpha1.UpstreamProtocolAI {
 		return
 	}
 	u.providerAuth(sp.Policies)
-	if sp.AI != nil && sp.AI.Surface != nil && *sp.AI.Surface == v1alpha1.AISurfaceNative {
+	switch {
+	case sp.AI == nil:
+	case sp.AI.Surface != nil && *sp.AI.Surface == v1alpha1.AISurfaceNative:
 		u.oneDialect(sp.AI.Models)
+	default:
+		u.outputCaps(sp.AI.Models)
 	}
 }
 
@@ -173,6 +178,39 @@ func (u *unit) oneDialect(models []v1alpha1.AIModelRef) {
 				"give the model candidates of one dialect, or serve it with ai.surface openai, which translates", []diag.Related{
 					{Location: candidate(c.Name), Message: "candidate declared in"},
 					{Location: candidate(first), Message: "first candidate declared in"},
+				})
+			break
+		}
+	}
+}
+
+// outputCaps checks that each AIModel behind the openai surface that has a
+// candidate of dialect anthropic sets limits.maxOutputTokens
+// (docs/architecture/06-ai-llm-gateway.md "OpenAI-compatible façade"): Anthropic
+// refuses a request without a cap, which an OpenAI client may leave out. It is one
+// finding per model, at the first such candidate.
+func (u *unit) outputCaps(models []v1alpha1.AIModelRef) {
+	for _, ref := range models {
+		u.w.charge(1)
+		r, ok := u.ix.lookup(v1alpha1.KindAIModel, ref.Name)
+		if !ok {
+			continue
+		}
+		m, ok := hub.Object[v1alpha1.AIModel](r)
+		if !ok || m == nil || m.Spec.Limits != nil && m.Spec.Limits.MaxOutputTokens != nil {
+			continue
+		}
+		for i := range m.Spec.Candidates {
+			c := &m.Spec.Candidates[i]
+			if _, p := u.provider(c.Provider); p == nil || p.Dialect != v1alpha1.AIDialectAnthropic {
+				continue
+			}
+			u.report(CodeOutputCap, specPath(diag.Field("ai"), diag.Field("models"), diag.Keyed("name", ref.Name)),
+				"AIModel "+quote(ref.Name)+" sets no limits.maxOutputTokens, and its candidate "+quote(c.Name)+
+					" has dialect anthropic, which refuses a request without a cap; a client of ai.surface openai may leave it out",
+				"set limits.maxOutputTokens on the AIModel", []diag.Related{
+					{Location: u.in(r, specPath(diag.Field("limits"))), Message: "AIModel declared in"},
+					{Location: u.in(r, specPath(diag.Field("candidates"), diag.Keyed("name", c.Name))), Message: "candidate declared in"},
 				})
 			break
 		}

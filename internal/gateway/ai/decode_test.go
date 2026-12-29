@@ -12,6 +12,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -178,6 +179,114 @@ func TestDecodeRefuses(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRequestsKeepToTheConfiguration: a field with which a request goes around the
+// configuration of the operator is refused by its name, and no provider hears of it,
+// whoever has put it into the body: the client, a Policy of the Route or one of the
+// Upstream, on a native Route and in a step of a composition. Where the field asks for
+// nothing, the provider gets it as it is.
+func TestRequestsKeepToTheConfiguration(t *testing.T) {
+	const blocks = `{"messages":[{"role":"user","content":[{"text":"Say hello."}]}]`
+	for _, f := range []struct {
+		name    string
+		dialect v1alpha1.AIDialect
+		// path and body are those of a request, whose last brace is left out.
+		path, body string
+		// refused and passes are the field with a value that is refused and with one that
+		// is not, and detail is what the client learns.
+		refused, passes, detail string
+	}{
+		{
+			"an answer in the background", v1alpha1.AIDialectOpenAI, "/v1/responses", `{"model":"chat","input":"Say hello."`,
+			`,"background":true`, `,"background":false`, "background asks for an answer that comes later",
+		},
+		{
+			"fallbacks", v1alpha1.AIDialectAnthropic, "/v1/messages", `{"model":"chat","max_tokens":9,"messages":[{"role":"user","content":"Say hello."}]`,
+			`,"fallbacks":[{"model":"claude-of-the-client"}]`, `,"fallbacks":null`, "fallbacks names other models",
+		},
+		{
+			"fallbacks for the model of Bedrock", v1alpha1.AIDialectBedrock, "/model/chat/converse", blocks,
+			`,"additionalModelRequestFields":{"fallbacks":"default"}`, `,"additionalModelRequestFields":{"fallbacks":null}`,
+			"additionalModelRequestFields.fallbacks names other models",
+		},
+		{
+			"a project", v1alpha1.AIDialectBedrock, "/model/chat/converse", blocks,
+			`,"projectIdentifier":"project-of-the-client"`, `,"projectIdentifier":null`, "projectIdentifier names a project",
+		},
+	} {
+		// plain is what the client sends where a Policy puts the field in.
+		plain := f.body + "}"
+		upstream := func(b string) *hooks {
+			return &hooks{request: func(leg *filter.Leg) *filter.Response {
+				swap(leg.Request, b)
+				return nil
+			}}
+		}
+		type answer struct {
+			status       int
+			code, detail string
+		}
+		asks := func(b string) request {
+			return request{path: f.path, body: b, header: http.Header{"Anthropic-Version": {"2023-06-01"}}}
+		}
+		send := func(g *rig, r *Route, q request) answer {
+			s := g.send(r, q)
+			a := answer{status: s.status(), code: s.code()}
+			if s.refused != nil {
+				a.detail = s.refused.Detail
+			}
+			return a
+		}
+		step := func(g *rig, r *Route, q request) answer {
+			s, _ := g.step(r, 1<<20, q)
+			return answer{s.status, s.problem, s.detail}
+		}
+		for _, way := range []struct {
+			name string
+			send func(g *rig, r *Route, b string) answer
+		}{
+			{"from the client", func(g *rig, r *Route, b string) answer { return send(g, r, asks(b)) }},
+			{"from a Policy of the Route", func(g *rig, r *Route, b string) answer {
+				q := asks(plain)
+				q.forward = func(x *filtertest.Exchange) {
+					if err := x.Msg.SetBody(t.Context(), []byte(b)); err != nil {
+						t.Error(err)
+					}
+				}
+				return send(g, r, q)
+			}},
+			{"from a Policy of the Upstream", func(g *rig, r *Route, b string) answer {
+				q := asks(plain)
+				q.hooks = upstream(b)
+				return send(g, r, q)
+			}},
+			{"from the client, in a step", func(g *rig, r *Route, b string) answer { return step(g, r, asks(b)) }},
+			{"from a Policy of the Upstream, in a step", func(g *rig, r *Route, b string) answer {
+				q := asks(plain)
+				q.hooks = upstream(b)
+				return step(g, r, q)
+			}},
+		} {
+			t.Run(f.name+" "+way.name, func(t *testing.T) {
+				g := newRig(t)
+				g.provider("acme", f.dialect)
+				r := g.route(setup{native: f.dialect, models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
+				if a := way.send(g, r, f.body+f.refused+"}"); a.status != http.StatusBadRequest || a.code != "RZ-AI-002" || !strings.HasPrefix(a.detail, f.detail) {
+					t.Errorf("answered %d %s: %s, want 400 RZ-AI-002: %s", a.status, a.code, a.detail, f.detail)
+				}
+				if n := len(g.mocks["acme"].Calls()); n != 0 {
+					t.Errorf("the provider has got %d calls", n)
+				}
+				if a := way.send(g, r, f.body+f.passes+"}"); a.status != http.StatusOK {
+					t.Fatalf("answered %d %s: %s with %s, want 200", a.status, a.code, a.detail, f.passes)
+				}
+				if got := string(g.call("acme", 0).Body); !strings.Contains(got, f.passes) {
+					t.Errorf("the provider reads %s, want %s in it", got, f.passes)
+				}
+			})
+		}
 	}
 }
 

@@ -36,6 +36,9 @@ const CodeConfig = "RZ-CFG-005"
 const (
 	// MaxDetectors is how many there are (target).
 	MaxDetectors = 1000
+	// MaxModerations is how many of them are moderations (target): each is a call
+	// of its own to a provider, one after the other, for every text.
+	MaxModerations = 8
 	// MaxPatternBytes is the size of a detector's pattern (target). The
 	// schema counts its code points alone.
 	MaxPatternBytes = 1 << 10
@@ -66,7 +69,7 @@ type finding struct {
 func findings(cfg *v1alpha1.AIGuardrailConfig) []finding {
 	var out []finding
 	moderated := ""
-	instructions, phrases := 0, 0
+	moderations, instructions, phrases := 0, 0, 0
 	for i := range cfg.Detectors {
 		d := &cfg.Detectors[i]
 		at := func(elems ...diag.PathElem) diag.Path {
@@ -94,7 +97,7 @@ func findings(cfg *v1alpha1.AIGuardrailConfig) []finding {
 					at(diag.Field("moderation"), diag.Field("timeout")), "timeout is not above zero, so every moderation call would fail", "write a timeout such as 2s",
 				})
 			}
-			if moderated == "" {
+			if moderations++; moderated == "" {
 				moderated = d.Name
 			}
 		}
@@ -104,6 +107,10 @@ func findings(cfg *v1alpha1.AIGuardrailConfig) []finding {
 	}
 	if n := len(cfg.Detectors); n > MaxDetectors {
 		together("there are "+more(n, "detectors", MaxDetectors), "write several patterns as one with |, and several denyLists as one")
+	}
+	if moderations > MaxModerations {
+		together("there are "+more(moderations, "moderation detectors", MaxModerations),
+			"each asks a provider for itself, one after the other; use one model that knows all the categories")
 	}
 	if instructions > MaxInstructions {
 		together("the patterns together take "+more(instructions, "RE2 instructions", MaxInstructions),

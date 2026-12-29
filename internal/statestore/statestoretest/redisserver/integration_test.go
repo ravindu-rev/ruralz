@@ -78,6 +78,20 @@ func TestSelectedKinds(t *testing.T) {
 	}
 }
 
+// TestDragonflySize checks that a Dragonfly has its threads and memory from the
+// kind, so that it starts on a host with many processors and little free memory.
+func TestDragonflySize(t *testing.T) {
+	p := Start(t, Dragonfly, Options{}).Primary()
+	for _, want := range []struct {
+		section, field string
+		n              int
+	}{{"server", "thread_count", dragonflyThreads}, {"memory", "maxmemory", dragonflyMemory}} {
+		if got := mustInfo(t, p, want.section)[want.field]; got != strconv.Itoa(want.n) {
+			t.Errorf("INFO %s: %s = %q, want %d", want.section, want.field, got, want.n)
+		}
+	}
+}
+
 // TestProcessTLSAndUsersLive checks TLS and ACL users on a real
 // redis-server: the first user authenticates over TLS, a client without
 // credentials is refused, and the URL carries rediss:// and the user.

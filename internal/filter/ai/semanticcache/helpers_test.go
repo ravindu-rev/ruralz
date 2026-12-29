@@ -348,9 +348,9 @@ func models(tb testing.TB, m model) []*modelcall.Model {
 	})}
 }
 
-// semantic returns the parameters of cache.semantic.
-func semantic(similarity float64, keep time.Duration) *v1alpha1.SemanticCache {
-	return &v1alpha1.SemanticCache{SimilarityThreshold: &similarity, TTL: ptr(v1alpha1.Duration(keep))}
+// semantic returns the parameters of a cache.semantic that keeps an answer for ttl.
+func semantic(similarity float64) *v1alpha1.SemanticCache {
+	return &v1alpha1.SemanticCache{SimilarityThreshold: similarity, TTL: v1alpha1.Duration(ttl)}
 }
 
 // api is an API of a model: how a client asks a question in it, for a stream or not, and
@@ -456,7 +456,7 @@ func (fx *fixture) begin(tb testing.TB, flt *Filter, r modelcalltest.Request, ed
 func (fx *fixture) within(ctx context.Context, tb testing.TB, flt *Filter, r modelcalltest.Request, edits ...func(x *modelcalltest.Exchange)) *trip {
 	tb.Helper()
 	if r.Models == nil {
-		r.Models = models(tb, model{dialect: r.Dialect, cache: semantic(threshold, ttl)})
+		r.Models = models(tb, model{dialect: r.Dialect, cache: semantic(threshold)})
 	}
 	if r.Options.Accounts == nil {
 		r.Options.Accounts = fx.embedder

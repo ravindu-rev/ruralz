@@ -524,12 +524,7 @@ diagnostics{"added_later":{"items":[...]}}	other text	other text
 diagnostics{...:true}	other text	-
 diagnostics.previous_message_id	by-reference, stored ID	by-reference, stored ID
 fallback_credit_token	other text	other text
-fallbacks	other text	other text
-fallbacks[0]	other text	other text
-fallbacks[0]{"added_later":...}	other text	other text
-fallbacks[0]{"added_later":{"items":[...]}}	other text	other text
-fallbacks[0]{...:true}	other text	other text
-fallbacks[0].model	other text	other text
+fallbacks	refused	refused
 inference_geo	other text	-
 mcp_servers	refused	refused
 mcp_servers[0]	server-tools	server-tools

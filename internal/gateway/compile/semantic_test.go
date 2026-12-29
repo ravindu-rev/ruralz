@@ -17,10 +17,10 @@ import (
 
 // TestSemanticCacheIndexes covers what the compile tells the State Store
 // manager of the Semantic Cache: one index for each ai.semantic-cache Policy
-// that some Route runs and each AIModel of that Route which has both
-// parameters of cache.semantic, by the Policy's embedding, with the AIModel's
-// ttl; none for a Policy that no Route runs, for an AIModel that is never
-// cached, a ttl of zero included, and for a Route without the Policy.
+// that some Route runs and each AIModel of that Route which has
+// cache.semantic, by the Policy's embedding, with the AIModel's ttl; none for
+// a Policy that no Route runs, for an AIModel that is never cached, and for a
+// Route without the Policy.
 func TestSemanticCacheIndexes(t *testing.T) {
 	const provider = "  dialect: openai\n  credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_LLM}}}\n"
 	model := func(name, semantic string) string {
@@ -48,9 +48,8 @@ func TestSemanticCacheIndexes(t *testing.T) {
 		gateway("  stateStore:\n    driver: redis\n    url: {secretRef: {provider: env, name: RURALZ_SECRET_REDIS}}\n"),
 		doc("AIProvider", "llm", provider), doc("AIProvider", "embed", provider),
 		model("cached", "{similarityThreshold: 0.92, ttl: 1h}"), model("longer", "{similarityThreshold: 0.8, ttl: 2h}"),
-		model("bare", ""), model("no-ttl", "{similarityThreshold: 0.9}"), model("no-threshold", "{ttl: 1h}"),
-		model("no-time", "{similarityThreshold: 0.9, ttl: 0s}"),
-		doc("Upstream", "models", "  protocol: ai\n  ai: {surface: openai, models: [{name: cached}, {name: longer}, {name: bare}, {name: no-ttl}, {name: no-threshold}, {name: no-time}]}\n"),
+		model("bare", ""),
+		doc("Upstream", "models", "  protocol: ai\n  ai: {surface: openai, models: [{name: cached}, {name: longer}, {name: bare}]}\n"),
 		doc("Upstream", "one", "  protocol: ai\n  ai: {surface: openai, models: [{name: cached}]}\n"),
 		semanticPolicy("small", "{provider: embed, model: text-small, dimensions: 256}"),
 		semanticPolicy("large", "{provider: llm, model: text-large, dimensions: 3072}"),

@@ -240,6 +240,67 @@ func TestLatency(t *testing.T) {
 	}
 }
 
+// TestLatencyOfAHangingCandidate: an attempt that its deadline has ended without a first
+// token counts with the time it took, where that is longer than the average of its
+// candidate, and for requests of its own kind (docs/architecture/06-ai-llm-gateway.md
+// "Model routing"). Nothing else that ends an attempt counts.
+func TestLatencyOfAHangingCandidate(t *testing.T) {
+	const ms = time.Millisecond
+	hangs := func(after time.Duration) answer {
+		return answer{after: after, lost: &modelcall.Failure{Class: dialect.FailurePreContent, TimedOut: true}}
+	}
+	streamed := func(w answer) answer {
+		w.header = http.Header{"Content-Type": {"text/event-stream"}}
+		return w
+	}
+	for _, c := range []struct {
+		name string
+		// of is the candidate whose attempt ends like that. The averages are 150 ms at a
+		// and 200 ms at b, for documents and for streams, and nobody knows c.
+		of  string
+		end answer
+		// whole and stream are the orders for a document and for a stream afterwards.
+		whole, stream string
+	}{
+		{name: "longer than the average", of: "a", end: hangs(time.Second), whole: "b a c", stream: "a b c"},
+		{name: "a stream", of: "a", end: streamed(hangs(time.Second)), whole: "a b c", stream: "b a c"},
+		{name: "shorter than the average", of: "b", end: hangs(10 * ms), whole: "a b c", stream: "a b c"},
+		{name: "a candidate that nobody knows stays last", of: "c", end: hangs(10 * ms), whole: "a b c", stream: "a b c"},
+		{
+			name: "a credential that does not come in time", of: "a", whole: "b a c", stream: "a b c",
+			end: answer{after: time.Second, lost: &modelcall.Failure{Class: dialect.FailureCredential, TimedOut: true}},
+		},
+		{
+			name: "a stream that stalls before its first content", of: "a", whole: "a b c", stream: "b a c",
+			end: func() answer { w := events(chatOpens); w.after, w.stalls = time.Second, true; return w }(),
+		},
+		{
+			name: "a stream that stalls behind its first content", of: "a", whole: "a b c", stream: "a b c",
+			end: func() answer { w := events(chatOpens, chatContent); w.after, w.stalls = time.Second, true; return w }(),
+		},
+		{name: "a connection that fails late", of: "a", end: answer{after: time.Second, lost: &modelcall.Failure{Class: dialect.FailureConnect}}, whole: "a b c", stream: "a b c"},
+		{name: "an error that comes late", of: "a", end: answer{after: time.Second, status: http.StatusInternalServerError}, whole: "a b c", stream: "a b c"},
+		{name: "a client that leaves", of: "a", end: answer{after: time.Second, leaves: true}, whole: "a b c", stream: "a b c"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			n := newNode(aimodel(t, v1alpha1.AIModelSpec{Strategy: latency}, named("a", "b", "c")...))
+			// The Node holds each answer to its end, so one that fails there goes to the next
+			// candidate.
+			n.state.rand, n.buffered = lowest, true
+			for name, d := range map[string]time.Duration{"a": 150 * ms, "b": 200 * ms} {
+				w := events(chatOpens, chatContent, chatStops, chatUsage, chatDone)
+				w.after = d
+				n.only(t, name, w)
+				n.only(t, name, answer{after: d})
+			}
+			n.only(t, c.of, c.end)
+			n.down("a", "b", "c")
+			n.ask(t, chat).check(t, c.whole, "502 RZ-AI-005")
+			n.ask(t, chatStream).check(t, c.stream, "502 RZ-AI-005")
+		})
+	}
+}
+
 // TestLatencyAfterALongPause: what a candidate does counts for more than all that it
 // did hours ago.
 func TestLatencyAfterALongPause(t *testing.T) {
@@ -368,9 +429,7 @@ func TestCost(t *testing.T) {
 		{"equal costs keep the order of the list", [2]string{"5", "5"}, [2]string{"1", "2"}, [2]string{"2", "1"}, 1000, ptr(int64(1000)), "b c a"},
 		{"a cost of nothing", [2]string{"1", "1"}, [2]string{"0", "0"}, [2]string{"0.000001", "0"}, 1, ptr(int64(1)), "b c a"},
 		{"one without a price comes last", [2]string{}, [2]string{"100", "100"}, [2]string{"1", "1"}, 1000, ptr(int64(1000)), "c b a"},
-		{"one without a price for output comes last", [2]string{"0.01", ""}, [2]string{"100", "100"}, [2]string{"1", "1"}, 1000, ptr(int64(1000)), "c b a"},
-		{"one without a price for input comes last", [2]string{"", "0.01"}, [2]string{"100", "100"}, [2]string{"1", "1"}, 1000, ptr(int64(1000)), "c b a"},
-		{"those without a price keep the order of the list", [2]string{"", "1"}, [2]string{}, [2]string{"1", "1"}, 1000, ptr(int64(1000)), "c a b"},
+		{"those without a price keep the order of the list", [2]string{}, [2]string{}, [2]string{"1", "1"}, 1000, ptr(int64(1000)), "c a b"},
 		{"no price at all", [2]string{}, [2]string{}, [2]string{}, 1000, ptr(int64(1000)), "a b c"},
 		{"no cap, so the input alone", [2]string{"3", "1"}, [2]string{"2", "9"}, [2]string{"1", "100"}, 1000, nil, "c b a"},
 	} {

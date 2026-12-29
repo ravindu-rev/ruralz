@@ -170,7 +170,10 @@ func TestAccessUsageExport(t *testing.T) {
 				},
 				Currency: "USD", PricingVersion: "2026-09-01", Cost: cost, Approximate: true,
 			}},
-			Guardrails: []usage.Guardrail{{Policy: "redact-pii", Phase: phase.OnRequestBody, Action: usage.GuardrailRedact}},
+			Guardrails: []usage.Guardrail{
+				{Policy: "redact-pii", Phase: phase.OnRequestBody, Action: usage.GuardrailRedact, Detectors: []string{"card-number", "email"}},
+				{Policy: "media", Phase: phase.OnRequestBody, Action: usage.GuardrailFlag},
+			},
 		},
 	}} {
 		rec := r.AccessLog().Acquire()
@@ -192,7 +195,8 @@ func TestAccessUsageExport(t *testing.T) {
 		"{aimodel=support-chat,attempts=[{approximate=true,cache_read=4096,cache_write=7,candidate=backup,cost=0.0071148,currency=USD,"+
 		"extended_cache_write=5,input=812,model=claude-sonnet-4-5,output=230,pricing_version=2026-09-01,provider=anthropic-prod,"+
 		"reasoning=64,settlement=reported,web_fetch=1,web_search=2}],"+
-		"cache=miss,guardrails=[{action=redact,phase=onRequestBody,policy=redact-pii}],step=answer}]"; got != want {
+		"cache=miss,guardrails=[{action=redact,detectors=[card-number,email],phase=onRequestBody,policy=redact-pii},"+
+		"{action=flag,phase=onRequestBody,policy=media}],step=answer}]"; got != want {
 		t.Fatalf("ai = %s\nwant %s", got, want)
 	}
 	attempts, _ := otlpsink.Attr(v.GetArrayValue().GetValues()[1].GetKvlistValue().GetValues(), "attempts")

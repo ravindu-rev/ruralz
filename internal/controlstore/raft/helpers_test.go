@@ -141,21 +141,43 @@ type replica struct {
 
 // cluster is a set of replicas sharing a PKI and a store clock.
 type cluster struct {
-	t        *testing.T
-	pki      *testPKI
-	clk      clock.Clock
-	fake     *clocktest.Fake
-	binary   string
+	t      *testing.T
+	pki    *testPKI
+	clk    clock.Clock
+	fake   *clocktest.Fake
+	binary string
+	// patience is how long the replicas hear nothing of one another before
+	// a follower starts an election and a leader steps down.
+	patience time.Duration
 	mu       sync.Mutex
 	replicas map[controlstore.ServerID]*replica
 	tweak    func(*Config)
 }
 
-// newCluster returns an empty cluster on a fake store clock.
+// The patience of a test's replicas. raft measures it on the real clock, so
+// that of several replicas leaves a machine under load its time: no replica
+// joins a leader that steps down again and again. A replica alone cannot
+// lose its majority, and waits the patience out before it first leads.
+const (
+	alonePatience = 100 * time.Millisecond
+	groupPatience = 500 * time.Millisecond
+)
+
+// newGroup returns the empty cluster of a test that runs several replicas at
+// a time.
+func newGroup(t *testing.T) *cluster {
+	t.Helper()
+	c := newCluster(t)
+	c.patience = groupPatience
+	return c
+}
+
+// newCluster returns the empty cluster of a test that runs one replica at a
+// time, on a fake store clock.
 func newCluster(t *testing.T) *cluster {
 	t.Helper()
 	fake := clocktest.New(testStart)
-	return &cluster{t: t, pki: newPKI(t), clk: fake, fake: fake, binary: "0.2.0", replicas: map[controlstore.ServerID]*replica{}}
+	return &cluster{t: t, pki: newPKI(t), clk: fake, fake: fake, binary: "0.2.0", patience: alonePatience, replicas: map[controlstore.ServerID]*replica{}}
 }
 
 // config returns a replica's configuration with fast raft timing.
@@ -163,8 +185,7 @@ func (c *cluster) config(r *replica, bootstrap bool, peers []string) Config {
 	cfg := Config{
 		DataDir: r.dir, ServerID: r.id, Address: r.addr, TLS: c.pki.source(c.t, r.id), Bootstrap: bootstrap, Peers: peers,
 		BinaryVersion: c.binary, Clock: c.clk, Logger: slog.New(slog.DiscardHandler),
-		HeartbeatTimeout: 100 * time.Millisecond, ElectionTimeout: 100 * time.Millisecond,
-		LeaderLeaseTimeout: 100 * time.Millisecond, CommitTimeout: 5 * time.Millisecond,
+		HeartbeatTimeout: c.patience, ElectionTimeout: c.patience, LeaderLeaseTimeout: c.patience, CommitTimeout: 5 * time.Millisecond,
 	}
 	if c.tweak != nil {
 		c.tweak(&cfg)
@@ -182,6 +203,9 @@ func (c *cluster) bootstrap() *replica {
 // startOn opens a new replica on a bound listener.
 func (c *cluster) startOn(id controlstore.ServerID, ln net.Listener, bootstrap bool, peers ...string) *replica {
 	c.t.Helper()
+	if c.patience < groupPatience && c.runs() {
+		c.t.Fatal("a test that runs several replicas at a time takes the cluster of newGroup")
+	}
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
 	r := &replica{t: c.t, id: id, dir: filepath.Join(c.t.TempDir(), string(id)), port: port, addr: ln.Addr().String()}
 	r.cfg = c.config(r, bootstrap, peers)
@@ -196,6 +220,18 @@ func (c *cluster) startOn(id controlstore.ServerID, ln net.Listener, bootstrap b
 	c.mu.Unlock()
 	c.t.Cleanup(func() { r.stop() })
 	return r
+}
+
+// runs reports whether a replica of the cluster runs.
+func (c *cluster) runs() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, r := range c.replicas {
+		if r.store != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // join adds a replica the way ruralz control join does: the leader
@@ -234,7 +270,7 @@ func (c *cluster) untilVoter(id controlstore.ServerID) {
 // three returns a cluster of three voters r1, r2 and r3.
 func three(t *testing.T) (*cluster, []*replica) {
 	t.Helper()
-	c := newCluster(t)
+	c := newGroup(t)
 	r1 := c.bootstrap()
 	c.leader()
 	r2 := c.join("r2")

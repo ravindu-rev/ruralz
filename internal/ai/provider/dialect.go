@@ -32,17 +32,17 @@ func Moderates(d v1alpha1.AIDialect) bool {
 	return d == v1alpha1.AIDialectOpenAI || d == v1alpha1.AIDialectMistral
 }
 
-// BetaHeader returns the header field in which the dialect d takes the
-// beta features a client asks for, whose values an AIProvider's
-// allowedBetas lists; "" for a dialect without one.
-func BetaHeader(d v1alpha1.AIDialect) string {
+// Betas reports whether a request of the dialect d may name beta features, of
+// which an AIProvider's allowedBetas lists those a client may ask for: openai and
+// anthropic in the header fields OpenAI-Beta and anthropic-beta, and bedrock in
+// the anthropic_beta of a Converse body
+// (docs/architecture/06-ai-llm-gateway.md "Native passthrough").
+func Betas(d v1alpha1.AIDialect) bool {
 	switch d {
-	case v1alpha1.AIDialectOpenAI:
-		return "OpenAI-Beta"
-	case v1alpha1.AIDialectAnthropic:
-		return "Anthropic-Beta"
+	case v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic, v1alpha1.AIDialectBedrock:
+		return true
 	default:
-		return ""
+		return false
 	}
 }
 
@@ -134,13 +134,9 @@ func Price(p *v1alpha1.AIProviderSpec, model string) *v1alpha1.ModelPrice {
 }
 
 // Priced returns the currency that p prices the provider model named model
-// in, and whether it prices it: an estimate and a reservation multiply
-// input and output tokens, so an entry without one of the two prices is no
-// price (docs/architecture/06-ai-llm-gateway.md "Shared and currency
-// budgets").
+// in, and whether it prices it.
 func Priced(p *v1alpha1.AIProviderSpec, model string) (currency string, ok bool) {
-	e := Price(p, model)
-	if e == nil || e.InputPerMillionTokens == nil || e.OutputPerMillionTokens == nil {
+	if Price(p, model) == nil {
 		return "", false
 	}
 	return p.Pricing.Currency, true

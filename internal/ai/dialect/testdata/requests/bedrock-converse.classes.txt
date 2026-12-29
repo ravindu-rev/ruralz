@@ -593,7 +593,7 @@ performanceConfig{"added_later":...}	other text	other text
 performanceConfig{"added_later":{"items":[...]}}	other text	other text
 performanceConfig{...:true}	other text	-
 performanceConfig.latency	other text	-
-projectIdentifier	other text	other text
+projectIdentifier	refused	refused
 promptVariables	refused	refused
 promptVariables{"added_later":...}	text	text
 promptVariables{"added_later":{"items":[...]}}	text	text

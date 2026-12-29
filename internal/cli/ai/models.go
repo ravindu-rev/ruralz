@@ -223,7 +223,7 @@ func writeTable(w io.Writer, rows []row) error {
 			weight = strconv.Itoa(int(*r.Weight))
 		}
 		if p := r.Price; p != nil {
-			input, output, currency = decimal(p.InputPerMillionTokens), decimal(p.OutputPerMillionTokens), p.Currency
+			input, output, currency = string(p.InputPerMillionTokens), string(p.OutputPerMillionTokens), p.Currency
 		}
 		line(cell(r.AIModel), cell(string(r.Strategy)), cell(r.Candidate), cell(r.Provider), cell(string(r.Dialect)),
 			cell(r.Region), cell(r.Model), cell(weight), cell(input), cell(output), cell(currency), cell(r.When))
@@ -235,12 +235,4 @@ func writeTable(w io.Writer, rows []row) error {
 // space, and "-" when it is empty.
 func cell(s string) string {
 	return cmp.Or(command.Printable(strings.Join(strings.Fields(s), " ")), "-")
-}
-
-// decimal is the price d, empty for one the entry leaves out.
-func decimal(d *v1alpha1.Decimal) string {
-	if d == nil {
-		return ""
-	}
-	return string(*d)
 }

@@ -42,6 +42,56 @@ func refusing() *filter.Response {
 	return &filter.Response{Status: http.StatusBadGateway, Code: "RZ-RT-012"}
 }
 
+// TestUpstreamPoliciesChangeTheQuery: a parameter of the client that a Policy of the
+// Upstream changes or takes out goes to the provider in that form alone, and the others go
+// on. The format of the answer stays the one that the Node reads.
+func TestUpstreamPoliciesChangeTheQuery(t *testing.T) {
+	const generate = "/v1beta/models/chat:streamGenerateContent"
+	version := http.Header{"Anthropic-Version": {"2023-06-01"}}
+	list := request{method: http.MethodGet, path: "/v1/models", query: "limit=5&after_id=a%2Fb", header: version}
+	message := request{
+		path: "/v1/messages", query: "beta=true", header: version,
+		body: `{"model":"chat","max_tokens":5,"messages":[{"role":"user","content":"Say hello."}]}`,
+	}
+	contents := request{path: generate, query: "alt=sse", body: `{"contents":[{"parts":[{"text":"Say hello."}]}]}`}
+	for _, tc := range []struct {
+		name    string
+		dialect v1alpha1.AIDialect
+		q       request
+		// left is the query that the Policy leaves, and uri what the provider gets.
+		left, uri string
+	}{
+		{"it leaves the page", v1alpha1.AIDialectAnthropic, list, "limit=5&after_id=a%2Fb", "/v1/models?limit=5&after_id=a%2Fb"},
+		{"it changes a parameter of the page", v1alpha1.AIDialectAnthropic, list, "limit=10&after_id=a%2Fb", "/v1/models?after_id=a%2Fb&limit=10"},
+		{"it takes out a parameter of the page", v1alpha1.AIDialectAnthropic, list, "limit=5", "/v1/models?limit=5"},
+		{"it takes out the page", v1alpha1.AIDialectAnthropic, list, "", "/v1/models"},
+		{"it takes out the switch of a beta call", v1alpha1.AIDialectAnthropic, message, "", "/v1/messages"},
+		{"it adds the switch of a beta call", v1alpha1.AIDialectAnthropic, request{path: message.path, header: version, body: message.body}, "beta=true", "/v1/messages?beta=true"},
+		{"it changes the format", v1alpha1.AIDialectGemini, contents, "alt=json", "/v1beta/models/acme-model:streamGenerateContent?alt=sse"},
+		{"it takes out the format", v1alpha1.AIDialectGemini, contents, "", "/v1beta/models/acme-model:streamGenerateContent?alt=sse"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			g.provider("acme", tc.dialect)
+			r := g.route(setup{native: tc.dialect, models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
+			q := tc.q
+			q.hooks = &hooks{request: func(leg *filter.Leg) *filter.Response {
+				if leg.Request.URL.RawQuery != tc.q.query {
+					t.Errorf("the Policy sees the query %q, want %q", leg.Request.URL.RawQuery, tc.q.query)
+				}
+				leg.Request.URL.RawQuery = tc.left
+				return nil
+			}}
+			if s := g.send(r, q); s.status() != http.StatusOK {
+				t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
+			}
+			if c := g.call("acme", 0); c.URI != tc.uri {
+				t.Errorf("the provider gets %s, want %s", c.URI, tc.uri)
+			}
+		})
+	}
+}
+
 // TestUpstreamPoliciesSeeTheRequest: the Policies of the Upstream get the request in
 // the API of the client, at the origin of the provider, with those fields alone that
 // a provider may get and without any credential, once for each attempt.

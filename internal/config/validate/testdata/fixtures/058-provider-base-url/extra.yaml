@@ -47,6 +47,48 @@ spec:
 ---
 apiVersion: ruralz/v1alpha1
 kind: AIProvider
+metadata: {name: user-information}
+spec:
+  dialect: ollama
+  baseUrl: "https://user:pass@ollama.example"
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: user-name}
+spec:
+  dialect: ollama
+  baseUrl: "https://user@ollama.example/base"
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: query}
+spec:
+  dialect: ollama
+  baseUrl: "https://ollama.example/base?tenant=shop"
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: empty-query}
+spec:
+  dialect: ollama
+  baseUrl: "https://ollama.example?"
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: fragment}
+spec:
+  dialect: ollama
+  baseUrl: "https://ollama.example#models"
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: empty-fragment}
+spec:
+  dialect: ollama
+  baseUrl: "https://ollama.example/#"
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
 metadata: {name: default-of-its-dialect}
 spec:
   dialect: openai
@@ -58,3 +100,10 @@ metadata: {name: https-ollama}
 spec:
   dialect: ollama
   baseUrl: HTTPS://ollama.example:11434/base
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata: {name: https-with-escapes}
+spec:
+  dialect: ollama
+  baseUrl: https://ollama.example/a%3Fb/c%23d/e%40f

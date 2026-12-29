@@ -35,7 +35,8 @@ func document(t *testing.T) string {
 }
 
 // TestDocumentMembers: the tables of the document name every member that
-// Append writes and no other.
+// Append writes and no other, and their rows for the guardrails and for what
+// is cut every member of a decision and every value there is.
 func TestDocumentMembers(t *testing.T) {
 	long := full(t)
 	for range 20 {
@@ -46,6 +47,7 @@ func TestDocumentMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	object, attempt := map[string]bool{}, map[string]bool{}
+	decision := map[string]bool{string(GuardrailBlock): true, string(GuardrailRedact): true, string(GuardrailFlag): true, string(GuardrailSkip): true}
 	for _, r := range records {
 		for name := range r {
 			object[name] = true
@@ -55,7 +57,14 @@ func TestDocumentMembers(t *testing.T) {
 				attempt[name] = true
 			}
 		}
+		decisions, _ := r[memberGuardrails].([]any)
+		for _, g := range decisions {
+			for name := range g.(map[string]any) {
+				decision[name] = true
+			}
+		}
 	}
+	cut := map[string]bool{TruncatedStep: true, TruncatedAIModel: true, TruncatedAttempts: true, TruncatedGuardrails: true, TruncatedDetectors: true}
 
 	text := document(t)
 	for column, want := range map[string]map[string]bool{"Member": object, "Member of an attempt": attempt} {
@@ -74,6 +83,15 @@ func TestDocumentMembers(t *testing.T) {
 		slices.Sort(got)
 		if names := slices.Sorted(maps.Keys(want)); !slices.Equal(got, names) {
 			t.Errorf("the table %q names\n%v\nbut Append writes\n%v", column, got, names)
+		}
+	}
+	for member, want := range map[string]map[string]bool{memberGuardrails: decision, memberTruncated: cut} {
+		_, row, _ := strings.Cut(text, "\n| `"+member+"` | ")
+		row, _, _ = strings.Cut(row, "\n")
+		for _, name := range slices.Sorted(maps.Keys(want)) {
+			if !strings.Contains(row, "`"+name+"`") {
+				t.Errorf("the row of %q does not name `%s`: %s", member, name, row)
+			}
 		}
 	}
 }
@@ -98,9 +116,9 @@ func TestDocumentExample(t *testing.T) {
 		t.Errorf("Append writes the example as\n%s\nwant\n%s", got, want.String())
 	}
 
-	input, output, cached := v1alpha1.Decimal("3.00"), v1alpha1.Decimal("15.00"), v1alpha1.Decimal("0.30")
+	cached := v1alpha1.Decimal("0.30")
 	table, err := price.NewTable(&v1alpha1.Pricing{Currency: "USD", Version: "2026-09-01", Models: []v1alpha1.ModelPrice{{
-		Model: "claude-sonnet-4-5", InputPerMillionTokens: &input, OutputPerMillionTokens: &output, CachedInputPerMillionTokens: &cached,
+		Model: "claude-sonnet-4-5", InputPerMillionTokens: "3.00", OutputPerMillionTokens: "15.00", CachedInputPerMillionTokens: &cached,
 	}}})
 	if err != nil {
 		t.Fatal(err)

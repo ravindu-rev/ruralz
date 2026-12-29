@@ -149,7 +149,7 @@
 // its breaker. Per shard it holds the 8 dedicated connections: one pipelined
 // one, for its stores and its own commands, and 7 lanes, each carrying one
 // lookup at a time. They open at 4 dials a second, off the request path: one
-// lane, then the pipelined connection, and the other lanes once that one
+// lane, then the pipelined connection, and each other lane once that one
 // answered. They send a PING after 10 s without a command.
 //
 // Its dialer asks each server what it is (identify): Redis 8.4.6 and Valkey

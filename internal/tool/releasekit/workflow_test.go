@@ -104,6 +104,44 @@ func TestReleaseWorkflowJobs(t *testing.T) {
 	}
 }
 
+// TestPRWorkflowJobs: the jobs of the PR pipeline run in the documented
+// order (docs/engineering/02-repository-layout-and-conventions.md, "CI
+// stages"), and pr, the one required check, needs each of them. Together the
+// two jobs of unit run what make test does, and integration has the release
+// tags, without which make released fails there.
+func TestPRWorkflowJobs(t *testing.T) {
+	jobs := workflowJobs(t, prWorkflow)
+	needs := map[string]string{}
+	for name, text := range jobs {
+		if m := regexp.MustCompile(`(?m)^    needs: (.*)$`).FindStringSubmatch(text); m != nil {
+			needs[name] = m[1]
+		}
+	}
+	want := map[string]string{"unit": "ci", "console": "ci", "integration": "unit", "pr": "[ci, unit, console, integration]"}
+	if len(jobs) != 5 || !maps.Equal(needs, want) {
+		t.Errorf("the jobs are %q and need %q, want ci and %q", slices.Sorted(maps.Keys(jobs)), needs, want)
+	}
+	if !strings.Contains(jobs["pr"], "\n    if: always()\n") || !strings.Contains(jobs["pr"], "${{ join(needs.*.result, ' ') }}") {
+		t.Error("pr does not judge the result of every job")
+	}
+
+	matrix := regexp.MustCompile(`\n        tests: \[(.*)\]\n`).FindStringSubmatch(jobs["unit"])
+	halves := regexp.MustCompile(`(?m)^test: (.*) ## `).FindStringSubmatch(readRepo(t, "Makefile"))
+	if matrix == nil || halves == nil || !strings.Contains(jobs["unit"], "\n      - run: make test-${{ matrix.tests }}\n") {
+		t.Fatalf("unit runs %q of make test's %q", matrix, halves)
+	}
+	var run []string
+	for _, half := range strings.Split(matrix[1], ", ") {
+		run = append(run, "test-"+half)
+	}
+	if !slices.Equal(run, strings.Fields(halves[1])) {
+		t.Errorf("unit runs make %q, want the halves of make test, %q", run, halves[1])
+	}
+	if !strings.Contains(jobs["integration"], "\n          fetch-depth: 0\n") {
+		t.Error("integration checks out without the release tags")
+	}
+}
+
 // TestWorkflowsInstallTheRustToolchain: the workflows install the toolchain
 // of the Rust PDK once, so every other directory cargo runs in pins the same
 // release and nothing that this one lacks.

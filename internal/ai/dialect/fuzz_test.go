@@ -67,6 +67,11 @@ func FuzzRequest(f *testing.F) {
 		for _, body := range nested()[fx.name] {
 			f.Add(uint8(i), []byte(body))
 		}
+		for _, c := range rowsOfParts() {
+			if c.of.name == fx.name {
+				f.Add(uint8(i), []byte(c.body))
+			}
+		}
 		if fx.name != "gemini-generate" {
 			continue
 		}
@@ -177,7 +182,7 @@ func checkStrings(t *testing.T, c *Content) {
 				continue
 			}
 			a, b := &c.Parts[c.Texts[i].Part], &c.Parts[c.Texts[next].Part]
-			if a.Kind > KindToolResult || a.Kind == KindToolCall || a.Kind != b.Kind || a.Type != b.Type || a.Message != b.Message {
+			if a.Kind > KindToolResult || a.Kind == KindToolCall || a.Kind != b.Kind || !oneText(a.Type, b.Type) || a.Message != b.Message || a.Role != b.Role {
 				t.Fatalf("text %d of the part %+v goes on in one of %+v", i, a, b)
 			}
 			if c.Texts[i].Form != FormString || c.Texts[next].Form != FormString {
@@ -197,6 +202,13 @@ func checkStrings(t *testing.T, c *Content) {
 			t.Fatalf("the path %s says %s, %t, and is that of %+v", c.Raw(c.Texts[p.path].Span), place, ok, p.run)
 		}
 	}
+}
+
+// oneText reports whether parts of the types a and b may hold one text: those of one type,
+// and in a request those that its API has for one kind of text.
+func oneText(a, b string) bool {
+	types := []string{"text", "guardContent", "input_text", "output_text", "summary_text", "reasoning_text"}
+	return a == b || slices.Contains(types, a) && slices.Contains(types, b)
 }
 
 // betaNames returns the betas that a body asks for.

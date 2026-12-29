@@ -15,9 +15,15 @@
 // for the classes of config.allow, and under action flag records it instead
 // (docs/architecture/06-ai-llm-gateway.md "Uninspected input"). Then the pattern
 // and denyList detectors read every text, and last the moderation ones ask their
-// providers. What is found refuses the request with 400 RZ-AI-010, or gives way
-// to a marker in the body before a Policy behind this one, the router or a cache
-// sees it.
+// providers. The text parts that stand side by side in a message are one text, so
+// nobody can split a phrase over them. The first two kinds of detectors also look at
+// each such part by itself, since the text beside it may hide what it shows. What is
+// found refuses the request with 400 RZ-AI-010, or gives way to a marker in the body
+// before a Policy behind this one, the router or a cache sees it.
+//
+// A thinking that Anthropic has signed is the exception to the marker, in a request as in
+// an answer. That provider refuses it with another text and takes it without one, so it is
+// emptied (docs/architecture/06-ai-llm-gateway.md "Guardrail hooks").
 //
 // # Answers
 //
@@ -28,10 +34,12 @@
 // that, and onChunk lets them pass.
 //
 // Any other stream is read in onChunk, event by event, by the pattern and denyList
-// detectors. Under redact and block the end of a run of text waits while it may
+// detectors alone. Under redact and block the end of a run of text waits while it may
 // still become part of a match, and goes out with the next piece of the run, or in
-// front of the event that ends it. A block takes the event out at which the match
-// is certain, and ends the stream with RZ-AI-010.
+// front of the event that ends it. A signed thinking waits as a whole under redact, up to
+// a quarter of limits.maxChunkBytes: nobody can take back the part that has gone out. A
+// block takes the event out at which the match is certain, and ends the stream with
+// RZ-AI-010.
 //
 // # Tool calls
 //
@@ -58,11 +66,16 @@
 // # What it tells
 //
 // A decision says what has become of what was found: block where the message or the
-// stream ends, redact where a marker has taken its place, and flag where it goes on.
+// stream ends, redact where a marker has taken its place or the text is emptied, and flag
+// where it goes on.
 // Each action counts once for a request, an answer or a stream. All of them go to the
-// usage record, the metric, the span and the debug log in one place (Filter.decide),
-// and name the Policy, the detectors and the classes of input, but never hold a byte
-// of the text. The calls of the moderation detectors have metrics of their own.
+// usage record, the metric, the span and the debug log in one place (Filter.decide).
+// All but the metric name the detectors that have found something, and the span and the
+// log the classes of input that none has read, but nothing holds a byte of the text.
+//
+// A stream that the moderation detectors do not read is one more decision, skip, with its
+// first event. The usage record, which names them, and the metric alone have it. The calls
+// of these detectors have metrics of their own.
 //
 // # Memory
 //

@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/builtintest"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
@@ -253,7 +254,7 @@ func newNode(tb testing.TB, p nodeParts) *Handler {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	filters, err := builtin.New(builtin.Options{Clock: clk, Logger: rt.Logger("filter"), Status: rt, Counter: meter.Counter})
+	filters, err := builtintest.New(builtin.Options{Clock: clk, Logger: rt.Logger("filter"), Status: rt, Counter: meter.Counter})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -398,7 +399,7 @@ func TestAllocationsBesideAI(t *testing.T) {
 	alone := measure()
 	beside := measure(
 		document("AIProvider", "acme", `{dialect: openai, baseUrl: "https://provider.example", credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_ACME}}}, `+
-			`pricing: {currency: USD, version: "1", models: [{model: acme-model, inputPerMillionTokens: "2"}]}}`),
+			`pricing: {currency: USD, version: "1", models: [{model: acme-model, inputPerMillionTokens: "2", outputPerMillionTokens: "8"}]}}`),
 		aiModel("chat", "captureContent: true", "acme"),
 		document("Upstream", "llm", "{protocol: ai, ai: {surface: openai, models: [{name: chat}]}}"),
 		aiRoute(""),

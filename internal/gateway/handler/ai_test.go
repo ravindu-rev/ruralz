@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/builtintest"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
@@ -115,7 +116,7 @@ func newModelNode(t *testing.T, region string, edit ...func(*compile.Deps)) *mod
 	}
 	stores := manager.New(t.Context(), manager.Config{Deps: statestore.Deps{Clock: k.clk}, Openers: manager.Openers{Memory: memory.Open}})
 	t.Cleanup(func() { _ = stores.Close(context.Background()) })
-	filters, err := builtin.New(builtin.Options{Clock: k.clk, CEL: tools.cel})
+	filters, err := builtintest.New(builtin.Options{Clock: k.clk, CEL: tools.cel})
 	if err != nil {
 		t.Fatal(err)
 	}

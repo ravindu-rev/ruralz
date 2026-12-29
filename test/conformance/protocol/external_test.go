@@ -39,13 +39,14 @@ type externalCase struct {
 	detail string
 }
 
-// checkExternal judges the report of an external suite. A case that failed or
-// did not run fails t unless excluded names it, with the reason, and an entry
-// of excluded whose case passes, or is not in the report, is stale.
-func checkExternal(t *testing.T, cases []externalCase, excluded map[string]string) {
+// checkExternal judges the cases that the report of an external suite holds. A
+// case that failed or did not run fails t unless excluded names it, with the
+// reason, and an entry of excluded whose case passes, or is not in the report,
+// is stale.
+func checkExternal(t *testing.T, report string, cases []externalCase, excluded map[string]string) {
 	t.Helper()
 	if len(cases) == 0 {
-		t.Fatal("the report holds no case")
+		t.Fatalf("the report holds no case:\n%s", report)
 	}
 	left := maps.Clone(excluded)
 	passed := 0
@@ -114,18 +115,34 @@ func startExternal(t testing.TB) *gateway {
 }
 
 // runExternal runs the client of an external suite and returns what it wrote.
-// Its exit code only says whether a case failed, which the report says too.
+// Its exit code only says whether a case failed, which the report says too. The
+// client sees a fixed environment, so that its report reads the same wherever
+// the suite runs: h3spec colors it where GITHUB_ACTIONS is true.
 func runExternal(t testing.TB, path string, args ...string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), externalGuard)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...) //nolint:gosec // G204: a pinned tool from PATH with arguments built by the suite.
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	cmd.Env = []string{"LC_ALL=C"}
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
 		t.Fatalf("%s %v did not end: %v\n%s", path, args, err, out)
 	}
 	return string(out)
+}
+
+// TestExternalEnvironment: the client of an external suite sees nothing of the
+// environment that the suite runs in.
+func TestExternalEnvironment(t *testing.T) {
+	t.Logf("rule: %s", externalDoc)
+	t.Setenv("GITHUB_ACTIONS", "true")
+	env, err := exec.LookPath("env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := runExternal(t, env); got != "LC_ALL=C\n" {
+		t.Errorf("the client has this environment, want LC_ALL=C alone:\n%s", got)
+	}
 }
 
 // hostPort splits the address of the listener p reaches.
@@ -175,7 +192,7 @@ func TestH2Spec(t *testing.T) {
 			if err != nil {
 				t.Fatalf("h2spec wrote no report: %v\n%s", err, out)
 			}
-			checkExternal(t, parseJUnit(t, raw), h2specExcluded(p))
+			checkExternal(t, string(raw), parseJUnit(t, raw), h2specExcluded(p))
 		})
 	}
 }
@@ -263,7 +280,7 @@ func TestH3Spec(t *testing.T) {
 	g := startExternal(t)
 	host, port := g.hostPort(t, h3)
 	out := runExternal(t, h3spec, "-n", host, port)
-	checkExternal(t, parseHspec(out), h3specExcluded())
+	checkExternal(t, out, parseHspec(out), h3specExcluded())
 }
 
 // parseHspec returns the cases of an h3spec run, the lines that end in a

@@ -5,6 +5,7 @@ package modelcall
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
@@ -68,7 +69,8 @@ type Query struct {
 //
 // A refusal for the content policy that comes as an answer is a failed attempt too.
 // The Forwarder keeps the answer, and the client gets it in the end where
-// Call.PolicyRefusal returns that attempt.
+// Call.PolicyRefusal returns that attempt. A client that gets RZ-AI-004 or RZ-AI-005
+// learns from Cooldown when to come back.
 type Routing interface {
 	// Next returns the candidate of the next attempt, and nil where none is left
 	// or Call.Another says that no attempt is. It skips a candidate whose breaker
@@ -76,11 +78,19 @@ type Routing interface {
 	Next() *Candidate
 	// Failed takes the attempt that has just ended with a Failure, once for each
 	// such attempt, retries included. It cools the candidate where the failure is
-	// one that does, and says what may follow.
+	// one that does, and says what may follow. The time of one that has TimedOut
+	// before its FirstContent may count for the time to first token of the candidate.
 	Failed(a *Attempt) Verdict
 	// Served takes the attempt whose answer is about to be committed. Its time to
 	// first token is the time from Started to FirstContent.
 	Served(a *Attempt)
+	// Cooldown returns how long it takes until the first of the candidates that could
+	// have taken the request is back, once the call has ended without an answer. It is
+	// false unless a rate limit or a spend cap is what keeps every one of them from the
+	// request, and where no time is known. fits reports whether the dialect of a
+	// candidate that got no attempt can express the request. It is asked only where that
+	// decides, for it takes as long as writing the request does.
+	Cooldown(fits func(*Candidate) bool) (d time.Duration, known bool)
 }
 
 // Verdict is what may follow a failed attempt.
@@ -136,7 +146,7 @@ func (e *StatusError) Unwrap() error { return e.Err }
 // codes").
 //
 //   - RZ-AI-011 with 400, if the provider of the last attempt calls the request
-//     invalid.
+//     invalid, or if the prompt was too long for every candidate that got an attempt.
 //   - RZ-AI-012 with 400, if a provider has refused the request for its content
 //     policy (PolicyRefusal), whatever became of the candidates after it.
 //   - RZ-AI-002 with 400, if no attempt was made since no eligible candidate has a

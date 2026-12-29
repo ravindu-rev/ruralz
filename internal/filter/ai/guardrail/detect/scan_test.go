@@ -6,6 +6,7 @@ package detect
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -90,6 +91,104 @@ func TestScanTexts(t *testing.T) {
 	want := []Finding{{"d0", 3, 4, 12}, {"d1", 1, 5, 10}, {"d2", 5, 0, 8}}
 	if got := scan.Findings(); !slices.Equal(got, want) {
 		t.Errorf("Findings() = %+v, want %+v", got, want)
+	}
+}
+
+// TestScanWithin: whoever has a text in several parts gets the ranges of each part, cut
+// off at its ends, and learns that the first one goes on from the part before.
+func TestScanWithin(t *testing.T) {
+	// The matches stand at both ends, next to each other, and over many words of bits.
+	text := "bb a c12b a" + strings.Repeat("a", 45) + strings.Repeat("b", 80) + "aa c1"
+	scan := compiled(t, redact, "~b+", "~c[0-9]+").Scan()
+	if err := scan.Text(t.Context(), []byte(text)); err != nil {
+		t.Fatal(err)
+	}
+	all := slices.Collect(scan.Ranges())
+	if len(all) != 4 {
+		t.Fatalf("Ranges() = %+v, want four", all)
+	}
+	for from := range len(text) + 1 {
+		for to := from; to <= len(text); to++ {
+			var want []Range
+			on := false
+			for _, r := range all {
+				if cut := (Range{max(r.From, from) - from, min(r.To, to) - from}); cut.From < cut.To {
+					want, on = append(want, cut), on || r.From < from
+				}
+			}
+			ranges, more := scan.Within(from, to)
+			if got := slices.Collect(ranges); !slices.Equal(got, want) || more != on {
+				t.Fatalf("Within(%d, %d) = %+v, %v, want %+v, %v", from, to, got, more, want, on)
+			}
+		}
+	}
+}
+
+// TestScanAdd: what is found in a part by itself joins the ranges of the whole text, and
+// one range stands for those that overlap or touch, in whichever of the two they are.
+func TestScanAdd(t *testing.T) {
+	const text = "ab 1234567 cd" // The parts are "ab 12", "3456" and "7 cd".
+	for _, tt := range []struct {
+		name, detector string
+		// whole is what the ranges of the text make of it, and want what they do with
+		// those of the parts.
+		whole, want string
+	}{
+		{"in neither", "~x", text, text},
+		{"in the text", "~b 12", "a█34567 cd", "a█34567 cd"},
+		{"in a part", "~^3456$", text, "ab 12█7 cd"},
+		{"the same in both", "cd", "ab 1234567 █", "ab 1234567 █"},
+		{"two that overlap", "~[0-9]{4}", "ab █567 cd", "ab █7 cd"},
+		{"two that touch", "~12|^3", "ab █34567 cd", "ab █4567 cd"},
+		{"in every part", "~^.|.$", "█b 1234567 c█", "█b 1█45█ c█"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			set := compiled(t, redact, tt.detector)
+			whole, single := set.Scan(), set.Scan()
+			reads := func() string {
+				out, _ := marked(nil, []byte(text), whole.Ranges(), false)
+				return string(out)
+			}
+			if err := whole.Text(t.Context(), []byte(text)); err != nil {
+				t.Fatal(err)
+			}
+			if got := reads(); got != tt.whole {
+				t.Errorf("the text reads %q, want %q", got, tt.whole)
+			}
+			from := 0
+			for _, to := range []int{5, 9, len(text)} {
+				if err := single.Text(t.Context(), []byte(text[from:to])); err != nil {
+					t.Fatal(err)
+				}
+				whole.Add(from, single.Ranges())
+				from = to
+			}
+			if got := reads(); got != tt.want {
+				t.Errorf("with its parts the text reads %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestScanStart: a scan says where the first match in the last text starts that has added a
+// detector, whichever detector that is.
+func TestScanStart(t *testing.T) {
+	scan := compiled(t, flag, "~b+", "~c", "a|d").Scan()
+	for _, tt := range []struct {
+		text string
+		want int
+	}{
+		{"xx", math.MaxInt},
+		{"x c bb", 2},
+		{"bb c", math.MaxInt}, // Both have their first match in the text before.
+		{"bb c a", 5},
+	} {
+		if err := scan.Text(t.Context(), []byte(tt.text)); err != nil {
+			t.Fatal(err)
+		}
+		if got := scan.Start(); got != tt.want {
+			t.Errorf("Start() = %d behind %q, want %d", got, tt.text, tt.want)
+		}
 	}
 }
 

@@ -75,7 +75,7 @@ func (r *run) Send(ctx context.Context, q *http.Request) (*http.Request, error) 
 	if _, ok := h["User-Agent"]; !ok {
 		h["User-Agent"] = []string{""}
 	}
-	to, err := provider.CallURL(r.to.Provider.Spec.Dialect, r.target.Base, r.made.Path, join(r.made.Query, added(r.msg.query, q.URL.RawQuery)))
+	to, err := provider.CallURL(r.to.Provider.Spec.Dialect, r.target.Base, r.made.Path, carryQuery(r.made.Query, r.msg.query, q.URL.RawQuery))
 	if err != nil {
 		r.fatal = refusal(r.call, err)
 		return nil, err
@@ -93,8 +93,8 @@ func (r *run) Send(ctx context.Context, q *http.Request) (*http.Request, error) 
 	r.begun()
 	// Nothing changes, logs or copies the request behind its credential.
 	if err := r.target.Credential.Attach(ctx, r.out.X.Excluder(), out); err != nil {
-		if ctx.Err() == nil || resilience.Expired(ctx) {
-			r.failure = &modelcall.Failure{Class: dialect.FailureCredential, Err: err}
+		if timedOut := resilience.Expired(ctx); timedOut || ctx.Err() == nil {
+			r.failure = &modelcall.Failure{Class: dialect.FailureCredential, TimedOut: timedOut, Err: err}
 			r.reroute()
 		}
 		return nil, err
@@ -159,14 +159,15 @@ func (r *run) declined() bool {
 
 // Fail implements upstream.Caller.
 func (r *run) Fail(kind resilience.Kind, err error) {
-	r.cut = r.cut || kind == resilience.KindTimeout
-	if r.failure != nil {
-		return
+	timedOut := kind == resilience.KindTimeout
+	r.cut = r.cut || timedOut
+	if r.failure == nil {
+		r.failure = &modelcall.Failure{Class: dialect.FailureConnect, Status: r.attempt.Status, Err: err}
+		if timedOut || r.attempt.Status != 0 {
+			r.failure.Class = dialect.FailurePreContent
+		}
 	}
-	r.failure = &modelcall.Failure{Class: dialect.FailureConnect, Status: r.attempt.Status, Err: err}
-	if kind == resilience.KindTimeout || r.attempt.Status != 0 {
-		r.failure.Class = dialect.FailurePreContent
-	}
+	r.failure.TimedOut = timedOut
 }
 
 // Retry implements upstream.Caller.

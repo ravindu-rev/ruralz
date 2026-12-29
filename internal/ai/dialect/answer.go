@@ -795,6 +795,9 @@ type answer struct {
 	// counted reports that the frame has usage, and last that no other
 	// usage follows it.
 	counted, last bool
+	// signed is one more than the number of the block whose reasoning the frame has the
+	// signature of, and 0 for none.
+	signed int
 }
 
 // generated reads the payload as the API of the answer writes it.

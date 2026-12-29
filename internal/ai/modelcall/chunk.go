@@ -21,6 +21,8 @@ import (
 type Stream struct {
 	again func(data []byte) ([]*dialect.Event, error)
 	seed  maphash.Seed
+	// signed says that the API is one that signs its reasoning.
+	signed bool
 	// event is the one at hand, ends are the runs that end with it (closing), and
 	// versions what the Policies have made of it so far, itself first.
 	event    *dialect.Event
@@ -39,15 +41,24 @@ type ending struct {
 	path []byte
 }
 
-// NewStream returns the Stream of an answer whose events go to the Policies of
-// onChunk one by one: Answer has nothing to give in onResponse then. The events
-// come from a dialect.Reader or a dialect.Translator with AnswerOptions.Runs, and
-// again is its Again. The source of the stream reserves what an event takes until
-// Clear, and so does again for those that it returns.
+// NewStream returns the Stream that shows the events of an answer to the Policies of
+// onChunk one by one. The events come from a dialect.Reader or a dialect.Translator with
+// AnswerOptions.Runs, and again is its Again. The source of the stream reserves what an
+// event takes until Clear, and so does again for those that it returns.
 func (c *Call) NewStream(again func(data []byte) ([]*dialect.Event, error)) *Stream {
-	c.passing = true
-	return &Stream{again: again, seed: maphash.MakeSeed()}
+	return &Stream{again: again, seed: maphash.MakeSeed(), signed: c.format.API.SignsReasoning()}
 }
+
+// Passes says of the answer that the client gets whether the Policies read it event by
+// event, by a Stream: Answer has nothing to give in onResponse then. The Forwarder says so
+// when it hands that answer over, for an earlier candidate may have begun one of the other
+// kind.
+func (c *Call) Passes(events bool) { c.passing = events }
+
+// Passing reports, in onChunk, that the event at hand is of an answer which goes to the
+// Policies event by event. It is false for one that they have read whole in onResponse
+// (Replayed).
+func (c *Call) Passing() bool { return c.passing }
 
 // Next says that e is the event at hand, which goes to the client as data.
 func (s *Stream) Next(e *dialect.Event, data []byte) {
@@ -349,7 +360,7 @@ func (c *Chunk) sum(data []byte) {
 // has changed it in the events before. What one makes of it there stays, whichever
 // Policy gives the event its text.
 func (c *Chunk) Texts() *Texts {
-	return &Texts{source: c.texts, change: c.apply, budget: c.budget}
+	return &Texts{source: c.texts, change: c.apply, budget: c.budget, signed: c.stream != nil && c.stream.signed}
 }
 
 // known returns the run that the Policies know a piece by which e.Run or e.Place says
@@ -477,7 +488,7 @@ func (c *Chunk) apply(_ context.Context, x filter.Exchange, changes []change) er
 			return 0, err
 		}
 		next := &Chunk{stream: c.stream, paths: c.paths, was: c.was}
-		out, late, err := next.build(c, changes, changeBound(len(chunk.Data())), m)
+		out, late, err := next.build(c, changes, changeBound(len(chunk.Data())+c.more(changes)), m)
 		if err == nil {
 			err = chunk.Replace(out)
 		}
@@ -500,6 +511,24 @@ func (c *Chunk) split(changes []change) (own, late []change, texts int) {
 	}
 	n, _ := slices.BinarySearchFunc(changes, texts, func(c change, at int) int { return c.at - at })
 	return changes[:n], changes[n:], texts
+}
+
+// more returns how much longer the changes make the texts of the event, which are what the
+// client gets as JSON strings: by what a Policy has held back of them until now.
+func (c *Chunk) more(changes []change) int {
+	n, first := 0, 0
+	own, late, _ := c.split(changes)
+	for _, e := range c.events {
+		for ; len(own) > 0 && own[0].at < first+len(e.Texts); own = own[1:] {
+			t := e.Texts[own[0].at-first]
+			n += max(jsonval.EscapedLen(own[0].with)+len(`""`)-(t.End-t.Start), 0)
+		}
+		first += len(e.Texts)
+	}
+	for _, l := range late {
+		n += jsonval.EscapedLen(l.with)
+	}
+	return n
 }
 
 // What a Chunk takes at the most, in bytes, for each text with other content, for

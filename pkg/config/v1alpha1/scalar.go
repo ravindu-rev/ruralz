@@ -238,6 +238,7 @@ func (d *JSONSchemaDocument) UnmarshalJSON(data []byte) error {
 // Decimal is a non-negative decimal number written as a string, such as a
 // price, so values never drift through floating point.
 // +ruralz:pattern=^[0-9]+(\.[0-9]+)?$
+// +ruralz:maxLength=32
 type Decimal string
 
 // SecretProvider names where a secret value is resolved.

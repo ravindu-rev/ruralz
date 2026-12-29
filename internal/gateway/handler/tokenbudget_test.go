@@ -499,6 +499,41 @@ func TestTokenBudgetsOfARoute(t *testing.T) {
 	}
 }
 
+// TestTokenBudgetOfAModelList: a request for the model list passes the Token Budgets of its
+// Route without a round trip and leaves nothing to settle, while the State Store is down and
+// where they refuse a completion. The Policy behind them runs as on any request.
+func TestTokenBudgetOfAModelList(t *testing.T) {
+	b := newBudgetNode(t)
+	b.store.lost = true
+	guarded := 0
+	guard := filterFunc(func(context.Context, phase.Phase, filter.Exchange) filter.Result {
+		guarded++
+		return filter.Next()
+	})
+	b.serve(handlertest.DecoderFunc(func(context.Context, filter.Exchange) (any, *filter.Response) {
+		calls := modelcall.New(modelcall.Options{Limits: modelcalltest.Limits(), Budgeted: true})
+		call, in := calls.Add("", b.upstream), dialect.Input{Method: http.MethodGet, Path: "/v1/models"}
+		request, err := b.upstream.Decode(in, dialect.Options{MaxCost: 1 << 20})
+		if err != nil {
+			t.Errorf("decode the request: %v", err)
+			return calls, nil
+		}
+		call.Decode(modelcall.Decoded{In: in, Request: request})
+		return calls, nil
+	}), handlertest.ForwardFunc(func(context.Context, *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+		return textResp(http.StatusOK, "the list"), nil
+	}), b.policy("daily", dailyQuota()), b.policy("monthly", v1alpha1.AITokenBudgetConfig{ConsumerQuota: "monthly"}),
+		b.policy("keyed", hourlyTokens(100_000, `request.headers["x-team"]`)),
+		handlertest.Policy("guard", phase.ClassValidation, v1alpha1.PolicyTypeAIGuardrail, guard, phase.OnRequestBody))
+
+	if res := b.do(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", nil)); res.Code != http.StatusOK || res.Body.String() != "the list" {
+		t.Errorf("response = %d %q, want the list", res.Code, res.Body.String())
+	}
+	if trips, settled := b.store.roundTrips(), b.settle(); trips != 0 || settled != 0 || guarded != 1 {
+		t.Errorf("%d round trips, %d settlements, and the last Policy ran %d times, want 0, 0 and 1", trips, settled, guarded)
+	}
+}
+
 // TestTokenBudgetOfAnAggregate: a composition reserves once for the calls of all its
 // steps, before any of them has a request, and is settled once at what they used
 // together, one of them with a fallback and one that lost its usage.

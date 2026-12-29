@@ -33,7 +33,7 @@ type RouteSpec struct {
 	// +ruralz:impact=routing
 	// +ruralz:since=1
 	Redirect *RouteRedirect `json:"redirect,omitempty"`
-	// Mirrors send a copy of a sampled share of the requests to other Upstreams and discard their responses; valid only beside upstreams.
+	// Mirrors send a copy of a sampled share of the requests to other Upstreams and discard their responses; valid only beside upstreams, to Upstreams of the same protocol, and never on a Route to ai or websocket Upstreams (RZ-CFG-005).
 	// +ruralz:list=map,key=upstream
 	// +ruralz:impact=routing,traffic
 	// +ruralz:since=1
@@ -107,7 +107,7 @@ type GraphQLOperation struct {
 // onUpstreamRequest Policies, with no Policy or retry of its own, its
 // response discarded. A mirror never delays or fails the request it copies.
 type RouteMirror struct {
-	// Upstream is the metadata.name of the Upstream the copies go to.
+	// Upstream is the metadata.name of the Upstream the copies go to, one of the protocol of the Route's upstreams.
 	// +ruralz:required
 	// +ruralz:ref=Upstream
 	// +ruralz:since=1

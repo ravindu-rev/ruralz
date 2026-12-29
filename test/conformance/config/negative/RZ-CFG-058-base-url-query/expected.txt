@@ -1,0 +1,1 @@
+ruralz.yaml:17:12 error RZ-CFG-058 AIProvider/provider spec.baseUrl: baseUrl "https://ai.internal.example/openai?api-version=2026-06-01" has a query or a fragment, and every call adds the path of its operation to it (write the URL without ? and #)

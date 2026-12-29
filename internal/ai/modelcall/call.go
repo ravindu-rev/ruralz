@@ -4,6 +4,7 @@
 package modelcall
 
 import (
+	"slices"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/ai"
@@ -27,12 +28,12 @@ type Share struct {
 func (s Share) Tokens() int64 { return min(s.Input+s.Output, jsonval.MaxSafeInteger) }
 
 // Cost returns what E and C cost in the currency at the dearest of the
-// candidates (price.Dearest). It is false where one of them has no price for
-// input or output in the currency.
+// candidates (price.Dearest). It is false where one of them has no price in the
+// currency.
 func (s Share) Cost(currency string) (price.Cost, bool) {
 	models := make([]*price.Model, 0, len(s.Candidates))
 	for _, c := range s.Candidates {
-		if c.Price == nil || !c.Price.Complete() || c.Currency() != currency {
+		if c.Price == nil || c.Currency() != currency {
 			return price.Cost{}, false
 		}
 		models = append(models, c.Price)
@@ -76,10 +77,10 @@ type Call struct {
 	eligible int
 	report   Report
 
-	// What the Forwarder has written. unfit is the number of candidates whose
-	// dialect cannot express the request, and misfit says why the first one cannot.
+	// What the Forwarder has written. unfit are the candidates whose dialect cannot
+	// express the request, and misfit says why the first one cannot.
 	attempts []*Attempt
-	unfit    int
+	unfit    []*Candidate
 	misfit   error
 
 	// What Policies have written.
@@ -124,8 +125,18 @@ type Decoded struct {
 
 // Reserve fixes the share of a step of a composition before it has a request
 // (Upstream.Share). The Decoder of the Route calls it, and the cap that the step
-// sends is at most Share.Output.
+// sends is at most Share.Output. The zero Share, without a candidate, is that of a
+// step that can call no model.
 func (c *Call) Reserve(s Share) { c.share, c.reserved = s, true }
+
+// listsModels is ListsModels for this one call. A step has no request yet, but its
+// share says whether it can call a model.
+func (c *Call) listsModels() bool {
+	if c.reserved {
+		return c.share.Tokens() == 0 && len(c.share.Candidates) == 0
+	}
+	return c.decoded && c.endpoint.Operation == dialect.OpModels
+}
 
 // Decode records the request of the call: the Decoder of a Route does so before
 // the first onRequestBody Policy, and a step of a composition when it runs. The
@@ -266,8 +277,19 @@ func (c *Call) Cached(r usage.CacheResult, h *Hit) { c.cache, c.hit = r, h }
 // where there is none.
 func (c *Call) Hit() *Hit { return c.hit }
 
-// Decide adds a decision of an ai.guardrail Policy to the record of the call.
-func (c *Call) Decide(g usage.Guardrail) { c.guardrails = append(c.guardrails, g) }
+// Decide adds a decision of an ai.guardrail Policy to the record of the call. A Policy
+// has one for each Phase and action, so a second one gives the first its Detectors: a
+// stream that goes on after a finding may have more of them later.
+func (c *Call) Decide(g usage.Guardrail) {
+	i := slices.IndexFunc(c.guardrails, func(d usage.Guardrail) bool {
+		return d.Policy == g.Policy && d.Phase == g.Phase && d.Action == g.Action
+	})
+	if i < 0 {
+		c.guardrails = append(c.guardrails, g)
+		return
+	}
+	c.guardrails[i].Detectors = g.Detectors
+}
 
 // Guardrails returns the decisions of Decide.
 func (c *Call) Guardrails() []usage.Guardrail { return c.guardrails }

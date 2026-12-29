@@ -269,7 +269,7 @@ func (w *tbWorld) streams(events []byte) tbOvershoot {
 	w.t.Helper()
 	const budget, streams, prompt, maxTokens = 1_000_000, 200, 2_000, 4_096
 	model := w.modelOf(0, v1alpha1.AIModelLimits{MaxOutputTokens: new(int64(maxTokens)), MaxAttempts: new(int32(1))}, tbProvider{
-		price:  v1alpha1.ModelPrice{Model: "m", InputPerMillionTokens: tbDecimal(3000), OutputPerMillionTokens: tbDecimal(15000)},
+		price:  v1alpha1.ModelPrice{Model: "m", InputPerMillionTokens: *tbDecimal(3000), OutputPerMillionTokens: *tbDecimal(15000)},
 		counts: 1_020,
 	})
 	w.models = []*tbModel{model}

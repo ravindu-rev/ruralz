@@ -6,6 +6,7 @@ package modelcall_test
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
@@ -55,6 +56,9 @@ func (r *inOrder) Failed(a *modelcall.Attempt) modelcall.Verdict {
 
 // Served implements modelcall.Routing.
 func (r *inOrder) Served(a *modelcall.Attempt) { r.served = a }
+
+// Cooldown implements modelcall.Routing. No candidate ever cools.
+func (*inOrder) Cooldown(func(*modelcall.Candidate) bool) (time.Duration, bool) { return 0, false }
 
 // TestRoutingSeam runs the loop that the documentation of Routing gives: what the
 // Forwarder asks, and what it tells after each attempt.

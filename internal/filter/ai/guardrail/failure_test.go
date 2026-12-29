@@ -140,7 +140,7 @@ func TestStreamBlockWins(t *testing.T) {
 				if f.code != CodeBlocked || f.sent[len(f.sent)-1] != "" || strings.Contains(strings.Join(f.sent, ""), "jar") {
 					t.Errorf("the client gets %q and the code %q, want nothing of the event and %s", f.sent, f.code, CodeBlocked)
 				}
-				if got := x.Call.Guardrails(); !slices.Equal(got, decided(phase.OnChunk, block)) || p.counts["onChunk block"] != 1 {
+				if got := decisions(x); !slices.Equal(got, decided(phase.OnChunk, block)) || p.counts["onChunk block"] != 1 {
 					t.Errorf("the decisions are %v and the counts %v, want one block", got, p.counts)
 				}
 				if len(p.failed) != 0 {
@@ -193,7 +193,7 @@ func TestStreamBlocksBehindAFailure(t *testing.T) {
 		if *last < 2 || f.code != CodeBlocked || len(f.sent) != c.sent || f.sent[c.sent-1] != "" {
 			t.Errorf("%s: the client gets %q and the code %q, want no event with the match and %s", c.name, f.sent, f.code, CodeBlocked)
 		}
-		if got := x.Call.Guardrails(); !slices.Equal(got, decided(phase.OnChunk, block)) {
+		if got := decisions(x); !slices.Equal(got, decided(phase.OnChunk, block)) {
 			t.Errorf("%s: the decisions are %v, want a block", c.name, got)
 		}
 	}
@@ -321,6 +321,25 @@ func TestStreamOpenRedacts(t *testing.T) {
 			"",
 			[]v1alpha1.GuardrailAction{redact},
 		},
+		{
+			// Its provider refuses it then with the marker in it, and would without what has
+			// gone on.
+			"a thinking cannot wait", named("Messages"), thinking(thoughts("a bird ", word), nil, nil),
+			first(func(*modelcalltest.Exchange, int64) bool { return true }),
+			[]string{"a bird " + marked},
+			"",
+			[]v1alpha1.GuardrailAction{redact},
+		},
+		{
+			"a piece of a thinking that is emptied cannot be taken out", named("Messages"), thinking(thoughts(word, " and more"), nil, nil),
+			first(func(x *modelcalltest.Exchange, _ int64) bool {
+				runs := at(x).touched
+				return len(runs) == 1 && runs[0].was.fate == fateEmptied
+			}),
+			[]string{" and more"},
+			"",
+			[]v1alpha1.GuardrailAction{redact, flag},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			cfg := detectors(redact)
@@ -367,7 +386,7 @@ func TestStreamEndsWhereTextWouldMiss(t *testing.T) {
 		if len(p.failed) != 1 || p.failed[0].Passed != (c.mode == open) {
 			t.Errorf("%s: the Policy says %+v, want one failure, which has ended the stream itself: %v", c.mode, p.failed, c.mode == open)
 		}
-		if got := x.Call.Guardrails(); len(got) != 0 {
+		if got := decisions(x); len(got) != 0 {
 			t.Errorf("%s: the decisions are %v, want none", c.mode, got)
 		}
 		if p.finish(t.Context(), x); x.Budget.Reserved != before {
@@ -388,18 +407,41 @@ func either(text string, matches ...string) []string {
 	return out
 }
 
+// emptied returns what a client may read of a signed text in the pieces with a match: under
+// failureMode open every piece goes on that the Policy cannot look through or cannot take
+// out, and nothing does where all goes well, which is the last.
+func emptied(pieces ...string) []string {
+	var out []string
+	for some := range 1 << len(pieces) {
+		text := ""
+		for i, p := range pieces {
+			if some>>i&1 == 1 {
+				text += p
+			}
+		}
+		out = append(out, either(text, secret)...)
+	}
+	return append(out, "")
+}
+
 // TestStreamEveryReservation has the budget refuse each reservation of a stream in
 // turn, that one alone or all from there on. Whatever it is for, closed lets no match
 // out, open loses no text, what is found is blocked or decided for what became of it,
 // and everything that was reserved is given back.
 func TestStreamEveryReservation(t *testing.T) {
-	responses := named("Responses")
+	responses, messages := named("Responses"), named("Messages")
+	long := strings.Repeat("so ", 1000)
 	for _, c := range []struct {
 		name   string
 		s      surface
 		events []string
 		// runs and whole are what each text may read as.
 		runs, whole [][]string
+		// signed is what the first of them may read as under redact, where its provider has
+		// signed it.
+		signed []string
+		// limit is limits.maxChunkBytes, where it is not the default.
+		limit int64
 	}{
 		{
 			"several texts at once", chatSurface(),
@@ -409,7 +451,7 @@ func TestStreamEveryReservation(t *testing.T) {
 				deltas("null", says(" and so on"), says(" d nightj"), passes(false, `4111-1111-1111-1111"}`)),
 			}, done(3)...),
 			[][]string{either("a nightjar b and so on", "nightjar"), either("b nightjar 4111 1111 1111 1111, c d nightj", "nightjar", card), either(`{"q":"\u006eightjar \u00e9 4111-1111-1111-1111"}`, `\u006eightjar`, "4111-1111-1111-1111")},
-			nil,
+			nil, nil, 0,
 		},
 		{
 			"arguments that are no JSON", chatSurface(),
@@ -418,7 +460,7 @@ func TestStreamEveryReservation(t *testing.T) {
 				deltas("null", passes(false, `jar 4111 1111 1111 111`)), deltas("null", passes(false, `1, x`)),
 			}, done(1)...),
 			[][]string{either(`{"a":1,} nightjar \u006eightjar 4111 1111 1111 1111, x`, secret, `\u006eightjar`, card)},
-			nil,
+			nil, nil, 0,
 		},
 		{
 			"texts that come whole", geminiSurface(),
@@ -428,19 +470,38 @@ func TestStreamEveryReservation(t *testing.T) {
 			},
 			[][]string{either("a nightjar b", "nightjar")},
 			[][]string{{"f"}, {"q"}, either("a nightjar", "nightjar"), {"g"}, {"q"}, {secret, mark}},
+			nil, 0,
 		},
 		{
 			"texts that come again", responses, responses.stream([]string{"a night", "jar b"}, []string{`{"q":"night`, `jar"}`}),
 			[][]string{either("a nightjar b", "nightjar"), either(`{"q":"nightjar"}`, "nightjar")},
-			nil,
+			nil, nil, 0,
+		},
+		{
+			"a signed thinking", messages, thinking(thoughts("a night", "jar b", " and so on"), []string{"a night", "jar"}, nil),
+			[][]string{either("a nightjar b and so on", "nightjar"), either("a nightjar", "nightjar")},
+			nil, emptied("a night", "jar b", " and so on"), 0,
+		},
+		{
+			// Of which 2 KiB may wait.
+			"a long one with a match behind what waits", messages, thinking(thoughts(append(cuts(long, 500), "a night", "jar b")...), nil, nil),
+			[][]string{either(long+"a nightjar b", "nightjar")},
+			nil, nil, 8 << 10,
 		},
 	} {
 		for _, action := range []v1alpha1.GuardrailAction{block, redact, flag} {
 			for _, mode := range []v1alpha1.FailureMode{closed, open} {
 				for _, always := range []bool{false, true} {
 					t.Run(fmt.Sprintf("%s/%s/%s/from there on %v", c.name, action, mode, always), func(t *testing.T) {
-						n := 1
-						for everyReservation(t, c.s, c.events, c.runs, c.whole, action, mode, n, always) && !t.Failed() {
+						n, runs := 1, c.runs
+						if action == redact && c.signed != nil {
+							runs = slices.Concat([][]string{c.signed}, runs[1:])
+						}
+						r := c.s.streaming()
+						if r.Options.Limits = modelcalltest.Limits(); c.limit > 0 {
+							r.Options.Limits.Chunk = c.limit
+						}
+						for everyReservation(t, r, c.s, c.events, runs, c.whole, action, mode, n, always) && !t.Failed() {
 							n++
 						}
 						if !t.Failed() && n < 3 {
@@ -453,19 +514,19 @@ func TestStreamEveryReservation(t *testing.T) {
 	}
 }
 
-// everyReservation is TestStreamEveryReservation with the n-th one refused. It
-// reports whether there was one.
-func everyReservation(t *testing.T, s surface, events []string, runs, whole [][]string, action v1alpha1.GuardrailAction, mode v1alpha1.FailureMode, n int, always bool) bool {
+// everyReservation is TestStreamEveryReservation with the n-th one refused, for the
+// request r. It reports whether there was one.
+func everyReservation(t *testing.T, r modelcalltest.Request, s surface, events []string, runs, whole [][]string, action v1alpha1.GuardrailAction, mode v1alpha1.FailureMode, n int, always bool) bool {
 	t.Helper()
 	p := newPolicy(t, "guard", mode, detectors(action))
-	x := modelcalltest.New(t, s.streaming())
+	x := modelcalltest.New(t, r)
 	before := x.Budget.Reserved
 	last := scarce(x, func(i int, _ int64) bool { return i == n || always && i > n })
 	f := flow(t.Context(), t, x, s, events, p)
 	refused := *last >= n
 	fail := func(format string, args ...any) {
 		t.Helper()
-		t.Errorf("without the reservation %d: the client reads %q and %q with the code %q and the decisions %v: %s", n, f.runs, f.whole, f.code, x.Call.Guardrails(), fmt.Sprintf(format, args...))
+		t.Errorf("without the reservation %d: the client reads %q and %q with the code %q and the decisions %v: %s", n, f.runs, f.whole, f.code, decisions(x), fmt.Sprintf(format, args...))
 	}
 
 	// What the client reads is the text, each match of it as it was or replaced, and
@@ -531,7 +592,8 @@ func everyReservation(t *testing.T, s surface, events []string, runs, whole [][]
 // found by then is recorded.
 func TestWholeEveryReservation(t *testing.T) {
 	const args = `{"a":1,} nightjar \u006eightjar`
-	ask1 := chat(user("a nightjar") + `,{"role":"assistant","tool_calls":[{"id":"t1","type":"function","function":{"name":"f","arguments":` + quote(args) + `}}]}`)
+	const split = `{"role":"user","content":[{"type":"text","text":"a night"},{"type":"text","text":"jar b"}]}`
+	ask1 := chat(user("a nightjar") + `,` + split + `,{"role":"assistant","tool_calls":[{"id":"t1","type":"function","function":{"name":"f","arguments":` + quote(args) + `}}]}`)
 	const answered = `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"a nightjar","tool_calls":[{"id":"t1","type":"function","function":{"name":"f","arguments":@}}]},"finish_reason":"stop"}]}`
 	for _, ph := range []phase.Phase{phase.OnRequestBody, phase.OnResponse} {
 		for _, action := range []v1alpha1.GuardrailAction{block, redact, flag} {
@@ -556,7 +618,7 @@ func TestWholeEveryReservation(t *testing.T) {
 						before := x.Budget.Reserved
 						last := scarce(x, func(i int, _ int64) bool { return i >= n })
 						resp := respondOrAsk(t.Context(), t, ph, x, p)
-						actions := x.Call.Guardrails()
+						actions := decisions(x)
 						if *last < n {
 							// Nothing is refused, and all of it is found.
 							if (action == block) != (resp != nil) || !slices.Equal(actions, decided(ph, action)) || n < 3 {
@@ -567,7 +629,7 @@ func TestWholeEveryReservation(t *testing.T) {
 						if resp == nil || resp.Code != codeBudgetFull && (resp.Code != CodeBlocked || action != block) {
 							t.Fatalf("without the reservations from %d on: the response is %+v, want %s", n, resp, codeBudgetFull)
 						}
-						want := []usage.Guardrail(nil)
+						want := []deed(nil)
 						switch {
 						case action == block && resp.Code == CodeBlocked, action == redact && len(actions) > 0:
 							want = decided(ph, block)
@@ -627,7 +689,7 @@ func TestWholeFoundIsRecorded(t *testing.T) {
 				if len(p.failed) != 1 || p.failed[0].Code != CodeUndecided {
 					t.Fatalf("the Policy says %+v, want RZ-AI-014 for the redaction", p.failed)
 				}
-				got := x.Call.Guardrails()
+				got := decisions(x)
 				if mode == closed {
 					if resp == nil || resp.Status != c.status || resp.Code != CodeUndecided {
 						t.Errorf("the response is %+v, want %d RZ-AI-014", resp, c.status)

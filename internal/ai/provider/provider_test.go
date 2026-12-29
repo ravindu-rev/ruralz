@@ -40,8 +40,8 @@ func TestBaseURL(t *testing.T) {
 	}
 }
 
-// TestCallURL: the path of the API follows that of the base URL, whose query
-// stays, and a Gemini path gets no second version.
+// TestCallURL: the path of the API follows that of the base URL, and a Gemini
+// path gets no second version.
 func TestCallURL(t *testing.T) {
 	const vertex = "https://aiplatform.example/v1/projects/p/locations/global/publishers/google"
 	for _, tt := range []struct {
@@ -59,10 +59,7 @@ func TestCallURL(t *testing.T) {
 			"an escaped model", v1alpha1.AIDialectBedrock, "https://a.example", "/model/arn%3Aaws%2Fx/converse", "",
 			"https://a.example/model/arn%3Aaws%2Fx/converse",
 		},
-		{"the query of the base", v1alpha1.AIDialectMistral, "https://a.example/x?tenant=a%20b", "/v1/models", "", "https://a.example/x/v1/models?tenant=a%20b"},
 		{"the query of the call", v1alpha1.AIDialectGemini, "https://a.example", "/v1beta/models/m:streamGenerateContent", "alt=sse", "https://a.example/v1beta/models/m:streamGenerateContent?alt=sse"},
-		{"both queries", v1alpha1.AIDialectGemini, "https://a.example?t=1", "/v1/models", "alt=json", "https://a.example/v1/models?t=1&alt=json"},
-		{"what no request carries", v1alpha1.AIDialectOpenAI, "https://user:secret@a.example/x#part", "/v1/models", "", "https://a.example/x/v1/models"},
 		{"Gemini behind a path", v1alpha1.AIDialectGemini, "https://a.example/google", "/v1beta/models", "", "https://a.example/google/v1beta/models"},
 		{"Gemini on Vertex AI", v1alpha1.AIDialectGemini, vertex, "/v1beta/models/m:generateContent", "", vertex + "/models/m:generateContent"},
 		{

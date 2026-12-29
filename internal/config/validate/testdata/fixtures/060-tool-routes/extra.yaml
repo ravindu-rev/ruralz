@@ -20,7 +20,7 @@ spec:
       - {name: redirect, route: redirect, description: A tool., inputSchema: {type: object}}
       - {name: supergraph, route: supergraph, description: A tool., inputSchema: {type: object}}
       - {name: ai-upstream, route: ai-upstream, description: A tool., inputSchema: {type: object}}
-      - {name: template-path, route: template-path, description: A tool., inputSchema: {type: object}}
+      - {name: template-path, route: template-path, description: A tool., inputSchema: {type: object, properties: {orderId: {type: string}}, required: [orderId]}}
       - {name: composition, route: composition, description: A tool., inputSchema: {type: object}}
 ---
 apiVersion: ruralz/v1alpha1

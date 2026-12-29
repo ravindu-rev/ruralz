@@ -1,0 +1,69 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: provider
+spec:
+  dialect: openai
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_AI}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: chat
+spec:
+  strategy: fallback
+  candidates:
+    - name: primary
+      provider: provider
+      model: gpt-4.1-mini
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: llm
+spec:
+  protocol: ai
+  ai:
+    models:
+      - name: chat
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: moderation
+spec:
+  type: ai.guardrail
+  config:
+    detectors:
+      - {name: harassment, moderation: {provider: provider, model: omni-moderation-latest}}
+      - {name: hate, moderation: {provider: provider, model: omni-moderation-latest}}
+      - {name: illicit, moderation: {provider: provider, model: omni-moderation-latest}}
+      - {name: self-harm, moderation: {provider: provider, model: omni-moderation-latest}}
+      - {name: sexual, moderation: {provider: provider, model: omni-moderation-latest}}
+      - {name: violence, moderation: {provider: provider, model: omni-moderation-latest}}
+      - {name: threats, moderation: {provider: provider, model: omni-moderation-latest}}
+      - {name: minors, moderation: {provider: provider, model: omni-moderation-latest}}
+      - {name: graphic, moderation: {provider: provider, model: omni-moderation-latest}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: chat
+spec:
+  match:
+    path: {prefix: /}
+  policies:
+    - name: moderation
+  upstreams:
+    - name: llm

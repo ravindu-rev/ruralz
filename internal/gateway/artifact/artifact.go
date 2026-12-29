@@ -384,12 +384,14 @@ func (s *Store) read(v *signing.SigstoreVerifier, d revision.Digest, k kind) ([]
 		return nil, false
 	}
 	out := make([]signing.ArtifactLayer, 0, len(descs))
-	var total int64
+	// Each stated size is held against what the layers before it leave: a sum
+	// of them could pass the range of an int64.
+	left := k.maxBytes
 	for _, l := range descs {
-		total += l.Size
-		if total > k.maxBytes {
+		if l.Size > left {
 			return nil, false
 		}
+		left -= l.Size
 		data, ok := s.blob(l.Digest, l.Size)
 		if !ok || int64(len(data)) != l.Size {
 			return nil, false

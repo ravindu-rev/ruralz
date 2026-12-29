@@ -7,10 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
+	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 	"github.com/ravindu-rev/ruralz/internal/testkit/ociregistry"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pluginartifact"
 )
@@ -180,6 +183,53 @@ func TestFetchCaches(t *testing.T) {
 	g.down.Store(false)
 	if l, err := newStore(t, dir, verifier(t, k), g).Fetch(t.Context(), ref); err != nil || string(l[0].Data) != "package a" {
 		t.Errorf("refetch after the tamper = %+v, %v", l, err)
+	}
+}
+
+// TestStatedSizes holds the sizes that the layers of a policy artifact state
+// against the limit of 64 MiB together, also when their sum passes the range
+// of an int64: the Node fetches none of the layers, RZ-CFG-054, and of such an
+// entry of its cache it reads none that the limit has no room for.
+func TestStatedSizes(t *testing.T) {
+	g := newRegistry(t)
+	dir := t.TempDir()
+	s := newStore(t, dir, nil, g)
+	large := strings.Repeat("#", 1<<20)
+	ref := g.push(t, hub.ArtifactTypePolicy, nil, rego("a.rego", "package a"), rego("b.rego", large))
+	if _, err := s.Fetch(t.Context(), ref); err != nil {
+		t.Fatal(err)
+	}
+	_, digest, _ := strings.Cut(ref, "@")
+	raw, ok := g.s.Manifest("acme/policies", digest)
+	if !ok {
+		t.Fatal("the registry does not hold the manifest it took")
+	}
+	was, stated := `"size":1048576`, `"size":`+strconv.FormatInt(math.MaxInt64, 10)
+	if strings.Count(string(raw), was) != 1 {
+		t.Fatalf("the manifest %s does not state the size of its second layer once", raw)
+	}
+	raw = []byte(strings.Replace(string(raw), was, stated, 1))
+	if _, err := g.s.PutManifest("acme/policies", "", signing.MediaTypeImageManifest, raw); err != nil {
+		t.Fatal(err)
+	}
+	restated := revision.Sum(raw)
+	before := len(g.s.Requests())
+	if _, err := s.Fetch(t.Context(), g.s.Host()+"/acme/policies@"+restated.String()); !errors.Is(err, signing.ErrTooLarge) {
+		t.Errorf("Fetch = %v, want ErrTooLarge", err)
+	} else if code, _ := errcode.CodeOf(err); code != hub.CodeEngineArtifact {
+		t.Errorf("code %q, want RZ-CFG-054", code)
+	}
+	for _, q := range g.s.Requests()[before:] {
+		if strings.Contains(q.Path, "/blobs/") {
+			t.Errorf("the Node asked for %s", q.Path)
+		}
+	}
+	// The two layers are in the cache, from the first artifact.
+	if err := s.put(restated, raw); err != nil {
+		t.Fatal(err)
+	}
+	if n := allocs.Bytes(func() { _, ok = s.read(nil, restated, policyKind()) }); ok || n >= uint64(len(large)) {
+		t.Errorf("read = %v with %d bytes allocated, want a miss that does not read the layer of %d bytes", ok, n, len(large))
 	}
 }
 

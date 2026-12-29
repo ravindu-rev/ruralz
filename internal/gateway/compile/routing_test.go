@@ -113,7 +113,7 @@ func TestRoutingOfSnapshots(t *testing.T) {
 	h := aiHarness(t)
 	docs := func(more string) []string {
 		all := chatDocs(routeDoc("a", "/a", "llm", attach("hdr")), policyDoc("hdr", "headers", headersConfig, ""))
-		all[3] = aiModelDoc("chat", "", "name: primary, provider: openai, model: gpt-4.1-mini"+more, "name: backup, provider: anthropic, model: claude-sonnet-4-5")
+		all[3] = aiModelDoc("chat", "  limits: {maxOutputTokens: 64}\n", "name: primary, provider: openai, model: gpt-4.1-mini"+more, "name: backup, provider: anthropic, model: claude-sonnet-4-5")
 		return all
 	}
 	first := func(b *build, want string) {

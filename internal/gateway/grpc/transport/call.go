@@ -170,9 +170,8 @@ type call struct {
 	short  error
 	// answered is set by the server's trailers: the status is the server's own.
 	answered atomic.Bool
-	// opened is set once the call is a stream of its connection, and ignored when
-	// the server took no notice of it.
-	opened, ignored atomic.Bool
+	// ignored is set when the server took no notice of the stream.
+	ignored atomic.Bool
 	// sent is set once a message of a streamed call went out.
 	sent atomic.Bool
 	over sync.Once
@@ -214,8 +213,10 @@ func (p *Pool) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	md := field.Metadata(req.Header)
 	var hk hooks
-	for tries := 1; ; {
-		g, err := p.place(ctx)
+	// not are the connections on which the call was sent for nothing.
+	var not []*member
+	for {
+		g, err := p.place(ctx, not)
 		if err != nil {
 			return nil, err
 		}
@@ -230,23 +231,22 @@ func (p *Pool) RoundTrip(req *http.Request) (*http.Response, error) {
 			return resp, nil
 		}
 		c.finish()
-		gone := !c.opened.Load() && g.m.cc.GetState() != connectivity.Ready
-		if gone {
+		unsent := c.unsent()
+		if unsent {
 			// The connection was closing as the call got it.
 			p.leave(g.m)
 		}
-		if !gone && !c.ignored.Load() || c.sent.Load() || ctx.Err() != nil {
+		if !unsent && !c.ignored.Load() || c.sent.Load() || ctx.Err() != nil {
 			return nil, err
 		}
-		if gone && g.reused {
+		if unsent && g.reused {
 			// Such a connection leaves the pool with the first call that finds
 			// out, and is no sign of how the server takes new ones.
 			continue
 		}
-		if tries == maxTries {
+		if not = append(not, g.m); len(not) == maxTries {
 			return nil, err
 		}
-		tries++
 	}
 }
 
@@ -306,6 +306,16 @@ func (c *call) finish() {
 		c.m.c.forget(c.number)
 		c.p.settle(c.m)
 	})
+}
+
+// unsent reports whether nothing of a call that failed went to the server, since
+// the connection was closing when the call got it. grpc-go says so of a stream that it
+// did not open, and of one that still waited for its turn to be written it does not.
+func (c *call) unsent() bool {
+	if c.number == 0 {
+		return c.m.cc.GetState() != connectivity.Ready
+	}
+	return c.m.c.begun.Load() < c.number
 }
 
 // open opens the stream. replay is how much of what the call sends grpc-go

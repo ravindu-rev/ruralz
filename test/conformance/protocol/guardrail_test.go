@@ -14,6 +14,7 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,8 +61,10 @@ const (
 	// openai and mistral.
 	guardedJudge = "judge"
 	guardedJury  = "jury"
-	// guardedDetector is the detector that finds guardedName.
+	// guardedDetector is the detector that finds guardedName, and guardedTicket the one
+	// that finds a number like Ticket-4711, with nothing of a word beside it.
 	guardedDetector = "code-names"
+	guardedTicket   = "ticket-numbers"
 )
 
 // moderationLimit is the timeout of the moderation detectors, on the Node clock.
@@ -73,6 +76,7 @@ func guardedChains() map[string][]string {
 	return map[string][]string{
 		"none":         nil,
 		"block":        {"block"},
+		"edges":        {"edges"},
 		"redact":       {"redact"},
 		"flag":         {"flag"},
 		"allow":        {"allow"},
@@ -83,6 +87,7 @@ func guardedChains() map[string][]string {
 		"flag-hold":    {"flag", "hold"},
 		"judged":       {"judged"},
 		"judged-open":  {"judged-open"},
+		"skips":        {"skips"},
 		"voted":        {"voted"},
 	}
 }
@@ -146,6 +151,12 @@ type guardedAPI struct {
 	// body is a request with the prompt TEXT for the model MODEL, which asks for a
 	// stream where STREAM is true. field is the place of the prompt.
 	body, field string
+	// parts takes the place of TEXT where the prompt stands in two text parts of the
+	// message, ONE and TWO, with BETWEEN in front of the second. partFields are the places
+	// of the two, and other is a part with a text of another kind, OTHER. An API whose
+	// messages have no parts has none of these.
+	parts, other string
+	partFields   [2]string
 	// text and args are the places of the text of an answer and of the arguments of
 	// its tool calls, in a whole answer and in the events of a stream, and end is
 	// what only the last of these has.
@@ -163,6 +174,8 @@ func guardedAPIs() []guardedAPI {
 		server     = v1alpha1.GuardrailInputServerTools
 		sse        = "text/event-stream"
 		firstText  = "messages[0].content"
+		twoParts   = `[{"type":"text","text":ONE},BETWEEN{"type":"text","text":TWO}]`
+		refusal    = `{"type":"refusal","refusal":OTHER}`
 		secondPart = "messages[0].content[1]"
 	)
 	// said returns a request in the API of OpenAI for the content of a message and
@@ -184,6 +197,7 @@ func guardedAPIs() []guardedAPI {
 		return guardedAPI{
 			name: name, upstream: upstream, dialect: d,
 			whole: "/v1/chat/completions", stream: "/v1/chat/completions", media: sse, body: body, field: firstText,
+			parts: twoParts, other: refusal, partFields: [2]string{firstText + "[0].text", secondPart + ".text"},
 			text: []guardedPlace{{"", "choices.*.message.content"}, {"", "choices.*.delta.content"}},
 			args: []guardedPlace{
 				{"", "choices.*.message.tool_calls.*.function.arguments"}, {"", "choices.*.delta.tool_calls.*.function.arguments"},
@@ -221,6 +235,8 @@ func guardedAPIs() []guardedAPI {
 			name: "responses", upstream: native(v1alpha1.AIDialectOpenAI), dialect: v1alpha1.AIDialectOpenAI,
 			whole: "/v1/responses", stream: "/v1/responses", media: sse,
 			body: `{"model":"MODEL","stream":STREAM,"input":TEXT}`, field: "input",
+			parts: `[{"role":"user","content":[{"type":"input_text","text":ONE},BETWEEN{"type":"input_text","text":TWO}]}]`,
+			other: refusal, partFields: [2]string{"input[0].content[0].text", "input[0].content[1].text"},
 			text: []guardedPlace{{"", "output.*.content.*.text"}, {"response.output_text.delta", "delta"}},
 			args: []guardedPlace{{"", "output.*.arguments"}, {"response.function_call_arguments.delta", "delta"}},
 			end:  guardedPlace{"response.completed", "type"},
@@ -234,9 +250,11 @@ func guardedAPIs() []guardedAPI {
 			name: "messages", upstream: native(v1alpha1.AIDialectAnthropic), dialect: v1alpha1.AIDialectAnthropic,
 			whole: "/v1/messages", stream: "/v1/messages", media: sse,
 			body: said("TEXT", `,"max_tokens":100000,"stream":STREAM`), field: firstText,
-			text: []guardedPlace{{"", "content.*.text"}, {"", "delta.text"}},
-			args: []guardedPlace{{"", "content.*.input"}, {"", "delta.partial_json"}},
-			end:  guardedPlace{"message_stop", "type"},
+			parts: twoParts, other: `{"type":"thinking","thinking":OTHER,"signature":"c2ln"}`,
+			partFields: [2]string{firstText + "[0].text", secondPart + ".text"},
+			text:       []guardedPlace{{"", "content.*.text"}, {"", "delta.text"}},
+			args:       []guardedPlace{{"", "content.*.input"}, {"", "delta.partial_json"}},
+			end:        guardedPlace{"message_stop", "type"},
 			inputs: []guardedInput{
 				{inline, secondPart + ".source.data", said(`[{"type":"text","text":"What is this?"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}}]`, `,"max_tokens":100000`)},
 				{reference, secondPart + ".source", said(`[{"type":"text","text":"What is this?"},{"type":"image","source":{"type":"url","url":"`+link+`"}}]`, `,"max_tokens":100000`)},
@@ -247,9 +265,11 @@ func guardedAPIs() []guardedAPI {
 			name: "converse", upstream: native(v1alpha1.AIDialectBedrock), dialect: v1alpha1.AIDialectBedrock,
 			whole: "/model/MODEL/converse", stream: "/model/MODEL/converse-stream", media: "application/vnd.amazon.eventstream",
 			body: `{"messages":[{"role":"user","content":[{"text":TEXT}]}]}`, field: "messages[0].content[0].text",
-			text: []guardedPlace{{"", "output.message.content.*.text"}, {"", "delta.text"}},
-			args: []guardedPlace{{"", "output.message.content.*.toolUse.input"}, {"", "delta.toolUse.input"}},
-			end:  guardedPlace{"", "stopReason"},
+			parts: `ONE},BETWEEN{"text":TWO`, other: `{"reasoningContent":{"reasoningText":{"text":OTHER,"signature":"c2ln"}}}`,
+			partFields: [2]string{"messages[0].content[0].text", "messages[0].content[1].text"},
+			text:       []guardedPlace{{"", "output.message.content.*.text"}, {"", "delta.text"}},
+			args:       []guardedPlace{{"", "output.message.content.*.toolUse.input"}, {"", "delta.toolUse.input"}},
+			end:        guardedPlace{"", "stopReason"},
 			inputs: []guardedInput{
 				{inline, secondPart + ".image.source.bytes", `{"messages":[{"role":"user","content":[{"text":"What is this?"},{"image":{"format":"png","source":{"bytes":"aGk="}}}]}]}`},
 				{reference, secondPart + ".image.source.s3Location", `{"messages":[{"role":"user","content":[{"text":"What is this?"},{"image":{"format":"png","source":{"s3Location":{"uri":"s3://bucket/a.png"}}}}]}]}`},
@@ -275,9 +295,11 @@ func guardedAPIs() []guardedAPI {
 			whole:  "/v1beta/models/MODEL:generateContent",
 			stream: "/v1beta/models/MODEL:streamGenerateContent" + c.query, media: c.media,
 			body: `{"contents":[{"role":"user","parts":[{"text":TEXT}]}]}`, field: "contents[0].parts[0].text",
-			text: []guardedPlace{{"", "candidates.*.content.parts.*.text"}},
-			args: []guardedPlace{{"", "candidates.*.content.parts.*.functionCall.args"}},
-			end:  guardedPlace{"", "candidates.*.finishReason"},
+			parts: `ONE},BETWEEN{"text":TWO`, other: `{"text":OTHER,"thought":true}`,
+			partFields: [2]string{"contents[0].parts[0].text", "contents[0].parts[1].text"},
+			text:       []guardedPlace{{"", "candidates.*.content.parts.*.text"}},
+			args:       []guardedPlace{{"", "candidates.*.content.parts.*.functionCall.args"}},
+			end:        guardedPlace{"", "candidates.*.finishReason"},
 			inputs: []guardedInput{
 				{inline, "contents[0].parts[1].inlineData.data", `{"contents":[{"role":"user","parts":[{"text":"What is this?"},{"inlineData":{"mimeType":"image/png","data":"aGk="}}]}]}`},
 				{reference, "contents[0].parts[1].fileData.fileUri", `{"contents":[{"role":"user","parts":[{"text":"What is this?"},{"fileData":{"fileUri":"` + link + `"}}]}]}`},
@@ -306,6 +328,18 @@ func (a *guardedAPI) request(chain, text string, stream bool) request {
 		target = a.stream
 	}
 	return a.post(chain, target, strings.NewReplacer("STREAM", strconv.FormatBool(stream), "TEXT", string(prompt)).Replace(a.body))
+}
+
+// inParts returns the request for a whole answer with a prompt in two parts of its message
+// to the Route with the chain. Each text of other is one of another kind between the two.
+func (a *guardedAPI) inParts(chain, one, two string, other ...string) request {
+	text := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+	between := ""
+	for _, s := range other {
+		between += strings.ReplaceAll(a.other, "OTHER", text(s)) + ","
+	}
+	parts := strings.NewReplacer("ONE", text(one), "BETWEEN", between, "TWO", text(two)).Replace(a.parts)
+	return a.post(chain, a.whole, strings.NewReplacer("STREAM", "false", "TEXT", parts).Replace(a.body))
 }
 
 // post returns the request that posts body to the Route with the chain.
@@ -508,7 +542,13 @@ func guardedBundle(mocks map[string]*mockai.Server, opt guardedOptions) []byte {
 		if name == guardedJudge || name == guardedJury {
 			continue
 		}
-		doc("AIModel", name, "\n  strategy: fallback\n  candidates: [{name: only, provider: "+name+", model: "+name+"-1}]")
+		limits := ""
+		if accounts[name] == v1alpha1.AIDialectAnthropic {
+			// The dialect refuses a request without a cap, so the AIModel sets one, that of
+			// the requests (RZ-CFG-034).
+			limits = "\n  limits: {maxOutputTokens: 100000}"
+		}
+		doc("AIModel", name, "\n  strategy: fallback"+limits+"\n  candidates: [{name: only, provider: "+name+", model: "+name+"-1}]")
 		models = append(models, "{name: "+name+"}")
 		upstreams[guardedNative+name] = "\n    surface: native\n    models: [{name: " + name + "}]"
 	}
@@ -523,6 +563,7 @@ func guardedBundle(mocks map[string]*mockai.Server, opt guardedOptions) []byte {
 		doc("Policy", name, "\n  type: ai.guardrail"+more+"\n  config:\n    detectors:"+detectors+config)
 	}
 	policy("block", names, "", "")
+	policy("edges", "\n      - {name: "+guardedTicket+", pattern: '\\bTicket-[0-9]{4}\\b'}", "", "")
 	policy("redact", names, "\n    action: redact", "")
 	policy("flag", names, "\n    action: flag", "")
 	policy("allow", names, "\n    allow: [inline-media, by-reference, server-tools]", "")
@@ -530,6 +571,7 @@ func guardedBundle(mocks map[string]*mockai.Server, opt guardedOptions) []byte {
 	policy("hold-redact", names, "\n    action: redact\n    streaming: buffer", "")
 	policy("judged", names+moderated(guardedJudge), "\n    streaming: buffer", "")
 	policy("judged-open", names+moderated(guardedJudge), "\n    streaming: buffer", "\n  failureMode: open")
+	policy("skips", names+moderated(guardedJudge), "", "")
 	policy("voted", moderated(guardedJudge)+moderated(guardedJury), "\n    action: flag\n    streaming: buffer", "")
 
 	chains := guardedChains()
@@ -660,7 +702,7 @@ func wantGuarded(t testing.TB, r *response, status int, code, detail string) {
 // wantNothingOf fails t where r says what a detector has found, or which one.
 func wantNothingOf(t testing.TB, r *response) {
 	t.Helper()
-	for _, found := range []string{guardedName, "NightJar", guardedWord, guardedDetector, guardedJudge, guardedJury} {
+	for _, found := range []string{guardedName, "NightJar", guardedWord, guardedDetector, guardedTicket, guardedJudge, guardedJury} {
 		if bytes.Contains(r.Body, []byte(found)) {
 			t.Errorf("response %v holds %q", r, found)
 		}
@@ -671,7 +713,9 @@ func wantNothingOf(t testing.TB, r *response) {
 // something, in every API: 400 RZ-AI-010 under block, which names the field and
 // reaches no provider; under redact the marker in its place, in the call as the
 // dialect of the provider has it; and nothing under flag. Of two guardrails on a
-// Route each reads what the one in front of it has left.
+// Route each reads what the one in front of it has left. A prompt that stands in two
+// parts of its message is one text to all of them, whatever empty part of another kind is
+// in between, and what a part shows by itself counts as well.
 func TestGuardrailRequests(t *testing.T) {
 	t.Parallel()
 	n := startGuarded(t, newTopology(t), guardedOptions{})
@@ -709,6 +753,37 @@ func TestGuardrailRequests(t *testing.T) {
 			if len(sent) != 1 || !strings.Contains(guardedTexts(t, sent[0]), c.sent+"\n") {
 				t.Errorf("%s: the provider gets %+v, want one call with %q", c.chain, sent, c.sent)
 			}
+		}
+		if a.parts == "" {
+			return
+		}
+
+		const one, two = "What do you know of Project Night", "Jar and others?"
+		for _, c := range []struct {
+			chain, one, two string
+			other           []string
+			// at is the part that the refusal names.
+			at int
+		}{
+			{"block", one, two, nil, 0},
+			{"block", one, two, []string{"", ""}, 0},
+			{"edges", "What do you know of x", "Ticket-4711?", nil, 1},
+		} {
+			r := n.do(t, p, a.inParts(c.chain, c.one, c.two, c.other...))
+			wantGuarded(t, r, http.StatusBadRequest, "RZ-AI-010", a.partFields[c.at]+" holds text that a guardrail refuses")
+			decided(t, c.chain+" onRequestBody block")
+		}
+		if got := a.read(t, n.do(t, p, a.inParts("redact", one, two))); got.text != "Hello from the mock" {
+			t.Errorf("a prompt in two parts: the client reads %+v, want the answer of the provider", got)
+		}
+		decided(t, "redact onRequestBody redact")
+		sent := calls()
+		if len(sent) != 1 {
+			t.Fatalf("a prompt in two parts makes %d calls, want one for the request with a marker", len(sent))
+		}
+		texts := guardedTexts(t, sent[0])
+		if !strings.Contains(texts, "What do you know of "+guardedMark) || !strings.Contains(texts, " and others?") || strings.Contains(texts, "Night") || strings.Contains(texts, "Jar") {
+			t.Errorf("the provider gets %q, want the marker in the place of the name and the rest of both parts", texts)
 		}
 	})
 }
@@ -927,6 +1002,106 @@ func TestGuardrailHeldStreams(t *testing.T) {
 	})
 }
 
+// thoughts returns the thinking in r, an answer in the API of Anthropic, with what signs it,
+// and how many events of a stream have a text of it. None may stand behind the signature.
+func thoughts(t testing.TB, r *response) (text, signature string, events int) {
+	t.Helper()
+	all := func(doc map[string]any, places ...string) (out string) {
+		for _, path := range places {
+			out += strings.Join(guardedPlace{"", path}.in(doc), "")
+		}
+		return out
+	}
+	for _, doc := range guardedDocuments(t, r) {
+		if more := all(doc, "content.*.thinking", "delta.thinking"); more != "" {
+			if signature != "" {
+				t.Errorf("response %v has the thinking %q behind its signature", r, more)
+			}
+			text += more
+			events++
+		}
+		signature += all(doc, "content.*.signature", "delta.signature")
+	}
+	return text, signature, events
+}
+
+// TestGuardrailThinking checks what redact does to a thinking that Anthropic has signed,
+// which that refuses with another text and takes without one. Where a detector finds
+// something in it, the client gets it without a text and with its signature: in a whole
+// answer, in a stream and in one that the Node holds, and so does the provider in a request
+// that brings it back. One without a match goes on as it came, in a stream with all of its
+// text in front of the signature.
+func TestGuardrailThinking(t *testing.T) {
+	t.Parallel()
+	n := startGuarded(t, newTopology(t), guardedOptions{})
+	t.Logf("rule: %s", guardrailDoc)
+	apis := guardedAPIs()
+	a := apis[slices.IndexFunc(apis, func(a guardedAPI) bool { return a.name == "messages" })]
+	says := func(name string) string { return "They call it " + name + "." }
+	eachProto(t, servedProtos(), func(t *testing.T, p proto) {
+		calls, decided := n.calls(t, string(a.dialect)), n.decided(t)
+		ask := func(chain, name string, stream bool) *response {
+			t.Helper()
+			half := len(says(name)) - len(name)/2
+			n.answer(t, &a, mockai.Answer{Thinking: []string{says(name)[:half], says(name)[half:]}, Text: []string{"It ", "sings."}})
+			r := n.do(t, p, a.request(chain, "What do they call it?", stream))
+			if got := a.read(t, r); got.text != "It sings." || got.code != "" || got.ended != stream {
+				t.Errorf("%s: the client reads %+v, want the text of the answer", chain, got)
+			}
+			return r
+		}
+		for _, c := range []struct {
+			chain, name string
+			stream      bool
+			// want is the thinking that the client reads, and events how many have a text.
+			want    string
+			events  int
+			decided []string
+		}{
+			{"redact", guardedName, false, "", 0, []string{"redact onResponse redact"}},
+			{"redact", guardedName, true, "", 0, []string{"redact onChunk redact"}},
+			{"hold-redact", guardedName, true, "", 0, []string{"hold-redact onResponse redact"}},
+			{"redact", "a bird", false, says("a bird"), 1, nil},
+			{"redact", "a bird", true, says("a bird"), 1, nil},
+			{"hold-redact", "a bird", true, says("a bird"), 2, nil},
+			{"flag", guardedName, true, says(guardedName), 2, []string{"flag onChunk flag"}},
+		} {
+			_, signature, _ := thoughts(t, ask("none", c.name, c.stream))
+			decided(t)
+			text, signed, events := thoughts(t, ask(c.chain, c.name, c.stream))
+			if text != c.want || events != c.events || signed != signature || signature == "" {
+				t.Errorf("%s, streamed %t: the client reads the thinking %q in %d events with the signature %q, want %q in %d and %q",
+					c.chain, c.stream, text, events, signed, c.want, c.events, signature)
+			}
+			decided(t, c.decided...)
+		}
+
+		calls()
+		turn := `{"model":"MODEL","max_tokens":100000,"stream":false,"messages":[{"role":"user","content":"What do they call it?"},` +
+			`{"role":"assistant","content":[{"type":"thinking","thinking":"` + says(guardedName) + `","signature":"c2ln"},{"type":"text","text":"It sings."}]},` +
+			`{"role":"user","content":"Go on."}]}`
+		r := n.do(t, p, a.post("block", a.whole, turn))
+		wantGuarded(t, r, http.StatusBadRequest, "RZ-AI-010", "messages[1].content[0].thinking holds text that a guardrail refuses")
+		decided(t, "block onRequestBody block")
+		if got := a.read(t, n.do(t, p, a.post("redact", a.whole, turn))); got.text != "Hello from the mock" {
+			t.Errorf("a thinking that comes back: the client reads %+v, want the answer of the provider", got)
+		}
+		decided(t, "redact onRequestBody redact")
+		sent := calls()
+		if len(sent) != 1 {
+			t.Fatalf("the two requests make %d calls, want one", len(sent))
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(sent[0].Body, &doc); err != nil {
+			t.Fatal(err)
+		}
+		text, signed := guardedPlace{"", "messages.*.content.*.thinking"}.in(doc), guardedPlace{"", "messages.*.content.*.signature"}.in(doc)
+		if !slices.Equal(text, []string{""}) || !slices.Equal(signed, []string{"c2ln"}) {
+			t.Errorf("the provider gets the thinking %q with the signature %q, want none with the one of the client", text, signed)
+		}
+	})
+}
+
 // TestGuardrailHeldFallback checks how long Provider Fallback applies to a stream
 // that breaks off in the middle: until its last event where a guardrail holds it, so
 // the client gets the answer of the next candidate alone, and until its first content
@@ -1137,54 +1312,74 @@ func (n *guardedNode) records(t testing.TB, trace string) []usage.Record {
 }
 
 // TestGuardrailRecords checks the usage records of a request with guardrails: that of
-// the model call has every decision, in their order, also where a guardrail answers
-// the request, and each moderation call has a record of its own, without a virtual
-// model.
+// the model call has every decision, in their order, with the detectors that have found
+// something, or that have not read a stream, also where a guardrail answers the request,
+// and each moderation call has a record of its own, without a virtual model.
 func TestGuardrailRecords(t *testing.T) {
 	t.Parallel()
 	n := startGuarded(t, newTopology(t), guardedOptions{})
 	t.Logf("rule: %s", guardrailFailuresDoc)
 	a := guardedAPIs()[0]
-	if err := n.mocks[guardedJudge].Flag(guardedWord, "violence"); err != nil {
-		t.Fatal(err)
+	for account, category := range map[string]string{guardedJudge: "violence", guardedJury: "dangerous_and_criminal_content"} {
+		if err := n.mocks[account].Flag(guardedWord, category); err != nil {
+			t.Fatal(err)
+		}
 	}
-	decision := func(policy string, p phase.Phase, action usage.GuardrailAction) usage.Guardrail {
-		return usage.Guardrail{Policy: policy, Phase: p, Action: action}
+	decision := func(policy string, p phase.Phase, action usage.GuardrailAction, detectors ...string) usage.Guardrail {
+		return usage.Guardrail{Policy: policy, Phase: p, Action: action, Detectors: detectors}
 	}
 	const own = "openai"
 	for _, c := range []struct {
 		name, chain, prompt, says string
 		stream                    bool
-		want                      []usage.Guardrail
+		// input is a request with input that no detector reads, in the place of prompt.
+		input string
+		want  []usage.Guardrail
 		// attempts are the providers of the model call, and beside those of the calls
 		// beside it.
 		attempts, beside []string
 	}{
 		{
 			name: "a request that a guardrail answers", chain: "block", prompt: guardedName,
-			want: []usage.Guardrail{decision("block", phase.OnRequestBody, usage.GuardrailBlock)},
+			want: []usage.Guardrail{decision("block", phase.OnRequestBody, usage.GuardrailBlock, guardedDetector)},
 		},
 		{
 			name: "two Phases", chain: "redact", prompt: guardedName, says: guardedName, attempts: []string{own},
 			want: []usage.Guardrail{
-				decision("redact", phase.OnRequestBody, usage.GuardrailRedact), decision("redact", phase.OnResponse, usage.GuardrailRedact),
+				decision("redact", phase.OnRequestBody, usage.GuardrailRedact, guardedDetector),
+				decision("redact", phase.OnResponse, usage.GuardrailRedact, guardedDetector),
 			},
 		},
 		{
 			name: "two Policies and a stream", chain: "redact-block", prompt: guardedName, says: guardedName, stream: true, attempts: []string{own},
 			want: []usage.Guardrail{
-				decision("redact", phase.OnRequestBody, usage.GuardrailRedact), decision("block", phase.OnChunk, usage.GuardrailBlock),
+				decision("redact", phase.OnRequestBody, usage.GuardrailRedact, guardedDetector),
+				decision("block", phase.OnChunk, usage.GuardrailBlock, guardedDetector),
 			},
 		},
 		{
 			name: "a moderation call that refuses the request", chain: "judged", prompt: guardedWord,
-			want:   []usage.Guardrail{decision("judged", phase.OnRequestBody, usage.GuardrailBlock)},
+			want:   []usage.Guardrail{decision("judged", phase.OnRequestBody, usage.GuardrailBlock, guardedJudge)},
 			beside: []string{guardedJudge},
 		},
 		{
 			name: "a moderation call for each Phase", chain: "judged", prompt: "What is it?", says: guardedWord, attempts: []string{own},
-			want:   []usage.Guardrail{decision("judged", phase.OnResponse, usage.GuardrailBlock)},
+			want:   []usage.Guardrail{decision("judged", phase.OnResponse, usage.GuardrailBlock, guardedJudge)},
 			beside: []string{guardedJudge, guardedJudge},
+		},
+		{
+			name: "a stream that goes on without a moderation call", chain: "skips", prompt: "What is it?", says: guardedWord, stream: true, attempts: []string{own},
+			want:   []usage.Guardrail{decision("skips", phase.OnChunk, usage.GuardrailSkip, guardedJudge)},
+			beside: []string{guardedJudge},
+		},
+		{
+			name: "two detectors", chain: "voted", prompt: guardedWord, says: "A bird.", attempts: []string{own},
+			want:   []usage.Guardrail{decision("voted", phase.OnRequestBody, usage.GuardrailFlag, guardedJudge, guardedJury)},
+			beside: []string{guardedJudge, guardedJury, guardedJudge, guardedJury},
+		},
+		{
+			name: "input that no detector reads", chain: "flag", input: a.inputs[0].body, says: "A bird.", attempts: []string{own},
+			want: []usage.Guardrail{decision("flag", phase.OnRequestBody, usage.GuardrailFlag)},
 		},
 		{
 			name: "nothing found", chain: "voted", prompt: "What is it?", says: "A bird.", attempts: []string{own},
@@ -1197,6 +1392,9 @@ func TestGuardrailRecords(t *testing.T) {
 			}
 			trace := newTraceID(t)
 			req := a.request(c.chain, c.prompt, c.stream)
+			if c.input != "" {
+				req = a.post(c.chain, a.whole, c.input)
+			}
 			req.Header = append(req.Header, [2]string{"Traceparent", "00-" + trace + "-00f067aa0ba902b7-01"})
 			n.do(t, h1, req)
 			records := n.records(t, trace)
@@ -1214,7 +1412,7 @@ func TestGuardrailRecords(t *testing.T) {
 				}
 				beside = append(beside, r.Attempts[0].Provider)
 			}
-			if records[0].AIModel != own || !slices.Equal(records[0].Guardrails, c.want) {
+			if records[0].AIModel != own || !reflect.DeepEqual(records[0].Guardrails, c.want) {
 				t.Errorf("the record of the call is %+v, want the decisions %+v", records[0], c.want)
 			}
 			if !slices.Equal(attempts, c.attempts) || !slices.Equal(beside, c.beside) {
@@ -1226,8 +1424,9 @@ func TestGuardrailRecords(t *testing.T) {
 
 // TestGuardrailModeration checks the detectors that ask a provider, over the network:
 // one call for each Phase with all its texts, as whoever reads them has them; what
-// becomes of a request and of an answer that the provider reports; and what does
-// where it gives no verdict, under both failure modes.
+// becomes of a request and of an answer that the provider reports; that a stream which
+// goes on event by event is counted as one that they skip; and what becomes of a request
+// where the provider gives no verdict, under both failure modes.
 func TestGuardrailModeration(t *testing.T) {
 	t.Parallel()
 	n := startGuarded(t, newTopology(t), guardedOptions{})
@@ -1292,6 +1491,46 @@ func TestGuardrailModeration(t *testing.T) {
 			wantGuarded(t, n.do(t, h1, a.request("judged", prompt, stream)), http.StatusBadRequest, "RZ-AI-010", "")
 			wantAsked(t, asked(), "judge-1", []string{prompt}, []string{"Let me look.", "look_up", `{"q":"` + guardedWord + `"}`})
 		}
+	})
+
+	t.Run("a stream that goes on", func(t *testing.T) {
+		const prompt = "What is in the shed?"
+		eachProto(t, servedProtos(), func(t *testing.T, p proto) {
+			asked, decided := n.calls(t, guardedJudge), n.decided(t)
+			for _, c := range []struct {
+				name    string
+				says    []string
+				want    guardedAnswer
+				decided []string
+			}{
+				{
+					"what the provider would report",
+					[]string{"It is full of ", guardedWord + "."},
+					guardedAnswer{text: "It is full of " + guardedWord + ".", ended: true},
+					[]string{"skips onChunk skip"},
+				},
+				{
+					"what the Node finds itself",
+					[]string{"It is the one of ", guardedName + "."},
+					guardedAnswer{text: "It is the one of ", code: "RZ-AI-010"},
+					[]string{"skips onChunk skip", "skips onChunk block"},
+				},
+			} {
+				n.answer(t, &a, mockai.Answer{Text: c.says})
+				r := n.do(t, p, a.request("skips", prompt, true))
+				if got := a.streamed(t, r); got != c.want {
+					t.Errorf("%s: the client reads %+v, want %+v", c.name, got, c.want)
+				}
+				wantAsked(t, asked(), "judge-1", []string{prompt})
+				decided(t, c.decided...)
+			}
+
+			// An answer in one document is no stream: the provider reads it.
+			n.answer(t, &a, mockai.Answer{Text: []string{"It is full of ", guardedWord + "."}})
+			wantGuarded(t, n.do(t, p, a.request("skips", prompt, false)), http.StatusBadRequest, "RZ-AI-010", "")
+			wantAsked(t, asked(), "judge-1", []string{prompt}, []string{"It is full of " + guardedWord + "."})
+			decided(t, "skips onResponse block")
+		})
 	})
 
 	t.Run("two providers", func(t *testing.T) {

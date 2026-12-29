@@ -33,10 +33,11 @@
 // ai.guardrail reads in onRequestBody the Texts of Call.Request and what
 // Request.Uninspected yields, in onChunk the Texts of the event of ChunkOf, and in
 // onResponse those of Call.Answer, which is nil where onChunk has the text. In each
-// Phase it goes through Texts.All, gives a text other content with Text.Set, and
-// ends with Texts.Apply. A stream that it has to end it ends with filter.Chunk.End
-// and the code, and takes the event at hand out of it. Calls.Moderate asks a
-// provider for its verdict, and Call.Decide records each decision.
+// Phase it goes through Texts.All, gives a text other content with Text.Set, or with
+// Text.SetPart where it stands in several parts of a message, and none at all where it
+// is Text.Signed, and ends with Texts.Apply. A stream that it has to end it ends with
+// filter.Chunk.End and the code, and takes the event at hand out of it. Calls.Moderate
+// asks a provider for its verdict, and Call.Decide records each decision.
 //
 // ai.semantic-cache reads the same Call.Request, asks Calls.Embed for the vector
 // of the prompt, and records what it has found with Call.Cached. A completion that
@@ -54,9 +55,10 @@
 // Policies have read whole goes out with Replayed as the value of each chunk.
 //
 // Call.Unfit takes a candidate whose dialect cannot express the request, which gets
-// no attempt, and Call.PolicyRefusal says which refusal of a provider the client gets
-// in the end. The Report of the Query hears of each candidate whose condition fails,
-// of each failed attempt and of each Provider Fallback.
+// no attempt, Call.PolicyRefusal says which refusal of a provider the client gets in
+// the end, and Routing.Cooldown when a client without an answer may come back. The
+// Report of the Query hears of each candidate whose condition fails, of each failed
+// attempt and of each Provider Fallback.
 //
 // CEL reads Call.Vars as the variable ai. The request handler puts Calls.Records,
 // those of the calls that Policies have made included, into the access record once

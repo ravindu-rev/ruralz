@@ -346,7 +346,7 @@ func (a *Answer) addRun(s *streamTexts, run dialect.Run, at int) error {
 // place of the message's, in which the new content of a run is spread over the
 // events that had what it changes.
 func (a *Answer) Texts() *Texts {
-	return &Texts{source: a.texts, change: a.apply, budget: a.budget}
+	return &Texts{source: a.texts, change: a.apply, budget: a.budget, signed: a.format.API.SignsReasoning()}
 }
 
 // texts is Texts.source.
@@ -493,7 +493,7 @@ func (r *rewriter) frame(e *dialect.Event, left int64, m dialect.Memory) ([]byte
 		}
 		return m(n)
 	}
-	if err := take(listed(changed)); err != nil {
+	if err := take(rewriting(changed)); err != nil {
 		return nil, err
 	}
 	rs := make([]dialect.Rewrite, 0, changed)

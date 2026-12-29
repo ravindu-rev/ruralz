@@ -26,7 +26,7 @@ const (
 )
 
 // flagsBytes is the most that flags takes, with the end of the object.
-const flagsBytes = len(`,"truncated":["step","aimodel","attempts","guardrails"]}`)
+const flagsBytes = len(`,"truncated":["step","aimodel","attempts","guardrails","detectors"]}`)
 
 // Append appends records to dst as one JSON array, the value of the access
 // log field ai, each object at most MaxRecordBytes long, and returns the
@@ -70,7 +70,7 @@ func appendRecord(dst []byte, r *Record) []byte {
 		return dst
 	}
 
-	// Attempts come first, since they hold the cost, and guardrail results
+	// Attempts come first, since they hold the cost, and guardrail decisions
 	// get the room they leave.
 	dst = dst[:head]
 	room := MaxRecordBytes - (head - start) - flagsBytes
@@ -78,17 +78,9 @@ func appendRecord(dst []byte, r *Record) []byte {
 	if summed {
 		cut = append(cut, memberAttempts)
 	}
-	room -= len(dst) - head
-	fits := 0
-	for size := len(`,"guardrails":[]`); fits < len(r.Guardrails); fits++ {
-		size += len(appendGuardrail(nil, &r.Guardrails[fits])) + 1
-		if size > room {
-			cut = append(cut, memberGuardrails)
-			break
-		}
-	}
-	dst = appendList(dst, memberGuardrails, r.Guardrails[:fits], appendGuardrail)
-	return append(appendNames(dst, memberTruncated, cut), '}')
+	guardrails, missing := fitGuardrails(r.Guardrails, room-(len(dst)-head))
+	dst = appendList(dst, memberGuardrails, guardrails, appendGuardrail)
+	return append(appendNames(dst, memberTruncated, append(cut, missing...)), '}')
 }
 
 // fitAttempts appends the member attempts in at most room bytes and reports
@@ -127,6 +119,40 @@ func fitAttempts(dst []byte, attempts []Attempt, room int) (out []byte, summed b
 	dst = append(dst, tail...)
 	dst[len(dst)-1] = ']'
 	return dst, sums != nil
+}
+
+// fitGuardrails returns the decisions that fit into room bytes as the member
+// guardrails, and the names of what is missing. The first decisions come
+// first, and the names of their detectors get the room that is left then.
+func fitGuardrails(decisions []Guardrail, room int) (fit []Guardrail, missing []string) {
+	room -= len(`,"guardrails":[]`)
+	for _, g := range decisions {
+		g.Detectors = nil
+		size := len(appendGuardrail(nil, &g)) + 1
+		if size > room {
+			missing = append(missing, memberGuardrails)
+			break
+		}
+		room -= size
+		fit = append(fit, g)
+	}
+	whole := true
+	for i := range fit {
+		left := room - len(`,"detectors":[]`)
+		for _, name := range decisions[i].Detectors {
+			size := len(appendString(nil, name)) + 1
+			if size > left {
+				whole = false
+				continue
+			}
+			left -= size
+			fit[i].Detectors, room = append(fit[i].Detectors, name), left
+		}
+	}
+	if !whole {
+		missing = append(missing, memberDetectors)
+	}
+	return fit, missing
 }
 
 // foldOrder returns the indexes of attempts in the order in which they give
@@ -202,6 +228,7 @@ func appendGuardrail(dst []byte, g *Guardrail) []byte {
 	dst = appendText(dst, memberPolicy, g.Policy)
 	dst = appendText(dst, memberPhase, g.Phase.String())
 	dst = appendText(dst, memberAction, string(g.Action))
+	dst = appendNames(dst, memberDetectors, g.Detectors)
 	return append(dst, '}')
 }
 

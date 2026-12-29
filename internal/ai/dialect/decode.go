@@ -77,18 +77,23 @@ func DecodeFacade(in Input, o Options) (*Request, error) {
 }
 
 func decode(e Endpoint, facade bool, in Input, o Options) (*Request, error) {
-	alt, err := e.checkQuery(in.Query)
+	// The façade has no query: the Node answers its model list itself, and whole.
+	var allowed []string
+	if !facade {
+		allowed = e.params()
+	}
+	alt, err := e.checkQuery(in.Query, allowed)
 	if err != nil {
 		return nil, err
 	}
 	if e.Operation == OpModels {
-		return &Request{Endpoint: e, Facade: facade, alt: alt}, nil
+		return &Request{Endpoint: e, Facade: facade, query: in.Query, alt: alt}, nil
 	}
 	d, err := newDecoder(e, facade, in, o)
 	if err != nil {
 		return nil, err
 	}
-	d.r.alt = alt
+	d.r.query, d.r.alt = in.Query, alt
 	return d.request()
 }
 
@@ -182,6 +187,8 @@ type decoder struct {
 	outside        int
 	role           Role
 	repeat, source bool
+	// row is the text of the list of parts at hand that the next part may go on with.
+	row row
 
 	// caller names the functionCall of Gemini that was read last in a request, and
 	// calling says that the next one goes on with it.
@@ -461,6 +468,16 @@ func (d *decoder) typeOf(p jsonval.Pos) string {
 func (d *decoder) choices(p jsonval.Pos) {
 	if v, ok := d.integer(p, true); ok && v > 1 {
 		d.refuse(p, "asks for more than one choice")
+	}
+}
+
+// forbid refuses a field with which a request goes around the configuration of the
+// operator, so that its usage, its cost or its residency could not be held to that
+// (docs/architecture/06-ai-llm-gateway.md "Native passthrough"). One that is null was
+// not sent.
+func (d *decoder) forbid(p jsonval.Pos, reason string) {
+	if d.present(p) {
+		d.refuse(p, reason)
 	}
 }
 

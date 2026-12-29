@@ -229,12 +229,14 @@ func PullArtifact(ctx context.Context, repo *Repository, m Descriptor, o Artifac
 		if err != nil {
 			return deterministic(err)
 		}
-		var total int64
+		// Each stated size is held against what the layers before it leave: a
+		// sum of them could pass the range of an int64.
+		left := limit
 		for _, d := range descs {
-			total += d.Size
-			if total > limit {
+			if d.Size > left {
 				return size(fmt.Errorf("%w: the artifact's layers hold more than %d bytes", ErrTooLarge, limit))
 			}
+			left -= d.Size
 		}
 		p := &PulledArtifact{Manifest: m, Raw: raw}
 		if o.Verifier != nil && o.Verifier.Mode() != ModeOff {

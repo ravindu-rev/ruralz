@@ -120,7 +120,7 @@ func TestChangeOfAStringInPieces(t *testing.T) {
 			if err != nil {
 				t.Fatalf("within the bound of a body of %d bytes: %v", len(r.Body), err)
 			}
-			if beside := listed(c.n) + bufferSize(raw); took > beside+high+high/5+16<<10 {
+			if beside := rewriting(c.n) + bufferSize(raw); took > beside+high+high/5+16<<10 {
 				t.Errorf("the change takes %d bytes where %d are enough beside %d", took, high, beside)
 			}
 			if got := textOf(t, out); got != string(after) {

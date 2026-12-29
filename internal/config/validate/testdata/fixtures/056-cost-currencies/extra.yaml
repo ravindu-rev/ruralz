@@ -9,7 +9,6 @@ spec:
     version: "1"
     models:
       - {model: large, inputPerMillionTokens: "2.00", outputPerMillionTokens: "6.00"}
-      - {model: input-only, inputPerMillionTokens: "2.00"}
 ---
 apiVersion: ruralz/v1alpha1
 kind: AIProvider
@@ -45,7 +44,6 @@ spec:
     - {name: first, provider: in-dollars, model: sonnet}
     - {name: second, provider: in-dollars, model: haiku}
     - {name: unpriced, provider: in-euros, model: unknown}
-    - {name: half-priced, provider: in-euros, model: input-only}
 ---
 apiVersion: ruralz/v1alpha1
 kind: AIModel

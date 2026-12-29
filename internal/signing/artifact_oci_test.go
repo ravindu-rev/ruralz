@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strings"
 	"testing"
@@ -269,6 +270,73 @@ func TestPullArtifactCodes(t *testing.T) {
 	other.LayerMediaType = "x/z"
 	if _, err := PullArtifact(ctx, r, Descriptor{Digest: m.Digest}, other); !errors.Is(err, ErrArtifactLayout) || !hasCode(err, "RZ-CFG-028") {
 		t.Errorf("another layout: %v, want RZ-CFG-028", err)
+	}
+}
+
+// restate pushes the manifest of m again with sizes as the sizes that its
+// layers state, and returns its descriptor.
+func restate(ctx context.Context, t *testing.T, r *Repository, m Descriptor, sizes ...int64) Descriptor {
+	t.Helper()
+	var doc referrerManifest
+	if err := json.Unmarshal(mustManifest(ctx, t, r, m), &doc); err != nil {
+		t.Fatal(err)
+	}
+	for i, size := range sizes {
+		doc.Layers[i].Size = size
+	}
+	content, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md, err := r.PushManifest(ctx, MediaTypeImageManifest, content, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return md
+}
+
+// TestPullArtifactStatedSizes holds the sizes that an artifact's layers state
+// against MaxBytes together, whatever they are: layers that hold as many bytes
+// as the limit pass, and layers that state more are refused before any of them
+// is fetched, also when the sum of their sizes passes the range of an int64.
+func TestPullArtifactStatedSizes(t *testing.T) {
+	s := ociregistry.Start(t, ociregistry.Options{})
+	r := newRepo(t, s, nil)
+	ctx := t.Context()
+	good := pushArtifact(ctx, t, r, testArtifactType, testLayer{"x/y", "a", []byte("a")}, testLayer{"x/y", "b", []byte("bc")}, testLayer{"x/y", "c", []byte("def")})
+	for _, tt := range []struct {
+		name  string
+		sizes []int64 // what the three layers state, nil for what they hold
+		limit int64
+		ok    bool
+	}{
+		{name: "as many bytes as the limit", limit: 6, ok: true},
+		{name: "one byte more than the limit", limit: 5},
+		{name: "one byte more than the limit of every artifact", sizes: []int64{1, 2, MaxArtifactBytes - 2}},
+		{name: "the largest size after a layer that fits", sizes: []int64{1, math.MaxInt64, 3}},
+		{name: "sizes whose sum in an int64 is 0", sizes: []int64{2, math.MaxInt64, math.MaxInt64}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := restate(ctx, t, r, good, tt.sizes...)
+			before := len(s.Requests())
+			p, err := PullArtifact(ctx, r, Descriptor{Digest: m.Digest}, ArtifactOptions{
+				ArtifactLayout: ArtifactLayout{ArtifactType: testArtifactType}, Code: testCode, SizeCode: "RZ-CFG-048", MaxBytes: tt.limit,
+			})
+			if tt.ok {
+				if err != nil || len(p.Layers) != 3 {
+					t.Errorf("PullArtifact = %+v, %v, want the three layers", p, err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrTooLarge) || !hasCode(err, "RZ-CFG-048") {
+				t.Errorf("PullArtifact = %v, want ErrTooLarge as RZ-CFG-048", err)
+			}
+			for _, q := range s.Requests()[before:] {
+				if strings.Contains(q.Path, "/blobs/") {
+					t.Errorf("the pull asked for %s", q.Path)
+				}
+			}
+		})
 	}
 }
 

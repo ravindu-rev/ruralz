@@ -13,15 +13,19 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// aiModel checks an AIModel against the AIProviders it calls
-// (docs/architecture/02-configuration-model.md "AIModel"): one currency for
-// strategy cost (RZ-CFG-056), and a provider region in allowedRegions
-// (RZ-CFG-059). Stage K holds the candidates to the currency of the Token
-// Budgets that reach the model.
+// aiModel checks an AIModel (docs/architecture/02-configuration-model.md
+// "AIModel"): a cache.semantic.ttl above zero (RZ-CFG-005) and, against the
+// AIProviders it calls, one currency for strategy cost (RZ-CFG-056) and a provider
+// region in allowedRegions (RZ-CFG-059). Stage K holds the candidates to the
+// currency of the Token Budgets that reach the model.
 func (u *unit) aiModel() {
 	m, ok := hub.Object[v1alpha1.AIModel](u.r)
 	if !ok || m == nil {
 		return
+	}
+	if c := m.Spec.Cache; c != nil && c.Semantic != nil && c.Semantic.TTL <= 0 {
+		u.report(CodeSchema, specPath(diag.Field("cache"), diag.Field("semantic"), diag.Field("ttl")),
+			"cache.semantic.ttl is zero, so no answer would be kept", "write how long an answer may serve, or remove cache.semantic", nil)
 	}
 	u.oneCurrency(&m.Spec)
 	u.residency(&m.Spec)

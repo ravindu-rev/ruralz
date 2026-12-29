@@ -76,8 +76,8 @@ type Pool struct {
 	// members are the connections that take requests, oldest first.
 	members []*member
 	dials   []*dialing
-	// waiters are the requests without a connection, in order. There are
-	// none while a member has room.
+	// waiters are the requests without a connection, in order. No member has
+	// room for one of them.
 	waiters []*waiter
 	// limit is the server's stream limit as learned, valid until limitEnd.
 	limit    int
@@ -116,6 +116,8 @@ type dialing struct {
 
 // waiter is a request without a connection.
 type waiter struct {
+	// not are the connections that it does not take.
+	not []*member
 	// got receives its grant, once.
 	got  chan grant
 	dial *dialing
@@ -139,19 +141,22 @@ func NewPool(o Options) *Pool {
 }
 
 // RoundTrip implements http.RoundTripper. It sends the request again only when
-// the server did not process it: the connection ended or was closing before
-// the request got a stream, or the server rejected the request
-// (H3_REQUEST_REJECTED) and its body can be read again. Any other failure is
-// the caller's to judge. The body of the request must allow a Close beside a
-// Read, and the body of the response must be closed.
+// the server did not process it, and then on another connection: the
+// connection ended or was closing before the request got a stream, or the
+// server rejected the request (H3_REQUEST_REJECTED) and its body can be read
+// again. Any other failure is the caller's to judge. The body of the request
+// must allow a Close beside a Read, and the body of the response must be
+// closed.
 func (p *Pool) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	body := req.Body
 	if body == http.NoBody {
 		body = nil
 	}
-	for tries := 1; ; {
-		g, err := p.place(ctx)
+	// not are the connections on which the request was sent for nothing.
+	var not []*member
+	for {
+		g, err := p.place(ctx, not)
 		if err != nil {
 			closeBody(body)
 			return nil, err
@@ -172,8 +177,8 @@ func (p *Pool) RoundTrip(req *http.Request) (*http.Response, error) {
 			// from the pool; the next one is another.
 			again = true
 		case !x.got(), isRejected(err) && (body == nil || req.GetBody != nil):
-			again = tries < maxTries
-			tries++
+			not = append(not, g.m)
+			again = len(not) < maxTries
 		}
 		switch {
 		case !x.wrote && !again:
@@ -232,19 +237,19 @@ func (p *Pool) CloseIdleConnections() {
 	}
 }
 
-// place returns a place for one more request on a connection, waiting for one
-// to have room or to open.
-func (p *Pool) place(ctx context.Context) (grant, error) {
+// place returns a place for one more request on a connection that is none of
+// not, waiting for one to have room or to open.
+func (p *Pool) place(ctx context.Context, not []*member) (grant, error) {
 	if ctx.Err() != nil {
 		return grant{}, context.Cause(ctx)
 	}
 	p.mu.Lock()
-	if m := p.roomLocked(); m != nil {
+	if m := p.roomLocked(not); m != nil {
 		g := p.takeLocked(m)
 		p.mu.Unlock()
 		return g, nil
 	}
-	w := &waiter{got: make(chan grant, 1)}
+	w := &waiter{not: not, got: make(chan grant, 1)}
 	p.waiters = append(p.waiters, w)
 	p.planLocked(ctx, w)
 	p.mu.Unlock()
@@ -282,12 +287,12 @@ func (p *Pool) limitLocked() int {
 	return assumedStreams
 }
 
-// roomLocked returns the oldest connection that has room, or nil. One that
-// ended in this moment fails the request before it is sent.
-func (p *Pool) roomLocked() *member {
+// roomLocked returns the oldest connection that has room and is none of not, or
+// nil. One that ended in this moment fails the request before it is sent.
+func (p *Pool) roomLocked(not []*member) *member {
 	limit := p.limitLocked()
 	for _, m := range p.members {
-		if !m.full && m.placed < limit {
+		if !m.full && m.placed < limit && !slices.Contains(not, m) {
 			return m
 		}
 	}
@@ -332,12 +337,14 @@ func (p *Pool) unwaitLocked(i int) *waiter {
 
 // serveLocked gives the waiters the places there are.
 func (p *Pool) serveLocked() {
-	for len(p.waiters) > 0 {
-		m := p.roomLocked()
+	for i := 0; i < len(p.waiters) && p.roomLocked(nil) != nil; {
+		m := p.roomLocked(p.waiters[i].not)
 		if m == nil {
-			return
+			// The room is on connections that this one does not take.
+			i++
+			continue
 		}
-		p.unwaitLocked(0).got <- p.takeLocked(m)
+		p.unwaitLocked(i).got <- p.takeLocked(m)
 	}
 }
 

@@ -4,6 +4,7 @@
 package modelcall_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -283,6 +284,12 @@ func TestRequestTakesMemory(t *testing.T) {
 	t.Run("a text with escape sequences", func(t *testing.T) {
 		checkRequestMemory(t, "", `{"model":"chat","messages":[{"role":"user","content":"a \"secret\""}]}`, int64(len(`"a \"secret\""`)))
 	})
+	t.Run("a text in parts", func(t *testing.T) {
+		checkRequestMemory(
+			t, "", `{"model":"chat","messages":[{"role":"user","content":[{"type":"text","text":"a sec"},{"type":"text","text":"ret"}]}]}`,
+			int64(len(`"a sec""ret"`)),
+		)
+	})
 	t.Run("a text in pieces", func(t *testing.T) {
 		checkRequestMemory(
 			t, v1alpha1.AIDialectGemini,
@@ -387,7 +394,7 @@ func TestTextFields(t *testing.T) {
 	}
 	var got []string
 	for text := range r.Texts().All() {
-		got = append(got, fmt.Sprintf("%s=%s %s name=%v last=%v piece=%v", text.Field(), text.Bytes(), text.Type, text.Name, text.Last, text.Piece))
+		got = append(got, fmt.Sprintf("%s=%s %s name=%v last=%v piece=%v", text.Field(0), text.Bytes(), text.Type, text.Name, text.Last, text.Piece))
 	}
 	want := []string{
 		"messages[0].content[0].text=one text name=false last=true piece=false",
@@ -398,6 +405,161 @@ func TestTextFields(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the texts are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestTextSigned: of all texts only the thinking of Anthropic Messages is one that its
+// provider has signed and takes back empty: in a request, in an answer that is a document
+// or a stream that the Node holds, and in every piece of a stream, the empty last one
+// included.
+func TestTextSigned(t *testing.T) {
+	wantSigned := func(t *testing.T, what string, texts *modelcall.Texts, api dialect.API) (n int) {
+		t.Helper()
+		for text := range texts.All() {
+			want := api == dialect.APIMessages && text.Kind == dialect.KindReasoning
+			if n++; text.Signed() != want {
+				t.Errorf("%s: the %s %q is signed: %v, want %v", what, text.Kind, text.Bytes(), text.Signed(), want)
+			}
+		}
+		return n
+	}
+	for _, c := range []struct {
+		name          string
+		dialect       v1alpha1.AIDialect
+		body, answers string
+	}{
+		{
+			"Messages", v1alpha1.AIDialectAnthropic,
+			`{"model":"chat","max_tokens":5,"messages":[{"role":"user","content":"a"},{"role":"assistant","content":[{"type":"thinking","thinking":"a","signature":"c2ln"},{"type":"text","text":"a"}]}]}`,
+			`{"id":"m1","type":"message","role":"assistant","model":"m","content":[{"type":"thinking","thinking":"a","signature":"c2ln"},{"type":"text","text":"a"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}`,
+		},
+		{
+			"Converse", v1alpha1.AIDialectBedrock,
+			`{"messages":[{"role":"assistant","content":[{"reasoningContent":{"reasoningText":{"text":"a","signature":"c2ln"}}},{"text":"a"}]}]}`,
+			`{"output":{"message":{"role":"assistant","content":[{"reasoningContent":{"reasoningText":{"text":"a","signature":"c2ln"}}},{"text":"a"}]}},"stopReason":"end_turn","usage":{"inputTokens":1,"outputTokens":2,"totalTokens":3}}`,
+		},
+		{
+			"generateContent", v1alpha1.AIDialectGemini,
+			`{"contents":[{"role":"model","parts":[{"text":"a","thought":true,"thoughtSignature":"c2ln"},{"text":"a"}]}]}`,
+			`{"candidates":[{"content":{"role":"model","parts":[{"text":"a","thought":true,"thoughtSignature":"c2ln"},{"text":"a"}]},"finishReason":"STOP","index":0}],"modelVersion":"m"}`,
+		},
+		{
+			"Mistral", v1alpha1.AIDialectMistral,
+			`{"model":"chat","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"a"}],"signature":"c2ln"},{"type":"text","text":"a"}]}]}`,
+			`{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"a"}],"signature":"c2ln"},{"type":"text","text":"a"}]},"finish_reason":"stop"}]}`,
+		},
+	} {
+		x := modelcalltest.New(t, modelcalltest.Request{Dialect: c.dialect, Body: c.body})
+		r, err := x.Call.Request(t.Context(), x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := wantSigned(t, c.name+", a request", r.Texts(), x.Format().API); n < 2 {
+			t.Errorf("%s: the request has %d texts, want two", c.name, n)
+		}
+		x.Answer("application/json", c.answers)
+		a, err := x.Call.Answer(t.Context(), x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := wantSigned(t, c.name+", an answer", a.Texts(), x.Format().API); n < 2 {
+			t.Errorf("%s: the answer has %d texts, want two", c.name, n)
+		}
+	}
+	for _, s := range streams() {
+		x := modelcalltest.New(t, s.request)
+		x.Answer(s.contentType, s.body(t))
+		a, err := x.Call.Answer(t.Context(), x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantSigned(t, s.name+", held", a.Texts(), x.Format().API)
+
+		x = modelcalltest.New(t, s.request)
+		x.Stream(t.Context(), t, s.contentType, s.body(t), handler(func(_ context.Context, y filter.Exchange) filter.Result {
+			c, err := modelcall.ChunkOf(y)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantSigned(t, s.name+", in pieces", c.Texts(), x.Format().API)
+			return filter.Next()
+		}))
+	}
+}
+
+// TestTextInParts: a text that stands in several parts of a message reads as one text. It
+// says which piece each part has and names the field of each byte, and it changes part by
+// part: what nobody sets stays as the client has written it.
+func TestTextInParts(t *testing.T) {
+	part := func(text string) string { return `{"type":"text","text":"` + text + `"}` }
+	body := func(parts ...string) string {
+		return `{"model":"chat","messages":[{"role":"system","content":"alone"},{"role":"user","content":[` + strings.Join(parts, ",") + `]}]}`
+	}
+	x := modelcalltest.New(t, modelcalltest.Request{Body: body(part(`caf\u00e9 `), part(""), part(`t\u00e9a`), part("b"))})
+	r, err := x.Call.Request(t.Context(), x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := r.Texts()
+	var got []string
+	for text := range texts.All() {
+		got = append(got, fmt.Sprintf("%s, in parts %v", text.Bytes(), text.InParts()))
+		if !text.InParts() {
+			text.Set([]byte("one"))
+			continue
+		}
+		for p := range text.Parts() {
+			piece := string(text.Bytes()[p.From:p.To])
+			got = append(got, fmt.Sprintf("%q", piece))
+			if piece == "téa" {
+				text.SetPart(p, []byte("two"))
+			}
+		}
+		for n := range len(text.Bytes()) + 2 {
+			got = append(got, fmt.Sprintf("%d %s", n, text.Field(n)))
+		}
+	}
+	want := []string{"alone, in parts false", "café téab, in parts true", `"café "`, `""`, `"téa"`, `"b"`}
+	for n := range len("café téab") + 2 {
+		// The last part is the one of whatever is behind the end.
+		at := 3
+		switch {
+		case n < len("café "):
+			at = 0
+		case n < len("café téa"):
+			at = 2
+		}
+		want = append(want, fmt.Sprintf("%d messages[1].content[%d].text", n, at))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the texts are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if err := texts.Apply(t.Context(), x); err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Replace(body(part(`caf\u00e9 `), part(""), part("two"), part("b")), "alone", "one", 1); x.Body(t) != want {
+		t.Errorf("the body is %s\nwant %s", x.Body(t), want)
+	}
+}
+
+// TestOnePartIsNotCopied: the text of a message with one part is read where it stands in
+// the body, whatever stands beside that message.
+func TestOnePartIsNotCopied(t *testing.T) {
+	const one = `{"role":"user","content":[{"type":"text","text":"one"}]}`
+	x := modelcalltest.New(t, modelcalltest.Request{Body: `{"model":"chat","messages":[` + one + `,` + one + `]}`})
+	r, err := x.Call.Request(t.Context(), x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for text := range r.Texts().All() {
+		if in := r.Decoded.Raw(r.Decoded.Texts[n].Span); text.InParts() || &text.Bytes()[0] != &in[1] {
+			t.Errorf("the text %d is a copy", n)
+		}
+		n++
+	}
+	if held := r.Decoded.Cost(); n != 2 || x.Budget.Reserved != held {
+		t.Errorf("%d texts take %d bytes, want 2 with the %d of the request", n, x.Budget.Reserved, held)
 	}
 }
 

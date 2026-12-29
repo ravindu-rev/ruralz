@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-058",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 17,
+    "column": 12,
+    "resource": {
+      "kind": "AIProvider",
+      "name": "provider"
+    },
+    "path": [
+      "spec",
+      "baseUrl"
+    ],
+    "message": "baseUrl \"https://ai.internal.example/openai?api-version=2026-06-01\" has a query or a fragment, and every call adds the path of its operation to it",
+    "hint": "write the URL without ? and #"
+  }
+]

@@ -21,16 +21,17 @@ import (
 const (
 	// MaxListBytes is the longest text of the field ai that Decode reads.
 	MaxListBytes = 1 << 20
-	// maxRecords, maxAttempts and maxGuardrails are the most entries of the
-	// list and of the lists of one object.
+	// maxRecords, maxAttempts, maxGuardrails and maxNames are the most entries
+	// of the list and of the lists of one object.
 	maxRecords    = 1024
 	maxAttempts   = 1024
 	maxGuardrails = 1024
+	maxNames      = 1024
 	// maxTextBytes is the longest name or decimal of a record.
 	maxTextBytes = MaxRecordBytes
 	// maxDepth is how deep a record nests: the list, its objects, their
-	// lists and the objects of those. Members of a newer release may nest
-	// deeper.
+	// lists, the objects of those and lists of names in them. Members of a
+	// newer release may nest deeper.
 	maxDepth = 16
 )
 
@@ -218,15 +219,21 @@ func (d *decoder) record(at string, v any) Record {
 		r.Guardrails = list(d, at+"."+memberGuardrails, v, maxGuardrails, d.guardrail)
 	}
 	if v, ok := m.o.Get(memberTruncated); ok {
-		r.Truncated = list(d, at+"."+memberTruncated, v, maxAttempts, func(at string, v any) string {
-			s, ok := v.(string)
-			if !ok || s == "" || len(s) > maxTextBytes {
-				d.fail(at, errText)
-			}
-			return s
-		})
+		r.Truncated = list(d, at+"."+memberTruncated, v, maxNames, d.name)
 	}
 	return r
+}
+
+// name reads one entry of a list of names.
+func (d *decoder) name(at string, v any) string {
+	s, ok := v.(string)
+	switch {
+	case !ok || s == "":
+		d.fail(at, errText)
+	case len(s) > maxTextBytes:
+		d.fail(at, errLong)
+	}
+	return s
 }
 
 // attempt reads one attempt, or the sum of several.
@@ -301,7 +308,7 @@ func currencyCode(s string) bool {
 	return true
 }
 
-// guardrail reads one guardrail result.
+// guardrail reads one guardrail decision.
 func (d *decoder) guardrail(at string, v any) Guardrail {
 	m := d.object(at, v)
 	g := Guardrail{Policy: m.required(memberPolicy)}
@@ -313,6 +320,9 @@ func (d *decoder) guardrail(at string, v any) Guardrail {
 		g.Phase = p
 	}
 	m.required(memberAction)
-	g.Action = known(m, memberAction, GuardrailBlock, GuardrailRedact, GuardrailFlag)
+	g.Action = known(m, memberAction, GuardrailBlock, GuardrailRedact, GuardrailFlag, GuardrailSkip)
+	if v, ok := m.o.Get(memberDetectors); ok {
+		g.Detectors = list(d, at+"."+memberDetectors, v, maxNames, d.name)
+	}
 	return g
 }
