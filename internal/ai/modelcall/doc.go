@@ -57,8 +57,8 @@
 // Call.Unfit takes a candidate whose dialect cannot express the request, which gets
 // no attempt, Call.PolicyRefusal says which refusal of a provider the client gets in
 // the end, and Routing.Cooldown when a client without an answer may come back. The
-// Report of the Query hears of each candidate whose condition fails, of each failed
-// attempt and of each Provider Fallback.
+// Report of the Query hears of each candidate whose condition fails or whose dialect
+// cannot express the request, of each failed attempt and of each Provider Fallback.
 //
 // CEL reads Call.Vars as the variable ai. The request handler puts Calls.Records,
 // those of the calls that Policies have made included, into the access record once

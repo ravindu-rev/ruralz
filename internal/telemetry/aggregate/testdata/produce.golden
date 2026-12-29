@@ -925,6 +925,7 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_request_duration_second
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_time_to_first_token_seconds"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_time_per_output_chunk_seconds"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_fallbacks_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_unfit_candidates_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_failed_attempts_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_abandoned_attempts_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_provider_token_age_seconds"} 0 start=0s
@@ -942,7 +943,7 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_rpc_errors_total"} 
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_tool_duration_seconds"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_tool_errors_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 3253 start=0s
+ruralz_telemetry_series{state="live"} 3257 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s
@@ -1019,6 +1020,10 @@ ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="credential",from="
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="context_window",from="openai-prod",to="anthropic-prod"} 0 start=0s
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="content_policy",from="openai-prod",to="anthropic-prod"} 0 start=0s
 ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="unknown_model",from="openai-prod",to="anthropic-prod"} 0 start=0s
+# ruralz_ai_unfit_candidates_total counter {candidates} monotonic=true cumulative=true
+ruralz_ai_unfit_candidates_total{aimodel="_overflow",model="_overflow",provider="_overflow"} 0 start=0s
+ruralz_ai_unfit_candidates_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod"} 2 start=0s
+ruralz_ai_unfit_candidates_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod"} 0 start=0s
 # ruralz_ai_failed_attempts_total counter {attempts} monotonic=true cumulative=true
 ruralz_ai_failed_attempts_total{error_class="connect",model="_overflow",provider="_overflow"} 0 start=0s
 ruralz_ai_failed_attempts_total{error_class="rate_limit",model="_overflow",provider="_overflow"} 0 start=0s

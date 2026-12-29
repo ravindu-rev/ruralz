@@ -189,8 +189,10 @@ func TestStoredState(t *testing.T) {
 }
 
 // TestUnfit: a request that the dialect of a candidate cannot express goes to the next
-// one, without an attempt and without a word to the Report, and is refused only where
-// no candidate can take it.
+// one, without an attempt, and is refused only where no candidate can take it. The Report
+// hears once of each candidate whose turn has come for nothing, and of no other: not of
+// one behind the candidate that answers, and not of one that only the time to come back
+// depends on.
 func TestUnfit(t *testing.T) {
 	const seeded = `{"model":"chat","seed":7,"max_tokens":100,"messages":[{"role":"user","content":"hello"}]}`
 	for _, c := range []struct {
@@ -200,13 +202,17 @@ func TestUnfit(t *testing.T) {
 		down, open []string
 		asked      string
 		client     string
+		// unfit are the candidates that the Report hears of.
+		unfit []string
 	}{
-		{name: "the first one", dialects: [3]v1alpha1.AIDialect{anthropic, openai, openai}, asked: "b", client: "b"},
-		{name: "the first two", dialects: [3]v1alpha1.AIDialect{anthropic, bedrock, openai}, asked: "c", client: "c"},
-		{name: "none", dialects: [3]v1alpha1.AIDialect{anthropic, bedrock, anthropic}, client: "400 RZ-AI-002"},
-		{name: "one between two that are down", dialects: [3]v1alpha1.AIDialect{openai, anthropic, openai}, down: []string{"a", "c"}, asked: "a c", client: "502 RZ-AI-005"},
-		{name: "one that is no attempt of limits.maxAttempts", dialects: [3]v1alpha1.AIDialect{anthropic, bedrock, openai}, attempts: ptr(int32(1)), asked: "c", client: "c"},
-		{name: "all but one whose breaker is open", dialects: [3]v1alpha1.AIDialect{anthropic, openai, anthropic}, open: []string{"b"}, client: "503 RZ-AI-004"},
+		{name: "the first one", dialects: [3]v1alpha1.AIDialect{anthropic, openai, openai}, asked: "b", client: "b", unfit: []string{"a"}},
+		{name: "the first two", dialects: [3]v1alpha1.AIDialect{anthropic, bedrock, openai}, asked: "c", client: "c", unfit: []string{"a", "b"}},
+		{name: "none", dialects: [3]v1alpha1.AIDialect{anthropic, bedrock, anthropic}, client: "400 RZ-AI-002", unfit: []string{"a", "b", "c"}},
+		{name: "one behind the candidate that answers", dialects: [3]v1alpha1.AIDialect{openai, anthropic, anthropic}, asked: "a", client: "a"},
+		{name: "one between two that are down", dialects: [3]v1alpha1.AIDialect{openai, anthropic, openai}, down: []string{"a", "c"}, asked: "a c", client: "502 RZ-AI-005", unfit: []string{"b"}},
+		{name: "one that is no attempt of limits.maxAttempts", dialects: [3]v1alpha1.AIDialect{anthropic, bedrock, openai}, attempts: ptr(int32(1)), asked: "c", client: "c", unfit: []string{"a", "b"}},
+		{name: "all but one whose breaker is open", dialects: [3]v1alpha1.AIDialect{anthropic, openai, anthropic}, open: []string{"b"}, client: "503 RZ-AI-004", unfit: []string{"a", "c"}},
+		{name: "one whose breaker is open too", dialects: [3]v1alpha1.AIDialect{anthropic, openai, anthropic}, open: []string{"a", "b"}, client: "503 RZ-AI-004", unfit: []string{"c"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			n := newNode(aimodel(t, v1alpha1.AIModelSpec{Strategy: fallback, Limits: &v1alpha1.AIModelLimits{MaxAttempts: c.attempts}},
@@ -217,8 +223,22 @@ func TestUnfit(t *testing.T) {
 			}
 			out := n.ask(t, seeded)
 			out.check(t, c.asked, c.client)
-			if len(c.down) == 0 && len(out.told) > 0 {
-				t.Errorf("heard %q, want nothing", out.told)
+			var unfit, other []string
+			for _, line := range out.told {
+				if what, ok := strings.CutPrefix(line, "unfit "); ok {
+					name, why, _ := strings.Cut(what, ": ")
+					if unfit = append(unfit, name); !strings.Contains(why, "seed") {
+						t.Errorf("%s was passed over for %q, want the seed", name, why)
+					}
+				} else {
+					other = append(other, line)
+				}
+			}
+			if !slices.Equal(unfit, c.unfit) {
+				t.Errorf("heard that %q cannot express the request, want %q", unfit, c.unfit)
+			}
+			if len(c.down) == 0 && len(other) > 0 {
+				t.Errorf("heard %q, want nothing else", other)
 			}
 		})
 	}

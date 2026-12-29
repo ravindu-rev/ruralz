@@ -4,6 +4,7 @@
 package ai
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1043,6 +1044,11 @@ func (h *heard) Skipped(_ *modelcall.Call, c *modelcall.Candidate, _ error) {
 	h.say("skipped %s", c.Name)
 }
 
+// Unfit implements modelcall.Report.
+func (h *heard) Unfit(_ *modelcall.Call, c *modelcall.Candidate, _ error) {
+	h.say("unfit %s", c.Name)
+}
+
 // Failed implements modelcall.Report.
 func (h *heard) Failed(a *modelcall.Attempt) {
 	h.say("failed %d %s %s", a.Number, a.Candidate.Name, a.Settlement)
@@ -1053,9 +1059,10 @@ func (h *heard) Fallback(from, to *modelcall.Attempt) {
 	h.say("fallback %d %s to %d %s", from.Number, from.Candidate.Name, to.Number, to.Candidate.Name)
 }
 
-// TestReports: a Node learns of each attempt that fails, once it is settled, and of each
-// candidate that is asked behind another one, before that is asked. An answer that the
-// client gets has not failed, whatever becomes of it then.
+// TestReports: a Node learns of each attempt that fails, once it is settled, of each
+// candidate that is asked behind another one, before that is asked, and of each one whose
+// API cannot express the request. An answer that the client gets has not failed, whatever
+// becomes of it then.
 func TestReports(t *testing.T) {
 	broken := mockai.Answer{Failure: mockai.Broken}
 	for _, tc := range []struct {
@@ -1063,12 +1070,23 @@ func TestReports(t *testing.T) {
 		more string
 		// acme and second are what the two candidates answer, one call after the other.
 		acme, second []mockai.Answer
-		native       bool
-		fallback     bool
-		want         []string
+		// speaks is the dialect of acme, openai where it is "".
+		speaks   v1alpha1.AIDialect
+		native   bool
+		fallback bool
+		want     []string
 	}{
 		{
 			name: "an answer",
+		},
+		{
+			name: "a candidate that cannot express the request", more: `"seed":7`, speaks: v1alpha1.AIDialectAnthropic,
+			want: []string{"unfit acme"},
+		},
+		{
+			name: "a candidate that cannot express the request, and one that fails", more: `"seed":7`, speaks: v1alpha1.AIDialectAnthropic,
+			second: []mockai.Answer{broken, broken},
+			want:   []string{"unfit acme", "failed 1 second failed", "failed 2 second failed"},
 		},
 		{
 			name: "a stream", more: `"stream":true`,
@@ -1108,7 +1126,7 @@ func TestReports(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t)
-			g.provider("acme", v1alpha1.AIDialectOpenAI)
+			g.provider("acme", cmp.Or(tc.speaks, v1alpha1.AIDialectOpenAI))
 			g.provider("second", v1alpha1.AIDialectOpenAI)
 			g.enqueue("acme", tc.acme...)
 			g.enqueue("second", tc.second...)

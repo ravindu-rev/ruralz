@@ -398,6 +398,7 @@ func TestAINoops(t *testing.T) {
 		c.FirstToken.RecordExemplar(0, 1, Exemplar{})
 		c.PerOutputChunk.Record(0, 1)
 		c.MarkersDropped.Add(0, 1)
+		c.Unfit.Add(0, 1)
 	}
 	m := NoopAIModel(3)
 	if len(m.Candidates) != 3 {

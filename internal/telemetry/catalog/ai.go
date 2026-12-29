@@ -13,6 +13,7 @@ const (
 	AITimeToFirstTokenSeconds        = "ruralz_ai_time_to_first_token_seconds" //nolint:gosec // G101: a metric name, not a credential.
 	AITimePerOutputChunkSeconds      = "ruralz_ai_time_per_output_chunk_seconds"
 	AIFallbacksTotal                 = "ruralz_ai_fallbacks_total"
+	AIUnfitCandidatesTotal           = "ruralz_ai_unfit_candidates_total"
 	AIFailedAttemptsTotal            = "ruralz_ai_failed_attempts_total"
 	AIAbandonedAttemptsTotal         = "ruralz_ai_abandoned_attempts_total"
 	AIProviderTokenAgeSeconds        = "ruralz_ai_provider_token_age_seconds" //nolint:gosec // G101: a metric name, not a credential.
@@ -160,6 +161,7 @@ func aiFamilies() []Family {
 		{AITimeToFirstTokenSeconds, Histogram, BoundsRequest, "s", []Label{aimodel, provider, model}, ClassAIModel, false},
 		{AITimePerOutputChunkSeconds, Histogram, BoundsRequest, "s", []Label{aimodel, provider, model}, ClassAIModel, false},
 		{AIFallbacksTotal, Counter, BoundsNone, "{fallbacks}", []Label{aimodel, {Name: "from"}, {Name: "to"}, {Name: "error_class", Values: AIErrorClasses()}}, ClassAIModel, false},
+		{AIUnfitCandidatesTotal, Counter, BoundsNone, "{candidates}", []Label{aimodel, provider, model}, ClassAIModel, false},
 		{AIFailedAttemptsTotal, Counter, BoundsNone, "{attempts}", []Label{provider, model, {Name: "error_class", Values: AIAttemptErrorClasses()}}, ClassAIProvider, false},
 		{AIAbandonedAttemptsTotal, Counter, BoundsNone, "{attempts}", []Label{provider, model}, ClassAIProvider, false},
 		{AIProviderTokenAgeSeconds, Gauge, BoundsNone, "s", []Label{provider}, ClassAIProvider, false},

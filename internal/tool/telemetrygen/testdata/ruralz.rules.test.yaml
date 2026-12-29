@@ -198,6 +198,8 @@ tests:
         values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_fallbacks_total"}'
         values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_unfit_candidates_total"}'
+        values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_failed_attempts_total"}'
         values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_abandoned_attempts_total"}'

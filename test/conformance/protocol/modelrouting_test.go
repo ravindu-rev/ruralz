@@ -546,8 +546,10 @@ func TestModelRoutingOrder(t *testing.T) {
 		status int
 		code   string
 		tried  []string
-		// skipped is how many candidates a runtime error of their when skips.
-		skipped int
+		// skipped is how many candidates a runtime error of their when skips, and unfit
+		// how many are passed over since their dialect cannot express the request: the
+		// first ones.
+		skipped, unfit int
 	}{
 		{
 			routedModel: routedModel{name: "the-node-is-there", candidates: []routedCandidate{{provider: north, more: inEU}, {provider: south, more: inUS}}},
@@ -589,11 +591,15 @@ func TestModelRoutingOrder(t *testing.T) {
 		},
 		{
 			routedModel: routedModel{name: "one-dialect-cannot", candidates: []routedCandidate{{provider: west}, {provider: south}}},
-			body:        logprobs, code: "second.", tried: []string{second},
+			body:        logprobs, code: "second.", tried: []string{second}, unfit: 1,
 		},
 		{
 			routedModel: routedModel{name: "no-dialect-can", candidates: []routedCandidate{{provider: west}}},
-			body:        logprobs, status: http.StatusBadRequest, code: "RZ-AI-002",
+			body:        logprobs, status: http.StatusBadRequest, code: "RZ-AI-002", unfit: 1,
+		},
+		{
+			routedModel: routedModel{name: "the-second-dialect-cannot", candidates: []routedCandidate{{provider: north}, {provider: west}}},
+			body:        logprobs, code: "first.", tried: []string{first},
 		},
 		{
 			routedModel: routedModel{name: "two-models-of-one-account", candidates: []routedCandidate{{provider: north, answer: limited}, {provider: north}}},
@@ -614,6 +620,17 @@ func TestModelRoutingOrder(t *testing.T) {
 			n.complete(t, c.name, c.body, c.header...).want(t, cmp.Or(c.status, http.StatusOK), c.code, c.tried...)
 			if got := skipped(t) - before; got != c.skipped {
 				t.Errorf("ruralz_upstream_cel_errors_total rose by %d, want %d", got, c.skipped)
+			}
+			counted := n.metrics(guard(t, exchangeGuard), t)
+			for i, candidate := range c.candidates {
+				want := 0.0
+				if i < c.unfit {
+					want = 1
+				}
+				at := promtext.L("aimodel", c.name, "provider", candidate.provider, "model", c.at(i))
+				if got := counted.Sum("ruralz_ai_unfit_candidates_total", at); got != want {
+					t.Errorf("ruralz_ai_unfit_candidates_total is %v with %v, want %v", got, at, want)
+				}
 			}
 		})
 	}

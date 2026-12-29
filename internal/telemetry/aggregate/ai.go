@@ -731,6 +731,8 @@ func wireAIModelCall(m *emit.AIModelCallMetrics, name string, hs handleSet) {
 		m.PerOutputChunk = hs.hist(0)
 	case catalog.AICacheMarkersDroppedTotal:
 		m.MarkersDropped = hs.counter(0)
+	case catalog.AIUnfitCandidatesTotal:
+		m.Unfit = hs.counter(0)
 	}
 }
 

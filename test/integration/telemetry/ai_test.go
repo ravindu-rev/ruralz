@@ -845,8 +845,8 @@ func TestAIQueries(t *testing.T) {
 	n.start(nil,
 		n.provider("acme", v1alpha1.AIDialectOpenAI, "large"), n.provider("claude", v1alpha1.AIDialectAnthropic, "small"), n.provider("side", v1alpha1.AIDialectOpenAI), issuer,
 		aiModelDoc("chat", "", "acme/large", "claude/small"), aiModelDoc("alone", "", "acme/large"), aiModelDoc("fetched", "", "issuer/large"),
-		aiModelDoc("shown", "captureContent: true, ", "acme/large"),
-		aiUpstreamDoc("facade", v1alpha1.AISurfaceOpenAI, "chat", "alone", "fetched", "shown"),
+		aiModelDoc("shown", "captureContent: true, ", "acme/large"), aiModelDoc("turned", "", "claude/small", "acme/large"),
+		aiUpstreamDoc("facade", v1alpha1.AISurfaceOpenAI, "chat", "alone", "fetched", "shown", "turned"),
 		resourceDoc("Policy", "budget", "{type: ai.token-budget, config: {limits: [{tokens: 1000000, window: 1h}]}}"),
 		resourceDoc("Policy", "tight", "{type: ai.token-budget, config: {limits: [{tokens: 10, window: 1h}]}}"),
 		resourceDoc("Policy", "keys", `{type: ai.guardrail, config: {action: redact, detectors: [{name: keys, pattern: "sk-live-[0-9]{4}"}]}}`),
@@ -876,6 +876,8 @@ func TestAIQueries(t *testing.T) {
 		ask("facade", hello, mockai.Answer{UsageAt: mockai.UsageNever})
 	}
 	ask("moderated", hello)
+	// The API of the first candidate has no place for a seed.
+	ask("facade", asking("turned", "Say hello.", `,"seed":7`))
 	// The prompt is longer than an attribute of a span may be.
 	ask("facade", asking("shown", strings.Repeat("Say hello. ", 4<<10), ""))
 	n.ask(http.StatusTooManyRequests, "tight", completions, hello)

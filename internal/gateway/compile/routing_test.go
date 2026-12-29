@@ -50,6 +50,17 @@ func (a asked) next(h *harness) string {
 	return c.Name
 }
 
+// unfit says that the dialect of the candidate whose turn it is cannot express the
+// request, and returns its name.
+func (a asked) unfit(h *harness) string {
+	h.t.Helper()
+	c := a.routing.Next()
+	if c == nil || !a.call.Unfit(c, dialect.Refuse("seed", "has no place there")) {
+		h.t.Fatalf("no refusal of the candidate %v", c)
+	}
+	return c.Name
+}
+
 // fail ends the last attempt with a failure of the class.
 func (a asked) fail(h *harness, class dialect.FailureClass) {
 	h.t.Helper()
@@ -227,10 +238,12 @@ func (h *harness) counted(want float64, name string, labels ...string) {
 
 // TestModelReport covers what a Node counts of model routing
 // (docs/architecture/10-observability.md "AI metrics"): a Provider Fallback by its
-// AIModel, the AIProviders that it leads from and to and the class of the failure, and a
+// AIModel, the AIProviders that it leads from and to and the class of the failure, a
 // candidate whose when fails by the ai Upstream of the call, of which a composition may
-// have several. Both start at 0 with the snapshot. Another attempt that a Policy asks for
-// is no failure of the candidate, so a fallback behind it has no class and is not counted.
+// have several, and a candidate whose dialect cannot express the request by its AIModel,
+// its AIProvider and its model. All start at 0 with the snapshot. Another attempt that a
+// Policy asks for is no failure of the candidate, so a fallback behind it has no class and
+// is not counted.
 func TestModelReport(t *testing.T) {
 	h := aiHarness(t)
 	docs := chatDocs(aiUpstreamDoc("spare", "chat"), routeDoc("a", "/a", "llm", ""), routeDoc("b", "/b", "llm", ""), routeDoc("c", "/c", "spare", ""))
@@ -242,6 +255,8 @@ func TestModelReport(t *testing.T) {
 	h.counted(0, catalog.AIFallbacksTotal, "chat", from, to, "rate_limit")
 	h.counted(0, catalog.UpstreamCELErrorsTotal, "llm", "when")
 	h.counted(0, catalog.UpstreamCELErrorsTotal, "spare", "when")
+	h.counted(0, catalog.AIUnfitCandidatesTotal, "chat", "openai", "gpt-4.1-mini")
+	h.counted(0, catalog.AIUnfitCandidatesTotal, "chat", "anthropic", "claude-sonnet-4-5")
 
 	routes := map[string]*v1alpha1.Route{}
 	for _, rt := range b.b.Routes() {
@@ -275,4 +290,19 @@ func TestModelReport(t *testing.T) {
 	h.counted(0, catalog.AIFallbacksTotal, "chat", to, from, "rate_limit")
 	h.counted(3, catalog.UpstreamCELErrorsTotal, "llm", "when")
 	h.counted(1, catalog.UpstreamCELErrorsTotal, "spare", "when")
+
+	// The two of the first request count apart, and those of all Routes together.
+	r := ask(t, b.ai.upstreams["llm"], b.modelEnv(routes["a"]).Report)
+	if one, two := r.unfit(h), r.unfit(h); one != "primary" || two != "backup" {
+		t.Fatalf("a request passes %q and %q over, want primary and backup", one, two)
+	}
+	for _, rt := range []*v1alpha1.Route{routes["b"], &steps} {
+		if got := ask(t, b.ai.upstreams["llm"], b.modelEnv(rt).Report).unfit(h); got != "primary" {
+			t.Fatalf("a request passes %q over, want primary", got)
+		}
+	}
+	h.counted(3, catalog.AIUnfitCandidatesTotal, "chat", "openai", "gpt-4.1-mini")
+	h.counted(1, catalog.AIUnfitCandidatesTotal, "chat", "anthropic", "claude-sonnet-4-5")
+	h.counted(0, catalog.AIUnfitCandidatesTotal, "chat", "openai", "gpt-4.1")
+	h.counted(2, catalog.AIFallbacksTotal, "chat", from, to, "server_error")
 }

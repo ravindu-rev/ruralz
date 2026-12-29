@@ -142,6 +142,7 @@ func TestAIFamiliesPrecreated(t *testing.T) {
 		catalog.AITimePerOutputChunkSeconds:      {4, 1},
 		catalog.AICacheMarkersDroppedTotal:       {4, 1},
 		catalog.AIFallbacksTotal:                 {3 * 9, 9}, // two AIProviders both ways, and OpenAI to itself
+		catalog.AIUnfitCandidatesTotal:           {4, 1},
 		catalog.AIFailedAttemptsTotal:            {6 * 10, 10},
 		catalog.AIAbandonedAttemptsTotal:         {6, 1},
 		catalog.AIProviderTokenAgeSeconds:        {2, 1}, // one for an AIProvider, whatever its models
@@ -301,6 +302,8 @@ func TestAIRecords(t *testing.T) {
 	}, map[string]float64{`ruralz_ai_time_per_output_chunk_seconds{aimodel="support-chat",` + mini + `}`: 2})
 	add("lost cache markers", func(pl *Plan) { chat(pl).Candidates[backup].MarkersDropped.Add(0, 3) },
 		map[string]float64{`ruralz_ai_cache_markers_dropped_total{aimodel="support-chat",` + claude + `}`: 3})
+	add("a candidate that cannot express the request", func(pl *Plan) { chat(pl).Candidates[backup].Unfit.Add(0, 1) },
+		map[string]float64{`ruralz_ai_unfit_candidates_total{aimodel="support-chat",` + claude + `}`: 1})
 	add("an estimate", func(pl *Plan) { chat(pl).Candidates[primary].Estimated(0, 110, 100) },
 		map[string]float64{`ruralz_ai_estimate_error_ratio{` + mini + `}`: 1})
 
@@ -400,6 +403,7 @@ func TestAIRecords(t *testing.T) {
 		c.FirstToken.Record(0, 1)
 		c.PerOutputChunk.Record(0, 1)
 		c.MarkersDropped.Add(0, 1)
+		c.Unfit.Add(0, 1)
 		c.Estimated(0, 1, 1)
 	}, nil)
 
@@ -684,7 +688,7 @@ func TestAIFolding(t *testing.T) {
 				catalog.AIAbandonedAttemptsTotal: 6, catalog.AISettlementsTotal: 6, catalog.AIGuardrailDecisionsTotal: 16,
 				catalog.AIBudgetDecisionsTotal: 5, catalog.AISemanticCacheRequestsTotal: 3, catalog.AISemanticCacheStoreSkippedTotal: 8,
 				catalog.AICacheMarkersDroppedTotal: 4, catalog.AIMCPMessagesTotal: 32, catalog.AIMCPRPCErrorsTotal: 6,
-				catalog.AIMCPToolDurationSeconds: 2, catalog.AIMCPToolErrorsTotal: 2,
+				catalog.AIMCPToolDurationSeconds: 2, catalog.AIMCPToolErrorsTotal: 2, catalog.AIUnfitCandidatesTotal: 4,
 				catalog.AIProviderTokenAgeSeconds: 2, catalog.AIProviderRefreshFailuresTotal: 12,
 			},
 			want: map[string]float64{
@@ -1248,6 +1252,7 @@ func TestAIRecordingZeroAllocs(t *testing.T) {
 				c.FirstToken.Record(1, 1)
 				c.PerOutputChunk.Record(1, 1)
 				c.MarkersDropped.Add(1, 1)
+				c.Unfit.Add(1, 1)
 				m.Fallback(1, primary, backup, emit.AIErrorCredential)
 				route.AI.Call(id).Settle(1, noTier, &a)
 				route.AI.Lookup(1, usage.CacheMiss)

@@ -19,10 +19,16 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
-// heard is a Report that keeps the Provider Fallbacks.
+// heard is a Report that keeps the Provider Fallbacks and the candidates whose dialect
+// cannot express the request.
 type heard struct {
 	modelcall.Report
-	fallbacks []string
+	fallbacks, unfit []string
+}
+
+// Unfit implements modelcall.Report.
+func (h *heard) Unfit(call *modelcall.Call, c *modelcall.Candidate, err error) {
+	h.unfit = append(h.unfit, fmt.Sprintf("%s of %s: %v", c.Name, call.Model().Name, err))
 }
 
 // Fallback implements modelcall.Report.
@@ -83,6 +89,9 @@ func TestNobodyHears(t *testing.T) {
 	x := modelcalltest.New(t, modelcalltest.Request{Body: chat, Models: []*modelcall.Model{m}})
 	x.Call.Routed(len(m.Candidates), nil)
 	for _, to := range m.Candidates {
+		if !x.Call.Unfit(to, dialect.Refuse("dimensions", "is not for this model")) {
+			t.Errorf("Unfit(%s) = false for a refusal", to.Name)
+		}
 		modelcalltest.Attempted(x.Call, to, failed(dialect.FailureConnect))
 	}
 	if n := len(x.Call.Attempts()); n != 2 {
@@ -90,7 +99,8 @@ func TestNobodyHears(t *testing.T) {
 	}
 }
 
-// TestUnfit: only a refusal of the request is about the dialect of a candidate.
+// TestUnfit: only a refusal of the request is about the dialect of a candidate, and the
+// Report hears of each candidate that has one, once.
 func TestUnfit(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -107,7 +117,12 @@ func TestUnfit(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			m := two(t, nil)
 			x := modelcalltest.New(t, modelcalltest.Request{Body: chat, Models: []*modelcall.Model{m}})
+			h, told := &heard{}, []string(nil)
+			x.Call.Routed(len(m.Candidates), h)
 			for _, to := range m.Candidates {
+				if c.want {
+					told = append(told, fmt.Sprintf("%s of %s: %v", to.Name, m.Name, c.err))
+				}
 				if x.Call.Misfit(to) {
 					t.Errorf("Misfit(%s) = true before anybody has said so", to.Name)
 				}
@@ -120,6 +135,9 @@ func TestUnfit(t *testing.T) {
 			}
 			if got := x.Call.Exhausted().Status == http.StatusBadRequest; got != c.want {
 				t.Errorf("the client is told that its request is at fault: %v, want %v", got, c.want)
+			}
+			if !slices.Equal(h.unfit, told) {
+				t.Errorf("heard of %q, want %q", h.unfit, told)
 			}
 		})
 	}

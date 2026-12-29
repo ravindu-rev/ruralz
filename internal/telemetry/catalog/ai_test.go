@@ -28,6 +28,7 @@ func aiFamilySpecs() []family {
 		{AITimeToFirstTokenSeconds, Histogram, BoundsRequest, "s", labels(aiModelLabels), M, false},
 		{AITimePerOutputChunkSeconds, Histogram, BoundsRequest, "s", labels(aiModelLabels), M, false},
 		{AIFallbacksTotal, Counter, BoundsNone, "{fallbacks}", labels("aimodel from to", "error_class=connect|rate_limit|spend_cap|server_error|pre_content|credential|context_window|content_policy|unknown_model"), M, false},
+		{AIUnfitCandidatesTotal, Counter, BoundsNone, "{candidates}", labels(aiModelLabels), M, false},
 		{AIFailedAttemptsTotal, Counter, BoundsNone, "{attempts}", labels(aiProviderLabels, "error_class=connect|rate_limit|spend_cap|server_error|pre_content|credential|context_window|content_policy|unknown_model|invalid_request"), V, false},
 		{AIAbandonedAttemptsTotal, Counter, BoundsNone, "{attempts}", labels(aiProviderLabels), V, false},
 		{AIProviderTokenAgeSeconds, Gauge, BoundsNone, "s", labels("provider"), V, false},

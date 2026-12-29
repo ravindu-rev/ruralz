@@ -30,8 +30,9 @@ import (
 //     about the text on its spans.
 //
 // During a request, a streamed answer records the time to its first content
-// event and between the content events (AIModelCallMetrics), and a Provider
-// Fallback is counted as it happens (AIModelMetrics.Fallback). Once nothing
+// event and between the content events (AIModelCallMetrics), and a candidate that
+// is passed over (AIModelCallMetrics.Unfit) and a Provider Fallback
+// (AIModelMetrics.Fallback) are counted as they happen. Once nothing
 // changes an attempt any more, it records its duration, Settle takes the
 // usage.Attempt that the access log gets, and Estimated the input tokens that
 // the Node estimated for it.
@@ -218,8 +219,8 @@ type AICredentialMetrics struct {
 
 // AIModelCallMetrics are the handles of one model of an AIProvider as a
 // candidate of one AIModel, or as what a Policy calls. A Policy's call has
-// neither content events, nor Prompt Cache markers, nor an estimate: those
-// handles are no-ops there.
+// neither content events, nor Prompt Cache markers, nor an estimate, and it is
+// never passed over: those handles are no-ops there.
 type AIModelCallMetrics struct {
 	// Unpriced counts ruralz_ai_unpriced_requests_total, for
 	// AICallMetrics.Settle.
@@ -238,6 +239,9 @@ type AIModelCallMetrics struct {
 	// MarkersDropped counts ruralz_ai_cache_markers_dropped_total: the
 	// Prompt Cache markers that a translation left out.
 	MarkersDropped Counter
+	// Unfit counts ruralz_ai_unfit_candidates_total: the requests that passed
+	// the candidate over because its API cannot express them.
+	Unfit Counter
 	*AIProviderMetrics
 }
 
@@ -574,7 +578,8 @@ func NoopAICredential() *AICredentialMetrics {
 func NoopAIModelCall() *AIModelCallMetrics {
 	return &AIModelCallMetrics{
 		Unpriced: noopAICounter{}, Duration: noopAIHistogram{}, FirstToken: noopAIHistogram{},
-		PerOutputChunk: noopAIHistogram{}, MarkersDropped: noopAICounter{}, AIProviderMetrics: NoopAIProvider(),
+		PerOutputChunk: noopAIHistogram{}, MarkersDropped: noopAICounter{}, Unfit: noopAICounter{},
+		AIProviderMetrics: NoopAIProvider(),
 	}
 }
 

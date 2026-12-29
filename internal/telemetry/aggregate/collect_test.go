@@ -187,6 +187,7 @@ func goldenRegistry(t testing.TB) *Registry {
 	support.Candidates[0].Settle(0, 1, &usage.Attempt{Settlement: usage.SettlementFailed, ErrorClass: "server_error"})
 	support.Candidates[0].Duration.Record(0, 1_200_000_000)
 	support.Fallback(0, 0, 1, emit.AIErrorServer)
+	support.Candidates[1].Unfit.Add(0, 2)
 	support.Candidates[1].Settle(0, 1, &usage.Attempt{
 		Settlement: usage.SettlementReported, Usage: ai.Usage{Input: 812, CacheRead: 4096, Output: 230}, Currency: "USD", Cost: mustCost(t, "0.0071148"),
 	})

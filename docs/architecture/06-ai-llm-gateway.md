@@ -354,7 +354,7 @@ Model routing runs in `onRoute`. Body-dependent criteria choose only among the `
 
 1. Evaluate each candidate's `when` once (CEL over base variables, `ai` and `region`, the Node's own Region; [ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)). A candidate without one, or whose `when` is true, is eligible; a runtime error skips the candidate and counts in `ruralz_upstream_cel_errors_total` with the field `when`. With `region`, Nodes in several Regions share one `AIModel` and each calls the provider Region nearest to it.
 2. Order the eligible candidates by `strategy` and attempt the first. One whose breaker is open or that is cooling is passed over whenever a candidate is picked, so it can still get its turn later in the same request.
-3. Write the request for the candidate's dialect. A candidate whose dialect cannot express a façade request gets no attempt, and the next one is picked. Where no eligible candidate's dialect can, the client gets 400 `RZ-AI-002` with what the first of them refused.
+3. Write the request for the candidate's dialect. A candidate whose dialect cannot express a façade request gets no attempt and counts in `ruralz_ai_unfit_candidates_total`, and the next one is picked. Where no eligible candidate's dialect can, the client gets 400 `RZ-AI-002` with what the first of them refused.
 
 | `strategy` | Order of attempts | Signal |
 |---|---|---|

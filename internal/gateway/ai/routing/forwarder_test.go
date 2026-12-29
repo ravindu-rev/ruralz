@@ -280,6 +280,14 @@ func (o *outcome) Skipped(call *modelcall.Call, c *modelcall.Candidate, err erro
 	o.told = append(o.told, fmt.Sprintf("skipped %s: %v", c.Name, err))
 }
 
+// Unfit implements modelcall.Report.
+func (o *outcome) Unfit(call *modelcall.Call, c *modelcall.Candidate, err error) {
+	if call != o.call {
+		o.told = append(o.told, "passed over by another call")
+	}
+	o.told = append(o.told, fmt.Sprintf("unfit %s: %v", c.Name, err))
+}
+
 // Failed implements modelcall.Report.
 func (o *outcome) Failed(a *modelcall.Attempt) {
 	o.told = append(o.told, fmt.Sprintf("failed %d at %s: %s", a.Number, a.Candidate.Name, a.Failure.Class))

@@ -565,6 +565,38 @@ func TestEndsOfModelCalls(t *testing.T) {
 			spans: []string{"server: candidates=[chat/acme chat/spare] request.model=chat", strings.TrimSuffix(acme, " "), spare + asks},
 		},
 		{
+			name:       "a candidate that cannot express the request",
+			candidates: []string{"spare", "acme"},
+			more:       `"seed":7`,
+			answers: func([2]*mockai.Gate) (acme, spare mockai.Answer) {
+				acme.Text = []string{"Hello."}
+				return acme, spare
+			},
+			status: http.StatusOK,
+			usage:  `[{"aimodel":"chat","attempts":[` + attempted("acme", "reported", `"input":2,"output":1`, "0.000012") + `]}]`,
+			moved: `
+				cost_total chat/chat/acme/acme-model//USD 1.2e-05
+				request_duration_seconds chat/acme/acme-model 1x 0
+				settlements_total acme/acme-model 1
+				tokens_total chat/chat/acme/acme-model/input 2
+				tokens_total chat/chat/acme/acme-model/output 1
+				unfit_candidates_total chat/spare/spare-model 1`,
+			spans: []string{
+				"server: candidates=[chat/acme] request.model=chat",
+				"upstream in server",
+				acme + `response.finish_reasons=[stop] usage.input_tokens=2 usage.output_tokens=1 asks "Say hello." says "Hello."`,
+			},
+		},
+		{
+			name:       "no candidate that can express the request",
+			candidates: []string{"spare"},
+			more:       `"seed":7`,
+			status:     http.StatusBadRequest, code: "RZ-AI-002",
+			usage: `[{"aimodel":"chat"}]`,
+			moved: `unfit_candidates_total chat/spare/spare-model 1`,
+			spans: []string{"server: request.model=chat", "upstream in server"},
+		},
+		{
 			name: "a request that the provider refuses",
 			answers: func([2]*mockai.Gate) (acme, spare mockai.Answer) {
 				acme.Failure = mockai.Invalid

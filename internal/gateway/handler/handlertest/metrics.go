@@ -287,18 +287,18 @@ type AICallHandles struct {
 	Cost                                                [maxTiers]*Money
 	Failed                                              [emit.NumAIAttemptErrorClasses]*Counter
 	UsageMissing                                        [emit.NumAIUsageMissingReasons]*Counter
-	Unpriced, MarkersDropped, Settled, Abandoned        *Counter
+	Unpriced, MarkersDropped, Unfit, Settled, Abandoned *Counter
 	Duration, FirstToken, PerOutputChunk, EstimateError *Histogram
 }
 
 // newAICall returns readable handles of a candidate.
 func newAICall() *AICallHandles {
 	h := &AICallHandles{
-		Unpriced: &Counter{}, MarkersDropped: &Counter{}, Settled: &Counter{}, Abandoned: &Counter{},
+		Unpriced: &Counter{}, MarkersDropped: &Counter{}, Unfit: &Counter{}, Settled: &Counter{}, Abandoned: &Counter{},
 		Duration: &Histogram{}, FirstToken: &Histogram{}, PerOutputChunk: &Histogram{}, EstimateError: &Histogram{},
 	}
 	h.M = &emit.AICallMetrics{Cost: make([]emit.MoneyCounter, maxTiers), AIModelCallMetrics: &emit.AIModelCallMetrics{
-		Unpriced: h.Unpriced, Duration: h.Duration, FirstToken: h.FirstToken, PerOutputChunk: h.PerOutputChunk, MarkersDropped: h.MarkersDropped,
+		Unpriced: h.Unpriced, Duration: h.Duration, FirstToken: h.FirstToken, PerOutputChunk: h.PerOutputChunk, MarkersDropped: h.MarkersDropped, Unfit: h.Unfit,
 		AIProviderMetrics: &emit.AIProviderMetrics{Settled: h.Settled, Abandoned: h.Abandoned, EstimateError: h.EstimateError},
 	}}
 	for i := range h.Tokens {
