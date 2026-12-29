@@ -743,20 +743,39 @@ func TestVectorClientTimeouts(t *testing.T) {
 // the first second bring back the connection of the stores beside the first
 // lanes, so that a store which follows is not refused for a dial that has to
 // wait. So they do when the lanes ended first and the connection of the
-// stores ends under the pass that opens them again.
+// stores ends under the pass that opens them again: as the pass asks for it, or
+// once it answered and the pass dials the next lane.
 func TestStoreAfterConnectionLoss(t *testing.T) {
 	for _, c := range []struct {
 		name string
-		lose func(f *semanticFixture)
+		// gone counts the dials of that second whose connections are lost, too.
+		gone int
+		// lose loses every connection, some of them under the pass that it starts.
+		lose func(f *semanticFixture, pass func())
 	}{
-		{"all at once", func(f *semanticFixture) {
+		{"all at once", 0, func(f *semanticFixture, pass func()) {
 			f.srv.dropConns()
 			f.awaitLanesGone(0)
+			pass()
 		}},
-		{"that of the stores last", func(f *semanticFixture) {
+		{"that of the stores last", 0, func(f *semanticFixture, pass func()) {
 			f.srv.dropLanes()
 			f.awaitLanesGone(1)
 			f.srv.inject(&fault{cmd: "HELLO ID", drop: true, times: 1})
+			pass()
+		}},
+		{"that of the stores and the first lane under the dial of the second", 1, func(f *semanticFixture, pass func()) {
+			f.srv.dropLanes()
+			f.awaitLanesGone(1)
+			asked, answer := f.srv.count("HELLO ID"), f.srv.inject(&fault{cmd: "HELLO ID", hold: make(chan struct{}), times: 1})
+			pass()
+			waitFor(f.t, "the pass to ask for the connection of the stores", func() bool { return f.srv.count("HELLO ID") > asked })
+			dialed, dial := f.srv.count("SCRIPT LOAD"), f.srv.inject(&fault{cmd: "SCRIPT LOAD", hold: make(chan struct{}), times: 1})
+			close(answer.hold)
+			waitFor(f.t, "the dial of the second lane", func() bool { return f.srv.count("SCRIPT LOAD") > dialed })
+			f.srv.dropOpen()
+			f.awaitLanesGone(0)
+			close(dial.hold)
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -768,11 +787,10 @@ func TestStoreAfterConnectionLoss(t *testing.T) {
 				waitFor(t, "every connection", func() bool { return d.conns.len() == f.d.lanes()+1 })
 				release := f.holdUpkeep()  // a pass would open the first anew while the last still end
 				f.clk.Advance(time.Second) // the dials before no longer count
-				c.lose(f)
-				release()
+				c.lose(f, release)
 				waitFor(t, "the connection of the stores and the first lanes", func() bool {
 					d.kick() // no time passes, so no more dials than those of one second start
-					return d.conns.len() == dials && f.openLanes() == dials-1
+					return d.conns.len() == dials-c.gone && f.openLanes() == dials-c.gone-1
 				})
 				f.keep(v, "x")
 				if l := f.look(v, 0.9); !l.Found {

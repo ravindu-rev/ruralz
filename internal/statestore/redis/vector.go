@@ -352,8 +352,8 @@ func (d *Driver) tend(ctx context.Context, c rueidis.Client, sh *shard) {
 // its place, and neither a lane nor a store would dial. It drops the lanes
 // that ended or that reach another server, opens the missing ones, and keeps
 // the server's indexes. The first lane comes before the indexes and the
-// others after them, once the connection of the stores is open, so that the
-// first lookup of a new Revision, and the first store after a connection
+// others after them, each once the connection of the stores is open, so that
+// the first lookup of a new Revision, and the first store after a connection
 // loss, wait as little as they can.
 func (d *Driver) tendShard(ctx context.Context, c rueidis.Client, sh *shard) {
 	node := d.nodeClient(c, sh.addr)
@@ -375,18 +375,25 @@ func (d *Driver) tendShard(ctx context.Context, c rueidis.Client, sh *shard) {
 	if v.kind() <= engineNone {
 		return
 	}
-	d.openLanes(ctx, node, sh, 1)
+	if v.open() == 0 {
+		d.openLane(ctx, node, sh)
+	}
 	d.tendIndexes(ctx, c, node, sh)
-	if d.openStores(ctx, node, sh) {
-		d.openLanes(ctx, node, sh, d.lanes())
+	// The dial pacer lets a few lanes through each second, and the next pass
+	// goes on.
+	for !d.closed.Load() && d.openStores(ctx, node, sh) && v.open() < d.lanes() {
+		if !d.openLane(ctx, node, sh) {
+			return
+		}
 	}
 }
 
-// openStores opens the pipelined connection of sh, which the stores use, in
-// each pass that finds a connection of the shard missing, and reports whether
-// it is open. rueidis would dial it for the next store, which the dial pacer
-// would refuse once the lanes that come back took the dials of the second. So
-// a pass that met it as it ended leaves the other lanes to the next one.
+// openStores opens the pipelined connection of sh, which the stores use,
+// unless no connection of the shard is missing, and reports whether it is
+// open. rueidis would dial it for the next store, which the dial pacer would
+// refuse once the lanes that come back took the dials of the second. So it
+// comes before each of those lanes, as it may end between two of them, and a
+// pass that meets it as it ends leaves the other lanes to the next one.
 func (d *Driver) openStores(ctx context.Context, node rueidis.Client, sh *shard) bool {
 	return d.conns.countOf(sh) > d.lanes() || d.openPipelined(ctx, node)
 }
@@ -403,16 +410,6 @@ func (d *Driver) sweep(sh *shard) {
 				d.closeLane(sh, ln)
 			}
 		default:
-			return
-		}
-	}
-}
-
-// openLanes opens lanes of sh until n are open, or until one fails: the dial
-// pacer lets a few through each second, and the next pass goes on.
-func (d *Driver) openLanes(ctx context.Context, node rueidis.Client, sh *shard, n int) {
-	for !d.closed.Load() {
-		if sh.vec.open() >= n || !d.openLane(ctx, node, sh) {
 			return
 		}
 	}

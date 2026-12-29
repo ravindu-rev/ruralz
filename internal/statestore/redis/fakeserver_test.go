@@ -249,6 +249,18 @@ func (s *fakeServer) dropLanes() {
 	}
 }
 
+// dropOpen closes every client connection but those that the driver still dials,
+// which have carried nothing but the script load.
+func (s *fakeServer) dropOpen() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for c, n := range s.conns {
+		if !slices.Equal(s.carried[n], []string{"SCRIPT LOAD"}) {
+			_ = c.Close()
+		}
+	}
+}
+
 // inject adds f and returns it.
 func (s *fakeServer) inject(f *fault) *fault {
 	s.mu.Lock()
