@@ -365,6 +365,8 @@ stateDiagram-v2
 
 Nodes follow the [skew policy](../engineering/04-release-versioning-and-compatibility.md#control-plane-and-data-plane-version-skew); Rollouts with fields newer than the oldest Node serves are refused (RZ-CFG-024). Rollback to N-1 works only while the active Revision and Last-Known-Good lack N-only fields; otherwise the N-1 process NACKs with RZ-CFG-024, stays not ready and is refused a handover ([Binary rollback limit](../engineering/04-release-versioning-and-compatibility.md#binary-rollback-limit)). Operators SHOULD soak N before adopting a new field and SHOULD NOT upgrade Nodes during a Rollout to their Cluster.
 
+Planned (M3: gRPC and GraphQL), file-mode Nodes that read an OCI reference are upgraded, all of them, before the first Revision with a [pinned file](../architecture/02-configuration-model.md#content-pinned-by-digest) is pushed there. The file is a layer of its own in the artifact, and an older release refuses an artifact with one: RZ-CFG-027 for its layout, or RZ-CFG-040 for the field. Such a Node keeps the Revision it runs and does not pull the artifact again, so it serves another Revision than the upgraded Nodes ([Partial failure](#partial-failure)). Before a return to the older release, push a Revision without pinned files.
+
 ## Control plane upgrades
 
 Upgrades follow [Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades) for the `raft` Control Store ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)). N is the newest binary minor; until finalize the Control Store version stays N-1, and replicas write N-1 formats at N-1 schema levels. One minor at a time:

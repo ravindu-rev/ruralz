@@ -887,6 +887,8 @@ In a Bundle directory a symbolic link is no regular file, as for every file the 
 
 A push to Ruralz Control sends the files that the base and every overlay pin, because other Environments build from the same files. It sends a file only when its bytes hash to a pin that names it, so no pin reveals a file whose content its author does not have ([Bundle verbs in detail](../reference/01-cli-and-api-surface.md#bundle-verbs-in-detail)).
 
+Every Node that reads an OCI reference MUST be upgraded to a release that serves pinned content before the first Revision with a pinned file is pushed there. An older release refuses the whole artifact, for its second layer with RZ-CFG-027 or for the field with RZ-CFG-040, and keeps the Revision it runs ([Skew and the binary rollback limit](../operations/02-zero-downtime-upgrades-and-hot-reload.md#skew-and-the-binary-rollback-limit)).
+
 The Node writes each pinned content it loads to its artifact cache, hashes it again on every read, and keeps there what its active Revision, its candidate and Last-Known-Good pin. So a restart during a registry or Ruralz Control outage needs no fetch.
 
 Every load holds the bytes against their pin, but what a process makes of them, such as a parsed supergraph, stays in memory while a Bundle that pins them is in use. A Revision that pins the content of the active one gets what is there, so a change of another field does not read a large supergraph again, nor plan the operations that the Bundle holds for it ([Planning](07-multi-protocol.md#planning)).
