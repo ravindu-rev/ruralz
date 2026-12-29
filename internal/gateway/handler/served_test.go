@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/builtintest"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
@@ -91,7 +92,7 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 	if err != nil {
 		t.Fatal(err)
 	}
-	table, err := builtin.New(builtin.Options{Clock: n.clk, Rand: lowDraws{}, CEL: tools.cel})
+	table, err := builtintest.New(builtin.Options{Clock: n.clk, Rand: lowDraws{}, CEL: tools.cel})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/builtintest"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 )
@@ -49,7 +50,7 @@ func newBuiltinHarness(t *testing.T, arts hub.PolicyArtifacts) *harness {
 		t.Fatal(err)
 	}
 	h := newHarness(t, func(d *Deps) {
-		table, err := builtin.New(builtin.Options{Clock: d.Clock, Entropy: zeroReader{}, Rand: fixedSource{}})
+		table, err := builtintest.New(builtin.Options{Clock: d.Clock, Entropy: zeroReader{}, Rand: fixedSource{}})
 		if err != nil {
 			t.Fatal(err)
 		}

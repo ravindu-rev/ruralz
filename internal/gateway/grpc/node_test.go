@@ -32,6 +32,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/builtintest"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
@@ -258,7 +259,7 @@ func (h *hooks) Build(_ context.Context, env filter.BuildEnv) (filter.Filter, er
 // filters returns the built-in Filters with those of plugin Policies replaced by
 // hooks.
 func filters(o builtin.Options, h *hooks) (*filter.Registry, error) {
-	r, err := builtin.New(o)
+	r, err := builtintest.New(o)
 	if err != nil {
 		return nil, err
 	}

@@ -28,6 +28,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/builtintest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
@@ -275,7 +276,7 @@ func TestNodeRegion(t *testing.T) {
 // identity and its buffer budget; those of a Policy trust the roots of the Node. Without a
 // MAC key nothing tags the IDs of the state that a provider stores.
 func TestNodeModelDeps(t *testing.T) {
-	filters, err := builtin.New(builtin.Options{Clock: clocktest.New(epoch())})
+	filters, err := builtintest.New(builtin.Options{Clock: clocktest.New(epoch())})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -230,7 +230,8 @@ L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi
       ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref    awspartition
       serviceaccount    sockbuf    pkg/config/{v1alpha1,v1beta1}    api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
-test  clock/clocktest    filter/filtertest    filter/authz/geoip/geoiptest    cel/celtest    gateway/handler/handlertest
+test  clock/clocktest    filter/filtertest    filter/builtin/builtintest    filter/authz/geoip/geoiptest    cel/celtest
+      gateway/handler/handlertest
       grpc/descriptor/descriptortest
       ai/modelcall/modelcalltest
       statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest    signing/signingtest

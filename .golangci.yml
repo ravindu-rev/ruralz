@@ -328,6 +328,8 @@ linters:
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/filter/filtertest
               desc: test support is imported by tests only
+            - pkg: github.com/ravindu-rev/ruralz/internal/filter/builtin/builtintest
+              desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/filter/authz/geoip/geoiptest
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/clock/clocktest

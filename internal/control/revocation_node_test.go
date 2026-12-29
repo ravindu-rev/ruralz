@@ -29,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/builtintest"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/identity"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
@@ -233,7 +234,7 @@ func (e *edge) start() {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	table, err := builtin.New(builtin.Options{Clock: clk, Guard: guard, TLS: tlsconf.Client(e.c.idpCA.Pool()), Revoker: e.feed})
+	table, err := builtintest.New(builtin.Options{Clock: clk, Guard: guard, TLS: tlsconf.Client(e.c.idpCA.Pool()), Revoker: e.feed})
 	if err != nil {
 		e.t.Fatal(err)
 	}

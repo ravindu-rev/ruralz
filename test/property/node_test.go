@@ -12,6 +12,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin/builtintest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
@@ -75,7 +76,7 @@ func newNodeCompiler(t testing.TB, clk *clocktest.Fake, parts nodeParts) *nodeCo
 	}
 	filters := parts.Filters
 	if filters == nil {
-		if filters, err = builtin.New(builtin.Options{Clock: clk}); err != nil {
+		if filters, err = builtintest.New(builtin.Options{Clock: clk}); err != nil {
 			t.Fatal(err)
 		}
 	}
