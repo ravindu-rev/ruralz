@@ -363,7 +363,8 @@ func (b *build) modelOf(name string) (*modelcall.Model, error) {
 		return nil, b.refuse(refusal{res: res, path: specPath(), err: err})
 	}
 	b.ai.models[name] = out
-	b.ai.spans[out] = genai.NewModel(&m.Spec, func(name string) *v1alpha1.AIProviderSpec { return providers[name].Spec })
+	account := func(name string) *v1alpha1.AIProviderSpec { return providers[name].Spec }
+	b.ai.spans[out] = genai.NewModel(&m.Spec, account, b.c.d.Meter.Node().AICaptures)
 	return out, nil
 }
 

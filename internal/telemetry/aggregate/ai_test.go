@@ -153,6 +153,7 @@ func TestAIFamiliesPrecreated(t *testing.T) {
 		catalog.AIGuardrailDecisionsTotal:        {4 * 4, 3 * 4}, // moderate in three Phases, idle in one
 		catalog.AISemanticCacheRequestsTotal:     {3, 3},
 		catalog.AISemanticCacheStoreSkippedTotal: {8, 8},
+		catalog.AIIncompleteCapturesTotal:        {2, 0}, // of the Node, so it never folds
 		catalog.AIMCPMessagesTotal:               {8 * 4, 8 * 4},
 		catalog.AIMCPRPCErrorsTotal:              {6, 6},
 		catalog.AIMCPToolDurationSeconds:         {2, 1}, // the tools of shop
@@ -709,6 +710,9 @@ func TestAIFolding(t *testing.T) {
 			defer bind.Release()
 			pts := collectNow(t, r, clk)
 			for _, name := range aiFamilyNames(r) {
+				if r.byName[name].role == roleNode {
+					continue
+				}
 				if got := pl.Folded(name); got != tt.folded[name] {
 					t.Errorf("%s: %d label sets folded, want %d", name, got, tt.folded[name])
 				}
@@ -867,7 +871,7 @@ func TestAIRetiringFolds(t *testing.T) {
 	pts := collectNow(t, r, clk)
 	checkRecorded(t, pts, nil)
 	for k := range pts {
-		if strings.HasPrefix(k, "ruralz_ai_") && !strings.Contains(k, Overflow) {
+		if strings.HasPrefix(k, "ruralz_ai_") && !strings.HasPrefix(k, catalog.AIIncompleteCapturesTotal) && !strings.Contains(k, Overflow) {
 			t.Errorf("%s is still exported", k)
 		}
 	}

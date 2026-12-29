@@ -198,6 +198,8 @@ func goldenRegistry(t testing.TB) *Registry {
 
 	n := r.Node()
 	n.NodeResponses.Inc(0, "RZ-RT-001")
+	n.AICaptures[emit.AICaptureSizeLimit].Add(0, 3)
+	n.AICaptures[emit.AICaptureBufferBudget].Add(0, 1)
 	n.State.Calls[emit.StateOpGCRA][emit.StateResultOK].Add(0, 1)
 	n.State.CallDuration[emit.StateOpGCRA][emit.StateZoneSame].Record(0, 700_000)
 	n.Config.Activated.Add(0, 2)

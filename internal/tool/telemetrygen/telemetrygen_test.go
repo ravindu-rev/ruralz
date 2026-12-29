@@ -642,8 +642,8 @@ func TestAIPanels(t *testing.T) {
 			t.Errorf("no panel charts %s", f.Name)
 		}
 	}
-	if n != 23 {
-		t.Errorf("the catalog has %d AI families, want 23", n)
+	if n != 24 {
+		t.Errorf("the catalog has %d AI families, want 24", n)
 	}
 	vars := map[string]string{"route": "route", "aimodel": "aimodel", "provider": "provider", "from": "provider"}
 	for _, p := range d.panels {

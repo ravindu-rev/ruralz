@@ -942,7 +942,7 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_rpc_errors_total"} 
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_tool_duration_seconds"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_tool_errors_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 3251 start=0s
+ruralz_telemetry_series{state="live"} 3253 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s
@@ -1151,6 +1151,9 @@ ruralz_ai_guardrail_decisions_total{action="skip",phase="onRequestBody",policy="
 ruralz_ai_cache_markers_dropped_total{aimodel="_overflow",model="_overflow",provider="_overflow"} 0 start=0s
 ruralz_ai_cache_markers_dropped_total{aimodel="support-chat",model="claude-sonnet-4-5",provider="anthropic-prod"} 1 start=0s
 ruralz_ai_cache_markers_dropped_total{aimodel="support-chat",model="gpt-4.1-mini",provider="openai-prod"} 0 start=0s
+# ruralz_ai_incomplete_captures_total counter {captures} monotonic=true cumulative=true
+ruralz_ai_incomplete_captures_total{reason="size_limit"} 3 start=0s
+ruralz_ai_incomplete_captures_total{reason="buffer_budget"} 1 start=0s
 # ruralz_ai_mcp_messages_total counter {messages} monotonic=true cumulative=true
 ruralz_ai_mcp_messages_total{method="server/discover",policy="_overflow",version="2026-07-28"} 0 start=0s
 ruralz_ai_mcp_messages_total{method="server/discover",policy="_overflow",version="2025-11-25"} 0 start=0s

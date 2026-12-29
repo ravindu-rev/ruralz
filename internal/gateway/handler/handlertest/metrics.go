@@ -197,6 +197,8 @@ type Node struct {
 	Responses *CodeCounter
 	Skipped   *Counter
 	CELErrors *Counter
+	// Captures are indexed by the emit.AICapture* reason.
+	Captures [emit.NumAICaptureLossReasons]*Counter
 }
 
 // NewNode returns readable Node handles.
@@ -205,6 +207,10 @@ func NewNode() *Node {
 	n.M = &emit.NodeMetrics{
 		NodeResponses: n.Responses, GatewayDurationSkipped: n.Skipped, BufferedBytes: &Gauge{},
 		TapEventsDropped: &Counter{}, AccessLogCELErrors: n.CELErrors,
+	}
+	for i := range n.Captures {
+		n.Captures[i] = &Counter{}
+		n.M.AICaptures[i] = n.Captures[i]
 	}
 	return n
 }

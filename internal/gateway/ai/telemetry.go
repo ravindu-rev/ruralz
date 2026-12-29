@@ -68,8 +68,7 @@ func (r *run) begun() {
 		t.Metrics.Candidates[r.to.Index].MarkersDropped.Add(r.out.Stripe, uint64(n))
 	}
 	worded := r.madeOf != r.request
-	if r.text != nil && !worded && !r.worded {
-		r.text.Follow(r.span)
+	if !worded && !r.worded && r.text.Follow(r.span) {
 		return
 	}
 	r.text.Drop()

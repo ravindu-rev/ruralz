@@ -29,7 +29,7 @@ import (
 // candidateOf returns the one candidate of an AIModel that calls p.
 func candidateOf(p *v1alpha1.AIProviderSpec) *Candidate {
 	m := &v1alpha1.AIModelSpec{Candidates: []v1alpha1.AIModelCandidate{{Name: "primary", Provider: "account", Model: "vendor-model-1"}}}
-	return NewModel(m, func(string) *v1alpha1.AIProviderSpec { return p }).Candidate(0)
+	return NewModel(m, func(string) *v1alpha1.AIProviderSpec { return p }, losses{}).Candidate(0)
 }
 
 // TestNamesOfThePinnedConventions holds every name of the gen_ai conventions
@@ -400,7 +400,7 @@ func TestFallbackIsSpansSideBySide(t *testing.T) {
 	model := NewModel(&v1alpha1.AIModelSpec{Candidates: []v1alpha1.AIModelCandidate{
 		{Name: "primary", Provider: "anthropic-prod", Model: "vendor-large"},
 		{Name: "backup", Provider: "openai-prod", Model: "vendor-small"},
-	}}, func(name string) *v1alpha1.AIProviderSpec { return accounts[name] })
+	}}, func(name string) *v1alpha1.AIProviderSpec { return accounts[name] }, losses{})
 
 	tr, err := tracing.New(tracing.Options{})
 	if err != nil {

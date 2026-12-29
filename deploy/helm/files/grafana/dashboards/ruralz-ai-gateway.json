@@ -1625,6 +1625,61 @@
     {
       "id": 29,
       "type": "timeseries",
+      "title": "Model calls with missing or cut text",
+      "description": "Sampled calls under captureContent. size_limit: a prompt or an answer is longer than an attribute may be, and the span has a part of it. buffer_budget: the memory for captured text was used up, as when the collector takes no spans, and the span has none.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 112
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "exemplar": false,
+          "expr": "sum by (reason) (increase(ruralz_ai_incomplete_captures_total[$__rate_interval])) > 0",
+          "legendFormat": "{{reason}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 30,
+      "type": "timeseries",
       "title": "MCP messages by method",
       "description": "_OTHER: a method that the MCP Server does not have.",
       "datasource": {
@@ -1634,7 +1689,7 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
+        "x": 12,
         "y": 112
       },
       "fieldConfig": {
@@ -1678,7 +1733,7 @@
       ]
     },
     {
-      "id": 30,
+      "id": 31,
       "type": "timeseries",
       "title": "MCP messages by protocol version",
       "description": "_OTHER: a message in no version, or in one that the MCP Server does not speak.",
@@ -1689,8 +1744,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 112
+        "x": 0,
+        "y": 120
       },
       "fieldConfig": {
         "defaults": {
@@ -1733,7 +1788,7 @@
       ]
     },
     {
-      "id": 31,
+      "id": 32,
       "type": "timeseries",
       "title": "MCP messages refused",
       "description": "By JSON-RPC error. -32700: no JSON. -32600: no message. -32601: an unknown method. -32602: an unknown tool or wrong params. -32020: a header field that is missing or differs from the body. -32022: a version not spoken.",
@@ -1744,7 +1799,7 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
+        "x": 12,
         "y": 120
       },
       "fieldConfig": {
@@ -1788,7 +1843,7 @@
       ]
     },
     {
-      "id": 32,
+      "id": 33,
       "type": "timeseries",
       "title": "Calls of MCP tools",
       "datasource": {
@@ -1798,8 +1853,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 120
+        "x": 0,
+        "y": 128
       },
       "fieldConfig": {
         "defaults": {
@@ -1842,7 +1897,7 @@
       ]
     },
     {
-      "id": 33,
+      "id": 34,
       "type": "timeseries",
       "title": "Duration of the calls of MCP tools",
       "description": "From the message of a call until its result, the request to the Route of the tool included.",
@@ -1853,7 +1908,7 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 0,
+        "x": 12,
         "y": 128
       },
       "fieldConfig": {
@@ -1907,7 +1962,7 @@
       ]
     },
     {
-      "id": 34,
+      "id": 35,
       "type": "timeseries",
       "title": "Share of the calls of MCP tools that failed",
       "description": "Results with isError: the arguments did not fit, or the Route of the tool did not answer with a success.",
@@ -1918,8 +1973,8 @@
       "gridPos": {
         "h": 8,
         "w": 12,
-        "x": 12,
-        "y": 128
+        "x": 0,
+        "y": 136
       },
       "fieldConfig": {
         "defaults": {

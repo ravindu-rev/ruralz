@@ -485,8 +485,11 @@ type NodeMetrics struct {
 	// Gateway.spec.telemetry.accessLog.when, which the request handler
 	// records; each still writes its entry.
 	AccessLogCELErrors Counter
-	State              StateMetrics
-	Config             ConfigMetrics
+	// AICaptures counts ruralz_ai_incomplete_captures_total by the AICapture*
+	// reason: the model calls whose span lacks text that it should show.
+	AICaptures [NumAICaptureLossReasons]Counter
+	State      StateMetrics
+	Config     ConfigMetrics
 }
 
 // Shape is what admission needs from a compiled Revision.

@@ -25,6 +25,7 @@ const (
 	AISemanticCacheStoreSkippedTotal = "ruralz_ai_semantic_cache_store_skipped_total"
 	AIGuardrailDecisionsTotal        = "ruralz_ai_guardrail_decisions_total"
 	AICacheMarkersDroppedTotal       = "ruralz_ai_cache_markers_dropped_total"
+	AIIncompleteCapturesTotal        = "ruralz_ai_incomplete_captures_total"
 	AIMCPMessagesTotal               = "ruralz_ai_mcp_messages_total"
 	AIMCPRPCErrorsTotal              = "ruralz_ai_mcp_rpc_errors_total"
 	AIMCPToolDurationSeconds         = "ruralz_ai_mcp_tool_duration_seconds"
@@ -114,6 +115,13 @@ const KeyResult = "result"
 // ruralz_ai_guardrail_decisions_total in label order.
 func AIGuardrailActions() []string { return []string{"block", "redact", "flag", "skip"} }
 
+// AICaptureLossReasons returns the reason values of
+// ruralz_ai_incomplete_captures_total in label order: a text was longer than an
+// attribute may be, so the span of the call lacks a part of it, or the share of
+// limits.maxBufferedBytes for captured text had no room, so it lacks all of it
+// (docs/architecture/10-observability.md "Content capture").
+func AICaptureLossReasons() []string { return []string{"size_limit", "buffer_budget"} }
+
 // AIMCPMethods returns the method values of ruralz_ai_mcp_messages_total in
 // label order: the requests that an MCP Server answers, the notifications about
 // them, and MCPOther for any other method, whose name is a client's.
@@ -164,6 +172,7 @@ func aiFamilies() []Family {
 		{AISemanticCacheStoreSkippedTotal, Counter, BoundsNone, "{stores}", []Label{route, {Name: "reason", Values: AISemanticCacheSkipReasons()}}, ClassRoute, false},
 		{AIGuardrailDecisionsTotal, Counter, BoundsNone, "{decisions}", []Label{pol, phaseLabel(), {Name: "action", Values: AIGuardrailActions()}}, ClassPolicy, false},
 		{AICacheMarkersDroppedTotal, Counter, BoundsNone, "{markers}", []Label{aimodel, provider, model}, ClassAIModel, false},
+		{AIIncompleteCapturesTotal, Counter, BoundsNone, "{captures}", []Label{{Name: "reason", Values: AICaptureLossReasons()}}, ClassListener, false},
 		{AIMCPMessagesTotal, Counter, BoundsNone, "{messages}", []Label{pol, {Name: "method", Values: AIMCPMethods()}, {Name: "version", Values: AIMCPVersions()}}, ClassPolicy, false},
 		{AIMCPRPCErrorsTotal, Counter, BoundsNone, "{errors}", []Label{pol, {Name: "error", Values: AIMCPErrors()}}, ClassPolicy, false},
 		{AIMCPToolDurationSeconds, Histogram, BoundsControl, "s", []Label{pol, tool}, ClassPolicy, false},

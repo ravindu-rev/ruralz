@@ -139,6 +139,9 @@ func aiDashboard() dashboardDef {
 			ts("Prompt Cache markers dropped", unitShort,
 				q(`sum by (provider, model) (increase(`+catalog.AICacheMarkersDroppedTotal+sel(called)+`)) > 0`, "{{provider}} {{model}}")).
 				withDescription("Markers that the API of the answering provider has no place for."),
+			ts("Model calls with missing or cut text", unitShort,
+				q(`sum by (reason) (increase(`+catalog.AIIncompleteCapturesTotal+rateWindow+`)) > 0`, "{{reason}}")).
+				withDescription("Sampled calls under captureContent. size_limit: a prompt or an answer is longer than an attribute may be, and the span has a part of it. buffer_budget: the memory for captured text was used up, as when the collector takes no spans, and the span has none."),
 			ts("MCP messages by method", unitOps,
 				q(`sum by (policy, method) (rate(`+catalog.AIMCPMessagesTotal+rateWindow+`))`, "{{policy}} {{method}}")).
 				withDescription("_OTHER: a method that the MCP Server does not have."),

@@ -149,9 +149,10 @@ type rig struct {
 	providers map[string]*modelcall.Provider
 	mocks     map[string]*mockai.Server
 
-	// metrics are what the Node counts of each model, and calls the model calls that it
-	// has made.
+	// metrics are what the Node counts of each model, node of all of them, and calls the
+	// model calls that it has made.
 	metrics map[*modelcall.Model]*handlertest.AIModelHandles
+	node    *handlertest.Node
 	calls   []*modelcall.Calls
 	// textless says that the budget of the Node has no room for the text of a call.
 	textless bool
@@ -183,6 +184,7 @@ func newRig(t *testing.T) *rig {
 			secret.RefOf(secretOf("KEY").SecretRef): secret.NewValue([]byte(providerKey)),
 		},
 		providers: map[string]*modelcall.Provider{}, mocks: map[string]*mockai.Server{}, metrics: map[*modelcall.Model]*handlertest.AIModelHandles{},
+		node: handlertest.NewNode(),
 	}
 	var d net.Dialer
 	g.manager = upstream.NewManager(upstream.Options{Clock: g.clk, Resolver: discoverytest.NoNames{}, Rand: lowSource{}, Dial: d.DialContext, Tracer: g.spans})

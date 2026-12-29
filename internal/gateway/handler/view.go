@@ -145,6 +145,9 @@ func (n *noopHandles) init() {
 		NodeResponses: noopCodes{}, GatewayDurationSkipped: c, BufferedBytes: g, TapEventsDropped: c,
 		AccessLogCELErrors: c,
 	}
+	for i := range n.node.AICaptures {
+		n.node.AICaptures[i] = c
+	}
 }
 
 type (

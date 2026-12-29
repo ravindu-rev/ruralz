@@ -41,7 +41,7 @@ func (g *rig) measure(m *modelcall.Model) {
 	h := handlertest.NewAIModel()
 	g.metrics[m] = h
 	g.env.Telemetry[m] = &Telemetry{
-		Spans:   genai.NewModel(m.Spec, func(name string) *v1alpha1.AIProviderSpec { return g.providers[name].Spec }),
+		Spans:   genai.NewModel(m.Spec, func(name string) *v1alpha1.AIProviderSpec { return g.providers[name].Spec }, g.node.M.AICaptures),
 		Metrics: h.M,
 	}
 }
@@ -145,6 +145,18 @@ func (g *rig) failures(m *modelcall.Model, i int) (out []string) {
 	for class, name := range catalog.AIAttemptErrorClasses() {
 		if n := g.metrics[m].Candidates[i].Failed[class].Value(); n != 0 {
 			out = append(out, fmt.Sprintf("%s %d", name, n))
+		}
+	}
+	return out
+}
+
+// incomplete returns how many model calls count as ones whose span lacks text, by the
+// reason, and "" for none.
+func (g *rig) incomplete() string {
+	out := ""
+	for i, reason := range catalog.AICaptureLossReasons() {
+		if n := g.node.Captures[i].Value(); n != 0 {
+			out += fmt.Sprintf("%s %d;", reason, n)
 		}
 	}
 	return out
@@ -823,7 +835,7 @@ func TestTextOfNativeAPIs(t *testing.T) {
 }
 
 // TestNoRoomForTheText: an answer whose text the budget has no room for goes to the client
-// all the same, and the span has no text, not even that of the prompt
+// all the same, and the span has no text, not even that of the prompt, which counts
 // (docs/architecture/10-observability.md "Content capture").
 func TestNoRoomForTheText(t *testing.T) {
 	for _, stream := range []bool{false, true} {
@@ -835,6 +847,79 @@ func TestNoRoomForTheText(t *testing.T) {
 			s := g.send(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), request{body: chat(fmt.Sprintf(`"stream":%v`, stream))})
 			if got := chatText(t, s.got.String()); s.status() != http.StatusOK || s.code() != "" || got != hello {
 				t.Errorf("answered %d %s with %q, want the answer", s.status(), s.code(), got)
+			}
+			if got := g.incomplete(); got != "buffer_budget 1;" {
+				t.Errorf("the calls whose span lacks text are %q", got)
+			}
+		})
+	}
+}
+
+// TestIncompleteText: a model call whose span lacks text counts once and at its end,
+// however many attempts it takes, for a text over the limit of an attribute or for a
+// budget that had no room. Each attempt asks for that memory anew
+// (docs/architecture/10-observability.md "Content capture").
+func TestIncompleteText(t *testing.T) {
+	const (
+		openai = v1alpha1.AIDialectOpenAI
+		// share is what captured text may take of the budget of a rig.
+		share = 4 << 20
+	)
+	long := strings.Repeat("All of it. ", 4<<10)
+	overloaded := mockai.Answer{Failure: mockai.Overloaded}
+	for _, tt := range []struct {
+		name string
+		// prompt is "Say hello." unless it says otherwise.
+		prompt string
+		stream bool
+		// answers are those of the first candidate and other those of the second one.
+		answers, other []mockai.Answer
+		// full are the attempts at whose begin the budget has no more room.
+		full []int
+		want string
+	}{
+		{name: "texts that fit"},
+		{name: "a long prompt", prompt: long, want: "size_limit 1;"},
+		{name: "a long answer", answers: []mockai.Answer{{Text: []string{long}}}, want: "size_limit 1;"},
+		{name: "a long stream", stream: true, answers: []mockai.Answer{{Text: []string{long[:len(long)/2], long[len(long)/2:]}}}, want: "size_limit 1;"},
+		{name: "a long prompt and a long answer", prompt: long, answers: []mockai.Answer{{Text: []string{long}}}, want: "size_limit 1;"},
+		{name: "a long prompt and a fallback", prompt: long, answers: []mockai.Answer{overloaded}, want: "size_limit 1;"},
+		{name: "a long prompt and no answer", prompt: long, answers: []mockai.Answer{overloaded}, other: []mockai.Answer{overloaded}, want: "size_limit 1;"},
+		{name: "a long prompt and a refusal that nobody makes good", prompt: long, answers: []mockai.Answer{declined()}, other: []mockai.Answer{overloaded}, want: "size_limit 1;"},
+		{name: "no room for either attempt", answers: []mockai.Answer{overloaded}, full: []int{1, 2}, want: "buffer_budget 1;"},
+		{name: "no room for the first attempt", answers: []mockai.Answer{overloaded}, full: []int{1}},
+		{name: "no room for the answer to the second attempt", answers: []mockai.Answer{overloaded}, full: []int{2}, want: "buffer_budget 1;"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := newRig(t)
+			g.provider("acme", openai)
+			g.provider("second", openai)
+			g.enqueue("acme", tt.answers...)
+			g.enqueue("second", tt.other...)
+			taken := int64(0)
+			take := func(full bool) {
+				g.budget.ReleaseCapture(taken, 0)
+				taken = 0
+				// The attempt before may hold a part of the share.
+				for n := int64(share); full && n > 0; n /= 2 {
+					if g.budget.ReserveCapture(n, 0) == nil {
+						taken += n
+					}
+				}
+			}
+			q := request{body: chat(fmt.Sprintf(`"stream":%v`, tt.stream)), hooks: &hooks{request: func(leg *filter.Leg) *filter.Response {
+				take(slices.Contains(tt.full, leg.Attempt))
+				return nil
+			}}}
+			if tt.prompt != "" {
+				q.body = strings.Replace(q.body, "Say hello.", tt.prompt, 1)
+			}
+			spec := v1alpha1.AIModelSpec{ContentPolicyFallback: ptr(true)}
+			g.textless = tt.want == "buffer_budget 1;"
+			s := g.send(g.route(setup{models: []*modelcall.Model{g.model("chat", spec, "acme", "second")}, spec: noRetry()}), q)
+			take(false)
+			if got := g.incomplete(); got != tt.want {
+				t.Errorf("answered %d, and the calls whose span lacks text are %q, want %q", s.status(), got, tt.want)
 			}
 		})
 	}

@@ -447,6 +447,7 @@ No signal holds prompts or completions by default. An `AIModel` with `captureCon
 - **Steps.** The answer of a `composition` step is recorded whole, whatever the `composition` makes of it.
 - **Size.** An attribute holds at most 32 KiB of JSON text (target). Of the messages, the newest is always there, and the older ones are left out oldest first, each as a whole. Where the newest one, the system prompt or an answer does not fit, all of its texts and values get the same length and only a longer one loses its end, so a long document leaves the question behind it whole, and a long reasoning the answer. Below 1 KiB for each (target) parts are left out: the oldest of a message, the last of a system prompt or an answer.
 - **Memory.** The copies are reserved from `limits.maxBufferedBytes` before they are made, until the span is exported or dropped, and so is an answer that is one document while it goes to the client. The captured text of a Node holds at most a sixteenth of that budget (target), so a collector that does not answer takes no buffers from requests. Where there is no room, the request goes on and its span holds no text.
+- **Incomplete text.** Each model call whose span lacks text for one of these two reasons counts once in `ruralz_ai_incomplete_captures_total`, as it ends: as `size_limit` when a part of the prompt or the answer did not fit in its attribute, and as `buffer_budget` when there was no room for the copies. What the other rules leave out does not count.
 - **Nothing to capture.** A Semantic Cache hit has no attempt, and an embeddings request, a cache embedding and a moderation call record no text.
 
 The telemetry backend then holds personal data that clients put into prompts, in whatever Region it runs, which `allowedRegions` does not cover. TB-12 requires TLS on the way there. `ruralz bundle audit` reports each such `AIModel` under `ai-content-capture`, and says whether the collector's connection uses TLS ([CLI and API surface](../reference/01-cli-and-api-surface.md#bundle-audit)).
@@ -493,6 +494,7 @@ The span `ruralz.filter.<name>` of an `ai.mcp` Policy in `onRequestBody` stands 
 | `ruralz_ai_semantic_cache_store_skipped_total` | Counter | stores | `route`, `reason` | error, truncated, blocked, size_limit, buffer_budget, cap, memory, queue_full; memory covers the memory and store-rate rules, and `RuralzAISemanticCacheMemory` tickets on it |
 | `ruralz_ai_guardrail_decisions_total` | Counter | decisions | `policy`, `phase`, `action` | block, redact, flag, skip |
 | `ruralz_ai_cache_markers_dropped_total` | Counter | markers | `aimodel`, `provider`, `model` | Prompt Cache markers lost |
+| `ruralz_ai_incomplete_captures_total` | Counter | captures | `reason` | Model calls whose span lacks text under [Content capture](#content-capture): size_limit, buffer_budget |
 | `ruralz_ai_mcp_messages_total` | Counter | messages | `policy`, `method`, `version` | `server/discover`, `initialize`, `ping`, `tools/list`, `tools/call`, `notifications/initialized`, `notifications/cancelled`, `_OTHER`; 2026-07-28, 2025-11-25, 2025-06-18, `_OTHER` |
 | `ruralz_ai_mcp_rpc_errors_total` | Counter | errors | `policy`, `error` | The code of the JSON-RPC error: -32700, -32600, -32601, -32602, -32020, -32022 |
 | `ruralz_ai_mcp_tool_duration_seconds` | Histogram, control | seconds | `policy`, `tool` | `mcp.server.operation.duration` of `tools/call` ([source](https://github.com/open-telemetry/semantic-conventions-genai/blob/v0.1.0/docs/gen-ai/mcp.md)) |
@@ -580,7 +582,7 @@ Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the He
 | SLO burn rates | Budget remaining and burn rate per SLO |
 | Plugins | Call latency and overhead, pool wait, instances, failures, memory, degraded reasons, guest events and log lines |
 | Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag, retired replicas; Git divergence, Revision builds, Enrollments, REST API, Control Streams, relay; conversion webhook, Planned (M3); revocation entries, revoked keys still served |
-| AI gateway | Tokens and Prompt Cache share, cost by `AIModel`, Route and Tier, attempts without a price; duration, time to first token and per output chunk; Provider Fallbacks, failures, fetched credentials, lost usage, estimate error; Token Budget, Semantic Cache and guardrail decisions, calls of Policies, degraded reasons; messages, JSON-RPC errors, tool calls, their duration and failures of MCP Servers |
+| AI gateway | Tokens and Prompt Cache share, cost by `AIModel`, Route and Tier, attempts without a price; duration, time to first token and per output chunk; Provider Fallbacks, failures, fetched credentials, lost usage, estimate error; Token Budget, Semantic Cache and guardrail decisions, calls of Policies, degraded reasons, incomplete captures; messages, JSON-RPC errors, tool calls, their duration and failures of MCP Servers |
 
 ### SLO definitions
 

@@ -26,6 +26,8 @@ import (
 //     Server record, with the IDs of the provider calls that the Policy makes.
 //   - Plan.AICredential(provider) is what the Node records about the token or
 //     the keyless credentials that it fetches for an AIProvider.
+//   - NodeMetrics.AICaptures is what every AIModel with captureContent records
+//     about the text on its spans.
 //
 // During a request, a streamed answer records the time to its first content
 // event and between the content events (AIModelCallMetrics), and a Provider
@@ -133,6 +135,14 @@ const (
 	AIGuardrailFlag
 	AIGuardrailSkip
 	NumAIGuardrailActions
+)
+
+// Reasons for a model call whose span lacks text that it should show, in
+// catalog.AICaptureLossReasons() order: size_limit, buffer_budget.
+const (
+	AICaptureSizeLimit = iota
+	AICaptureBufferBudget
+	NumAICaptureLossReasons
 )
 
 // Methods of a message to an MCP Server, in catalog.AIMCPMethods() order:

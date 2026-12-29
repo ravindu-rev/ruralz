@@ -40,6 +40,7 @@ func aiFamilySpecs() []family {
 		{AISemanticCacheStoreSkippedTotal, Counter, BoundsNone, "{stores}", labels("route", "reason=error|truncated|blocked|size_limit|buffer_budget|cap|memory|queue_full"), R, false},
 		{AIGuardrailDecisionsTotal, Counter, BoundsNone, "{decisions}", labels("policy", ph, "action=block|redact|flag|skip"), P, false},
 		{AICacheMarkersDroppedTotal, Counter, BoundsNone, "{markers}", labels(aiModelLabels), M, false},
+		{AIIncompleteCapturesTotal, Counter, BoundsNone, "{captures}", []string{"reason=size_limit|buffer_budget"}, ClassListener, false},
 		{
 			AIMCPMessagesTotal, Counter, BoundsNone, "{messages}",
 			labels("policy", "method=server/discover|initialize|ping|tools/list|tools/call|notifications/initialized|notifications/cancelled|_OTHER", "version=2026-07-28|2025-11-25|2025-06-18|_OTHER"), //nolint:misspell // the name in MCP.

@@ -139,7 +139,7 @@ func newModelNode(t *testing.T, region string, edit ...func(*compile.Deps)) *mod
 		Pipeline: tools.pipe, CEL: tools.cel, Filters: filter.NewRegistry(factories), Secrets: res, LookupEnv: lookup, StateStores: stores,
 		Upstreams:   upstream.NewManager(upstream.Options{Clock: k.clk, Resolver: discoverytest.NoNames{}, Rand: lowDraws{}, Dial: d.DialContext, Tracer: k.tracer}),
 		Composition: composition.New(composition.Deps{Clock: k.clk, Budget: k.budget, Units: k.units, Decoder: tools.cel}),
-		Meter:       planMeter{plan: k.plan}, Clock: k.clk, Region: region,
+		Meter:       planMeter{plan: k.plan, node: k.node.M}, Clock: k.clk, Region: region,
 		Models: compile.ModelDeps{
 			Credentials: credential.Factory{
 				Registry: upstreamcred.NewRegistry(upstreamcred.Options{Clock: k.clk}), Clock: k.clk, Guard: guard, TLS: tlsconf.Client(roots),
@@ -185,10 +185,14 @@ func (s scripted) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter
 type planMeter struct {
 	emit.Meter
 	plan emit.Plan
+	node *emit.NodeMetrics
 }
 
 // Admit implements emit.Meter.
 func (m planMeter) Admit(emit.Shape) (emit.Plan, error) { return m.plan, nil }
+
+// Node implements emit.Meter.
+func (m planMeter) Node() *emit.NodeMetrics { return m.node }
 
 // provider starts the mock of an account of dialect d, the AIProvider name with the
 // further fields spec.
