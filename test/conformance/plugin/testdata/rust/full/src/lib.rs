@@ -148,6 +148,13 @@ pub extern "C" fn rz_on_request_headers() -> i32 {
                 "set",
                 &unit(ruralz_pdk::set_request_header("x-set", b"yes")),
             );
+            report(
+                "longvalue",
+                &unit(ruralz_pdk::set_request_header(
+                    "x-set",
+                    &[b'v'; (8 << 10) + 1],
+                )),
+            );
             report("remove", &unit(ruralz_pdk::remove_request_header("x-gone")));
             report(
                 "badname",

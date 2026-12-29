@@ -122,6 +122,7 @@ export function onRequestHeaders(): PhaseResult {
           .join(),
       );
       attempt("set", () => setRequestHeader("x-set", "yes"));
+      attempt("longvalue", () => setRequestHeader("x-set", "v".repeat(8 * 1024 + 1)));
       attempt("remove", () => removeRequestHeader("x-gone"));
       attempt("badname", () => setRequestHeader("bad name", "v"));
       break;

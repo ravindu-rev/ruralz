@@ -23,12 +23,12 @@
 // limits.maxBufferedBytes before it is copied, at the size that the copy takes
 // (docs/architecture/02-configuration-model.md "Body buffering and limits"): a body
 // that request_body_replace or response_body_replace writes, whose reservation
-// passes to the message; the body of a response_send, which stays reserved until
-// the request ends when the Phase returns RESPOND, and goes back at once otherwise;
-// and a header value longer than httpfield.MaxValueBytes, until the request ends.
-// Where the budget has no room the guest gets ERR_LIMIT. Everything else that is
-// kept has a limit of its own, which is checked before the copy: a header name, a
-// State Store key, an event name, the request context of a Policy and a log line.
+// passes to the message; and the body of a response_send, which stays reserved
+// until the request ends when the Phase returns RESPOND, and goes back at once
+// otherwise. Where the budget has no room the guest gets ERR_LIMIT. Everything else
+// that is kept has a limit of its own, which is checked before the copy: the name
+// and the value of a header, a State Store key, an event name, the request context
+// of a Policy and a log line.
 // What a guest reads of a body goes into its linear memory, which
 // limits.maxPluginMemoryBytes bounds.
 package pluginhost
