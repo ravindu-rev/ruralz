@@ -505,7 +505,9 @@ func (t *term) redeemOnce(ctx context.Context, req enrollRequest, pub *ecdsa.Pub
 			refused = err
 			return
 		case !ok:
-			refused = errcode.Errorf(controlstream.CodeToken, "Cluster %s is not defined", ad.cluster)
+			// The token is good, and the Nodes of a Helm release start before
+			// the operator defines their Cluster: they ask again.
+			refused = errcode.Errorf(controlstream.CodeNoLeader, "Cluster %s is not defined", ad.cluster)
 			return
 		}
 		env = c.Spec.Environment

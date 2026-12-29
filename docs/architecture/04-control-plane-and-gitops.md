@@ -716,7 +716,7 @@ Any replica takes an `Enroll`, and the leader decides it. The leader consumes an
 | An enrolled `node.id`, a revoked one included | `RZ-CP-002`; the token stays usable |
 | More than 20 requests a second after a burst of 100 (target) from one source address for one Cluster, or during the lockout | `RZ-CP-010`; the leader keeps the lockout for Enrollment tokens, and each replica one for the tokens it refuses itself, those of a wrong form and those of service accounts |
 | A service account token while the replica verifies 64 others (target), or while the issuer's keys cannot be read | `RZ-CP-010`, outside the lockout |
-| No leader, no accepted anchor set, or a retired deployment | `RZ-CP-004` |
+| No leader, no accepted anchor set, a Cluster that is not defined, or a retired deployment | `RZ-CP-004`, outside the lockout; the token stays usable. The Node asks again by the redial backoff, so one that starts before its Cluster is defined, as the Nodes of a Helm release do, enrolls within a minute of it |
 
 A Node counts toward `enrollment.nodeCap` while [admission](#admission-on-8091) would still take its newest certificate: one that is gone leaves the count when that expires, and one that has to enroll again under a new `node.id`, as after a restore, at once. The leader deletes the record 30 days (target) after the certificate expired, and tokens once they expired. `ruralz_control_enrollments_total` counts the Nodes it enrolled as `issued`, the `Enroll` requests refused anywhere as `rejected`, and those `ruralz node revoke` ended as `revoked`.
 
