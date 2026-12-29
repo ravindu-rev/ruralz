@@ -24,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
@@ -302,6 +303,8 @@ type node struct {
 	hooks   *hooks
 	logs    *logs
 	ca      *pki.CA
+	// said is what the validation of the bundle that the Node serves reports.
+	said diag.List
 	// ports are those of the listeners plain and secure.
 	ports [2]int
 }
@@ -528,6 +531,7 @@ func (n *node) tryLoad(b bundle) error {
 		return err
 	}
 	c.Activate()
+	n.said = pr.Diagnostics
 	return plan.Commit()
 }
 

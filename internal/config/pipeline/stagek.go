@@ -14,22 +14,30 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/config/validate"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// CodeUnreadStream is RZ-CFG-065, the warning about a moderation detector of
-// an ai.guardrail Policy that reads no streamed answer.
-const CodeUnreadStream = "RZ-CFG-065"
+// Codes of the warnings that stage K adds.
+const (
+	// CodeUnreadStream is RZ-CFG-065: a moderation detector of an
+	// ai.guardrail Policy reads no streamed answer.
+	CodeUnreadStream = "RZ-CFG-065"
+	// CodeMissedCalls is RZ-CFG-066: the mirrors of a Route miss unary calls,
+	// since the Node cannot tell that these are unary.
+	CodeMissedCalls = "RZ-CFG-066"
+)
 
 // chainRules is stage K: the effective-chain rules of b, whose effective
 // Filter Chains are chains (docs/architecture/02-configuration-model.md,
 // Figure 3). Two are about the AIModels that a Route whose chain holds an
 // ai.token-budget Policy reaches: the output cap a Token Budget reserves
 // (outputCaps) and the price it charges (budgetPrices). The third is about the
-// streamed answers that a moderation detector does not read (unreadStreams).
+// streamed answers that a moderation detector does not read (unreadStreams), and
+// the last about the calls that the mirrors of a Route do not get (missedCalls).
 func (p *Pipeline) chainRules(b *hub.Bundle, chains map[string]*hub.Chain, files *tree.FileTable) diag.List {
-	return slices.Concat(outputCaps(b, chains, files), budgetPrices(b, chains, files), p.unreadStreams(b, chains, files))
+	return slices.Concat(outputCaps(b, chains, files), budgetPrices(b, chains, files), p.unreadStreams(b, chains, files), missedCalls(b, nil, files))
 }
 
 // outputCaps returns the RZ-CFG-034 findings, from the configuration
@@ -366,6 +374,98 @@ func (s *sites) holdsStreams(b *hub.Bundle, e hub.Entry) bool {
 	p, _ := hub.Object[v1alpha1.Policy](r)
 	gates, err := s.reg.GatesResponse(registry.Attachment{Policy: p, Config: r.Config, Scope: e.Scope}, e.Phases, s)
 	return err == nil && gates
+}
+
+// missedCalls returns the RZ-CFG-066 warnings, one for each Route whose mirrors get
+// only the calls in Connect's unary form. Any other call is unary to a Node when the
+// descriptors of every Upstream in upstreams say so, and a mirror gets no other calls
+// (docs/architecture/09-traffic-management-and-resilience.md "Mirroring"). The warning is
+// at the mirrors, and names the Upstreams without descriptors of what match.grpc names.
+//
+// Descriptors that are not at hand say nothing, as those of an image offline. The online
+// stage asks again once they are, with the Bundle of the first run as before, and is told
+// of the Upstreams alone that before did not give away. A Route with an Upstream that is
+// missing, or that takes no gRPC calls, has a finding of its own.
+func missedCalls(b, before *hub.Bundle, files *tree.FileTable) diag.List {
+	var ds diag.List
+	path := diag.Path{diag.Field("spec"), diag.Field("mirrors")}
+	for _, r := range b.Resources() {
+		rt, ok := hub.Object[v1alpha1.Route](r)
+		if !ok || rt == nil || rt.Spec.Match.GRPC == nil || !copies(rt) {
+			continue
+		}
+		calls := rt.Spec.Match.GRPC
+		var (
+			names   []string
+			related []diag.Related
+		)
+		for _, e := range rt.Spec.Upstreams {
+			up, ok := b.Upstream(e.Name)
+			if !ok || up == nil || up.Spec.Protocol != v1alpha1.UpstreamProtocolGRPC {
+				names = nil
+				break
+			}
+			if !lacksCalls(b, up, calls) || before != nil && lacksCalls(before, up, calls) {
+				continue
+			}
+			names = append(names, e.Name)
+			if len(related) < maxListed {
+				related = append(related, descriptorsOf(b, files, up))
+			}
+		}
+		if len(names) == 0 {
+			continue
+		}
+		what, has := "service "+quoted(calls.Service), "Upstream "+listed(names)+" has"
+		if calls.Method != "" {
+			what = "method " + quoted(calls.Method) + " of " + what
+		}
+		if len(names) > 1 {
+			has = "Upstreams " + listed(names) + " have"
+		}
+		ds = append(ds, diag.Diagnostic{
+			Code: CodeMissedCalls, Severity: diag.SeverityWarning, Location: authoredAt(files, r, path), Resource: r.ResourceID(), Path: path,
+			Message: "mirrors get only the calls in Connect's unary form, since the Node cannot tell which others are unary: " + has + " no grpc.descriptors of " + what,
+			Hint:    "pin a FileDescriptorSet that declares it as spec.grpc.descriptors of each Upstream in upstreams",
+			Related: related,
+		})
+	}
+	return ds
+}
+
+// copies reports whether a mirror of rt gets a share of its requests.
+func copies(rt *v1alpha1.Route) bool {
+	return slices.ContainsFunc(rt.Spec.Mirrors, func(m v1alpha1.RouteMirror) bool { return m.Percent == nil || *m.Percent > 0 })
+}
+
+// lacksCalls reports whether the grpc Upstream up of b is known to have no descriptors
+// of the methods that calls matches.
+func lacksCalls(b *hub.Bundle, up *v1alpha1.Upstream, calls *v1alpha1.GRPCMatch) bool {
+	if up.Spec.GRPC == nil || up.Spec.GRPC.Descriptors == nil {
+		return true
+	}
+	shared := validate.Descriptors(b, up)
+	return shared != nil && !declares(shared.Set(), calls)
+}
+
+// declares reports whether set has a method that calls matches.
+func declares(set *descriptor.Set, calls *v1alpha1.GRPCMatch) bool {
+	if calls.Method != "" {
+		return set.Method(calls.Service, calls.Method) != nil
+	}
+	s := set.Service(calls.Service)
+	return s != nil && s.Len() > 0
+}
+
+// descriptorsOf is the related location of the Upstream up of b: the pin of its
+// descriptors, or the resource without one.
+func descriptorsOf(b *hub.Bundle, files *tree.FileTable, up *v1alpha1.Upstream) diag.Related {
+	r, _ := b.Get(hub.ID{Kind: v1alpha1.KindUpstream, Name: up.Metadata.Name})
+	if up.Spec.GRPC == nil || up.Spec.GRPC.Descriptors == nil {
+		return diag.Related{Location: r.Source.Start, Message: "declared in"}
+	}
+	pin := diag.Path{diag.Field("spec"), diag.Field("grpc"), diag.Field("descriptors")}
+	return diag.Related{Location: authoredAt(files, r, pin), Message: "descriptors pinned in"}
 }
 
 // hasPolicies reports whether b has every Policy that refs name.

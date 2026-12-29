@@ -157,6 +157,12 @@
 // buffer does and any other that reads the body of the response whole
 // (registry.Registry.GatesResponse).
 //
+// RZ-CFG-066 warns at the mirrors of a match.grpc Route to grpc Upstreams that get
+// only the calls in Connect's unary form: an Upstream in upstreams pins no
+// descriptors, or a set at hand without the service or the method that match.grpc
+// names, so the Node cannot tell which other calls are unary. These Upstreams are
+// the related locations.
+//
 // RZ-CFG-005: the GraphQL documents that a Bundle holds or pins, each of
 // which has to run (docs/architecture/07-multi-protocol.md "Fixed
 // operations" and "Depth, complexity and persisted queries"). A document
@@ -182,7 +188,8 @@
 // # Online stage
 //
 // Online follows the digest and never changes it. It fetches every pinned
-// image through Options.PinnedImages (FetchPinned), and every Plugin
+// image through Options.PinnedImages (FetchPinned) and runs the checks of a
+// pinned file on it, the warning RZ-CFG-066 included. It fetches every Plugin
 // artifact through Options.PluginArtifacts, and checks it with
 // Options.Plugins as a Node activates it, rz_configure included, and
 // fetches and compiles the policy artifacts of authz.opa and authz.cedar

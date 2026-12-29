@@ -18,6 +18,18 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
+// Descriptors returns the descriptor set that the Upstream up of b pins, the value that
+// the hook of hub.PinnedDescriptors gave, or nil for an Upstream without one and while its
+// content is not at hand (hub.Bundle.PinnedValue).
+func Descriptors(b *hub.Bundle, up *v1alpha1.Upstream) *transcode.Shared {
+	if up.Spec.GRPC == nil {
+		return nil
+	}
+	v, _ := b.PinnedValue(hub.PinnedDescriptors, up.Spec.GRPC.Descriptors)
+	shared, _ := v.(*transcode.Shared)
+	return shared
+}
+
 // Reach returns what the criteria of the Route rt, in the Bundle b with the Gateway
 // gw, say about the requests that the google.api.http rules of its Upstreams read
 // (docs/architecture/07-multi-protocol.md "What a Route reaches"). A path or grpc

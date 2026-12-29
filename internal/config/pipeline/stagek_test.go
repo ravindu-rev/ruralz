@@ -4,9 +4,16 @@
 package pipeline
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
+	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 )
 
 // TestStageKOutputCap covers RZ-CFG-034: an AIModel without
@@ -346,6 +353,198 @@ func TestStageKUnreadStreamsOfRefusedRoutes(t *testing.T) {
 			}), Request{})
 			if got := codes(res.Diagnostics); !slices.Equal(got, tc.want) {
 				t.Errorf("the run reports\n%s\nwant %q alone", strings.Join(texts(res.Diagnostics), "\n"), tc.want)
+			}
+		})
+	}
+}
+
+// callDescriptors is the hook of a binary for the descriptors that an Upstream pins.
+func callDescriptors(ctx context.Context, data []byte) (any, []hub.PinnedFinding, error) {
+	set, err := descriptor.Parse(ctx, data, descriptor.DefaultLimits())
+	if err != nil {
+		return nil, []hub.PinnedFinding{{Code: descriptor.CodeUnusable, Message: "no descriptors"}}, nil //nolint:nilerr // the finding stands for the error.
+	}
+	return transcode.Share(set), nil, nil
+}
+
+// TestStageKMissedCalls covers RZ-CFG-066: a warning at the mirrors of a Route that get
+// only the calls in Connect's unary form, since the descriptors of an Upstream are
+// missing or do not have what match.grpc names. It names each such Upstream, and the
+// Bundle is valid all the same. A Route whose methods the Node knows has none, whatever
+// their type, and neither has one without a mirror that gets calls.
+func TestStageKMissedCalls(t *testing.T) {
+	set := func(name, services string) string {
+		return string(descriptortest.Compile(t, descriptortest.Source{Name: name + ".proto", Text: `syntax = "proto3"; package shop; message M {} ` + services}))
+	}
+	cart := set("cart", `service Cart { rpc Get(M) returns (M); rpc Watch(M) returns (stream M); } service Empty {}`)
+	feed := set("feed", `service Feed { rpc Watch(M) returns (stream M); }`)
+	const mirrors = "  mirrors: [{upstream: shadow}]\n"
+	plain := func(name string) string {
+		return "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"" + name + ".internal:9090\"}]\n"
+	}
+	pinned := func(name, file, content string) string { return grpcUpstream(name, filePin(file, content)) }
+	route := func(match, more string, ups ...string) string {
+		return "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {" + match + "}\n  upstreams: [{name: " + strings.Join(ups, "}, {name: ") + "}]\n" + more
+	}
+	// The mirrors of the Route are on line 7 of r.yaml, and an Upstream pins on line 7
+	// of its document.
+	warning := func(has, what, related string) string {
+		return "r.yaml:7:12 warning RZ-CFG-066 Route/cart spec.mirrors: mirrors get only the calls in Connect's unary form, since the Node cannot tell which others are unary: " +
+			has + " no grpc.descriptors of " + what + " (pin a FileDescriptorSet that declares it as spec.grpc.descriptors of each Upstream in upstreams) " + related
+	}
+	const (
+		service = `service "shop.Cart"`
+		calls   = "grpc: {service: shop.Cart}"
+	)
+	var many, manyNames, manyRelated []string
+	for i := range 12 {
+		name := fmt.Sprintf("u%02d", i)
+		many, manyNames = append(many, plain(name)), append(manyNames, name)
+		if i < 10 {
+			manyRelated = append(manyRelated, fmt.Sprintf("(declared in u.yaml:%d:1)", max(7*i, 1)))
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		upstreams []string
+		route     string
+		want      []string
+	}{
+		{
+			name: "without descriptors", upstreams: []string{plain("cart")}, route: route(calls, mirrors, "cart"),
+			want: []string{warning(`Upstream "cart" has`, service, "(declared in u.yaml:1:1)")},
+		},
+		{
+			name: "a method without descriptors", upstreams: []string{plain("cart")}, route: route("grpc: {service: shop.Cart, method: Get}", mirrors, "cart"),
+			want: []string{warning(`Upstream "cart" has`, `method "Get" of `+service, "(declared in u.yaml:1:1)")},
+		},
+		{name: "descriptors of the service", upstreams: []string{pinned("cart", "cart.pb", cart)}, route: route(calls, mirrors, "cart")},
+		{name: "descriptors of the method", upstreams: []string{pinned("cart", "cart.pb", cart)}, route: route("grpc: {service: shop.Cart, method: Get}", mirrors, "cart")},
+		{name: "descriptors that make every call a stream", upstreams: []string{pinned("cart", "feed.pb", feed)}, route: route("grpc: {service: shop.Feed}", mirrors, "cart")},
+		{
+			name: "descriptors of another service", upstreams: []string{pinned("cart", "feed.pb", feed)}, route: route(calls, mirrors, "cart"),
+			want: []string{warning(`Upstream "cart" has`, service, "(descriptors pinned in u.yaml:7:23)")},
+		},
+		{
+			name: "descriptors without the method", upstreams: []string{pinned("cart", "cart.pb", cart)}, route: route("grpc: {service: shop.Cart, method: Put}", mirrors, "cart"),
+			want: []string{warning(`Upstream "cart" has`, `method "Put" of `+service, "(descriptors pinned in u.yaml:7:23)")},
+		},
+		{
+			name: "a service without methods", upstreams: []string{pinned("cart", "cart.pb", cart)}, route: route("grpc: {service: shop.Empty}", mirrors, "cart"),
+			want: []string{warning(`Upstream "cart" has`, `service "shop.Empty"`, "(descriptors pinned in u.yaml:7:23)")},
+		},
+		{
+			name: "one Upstream of two", upstreams: []string{pinned("cart", "cart.pb", cart), plain("next")}, route: route(calls, mirrors, "cart", "next"),
+			want: []string{warning(`Upstream "next" has`, service, "(declared in u.yaml:8:1)")},
+		},
+		{
+			name: "both Upstreams of two", upstreams: []string{pinned("cart", "feed.pb", feed), plain("next")}, route: route(calls, mirrors, "next", "cart"),
+			want: []string{warning(`Upstreams "cart", "next" have`, service, "(descriptors pinned in u.yaml:7:23) (declared in u.yaml:8:1)")},
+		},
+		{
+			name: "many Upstreams", upstreams: many, route: route(calls, mirrors, manyNames...),
+			want: []string{warning(`Upstreams "u00", "u01", "u02", "u03", "u04", "u05", "u06", "u07", "u08", "u09" and 2 more have`, service, strings.Join(manyRelated, " "))},
+		},
+		{name: "without mirrors", upstreams: []string{plain("cart")}, route: route(calls, "", "cart")},
+		{name: "a mirror that gets no request", upstreams: []string{plain("cart")}, route: route(calls, "  mirrors: [{upstream: shadow, percent: 0}]\n", "cart")},
+		{
+			name: "one mirror of two that gets requests", upstreams: []string{plain("cart")},
+			route: route(calls, "  mirrors: [{upstream: shadow, percent: 0}, {upstream: shadow-b, percent: 1}]\n", "cart"),
+			want:  []string{warning(`Upstream "cart" has`, service, "(declared in u.yaml:1:1)")},
+		},
+		{name: "requests without calls", upstreams: []string{upstreamDoc("web"), upstreamDoc("copy")}, route: route("path: {prefix: /}", "  mirrors: [{upstream: copy}]\n", "web")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := run(t, newPipeline(t, Options{Pinned: hub.PinnedHooks{hub.PinnedDescriptors: callDescriptors}}), bundle(map[string]string{
+				"ruralz.yaml": gatewayDoc, "u.yaml": docs(tc.upstreams...), "s.yaml": docs(plain("shadow"), plain("shadow-b")), "r.yaml": tc.route,
+				"cart.pb": cart, "feed.pb": feed,
+			}), Request{})
+			wantTexts(t, "run", res.Diagnostics, tc.want...)
+			if res.HasErrors() || res.Validated == nil {
+				t.Errorf("the Bundle has no Revision, want a warning alone")
+			}
+		})
+	}
+}
+
+// TestStageKMissedCallsOfRefusedRoutes: where a finding says already what is wrong with
+// the Upstreams of a Route, there is no RZ-CFG-066 beside it: one is missing, speaks
+// another protocol, makes requests of the calls or pins descriptors that nobody can read.
+func TestStageKMissedCallsOfRefusedRoutes(t *testing.T) {
+	const upstream = "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: %s}\nspec:\n  protocol: %s\n  endpoints: [{address: \"a.internal:9090\"}]\n"
+	for _, tc := range []struct {
+		name, upstreams, entries, mirror string
+		want                             []string
+	}{
+		{"an Upstream that is missing", fmt.Sprintf(upstream, "cart", "grpc"), "[{name: cart}, {name: none}]", "grpc", []string{"RZ-CFG-009"}},
+		{"an Upstream of another protocol", docs(fmt.Sprintf(upstream, "cart", "grpc"), fmt.Sprintf(upstream, "web", "http")), "[{name: cart}, {name: web}]", "grpc", []string{"RZ-CFG-005"}},
+		{"calls that become requests", fmt.Sprintf(upstream, "cart", "http"), "[{name: cart}]", "http", []string{"RZ-CFG-061"}},
+		{"descriptors that nobody can read", grpcUpstream("cart", filePin("cart.pb", "none")), "[{name: cart}]", "grpc", []string{"RZ-CFG-061"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := run(t, newPipeline(t, Options{Pinned: hub.PinnedHooks{hub.PinnedDescriptors: callDescriptors}}), bundle(map[string]string{
+				"ruralz.yaml": gatewayDoc, "u.yaml": docs(tc.upstreams, fmt.Sprintf(upstream, "shadow", tc.mirror)), "cart.pb": "none",
+				"r.yaml": "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {grpc: {service: shop.Cart}}\n  upstreams: " + tc.entries + "\n  mirrors: [{upstream: shadow}]\n",
+			}), Request{})
+			if got := codes(res.Diagnostics); !slices.Equal(got, tc.want) {
+				t.Errorf("the run reports\n%s\nwant %q alone", strings.Join(texts(res.Diagnostics), "\n"), tc.want)
+			}
+		})
+	}
+}
+
+// TestOnlineMissedCalls: descriptors in an image say nothing offline. Once the online
+// stage has them it warns with RZ-CFG-066 of an Upstream whose image lacks the service of
+// the Route, and does not repeat what the first run said of another Upstream.
+func TestOnlineMissedCalls(t *testing.T) {
+	compiled := func(service string) string {
+		return string(descriptortest.Compile(t, descriptortest.Source{Name: "a.proto", Text: `syntax = "proto3"; package shop; message M {} service ` + service + ` { rpc Get(M) returns (M); }`}))
+	}
+	images := map[string]string{imageOf("cart"): compiled("Cart"), imageOf("feed"): compiled("Feed")}
+	const plain = "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: %s}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"a.internal:9090\"}]\n"
+	for _, tc := range []struct {
+		name, first, second string
+		// offline and online are the Upstreams that each run is told of.
+		offline, online []string
+	}{
+		{name: "images with the service", first: "cart", second: "cart"},
+		{name: "an image without the service", first: "cart", second: "feed", online: []string{"b"}},
+		{name: "two images without the service", first: "feed", second: "feed", online: []string{"a", "b"}},
+		{name: "beside an Upstream without descriptors", second: "feed", offline: []string{"a"}, online: []string{"b"}},
+		{name: "beside an image with the service", first: "cart", offline: []string{"b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := func(name, image string) string {
+				if image == "" {
+					return fmt.Sprintf(plain, name)
+				}
+				return grpcUpstream(name, imagePin(imageOf(image)))
+			}
+			files := bundle(map[string]string{
+				"ruralz.yaml": gatewayDoc, "u.yaml": docs(upstream("a", tc.first), upstream("b", tc.second), fmt.Sprintf(plain, "shadow")),
+				"r.yaml": "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {grpc: {service: shop.Cart}}\n  upstreams: [{name: a}, {name: b}]\n  mirrors: [{upstream: shadow}]\n",
+			})
+			p := newPipeline(t, Options{Pinned: hub.PinnedHooks{hub.PinnedDescriptors: callDescriptors}, PinnedImages: &fakeImages{data: images}})
+			for _, r := range []struct {
+				online bool
+				want   [][]string
+			}{{false, [][]string{tc.offline}}, {true, [][]string{tc.offline, tc.online}}} {
+				res := run(t, p, files, Request{Online: r.online})
+				var want []string
+				for _, names := range r.want {
+					if len(names) > 0 {
+						want = append(want, `"`+strings.Join(names, `", "`)+`" ha`)
+					}
+				}
+				slices.Sort(want)
+				got := texts(res.Diagnostics)
+				ok := len(got) == len(want) && !res.HasErrors() && !res.Unanswered && res.Validated != nil
+				for i := range min(len(got), len(want)) {
+					ok = ok && strings.Contains(got[i], " warning RZ-CFG-066 Route/cart spec.mirrors: ") && strings.Contains(got[i], want[i])
+				}
+				if !ok {
+					t.Errorf("online %v: the run reports\n%s\nwant a warning of each of %q", r.online, strings.Join(got, "\n"), want)
+				}
 			}
 		})
 	}

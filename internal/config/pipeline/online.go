@@ -23,7 +23,8 @@ const CodeArtifact = "RZ-CFG-028"
 // it (docs/architecture/02-configuration-model.md "Validation and diff
 // semantics"). It fetches every image that the Bundle pins, verified under
 // the Plugin trust policy, and runs on its content the checks stages H, I and
-// K run on a pinned file (FetchPinned). It fetches the artifact of every
+// K run on a pinned file (FetchPinned), the warnings about the calls that a
+// mirror misses included (missedCalls). It fetches the artifact of every
 // Plugin by the digest of its image, verified under the Plugin trust policy,
 // and checks it as a Node activates it (onlinePlugins); and it fetches the
 // policy artifact of each authz.opa and authz.cedar Policy some effective
@@ -49,6 +50,7 @@ func (p *Pipeline) online(ctx context.Context, v *hub.Validated, files *tree.Fil
 	if v == nil || v.Bundle == nil {
 		return nil, 0, nil
 	}
+	offline := v.Bundle
 	ids, passing, err := p.fetchPinned(ctx, v, p.pinnedImages, files, text)
 	if err != nil {
 		return nil, 0, err
@@ -56,6 +58,7 @@ func (p *Pipeline) online(ctx context.Context, v *hub.Validated, files *tree.Fil
 	if passing {
 		unanswered = len(ids)
 	}
+	mds := missedCalls(v.Bundle, offline, files)
 	pds, err := p.onlinePlugins(ctx, v)
 	if err != nil {
 		return nil, 0, err
@@ -64,7 +67,7 @@ func (p *Pipeline) online(ctx context.Context, v *hub.Validated, files *tree.Fil
 	if err != nil {
 		return nil, 0, err
 	}
-	return slices.Concat(ids, pds, eds), unanswered, nil
+	return slices.Concat(ids, mds, pds, eds), unanswered, nil
 }
 
 // onlinePlugins is the online stage's Plugin half. Every Plugin of v, in

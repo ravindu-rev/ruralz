@@ -458,7 +458,8 @@ func (p *Pipeline) fetchImages(ctx context.Context, images hub.PinnedImages, fs 
 // recheck runs stages H and I and, for the GraphQL documents, K on b, which
 // passed them without the content that is at hand now, and returns the errors
 // they find with it. The warnings are those of the first run, which reported
-// them.
+// them; the one kind that the content of an image can add, about the calls that a
+// mirror misses, is that of the online stage (missedCalls).
 func (p *Pipeline) recheck(ctx context.Context, b *hub.Bundle, files *tree.FileTable, text func(tree.FileID) ([]byte, bool)) (diag.List, error) {
 	_, hds, err := p.validator.Run(ctx, b, files, p.workers)
 	if err != nil {

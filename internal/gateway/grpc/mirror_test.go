@@ -12,6 +12,9 @@ import (
 
 	"connectrpc.com/connect"
 
+	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockgrpc"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
@@ -59,12 +62,15 @@ func (n *node) wantCopies(sent int) {
 // TestMirroredCalls: a unary call goes to the mirror of its Route, too, in every client
 // protocol over every version of HTTP, and a call that streams in either direction never
 // does. Without descriptors only the unary calls of Connect say that they are unary, so
-// the others count as streams
+// the others count as streams, and validation warns of exactly the bundles that miss them
 // (docs/architecture/09-traffic-management-and-resilience.md "Mirroring").
 func TestMirroredCalls(t *testing.T) {
 	var got notes
 	s, shadow := serve(t, mockgrpc.Echo), serve(t, echoes(&got))
 	pen, ink := item("pen", 2), item("ink", 1)
+	desk := descriptortest.Compile(t, descriptortest.Source{Name: "desk.proto", Text: deskProto})
+	half := cart(t, mirrored, s.Addr()).with(upstreamDoc("mart", "", s.Addr()))
+	half.docs[1] = doc("Route", "cart", "  match: {grpc: {service: shop.v1.Cart}}\n  upstreams: [{name: shop, weight: 1}, {name: mart, weight: 1}]\n"+mirrored)
 	for _, b := range []struct {
 		name   string
 		bundle bundle
@@ -73,9 +79,19 @@ func TestMirroredCalls(t *testing.T) {
 	}{
 		{"with descriptors", cart(t, mirrored, s.Addr()), true},
 		{"without descriptors", opaque(mirrored, s.Addr()), false},
+		{"with descriptors of another service", bundle{
+			docs:  []string{upstreamDoc("shop", described(desk), s.Addr()), routeDoc("cart", "", "shop", mirrored)},
+			files: map[string][]byte{shopFile: desk},
+		}, false},
+		{"with descriptors of one of two Upstreams", half, false},
 	} {
 		t.Run(b.name, func(t *testing.T) {
 			n, copies := newNode(t, b.bundle.with(upstreamDoc("shadow", "", shadow.Addr()))), 0
+			if warned := slices.ContainsFunc(n.said, func(d diag.Diagnostic) bool {
+				return d.Code == pipeline.CodeMissedCalls && d.Resource.Name == "cart"
+			}); warned == b.known {
+				t.Errorf("validation warns of the mirrors that miss calls: %t, want %t; it says %v", warned, !b.known, n.said)
+			}
 			for _, p := range n.pairs() {
 				for _, m := range []struct {
 					name, path string

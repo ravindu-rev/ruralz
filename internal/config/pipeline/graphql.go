@@ -31,6 +31,9 @@ const relatedLimit = "limit set in"
 // (docs/architecture/02-configuration-model.md "Diagnostics and source map").
 const maxQuoted = 64
 
+// maxListed is how many names a message lists.
+const maxListed = 10
+
 // graphQLStage is stage K for the GraphQL documents of one run. It is
 // immutable once built.
 type graphQLStage struct {
@@ -401,14 +404,13 @@ func declared(o *graphql.Operation) string {
 
 // listed returns names in quotes, the first few of many.
 func listed(names []string) string {
-	const most = 10
-	quotes := make([]string, 0, most)
-	for _, name := range names[:min(len(names), most)] {
+	quotes := make([]string, 0, maxListed)
+	for _, name := range names[:min(len(names), maxListed)] {
 		quotes = append(quotes, quoted(name))
 	}
 	list := strings.Join(quotes, ", ")
-	if len(names) > most {
-		list += " and " + strconv.Itoa(len(names)-most) + " more"
+	if len(names) > maxListed {
+		list += " and " + strconv.Itoa(len(names)-maxListed) + " more"
 	}
 	return list
 }

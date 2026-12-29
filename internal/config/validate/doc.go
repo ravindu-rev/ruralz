@@ -149,9 +149,9 @@
 // fields of an ai Upstream's Policies that read a credential header
 // (RZ-CFG-057); RZ-CFG-034 for an AIModel that a Token Budget reaches,
 // RZ-CFG-056 for a candidate without a price in the currency of such a budget,
-// RZ-CFG-065 for a moderation detector that reads no streamed answer, and the
-// GraphQL documents of a Bundle belong to stage K, and RZ-CFG-040 to the serve
-// check (pipeline.Pipeline.Unserved).
+// RZ-CFG-065 for a moderation detector that reads no streamed answer, RZ-CFG-066
+// for mirrors that miss calls, and the GraphQL documents of a Bundle belong to
+// stage K, and RZ-CFG-040 to the serve check (pipeline.Pipeline.Unserved).
 //
 // # Secrets
 //

@@ -111,7 +111,7 @@ type UpstreamSpec struct {
 // UpstreamGRPC configures a grpc Upstream, or an http one that gRPC clients
 // call. Planned (M3: gRPC and GraphQL).
 type UpstreamGRPC struct {
-	// Descriptors is a binary protobuf FileDescriptorSet, pinned by digest: it tells the Node which methods are unary and carries the google.api.http annotations of transcoding. A Route that transcodes to an Upstream without usable descriptors is RZ-CFG-061.
+	// Descriptors is a binary protobuf FileDescriptorSet, pinned by digest: it tells the Node which methods are unary and carries the google.api.http annotations of transcoding. A Route that transcodes to an Upstream without usable descriptors is RZ-CFG-061. Mirrors of a match.grpc Route to an Upstream without them miss calls (RZ-CFG-066, a warning).
 	Descriptors *PinnedContent `json:"descriptors,omitempty"`
 }
 

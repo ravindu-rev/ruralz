@@ -55,12 +55,8 @@ func (v *Validator) forward(ix *bundleIndex, name string, rt *v1alpha1.Route, ts
 // transcoder returns the Transcoder of the descriptors that the Upstream up pins, nil for
 // a set that is not at hand, and the error of a rule in it that breaks its specification.
 func (ix *bundleIndex) transcoder(ctx context.Context, up *v1alpha1.Upstream) (*transcode.Transcoder, error) {
-	if up.Spec.GRPC == nil {
-		return nil, nil
-	}
-	v, _ := ix.bundle.PinnedValue(hub.PinnedDescriptors, up.Spec.GRPC.Descriptors)
-	shared, ok := v.(*transcode.Shared)
-	if !ok {
+	shared := Descriptors(ix.bundle, up)
+	if shared == nil {
 		return nil, nil
 	}
 	return shared.Transcoder(ctx)

@@ -1118,7 +1118,7 @@ flowchart TD
     G --> H["H. References, cross-resource rules, pinned files, secret destinations, Plugin configSchemas and pools: 005, 009, 012, 021, 023, 027, 031, 032, 035 to 037, 041, 052, 055 to 063"]
     H --> I["I. Compute effective Filter Chains, slots, guardrails, protocol fit: 005, 018 to 020, 029, 038, 064"]
     I --> J["J. Compile CEL, Rego and Cedar, check cost and engine limits, decide configSchema rules: 014, 015, 021, 043, 046, 053, 057"]
-    J --> K["K. Check effective-chain rules: 005, 034, 056, 065"]
+    J --> K["K. Check effective-chain rules: 005, 034, 056, 065, 066"]
     K --> L["L. Canonicalize as ruralz.canonical.v1"]
     L --> M["M. Revision sha256 digest, displayed as rev-12hex"]
     A -- error --> X["Diagnostics RZ-CFG-NNN with source map"]
@@ -1132,7 +1132,7 @@ flowchart TD
     I -- error --> X
     J -- error --> X
     K -- error --> X
-    M --> Q["Online: fetch Plugin and policy artifacts and pinned images by digest, verify signatures, check ABI, Phases, Capabilities and engine limits, compile, instantiate and configure Plugins: 001, 005, 027, 028, 033, 046 to 054, 061 to 064"]
+    M --> Q["Online: fetch Plugin and policy artifacts and pinned images by digest, verify signatures, check ABI, Phases, Capabilities and engine limits, compile, instantiate and configure Plugins: 001, 005, 027, 028, 033, 046 to 054, 061 to 064, 066"]
     Q -- "an RZ-CFG error" --> X
     Q --> N["Ruralz Control records and signs the Revision, checks Node schema level: 024, 027"]
     Q --> O["File-mode ruralzd loads, refuses unserved features, resolves secretRef and binds listeners; an OCI Revision is first verified by digest and signature: 001, 005, 024, 026 to 028, 033, 039, 040, 042, 044 to 054, 061 to 064"]
@@ -1218,8 +1218,9 @@ Figure 3 names the stages that raise each code. Only stage I raises RZ-CFG-018, 
 | RZ-CFG-063 | Content pinned by digest is unavailable or cannot be verified: a `file` that is missing, unreadable or no regular file, or an `image` that cannot be fetched, has another layout than one layer or fails signature verification; transient on a Node only while a registry or the relay does not answer ([Content pinned by digest](#content-pinned-by-digest)) |
 | RZ-CFG-064 | A Route's effective Filter Chain, or that of its Upstream, holds a Policy that the Route's protocol cannot run, such as one that gates the request body on a WebSocket Route ([Validation rules](07-multi-protocol.md#validation-rules)); raised at stage I, or, where the answer depends on descriptors pinned as an `image`, by the online stage and at Node activation |
 | RZ-CFG-065 | Warning: an `ai.guardrail` Policy has a `moderation` detector that reads no streamed answer: a Route that runs the Policy gives its client a stream as it arrives, since the Node [holds it](06-ai-llm-gateway.md#guardrail-hooks) for no Policy of the Route; raised at stage K |
+| RZ-CFG-066 | Warning: the `mirrors` of a `match.grpc` Route get only the calls in Connect's unary form: an Upstream in `upstreams` pins no `grpc.descriptors`, or a set without the service or the method that `match.grpc` names, so a Node cannot tell which other calls are unary ([Mirroring](09-traffic-management-and-resilience.md#mirroring)); raised at stage K, or, for descriptors pinned as an `image`, by the online stage |
 
-RZ-CFG-061 to RZ-CFG-064 are Planned (M3: gRPC and GraphQL). This document owns the RZ-CFG registry (foundation pack section 8.6).
+RZ-CFG-061 to RZ-CFG-064 and RZ-CFG-066 are Planned (M3: gRPC and GraphQL). This document owns the RZ-CFG registry (foundation pack section 8.6).
 
 ### Semantic validation
 
@@ -1243,6 +1244,7 @@ Every Policy type the schema admits whose `config` rules this document registers
 | `Route` | Exactly one of `upstreams` with at least one entry, `composition` and `redirect`. Or none of them with an `ai.mcp` Policy in `policies`, which answers every request itself; a Route that attaches a Policy that does not resolve, and so may be that one, gets the RZ-CFG-009 alone. Planned (M3: gRPC and GraphQL): `graphql.supergraph` as one more of these choices, and the `graphql.operation` rules of [Route](#route), among them that it goes to `graphql.supergraph` or to `graphql` `upstreams`. Stage K checks its `document`, under the limits of the Route's effective chain, and by it the `variables` and the `target` | RZ-CFG-005 |
 | `Route` | The protocol rules of [Validation rules](07-multi-protocol.md#validation-rules) that carry RZ-CFG-005: one protocol across `upstreams`, steps only to the protocols a step can call and, Planned (M3: gRPC and GraphQL), `match.grpc` and `match.graphql` only where they can match | RZ-CFG-005 |
 | `Route` | `mirrors` only beside `upstreams` whose requests can be copied, neither `ai` nor `websocket` ones, and each to an Upstream of their protocol ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) | RZ-CFG-005 |
+| `Route` | Planned (M3: gRPC and GraphQL): with `match.grpc` and `mirrors`, one of them above `percent: 0`, descriptors of what `match.grpc` names on each `grpc` Upstream in `upstreams`, by which a Node tells [the calls that it copies](09-traffic-management-and-resilience.md#mirroring). Stage K warns at `mirrors`, with each Upstream that has none as related location | RZ-CFG-066 |
 | `Route` | An `ai` Upstream only as the one entry of its `upstreams`, since the [surface decoder](06-ai-llm-gateway.md#surface-decoder) reads the body before `onRoute` picks an entry; in the effective chain of a `composition` that calls an `ai` Upstream, no `ai.*` Policy but `ai.token-budget`, and that one only on an `aggregate` ([Several models in one Route](06-ai-llm-gateway.md#several-models-in-one-route)), a rule stage I checks | RZ-CFG-005 |
 | `Route` | Planned (M3: gRPC and GraphQL): a supergraph that parses and needs only what Ruralz supports, with one `graphql.subgraphs` entry to a `graphql` Upstream for each subgraph it names and no other entry | RZ-CFG-062 |
 | `Route` | Planned (M3: gRPC and GraphQL): a Route from HTTP criteria to `grpc` Upstreams, or from `match.grpc` to `http` ones, each of which has descriptors with a unary method that the Route can reach by one of its HTTP rules | RZ-CFG-061 |

@@ -7633,7 +7633,7 @@
       "properties": {
         "descriptors": {
           "$ref": "#/$defs/PinnedContent",
-          "description": "Descriptors is a binary protobuf FileDescriptorSet, pinned by digest: it tells the Node which methods are unary and carries the google.api.http annotations of transcoding. A Route that transcodes to an Upstream without usable descriptors is RZ-CFG-061."
+          "description": "Descriptors is a binary protobuf FileDescriptorSet, pinned by digest: it tells the Node which methods are unary and carries the google.api.http annotations of transcoding. A Route that transcodes to an Upstream without usable descriptors is RZ-CFG-061. Mirrors of a match.grpc Route to an Upstream without them miss calls (RZ-CFG-066, a warning)."
         }
       },
       "type": "object"
