@@ -382,8 +382,14 @@ func caseFederatedMutation(t *testing.T, n *operationNode) {
 }
 
 // caseSupergraphSeen checks introspection, which the Node answers itself: it shows the
-// supergraph without what is @inaccessible and without what makes it one.
+// supergraph without what is @inaccessible and without what makes it one. The operation
+// that the tools of clients send to read all of it runs also on a Route that allows ten
+// points, since what stands below __schema has neither points nor levels.
 func caseSupergraphSeen(t *testing.T, n *operationNode) {
+	type named struct {
+		Name   string
+		Fields []named
+	}
 	eachProto(t, protos(), func(t *testing.T, p proto) {
 		id := n.origin.newCase()
 		document := `{ __schema { queryType { fields { name } } directives { name } } person: __type(name: "Person") { fields { name } } }`
@@ -391,6 +397,21 @@ func caseSupergraphSeen(t *testing.T, n *operationNode) {
 			`{"__schema":{"queryType":{"fields":[{"name":"book"},{"name":"books"},{"name":"search"},{"name":"overdue"},{"name":"me"},{"name":"version"}]},`+
 				`"directives":[{"name":"include"},{"name":"skip"},{"name":"deprecated"},{"name":"specifiedBy"},{"name":"oneOf"},{"name":"cached"}]},`+
 				`"person":{"fields":[{"name":"id"},{"name":"name"},{"name":"email"},{"name":"loans"}]}}`)
+
+		r := n.ask(t, p, "/limited", operationBody(mockgraph.Introspection(9)), [2]string{caseHeader, id})
+		var whole struct {
+			Data struct {
+				Schema struct{ Types []named } `json:"__schema"`
+			}
+			Errors []any
+		}
+		if err := json.Unmarshal(r.Body, &whole); err != nil || r.Status != http.StatusOK || len(whole.Errors) != 0 {
+			t.Fatalf("the introspection of client tools: response %v (%v), want a result without errors", r, err)
+		}
+		types := whole.Data.Schema.Types
+		if i := slices.IndexFunc(types, func(t named) bool { return t.Name == "Person" }); i < 0 || len(types[i].Fields) != 4 {
+			t.Errorf("the introspection of client tools has the types %v, want Person with its four fields", types)
+		}
 		if got := n.asked(id); got != "" {
 			t.Errorf("introspection asked %q", got)
 		}
@@ -429,6 +450,7 @@ func caseFederatedRefusals(t *testing.T, n *operationNode) {
 			{"a list of requests", post(target, "["+operationBody(`{ version }`)+"]"), 400, "RZ-RT-033"},
 			{"no JSON", post(target, `{ version }`), 400, "RZ-RT-028"},
 			{"introspection where the Route allows none", post("/strict", operationBody(`{ __schema { types { name } } }`)), 400, "RZ-RT-033"},
+			{"introspection that goes on from type to type", get(target, `{ __type(name: "Query") { fields { type { fields { type { fields { name } } } } } } }`), 400, "RZ-RT-033"},
 			{"a hash where the Route takes none", post("/strict", "{"+persistedBy(hashOf(`{ version }`))+"}"), 200, "PERSISTED_QUERY_NOT_SUPPORTED"},
 			{"a hash that nobody knows", post(target, "{"+persistedBy(hashOf(`{ nobody }`))+"}"), 200, "PERSISTED_QUERY_NOT_FOUND"},
 		} {

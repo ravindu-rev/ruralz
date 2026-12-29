@@ -133,7 +133,7 @@ func TestBudgetStopsAtOnce(t *testing.T) {
 		{"2^30 skipped fields", doubling(`{ products { ...F0 } }`, "Product", 30, "id @skip(if: true)"), ``, s},
 		{"2^30 fields one below the other", doubled(30), ``, s},
 		{"2^30 fields of the schema", doubling(`{ __schema { ...F0 } }`, "__Schema", 30, "description"), ``, s},
-		{"a schema whose types hold each other", `{ __type(name: "Query") { ` + strings.Repeat("fields { type { ", 30) + "name" + strings.Repeat(" } }", 30) + ` } }`, ``, round},
+		{"a schema whose types hold each other", `{ __type(name: "Query") { ` + aliases(300, "fields { type { ...F } }") + ` } } fragment F on __Type { ` + aliases(300, "fields { name }") + ` }`, ``, round},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := mustOperation(t, tc.document)

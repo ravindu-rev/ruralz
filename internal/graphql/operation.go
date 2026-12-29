@@ -124,7 +124,7 @@ const (
 // the fragments it uses, its size and its canonical text, with memory from that of
 // z. Its error is an *Error, or that of the memory.
 func newOperation(z *sizer, def *syntax.Operation) (*Operation, error) {
-	size, err := z.selections(def.Selections)
+	size, err := z.operation(def)
 	if err != nil {
 		return nil, err
 	}

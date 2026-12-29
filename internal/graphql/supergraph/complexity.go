@@ -138,11 +138,12 @@ type counter struct {
 
 // complexity returns the points of the operation that c found valid
 // (docs/architecture/07-multi-protocol.md "Complexity"): one for each time a
-// field is read. A field in a list is read for each element, and a list has
-// the size that its arguments first, last or limit or its @listSize give, or
-// unsized elements. selections counts what the operation holds once every
-// fragment stands where it is spread. Neither count needs that to be done,
-// and either one stops at graphql.MaxCount. The error is the budget's.
+// field is read, and none for the fields below __schema and __type. A field in a
+// list is read for each element, and a list has the size that its arguments
+// first, last or limit or its @listSize give, or unsized elements. selections
+// counts what the operation holds once every fragment stands where it is spread,
+// what is below __schema and __type included. Neither count needs that to be
+// done, and either one stops at graphql.MaxCount. The error is the budget's.
 func (c *checker) complexity(unsized int) (total int, selections int64, err error) {
 	n := &counter{c: c, unsized: max(unsized, 1), mem: c.mem.beside()}
 	defer n.mem.backTo(0)
@@ -192,6 +193,10 @@ func (n *counter) field(p *points, on string, s *syntax.Selection) {
 	of := n.selections(f.Type.Named(), s.Selections)
 	defer n.mem.Release(of.sized.size)
 	p.selections = add(p.selections, of.selections)
+	if n.c.schema.reads(f) {
+		// The budget bounds the answer, which costs no service anything.
+		return
+	}
 	given, sized := n.given(n.c.schema.types[on].sizes[s.Name], f, s)
 	// The lists in a list have no size of their own.
 	depth, inner := 0, int64(1)

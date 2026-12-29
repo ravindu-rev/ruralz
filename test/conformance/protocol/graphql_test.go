@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockgraph"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
@@ -384,6 +386,8 @@ func TestOperations(t *testing.T) {
 	}{
 		{"the request that goes on", graphQLText, caseOperationPasses},
 		{"the requests that do not", graphQLForms, caseOperationRefusals},
+		{"the introspection of client tools", graphQLRules, caseIntrospection},
+		{"introspection that goes on from type to type", graphQLRules, caseIntrospectionLists},
 		{"an upgrade on a Route that serves no session", graphQLDoc, caseOperationUpgrade},
 		{"the Policy of the Gateway on another Route", graphQLRules, caseNoOperation},
 		{"the Route that an operation chooses", graphQLSelect, caseOperationRoute},
@@ -480,6 +484,55 @@ func caseOperationRefusals(t *testing.T, n *operationNode) {
 			wantOperationError(t, n.do(t, p, c.r), c.status, c.code, mediaType)
 			if got := n.origin.requests(id); len(got) != 0 {
 				t.Errorf("%s: the service got %+v", c.name, got)
+			}
+		}
+	})
+}
+
+// caseIntrospection checks the operation that the tools of clients send to read a whole
+// schema. It goes on to the service, though the Policy of the Gateway allows five levels
+// and this one has 15: those below __schema are up to the schema, and count toward none.
+func caseIntrospection(t *testing.T, n *operationNode) {
+	const path = "/graphql/h1/" + bGraphQL
+	document := mockgraph.Introspection(9)
+	// The canonical text has a space between two words alone.
+	text := regexp.MustCompile(`\s*([(){}:])\s*`).ReplaceAllString(document, "$1")
+	want := operationSeen{Query: strings.Join(strings.Fields(text), " "), OperationName: "IntrospectionQuery"}
+	eachProto(t, protos(), func(t *testing.T, p proto) {
+		wantResult(t, n.ask(t, p, path, operationBody(document)), want)
+		wantResult(t, n.do(t, p, request{Target: path + "?" + url.Values{"query": {document}}.Encode()}), want)
+	})
+}
+
+// caseIntrospectionLists checks the limit that no Policy sets: the fields that lead from
+// a type to others nest two deep below __schema and __type. A third one is refused at its
+// place, in a POST as in a GET, and nothing of the operation reaches the service.
+func caseIntrospectionLists(t *testing.T, n *operationNode) {
+	const (
+		path  = "/graphql/h1/" + bGraphQL
+		two   = `{__type(name:"A"){fields{type{interfaces{name}}}}}`
+		three = `{__type(name:"A"){fields{type{interfaces{possibleTypes{name}}}}}}`
+	)
+	post := func(document string) request {
+		return request{Method: http.MethodPost, Target: path, Header: [][2]string{{"Content-Type", jsonType}}, Body: []byte(operationBody(document))}
+	}
+	get := func(document string) request {
+		return request{Target: path + "?" + url.Values{"query": {document}}.Encode()}
+	}
+	place := fmt.Sprintf(`"locations":[{"line":1,"column":%d}]`, strings.Index(three, "possibleTypes")+1)
+	eachProto(t, protos(), func(t *testing.T, p proto) {
+		for how, as := range map[string]func(string) request{"POST": post, "GET": get} {
+			wantResult(t, n.do(t, p, as(two)), operationSeen{Query: "query" + two})
+			id := n.origin.newCase()
+			refused := as(three)
+			refused.Header = withCase(id, refused.Header...)
+			r := n.do(t, p, refused)
+			wantOperationError(t, r, http.StatusBadRequest, "RZ-RT-033", jsonType)
+			if !strings.Contains(string(r.Body), place) {
+				t.Errorf("a %s is refused with %s, want %s in it", how, r.Body, place)
+			}
+			if got := n.origin.requests(id); len(got) != 0 {
+				t.Errorf("the service got %+v of a %s", got, how)
 			}
 		}
 	})

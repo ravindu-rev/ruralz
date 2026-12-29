@@ -27,6 +27,9 @@ type Limits struct {
 	Introspection bool
 }
 
+// maxLists bounds Size.Lists in every operation. No field of a config sets it.
+const maxLists = 2
+
 // The fields of a validation.graphql config that set Limits, as Error.Limit
 // names them.
 const (
@@ -69,7 +72,8 @@ func LimitsOf(c *v1alpha1.ValidationGraphQLConfig) Limits {
 }
 
 // Check refuses an operation past a limit that holds in both modes: its
-// depth, its aliases and introspection. Its error is an *Error.
+// depth, its aliases, introspection, and how deep the lists of that nest. Its
+// error is an *Error.
 func (l Limits) Check(o *Operation) error { return l.check(o.sizer, o.Definition, o.Size) }
 
 // CheckFields refuses an operation with more fields than a Route in
@@ -100,6 +104,9 @@ func (l Limits) check(z *sizer, def *syntax.Operation, size Size) error {
 	src := z.document.Source
 	if size.Introspection && !l.Introspection {
 		return past(fieldIntrospection, src, z.introspects(def.Selections, make([]bool, len(z.fragments))), "the operation selects __schema or __type, and introspection is off")
+	}
+	if size.Lists > maxLists {
+		return refusal(src, z.beyondLists(def.Selections, false, maxLists), over("the operation nests fields, inputFields, interfaces and possibleTypes below __schema or __type", size.Lists, "deep", maxLists))
 	}
 	if size.Depth > l.MaxDepth {
 		return past(fieldDepth, src, z.beyond(def.Selections, l.MaxDepth), over("the operation nests its fields", size.Depth, "levels deep", l.MaxDepth))

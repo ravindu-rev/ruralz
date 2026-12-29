@@ -12,8 +12,12 @@ import (
 // spread. Counts past MaxCount are MaxCount.
 type Size struct {
 	// Depth is how many levels of fields the deepest field lies in, itself
-	// included.
+	// included. The fields below __schema and __type lie in none: how deep
+	// they go is up to the schema.
 	Depth int
+	// Lists is how deep the fields called fields, inputFields, interfaces and
+	// possibleTypes nest below __schema and __type.
+	Lists int
 	// Aliases counts the fields that have an alias.
 	Aliases int
 	// Fields counts the fields.
@@ -27,12 +31,19 @@ type Size struct {
 // without overflow.
 const MaxCount = 1<<31 - 1
 
-// add adds the size of a selection that stands beside those of s.
-func (s *Size) add(o Size) {
-	s.Depth = max(s.Depth, o.Depth)
-	s.Aliases = count(int64(s.Aliases) + int64(o.Aliases))
-	s.Fields = count(int64(s.Fields) + int64(o.Fields))
-	s.Introspection = s.Introspection || o.Introspection
+// measure is the size of a selection set wherever it stands. lists is what Lists
+// is if the set stands below __schema or __type.
+type measure struct {
+	Size
+	lists int
+}
+
+// add adds the measure of a selection that stands beside those of m.
+func (m *measure) add(o measure) {
+	m.Depth, m.Lists, m.lists = max(m.Depth, o.Depth), max(m.Lists, o.Lists), max(m.lists, o.lists)
+	m.Aliases = count(int64(m.Aliases) + int64(o.Aliases))
+	m.Fields = count(int64(m.Fields) + int64(o.Fields))
+	m.Introspection = m.Introspection || o.Introspection
 }
 
 // count returns n, or MaxCount for more.
@@ -56,7 +67,7 @@ type sizer struct {
 type fragmentSize struct {
 	open bool
 	done bool
-	size Size
+	size measure
 }
 
 // newSizer returns a sizer of the selection sets of d, a document of a Bundle.
@@ -86,7 +97,7 @@ func newSizerWithin(d *syntax.Document, mem *account) (*sizer, error) {
 }
 
 // What a sizer takes for each fragment: an entry of its index, and a fragmentSize.
-const indexEntryBytes, fragmentSizeBytes = 24, 40
+const indexEntryBytes, fragmentSizeBytes = 24, 56
 
 // fragment returns the fragment called name and what is known of its size, or nil
 // for one that the document does not define.
@@ -98,13 +109,20 @@ func (z *sizer) fragment(name string) (*syntax.Fragment, *fragmentSize) {
 	return &z.document.Fragments[i], &z.fragments[i]
 }
 
-// selections returns the size of a selection set. Its error is an *Error for
+// operation returns the size of the operation def. Its error is that of
+// selections.
+func (z *sizer) operation(def *syntax.Operation) (Size, error) {
+	m, err := z.selections(def.Selections)
+	return m.Size, err
+}
+
+// selections returns the measure of a selection set. Its error is an *Error for
 // a spread of a fragment that is missing or spreads itself.
-func (z *sizer) selections(ss []syntax.Selection) (Size, error) {
-	var size Size
+func (z *sizer) selections(ss []syntax.Selection) (measure, error) {
+	var all measure
 	for i := range ss {
 		s := &ss[i]
-		var of Size
+		var of measure
 		var err error
 		if s.Kind == syntax.Spread {
 			of, err = z.spread(s)
@@ -112,29 +130,37 @@ func (z *sizer) selections(ss []syntax.Selection) (Size, error) {
 			of, err = z.selections(s.Selections)
 		}
 		if err != nil {
-			return size, err
+			return all, err
 		}
 		if s.Kind == syntax.Field {
-			one := Size{Fields: 1, Introspection: isIntrospection(s.Name)}
+			var one measure
+			one.Fields, one.Introspection = 1, isIntrospection(s.Name)
 			if s.Alias != "" {
 				one.Aliases = 1
+			}
+			switch {
+			case one.Introspection:
+				of.Depth, of.Lists = 0, of.lists
+			case isTypeList(s.Name):
+				of.lists++
+			default:
 			}
 			of.Depth++
 			of.add(one)
 		}
-		size.add(of)
+		all.add(of)
 	}
-	return size, nil
+	return all, nil
 }
 
-// spread returns the size of the fragment that s spreads.
-func (z *sizer) spread(s *syntax.Selection) (Size, error) {
+// spread returns the measure of the fragment that s spreads.
+func (z *sizer) spread(s *syntax.Selection) (measure, error) {
 	fragment, f := z.fragment(s.Name)
 	switch {
 	case f == nil:
-		return Size{}, refusal(z.document.Source, s.Offset, "a spread names a fragment that the document does not define")
+		return measure{}, refusal(z.document.Source, s.Offset, "a spread names a fragment that the document does not define")
 	case f.open:
-		return Size{}, refusal(z.document.Source, s.Offset, "a fragment spreads itself")
+		return measure{}, refusal(z.document.Source, s.Offset, "a fragment spreads itself")
 	case f.done:
 		return f.size, nil
 	default:
@@ -150,6 +176,17 @@ func (z *sizer) spread(s *syntax.Selection) (Size, error) {
 
 // isIntrospection reports whether a field called name reads the schema.
 func isIntrospection(name string) bool { return name == "__schema" || name == "__type" }
+
+// isTypeList reports whether a field called name, below __schema or __type, leads
+// from one type to several others. No other field of a type does.
+func isTypeList(name string) bool {
+	switch name {
+	case "fields", "inputFields", "interfaces", "possibleTypes":
+		return true
+	default:
+		return false
+	}
+}
 
 // introspects returns the offset of the first field under ss that reads the
 // schema, or -1. seen says of each fragment whether it was searched before.
@@ -177,8 +214,8 @@ func (z *sizer) introspects(ss []syntax.Selection, seen []bool) int {
 }
 
 // beyond returns the offset of the first field under ss that lies more than
-// levels deep, or -1. It enters no fragment without one, so it walks each
-// fragment once at most.
+// levels deep, or -1. It enters neither a fragment without one nor a field that
+// reads the schema, so it walks each fragment once at most.
 func (z *sizer) beyond(ss []syntax.Selection, levels int) int {
 	for i := range ss {
 		s := &ss[i]
@@ -187,6 +224,9 @@ func (z *sizer) beyond(ss []syntax.Selection, levels int) int {
 		case syntax.Field:
 			if levels == 0 {
 				return s.Offset
+			}
+			if isIntrospection(s.Name) {
+				continue
 			}
 			left--
 		case syntax.Spread:
@@ -198,6 +238,42 @@ func (z *sizer) beyond(ss []syntax.Selection, levels int) int {
 		default:
 		}
 		if at := z.beyond(under, left); at >= 0 {
+			return at
+		}
+	}
+	return -1
+}
+
+// beyondLists returns the offset of the first field under ss that isTypeList has and
+// that lies in more than levels others, or -1. Only those below __schema and __type
+// count, where ss itself stands if below is set. It does not enter a fragment without
+// one, so it walks each fragment once at most.
+func (z *sizer) beyondLists(ss []syntax.Selection, below bool, levels int) int {
+	for i := range ss {
+		s := &ss[i]
+		under, in, left := s.Selections, below, levels
+		switch {
+		case s.Kind == syntax.Spread:
+			fragment, f := z.fragment(s.Name)
+			lists := f.size.Lists
+			if below {
+				lists = f.size.lists
+			}
+			if lists <= levels {
+				continue
+			}
+			under = fragment.Selections
+		case s.Kind != syntax.Field:
+		case isIntrospection(s.Name):
+			in = true
+		case below && isTypeList(s.Name):
+			if levels == 0 {
+				return s.Offset
+			}
+			left--
+		default:
+		}
+		if at := z.beyondLists(under, in, left); at >= 0 {
 			return at
 		}
 	}

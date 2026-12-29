@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockgraph"
 )
 
 // sizes is a supergraph with the lists that the points of an operation count.
@@ -95,7 +96,12 @@ func TestComplexity(t *testing.T) {
 		{"a fragment twice", `{ one { ...F ...F } } fragment F on Item { all { id } }`, ``, 1 + 2*(1+10)},
 		{"fragments on an interface", `{ node { id ... on Item { name } } }`, ``, 3},
 		{"what is skipped", `{ all { id name @skip(if: true) } }`, ``, 1 + 10*2},
-		{"the schema", `{ __schema { types { name } } }`, ``, 2 + 10},
+		{"the schema", `{ __schema { types { name } } }`, ``, 1},
+		{"a type", `{ __type(name: "Item") { name fields { name type { name } } } }`, ``, 1},
+		{"a type under two names", `{ a: __type(name: "Item") { name } b: __type(name: "Node") { name } }`, ``, 2},
+		{"the schema by a fragment twice", `{ ...F ...F } fragment F on Query { __schema { types { ...T } } } fragment T on __Type { fields { name } }`, ``, 2},
+		{"fields beside the schema", `{ __typename __schema { types { name } } all { __typename } }`, ``, 1 + 1 + 1 + 10},
+		{"the operation that client tools send", mockgraph.Introspection(9), ``, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, err := s.Prepare(mustOperation(t, tc.document), []byte(tc.variables), limits(), budget())

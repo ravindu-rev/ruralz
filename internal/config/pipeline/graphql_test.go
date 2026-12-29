@@ -107,6 +107,9 @@ func TestFixedOperations(t *testing.T) {
 		{"the default of a field that the Policy leaves out", "", []string{fixedRoute([]string{`document: "` + deep(13) + `"`}, attach), limitsPolicy("limits", "{maxFields: 20}")}, []string{
 			`r.yaml:12:68 error RZ-CFG-005 Route/fixed spec.graphql.operation.document: the operation nests its fields 13 levels deep, over the limit of 12 (config.maxDepth of a validation.graphql Policy sets the limit)`,
 		}},
+		{"introspection that no Policy lets in", "", []string{fixedRoute([]string{`document: "{ __schema { types { interfaces { interfaces { interfaces { name } } } } } }"`}, attach), limitsPolicy("limits", "{maxDepth: 100}")}, []string{
+			`r.yaml:12:65 error RZ-CFG-005 Route/fixed spec.graphql.operation.document: the operation nests fields, inputFields, interfaces and possibleTypes below __schema or __type 3 deep, over the limit of 2`,
+		}},
 		{"the limits of a Gateway Policy", gatewayAttach, []string{fixedRoute([]string{`document: "{ b: a }"`}), limitsPolicy("limits", "{maxAliases: 0}")}, []string{
 			`r.yaml:12:18 error RZ-CFG-005 Route/fixed spec.graphql.operation.document: the operation has 1 alias, over the limit of 0 (config.maxAliases of a validation.graphql Policy sets the limit) (limit set in r.yaml:20:24)`,
 		}},

@@ -1120,11 +1120,11 @@ A `validation.graphql` Policy, Planned (M3: gRPC and GraphQL), sets the limits o
 | Control | Rule | Field and default |
 |---|---|---|
 | Document | The bounds of [Reading a document](#reading-a-document), before any other control | None: 15,000 tokens and 200 nested levels (target) |
-| Depth | Deepest selection after fragment expansion | `maxDepth`, 12 levels (target) |
+| Depth | Deepest selection after fragment expansion, without the fields below `__schema` and `__type` | `maxDepth`, 12 levels (target) |
 | Aliases | Aliased fields per operation | `maxAliases`, 30 (target) |
 | Fields | Fields per operation after fragment expansion; pass-through mode only, which has no schema to price a field by | `maxFields`, 1,000 (target) |
-| Complexity | One point per field, multiplied by list-size arguments on its path; an unsized list counts as `defaultListSize`, 10 (target); federation mode only ([Complexity](#complexity)) | `maxComplexity`, 5,000 points (target) |
-| Introspection | `false` refuses an operation that selects `__schema` or `__type`. The fields below these count toward depth, aliases and complexity like all others | `introspection`, `true` |
+| Complexity | One point per field, multiplied by list-size arguments on its path, and none for the fields below `__schema` and `__type`; an unsized list counts as `defaultListSize`, 10 (target); federation mode only ([Complexity](#complexity)) | `maxComplexity`, 5,000 points (target) |
+| Introspection | `false` refuses an operation that selects `__schema` or `__type`. The fields below these count toward aliases and fields like all others, but have neither depth nor complexity, so the operation with which the tools of clients read a whole schema passes the defaults. Among them, `fields`, `inputFields`, `interfaces` and `possibleTypes` nest at most two deep (target), whatever a Policy sets | `introspection`, `true` |
 | Automatic persisted queries | Disposable Node-local cache of 32 MiB per Node (target) (P4); documents up to 64 KiB (target) register after authentication and checks, in federation mode once their operation has a plan, and a longer one runs without. `false` answers a hash-only request with `PersistedQueryNotSupported` | `automaticPersistedQueries`, `true` |
 | Trusted documents | Only the documents of a pinned map run, by their hash or their exact text, and nothing registers | `trustedDocuments`, unset; recommended in production |
 | Session bounds | The [bounds of a session](#subscriptions) | `maxSessionOperations`, 20; `sessionOperationsPerSecond`, 10 (target) |
@@ -1141,7 +1141,7 @@ A result that Ruralz writes has the media type `application/graphql-response+jso
 
 #### Complexity
 
-An operation costs one point for each time that one of its fields can be read, `__typename` and the fields of introspection included. A fragment costs what is in it wherever it is spread, and a field in a list counts once for each element. The size of a list is the first of these that there is:
+An operation costs one point for each time that one of its fields can be read, `__typename`, `__schema` and `__type` included. The fields below `__schema` and `__type` cost nothing: Ruralz writes the answer to these itself, and its length has a bound of its own ([What a request becomes](#what-a-request-becomes)). A fragment costs what is in it wherever it is spread, and a field in a list counts once for each element. The size of a list is the first of these that there is:
 
 1. The largest number in the arguments that the `slicingArguments` of the field's `@listSize` name, or in `first`, `last` and `limit` where it has none. It is written in the operation, the value of a variable, or a default.
 2. The `assumedSize` of the `@listSize`.

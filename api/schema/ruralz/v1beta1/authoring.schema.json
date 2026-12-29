@@ -8060,7 +8060,7 @@
             }
           ],
           "default": 12,
-          "description": "MaxDepth is the most levels of nested fields an operation may select."
+          "description": "MaxDepth is the most levels of nested fields an operation may select, those below __schema and __type aside."
         },
         "maxFields": {
           "anyOf": [

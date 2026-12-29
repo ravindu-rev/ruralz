@@ -176,9 +176,15 @@ func TestSize(t *testing.T) {
 		{"a fragment counts at each spread", "{ ...F a { ...F } } fragment F on T { x: b { c } }", Size{Depth: 3, Aliases: 2, Fields: 5}},
 		{"fragments in fragments", "{ ...F ...G } fragment F on T { a { ...G } } fragment G on T { b { x: c } }", Size{Depth: 3, Aliases: 2, Fields: 5}},
 		{"a skipped field counts", "{ a @skip(if: true) { b } }", Size{Depth: 2, Fields: 2}},
-		{"__schema", "{ a __schema { types { name } } }", Size{Depth: 3, Fields: 4, Introspection: true}},
-		{"__type under an alias, in a fragment", `{ ...F } fragment F on Query { t: __type(name: "A") { name } }`, Size{Depth: 2, Aliases: 1, Fields: 2, Introspection: true}},
+		{"what is below __schema has no levels", "{ a __schema { types { name } } }", Size{Depth: 1, Fields: 4, Introspection: true}},
+		{"__type under an alias, in a fragment", `{ ...F } fragment F on Query { t: __type(name: "A") { name } }`, Size{Depth: 1, Aliases: 1, Fields: 2, Introspection: true}},
+		{"aliases below __type", `{ __type(name: "A") { x: name y: fields { z: name } } }`, Size{Depth: 1, Lists: 1, Aliases: 3, Fields: 4, Introspection: true}},
+		{"__schema at the level that it lies in", "{ a { b { __schema { types { name } } } } }", Size{Depth: 3, Fields: 5, Introspection: true}},
+		{"a fragment below __type and beside it", `{ __type(name: "A") { ...F } a { ...F } } fragment F on T { b { c } }`, Size{Depth: 3, Fields: 6, Introspection: true}},
 		{"a field aliased to __type reads no schema", "{ __type: a }", Size{Depth: 1, Aliases: 1, Fields: 1}},
+		{"lists of a type in each other", `{ __type(name: "A") { fields { type { interfaces { name } } } possibleTypes { name } } }`, Size{Depth: 1, Lists: 2, Fields: 7, Introspection: true}},
+		{"such fields outside introspection", "{ fields { interfaces { possibleTypes { inputFields } } } }", Size{Depth: 4, Fields: 4}},
+		{"a fragment with such a field, below __type and outside", `{ __type(name: "A") { fields { ...F } } fields { ...F } } fragment F on T { fields { a } }`, Size{Depth: 3, Lists: 2, Fields: 7, Introspection: true}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

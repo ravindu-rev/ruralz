@@ -370,9 +370,9 @@ func TestPrepareLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 1 for products, 4 for their ids, 4 for related, 40 for their ids, and
-	// 2 for the schema.
-	if p.Points != 51 {
-		t.Errorf("Points = %d, want 51", p.Points)
+	// 1 for the schema.
+	if p.Points != 50 {
+		t.Errorf("Points = %d, want 50", p.Points)
 	}
 	exact := open
 	exact.MaxDepth, exact.MaxAliases, exact.MaxComplexity = 3, 0, p.Points

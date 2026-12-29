@@ -339,7 +339,7 @@ type ValidationJSONSchemaConfig struct {
 // or without the Policy.
 // +ruralz:policyType=validation.graphql
 type ValidationGraphQLConfig struct {
-	// MaxDepth is the most levels of nested fields an operation may select.
+	// MaxDepth is the most levels of nested fields an operation may select, those below __schema and __type aside.
 	// +ruralz:default=12
 	// +ruralz:minimum=1
 	MaxDepth *int32 `json:"maxDepth,omitempty"`
