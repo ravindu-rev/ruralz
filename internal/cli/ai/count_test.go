@@ -303,12 +303,7 @@ func listen(t *testing.T, greeting string) string {
 // at, and refuses the addresses that the egress guard of a Node does, but
 // those of this machine unless RURALZ_FETCH_ALLOW says which.
 func TestCalibrateAddress(t *testing.T) {
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := ln.Addr().String()
-	_ = ln.Close()
+	const closed = "127.0.0.1:1"
 	denied := func(address string) string {
 		return "egress: destination address denied: " + address + " is not in RURALZ_FETCH_ALLOW\n"
 	}

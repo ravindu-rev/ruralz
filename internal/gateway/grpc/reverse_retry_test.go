@@ -81,7 +81,7 @@ func TestReverseRetries(t *testing.T) {
 	}
 	t.Run("no connection", func(t *testing.T) {
 		b := calls(t, "")
-		b.docs[0] = apiDoc("api", described(storeOf(t, storeProto))+"  retries: {attempts: 1}\n", closedAddr(t))
+		b.docs[0] = apiDoc("api", described(storeOf(t, storeProto))+"  retries: {attempts: 1}\n", closedAddr)
 		n := newNode(t, b)
 		r := n.plain(2).client(nativeGRPC).call(within(t), storeSet, unaryKind, nil, item("pen", 7))
 		if r.code != connect.CodeUnavailable || r.message != titled("RZ-UP-007") {

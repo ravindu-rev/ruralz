@@ -184,7 +184,7 @@ func TestMirrorGetsTheAttempt(t *testing.T) {
 // client, nor in the access record of its call.
 func TestMirrorOfCallsFailsAlone(t *testing.T) {
 	s := serve(t, mockgrpc.Echo)
-	n := newNode(t, cart(t, mirrored, s.Addr()).with(upstreamDoc("shadow", "", closedAddr(t))))
+	n := newNode(t, cart(t, mirrored, s.Addr()).with(upstreamDoc("shadow", "", closedAddr)))
 	pen, pairs := item("pen", 2), n.pairs()
 	for _, p := range pairs {
 		if r := p.w.client(p.p).call(within(t), cartPut, unaryKind, nil, pen); r.err != nil || !slices.Equal(r.msgs, []string{pen}) {

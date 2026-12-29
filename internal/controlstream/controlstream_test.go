@@ -241,19 +241,12 @@ func TestStreamEndsBeforeItsHello(t *testing.T) {
 // be reached, or is another one, from one that ended the stream.
 func TestOpenFailsWithItsConnection(t *testing.T) {
 	s := serve(t, handlerFuncs{stream: refuseStream})
-	listen := func() net.Listener {
-		t.Helper()
-		ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ln
-	}
-	closed := listen()
-	_ = closed.Close()
 	// An address that takes connections and drops them, as a load balancer
 	// without a replica behind it does.
-	dropping := listen()
+	dropping, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -268,7 +261,7 @@ func TestOpenFailsWithItsConnection(t *testing.T) {
 	t.Cleanup(func() { _ = dropping.Close(); <-done })
 	stranger := newAuthority(t, "another CA")
 	for name, o := range map[string]ClientOptions{
-		"nobody listens":         {Address: closed.Addr().String(), ServerCAs: func() []string { return []string{s.serverCA.pin()} }},
+		"nobody listens":         {Address: "127.0.0.1:1", ServerCAs: func() []string { return []string{s.serverCA.pin()} }},
 		"connections are closed": {Address: dropping.Addr().String(), ServerCAs: func() []string { return []string{s.serverCA.pin()} }},
 		"another server CA":      {Address: s.addr, ServerCAs: func() []string { return []string{stranger.pin()} }},
 	} {

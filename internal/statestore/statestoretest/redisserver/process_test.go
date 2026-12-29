@@ -93,12 +93,12 @@ func TestProcessRetriesTakenPort(t *testing.T) {
 	}
 	defer func() { _ = ln.Close() }()
 	taken := ln.Addr().(*net.TCPAddr).Port
-	calls := 0
+	calls, free := 0, heldPort(t)
 	ports := func(ctx context.Context) (int, error) {
 		if calls++; calls == 1 {
 			return taken, nil
 		}
-		return freePort(ctx)
+		return free(ctx)
 	}
 	d, err := startProcess(helperLauncher(t, ports), Process, Options{})
 	if err != nil {
@@ -281,13 +281,13 @@ func TestProcessClusterAnnounce(t *testing.T) {
 // share a port, even when the port source repeats one: every other pick
 // returns the first port it gave.
 func TestProcessPortsNeverShared(t *testing.T) {
-	first, calls := 0, 0
+	first, calls, free := 0, 0, heldPort(t)
 	repeating := func(ctx context.Context) (int, error) {
 		calls++
 		if first != 0 && calls%2 == 0 {
 			return first, nil
 		}
-		p, err := freePort(ctx)
+		p, err := free(ctx)
 		if first == 0 {
 			first = p
 		}

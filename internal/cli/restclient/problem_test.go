@@ -6,7 +6,6 @@ package restclient
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -110,15 +109,8 @@ func TestTemporary(t *testing.T) {
 		})
 	}
 
-	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
 	c := resttest.New(t, nil)
-	c.URL = "http://" + l.Addr().String()
-	if err := l.Close(); err != nil {
-		t.Fatal(err)
-	}
+	c.URL = "http://127.0.0.1:1"
 	if err := client(t, c, Options{}).Call(t.Context(), http.MethodGet, "/x", nil, nil); !Temporary(err) {
 		t.Errorf("no replica answers: Temporary(%v) = false", err)
 	}

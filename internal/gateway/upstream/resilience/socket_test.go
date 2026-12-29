@@ -77,14 +77,8 @@ func listen(t *testing.T) net.Listener {
 	return ln
 }
 
-// closedAddr returns an address nothing listens on.
-func closedAddr(t *testing.T) string {
-	t.Helper()
-	ln := listen(t)
-	addr := ln.Addr().String()
-	_ = ln.Close()
-	return addr
-}
+// closedAddr is an address nothing listens on.
+const closedAddr = "127.0.0.1:1"
 
 // silentListener accepts connections and reads them without answering.
 func silentListener(t *testing.T, ln net.Listener) string {
@@ -108,7 +102,7 @@ func silentListener(t *testing.T, ln net.Listener) string {
 func TestClassifyRealSocketsConnect(t *testing.T) {
 	t.Parallel()
 	t.Run("closed port", func(t *testing.T) {
-		k, err := attempt(context.Background(), t, transport(t, nil, nil), "http://"+closedAddr(t)+"/")
+		k, err := attempt(context.Background(), t, transport(t, nil, nil), "http://"+closedAddr+"/")
 		if k != KindConnect {
 			t.Fatalf("kind %v for %v", k, err)
 		}

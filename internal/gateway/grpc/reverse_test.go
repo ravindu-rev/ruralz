@@ -155,7 +155,7 @@ func TestReverseReplies(t *testing.T) {
 		{name: "a message over the limit", path: storeRead, status: 200, header: media("a/b"), body: strings.Repeat("x", 1<<10-7), code: "RZ-UP-010", detail: "the message is over the limit when it is converted"},
 		{name: "a message at the limit", path: storeRead, status: 200, header: media("a/b"), body: strings.Repeat("x", 1<<10-8), want: httpBody("a/b", strings.Repeat("x", 1<<10-8))},
 		{name: "a body that breaks off", path: storeGet, address: broken, code: "RZ-UP-004"},
-		{name: "no connection", path: storeGet, address: closedAddr(t), code: "RZ-UP-001"},
+		{name: "no connection", path: storeGet, address: closedAddr, code: "RZ-UP-001"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			address := tc.address

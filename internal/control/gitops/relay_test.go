@@ -133,14 +133,7 @@ func TestRelayEnds(t *testing.T) {
 	}
 	r.close()
 
-	var lc net.ListenConfig
-	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gone := ln.Addr().String()
-	_ = ln.Close()
-	if r, err = startRelay(t.Context(), gone, 100); err != nil {
+	if r, err = startRelay(t.Context(), "127.0.0.1:1", 100); err != nil {
 		t.Fatal(err)
 	}
 	_, answer := connect(t, r, r.user, r.password)
