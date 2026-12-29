@@ -366,7 +366,7 @@ flowchart LR
     C --> M5["Planned (M5): 14"]
 ```
 
-A row whose Status names a release works in that release; a Policy type or protocol of a later milestone fails validation with `RZ-CFG-040` until its release serves it.
+A row whose Status names a release works in that release; a Node refuses a Policy type or protocol of a later milestone with `RZ-CFG-040` until its release serves it, and `ruralz bundle validate` warns of it with that code.
 
 ## Open questions
 

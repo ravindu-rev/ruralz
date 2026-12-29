@@ -154,7 +154,7 @@ func All() []Code {
 		{ID: "RZ-CFG-037", Area: AreaCFG, Meaning: "`auth.jwt` `jwksUrl` or `auth.upstream-oauth2` `tokenUrl` is not an `https` URL"},
 		{ID: "RZ-CFG-038", Area: AreaCFG, Meaning: "Effective Filter Chain combines a `cache` Policy with an `onRequestBody` authorization, validation or Plugin auth or authz Policy"},
 		{ID: "RZ-CFG-039", Area: AreaCFG, Meaning: "A listener or admin port could not be bound during activation; the active Revision keeps serving"},
-		{ID: "RZ-CFG-040", Area: AreaCFG, Meaning: "A resource uses a feature this Node release does not serve"},
+		{ID: "RZ-CFG-040", Area: AreaCFG, Meaning: "A resource uses a feature the release does not serve, an error on a Node and a warning in `ruralz`"},
 		{ID: "RZ-CFG-041", Area: AreaCFG, Meaning: "A `secretRef` is used for two destinations (secret-to-destination binding)"},
 		{ID: "RZ-CFG-042", Area: AreaCFG, Meaning: "A resolved State Store URL with a refused scheme or parameter, conflicting parameters, a cleartext scheme beside its connection's TLS block, or no credentials for a non-loopback host"},
 		{ID: "RZ-CFG-043", Area: AreaCFG, Meaning: "Warning: a `ratelimit` limit keyed by a constant needs more State Store calls per second than one shard sustains, so every Node can open its breaker for that shard"},

@@ -727,7 +727,7 @@ func TestPublishOnlyPinnedContent(t *testing.T) {
 // without that stage no command asks for one.
 func TestPinnedImagesOnline(t *testing.T) {
 	f := newOCIFixture(t, ociregistry.Options{})
-	f.opts.pipelineFunc, f.trust = NewPipeline, trustFile(t, f.key, "revisions", "plugins")
+	f.opts.pipelineFunc, f.opts.Serving, f.trust = NewPipeline, servingAll(), trustFile(t, f.key, "revisions", "plugins")
 	repo, err := signing.NewRepository(signing.Reference{Registry: f.reg.Host(), Repository: "acme/descriptors"}, signing.RegistryOptions{RootCAs: f.reg.RootCAs()})
 	if err != nil {
 		t.Fatal(err)

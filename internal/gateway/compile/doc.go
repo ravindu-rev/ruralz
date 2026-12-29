@@ -14,7 +14,8 @@
 // # Serve check (step 7)
 //
 // Every resource of the Revision, whether or not a Route reaches it, is
-// checked for features this release does not serve (RZ-CFG-040): the
+// checked for features this release does not serve (RZ-CFG-040,
+// pipeline.Pipeline.Unserved, whose findings are warnings in ruralz): the
 // kinds, fields and enum values of the served-feature table
 // (registry.Registry.CheckFeatures, generated from the +ruralz:planned
 // markers) present with a value other than their default, and the Policy

@@ -197,10 +197,10 @@ func (r *Registry) CheckFailureMode(p *v1alpha1.Policy) (diag.Diagnostic, bool) 
 		fmt.Sprintf("failureMode open is not allowed for Policy type %q (closed only)", e.Type)), true
 }
 
-// CheckServed reports a Policy whose type this release does not serve as
-// RZ-CFG-040 at spec.type: plugin and ai.*. The caller adds the source
-// Location. An unregistered type yields no finding: the schema's
-// PolicyType enum reports it.
+// CheckServed reports a Policy whose type this release does not serve as an
+// RZ-CFG-040 error at spec.type. The caller adds the source Location. An
+// unregistered type yields no finding: the schema's PolicyType enum reports
+// it.
 func (r *Registry) CheckServed(p *v1alpha1.Policy) (diag.Diagnostic, bool) {
 	e, ok := r.Lookup(p.Spec.Type)
 	if !ok || e.Served {

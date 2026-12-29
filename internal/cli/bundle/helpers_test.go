@@ -15,14 +15,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
-	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // testVersion is the CLI build version of the tests.
@@ -34,23 +34,26 @@ func epoch() time.Time { return time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC) }
 const examplesDir = "../../../examples"
 
 // sharedPipeline is the pipeline of every test run but those that test
-// its construction: every binary's checks and CEL compiler on a fake clock.
-// Compiling the embedded schema views takes a while, so the tests share it.
+// its construction or what a build serves. Compiling the embedded schema views
+// takes a while, so the tests share it.
 var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
-	return NewPipeline(Options{Clock: clocktest.New(epoch())})
+	return newTestPipeline(convert.Default(), loader.Limits{})
 })
 
-// newTestPipeline builds a pipeline with o, every binary's checks and a
-// CEL compiler on a fake clock filling in what o leaves unset.
-func newTestPipeline(o pipeline.Options) (*pipeline.Pipeline, error) {
-	c, err := cel.New()
+// newTestPipeline builds the pipeline of NewPipeline on a fake clock with the
+// apiVersions of conv and under limits. It is of a build that serves every item
+// of this source, so only a test about RZ-CFG-040 meets one.
+func newTestPipeline(conv *convert.Registry, limits loader.Limits) (*pipeline.Pipeline, error) {
+	o, err := pipelineOptions(Options{Clock: clocktest.New(epoch()), Serving: servingAll()})
 	if err != nil {
 		return nil, err
 	}
-	o.Checks, o.Engines, o.CEL, o.Now = checks.Table(), checks.Engines(), c, clocktest.New(epoch()).Now
-	o.ConfigSchemas, o.Pinned, o.GRPCMethods = checks.ConfigSchemas(), checks.Pinned(), checks.GRPCMethods()
+	o.Converters, o.Limits = conv, limits
 	return pipeline.New(o)
 }
+
+// servingAll is a build that serves every item of this source.
+func servingAll() *milestone.Serving { return &milestone.Serving{Release: milestone.Last} }
 
 // testOptions are the bundle commands' options on a fake clock with the
 // shared pipeline.

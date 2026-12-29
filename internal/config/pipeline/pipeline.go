@@ -92,6 +92,11 @@ type Options struct {
 	// the apiVersions, the Policy types and the features of a Pipeline that
 	// is given no Converters or no Registry; nil means milestone.Current().
 	Serving *milestone.Serving
+	// WarnUnserved adds to each run of a source Bundle an RZ-CFG-040 warning
+	// for each use of what the build does not serve (Unserved): only the
+	// commands of ruralz set it. Canonical content comes from a Node or from
+	// Ruralz Control, perhaps of another release, and gets none.
+	WarnUnserved bool
 	// Schemas indexes the rendered schema of every served apiVersion; nil
 	// indexes those that api/schema embeds of the apiVersions Converters
 	// serves.
@@ -157,6 +162,8 @@ type Pipeline struct {
 	workers      int
 	now          func() time.Time
 	yieldAfter   time.Duration
+	// warnsUnserved is Options.WarnUnserved.
+	warnsUnserved bool
 }
 
 // New returns a Pipeline. It compiles the embedded schemas when o leaves
@@ -184,6 +191,7 @@ func New(o Options) (*Pipeline, error) {
 		pinnedHooks: o.Pinned, pinnedImages: o.PinnedImages,
 		body:    phaseOracle{cel: o.CEL, engines: o.Engines},
 		workers: o.Workers, now: o.Now, yieldAfter: cmp.Or(o.YieldAfter, loader.DefaultYieldAfter),
+		warnsUnserved: o.WarnUnserved,
 	}
 	if p.workers == 0 {
 		p.workers = max(1, runtime.GOMAXPROCS(0)/2)

@@ -26,10 +26,12 @@ import (
 
 func epoch() time.Time { return time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC) }
 
-// sharedPipeline is the pipeline of every test: compiling the embedded
-// schema views takes a while, so the tests share it.
+// sharedPipeline is the pipeline of every test, of a build that serves the
+// milestone in progress: compiling the embedded schema views takes a while, so
+// the tests share it.
 var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
-	return bundle.NewPipeline(bundle.Options{Clock: clocktest.New(epoch())})
+	serving := milestone.Preview()
+	return bundle.NewPipeline(bundle.Options{Clock: clocktest.New(epoch()), Serving: &serving})
 })
 
 // result is what one command.Execute returned.

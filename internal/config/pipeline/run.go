@@ -277,6 +277,13 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 		return nil
 	}
 	b := hub.NewBundle(ok)
+	if p.warnsUnserved && !in.isCanonical {
+		uds, err := p.warnUnserved(b, in.files)
+		if err != nil {
+			return err
+		}
+		keep.add(stageServe, 0, uds)
+	}
 
 	// Stage H: the content of pinned files, references, cross-resource
 	// rules, secret destinations and the injected Policy checks.

@@ -354,6 +354,10 @@ func TestBuiltRuralzControlRunner(t *testing.T) {
 		dir := s.corpusPath(tc.entry.Name)
 		r := run{bundle: filepath.Join(dir, corpus.BundleDir), environments: filepath.Join(dir, corpus.EnvironmentsFile), env: "prod"}
 		want, err := cliPath{s}.validate(t.Context(), r)
+		if err == nil {
+			// ruralz alone warns of what the release does not serve.
+			want, _, err = want.unserved()
+		}
 		if err != nil || want.digest == "" {
 			t.Fatalf("%s: ruralz renders %q, %v", tc.entry.Name, want.digest, err)
 		}

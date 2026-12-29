@@ -268,7 +268,7 @@ paths:
 func TestImportCheck(t *testing.T) {
 	o := testOptions()
 	o.pipelineFunc = func(Options) (*pipeline.Pipeline, error) {
-		return newTestPipeline(pipeline.Options{Limits: loader.Limits{MaxResources: 2}})
+		return newPipelineWithLimits(loader.Limits{MaxResources: 2})
 	}
 	doc := writeFile(t, "openapi.yaml", importPetstore)
 	out := filepath.Join(t.TempDir(), "never")

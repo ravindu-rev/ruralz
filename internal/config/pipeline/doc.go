@@ -5,9 +5,9 @@
 // through which ruralz, ruralz-control and ruralzd run stages A to M of
 // docs/architecture/02-configuration-model.md (Figure 3) over the stage
 // packages, so a Bundle that passes ruralz bundle validate passes the
-// offline stages of Node activation with identical diagnostics. It also
-// runs stages J and K, which have no package of their own, and the online
-// stage.
+// offline stages of Node activation with identical diagnostics, but for the
+// RZ-CFG-040 warnings that ruralz alone gives. It also runs stages J and K,
+// which have no package of their own, and the online stage.
 //
 // # Wiring
 //
@@ -91,6 +91,13 @@
 // many diagnostics" when there were more, the same for every worker count.
 // More errors than the cap stop the run; no number of warnings does, and a
 // Bundle without errors has its Revision however many it has.
+//
+// # What the release serves
+//
+// Unserved returns an RZ-CFG-040 error for each use of what the release does
+// not serve. A Node refuses a Revision with one, after the digest, so the code
+// belongs to no stage. ruralz sets Options.WarnUnserved: a run of a source
+// Bundle then warns of the same uses, after stage G.
 //
 // # Stage J
 //

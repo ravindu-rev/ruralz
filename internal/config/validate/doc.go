@@ -140,7 +140,7 @@
 // (RZ-CFG-057); RZ-CFG-034 for an AIModel that a Token Budget reaches,
 // RZ-CFG-056 for a candidate without a price in the currency of such a budget,
 // and the GraphQL documents of a Bundle belong to stage K, and RZ-CFG-040 to
-// the Node's serve check.
+// the serve check (pipeline.Pipeline.Unserved).
 //
 // # Secrets
 //

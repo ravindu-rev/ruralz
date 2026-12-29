@@ -85,11 +85,12 @@ func offlineStages() map[string]string {
 	}
 }
 
-// postDigestCodes returns the RZ-CFG codes that only the checks after the
-// digest raise (Figure 3: the online stage, Ruralz Control and the Node),
+// postDigestCodes returns the RZ-CFG codes whose errors only the checks after
+// the digest raise (Figure 3: the online stage, Ruralz Control and the Node),
 // which may carry no source position: the integration cases assert them by
 // code and resource (docs/engineering/03-testing-and-quality-strategy.md
-// "Conformance suites"), never a negative fixture.
+// "Conformance suites"), never a negative fixture. ruralz warns with
+// RZ-CFG-040 before the digest (TestUnservedWarnings).
 func postDigestCodes() []string {
 	return []string{
 		"RZ-CFG-024", "RZ-CFG-026", "RZ-CFG-028", "RZ-CFG-033",

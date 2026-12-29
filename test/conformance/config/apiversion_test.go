@@ -31,19 +31,22 @@ import (
 )
 
 // What a release says of the apiVersions themselves follows its own tables
-// (internal/config/convert), while an entry of the corpus keeps the apiVersion
-// it was added in, and its outputs
+// (internal/config/convert), and so does what it says of a feature that it does
+// not serve (internal/config/registry), while an entry of the corpus keeps the
+// apiVersion it was added in, and its outputs
 // (docs/engineering/03-testing-and-quality-strategy.md "Golden tests"). So the
-// corpus pins every finding of a run but two things, which the suite holds to
+// corpus pins every finding of a run but three things, which the suite holds to
 // those tables in every run that it compares with the corpus or writes there
 // (suite.pins):
 //
 //   - the warning of a deprecated apiVersion, exactly one for each resource
 //     written in it (suite.owed);
+//   - the warning of what the release does not serve, exactly one for each use
+//     of it (suite.owed);
 //   - the served apiVersions that the hint about another one lists
 //     (sameOutput).
 //
-// Every path is compared with all that ruralz reports, both included
+// Every path is compared with all that ruralz reports, each of them included
 // (suite.agree).
 
 // servedHint begins the list of the served apiVersions in a hint of
@@ -92,14 +95,16 @@ func isVersionWarning(d diag.Diagnostic) bool {
 	return d.Code == convert.CodeDeprecated && d.Path.String() == "apiVersion"
 }
 
-// owed returns the warnings for deprecated apiVersions that the run r of rd
-// owes its author, in the order a run reports them: one for each Environment of
-// its environments file, and one for each resource that stage G converts, those
-// that an overlay adds included. What an earlier stage refuses has its errors
-// alone, and an overlay's patch names the apiVersion of the resource it
-// patches, which has the warning. reported are the findings of the run.
+// owed returns the warnings that the run r of rd owes its author by the tables
+// of the release, in the order a run reports them: for a deprecated apiVersion
+// one for each Environment of its environments file, and one for each resource
+// that stage G converts, those that an overlay adds included; and one for each
+// use of what the release does not serve in such a resource. What an earlier
+// stage refuses has its errors alone, and an overlay's patch names the
+// apiVersion of the resource it patches, which has the warning. reported are the
+// findings of the run.
 func (s *suite) owed(ctx context.Context, rd reading, r run, reported diag.List) (diag.List, error) {
-	o := owing{table: s.deprecated(rd), views: s.stands.served, reported: reported}
+	o := owing{p: rd.p, table: s.deprecated(rd), views: s.stands.served, reported: reported}
 	if r.standIns {
 		o.views = s.stands.views
 	}
@@ -146,21 +151,26 @@ func (s *suite) owed(ctx context.Context, rd reading, r run, reported diag.List)
 }
 
 // owing finds the warnings that a run owes (suite.owed): by the deprecation
-// table of its pipeline, with the schemas that stage F validates with.
+// table and the served features of its pipeline p, with the schemas that stage F
+// validates with.
 type owing struct {
+	p        *pipeline.Pipeline
 	table    map[string]convert.Notice
 	views    *schemaview.Set
 	reported diag.List
 }
 
-// resource returns the warning for res, none for one in an apiVersion that is
-// not deprecated or that stage F refuses.
-func (o owing) resource(res *tree.Resource, files *tree.FileTable) diag.List {
+// refuses reports whether stage F refuses res.
+func (o owing) refuses(res *tree.Resource, files *tree.FileTable) bool {
+	ds, _ := o.views.ValidateWith(res, files, schemaview.Options{})
+	return ds.HasErrors()
+}
+
+// version returns the warning for the apiVersion of res, none for one that is
+// not deprecated.
+func (o owing) version(res *tree.Resource, files *tree.FileTable) diag.List {
 	n, ok := o.table[res.APIVersion]
 	if !ok {
-		return nil
-	}
-	if ds, _ := o.views.ValidateWith(res, files, schemaview.Options{}); ds.HasErrors() {
 		return nil
 	}
 	return diag.List{versionWarning(n, res, files)}
@@ -184,7 +194,9 @@ func (o owing) environments(ctx context.Context, file string) (diag.List, error)
 	for _, d := range docs {
 		if res := resourceOf(d); res.ID.Kind == v1alpha1.KindEnvironment && !seen[res.ID.Name] {
 			seen[res.ID.Name] = true
-			out = append(out, o.resource(res, files)...)
+			if !o.refuses(res, files) {
+				out = append(out, o.version(res, files)...)
+			}
 		}
 	}
 	out.Sort()
@@ -219,20 +231,25 @@ func (o owing) render(ctx context.Context, b *loader.Bundle, env *loader.Environ
 	}
 	var out diag.List
 	for _, r := range res.Resources {
-		if r != nil && !refused[r.ID] {
-			out = append(out, o.resource(r, res.Files)...)
+		if r == nil || refused[r.ID] || o.refuses(r, res.Files) {
+			continue
 		}
+		unserved, err := o.unserved(r, res.Files)
+		if err != nil {
+			return nil, err
+		}
+		out = append(append(out, o.version(r, res.Files)...), unserved...)
 	}
 	out.Sort()
 	return out, nil
 }
 
 // pins returns what the corpus pins of o, what the run r of rd reports: every
-// finding but the warnings for deprecated apiVersions. The error says where o
-// departs from the tables of the release: it warns of an apiVersion other than
-// once for each resource it owes that (owed), or lists other apiVersions than
-// the served ones. The table of the stand-ins changes with no release, so the
-// corpus pins its warnings too.
+// finding but the warnings for deprecated apiVersions and for what the release
+// does not serve. The error says where o departs from the tables of the release:
+// it gives other warnings of the two than one for each that it owes (owed), or
+// lists other apiVersions than the served ones. The deprecation table of the
+// stand-ins changes with no release, so the corpus pins its warnings too.
 func (s *suite) pins(ctx context.Context, rd reading, r run, o outcome) (outcome, error) {
 	var ds diag.List
 	if err := json.Unmarshal(o.json, &ds); err != nil {
@@ -251,24 +268,23 @@ func (s *suite) pins(ctx context.Context, rd reading, r run, o outcome) (outcome
 	}
 	var warned, rest diag.List
 	for _, d := range ds {
-		if isVersionWarning(d) {
+		version, unserved := isVersionWarning(d), isUnserved(d)
+		if version || unserved {
 			warned = append(warned, d)
-		} else {
+		}
+		if !unserved && (!version || r.standIns) {
 			rest = append(rest, d)
 		}
 	}
 	var wrong []error
 	if got, want := texts(warned), texts(owed); got != want {
-		wrong = append(wrong, fmt.Errorf("the warnings for deprecated apiVersions are\n%swant one for each resource in one\n%s", got, want))
+		wrong = append(wrong, fmt.Errorf("the warnings that follow the release are\n%swant one for each resource in a deprecated apiVersion and one for each use of what the release does not serve\n%s", got, want))
 	}
 	served := strings.Join(rd.p.Converters().At(rd.levels).Served(), ", ")
 	for _, d := range ds {
 		if _, list, ok := strings.Cut(d.Hint, servedHint); ok && list != served {
 			wrong = append(wrong, fmt.Errorf("a hint lists the served apiVersions %s, want %s: %s", list, served, d.AppendText(nil)))
 		}
-	}
-	if r.standIns {
-		return o, errors.Join(wrong...)
 	}
 	out, err := outcomeOf(rest, o.digest)
 	return out, errors.Join(append(wrong, err)...)
@@ -416,7 +432,7 @@ func TestPins(t *testing.T) {
 		want string
 	}{
 		{"as reported", deprecated, func(ds diag.List) diag.List { return ds }, ""},
-		{"no warning", deprecated, func(diag.List) diag.List { return nil }, "want one for each resource in one\nruralz.yaml:11:13 warning RZ-CFG-025 Upstream/orders"},
+		{"no warning", deprecated, func(diag.List) diag.List { return nil }, "does not serve\nruralz.yaml:11:13 warning RZ-CFG-025 Upstream/orders"},
 		{"two warnings of one resource", deprecated, second, "want one for each resource"},
 		{"another release", deprecated, change(func(d *diag.Diagnostic) { d.Message = strings.Replace(d.Message, standInRemoval, "0.8.0", 1) }), "is removed in 0.8.0"},
 		{"another place", deprecated, change(func(d *diag.Diagnostic) { d.Line = 1 }), "ruralz.yaml:1:13"},

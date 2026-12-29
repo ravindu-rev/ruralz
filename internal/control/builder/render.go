@@ -83,8 +83,8 @@ func (r *Rendered) Digest() controlstore.Digest {
 // Code returns the RZ code of the first error, empty without one.
 func (r *Rendered) Code() string { return r.Findings.FirstErrorCode() }
 
-// Diagnostics returns the findings for an answer, as ruralz bundle validate
-// --output json prints them, less its whitespace.
+// Diagnostics returns the findings for an answer, in the JSON of ruralz bundle
+// validate --output json, less its whitespace.
 func (r *Rendered) Diagnostics() (json.RawMessage, error) {
 	return r.Findings.Compact(maxAnswerBytes)
 }

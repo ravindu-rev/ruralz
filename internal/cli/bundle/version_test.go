@@ -48,7 +48,7 @@ var (
 
 // pipelineWith returns the pipeline of the apiVersions of conv, compiled once.
 func pipelineWith(conv *convert.Registry) func() (*pipeline.Pipeline, error) {
-	return sync.OnceValues(func() (*pipeline.Pipeline, error) { return newTestPipeline(pipeline.Options{Converters: conv}) })
+	return sync.OnceValues(func() (*pipeline.Pipeline, error) { return newTestPipeline(conv, loader.Limits{}) })
 }
 
 // optionsWith returns testOptions running the pipeline that p returns.

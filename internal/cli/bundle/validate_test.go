@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 )
@@ -355,7 +356,7 @@ func TestSharedPipeline(t *testing.T) {
 
 // newPipelineWithLimits builds a test pipeline under limits.
 func newPipelineWithLimits(l loader.Limits) (*pipeline.Pipeline, error) {
-	return newTestPipeline(pipeline.Options{Limits: l})
+	return newTestPipeline(convert.Default(), l)
 }
 
 // TestValidateColors: on a terminal that takes color the severity is

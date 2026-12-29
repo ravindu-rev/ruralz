@@ -310,8 +310,9 @@ func bundleRoots(t testing.TB, dir string) []string {
 //     ruralz/ document of another file that parses (checkDocuments);
 //   - control/environments.yaml has no finding;
 //   - every Bundle renders without --env and for each Environment with no
-//     diagnostic, each problem "<Bundle root>: <diagnostic>", and every
-//     runner reports what ruralz does (agreeAll);
+//     diagnostic but the warnings of what the release does not serve, each
+//     problem "<Bundle root>: <diagnostic>", and every runner reports what
+//     ruralz does (agreeAll);
 //   - every overlays/<name>/ directory is selected by an Environment, so
 //     some render checks it.
 func checkExampleTree(t testing.TB, s *suite, dir string) (problems []string, documents, renders int) {
@@ -383,7 +384,10 @@ func checkExampleTree(t testing.TB, s *suite, dir string) (problems []string, do
 		}
 		for _, r := range append([]string{noEnv}, envs...) {
 			renders++
-			o := s.agreeAll(t, renderRun(bundle, envFile, r))
+			o, _, err := s.agreeAll(t, renderRun(bundle, envFile, r)).unserved()
+			if err != nil {
+				t.Fatal(err)
+			}
 			for _, line := range strings.Split(strings.TrimSuffix(string(o.text), "\n"), "\n") {
 				if line != "" {
 					suffix := ""
@@ -554,7 +558,8 @@ func TestCheckExampleTree(t *testing.T) {
 
 // exampleRenders renders the Bundle x of examples/ without --env and for
 // each Environment of examples/control/ through the CLI's pipeline, by
-// render name, failing t on any diagnostic.
+// render name, failing t on any diagnostic but a warning of what the release
+// does not serve.
 func exampleRenders(t testing.TB, s *suite, x string) map[string]*pipeline.Result {
 	t.Helper()
 	envFile := s.path(examplesDir + "/" + controlDir + "/" + environmentsName)
@@ -562,8 +567,11 @@ func exampleRenders(t testing.TB, s *suite, x string) map[string]*pipeline.Resul
 	for _, r := range s.renders(t, envFile) {
 		req := requestOf(renderRun(s.path(examplesDir+"/"+x), envFile, r))
 		res, err := s.cli.Run(context.Background(), req)
-		if err != nil || len(res.Diagnostics) > 0 || res.Validated == nil {
-			t.Fatalf("examples/%s, render %s: %v\n%s", x, r, err, texts(res.Diagnostics))
+		if err != nil {
+			t.Fatalf("examples/%s, render %s: %v", x, r, err)
+		}
+		if ds := slices.DeleteFunc(slices.Clone(res.Diagnostics), isUnserved); len(ds) > 0 || res.Validated == nil {
+			t.Fatalf("examples/%s, render %s:\n%s", x, r, texts(res.Diagnostics))
 		}
 		out[r] = res
 	}
@@ -1021,8 +1029,9 @@ func TestExampleProtos(t *testing.T) {
 // and source map" against examples/shop-bundle: with the mistake each
 // documented diagnostic describes (the stock step's upstream misspelled
 // inventroy; cart-grpc excluding ratelimit-global, which "fails with
-// RZ-CFG-019"), the render without --env reports exactly that diagnostic,
-// in its text form, and the RZ-CFG-009 one also in its JSON form.
+// RZ-CFG-019"), the render without --env reports exactly that diagnostic
+// beside the warnings of what the release does not serve, in its text form,
+// and the RZ-CFG-009 one also in its JSON form.
 func TestShopBundleDiagnostics(t *testing.T) {
 	s := mustSuite(t)
 	var lines []string
@@ -1041,7 +1050,10 @@ func TestShopBundleDiagnostics(t *testing.T) {
 		t.Fatalf("the section has %d text lines and JSON %q, want %d lines and one JSON object", len(lines), jsonForm, len(mistakes))
 	}
 	for i, m := range mistakes {
-		o := s.agreeAll(t, run{bundle: filepath.Join(examplesWith(t, s, m), shopBundle)})
+		o, _, err := s.agreeAll(t, run{bundle: filepath.Join(examplesWith(t, s, m), shopBundle)}).unserved()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if got := strings.TrimSpace(string(o.text)); got != lines[i] {
 			t.Errorf("with %s in %s, diagnostics =\n%s\nwant the document's\n%s", m[2], m[0], got, lines[i])
 		}

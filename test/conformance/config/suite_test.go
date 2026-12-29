@@ -26,9 +26,12 @@
 //     the one served beside it (controlPath). Each reports what the build
 //     records or the push answers.
 //
-// They report the same diagnostics for the stages all of them run. The
-// corpus's outputs come from the facade with the CLI's options, so every
-// comparison with them also holds the commands to the facade.
+// They report the same diagnostics for the stages all of them run. ruralz alone
+// adds a warning for each use of what the release does not serve, and a Node
+// refuses the Revision with the same finding after the digest, which
+// suite.agree holds it to. The corpus's outputs come from the facade with the
+// CLI's options, so every comparison with them also holds the commands to the
+// facade.
 //
 // The integration-tagged cases add the built ruralz, ruralz-control and the
 // controllable-clock ruralzd build from internal/testkit/binaries as more
@@ -39,12 +42,13 @@
 // reads their Environments from a Git repository, and answers a client that
 // sends their Bundles as an edit and as a push (builtControlPath).
 //
-// # apiVersions
+// # Releases
 //
 // An entry of the corpus keeps the apiVersion it was added in, with its
 // outputs. What a release says of that apiVersion once it deprecates it is none
-// of them: the suite holds each run to the release's own tables for it
-// (suite.pins), and what is left to the corpus.
+// of them, and neither is what it says of a feature until it serves it: the
+// suite holds each run to the release's own tables for both (suite.pins), and
+// what is left to the corpus.
 //
 // TestGoldenConversion migrates the golden Bundles and the examples to
 // ruralz/v1beta1 and to ruralz/v1alpha1, on a pipeline that serves both, and
@@ -114,8 +118,9 @@ type suite struct {
 	// corpus is the corpus as the test binary started.
 	corpus *corpus.Corpus
 	cel    *cel.Compiler
-	// cli is the CLI's pipeline: checks.Table(), the CEL compiler and
-	// GOMAXPROCS workers, as ruralz bundle runs it.
+	// cli is the CLI's pipeline: checks.Table(), the CEL compiler, a warning
+	// for each use of what the release does not serve and GOMAXPROCS workers, as
+	// ruralz bundle runs it.
 	cli *pipeline.Pipeline
 	// commands is the pipeline the ruralz bundle commands compile for
 	// themselves, compiled once for all of the suite's.
@@ -124,8 +129,8 @@ type suite struct {
 	// serves the milestone in progress, and with it every apiVersion that has
 	// a converter.
 	preview *pipeline.Pipeline
-	// node is the Node's: the same checks and compiler, and the worker
-	// default of a Node's activation.
+	// node is the Node's: the same checks and compiler, no such warning, and
+	// the worker default of a Node's activation.
 	node *pipeline.Pipeline
 	// standIn and standInNode are the two with the test-only stand-ins
 	// (standIns): the converter registry that deprecates an apiVersion and
@@ -156,7 +161,7 @@ func newSuite() (*suite, error) {
 		return nil, err
 	}
 	s := &suite{root: root, corpus: c, cel: compiler}
-	if s.cli, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: compiler, Workers: runtime.GOMAXPROCS(0)}); err != nil {
+	if s.cli, err = pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: compiler, WarnUnserved: true, Workers: runtime.GOMAXPROCS(0)}); err != nil {
 		return nil, err
 	}
 	if s.commands, err = bundle.NewPipeline(bundle.Options{Clock: clocktest.New(cliEpoch())}); err != nil {
@@ -174,7 +179,9 @@ func newSuite() (*suite, error) {
 		return nil, fmt.Errorf("stand-ins: %w", err)
 	}
 	s.stands = si
-	if s.standIn, err = pipeline.New(si.options(compiler, runtime.GOMAXPROCS(0))); err != nil {
+	cli := si.options(compiler, runtime.GOMAXPROCS(0))
+	cli.WarnUnserved = true
+	if s.standIn, err = pipeline.New(cli); err != nil {
 		return nil, err
 	}
 	if s.standInNode, err = pipeline.New(si.options(compiler, 0)); err != nil {
