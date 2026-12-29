@@ -211,9 +211,9 @@ CURRENCY  PROVIDER     REQUESTS  INPUT  CACHE READ  CACHE WRITE  OUTPUT  USAGE M
 }
 
 // TestCostSources reads any number of files, and standard input without
-// one or by its name -, each with the lines of a Node's output, of the
-// Collector's file exporter or of both, compressed with gzip or not, which
-// its content tells and not its name.
+// one or by its name -, each with the lines of a Node's output, of a
+// kubelet's log file, of the Collector's file exporter or of several of them,
+// compressed with gzip or not, which its content tells and not its name.
 func TestCostSources(t *testing.T) {
 	log := costLog(t)
 	lines := strings.SplitAfter(log, "\n")
@@ -223,6 +223,12 @@ func TestCostSources(t *testing.T) {
 		records = append(records, otlpRecord(t, line, eventName))
 	}
 	exported := otlpBatch(records[:2]...) + "\n" + otlpBatch(records[2:]...) + "\n"
+	// The first two records are whole in the kubelet's file, and the others in
+	// parts.
+	kept := tagged("stdout", "F", strings.TrimSuffix(lines[0], "\n")) + tagged("stdout", "F", strings.TrimSuffix(lines[1], "\n"))
+	for line := range strings.Lines(rest) {
+		kept += strings.Join(inParts("stdout", strings.TrimSuffix(line, "\n"), 300), "")
+	}
 	for _, tt := range []struct {
 		name, stdin string
 		args        []string
@@ -244,6 +250,12 @@ func TestCostSources(t *testing.T) {
 		{"a compressed batch per line", "not read", []string{first, writeFile(t, "otlp.json.gz", gzipped(t, exported))}},
 		{"compressed standard input", gzipped(t, log), nil},
 		{"compressed standard input by its name", gzipped(t, rest), []string{"-", first}},
+		{"a kubelet's file", "not read", []string{writeFile(t, "0.log", kept)}},
+		{"a compressed kubelet's file", "not read", []string{writeFile(t, "0.log.20261226-120000.gz", gzipped(t, kept))}},
+		{"a kubelet's file on standard input", kept, nil},
+		{"a compressed kubelet's file on standard input", gzipped(t, kept), []string{"-"}},
+		{"a kubelet's file that ends in plain lines", tagged("stdout", "F", strings.TrimSuffix(lines[0], "\n")) + strings.Join(lines[1:], ""), nil},
+		{"a kubelet's file and a plain one", "not read", []string{writeFile(t, "0.log", kept[:strings.Index(kept, "\n")+1]), writeFile(t, "rest.log", strings.Join(lines[1:], ""))}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := runWith(t, Options{Stdin: strings.NewReader(tt.stdin)}, nil, append([]string{"ai", "cost"}, tt.args...)...)

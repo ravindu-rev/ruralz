@@ -44,8 +44,11 @@
 // long the logs are. The rows are tables, or with --output csv or json one
 // CSV document or JSON array.
 //
-// A log that is compressed with gzip is unpacked as it is read, which its
-// first bytes tell and not its name.
+// The log file that a kubelet keeps of a container has a prefix before each
+// line, and a long line in parts. Both are taken off as the log is read, for
+// each stream of the container apart, so a record in parts takes no more
+// memory than a whole one. A log that is compressed with gzip is unpacked as
+// it is read. The content of a log tells what it is, never its name.
 //
 // What a log holds besides access records is skipped. A damaged record is
 // left out with a warning, and the command still exits 0. A log that cannot
