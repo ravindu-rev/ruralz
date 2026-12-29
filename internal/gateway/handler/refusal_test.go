@@ -257,17 +257,15 @@ func TestRefusedCallNamesHTTP3(t *testing.T) {
 
 // TestCallOnOperationPath checks the calls that meet a Route with match.graphql
 // (docs/architecture/07-multi-protocol.md "Route selection by operation"). One in
-// JSON or in a query string is held to the forms of a GraphQL request, which another
-// reader could take it for, and its client reads the refusal in the words of its
-// protocol; any other carries no operation and goes past that Route.
+// JSON is held to the forms of a GraphQL request, which another reader could take it
+// for, and its client reads the refusal in the words of its protocol; any other, one in
+// a query string too, carries no operation and goes past that Route.
 func TestCallOnOperationPath(t *testing.T) {
 	past := refusal{code: codeNoRoute, status: 404, grpc: 12, text: "RZ-RT-001: No matching Route", connect: "unimplemented", unary: 501}
 	noJSON := refusal{code: "RZ-RT-028", status: 400, grpc: 3, text: "RZ-RT-028: Request body is not strict JSON", connect: "invalid_argument", unary: 400}
-	noOperation := refusal{code: "RZ-RT-033", status: 400, grpc: 3, text: "RZ-RT-033: GraphQL operation refused", connect: "invalid_argument", unary: 400}
 	for name, want := range map[string]refusal{
-		"gRPC": past, "gRPC-Web": past, "unary Connect": past,
+		"gRPC": past, "gRPC-Web": past, "unary Connect": past, "a Connect GET": past,
 		"Connect": noJSON, "unary Connect in JSON": noJSON,
-		"a Connect GET": noOperation,
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := speakers()[slices.IndexFunc(speakers(), func(s speaker) bool { return s.name == name })]

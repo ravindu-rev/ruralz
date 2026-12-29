@@ -509,7 +509,8 @@ func caseNoOperation(t *testing.T, n *operationNode) {
 // caseOperationRoute checks which of four Routes on one path takes a request, by the
 // type and the name of its operation: found before the match in the first 64 KiB of
 // the body, however long that is, or by the hash of a document that the Node knows.
-// Where neither says it, the request gets no Route.
+// Where neither says it, the request gets no Route, and one that carries no operation
+// that of any request.
 func caseOperationRoute(t *testing.T, n *operationNode) {
 	const target = "/selected/" + bGraphQL
 	fill := strings.Repeat("x", routedBytes)
@@ -537,6 +538,8 @@ func caseOperationRoute(t *testing.T, n *operationNode) {
 			}
 		}
 		routed(t, "a query in a GET", n.do(t, p, request{Target: target + "?query={me}"}), "queries")
+		routed(t, "a browser that opens the page", n.do(t, p, request{Target: target, Header: [][2]string{{"Accept", "text/html,*/*;q=0.8"}}}), "rest")
+		routed(t, "a GET with parameters of the page", n.do(t, p, request{Target: target + "?tenant=1&query="}), "rest")
 
 		noRoute := func(what string, r *response, status int, code string) {
 			t.Helper()
@@ -549,6 +552,8 @@ func caseOperationRoute(t *testing.T, n *operationNode) {
 		noRoute("a name behind 64 KiB of variables",
 			n.ask(t, p, target, operationBody("mutation Refund{a}mutation Checkout{pay}", `"variables":{"x":"`+fill+`"}`, `"operationName":"Checkout"`)), http.StatusRequestEntityTooLarge, "RZ-RT-032")
 		noRoute("a document that does not parse", n.ask(t, p, target, operationBody("{me")), http.StatusBadRequest, "RZ-RT-033")
+		noRoute("a POST without an operation", n.ask(t, p, target, `{}`), http.StatusBadRequest, "RZ-RT-033")
+		noRoute("a GET with a name alone", n.do(t, p, request{Target: target + "?operationName=Checkout"}), http.StatusBadRequest, "RZ-RT-033")
 
 		document := "mutation Checkout{pay(by:" + quoted("a client over "+p.String()) + ")}"
 		alone := "{" + persistedBy(hashOf(document)) + "}"

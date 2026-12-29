@@ -87,7 +87,8 @@ func persisted(document string) string {
 // TestRouteByOperation covers which of four Routes on one path gets a request:
 // that of its operation, by type and name, however the client writes it; and the
 // one without match.graphql, whether its path is matched as well or not, for every
-// request that carries no operation or another one.
+// request that carries no operation, such as that of a browser that opens the page, or
+// another one.
 func TestRouteByOperation(t *testing.T) {
 	const typed, value = "Content-Type", "application/json"
 	n := newSelecting(t, nil, nil)
@@ -121,6 +122,9 @@ func TestRouteByOperation(t *testing.T) {
 		{"an upload", n.request("POST", "/graphql", "--b\r\n\r\nx\r\n--b--", typed, "multipart/form-data; boundary=b"), "rest"},
 		{"a document alone", n.request("POST", "/graphql", "{me{id}}", typed, "application/graphql"), "rest"},
 		{"a body without a media type", n.request("POST", "/graphql", operation("{me{id}}", "")), "rest"},
+		{"a browser that opens the page", n.request("GET", "/graphql", "", "Accept", "text/html,*/*;q=0.8"), "rest"},
+		{"a GET with other parameters", n.request("GET", "/graphql?tenant=1&query_id=7", ""), "rest"},
+		{"a GET with empty parts", n.request("GET", "/graphql?query=&operationName=&variables=&extensions=", ""), "rest"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			res := n.do(tt.r)
@@ -134,15 +138,41 @@ func TestRouteByOperation(t *testing.T) {
 			}
 		})
 	}
+	// A GET may say nothing of its length and have no body still.
+	r := n.request("GET", "/graphql?tenant=1", "")
+	r.ContentLength = -1
+	if res := n.do(r); res.Code != http.StatusOK || n.one().host != "web.example:80" {
+		t.Errorf("a GET of an unknown length without a body is answered %d %s, want 200 of the Route rest", res.Code, res.Body)
+	}
 	// An upgrade is of the Route that its path names, which here serves no session,
 	// and its query string says nothing.
-	r := n.request("GET", "/graphql?query={me{id}}", "", "Connection", "Upgrade", "Upgrade", "websocket")
+	r = n.request("GET", "/graphql?query={me{id}}", "", "Connection", "Upgrade", "Upgrade", "websocket")
 	wantProblem(t, n.do(r), http.StatusBadRequest, "RZ-RT-023")
 	if route, _ := n.lastRoute(); route != "rest" {
 		t.Errorf("an upgrade went to Route %s, want rest", route)
 	}
 	if used := n.budget.Used(); used != 0 {
 		t.Errorf("%d bytes stay reserved after the requests", used)
+	}
+}
+
+// TestRouteByOperationAlone: a GET that carries no operation reaches no Route on a path
+// whose every Route has match.graphql, one that takes any operation included, and gets
+// the 404 of any request without a Route. It goes on to a Route of a shorter path.
+func TestRouteByOperationAlone(t *testing.T) {
+	n := newServed(t, nil, answered)
+	docs := []string{edge(""), graphUpstream("shop", ""), webUpstream(), selecting("any", "{}", "shop", ""), selecting("queries", "{operationType: query}", "shop", "")}
+	n.apply(nil, docs...)
+	wantProblem(t, n.get("/graphql"), http.StatusNotFound, "RZ-RT-001")
+	if route, code := n.lastRoute(); route != unmatchedRoute || code != "RZ-RT-001" {
+		t.Errorf("the access record has Route %s and code %s, want %s and RZ-RT-001", route, code, unmatchedRoute)
+	}
+	n.wantRefused(n.get("/graphql?variables={}"), http.StatusBadRequest, "RZ-RT-033")
+
+	n.apply(nil, append(docs, resource("Route", "site", "  match:\n    path:\n      prefix: /\n  upstreams:\n    - name: web\n"))...)
+	res := n.get("/graphql")
+	if route, _ := n.lastRoute(); res.Code != http.StatusOK || route != "site" || n.one().host != "web.example:80" {
+		t.Errorf("answered %d %s on Route %s, want 200 on site", res.Code, res.Body, route)
 	}
 }
 
@@ -257,8 +287,12 @@ func TestRouteByOperationRefusals(t *testing.T) {
 		{"no JSON", n.request("POST", "/graphql", `{me{id}}`, typed, value), 400, "RZ-RT-028", "strict JSON", 8},
 		{"a document that does not parse", n.request("POST", "/graphql", operation("{me{", ""), typed, value), 400, "RZ-RT-033", "", 16},
 		{"a mutation in a GET", n.request("GET", "/graphql?query=mutation{pay}", ""), 400, "RZ-RT-033", "runs no mutation", 0},
-		{"a GET without an operation", n.request("GET", "/graphql", ""), 400, "RZ-RT-033", "neither a document nor", 0},
+		{"a GET with a name alone", n.request("GET", "/graphql?operationName=Checkout", ""), 400, "RZ-RT-033", "neither a document nor", 0},
+		{"a GET with variables alone", n.request("GET", "/graphql?query=&variables={}", ""), 400, "RZ-RT-033", "neither a document nor", 0},
+		{"a GET with a part in another spelling", n.request("GET", "/graphql?Query={me{id}}", ""), 400, "RZ-RT-033", "another spelling", 0},
+		{"a GET with a semicolon", n.request("GET", "/graphql?tenant=1;query={me{id}}", ""), 400, "RZ-RT-033", "semicolon", 0},
 		{"a body in a GET", n.request("GET", "/graphql?query={me{id}}", operation("mutation{pay}", "")), 400, "RZ-RT-033", "has a body too", 25},
+		{"a body alone in a GET", n.request("GET", "/graphql", operation("mutation{pay}", "")), 400, "RZ-RT-033", "has a body too", 25},
 		{"a second operation in the query string", n.request("POST", "/graphql?query=mutation{pay}", operation("{me{id}}", ""), typed, value), 400, "RZ-RT-033", "query string of a POST", 0},
 		{"an operationName in the query string", n.request("POST", "/graphql?operationName=Checkout", operation("{me{id}}", ""), typed, value), 400, "RZ-RT-033", "query string of a POST", 0},
 		{"JSON on a second Content-Type line", n.request("POST", "/graphql", operation("{me{id}}", ""), typed, "text/plain", typed, value), 400, "RZ-RT-033", "JSON media type", 0},
@@ -510,7 +544,7 @@ func TestRouteByOperationLimiter(t *testing.T) {
 	k.publish(handlertest.Spec{Routes: []handlertest.Route{byOperation("queries", v1alpha1.GraphQLOperationTypeQuery, ok())}})
 	rc := http.NewResponseController(newRecordingWriter())
 	k.pre.Do(rc, func() {
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/graphql", nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/graphql?operationName=Q", nil)
 		if res := k.do(r); !res.aborted {
 			t.Errorf("answered %d %s past the limit of %d answers at once, want the request aborted", res.Code, res.Body, admission.DefaultPreRouting)
 		}

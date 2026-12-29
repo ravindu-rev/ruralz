@@ -30,8 +30,9 @@ type Request struct {
 	// Hash is the lower-case hexadecimal SHA-256 that
 	// extensions.persistedQuery gives of the document, or empty.
 	Hash string
-	// get is set for the request of a GET, which runs no mutation.
-	get bool
+	// get is set for the request of a GET, which runs no mutation, and named where its
+	// query string has a part of a request.
+	get, named bool
 	// mem is what is reserved for the Request and its Operation.
 	mem account
 }
@@ -463,6 +464,7 @@ func DecodeQuery(rawQuery string, m Memory) (*Request, error) {
 			return refuse(messageTwice)
 		}
 		seen[name] = true
+		r.named = r.named || value.Len() > 0
 		switch name {
 		case memberQuery:
 			r.Query, err = r.value(value)
