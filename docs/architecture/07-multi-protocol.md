@@ -1432,20 +1432,22 @@ An Upstream's connection that gets no session, since a Policy answered in its pl
 
 A browser may send a user's cookies and client certificate with a WebSocket handshake whatever page asks for it. No CORS preflight comes before the handshake, and the page reads the whole session whatever the 101 says. So the server has to judge the page by its `Origin`, which a browser sends with every handshake ([source](https://www.rfc-editor.org/rfc/rfc6455#section-10.2)).
 
-A `cors` Policy that runs on the Route does so first, in `onRequestHeaders` and in both modes: it refuses the handshake of a page whose origin it does not allow ([CORS](03-data-plane.md#cors)). A page of the origin that the handshake was sent to needs no entry in `allowOrigins`. Who judges the pages that are left depends on who answers the handshake:
+A `cors` Policy that runs on the Route does so first, in `onRequestHeaders`, and by one rule for both modes and for sessions of [GraphQL operations](#subscriptions): it admits a page that a browser would let read the answer to the same `GET` over HTTP ([CORS](03-data-plane.md#cors)). That takes the page's origin in `allowOrigins`, `GET` in `allowMethods` and, for a handshake with credentials, `allowCredentials: true`. Credentials are a `Cookie` or an `Authorization` field, which counts also where a Policy takes it off, and a client certificate of the connection. A browser sends the cookies that it has for the host unasked, so a page needs `allowCredentials: true` even where nobody reads them. A page of the origin that the handshake was sent to needs none of this.
+
+Who judges a page that no `cors` Policy has refused depends on who answers the handshake:
 
 | Session | Who judges the page |
 |---|---|
-| In direct mode | The Upstream, which gets `Origin` with the client's handshake. The Node adds no rule of its own: without a `cors` Policy every page passes, and `allowMethods` and `allowCredentials` refuse none |
+| In direct mode | The Upstream, which gets `Origin` with the client's handshake. The Node adds no rule of its own, so without a `cors` Policy every page reaches the Upstream |
 | On a [shared connection](#shared-connections), or of [GraphQL operations](#subscriptions) | The Node, which answers the handshake itself: nobody behind it learns of the page |
 
 The Node itself gives a session to three kinds of handshake:
 
 - One without `Origin`, whose client is no page of a browser.
 - One whose `Origin` is the origin that it was sent to: the same scheme, host and port, where a default port equals none.
-- One of any other origin, `null` included, whose page a browser would let read the answer to the same `GET` over HTTP. The 101 as the response Phases leave it has to pass the CORS check of the Fetch standard ([source](https://fetch.spec.whatwg.org/#concept-cors-check)): `Access-Control-Allow-Origin` is that origin, or `*` for a handshake without credentials. With a `Cookie` or `Authorization` field, which counts also where a Policy took it off, or a client certificate of the connection, it needs the origin by name and `Access-Control-Allow-Credentials: true`.
+- One of any other origin, `null` included, for which the 101 as the response Phases leave it passes the CORS check of the Fetch standard ([source](https://fetch.spec.whatwg.org/#concept-cors-check)): `Access-Control-Allow-Origin` is that origin, or `*` for a handshake without credentials. One with credentials needs the origin by name and `Access-Control-Allow-Credentials: true`.
 
-So a `cors` Policy admits a page with its origin in `allowOrigins`, `GET` in `allowMethods` and, where credentials come along, `allowCredentials: true`. A `headers` Policy that sets these fields does as well, but for no page that a `cors` Policy has refused.
+A `cors` Policy sets these fields for each page that it admits. A `headers` Policy that sets them admits a page as well, but none that a `cors` Policy has refused.
 
 A handshake that the `cors` Policy or the Node refuses, one with two `Origin` lines included, is 403 `RZ-RT-008`. It opens no session and no connection to the Upstream, takes no place on one, and gives its in-flight unit back.
 
@@ -1946,7 +1948,6 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 | OQ-multi-protocol-45 | Should a transcoded message take a body in a content coding, in either direction? | (a) No: 400 for a request, and `RZ-UP-004` for the response of an API, which is asked for none (current); (b) gzip, as the messages of a call do | multi-protocol | No |
 | OQ-multi-protocol-46 | How does the client of a transcoded request get the trailing metadata of the call? | (a) As trailer fields, which most HTTP clients leave unread (current); (b) As header fields with a prefix, since the response starts only once the call is over; (c) Not at all | multi-protocol | No |
 | OQ-multi-protocol-47 | By whose rules is a request transcoded on a Route with several `grpc` Upstreams? | (a) By those of the first one in the list, for the methods that all of them have (current); (b) By those of the Upstream that is picked, so a request may be a call at one and 404 at another | multi-protocol | No |
-| OQ-multi-protocol-48 | Which pages may open a session whose handshake the Node answers itself? | (a) Those of the origin it was sent to, and those that a browser would let read the answer to the same `GET`, so the `cors` Policy of the Route decides (current); (b) Those in a list of origins beside `websocket.mode` and in `Route.spec.graphql`, apart from `cors`; (c) All, so that a page of any site acts for a user whose cookies reach the Route | multi-protocol | No |
 | OQ-multi-protocol-49 | Which origin was a handshake sent to that comes through a proxy? | (a) The one that a peer in `trustedProxies` reports in `Forwarded`, or in `X-Forwarded-Proto` and `X-Forwarded-Host` (current); (b) Always the scheme and `Host` that the Node got, so a site behind a load balancer that ends TLS needs a `cors` Policy for its own pages | security-and-identity | No |
 | OQ-multi-protocol-50 | How long may either side of a GraphQL connection take to begin: a client for its `connection_init`, and a service for its `connection_ack`? | (a) 3 s, the default of the library that defines the protocol ([source](https://github.com/enisdenjo/graphql-ws/blob/master/src/server.ts)), and 5 s, neither configurable (current); (b) A field of `validation.graphql` and one of `Upstream.spec.graphql` | multi-protocol | No |
 | OQ-multi-protocol-51 | What does a handshake get that offers no subprotocol the Node speaks, on a Route for GraphQL? | (a) A 101 without a subprotocol and a close frame with 4406, as from the library that defines the protocol (current); (b) 400 `RZ-RT-023` in the place of the 101 | multi-protocol | No |

@@ -5,6 +5,8 @@ package exchange
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"net/http"
 	"strings"
@@ -127,6 +129,53 @@ func TestReceivedUpgrade(t *testing.T) {
 	f.pool.Put(x)
 	if x.upgrade {
 		t.Error("the pooled state is still that of a handshake")
+	}
+}
+
+func TestReceivedCredentials(t *testing.T) {
+	// Received tells the handshake that came with credentials of a user from one that
+	// came without, on its legs too, whatever a Policy makes of the fields since, and
+	// nothing of any other request, nor of the next one of the pooled state.
+	f := newFixture(t)
+	certificate := &filter.ConnTLS{State: &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{}}}}
+	for _, tt := range []struct {
+		name  string
+		h     http.Header
+		tls   *filter.ConnTLS
+		plain bool
+		want  bool
+	}{
+		{name: "none", h: http.Header{"Sec-Websocket-Protocol": {"chat"}}},
+		{name: "none over TLS", tls: &filter.ConnTLS{State: &tls.ConnectionState{}}},
+		{name: "a cookie", h: http.Header{"Cookie": {"session=1"}}, want: true},
+		{name: "an empty cookie", h: http.Header{"Cookie": {""}}, want: true},
+		{name: "a user", h: http.Header{"Authorization": {"Basic YTpi"}}, want: true},
+		{name: "a certificate", tls: certificate, want: true},
+		{name: "no handshake", h: http.Header{"Cookie": {"session=1"}, "Authorization": {"Basic YTpi"}}, tls: certificate, plain: true},
+	} {
+		x, s := f.pool.Get(), start("/chat")
+		s.TLS = tt.tls
+		x.Begin(serverRequest(http.MethodGet, "/chat", "", tt.h), s)
+		x.SetRoute(testRoute("chat", snapshot.BodyNeeds{}), nil)
+		if !tt.plain {
+			x.SetUpgrade()
+		}
+		h := x.Exchange().Header()
+		h.Del("Cookie")
+		h.Del("Authorization")
+		if !tt.want {
+			h.Set("Cookie", "session=of-the-node")
+			h.Set("Authorization", "Bearer of-the-node")
+		}
+		l := x.Leg("chat", "")
+		if got, onLeg := x.Exchange().Received().Credentials, l.Exchange().Received().Credentials; got != tt.want || onLeg != tt.want {
+			t.Errorf("%s: Received().Credentials = %t, on a leg %t, want %t", tt.name, got, onLeg, tt.want)
+		}
+		l.Release()
+		f.pool.Put(x)
+		if x.credentials {
+			t.Errorf("%s: the pooled state still has credentials", tt.name)
+		}
 	}
 }
 

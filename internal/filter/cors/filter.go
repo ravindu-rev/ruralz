@@ -197,9 +197,9 @@ func (f *Filter) allowed(origins []string) *origin {
 }
 
 // request answers a preflight, refuses the WebSocket handshake of a page
-// whose origin is not allowed, and records an allowed actual request in the
-// Policy's slot for the response side. It allocates nothing for a request
-// that passes on.
+// that a browser would not let read the response to the same request, and
+// records an allowed actual request in the Policy's slot for the response
+// side. It allocates nothing for a request that passes on.
 func (f *Filter) request(x filter.Exchange) filter.Result {
 	h := x.Header()
 	origins := h[fieldOrigin]
@@ -211,16 +211,17 @@ func (f *Filter) request(x filter.Exchange) filter.Result {
 	if _, preflight := h[fieldRequestMethod]; preflight && method == http.MethodOptions {
 		return f.preflight(h, o)
 	}
+	if _, ok := f.methods[method]; !ok {
+		o = nil
+	}
+	if rcv := x.Received(); rcv.Upgrade && (o == nil || rcv.Credentials && f.acac == nil) && Foreign(x, h) {
+		return f.reject()
+	}
 	if o == nil {
-		if x.Received().Upgrade && Foreign(x, h) {
-			return f.reject()
-		}
 		return filter.Next()
 	}
-	if _, ok := f.methods[method]; ok {
-		if slot := x.PolicyState(); slot != nil {
-			*slot = o
-		}
+	if slot := x.PolicyState(); slot != nil {
+		*slot = o
 	}
 	return filter.Next()
 }

@@ -140,9 +140,13 @@ type Received struct {
 	Whole bool
 	// Upgrade marks the opening handshake of a WebSocket session that the Route
 	// serves. A browser sends one for the page of any origin and lets that page read
-	// the session, so a cors Policy refuses those of the origins it does not allow
+	// the session, so a cors Policy refuses those that it does not allow
 	// (docs/architecture/07-multi-protocol.md "Pages of other origins").
 	Upgrade bool
+	// Credentials reports, with Upgrade, that the handshake has what a browser sends
+	// for its user whatever page asks: a Cookie or an Authorization field, whatever a
+	// Policy has made of it since, or a client certificate of its connection.
+	Credentials bool
 }
 
 // Result is a Filter's answer for one Phase.

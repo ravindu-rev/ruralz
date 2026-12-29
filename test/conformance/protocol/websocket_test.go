@@ -95,7 +95,8 @@ func messagesGuest() []byte {
 //   - /rewritten/ with the Policy rewrite, a transform.request that moves the
 //     request to a path below /rooms and gives it another query string and a field;
 //   - /pages/<ws or wss>/ with the Policy app-pages, a cors Policy for the pages of
-//     pageOrigin;
+//     pageOrigin, /members/<ws or wss>/ with app-members, which allows them credentials
+//     too, and /forms/<ws or wss>/ with app-forms, which allows them POST alone;
 //   - /limited/ and /quota/, whose Policy admits sessionLimit sessions, the
 //     latter those of the Consumer that has apiKey;
 //   - /brief/ with a timeout of briefTimeout.
@@ -180,6 +181,16 @@ spec: {type: cors, config: {allowOrigins: ["%[4]s"], allowMethods: [GET]}}
 ---
 apiVersion: ruralz/v1alpha1
 kind: Policy
+metadata: {name: app-members}
+spec: {type: cors, config: {allowOrigins: ["%[4]s"], allowMethods: [GET], allowCredentials: true}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata: {name: app-forms}
+spec: {type: cors, config: {allowOrigins: ["%[4]s"], allowMethods: [POST]}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
 metadata: {name: few}
 spec: {type: ratelimit, config: {limits: [{requests: %[2]d, window: 24h}]}}
 ---
@@ -241,7 +252,9 @@ spec:
 		route("marked-"+name, "/marked/"+name+"/", name, "{name: mark}", liveTimeout)
 	}
 	for _, name := range []string{"ws", "wss"} {
-		route("pages-"+name, "/pages/"+name+"/", name, "{name: app-pages}", liveTimeout)
+		for _, rule := range []string{"pages", "members", "forms"} {
+			route(rule+"-"+name, "/"+rule+"/"+name+"/", name, "{name: app-"+rule+"}", liveTimeout)
+		}
 	}
 	route("open", "/open/", "ws", "{name: mark-open}", liveTimeout)
 	route("headers", "/headers/", "wss", "{name: fields}", liveTimeout)
@@ -602,8 +615,10 @@ func caseRewritten(t *testing.T, g *sessions) {
 // casePages checks which pages have a session with an Upstream that answers their
 // handshake itself. It gets the Origin of every page to judge that by, but for those that
 // a cors Policy of the Route does not allow: they get 403 RZ-RT-008 in the place of the
-// 101, and the Upstream hears nothing of them. A page of the origin that the client asked
-// needs no permission.
+// 101, and the Upstream hears nothing of them. The Policy allows a page what a browser
+// would of any other GET: its origin is listed, GET is, and a cookie or a user of the
+// browser needs allowCredentials. A page of the origin that the client asked needs no
+// permission.
 func casePages(t *testing.T, g *sessions) {
 	const stranger = "https://evil.conformance.test"
 	eachHop(t, func(t *testing.T, p proto, upstream string) {
@@ -612,16 +627,19 @@ func casePages(t *testing.T, g *sessions) {
 		if p.isTLS() {
 			own, other = other, own
 		}
-		from := func(origins ...string) http.Header { return http.Header{"Cookie": {"session=1"}, "Origin": origins} }
+		from := func(origin string) http.Header { return http.Header{"Origin": {origin}} }
+		known := func(origins ...string) http.Header { return http.Header{"Cookie": {"session=1"}, "Origin": origins} }
 		for _, tt := range []struct {
 			name, route string
 			header      http.Header
 			allowed     string
 		}{
-			{"any page where no Policy runs", "copied", from(stranger), ""},
+			{"any page where no Policy runs", "copied", known(stranger), ""},
 			{"no page", "pages", http.Header{"Cookie": {"session=1"}}, ""},
 			{"a page that the Policy names", "pages", from(pageOrigin), pageOrigin},
-			{"a page of its own origin", "pages", from(own), ""},
+			{"a page with a cookie, which the Policy allows", "members", known(pageOrigin), pageOrigin},
+			{"a page of its own origin", "pages", known(own), ""},
+			{"a page of its own origin, for another method", "forms", known(own), ""},
 		} {
 			t.Log(tt.name)
 			s := g.open(t, p, "/"+tt.route+"/"+upstream+"/"+bSession, tt.header, nil)
@@ -634,17 +652,20 @@ func casePages(t *testing.T, g *sessions) {
 			s.works()
 		}
 		for _, tt := range []struct {
-			name   string
-			header http.Header
+			name, route string
+			header      http.Header
 		}{
-			{"a page that the Policy does not name", from(stranger)},
-			{"a page of the other scheme", from(other)},
-			{"a page without an origin", from("null")},
-			{"two origins", from(pageOrigin, own)},
+			{"a page that the Policy does not name", "pages", from(stranger)},
+			{"a page with a cookie, which the Policy does not allow", "pages", known(pageOrigin)},
+			{"a page with a user, whom the Policy does not allow", "pages", http.Header{"Authorization": {"Basic YTpi"}, "Origin": {pageOrigin}}},
+			{"a page that the Policy names for another method", "forms", from(pageOrigin)},
+			{"a page of the other scheme", "members", known(other)},
+			{"a page without an origin", "members", known("null")},
+			{"two origins", "members", known(pageOrigin, own)},
 		} {
 			t.Log(tt.name)
 			s := g.newSession(t)
-			s.refused(p, "/pages/"+upstream+"/"+bSession, tt.header)
+			s.refused(p, "/"+tt.route+"/"+upstream+"/"+bSession, tt.header)
 			if got := g.origin.requests(s.id); len(got) != 0 {
 				t.Errorf("the Upstream got %+v", got)
 			}

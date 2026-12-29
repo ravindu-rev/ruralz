@@ -129,8 +129,8 @@ func (h host) admitted(n *served, g *guest) {
 // answers: one of the origin that the client sent the handshake to, and one of another
 // origin where a browser would let it read the answer to that same request, whichever
 // Policy says so. Everybody else is refused before anything is done for the session, by
-// the cors Policy of the Route where it does not allow the origin, and a client that is
-// no page needs no permission.
+// the cors Policy of the Route where there is one, and a client that is no page needs no
+// permission.
 func TestPagesOfOtherOrigins(t *testing.T) {
 	const cookie, session = "Cookie", "session=1"
 	const byName = `{allowOrigins: ["https://shop.example"], allowMethods: [GET]}`
@@ -141,9 +141,9 @@ func TestPagesOfOtherOrigins(t *testing.T) {
 		name   string
 		rules  []ruled
 		fields []string
-		// refused says that the page gets no session, and unlisted that the cors Policy
-		// is who refuses it.
-		refused, unlisted bool
+		// refused says that the page gets no session, and ruled that the cors Policy is
+		// who refuses it.
+		refused, ruled bool
 	}{
 		{name: "no page"},
 		{name: "a page of the origin", fields: []string{"Origin", homePage, cookie, session}},
@@ -154,21 +154,25 @@ func TestPagesOfOtherOrigins(t *testing.T) {
 		{name: "allowed by name", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", shopPage}},
 		{name: "no page, where one is allowed", rules: []ruled{corsRule(byName, "")}},
 		{name: "a page of the origin, where another one is allowed", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", homePage, cookie, session}},
-		{name: "another one is allowed", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", evilPage}, refused: true, unlisted: true},
-		{name: "the page and another one", rules: []ruled{corsRule(everyPage, "")}, fields: []string{"Origin", shopPage, "Origin", evilPage}, refused: true, unlisted: true},
+		{name: "another one is allowed", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", evilPage}, refused: true, ruled: true},
+		{name: "the page and another one", rules: []ruled{corsRule(everyPage, "")}, fields: []string{"Origin", shopPage, "Origin", evilPage}, refused: true, ruled: true},
 		{
-			name: "allowed by a headers Policy, not by the cors Policy", fields: []string{"Origin", evilPage}, refused: true, unlisted: true,
+			name: "allowed by a headers Policy, not by the cors Policy", fields: []string{"Origin", evilPage}, refused: true, ruled: true,
 			rules: []ruled{corsRule(byName, ""), fieldRule("open", `{response: {set: [{name: Access-Control-Allow-Origin, value: "https://evil.example"}]}}`)},
 		},
-		{name: "allowed for another method", rules: []ruled{corsRule(`{allowOrigins: ["https://shop.example"], allowMethods: [POST]}`, "")}, fields: []string{"Origin", shopPage}, refused: true},
+		{name: "allowed for another method", rules: []ruled{corsRule(`{allowOrigins: ["https://shop.example"], allowMethods: [POST]}`, "")}, fields: []string{"Origin", shopPage}, refused: true, ruled: true},
 		{name: "every page", rules: []ruled{corsRule(everyPage, "")}, fields: []string{"Origin", shopPage}},
-		{name: "every page, with a cookie", rules: []ruled{corsRule(everyPage, "")}, fields: []string{"Origin", shopPage, cookie, session}, refused: true},
-		{name: "every page, with a user", rules: []ruled{corsRule(everyPage, "")}, fields: []string{"Origin", shopPage, "Authorization", "Basic YTpi"}, refused: true},
+		{name: "every page, with a cookie", rules: []ruled{corsRule(everyPage, "")}, fields: []string{"Origin", shopPage, cookie, session}, refused: true, ruled: true},
+		{name: "every page, with a user", rules: []ruled{corsRule(everyPage, "")}, fields: []string{"Origin", shopPage, "Authorization", "Basic YTpi"}, refused: true, ruled: true},
 		{
-			name: "every page, with a cookie that a Policy takes off", fields: []string{"Origin", shopPage, cookie, session}, refused: true,
+			name: "every page, with a cookie that a Policy takes off", fields: []string{"Origin", shopPage, cookie, session}, refused: true, ruled: true,
 			rules: []ruled{corsRule(everyPage, ""), fieldRule("bare", `{request: {remove: [Cookie]}}`)},
 		},
-		{name: "by name, with a cookie", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", shopPage, cookie, session}, refused: true},
+		{name: "by name, with a cookie", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", shopPage, cookie, session}, refused: true, ruled: true},
+		{
+			name: "by name, credentials by a headers Policy, with a cookie", fields: []string{"Origin", shopPage, cookie, session}, refused: true, ruled: true,
+			rules: []ruled{corsRule(byName, ""), fieldRule("open", `{response: {set: [{name: Access-Control-Allow-Credentials, value: "true"}]}}`)},
+		},
 		{name: "by name with credentials, with a cookie", rules: []ruled{corsRule(withCookies, "")}, fields: []string{"Origin", shopPage, cookie, session}},
 		{name: "null by name", rules: []ruled{corsRule(`{allowOrigins: ["null"], allowMethods: [GET]}`, "")}, fields: []string{"Origin", "null"}},
 		{name: "a cors Policy for others", rules: []ruled{corsRule(byName, embedded)}, fields: []string{"Origin", shopPage}, refused: true},
@@ -192,7 +196,7 @@ func TestPagesOfOtherOrigins(t *testing.T) {
 				timers := n.clk.Pending()
 				g := n.join(h.target, h.offers, tt.fields...)
 				if tt.refused {
-					if tt.unlisted {
+					if tt.ruled {
 						h.upstream = ""
 					}
 					h.refusedPage(n, g)
@@ -237,12 +241,16 @@ func TestPageBehindAProxy(t *testing.T) {
 }
 
 // TestPagesOnADirectRoute covers which page may open a session whose handshake an
-// Upstream answers. The cors Policy of the Route refuses the page of an origin that it
-// does not allow, before anybody asks for a credential or an Upstream. Every other
-// handshake goes on with its Origin to the Upstream, which judges the page by whatever
-// it likes, and alone where no Policy runs.
+// Upstream answers. The cors Policy of the Route refuses the pages that it refuses where
+// the Node answers it: that of an origin that it does not allow, one where it does not
+// allow GET, and one with credentials where it does not allow these. It does so before
+// anybody asks for a credential or an Upstream. Every other handshake goes on with its
+// Origin to the Upstream, which judges the page by whatever it likes, and alone where no
+// Policy runs.
 func TestPagesOnADirectRoute(t *testing.T) {
 	const byName = `{allowOrigins: ["https://shop.example"], allowMethods: [GET]}`
+	const withCookies = `{allowOrigins: ["https://shop.example"], allowMethods: [GET], allowCredentials: true}`
+	const everyPage = `{allowOrigins: ["*"], allowMethods: [GET]}`
 	const proxy = "  trustedProxies: [\"192.0.2.0/24\"]\n"
 	keys := ruled{"keys", policy("keys", v1alpha1.PolicyTypeAuthAPIKey, `{header: x-api-key}`, "")}
 	outside := []string{"X-Forwarded-For", "203.0.113.9", "X-Forwarded-Proto", "https", "X-Forwarded-Host", "www.example"}
@@ -255,19 +263,26 @@ func TestPagesOnADirectRoute(t *testing.T) {
 		status        int
 		code, allowed string
 	}{
-		{name: "no Policy", fields: []string{"Origin", evilPage}},
-		{name: "a Policy for others", rules: []ruled{corsRule(byName, "  when: \"'x-embedded' in request.headers\"\n")}, fields: []string{"Origin", evilPage}},
-		{name: "no page", rules: []ruled{corsRule(byName, "")}},
+		{name: "no Policy", fields: []string{"Origin", evilPage, "Cookie", "session=1"}},
+		{name: "a Policy for others", rules: []ruled{corsRule(byName, "  when: \"'x-embedded' in request.headers\"\n")}, fields: []string{"Origin", evilPage, "Cookie", "session=1"}},
+		{name: "no page", rules: []ruled{corsRule(byName, "")}, fields: []string{"Cookie", "session=1"}},
 		{name: "allowed by name", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", shopPage}, allowed: shopPage},
-		{name: "allowed by name, with a cookie", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", shopPage, "Cookie", "session=1"}, allowed: shopPage},
-		{name: "allowed for another method", rules: []ruled{corsRule(`{allowOrigins: ["https://shop.example"], allowMethods: [POST]}`, "")}, fields: []string{"Origin", shopPage}},
-		{name: "every page", rules: []ruled{corsRule(`{allowOrigins: ["*"], allowMethods: [GET]}`, "")}, fields: []string{"Origin", evilPage}, allowed: "*"},
-		{name: "a page of the origin", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", homePage}},
+		{name: "allowed by name with credentials, with a cookie", rules: []ruled{corsRule(withCookies, "")}, fields: []string{"Origin", shopPage, "Cookie", "session=1"}, allowed: shopPage},
+		{name: "every page", rules: []ruled{corsRule(everyPage, "")}, fields: []string{"Origin", evilPage}, allowed: "*"},
+		{name: "a page of the origin, with a cookie", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", homePage, "Cookie", "session=1"}},
 		{name: "a page of the site behind a proxy", gateway: proxy, rules: []ruled{corsRule(byName, "")}, fields: append([]string{"Origin", "https://www.example"}, outside...)},
 		{name: "allowed, without a credential", rules: []ruled{corsRule(byName, ""), keys}, fields: []string{"Origin", shopPage}, status: http.StatusUnauthorized, code: "RZ-AUTH-001"},
 
 		{name: "another page", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", evilPage}, status: http.StatusForbidden, code: "RZ-RT-008"},
 		{name: "another page, without a credential", rules: []ruled{corsRule(byName, ""), keys}, fields: []string{"Origin", evilPage}, status: http.StatusForbidden, code: "RZ-RT-008"},
+		{name: "allowed by name, with a cookie", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", shopPage, "Cookie", "session=1"}, status: http.StatusForbidden, code: "RZ-RT-008"},
+		{name: "allowed by name, with a user", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", shopPage, "Authorization", "Basic YTpi"}, status: http.StatusForbidden, code: "RZ-RT-008"},
+		{
+			name: "allowed by name, with a cookie that a Policy takes off", fields: []string{"Origin", shopPage, "Cookie", "session=1"}, status: http.StatusForbidden, code: "RZ-RT-008",
+			rules: []ruled{corsRule(byName, ""), fieldRule("bare", `{request: {remove: [Cookie]}}`)},
+		},
+		{name: "allowed for another method", rules: []ruled{corsRule(`{allowOrigins: ["https://shop.example"], allowMethods: [POST]}`, "")}, fields: []string{"Origin", shopPage}, status: http.StatusForbidden, code: "RZ-RT-008"},
+		{name: "every page, with a cookie", rules: []ruled{corsRule(everyPage, "")}, fields: []string{"Origin", evilPage, "Cookie", "session=1"}, status: http.StatusForbidden, code: "RZ-RT-008"},
 		{name: "a page without an origin", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", "null"}, status: http.StatusForbidden, code: "RZ-RT-008"},
 		{name: "the page and another one", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", shopPage, "Origin", evilPage}, status: http.StatusForbidden, code: "RZ-RT-008"},
 		{name: "a page of the origin over https", rules: []ruled{corsRule(byName, "")}, fields: []string{"Origin", "https://example.com"}, status: http.StatusForbidden, code: "RZ-RT-008"},

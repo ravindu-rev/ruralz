@@ -430,7 +430,7 @@ type CORSConfig struct {
 	// AllowHeaders are the request header names a preflight may ask for, matched ignoring case; "*" allows any. Without them only CORS-safelisted request headers are allowed.
 	// +ruralz:list=set
 	AllowHeaders []string `json:"allowHeaders,omitempty"`
-	// AllowCredentials lets a browser send cookies, HTTP authentication or a client certificate and read the response; absent means false.
+	// AllowCredentials lets a browser send cookies, HTTP authentication or a client certificate and read the response, and lets a page of another origin open a WebSocket session with them; absent means false.
 	AllowCredentials *bool `json:"allowCredentials,omitempty"`
 	// MaxAge is how long a browser may cache a preflight answer, sent in whole seconds; absent sends no Access-Control-Max-Age.
 	MaxAge *Duration `json:"maxAge,omitempty"`

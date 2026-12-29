@@ -26,21 +26,16 @@ const (
 	fieldAllowCredentials = "Access-Control-Allow-Credentials"
 )
 
-// Fields that hold credentials of a user, which a browser sends whatever page asks.
-const (
-	fieldCookie        = "Cookie"
-	fieldAuthorization = "Authorization"
-)
-
 // readable reports whether a browser would let the page that sent the handshake r,
 // which c serves, read an answer with the header section h, as it does for any other
-// request of a page: the CORS check of the Fetch standard.
+// request of a page: the CORS check of the Fetch standard, which asks more of the
+// answer to a request with credentials (filter.Received.Credentials).
 func readable(c snapshot.Call, r *http.Request, h http.Header) bool {
 	origin, allowed := r.Header[fieldOrigin], h[fieldAllowOrigin]
 	if len(origin) != 1 || origin[0] == "" || len(allowed) != 1 {
 		return false
 	}
-	if len(r.Header[fieldCookie]) == 0 && len(r.Header[fieldAuthorization]) == 0 && len(c.Exchange().TLS().PeerCertificates()) == 0 {
+	if !c.Exchange().Received().Credentials {
 		return allowed[0] == "*" || allowed[0] == origin[0]
 	}
 	return allowed[0] == origin[0] && slices.Equal(h[fieldAllowCredentials], []string{"true"})

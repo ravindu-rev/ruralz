@@ -93,41 +93,63 @@ func handshake(at string, h http.Header) *filtertest.Exchange {
 }
 
 // TestHandshakeOfAPage covers the handshake of a WebSocket session, which a browser sends
-// for the page of any origin: the Policy refuses the page of an origin that it does not
-// allow in onRequestHeaders, with the answer to such a preflight. A page of the origin
-// that the handshake was sent to needs no permission, a client that is no page has none
-// to ask for, and what else a browser holds a page to is not for this Phase.
+// for the page of any origin: the Policy refuses in onRequestHeaders, with the answer to
+// a preflight that it rejects, each page that a browser would not let read the response to
+// any other such request. That is one of an origin outside allowOrigins, one where
+// allowMethods lacks GET, and one with credentials without allowCredentials. A page of the
+// origin that the handshake was sent to needs no permission, and a client that is no page
+// has none to ask for.
 func TestHandshakeOfAPage(t *testing.T) {
 	const api = "https://api.example"
 	listed := func(origins ...string) *v1alpha1.CORSConfig {
 		return &v1alpha1.CORSConfig{AllowOrigins: origins, AllowMethods: []string{http.MethodGet}}
 	}
+	trusting := func(origins ...string) *v1alpha1.CORSConfig {
+		cfg, yes := listed(origins...), true
+		cfg.AllowCredentials = &yes
+		return cfg
+	}
+	posting := func(origins ...string) *v1alpha1.CORSConfig {
+		return &v1alpha1.CORSConfig{AllowOrigins: origins, AllowMethods: []string{http.MethodPost, "get"}}
+	}
+	withCredentials := http.Header{fieldAllowOrigin: {shop}, fieldAllowCredentials: {"true"}}
 	for _, tt := range []struct {
 		name string
 		cfg  *v1alpha1.CORSConfig
 		h    http.Header
-		// trusted says that the forwarding fields of h are those of a trusted proxy.
-		trusted bool
-		refused bool
+		// credentials says that the handshake has those of a user, and trusted that the
+		// forwarding fields of h are those of a trusted proxy.
+		credentials, trusted bool
+		refused              bool
 		// want has the CORS fields of the 101 for a page that passes.
 		want http.Header
 	}{
 		{name: "no page", cfg: listed(shop)},
+		{name: "no page, with credentials", cfg: listed(shop), credentials: true},
+		{name: "no page, for another method", cfg: posting(shop)},
 		{name: "an allowed page", cfg: listed(shop), h: http.Header{fieldOrigin: {shop}}, want: http.Header{fieldAllowOrigin: {shop}}},
-		{name: "an allowed page with a cookie", cfg: listed(shop), h: http.Header{fieldOrigin: {shop}, "Cookie": {"session=1"}}, want: http.Header{fieldAllowOrigin: {shop}}},
-		{name: "an allowed page, for another method", cfg: &v1alpha1.CORSConfig{AllowOrigins: []string{shop}, AllowMethods: []string{http.MethodPost}}, h: http.Header{fieldOrigin: {shop}}},
+		{name: "an allowed page with credentials", cfg: listed(shop), h: http.Header{fieldOrigin: {shop}}, credentials: true, refused: true},
+		{name: "an allowed page, credentials allowed too", cfg: trusting(shop), h: http.Header{fieldOrigin: {shop}}, credentials: true, want: withCredentials},
+		{name: "an allowed page that has none of the credentials it may", cfg: trusting(shop), h: http.Header{fieldOrigin: {shop}}, want: withCredentials},
+		{name: "an allowed page, for another method", cfg: posting(shop), h: http.Header{fieldOrigin: {shop}}, refused: true},
 		{name: "every page is allowed", cfg: listed("*"), h: http.Header{fieldOrigin: {other}}, want: http.Header{fieldAllowOrigin: {"*"}}},
+		{name: "every page is allowed, with credentials", cfg: listed("*"), h: http.Header{fieldOrigin: {other}}, credentials: true, refused: true},
+		{name: "every page is allowed, for another method", cfg: posting("*"), h: http.Header{fieldOrigin: {other}}, refused: true},
 		{name: "the page without an origin is allowed", cfg: listed("null"), h: http.Header{fieldOrigin: {"null"}}, want: http.Header{fieldAllowOrigin: {"null"}}},
+		{name: "the page without an origin is allowed, with credentials", cfg: listed("null"), h: http.Header{fieldOrigin: {"null"}}, credentials: true, refused: true},
 		{name: "another page", cfg: listed(shop), h: http.Header{fieldOrigin: {other}}, refused: true},
+		{name: "another page, credentials allowed", cfg: trusting(shop), h: http.Header{fieldOrigin: {other}}, credentials: true, refused: true},
 		{name: "a page without an origin", cfg: listed(shop), h: http.Header{fieldOrigin: {"null"}}, refused: true},
 		{name: "an empty origin", cfg: listed(shop), h: http.Header{fieldOrigin: {""}}, refused: true},
 		{name: "an allowed page over http", cfg: listed(shop), h: http.Header{fieldOrigin: {"http://shop.example"}}, refused: true},
 		{name: "an allowed page and another one", cfg: listed("*"), h: http.Header{fieldOrigin: {shop, other}}, refused: true},
 		{name: "no page is allowed", cfg: &v1alpha1.CORSConfig{}, h: http.Header{fieldOrigin: {shop}}, refused: true},
 		{name: "a page of the origin itself", cfg: listed(shop), h: http.Header{fieldOrigin: {api}}},
+		{name: "a page of the origin itself with credentials", cfg: listed(shop), h: http.Header{fieldOrigin: {api}}, credentials: true},
+		{name: "a page of the origin itself, for another method", cfg: posting(api), h: http.Header{fieldOrigin: {api}}},
 		{name: "a page of the origin itself over http", cfg: listed(shop), h: http.Header{fieldOrigin: {"http://api.example"}}, refused: true},
 		{
-			name: "a page of the site behind a trusted proxy", cfg: listed(shop), trusted: true,
+			name: "a page of the site behind a trusted proxy", cfg: listed(shop), credentials: true, trusted: true,
 			h: http.Header{fieldOrigin: {"https://www.example"}, "X-Forwarded-Host": {"www.example"}},
 		},
 		{
@@ -138,7 +160,7 @@ func TestHandshakeOfAPage(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := buildWith(t, tt.cfg)
 			x := handshake(api, tt.h)
-			x.SourceV.PeerTrusted = tt.trusted
+			x.ReceivedV.Credentials, x.SourceV.PeerTrusted = tt.credentials, tt.trusted
 			if tt.refused {
 				refused(t, f, x)
 			} else if r := f.Handle(t.Context(), phase.OnRequestHeaders, x); r.Outcome != filter.Continue {

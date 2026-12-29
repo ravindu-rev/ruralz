@@ -4,12 +4,8 @@
 package websocket
 
 import (
-	"crypto/tls"
-	"crypto/x509"
-	"maps"
 	"net"
 	"net/http"
-	"slices"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -20,17 +16,9 @@ import (
 
 // TestReadable covers which pages may read an answer, as the CORS check of the Fetch
 // standard has it: the origin by its name, or any for a request without credentials;
-// and with a cookie, an Authorization field or a client certificate only where the
-// answer allows those too.
+// and with some only where the answer allows those too.
 func TestReadable(t *testing.T) {
 	const page = "https://app.example"
-	from := func(fields ...string) http.Header {
-		h := http.Header{fieldOrigin: {page}}
-		for field := range slices.Chunk(fields, 2) {
-			h.Add(field[0], field[1])
-		}
-		return h
-	}
 	allow := func(origin string, credentials ...string) http.Header {
 		h := http.Header{fieldAllowOrigin: {origin}}
 		if len(credentials) > 0 {
@@ -38,55 +26,47 @@ func TestReadable(t *testing.T) {
 		}
 		return h
 	}
-	cookie, authorization := from("Cookie", "session=1"), from("Authorization", "Basic YTpi")
 	for _, tt := range []struct {
 		name string
-		// asks has the fields of the handshake, which came on a connection with a
-		// client certificate where certificate is set, and answer those of the 101.
-		asks        http.Header
-		certificate bool
+		// from has the lines of Origin in the handshake, that of page when nil, and
+		// credentials says that it has those of a user. answer has the fields of the 101.
+		from        []string
+		credentials bool
 		answer      http.Header
 		want        bool
 	}{
-		{name: "no field", asks: from(), answer: http.Header{}},
-		{name: "its name", asks: from(), answer: allow(page), want: true},
-		{name: "another name", asks: from(), answer: allow("https://www.example")},
-		{name: "its name in capitals", asks: from(), answer: allow("https://App.example")},
-		{name: "its name with a port", asks: from(), answer: allow(page + ":443")},
-		{name: "every page", asks: from(), answer: allow("*"), want: true},
-		{name: "a list", asks: from(), answer: allow(page + ", https://www.example")},
-		{name: "two lines", asks: from(), answer: http.Header{fieldAllowOrigin: {page, page}}},
-		{name: "credentials without an origin", asks: cookie, answer: http.Header{fieldAllowCredentials: {"true"}}},
+		{name: "no field", answer: http.Header{}},
+		{name: "its name", answer: allow(page), want: true},
+		{name: "another name", answer: allow("https://www.example")},
+		{name: "its name in capitals", answer: allow("https://App.example")},
+		{name: "its name with a port", answer: allow(page + ":443")},
+		{name: "every page", answer: allow("*"), want: true},
+		{name: "a list", answer: allow(page + ", https://www.example")},
+		{name: "two lines", answer: http.Header{fieldAllowOrigin: {page, page}}},
 
-		{name: "a cookie, every page", asks: cookie, answer: allow("*")},
-		{name: "a cookie, every page with credentials", asks: cookie, answer: allow("*", "true")},
-		{name: "a cookie, its name", asks: cookie, answer: allow(page)},
-		{name: "a cookie, its name with credentials", asks: cookie, answer: allow(page, "true"), want: true},
-		{name: "a cookie, another name with credentials", asks: cookie, answer: allow("https://www.example", "true")},
-		{name: "a cookie, credentials in capitals", asks: cookie, answer: allow(page, "TRUE")},
-		{name: "a cookie, no credentials", asks: cookie, answer: allow(page, "false")},
-		{name: "a cookie, credentials twice", asks: cookie, answer: allow(page, "true", "true")},
-		{name: "a user, every page", asks: authorization, answer: allow("*")},
-		{name: "a user, its name", asks: authorization, answer: allow(page)},
-		{name: "a user, its name with credentials", asks: authorization, answer: allow(page, "true"), want: true},
-		{name: "a certificate, every page", asks: from(), certificate: true, answer: allow("*")},
-		{name: "a certificate, its name", asks: from(), certificate: true, answer: allow(page)},
-		{name: "a certificate, its name with credentials", asks: from(), certificate: true, answer: allow(page, "true"), want: true},
+		{name: "credentials, no field", credentials: true, answer: http.Header{}},
+		{name: "credentials without an origin", credentials: true, answer: http.Header{fieldAllowCredentials: {"true"}}},
+		{name: "credentials, every page", credentials: true, answer: allow("*")},
+		{name: "credentials, every page with credentials", credentials: true, answer: allow("*", "true")},
+		{name: "credentials, its name", credentials: true, answer: allow(page)},
+		{name: "credentials, its name with credentials", credentials: true, answer: allow(page, "true"), want: true},
+		{name: "credentials, another name with credentials", credentials: true, answer: allow("https://www.example", "true")},
+		{name: "credentials, in capitals", credentials: true, answer: allow(page, "TRUE")},
+		{name: "credentials, none allowed", credentials: true, answer: allow(page, "false")},
+		{name: "credentials, allowed twice", credentials: true, answer: allow(page, "true", "true")},
 
-		{name: "null", asks: http.Header{fieldOrigin: {"null"}}, answer: http.Header{}},
-		{name: "null by its name", asks: http.Header{fieldOrigin: {"null"}}, answer: allow("null"), want: true},
-		{name: "null, every page", asks: http.Header{fieldOrigin: {"null"}}, answer: allow("*"), want: true},
-		{name: "null with a cookie, every page", asks: http.Header{fieldOrigin: {"null"}, "Cookie": {"session=1"}}, answer: allow("*")},
-		{name: "two origins, every page", asks: http.Header{fieldOrigin: {page, page}}, answer: allow("*")},
-		{name: "an empty origin, every page", asks: http.Header{fieldOrigin: {""}}, answer: allow("*")},
-		{name: "an empty origin by its name", asks: http.Header{fieldOrigin: {""}}, answer: allow("")},
+		{name: "null", from: []string{"null"}, answer: http.Header{}},
+		{name: "null by its name", from: []string{"null"}, answer: allow("null"), want: true},
+		{name: "null, every page", from: []string{"null"}, answer: allow("*"), want: true},
+		{name: "null with credentials, every page", from: []string{"null"}, credentials: true, answer: allow("*")},
+		{name: "two origins, every page", from: []string{page, page}, answer: allow("*")},
+		{name: "an empty origin, every page", from: []string{""}, answer: allow("*")},
+		{name: "an empty origin by its name", from: []string{""}, answer: allow("")},
 	} {
-		x := &filtertest.Exchange{TLSV: &filter.ConnTLS{State: &tls.ConnectionState{}}}
-		if tt.certificate {
-			x.TLSV.State.PeerCertificates = []*x509.Certificate{{}}
+		x, r := &filtertest.Exchange{ReceivedV: filter.Received{Upgrade: true, Credentials: tt.credentials}}, opening(t)
+		if r.Header[fieldOrigin] = tt.from; tt.from == nil {
+			r.Header[fieldOrigin] = []string{page}
 		}
-		r := opening(t)
-		maps.Copy(r.Header, tt.asks)
 		if got := readable(&call{exchange: x}, r, tt.answer); got != tt.want {
 			t.Errorf("%s: the page may read the answer: %t, want %t", tt.name, got, tt.want)
 		}
@@ -122,7 +102,7 @@ func TestPageOfAnotherOrigin(t *testing.T) {
 			Status: http.StatusSwitchingProtocols, Header: http.Header{fieldAllowOrigin: {"https://www.example"}},
 		})}, code: codeOrigin, answered: true},
 		{name: "it is allowed without credentials", mods: []func(*visit){answers(allowed), func(v *visit) {
-			v.r.Header["Cookie"] = []string{"session=1"}
+			v.x.ReceivedV.Credentials = true
 		}}, code: codeOrigin, answered: true},
 		{name: "a Policy answers", mods: []func(*visit){answers(snapshot.Reply{Status: http.StatusBadGateway, Generated: true})}, answered: true},
 		{name: "a Policy takes the 101 back", mods: []func(*visit){answers(snapshot.Reply{Status: http.StatusOK})}, answered: true},
