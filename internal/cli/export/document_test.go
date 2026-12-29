@@ -146,7 +146,8 @@ func TestOpenAPIEmpty(t *testing.T) {
 // changing the document leaves the validated Bundle as it was.
 func TestOpenAPIBodyIsACopy(t *testing.T) {
 	v := validated(t, goldenBundle())
-	before := encodeJSON(t, bodySchema(v, "orders"))
+	_, own := bodySchema(v, "orders")
+	before := encodeJSON(t, own)
 	doc := OpenAPI(v, apiOf(t, v))
 	paths, _ := doc.Get("paths")
 	item, _ := paths.Get("/v1/orders/{orderId}")
@@ -156,7 +157,7 @@ func TestOpenAPIBodyIsACopy(t *testing.T) {
 	media, _ := content.Get("application/json")
 	schema, _ := media.Get("schema")
 	schema.Members = nil
-	if after := encodeJSON(t, bodySchema(v, "orders")); after != before {
+	if after := encodeJSON(t, own); after != before {
 		t.Errorf("changing the document changed the validated Bundle:\n%s\nwas\n%s", after, before)
 	}
 }

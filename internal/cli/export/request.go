@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/graphql/restparam"
@@ -69,8 +68,8 @@ func (r *request) operation(route, method, path string) Operation {
 // path is own. The body schema that a Policy of the Route has goes before what the
 // expressions of a fixed GraphQL operation tell of the body. The error is that of one that
 // does not compile, which no validated Bundle has.
-func requestOf(v *hub.Validated, name, own string, rt *v1alpha1.Route, cel expr.Compiler) (*request, error) {
-	r := &request{body: bodySchema(v, name)}
+func (c *collector) requestOf(name, own string, rt *v1alpha1.Route) (*request, error) {
+	r := &request{body: c.body(name)}
 	for range captures(own) {
 		r.path = append(r.path, mapping(member("type", str("string"))))
 	}
@@ -78,8 +77,8 @@ func requestOf(v *hub.Validated, name, own string, rt *v1alpha1.Route, cel expr.
 	if o == nil {
 		return r, nil
 	}
-	of, err := restparam.Of(o, chainPolicies(v, name), func(source string) (expr.Refs, error) {
-		return cel.References(expr.Site{Place: expr.PlaceOperationVariables}, source)
+	of, err := restparam.Of(o, chainPolicies(c.v, name), func(source string) (expr.Refs, error) {
+		return c.cel.References(expr.Site{Place: expr.PlaceOperationVariables}, source)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("its GraphQL operation does not compile: %w", err)

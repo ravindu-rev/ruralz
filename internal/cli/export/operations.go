@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/expr"
@@ -40,8 +39,9 @@ func methodRank(method string) int {
 type API struct {
 	// Operations are the HTTP operations, the Routes in canonical order by name.
 	Operations []Operation
-	// Types are the schemas of gRPC message types and enums, under the names by which
-	// the schemas of the operations refer to them: "#/components/schemas/<name>".
+	// Types are the schemas that those of the operations refer to by a name, as
+	// "#/components/schemas/<name>": gRPC message types and enums, and the body schemas
+	// of Policies that refer to parts of themselves.
 	Types map[string]*tree.Node
 	// Skips are the Routes, or parts of them, that have no operation, in the same order.
 	Skips []Skip
@@ -63,11 +63,11 @@ type Operation struct {
 	Params []Parameter
 	// Body is the config.schema of the first validation.json-schema
 	// Policy of the Route's effective client chain, in the validated
-	// Bundle's normalized form (numbers exact, members sorted), or else
-	// what the variables of a fixed GraphQL operation read of the body, or
-	// for a gRPC method the part of its request message that is the body; nil
-	// without any. It may be the validated Bundle's own node: read it, never
-	// change it.
+	// Bundle's normalized form (numbers exact, members sorted), or a $ref to
+	// it in the Types, or else what the variables of a fixed GraphQL
+	// operation read of the body, or for a gRPC method the part of its
+	// request message that is the body; nil without any. It may be the
+	// validated Bundle's own node: read it, never change it.
 	Body *tree.Node
 	// AnyBody is set for a body of any content, which has no Body.
 	AnyBody bool
@@ -100,6 +100,8 @@ type collector struct {
 	taken, exported map[string]string
 	// ids are the operationIds, for unique.
 	ids map[string]int
+	// bodies are the body schemas of the Policies so far, as operations have them.
+	bodies map[string]*tree.Node
 	// types has those of each descriptor set, and sets the same in the order
 	// in which the Routes name them.
 	types map[*transcode.Shared]*typeSet
@@ -124,7 +126,7 @@ func collect(ctx context.Context, v *hub.Validated, cel expr.Compiler, limit int
 	c := &collector{
 		v: v, cel: cel, api: API{Types: map[string]*tree.Node{}}, left: limit,
 		taken: map[string]string{}, exported: map[string]string{}, ids: map[string]int{},
-		types: map[*transcode.Shared]*typeSet{},
+		bodies: map[string]*tree.Node{}, types: map[*transcode.Shared]*typeSet{},
 	}
 	if v == nil || v.Bundle == nil {
 		return c.api, nil
@@ -155,7 +157,7 @@ func (c *collector) served(name string, rt *v1alpha1.Route) {
 		c.skip(name, reason)
 		return
 	}
-	holds, err := requestOf(c.v, name, own, rt, c.cel)
+	holds, err := c.requestOf(name, own, rt)
 	if err != nil {
 		c.skip(name, err.Error())
 		return
@@ -380,11 +382,6 @@ func unique(ids map[string]int, id string) string {
 	return out
 }
 
-// schemaPath is the path of a validation.json-schema Policy's schema.
-func schemaPath() diag.Path {
-	return diag.Path{diag.Field("spec"), diag.Field("config"), diag.Field("schema")}
-}
-
 // firstPolicy returns the first Policy of type typ in route's effective client
 // chain, in execution order: Phase by Phase, each Phase's Policies in order.
 func firstPolicy(v *hub.Validated, route string, typ v1alpha1.PolicyType) (name string, ok bool) {
@@ -400,22 +397,6 @@ func firstPolicy(v *hub.Validated, route string, typ v1alpha1.PolicyType) (name 
 		}
 	}
 	return "", false
-}
-
-// bodySchema returns the config.schema node of the first
-// validation.json-schema Policy of route's effective client chain; nil
-// without one.
-func bodySchema(v *hub.Validated, route string) *tree.Node {
-	name, ok := firstPolicy(v, route, v1alpha1.PolicyTypeValidationJSONSchema)
-	if !ok {
-		return nil
-	}
-	r, ok := v.Bundle.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: name})
-	if !ok {
-		return nil
-	}
-	n, _ := r.Tree.At(schemaPath())
-	return n
 }
 
 // clientPolicies returns the Policies of c's client leg in execution

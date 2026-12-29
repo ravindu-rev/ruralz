@@ -38,6 +38,12 @@
 // the operation schema of docs/architecture/06-ai-llm-gateway.md
 // (tools[].inputSchemaFrom).
 //
+// A body schema that refers to parts of itself is one of the Types of the API,
+// under the name of its Policy, since a place in it is no place in the document
+// around it: its references lead to the Type, and the operations refer to it.
+// One that names itself or a part of it by $id, $anchor or $dynamicAnchor keeps
+// its references and has an $id there, the name of the Policy where it has none.
+//
 // For a fixed GraphQL operation, what the expressions of its variables read of
 // a request (internal/graphql/restparam) tells more: the types of the captures,
 // the query parameters and the header fields, each group by name, and the body
@@ -69,11 +75,11 @@
 // request message: that of an MCP tool with the Route, each part in its place. A
 // message in the query has a parameter for each of its fields, filter.author,
 // sorted by name. The body schema refers to the message types and the enums of
-// the descriptors, which are the Types of the API: under their full names, and
-// with "-2" behind those of a descriptor set that has another type of a name
-// than a set before it. A google.api.HttpBody is a body of any content. A
-// Description says which parameters exclude one another. No Policy of the chain
-// changes any of this.
+// the descriptors, which are Types of the API too: under their full names, and
+// with "-2" behind those of a descriptor set when another set or a Policy has
+// something else under one of them. A google.api.HttpBody is a body of any
+// content. A Description says which parameters exclude one another. No Policy of
+// the chain changes any of this.
 //
 // A rule is a Skip whose path has any number of segments, or values that
 // match.path.regex says, or whose parameters and body have more than 256 KiB,
