@@ -55,7 +55,8 @@
 // # Lifetimes
 //
 // [ParseLifetime] reads a max-age of Surrogate-Control or Edge-Control, which can be a sum
-// and have a unit. The merged caching of a composition goes by it.
+// and have a unit. The merged caching of a composition goes by it, and a hit of the Response
+// Cache sends what its age has left of it ([Lifetime.Less]).
 //
 // # Media types
 //

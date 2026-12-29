@@ -277,11 +277,16 @@ func nextTag(v string) (member, rest string) {
 // NotModifiedHeader returns the header fields of a 304 the cache answers
 // from a stored response with header stored (RFC 9110 section 15.4.5):
 // its Cache-Control, Content-Location, Date, ETag, Expires and Vary, and
-// its Last-Modified when it has no ETag. The cache adds Age and
-// Cache-Status as it does for a hit.
+// its Last-Modified when it has no ETag. Its Surrogate-Control, Edge-Control
+// and X-Accel-Expires tell a cache in front how long to keep its own copy,
+// as in a hit. The cache adds Age ([SetAge]) and Cache-Status as it does for
+// a hit.
 func NotModifiedHeader(stored http.Header) http.Header {
 	out := http.Header{}
-	for _, k := range []string{"Cache-Control", "Content-Location", "Date", "Etag", "Expires", "Vary"} {
+	for _, k := range []string{
+		"Cache-Control", "Content-Location", "Date", "Etag", "Expires", "Vary",
+		surrogateControl, edgeControl, accelExpires,
+	} {
 		if vs := stored[k]; len(vs) > 0 {
 			out[k] = append([]string(nil), vs...)
 		}

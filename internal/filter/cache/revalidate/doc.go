@@ -19,7 +19,9 @@
 // proxy-revalidate, RFC 9111 section 5.2.2.10) forbid stale serving
 // (section 4.2.4), so both windows are zero under them, overriding RFC
 // 5861. [InitialAge] and [CurrentAge] are the age calculation of RFC 9111
-// section 4.2.3, and [FormatAge] the Age field a hit carries.
+// section 4.2.3, and [FormatAge] the Age field a hit carries. [SetAge] gives
+// a hit that field and takes the age off the lifetimes in Surrogate-Control,
+// Edge-Control and X-Accel-Expires, whose caches need not know Age.
 //
 // [Freshness.Use] says how a stored response serves a request: fresh, as
 // a hit; stale inside stale-while-revalidate or the request's max-stale,

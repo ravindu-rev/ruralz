@@ -39,12 +39,13 @@ const memberName = "ruralz"
 //     does not run on it; without allow416 the whole response;
 //   - otherwise the stored response with Age and its Content-Length.
 //
-// Every response but the 416 is Cached: onResponse runs every Policy on it.
+// Every response but the 416 gets its Age, which its Surrogate-Control,
+// Edge-Control and X-Accel-Expires lose (revalidate.SetAge), and is Cached:
+// onResponse runs every Policy on it.
 func (f *Filter) reply(st *state, cond http.Header, status int, stored http.Header, body []byte, age time.Duration, storedAt time.Time, allow416 bool) *filter.Response {
-	ageLine := []string{revalidate.FormatAge(age)}
 	if status >= http.StatusOK && status < http.StatusMultipleChoices && revalidate.NotModified(cond, stored, storedAt) {
 		h := revalidate.NotModifiedHeader(stored)
-		h["Age"] = ageLine
+		revalidate.SetAge(h, age)
 		return &filter.Response{Status: http.StatusNotModified, Header: h, Cached: true}
 	}
 	h := stored.Clone()
@@ -52,7 +53,7 @@ func (f *Filter) reply(st *state, cond http.Header, status int, stored http.Head
 		h = http.Header{}
 	}
 	delete(h, "Content-Length")
-	h["Age"] = ageLine
+	revalidate.SetAge(h, age)
 	if !st.head && !st.whole && status == http.StatusOK {
 		switch first, last, k := byteRange(cond, stored, len(body)); k {
 		case rangePart:

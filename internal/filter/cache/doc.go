@@ -45,14 +45,15 @@
 // served response is filter.Response Cached, so onResponse runs every
 // Policy on it: a 304 when the client's own preconditions validate
 // its copy, a 206 for one satisfiable byte range, else the stored
-// response, each with Age; an unsatisfiable range is 416 RZ-RT-026. Where a
-// Policy of the Route reads the body of the response (filter.Received.Whole)
-// no Range applies, since the stored body has not passed that Policy and a
-// part of it never would. After a validation, Substitute serves the stored
-// response a selecting 304 freshened, whose refresh Finish queues, or, under
-// stale-if-error, the stored response in place of a 500, 502, 503 or 504. A
-// request with only-if-cached that no stored response serves gets 504
-// RZ-RT-018 and is never forwarded.
+// response, each with Age. What such a response says to caches that need not
+// know Age, such as in Surrogate-Control, is shorter by it (revalidate.SetAge).
+// An unsatisfiable range is 416 RZ-RT-026. Where a Policy of the Route reads
+// the body of the response (filter.Received.Whole) no Range applies, since the
+// stored body has not passed that Policy and a part of it never would. After a
+// validation, Substitute serves the stored response a selecting 304 freshened,
+// whose refresh Finish queues, or, under stale-if-error, the stored response in
+// place of a 500, 502, 503 or 504. A request with only-if-cached that no stored
+// response serves gets 504 RZ-RT-018 and is never forwarded.
 //
 // A request with a body, no-store, a config.key that fails to evaluate, an
 // authenticated request without a principal or a request that the protocol of its
