@@ -99,10 +99,10 @@ func (m *meteredNode) logged() string {
 	return string(usage.Append(nil, m.record().AI))
 }
 
-// traced returns the server spans and those of the attempts in the order in which they
-// began, each as its kind, that of the span it began in and its attributes of the gen_ai
-// conventions and of ruralz.ai, by their keys behind that, with its text where it has one.
-// No other span may have such an attribute, or a text.
+// traced returns the server spans, those of the attempts and those of the tools that ran, in
+// the order in which they began, each as its kind, that of the span it began in and its
+// attributes of the gen_ai conventions and of ruralz.ai, by their keys behind that, with its
+// text where it has one. No other span may have such an attribute, or a text.
 func (m *meteredNode) traced() []string {
 	m.t.Helper()
 	var out []string
@@ -124,7 +124,7 @@ func (m *meteredNode) traced() []string {
 		if system+input+output != "" {
 			said = append(said, fmt.Sprintf("asks %q", spokenIn(m.t, input)), fmt.Sprintf("says %q", spokenIn(m.t, output)))
 		}
-		if s.Kind == "server" || s.Kind == "upstream" {
+		if s.Kind == "server" || s.Kind == "upstream" || attrs["gen_ai.operation.name"] == "execute_tool" {
 			out = append(out, strings.TrimSuffix(line+": "+strings.Join(said, " "), ": "))
 		} else if len(said) > 0 {
 			m.t.Errorf("a span of the kind %s says %q of a model call", s.Kind, said)
@@ -1026,6 +1026,11 @@ func TestTapOfModelCalls(t *testing.T) {
 // residency routing" and "MCP Server"). Its usage is in the access record of its own, and
 // its spans are in one of its own, which is a child of that of the call.
 func TestToolThatAsksAModel(t *testing.T) {
+	const (
+		ran    = "mcp_messages_total tools/tools/call/2025-06-18 1\n mcp_tool_duration_seconds tools/ask 1x 0\n"
+		failed = ran + "mcp_tool_errors_total tools/ask 1"
+		tool   = "filter in server: operation.name=execute_tool tool.name=ask"
+	)
 	for _, tt := range []struct {
 		name, region string
 		// text is in the result of the tool.
@@ -1036,20 +1041,20 @@ func TestToolThatAsksAModel(t *testing.T) {
 		{
 			name: "a Region of the list", region: "eu-west-1", text: "Hello from the mock",
 			usage: `[{"step":"ask","aimodel":"bound","attempts":[` + attempted("acme", "reported", `"input":2,"output":4`, "0.000036") + `]}]`,
-			moved: `
+			moved: ran + `
 				cost_total digest/bound/acme/acme-model//USD 3.6e-05
 				request_duration_seconds bound/acme/acme-model 1x 0
 				settlements_total acme/acme-model 1
 				tokens_total digest/bound/acme/acme-model/input 2
 				tokens_total digest/bound/acme/acme-model/output 4`,
 			spans: []string{
-				"server", "server in filter: candidates=[bound/acme] request.model=bound",
+				"server", tool, "server in filter: candidates=[bound/acme] request.model=bound",
 				"upstream in server: candidate=acme operation.name=chat provider.name=openai provider=acme request.model=acme-model " +
 					`response.finish_reasons=[stop] usage.input_tokens=2 usage.output_tokens=4 asks "Say hello." says "Hello from the mock"`,
 			},
 		},
-		{name: "another Region", region: "us-east-1", text: "HTTP 403 Forbidden\n\n{", code: "RZ-AI-015", usage: "[]", spans: []string{"server", "server in filter"}},
-		{name: "no Region", text: "HTTP 403 Forbidden\n\n{", code: "RZ-AI-015", usage: "[]", spans: []string{"server", "server in filter"}},
+		{name: "another Region", region: "us-east-1", text: "HTTP 403 Forbidden\n\n{", code: "RZ-AI-015", usage: "[]", moved: failed, spans: []string{"server", tool, "server in filter"}},
+		{name: "no Region", text: "HTTP 403 Forbidden\n\n{", code: "RZ-AI-015", usage: "[]", moved: failed, spans: []string{"server", tool, "server in filter"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newMeteredNode(t, tt.region)
