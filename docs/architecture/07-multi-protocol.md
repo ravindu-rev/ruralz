@@ -932,6 +932,23 @@ A fixed operation runs and answers like one step of a composition ([Composition 
 | An Upstream's answer other than 2xx | 502 `RZ-UP-011` |
 | An Upstream's 2xx answer that is no GraphQL result in strict JSON under one JSON media type | 502 `RZ-RT-015` |
 
+For its clients the Route is a REST Route. So the exports of a Bundle describe it ([Bundle exports](../reference/01-cli-and-api-surface.md#bundle-exports)), and a tool of an `ai.mcp` Policy may call it ([MCP Server](06-ai-llm-gateway.md#mcp-server)). Its parameters are what the expressions of `variables` read of a request:
+
+| Of a parameter | What the expressions say |
+|---|---|
+| Place and name | `request.pathParams`, `request.query`, `request.headers` and `request.body` with a constant name, as in `request.query.sort` or `request.headers["x-region"]`. In the body a further name is that of a member of the member |
+| Type | A string, or what the expression converts that to by `int`, `uint`, `double` or `bool`. A member of the body that is the value of a variable as it stands has the type of the variable, where GraphQL itself defines that: `Int`, `Float`, `String`, `Boolean`, `ID` and lists of them. Any other member takes any JSON |
+| Required or not | What every run of the expression reads is required. What only a branch of it reads, and what only a `has` or an `in` asks for, is not |
+
+A parameter that a Policy of the Route's effective chain always writes or removes is not the client's to give, so it is none, and one that a Policy writes for some requests is not required. The body schema of a `validation.json-schema` Policy goes before what the expressions say of the body.
+
+They do not say everything:
+
+- the names that an expression computes, and what is in a query or a body that it takes as a whole, as `request.body` alone does;
+- the values of a type that only the schema of the service defines, such as an enum or an input object;
+- what a client sends as the body where a `transform.request` Policy writes it before the expressions read it, which may be any JSON;
+- what a Policy alone reads, in its `when` or its `config`, and what a Plugin changes.
+
 ### Route selection by operation
 
 `match.graphql` needs the operation before `onRequestHeaders`, but a POST carries it in the body. Where the header criteria leave a Route with `match.graphql` in play, the Router first does this:
@@ -1885,7 +1902,6 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 | OQ-multi-protocol-40 | May a page of another origin read an answer that comes before a Route is fixed, such as `PersistedQueryNotFound`? | (a) No, since no Policy runs on it (current); (b) Yes, under the `cors` Policy of the first Route in play | multi-protocol | No |
 | OQ-multi-protocol-41 | Which answer gets a client with values that a fixed operation cannot have on its supergraph, by their type or by what the operation costs with them? | (a) 400 `RZ-RT-033` as a problem document, since the client alone can repair its request (current); (b) 502 `RZ-RT-015`, as for a variable without a value | multi-protocol | No |
 | OQ-multi-protocol-42 | What becomes of a federated operation when the in-flight ceiling is full for one of its subgraph requests? | (a) That request fails, which is an error in the result (current); (b) The operation ends with 503 `RZ-RT-005` | multi-protocol | No |
-| OQ-multi-protocol-43 | May a Route with a fixed operation be a tool of an `ai.mcp` Policy and an operation of `ruralz bundle export openapi`, as the REST Route that it is for its clients? | (a) No: RZ-CFG-060 for a tool, and the export leaves the Route out with a warning (current); (b) Yes, both (proposed) | multi-protocol | No |
 | OQ-multi-protocol-44 | Should a HEAD request be transcoded by the rule for GET? | (a) Yes, as a server answers HEAD wherever it answers GET; the call is made for it (current); (b) Only by a rule of the kind HEAD or `*`, else 404 `RZ-RT-001` | multi-protocol | No |
 | OQ-multi-protocol-45 | Should a transcoded message take a body in a content coding, in either direction? | (a) No: 400 for a request, and `RZ-UP-004` for the response of an API, which is asked for none (current); (b) gzip, as the messages of a call do | multi-protocol | No |
 | OQ-multi-protocol-46 | How does the client of a transcoded request get the trailing metadata of the call? | (a) As trailer fields, which most HTTP clients leave unread (current); (b) As header fields with a prefix, since the response starts only once the call is over; (c) Not at all | multi-protocol | No |

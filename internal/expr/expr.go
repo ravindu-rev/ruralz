@@ -326,6 +326,9 @@ type Refs struct {
 	// passed on whole: the program needs the estimate of a model request, which
 	// is made only where something reads it.
 	InputTokens bool
+	// Reads are what the program reads of the parameters, the header fields and the
+	// body of request, each once, in the order of their part, names and use.
+	Reads []Read
 }
 
 // Program is an immutable compiled expression, safe for concurrent

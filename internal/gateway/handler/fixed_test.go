@@ -435,6 +435,56 @@ func TestFixedOperationUpgrade(t *testing.T) {
 	}
 }
 
+// TestFixedOperationAsATool: a tool of an MCP Server runs a fixed operation with the
+// arguments of its call, on an Upstream or on a supergraph. The token of the client is
+// for the Policies of the Route alone, so no service gets it.
+func TestFixedOperationAsATool(t *testing.T) {
+	// The Route of a tool names a host, and this one lets in who has the token.
+	named := func(route string) string {
+		return strings.Replace(route, "  match:\n", "  match:\n    hosts: [api.example]\n", 1)
+	}
+	bearers := policy("bearers", v1alpha1.PolicyTypeAuthzCEL, `{"rule":"request.headers[\"authorization\"] == \"Bearer t\""}`, "")
+	server := func(tool string) []string {
+		return []string{
+			bearers, resource("Route", "mcp", "  match:\n    path:\n      exact: /mcp\n"+attached("tools")),
+			policy("tools", v1alpha1.PolicyTypeAIMCP, `{"serverName":"shop","tools":[`+tool+`]}`, ""),
+		}
+	}
+	call := func(n *served, arguments, want string, sent ...string) {
+		t.Helper()
+		res := n.do(n.request(http.MethodPost, "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get","arguments":`+arguments+`}}`,
+			"Content-Type", "application/json", "Accept", "application/json, text/event-stream", "Mcp-Protocol-Version", "2025-06-18", "Authorization", "Bearer t"))
+		text, _ := json.Marshal(want)
+		if want := `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":` + string(text) + `}],"isError":false}}`; res.Code != http.StatusOK || res.Body.String() != want {
+			t.Errorf("a call with %s is answered %d %s, want %s", arguments, res.Code, res.Body, want)
+		}
+		got := n.ups.take()
+		if len(got) != len(sent) {
+			t.Fatalf("a call with %s sends %d requests, want %d: %+v", arguments, len(got), len(sent), got)
+		}
+		for i, s := range got {
+			if !strings.Contains(s.body, sent[i]) || s.header["Authorization"] != nil {
+				t.Errorf("a call with %s sends %s with the header fields %v, want one with %s and without the client's token", arguments, s.body, s.header, sent[i])
+			}
+		}
+	}
+
+	t.Run("on an Upstream", func(t *testing.T) {
+		n := newServed(t, nil, func(sent) reply { return jsonReply(`{"data":{"product":{"id":"7"}}}`) })
+		variables := byID()
+		variables["x"] = "request.query.x"
+		n.apply(nil, append(server(`{"name":"get","route":"rest","method":"POST","description":"One.","inputSchemaFrom":"openapi"}`),
+			edge(""), graphUpstream("shop", ""), named(fixedRoute(variables, "product", attached("bearers"))))...)
+		call(n, `{"id":"a/b","x":"y&z=1"}`, `{"id":"7"}`, productRequest(`{"id":"a/b","x":"y&z=1"}`))
+	})
+	t.Run("on a supergraph", func(t *testing.T) {
+		l := newLibrary(t, nil)
+		l.serveFixed(named(fixedLibrary(t, rated, byISBN(), "book", attached("bearers"))), "",
+			server(`{"name":"get","route":"rest","method":"GET","description":"One.","inputSchemaFrom":"openapi"}`)...)
+		call(l.served, `{"isbn":"1"}`, `{"title":"Notes","rating":4.5}`, `"variables":{"isbn":"1"}`, `"variables":{"representations":[{"__typename":"Book","isbn":"1"}]}`)
+	})
+}
+
 // TestFixedOperationLabel covers the protocol of a request in the metrics: the
 // client speaks HTTP, whatever its Route does with the request.
 func TestFixedOperationLabel(t *testing.T) {

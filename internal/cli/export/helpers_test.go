@@ -38,6 +38,16 @@ var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 	return pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: 2, Now: clk.Now})
 })
 
+// operationsOf is Operations with the CEL compiler of the shared pipeline.
+func operationsOf(t *testing.T, v *hub.Validated) ([]Operation, []Skip) {
+	t.Helper()
+	p, err := sharedPipeline()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Operations(v, p.CEL())
+}
+
 // validatedDir runs the shared pipeline on the Bundle at path, rendered
 // without an Environment over no variables, and returns its validated
 // Bundle, failing the test on an error diagnostic.

@@ -167,7 +167,9 @@
 // and the config.header of every auth.api-key Policy of its effective chain
 // (docs/architecture/03-data-plane.md "Internal requests"). A Filter learns which
 // gRPC call each request of a Route is from the google.api.http rules that the Route
-// itself goes by (filter.BuildEnv.Transcoding).
+// itself goes by (filter.BuildEnv.Transcoding), and where the variables of a fixed
+// GraphQL operation have their values from by the expressions that validation read them
+// in (filter.BuildEnv.Operation).
 //
 // # Results
 //

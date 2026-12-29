@@ -39,6 +39,17 @@ func TestIsObject(t *testing.T) {
 	}
 }
 
+// TestInQuery checks which methods have the arguments of a tool in the query.
+func TestInQuery(t *testing.T) {
+	for method, want := range map[string]bool{
+		"GET": true, "HEAD": true, "DELETE": true, "POST": false, "PUT": false, "PATCH": false, "OPTIONS": false, "get": false, "": false,
+	} {
+		if got := InQuery(method); got != want {
+			t.Errorf("InQuery(%q) = %v, want %v", method, got, want)
+		}
+	}
+}
+
 // TestParams holds Params to the rules MCP sets for x-mcp-header: each
 // case is one rule, met or broken.
 func TestParams(t *testing.T) {

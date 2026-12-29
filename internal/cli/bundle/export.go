@@ -105,7 +105,7 @@ func (c *exportCommand) Run(ctx context.Context, sio command.IO, args []string) 
 			return command.NoResult(err)
 		}
 	} else {
-		ops, skips := export.Operations(res.Validated)
+		ops, skips := export.Operations(res.Validated, inv.p.CEL())
 		for _, s := range skips {
 			_, _ = sio.Stderr.Write([]byte("warning: Route/" + s.Route + ": " + s.Reason + "\n"))
 		}

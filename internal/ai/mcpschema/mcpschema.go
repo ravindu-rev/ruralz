@@ -7,10 +7,12 @@
 // object, and the x-mcp-header annotations, whose parameters a client
 // repeats in Mcp-Param-* header fields. A client drops a tool that breaks
 // one of these rules from its list, so validation refuses the tool first.
+// It also says where a request has the arguments that the schema asks for.
 package mcpschema
 
 import (
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +30,18 @@ const Annotation = "x-mcp-header"
 func IsObject(schema any) bool {
 	m, ok := schema.(map[string]any)
 	return ok && m["type"] == "object"
+}
+
+// InQuery reports whether the arguments of a tool are parameters of the query, which they
+// are for an HTTP method whose requests have no body. They are the members of a JSON body
+// otherwise.
+func InQuery(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
 }
 
 // Param is a parameter whose value a client repeats in a header field.

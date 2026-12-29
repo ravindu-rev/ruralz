@@ -16,8 +16,8 @@ const OpenAPIVersion = "3.1.0"
 // OpenAPI returns the OpenAPI 3.1.0 document of ops, the operations
 // Operations returned for v, as a value tree (package documentation,
 // "OpenAPI"). Write it with internal/config/profile's encoders and
-// EncodeOptions.Verbatim, so its strings stay as they are. The body
-// schemas are copies, so the document shares no node with v.
+// EncodeOptions.Verbatim, so its strings stay as they are. The schemas
+// are copies, so the document shares no node with v.
 func OpenAPI(v *hub.Validated, ops []Operation) *tree.Node {
 	title, version := "", ""
 	if v != nil && v.Bundle != nil {
@@ -41,28 +41,30 @@ func OpenAPI(v *hub.Validated, ops []Operation) *tree.Node {
 	)
 }
 
-// operation returns the Operation Object of op: its operationId, one path
-// parameter per capture and, with a body schema, a required JSON request
-// body.
+// operation returns the Operation Object of op: its operationId, its parameters
+// and, with a body schema, a JSON request body. required stands where it is true,
+// which is not its default.
 func operation(op Operation) *tree.Node {
 	n := mapping(member("operationId", str(op.OperationID)))
 	if len(op.Params) > 0 {
 		params := list()
 		for _, p := range op.Params {
-			params.Items = append(params.Items, mapping(
-				member("name", str(p)),
-				member("in", str("path")),
-				member("required", boolean(true)),
-				member("schema", mapping(member("type", str("string")))),
-			))
+			one := mapping(member("name", str(p.Name)), member("in", str(string(p.In))))
+			if p.Required {
+				one.Members = append(one.Members, member("required", boolean(true)))
+			}
+			one.Members = append(one.Members, member("schema", p.Schema.Clone()))
+			params.Items = append(params.Items, one)
 		}
 		n.Members = append(n.Members, member("parameters", params))
 	}
 	if op.Body != nil {
-		n.Members = append(n.Members, member("requestBody", mapping(
-			member("required", boolean(true)),
-			member("content", mapping(member("application/json", mapping(member("schema", op.Body.Clone()))))),
-		)))
+		body := mapping()
+		if !op.BodyOptional {
+			body.Members = append(body.Members, member("required", boolean(true)))
+		}
+		body.Members = append(body.Members, member("content", mapping(member("application/json", mapping(member("schema", op.Body.Clone()))))))
+		n.Members = append(n.Members, member("requestBody", body))
 	}
 	return n
 }

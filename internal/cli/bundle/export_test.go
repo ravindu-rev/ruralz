@@ -255,7 +255,7 @@ func TestExportArguments(t *testing.T) {
 // the ai Upstream of shop-bundle, the second host with a path of
 // mcp-gateway-bundle, the prefix Route of a2a-bundle, the MCP Server of
 // mcp-server-bundle, the models of model-comparison-bundle, both Routes of
-// transcoding-bundle and the Routes with a supergraph of graphql-bundle.
+// transcoding-bundle and the Route of graphql-bundle that serves GraphQL itself.
 func TestExportExamples(t *testing.T) {
 	for _, tc := range []struct {
 		dir, stderr string
@@ -270,8 +270,7 @@ func TestExportExamples(t *testing.T) {
 		{"mcp-server-bundle", "warning: Route/shop-mcp: ai.mcp Policy \"shop-tools\" answers MCP messages, which have no OpenAPI operation\n"},
 		{"model-comparison-bundle", "warning: Route/compare-advice: Upstream \"advisor-small\" speaks ai, not http\n"},
 		{"transcoding-bundle", "warning: Route/cart-rest: Upstream \"cart\" speaks grpc, not http\nwarning: Route/inventory-grpc: match.grpc has no OpenAPI operation\n"},
-		{"graphql-bundle", "warning: Route/product-rest: Upstream \"products\" speaks graphql, not http\n" +
-			"warning: Route/shop-graph: Upstream \"products\" speaks graphql, not http\n"},
+		{"graphql-bundle", "warning: Route/shop-graph: Upstream \"products\" speaks graphql, not http\n"},
 	} {
 		dir := filepath.Join(examplesDir, tc.dir)
 		for _, format := range []string{"openapi", "postman", "dot"} {

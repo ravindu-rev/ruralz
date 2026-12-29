@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/graphql/restparam"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -128,6 +130,76 @@ func TestServingFederation(t *testing.T) {
 	}
 	if want := []string{"Upstreams", "supergraph", "supergraph", "supergraph"}; len(kinds) < len(want) || !slices.Equal(kinds[:len(want)], want) || slices.Contains(kinds[len(want):], "supergraph") {
 		t.Errorf("the Resources are %v, want %v and then the Filters", kinds, want)
+	}
+}
+
+// TestInternalRequestsOfFixedOperations: a Route with a fixed operation, on an Upstream
+// or on a supergraph, answers the internal requests of a Filter, and one on which clients
+// send their own does not. The Filter learns what the requests of the former hold for the
+// operation, once for all that ask, without what a Policy of the Route or of the Gateway
+// writes, and nothing of any other Route.
+func TestInternalRequestsOfFixedOperations(t *testing.T) {
+	sdl := shop(t)
+	var envs []filter.BuildEnv
+	h := federationHarness(t)
+	h.deps.Filters = filter.NewRegistry(map[v1alpha1.PolicyType]filter.Factory{
+		v1alpha1.PolicyTypeAIMCP: toolFactory{add: []string{"graph"}, envs: &envs}, v1alpha1.PolicyTypeTransformRequest: plainFactory{},
+	})
+	c, err := New(h.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.comp = c
+	const operation = "  graphql:\n    operation:\n      document: 'mutation($id: ID!, $depth: Int, $tenant: ID, $region: ID) { move(id: $id, depth: $depth, tenant: $tenant, region: $region) { id } }'\n" +
+		"      variables:\n        id: request.pathParams.id\n        depth: int(request.query.depth)\n        tenant: request.query.tenant\n        region: request.query.region\n"
+	writes := func(name string) string {
+		return `{"set":[{"target":"query","name":"` + name + `","valueExpression":"'x'"}]}`
+	}
+	s := h.mustCompile(runPinning(t, h.tc.pipe, map[string]string{"shop.graphql": sdl},
+		gateway(attach("tenant")), graphQLDoc("shop"), graphQLDoc("products"), graphQLDoc("reviews"), upstreamDoc("web", "127.0.0.1:9000", ""),
+		doc("Route", "mcp", "  match:\n    hosts: [mcp.example]\n    path: {exact: /mcp}\n"+attach("tools")),
+		doc("Route", "move", "  match:\n    hosts: [api.example]\n    path:\n      template: /nodes/{id}\n  upstreams:\n    - name: shop\n"+operation+attach("region")),
+		strings.Replace(shopDoc("product", sdl, shopOperation("request.query.upc"), ""), "  match:\n    path:\n      prefix: /product\n", "  match:\n    hosts: [api.example]\n    path:\n      exact: /product\n", 1),
+		doc("Route", "pages", "  match:\n    hosts: [api.example]\n    path:\n      exact: /pages\n  upstreams:\n    - name: web\n"),
+		routeDoc("graph", "/graph", "shop", ""),
+		policyDoc("tenant", "transform.request", writes("tenant"), ""), policyDoc("region", "transform.request", writes("region"), "  slot: region\n"),
+		policyDoc("tools", "ai.mcp", `{"serverName":"shop","tools":[`+
+			`{"name":"move","route":"move","method":"POST","description":"Moves.","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},`+
+			`{"name":"product","route":"product","method":"GET","description":"One.","inputSchema":{"type":"object"}},`+
+			`{"name":"page","route":"pages","method":"GET","description":"One.","inputSchema":{"type":"object"}}]}`, ""),
+	), nil).Snapshot
+	want := map[string][]string{"move": {"Authorization"}, "product": {"Authorization"}, "pages": {"Authorization"}}
+	if in := routeOf(t, s, "mcp").Internal; in == nil || !maps.EqualFunc(in.Targets, want, slices.Equal) {
+		t.Errorf("the internal requests of the Route are %+v, want those for %v", in, want)
+	}
+	if len(envs) != 1 {
+		t.Fatalf("%d Filters were built, want 1", len(envs))
+	}
+	names := func(ps []restparam.Parameter) string {
+		var out []string
+		for _, p := range ps {
+			out = append(out, p.Name)
+		}
+		return strings.Join(out, " ")
+	}
+	for route, want := range map[string]struct {
+		mutation    bool
+		path, query string
+	}{
+		"move": {true, "id", "depth"}, "product": {false, "", "upc"},
+	} {
+		of, err := envs[0].Operation(route)
+		if err != nil || of == nil || of.Mutation != want.mutation || names(of.Path) != want.path || names(of.Query) != want.query || of.Body != nil {
+			t.Errorf("Operation of the Route %s = %+v, %v; want %+v", route, of, err, want)
+		}
+		if again, err := envs[0].Operation(route); again != of || err != nil {
+			t.Errorf("Operation of the Route %s is another one the second time: %+v, %v", route, again, err)
+		}
+	}
+	for _, route := range []string{"pages", "graph", "mcp", "nobody"} {
+		if of, err := envs[0].Operation(route); of != nil || err != nil {
+			t.Errorf("Operation of the Route %s = %+v, %v; want none", route, of, err)
+		}
 	}
 }
 

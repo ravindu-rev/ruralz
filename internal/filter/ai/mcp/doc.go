@@ -55,13 +55,20 @@
 // google.api.http rule decides instead, the one that the Route itself finds for the
 // request (filter.BuildEnv.Transcoding): the body holds all of them, or one alone, and the
 // others are in the query, where the members of an object are parameters of their own
-// under names such as filter.text. A body has them as the client wrote them.
+// under names such as filter.text. For a Route with a fixed GraphQL operation an argument
+// whose name the expressions of its variables read from the query is a query parameter
+// beside the body too (filter.BuildEnv.Operation). A body has the arguments as the client
+// wrote them.
 //
 // The input schema judges the arguments first. A call that fails it, or whose
 // arguments have no place in the request, and every response of the Route that is
 // no success, is a result with isError, which the model reads and corrects. The
 // text of a 429 or a 503 names the time of its Retry-After. A JSON-RPC error is
 // for what the client got wrong.
+//
+// The annotations of a tool in tools/list say what a call does, by what its Route calls:
+// the type of a fixed GraphQL operation or the idempotency_level of a gRPC method, and
+// else the HTTP method.
 //
 // # Memory
 //

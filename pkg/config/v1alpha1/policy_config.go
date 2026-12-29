@@ -1109,7 +1109,7 @@ type MCPTool struct {
 	// InputSchema is the JSON Schema (draft 2020-12) of the tool's arguments, its root of type object, whose properties and required name every template capture of the Route's path (RZ-CFG-005).
 	// +ruralz:since=2
 	InputSchema map[string]any `json:"inputSchema,omitempty"`
-	// InputSchemaFrom derives the schema of the arguments instead: openapi takes the Route's path parameters and the body schema of its validation.json-schema Policy.
+	// InputSchemaFrom derives the schema of the arguments instead: openapi takes the Route's path parameters and the body schema of its validation.json-schema Policy, the request message of a Route that makes gRPC calls, or what the variables of a fixed GraphQL operation read.
 	// +ruralz:since=2
 	InputSchemaFrom MCPSchemaSource `json:"inputSchemaFrom,omitempty"`
 	// OutputSchema is the JSON Schema of the tool's result, its root of type object; the Route's response body must conform to it.

@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/graphql/restparam"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -1052,6 +1053,11 @@ type BuildEnv struct {
 	// Policy writes the path before the rules read it, so that the path of a request
 	// says nothing. A nil function stands for a build without such Routes.
 	Transcoding func(ctx context.Context, route string) (rules *transcode.Forward, ok bool)
+	// Operation says what the requests of the Route with a name hold for its fixed
+	// GraphQL operation, for such a Filter too. It is nil for a Route without one. The
+	// error is that of a document or an expression that does not compile. A nil function
+	// stands for a build without such Routes.
+	Operation func(route string) (*restparam.Request, error)
 	// Previous is the Filter built for the same Policy identity and
 	// canonical config in the previous snapshot, for carry-over; nil if none.
 	Previous Filter

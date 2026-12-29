@@ -3599,7 +3599,7 @@
         },
         "inputSchemaFrom": {
           "$ref": "#/$defs/MCPSchemaSource",
-          "description": "InputSchemaFrom derives the schema of the arguments instead: openapi takes the Route's path parameters and the body schema of its validation.json-schema Policy."
+          "description": "InputSchemaFrom derives the schema of the arguments instead: openapi takes the Route's path parameters and the body schema of its validation.json-schema Policy, the request message of a Route that makes gRPC calls, or what the variables of a fixed GraphQL operation read."
         },
         "method": {
           "description": "Method is the HTTP method of the call, one the Route's match.methods lists; default its only entry.",

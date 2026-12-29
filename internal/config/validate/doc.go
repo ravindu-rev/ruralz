@@ -70,7 +70,9 @@
 //     x-mcp-header annotation MCP forbids (internal/ai/mcpschema); or, for a
 //     Route that transcodes, a request message that a schema describes
 //     (internal/grpc/argschema), of one google.api.http rule and of
-//     descriptors that are a file.
+//     descriptors that are a file; or, for a Route with a fixed GraphQL operation,
+//     variables whose expressions name all that they read of the query and, without
+//     a body schema, of the body (internal/graphql/restparam), no two under one name.
 //   - RZ-CFG-034: an AIModel without limits.maxOutputTokens and with a
 //     candidate of dialect anthropic behind an ai Upstream with ai.surface
 //     openai, the default.
@@ -90,9 +92,12 @@
 //   - RZ-CFG-060: an ai.mcp tool whose Route a request cannot match on its
 //     host, path and method alone, that is not on every listener of the MCP
 //     Route, whose host the hostnames of one leave out, or that neither http
-//     or grpc Upstreams nor a composition answer; and one of a Route that
-//     transcodes whose requests no google.api.http rule takes, or the rule of a
-//     method that streams or that takes no JSON object.
+//     or grpc Upstreams, nor a composition, nor a fixed GraphQL operation answer;
+//     one of a Route that transcodes whose requests no google.api.http rule takes,
+//     or the rule of a method that streams or that takes no JSON object; and one of a
+//     Route with a fixed operation whose variables always need what the request of a
+//     tool cannot have: a body beside an HTTP method without one, one argument in two
+//     places, or a header field that only the client has.
 //   - RZ-CFG-001: the ai.mcp tool whose inputSchemaFrom takes the schemas that
 //     field stands for past the size of the canonical form.
 //   - RZ-CFG-061: a Route with HTTP criteria to a grpc Upstream, or with
@@ -169,7 +174,9 @@
 // properties of type string, beside the properties of the Route's body schema,
 // that of its validation.json-schema Policy, whose other keywords stay. For a
 // Route that makes gRPC calls of its requests it is what the google.api.http rule
-// of the call and the request message of its method ask for (internal/grpc/argschema).
+// of the call and the request message of its method ask for (internal/grpc/argschema),
+// and for one with a fixed GraphQL operation what the expressions of its variables read
+// (internal/graphql/restparam), which Options.CEL tells.
 // The pipeline writes it in the place of inputSchemaFrom before stage L, so the
 // digest covers it and a Node reads one form.
 //

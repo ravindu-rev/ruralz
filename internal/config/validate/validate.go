@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 )
 
@@ -127,6 +128,11 @@ type Options struct {
 	// Schema of every configSchema unchecked, its markers and rules still
 	// read, and whether a body schema takes the captures of a path.
 	ConfigSchemas hub.ConfigSchemas
+	// CEL reads what the expressions of a fixed GraphQL operation take from a
+	// request, for the ai.mcp tools of its Route: the pipeline passes its own. Nil
+	// leaves unchecked whether the Route serves a tool, and its inputSchemaFrom
+	// without a schema.
+	CEL expr.Compiler
 	// MaxDiagnostics is the cap of the run: the pipeline passes its
 	// Limits.MaxDiagnostics, or what earlier stages left of it. Run
 	// returns at most MaxDiagnostics+1 diagnostics, so a diag.Collector of
@@ -166,6 +172,7 @@ type Validator struct {
 	reg            *registry.Registry
 	checks         hub.Checks
 	schemas        hub.ConfigSchemas
+	cel            expr.Compiler
 	maxDiagnostics int
 	maxContent     int64
 	now            func() time.Time
@@ -201,7 +208,7 @@ func New(o Options) (*Validator, error) {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
 	return &Validator{
-		hub: idx, reg: o.Registry, checks: maps.Clone(o.Checks), schemas: o.ConfigSchemas,
+		hub: idx, reg: o.Registry, checks: maps.Clone(o.Checks), schemas: o.ConfigSchemas, cel: o.CEL,
 		maxDiagnostics: cmp.Or(o.MaxDiagnostics, DefaultMaxDiagnostics),
 		maxContent:     cmp.Or(o.MaxContentBytes, DefaultMaxContentBytes),
 		now:            o.Now, yieldAfter: cmp.Or(o.YieldAfter, DefaultYieldAfter),

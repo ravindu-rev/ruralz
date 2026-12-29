@@ -13,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -42,14 +43,19 @@ type Operation struct {
 	// Path is the OpenAPI path: the Route's exact path, or its template,
 	// or the path an earlier Route of the same hierarchy exported.
 	Path string
-	// Params are the names of Path's template captures, in order.
-	Params []string
+	// Params are its parameters: Path's template captures, in order, then
+	// the query parameters and the header fields that the variables of a
+	// fixed GraphQL operation read.
+	Params []Parameter
 	// Body is the config.schema of the first validation.json-schema
 	// Policy of the Route's effective client chain, in the validated
-	// Bundle's normalized form (numbers exact, members sorted); nil
-	// without one. It is the validated Bundle's own node: read it, never
-	// change it.
+	// Bundle's normalized form (numbers exact, members sorted), or else
+	// what the variables of a fixed GraphQL operation read of the body; nil
+	// without either. It may be the validated Bundle's own node: read it,
+	// never change it.
 	Body *tree.Node
+	// BodyOptional is set when the operation also runs without a body.
+	BodyOptional bool
 	// OperationID is the Route name when the Route exports one method,
 	// else "<route>-<method in lower case>", made unique by "-2", "-3".
 	OperationID string
@@ -65,8 +71,9 @@ type Skip struct {
 
 // Operations returns the HTTP operations of v's Routes and the Routes or
 // methods that have none, the Routes in canonical order by name and each
-// Route's methods in OpenAPI order (package documentation, "Operations").
-func Operations(v *hub.Validated) ([]Operation, []Skip) {
+// Route's methods in OpenAPI order (package documentation, "Operations"). cel
+// tells what the expressions of a fixed GraphQL operation read.
+func Operations(v *hub.Validated, cel expr.Compiler) ([]Operation, []Skip) {
 	if v == nil || v.Bundle == nil {
 		return nil, nil
 	}
@@ -87,6 +94,11 @@ func Operations(v *hub.Validated) ([]Operation, []Skip) {
 		own, reason := qualify(v, r.Name, rt)
 		if reason != "" {
 			skips = append(skips, Skip{Route: r.Name, Reason: reason})
+			continue
+		}
+		holds, err := requestOf(v, r.Name, rt, cel)
+		if err != nil {
+			skips = append(skips, Skip{Route: r.Name, Reason: err.Error()})
 			continue
 		}
 		known, unknown := routeMethods(rt.Spec.Match.Methods)
@@ -114,16 +126,17 @@ func Operations(v *hub.Validated) ([]Operation, []Skip) {
 		if !shared {
 			exported[shape] = path
 		}
-		params := captures(path)
-		body := bodySchema(v, r.Name)
+		params := holds.parameters(path, own)
 		for _, m := range methodsOut {
 			id := r.Name
 			if len(methodsOut) > 1 {
 				id += "-" + strings.ToLower(m)
 			}
-			ops = append(ops, Operation{
-				Route: r.Name, Method: m, Path: path, Params: params, Body: body, OperationID: unique(ids, id),
-			})
+			op := Operation{Route: r.Name, Method: m, Path: path, Params: params, OperationID: unique(ids, id)}
+			if !holds.optional || hasContent(m) {
+				op.Body, op.BodyOptional = holds.body, holds.optional
+			}
+			ops = append(ops, op)
 		}
 	}
 	return ops, skips
@@ -133,7 +146,8 @@ func Operations(v *hub.Validated) ([]Operation, []Skip) {
 // or the template as written, or the reason it has no operation: a grpc,
 // graphql or topic match, a path that is not exact or template, an exact path
 // holding a brace, an ai.mcp Policy, which answers JSON-RPC, or an Upstream it
-// reaches that does not speak http.
+// reaches that does not speak http, unless the Route runs a fixed GraphQL operation:
+// its clients speak HTTP then, whatever its Upstreams do.
 func qualify(v *hub.Validated, name string, rt *v1alpha1.Route) (path, reason string) {
 	m := rt.Spec.Match
 	switch {
@@ -163,6 +177,9 @@ func qualify(v *hub.Validated, name string, rt *v1alpha1.Route) (path, reason st
 	}
 	if policy, ok := firstPolicy(v, name, v1alpha1.PolicyTypeAIMCP); ok {
 		return "", fmt.Sprintf("ai.mcp Policy %s answers MCP messages, which have no OpenAPI operation", strconv.Quote(policy))
+	}
+	if fixedOperation(rt) != nil {
+		return path, ""
 	}
 	for _, upstream := range reached(rt) {
 		up, ok := v.Bundle.Upstream(upstream)
@@ -223,14 +240,20 @@ func routeMethods(set []string) (known, unknown []string) {
 // quoteMethod returns a method as a message shows it: bare when it is an
 // RFC 9110 token, quoted otherwise.
 func quoteMethod(m string) string {
-	ok := m != ""
-	for i := 0; ok && i < len(m); i++ {
-		ok = isTChar(m[i])
-	}
-	if !ok {
+	if !isToken(m) {
 		return strconv.Quote(m)
 	}
 	return m
+}
+
+// isToken reports whether s is an RFC 9110 token.
+func isToken(s string) bool {
+	for i := range len(s) {
+		if !isTChar(s[i]) {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // isTChar reports whether c is an RFC 9110 tchar.

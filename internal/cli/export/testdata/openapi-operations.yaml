@@ -1,0 +1,86 @@
+openapi: "3.1.0"
+info:
+  title: edge
+  version: rev-f01378983f1d
+paths:
+  /v1/books:
+    get:
+      operationId: find-get
+      parameters:
+        - name: first
+          in: query
+          schema:
+            type: integer
+        - name: q
+          in: query
+          schema:
+            type: string
+    post:
+      operationId: find-post
+      parameters:
+        - name: first
+          in: query
+          schema:
+            type: integer
+        - name: q
+          in: query
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              properties:
+                by: {}
+              type: object
+  /v1/loans:
+    get:
+      operationId: loans
+      parameters:
+        - name: lang
+          in: header
+          schema:
+            type: string
+        - name: x-user
+          in: header
+          required: true
+          schema:
+            type: string
+  "/v1/shelves/{shelf}/books/{place}":
+    post:
+      operationId: move
+      parameters:
+        - name: shelf
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: place
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: "to shelf"
+          in: query
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              properties:
+                copies:
+                  maximum: 2147483647
+                  minimum: -2147483648
+                  type:
+                    - integer
+                    - "null"
+                note:
+                  type:
+                    - string
+                    - "null"
+              required:
+                - copies
+              type: object

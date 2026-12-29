@@ -336,15 +336,16 @@ func (f *Filter) call(ctx context.Context, a *answer, c *toolCall) filter.Result
 }
 
 // content returns the JSON body of a call whose request has the arguments args in rest,
-// as the client wrote them: those the path does not take, or the one that is the body,
-// and nil for a request without a body. A copy stays reserved until the request ends.
+// as the client wrote them: those that neither the path nor the query takes, or the one
+// that is the body, and nil for a request without a body. A copy stays reserved until the
+// request ends.
 func (f *Filter) content(x filter.Exchange, t *tool, rest place, args []byte) ([]byte, error) {
 	switch {
 	case rest.query && rest.body == "":
 		return nil, nil
 	case args == nil:
 		return []byte("{}"), nil
-	case !rest.query && len(t.captures) == 0:
+	case !rest.query && len(t.outside) == 0:
 		return args, nil
 	}
 	r, _ := f.readers.Get().(*reader)
@@ -355,7 +356,7 @@ func (f *Filter) content(x filter.Exchange, t *tool, rest place, args []byte) ([
 	if err := x.Reserve(jsonval.AllocSize(int64(len(args)), false)); err != nil {
 		return nil, fmt.Errorf("ai.mcp: body: %w", err)
 	}
-	return r.without(make([]byte, 0, len(args)), args, t.captures, t.longestCapture)
+	return r.without(make([]byte, 0, len(args)), args, t.outside, t.longestOutside)
 }
 
 // answerOf returns the result that the response r of a tool's Route becomes.

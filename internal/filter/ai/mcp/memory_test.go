@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
+	"github.com/ravindu-rev/ruralz/internal/graphql/restparam"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
@@ -69,6 +70,8 @@ func memoryCases() []struct{ name, params, method, answer string } {
 		{"one argument as the body", callOf("store", `"id":"1","item":{`+members("", "1")+`}`), methodCall, "ok"},
 		{"parameters beside the body", callOf("store", `"id":"1","item":{},`+members("", "1")), methodCall, "ok"},
 		{"a body of the other arguments", callOf("send", `"id":"1",`+members("", "1")), methodCall, "ok"},
+		{"many parameters that an operation reads", callOf("run", `"id":"1",`+members("", "1")), methodCall, "ok"},
+		{"a body beside the parameters of an operation", callOf("run", `"id":"1","0":"a",`+members("x", "1")), methodCall, "ok"},
 	}
 }
 
@@ -78,8 +81,9 @@ func nested(n int, name, inside string) string {
 	return strings.Repeat(`"`+name+`":{`, n) + inside + strings.Repeat("}", n)
 }
 
-// measured is orders with a tool that has an output schema, and with three whose Route
-// makes gRPC calls of its requests.
+// measured is orders with a tool that has an output schema, with three whose Route makes
+// gRPC calls of its requests, and with one whose Route has a fixed GraphQL operation that
+// reads a query parameter for every member of members("", "").
 func measured(t testing.TB) *Filter {
 	t.Helper()
 	r := newShopRoute(t, `
@@ -91,9 +95,20 @@ func measured(t testing.TB) *Filter {
 		{"name":"read","route":"r","method":"GET","description":"d","inputSchema":{"type":"object"}},
 		{"name":"store","route":"r","method":"PUT","description":"d","inputSchema":{"type":"object"}},
 		{"name":"send","route":"r","method":"POST","description":"d","inputSchema":{"type":"object"}},
+		{"name":"run","route":"g","method":"POST","description":"d","inputSchema":{"type":"object"}},
 		{"name":"checked","route":"orders","method":"PATCH","description":"d","inputSchema":{"type":"object"},"outputSchema":{"type":"object"}},`, 1))
-	env.Bundle = hub.NewBundle(append(env.Bundle.Resources(), r.route))
+	env.Bundle = hub.NewBundle(append(env.Bundle.Resources(), r.route, route(t, "g", `{"hosts":["a.example"],"path":{"template":"/v1/graph/{id}"}}`)))
 	env.Transcoding = r.transcoding
+	env.Operation = func(route string) (*restparam.Request, error) {
+		if route != "g" {
+			return nil, nil
+		}
+		o := &restparam.Request{Mutation: true}
+		for i := range large / 8 {
+			o.Query = append(o.Query, restparam.Parameter{Name: strconv.Itoa(i)})
+		}
+		return o, nil
+	}
 	return build(t, env)
 }
 
@@ -128,7 +143,7 @@ func TestHoldsWhatItReserves(t *testing.T) {
 			held := taken(r.Response.Body)
 			for _, q := range x.Internals {
 				held += taken([]byte(q.Path)) + taken([]byte(q.RawQuery))
-				if q.Route == "ship-order" || q.Route == "r" && q.Method == http.MethodPost {
+				if q.Route == "ship-order" || q.Route == "g" || q.Route == "r" && q.Method == http.MethodPost {
 					// Any other body is part of the request.
 					held += taken(q.Body[:cap(q.Body)])
 				}
@@ -182,9 +197,10 @@ func TestTargetMemory(t *testing.T) {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	const limit = 32 << 10
 	list := make([]any, 100_000)
-	names := map[string]any{"orderId": "1", "carrier": "c"}
+	names, read := map[string]any{"orderId": "1", "carrier": "c"}, map[string]any{"id": "1"}
 	for i := range 20_000 {
 		names[strconv.Itoa(i)] = json.Number("1")
+		read[strconv.Itoa(i)] = json.Number("1")
 	}
 	deep := map[string]any{"a": names}
 	for range 50 {
@@ -211,6 +227,8 @@ func TestTargetMemory(t *testing.T) {
 		{"a name past the limit", "read", map[string]any{"id": "1", strings.Repeat("%", 1<<20): map[string]any{"b": "c", "d": "e"}}, 0},
 		{"no place for one in an object", "read", map[string]any{"id": "1", "a": map[string]any{"b": []any{map[string]any{}}}}, 0},
 		{"parameters beside a body", "store", map[string]any{"id": "1", "item": names, "a": "b"}, 0},
+		{"parameters of an operation", "run", map[string]any{"id": "1", "0": "a", "1": strings.Repeat("%", 1000), "a": names}, 0},
+		{"many parameters of an operation", "run", read, int64(len(read)) * nameBytes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var (

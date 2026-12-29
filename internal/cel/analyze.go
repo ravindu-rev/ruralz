@@ -74,6 +74,7 @@ func analyze(a *ast.AST, se siteEnv) *analysis {
 	w.an.refs.Steps = sortedKeys(w.steps)
 	w.an.refs.StepBodies = sortedKeys(w.stepBodies)
 	w.an.refs.RequestHeaders = sortedKeys(w.headers)
+	w.an.refs.Reads = readsOf(a)
 	if se.composition && w.stepsAt != 0 && se.mode != v1alpha1.CompositionModeSequential {
 		// Only sequential compositions run steps before others; in
 		// aggregate and conditional ones no earlier result exists.

@@ -76,7 +76,7 @@ func encodeYAML(t *testing.T, n *tree.Node) string {
 // Revision.
 func TestOpenAPIGolden(t *testing.T) {
 	v := validated(t, goldenBundle())
-	ops, _ := Operations(v)
+	ops, _ := operationsOf(t, v)
 	doc := OpenAPI(v, ops)
 	golden(t, "openapi.yaml", encodeYAML(t, doc))
 	golden(t, "openapi.json", encodeJSON(t, doc))
@@ -90,7 +90,7 @@ func TestOpenAPIGolden(t *testing.T) {
 // openapi member is 3.1.0 and whose paths hold the operations.
 func TestOpenAPIParsesBack(t *testing.T) {
 	v := validated(t, goldenBundle())
-	ops, _ := Operations(v)
+	ops, _ := operationsOf(t, v)
 	doc := OpenAPI(v, ops)
 	for _, tc := range []struct {
 		name   string
@@ -134,7 +134,7 @@ func TestOpenAPIParsesBack(t *testing.T) {
 func TestOpenAPIEmpty(t *testing.T) {
 	v := validated(t, bundleOf(gatewayYAML(""), upstreamYAML("spare", "http"),
 		routeYAML("assets", "    path: {prefix: /assets}\n", toUpstream("spare"))))
-	ops, skips := Operations(v)
+	ops, skips := operationsOf(t, v)
 	if len(ops) != 0 || len(skips) != 1 {
 		t.Fatalf("Operations() = %v, %v; want no operation and one Skip", ops, skips)
 	}
@@ -148,7 +148,7 @@ func TestOpenAPIEmpty(t *testing.T) {
 // changing the document leaves the validated Bundle as it was.
 func TestOpenAPIBodyIsACopy(t *testing.T) {
 	v := validated(t, goldenBundle())
-	ops, _ := Operations(v)
+	ops, _ := operationsOf(t, v)
 	before := encodeJSON(t, bodySchema(v, "orders"))
 	doc := OpenAPI(v, ops)
 	paths, _ := doc.Get("paths")
@@ -170,7 +170,7 @@ func TestOpenAPIBodyIsACopy(t *testing.T) {
 // with a body schema, and baseUrl from the first listener by name.
 func TestPostmanGolden(t *testing.T) {
 	v := validated(t, goldenBundle())
-	ops, _ := Operations(v)
+	ops, _ := operationsOf(t, v)
 	out, err := Postman(v, ops)
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestPostmanGolden(t *testing.T) {
 // the first listener by name, secure (https on 8443) before web.
 func TestPostmanShape(t *testing.T) {
 	v := validated(t, goldenBundle())
-	ops, _ := Operations(v)
+	ops, _ := operationsOf(t, v)
 	out, err := Postman(v, ops)
 	if err != nil {
 		t.Fatal(err)
@@ -373,7 +373,7 @@ func TestDOTQuoting(t *testing.T) {
 // composition Route reaching both Upstreams.
 func TestShopRestBundle(t *testing.T) {
 	v := validatedDir(t, examplesDir+"/shop-rest-bundle")
-	ops, skips := Operations(v)
+	ops, skips := operationsOf(t, v)
 	if got := keysOf(ops); len(skips) != 0 || !slices.Equal(got, []opKey{
 		{"orders-summary", "GET", "/v1/orders/{orderId}/summary", "orderId", "orders-summary", false},
 		{"partner-orders", "GET", "/partner/v1/orders/{orderId}", "orderId", "partner-orders", false},

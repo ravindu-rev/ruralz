@@ -32,26 +32,37 @@ func Reach(b *hub.Bundle, reg *registry.Registry, gw *v1alpha1.Gateway, rt *v1al
 }
 
 // RewritesPath reports whether a Policy of the client leg of the Route rt, in the Bundle
-// b with the Gateway gw, is a transform.request that writes the path: one of the Route's
-// own, or one of the Gateway's that the Route neither excludes nor replaces in its slot
-// (docs/architecture/02-configuration-model.md "Attachment and precedence").
+// b with the Gateway gw, is a transform.request that writes the path.
 func RewritesPath(b *hub.Bundle, reg *registry.Registry, gw *v1alpha1.Gateway, rt *v1alpha1.Route) bool {
-	sp := &rt.Spec
-	writes := func(ref v1alpha1.PolicyRef) bool {
-		r, _ := b.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: ref.Name})
-		if r == nil {
-			return false
-		}
+	return len(clientPolicies(b, reg, gw, rt, func(r *hub.Resource) bool {
 		c, ok := r.Config.(*v1alpha1.TransformRequestConfig)
 		return ok && c != nil && slices.ContainsFunc(c.Set, func(s v1alpha1.TransformRequestSet) bool {
 			return s.Target == v1alpha1.TransformRequestTargetPath
 		})
+	})) > 0
+}
+
+// clientPolicies returns the Policies among those of the client leg of the Route rt, in the
+// Bundle b with the Gateway gw, that keep accepts, or all of them for a nil keep: the
+// Route's own, then those of the Gateway that the Route neither excludes nor replaces in
+// their slot
+// (docs/architecture/02-configuration-model.md "Attachment and precedence").
+func clientPolicies(b *hub.Bundle, reg *registry.Registry, gw *v1alpha1.Gateway, rt *v1alpha1.Route, keep func(r *hub.Resource) bool) []*hub.Resource {
+	sp := &rt.Spec
+	var out []*hub.Resource
+	kept := func(name string) *hub.Resource {
+		if r, _ := b.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: name}); r != nil && (keep == nil || keep(r)) {
+			return r
+		}
+		return nil
 	}
-	if slices.ContainsFunc(sp.Policies, writes) {
-		return true
+	for _, ref := range sp.Policies {
+		if r := kept(ref.Name); r != nil {
+			out = append(out, r)
+		}
 	}
 	if gw == nil {
-		return false
+		return out
 	}
 	slot := func(name string) string {
 		p, ok := b.Policy(name)
@@ -64,13 +75,16 @@ func RewritesPath(b *hub.Bundle, reg *registry.Registry, gw *v1alpha1.Gateway, r
 		}
 		return e.EffectiveSlot(p)
 	}
-	return slices.ContainsFunc(gw.Spec.Policies, func(g v1alpha1.PolicyRef) bool {
-		if !writes(g) || slices.ContainsFunc(sp.ExcludePolicies, func(x v1alpha1.PolicyRef) bool { return x.Name == g.Name }) {
-			return false
+	for _, g := range gw.Spec.Policies {
+		r := kept(g.Name)
+		if r == nil || slices.ContainsFunc(sp.ExcludePolicies, func(x v1alpha1.PolicyRef) bool { return x.Name == g.Name }) {
+			continue
 		}
-		s := slot(g.Name)
-		return !slices.ContainsFunc(sp.Policies, func(own v1alpha1.PolicyRef) bool { return slot(own.Name) == s })
-	})
+		if s := slot(g.Name); !slices.ContainsFunc(sp.Policies, func(own v1alpha1.PolicyRef) bool { return slot(own.Name) == s }) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // transcoding checks that the descriptors of its Upstreams serve a Route that

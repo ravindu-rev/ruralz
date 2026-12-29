@@ -7,6 +7,7 @@ import (
 	"context"
 	"strconv"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/mcpschema"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/grpc/argschema"
@@ -85,8 +86,9 @@ func (v *Validator) limitSchemas(ctx context.Context, ix *bundleIndex, w *work) 
 
 // schemaBytes returns about how many bytes the input schema of the tool t has: the
 // body schema of its Route, and "name":{"type":"string"} and "name" for each
-// capture; and for a Route that transcodes that of the request message, or the most
-// one may have where it has more.
+// capture; for a Route that transcodes that of the request message, or the most
+// one may have where it has more; and for a fixed GraphQL operation also what its
+// variables read.
 func (v *Validator) schemaBytes(ctx context.Context, ix *bundleIndex, t *v1alpha1.MCPTool, w *work) int64 {
 	r, _ := ix.lookup(v1alpha1.KindRoute, t.Route)
 	rt, ok := hub.Object[v1alpha1.Route](r)
@@ -104,13 +106,28 @@ func (v *Validator) schemaBytes(ctx context.Context, ix *bundleIndex, t *v1alpha
 		w.charge(n / 64)
 		return int64(n)
 	}
-	n := len(`{"type":"object"}`)
-	if _, body := ix.bodyPolicy(rt.Spec.Policies, w); body != nil {
+	n, extra := len(`{"additionalProperties":false,"type":"object"}`), captured(rt.Spec.Match.Path, w)
+	_, body := ix.bodyPolicy(rt.Spec.Policies, w)
+	if fixedOperation(&rt.Spec) != nil {
+		q := v.request(ix, t.Route, rt, w)
+		if q == nil {
+			return 0
+		}
+		extra = requested(rt.Spec.Match.Path, q, w)
+		switch {
+		case mcpschema.InQuery(toolMethod(t, &rt.Spec)):
+			body = nil
+		case body == nil && q.Body != nil:
+			n += schemaSize(q.Body.Schema)
+		}
+	}
+	if body != nil {
 		n = len(body.Schema)
 	}
-	for _, name := range captureNames(rt.Spec.Match.Path, w) {
-		n += 2*len(name) + len(`"":{"type":"string"},"",`)
+	for _, a := range extra {
+		n += 2*len(a.name) + max(schemaSize(a.schema), len(`{"type":"string"}`)) + len(`"":,"",`)
 	}
+	w.charge(n / 64)
 	return int64(n)
 }
 
@@ -119,12 +136,12 @@ func (v *Validator) schemaBytes(ctx context.Context, ix *bundleIndex, t *v1alpha
 const maxCount = 1<<53 - 1
 
 // inputSchema returns the arguments of a tool as a schema: body, the body schema
-// of its Route or nil for a Route without one, with each capture of the Route's
-// path as a required property of type string, which its minProperties and
-// maxProperties count. No property of body is named like a capture. Every other
-// keyword of body stays as it is. refused names the count that has no room for
-// them, "" for none.
-func inputSchema(body *tree.Node, captures []string) (schema *tree.Node, refused string) {
+// of its Route or nil for a Route without one, with extra as further properties: those
+// that each call needs are required, first of all, and count in its minProperties, and
+// all of them do in its maxProperties. No property of body is named like one of extra.
+// Every other keyword of body stays as it is. refused names the count that has no room
+// for them, "" for none.
+func inputSchema(body *tree.Node, extra []argument) (schema *tree.Node, refused string) {
 	text := func(s string) *tree.Node { return &tree.Node{Kind: tree.KindString, Text: s} }
 	if body == nil {
 		schema = &tree.Node{Kind: tree.KindMap}
@@ -132,7 +149,7 @@ func inputSchema(body *tree.Node, captures []string) (schema *tree.Node, refused
 	} else {
 		schema = body.Clone()
 	}
-	if len(captures) == 0 {
+	if len(extra) == 0 {
 		return schema, ""
 	}
 	properties, ok := schema.Get("properties")
@@ -141,26 +158,37 @@ func inputSchema(body *tree.Node, captures []string) (schema *tree.Node, refused
 		schema.Set("properties", tree.Pos{}, properties)
 	}
 	required := &tree.Node{Kind: tree.KindList}
-	for _, c := range captures {
-		property := &tree.Node{Kind: tree.KindMap}
-		property.Set("type", tree.Pos{}, text("string"))
-		properties.Members = append(properties.Members, tree.Member{Key: c, Value: property})
-		required.Items = append(required.Items, text(c))
+	for _, a := range extra {
+		property := a.schema.Clone()
+		if property == nil {
+			property = &tree.Node{Kind: tree.KindMap}
+			property.Set("type", tree.Pos{}, text("string"))
+		}
+		properties.Members = append(properties.Members, tree.Member{Key: a.name, Value: property})
+		if a.needed {
+			required.Items = append(required.Items, text(a.name))
+		}
 	}
+	needed := len(required.Items)
 	if own, ok := schema.Get("required"); ok {
 		required.Items = append(required.Items, own.Items...)
 	}
-	schema.Set("required", tree.Pos{}, required)
-	for _, count := range []string{"minProperties", "maxProperties"} {
-		n, ok := schema.Get(count)
+	if len(required.Items) > 0 {
+		schema.Set("required", tree.Pos{}, required)
+	}
+	for _, count := range []struct {
+		name string
+		more int
+	}{{"minProperties", needed}, {"maxProperties", len(extra)}} {
+		n, ok := schema.Get(count.name)
 		if !ok {
 			continue
 		}
 		f, err := strconv.ParseFloat(n.Text, 64)
-		if err != nil || f+float64(len(captures)) > maxCount {
-			return nil, count
+		if err != nil || f+float64(count.more) > maxCount {
+			return nil, count.name
 		}
-		schema.Set(count, n.Pos, &tree.Node{Kind: tree.KindInt, Text: strconv.FormatInt(int64(f)+int64(len(captures)), 10)})
+		schema.Set(count.name, n.Pos, &tree.Node{Kind: tree.KindInt, Text: strconv.FormatInt(int64(f)+int64(count.more), 10)})
 	}
 	return schema, ""
 }

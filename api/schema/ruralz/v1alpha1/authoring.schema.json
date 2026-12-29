@@ -4247,7 +4247,7 @@
               "$ref": "#/$defs/Substitution"
             }
           ],
-          "description": "InputSchemaFrom derives the schema of the arguments instead: openapi takes the Route's path parameters and the body schema of its validation.json-schema Policy.",
+          "description": "InputSchemaFrom derives the schema of the arguments instead: openapi takes the Route's path parameters and the body schema of its validation.json-schema Policy, the request message of a Route that makes gRPC calls, or what the variables of a fixed GraphQL operation read.",
           "x-ruralz-since": 2
         },
         "method": {

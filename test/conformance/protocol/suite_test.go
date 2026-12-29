@@ -70,9 +70,10 @@
 // call and Hot Reloads to other descriptors have a Node each.
 //
 // Agent traffic: docs/architecture/06-ai-llm-gateway.md "MCP and A2A stance"
-// and "MCP Server", on the example Bundles those sections show and on one of the
-// suite's own, with internal/testkit/mcpclient as the MCP client and with
-// servers and agents of the suite behind the Node.
+// and "MCP Server", on the example Bundles those sections show and on some of the
+// suite's own, whose tools ask HTTP services, make gRPC calls or run GraphQL
+// operations, with internal/testkit/mcpclient as the MCP client and with servers and
+// agents of the suite behind the Node.
 //
 // Model routing: docs/architecture/06-ai-llm-gateway.md "Model routing" and
 // "Provider Fallback", with internal/testkit/mockai as accounts of two dialects:

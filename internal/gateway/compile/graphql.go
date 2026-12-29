@@ -8,16 +8,19 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/config/validate"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/planner"
+	"github.com/ravindu-rev/ruralz/internal/graphql/restparam"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -143,6 +146,33 @@ func (b *build) fixedServing(rt *v1alpha1.Route, res *hub.Resource, c graphql.Fi
 		return serving{}, &refusal{res: res, path: at("variables"), err: err}
 	}
 	return serving{forward: f, gate: gate}, nil
+}
+
+// operation is what the requests of one Route hold for its fixed operation. The Filters
+// that make requests for the Route share it, and the first that asks finds it.
+type operation struct {
+	once sync.Once
+	of   *restparam.Request
+	err  error
+}
+
+// operationOf is the filter.BuildEnv.Operation of every Filter.
+func (b *build) operationOf(route string) (*restparam.Request, error) {
+	o := b.operations[route]
+	if o == nil {
+		return nil, nil
+	}
+	o.once.Do(func() {
+		rt, _ := b.b.Route(route)
+		o.of, o.err = validate.Operation(b.b, b.c.reg, b.gw, rt, func(source string) (expr.Refs, error) {
+			prg, iss := b.builder.Compile(pipeline.RouteSite(rt, expr.PlaceOperationVariables, ""), source)
+			if prg == nil {
+				return expr.Refs{}, celError(iss)
+			}
+			return prg.Refs(), nil
+		})
+	})
+	return o.of, o.err
 }
 
 // operationPolicies returns the validation.graphql Policies of the effective

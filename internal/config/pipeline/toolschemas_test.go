@@ -187,6 +187,42 @@ func TestTranscodingToolSchemasInCanonicalForm(t *testing.T) {
 	}
 }
 
+// TestOperationToolSchemasInCanonicalForm: the schema that a tool takes from the
+// expressions of a fixed GraphQL operation stands in the Revision, as if the tool had
+// written it out, and the content enters again as the same Revision.
+func TestOperationToolSchemasInCanonicalForm(t *testing.T) {
+	const written = `inputSchema: {type: object, additionalProperties: false, required: [cart, dry, sku], properties: {cart: {type: string}, dry: {type: boolean}, sku: {type: [string, integer]}}}`
+	p := newPipeline(t, Options{})
+	revision := func(schema string) *Result {
+		t.Helper()
+		files := toolFiles(ordersSchema, schema)
+		files["products.yaml"] = strings.Replace(upstreamDoc("products"), "protocol: http", "protocol: graphql", 1)
+		files["routes.yaml"] = strings.Replace(files["routes.yaml"], "path: {template: \"/carts/{cart}\"}, methods: [PUT]}\n  upstreams: [{name: shop}]\n",
+			`path: {template: "/carts/{cart}"}, methods: [PUT]}
+  upstreams: [{name: products}]
+  graphql:
+    operation:
+      document: 'mutation ($cart: ID!, $sku: ID!, $dry: Boolean) { put(cart: $cart, sku: $sku, dry: $dry) { id } }'
+      variables: {cart: request.pathParams.cart, sku: request.body.sku, dry: bool(request.query.dry)}
+`, 1)
+		res := run(t, p, bundle(files), Request{})
+		wantClean(t, "run", res.Diagnostics)
+		return res
+	}
+	want := revision(written).Validated.Revision
+	if got := revision(fromRoute).Validated.Revision; got.Digest != want.Digest || !bytes.Equal(got.Content, want.Content) {
+		t.Errorf("Revision %s of\n%s\nwant %s of\n%s", got.Digest, got.Content, want.Digest, want.Content)
+	}
+	again, err := p.FromCanonical(t.Context(), CanonicalRequest{Content: want.Content, Digest: want.Digest, Name: "content.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantClean(t, "re-entry", again.Diagnostics)
+	if again.Validated == nil || again.Validated.Revision.Digest != want.Digest {
+		t.Error("the content enters again as another Revision")
+	}
+}
+
 // TestToolSchemaSources: the schema of a tool changes with the path and the body
 // schema of its Route and with nothing else, so a Revision that leaves both as
 // they are leaves a client's tools as they are.

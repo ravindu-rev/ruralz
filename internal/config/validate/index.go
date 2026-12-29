@@ -172,6 +172,9 @@ type bundleIndex struct {
 	// forwards has an entry for each Route that an ai.mcp tool names, which
 	// the first who asks for the calls of a transcoding one fills.
 	forwards map[string]*forwarding
+	// fixed has an entry for each such Route too, for what the requests of one with a
+	// fixed GraphQL operation hold.
+	fixed map[string]*fixedRequest
 	// schemaStop is the ai.mcp tool from which on no input schema is built.
 	schemaStop *schemaStop
 	// ai is what the residency check of an AIModel reads (indexAI).
@@ -190,6 +193,7 @@ func (v *Validator) index(ctx context.Context, b *hub.Bundle, files *tree.FileTa
 		upstreamsOf: map[string][]string{},
 		mcpRoutes:   map[string][]*hub.Resource{},
 		forwards:    map[string]*forwarding{},
+		fixed:       map[string]*fixedRequest{},
 	}
 	ix.badMatch = make([]bool, len(ix.resources))
 	names := map[v1alpha1.Kind][]string{}
@@ -245,7 +249,7 @@ func (v *Validator) index(ctx context.Context, b *hub.Bundle, files *tree.FileTa
 				for i := range cfg.Tools {
 					w.charge(1)
 					if name := cfg.Tools[i].Route; ix.forwards[name] == nil {
-						ix.forwards[name] = new(forwarding)
+						ix.forwards[name], ix.fixed[name] = new(forwarding), new(fixedRequest)
 					}
 				}
 			}

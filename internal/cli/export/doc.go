@@ -16,7 +16,8 @@
 // in canonical order by name. A Route qualifies when its match sets no
 // grpc, graphql or topic, its path is exact or template, its effective client
 // chain runs no ai.mcp Policy, and every Upstream it reaches, through
-// spec.upstreams, a composition step or graphql.subgraphs, has protocol http;
+// spec.upstreams, a composition step or graphql.subgraphs, has protocol http,
+// or the Route runs a fixed GraphQL operation, whose clients speak HTTP;
 // any other Route is a Skip naming the reason. The OpenAPI
 // path is the exact path, or the template with its {name} captures as
 // written; an exact path holding a brace has none. OpenAPI holds one path
@@ -33,10 +34,20 @@
 // execution order, in the normalized form of the validated Bundle, its
 // numbers exact and its members sorted as the canonical form sorts them:
 // the operation schema of docs/architecture/06-ai-llm-gateway.md
-// (tools[].inputSchemaFrom). Its
-// operationId is the Route name when the Route exports one method, else
-// "<route>-<method in lower case>", and one an earlier operation already
-// uses gains "-2", "-3" and so on.
+// (tools[].inputSchemaFrom).
+//
+// For a fixed GraphQL operation, what the expressions of its variables read of
+// a request (internal/graphql/restparam) tells more: the types of the captures,
+// the query parameters and the header fields, each group by name, and the body
+// schema where no such Policy has one. A parameter or a body is required where
+// the operation does not run without it, and a body that is not required is told
+// for PUT, POST and PATCH alone. Left out are what a Policy of the chain writes,
+// accept, authorization and content-type, for which OpenAPI has no parameters,
+// and host, which no expression sees.
+//
+// An operation's operationId is the Route name when the Route exports one
+// method, else "<route>-<method in lower case>", and one an earlier operation
+// already uses gains "-2", "-3" and so on.
 //
 // # OpenAPI
 //
@@ -45,10 +56,11 @@
 // verbatim: info.title is the Gateway's metadata.name and info.version the
 // Revision's rev-<12 hex>; paths are sorted bytewise and each path item
 // holds its operations in method order. An operation has its operationId,
-// one path parameter per capture (in: path, required: true, schema type
-// string), and a required application/json request body with the body
-// schema when it has one. The document names no servers, responses,
-// security or query parameters.
+// its parameters, each with its place, its schema, that of a string where
+// nothing else is known, and required: true where it is, as for every
+// capture, and an application/json request body with the body schema when it
+// has one, required: true unless the operation runs without it. The document
+// names no servers, responses or security.
 //
 // # Postman
 //
@@ -57,10 +69,13 @@
 // Gateway, each item after its operation's operationId, and its request
 // carries the method and the URL {{baseUrl}} followed by the path, each
 // capture written :name in the raw URL and the path segments and listed
-// in url.variable with an empty value. An operation with a body schema
-// also sends content-type application/json and an empty raw JSON body.
-// The collection variable baseUrl is <protocol>://localhost:<port> of the
-// Gateway's first listener by name.
+// in url.variable with an empty value. A query parameter is in url.query
+// under its percent-encoded name, and a header field in the header list,
+// both with an empty value. One that is not required is disabled, so that
+// Postman does not send it, and such a query parameter is not in the raw URL
+// either. An operation with a body schema also sends content-type
+// application/json and an empty raw JSON body. The collection variable baseUrl
+// is <protocol>://localhost:<port> of the Gateway's first listener by name.
 //
 // # DOT
 //

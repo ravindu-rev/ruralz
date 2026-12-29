@@ -1,0 +1,162 @@
+{
+  "info": {
+    "name": "edge",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "find-get",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/v1/books",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "books"
+          ],
+          "query": [
+            {
+              "key": "first",
+              "value": "",
+              "disabled": true
+            },
+            {
+              "key": "q",
+              "value": "",
+              "disabled": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "find-post",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "content-type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/v1/books",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "books"
+          ],
+          "query": [
+            {
+              "key": "first",
+              "value": "",
+              "disabled": true
+            },
+            {
+              "key": "q",
+              "value": "",
+              "disabled": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "loans",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "lang",
+            "value": "",
+            "disabled": true
+          },
+          {
+            "key": "x-user",
+            "value": ""
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/v1/loans",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "loans"
+          ]
+        }
+      }
+    },
+    {
+      "name": "move",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "content-type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/v1/shelves/:shelf/books/:place?to%20shelf=",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "shelves",
+            ":shelf",
+            "books",
+            ":place"
+          ],
+          "query": [
+            {
+              "key": "to%20shelf",
+              "value": ""
+            }
+          ],
+          "variable": [
+            {
+              "key": "shelf",
+              "value": ""
+            },
+            {
+              "key": "place",
+              "value": ""
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "https://localhost:8443"
+    }
+  ]
+}

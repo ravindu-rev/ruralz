@@ -236,7 +236,7 @@ func New(o Options) (*Pipeline, error) {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
 	if p.validator, err = validate.New(validate.Options{
-		Schemas: p.schemas, Registry: p.reg, Checks: o.Checks, ConfigSchemas: o.ConfigSchemas,
+		Schemas: p.schemas, Registry: p.reg, Checks: o.Checks, ConfigSchemas: o.ConfigSchemas, CEL: o.CEL,
 		MaxDiagnostics: maxDiags, MaxContentBytes: p.limits.MaxSourceBytes, Now: o.Now, YieldAfter: p.yieldAfter,
 	}); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)

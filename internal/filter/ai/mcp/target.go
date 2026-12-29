@@ -26,7 +26,7 @@ type target struct {
 // place says where a request has the arguments that its path does not take.
 type place struct {
 	// query is set when they are parameters of the query. They are the members of a
-	// JSON body otherwise.
+	// JSON body otherwise, but for those of tool.queried.
 	query bool
 	// body names the one among them that is no parameter but the body, "" for none.
 	body string
@@ -62,10 +62,10 @@ func (t *tool) build(m *memory, args map[string]any, limit int) (to target, refu
 		}
 		to.path = m.text(b)
 	}
-	if to.rest = t.place(to.path, args); !to.rest.query || len(args) == 0 {
+	if to.rest = t.place(to.path, args); !to.rest.query && len(t.queried) == 0 || len(args) == 0 {
 		return to, "", nil
 	}
-	q := query{t: t, body: to.rest.body, limit: limit - len(to.path)}
+	q := query{t: t, rest: to.rest, limit: limit - len(to.path)}
 	n, names := q.size(args, 0)
 	if err := m.reserve(2*jsonval.AllocSize(n, false) + jsonval.AllocSize(int64(names)*nameBytes, true)); err != nil {
 		return to, "", err
@@ -172,8 +172,8 @@ func (t *tool) appendPath(b []byte, args map[string]any, limit int) (path []byte
 	return b, ""
 }
 
-// query writes the raw query of a call: a parameter for each argument that neither the
-// path takes nor is the body, by name.
+// query writes the raw query of a call: a parameter for each argument that belongs there,
+// by name.
 //
 // A Route that makes gRPC calls of its requests reads the names of fields in that of a
 // parameter, separated by points. So an object there is no parameter itself: its members
@@ -182,8 +182,8 @@ func (t *tool) appendPath(b []byte, args map[string]any, limit int) (path []byte
 // schema judged.
 type query struct {
 	t *tool
-	// body is the argument that is the body.
-	body  string
+	// rest says which arguments belong there.
+	rest  place
 	limit int
 	b     []byte
 	// names holds the names of the members of the objects that are being written, one
@@ -218,6 +218,7 @@ func (q *query) size(args map[string]any, prefix int64) (bytes int64, names int)
 		if prefix == 0 && q.skips(name) {
 			continue
 		}
+		names++
 		named := prefix + int64(len(name))
 		if o, ok := q.object(v); ok {
 			n, held := q.size(o, named+1)
@@ -232,13 +233,17 @@ func (q *query) size(args map[string]any, prefix int64) (bytes int64, names int)
 			}
 		}
 	}
-	return bytes, len(args) + inside
+	return bytes, names + inside
 }
 
 // skips reports whether the argument name is no parameter.
 func (q *query) skips(name string) bool {
+	if !q.rest.query {
+		_, in := q.t.queried[name]
+		return !in
+	}
 	_, taken := q.t.captures[name]
-	return taken || q.body != "" && name == q.body
+	return taken || q.rest.body != "" && name == q.rest.body
 }
 
 // object returns v when it is an object whose members are parameters.
