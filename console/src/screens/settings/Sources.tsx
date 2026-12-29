@@ -18,12 +18,16 @@ import { Time } from "../../ui/Time";
 
 type Branch = SourceList["git"][number];
 type Definitions = SourceList["definitions"][number];
+type CustomResource = NonNullable<SourceList["customResourceDefinitions"]>[number];
 
-/** The branches that Ruralz Control follows, and how far what the sources define is in force. */
+/**
+ * The branches that Ruralz Control follows, how far what the sources define is in force, and how
+ * the versions of the Kubernetes objects are converted.
+ */
 export function Sources() {
   return (
     <Led what="the sources" live={useAPI("sources.list", {}, liveEvery)}>
-      {({ git, definitions }) => (
+      {({ git, definitions, customResourceDefinitions: resources }) => (
         <>
           <Branches branches={git} />
           {definitions.map((one) => (
@@ -32,6 +36,7 @@ export function Sources() {
           {definitions.length === 0 && (
             <p className="empty">No Environment and no Cluster is defined yet.</p>
           )}
+          {resources !== undefined && <CustomResources resources={resources} />}
         </>
       )}
     </Led>
@@ -206,4 +211,95 @@ function Defined({ definitions }: { definitions: Definitions }) {
       />
     </Section>
   );
+}
+
+/** How the objects of a definition are converted between its versions. */
+const conversions: Readonly<Record<CustomResource["status"], State>> = {
+  single: { tone: "neutral", text: "Not needed" },
+  named: { tone: "ok", text: "Working" },
+  other: { tone: "ok", text: "By another deployment" },
+  unnamed: { tone: "warn", text: "No webhook" },
+  failing: { tone: "bad", text: "Failing" },
+  early: { tone: "warn", text: "Not served yet" },
+  foreign: { tone: "info", text: "Not of Ruralz" },
+  missing: { tone: "bad", text: "Not installed" },
+  unread: { tone: "warn", text: "Not read" },
+};
+
+/** The CustomResourceDefinitions of the Kubernetes cluster, as the leader last saw them. */
+function CustomResources({ resources }: { resources: readonly CustomResource[] }) {
+  return (
+    <Section title="CustomResourceDefinitions">
+      <p>
+        Kubernetes stores the objects of each definition in one version, and asks the conversion
+        webhook that the definition names for any other. The leader looks at the definitions every
+        minute, and names the webhook of this deployment where one is needed.
+      </p>
+      {saidOf(resources).map(({ status, message, names }) => (
+        <div key={`${status} ${message}`} className={`notice ${conversions[status].tone}`}>
+          <div>
+            <strong>
+              {names.length === resources.length ? "Each definition" : names.join(", ")}:
+            </strong>{" "}
+            <Why reason={message} />
+          </div>
+        </div>
+      ))}
+      <Table
+        caption="CustomResourceDefinitions"
+        rows={resources}
+        rowKey={({ name }) => name}
+        empty=""
+        room={64}
+        columns={[
+          {
+            name: "Definition",
+            names: true,
+            cell: ({ name }) => <code className="wraps">{name}</code>,
+          },
+          {
+            name: "Versions",
+            cell: ({ versions }) => <span className="words">{versions.join(", ")}</span>,
+          },
+          { name: "Stored in", cell: ({ storage }) => <span className="words">{storage}</span> },
+          {
+            name: "Webhook",
+            cell: ({ webhook, versions }) =>
+              webhook === undefined ? (
+                versions.length > 0 && <span className="none">None</span>
+              ) : (
+                <code className="wraps">{printable(webhook)}</code>
+              ),
+          },
+          {
+            name: "Conversion",
+            cell: ({ status }) => <StateBadge state={conversions[status]} />,
+          },
+        ]}
+      />
+    </Section>
+  );
+}
+
+/** What there is to know or to do about the definitions that stand alike. */
+interface Said {
+  readonly status: CustomResource["status"];
+  readonly message: string;
+  readonly names: string[];
+}
+
+/** Returns what the leader says of the definitions, each thing once. */
+function saidOf(resources: readonly CustomResource[]): readonly Said[] {
+  const all: Said[] = [];
+  for (const { name, status, message } of resources) {
+    if (message !== undefined) {
+      const same = all.find((one) => one.status === status && one.message === message);
+      if (same === undefined) {
+        all.push({ status, message, names: [name] });
+      } else {
+        same.names.push(name);
+      }
+    }
+  }
+  return all;
 }

@@ -377,7 +377,7 @@ No file can name the webhook, because its Service and its CA are those of one de
 | `foreign` | A webhook that is not of Ruralz Control, or a kind of another group | Leaves it |
 | `missing`, `unread` | No definition, or one it cannot read | Looks again |
 
-`GET /api/v1/sources` shows each definition with its versions, the stored one, the webhook, the status and what there is to do, as the leader last saw it, and the log tells once of every new status. The conditions of an object say nothing of its definition.
+`GET /api/v1/sources` and the [Settings screen](#settings-screen) show each definition with its versions, the stored one, the webhook, the status and what there is to do, as the leader last saw it, and the log tells once of every new status. The conditions of an object say nothing of its definition.
 
 A webhook that is named but not reached keeps the API server from reading objects in the versions they are not stored in. A firewall between the control plane of a managed cluster and its pods can cause that while the leader reaches the webhook ([Network and ports](../operations/01-deployment-topologies.md#network-and-ports)). When the versions differ in their `apiVersion` alone, as `ruralz.io/v1alpha1` and `ruralz.io/v1beta1` do, the API server converts without a webhook, so the leader takes its own out: after 3 minutes when the webhook does not answer the leader either, and after 1 minute (target) when only the API server cannot read through it. In the second case it is named again after 1 hour, a time that doubles with each such failure, up to 24 hours (target).
 
@@ -940,7 +940,7 @@ Ruralz Console, at `/console` on 8090, calls only the public REST API, so RBAC i
 | Plugins | Digest, ABI, Phases, Capabilities, signatures | None | viewer | None |
 | Audit log | Entries, chain verification | Export | auditor | auditor |
 | Access | Users with their commit signing keys, role bindings, API tokens | Create, bind, register or remove a signing key, revoke | admin | admin |
-| Settings | Git source, anchor sets, keys, replicas, Control Store version, restore hold, backups | Rotate key, upload anchor set or root link, join token, transfer leadership, remove voter, finalize, confirm the restore hold, backup | viewer | admin; remove voter, finalize, confirm: step-up; anchor set, root link: security-admin, step-up |
+| Settings | Sources, conversion webhook (Planned (M3)), anchor sets, keys, replicas, Control Store version, restore hold, backups | Rotate key, upload anchor set or root link, join token, transfer leadership, remove voter, finalize, confirm the restore hold, backup | viewer | admin; remove voter, finalize, confirm: step-up; anchor set, root link: security-admin, step-up |
 
 A user's navigation holds the screens their roles may read, and an address or a part of a screen beyond them says which role it needs. An action that their roles do not grant is left out or disabled with its reason, and so is one that the current state would refuse, such as removing the leader, so nobody learns it from a failure. The rules are the [operation registry's](#api-summary), through the OpenAPI document, and Ruralz Control enforces them on every request all the same.
 
@@ -1026,11 +1026,12 @@ What Revocations, Access and the Audit log decide:
 
 ### Settings screen
 
-What Settings decides about the source, the keys and the backups:
+What Settings decides about the sources, the keys and the backups:
 
 | Subject | Rule |
 |---|---|
-| Git source | Each tracked branch shows what it holds, its newest commit and, while it cannot be fetched, since when and why. The definitions of each kind of source show whether their newest change is in force, in force but for what a promotion holds back, or refused with its diagnostics |
+| Sources | Each tracked branch shows what it holds, its newest commit and, while it cannot be fetched, since when and why. The definitions of each kind of source show whether their newest change is in force, in force but for what a promotion holds back, or refused with its diagnostics |
+| Conversion webhook | Planned (M3): Sources also shows each CustomResourceDefinition with its versions, the stored one, the webhook that it names and its [status](#conversion-webhook) in words, `named` as Working. What there is to know or to do stands above them, once for all that it is about |
 | Restore hold | A `viewer` sees that it is in force. An `admin` sees what each Cluster continues with, what its other Nodes run, how many run nothing and what to settle first. The dialog names each Cluster whose Nodes run no Revision or several, or one that Ruralz Control does not hold and so can deliver to no other Node. It takes the step-up code and no typed name, since nothing has one, and says when another confirmation ended the hold before |
 | Next anchor set | Keys shows what the next anchor set changes, gives its file with the `ruralz trust sign` command that signs it, and says when Ruralz Control can sign nothing. Of a signed file it shows, before the upload, which root signed it, whether it is newer than the accepted set, what it changes and which online key signs then; only Ruralz Control verifies it |
 | Removing a stolen key | A form prepares the anchor set of an emergency removal: without the stolen keys and without `storeEpoch`, and with the earliest `compromisedSince`. It covers a held key, one that Nodes trust though Ruralz Control holds it no more, and one that an earlier set dropped. One key always stays to sign with |
