@@ -11,7 +11,8 @@ import "github.com/ravindu-rev/ruralz/internal/jsonval"
 const bytesPerToken = 3
 
 // MaxBytes is how much memory the count of an Input or a Guard takes at most, whatever
-// the texts are: it has one piece of them at hand, and the merges of that.
+// the texts are: it has one piece of them at hand and the merges of that, and an Input two
+// KiB that may be samples.
 const MaxBytes = 16 << 10
 
 // counter counts the tokens of text, in units of a third of a token, so

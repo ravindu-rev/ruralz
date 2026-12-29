@@ -4,6 +4,7 @@
 package property
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"slices"
@@ -24,6 +25,8 @@ const (
 	// tbStreams: the scenario of SM-10 (docs/vision/01-vision-and-positioning.md
 	// "Success metrics").
 	tbStreams
+	// tbLongPrompts: the same with prompts that are too long to encode whole.
+	tbLongPrompts
 	numTBScenarios
 )
 
@@ -65,7 +68,8 @@ const (
 //     what a stored completion used above R under chargeHits. What the
 //     providers used passes it by no more than that and the same shares of the
 //     requests whose usage or settlement was lost;
-//   - on the scenario of SM-10 it is 1% of the budget or less.
+//   - on the scenario of SM-10, and with prompts that are too long to encode whole, it
+//     is 1% of the budget or less.
 func FuzzTokenBudget(f *testing.F) {
 	for _, s := range tbSeeds() {
 		f.Add(s.seed, s.scenario, s.events)
@@ -84,8 +88,8 @@ type tbSeed struct {
 	// seed draws the Route, the providers and what the events leave open.
 	seed     uint64
 	scenario uint8
-	// events are the steps of a history, or in the scenario of SM-10 the
-	// streams that end, each with the share of its output cap that it used.
+	// events are the steps of a history, or in the other scenarios the streams that
+	// end, each with the share of its output cap that it used.
 	events []byte
 }
 
@@ -96,6 +100,7 @@ func tbSeeds() []tbSeed {
 		{name: "SM-10, streams follow each other until the budget is spent", scenario: tbStreams, events: slices.Repeat([]byte{255}, 400)},
 		{name: "SM-10, streams of every length", scenario: tbStreams, seed: 1, events: tbEvents(1, 900)},
 		{name: "SM-10, short streams", scenario: tbStreams, seed: 2, events: make([]byte, 900)},
+		{name: "prompts of 512 KiB", scenario: tbLongPrompts, seed: 1, events: tbEvents(1, 5)},
 	}
 	for seed := range uint64(24) {
 		seeds = append(seeds, tbSeed{name: fmt.Sprintf("history %d", seed), seed: seed, scenario: tbHistory, events: tbEvents(seed, 250)})
@@ -137,7 +142,7 @@ func TestTokenBudgetSeeds(t *testing.T) {
 		"a lost settlement", "a settlement that the queue drops", "a settlement sent twice",
 		"a settlement in a later window", "a settlement after its reservation expired",
 		"an overshoot in tokens", "an overshoot in currency", "a window that rolled", "a month that rolled",
-		"an input over limits.maxInputTokens",
+		"an input over limits.maxInputTokens", "a prompt with samples",
 	} {
 		if !saw[what] {
 			t.Errorf("no seed came across %s", what)
@@ -148,17 +153,18 @@ func TestTokenBudgetSeeds(t *testing.T) {
 // TestTokenBudgetOvershoot is the SM-10 measurement
 // (docs/vision/01-vision-and-positioning.md "Success metrics"), an exit criterion of the
 // AI gateway track (docs/roadmap/01-roadmap-and-milestones.md): concurrent streams pass a
-// Token Budget by what their estimates missed at most, and by 1% of it or less. It runs
-// the seeds of the scenario by themselves and logs what each comes to.
+// Token Budget by what their estimates missed at most, and by 1% of it or less. So do
+// streams of prompts that are too long to encode whole. It runs the seeds of these scenarios
+// by themselves and logs what each comes to.
 func TestTokenBudgetOvershoot(t *testing.T) {
 	for _, s := range tbSeeds() {
-		if s.scenario != tbStreams {
+		if s.scenario == tbHistory {
 			continue
 		}
 		t.Run(s.name, func(t *testing.T) {
 			w := newTBWorld(t, s.seed, tbBroken{})
 			defer w.close()
-			o := w.streams(s.events)
+			o := w.streams(w.load(s.scenario), s.events)
 			t.Logf("SM-10: overshoot %d of %d tokens, %.2f%%: %+d charged, %+d used, and the estimates missed %d",
 				o.most(), o.budget, 100*float64(o.most())/float64(o.budget), o.charged, o.used, o.missed)
 			// Without an overshoot there is nothing that the bound could catch.
@@ -175,10 +181,14 @@ func runTokenBudgets(t testing.TB, in tbSeed, broken tbBroken) map[string]bool {
 	t.Helper()
 	w := newTBWorld(t, in.seed, broken)
 	defer w.close()
-	if in.scenario%numTBScenarios == tbStreams {
-		w.streams(in.events)
-	} else {
+	switch scenario := in.scenario % numTBScenarios; scenario {
+	case tbHistory:
 		w.history(in.events)
+	case tbLongPrompts:
+		// Each of these takes the time of a long estimate.
+		w.streams(w.load(scenario), in.events[:min(len(in.events), 10)])
+	default:
+		w.streams(w.load(scenario), in.events)
 	}
 	return w.saw
 }
@@ -248,7 +258,44 @@ func (w *tbWorld) event(b byte) {
 	}
 }
 
-// tbOvershoot is what the scenario of SM-10 measures, in tokens.
+// tbLoad is what comes upon one budget at once, in tokens: streams with max_tokens = 4,096
+// that all have the same prompt.
+type tbLoad struct {
+	budget int64
+	// streams are the requests, and admitted those of them that the budget has to take.
+	streams, admitted int
+	prompt            tbPart
+	// counts is how many prompt tokens the provider counts for 1,000 of the Node.
+	counts int64
+}
+
+// tbMaxTokens is max_tokens of every stream of a load.
+const tbMaxTokens = 4_096
+
+// load returns the load of a scenario.
+func (w *tbWorld) load(scenario uint8) tbLoad {
+	w.t.Helper()
+	if scenario == tbLongPrompts {
+		// The prompt is a table, of which the Node encodes one half whole and samples of the
+		// other. All that an estimate misses is what these do, for the provider counts as the
+		// Node does.
+		const streams = 30
+		var text bytes.Buffer
+		for text.Len() < 2*tbWhole {
+			fmt.Fprintf(&text, "%d,%d.%d,%s\n", w.r.IntN(100), w.r.IntN(10), w.r.IntN(10), pick(w.r, []string{"hello", "budget", "of", "and"}))
+		}
+		tokens := w.est.Count(text.Bytes())
+		return tbLoad{budget: streams * (tokens + tbMaxTokens), streams: streams + 3, admitted: streams, prompt: tbPart{text: text.Bytes(), tokens: tokens}, counts: 1_000}
+	}
+	const budget, prompt = 1_000_000, 2_000
+	text := []byte(strings.TrimSpace(strings.Repeat("hello ", prompt)))
+	if n := w.est.Count(text); n != prompt {
+		w.t.Fatalf("the prompt has %d tokens, want %d", n, prompt)
+	}
+	return tbLoad{budget: budget, streams: 200, admitted: budget / (prompt + tbMaxTokens), prompt: tbPart{text: text, tokens: prompt}, counts: 1_020}
+}
+
+// tbOvershoot is what such a load measures, in tokens.
 type tbOvershoot struct {
 	budget int64
 	// charged is how far what the streams were charged passes the budget, and used how
@@ -261,30 +308,25 @@ type tbOvershoot struct {
 // most returns the overshoot: the larger of charged and used, and 0 or more.
 func (o tbOvershoot) most() int64 { return max(o.charged, o.used, 0) }
 
-// streams runs the scenario of SM-10 and checks its overshoot: a budget of 1,000,000
-// tokens and 200 concurrent streams of 2,000-token prompts with max_tokens = 4,096,
-// whose provider counts 2% more prompt tokens than the Node and drops the usage of
-// every twentieth. Each event ends a stream, and another takes its place.
-func (w *tbWorld) streams(events []byte) tbOvershoot {
+// streams runs a load and checks its overshoot. That of SM-10 is a budget of 1,000,000
+// tokens and 200 concurrent streams of 2,000-token prompts with max_tokens = 4,096, whose
+// provider counts 2% more prompt tokens than the Node. The provider of any load drops the
+// usage of every twentieth. Each event ends a stream, and another takes its place.
+func (w *tbWorld) streams(l tbLoad, events []byte) tbOvershoot {
 	w.t.Helper()
-	const budget, streams, prompt, maxTokens = 1_000_000, 200, 2_000, 4_096
-	model := w.modelOf(0, v1alpha1.AIModelLimits{MaxOutputTokens: new(int64(maxTokens)), MaxAttempts: new(int32(1))}, tbProvider{
+	model := w.modelOf(0, v1alpha1.AIModelLimits{MaxOutputTokens: new(int64(tbMaxTokens)), MaxAttempts: new(int32(1))}, tbProvider{
 		price:  v1alpha1.ModelPrice{Model: "m", InputPerMillionTokens: *tbDecimal(3000), OutputPerMillionTokens: *tbDecimal(15000)},
-		counts: 1_020,
+		counts: l.counts,
 	})
 	w.models = []*tbModel{model}
 	w.policies = []*tbPolicy{{name: "tb-0", key: tbKeys()[0], budgets: []tbBudget{{
-		counter: statestore.BudgetCounter{Policy: "tb-0", Unit: tbTokens, Window: 24 * time.Hour}, unit: tbTokens, limit: budget,
+		counter: statestore.BudgetCounter{Policy: "tb-0", Unit: tbTokens, Window: 24 * time.Hour}, unit: tbTokens, limit: l.budget,
 	}}}}
-	text := []byte(strings.TrimSpace(strings.Repeat("hello ", prompt)))
-	if n := w.est.Count(text); n != prompt {
-		w.t.Fatalf("the prompt has %d tokens, want %d", n, prompt)
-	}
 	share := int64(256) // of 256 parts of the cap
 	ended := 0
 	w.play = func(s *tbStep) []tbAttempt {
 		a := tbAttempt{at: model.candidates[0], ended: usage.SettlementReported}
-		a.used = ai.Usage{Input: s.text * a.at.counts / 1000, Output: maxTokens * share / 256}
+		a.used = ai.Usage{Input: s.text * a.at.counts / 1000, Output: tbMaxTokens * share / 256}
 		a.read = a.used
 		if ended++; ended%20 == 0 {
 			a.ended, a.read = usage.SettlementNoneReported, ai.Usage{}
@@ -292,12 +334,13 @@ func (w *tbWorld) streams(events []byte) tbOvershoot {
 		return []tbAttempt{a}
 	}
 	w.serve()
-	begin := func() { w.send(&tbRequest{steps: []*tbStep{{model: model, most: maxTokens}}}, []tbPart{{text: text}}) }
-	for range streams {
+	begin := func() { w.send(&tbRequest{steps: []*tbStep{{model: model, most: tbMaxTokens}}}, []tbPart{l.prompt}) }
+	for range l.streams {
 		begin()
 	}
-	if want := budget / (prompt + maxTokens); len(w.open) != want {
-		w.t.Fatalf("SM-10: %d of %d streams admitted at once, want %d", len(w.open), streams, want)
+	// The estimates of long prompts are a little too high or too low together.
+	if got := len(w.open); got != l.admitted && (len(l.prompt.text) <= tbWhole || got < l.admitted-1 || got > l.admitted+1) {
+		w.t.Fatalf("SM-10: %d of %d streams admitted at once, want %d", got, l.streams, l.admitted)
 	}
 	w.check()
 	for _, b := range events {
@@ -313,14 +356,14 @@ func (w *tbWorld) streams(events []byte) tbOvershoot {
 	share = 256
 	w.finish()
 
-	l := w.ledgers[w.order[0]]
-	o := tbOvershoot{budget: budget, charged: l.used() - budget, used: -budget}
-	for _, s := range l.holds {
+	ledger := w.ledgers[w.order[0]]
+	o := tbOvershoot{budget: l.budget, charged: ledger.used() - l.budget, used: -l.budget}
+	for _, s := range ledger.holds {
 		o.used += s.req.spend.tokens
 		o.missed += s.req.allowance.tokens
 	}
-	if over := o.most(); over > o.missed || over > budget/100 {
-		w.t.Fatalf("SM-10: the budget is passed by %d tokens charged and %d used, want at most what the estimates missed, %d, and 1%% of it, %d", o.charged, o.used, o.missed, budget/100)
+	if over := o.most(); over > o.missed || over > l.budget/100 {
+		w.t.Fatalf("SM-10: the budget is passed by %d tokens charged and %d used, want at most what the estimates missed, %d, and 1%% of it, %d", o.charged, o.used, o.missed, l.budget/100)
 	}
 	w.whole()
 	return o

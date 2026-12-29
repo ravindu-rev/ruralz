@@ -122,6 +122,18 @@ func fill(body, v string) string {
 	return strings.NewReplacer("<json>", v, "<text>", strconv.Quote(v)).Replace(body)
 }
 
+// constant is a source of random bytes that are all the same, so every estimate of a test
+// has its samples at the same places.
+type constant byte
+
+// Read implements io.Reader.
+func (c constant) Read(b []byte) (int, error) {
+	for i := range b {
+		b[i] = byte(c)
+	}
+	return len(b), nil
+}
+
 // sized returns the one step ask of a Route with a Token Budget, which asks for a in the
 // body of its client. The provider of its model, chat, counts one and a half tokens for one
 // of the estimator.
@@ -142,7 +154,7 @@ func sized(tb testing.TB, a asking) *Steps {
 	if a.native != "" {
 		up.Surface, up.Dialect = v1alpha1.AISurfaceNative, a.native
 	}
-	s := NewSteps(&Env{Estimator: estimator, Limits: modelcalltest.Limits()}, Options{Budgeted: true})
+	s := NewSteps(&Env{Estimator: estimator, Random: constant(1), Limits: modelcalltest.Limits()}, Options{Budgeted: true})
 	s.Add(Step{Name: "ask", Upstream: &Upstream{Upstream: up}, Path: a.path})
 	return s
 }
@@ -232,8 +244,9 @@ func TestSharesHideNothing(t *testing.T) {
 }
 
 // TestSharesOfBothForms: a Policy that sets one member of the body writes all of it anew,
-// without space between the values, so more of a tool's definition may be encoded, and
-// count, than in the one that the client has sent. The larger count is reserved.
+// without space between the values, so more of a tool's definition may be encoded whole than
+// of the one that the client has sent, and count more than its samples do. The larger count
+// is reserved.
 func TestSharesOfBothForms(t *testing.T) {
 	const encoded, line = 256 << 10, 1000
 	a := askings()[0]
@@ -246,10 +259,11 @@ func TestSharesOfBothForms(t *testing.T) {
 		// more is the form that counts more.
 		more string
 	}{
-		// A line of spaces is a few tokens. Each byte of the description is one, but a third of
-		// one where the lines take the place of what is encoded.
+		// A line of spaces is a few tokens. Of the description each byte is one in the second
+		// half, but none of these counts where the lines take the place of what is encoded whole,
+		// for the sample is one of the first half.
 		"a text behind much space": {
-			tool(strings.Repeat("1,"+strings.Repeat(" ", line), encoded/line), strings.Repeat("1a", encoded/8)), "with a model",
+			tool(strings.Repeat("1,"+strings.Repeat(" ", line), encoded/line), strings.Repeat(" the", 2<<10)+strings.Repeat("1a", 4<<10)), "with a model",
 		},
 		"space that counts": {tool(strings.Repeat("1, ", encoded/8), "f"), "as it is"},
 	} {

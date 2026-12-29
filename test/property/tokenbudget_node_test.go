@@ -43,6 +43,10 @@ import (
 // tbTimeout is the stateStoreTimeout of every Policy.
 const tbTimeout = 50 * time.Millisecond
 
+// tbWhole is how much text of a prompt is encoded whole for its estimate
+// (docs/architecture/06-ai-llm-gateway.md "Authoritative usage and estimates").
+const tbWhole = 256 << 10
+
 // tbClock is a clock some way ahead of another.
 type tbClock struct {
 	clock.Clock
@@ -390,8 +394,21 @@ func (w *tbWorld) serve() {
 // tbPart is one part of a prompt: text, or without any, inline media that the
 // provider counts as media tokens.
 type tbPart struct {
-	text  []byte
-	media int64
+	text []byte
+	// tokens is the count of the text, 0 where nobody has made it yet.
+	tokens int64
+	media  int64
+}
+
+// tbRandom reads random bytes from the generator of a world.
+type tbRandom struct{ *rand.Rand }
+
+// Read implements io.Reader.
+func (r tbRandom) Read(b []byte) (int, error) {
+	for i := range b {
+		b[i] = byte(r.IntN(256)) //nolint:gosec // G115: below 256.
+	}
+	return len(b), nil
 }
 
 // arrive sends a random request: for one model with an optional cap of the client's,
@@ -443,11 +460,16 @@ func (w *tbWorld) arrive() {
 }
 
 // estimate makes the model calls of a request of parts, as the Decoder of an AI Route
-// does, and holds their R against plain fractions. It is false for a request over
-// limits.maxInputTokens, which the Decoder refuses.
+// does, and holds their R against plain fractions, but for that of a text which is too long
+// to encode whole. It is false for a request over limits.maxInputTokens, which the Decoder
+// refuses.
 func (w *tbWorld) estimate(req *tbRequest, parts []tbPart) bool {
 	w.t.Helper()
-	in := w.est.Input(estimate.InputOptions{})
+	size := 0
+	for _, p := range parts {
+		size += len(p.text)
+	}
+	in := w.est.Input(estimate.InputOptions{Size: int64(size), Random: tbRandom{w.r}})
 	var text, media, inline int64
 	for _, p := range parts {
 		var err error
@@ -461,7 +483,10 @@ func (w *tbWorld) estimate(req *tbRequest, parts []tbPart) bool {
 			w.t.Fatal(err)
 		}
 		media += p.media
-		text += w.est.Count(p.text)
+		if p.tokens == 0 {
+			p.tokens = w.est.Count(p.text)
+		}
+		text += p.tokens
 	}
 	req.calls = modelcall.New(modelcall.Options{Budgeted: true, Composition: len(req.steps) > 1})
 	if len(req.steps) == 0 {
@@ -488,8 +513,13 @@ func (w *tbWorld) estimate(req *tbRequest, parts []tbPart) bool {
 			return false
 		}
 		one := int64(estimate.One)
-		if want := (text*int64(upstream.Ratio())+one-1)/one + 1500*inline; s.e != want {
-			w.t.Fatalf("E is %d, want %d: %d tokens at the ratio %d, and %d parts of media", s.e, want, text, upstream.Ratio(), inline)
+		want, off := (text*int64(upstream.Ratio())+one-1)/one+1500*inline, int64(0)
+		if size > tbWhole {
+			w.saw["a prompt with samples"] = true
+			off = want / 10
+		}
+		if s.e < want-off || s.e > want+off {
+			w.t.Fatalf("E is %d, want %d (%d more or less): %d tokens at the ratio %d, and %d parts of media", s.e, want, off, text, upstream.Ratio(), inline)
 		}
 		if s.upstream == nil {
 			s.call = req.calls.Add("", upstream)

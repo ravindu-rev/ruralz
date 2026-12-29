@@ -6,6 +6,7 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -26,6 +27,7 @@ import (
 const (
 	heldStreamDoc    = "docs/architecture/06-ai-llm-gateway.md#guardrail-hooks"
 	dataResidencyDoc = "docs/architecture/06-ai-llm-gateway.md#data-residency-routing"
+	estimatesDoc     = "docs/architecture/06-ai-llm-gateway.md#authoritative-usage-and-estimates"
 )
 
 // holding is a Policy that reads the body of a response whole, so the Node holds
@@ -186,6 +188,36 @@ func TestModelRoutingLocalDecisions(t *testing.T) {
 		})
 	}
 	n.wantAlone(t)
+}
+
+// TestModelRoutingLongPrompt checks limits.maxInputTokens for prompts that are too long to
+// encode whole. Samples say how many tokens they have, so one within the limit is served
+// though its tokens are long ones, and one beyond it is refused.
+func TestModelRoutingLongPrompt(t *testing.T) {
+	t.Parallel()
+	t.Logf("rule: %s", estimatesDoc)
+	m := routedModel{name: "long", more: "\n  limits: {maxInputTokens: 180000}", candidates: []routedCandidate{{provider: north}}}
+	n := startRouted(t, routedOptions{}, m)
+	for _, c := range []struct {
+		// tokens are those of the prompt, of 4 bytes each.
+		tokens, status int
+		code           string
+	}{
+		{160_000, http.StatusOK, ""},
+		{200_000, http.StatusBadRequest, "RZ-AI-003"},
+	} {
+		r := completion(m.name, newTraceID(t), "")
+		r.Body = bytes.Replace(r.Body, []byte("Which candidate answers?"), bytes.Repeat([]byte(" the"), c.tokens), 1)
+		got := n.do(t, h1, r)
+		if c.code != "" {
+			wantProblem(t, got, c.status, c.code)
+		} else if got.Status != c.status {
+			t.Errorf("a prompt of %d tokens gets %d: %s", c.tokens, got.Status, got.Body)
+		}
+	}
+	if got := n.calls(m, 0); got != 1 {
+		t.Errorf("the provider got %d calls, want 1", got)
+	}
 }
 
 // TestModelRoutingGuardrailBlock checks that a guardrail that refuses a request

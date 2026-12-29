@@ -4,6 +4,7 @@
 package estimate
 
 import (
+	"io"
 	"time"
 	"unicode/utf8"
 
@@ -15,12 +16,18 @@ import (
 // not look (docs/architecture/06-ai-llm-gateway.md "Authoritative usage and
 // estimates").
 const (
-	// maxPrefix is how many bytes of a request's text are encoded: 256 KiB
-	// (target).
+	// maxPrefix is how many bytes of a request's text are encoded whole:
+	// 256 KiB (target). Of the text behind them only samples are.
 	maxPrefix = 256 << 10
 	// cpuBudget is how long the encoding of one request may take: 10 ms
 	// (target).
 	cpuBudget = 10 * time.Millisecond
+	// sampleBudget is the part of it that is left for the samples, however
+	// long the text before them takes (target).
+	sampleBudget = cpuBudget / 4
+	// maxCharge is what the encoding of a KiB takes of that at most. One takes
+	// far less, so the rest was no work, but a wait for the processor.
+	maxCharge = cpuBudget / 10
 	// mediaTokens is what an inline media part counts (hypothesis).
 	mediaTokens = 1_500
 )
@@ -36,19 +43,30 @@ type InputOptions struct {
 	// Budgeted says that a Token Budget reserves the estimate, so every part
 	// needs a bound.
 	Budgeted bool
+	// Size is how many bytes of text the request has at most, and 0 where
+	// nobody knows. With it the samples of a long text reach its end, however
+	// few of them there is time for.
+	Size int64
+	// Random draws the places of the samples, which no client may foresee. nil
+	// is crypto/rand.Reader.
+	Random io.Reader
 }
 
 // Input estimates the input tokens E of one request from its parts, given
 // one after another in any order. An error refuses the request: the rest of
 // it is not counted, and every later call returns the error again.
 type Input struct {
-	*counter
+	counter *counter
 	options InputOptions
 	clock   clock.Clock
-	// prefix is how many more bytes of text are encoded, and cpu for how
-	// much longer. Once either runs out, all text counts by its length.
-	prefix int
-	cpu    time.Duration
+	// encoded is how many bytes of text were encoded whole, and samples counts
+	// what comes behind them. It is nil before anything does.
+	encoded int
+	samples *samples
+	// cpu is for how much longer text may be encoded, and left how many bytes
+	// of it may still come.
+	cpu  time.Duration
+	left int64
 	// fixed counts the tokens that no ratio scales.
 	fixed     int64
 	reference bool
@@ -61,8 +79,8 @@ func (e *Estimator) Input(o InputOptions) *Input {
 		counter: newCounter(e.vocabulary, e.classes),
 		options: o,
 		clock:   e.clock,
-		prefix:  maxPrefix,
 		cpu:     cpuBudget,
+		left:    o.Size,
 	}
 }
 
@@ -88,42 +106,55 @@ func (in *Input) text(raw []byte, next source, end bool) error {
 	for len(raw) > 0 {
 		var text []byte
 		text, raw = next(raw, &buf)
-		counted += len(text)
-		if in.cpu > 0 {
-			n := min(len(text), in.prefix)
-			in.write(text[:n])
-			in.prefix -= n
-			text = text[n:]
+		in.left -= int64(len(text))
+		if n := min(len(text), in.whole()); n > 0 {
+			in.counter.write(text[:n])
+			in.encoded += n
+			counted, text = counted+n, text[n:]
+			if counted >= step || len(text) > 0 {
+				start, counted = in.spend(start), 0
+				if in.check() != nil {
+					return in.err
+				}
+			}
 		}
-		if len(text) > 0 {
-			// The piece that the limit cut ends there.
-			in.flush()
-			in.units += int64(len(text))
-		}
-		if counted < step {
-			continue
-		}
-		counted = 0
-		if in.cpu > 0 {
-			now := in.clock.Now()
-			in.cpu -= now.Sub(start)
-			start = now
-		}
-		if in.check() != nil {
+		if len(text) > 0 && in.sample(text) != nil {
 			return in.err
 		}
 	}
-	if end {
-		in.flush()
+	if in.samples != nil {
+		if end {
+			in.samples.end()
+		}
+		return nil
 	}
-	in.cpu -= in.clock.Since(start)
+	if end {
+		in.counter.flush()
+	}
+	in.spend(start)
 	return in.check()
 }
 
-// Unread counts n bytes of the request that are in none of its parts, as text that is
-// not encoded counts: one token for every three of them.
+// whole returns how many more bytes of text are encoded whole.
+func (in *Input) whole() int {
+	if in.cpu <= sampleBudget {
+		return 0
+	}
+	return maxPrefix - in.encoded
+}
+
+// spend charges the encoding of a KiB of text or less, which began at start. It
+// returns the time.
+func (in *Input) spend(start time.Time) time.Time {
+	now := in.clock.Now()
+	in.cpu -= min(now.Sub(start), maxCharge)
+	return now
+}
+
+// Unread counts n bytes of the request that are in none of its parts: one token for every
+// three of them.
 func (in *Input) Unread(n int64) error {
-	in.units += n
+	in.counter.units += n
 	return in.check()
 }
 
@@ -155,22 +186,29 @@ func (in *Input) check() error {
 	return in.err
 }
 
-// Tokens returns E of a request that no part has refused.
-func (in *Input) Tokens() int64 {
-	n, _ := in.estimate(in.options)
-	return n
-}
+// Tokens returns E of the request, or the error that refuses it, for only here
+// the last sample counts.
+func (in *Input) Tokens() (int64, error) { return in.TokensAt(in.options) }
 
-// TokensAt returns E at other options: the same number, or the same error,
-// as an Input with the options o gives after the same parts. A composition
-// counts the body of its client at the zero options and reserves for each of
-// its steps, which reach models with ratios and limits of their own. An error
-// says nothing about the other steps.
+// TokensAt returns E at another ratio and other limits: the same number, or the
+// same error, as an Input with the options o gives after the same parts. A
+// composition counts the body of its client at the zero options and reserves for
+// each of its steps, which reach models with ratios and limits of their own. An
+// error says nothing about the other steps.
 func (in *Input) TokensAt(o InputOptions) (int64, error) {
-	if in.err != nil {
+	in.settle()
+	if in.check() != nil {
 		return 0, in.err
 	}
 	return in.estimate(o)
+}
+
+// Drop ends the text and lets go of the memory that it took. The count stays as it is,
+// and more texts may follow.
+func (in *Input) Drop() {
+	in.settle()
+	in.samples = nil
+	in.counter.Drop()
 }
 
 // estimate returns E at the options o, or the error that refuses the
@@ -179,7 +217,7 @@ func (in *Input) TokensAt(o InputOptions) (int64, error) {
 // that limit is unset, and no Token Budget needs a bound, such a part counts
 // nothing.
 func (in *Input) estimate(o InputOptions) (int64, error) {
-	seen := min(o.Ratio.tokens(in.units)+in.fixed, jsonval.MaxSafeInteger)
+	seen := min(o.Ratio.tokens(in.counter.units)+in.fixed, jsonval.MaxSafeInteger)
 	switch {
 	case o.MaxTokens > 0 && seen > o.MaxTokens:
 		return 0, ErrInput

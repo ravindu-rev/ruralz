@@ -217,18 +217,24 @@ func (d *decoder) estimate(r *dialect.Request, m *modelcall.Model) (int64, error
 		return 0, err
 	}
 	defer d.memory.Release(estimate.MaxBytes)
-	in := d.env.Estimator.Input(estimate.InputOptions{Ratio: m.Ratio, MaxTokens: m.MaxInputTokens(), Budgeted: d.o.Budgeted})
-	switch err := count(in, r.Pieces(), r.Parts); {
-	case err == nil:
-		return in.Tokens(), nil
+	in := d.env.Estimator.Input(estimate.InputOptions{
+		Ratio: m.Ratio, MaxTokens: m.MaxInputTokens(), Budgeted: d.o.Budgeted, Size: r.Size(), Random: d.env.Random,
+	})
+	n, err := int64(0), count(in, r.Pieces(), r.Parts)
+	if err == nil {
+		n, err = in.Tokens()
+	}
+	switch {
 	case errors.Is(err, estimate.ErrReference):
 		p, _ := byReference(r)
 		return 0, dialect.Refuse(r.Field(p.Value), "is input by reference, for whose size a Token Budget can only reserve limits.maxInputTokens, which the model does not set")
-	default:
+	case errors.Is(err, estimate.ErrInput):
 		return 0, &modelcall.StatusError{
 			Status: http.StatusBadRequest, Err: errcode.Wrap(codeInput, err),
 			Detail: fmt.Sprintf("the input is estimated at more than the %d tokens that the model accepts", m.MaxInputTokens()),
 		}
+	default:
+		return n, err
 	}
 }
 

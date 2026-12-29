@@ -152,6 +152,9 @@ func checkContent(t *testing.T, c *Content) {
 	if size > len(c.Body) {
 		t.Fatalf("the pieces are %d bytes of a body of %d", size, len(c.Body))
 	}
+	if int64(size) > c.Size() {
+		t.Fatalf("the pieces are %d bytes, and Size says %d", size, c.Size())
+	}
 	checkStrings(t, c)
 }
 

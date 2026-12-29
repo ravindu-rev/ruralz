@@ -107,7 +107,8 @@ func (s *Steps) Decode(ctx context.Context, x filter.Exchange) (v any, refused *
 // (docs/architecture/06-ai-llm-gateway.md "Several models in one Route"): E of the body of
 // the client, where the step sends that, at the largest ratio among the models that it can
 // reach, with the largest cap and all the candidates of these. E is never less than what
-// the surface decoder makes of the request later, unless a Policy adds to that.
+// the surface decoder makes of the request later, unless a Policy adds to that or the text
+// is so long that only samples of it are encoded, which are other ones each time.
 func (s *Steps) share(ctx context.Context, x filter.Exchange, calls *modelcall.Calls) error {
 	sent, err := x.Message().Body(ctx)
 	if err != nil {
@@ -156,6 +157,9 @@ func (s *Steps) share(ctx context.Context, x filter.Exchange, calls *modelcall.C
 // that. A body that no surface decoder reads is text from its first byte to its last.
 func (s *Steps) inputs(memory modelcall.Budget, sent []byte, d dialect.Draft) ([]*estimate.Input, error) {
 	var out []*estimate.Input
+	input := func(size int64) *estimate.Input {
+		return s.env.Estimator.Input(estimate.InputOptions{Size: size, Random: s.env.Random})
+	}
 	most := filter.DecodedLimitFactor * s.env.Limits.RequestBody
 	err := modelcall.Reserving(memory, func(m dialect.Memory) (int64, error) {
 		r, err := d.Decode(sent, dialect.Options{MaxCost: most, Memory: m})
@@ -169,13 +173,13 @@ func (s *Steps) inputs(memory modelcall.Budget, sent []byte, d dialect.Draft) ([
 			return 0, err
 		}
 		if refused != nil {
-			in := s.env.Estimator.Input(estimate.InputOptions{})
+			in := input(int64(len(sent)))
 			out, err = append(out, in), in.Text(sent)
 			in.Drop()
 			return 0, err
 		}
 		for _, pieces := range r.Forms() {
-			in := s.env.Estimator.Input(estimate.InputOptions{})
+			in := input(r.Size())
 			if err = count(in, pieces, r.Parts); err == nil {
 				err = in.Unread(r.Rest())
 			}

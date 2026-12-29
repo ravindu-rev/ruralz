@@ -6,6 +6,7 @@ package estimate
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -40,6 +41,16 @@ func unread(n int64) feed    { return func(in *Input) error { return in.Unread(n
 // the returns n tokens of 4 bytes each, " the".
 func the(n int) string { return strings.Repeat(" the", n) }
 
+// tokensOf returns E of a request that nothing refuses.
+func tokensOf(tb testing.TB, in *Input) int64 {
+	tb.Helper()
+	n, err := in.Tokens()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return n
+}
+
 // TestInput: hand-computed estimates by every rule of
 // docs/architecture/06-ai-llm-gateway.md "Authoritative usage and
 // estimates".
@@ -66,9 +77,11 @@ func TestInput(t *testing.T) {
 		{"and is scaled too", InputOptions{Ratio: sonnet}, []feed{text(strings.Repeat("a", 3_000))}, 1_150},
 		{"thirds add up before they are rounded", InputOptions{}, []feed{text(strings.Repeat("a", 1_027)), text(strings.Repeat("b", 1_027))}, 685}, // 684.67
 		{"text up to 256 KiB is encoded", InputOptions{}, []feed{text(the(65_536))}, 65_536},
-		{"text after that counts as bytes divided by 3", InputOptions{}, []feed{text(the(65_536 + 750))}, 66_536},                                                // + 3,000 / 3
-		{"over all parts together", InputOptions{}, []feed{text(the(40_000)), jsonText(the(25_536)), text(the(750)), jsonText(the(750))}, 67_536},                // + 2 × 3,000 / 3
-		{"the length of an escape is that of its text", InputOptions{}, []feed{text(the(65_536)), jsonText(strings.Repeat(`\u65e5\n\"!`, 500))}, 68_536 - 2_000}, // + 500 × 6 / 3
+		{"less than a KiB after that is too", InputOptions{}, []feed{text(the(65_536+255) + "!")}, 65_792},
+		{"a sample of more counts for all of it", InputOptions{}, []feed{text(the(65_536 + 750))}, 66_286},
+		{"over all parts together", InputOptions{}, []feed{text(the(40_000)), jsonText(the(25_536)), text(the(750)), jsonText(the(750))}, 67_036},
+		{"where an escape counts as what it stands for", InputOptions{}, []feed{text(the(65_536)), jsonText(strings.Repeat(`\u0020the`, 750))}, 66_286},
+		{"and is scaled as all text", InputOptions{Ratio: sonnet}, []feed{text(the(100_000))}, 115_000},
 		{"bytes in no part count divided by 3, and are scaled too", InputOptions{Ratio: sonnet}, []feed{unread(1_000), unread(2_000)}, 1_150},
 		{"and leave all text encoded", InputOptions{}, []feed{unread(300_000), text(the(65_536))}, 165_536},
 		{"an inline media part counts 1,500 tokens, at any ratio", InputOptions{Ratio: sonnet}, []feed{text(the(100)), media(), media()}, 3_115},
@@ -84,7 +97,7 @@ func TestInput(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := in.Tokens(); got != tt.want {
+			if got := tokensOf(t, in); got != tt.want {
 				t.Errorf("Tokens() = %d, want %d", got, tt.want)
 			}
 		})
@@ -128,6 +141,9 @@ func TestInputRefuses(t *testing.T) {
 					t.Errorf("%s after the refusal: %v", name, err)
 				}
 			}
+			if n, err := in.Tokens(); n != 0 || !errors.Is(err, tt.want) {
+				t.Errorf("Tokens() after the refusal = %d, %v", n, err)
+			}
 			if tt.want.Code() != tt.code {
 				t.Errorf("Code() = %s, want %s", tt.want.Code(), tt.code)
 			}
@@ -146,7 +162,7 @@ func TestInputPiece(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return in.Tokens()
+		return tokensOf(t, in)
 	}
 	piece := func(s string, end bool) feed { return func(in *Input) error { return in.Piece([]byte(s), end) } }
 
@@ -159,7 +175,7 @@ func TestInputPiece(t *testing.T) {
 	}
 	for name, long := range map[string]string{
 		"a piece that is too long to encode": strings.Repeat("a", 5_000),
-		"more text than is encoded":          the(65_536 + 750),
+		"more text than is encoded whole":    the(65_536 + 750),
 	} {
 		want := count(t, text(long))
 		var cut []feed
@@ -191,21 +207,21 @@ func TestErrorCodes(t *testing.T) {
 }
 
 // TestInputStopsEarly: once an estimate exceeds limits.maxInputTokens, the
-// rest of a long text is not read, encoded or not.
+// rest of a long text is not read, encoded whole or by samples.
 func TestInputStopsEarly(t *testing.T) {
 	in := newEstimator(clocktest.New(epoch())).Input(InputOptions{Ratio: One, MaxTokens: 1_000})
 	if err := in.Text([]byte(the(65_536))); !errors.Is(err, ErrInput) {
 		t.Fatal(err)
 	}
-	if read := maxPrefix - in.prefix; read > 5*step {
-		t.Errorf("read %d bytes for 1,000 tokens of 4 bytes", read)
+	if in.encoded > 5*step {
+		t.Errorf("read %d bytes for 1,000 tokens of 4 bytes", in.encoded)
 	}
 	in = newEstimator(clocktest.New(epoch())).Input(InputOptions{Ratio: One, MaxTokens: 100_000})
-	if err := in.Text([]byte(strings.Repeat("a", 10<<20))); !errors.Is(err, ErrInput) {
+	if err := in.Text([]byte(the(1 << 20))); !errors.Is(err, ErrInput) {
 		t.Fatal(err)
 	}
-	if counted := in.units; counted > 3*100_000+step {
-		t.Errorf("counted %d bytes for a limit of 100,000 tokens", counted)
+	if counted := in.counter.units / bytesPerToken; counted > 100_000+blockBytes/4 {
+		t.Errorf("counted %d tokens for a limit of 100,000", counted)
 	}
 }
 
@@ -224,46 +240,83 @@ func (c *ticking) Now() time.Time {
 
 func (c *ticking) Since(t time.Time) time.Duration { return c.Now().Sub(t) }
 
-// TestInputCPUBudget: a request whose text takes longer to encode than its
-// CPU budget has the rest of it counted as bytes divided by 3, and so are
-// all its later parts, while time between its parts is not counted.
+// TestInputCPUBudget: the encoding of a request ends with its CPU budget, however long the
+// text is and however long a KiB of it takes. The last quarter of it is for samples, one of
+// every 16 KiB as long as it lasts.
 func TestInputCPUBudget(t *testing.T) {
-	c := &ticking{Fake: clocktest.New(epoch()), tick: cpuBudget / 10}
-	in := newEstimator(c).Input(InputOptions{Ratio: One})
-	// The clock is read after every KiB, so ten of them are encoded.
-	if err := in.Text([]byte(the(20 * step / 4))); err != nil {
-		t.Fatal(err)
+	for _, tt := range []struct {
+		name string
+		// kib is how long the encoding of a KiB takes, and size how long the text is.
+		kib  time.Duration
+		size int
+		// whole is how many KiB are encoded whole, and samples how many are samples, or -1 for
+		// as many as there is time for.
+		whole, samples int
+	}{
+		{"no text for samples", 25 * time.Microsecond, 256 << 10, 256, 0},
+		{"a little", 25 * time.Microsecond, 257 << 10, 256, 1},
+		{"a sample of every 16 KiB", 25 * time.Microsecond, 2 << 20, 256, 112},
+		{"more text than there is time for", 25 * time.Microsecond, 24 << 20, 256, -1},
+		{"slow text", 100 * time.Microsecond, 200 << 10, 75, 8},
+		{"much slow text", 100 * time.Microsecond, 24 << 20, 75, -1},
+		{"the slowest text", maxCharge, 24 << 20, 8, -1},
+	} {
+		for _, known := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, its size known: %t", tt.name, known), func(t *testing.T) {
+				o := InputOptions{Random: lot(1)}
+				if known {
+					o.Size = int64(tt.size)
+				}
+				in := newEstimator(&ticking{Fake: clocktest.New(epoch()), tick: tt.kib}).Input(o)
+				if err := in.Text([]byte(the(tt.size / 4))); err != nil {
+					t.Fatal(err)
+				}
+				if got := tokensOf(t, in); got != int64(tt.size/4) {
+					t.Errorf("Tokens() = %d, want %d", got, tt.size/4)
+				}
+				if in.encoded != tt.whole<<10 {
+					t.Errorf("%d bytes are encoded whole, want %d KiB", in.encoded, tt.whole)
+				}
+				spent := cpuBudget - in.cpu
+				if spent > cpuBudget+2*tt.kib {
+					t.Errorf("the encoding took %v", spent)
+				}
+				// The clock is read once more where the samples begin or the text ends.
+				switch samples := int(spent/tt.kib) - tt.whole - 1; {
+				case tt.samples >= 0 && samples != tt.samples:
+					t.Errorf("%d samples, want %d", samples, tt.samples)
+				case tt.samples < 0 && spent < cpuBudget-2*tt.kib:
+					t.Errorf("%d samples, for which the encoding took only %v", samples, spent)
+				}
+			})
+		}
 	}
-	if got, want := in.Tokens(), int64(2_560+3_414); got != want { // 10,240 bytes / 3
-		t.Errorf("Tokens() = %d, want %d", got, want)
-	}
-	c.tick = 0
-	if err := in.JSONText([]byte(the(300))); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := in.Tokens(), int64(2_560+3_814); got != want { // 11,440 bytes / 3
-		t.Errorf("Tokens() after another part = %d, want %d", got, want)
-	}
+}
 
-	c = &ticking{Fake: clocktest.New(epoch()), tick: cpuBudget / 10}
-	in = newEstimator(c).Input(InputOptions{Ratio: One})
-	for range 9 {
-		// Two readings, one tick apart, for each short part.
+// TestInputCPUTime: only the time for the encoding counts against the CPU budget of a
+// request: none between its parts, and of a KiB that the processor leaves waiting no more
+// than one can take.
+func TestInputCPUTime(t *testing.T) {
+	c := &ticking{Fake: clocktest.New(epoch())}
+	in := newEstimator(c).Input(InputOptions{})
+	for range 5 {
 		if err := in.Text([]byte(the(3))); err != nil {
 			t.Fatal(err)
 		}
 		c.Advance(time.Hour)
 	}
-	if got := in.Tokens(); got != 27 {
-		t.Errorf("Tokens() of nine short parts = %d, want 27", got)
+	if in.cpu != cpuBudget {
+		t.Errorf("%v are left after five parts that took no time", in.cpu)
 	}
-	for range 2 {
-		if err := in.Text([]byte(the(3))); err != nil {
-			t.Fatal(err)
-		}
+	c.tick = time.Hour
+	if err := in.Text([]byte(the(3))); err != nil {
+		t.Fatal(err)
 	}
-	if got := in.Tokens(); got != 34 { // the tenth is encoded, 12 bytes / 3 after it
-		t.Errorf("Tokens() past the CPU budget = %d, want 34", got)
+	if c.tick = 0; in.cpu != cpuBudget-maxCharge {
+		t.Errorf("%v are left after a wait for the processor", in.cpu)
+	}
+	if err := in.Text([]byte(the(60_000))); err != nil || in.encoded != 4*60_018 {
+		t.Errorf("then %d bytes are encoded whole, %v", in.encoded, err)
 	}
 }
 
@@ -323,14 +376,14 @@ func TestInputTokensAt(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			before := in.Tokens()
+			before := tokensOf(t, in)
 			for _, s := range tt.steps {
 				if got, err := in.TokensAt(s.options); got != s.want || !errors.Is(err, s.err) {
 					t.Errorf("%s: %d, %v; want %d, %v", s.name, got, err, s.want, s.err)
 				}
 			}
-			if err := in.Text(nil); err != nil || in.Tokens() != before {
-				t.Errorf("the request after its steps: %d tokens, %v; want %d", in.Tokens(), err, before)
+			if err := in.Text(nil); err != nil || tokensOf(t, in) != before {
+				t.Errorf("the request after its steps: %d tokens, %v; want %d", tokensOf(t, in), err, before)
 			}
 		})
 	}
@@ -362,17 +415,16 @@ func FuzzInputTokensAt(f *testing.F) {
 		}
 		e, step := newEstimator(clocktest.New(epoch())), InputOptions{Ratio: Ratio(ratio), MaxTokens: limit % 20_000, Budgeted: budgeted}
 		shared, own := e.Input(InputOptions{}), e.Input(step)
-		var refused error
 		for _, pick := range picks {
 			part := parts[int(pick)%len(parts)]
 			if err := part(shared); err != nil {
 				t.Fatalf("the zero options refuse a request: %v", err)
 			}
-			refused = part(own)
+			_ = part(own) // Tokens says so too.
 		}
-		got, err := shared.TokensAt(step)
-		if !errors.Is(err, refused) || got != own.Tokens() {
-			t.Errorf("TokensAt(%+v) after the parts %v = %d, %v; an Input of its own says %d, %v", step, picks, got, err, own.Tokens(), refused)
+		want, refused := own.Tokens()
+		if got, err := shared.TokensAt(step); !errors.Is(err, refused) || got != want {
+			t.Errorf("TokensAt(%+v) after the parts %v = %d, %v; an Input of its own says %d, %v", step, picks, got, err, want, refused)
 		}
 	})
 }
@@ -393,14 +445,17 @@ func TestInputAllocates(t *testing.T) {
 	if short, long := allocs(1), allocs(2_000); long > short {
 		t.Errorf("%v allocations for a short text, %v for a long one", short, long)
 	}
+	if long, longer := allocs(6_000), allocs(60_000); longer > long {
+		t.Errorf("%v allocations for a text with samples, %v for one with ten times as many", long, longer)
+	}
 }
 
 // FuzzInput: a JSON string counts as its text does, and a longer text never
-// counts less.
+// counts less while all of it is encoded.
 func FuzzInput(f *testing.F) {
 	f.Add("Hello,\u0020world!\n\t\"日本語\" \\u0041 😀", "it's", 10)
 	f.Fuzz(func(t *testing.T, a, b string, n int) {
-		if !utf8.ValidString(a) || n < 0 {
+		if !utf8.ValidString(a) || n < 0 || len(a)+len(b) > maxPrefix {
 			t.Skip()
 		}
 		raw, err := json.Marshal(a)
@@ -412,15 +467,15 @@ func FuzzInput(f *testing.F) {
 		if err := errors.Join(one.Text([]byte(a)), two.JSONText(raw[1:len(raw)-1])); err != nil {
 			t.Fatal(err)
 		}
-		if one.Tokens() != two.Tokens() {
-			t.Errorf("%q counts %d, its JSON string %s counts %d", a, one.Tokens(), raw, two.Tokens())
+		before := tokensOf(t, one)
+		if got := tokensOf(t, two); got != before {
+			t.Errorf("%q counts %d, its JSON string %s counts %d", a, before, raw, got)
 		}
-		before := one.Tokens()
 		if err := one.Text([]byte(b)); err != nil {
 			t.Fatal(err)
 		}
-		if one.Tokens() < before {
-			t.Errorf("%d tokens after another part, %d before", one.Tokens(), before)
+		if got := tokensOf(t, one); got < before {
+			t.Errorf("%d tokens after another part, %d before", got, before)
 		}
 	})
 }
@@ -442,8 +497,8 @@ func TestEstimatorIsShared(t *testing.T) {
 					t.Error(err)
 				}
 			}
-			if got, want := in.Tokens(), int64(500*i); got != want {
-				t.Errorf("Tokens() = %d, want %d", got, want)
+			if got, err := in.Tokens(); got != int64(500*i) || err != nil {
+				t.Errorf("Tokens() = %d, %v, want %d", got, err, 500*i)
 			}
 		})
 	}
@@ -451,7 +506,7 @@ func TestEstimatorIsShared(t *testing.T) {
 }
 
 // TestCount: the count that ruralz ai calibrate divides by is of the whole
-// text, longer than what a request has encoded, and in whole tokens.
+// text, longer than what a request has encoded whole, and in whole tokens.
 func TestCount(t *testing.T) {
 	e := newEstimator(&ticking{Fake: clocktest.New(epoch()), tick: time.Hour})
 	for _, tt := range []struct {

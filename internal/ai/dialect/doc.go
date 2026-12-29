@@ -28,9 +28,10 @@
 //
 // # Estimator
 //
-// Content.Pieces yields all text that counts as input. The parts beside it have
-// a Kind with a Class: media and references count by rules of their own, and
-// input that came as token IDs has its size in Part.Tokens.
+// Content.Pieces yields all text that counts as input, and Content.Size says how
+// much that is at most. The parts beside it have a Kind with a Class: media and
+// references count by rules of their own, and input that came as token IDs has its
+// size in Part.Tokens.
 //
 // A [Draft] reads a body that is no request yet, that of a client of a composition,
 // of which each step makes a request of its own. Content.Forms yields its text in

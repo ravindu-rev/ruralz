@@ -4,14 +4,19 @@
 package ai
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
+	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
 	"github.com/ravindu-rev/ruralz/internal/ai/estimate"
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/ai/price"
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
@@ -107,7 +112,11 @@ func TestSharesOfSteps(t *testing.T) {
 				if err := in.Unread(int64(tt.rest)); err != nil {
 					t.Fatal(err)
 				}
-				want[name] = modelcall.Share{Input: in.Tokens() + int64(1500*tt.media), Output: of.output}
+				tokens, err := in.Tokens()
+				if err != nil {
+					t.Fatal(err)
+				}
+				want[name] = modelcall.Share{Input: tokens + int64(1500*tt.media), Output: of.output}
 			}
 			tokens := int64(0)
 			for name, w := range want {
@@ -290,6 +299,65 @@ func TestSharesOfStepsAreBounded(t *testing.T) {
 				t.Errorf("%d bytes stay reserved", n)
 			}
 		})
+	}
+}
+
+// slow is a clock of a slow Node: each look at it takes 100 µs, and so does the encoding of
+// each KiB of a text.
+type slow struct{ *clocktest.Fake }
+
+// Now implements clock.Clock.
+func (c slow) Now() time.Time {
+	c.Advance(100 * time.Microsecond)
+	return c.Fake.Now()
+}
+
+// Since implements clock.Clock.
+func (c slow) Since(t time.Time) time.Duration { return c.Now().Sub(t) }
+
+// TestSharesOfLongTexts: the samples of a text that is too long to encode whole reach its end
+// on a slow Node too, for a request and for the share of a step that sends the body of the
+// client. Each request has other samples, and none is let through without random bytes for
+// their places.
+func TestSharesOfLongTexts(t *testing.T) {
+	s := sized(t, askings()[0])
+	estimator, err := estimate.New(slow{clocktest.New(epoch())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.env.Estimator, s.env.Random = estimator, &counting{}
+	// The end of the text has four times as many tokens for a KiB as its beginning.
+	const front, back = 600, 300
+	body := `{"model":"chat","messages":[{"role":"user","content":"` + strings.Repeat(" the", front<<8) + strings.Repeat("1 2 3 4 ", back<<7) + `"}]}`
+	want := int64(front<<8+back<<10) * 3 / 2
+	seen := map[int64]bool{}
+	for range 5 {
+		read, ok := readOf(t, s, "/v1/chat/completions", body)
+		if !ok {
+			t.Fatal("the decoder of the step refuses the body")
+		}
+		seen[read] = true
+		for of, n := range map[string]int64{"request": read, "share": inputOf(t, s, body)} {
+			if n < want*9/10 || n > want*11/10 {
+				t.Errorf("the %s has %d tokens, want about %d", of, n, want)
+			}
+		}
+	}
+	if len(seen) == 1 {
+		t.Error("five requests have the same samples")
+	}
+
+	s.env.Random = iotest.ErrReader(errors.New("no random bytes"))
+	x := sending(body)
+	_, refused := s.Decode(t.Context(), x)
+	if status, _ := answered(refused); status != http.StatusInternalServerError || x.Budget.Reserved != 0 {
+		t.Errorf("without random bytes the composition is refused with %+v, and %d bytes stay reserved", refused, x.Budget.Reserved)
+	}
+	call := modelcall.New(modelcall.Options{Limits: s.env.Limits}).Add("ask", s.steps[0].Upstream.Upstream)
+	d := decoder{env: s.env, up: s.steps[0].Upstream, o: s.o, memory: x}
+	_, err = d.decode(call, dialect.Input{Method: http.MethodPost, Path: "/v1/chat/completions", Body: []byte(body)})
+	if status, _ := answered(refusal(call, err)); err == nil || status != http.StatusInternalServerError || x.Budget.Reserved != 0 {
+		t.Errorf("without random bytes the request is refused with %d (%v), and %d bytes stay reserved", status, err, x.Budget.Reserved)
 	}
 }
 
