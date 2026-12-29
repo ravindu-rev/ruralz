@@ -386,7 +386,7 @@ Eight writers per Node cycle through the turns of the first four classes, skippi
 
 A ninth writer drains the Semantic Cache stores alone, 8 per batch (target), since they go to another client: a server that is slow to insert vectors holds up no settlement or invalidation. Its 16 MiB hold 1,600 stores of 1,536 dimensions and a 3 KiB completion, or about 420 of the largest completion (hypothesis). The Filter that enqueued a store learns what became of it, stored, skipped at a cap, failed or dropped.
 
-Writes to a shard with an open breaker, or not attempted (`RZ-STS-004`), drop at once; other failed writes are call errors, retried only for invalidations. On Drain the Node flushes once its requests have ended, for up to 5 s and for 3 s at least (target), and drops what is left ([Drain timeline](../operations/02-zero-downtime-upgrades-and-hot-reload.md#drain-timeline-defaults)). Drops increment `ruralz_state_writes_dropped_total` by `kind`.
+Writes to a shard with an open breaker, or not attempted (`RZ-STS-004`), drop at once; other failed writes are call errors, retried only for invalidations. On Drain the Node flushes once its requests have ended, for up to 1.9 s (target), and drops what is left, so that the last telemetry still counts it ([Drain timeline](../operations/02-zero-downtime-upgrades-and-hot-reload.md#drain-timeline-defaults)). Drops increment `ruralz_state_writes_dropped_total` by `kind`.
 
 ### State client and RZ-STS error codes
 

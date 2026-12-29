@@ -266,6 +266,20 @@ func (e *env) swap(bundle []byte) *topology.Render {
 	return r
 }
 
+// drain sends n SIGTERM and waits, with its clock still, until its Drain has begun.
+func (e *env) drain(n *topology.Node) {
+	e.t.Helper()
+	if err := n.Signal(e.t.Context(), syscall.SIGTERM); err != nil {
+		e.t.Fatal(err)
+	}
+	e.waitFor("the Drain", func() bool {
+		doc, status, err := n.Readyz(e.t.Context())
+		return err == nil && status == http.StatusServiceUnavailable && slices.ContainsFunc(doc.Reasons, func(r adminapi.ReadyReason) bool {
+			return r.Reason == adminapi.ReasonDraining
+		})
+	})
+}
+
 // response is one client request's outcome.
 type response struct {
 	status int

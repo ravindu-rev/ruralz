@@ -59,9 +59,11 @@
 //	            listeners, then the parts of [Config].Stops: the Node-wide
 //	            Components and the admin server. The connections still open
 //	            1.5 s after the deadline close under their requests
-//	25 to 30 s  once that is over, at 27 s at the latest, the steps of
-//	            [Config].Steps in order: the post-commit queue and the
-//	            telemetry flush; then Run returns the exit code
+//	25 to 29 s  once that is over, at 27 s at the latest, the steps of
+//	            [Config].Steps in order: first the last writes to the State
+//	            Store, those of the post-commit queue, for 2 s at most
+//	25 to 30 s  then the telemetry flush, at 29 s at the latest whatever
+//	            the State Store does; then Run returns the exit code
 //
 // A handover's Drain starts at the linger's end, where the listeners
 // already stopped accepting: its waves run from its start and its
@@ -69,11 +71,11 @@
 // that never answered /readyz with 200 and has no client listener bound
 // goes straight to the deadline and exits after the flush. Everything
 // after the deadline shares one bound, the deadline plus 5 s, of which the
-// remaining work may take 2 s: the steps then begin whatever still runs,
-// so the last writes of the Node have 3 s at least. After a jump the
-// deadline is the jump. Each Drain sends its start notification within the
-// planned exit bound, so a service manager that stops reading never stalls
-// the Drain.
+// remaining work may take 2 s and the State Store 2 s from there: the next
+// step then begins whatever still runs, so telemetry has 1 s at least. After
+// a jump the deadline is the jump. Each Drain sends its start notification
+// within the planned exit bound, so a service manager that stops reading
+// never stalls the Drain.
 //
 // In Control mode the source is the Control Stream session, whose stop
 // sends a last Heartbeat with draining and closes the stream, before the

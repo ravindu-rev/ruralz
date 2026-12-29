@@ -32,6 +32,10 @@ const (
 	// parts of Config.Stops. Whatever a request does, the steps then have the
 	// rest of FlushBound, 3 s.
 	EndBound = 2 * time.Second
+	// StoreBound bounds the State Store's step, which writes what the post-commit
+	// queue holds and closes the connections. Whatever the State Store does,
+	// telemetry then has the rest of FlushBound, 1 s at least.
+	StoreBound = 2 * time.Second
 	// FlushBound bounds everything after the deadline: the ending of the
 	// remaining work, then the shutdown steps, which are the flushes of the
 	// post-commit queue and of telemetry.

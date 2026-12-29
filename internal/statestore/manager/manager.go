@@ -962,7 +962,7 @@ func (m *Manager) cancelCloses() {
 	}
 }
 
-// Close flushes the post-commit queue (up to 5 s, or until ctx ends),
+// Close flushes the post-commit queue (up to 1.9 s, or until ctx ends),
 // stops the status poll and the URL watches, closes every driver, held
 // handles' drivers and rotated-out ones included, and clears the State
 // Store degraded reasons. When ctx ends first, driver closes are cut

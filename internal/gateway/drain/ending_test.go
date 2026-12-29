@@ -5,6 +5,7 @@ package drain
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -48,6 +49,17 @@ func flushing(r *rig, c *Config) {
 		r.ev.add("flushed")
 		return nil
 	}}}
+}
+
+// storing puts the State Store ahead of the other steps of a Drain, with writes that go
+// on as write says.
+func storing(write func(ctx context.Context) error) func(*rig, *Config) {
+	return func(r *rig, c *Config) {
+		c.Steps = slices.Insert(slices.Clone(c.Steps), 0, Step{Name: "state store", Bound: StoreBound, Run: func(ctx context.Context) error {
+			r.ev.add("step:store")
+			return write(ctx)
+		}})
+	}
 }
 
 // slowed has the parts of a Drain, the admin server's shutdown included, end
@@ -196,9 +208,128 @@ func TestEndingIsBounded(t *testing.T) {
 	}
 }
 
-// TestEndingBoundOfEveryDrain checks that the bound of the work counts from
-// the deadline of every kind of Drain, which is the jump after a second stop
-// signal and the start of a Drain that skips its windows.
+// TestTelemetryKeepsItsTime checks the steps behind the work ("Drain timeline
+// defaults"): the last writes to the State Store take 2 s at most from the end of the
+// work, and telemetry begins once they are over, whatever the State Store still does. So
+// 1 s is telemetry's own even behind work that takes all of its time.
+func TestTelemetryKeepsItsTime(t *testing.T) {
+	const deadline = 25 * sec
+	for _, tt := range []struct {
+		name string
+		// held has a request that never ends hold the work up to its bound.
+		held bool
+		// takes is how long the writes take unless their context ends, and stuck are
+		// writes that do not even end with it.
+		takes time.Duration
+		stuck bool
+		// begins is when telemetry begins.
+		begins time.Duration
+	}{
+		{name: "nothing left to write", begins: 25 * sec},
+		{name: "writes that are over in time", takes: sec, begins: 26 * sec},
+		{name: "a slow State Store", takes: time.Minute, begins: 27 * sec},
+		{name: "a State Store that hangs", stuck: true, begins: 27 * sec},
+		{name: "a slow State Store behind a request that never ends", held: true, takes: time.Minute, begins: 29 * sec},
+		{name: "a State Store that hangs behind a request that never ends", held: true, stuck: true, begins: 29 * sec},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			stuck := make(chan struct{})
+			defer close(stuck)
+			r := newRig(t, func(r *rig, c *Config) {
+				if tt.held {
+					slowed(lingers("retirer"))(r, c)
+				}
+				flushing(r, c)
+				storing(func(ctx context.Context) error {
+					if tt.stuck {
+						<-stuck
+						return nil
+					}
+					return r.clk.Sleep(ctx, tt.takes)
+				})(r, c)
+			})
+			r.run(t.Context())
+			r.d.Signal()
+			r.stepWaves(t, 5*sec, Waves)
+			r.step(t, deadline)
+			store := deadline
+			if tt.held {
+				r.until(t, "retirer@25s")
+				r.ending(t, deadline)
+				r.clk.Set(r.at(deadline + EndWindow))
+				r.until(t, "retirer@26.5s")
+				store += EndBound
+				r.clk.Set(r.at(store))
+			}
+			r.until(t, "step:store@"+store.String())
+			if tt.begins > store {
+				due, stop := context.WithTimeout(t.Context(), 10*time.Second)
+				defer stop()
+				if err := r.clk.BlockUntilDue(due, r.at(tt.begins)); err != nil {
+					t.Fatalf("no timer at %v; events %q", tt.begins, r.ev.all())
+				}
+				r.clk.Set(r.at(tt.begins - time.Millisecond))
+				if r.ev.has("step:telemetry@") {
+					t.Errorf("events %q; telemetry began before the State Store's time was over", r.ev.all())
+				}
+				r.clk.Set(r.at(tt.begins))
+			}
+			r.until(t, "step:telemetry@"+tt.begins.String())
+			r.clk.Set(r.at(ExitBound))
+			r.until(t, "flushed@30s")
+			if code := r.finished(t); code != setting.ExitOK {
+				t.Errorf("exit code = %d, want %d", code, setting.ExitOK)
+			}
+			// Writes that end with their context may be over just as the Drain goes on.
+			left := r.logs.count("WARN drain goes on without a step that still runs", "step=state store")
+			if tt.stuck && left != 1 || tt.takes < StoreBound && !tt.stuck && left != 0 {
+				t.Errorf("%d records of a Drain that goes on without the State Store", left)
+			}
+		})
+	}
+}
+
+// TestLateDrainKeepsTheTimeOfTelemetry checks a Drain whose process stalls past the
+// deadline: the State Store gets what is left of its time, and not that of telemetry.
+func TestLateDrainKeepsTheTimeOfTelemetry(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// at is when the process goes on, and begins when telemetry begins.
+		at, begins time.Duration
+	}{
+		{"within the time of the work", 26 * sec, 28 * sec},
+		{"within the time of the State Store", 28 * sec, 29 * sec},
+		{"within the time of telemetry", 29500 * time.Millisecond, 29500 * time.Millisecond},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t, func(r *rig, c *Config) {
+				flushing(r, c)
+				storing(func(ctx context.Context) error { return r.clk.Sleep(ctx, time.Minute) })(r, c)
+			})
+			r.run(t.Context())
+			r.d.Signal()
+			r.stepWaves(t, 5*sec, Waves)
+			r.waitArmed(t)
+			r.clk.Jump(tt.at - waveAt(5*sec, Waves-1))
+			if tt.begins > tt.at {
+				r.until(t, "step:store@"+tt.at.String())
+				r.clk.Set(r.at(tt.begins - time.Millisecond))
+				if r.ev.has("step:telemetry@") {
+					t.Errorf("events %q; telemetry began before the State Store's time was over", r.ev.all())
+				}
+				r.clk.Set(r.at(tt.begins))
+			}
+			r.until(t, "step:telemetry@"+tt.begins.String())
+			r.clk.Set(r.at(ExitBound))
+			r.until(t, "flushed@30s")
+			r.finished(t)
+		})
+	}
+}
+
+// TestEndingBoundOfEveryDrain checks that the bounds of the work and of the State
+// Store count from the deadline of every kind of Drain, which is the jump after a
+// second stop signal and the start of a Drain that skips its windows.
 func TestEndingBoundOfEveryDrain(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -233,6 +364,7 @@ func TestEndingBoundOfEveryDrain(t *testing.T) {
 			r := newRig(t, func(r *rig, c *Config) {
 				slowed(lingers("retirer"))(r, c)
 				flushing(r, c)
+				storing(func(ctx context.Context) error { return r.clk.Sleep(ctx, time.Minute) })(r, c)
 				if tt.mod != nil {
 					tt.mod(r, c)
 				}
@@ -246,7 +378,9 @@ func TestEndingBoundOfEveryDrain(t *testing.T) {
 			r.until(t, at("close", EndWindow))
 			r.until(t, at("retirer", EndWindow))
 			r.clk.Set(r.at(tt.deadline + EndBound))
-			r.until(t, at("step:telemetry", EndBound))
+			r.until(t, at("step:store", EndBound))
+			r.clk.Set(r.at(tt.deadline + EndBound + StoreBound))
+			r.until(t, at("step:telemetry", EndBound+StoreBound))
 			r.clk.Set(r.at(tt.deadline + FlushBound))
 			r.until(t, at("flushed", FlushBound))
 			r.finished(t)

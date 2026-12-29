@@ -61,7 +61,7 @@
 // A Binding enqueues for one Target, the State Store driver the Policy
 // used; each queued write holds a Target reference (Hold) until it is
 // written or dropped, so the manager keeps a driver open while its writes
-// are queued across Hot Reloads. Close flushes for up to 5 s at Drain,
+// are queued across Hot Reloads. Close flushes for up to 1.9 s at Drain,
 // then stops the writers and drops what is left. New starts the writers;
 // Close stops them and waits.
 package postcommit

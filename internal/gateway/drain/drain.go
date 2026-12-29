@@ -77,9 +77,13 @@ type Step struct {
 	// Name names the step in logs.
 	Name string
 	// Run performs the step; it must return once ctx is done, which is at
-	// EndBound after the deadline for one of Config.Stops and at the exit
-	// bound for one of Config.Steps.
+	// EndBound after the deadline for one of Config.Stops, and for one of
+	// Config.Steps when its Bound is over, or at the exit bound without one.
 	Run func(ctx context.Context) error
+	// Bound is how long one of Config.Steps may take from its start, or less in a
+	// Drain that runs late. The next step then begins whatever this one does, so it
+	// never takes the time of that one. Zero leaves it the time up to the exit bound.
+	Bound time.Duration
 }
 
 // Config configures a Drainer.
@@ -121,7 +125,7 @@ type Config struct {
 	Stops []Step
 	// Steps run in order after them, within the exit bound, and begin at
 	// EndBound at the latest: the post-commit queue flush, then the telemetry
-	// flush.
+	// flush. Their Bounds together leave time before the exit bound even then.
 	Steps []Step
 	// Clock times the Drain; nil means clock.Real().
 	Clock clock.Clock
@@ -185,6 +189,12 @@ func New(cfg Config) (*Drainer, error) {
 	for _, s := range slices.Concat(cfg.Stops, cfg.Steps) {
 		if s.Name == "" || s.Run == nil {
 			return nil, fmt.Errorf("%w: a step needs a name and a function", ErrConfig)
+		}
+	}
+	taken := EndBound
+	for _, s := range cfg.Steps {
+		if taken += s.Bound; s.Bound < 0 || taken >= FlushBound {
+			return nil, fmt.Errorf("%w: the bound %v of step %q leaves the steps no time before the exit", ErrConfig, s.Bound, s.Name)
 		}
 	}
 	d := &Drainer{
@@ -461,7 +471,8 @@ func (d *Drainer) begin(ctx context.Context, k kind, s schedule) {
 // finish is the deadline phase: the remaining work ends, then the steps run,
 // all within the exit bound: ctx's, the planned one, or the jump plus
 // FlushBound after a jump. The steps wait for the work until EndBound and no
-// longer, so none of it can take their time.
+// longer, so none of it can take their time. What still runs behind them, a step
+// whose Bound was over included, has until the exit bound.
 func (d *Drainer) finish(ctx context.Context, deadline time.Time) int {
 	d.mu.Lock()
 	d.final = true
@@ -490,12 +501,17 @@ func (d *Drainer) finish(ctx context.Context, deadline time.Time) int {
 	case <-bound.C():
 		d.log.WarnContext(ctx, "drain goes on without the work that still ends")
 	}
+	running := []<-chan struct{}{ended}
+	latest := deadline.Add(EndBound)
 	for _, s := range d.steps {
-		d.safely(ectx, s.Name, s.Run)
+		latest = latest.Add(s.Bound)
+		running = append(running, d.step(ectx, s, latest))
 	}
-	select {
-	case <-ended:
-	case <-ectx.Done():
+	for _, over := range running {
+		select {
+		case <-over:
+		case <-ectx.Done():
+		}
 	}
 	d.mu.Lock()
 	code := setting.ExitOK
@@ -505,6 +521,36 @@ func (d *Drainer) finish(ctx context.Context, deadline time.Time) int {
 	d.mu.Unlock()
 	d.log.InfoContext(ctx, "drain finished", "exit_code", code)
 	return code
+}
+
+// step runs s and returns once it is over, or once its Bound is, whatever the step
+// still does. No Bound goes beyond latest: the time from there on belongs to the next
+// steps. The channel closes when the step is over.
+func (d *Drainer) step(ctx context.Context, s Step, latest time.Time) <-chan struct{} {
+	over := make(chan struct{})
+	if s.Bound == 0 {
+		defer close(over)
+		d.safely(ctx, s.Name, s.Run)
+		return over
+	}
+	at := d.clk.Now().Add(s.Bound)
+	if at.After(latest) {
+		at = latest
+	}
+	bound := d.clk.NewTimerAt(at)
+	defer bound.Stop()
+	sctx, end := d.until(ctx, at)
+	go func() {
+		defer close(over)
+		defer end()
+		d.safely(sctx, s.Name, s.Run)
+	}()
+	select {
+	case <-over:
+	case <-bound.C():
+		d.log.WarnContext(ctx, "drain goes on without a step that still runs", "step", s.Name)
+	}
+	return over
 }
 
 // endWork ends what still runs at the deadline: every shard left shuts down,

@@ -253,9 +253,11 @@ Before, Kubernetes    preStop sleep hook: 5 s                                   
                       with RZ-RT-016 through the Data plane ending protocol             (target)
 25 to 27 s            the last requests end and the admin server stops, 2 s at most;
                       the connections still open 1.5 s after the deadline close         (target)
-25 to 30 s            once that is over, at 27 s at the latest: flush the post-commit
-                      queue and telemetry, 3 s at least, then exit 0; exit bound 30 s
-                      after SIGTERM                                                     (target)
+25 to 29 s            once that is over, at 27 s at the latest: the last writes to the
+                      State Store, those of the post-commit queue, 2 s at most          (target)
+25 to 30 s            once those are over, at 29 s at the latest whatever the State
+                      Store does: the last telemetry, 1 s at least, then exit 0; exit
+                      bound 30 s after SIGTERM                                          (target)
 Kubernetes            terminationGracePeriodSeconds 45 s                                (target)
 systemd               TimeoutStopSec 40 s                                               (target)
 ```
@@ -264,7 +266,9 @@ The Drain sends one GOAWAY per HTTP/2 connection, not the RFC 9113 pair ([source
 
 The Node keeps a registry of its long-lived streams and sessions, hijacked connections included, since a GOAWAY ends none of them. At stop-accepting the Drain gives each a uniformly random time within the jitter window, and one that opens later a time within what is left of it. A stream told to go away ends behind the chunk in hand, in the words of its protocol. A model's completion and a gRPC call end by themselves and are not told, and a Drain that a second signal sends to its deadline tells none.
 
-What still runs at the deadline cannot take the time of the Node's last writes, such as Quota settlements, access records and spans. After 1.5 s (target) the Node closes the client connections still open, so a request whose client takes nothing ends there and still leaves its own records. After 2 s (target) the flush begins whatever still runs, such as an admin request that hangs.
+What still runs at the deadline cannot take the time of the Node's last writes, such as Quota settlements, access records and spans. After 1.5 s (target) the Node closes the client connections still open, so a request whose client takes nothing ends there and still leaves its own records. After 2 s (target) the last writes begin whatever still runs, such as an admin request that hangs.
+
+A State Store that is slow or does not answer cannot take the time of the last telemetry. The post-commit queue has 1.9 s (target) for its writes, then the Node drops what is left and counts it in `ruralz_state_writes_dropped_total`. At 2 s (target) telemetry begins whatever the State Store still does, so it also reports these drops.
 
 Kubernetes runs preStop before SIGTERM inside the grace period ([source](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/)), 30 s by default ([source](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/)), too short here:
 `terminationGracePeriodSeconds` MUST exceed the preStop wait plus the exit bound (Drain deadline plus flush), 45 s against 5 s plus 30 s (target), as `TimeoutStopSec` exceeds 30 s (target).
@@ -295,7 +299,8 @@ gantt
     section In-flight work
     Requests finish before the deadline       :w1, 10, 20s
     What still runs ends, 2 s at most         :w2, 30, 2s
-    Flush post-commit queue and telemetry     :w3, 32, 3s
+    Last State Store writes, 2 s at most      :w3, 32, 2s
+    Last telemetry, 1 s at least              :w4, 34, 1s
     section Margin
     Exited, margin before SIGKILL             :m1, 35, 10s
 ```

@@ -31,10 +31,12 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/builtintest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
+	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/statestore/postcommit"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
@@ -322,6 +324,19 @@ func TestReportSettings(t *testing.T) {
 	reportSettings(&b, errors.New("RURALZ_ZONE: bad"))
 	if got := b.String(); got != "ruralzd: RURALZ_ZONE: bad\n" {
 		t.Errorf("reportSettings() wrote %q without a usage error, want one line", got)
+	}
+}
+
+// TestLastWritesEndWithinTheirShare: what the post-commit queue cannot write at a Drain is
+// dropped and counted before the time of the State Store is over, so the last telemetry of
+// the Node tells of it (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md "Drain
+// timeline defaults").
+func TestLastWritesEndWithinTheirShare(t *testing.T) {
+	if flush := postcommit.DefaultLimits().Flush; flush != 1900*time.Millisecond || flush >= drain.StoreBound {
+		t.Errorf("the queue flushes for %v of the %v of the State Store, want 1.9 s", flush, drain.StoreBound)
+	}
+	if left := drain.FlushBound - drain.EndBound - drain.StoreBound; left != time.Second {
+		t.Errorf("telemetry has %v of its own, want 1 s", left)
 	}
 }
 

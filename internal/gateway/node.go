@@ -617,7 +617,8 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 // order: the Filter Components and the admin server with the open requests,
 // then the State Store manager and the telemetry runtime, which have the last
 // writes of the Node. An admin request may hang, so the admin server comes
-// after the Components, which need a moment to end.
+// after the Components, which need a moment to end. The State Store may be slow,
+// so it has a share of its own and cannot take that of telemetry.
 func (n *node) buildDrain(ctx context.Context) *refusal {
 	loopCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	n.loopCtx, n.stop = loopCtx, stop
@@ -633,7 +634,7 @@ func (n *node) buildDrain(ctx context.Context) *refusal {
 		{Name: "admin server", Run: n.stopAdmin},
 	}
 	steps := []drain.Step{
-		{Name: "state store", Run: n.stores.Close},
+		{Name: "state store", Run: n.stores.Close, Bound: drain.StoreBound},
 		{Name: "telemetry", Run: n.rt.Shutdown},
 	}
 	var err error

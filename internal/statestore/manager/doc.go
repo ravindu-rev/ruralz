@@ -91,7 +91,7 @@
 //
 // The Manager owns the Node's postcommit.Queue, and each connection's
 // Enqueuer queues writes for the driver serving it. Close flushes the
-// queue for up to 5 s at Drain, then closes every driver.
+// queue for up to 1.9 s at Drain, then closes every driver.
 //
 // # Degraded states and warnings
 //

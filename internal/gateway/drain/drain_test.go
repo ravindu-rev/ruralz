@@ -16,8 +16,9 @@ import (
 const sec = time.Second
 
 // TestNewRequiresParts checks that New refuses a Config without
-// readiness, listeners or retirer, or with a stop or a step lacking a name
-// or a function, and accepts the required parts alone.
+// readiness, listeners or retirer, with a stop or a step lacking a name
+// or a function, or with steps whose bounds leave no time before the exit,
+// and accepts the required parts alone.
 func TestNewRequiresParts(t *testing.T) {
 	r := newRig(t)
 	ok := Config{Readiness: r.ready, Listeners: r.lis, Retirer: &fakeRetirer{ev: r.ev}}
@@ -25,6 +26,16 @@ func TestNewRequiresParts(t *testing.T) {
 		t.Fatalf("New with the required parts only: %v", err)
 	}
 	noop := func(context.Context) error { return nil }
+	steps := func(bounds ...time.Duration) Config {
+		cfg := ok
+		for _, b := range bounds {
+			cfg.Steps = append(cfg.Steps, Step{Name: "flush", Run: noop, Bound: b})
+		}
+		return cfg
+	}
+	if _, err := New(steps(StoreBound, 0, sec-1)); err != nil {
+		t.Errorf("New with steps that leave time before the exit: %v", err)
+	}
 	for name, cfg := range map[string]Config{
 		"no readiness":          {Listeners: ok.Listeners, Retirer: ok.Retirer},
 		"no listeners":          {Readiness: ok.Readiness, Retirer: ok.Retirer},
@@ -33,6 +44,9 @@ func TestNewRequiresParts(t *testing.T) {
 		"stop without function": {Readiness: ok.Readiness, Listeners: ok.Listeners, Retirer: ok.Retirer, Stops: []Step{{Name: "admin"}}},
 		"unnamed step":          {Readiness: ok.Readiness, Listeners: ok.Listeners, Retirer: ok.Retirer, Steps: []Step{{Run: noop}}},
 		"step without function": {Readiness: ok.Readiness, Listeners: ok.Listeners, Retirer: ok.Retirer, Steps: []Step{{Name: "flush"}}},
+		"a bound too long":      steps(3 * sec),
+		"bounds too long":       steps(StoreBound, sec),
+		"a negative bound":      steps(-sec),
 	} {
 		if _, err := New(cfg); !errors.Is(err, ErrConfig) {
 			t.Errorf("%s: New = %v, want ErrConfig", name, err)

@@ -31,7 +31,7 @@ const (
 // invalidations, 16,000 and 64 MiB for stores, 9,600 and 4 MiB for Plugin
 // writes and 1,600 and 16 MiB for Semantic Cache stores, 65,600 items and
 // 101 MiB in all, eight writers besides the semantic one, 64 writes per
-// batch, 8 of the semantic class, and a 5 s flush at Drain.
+// batch, 8 of the semantic class, and a 1.9 s flush at Drain.
 func TestDefaultLimits(t *testing.T) {
 	l := DefaultLimits()
 	want := [NumClasses]ClassLimit{{32_000, 16 << 20}, {6_400, 1 << 20}, {16_000, 64 << 20}, {9_600, 4 << 20}, {1_600, 16 << 20}}
@@ -46,8 +46,8 @@ func TestDefaultLimits(t *testing.T) {
 	if items != 65_600 || bytes != 101<<20 {
 		t.Errorf("totals = %d items, %d bytes; want 65,600 and 101 MiB", items, bytes)
 	}
-	if l.Writers != 8 || l.Batch != 64 || l.SemanticBatch != 8 || l.Flush != 5*time.Second {
-		t.Errorf("writers %d, batches %d and %d, flush %v; want 8, 64 and 8, 5s", l.Writers, l.Batch, l.SemanticBatch, l.Flush)
+	if l.Writers != 8 || l.Batch != 64 || l.SemanticBatch != 8 || l.Flush != 1900*time.Millisecond {
+		t.Errorf("writers %d, batches %d and %d, flush %v; want 8, 64 and 8, 1.9s", l.Writers, l.Batch, l.SemanticBatch, l.Flush)
 	}
 	if DefaultLimits() != l {
 		t.Error("DefaultLimits is not a pure function")
@@ -632,7 +632,7 @@ func TestCloseFlushes(t *testing.T) {
 	}
 }
 
-// TestCloseFlushBound checks the Drain flush bound: Close waits 5 s for
+// TestCloseFlushBound checks the Drain flush bound: Close waits 1.9 s for
 // writes that cannot finish, then stops the writers, drops and counts
 // what is left, logs it and returns nil.
 func TestCloseFlushBound(t *testing.T) {
