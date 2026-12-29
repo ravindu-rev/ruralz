@@ -982,20 +982,20 @@ CEL is allowed only in these fields, each marked `x-ruralz-cel`; elsewhere CEL-l
 | Field | Result | Evaluated | Variables | On runtime error | Planned |
 |---|---|---|---|---|---|
 | `Route.spec.match.when` | bool | Route matching | `request` (no body), `source`, `now` | 500; no fallthrough to another Route | |
-| `Policy.spec.when` | bool | Once, before the Policy's first Phase | Base; `response` if that Phase is a response Phase; `ai` on a Route whose Upstream is an `ai` one, if that Phase is `onRequestBody` or later | `closed`: Policy runs; `open`: skipped | |
+| `Policy.spec.when` | bool | Once, before the Policy's first Phase | Base; `response` if that Phase is a response Phase, with `code` if it is `onResponse`; `ai` on a Route whose Upstream is an `ai` one, if that Phase is `onRequestBody` or later | `closed`: Policy runs; `open`: skipped | |
 | `Route.spec.composition.steps[].pathExpression` | string | Before the step | Base, `steps` | Step fails; `optional` decides | |
 | `Route.spec.composition.steps[].when` | bool | Before the step | Base, `steps` | Step fails; `optional` decides | |
 | `Route.spec.redirect.locationExpression` | string | After onRequestHeaders, on a redirect Route | Base | 500 RZ-RT-027, as for an invalid `Location` | |
 | `Route.spec.graphql.operation.variables` values | dyn | After onRequestBody, before the operation is sent | Base with `request.body` | 502 RZ-RT-015 | Planned (M3: gRPC and GraphQL) |
 | `authz.cel` `config.rule` | bool | onRequestHeaders or onRequestBody | Base | Deny | |
-| `auth.jwt-sign` `config.claims` | dyn; a map | onResponse | `response` with `body`, `consumer`, `auth` | Policy `failureMode` (closed only) | |
+| `auth.jwt-sign` `config.claims` | dyn; a map | onResponse | `response` with `body` and `code`, `consumer`, `auth` | Policy `failureMode` (closed only) | |
 | `ratelimit`, `quota` `config.key` | string | onRequestHeaders | Base | Policy `failureMode` | |
 | `ratelimit`, `quota` `config.cost` | int | onRequestHeaders | Base | Policy `failureMode` | |
 | `ratelimit` `config.limits[].when` | bool | onRequestHeaders | Base | Policy `failureMode` | |
-| `headers` `config.*.set[].valueExpression`, `config.*.add[].valueExpression` | string | The operation's Phase | Base; `response`, `upstream` on response operations | Policy `failureMode` | |
+| `headers` `config.*.set[].valueExpression`, `config.*.add[].valueExpression` | string | The operation's Phase | Base; `response` and `upstream` on response operations, `response` with `code` in `onResponse` | Policy `failureMode` | |
 | `cache` `config.key` | string | onRequestHeaders | Base | Cache bypassed | |
 | `transform.request` `config.body`, `config.set[].valueExpression` | dyn; string, or dyn with target `body` | onRequestBody; onUpstreamRequest at Upstream scope | Base with `request.body`; `upstream` at Upstream scope | Policy `failureMode` | |
-| `transform.response` `config.body`, `config.set[].valueExpression` | dyn; string, or dyn with target `body` | onResponse; onUpstreamResponseBody at Upstream scope | Base, `response` with `body`; `upstream` at Upstream scope | Policy `failureMode` | |
+| `transform.response` `config.body`, `config.set[].valueExpression` | dyn; string, or dyn with target `body` | onResponse; onUpstreamResponseBody at Upstream scope | Base, `response` with `body`, and with `code` in `onResponse`; `upstream` at Upstream scope | Policy `failureMode` | |
 | `ai.semantic-cache` `config.key` | string | onRequestBody | Base, `ai` | Cache bypassed | |
 | `ai.token-budget` `config.key` | string | onRequestBody | Base; `ai` on a Route whose Upstream is an `ai` one | Policy `failureMode` | |
 | `Upstream.spec.loadBalancing.hashKey` | string | Endpoint selection | Base | Random Endpoint | |
@@ -1015,7 +1015,7 @@ CEL is allowed only in these fields, each marked `x-ruralz-cel`; elsewhere CEL-l
 | `route` | `name`, `labels` |
 | `consumer` | `name`, `tier`, `tags`, `labels`, `quotas` (quota names); null before auth or when anonymous |
 | `auth` | `method`, `claims` (as `dyn`); null before auth |
-| `response` | `status`, `headers`, `body` in body Phases, `code` in `accessLog.when` (the `RZ` code that the request, stream or session ended with, empty without one); null when an attempt got no response |
+| `response` | `status`, `headers`, `body` in body Phases, `code` in `onResponse` and `accessLog.when` (an `RZ` code, empty without one); null when an attempt got no response |
 | `error` | `kind` (`connect`, `timeout`, `reset`, `tls`); null when a response arrived |
 | `upstream`, `attempt` | `name`, `endpoint`; attempt number from 1 |
 | `steps` | Per completed step: `status`, `headers`, `body` |
@@ -1023,7 +1023,9 @@ CEL is allowed only in these fields, each marked `x-ruralz-cel`; elsewhere CEL-l
 | `region` | The Node's Region, its `RURALZ_REGION`; empty when unset |
 | `duration`, `now`, `self` | Request duration, request start time, object under validation |
 
-Each occurrence of a field refines its place's variables by attachment. `Policy.spec.when` has `response` only when the Policy's first Phase at that attachment is a response Phase, and the transform fields have `upstream` only at Upstream scope. `request.body` is read only in the composition fields, the `graphql.operation` variables, Planned (M3: gRPC and GraphQL), the `transform.request` fields, the `authz.cel` rule and the `when` of a Policy that gates the request body at its attachment; `response.body` only in the `transform.response` fields, the `auth.jwt-sign` `config.claims` and the `when` of a `transform.response` or `auth.jwt-sign` Policy. `response.code` is read only in `accessLog.when`, the one field with a `response` that is evaluated after the end of the request. `steps` is read only in a `sequential` composition, and a constant key, as in `steps.order`, names an earlier step. Any other reference is RZ-CFG-014.
+Each occurrence of a field refines its place's variables by attachment. `Policy.spec.when` has `response` only when the Policy's first Phase at that attachment is a response Phase, and the transform fields have `upstream` only at Upstream scope. `request.body` is read only in the composition fields, the `graphql.operation` variables, Planned (M3: gRPC and GraphQL), the `transform.request` fields, the `authz.cel` rule and the `when` of a Policy that gates the request body at its attachment; `response.body` only in the `transform.response` fields, the `auth.jwt-sign` `config.claims` and the `when` of a `transform.response` or `auth.jwt-sign` Policy. `response.code` is read only in `accessLog.when` and in what a Policy evaluates in `onResponse`, which includes the `when` of a Policy whose first Phase that is. `steps` is read only in a `sequential` composition, and a constant key, as in `steps.order`, names an earlier step. Any other reference is RZ-CFG-014.
+
+In `onResponse`, `response.code` is the `RZ` code of an answer that the Node makes itself: an error of its own, the refusal of a Policy, or the error that a Policy has put in the place of the response by then. So a `headers` Policy that has response operations alone adds its fields to these answers only with `when: 'response.code != ""'`, and `valueExpression: response.code` tells the client the code. The code is empty for the response of an Upstream or of a cache, whatever its status, and for an answer of the Node without one, such as a redirect, a preflight or what a Plugin answers. A `transform.response` and an `auth.jwt-sign` Policy run on no answer that the Node makes, so they find it empty. In `accessLog.when` it is the code that the request, stream or session ended with, also where that came behind the beginning of the response.
 
 `request.method` in `retryOn` and `failureWhen` is the method that the leg sends, which a composition step or, Planned (M3: gRPC and GraphQL), a `graphql.operation` or a [request to a subgraph](07-multi-protocol.md#subgraph-requests) may have of its own. The rest of `request` in these fields, and all of it in `hashKey`, is the client's. A Policy on the leg reads the request of the attempt, as [Transform Policies](03-data-plane.md#transform-policies) states.
 

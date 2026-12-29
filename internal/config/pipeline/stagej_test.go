@@ -342,6 +342,35 @@ func TestStageJResponseByFirstPhase(t *testing.T) {
 	}
 }
 
+// TestStageJResponseCode covers response.code in Policy fields: what the Gateway's and
+// the Route's Policies evaluate in onResponse may read it, and neither a response
+// operation nor a when that an Upstream's Policy evaluates on the response of an
+// attempt, although it is the same Policy, nor a when before a Phase of the request.
+func TestStageJResponseCode(t *testing.T) {
+	const notHere = "response.code is not available here (the code is read only in onResponse and in Gateway.spec.telemetry.accessLog.when)"
+	p := newPipeline(t, Options{})
+	res := run(t, p, bundle(map[string]string{
+		"ruralz.yaml": gatewayDoc + "  policies:\n    - name: name-it\n",
+		"u.yaml":      docs(upstreamDoc("orders"), upstreamDoc("inv")+"  policies:\n    - name: name-it\n"),
+		"p.yaml": docs(
+			policyDoc("name-it", "headers", "  when: response.code != ''\n  config:\n    response:\n      set: [{name: x-code, valueExpression: response.code}]\n"),
+			policyDoc("shape", "transform.response", "  when: response.code == ''\n  config:\n    set:\n"+
+				"      - {target: header, name: x-code, valueExpression: response.code}\n"+
+				"      - {target: body, name: code, valueExpression: response.code}\n"),
+			policyDoc("sign", "auth.jwt-sign", "  when: response.code == ''\n  config:\n    algorithm: RS256\n    target: token\n"+
+				"    claims: '{\"code\": response.code}'\n    signingKey: {secretRef: {provider: env, name: RURALZ_SECRET_JWT}}\n"),
+		),
+		"r.yaml": docs(
+			routeDoc("a", "orders", "  policies:\n    - name: shape\n"),
+			routeDoc("b", "inv", "  policies:\n    - name: sign\n"),
+		),
+	}), Request{})
+	wantTexts(t, "run", res.Diagnostics,
+		"p.yaml:7:17 error RZ-CFG-014 Policy/name-it spec.when: CEL Policy.spec.when: "+notHere+" (attached at u.yaml:19:7)",
+		"p.yaml:10:53 error RZ-CFG-014 Policy/name-it spec.config.response.set[name=x-code].valueExpression: CEL headers config.response.set[].valueExpression: "+notHere+" (attached at u.yaml:19:7)",
+	)
+}
+
 // compositionRoute returns a Route of mode with three steps, step one
 // to three, whose when expressions are whens.
 func compositionRoute(mode string, whens ...string) string {

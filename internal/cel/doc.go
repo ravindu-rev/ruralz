@@ -39,7 +39,8 @@
 //     the transform.request places, the authz.cel rule, and the when of a
 //     Policy that gates the request body at its attachment), or
 //     response.body outside the transform.response places and the when of a
-//     transform.response Policy, or response.code outside accessLog.when;
+//     transform.response Policy, or response.code outside accessLog.when and
+//     what a Policy evaluates in onResponse;
 //   - constructs a Ruralz object type, such as ruralz.Request{};
 //   - passes a time zone that is not the literal "UTC" or a literal UTC
 //     offset such as "+02:00" to a timestamp accessor, because a named zone

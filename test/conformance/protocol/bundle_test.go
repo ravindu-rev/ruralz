@@ -188,6 +188,8 @@ func http3Lines() string {
 //   - /hosted/ for routedHost only, /web-only/ on the listener web only;
 //   - /policy/ with a Route headers Policy and /rewrite/ with a
 //     transform.request path rewrite;
+//   - /coded/ behind auth.api-key and a headers Policy that names the code of
+//     an error in the field x-error-code;
 //   - /gated/ with a body gate, and /deadline/ with the routeTimeout;
 //   - /moved/ redirecting by prefix to /up/h1/ with 308 behind
 //     auth.api-key, and /redirect/host redirecting to
@@ -366,6 +368,16 @@ spec:
 ---
 apiVersion: ruralz/v1alpha1
 kind: Policy
+metadata: {name: name-code}
+spec:
+  type: headers
+  when: 'response.code != ""'
+  config:
+    response:
+      set: [{name: x-error-code, valueExpression: response.code}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
 metadata: {name: rewrite-path}
 spec:
   type: transform.request
@@ -411,6 +423,7 @@ spec:
 	route("hosted", "    path: {prefix: /hosted/}\n    hosts: [\""+routedHost+"\"]\n", "", "")
 	route("web-only", "    path: {prefix: /web-only/}\n", "", "  listeners: [web]\n")
 	route("policy", "    path: {prefix: /policy/}\n", "route-response", "")
+	route("coded", "    path: {prefix: /coded/}\n", "name-code,api-key", "")
 	route("rewrite", "    path: {prefix: /rewrite/}\n", "rewrite-path", "")
 	route("gated", "    path: {prefix: /gated/}\n", "body-gate", "")
 	route("decoded", "    path: {prefix: /decoded/}\n", "body-rule", "")

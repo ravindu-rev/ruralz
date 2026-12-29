@@ -119,7 +119,8 @@ func (x *Request) SetEnded(r *filter.Response) { x.setGenerated(r) }
 func (x *Request) SetSent(status int) { x.respV.Status = status }
 
 // setGenerated replaces the client response with r, keeping the Upstream
-// stream for the handler to close; any gate or Filter body is dropped.
+// stream for the handler to close; any gate or Filter body is dropped. The code
+// of r is CEL response.code from there on, for the Policies that still run.
 func (x *Request) setGenerated(r *filter.Response) {
 	h := x.nextHeader()
 	for k, vs := range r.Header {
@@ -136,7 +137,7 @@ func (x *Request) setGenerated(r *filter.Response) {
 		x.resp.code, x.resp.detail = "", ""
 		x.presentReply()
 	}
-	x.respV = expr.Response{Status: r.Status, Header: h}
+	x.respV = expr.Response{Status: r.Status, Header: h, Code: x.resp.code}
 	x.vars.Response = &x.respV
 }
 

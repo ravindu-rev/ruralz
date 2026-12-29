@@ -127,25 +127,30 @@ func TestCheckRejects(t *testing.T) {
 			Message: "CEL headers config.response.set[].valueExpression: response.body is not available here",
 			Hint:    "the response body is read only by transform.response",
 		}},
-		{"response code in headers", at(expr.PlaceHeadersResponseValue), `response.code`, expr.Issue{
+		{"response code in headers of an attempt", expr.Site{Place: expr.PlaceHeadersResponseValue, Scope: phase.ScopeUpstream}, `response.code`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 8, Line: 1, Column: 9,
 			Message: "CEL headers config.response.set[].valueExpression: response.code is not available here",
-			Hint:    "the code is known once the request has ended, so only Gateway.spec.telemetry.accessLog.when reads it",
+			Hint:    "the code is read only in onResponse and in Gateway.spec.telemetry.accessLog.when",
 		}},
-		{"response code presence test in when", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnResponse}, `has(response.code)`, expr.Issue{
+		{"response code presence test in the when of an attempt", expr.Site{Place: expr.PlacePolicyWhen, Scope: phase.ScopeUpstream, FirstPhase: phase.OnUpstreamResponseHeaders}, `has(response.code)`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 3, Line: 1, Column: 4,
 			Message: "CEL Policy.spec.when: response.code is not available here",
-			Hint:    "the code is known once the request has ended, so only Gateway.spec.telemetry.accessLog.when reads it",
+			Hint:    "the code is read only in onResponse and in Gateway.spec.telemetry.accessLog.when",
+		}},
+		{"response code in the when of a chunk", expr.Site{Place: expr.PlacePolicyWhen, Scope: phase.ScopeRoute, FirstPhase: phase.OnChunk}, `response.code == ""`, expr.Issue{
+			Code: "RZ-CFG-014", Offset: 8, Line: 1, Column: 9,
+			Message: "CEL Policy.spec.when: response.code is not available here",
+			Hint:    "the code is read only in onResponse and in Gateway.spec.telemetry.accessLog.when",
 		}},
 		{"response code of an attempt", at(expr.PlaceRetryOn), `response.status == 503 && response.code != ""`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 34, Line: 1, Column: 35,
 			Message: "CEL Upstream.spec.retries.retryOn: response.code is not available here",
-			Hint:    "the code is known once the request has ended, so only Gateway.spec.telemetry.accessLog.when reads it",
+			Hint:    "the code is read only in onResponse and in Gateway.spec.telemetry.accessLog.when",
 		}},
-		{"response code of a local", at(expr.PlaceTransformResponseValue), `[response].exists(r, r.code == "") ? "a" : "b"`, expr.Issue{
+		{"response code of a local", expr.Site{Place: expr.PlaceTransformResponseValue, Scope: phase.ScopeUpstream}, `[response].exists(r, r.code == "") ? "a" : "b"`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 22, Line: 1, Column: 23,
 			Message: "CEL transform.response config.set[].valueExpression: response.code is not available here",
-			Hint:    "the code is known once the request has ended, so only Gateway.spec.telemetry.accessLog.when reads it",
+			Hint:    "the code is read only in onResponse and in Gateway.spec.telemetry.accessLog.when",
 		}},
 		{"request body in when without a gate", expr.Site{Place: expr.PlacePolicyWhen}, `request.body.x == 1`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 7, Line: 1, Column: 8,
@@ -283,6 +288,7 @@ func TestCheckAccepts(t *testing.T) {
 		{expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnRequestBody, GatesBody: true}, `request.body.kind == "order"`},
 		{expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnResponse, PolicyType: v1alpha1.PolicyTypeTransformResponse}, `response.body.total > 10`},
 		{expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnResponse}, `response.status >= 400`},
+		{expr.Site{Place: expr.PlacePolicyWhen, Scope: phase.ScopeGateway, FirstPhase: phase.OnResponse}, `has(response.code) && response.code.startsWith("RZ-AUTH-")`},
 		{at(expr.PlaceAuthzCELRule), `auth.claims.scope.split(" ").exists(s, s == "orders:read")`},
 		{at(expr.PlaceAuthzCELRule), `consumer != null && consumer.tier == "gold"`},
 		{at(expr.PlaceAuthzCELRule), `consumer != null && "daily-tokens" in consumer.quotas`},
@@ -294,6 +300,7 @@ func TestCheckAccepts(t *testing.T) {
 		{at(expr.PlaceHeadersRequestValue), `consumer == null ? "anonymous" : consumer.name`},
 		{at(expr.PlaceHeadersRequestValue), `"x-api-key" in request.headers ? "keyed" : "open"`},
 		{at(expr.PlaceHeadersResponseValue), `upstream == null ? "" : upstream.name`},
+		{expr.Site{Place: expr.PlaceHeadersResponseValue, Scope: phase.ScopeGateway}, `response.code`},
 		{at(expr.PlaceHashKey), `request.headers["x-user"]`},
 		{at(expr.PlaceRetryOn), `error != null ? error.kind in ["connect", "reset"] : response.status in [502, 503]`},
 		{at(expr.PlaceRetryOn), `error != null ? error.kind in ["connect", "reset"] : response.status == 503`},
@@ -312,6 +319,9 @@ func TestCheckAccepts(t *testing.T) {
 		{at(expr.PlaceTransformRequestValue), `string(request.body.id)`},
 		{at(expr.PlaceTransformResponseBody), `response.body.items.map(i, i.sku)`},
 		{at(expr.PlaceTransformResponseValue), `string(response.body.total)`},
+		{expr.Site{Place: expr.PlaceTransformResponseBody, Scope: phase.ScopeRoute}, `{"data": response.body, "code": response.code}`},
+		{expr.Site{Place: expr.PlaceTransformResponseValue, Scope: phase.ScopeRoute, Result: expr.ResultString}, `response.code == "" ? "none" : response.code`},
+		{expr.Site{Place: expr.PlaceJWTSignClaims, Scope: phase.ScopeRoute}, `{"sub": response.body.id, "code": response.code}`},
 		{at(expr.PlaceSemanticCacheKey), `consumer.name`},
 		{expr.Site{Place: expr.PlaceSemanticCacheKey, AI: true}, `consumer.name + "/" + ai.model`},
 		{expr.Site{Place: expr.PlaceTokenBudgetKey, AI: true}, `consumer.name + "/" + ai.model`},

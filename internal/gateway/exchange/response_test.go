@@ -296,6 +296,40 @@ func TestReplaceResponse(t *testing.T) {
 	}
 }
 
+// TestResponseCode checks CEL response.code in onResponse: the code of a generated
+// response, one of a leg's Filter included, and none for a response of an Upstream or of
+// the Response Cache, whatever the response before it had.
+func TestResponseCode(t *testing.T) {
+	f := newFixture(t)
+	x := f.routed(serverRequest(http.MethodGet, "/", "", nil), testRoute("r", snapshot.BodyNeeds{}))
+	defer f.pool.Put(x)
+	u, _ := upstreamReply(http.StatusBadGateway, `{}`)
+	for _, tt := range []struct {
+		name string
+		set  func()
+		want string
+	}{
+		{"a refusal", func() { x.SetGenerated(&filter.Response{Status: http.StatusUnauthorized, Code: "RZ-AUTH-001"}) }, "RZ-AUTH-001"},
+		{"an answer of the Upstream", func() { x.SetResponse(u) }, ""},
+		{"a refusal of a leg", func() {
+			x.SetResponse(&snapshot.UpstreamResponse{Upstream: "orders", Generated: &filter.Response{Status: http.StatusServiceUnavailable, Code: "RZ-RT-011"}})
+		}, "RZ-RT-011"},
+		{"a redirect", func() { x.SetGenerated(&filter.Response{Status: http.StatusFound, Body: []byte{}}) }, ""},
+		{"an error in the place of the response", func() {
+			x.Exchange().ReplaceResponse(&filter.Response{Status: http.StatusBadGateway, Code: "RZ-RT-012"})
+		}, "RZ-RT-012"},
+		{"an answer of the Response Cache", func() {
+			x.Exchange().ReplaceResponse(&filter.Response{Status: http.StatusOK, Code: "RZ-RT-012", Body: []byte("ok"), Cached: true})
+		}, ""},
+	} {
+		responder(x)
+		tt.set()
+		if got := x.Exchange().Vars().Response.Code; got != tt.want {
+			t.Errorf("%s: response.code = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
 // TestSetGeneratedResponse checks that a generated response is the client
 // response with its literal body buffered, and that onResponse edits never
 // reach the Filter's header map or its value arrays; a response a leg

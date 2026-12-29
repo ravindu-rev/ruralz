@@ -27,7 +27,9 @@ type example struct {
 // Bundle of docs/architecture/02-configuration-model.md, in document order,
 // with the site its field and attachment give it, and behind them the
 // accessLog.when of docs/architecture/10-observability.md, which selects
-// failures and slow requests.
+// failures and slow requests, and what "Variables" of the former document says
+// of response.code: the when that selects the answers of the Node with a code,
+// and the value of a header field that names it.
 func examples() []example {
 	return []example{
 		{at(expr.PlaceAccessLogWhen), `response.status >= 400 || duration > duration("1s")`},
@@ -43,6 +45,8 @@ func examples() []example {
 		{at(expr.PlaceCandidateWhen), `ai.estimatedInputTokens < 50000`},
 		{expr.Site{Place: expr.PlaceQuotaKey, Scope: phase.ScopeRoute}, `consumer.name`},
 		{at(expr.PlaceAccessLogWhen), `response.status >= 400 || response.code != "" || duration > duration("1s")`},
+		{expr.Site{Place: expr.PlacePolicyWhen, Scope: phase.ScopeGateway, FirstPhase: phase.OnResponse}, `response.code != ""`},
+		{expr.Site{Place: expr.PlaceHeadersResponseValue, Scope: phase.ScopeGateway}, `response.code`},
 	}
 }
 

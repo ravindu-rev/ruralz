@@ -839,8 +839,9 @@ type Response struct {
 	Header http.Header
 	// Body is the decoded JSON body; nil when not available.
 	Body Value
-	// Code is the RZ code that the exchange ended with, "" without one. Only
-	// accessLog.when reads it, which is evaluated once the exchange has ended.
+	// Code is the RZ code of an answer that the Node has made, for what a Policy
+	// evaluates in onResponse, and the one that the exchange ended with, for
+	// accessLog.when. It is "" without one, and nothing else reads it.
 	Code string
 }
 

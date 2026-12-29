@@ -76,6 +76,10 @@ func TestRefs(t *testing.T) {
 			expr.Refs{Vars: expr.VarResponse},
 		},
 		{
+			"response code in onResponse", at(expr.PlaceHeadersResponseValue), `response.code`,
+			expr.Refs{Vars: expr.VarResponse},
+		},
+		{
 			"a shadowing local is not the variable", at(expr.PlaceAccessLogWhen), `[1, 2].exists(response, response == 1)`,
 			expr.Refs{},
 		},

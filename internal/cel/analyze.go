@@ -179,7 +179,7 @@ func (w *walker) selection(e ast.Expr) {
 		}
 	case field == "code" && isObject(opType, celtypes.TypeResponse):
 		if !w.se.respCode {
-			w.add(e.ID(), "response.code is not available here", "the code is known once the request has ended, so only "+string(expr.PlaceAccessLogWhen)+" reads it")
+			w.add(e.ID(), "response.code is not available here", "the code is read only in onResponse and in "+string(expr.PlaceAccessLogWhen))
 		}
 	case field == "body" && isObject(opType, celtypes.TypeStep):
 		if key, ok := w.constStepKey(op); ok {

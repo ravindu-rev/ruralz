@@ -84,6 +84,7 @@ func TestEvalBoolAndString(t *testing.T) {
 		{at(expr.PlaceAccessLogWhen), `response.code == "RZ-UP-003" && !response.code.startsWith("RZ-RT-")`, true},
 		{at(expr.PlaceRetryOn), `error != null ? error.kind in ["connect", "reset"] : response.status == 503`, true},
 		{expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnResponse}, `response.status == 200`, false},
+		{expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnResponse}, `response.code in ["RZ-UP-003", "RZ-UP-004"]`, true},
 	}
 	for _, tc := range bools {
 		got, err := mustProgram(t, c, tc.site, tc.src).EvalBool(testVars())
@@ -99,6 +100,7 @@ func TestEvalBoolAndString(t *testing.T) {
 		{at(expr.PlaceRateLimitKey), `consumer == null ? source.ip : consumer.name`, "acme"},
 		{at(expr.PlaceHashKey), `request.headers["x-user"]`, "u1"},
 		{at(expr.PlaceHeadersRequestValue), `request.headers["accept"]`, "application/json, text/plain"},
+		{at(expr.PlaceHeadersResponseValue), `response.code`, "RZ-UP-003"},
 		{at(expr.PlaceTransformResponseValue), `string(response.body.total)`, "12.5"},
 		{sequential(expr.PlaceStepPathExpression), `"/orders/" + request.pathParams.orderId`, "/orders/42"},
 	}

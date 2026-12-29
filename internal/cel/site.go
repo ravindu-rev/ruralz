@@ -15,7 +15,7 @@ import (
 // fields it may select that not every site has
 // (docs/architecture/02-configuration-model.md "Allowed places" and
 // "Variables": a body is read in body Phases and composition only, and the
-// code of the response once the exchange has ended).
+// code of the response in onResponse and once the exchange has ended).
 type siteEnv struct {
 	// place is the site's place.
 	place expr.Place
@@ -31,8 +31,7 @@ type siteEnv struct {
 	// reqBody and respBody report whether request.body and response.body
 	// may be selected.
 	reqBody, respBody bool
-	// respCode reports whether response.code may be selected. The place alone
-	// decides it, so it is no part of key.
+	// respCode reports whether response.code may be selected.
 	respCode bool
 	// composition is set for the composition places, with the mode and the
 	// earlier steps in list order.
@@ -53,7 +52,7 @@ func resolve(site expr.Site) (siteEnv, bool) {
 	if !ok {
 		return siteEnv{}, false
 	}
-	se := siteEnv{place: p, result: p.Result, vars: p.Vars, clientRequest: clientRequest(site)}
+	se := siteEnv{place: p, result: p.Result, vars: p.Vars, respCode: readsCode(site), clientRequest: clientRequest(site)}
 	switch r := site.Result; {
 	case r == 0, r == p.Result:
 	case p.Result == expr.ResultDyn && (r == expr.ResultBool || r == expr.ResultString):
@@ -115,13 +114,27 @@ func resolve(site expr.Site) (siteEnv, bool) {
 		// auth.jwt-sign gates the response body it writes the token into,
 		// so its claims may read it.
 		se.respBody = true
-	case expr.PlaceAccessLogWhen:
-		// It alone is evaluated once the exchange has ended.
-		se.respCode = true
 	default:
 		// Every other place declares its whole union and reads no body.
 	}
 	return se, true
+}
+
+// readsCode reports whether response.code may be selected at site: where a
+// Policy is evaluated in onResponse, whose response may be an answer that the
+// Node has made, and in accessLog.when. The response in an upstream leg and
+// that of a chunk come from an Upstream, so they have no code.
+func readsCode(site expr.Site) bool {
+	switch site.Place {
+	case expr.PlacePolicyWhen:
+		return site.FirstPhase == phase.OnResponse
+	case expr.PlaceHeadersResponseValue, expr.PlaceTransformResponseBody, expr.PlaceTransformResponseValue:
+		return site.Scope != phase.ScopeUpstream
+	case expr.PlaceJWTSignClaims, expr.PlaceAccessLogWhen:
+		return true
+	default:
+		return false
+	}
 }
 
 // clientRequest reports whether request at site is the client request:
@@ -148,7 +161,7 @@ func clientRequest(site expr.Site) bool {
 func (se siteEnv) key() siteKey {
 	k := siteKey{
 		place: se.place.ID, result: se.result, vars: se.vars, reqBody: se.reqBody, respBody: se.respBody,
-		clientRequest: se.clientRequest,
+		respCode: se.respCode, clientRequest: se.clientRequest,
 	}
 	if se.composition {
 		k.steps = string(se.mode) + "\x00" + strings.Join(se.earlier, "\x00")
@@ -166,6 +179,7 @@ type siteKey struct {
 	result            expr.Result
 	vars              expr.Var
 	reqBody, respBody bool
+	respCode          bool
 	clientRequest     bool
 	// steps holds the composition mode and the earlier step names.
 	steps string
