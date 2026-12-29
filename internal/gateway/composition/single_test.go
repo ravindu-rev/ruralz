@@ -65,6 +65,8 @@ func TestSingle(t *testing.T) {
 			f.leg("a").fn = answer(func() *snapshot.UpstreamResponse {
 				r := jsonResp(http.StatusOK, tt.body)
 				r.Header["Cache-Control"] = []string{"public, max-age=60"}
+				r.Header["Cdn-Cache-Control"] = []string{"no-store"}
+				r.Header["X-Accel-Expires"] = []string{"20"}
 				r.Header["Vary"] = []string{"Accept"}
 				r.Header["Etag"] = []string{`"v1"`}
 				return r
@@ -75,7 +77,7 @@ func TestSingle(t *testing.T) {
 			}
 			want := http.Header{
 				"Content-Type": {"application/json"}, "Content-Length": {strconv.Itoa(len(tt.want))},
-				"Cache-Control": {"public, max-age=60"}, "Vary": {"Accept"},
+				"Cache-Control": {"public, max-age=60"}, "Cdn-Cache-Control": {"no-store"}, "X-Accel-Expires": {"20"}, "Vary": {"Accept"},
 			}
 			if tt.partial {
 				want["Ruralz-Partial"] = []string{"true"}

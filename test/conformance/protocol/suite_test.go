@@ -35,6 +35,11 @@
 // http Upstream over HTTP/1.1, HTTP/1.1 over TLS, h2c, HTTP/2 over TLS and
 // HTTP/3.
 //
+// Compositions: docs/architecture/03-data-plane.md "Merge rules", what the
+// answer of a sequential composition says of its caching, in its header and
+// trailer sections, on every client protocol, and what the Response Cache
+// keeps of such answers.
+//
 // Event streams: docs/architecture/07-multi-protocol.md "Server-Sent Events"
 // and the HTTP and SSE column of "Termination per protocol", one step at a
 // time: the origin sends a piece only once the client got what came of the

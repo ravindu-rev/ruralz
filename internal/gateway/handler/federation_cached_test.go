@@ -4,8 +4,10 @@
 package handler
 
 import (
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -171,6 +173,97 @@ func TestCachedFederationOfAClient(t *testing.T) {
 			}
 			if asked := l.asked(); (asked == "") != tt.shared {
 				t.Errorf("the second client had %q asked", asked)
+			}
+			l.wantIdle()
+		})
+	}
+}
+
+// TestFederatedCachingFields covers what a result says to the caches that do not go by
+// Cache-Control. A field for these that one subgraph has is in the result, with the strictest
+// of what every subgraph says that the result is made of
+// (docs/architecture/03-data-plane.md "Merge rules"): in that of a client's operation, and
+// in that of a fixed one.
+func TestFederatedCachingFields(t *testing.T) {
+	const public = "public, max-age=600"
+	many := func(first, end int) http.Header {
+		h := http.Header{"Cache-Control": {public}}
+		for i := first; i < end; i++ {
+			h["X"+strconv.Itoa(i)+"-Cache-Control"] = []string{public}
+		}
+		return h
+	}
+	for _, tt := range []struct {
+		name string
+		// books and loans are the fields of the subgraphs, and want those of the result.
+		books, loans, want http.Header
+		// alone has the operation ask books and nobody else, and down has loans fail.
+		alone, down bool
+	}{
+		{
+			name:  "no-store of one subgraph",
+			books: http.Header{"Cache-Control": {public}, "Cdn-Cache-Control": {"no-store"}}, loans: http.Header{"Cache-Control": {public}},
+			want: http.Header{"Cache-Control": {public}, "Cdn-Cache-Control": {"no-store"}},
+		},
+		{
+			name:  "private of one subgraph",
+			books: http.Header{"Cache-Control": {public}}, loans: http.Header{"Cache-Control": {public}, "Cdn-Cache-Control": {"private, max-age=60"}},
+			want: http.Header{"Cache-Control": {public}, "Cdn-Cache-Control": {"private, max-age=60"}},
+		},
+		{
+			name:  "the older fields beside a private subgraph",
+			books: http.Header{"Cache-Control": {public}, "Edge-Control": {"max-age=1d"}, "Surrogate-Control": {"max-age=3600"}, "X-Accel-Expires": {"3600"}},
+			loans: http.Header{"Cache-Control": {"private, max-age=60"}},
+			want:  http.Header{"Cache-Control": {"private, max-age=60"}, "Edge-Control": {"no-store"}, "Surrogate-Control": {"no-store"}, "X-Accel-Expires": {"0"}},
+		},
+		{
+			name:  "the older fields beside a shorter lifetime",
+			books: http.Header{"Cache-Control": {public}, "Surrogate-Control": {"max-age=30"}, "X-Accel-Expires": {"3600"}}, loans: http.Header{"Cache-Control": {"max-age=600, s-maxage=50"}},
+			want: http.Header{"Cache-Control": {"max-age=600, s-maxage=50"}, "Surrogate-Control": {"max-age=30"}, "X-Accel-Expires": {"50"}},
+		},
+		{
+			name:  "one subgraph alone",
+			books: http.Header{"Cache-Control": {"no-store"}, "Cdn-Cache-Control": {"max-age=30"}, "Expires": {"Fri, 31 Dec 9999 23:59:59 GMT"}},
+			want:  http.Header{"Cache-Control": {"no-store"}, "Cdn-Cache-Control": {"max-age=30"}}, alone: true,
+		},
+		{
+			name:  "a result with errors",
+			books: http.Header{"Cache-Control": {public}, "Cdn-Cache-Control": {"max-age=30"}, "X-Accel-Expires": {"30"}},
+			want:  http.Header{"Cache-Control": {"no-store"}, "Cdn-Cache-Control": {"no-store"}, "X-Accel-Expires": {"0"}}, down: true,
+		},
+		{name: "more than there may be", books: many(0, 9), loans: many(9, 17), want: http.Header{"Cache-Control": {"no-store"}}},
+		{name: "none", books: http.Header{"Cache-Control": {public}}, loans: http.Header{"Cache-Control": {public}}, want: http.Header{"Cache-Control": {public}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := newLibrary(t, nil)
+			for name, h := range map[string]http.Header{mockgraph.Books: tt.books, mockgraph.Loans: tt.loans} {
+				l.instead[name] = func(s sent) reply {
+					r := l.answer(s)
+					maps.Copy(r.header, h)
+					return r
+				}
+			}
+			if tt.down {
+				l.instead[mockgraph.Loans] = func(sent) reply { return reply{status: http.StatusServiceUnavailable} }
+			}
+			document, asks := `{ book(isbn: "1") { title rating } }`, "books loans"
+			if tt.alone {
+				document, asks = `{ book(isbn: "1") { title } }`, "books"
+			}
+			l.serveFixed(fixedLibrary(t, document, nil, "book", ""), "")
+			for of, res := range map[string]result{"a client": l.ask("/library", operation(document, "")), "the Route": l.get("/rest")} {
+				got := http.Header{}
+				for name, lines := range res.Header() {
+					if strings.HasSuffix(name, "-Control") || strings.HasSuffix(name, "Expires") {
+						got[name] = lines
+					}
+				}
+				if res.Code != http.StatusOK || !maps.EqualFunc(got, tt.want, slices.Equal) {
+					t.Errorf("the operation of %s: answered %d %s with %v, want 200 with %v", of, res.Code, res.Body, got, tt.want)
+				}
+			}
+			if got, want := alphabetic(l.asked()), alphabetic(asks+" "+asks); got != want {
+				t.Errorf("asked %q, want %q", got, want)
 			}
 			l.wantIdle()
 		})

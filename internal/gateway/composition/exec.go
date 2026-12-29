@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -76,6 +77,7 @@ func (r *run) exec(ctx context.Context, i int) {
 // take keeps the response resp: the leg Filter's, whose body, when it has
 // one, nobody reads, or the Upstream's with its unread body.
 func (res *result) take(resp *snapshot.UpstreamResponse) {
+	res.answered = true
 	if g := resp.Generated; g != nil {
 		closeBody(resp.Body)
 		res.gen, res.status, res.header, res.trailer = g, g.Status, g.Header, nil
@@ -249,6 +251,7 @@ func (r *run) gateBody(ctx context.Context, i int, declared int64) error {
 	}
 	whole := stream.Gated{R: rc}
 	buf, err := body.ReadGate(ctx, &whole, declared, r.c.steps[i].maxBody, r.c.e.budget, r.o.Stripe)
+	res.trailer = trailerOf(rc, res.trailer)
 	closeBody(rc)
 	if err != nil {
 		return err
@@ -393,27 +396,29 @@ func (r *run) drop(res *result) {
 // passthrough returns final step i's own response: a leg Filter's, the
 // gated bytes, or the leg's body streamed and cut past maxBodyBytes with
 // RZ-UP-009, with the leg and the Source that go on with a stream of
-// messages. It carries ruralz-partial: true when an optional step was left
-// out.
+// messages. Its caching is that of restrict, which nothing in its trailer
+// section changes, and it carries ruralz-partial: true when an optional step
+// was left out.
 func (r *run) passthrough(i int) *snapshot.UpstreamResponse {
 	st, res := &r.c.steps[i], &r.res[i]
 	upstreamName, endpoint, attempts := r.last()
 	if g := res.gen; g != nil {
-		if r.partial {
-			g = withPartial(g)
-		}
-		return &snapshot.UpstreamResponse{Status: g.Status, Generated: g, Partial: r.partial, Upstream: upstreamName, Endpoint: endpoint, Attempts: attempts}
+		return &snapshot.UpstreamResponse{Status: g.Status, Generated: r.generated(g, r.partial), Partial: r.partial, Upstream: upstreamName, Endpoint: endpoint, Attempts: attempts}
 	}
 	h := res.header
 	if h == nil {
 		h = make(http.Header, 1)
 	}
+	restricted := r.restrict(h)
 	if r.partial {
 		h[headerPartial] = []string{"true"}
 	}
 	out := &snapshot.UpstreamResponse{
 		Status: res.status, Header: h, Trailer: res.trailer, Partial: r.partial,
 		Upstream: upstreamName, Endpoint: endpoint, Attempts: attempts,
+	}
+	if restricted {
+		out.Trailer = withoutCaching(res.trailer)
 	}
 	switch {
 	case res.buf != nil:
@@ -424,7 +429,9 @@ func (r *run) passthrough(i int) *snapshot.UpstreamResponse {
 		out.Body = held
 		res.buf, res.data = nil, nil
 	case res.stream != nil:
-		out.Body, out.Leg = newLimitedBody(res.stream, st.maxBody), res.leg
+		b := newLimitedBody(res.stream, st.maxBody)
+		b.trailer, b.restricted = res.trailer, restricted
+		out.Body, out.Leg = b, res.leg
 		if res.source != nil {
 			out.Source = &limitedSource{Source: res.source, left: st.maxBody}
 		}
@@ -435,14 +442,21 @@ func (r *run) passthrough(i int) *snapshot.UpstreamResponse {
 	return out
 }
 
-// withPartial returns a copy of g that carries ruralz-partial: true.
-func withPartial(g *filter.Response) *filter.Response {
+// generated returns the response g of the last step's leg Filter as the client gets it:
+// with the caching of restrict and, when partial is set, ruralz-partial: true. These go on
+// a copy, since g belongs to its Filter.
+func (r *run) generated(g *filter.Response, partial bool) *filter.Response {
 	c := *g
-	c.Header = make(http.Header, len(g.Header)+1)
-	for k, vs := range g.Header {
-		c.Header[k] = vs
+	c.Header = make(http.Header, len(g.Header)+3)
+	maps.Copy(c.Header, g.Header)
+	// The Node dates the response when it goes out.
+	delete(c.Header, "Date")
+	if !r.restrict(c.Header) && !partial {
+		return g
 	}
-	c.Header[headerPartial] = []string{"true"}
+	if partial {
+		c.Header[headerPartial] = []string{"true"}
+	}
 	return &c
 }
 

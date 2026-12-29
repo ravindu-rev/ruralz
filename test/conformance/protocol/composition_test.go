@@ -1,0 +1,286 @@
+// Copyright 2026 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build integration
+
+package protocol
+
+import (
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
+)
+
+// mergeRulesDoc is the document of the rules by which the answer of a composition says for
+// how long somebody may keep it.
+const mergeRulesDoc = "docs/architecture/03-data-plane.md#merge-rules"
+
+// cachingBundle renders a Bundle with sequential compositions of two steps, each behind the
+// path of its name:
+//
+//   - alone, whose last step answers by itself, and merged, whose last step merges;
+//   - named, as alone, with a headers Policy on the Upstream of the first step that says for
+//     how long to keep what that one answers, and single, whose first step never runs;
+//   - quick, as alone, whose last step goes to an Upstream over HTTP/3, on a Node that has it;
+//   - page and merged-page, with a cache Policy, whose first step says who the user is and
+//     whose last one answers with the page of that user.
+func cachingBundle(o *origin) []byte {
+	type composition struct{ name, policies, first, last string }
+	const (
+		first  = "{name: first, upstream: plain, path: /first}"
+		last   = "{name: last, upstream: plain, path: /last}"
+		user   = "{name: user, upstream: plain, path: /user}"
+		pageOf = `{name: page, upstream: plain, pathExpression: '"/pages/" + url.pathEscape(steps.user.body.name)'`
+	)
+	var (
+		b         strings.Builder
+		upstreams = []smallUpstream{{name: "plain", address: o.addr(upH1)}}
+		routes    = []composition{
+			{"alone", "", first, last},
+			{"merged", "", first, "{name: last, upstream: plain, path: /last, group: last}"},
+			{"named", "", "{name: first, upstream: fresh, path: /first}", last},
+			{"single", "", "{name: first, upstream: plain, path: /first, when: 'false'}", last},
+			{"page", "{name: cache}", user, pageOf + "}"},
+			{"merged-page", "{name: cache}", user, pageOf + ", group: page}"},
+		}
+	)
+	if servesHTTP3() {
+		upstreams = append(upstreams, smallUpstream{name: "quick", address: o.addr(upH3), httpVersion: "http3", tls: true})
+		routes = append(routes, composition{"quick", "", first, "{name: last, upstream: quick, path: /last}"})
+	}
+	b.Write(smallBundle(&smallListener{http3: servesHTTP3()}, upstreams...))
+	b.WriteString(document("Policy", "freshness", `
+  type: headers
+  config:
+    response:
+      set: [{name: cache-control, value: "public, max-age=90"}]`))
+	b.WriteString(document("Policy", "cache", `
+  type: cache
+  config: {}`))
+	b.WriteString(document("Upstream", "fresh", `
+  protocol: http
+  endpoints:
+    - address: "`+o.addr(upH1)+`"
+  policies: [{name: freshness}]`))
+	for _, r := range routes {
+		b.WriteString(document("Route", r.name, `
+  match:
+    path: {exact: /`+r.name+`}
+  policies: [`+r.policies+`]
+  composition:
+    mode: sequential
+    steps:
+      - `+r.first+`
+      - `+r.last))
+	}
+	return []byte(b.String())
+}
+
+// TestCompositionCaching checks what the answer of a sequential composition says of its
+// caching: nobody may keep it longer, or give it to more clients, than each of the steps
+// that answered allows. The Response Cache goes by it as every other cache does.
+func TestCompositionCaching(t *testing.T) {
+	t.Parallel()
+	// A lifetime is that of an answer which no time has passed over.
+	needsTestClock(t)
+	top := newTopology(t)
+	o := startOrigin(t, top)
+	g := startNode(t, top, o, cachingBundle(o))
+	t.Logf("rule: %s", mergeRulesDoc)
+	t.Run("header fields", func(t *testing.T) { caseCachingFields(t, g) })
+	t.Run("trailers", func(t *testing.T) { caseCachingTrailers(t, g) })
+	for _, route := range []string{"page", "merged-page"} {
+		t.Run("the Response Cache, "+route, func(t *testing.T) { caseCachedPages(t, g, route) })
+	}
+}
+
+// object is an answer of the origin with a JSON object, which says nothing of its age but
+// what is in header.
+func object(header http.Header, body string) given {
+	h := header.Clone()
+	if h == nil {
+		h = http.Header{}
+	}
+	h["Date"] = nil
+	h.Set("Content-Type", "application/json")
+	return given{status: http.StatusOK, header: h, body: body}
+}
+
+// expires is a date in Expires that never comes.
+const expires = "Fri, 31 Dec 9999 23:59:59 GMT"
+
+// caseCachingFields checks the fields by which a cache goes, on every client protocol.
+func caseCachingFields(t *testing.T, g *gateway) {
+	says := func(cacheControl string) http.Header { return http.Header{"Cache-Control": {cacheControl}} }
+	for _, c := range []struct {
+		name, route string
+		// first and last are what the steps answer, and want is what the client gets.
+		first, last, want http.Header
+	}{
+		{
+			"a private step", "alone",
+			http.Header{"Cache-Control": {"private, max-age=600"}, "Vary": {"Cookie"}},
+			http.Header{"Cache-Control": {"public, max-age=60"}, "Cdn-Cache-Control": {"public, max-age=3600"}, "Etag": {`"v"`}, "Expires": {expires}, "Vary": {"Accept-Language, cookie"}},
+			http.Header{"Cache-Control": {"private, max-age=60"}, "Cdn-Cache-Control": {"private, max-age=600"}, "Etag": {`"v"`}, "Vary": {"Cookie, Accept-Language"}},
+		},
+		{"a step that nobody may store", "alone", says("no-store"), says("public, max-age=60"), says("no-store")},
+		{"a step without a freshness", "alone", nil, says("public, max-age=60"), says("no-store")},
+		{"a step whose Upstream has a Policy that names one", "named", nil, says("public, max-age=600"), says("public, max-age=90")},
+		{"public steps", "alone", says("public, max-age=60"), says("public, max-age=600"), says("public, max-age=60")},
+		{
+			"steps that come out of a cache", "alone",
+			http.Header{"Cache-Control": {"max-age=100"}, "Age": {"40"}},
+			http.Header{"Cache-Control": {"max-age=600"}, "Age": {"10"}},
+			http.Header{"Cache-Control": {"max-age=70"}, "Age": {"10"}},
+		},
+		{
+			"a private step before one that merges", "merged",
+			http.Header{"Cache-Control": {"private, max-age=600"}, "Vary": {"Cookie"}},
+			http.Header{"Cache-Control": {"public, max-age=60"}, "Etag": {`"v"`}},
+			http.Header{"Cache-Control": {"private, max-age=60"}, "Vary": {"Cookie"}},
+		},
+		{
+			"a step that one kind of cache may not store", "alone",
+			http.Header{"Cache-Control": {"public, max-age=600"}, "Cdn-Cache-Control": {"no-store"}, "X-Accel-Expires": {"off"}},
+			says("public, max-age=60"),
+			http.Header{"Cache-Control": {"public, max-age=60"}, "Cdn-Cache-Control": {"no-store"}, "X-Accel-Expires": {"0"}},
+		},
+		{
+			"a step that one kind of cache may not store, before one that merges", "merged",
+			http.Header{"Cache-Control": {"public, max-age=600"}, "Cdn-Cache-Control": {"private, max-age=30"}, "Surrogate-Control": {"no-store"}},
+			says("public, max-age=60"),
+			http.Header{"Cache-Control": {"public, max-age=60"}, "Cdn-Cache-Control": {"private, max-age=30"}, "Surrogate-Control": {"no-store"}},
+		},
+		{
+			"a private step before one with fields for some caches", "alone",
+			says("private, max-age=600"),
+			http.Header{"Cache-Control": {"public, max-age=60"}, "Edge-Control": {"max-age=1d"}, "Surrogate-Control": {"max-age=3600"}, "X-Accel-Expires": {"3600"}},
+			http.Header{"Cache-Control": {"private, max-age=60"}, "Edge-Control": {"no-store"}, "Surrogate-Control": {"no-store"}, "X-Accel-Expires": {"0"}},
+		},
+		{
+			"no step before the last one", "single",
+			says("no-store"),
+			http.Header{"Cache-Control": {"public, max-age=60, immutable"}, "Expires": {expires}, "Surrogate-Control": {"max-age=60+30"}},
+			http.Header{"Cache-Control": {"public, max-age=60, immutable"}, "Expires": {expires}, "Surrogate-Control": {"max-age=60+30"}},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			eachProto(t, servedProtos(), func(t *testing.T, p proto) {
+				id := g.origin.newCase()
+				g.origin.answersAt(id, "/first", object(c.first, `{"step":"first"}`))
+				g.origin.answersAt(id, "/last", object(c.last, `{"step":"last"}`))
+				r := g.do(t, p, request{Target: "/" + c.route, Header: withCase(id)})
+				if r.Status != http.StatusOK || !strings.Contains(string(r.Body), `{"step":"last"}`) {
+					t.Fatalf("%v, want the answer of the last step", r)
+				}
+				for _, name := range []string{"Age", "Cache-Control", "Cdn-Cache-Control", "Edge-Control", "Etag", "Expires", "Surrogate-Control", "Vary", "X-Accel-Expires"} {
+					if got, want := r.Header.Values(name), c.want.Values(name); !slices.Equal(got, want) {
+						t.Errorf("%s %q, want %q", name, got, want)
+					}
+				}
+			})
+		})
+	}
+}
+
+// caseCachingTrailers checks the trailer section of a last step that answers by itself, on
+// every client protocol. Where it comes after another step, no field there says for how long
+// to keep the answer, since the header section has said it. Everything else in it arrives,
+// whether the Upstream has declared it or not.
+func caseCachingTrailers(t *testing.T, g *gateway) {
+	const public = "public, max-age=600"
+	var (
+		sums = http.Header{"X-Declared-Sum": {"1"}, "X-Late-Sum": {"2"}}
+		all  = http.Header{
+			"Cache-Control": {public}, "Cdn-Cache-Control": {public}, "Edge-Control": {public}, "Expires": {expires}, "Surrogate-Control": {public},
+			"Vary": {"Origin"}, "X-Accel-Expires": {"600"}, "X-Declared-Sum": {"1"}, "X-Late-Sum": {"2"},
+		}
+		some = http.Header{"Cdn-Cache-Control": {public}, "X-Declared-Sum": {"1"}, "X-Late-Sum": {"2"}}
+	)
+	for _, c := range []struct {
+		name, route string
+		// sent is the trailer section of the last step, and want what the client gets.
+		sent, want http.Header
+	}{
+		{"a private step before", "alone", all, sums},
+		{"a private step before one over HTTP/3", "quick", all, sums},
+		{"no step before", "single", some, some},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.route == "quick" {
+				h3.need(t)
+			}
+			eachProto(t, servedProtos(), func(t *testing.T, p proto) {
+				id := g.origin.newCase()
+				g.origin.answersAt(id, "/first", object(http.Header{"Cache-Control": {"private, max-age=600"}}, `{"step":"first"}`))
+				last := object(http.Header{"Cache-Control": {public}, "Trailer": {"X-Declared-Sum, Cache-Control, X-Accel-Expires"}}, `{"step":"last"}`)
+				if last.trailer = c.sent; c.route == "single" {
+					last.header.Set("Trailer", "X-Declared-Sum")
+				}
+				g.origin.answersAt(id, "/last", last)
+				r := g.do(t, p, request{Target: "/" + c.route, Header: withCase(id)})
+				if r.Status != http.StatusOK || string(r.Body) != `{"step":"last"}` {
+					t.Fatalf("%v, want the answer of the last step", r)
+				}
+				if !maps.EqualFunc(r.Trailer, c.want, slices.Equal) {
+					t.Errorf("the trailer section %v, want %v", r.Trailer, c.want)
+				}
+				if got := r.Header.Get("Trailer"); !p.isH1() && !strings.EqualFold(got, "X-Declared-Sum") {
+					t.Errorf("Trailer announces %q, want X-Declared-Sum", got)
+				}
+			})
+		})
+	}
+}
+
+// caseCachedPages checks that the Response Cache of the Route gives nobody the page of
+// another user: it keeps none that rests on a private step, and one that rests on none.
+func caseCachedPages(t *testing.T, g *gateway, route string) {
+	// asks requests the page of the user, whom the first step names under cacheControl, and
+	// returns how many steps the origin has answered for it.
+	asks := func(t *testing.T, user, query, cacheControl string) (r *response, steps int) {
+		t.Helper()
+		id := g.origin.newCase()
+		g.origin.answersAt(id, "/user", object(http.Header{"Cache-Control": {cacheControl}}, `{"name":"`+user+`"}`))
+		g.origin.answersAt(id, "/pages/"+user, object(http.Header{"Cache-Control": {"public, max-age=60"}}, `{"page of":"`+user+`"}`))
+		r = g.do(t, h1, request{Target: "/" + route + query, Header: withCase(id, [2]string{"Cookie", "user=" + user})})
+		if r.Status != http.StatusOK {
+			t.Fatalf("the user %s gets %v, want a page", user, r)
+		}
+		return r, len(g.origin.requests(id))
+	}
+	const private, public = "private, max-age=60", "public, max-age=60"
+	own := func(t *testing.T, user string) {
+		t.Helper()
+		r, steps := asks(t, user, "", private)
+		if !strings.Contains(string(r.Body), `{"page of":"`+user+`"}`) || steps != 2 {
+			t.Errorf("the user %s gets %v after %d steps, want a page of their own after 2", user, r, steps)
+		}
+		if got := r.Header.Get("Cache-Status"); got != "ruralz;fwd=uri-miss" {
+			t.Errorf("Cache-Status %q for the user %s, want a miss that is not stored", got, user)
+		}
+	}
+	own(t, "ann")
+	// By the time that the page of everybody comes from the cache, one of ann would too.
+	ctx := guard(t, holdWait)
+	for {
+		if r, steps := asks(t, "everybody", "?of=everybody", public); steps == 0 {
+			if !strings.Contains(string(r.Body), `{"page of":"everybody"}`) {
+				t.Errorf("the cache gives %v, want the page of everybody", r)
+			}
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("the cache never gives a page that rests on no private step")
+		case <-time.After(topology.PollInterval):
+		}
+	}
+	own(t, "bob")
+	own(t, "ann")
+}

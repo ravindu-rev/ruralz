@@ -83,6 +83,8 @@
 // and a non-2xx result of a step that merges nothing fails it then. The
 // response is the last executed step's own, streamed unless that step
 // merges; then every executed step that merges merges, in list order.
+// Either has the caching of every step that got a response, since a step
+// may rest on any step before it.
 //
 // conditional runs the first step whose when is true; none true is 404
 // RZ-RT-010, as a sequential composition that ran no step is. The
@@ -111,13 +113,23 @@
 //
 // The merged response has status 200, Content-Type: application/json,
 // Content-Length, ruralz-partial: true when a step was left out, and the
-// most restrictive Cache-Control and Vary of the steps it merges (RFC 9111
-// freshness less each step's current age); no other step field reaches
-// it. The merged body is capped by limits.maxResponseBodyBytes: a larger
-// one fails the request with 502 RZ-RT-015, and one that the buffer budget has
-// no room for with 503 RZ-RT-004, before it is written. The access log's
-// upstream, endpoint and attempts describe the last step in list order whose
-// leg ran (snapshot.UpstreamResponse, Error).
+// most restrictive Cache-Control and Vary (RFC 9111 freshness less each
+// step's current age) of the steps it merges, in a sequential composition of
+// every step that got a response. So it has each field that some caches go by
+// in place of Cache-Control and that one of these steps has: a targeted field
+// such as CDN-Cache-Control, Surrogate-Control, Edge-Control or
+// X-Accel-Expires (SetCaching). No other step field reaches it. The merged
+// body is capped by limits.maxResponseBodyBytes: a larger one fails the
+// request with 502 RZ-RT-015, and one that the buffer budget has no room for
+// with 503 RZ-RT-004, before it is written. The access log's upstream,
+// endpoint and attempts describe the last step in list order whose leg ran
+// (snapshot.UpstreamResponse, Error).
+//
+// The last step of a sequential composition that answers by itself after
+// others keeps its header section except for its caching: all of the fields
+// above get the merged values, and Expires goes. So does the response of a leg
+// Filter that is the last one or that fails the request (run.restrict). The
+// trailer section of that step goes out without any such field.
 //
 // # One leg
 //

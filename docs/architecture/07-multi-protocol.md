@@ -864,6 +864,7 @@ The response has status 200 and these header fields, to which the response Phase
 | `Content-Type` | The media type of a [result that Ruralz writes](#depth-complexity-and-persisted-queries), by the client's `Accept` |
 | `Cache-Control` | The most restrictive of all answers that the result is made of: the shortest remaining freshness, and `no-store`, `no-cache` or `private` of any one. It is `no-store` for a result with `errors`, since what is missing may be there for the next request, and for an operation that asks no subgraph |
 | `Cache-Control` for a request with `Authorization`, as it came or as the Policies left it | `private` beside the freshness, unless every answer has `public`, `s-maxage` or `must-revalidate` ([source](https://www.rfc-editor.org/rfc/rfc9111.html#section-3.5)). So the field of one subgraph never lets the Response Cache give another subgraph's answer to other callers |
+| `CDN-Cache-Control` and any other field that some caches go by in place of `Cache-Control` | The most restrictive of all answers too, where one of them has the field, and `no-store` for a result with `errors`. An answer without it counts with all that it says to other caches |
 | `Vary` | The names in the `Vary` of all answers, and `Accept` |
 | Any other field of an answer, such as `Set-Cookie` | None |
 

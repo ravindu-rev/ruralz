@@ -54,19 +54,16 @@ func (s *Supergraph) resolve(ctx context.Context, o *snapshot.Outbound, call *pl
 
 // response returns the response with the result r of the run of, but for its body.
 func (s *Supergraph) response(of *run, r *planner.Result) *snapshot.UpstreamResponse {
-	cacheControl, vary := composition.CacheFields(of.o.X, of.parts(), s.engine.clk.Now())
-	if r.Errors > 0 {
-		// What is missing may be there for the next request.
-		cacheControl = notStored
-	}
 	h := http.Header{
 		"Content-Type":   {gql.MediaTypeJSON},
 		"Content-Length": {strconv.Itoa(len(r.Text))},
-		"Cache-Control":  {cacheControl},
 	}
-	if vary != "" {
-		h["Vary"] = []string{vary}
+	parts := of.parts()
+	if r.Errors > 0 {
+		// What is missing may be there for the next request, so no cache keeps the result.
+		parts = append(parts, composition.Part{Header: http.Header{"Cache-Control": {notStored}}})
 	}
+	composition.SetCaching(h, of.o.X, parts, s.engine.clk.Now())
 	u := &snapshot.UpstreamResponse{Status: http.StatusOK, Header: h, Composed: true}
 	of.describe(u)
 	return u

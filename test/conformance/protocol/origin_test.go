@@ -610,7 +610,7 @@ func (o *origin) session(w http.ResponseWriter, r *http.Request, id string) bool
 }
 
 // given is an answer that a test gives the requests of a case, whatever path they
-// have.
+// have, or those for one path.
 type given struct {
 	status  int
 	header  http.Header
@@ -622,18 +622,25 @@ type given struct {
 	held, cut, flaky bool
 }
 
-// answers has the origin answer every request of case id with a.
+// answers has the origin answer every request of case id with a, but those for a path
+// that has an answer of its own.
 func (o *origin) answers(id string, a given) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.given[id] = a
 }
 
+// answersAt has the origin answer every request of case id for path with a.
+func (o *origin) answersAt(id, path string, a given) { o.answers(id+" "+path, a) }
+
 // give writes the answer that a test gave case id for the request number attempt of it,
 // and reports whether there is one.
 func (o *origin) give(w http.ResponseWriter, r *http.Request, id string, attempt int) bool {
 	o.mu.Lock()
-	a, ok := o.given[id]
+	a, ok := o.given[id+" "+r.URL.Path]
+	if !ok {
+		a, ok = o.given[id]
+	}
 	o.mu.Unlock()
 	if !ok {
 		return false

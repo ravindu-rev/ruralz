@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -76,6 +77,10 @@ func (b *heldBody) Close() error {
 type limitedBody struct {
 	lim body.Limited
 	rc  io.ReadCloser
+	// trailer is what the leg's response has declared of its trailer section, and
+	// restricted leaves out the fields of that on caching.
+	trailer    http.Header
+	restricted bool
 }
 
 // newLimitedBody returns rc cut at limit bytes.
@@ -96,6 +101,27 @@ func (b *limitedBody) Read(p []byte) (int, error) {
 
 // Close closes the leg's body.
 func (b *limitedBody) Close() error { return b.rc.Close() }
+
+// Trailer returns the trailer section that the client gets, whole once the body
+// was read to its end.
+func (b *limitedBody) Trailer() http.Header {
+	t := trailerOf(b.rc, b.trailer)
+	if b.restricted {
+		return withoutCaching(t)
+	}
+	return t
+}
+
+// trailerOf returns the trailer section of the response with the body rc: the one that
+// the body has by now, with what the Upstream did not declare, else declared.
+func trailerOf(rc io.Reader, declared http.Header) http.Header {
+	if b, ok := rc.(interface{ Trailer() http.Header }); ok {
+		if t := b.Trailer(); t != nil {
+			return t
+		}
+	}
+	return declared
+}
 
 // Interrupt implements stream.Interrupter for a leg's body that does.
 func (b *limitedBody) Interrupt() {

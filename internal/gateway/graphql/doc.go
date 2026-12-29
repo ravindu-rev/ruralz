@@ -55,11 +55,10 @@
 // on the goroutine of the client's request, with the stack that it had (rethrow).
 //
 // What a subgraph does wrong is an error in the result, in the words of the planner. The
-// causes are for the log at debug. The result takes its Cache-Control and Vary from the
-// answers that it is made of, by the rules of a merged response
-// (composition.CacheFields), and no other header field of theirs. The answers and their
-// values give their memory back once the result is made, which has its own until the
-// body of the response is closed.
+// causes are for the log at debug. The result takes its fields on caching from the answers
+// that it is made of, by the rules of a merged response (composition.SetCaching), and no
+// other header field of theirs. The answers and their values give their memory back once
+// the result is made, which has its own until the body of the response is closed.
 //
 // # Subscriptions
 //
