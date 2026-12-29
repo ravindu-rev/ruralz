@@ -657,6 +657,7 @@ func (st *state) proxy(ctx context.Context, rt *snapshot.Route) {
 	case unserved(rt):
 		gen = st.nodeResponse(codeFault)
 	case upgrade && rt.Upgrade != nil:
+		x.SetUpgrade()
 		st.serveCall(ctx, rt.Upgrade)
 		return
 	case upgrade:

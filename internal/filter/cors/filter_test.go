@@ -85,16 +85,16 @@ func answer(t *testing.T, f *Filter, x *filtertest.Exchange) http.Header {
 	return r.Response.Header
 }
 
-// refused checks that onRequestHeaders refuses a preflight with 403
-// RZ-RT-008 and no CORS field.
+// refused checks that onRequestHeaders refuses a preflight, or the handshake
+// of a page, with 403 RZ-RT-008 and no CORS field.
 func refused(t *testing.T, f *Filter, x *filtertest.Exchange) {
 	t.Helper()
 	r := f.Handle(t.Context(), phase.OnRequestHeaders, x)
 	if r.Outcome != filter.Respond || r.Response == nil {
-		t.Fatalf("preflight = %+v, want Respond", r)
+		t.Fatalf("%s = %+v, want Respond", x.MethodV, r)
 	}
 	if resp := r.Response; resp.Status != 403 || resp.Code != CodeRejected || len(resp.Header) != 0 || resp.Body != nil {
-		t.Fatalf("preflight answer = %+v, want 403 %s without fields", resp, CodeRejected)
+		t.Fatalf("%s answer = %+v, want 403 %s without fields", x.MethodV, resp, CodeRejected)
 	}
 }
 
@@ -519,7 +519,8 @@ func TestResponseWithoutMessageCannotDecide(t *testing.T) {
 
 // TestActualRequestAllocatesNothing checks that an allowed actual request
 // allocates nothing in onRequestHeaders, and neither does its response
-// side on a response without Vary.
+// side on a response without Vary, nor the handshake of a page of the origin
+// itself.
 func TestActualRequestAllocatesNothing(t *testing.T) {
 	yes := true
 	f := buildWith(t, &v1alpha1.CORSConfig{
@@ -544,5 +545,9 @@ func TestActualRequestAllocatesNothing(t *testing.T) {
 	plain := request(http.MethodGet, nil)
 	if n := testing.AllocsPerRun(100, func() { f.Handle(ctx, phase.OnRequestHeaders, plain) }); n != 0 {
 		t.Errorf("onRequestHeaders without Origin allocates %v times per run, want 0", n)
+	}
+	own := handshake("https://api.example", http.Header{fieldOrigin: {"https://api.example"}})
+	if n := testing.AllocsPerRun(100, func() { f.Handle(ctx, phase.OnRequestHeaders, own) }); n != 0 {
+		t.Errorf("onRequestHeaders on a handshake allocates %v times per run, want 0", n)
 	}
 }

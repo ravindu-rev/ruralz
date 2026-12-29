@@ -14,6 +14,7 @@ import (
 	"maps"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +94,8 @@ func messagesGuest() []byte {
 //     of the response;
 //   - /rewritten/ with the Policy rewrite, a transform.request that moves the
 //     request to a path below /rooms and gives it another query string and a field;
+//   - /pages/<ws or wss>/ with the Policy app-pages, a cors Policy for the pages of
+//     pageOrigin;
 //   - /limited/ and /quota/, whose Policy admits sessionLimit sessions, the
 //     latter those of the Consumer that has apiKey;
 //   - /brief/ with a timeout of briefTimeout.
@@ -172,6 +175,11 @@ spec:
 ---
 apiVersion: ruralz/v1alpha1
 kind: Policy
+metadata: {name: app-pages}
+spec: {type: cors, config: {allowOrigins: ["%[4]s"], allowMethods: [GET]}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
 metadata: {name: few}
 spec: {type: ratelimit, config: {limits: [{requests: %[2]d, window: 24h}]}}
 ---
@@ -192,7 +200,7 @@ apiVersion: ruralz/v1alpha1
 kind: Policy
 metadata: {name: daily}
 spec: {type: quota, config: {consumerQuota: daily}}
-`, image, sessionLimit, apiKeyHash(apiKey))
+`, image, sessionLimit, apiKeyHash(apiKey), pageOrigin)
 	route := func(name, prefix, to, policies string, timeout time.Duration) {
 		fmt.Fprintf(&b, `---
 apiVersion: ruralz/v1alpha1
@@ -231,6 +239,9 @@ spec:
 	}
 	for _, name := range []string{"ws", "wss", "deflated"} {
 		route("marked-"+name, "/marked/"+name+"/", name, "{name: mark}", liveTimeout)
+	}
+	for _, name := range []string{"ws", "wss"} {
+		route("pages-"+name, "/pages/"+name+"/", name, "{name: app-pages}", liveTimeout)
 	}
 	route("open", "/open/", "ws", "{name: mark-open}", liveTimeout)
 	route("headers", "/headers/", "wss", "{name: fields}", liveTimeout)
@@ -497,6 +508,7 @@ func TestWebSockets(t *testing.T) {
 	}{
 		{"the opening handshake", caseHandshake},
 		{"a transform.request runs on the upgrade", caseRewritten},
+		{"the pages of other origins", casePages},
 		{"a request that opens no session", caseNoHandshake},
 		{"extended CONNECT", caseExtendedConnect},
 		{"an Upstream that opens no session", caseNoSession},
@@ -583,6 +595,59 @@ func caseRewritten(t *testing.T, g *sessions) {
 			http.StatusServiceUnavailable, "RZ-RT-011")
 		if n := len(g.origin.requests(id)); n != 0 {
 			t.Errorf("the Upstream saw %d requests of a client that the Policy refused, want none", n)
+		}
+	})
+}
+
+// casePages checks which pages have a session with an Upstream that answers their
+// handshake itself. It gets the Origin of every page to judge that by, but for those that
+// a cors Policy of the Route does not allow: they get 403 RZ-RT-008 in the place of the
+// 101, and the Upstream hears nothing of them. A page of the origin that the client asked
+// needs no permission.
+func casePages(t *testing.T, g *sessions) {
+	const stranger = "https://evil.conformance.test"
+	eachHop(t, func(t *testing.T, p proto, upstream string) {
+		// The client asks for this host (wspeer.Open).
+		own, other := "http://api.example", "https://api.example"
+		if p.isTLS() {
+			own, other = other, own
+		}
+		from := func(origins ...string) http.Header { return http.Header{"Cookie": {"session=1"}, "Origin": origins} }
+		for _, tt := range []struct {
+			name, route string
+			header      http.Header
+			allowed     string
+		}{
+			{"any page where no Policy runs", "copied", from(stranger), ""},
+			{"no page", "pages", http.Header{"Cookie": {"session=1"}}, ""},
+			{"a page that the Policy names", "pages", from(pageOrigin), pageOrigin},
+			{"a page of its own origin", "pages", from(own), ""},
+		} {
+			t.Log(tt.name)
+			s := g.open(t, p, "/"+tt.route+"/"+upstream+"/"+bSession, tt.header, nil)
+			if got, want := g.origin.only(t, s.id).Header["Origin"], tt.header["Origin"]; !slices.Equal(got, want) {
+				t.Errorf("the Upstream gets the Origin %q, want %q", got, want)
+			}
+			if got := s.header.Get("Access-Control-Allow-Origin"); got != tt.allowed {
+				t.Errorf("the 101 of the page allows the origin %q, want %q", got, tt.allowed)
+			}
+			s.works()
+		}
+		for _, tt := range []struct {
+			name   string
+			header http.Header
+		}{
+			{"a page that the Policy does not name", from(stranger)},
+			{"a page of the other scheme", from(other)},
+			{"a page without an origin", from("null")},
+			{"two origins", from(pageOrigin, own)},
+		} {
+			t.Log(tt.name)
+			s := g.newSession(t)
+			s.refused(p, "/pages/"+upstream+"/"+bSession, tt.header)
+			if got := g.origin.requests(s.id); len(got) != 0 {
+				t.Errorf("the Upstream got %+v", got)
+			}
 		}
 	})
 }

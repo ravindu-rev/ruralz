@@ -27,7 +27,8 @@ const (
 	// CodeConfig is a config the Policy refuses (package documentation,
 	// "Configuration").
 	CodeConfig = "RZ-CFG-005"
-	// CodeRejected is a preflight the Policy does not allow (403).
+	// CodeRejected is a preflight, or the WebSocket handshake of a page, that the
+	// Policy does not allow (403).
 	CodeRejected = "RZ-RT-008"
 )
 
@@ -195,9 +196,10 @@ func (f *Filter) allowed(origins []string) *origin {
 	return f.origins[origins[0]]
 }
 
-// request answers a preflight, and records an allowed actual request in
-// the Policy's slot for the response side. It allocates nothing except to
-// answer a preflight.
+// request answers a preflight, refuses the WebSocket handshake of a page
+// whose origin is not allowed, and records an allowed actual request in the
+// Policy's slot for the response side. It allocates nothing for a request
+// that passes on.
 func (f *Filter) request(x filter.Exchange) filter.Result {
 	h := x.Header()
 	origins := h[fieldOrigin]
@@ -210,6 +212,9 @@ func (f *Filter) request(x filter.Exchange) filter.Result {
 		return f.preflight(h, o)
 	}
 	if o == nil {
+		if x.Received().Upgrade && Foreign(x, h) {
+			return f.reject()
+		}
 		return filter.Next()
 	}
 	if _, ok := f.methods[method]; ok {
@@ -290,7 +295,7 @@ func (f *Filter) requestedHeaders(lines []string) (auth string, ok bool) {
 	return auth, true
 }
 
-// reject refuses a preflight with 403 RZ-RT-008 and no CORS field.
+// reject refuses a request with 403 RZ-RT-008 and no CORS field.
 func (f *Filter) reject() filter.Result {
 	return filter.Deny(f.status, CodeRejected, nil)
 }

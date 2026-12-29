@@ -459,9 +459,10 @@ type guest struct {
 func (l *lobby) arrive(mods ...func(*visit)) *guest {
 	l.t.Helper()
 	near, far := net.Pipe()
-	x := &filtertest.Exchange{PathV: "/chat"}
+	r := opening(l.t)
+	x := &filtertest.Exchange{PathV: "/chat", ReceivedV: filter.Received{Authority: r.Host}}
 	v := &visit{
-		call: &call{w: &hijack{header: http.Header{}, conn: near}, exchange: x}, l: l, r: opening(l.t), x: x,
+		call: &call{w: &hijack{header: http.Header{}, conn: near}, exchange: x}, l: l, r: r, x: x,
 	}
 	v.away = make(chan string, 1)
 	for _, m := range mods {

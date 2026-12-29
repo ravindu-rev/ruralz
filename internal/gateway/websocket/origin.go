@@ -7,12 +7,9 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 
-	"github.com/ravindu-rev/ruralz/internal/clientaddr"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
-	"github.com/ravindu-rev/ruralz/internal/httpfield"
 )
 
 // codeOrigin is 403: the page that asks for a session may not have one.
@@ -34,24 +31,6 @@ const (
 	fieldCookie        = "Cookie"
 	fieldAuthorization = "Authorization"
 )
-
-// foreign reports whether the handshake r, which c serves, comes from a page of another
-// origin than the one it was sent to (docs/architecture/07-multi-protocol.md "Pages of
-// other origins"). Every browser says where the page is from, and a client that is none
-// has no need to.
-func foreign(c snapshot.Call, r *http.Request) bool {
-	origin := r.Header[fieldOrigin]
-	if len(origin) == 0 {
-		return false
-	}
-	x := c.Exchange()
-	scheme, host := x.Scheme(), r.Host
-	if src := x.Source(); src.PeerTrusted {
-		scheme, host = clientaddr.Target(src.IP, r.Header, scheme, host)
-	}
-	of, at, ok := strings.Cut(origin[0], "://")
-	return len(origin) > 1 || !ok || !strings.EqualFold(of, scheme) || !httpfield.SameAuthority(at, host, scheme)
-}
 
 // readable reports whether a browser would let the page that sent the handshake r,
 // which c serves, read an answer with the header section h, as it does for any other

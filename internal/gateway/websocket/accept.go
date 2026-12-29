@@ -19,6 +19,7 @@ import (
 	coder "github.com/coder/websocket"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/cors"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -122,7 +123,7 @@ func offer(ctx context.Context, c snapshot.Call, r *http.Request, res *snapshot.
 		return snapshot.Reply{}, errGone
 	case reply.Generated || reply.Status != http.StatusSwitchingProtocols:
 		return snapshot.Reply{}, errAnswered
-	case res.Live && foreign(c, r) && !readable(c, r, reply.Header):
+	case res.Live && cors.Foreign(c.Exchange(), r.Header) && !readable(c, r, reply.Header):
 		return snapshot.Reply{}, errOrigin
 	}
 	return reply, nil

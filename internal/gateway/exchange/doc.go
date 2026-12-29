@@ -15,7 +15,8 @@
 // The request goroutine takes a Request from a Pool and follows "Anatomy
 // of a request": Begin with the request and what the handler knows before
 // routing; MatchRequest and ParamBuf for the Router; ReadPrefix for a Router
-// that asks for what the body begins with; SetRoute; PrepareBody
+// that asks for what the body begins with; SetRoute, and SetUpgrade for the
+// handshake of a WebSocket session; PrepareBody
 // after onRequestHeaders, which reads the request gate (BodyNeeds.RequestGate)
 // before onRequestBody, or GateBody with the one message of a protocol whose
 // server read the request's framing itself from ClientBody; SetProtocol with the decoded

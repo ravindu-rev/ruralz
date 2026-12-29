@@ -186,7 +186,7 @@ func All() []Code {
 		{ID: "RZ-RT-005", Area: AreaRT, Status: 503, Meaning: "The Node in-flight ceiling, or the share of it that long-lived operations may hold, is full"},
 		{ID: "RZ-RT-006", Area: AreaRT, Status: 500, Meaning: "`match.when` runtime error; no fallthrough"},
 		{ID: "RZ-RT-007", Area: AreaRT, Status: 504, Meaning: "Route `timeout` expired before any Upstream attempt"},
-		{ID: "RZ-RT-008", Area: AreaRT, Status: 403, Meaning: "A CORS preflight that a `cors` Policy rejects, or the page of another origin that may not open a WebSocket session the Node itself answers"},
+		{ID: "RZ-RT-008", Area: AreaRT, Status: 403, Meaning: "A CORS preflight that a `cors` Policy rejects, or the page of another origin that may not open a WebSocket session"},
 		{ID: "RZ-RT-009", Area: AreaRT, Status: 400, Meaning: "Rejected by a `validation.json-schema` Policy"},
 		{ID: "RZ-RT-010", Area: AreaRT, Status: 404, Meaning: "A composition ran no step: no `conditional` or `sequential` step's `when` is true"},
 		{ID: "RZ-RT-011", Area: AreaRT, Status: 503, Meaning: "A Policy could not decide under `closed` without a code of its own: `cors`, `validation.*`, `headers`, `transform.*`, a recovered fault in an admission or cache Policy, or a Policy's own answer to a gRPC call that is no reply of its method"},

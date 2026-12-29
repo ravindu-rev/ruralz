@@ -9,9 +9,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/netip"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -19,71 +17,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 )
-
-// TestForeign covers which handshakes come from a page of another origin than the one
-// that the client sent them to: scheme, host and port, of which a default port says
-// nothing, and all of it as a trusted proxy got it from the client.
-func TestForeign(t *testing.T) {
-	outside := http.Header{"X-Forwarded-Proto": {"https"}, "X-Forwarded-Host": {"shop.example"}}
-	for _, tt := range []struct {
-		name string
-		// at is what the Node got the handshake for, and origin the lines of its
-		// Origin field.
-		at     string
-		origin []string
-		// proxy has the forwarding fields, which came from a trusted peer or not.
-		proxy   http.Header
-		trusted bool
-		want    bool
-	}{
-		{name: "no Origin", at: "https://shop.example"},
-		{name: "the same over http", at: "http://shop.example", origin: []string{"http://shop.example"}},
-		{name: "the same over https", at: "https://shop.example", origin: []string{"https://shop.example"}},
-		{name: "the default port of http in Host", at: "http://shop.example:80", origin: []string{"http://shop.example"}},
-		{name: "the default port of https in Host", at: "https://shop.example:443", origin: []string{"https://shop.example"}},
-		{name: "the default port in Origin", at: "https://shop.example", origin: []string{"https://shop.example:443"}},
-		{name: "the same port", at: "https://shop.example:8443", origin: []string{"https://shop.example:8443"}},
-		{name: "in capitals", at: "https://Shop.Example", origin: []string{"HTTPS://shop.example"}},
-		{name: "an address", at: "http://[2001:db8::1]:8080", origin: []string{"http://[2001:db8::1]:8080"}},
-		{name: "http for https", at: "https://shop.example", origin: []string{"http://shop.example"}, want: true},
-		{name: "https for http", at: "http://shop.example", origin: []string{"https://shop.example"}, want: true},
-		{name: "https for http on the port of https", at: "http://shop.example:443", origin: []string{"https://shop.example"}, want: true},
-		{name: "another host", at: "https://shop.example", origin: []string{"https://evil.example"}, want: true},
-		{name: "a host below it", at: "https://shop.example", origin: []string{"https://blog.shop.example"}, want: true},
-		{name: "the host above it", at: "https://api.shop.example", origin: []string{"https://shop.example"}, want: true},
-		{name: "a host that begins like it", at: "https://shop.example", origin: []string{"https://shop.example.evil.example"}, want: true},
-		{name: "a user before another host", at: "https://shop.example", origin: []string{"https://shop.example@evil.example"}, want: true},
-		{name: "another port", at: "https://shop.example", origin: []string{"https://shop.example:8443"}, want: true},
-		{name: "the default port of the other scheme", at: "https://shop.example", origin: []string{"https://shop.example:80"}, want: true},
-		{name: "a path behind it", at: "https://shop.example", origin: []string{"https://shop.example/"}, want: true},
-		{name: "the page of an extension", at: "https://shop.example", origin: []string{"chrome-extension://shop.example"}, want: true},
-		{name: "null", at: "https://shop.example", origin: []string{"null"}, want: true},
-		{name: "an empty Origin", at: "https://shop.example", origin: []string{""}, want: true},
-		{name: "two lines", at: "https://shop.example", origin: []string{"https://shop.example", "https://evil.example"}, want: true},
-		{name: "the same on two lines", at: "https://shop.example", origin: []string{"https://shop.example", "https://shop.example"}, want: true},
-		{name: "two on one line", at: "https://shop.example", origin: []string{"https://shop.example https://evil.example"}, want: true},
-
-		{name: "behind a trusted proxy that ends TLS", at: "http://10.0.0.7:8080", origin: []string{"https://shop.example"}, proxy: outside, trusted: true},
-		{
-			name: "behind one that says so in Forwarded", at: "http://10.0.0.7:8080", origin: []string{"https://shop.example"}, trusted: true,
-			proxy: http.Header{"Forwarded": {"for=203.0.113.9;proto=https;host=shop.example"}},
-		},
-		{name: "another page behind it", at: "http://10.0.0.7:8080", origin: []string{"https://evil.example"}, proxy: outside, trusted: true, want: true},
-		{name: "the address of the Node behind it", at: "http://10.0.0.7:8080", origin: []string{"http://10.0.0.7:8080"}, proxy: outside, trusted: true, want: true},
-		{name: "the word of a peer that is not trusted", at: "http://10.0.0.7:8080", origin: []string{"https://shop.example"}, proxy: outside, want: true},
-	} {
-		r := opening(t)
-		scheme, host, _ := strings.Cut(tt.at, "://")
-		r.Host = host
-		if maps.Copy(r.Header, tt.proxy); tt.origin != nil {
-			r.Header[fieldOrigin] = tt.origin
-		}
-		c := &call{exchange: &filtertest.Exchange{SchemeV: scheme, SourceV: filter.Source{IP: netip.MustParseAddr("203.0.113.9"), PeerTrusted: tt.trusted}}}
-		if got := foreign(c, r); got != tt.want {
-			t.Errorf("%s: a page of %q at %s is one of another origin: %t, want %t", tt.name, tt.origin, tt.at, got, tt.want)
-		}
-	}
-}
 
 // TestReadable covers which pages may read an answer, as the CORS check of the Fetch
 // standard has it: the origin by its name, or any for a request without credentials;

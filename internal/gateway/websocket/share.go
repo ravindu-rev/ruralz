@@ -13,6 +13,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/cors"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 )
@@ -73,7 +74,7 @@ type joiner struct {
 // a connection: the response Phases run on the 101 that the page would get, which then
 // stands for that of the place.
 func (j joiner) Admit(ctx context.Context, upstream string, ep snapshot.SharedEndpoint) error {
-	if !foreign(j.call, j.asks) {
+	if !cors.Foreign(j.call.Exchange(), j.asks.Header) {
 		return nil
 	}
 	_, err := offer(ctx, j.call, j.asks, &snapshot.UpstreamResponse{

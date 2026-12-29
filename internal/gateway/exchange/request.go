@@ -109,8 +109,9 @@ type Request struct {
 	// callClock marks the declared remote calls (Start.CallClock).
 	callClock emit.Excluder
 	// uncached is what the Decoder of the Route says of the request
-	// (filter.Received.Uncached).
-	uncached bool
+	// (filter.Received.Uncached), and upgrade marks the handshake of a session
+	// (filter.Received.Upgrade).
+	uncached, upgrade bool
 
 	// The CEL activation and the views it points at.
 	vars    expr.Vars
@@ -301,6 +302,11 @@ func (x *Request) SetRoute(rt *snapshot.Route, params []expr.Param) {
 	x.setBudget(maxWait)
 }
 
+// SetUpgrade marks the request as the opening handshake of a WebSocket session
+// that its Route serves (filter.Received.Upgrade), after SetRoute and before the
+// first Phase.
+func (x *Request) SetUpgrade() { x.upgrade = true }
+
 // Route returns the matched Route, nil when none.
 func (x *Request) Route() *snapshot.Route { return x.route }
 
@@ -477,7 +483,8 @@ func (x *Request) received() filter.Received {
 	}
 	out := filter.Received{
 		Authority: r.Host, ContentLength: r.ContentLength, Internal: x.made, Uncached: x.uncached, Authorized: x.authorized,
-		Whole: x.route != nil && (x.route.Body.ResponseGate || x.route.Body.DocumentGate),
+		Whole:   x.route != nil && (x.route.Body.ResponseGate || x.route.Body.DocumentGate),
+		Upgrade: x.upgrade,
 	}
 	if r.URL != nil {
 		out.RawQuery = r.URL.RawQuery
@@ -733,7 +740,7 @@ func (x *Request) reset() {
 	x.traceID, x.idHex = [16]byte{}, [32]byte{}
 	x.start, x.listener, x.path = time.Time{}, "", ""
 	x.hdr, x.src, x.tls, x.stripe, x.limits, x.hreq = nil, filter.Source{}, nil, 0, snapshot.Limits{}, nil
-	x.internal, x.made, x.uncached = nil, false, false
+	x.internal, x.made, x.uncached, x.upgrade = nil, false, false, false
 	x.route, x.budget, x.stateClock, x.callClock = nil, statestore.RequestBudget{}, nil, nil
 	x.vars, x.req, x.srcView, x.auth = expr.Vars{}, expr.Request{}, expr.Source{}, expr.Auth{}
 	x.respV, x.up = expr.Response{}, expr.Upstream{}

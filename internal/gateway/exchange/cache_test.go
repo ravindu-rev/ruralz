@@ -108,6 +108,28 @@ func TestReceivedInternal(t *testing.T) {
 	}
 }
 
+func TestReceivedUpgrade(t *testing.T) {
+	// Received tells the handshake of a WebSocket session that the Route serves from
+	// any other request, on its legs too, and not one more request of the pooled state.
+	f := newFixture(t)
+	x := f.pool.Get()
+	x.Begin(serverRequest(http.MethodGet, "/chat", "", http.Header{"Upgrade": {"websocket"}}), start("/chat"))
+	x.SetRoute(testRoute("chat", snapshot.BodyNeeds{}), nil)
+	if x.Exchange().Received().Upgrade {
+		t.Error("Received().Upgrade = true for a request that nobody serves a session for")
+	}
+	x.SetUpgrade()
+	l := x.Leg("chat", "")
+	if !x.Exchange().Received().Upgrade || !l.Exchange().Received().Upgrade {
+		t.Errorf("Received().Upgrade = %t, on a leg %t, want both", x.Exchange().Received().Upgrade, l.Exchange().Received().Upgrade)
+	}
+	l.Release()
+	f.pool.Put(x)
+	if x.upgrade {
+		t.Error("the pooled state is still that of a handshake")
+	}
+}
+
 // asked is a Decoder that has some requests kept out of the Response Cache.
 type asked struct {
 	snapshot.Decoder

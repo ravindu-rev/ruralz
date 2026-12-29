@@ -31,13 +31,15 @@
 // # Pages of other origins
 //
 // A browser opens a WebSocket for any page, and sends the credentials of its user with
-// the handshake. In direct mode the Upstream gets the Origin of that and judges the
-// page. Where the 101 is the Node's own (snapshot.UpstreamResponse.Live), as on a shared
-// connection and for a protocol that the Node speaks itself, nobody behind the Node
-// learns of it, so the Node judges: a page of another origin gets a session only where a
-// browser would let it read the 101, as the response Phases leave that, as the answer to
-// any other request (offer; docs/architecture/07-multi-protocol.md "Pages of other
-// origins"). There is one function for that, so no Server has a rule of its own.
+// the handshake. A cors Policy of the Route refuses the pages of the origins that it does
+// not allow in onRequestHeaders, whatever the mode (package internal/filter/cors). Of
+// those that pass, in direct mode the Upstream gets the Origin and judges the page. Where
+// the 101 is the Node's own (snapshot.UpstreamResponse.Live), as on a shared connection
+// and for a protocol that the Node speaks itself, nobody behind the Node learns of it, so
+// the Node judges: a page of another origin gets a session only where a browser would let
+// it read the 101, as the response Phases leave that, as the answer to any other request
+// (offer; docs/architecture/07-multi-protocol.md "Pages of other origins"). There is one
+// function for that, so no Server has a rule of its own.
 //
 // # Sessions that share a connection
 //

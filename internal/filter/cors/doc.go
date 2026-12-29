@@ -41,9 +41,17 @@
 // any value the Upstream sent, Access-Control-Allow-Credentials when
 // allowCredentials, and Access-Control-Expose-Headers (exposeHeaders, or
 // "*" when it holds "*") when set; otherwise the Policy adds no CORS
-// field. A browser holds a WebSocket session to none of that, so package
-// internal/gateway/websocket checks these fields itself for the sessions whose
-// handshake the Node answers (docs/architecture/07-multi-protocol.md "Pages of
+// field.
+//
+// A browser holds a WebSocket session to none of that: it sends the
+// handshake for the page of any origin and lets the page read the session. So
+// the handshake of a session that the Route serves (filter.Received.Upgrade)
+// is refused in onRequestHeaders with 403 RZ-RT-008 when its origin is not
+// allowed, before anybody opens a connection for it. That of a page of the
+// origin which it was sent to passes, listed or not (Foreign): such a page asks
+// nobody of another origin. Package internal/gateway/websocket holds the pages
+// that pass to the fields of the 101 as well, for the sessions whose handshake
+// the Node answers itself (docs/architecture/07-multi-protocol.md "Pages of
 // other origins").
 //
 // An origin is allowed when allowOrigins lists it, byte for byte, or holds

@@ -100,7 +100,8 @@ func Target(x Exchange) (path, rawQuery string) {
 
 // Received describes the client request as it arrived, before any Policy
 // changed it: what the Response Cache keys its URI with, checks for a body and
-// decides by which part of a stored response it may answer.
+// decides by which part of a stored response it may answer, and what a cors
+// Policy judges the page behind it by.
 type Received struct {
 	// Authority is the host and optional port the request named (HTTP/1.1
 	// Host, HTTP/2 :authority), as sent.
@@ -130,6 +131,11 @@ type Received struct {
 	// (docs/architecture/02-configuration-model.md "Body buffering and
 	// limits").
 	Whole bool
+	// Upgrade marks the opening handshake of a WebSocket session that the Route
+	// serves. A browser sends one for the page of any origin and lets that page read
+	// the session, so a cors Policy refuses those of the origins it does not allow
+	// (docs/architecture/07-multi-protocol.md "Pages of other origins").
+	Upgrade bool
 }
 
 // Result is a Filter's answer for one Phase.
