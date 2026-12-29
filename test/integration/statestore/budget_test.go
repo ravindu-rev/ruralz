@@ -193,17 +193,23 @@ func stored(t *testing.T, dep *redisserver.Deployment, prefix string) map[string
 	t.Helper()
 	out := map[string]string{}
 	for _, srv := range dep.Nodes() {
-		found, err := srv.Do(t.Context(), "KEYS", prefix+"*")
+		// One connection for all of them, since each takes a port for a minute.
+		c, err := srv.Dial(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := c.Do(t.Context(), "KEYS", prefix+"*")
 		if err != nil {
 			t.Fatalf("KEYS on %s: %v", srv.Name(), err)
 		}
 		for _, k := range found.Elems {
-			v, err := srv.Do(t.Context(), "GET", k.Str)
+			v, err := c.Do(t.Context(), "GET", k.Str)
 			if err != nil {
 				t.Fatalf("GET %s on %s: %v", k.Str, srv.Name(), err)
 			}
 			out[k.Str] = v.Str
 		}
+		_ = c.Close()
 	}
 	return out
 }

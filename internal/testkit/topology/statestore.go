@@ -317,31 +317,44 @@ func (s *StateStore) closeLinks() {
 func (s *StateStore) dumpKeyspace(ctx context.Context, w io.Writer) error {
 	bw := bufio.NewWriter(w)
 	for _, srv := range s.dep.Nodes() {
-		cursor := "0"
-		for {
-			v, err := srv.Do(ctx, "SCAN", cursor, "COUNT", "1000")
-			if err != nil {
-				return fmt.Errorf("topology: State Store %s: SCAN: %w", s.name, err)
-			}
-			if len(v.Elems) != 2 {
-				return fmt.Errorf("topology: State Store %s: SCAN answered %v", s.name, v)
-			}
-			for _, k := range v.Elems[1].Elems {
-				if err := dumpKey(ctx, srv, k.Str, bw); err != nil {
-					return fmt.Errorf("topology: State Store %s: %w", s.name, err)
-				}
-			}
-			if cursor = v.Elems[0].Str; cursor == "0" {
-				break
-			}
+		if err := dumpServer(ctx, srv, bw); err != nil {
+			return fmt.Errorf("topology: State Store %s: %w", s.name, err)
 		}
 	}
 	return bw.Flush()
 }
 
-// dumpKey writes one key and its value.
-func dumpKey(ctx context.Context, srv *redisserver.Server, key string, w *bufio.Writer) error {
-	typ, err := srv.Do(ctx, "TYPE", key)
+// dumpServer writes every key of srv and its value. It reads all of them over
+// one connection: one for each command would keep a port of the machine for a
+// minute, of which there are fewer than a test may have keys.
+func dumpServer(ctx context.Context, srv *redisserver.Server, w *bufio.Writer) error {
+	c, err := srv.Dial(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close() }()
+	for cursor := "0"; ; {
+		v, err := c.Do(ctx, "SCAN", cursor, "COUNT", "1000")
+		if err != nil {
+			return fmt.Errorf("SCAN: %w", err)
+		}
+		if len(v.Elems) != 2 {
+			return fmt.Errorf("SCAN answered %v", v)
+		}
+		for _, k := range v.Elems[1].Elems {
+			if err := dumpKey(ctx, c, k.Str, w); err != nil {
+				return err
+			}
+		}
+		if cursor = v.Elems[0].Str; cursor == "0" {
+			return nil
+		}
+	}
+}
+
+// dumpKey writes one key and its value, which it reads over c.
+func dumpKey(ctx context.Context, c *redisserver.Conn, key string, w *bufio.Writer) error {
+	typ, err := c.Do(ctx, "TYPE", key)
 	if err != nil {
 		return err
 	}
@@ -366,7 +379,7 @@ func dumpKey(ctx context.Context, srv *redisserver.Server, key string, w *bufio.
 	if read == nil {
 		return nil
 	}
-	v, err := srv.Do(ctx, read...)
+	v, err := c.Do(ctx, read...)
 	if err != nil {
 		return err
 	}
