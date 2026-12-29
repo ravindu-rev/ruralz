@@ -162,6 +162,9 @@ type answer struct {
 	status int
 	header http.Header
 	body   string
+	// early has the Forwarder commit a stream behind its first event, as it does with
+	// one that has sent too much without any content.
+	early bool
 	// cut breaks the connection off behind the body, and stalls keeps it open there
 	// until the deadline of the attempt ends that.
 	cut, stalls bool
@@ -454,9 +457,15 @@ func (n *node) attempt(t testing.TB, routing modelcall.Routing, format dialect.F
 		}
 		if a.FirstContent.IsZero() && (e.Commits || framing == dialect.FramingNone && reader.HasContent) {
 			a.FirstContent = n.clk.Now()
-			if !n.buffered {
+			switch {
+			case out.client != "":
+				routing.Began(a)
+			case !n.buffered:
 				commit()
 			}
+		}
+		if w.early {
+			commit()
 		}
 		if e.Failure != nil {
 			failure = modelcall.FailureOf(e.Failure, n.clk.Now())

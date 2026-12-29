@@ -77,9 +77,10 @@ type flow struct {
 	// failure is what the provider says has failed, when over says that it did.
 	failure *dialect.Failure
 	// first is when the first content event came, and pace takes the time of each
-	// frame with one, unless nobody measures them.
-	first time.Time
-	pace  func(now time.Time)
+	// frame with one, unless nobody measures them. began takes the time of the first
+	// one, if the answer was committed without any.
+	first       time.Time
+	pace, began func(now time.Time)
 
 	// cost is the memory of the events that the client has not got, names that of the
 	// IDs in the request that the parser compares with those of the answer, where they are
@@ -341,7 +342,9 @@ func (f *flow) content() {
 	}
 	now := f.clock.Now()
 	if f.first.IsZero() {
-		f.first = now
+		if f.first = now; f.began != nil {
+			f.began(now)
+		}
 	}
 	if f.pace != nil {
 		f.pace(now)

@@ -57,6 +57,9 @@ func (r *inOrder) Failed(a *modelcall.Attempt) modelcall.Verdict {
 // Served implements modelcall.Routing.
 func (r *inOrder) Served(a *modelcall.Attempt) { r.served = a }
 
+// Began implements modelcall.Routing. The times of the candidates do not matter here.
+func (*inOrder) Began(*modelcall.Attempt) {}
+
 // Cooldown implements modelcall.Routing. No candidate ever cools.
 func (*inOrder) Cooldown(func(*modelcall.Candidate) bool) (time.Duration, bool) { return 0, false }
 

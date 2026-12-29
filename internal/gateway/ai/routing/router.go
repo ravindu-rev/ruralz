@@ -203,8 +203,13 @@ func (r *routing) Failed(a *modelcall.Attempt) modelcall.Verdict {
 func (r *routing) Served(a *modelcall.Attempt) {
 	r.over = true
 	if !a.FirstContent.IsZero() {
-		r.router.entries[a.Candidate.Index].answered(r.call.Streamed(), a.FirstContent.Sub(a.Started), a.FirstContent)
+		r.Began(a)
 	}
+}
+
+// Began implements modelcall.Routing.
+func (r *routing) Began(a *modelcall.Attempt) {
+	r.router.entries[a.Candidate.Index].answered(r.call.Streamed(), a.FirstContent.Sub(a.Started), a.FirstContent)
 }
 
 // pause is how long a candidate keeps the client waiting.

@@ -236,7 +236,7 @@ func (r *run) ask(ctx context.Context, c *modelcall.Candidate) (*snapshot.Upstre
 		u = nil
 	case u.Generated == nil:
 		if u = r.give(ctx, u); u != nil {
-			r.routing.Served(r.attempt)
+			r.served()
 			return u, nil
 		}
 	default:
@@ -428,6 +428,20 @@ func (r *run) hand(ctx context.Context, u *snapshot.UpstreamResponse) {
 		r.settle()
 	}
 	r.open = nil
+}
+
+// served tells the routing that the last attempt answers, and later when its first
+// content comes, if its stream was committed without any
+// (docs/architecture/06-ai-llm-gateway.md "Model routing").
+func (r *run) served() {
+	a := r.attempt
+	r.routing.Served(a)
+	if s, ok := r.answer.(*events); ok && a.FirstContent.IsZero() {
+		s.f.began = func(now time.Time) {
+			a.FirstContent = now
+			r.routing.Began(a)
+		}
+	}
 }
 
 // first returns when the first content of the answer came.
