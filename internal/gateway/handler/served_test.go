@@ -134,7 +134,7 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 	n.compiler, err = compile.New(compile.Deps{
 		Pipeline: tools.pipe, CEL: tools.cel, Filters: filter.NewRegistry(factories), Secrets: secrets,
 		LookupEnv: lookup, StateStores: stores,
-		Upstreams:   upstream.NewManager(upstream.Options{Clock: n.clk, Resolver: discoverytest.NoNames{}, Rand: lowDraws{}, Send: n.ups}),
+		Upstreams:   upstream.NewManager(upstream.Options{Clock: n.clk, Resolver: discoverytest.NoNames{}, Rand: lowDraws{}, Send: n.ups, Tracer: n.tracer}),
 		Composition: composition.New(composition.Deps{Clock: n.clk, Budget: n.budget, Units: n.units, Decoder: tools.cel}),
 		GraphQL:     graphql.NewEngine(t.Context(), graphql.EngineConfig{Clock: n.clk, Budget: n.budget, Units: n.units, Logger: slog.New(n.logs)}),
 		Meter:       meter, Clock: n.clk, Rand: lowDraws{}, Replayer: replayer,
@@ -213,6 +213,9 @@ func findings(res *pipeline.Result) string {
 	}
 	return b.String()
 }
+
+// firstTrace is the traceparent of the legs of a Node's first request, whose client has none.
+const firstTrace = "00-00000000000000000000000000000001-0000000000000001-00"
 
 // sent is an attempt as the transport of an Upstream gets it.
 type sent struct {

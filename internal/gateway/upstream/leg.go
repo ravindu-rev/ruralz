@@ -570,6 +570,9 @@ func (ls *legState) send(ctx context.Context, a *resilience.Attempt, end *attemp
 	number := ls.t.Attempts + a.Number
 	sctx, span := m.tracer.StartUpstream(rec, u.spanName, emit.UpstreamAttrs{Attempt: number, Endpoint: ep.identity, Step: ls.t.Step})
 	end.span = span
+	if op := ls.o.Operation; op != nil {
+		op.Describe(span)
+	}
 	rctx := ls.traced(sctx, rec)
 	var gc *grpcCall
 	if u.grpc {

@@ -230,7 +230,7 @@ func TestOperationSession(t *testing.T) {
 	want := http.Header{
 		"Accept": {"application/graphql-response+json, application/json;q=0.9"}, "Accept-Encoding": {"identity"}, "Authorization": {"Bearer p1"},
 		"Content-Type": {"application/json"}, "Origin": {"http://example.com"}, "Via": {"1.1 ruralz"}, "X-Tenant": {"acme"},
-		"User-Agent": {""}, "X-Forwarded-For": {"192.0.2.10"}, "X-Forwarded-Host": {"example.com"}, "X-Forwarded-Proto": {"http"},
+		"Traceparent": {firstTrace}, "User-Agent": {""}, "X-Forwarded-For": {"192.0.2.10"}, "X-Forwarded-Host": {"example.com"}, "X-Forwarded-Proto": {"http"},
 	}
 	if h := got.header.Clone(); got.method != http.MethodPost || got.uri != "/graphql" || got.body != operation("query Me{me{id}}", `,"operationName":"Me","variables":{}`) {
 		t.Errorf("the service got %s %s with %s", got.method, got.uri, got.body)

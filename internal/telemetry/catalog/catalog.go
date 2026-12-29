@@ -820,8 +820,9 @@ const (
 const RPCSystemGRPC = "grpc"
 
 // Span attribute keys of the OpenTelemetry conventions for GraphQL, on the server
-// span of a request whose operation the Node has read: its type, query, mutation or
-// subscription, and its name, which an anonymous one has none of. No metric has either
+// span of a request whose operation the Node has read, and for an operation of a session,
+// which has no such span, on those of its requests to Upstreams: its type, query, mutation
+// or subscription, and its name, which an anonymous one has none of. No metric has either
 // as a label.
 const (
 	AttrGraphQLOperationType = "graphql.operation.type"

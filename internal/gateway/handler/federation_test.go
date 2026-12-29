@@ -388,8 +388,8 @@ func TestSubgraphRequest(t *testing.T) {
 	}
 	want := http.Header{
 		"Accept": {"application/graphql-response+json, application/json;q=0.9"}, "Accept-Encoding": {"identity"}, "Accept-Language": {"de"},
-		"Authorization": {"Bearer p1"}, "Content-Type": {"application/json"}, "Cookie": {"a=b"}, "User-Agent": {"app"}, "Via": {"1.1 ruralz"},
-		"X-Forwarded-For": {"192.0.2.10"}, "X-Forwarded-Host": {"example.com"}, "X-Forwarded-Proto": {"http"}, "X-Tenant": {"acme"},
+		"Authorization": {"Bearer p1"}, "Content-Type": {"application/json"}, "Cookie": {"a=b"}, "Traceparent": {firstTrace}, "User-Agent": {"app"},
+		"Via": {"1.1 ruralz"}, "X-Forwarded-For": {"192.0.2.10"}, "X-Forwarded-Host": {"example.com"}, "X-Forwarded-Proto": {"http"}, "X-Tenant": {"acme"},
 	}
 	for i, tt := range []struct{ host, path, variables string }{
 		{"books.example:4000", "/graphql", `{"v1":"secret"}`},

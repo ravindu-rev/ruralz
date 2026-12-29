@@ -85,10 +85,13 @@ type Streamed interface {
 // Described is what the value of a Decoder implements that says something of its
 // request on the server span, as the type and the name of a GraphQL operation
 // (docs/architecture/10-observability.md "Span model"). The handler asks it at the end of
-// a sampled request, whether the Decoder has refused that or not.
+// a sampled request, whether the Decoder has refused that or not. For an operation of a
+// session, which has no server span of its own, the Upstream layer asks it at the start of
+// each attempt (Outbound.Operation).
 type Described interface {
-	// Describe sets the attributes on s, the server span. What they hold is no part
-	// of a text of the request, whose memory a span would keep until it is exported.
+	// Describe sets the attributes on s. What they hold is no part of a text of the
+	// request, whose memory a span would keep until it is exported. It is safe for
+	// concurrent use, since the legs of an operation may run at the same time.
 	Describe(s emit.Span)
 }
 
@@ -516,8 +519,9 @@ type SessionOperation interface {
 	// Route has for a request.
 	LongLived() error
 	// Outbound returns the input of the operation's legs, whose responses the Node
-	// reads itself (Outbound.Readable). Unless LongLived came before it, the mirrors
-	// of the Route get the first attempt (Outbound.Mirror).
+	// reads itself (Outbound.Readable), and whose spans say what the value of
+	// SetProtocol says (Outbound.Operation), so that comes before it. Unless LongLived
+	// did too, the mirrors of the Route get the first attempt (Outbound.Mirror).
 	Outbound() *Outbound
 	// Stream returns the stream whose messages to the client pass the onChunk
 	// Policies of the client chain. End closes it.

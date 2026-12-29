@@ -1038,7 +1038,7 @@ func TestFederatedText(t *testing.T) {
 		}
 		n.capture(r)
 		n.record(t, trace)
-		requests = append(requests, traced{c.name, trace, c.says})
+		requests = append(requests, traced{name: c.name, trace: trace, says: c.says})
 	}
 	wantOnSpans(t, top, sink, requests)
 }

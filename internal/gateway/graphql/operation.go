@@ -121,8 +121,9 @@ func newReader(of []*snapshot.Policy, store gql.Store, on *Supergraph, f feeds) 
 const maxSpanName = 256
 
 // described is what the server span of a request says of the operation that its client
-// sent, whatever a Policy makes of that. It is all that is left of a request which was
-// refused once its operation was read.
+// sent, whatever a Policy makes of that, and for an operation of a session the span of
+// each request to an Upstream. It is all that is left of a request which was refused once
+// its operation was read.
 type described struct {
 	typ  syntax.OperationType
 	name string

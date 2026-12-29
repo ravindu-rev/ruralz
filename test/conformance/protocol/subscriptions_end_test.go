@@ -24,6 +24,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
@@ -1018,13 +1019,94 @@ func TestSubscriptionRetired(t *testing.T) {
 	}
 }
 
+// TestSessionOperationSpans checks what the spans of a session say of its operations, in both
+// subprotocols, to a service with either way to the events and on a supergraph: the span of
+// each request that an operation causes toward a service, for an event as well, has the type
+// and the name of that operation, while others run beside it. The span of the session, which
+// all of them are under, has neither.
+func TestSessionOperationSpans(t *testing.T) {
+	t.Parallel()
+	n, env := newBroadcast(t)
+	t.Logf("rule: %s", spansDoc)
+	sink, err := n.top.StartOTLPSink(otlpsink.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.telemetry = fmt.Sprintf("  telemetry:\n    otlp: {endpoint: %q}\n    traceSampling: 1\n", sink.URL())
+	n.begin(t, env...)
+	const (
+		lent  = "subscription Lent { lent { id book { title } borrower { name } } }"
+		event = `{"data":{"lent":{"id":"l1","book":{"__typename":"Book","isbn":"1"},"borrower":{"__typename":"Person","id":"p2"}}}}`
+		whole = `{"data":{"lent":{"id":"l1","book":{"title":"Notes"},"borrower":{"name":"Grace"}}}}`
+	)
+	type session struct {
+		traced
+		// attempts are the Upstream, the type and the name of each attempt, in the order of
+		// the alphabet.
+		attempts []string
+	}
+	var sessions []session
+	for _, speaks := range []string{modernProtocol, legacyProtocol} {
+		for _, w := range []way{firstWay(), {events: true, over: upH1}} {
+			g := n.meet(t, h1, speaks, "/"+w.String()+"/"+bGraphQL, nil)
+			g.begins("a", asksNews(newsText, "tea"))
+			news := g.services.take(w)
+			news.gives(newsOf("one"))
+			g.gets("a", newsOf("one"))
+			for _, seen := range []operationSeen{{Query: "query Me{me}", OperationName: "Me"}, {Query: "mutation Pay{pay}", OperationName: "Pay"}, {Query: "query{me}"}} {
+				g.begins("b", operationBody(seen.Query))
+				g.gets("b", seen.result())
+				g.completes("b")
+			}
+			news.completes()
+			g.completes("a")
+			g.leaves()
+			attempts := []string{w.String() + " mutation Pay", w.String() + " query", w.String() + " query Me", w.String() + " subscription News"}
+			sessions = append(sessions, session{traced{name: speaks + " to " + w.String(), trace: g.trace}, attempts})
+
+			g = n.meet(t, h1, speaks, "/graph/"+w.String(), nil)
+			g.begins("a", operationBody(lent))
+			news = g.services.take(w)
+			for range 2 {
+				news.gives(event)
+				g.gets("a", whole)
+				g.begins("b", operationBody(`query Rated { book(isbn: "1") { title rating } }`))
+				g.gets("b", `{"data":{"book":{"title":"Notes","rating":4.5}}}`)
+				g.completes("b")
+			}
+			news.completes()
+			g.completes("a")
+			g.leaves()
+			attempts = []string{
+				"books-h1 query Rated", "books-h1 query Rated", "books-h1 subscription Lent", "books-h1 subscription Lent",
+				"loans-" + w.String() + " query Rated", "loans-" + w.String() + " query Rated", "loans-" + w.String() + " subscription Lent",
+				"people-h1 subscription Lent", "people-h1 subscription Lent",
+			}
+			sessions = append(sessions, session{traced{name: speaks + " on a supergraph over " + w.String(), trace: g.trace}, attempts})
+		}
+	}
+	ctx := guard(t, spanWait)
+	for _, s := range sessions {
+		server, attempts := waitTrace(ctx, t, n.top, sink, s.traced)
+		if got := saidBy(server); got != "" {
+			t.Errorf("%s: the span of the session says %q of an operation, want nothing", s.name, got)
+		}
+		var got []string
+		for _, a := range attempts {
+			got = append(got, strings.TrimPrefix(a.Name(), catalog.SpanUpstreamPrefix)+" "+saidBy(a))
+		}
+		if slices.Sort(got); !slices.Equal(got, s.attempts) {
+			t.Errorf("%s: the spans of the attempts say\n%q, want\n%q", s.name, got, s.attempts)
+		}
+	}
+}
+
 // TestSubscriptionText checks that no signal of a Node holds a word of what the peers of a
 // subscription say to each other, on a session and over Server-Sent Events: of the
 // operation, its id and its variables, of what a client says of itself, of the events and
 // the errors of a service, or of a message that either should not have sent. All of them
-// are canaries here, as in TestOperationText. Only the span of a request over Server-Sent
-// Events has the type and the name of its operation. That of a session has neither, nor any
-// other span of it, so the name is a canary there too.
+// are canaries here, as in TestOperationText. The type and the name of the operation are on
+// the span of a request over Server-Sent Events, and for a session on those of its attempts.
 func TestSubscriptionText(t *testing.T) {
 	t.Parallel()
 	n, env := newBroadcast(t)
@@ -1039,24 +1121,29 @@ func TestSubscriptionText(t *testing.T) {
 	value := n.top.Canary()
 	name := strings.ReplaceAll(value, "-", "_")
 	n.top.Secret("a name in the operation", name)
-	const target = "/sockets-h1/" + bGraphQL
-	document := "subscription " + name + "($" + name + ":ID!){" + name + ":news(of:$" + name + ",by:" + quoted(value) + "){title}}#" + value
-	members := []string{`"operationName":` + quoted(name), `"variables":{` + quoted(name) + `:` + quoted(value) + `}`}
+	const (
+		target = "/sockets-h1/" + bGraphQL
+		// shown is what the spans say of an operation.
+		shown = "subscription Shown"
+	)
+	document := shown + "($" + name + ":ID!){" + name + ":news(of:$" + name + ",by:" + quoted(value) + "){title}}#" + value
+	members := []string{`"operationName":"Shown"`, `"variables":{` + quoted(name) + `:` + quoted(value) + `}`}
 	whole, broken := operationBody(document, members...), operationBody("{"+name+"(by:"+quoted(value)+"]")
 	event := `{"data":{` + quoted(name) + `:{"title":` + quoted(value) + `}}}`
 	list := `[{"message":` + quoted(value) + `,"extensions":{"code":` + quoted(value) + `}}]`
 	var requests []traced
 
 	for _, speaks := range []string{modernProtocol, legacyProtocol} {
-		// begin opens a session whose client says who it is.
-		begin := func(target string) *guest {
+		// begin opens a session whose client says who it is, and whose attempts at a service
+		// have spans that say legs.
+		begin := func(target, legs string) *guest {
 			g := n.arrive(t, h1, speaks, target, nil)
 			g.tells(said("connection_init", "", `{`+quoted(name)+`:`+quoted(value)+`}`))
 			g.hears(said("connection_ack", "", ""))
-			requests = append(requests, traced{"a session of " + speaks, g.trace, ""})
+			requests = append(requests, traced{name: "a session of " + speaks, trace: g.trace, legs: legs})
 			return g
 		}
-		g := begin(target)
+		g := begin(target, shown)
 		g.begins(value, whole)
 		news := g.services.take(firstWay())
 		news.gives(event)
@@ -1098,7 +1185,7 @@ func TestSubscriptionText(t *testing.T) {
 		g.client.Bye(4000, value)
 		g.ends(4000, value, "")
 
-		g = begin("/nobody/" + bGraphQL)
+		g = begin("/nobody/"+bGraphQL, shown)
 		g.begins(value, whole)
 		g.denied(value, "RZ-UP-001")
 		g.leaves()
@@ -1108,7 +1195,7 @@ func TestSubscriptionText(t *testing.T) {
 			{"{" + quoted(value) + ":1," + quoted(value) + ":2}", "", "the message is not strict JSON"},
 			{said(value, value, whole), value, "a client sends no message of this type"},
 		} {
-			g = begin(target)
+			g = begin(target, "")
 			g.tells(c.says)
 			if speaks == legacyProtocol {
 				typ := "connection_error"
@@ -1126,9 +1213,6 @@ func TestSubscriptionText(t *testing.T) {
 		}
 	}
 	const nobody = "/nobody/" + bGraphQL
-	const shown = "subscription Shown"
-	document = shown + strings.TrimPrefix(document, "subscription "+name)
-	whole = operationBody(document, `"operationName":"Shown"`, members[1])
 	variables := `{` + quoted(name) + `:` + quoted(value) + `}`
 	for _, c := range []struct {
 		name string
@@ -1141,7 +1225,7 @@ func TestSubscriptionText(t *testing.T) {
 		{"a GET to one", queried(nobody, document, "Shown", variables), "RZ-UP-001"},
 	} {
 		s := n.follow(t, h1, c.r)
-		requests = append(requests, traced{c.name, s.trace, shown})
+		requests = append(requests, traced{name: c.name, trace: s.trace, says: shown})
 		if c.code != "" {
 			wantProblem(t, s.instead(http.StatusBadGateway, c.code), http.StatusBadGateway, c.code)
 			continue

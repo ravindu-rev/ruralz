@@ -132,11 +132,13 @@ func (o *sessionOp) LongLived() error {
 }
 
 // Outbound implements snapshot.SessionOperation. What the legs wait for is time of
-// the session's Upstreams, and their spans are children of its server span. The mirrors
-// of the Route get an operation as they get a request, unless it lasts.
+// the session's Upstreams, and their spans are children of its server span, on which each
+// says what the operation is. The mirrors of the Route get an operation as they get a
+// request, unless it lasts.
 func (o *sessionOp) Outbound() *snapshot.Outbound {
 	st, out := o.st, o.x.Outbound()
 	out.Trace, out.Deadline, out.Hooks, out.Via = &st.decision, o.deadline, o.run, viaEntry(st.r)
+	out.Operation, _ = o.x.Exchange().Protocol().(snapshot.Described)
 	out.Excluder, out.Reached, out.Gone, out.Readable = &st.up, &o.reached, o.gone, true
 	out.Messages.MaxBytes = st.snap.Gateway.Limits.MaxResponseBodyBytes
 	if !o.shared {

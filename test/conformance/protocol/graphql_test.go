@@ -939,35 +939,61 @@ func caseTrustedOperations(t *testing.T, n *operationNode) {
 	wantOperationError(t, n.ask(t, h1, target, `{"variables":{"id":"7"},`+persistedBy(hashOf(trustedGet))+`}`), http.StatusBadRequest, "RZ-RT-033", jsonType)
 }
 
-// traced is a request whose trace is sampled, and says what its server span says of an
-// operation: the type and the name with a space in between, "" for nothing.
-type traced struct{ name, trace, says string }
+// traced is a request or a session whose trace is sampled. says is what its server span says of
+// an operation, and legs what the span of each of its attempts at an Upstream does: the type
+// and the name with a space in between, "" for nothing.
+type traced struct{ name, trace, says, legs string }
+
+// saidBy returns what s says of an operation.
+func saidBy(s otlpsink.Span) string {
+	return strings.TrimSpace(s.AttrString(catalog.AttrGraphQLOperationType) + " " + s.AttrString(catalog.AttrGraphQLOperationName))
+}
 
 // theirSpan is the span of the client of a traced request.
 const theirSpan = "00f067aa0ba902b7"
 
-// wantOnSpans waits for the server span of each of the requests, and checks what it says of
-// an operation.
+// waitTrace waits for the server span of a request, which ends behind every other one of its
+// trace, and returns it and those of the attempts at Upstreams.
+func waitTrace(ctx context.Context, t *testing.T, top *topology.Topology, sink *otlpsink.Sink, r traced) (server otlpsink.Span, attempts []otlpsink.Span) {
+	t.Helper()
+	var spans []otlpsink.Span
+	if err := advancing(ctx, top, func() (err error) {
+		spans, err = sink.WaitSpans(ctx, 1, func(s otlpsink.Span) bool { return s.TraceID() == r.trace && s.ParentSpanID() == theirSpan })
+		return err
+	}); err != nil {
+		t.Fatalf("%s: the server span of trace %s: %v", r.name, r.trace, err)
+	}
+	for _, s := range sink.Trace(r.trace) {
+		if strings.HasPrefix(s.Name(), catalog.SpanUpstreamPrefix) {
+			attempts = append(attempts, s)
+		}
+	}
+	return spans[0], attempts
+}
+
+// wantOnSpans checks what the spans of each of the requests say of an operation.
 func wantOnSpans(t *testing.T, top *topology.Topology, sink *otlpsink.Sink, requests []traced) {
 	t.Helper()
 	ctx := guard(t, spanWait)
 	for _, r := range requests {
-		var spans []otlpsink.Span
-		if err := advancing(ctx, top, func() (err error) {
-			spans, err = sink.WaitSpans(ctx, 1, func(s otlpsink.Span) bool { return s.TraceID() == r.trace && s.ParentSpanID() == theirSpan })
-			return err
-		}); err != nil {
-			t.Fatalf("%s: the server span of trace %s: %v", r.name, r.trace, err)
-		}
-		if got := strings.TrimSpace(spans[0].AttrString(catalog.AttrGraphQLOperationType) + " " + spans[0].AttrString(catalog.AttrGraphQLOperationName)); got != r.says {
+		server, attempts := waitTrace(ctx, t, top, sink, r)
+		if got := saidBy(server); got != r.says {
 			t.Errorf("%s: the server span says %q of the operation, want %q", r.name, got, r.says)
+		}
+		if r.legs != "" && len(attempts) == 0 {
+			t.Errorf("%s: no attempt has a span, want some that say %q", r.name, r.legs)
+		}
+		for _, s := range attempts {
+			if got := saidBy(s); got != r.legs {
+				t.Errorf("%s: the span %s says %q of the operation, want %q", r.name, s.Name(), got, r.legs)
+			}
 		}
 	}
 }
 
 // TestOperationText checks that no signal of a Node holds a word of a client's operation
-// but its type and its name, which the server span of the request has once the Node has
-// read the operation: not the text of the document, any other name in it, the values of the
+// but its type and its name, which the server span of the request alone has once the Node
+// has read the operation: not the text of the document, any other name in it, the values of the
 // variables or the query string, whether the request goes on or not. All of these are
 // canaries here, for which the harness searches the output of the Node, its spans and
 // the answers of its admin listener at the end of the test
@@ -1059,7 +1085,7 @@ func TestOperationText(t *testing.T) {
 		}
 		n.capture(r)
 		n.record(t, trace)
-		requests = append(requests, traced{c.name, trace, c.says})
+		requests = append(requests, traced{name: c.name, trace: trace, says: c.says})
 	}
 	wantOnSpans(t, top, sink, requests)
 }

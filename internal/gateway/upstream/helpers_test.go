@@ -193,6 +193,8 @@ type spanRecord struct {
 	errType string
 	// rpc is what the span says of a call: its system, method and status.
 	rpc [3]string
+	// says has every other attribute, each as "<key> <value>".
+	says []string
 }
 
 // fakeTracer records upstream spans and injects a fixed traceparent.
@@ -245,6 +247,7 @@ type fakeSpan struct {
 	t     *fakeTracer
 	attrs emit.UpstreamAttrs
 	rpc   [3]string
+	says  []string
 	ended atomic.Bool
 }
 
@@ -257,7 +260,9 @@ func (s *fakeSpan) SetAttr(key string, v slog.Value) {
 	}
 	if i := slices.Index([]string{catalog.AttrRPCSystem, catalog.AttrRPCMethod, catalog.AttrRPCStatus}, key); i >= 0 {
 		s.rpc[i] = v.String()
+		return
 	}
+	s.says = append(s.says, key+" "+v.String())
 }
 
 func (s *fakeSpan) End(status int, _, errType string) {
@@ -266,7 +271,7 @@ func (s *fakeSpan) End(status int, _, errType string) {
 	}
 	s.t.mu.Lock()
 	defer s.t.mu.Unlock()
-	s.t.spans = append(s.t.spans, spanRecord{attrs: s.attrs, status: status, errType: errType, rpc: s.rpc})
+	s.t.spans = append(s.t.spans, spanRecord{attrs: s.attrs, status: status, errType: errType, rpc: s.rpc, says: s.says})
 }
 
 // hooks is a scripted snapshot.LegHooks recording every call.

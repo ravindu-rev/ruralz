@@ -626,6 +626,11 @@ type Outbound struct {
 	// Trace is the request's sampling decision; every leg injects it
 	// (emit.Tracer.Inject).
 	Trace *emit.Decision
+	// Operation has the span of every attempt say which operation of a GraphQL
+	// session its leg is for, since the server span of a session, which has many,
+	// names none (docs/architecture/10-observability.md "Span model"); nil for any
+	// other request.
+	Operation Described
 	// Stripe is the request's metric stripe.
 	Stripe emit.Stripe
 	// Deadline is the Route deadline (request start plus Route timeout).
