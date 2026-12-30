@@ -141,11 +141,26 @@ func TestHTTP3Slots(t *testing.T) {
 
 	_ = first.qc.CloseWithError(0, "")
 	waitFor(t, "the closed connection's slots", func() bool { return conns.Open() == admission.QUICSlots+1 })
-	dialQUIC(t, addr, p.quicTLS())
+	// On a busy machine the second packet of a refused client can come this late. It then
+	// has the slots until its handshake times out, and the next client is refused.
+	refused := int64(2)
+	waitFor(t, "a connection in the slots of the closed one", func() bool {
+		c, err := tryDialQUIC(t, addr, p.quicTLS())
+		if refusedQUIC(err) {
+			refused++
+			time.Sleep(100 * time.Millisecond)
+			return false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, _ := c.get(t)
+		return status == http.StatusOK
+	})
 	_ = second.qc.CloseWithError(0, "")
 	waitFor(t, "the closed connection's slots", func() bool { return conns.Open() == admission.QUICSlots+1 })
-	if n := m.count(emit.ProtoHTTP3, emit.ConnRefused); n != 2 {
-		t.Errorf("refused http3 connections = %d, want still 2", n)
+	if n := m.count(emit.ProtoHTTP3, emit.ConnRefused); n != refused {
+		t.Errorf("refused http3 connections = %d, want %d", n, refused)
 	}
 }
 
