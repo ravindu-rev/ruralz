@@ -214,8 +214,12 @@ func (c *Conn) WriteParts(ctx context.Context, text bool, parts ...[]byte) error
 }
 
 // Traffic returns the bytes read from and written to the connection so far,
-// those of the frames' headers included.
-func (c *Conn) Traffic() (read, written int64) { return c.in.bytes.Load(), c.out.bytes.Load() }
+// those of the frames' headers included, and those of a frame that nobody took
+// any more. Nothing may read the connection meanwhile, and that of an Upstream
+// has no count once it was released.
+func (c *Conn) Traffic() (read, written int64) {
+	return c.in.bytes.Load() + int64(c.in.src.Buffered()), c.out.bytes.Load()
+}
 
 // goodbye closes the hop in the words of the protocol: the close frame that
 // says say, behind the frame being written, then, unless it is hasty, the wait for

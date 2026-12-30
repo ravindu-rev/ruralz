@@ -280,11 +280,12 @@ func TestConnWritesParts(t *testing.T) {
 }
 
 // TestConnTraffic checks the bytes of a hop, those of the frames' headers
-// included, in both directions.
+// included, in both directions: also those of a frame that came with the last
+// message and that nobody took any more.
 func TestConnTraffic(t *testing.T) {
 	hops(t, pipeSettings(), func(t *testing.T, c *Conn, p peer) {
 		first := wireBytes(p.Client(), part{fin | text, "hello", 0}, part{fin | ping, "p", 0})
-		second := wireBytes(p.Client(), part{fin | binry, "x", 0})
+		second := wireBytes(p.Client(), part{fin | binry, "x", 0}, part{fin | ping, "late", 0})
 		wrote := make(chan struct{})
 		go func() {
 			defer close(wrote)
