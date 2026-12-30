@@ -299,10 +299,11 @@ func TestRegistry(t *testing.T) {
 		t.Errorf("renewed after %v, want %v", waited, registryBeat)
 	}
 	// A Revision with a shorter TTL: older entries live as long as before.
+	waitFor(t, "the renewal to end", func() bool { return f.vectorsOf().passes.Load() == 0 })
 	long, _ := f.srv.registered(x)
-	f.d.SetSemantic([]statestore.SemanticUse{{Index: x, TTL: time.Second}})
 	beats := f.srv.count("ZRANGEBYSCORE")
-	waitFor(t, "a pass over the registry", func() bool { return f.srv.count("ZRANGEBYSCORE") > beats })
+	f.d.SetSemantic([]statestore.SemanticUse{{Index: x, TTL: time.Second}})
+	waitFor(t, "a pass over the registry", func() bool { return f.srv.count("ZRANGEBYSCORE") > beats && f.vectorsOf().passes.Load() == 0 })
 	if until, _ := f.srv.registered(x); until.Before(long) {
 		t.Errorf("a shorter TTL took the index from %v to %v", long, until)
 	}
