@@ -544,6 +544,34 @@ func TestGoingAwayWithMessagesThatWait(t *testing.T) {
 	u.wantWorks(other)
 }
 
+// TestEndDropsWhatWaitsFirst checks the order in which a session ends: the messages
+// that wait for its client are gone before its Upstream can hear of the end, so that
+// only the one on its way still gets there.
+func TestEndDropsWhatWaitsFirst(t *testing.T) {
+	l := newLobby(t)
+	u, g := l.first()
+	u.say(g, "on its way")
+	l.waitWrite(g.down())
+	u.say(g, "waits")
+	l.waitHeard(u)
+	p := g.place()
+	// Nobody hears of an end while the test has the lock of the connection.
+	p.c.mu.Lock()
+	release := sync.OnceFunc(p.c.mu.Unlock)
+	defer release()
+	g.bye(CodeNormal, "")
+	waitFor(t, "end of what waits", func() bool {
+		p.in.mu.Lock()
+		defer p.in.mu.Unlock()
+		return p.in.shut && p.in.first == p.in.last
+	})
+	release()
+	u.wantBye(g, Close{Code: CodeNormal})
+	g.Want(fin|text, "on its way")
+	g.wantGoodbye(Close{Code: CodeNormal})
+	g.wantOver(CodeNormal, "")
+}
+
 // TestOnChunkInsideTheEnvelope checks that a Policy sees and changes what is in an
 // envelope and not the envelope, in both directions, and that the messages of a
 // session it is not of pass it by.
