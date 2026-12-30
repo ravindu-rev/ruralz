@@ -4,11 +4,13 @@
 package stream
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
@@ -291,6 +293,31 @@ func TestReportsWaitForALeader(t *testing.T) {
 		t.Errorf("%v aggregates were lost, want one per interval without a leader", got)
 	}
 	d.leader.counts(1, catalog.ControlNacksTotal, prod, nackTransient, codeDigest)
+}
+
+// TestReportsKeepUpWithTheClock: a replica's aggregates come due by the clock
+// from the start of its service on, whatever passes before its reporting gets
+// to run.
+func TestReportsKeepUpWithTheClock(t *testing.T) {
+	d := deploy(t, options{})
+	synctest.Test(t, func(t *testing.T) {
+		reports, clk := 0, clocktest.New(testStart())
+		o := d.leader.s.o
+		o.Clock = clk
+		o.Store = leaderless{Store: o.Store, asked: func() { reports++ }}
+		s := must(New(o))(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		clk.Advance(reportInterval)
+		go s.report(ctx, testStart())
+		for want := 1; want <= 3; want++ {
+			synctest.Wait()
+			if reports != want {
+				t.Errorf("%d reports after %d intervals", reports, want)
+			}
+			clk.Advance(reportInterval)
+		}
+	})
 }
 
 // TestGarbledReports: a report that does not decode is an error for its

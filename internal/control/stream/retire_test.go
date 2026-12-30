@@ -349,7 +349,7 @@ func TestRetiredReplicaStopsReporting(t *testing.T) {
 				ended := make(chan struct{})
 				go func() {
 					defer close(ended)
-					s.report(ctx)
+					s.report(ctx, clk.Now())
 				}()
 				synctest.Wait()
 				before := reports

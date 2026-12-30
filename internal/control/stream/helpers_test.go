@@ -513,6 +513,13 @@ func deploy(t testing.TB, o options) *deployment {
 	for _, r := range d.replicas {
 		r.start(o)
 	}
+	// Run reads when it began, then arms the first timers: once they stand, the
+	// clock may move.
+	ctx, cancel := context.WithTimeout(context.Background(), waitBound)
+	defer cancel()
+	if err := d.clk.BlockUntilAllDue(ctx, testStart().Add(tickInterval), len(d.replicas)); err != nil {
+		t.Fatalf("a replica does not run: %v", err)
+	}
 	d.lead(first)
 	t.Cleanup(func() {
 		d.lead(nil)
