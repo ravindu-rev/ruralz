@@ -256,9 +256,14 @@ func TestFailoverToVectorSearch(t *testing.T) {
 // loads its data, is asked again, and no lookup fails with RZ-STS-005 for it.
 func TestEngineAskedAgain(t *testing.T) {
 	onEngines(t, func(t *testing.T, id fakeIdentity) {
-		f := newFixture(t, fixtureOptions{fake: fakeOptions{identity: id}, setup: func(s *fakeServer) {
-			s.inject(&fault{cmd: "INFO", err: loadingReply})
-		}})
+		f := newFixture(t, fixtureOptions{
+			fake: fakeOptions{identity: id},
+			setup: func(s *fakeServer) {
+				s.inject(&fault{cmd: "INFO", err: loadingReply})
+			},
+			// The clock moves during the lookups below: a lane waits longer than any of them.
+			limits: statestore.Limits{SemanticTimeout: time.Hour},
+		})
 		f.ready()
 		s := &semanticFixture{fixture: f, key: statestore.SemanticKey{Index: semanticIndex("a", 8)}}
 		f.d.SetSemantic(useOf(s.key.Index))

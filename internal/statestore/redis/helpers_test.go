@@ -236,6 +236,11 @@ func (o fixtureOptions) hostAt(i int) string {
 func newFixture(t *testing.T, o fixtureOptions) *fixture {
 	t.Helper()
 	f := &fixture{t: t, clk: clocktest.New(start()), m: &metrics{}, logs: &logRecorder{}}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the driver's log:\n%s", f.logs.text())
+		}
+	})
 	url := o.url
 	if o.cluster > 0 {
 		f.cl = &fakeCluster{}
@@ -322,14 +327,24 @@ func newFixture(t *testing.T, o fixtureOptions) *fixture {
 	return f
 }
 
-// ready waits until the driver published its State client.
+// ready waits until the driver published its State client. On a busy machine a try to
+// create it can time out, and the clock then goes on to the next one.
 func (f *fixture) ready() {
 	f.t.Helper()
-	select {
-	case <-f.d.ready:
-	case <-time.After(10 * time.Second):
-		f.t.Fatal("the State client was not created")
-	}
+	failed := 0
+	waitFor(f.t, "the State client to be created", func() bool {
+		select {
+		case <-f.d.ready:
+			return true
+		default:
+		}
+		if n := f.logs.count("state store client not created; retrying"); n > failed {
+			failed = n
+			f.awaitIdle()
+			f.clk.Jump(logEvery)
+		}
+		return false
+	})
 }
 
 // awaitIdle waits until the maintenance goroutine of the fixture's Node, and
