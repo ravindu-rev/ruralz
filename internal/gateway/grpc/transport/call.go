@@ -128,8 +128,8 @@ type Sender interface {
 	// call is over, and the response says why.
 	Send(m []byte) error
 	// Last sends m and ends the messages, for an owner that ends the call right
-	// after. It returns once m stands on the connection, ahead of the end that the
-	// server is told of. Its error is as that of Send.
+	// after. It returns once m has its place on the connection, ahead of the end that
+	// the server is told of. Its error is as that of Send.
 	Last(m []byte) error
 	// CloseSend ends the messages.
 	CloseSend() error
@@ -575,16 +575,21 @@ func (s *sender) Last(m []byte) error {
 	return s.CloseSend()
 }
 
-// begin notes that a message goes out.
+// begin notes that a message goes out, after which no other stream can take the place
+// of the call's. grpc-go hears of that before the first message. By itself it finds out
+// with that message or with the server's headers, and when these come while the message
+// goes out, it never gives the memory of it back.
 func (s *sender) begin() {
 	if !s.c.spec.Upload {
 		s.hooks.send(s.c.spec)
 	}
-	s.c.sent.Store(true)
+	if !s.c.sent.Swap(true) {
+		_ = s.c.stream.Context() // disables what grpc-go keeps for a second try
+	}
 }
 
-// lend sends m from its own memory and returns once grpc-go wrote it to the
-// connection.
+// lend sends m from its own memory and returns once grpc-go is done with that, by
+// when m has its place on the connection.
 func (s *sender) lend(m []byte) error {
 	if err := s.c.stream.SendMsg(&outgoing{data: mem.NewBuffer(&m, (*loan)(s))}); err != nil {
 		return err
