@@ -231,12 +231,17 @@ func (p *Pool) RoundTrip(req *http.Request) (*http.Response, error) {
 			return resp, nil
 		}
 		c.finish()
+		if ctx.Err() != nil {
+			// Whoever made the call ended it, which says nothing about the connection:
+			// the call may just not have left grpc-go's buffer yet.
+			return nil, err
+		}
 		unsent := c.unsent()
 		if unsent {
 			// The connection was closing as the call got it.
 			p.leave(g.m)
 		}
-		if !unsent && !c.ignored.Load() || c.sent.Load() || ctx.Err() != nil {
+		if !unsent && !c.ignored.Load() || c.sent.Load() {
 			return nil, err
 		}
 		if unsent && g.reused {
@@ -310,7 +315,8 @@ func (c *call) finish() {
 
 // unsent reports whether nothing of a call that failed went to the server, since
 // the connection was closing when the call got it. grpc-go says so of a stream that it
-// did not open, and of one that still waited for its turn to be written it does not.
+// did not open, and of one that still waited for its turn to be written it does not. A
+// call that whoever made it ended is not one that failed.
 func (c *call) unsent() bool {
 	if c.number == 0 {
 		return c.m.cc.GetState() != connectivity.Ready

@@ -303,11 +303,12 @@ func TestCallsBesideARefusedOne(t *testing.T) {
 	}
 }
 
-// breaking is a connection of which a Write that stops accepts gets stuck until cut,
-// and then fails with the connection.
+// breaking is a connection of which a Write that stops accepts gets stuck until cut.
+// It then fails with the connection, or goes on when that was only slow.
 type breaking struct {
 	net.Conn
 	stops func(b []byte) bool
+	slow  bool
 	armed atomic.Bool
 	// stuck takes a signal when a Write got stuck.
 	stuck, cut chan struct{}
@@ -322,9 +323,15 @@ func (c *breaking) Write(b []byte) (int, error) {
 	default:
 	}
 	<-c.cut
+	if c.slow {
+		return c.Conn.Write(b)
+	}
 	_ = c.Close()
 	return 0, net.ErrClosed
 }
+
+// every accepts each Write.
+func every([]byte) bool { return true }
 
 // opens reports whether one of the frames of b opens a stream.
 func opens(b []byte) bool {
@@ -335,6 +342,49 @@ func opens(b []byte) bool {
 		b = b[min(frameHeader+(int(b[0])<<16|int(b[1])<<8|int(b[2])), len(b)):]
 	}
 	return false
+}
+
+// breakable returns a pool that sent a call on c, its first connection, whose stops
+// counts from then on, and the server's side of c. The server answers every call.
+func breakable(t *testing.T, c *breaking) (*rig, *peer) {
+	t.Helper()
+	c.stuck, c.cut = make(chan struct{}, 1), make(chan struct{})
+	peers := make(chan *peer, 2)
+	r := newRig(t, listen(t, func(p *peer) {
+		peers <- p
+		for {
+			s, ok := p.call()
+			if !ok {
+				return
+			}
+			p.answer(s, mockgrpc.Frame([]byte("done")))
+		}
+	}, nil), nil)
+	open := r.o.Dial
+	r.o.Dial = func(ctx context.Context) (net.Conn, error) {
+		first, err := open(ctx)
+		if err != nil || r.dials.Load() > 1 {
+			return first, err
+		}
+		c.Conn = first
+		return c, nil
+	}
+	r.calls(t, 1)()
+	c.armed.Store(true)
+	return r, <-peers
+}
+
+// open waits until the pool's one connection has a call.
+func (r *rig) open(t *testing.T) {
+	t.Helper()
+	r.mu.Lock()
+	c := r.members[0].c
+	r.mu.Unlock()
+	eventually(t, "the call to have a stream", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.calls) == 1
+	})
 }
 
 // TestCallsOnABrokenConnection checks that a call goes to another connection when the
@@ -366,34 +416,13 @@ func TestCallsOnABrokenConnection(t *testing.T) {
 		{"a stream that was written", streamed, false, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			first := &breaking{stops: opens, stuck: make(chan struct{}, 1), cut: make(chan struct{})}
+			first := &breaking{stops: opens}
 			if tt.waits {
-				first.stops = func([]byte) bool { return true }
+				first.stops = every
 			}
-			peers := make(chan *peer, 2)
-			r := newRig(t, listen(t, func(p *peer) {
-				peers <- p
-				for {
-					s, ok := p.call()
-					if !ok {
-						return
-					}
-					p.answer(s, mockgrpc.Frame([]byte("done")))
-				}
-			}, nil), nil)
-			open := r.o.Dial
-			r.o.Dial = func(ctx context.Context) (net.Conn, error) {
-				c, err := open(ctx)
-				if err != nil || r.dials.Load() > 1 {
-					return c, err
-				}
-				first.Conn = c
-				return first, nil
-			}
-			r.calls(t, 1)()
-			first.armed.Store(true)
+			r, p := breakable(t, first)
 			if tt.waits {
-				(<-peers).send(ping())
+				p.send(ping())
 				<-first.stuck
 			}
 			type result struct {
@@ -406,14 +435,7 @@ func TestCallsOnABrokenConnection(t *testing.T) {
 				done <- result{body, err}
 			}()
 			if tt.waits {
-				r.mu.Lock()
-				c := r.members[0].c
-				r.mu.Unlock()
-				eventually(t, "the call to have a stream", func() bool {
-					c.mu.Lock()
-					defer c.mu.Unlock()
-					return len(c.calls) == 1
-				})
+				r.open(t)
 			} else {
 				<-first.stuck
 			}
@@ -427,6 +449,46 @@ func TestCallsOnABrokenConnection(t *testing.T) {
 			}
 			if n := r.dials.Load(); n != tt.conns {
 				t.Errorf("the pool opened %d connections, want %d", n, tt.conns)
+			}
+		})
+	}
+}
+
+// TestCallsEndedBeforeTheyWentOut checks that a connection stays in the pool when a call
+// on it is ended by whoever made it before anything of the call was written.
+func TestCallsEndedBeforeTheyWentOut(t *testing.T) {
+	for name, call := range map[string]func(ctx context.Context, r *rig) error{
+		"a call": func(ctx context.Context, r *rig) error {
+			_, _, err := r.unary(ctx, &Call{}, nil, "m")
+			return err
+		},
+		"a stream": func(ctx context.Context, r *rig) error {
+			resp, err := r.stream(ctx, &Call{}, sending("m"))
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first := &breaking{stops: every, slow: true}
+			r, p := breakable(t, first)
+			p.send(ping())
+			<-first.stuck
+			enough := errors.New("enough")
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			done := make(chan error, 1)
+			go func() { done <- call(ctx, r) }()
+			r.open(t)
+			cancel(enough)
+			if err := <-done; !errors.Is(err, enough) {
+				t.Errorf("the call ended with %v, want the cause of its owner", err)
+			}
+			close(first.cut)
+			r.calls(t, 1)()
+			if n := r.dials.Load(); n != 1 {
+				t.Errorf("the pool opened %d connections, want the first alone", n)
 			}
 		})
 	}
