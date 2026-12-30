@@ -253,6 +253,17 @@ func (e *env) reload(bundle []byte) {
 	if err := e.node.WaitRevision(e.t.Context(), r.TestDigest); err != nil {
 		e.t.Fatal(err)
 	}
+	e.waitActivationLogged()
+}
+
+// waitActivationLogged waits until the Node's log has the activation of its test
+// render, which comes behind everything else that the activation logs.
+func (e *env) waitActivationLogged() {
+	e.t.Helper()
+	digest := e.node.TestDigest()
+	e.waitFor("the activation in the log", func() bool {
+		return slices.ContainsFunc(e.logs(), func(r logRecord) bool { return r.msg() == "revision activated" && r["digest"] == digest })
+	})
 }
 
 // swap swaps the Node's test render for bundle and has the Node load it at

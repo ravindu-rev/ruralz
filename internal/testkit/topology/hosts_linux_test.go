@@ -244,6 +244,7 @@ func TestNodeWithSource(t *testing.T) {
 	if err := node.WaitReady(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	waitLine(t, node, "HOME=/changed")
 	if got := logs(t, node.LogDir(), "node-1-start-2"); !strings.Contains(got, "HOME=/changed") {
 		t.Errorf("the second start logged %q", got)
 	}

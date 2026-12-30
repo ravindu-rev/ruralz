@@ -287,7 +287,8 @@ func TestSessionCloseDeadline(t *testing.T) {
 			r := newRig(t)
 			r.owner.away <- "RZ-RT-014"
 			tt.do(r)
-			r.waitTimer(CloseTimeout)
+			// Until then the deadline of the messages in hand is due at the same time.
+			waitFor(t, "goodbye of both hops", func() bool { return r.down.in.closing.Load() && r.up.in.closing.Load() })
 			r.clk.Advance(CloseTimeout - 1)
 			select {
 			case e := <-r.done:
