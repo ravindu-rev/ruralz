@@ -69,11 +69,13 @@ type semanticFixture struct {
 }
 
 // newSemantic starts a driver that uses one index for vectors of dims
-// values.
+// values. The State client opened its own connections before, so that what the
+// fake server gets from then on is of the vector client.
 func newSemantic(t *testing.T, dims int, o fixtureOptions) *semanticFixture {
 	t.Helper()
 	f := newFixture(t, o)
 	f.ready()
+	f.awaitIdle()
 	x := semanticIndex("assistant", dims)
 	f.d.SetSemantic(useOf(x))
 	return &semanticFixture{fixture: f, key: statestore.SemanticKey{
