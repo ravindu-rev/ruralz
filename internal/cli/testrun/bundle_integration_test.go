@@ -42,8 +42,7 @@ const step = 100 * time.Millisecond
 var builtRuralzd binaries.Set
 
 // TestMain builds ruralzd once per test binary as the controllable-clock
-// build that serves the milestone in progress, and removes it when the tests
-// end.
+// build, and removes it when the tests end.
 func TestMain(m *testing.M) { os.Exit(runTests(m)) }
 
 func runTests(m *testing.M) int {
@@ -60,7 +59,7 @@ func runTests(m *testing.M) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
 	defer cancel()
-	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Preview: true, Commands: []string{binaries.Ruralzd}})
+	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Commands: []string{binaries.Ruralzd}})
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "testrun: %v\n", err)
 		return 2
@@ -175,7 +174,7 @@ func startCases(t *testing.T, mutate func(*Options), environ []string, dir strin
 	node, child := launchtest.CommandSocket(t)
 	ctx, stop := context.WithCancelCause(context.Background())
 	r := &caseRun{t: t, clk: clocktest.New(epoch()), node: node, stop: stop, done: make(chan int, 1), stdout: &lockedBuffer{}, stderr: &lockedBuffer{}}
-	o := Options{Clock: r.clk, Version: launchtest.BinaryVersion(t, builtRuralzd.Ruralzd), Serves: servesPreview}
+	o := Options{Clock: r.clk, Version: launchtest.BinaryVersion(t, builtRuralzd.Ruralzd), Serves: servesRelease}
 	o.Launch.ExtraFiles = []*os.File{child}
 	o.Notify = func(chan<- os.Signal, ...os.Signal) {}
 	o.StopNotify = func(chan<- os.Signal) {}
@@ -286,7 +285,7 @@ func TestBundleRunStopsAtOnce(t *testing.T) {
 }
 
 // TestBundleRunRefused: a Bundle that ruralzd refuses for good, here one with an
-// Upstream of a protocol that no build serves before milestone M4, ends the
+// Upstream of a protocol that no release serves before milestone M4, ends the
 // command at once, though the ready timeout is far away: no case runs, and it
 // exits 2 with the cause on standard error, in both forms of the output.
 func TestBundleRunRefused(t *testing.T) {

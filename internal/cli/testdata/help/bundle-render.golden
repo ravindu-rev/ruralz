@@ -13,7 +13,7 @@ Arguments:
   DIR  Bundle directory, one-file Bundle, or - for standard input (default .)
 
 Flags:
-  --api-version VERSION    Convert the source files to VERSION, such as ruralz/v1alpha1 (needs --output-dir and --environments)
+  --api-version VERSION    Convert the source files to VERSION, such as ruralz/v1beta1 (needs --output-dir and --environments)
   --ca-file PATH           Extra trust anchors for --control
   --control URL            The REST API base that --env is read from without --environments
   --effective              Print the effective Filter Chains of every Route, or of --route

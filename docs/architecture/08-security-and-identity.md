@@ -64,7 +64,7 @@ flowchart LR
     ctl -->|"TB-14 audit export, at least once"| aud
     ctl -->|"TB-8 digest pulls, host credentials"| oci
     ctl -->|"TB-7 service account, CRD watch"| kapi
-    kapi -->|"TB-7 conversion requests to 8093, Planned (M3)"| ctl
+    kapi -->|"TB-7 conversion requests to 8093"| ctl
     ops -->|"TB-6 RBAC and audit, 8090"| ctl
     ops -->|"TB-9 token or certificate over TLS, or loopback"| adm
     ops -->|"TB-9"| cadm
@@ -97,9 +97,9 @@ flowchart LR
 | T20 | Prompt injection, exfiltration through a model | TB-3 | Partial detection (`ai.guardrail`, which also refuses input that it cannot read unless its class is allowed, and validation Plugins); residual bounded by least-privilege tool authorization (`authz.cel`), response URL checks and no privileged action on model output |
 | T21 | Residency violation in generation, caches or telemetry | TB-3, TB-4, TB-12 | [Compliance](#compliance) fail-closed rule; client steering residual |
 | T22 | Authentication skipped by `when` | TB-1 | [Authentication](#authentication) rule 1 |
-| T23 | Another client of the CRD conversion webhook, which asks for no credential | TB-7 | Planned (M3): it converts what the client sends, reads and keeps nothing, and logs no content; its bounds hold for all clients together ([Conversion webhook](04-control-plane-and-gitops.md#conversion-webhook)); a network policy admits the control plane alone |
+| T23 | Another client of the CRD conversion webhook, which asks for no credential | TB-7 | It converts what the client sends, reads and keeps nothing, and logs no content; its bounds hold for all clients together ([Conversion webhook](04-control-plane-and-gitops.md#conversion-webhook)); a network policy admits the control plane alone |
 
-IDs are stable; component documents cite them and MUST NOT add an unauthenticated crossing. The one such crossing is that of the Kubernetes API server to the conversion webhook, TB-7, Planned (M3), which presents no credential by default, as pack 8.4's 8093 row states. Token `Enroll` belongs to TB-5, token replica `Join` to TB-11, webhooks and Ruralz Control's Kubernetes client to TB-7, its registry client to TB-8, the relay to TB-13, Node calls to Vault and the Kubernetes API to TB-3, the leader's queries of the metrics store of external Rollout gates to TB-12, and its audit export to TB-14, as the [System overview](01-system-overview.md#trust-boundaries) boundaries and pack 8.4's 8091 and 8092 rows state.
+IDs are stable; component documents cite them and MUST NOT add an unauthenticated crossing. The one such crossing is that of the Kubernetes API server to the conversion webhook, TB-7, which presents no credential by default, as pack 8.4's 8093 row states. Token `Enroll` belongs to TB-5, token replica `Join` to TB-11, webhooks and Ruralz Control's Kubernetes client to TB-7, its registry client to TB-8, the relay to TB-13, Node calls to Vault and the Kubernetes API to TB-3, the leader's queries of the metrics store of external Rollout gates to TB-12, and its audit export to TB-14, as the [System overview](01-system-overview.md#trust-boundaries) boundaries and pack 8.4's 8091 and 8092 rows state.
 
 ## Transport security
 
@@ -113,7 +113,7 @@ Every TLS hop verifies the server certificate; no field disables it. Cleartext, 
 | `AIProvider` (TB-3) | TLS 1.2 or newer, never cleartext: a `baseUrl` that is not `https` is RZ-CFG-058 | Server verified against the system roots; `credentials`, sent only to the origin of `baseUrl` | |
 | Upstream, State Store, OTLP (TB-3, TB-4, TB-12) | TLS 1.2 or newer with `Upstream.spec.tls`, an `https` URL, or `rediss://` with optional `stateStore.tls` (`stateStore.cache.tls` for the cache connection) for every State Store server, cluster node and sentinel; else cleartext | Server verified; optional client certificate; State Store credentials | |
 | Upstream with `httpVersion: http3` (TB-3) | TLS 1.3 inside QUIC, never cleartext, since it needs `Upstream.spec.tls`; no 0-RTT data | As the row above | |
-| Vault, Kubernetes API (TB-3, TB-7) | TLS 1.2 or newer, never cleartext | Server verified; Vault Kubernetes auth, AppRole or a token file, chosen per Node ([Secrets](#secrets)); a service account with rights in the namespaces it reads, and on cluster-scoped `Environment` and `Cluster` objects only for Ruralz Control with `crd.controlKinds`, and on the ten CRDs, Planned (M3), only for Ruralz Control with a CRD binding and, after an uninstall, for the clean-up Job of the Helm chart ([RBAC](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)) | |
+| Vault, Kubernetes API (TB-3, TB-7) | TLS 1.2 or newer, never cleartext | Server verified; Vault Kubernetes auth, AppRole or a token file, chosen per Node ([Secrets](#secrets)); a service account with rights in the namespaces it reads, and on cluster-scoped `Environment` and `Cluster` objects only for Ruralz Control with `crd.controlKinds`, and on the ten CRDs only for Ruralz Control with a CRD binding and, after an uninstall, for the clean-up Job of the Helm chart ([RBAC](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)) | |
 | OCI registry (TB-8) | TLS 1.2 or newer, never cleartext | Server verified against the system roots, which `SSL_CERT_FILE` and `SSL_CERT_DIR` extend on Linux and replace on macOS and Windows ([source](https://go.dev/doc/godebug#go-127)); registry credentials, each sent only to its registry ([Signed Revisions and Plugin artifacts](#signed-revisions-and-plugin-artifacts)) | |
 | Git repository (TB-7) | HTTPS over TLS 1.2 or newer, or SSH, never cleartext ([Repositories and credentials](04-control-plane-and-gitops.md#repositories-and-credentials)) | Server verified against `caFile` or the system roots, or by a host key its `knownHostsFile` lists; a token or an SSH key, sent only to that server | |
 | IdP (TB-10) | TLS 1.2 or newer; `jwksUrl` and `tokenUrl`, that of `AIProvider` `credentials.oauth2` included, MUST be `https` (RZ-CFG-037) | Server verified | |
@@ -122,7 +122,7 @@ Every TLS hop verifies the server certificate; no field disables it. Cleartext, 
 | Admin 9901, 9902 (TB-9) | TLS when configured | [Admin ports](#admin-ports) | |
 | 8091 (TB-5) | TLS 1.3; client certificate required for every RPC except `Enroll`, which uses server-authenticated TLS with a pinned server CA and a one-time token or a projected service account token | Node certificate or token | |
 | 8092 (TB-11) | mTLS, TLS 1.3 only, except token `Join` from a replica without a peer certificate, over server-authenticated TLS | Disjoint CAs, so a Node key cannot join Raft; `Join` redeems a one-time `admin` token over the peer CA the token pins | |
-| 8093 (TB-7) | TLS 1.3 only | Server certificate of the server CA, which the CRDs name; no client credential, since the API server presents none by default | Planned (M3) |
+| 8093 (TB-7) | TLS 1.3 only | Server certificate of the server CA, which the CRDs name; no client credential, since the API server presents none by default | |
 | Relay (TB-13) | mTLS, TLS 1.3 only | Relay certificate | Planned (M4) |
 | 8090 (TB-6) | TLS 1.3 by default | Sessions or API tokens | |
 
@@ -551,7 +551,7 @@ spec:
         secretRef: {provider: kubernetes, name: beta-keys, key: previous}
 ```
 
-Every key change is a Revision; urgent removal uses [Revocation](#revocation). The Bundle stays the only Consumer source through Planned (M3) (OQ-configuration-model-17).
+Every key change is a Revision; urgent removal uses [Revocation](#revocation). The Bundle is the only Consumer source (OQ-configuration-model-17).
 
 ## Secrets
 
@@ -581,7 +581,7 @@ Components MUST follow rules 1 to 9.
 1. Only Nodes resolve Bundle secrets; Ruralz Control and the CLI see references. One command differs: `ruralz ai calibrate` resolves the `credentials` of the `AIProvider`s it measures in the operator's own environment, under rules 2, 5, 6 and 8 ([AI verbs in detail](../reference/01-cli-and-api-surface.md#ai-verbs-in-detail)). It has no `kubernetes` provider, signs nothing with `sigv4` and writes no value to disk.
 2. Resolved values never appear in a Revision, diff, Last-Known-Good, `/config/dump`, log, trace, metric label or `/tap`, which also redacts credential headers.
 3. An unresolvable reference is RZ-CFG-026: the Node rejects the Revision (a NACK in Control mode) and keeps its active one.
-4. After a cold start, `/readyz` waits for every reference, so TLS keys and the State Store URL SHOULD use `file` or `env`. Nodes persist no resolved secret through Planned (M3) (OQ-configuration-model-15), and cloud secret managers are reached through `vault` (OQ-configuration-model-5).
+4. After a cold start, `/readyz` waits for every reference, so TLS keys and the State Store URL SHOULD use `file` or `env`. Nodes persist no resolved secret (OQ-configuration-model-15), and cloud secret managers are reached through `vault` (OQ-configuration-model-5).
 5. A `file` reference resolves only when its path, before and after resolving symlinks, lies under `RURALZ_SECRET_ROOT`, default `/etc/ruralz`, `env` only for `RURALZ_STATE_STORE_URL` and `RURALZ_SECRET_*`, and `vault` only under a `RURALZ_VAULT_ALLOWED_PREFIXES` prefix and never with an `auth`, `sys`, `identity` or `cubbyhole` segment, which names Vault's own mounts, holding the Node's token and Vault's configuration, wherever a Vault Enterprise namespace prefix puts them; a violation is RZ-CFG-026, as is, on Unix, a `file` secret writable by group or others, whatever its owner. A Node refuses to start if the root contains `${RURALZ_DATA_DIR}`, `RURALZ_ADMIN_TLS_DIR`, an admin token file, the `RURALZ_ENROLLMENT_TOKEN_FILE` file, the `RURALZ_REGISTRY_AUTH_FILE` file, the MAC key file or a file a `RURALZ_VAULT_*` setting names, so no `secretRef` reads the Node's own credentials.
 6. Every Node connection for the Bundle (`jwksUrl`, `tokenUrl`, the metadata server and IAM Service Account Credentials API of `auth.upstream-oauth2` and `AIProvider` `credentials.oauth2`, AWS STS and IMDSv2 of `auth.upstream-sigv4` and `AIProvider` `credentials.sigv4`, `baseUrl`, Endpoints, discovery results) refuses 0.0.0.0/8, ::/128, 127.0.0.0/8, ::1, 169.254.0.0/16, fe80::/10 and fd00:ec2::254, IPv4-mapped and NAT64 forms included, at connect time and on each redirect hop, unless `RURALZ_FETCH_ALLOW`, comma-separated addresses and CIDRs (an unparsable entry refuses start), holds them. It never follows `https` to `http` or a `tokenUrl` redirect, and ignores proxy variables unless the list holds `env-proxy`.
 7. Adding a `secretRef` or changing a secret's destination has diff impact `security`.

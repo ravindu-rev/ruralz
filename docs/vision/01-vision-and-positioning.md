@@ -40,7 +40,7 @@ Each need maps to one of the four differentiators or to the core gateway:
 | Persona | Audience | Need | Ruralz answer |
 |---|---|---|---|
 | Platform engineer running many Clusters | operators, architects | One control plane for many Clusters and Environments, driven from Git | Ruralz Control and Ruralz Console with RBAC, audit log and Drift |
-| API team lead evaluating a gateway | evaluators, architects | Production features without per-feature licensing or an expiry date | Every capability in the [Feature Catalog](../features/01-feature-catalog.md), free and self-hosted, including those Planned (M3) to Planned (M5) |
+| API team lead evaluating a gateway | evaluators, architects | Production features without per-feature licensing or an expiry date | Every capability in the [Feature Catalog](../features/01-feature-catalog.md), free and self-hosted, including those Planned (M4) or Planned (M5) |
 | AI platform engineer | ai-platform-engineers | Model routing, Provider Fallback, token limits and cost attribution for LLM traffic | `AIProvider`, `AIModel`, Token Budget in the State Store, Semantic Cache |
 | Plugin author | plugin-authors | Custom logic in a familiar language without rebuilding the gateway | Plugin ABI v1, deny-by-default Capabilities, `ruralz plugin init` and `ruralz plugin test` |
 | Security engineer | security-engineers | Secrets out of configuration, auditable changes, signed artifacts, FIPS | `secretRef`, Capabilities, audit log, Revision and Plugin signing ([ADR-0017](../adr/0017-artifact-signing.md)); FIPS build and Ruralz Console SSO/SAML, Planned (M5) |
@@ -182,7 +182,7 @@ Every metric is measured from public data or CI.
 | SM-11 | Prompt Cache marker preservation on native passthrough | Conformance tests for `cache_control` and equivalents | 100% of test cases (target) | M3: AI gateway |
 | SM-12 | Supply-chain posture | Signed images, SBOM and OpenSSF Scorecard of each release ([Release artifacts](../engineering/04-release-versioning-and-compatibility.md#release-artifacts)) | 100% of releases signed from M1 (target); Scorecard 8.0 or higher from M2 (hypothesis) | M1 and M2 |
 | SM-13 | Unpatched Plugin sandbox escapes | Security advisories log | 0 older than 30 days (target) | M2 |
-| SM-14 | External contributors with merged DCO-signed commits | Git history, excluding Revington employees | 50 or more (hypothesis) | Planned (M3) |
+| SM-14 | External contributors with merged DCO-signed commits | Git history, excluding Revington employees | 50 or more (hypothesis) | M3 |
 | SM-15 | Production adopters who publicly reference Ruralz | Public adopters file with verified entries | 25 or more (hypothesis) | Planned (M4) |
 
 SM-10's 2% estimate error assumes calibrated estimates (hypothesis). Anthropic publishes no tokenizer, and Claude Opus 4.7 and later produce about 30% more tokens for the same text ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)), so an `AIProvider` carries the ratios that `ruralz ai calibrate` measures per provider and model ([AI/LLM gateway](../architecture/06-ai-llm-gateway.md#authoritative-usage-and-estimates)). A stream reporting no usage is charged its full reservation and emits a degraded-state metric (P10). SM-14 and SM-15 are re-baselined after `M1` (OQ-vision-and-positioning-7).

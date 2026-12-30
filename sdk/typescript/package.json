@@ -1,7 +1,6 @@
 {
   "name": "@ruralz/pdk",
   "version": "1.0.0",
-  "private": true,
   "description": "Plugin development kit of Ruralz Plugin ABI v1 (ruralz.plugin.v1) for TypeScript",
   "keywords": [
     "ruralz",
