@@ -127,13 +127,16 @@ func passing(e *replyError) bool {
 	}
 }
 
-// registered reports which of indexes the registry holds. An index is there
-// once every primary has it, so a server without one that is there lost it,
-// or came later. Without an answer none counts as registered.
+// registered reports which of indexes the registry holds, or may hold. An
+// index is there once every primary has it, so a server without one that is
+// there lost it, or came later. One that the registry says nothing of, as
+// while its server loads its data, may be there: a scan that finds nothing
+// costs less than entries that no lookup finds again.
 func (d *Driver) registered(ctx context.Context, c rueidis.Client, indexes []statestore.SemanticIndexID) []bool {
 	had := make([]bool, len(indexes))
 	args := []string{"ZMSCORE"}
-	for _, ix := range indexes {
+	for i, ix := range indexes {
+		had[i] = true
 		args = append(args, string(keys.AppendIndexID(nil, ix)))
 	}
 	m, err := d.adminOn(ctx, c, keys.SemanticIndexes, args...)
@@ -156,7 +159,7 @@ var errIndexRaced = errors.New("redis: the index changed while it was created")
 // covers other keys or compares in another way: then it is made anew. The
 // server reads its keyspace for entries, in the background and for as long
 // as that takes, only when some may be there: had is an index that this
-// server lost, and one made anew may have had some.
+// server lost, or may have lost, and one made anew may have had some.
 func (d *Driver) createIndex(ctx context.Context, node rueidis.Client, ix statestore.SemanticIndexID, dims int, had bool) error {
 	name := string(keys.AppendSemanticIndex(nil, ix))
 	for range 2 {

@@ -61,7 +61,7 @@ func TestIdentify(t *testing.T) {
 	noPerm := func(cmd string) error {
 		return refused("NOPERM User ruralz has no permissions to run the '" + cmd + "' command")
 	}
-	loading := refused("LOADING Redis is loading the dataset in memory")
+	loading := refused(loadingReply)
 	redis := func(version string) string {
 		return "# Server\r\nredis_version:" + version + "\r\nredis_mode:standalone\r\nrun_id:abc\r\nserver_time_usec:1790000000123456\r\n"
 	}
@@ -257,7 +257,7 @@ func TestFailoverToVectorSearch(t *testing.T) {
 func TestEngineAskedAgain(t *testing.T) {
 	onEngines(t, func(t *testing.T, id fakeIdentity) {
 		f := newFixture(t, fixtureOptions{fake: fakeOptions{identity: id}, setup: func(s *fakeServer) {
-			s.inject(&fault{cmd: "INFO", err: "LOADING Redis is loading the dataset in memory"})
+			s.inject(&fault{cmd: "INFO", err: loadingReply})
 		}})
 		f.ready()
 		s := &semanticFixture{fixture: f, key: statestore.SemanticKey{Index: semanticIndex("a", 8)}}
@@ -288,7 +288,7 @@ func TestClusterSupportsOnceAllTold(t *testing.T) {
 		f := newFixture(t, fixtureOptions{fake: fakeOptions{identity: id}, cluster: 3})
 		f.ready()
 		silent := f.nodes[2]
-		silent.inject(&fault{cmd: "INFO", err: "LOADING Redis is loading the dataset in memory"})
+		silent.inject(&fault{cmd: "INFO", err: loadingReply})
 		s := &semanticFixture{fixture: f, key: statestore.SemanticKey{Index: semanticIndex("a", 8)}}
 		f.d.SetSemantic(useOf(s.key.Index))
 		for i := range 2 {
