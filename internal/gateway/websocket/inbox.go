@@ -16,8 +16,8 @@ import (
 const codeSlow = "RZ-RT-035"
 
 const (
-	// messageCost is what a message counts beside its payload among those that
-	// limits.maxChunkBytes has room for in an inbox, so that empty ones fill it too.
+	// messageCost is what a message counts beside its payload among those that wait
+	// and that limits.maxChunkBytes has room for, so that empty ones fill it too.
 	messageCost = 64
 	// parcelBytes is the memory of a parcel without its data.
 	parcelBytes = 48
@@ -26,14 +26,14 @@ const (
 // takes returns the memory of a message with a payload of n bytes in an inbox.
 func takes(n int) int { return int(jsonval.AllocSize(int64(n), false)) + parcelBytes }
 
-// inbox has the messages that wait for the client of a multiplexed session. The
-// reader of the shared connection puts them there and waits for nothing, since
-// the messages of every other session are behind: a client that falls too far
-// behind loses its session instead
+// inbox has the messages for the client of a multiplexed session: the one on its
+// way there and those that wait behind it. The reader of the shared connection puts
+// them there and waits for nothing, since the messages of every other session are
+// behind: a client that falls too far behind loses its session instead
 // (docs/architecture/07-multi-protocol.md "Multiplexing").
 type inbox struct {
-	// max is limits.maxChunkBytes: the most that one message has, and that all
-	// of them take together.
+	// max is limits.maxChunkBytes: the most that one message has, and that all of
+	// those that wait take together.
 	max int
 	// held is charged with what a message takes for as long as the inbox has it.
 	held holder
@@ -41,8 +41,10 @@ type inbox struct {
 	gate *gate
 
 	mu sync.Mutex
-	// first is the message that waits longest, and busy says that it is on its
-	// way out. size is what all of them count against max.
+	// first is the oldest message, and busy says that it is on its way out. size is
+	// what those that wait count against max. The one on its way out does not: its
+	// client may have all of it already, and what comes next may be the answer to
+	// what the client said then.
 	first, last *parcel
 	busy        bool
 	size        int
@@ -61,6 +63,9 @@ type parcel struct {
 	data []byte
 	next *parcel
 }
+
+// cost returns what a message with a payload of n bytes counts while it waits.
+func cost(n int) int { return n + messageCost }
 
 // newInbox returns the inbox of a session whose messages have maxMessage bytes at
 // most, charged to held, and are in hand of g.
@@ -81,12 +86,11 @@ func (b *inbox) put(p payload, lost loss) (now End, err error) {
 		return End{}, p.check()
 	}
 	n := p.size()
-	cost := n + messageCost
 	var refused End
 	switch {
 	case lost == lossLimit || n > b.max:
 		refused = Both(CodeTooLarge, stream.CodeTooLarge)
-	case lost != lossBudget && b.first != nil && b.size+cost > b.max:
+	case lost != lossBudget && b.size != 0 && b.size+cost(n) > b.max:
 		refused = Both(CodeTryAgain, stream.CodeTooLarge)
 	case lost == lossBudget || !b.held.Reserve(takes(n)):
 		refused = Both(CodeTryAgain, codeSlow)
@@ -115,7 +119,7 @@ func (b *inbox) put(p payload, lost loss) (now End, err error) {
 		b.last.next = m
 	}
 	b.last = m
-	b.size += cost
+	b.size += cost(n)
 	b.wake()
 	return End{}, nil
 }
@@ -145,9 +149,8 @@ func (b *inbox) wake() {
 	}
 }
 
-// next returns the message that waits longest, once there is one, which stays in the
-// inbox until done. Without one it returns the end behind them, and none once ctx
-// ended.
+// next returns the message that waits longest, once there is one, which is on its way
+// out until done. Without one it returns the end behind them, and none once ctx ended.
 func (b *inbox) next(ctx context.Context) (*parcel, End) {
 	for {
 		if m, e := b.front(); m != nil || e.Status != 0 {
@@ -165,11 +168,12 @@ func (b *inbox) next(ctx context.Context) (*parcel, End) {
 func (b *inbox) front() (*parcel, End) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.first != nil {
-		b.busy = true
-		return b.first, End{}
+	if b.first == nil {
+		return nil, b.end
 	}
-	return nil, b.end
+	b.busy = true
+	b.size -= cost(len(b.first.data))
+	return b.first, End{}
 }
 
 // done ends the use of the message next returned last.
@@ -180,8 +184,8 @@ func (b *inbox) done() {
 	b.drop()
 }
 
-// drop lets go of the first message, and then of the bytes reserved for it. The
-// caller holds mu.
+// drop lets go of the first message, which waits for nothing any more, and then of
+// the bytes reserved for it. The caller holds mu.
 func (b *inbox) drop() {
 	m := b.first
 	n := len(m.data)
@@ -189,7 +193,6 @@ func (b *inbox) drop() {
 		b.last = nil
 	}
 	m.data, m.next = nil, nil
-	b.size -= n + messageCost
 	b.held.Release(takes(n))
 	b.gate.leave()
 }
@@ -206,6 +209,7 @@ func (b *inbox) clear() {
 		out = b.first
 		b.first = out.next
 	}
+	b.size = 0
 	for b.first != nil {
 		b.drop()
 	}

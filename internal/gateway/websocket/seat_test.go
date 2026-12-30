@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -133,6 +135,7 @@ func TestMultiplexedSessionEnds(t *testing.T) {
 				p := g.place()
 				l.waitWrite(p.session.client)
 				u.say(g, strings.Repeat("b", 20*kib))
+				u.say(g, strings.Repeat("c", 20*kib))
 				await(l.t, p.gone, "end of the session")
 				g.Want(fin|text, strings.Repeat("a", 20*kib))
 			},
@@ -383,20 +386,20 @@ func TestSlowClientBesideAFastOne(t *testing.T) {
 	piece := strings.Repeat("s", 20*kib)
 	u.say(slow, piece)
 	l.waitWrite(slow.down())
-	for range 2 {
+	for range 3 {
 		u.say(slow, piece)
 		for range 50 {
 			u.say(fast, "quick")
 			fast.Want(fin|text, "quick")
 		}
 	}
-	// Two of its messages wait behind the one on its way: that is all there is room for.
+	// Three of its messages wait behind the one on its way: that is all there is room for.
 	p := slow.place()
 	p.in.mu.Lock()
 	size := p.in.size
 	p.in.mu.Unlock()
 	if want := 3 * (20*kib + messageCost); size != want {
-		t.Errorf("the queue of the slow client has %d bytes, want %d", size, want)
+		t.Errorf("%d bytes wait for the slow client, want %d", size, want)
 	}
 	u.say(slow, piece)
 	u.wantBye(slow, Close{Code: CodeTryAgain, Reason: "RZ-RT-013"})
@@ -405,6 +408,44 @@ func TestSlowClientBesideAFastOne(t *testing.T) {
 	slow.wantGoodbye(Close{Code: CodeTryAgain})
 	slow.wantOver(CodeTryAgain, "RZ-RT-013")
 	u.wantWorks(fast)
+}
+
+// lateConn is the Node's end of a connection whose peer has what the Node wrote before
+// the Node knows: a write whose data ends in "!" returns once returns is closed.
+type lateConn struct {
+	net.Conn
+	returns chan struct{}
+}
+
+// Write implements net.Conn.
+func (c *lateConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if bytes.HasSuffix(b, []byte("!")) {
+		<-c.returns
+	}
+	return n, err
+}
+
+// TestClientThatHasItsMessageIsNotBehind checks a client that has all of a message, as
+// long as one may be, while the Node's write of it did not return yet: the next one, as
+// long again, is no message too many, but waits for that write and arrives.
+func TestClientThatHasItsMessageIsNotBehind(t *testing.T) {
+	const most = 32 * kib
+	l := newLobby(t, capped(most))
+	returns := make(chan struct{})
+	release := sync.OnceFunc(func() { close(returns) })
+	t.Cleanup(release)
+	u, g := l.first(func(v *visit) { v.w.conn = &lateConn{Conn: v.w.conn, returns: returns} })
+	long := strings.Repeat("a", most-1) + "!"
+	u.say(g, long)
+	g.Want(fin|text, long)
+	u.say(g, long)
+	// The Node dealt with the message once its reader is at the next one.
+	u.Send(fin|ping, "")
+	u.Want(fin|pong, "")
+	release()
+	g.Want(fin|text, long)
+	u.wantWorks(g)
 }
 
 // TestQueueReservesWhatItHolds checks that the messages that wait for a client take

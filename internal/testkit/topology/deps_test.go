@@ -237,6 +237,44 @@ func TestLeakScanReadsTheStateStoreKeyspace(t *testing.T) {
 	}
 }
 
+// The leak scan reads all that a State Store holds over one connection: with
+// one for each command, a test that leaves thousands of keys would use up the
+// ports of the machine for a minute.
+func TestLeakScanTakesOneConnection(t *testing.T) {
+	topo := standinTopology(t)
+	ss := topo.StartStateStore("main", StateStoreOptions{})
+	primary := ss.Deployment().Primary()
+	c, err := primary.Dial(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	for i := range 50 {
+		if _, err := c.Do(t.Context(), "SET", "key-"+strconv.Itoa(i), "v"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connections := func() int {
+		info, err := primary.Info(t.Context(), "stats")
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := strconv.Atoi(info["total_connections_received"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := connections()
+	if errs := topo.dumpCaptures(t.Context(), []*StateStore{ss}, nil, nil); len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	// The second count comes over a connection of its own.
+	if got := connections() - before - 1; got != 1 {
+		t.Errorf("the scan of 50 keys took %d connections, want 1", got)
+	}
+}
+
 // The mocks run with the harness's TLS where a Bundle needs it and live
 // until the teardown.
 func TestMocks(t *testing.T) {

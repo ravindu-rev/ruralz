@@ -288,6 +288,62 @@ func TestExchangeBodyFails(t *testing.T) {
 	}
 }
 
+// lateDone is a context whose end shows on Done later than on Err, as it does
+// for a goroutine that has to wait for a processor.
+type lateDone struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c *lateDone) Done() <-chan struct{} { return c.done }
+
+// TestExchangeAnsweredAfterItsBodyFailed: a server may answer the part of a
+// request that it got before the body failed. The request fails with the body's
+// error all the same, also when the answer is there before quic-go has seen the
+// end of the exchange.
+func TestExchangeAnsweredAfterItsBodyFailed(t *testing.T) {
+	bubble(t, func(t *testing.T, w *world) {
+		answered := make(chan error, 1)
+		w.start(func(rw http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				_, err := io.ReadAll(r.Body)
+				answered <- err
+			}
+			ok(rw, r)
+		})
+		w.mustGet("/")
+		broken := errors.New("the client's body broke")
+		b, f := newFeed()
+		f.err = broken
+		f.next <- "content"
+		g, err := w.pool.place(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x := newExchange(w.pool, g, w.request(t.Context(), http.MethodPost, "/", b), b)
+		late := &lateDone{Context: x.Context, done: make(chan struct{})}
+		x.Context = late
+		time.AfterFunc(time.Second, func() { close(f.next) })
+		if resp, err := x.roundTrip(); resp != nil || !errors.Is(err, broken) { //nolint:bodyclose // there is no response.
+			t.Errorf("roundTrip() = %v, %v, want the body's error alone", resp, err)
+		}
+		if err := <-answered; err == nil {
+			t.Error("the server took the request as complete")
+		}
+		close(late.done)
+		if n := w.taken(); n != 0 {
+			t.Errorf("%d places taken, want 0", n)
+		}
+		if n := b.closed.Load(); n != 1 {
+			t.Errorf("the body was closed %d times, want once", n)
+		}
+		w.mustGet("/after")
+		if n := w.dials(); n != 1 {
+			t.Errorf("%d dials, want 1", n)
+		}
+	})
+}
+
 // taken returns how many places the pool's connections have taken.
 func (w *world) taken() int {
 	synctest.Wait()

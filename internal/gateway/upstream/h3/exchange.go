@@ -194,6 +194,12 @@ func (x *exchange) roundTrip() (*http.Response, error) {
 	if x.wait != nil {
 		x.wait.Stop()
 	}
+	if err == nil && x.Err() != nil {
+		// The exchange ended before the response came, such as by a request
+		// body that failed: the server answered the part that it had. That
+		// answer does not count, and quic-go resets the stream by itself.
+		err = x.Err()
+	}
 	if err != nil {
 		err = x.fault(err)
 		x.unwatch()

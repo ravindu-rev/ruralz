@@ -8,11 +8,15 @@ import (
 	"context"
 	"encoding/binary"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,6 +117,55 @@ func TestLeakScanReadsOTLPRecords(t *testing.T) {
 	sink.Reset()
 	if err := os.Remove(filepath.Join(topo.captures.dir, "otlp-1")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The client of a topology opens no more connections than it has requests at
+// the same time, however often as many come again: each one it closed would
+// keep a port of the machine for a minute.
+func TestHTTPClientKeepsItsConnections(t *testing.T) {
+	const crowd, rounds = 32, 4
+	topo := standinTopology(t)
+	var opened atomic.Int64
+	// All of a round are here before one of them gets its answer.
+	var here sync.WaitGroup
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		here.Done()
+		here.Wait()
+		_, _ = io.WriteString(w, "together")
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	client := topo.HTTPClient()
+	for range rounds {
+		here.Add(crowd)
+		var round sync.WaitGroup
+		for range crowd {
+			round.Go(func() {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL, http.NoBody)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+			})
+		}
+		round.Wait()
+	}
+	// A goroutine that got no processor for long may cost a connection.
+	if n := opened.Load(); n >= 2*crowd {
+		t.Errorf("the client opened %d connections for %d requests at the same time, want no new ones for the next %d rounds", n, crowd, rounds-1)
 	}
 }
 
