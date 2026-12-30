@@ -903,37 +903,47 @@ func secretProblems(res *pipeline.Result) []string {
 	return out
 }
 
-// TestExampleBundlesServed checks that a Node serves the REST example
-// Bundle in every render: the Node's serve check (compile.Serve) refuses
-// nothing, and every secretRef keeps the Bundle's limits (secretProblems).
-// Both find every later-milestone feature and every kubernetes secretRef of
-// the shop-bundle, so the check is not vacuous.
+// TestExampleBundlesServed checks that a Node serves both example Bundles in
+// every render: the Node's serve check (compile.Serve) refuses nothing, and
+// every secretRef of the REST example keeps that Bundle's limits
+// (secretProblems). Neither check is vacuous: a Node of M2 refuses the Policies
+// of the shop-bundle that came later, and its kubernetes secretRefs are found.
 func TestExampleBundlesServed(t *testing.T) {
 	s := mustSuite(t)
-	renders := exampleRenders(t, s, shopRestBundle)
-	for _, r := range sortedKeys(renders) {
-		res := renders[r]
-		ds, err := compile.Serve(s.node, res.Validated, res.Files)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(ds) > 0 {
-			t.Errorf("%s, render %s: a Node refuses\n%s", shopRestBundle, r, texts(ds))
-		}
-		if ps := secretProblems(res); len(ps) > 0 {
-			t.Errorf("%s, render %s: secretRefs outside the Bundle's limits\n%s", shopRestBundle, r, strings.Join(ps, "\n"))
+	for _, bundle := range []string{shopRestBundle, shopBundle} {
+		renders := exampleRenders(t, s, bundle)
+		for _, r := range sortedKeys(renders) {
+			res := renders[r]
+			ds, err := compile.Serve(s.node, res.Validated, res.Files)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(ds) > 0 {
+				t.Errorf("%s, render %s: a Node refuses\n%s", bundle, r, texts(ds))
+			}
+			if ps := secretProblems(res); bundle == shopRestBundle && len(ps) > 0 {
+				t.Errorf("%s, render %s: secretRefs outside the Bundle's limits\n%s", bundle, r, strings.Join(ps, "\n"))
+			}
 		}
 	}
+	older, err := pipeline.New(pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: s.cel,
+		Registry: registry.NewFor(milestone.Serving{Release: 2}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	shop := exampleRenders(t, s, shopBundle)[noEnv]
-	ds, err := compile.Serve(s.node, shop.Validated, shop.Files)
+	ds, err := compile.Serve(older, shop.Validated, shop.Files)
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantServe := []string{
-		`ruralz.yaml:15:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`,
+		`policies/common.yaml:65:9 error RZ-CFG-040 Policy/token-budget-partner spec.type: Policy type "ai.token-budget" is not served by this release (Planned (M3: AI gateway))`,
+		`policies/common.yaml:75:9 error RZ-CFG-040 Policy/semantic-cache-support spec.type: Policy type "ai.semantic-cache" is not served by this release (Planned (M3: AI gateway))`,
 	}
 	if got := strings.Split(strings.TrimSuffix(texts(ds), "\n"), "\n"); !slices.Equal(got, wantServe) {
-		t.Errorf("the serve check of the shop-bundle =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantServe, "\n"))
+		t.Errorf("the serve check of the shop-bundle on a Node of M2 =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(wantServe, "\n"))
 	}
 	wantSecrets := []string{
 		"AIProvider/anthropic-prod spec.credentials.apiKey: provider kubernetes is neither env nor file",

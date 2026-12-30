@@ -12,10 +12,7 @@ import "github.com/ravindu-rev/ruralz/internal/milestone"
 // kind, Policy type, path and value order.
 func plannedFeatures() []Feature {
 	return []Feature{
-		{Kind: "Gateway", Path: "spec.listeners[].http3", Planned: milestone.Item{Milestone: 3, Track: "http3"}},
-		{Kind: "Gateway", Path: "spec.listeners[].http3AdvertisedPort", Planned: milestone.Item{Milestone: 3, Track: "http3"}},
 		{Kind: "Route", Path: "spec.match.topic", Planned: milestone.Item{Milestone: 4}},
-		{Kind: "Upstream", Path: "spec.httpVersion", Planned: milestone.Item{Milestone: 3, Track: "http3"}},
 		{Kind: "Upstream", Path: "spec.messaging", Planned: milestone.Item{Milestone: 4}},
 		{Kind: "Upstream", Path: "spec.protocol", Value: "kafka", Planned: milestone.Item{Milestone: 4}},
 		{Kind: "Upstream", Path: "spec.protocol", Value: "mqtt", Planned: milestone.Item{Milestone: 4}},

@@ -32,7 +32,7 @@ Accepted costs: `net/http` and `quic-go` allocate more than fasthttp (hypothesis
 
 | Component | Role | Binary and image | Default ports | On request path? | Milestone |
 |---|---|---|---|---|---|
-| Ruralz Gateway | Stateless data plane; each process is a Node (`node.id`, a ULID) | `ruralzd`, `ghcr.io/ravindu-rev/ruralzd` | 8080 HTTP, 8443 TLS (plus UDP 8443 for HTTP/3, Planned (M3: HTTP/3)), 9901 admin | Yes | HTTP/3 Planned (M3: HTTP/3) |
+| Ruralz Gateway | Stateless data plane; each process is a Node (`node.id`, a ULID) | `ruralzd`, `ghcr.io/ravindu-rev/ruralzd` | 8080 HTTP, 8443 TLS (plus UDP 8443 for HTTP/3), 9901 admin | Yes | |
 | Ruralz Control | Optional control plane: Revisions, Rollouts, RBAC, audit log, Drift detection | `ruralz-control`, `ghcr.io/ravindu-rev/ruralz-control` | 8090 REST API and Ruralz Console, 8091 Control Stream (mTLS, Nodes dial), 8092 Raft peer transport (mTLS), 8093 CRD conversion webhook, Planned (M3), 9902 admin | No | |
 | Ruralz Console | React and TypeScript SPA in `ruralz-control` | Served at `/console` | 8090 | No | |
 | `ruralz` CLI | `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control` and `test` commands | `ruralz` | None | No | |
@@ -136,7 +136,7 @@ flowchart TB
 
 | Part | Responsibility | Hot-path rule |
 |---|---|---|
-| Listeners | HTTP/1.1, HTTP/2, SSE, gRPC via `connectrpc.com/connect`, WebSocket; HTTP/3 (`quic-go`, off in FIPS builds) Planned (M3: HTTP/3) | Reads only the snapshot pointer |
+| Listeners | HTTP/1.1, HTTP/2, SSE, gRPC via `connectrpc.com/connect`, WebSocket, HTTP/3 (`quic-go`, off in FIPS builds) | Reads only the snapshot pointer |
 | Router | Matches a request to a Route | Prebuilt per Revision; span `ruralz.route.match` |
 | Filter Chain executor | Runs the Route's pre-resolved Filters and Plugins | Built at compile time; span `ruralz.filter.<name>` |
 | Plugin host | wazero, `ruralz.plugin.v1`, Capabilities, instance pools | Never compiles or instantiates; an exhausted pool rejects with `RZ-PLG-<NNN>` after a brief wait |
@@ -151,7 +151,7 @@ flowchart TB
 | (1) WASM plugin system | [WASM plugin system](05-wasm-plugin-system.md) | proxy-wasm adapter Planned (M4) |
 | (2) AI/LLM gateway | [AI/LLM gateway](06-ai-llm-gateway.md) | M3: AI gateway |
 | (3) built-in control plane + GitOps | [Control plane and GitOps](04-control-plane-and-gitops.md) | |
-| (4) multi-protocol native | [Multi-protocol](07-multi-protocol.md) | SSE, gRPC, GraphQL, WebSocket M3; HTTP/3 Planned (M3: HTTP/3); Kafka, NATS, MQTT Planned (M4) |
+| (4) multi-protocol native | [Multi-protocol](07-multi-protocol.md) | SSE, gRPC, GraphQL, WebSocket, HTTP/3 M3; Kafka, NATS, MQTT Planned (M4) |
 
 ## Request lifecycle
 

@@ -72,7 +72,7 @@ func TestCheckFeatures(t *testing.T) {
 		name, src string
 		want      []string
 	}{
-		{"http3 listener", `apiVersion: ruralz/v1alpha1
+		{"served http3 listener", `apiVersion: ruralz/v1alpha1
 kind: Gateway
 metadata: {name: edge}
 spec:
@@ -84,15 +84,16 @@ spec:
       protocol: https
       port: 8443
       http3: true
-`, []string{`gw.yaml:12:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`}},
-		// http3 has no default: an explicit false is a value other than it.
-		{"http3 false", `apiVersion: ruralz/v1alpha1
-kind: Gateway
-metadata: {name: edge}
+      http3AdvertisedPort: 443
+`, nil},
+		{"served HTTP version", `apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata: {name: up}
 spec:
-  listeners:
-    - {name: http, protocol: http, port: 8080, http3: false}
-`, []string{`gw.yaml:6:55 error RZ-CFG-040 Gateway/edge spec.listeners[name=http].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`}},
+  protocol: http
+  httpVersion: h2c
+  endpoints: [{address: up.internal:80}]
+`, nil},
 		{"served gateway", `apiVersion: ruralz/v1alpha1
 kind: Gateway
 metadata: {name: edge}
@@ -236,6 +237,13 @@ func TestCheckFeaturesDefault(t *testing.T) {
 	if got := checkDoc(t, reg, "gw.yaml", doc("9902")); !slices.Equal(got, want) {
 		t.Errorf("admin.port 9902: findings %v, want %v", got, want)
 	}
+	// A field without a default has none to equal: an explicit false is a value.
+	reg.features = newFeatures([]Feature{{Kind: v1alpha1.KindGateway, Path: "spec.listeners[].http3", Planned: m2}}, milestone.Serving{Release: 1})
+	off := "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: {name: edge}\nspec:\n  listeners: [{name: http, protocol: http, port: 8080, http3: false}]\n"
+	want = []string{`gw.yaml:5:63 error RZ-CFG-040 Gateway/edge spec.listeners[name=http].http3: field "http3" is not served by this release (Planned (M2))`}
+	if got := checkDoc(t, reg, "gw.yaml", off); !slices.Equal(got, want) {
+		t.Errorf("http3: false, without a default: findings %v, want %v", got, want)
+	}
 	// An enum value equal to its field's default is served too.
 	reg.features = newFeatures([]Feature{{Kind: v1alpha1.KindGateway, Path: "spec.stateStore.driver", Value: "memory", Planned: m2}}, milestone.Serving{Release: 1})
 	src := "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: {name: edge}\nspec:\n  listeners: [{name: http, protocol: http, port: 8080}]\n  stateStore: {driver: memory}\n"
@@ -366,8 +374,8 @@ func TestDocumentedFeatures(t *testing.T) {
 }
 
 // TestCheckFeaturesByTrack: a build refuses the features of the tracks it
-// does not serve and no others, the preview build only those of a later
-// milestone.
+// does not serve and no others, and those of a later milestone whatever track
+// has exited.
 func TestCheckFeaturesByTrack(t *testing.T) {
 	const gateway = `apiVersion: ruralz/v1alpha1
 kind: Gateway
@@ -387,19 +395,24 @@ spec:
 		noHTTP3 = `gw.yaml:6:57 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: field "http3" is not served by this release (Planned (M3: HTTP/3))`
 		noTopic = `gw.yaml:5:18 error RZ-CFG-040 Route/r spec.match.topic: field "topic" is not served by this release (Planned (M4))`
 	)
+	rows := []Feature{
+		{Kind: v1alpha1.KindGateway, Path: "spec.listeners[].http3", Planned: milestone.Item{Milestone: 3, Track: milestone.HTTP3}},
+		{Kind: v1alpha1.KindRoute, Path: "spec.match.topic", Planned: milestone.Item{Milestone: 4}},
+	}
 	before := []milestone.Track{milestone.AI, milestone.GRPCGraphQL, milestone.WebSocketSSE}
 	tests := []struct {
 		name    string
 		serving milestone.Serving
 		gateway []string
 	}{
+		{"no track exited", milestone.Serving{Release: 2}, []string{noHTTP3}},
 		{"HTTP/3 not exited", milestone.Serving{Release: 2, Exited: before}, []string{noHTTP3}},
 		{"HTTP/3 exited", milestone.Serving{Release: 2, Exited: append(slices.Clone(before), milestone.HTTP3)}, nil},
 		{"M3 exited", milestone.Serving{Release: 3}, nil},
-		{"the preview build", milestone.Preview(), nil},
 	}
 	for _, tc := range tests {
 		reg := NewFor(tc.serving)
+		reg.features = newFeatures(rows, tc.serving)
 		if got := checkDoc(t, reg, "gw.yaml", gateway); !slices.Equal(got, tc.gateway) {
 			t.Errorf("%s: Gateway findings %v, want %v", tc.name, got, tc.gateway)
 		}

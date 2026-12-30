@@ -232,8 +232,8 @@ Ruralz carries protocols natively through `Route` matching and `Upstream.spec.pr
 | Load balancing | 0.1.0 | `Upstream` `loadBalancing.algorithm`: `round-robin`, `least-request`, `ring-hash` or `random`, weighted by `endpoints[].weight` or SRV weights | [Traffic management and resilience: Load balancing](../architecture/09-traffic-management-and-resilience.md#load-balancing) |
 | DNS service discovery | 0.1.0 | `Upstream` `discovery.type: dns` with A, AAAA or SRV records, refreshed every 30 s (target) | [Traffic management and resilience: Service discovery](../architecture/09-traffic-management-and-resilience.md#service-discovery) |
 | Kubernetes service discovery | 0.2.0 | `Upstream` `discovery.type: kubernetes` watching EndpointSlices, which avoids DNS TTL lag | [Traffic management and resilience: Service discovery](../architecture/09-traffic-management-and-resilience.md#service-discovery) |
-| HTTP/3 listeners | Planned (M3: HTTP/3) | `Gateway` `listeners[].http3` on quic-go, UDP 8443, advertised to clients at `http3AdvertisedPort`; refused in FIPS 140-3 mode ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)) | [Multi-protocol: HTTP/1.1, HTTP/2 and HTTP/3](../architecture/07-multi-protocol.md#http11-http2-and-http3) |
-| h2c and HTTP/3 toward Upstreams | Planned (M3: HTTP/3) | `Upstream` `httpVersion`: `auto`, `h2c` or `http3`; `http3` refused in FIPS 140-3 mode | [Multi-protocol: Upstream HTTP versions](../architecture/07-multi-protocol.md#upstream-http-versions) |
+| HTTP/3 listeners | 0.5.0 | `Gateway` `listeners[].http3` on quic-go, UDP 8443, advertised to clients at `http3AdvertisedPort`; refused in FIPS 140-3 mode ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)) | [Multi-protocol: HTTP/1.1, HTTP/2 and HTTP/3](../architecture/07-multi-protocol.md#http11-http2-and-http3) |
+| h2c and HTTP/3 toward Upstreams | 0.5.0 | `Upstream` `httpVersion`: `auto`, `h2c` or `http3`; `http3` refused in FIPS 140-3 mode | [Multi-protocol: Upstream HTTP versions](../architecture/07-multi-protocol.md#upstream-http-versions) |
 | gRPC, gRPC-Web and Connect serving | 0.4.0 | `Route` `match.grpc` by service and method, serving gRPC, gRPC-Web and Connect clients | [Multi-protocol: gRPC](../architecture/07-multi-protocol.md#grpc) |
 | gRPC Upstreams | 0.4.0 | `Upstream` `protocol: grpc` with per-method retries, balancing and `grpc.health.v1` checks of `healthCheck.active.service` | [Multi-protocol: gRPC](../architecture/07-multi-protocol.md#grpc) |
 | HTTP/JSON transcoding | 0.4.0 | HTTP/JSON transcoding in both directions, a REST `Route` to a `grpc` Upstream and a `match.grpc` `Route` to an `http` one, from the descriptors that `Upstream` `grpc.descriptors` pins by digest | [Multi-protocol: HTTP/JSON transcoding and reflection](../architecture/07-multi-protocol.md#httpjson-transcoding-and-reflection) |
@@ -337,7 +337,7 @@ These features are deliberately outside M0 to M5.
 
 Counts of catalog rows per category and status, a release or a milestone still planned; each row sums across to its Total, and the category rows sum to the Total row. Not planned features are counted separately below.
 
-| Category | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | M3 | M4 | M5 | Total |
+| Category | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | 0.5.0 | M4 | M5 | Total |
 |---|---|---|---|---|---|---|---|---|
 | CI/CD, GitOps and development tools | 12 | 15 | 1 | 1 | 0 | 0 | 2 | 31 |
 | Request and response transformation | 16 | 3 | 0 | 0 | 0 | 1 | 3 | 23 |
@@ -361,7 +361,7 @@ flowchart LR
     C --> R2["0.2.0: 32"]
     C --> R3["0.3.0: 29"]
     C --> R4["0.4.0: 10"]
-    C --> M3["Planned (M3): 2"]
+    C --> R5["0.5.0: 2"]
     C --> M4["Planned (M4): 10"]
     C --> M5["Planned (M5): 14"]
 ```

@@ -104,11 +104,6 @@ func TestWarnUnserved(t *testing.T) {
 			true,
 		},
 		{
-			"a field at its default", m2,
-			map[string]string{"orders.yaml": upstreamDoc("orders") + "  httpVersion: auto\n"},
-			nil, true,
-		},
-		{
 			"what a release of the milestone before serves", m2,
 			map[string]string{"orders.yaml": orders, "events.yaml": eventsDoc, "p.yaml": guardDoc},
 			[]string{kafka, messaging, guard},

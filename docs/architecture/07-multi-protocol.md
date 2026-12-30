@@ -17,7 +17,7 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 | Ingress | `http` | `grpc` | `graphql` | `websocket` | `kafka` | `nats` | `mqtt` | `ai` |
 |---|---|---|---|---|---|---|---|---|
 | REST and plain HTTP over HTTP/1.1, HTTP/2 or h2c | Yes | Yes | Yes | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Yes |
-| REST and plain HTTP over HTTP/3 | Planned (M3: HTTP/3) | Planned (M3: HTTP/3) | Planned (M3: HTTP/3) | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Planned (M3: HTTP/3) |
+| REST and plain HTTP over HTTP/3 | Yes | Yes | Yes | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Yes |
 | gRPC | Yes | Yes | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
 | gRPC-Web and Connect | Yes | Yes | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
 | GraphQL query and mutation | Not planned | Not planned | Yes | N/A | Not planned | Not planned | Not planned | N/A |
@@ -35,9 +35,8 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 
 | Aspect | Design |
 |---|---|
-| Milestone | HTTP/1.1, HTTP/2 and h2c; HTTP/3 Planned (M3: HTTP/3) ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)) |
 | Use cases | REST APIs, webhooks, browsers, and the carrier for gRPC-Web, Connect, GraphQL and SSE; HTTP/3 for lossy networks |
-| Kind mapping | `Gateway.spec.listeners[]` with `protocol: http` or `https`, `http3: true` on `https`; `Route.spec.match` on `hosts`, `path`, `methods`, `headers`, `when`; `Upstream.spec.protocol: http`, with `httpVersion`, Planned (M3: HTTP/3), for h2c and HTTP/3 |
+| Kind mapping | `Gateway.spec.listeners[]` with `protocol: http` or `https`, `http3: true` on `https` ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)); `Route.spec.match` on `hosts`, `path`, `methods`, `headers`, `when`; `Upstream.spec.protocol: http`, with `httpVersion` for h2c and HTTP/3 |
 | Policy applicability | Every registered Policy type at its registered Phases and scopes (pack 10) |
 | Limits | Gateway `limits.maxRequestHeaderBytes`, `maxRequestBodyBytes`, `maxResponseBodyBytes`, `maxBufferedBytes`; Route `timeout` |
 
@@ -89,7 +88,7 @@ A response can be whole before its request is, such as a 401 or a 413 to an uplo
 
 ### Upstream HTTP versions
 
-An `http` or `graphql` Upstream picks the HTTP version of its connections with `httpVersion`, Planned (M3: HTTP/3):
+An `http` or `graphql` Upstream picks the HTTP version of its connections with `httpVersion`:
 
 | `httpVersion` | Connections | Needs |
 |---|---|---|

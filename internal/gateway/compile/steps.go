@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -48,13 +47,7 @@ func (c *Compiler) serve(v *hub.Validated, loc locator) (diag.List, error) {
 	}
 	for _, r := range v.Bundle.Resources() {
 		for _, path := range http3Fields(r) {
-			d := loc.finding(registry.CodeUnserved, r, path, errFIPS)
-			// The release may refuse the field already.
-			if !slices.ContainsFunc(out, func(o diag.Diagnostic) bool {
-				return o.Location == d.Location && o.Path.String() == d.Path.String()
-			}) {
-				out = append(out, d)
-			}
+			out = append(out, loc.finding(registry.CodeUnserved, r, path, errFIPS))
 		}
 	}
 	out.Sort()

@@ -77,7 +77,7 @@ Nodes sit behind an L4 load balancer, DNS or anycast, which keeps TLS, ALPN and 
 | Rule | Reason |
 |---|---|
 | Health-check `/readyz` on 9901 | It fails during Drain, never for a lost Control Stream or State Store (pack 8.5) |
-| UDP 8443 for `http3: true`, Planned (M3: HTTP/3), needs a UDP balancer that keeps sending the packets of one client address and port to one Node | The Node that holds a QUIC connection alone knows it. QUIC connections are lost on upgrade (OQ-system-overview-18), and one whose client moves to another address is lost unless the balancer sends it to the same Node |
+| UDP 8443 for `http3: true` needs a UDP balancer that keeps sending the packets of one client address and port to one Node | The Node that holds a QUIC connection alone knows it. QUIC connections are lost on upgrade (OQ-system-overview-18), and one whose client moves to another address is lost unless the balancer sends it to the same Node |
 | No stickiness | Any Node serves any request |
 | Balancer idle timeout above the Node's 120 s (target) | The Node closes idle connections first |
 
@@ -89,7 +89,7 @@ Long-lived multiplexed connections pin load to their accepting Node; a maximum c
 flowchart LR
     clients["API clients and AI agents"]
     dns["DNS or anycast"]
-    l4["L4 load balancer: TCP 8080 and 8443, UDP 8443 Planned (M3: HTTP/3)"]
+    l4["L4 load balancer: TCP 8080 and 8443, UDP 8443"]
     subgraph cell["Cell: one Cluster and its State Store in one Region"]
         subgraph h1["Host or pod 1"]
             n1["Node 1: ruralzd"]
@@ -129,7 +129,7 @@ Scale out on the first signal over its threshold; scale in only when all are und
 |---|---|---|
 | CPU | Container CPU utilization | 80% × (Z − 1) / Z over 2 minutes for Z zones: 40% at two, 53% at three, 60% at four (target) |
 | In-flight units | `ruralz_http_active_requests` (requests only) against 20,000 | 50% of the ceiling (target) |
-| Client connections | `ruralz_listener_open_connections` against 20,000, a connection of `protocol="http3"`, Planned (M3: HTTP/3), counted 40 times for the slots it takes ([Bounded resources](03-data-plane.md#bounded-resources)) | 50% of the ceiling (target) |
+| Client connections | `ruralz_listener_open_connections` against 20,000, a connection of `protocol="http3"` counted 40 times for the slots it takes ([Bounded resources](03-data-plane.md#bounded-resources)) | 50% of the ceiling (target) |
 | Buffered bytes | `ruralz_node_buffered_bytes` against `limits.maxBufferedBytes` | 50% of the budget (target) |
 | Gateway-added latency | `ruralz_http_gateway_duration_seconds` p99 | Over 1 ms, the threshold of [SLO-GW-2](10-observability.md#slo-definitions), for 5 minutes (target) |
 

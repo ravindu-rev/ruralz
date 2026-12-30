@@ -59,7 +59,7 @@ Ruralz is an open-source API gateway where every feature, including the control 
 | 1 | WASM plugin system | Sandboxed Plugins on Plugin ABI v1, pulled from OCI by digest and Sigstore-signed ([ADR-0017](../adr/0017-artifact-signing.md)), in any Phase including `onChunk` | [WASM plugin system](../architecture/05-wasm-plugin-system.md) | M2; proxy-wasm adapter Planned (M4) ([ADR-0005](../adr/0005-plugin-abi-v1.md)) |
 | 2 | AI/LLM gateway | `AIProvider` and `AIModel`, an OpenAI-compatible façade plus native passthrough ([ADR-0014](../adr/0014-ai-api-surface.md)), Token Budgets and Semantic Cache in the State Store | [AI/LLM gateway](../architecture/06-ai-llm-gateway.md) | M3: AI gateway |
 | 3 | built-in control plane + GitOps | Ruralz Control builds and signs Revisions from Git and runs Rollouts over the Control Stream; Ruralz Console, RBAC, audit log, Drift | [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md) | M2 |
-| 4 | multi-protocol native | HTTP/1.1 to HTTP/3, gRPC, GraphQL federation, WebSocket, SSE, Kafka, NATS and MQTT through per-protocol Phase mappings (P7) | [Multi-protocol](../architecture/07-multi-protocol.md) | SSE, gRPC, GraphQL and WebSocket M3; HTTP/3 Planned (M3: HTTP/3); Kafka, NATS, MQTT Planned (M4) |
+| 4 | multi-protocol native | HTTP/1.1 to HTTP/3, gRPC, GraphQL federation, WebSocket, SSE, Kafka, NATS and MQTT through per-protocol Phase mappings (P7) | [Multi-protocol](../architecture/07-multi-protocol.md) | SSE, gRPC, GraphQL, WebSocket and HTTP/3 M3; Kafka, NATS, MQTT Planned (M4) |
 
 ### What is free
 
@@ -74,7 +74,7 @@ Everything is free. The groups below show the breadth; the [Feature Catalog](../
 | Bundle and Plugin tooling | CLI commands ([pack section 9](../_meta/foundation-pack.md#9-cli-command-registry)): `ruralz node dump`, `ruralz bundle import openapi`, `ruralz bundle export`, `ruralz test run` and `ruralz plugin init`; serving OpenAPI documents per OQ-vision-and-positioning-11 | M1 and M2 |
 | Control plane | Ruralz Control, Ruralz Console, RBAC, audit log, Drift, canary Rollouts | M2 |
 | AI/LLM gateway | `AIProvider`, `AIModel`, Provider Fallback, Token Budget (`ai.token-budget`), Semantic Cache, cost attribution | M3: AI gateway |
-| Streaming protocols | SSE, gRPC, GraphQL federation, WebSocket, HTTP/3 | SSE, gRPC, GraphQL and WebSocket M3; HTTP/3 Planned (M3: HTTP/3) |
+| Streaming protocols | SSE, gRPC, GraphQL federation, WebSocket, HTTP/3 | SSE, gRPC, GraphQL, WebSocket and HTTP/3 M3 |
 | MCP Server | Tools generated from existing Routes by an `ai.mcp` Policy | M3: AI gateway |
 | Event protocols | Kafka, NATS and MQTT Upstreams and topic ingress | Planned (M4) |
 | Enterprise hardening | FIPS build, Ruralz Console SSO/SAML, monetization hooks | Planned (M5) |
