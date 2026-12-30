@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
 	hraft "github.com/hashicorp/raft"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -123,12 +124,17 @@ func newTransport(ln net.Listener, advertise string, src TLSSource, clk, rclk cl
 }
 
 // start begins accepting connections.
-func (t *transport) start() {
+func (t *transport) start() { t.begin(t.serve) }
+
+// begin runs f, which close waits for; false once closed.
+func (t *transport) begin(f func()) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.closed {
-		t.wg.Go(t.serve)
+	if t.closed {
+		return false
 	}
+	t.wg.Go(f)
+	return true
 }
 
 // serverConfig is the per-connection TLS configuration: exactly one
@@ -508,6 +514,46 @@ func (s *streamLayer) Dial(address hraft.ServerAddress, timeout time.Duration) (
 		return nil, err
 	}
 	return &raftConn{Conn: tc, t: s.t, peer: id.ServerID, lim: s.t.lim.of(id.ServerID)}, nil
+}
+
+// errNoTakeover ends the request to take over that a voter leaves without an
+// answer.
+var errNoTakeover = errors.New("controlstore: the voter asked to take over did not answer within one election timeout")
+
+// raftTransport is raft's transport over the stream layer.
+type raftTransport struct {
+	*hraft.NetworkTransport
+	t *transport
+	// patience is raft's election timeout.
+	patience time.Duration
+}
+
+// newRaftTransport returns raft's transport over t.
+func newRaftTransport(t *transport, patience time.Duration, log hclog.Logger) *raftTransport {
+	return &raftTransport{t: t, patience: patience, NetworkTransport: hraft.NewNetworkTransportWithConfig(&hraft.NetworkTransportConfig{
+		Stream: newStreamLayer(t), MaxPool: 3, MaxRPCsInFlight: maxRPCsInFlight, Timeout: ioTimeout, Logger: log,
+	})}
+}
+
+// TimeoutNow asks voter id to take over, the last step of a leadership
+// transfer. Raft gives a transfer up after one election timeout, but refuses
+// the next one until this call returns, which for a voter that vanished would
+// take ioTimeout. So it returns after one election timeout as well.
+func (r *raftTransport) TimeoutNow(id hraft.ServerID, target hraft.ServerAddress, args *hraft.TimeoutNowRequest, resp *hraft.TimeoutNowResponse) error {
+	var answer hraft.TimeoutNowResponse
+	asked := make(chan error, 1)
+	if !r.t.begin(func() { asked <- r.NetworkTransport.TimeoutNow(id, target, args, &answer) }) {
+		return errTransportClosed
+	}
+	limit := r.t.rclk.NewTimer(r.patience)
+	defer limit.Stop()
+	select {
+	case err := <-asked:
+		*resp = answer
+		return err
+	case <-limit.C():
+		return errNoTakeover
+	}
 }
 
 // peerAddr is an advertised address as a net.Addr.

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
 	hraft "github.com/hashicorp/raft"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
@@ -355,6 +356,45 @@ func TestDialEndsForSilentReplica(t *testing.T) {
 			must(t, err)
 			r.givesUp(w, silenceLimit)
 			wantSilent(t, result())
+		})
+	}
+}
+
+// TestHandoverEndsForSilentReplica: raft begins no other leadership transfer
+// while it asks a voter to take over, so asking a silent one ends with that
+// transfer, after one election timeout, whether it takes the connection or not.
+func TestHandoverEndsForSilentReplica(t *testing.T) {
+	const patience = time.Second
+	for name, connects := range map[string]bool{"no connection": false, "no answer": true} {
+		t.Run(name, func(t *testing.T) {
+			r := newPatienceRig(t)
+			dialed := make(chan struct{})
+			if !connects {
+				r.connecting = func(ctx context.Context) error {
+					close(dialed)
+					<-ctx.Done()
+					return ctx.Err()
+				}
+			}
+			peers := newRaftTransport(r.store.trans, patience, hclog.NewNullLogger())
+			t.Cleanup(func() { _ = peers.Close() })
+			result := under(t, func(context.Context) error {
+				return peers.TimeoutNow("there", silentAddress, &hraft.TimeoutNowRequest{}, &hraft.TimeoutNowResponse{})
+			})
+			if connects {
+				r.awaited(r.answer().wire)
+			} else {
+				select {
+				case <-dialed:
+				case <-waitCtx(t).Done():
+					t.Fatal("the replica dials nobody")
+				}
+			}
+			must(t, r.air.BlockUntilDue(waitCtx(t), testStart.Add(patience)))
+			r.air.Advance(patience)
+			if err := result(); !errors.Is(err, errNoTakeover) {
+				t.Errorf("the request ends with %v, want %v", err, errNoTakeover)
+			}
 		})
 	}
 }

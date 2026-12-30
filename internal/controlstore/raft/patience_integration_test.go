@@ -141,6 +141,44 @@ func (l *lan) close() {
 	l.carriers.Wait()
 }
 
+// TestTransferPassesOverLostVoter: raft hands leadership to the first of the
+// voters whose replication is equally far along, also when that one is gone. The
+// leader then names the other one, however it lost the first.
+func TestTransferPassesOverLostVoter(t *testing.T) {
+	for how, lose := range map[string]func(*lan, *replica){
+		"stopped":  func(_ *lan, r *replica) { r.stop() },
+		"vanished": func(network *lan, r *replica) { network.unplug(r.addr) },
+	} {
+		t.Run(how, func(t *testing.T) {
+			c, network := newGroup(t), newLAN()
+			c.tweak = func(cfg *Config) { cfg.Dial = network.dialer(cfg.Address) }
+			first := c.bootstrap()
+			c.leader()
+			rs := []*replica{first, c.join("r2"), c.join("r3")}
+			t.Cleanup(network.close)
+			// handOver returns who leads after r. On a busy machine r can win the next
+			// election again, and then hands over once more.
+			handOver := func(r *replica) (next *replica) {
+				ctx := boundedCtx(t)
+				waitFor(t, "the leadership to leave "+string(r.id), func() bool {
+					if err := r.store.TransferLeadership(ctx, r.id); err != nil && !errors.Is(err, controlstore.ErrNoLeader) {
+						t.Fatal(err)
+					}
+					next = c.leader()
+					return next != r
+				})
+				return next
+			}
+			l := handOver(first)
+			// Nothing is written once the first voter is gone.
+			res := c.propose(controlstore.Proposal{Ops: []controlstore.Op{controlstore.Put{Bucket: "x", Key: "y"}}})
+			c.applied(res.Index, rs...)
+			lose(network, first)
+			handOver(l)
+		})
+	}
+}
+
 // TestLeaderVanishes: when the leader's host vanishes, what the other
 // replicas wait for on it is over 10 s later, long before TCP gives up. A
 // status request is then answered by the new leader, also when that is the
