@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -491,11 +492,13 @@ func TestRouteByOperationUnsentBody(t *testing.T) {
 				if _, err := io.WriteString(client, "POST /graphql HTTP/1.1\r\nHost: shop.example\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"); err != nil {
 					t.Fatal(err)
 				}
-				go func() {
+				var ending sync.WaitGroup
+				defer ending.Wait()
+				ending.Go(func() {
 					time.Sleep(tt.after)
 					k.clk.Set(time.Now())
 					tt.ends(t, k)
-				}()
+				})
 				res, err := http.ReadResponse(bufio.NewReader(client), nil)
 				if err != nil {
 					t.Fatalf("no answer after %v: %v", time.Since(start), err)

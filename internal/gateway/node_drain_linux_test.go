@@ -70,6 +70,15 @@ func TestRunKeepsTimeForItsLastWrites(t *testing.T) {
 	n.still("the Drain started", func() bool { return len(records(n.logs.String(), "drain started")) == 1 })
 	n.clk.Advance(drain.AcceptWindow + drain.Deadline)
 	n.still("the Drain deadline", func() bool { return len(records(n.logs.String(), "drain deadline reached")) == 1 })
+	// The clock moves once the admin request alone is left, since it bounds the end of
+	// all that stops before: the admin server takes no connection any more then.
+	n.still("the end of the admin server", func() bool {
+		c, err := d.DialContext(t.Context(), "tcp", addr)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err != nil
+	})
 	n.clk.Advance(drain.EndBound)
 	select {
 	case <-n.exited:

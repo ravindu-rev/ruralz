@@ -31,6 +31,19 @@ func getPath(path, codec, msg string) string {
 // answer that the client has.
 func (a *answer) cached() bool { return strings.HasPrefix(a.header.Get("Cache-Status"), "ruralz;hit") }
 
+// stored waits until the Response Cache has the answer that a client got for target, and
+// returns it as the cache gives it. No request reaches the Upstream meanwhile, whose
+// answer to it would take the place of the first.
+func (w wire) stored(tb testing.TB, target string) *answer {
+	tb.Helper()
+	var a *answer
+	eventually(tb, "the answer to be stored", func() bool {
+		a = w.get(tb, target, http.Header{"Cache-Control": {"only-if-cached"}})
+		return a.cached()
+	})
+	return a
+}
+
 // TestCachedCalls: the Response Cache serves the calls that arrive as a Connect GET,
 // whose target holds the message, in the codec of each client, and no other call.
 // It asks the Upstream again with the message of the call
@@ -53,33 +66,26 @@ func TestCachedCalls(t *testing.T) {
 	w := n.plain(2)
 	get := func(codec, msg string, fields http.Header) *answer {
 		t.Helper()
-		if fields == nil {
-			fields = http.Header{}
-		}
-		return w.send(t, http.MethodGet, getPath(cartGet, codec, msg), nil, fields)
+		return w.get(t, getPath(cartGet, codec, msg), fields)
 	}
 	pen := item("pen", 0)
 
-	// kept is what the cache holds in the end, however many calls it took until
-	// the first answer was stored.
-	var kept string
-	n.eventually("the answer to be stored", func() bool {
-		a := get("proto", pen, nil)
-		if a.status != http.StatusOK || a.header.Get("Content-Type") != "application/proto" || a.header.Get("Etag") != `"v1"` {
-			t.Fatalf("the answer is %+v", a)
-		}
-		kept = a.body
-		return a.cached()
-	})
+	kept := item("pen", 1)
+	if a := get("proto", pen, nil); a.status != http.StatusOK || a.cached() || a.body != kept || a.header.Get("Content-Type") != "application/proto" || a.header.Get("Etag") != `"v1"` {
+		t.Fatalf("the answer is %+v, want %q of the Upstream", a, kept)
+	}
+	if a := w.stored(t, getPath(cartGet, "proto", pen)); a.status != http.StatusOK || a.body != kept || a.header.Get("Content-Type") != "application/proto" || a.header.Get("Etag") != `"v1"` {
+		t.Fatalf("the hit is %+v, want %q", a, kept)
+	}
 	before := calls.Load()
 	if a := get("proto", pen, nil); !a.cached() || a.body != kept || a.header.Get("Age") == "" || calls.Load() != before {
 		t.Errorf("the second hit is %+v after %d calls of the Upstream, want %q and none", a, calls.Load()-before, kept)
 	}
 
 	t.Run("JSON", func(t *testing.T) {
-		n.eventually("the answer to be stored", func() bool { return get("json", `{"name":"ink"}`, nil).cached() })
-		a := get("json", `{"name":"ink"}`, nil)
-		if want := fmt.Sprintf(`{"name":"ink","count":"%d"}`, calls.Load()); a.body != want || !a.cached() || a.header.Get("Content-Type") != "application/json" {
+		get("json", `{"name":"ink"}`, nil)
+		a := w.stored(t, getPath(cartGet, "json", `{"name":"ink"}`))
+		if want := fmt.Sprintf(`{"name":"ink","count":"%d"}`, calls.Load()); a.body != want || a.header.Get("Content-Type") != "application/json" {
 			t.Errorf("the hit is %+v, want %s", a, want)
 		}
 		if a := get("proto", pen, nil); !a.cached() || a.body != kept {

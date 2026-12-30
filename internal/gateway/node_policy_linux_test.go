@@ -6,7 +6,6 @@
 package gateway
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -19,7 +18,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
@@ -110,16 +108,7 @@ func TestRunPullsPolicyArtifacts(t *testing.T) {
 	webURL := "http://127.0.0.1:" + strconv.Itoa(f.webPort)
 
 	start := func() *testNode {
-		n := &testNode{t: t, clk: clocktest.New(epoch()), logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
-		ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
-		n.cancel = cancel
-		p := testProcess(n.clk, env)
-		p.roots = s.RootCAs()
-		go func() {
-			defer close(n.exited)
-			n.code = run(ctx, nil, n.logs, n.stderr, p)
-		}()
-		t.Cleanup(func() { n.stop() })
+		n := startNode(t, env, func(p *process) { p.roots = s.RootCAs() })
 		n.eventually("/readyz ready with the policy artifact", func() bool {
 			code, _, _ := get(t.Context(), adminURL+admin.PathReadyz, false)
 			return code == http.StatusOK

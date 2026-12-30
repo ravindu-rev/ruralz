@@ -8,7 +8,6 @@ package gateway
 import (
 	"bufio"
 	"cmp"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -21,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/artifact"
@@ -181,21 +179,7 @@ func TestRunServesSignedPlugin(t *testing.T) {
 			writePluginBundle(t, f, image)
 			env := pluginEnv(t, f, tt.trusted)
 
-			n := &testNode{t: t, clk: clocktest.New(epoch()), logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
-			ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
-			n.cancel = cancel
-			p := testProcess(n.clk, env)
-			p.roots = s.RootCAs()
-			go func() {
-				defer close(n.exited)
-				n.code = run(ctx, nil, n.logs, n.stderr, p)
-			}()
-			t.Cleanup(func() {
-				n.stop()
-				if t.Failed() {
-					t.Logf("Node log:\n%s", n.logs.String())
-				}
-			})
+			n := startNode(t, env, func(p *process) { p.roots = s.RootCAs() })
 			adminURL := "http://127.0.0.1:" + strconv.Itoa(f.adminPort)
 			webURL := "http://127.0.0.1:" + strconv.Itoa(f.webPort)
 

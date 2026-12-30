@@ -541,17 +541,21 @@ func TestLastMessage(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			got := make(chan []string, 1)
 			s := raw(t, func(_ http.ResponseWriter, req *http.Request) {
+				if tt.late {
+					<-req.Context().Done()
+				}
 				msgs, err := messagesOf(req.Body)
-				if err != nil {
+				if err != nil && !strings.Contains(err.Error(), "CANCEL") {
 					t.Errorf("the messages of the client ended with %v", err)
 				}
 				got <- msgs
+				<-req.Context().Done() // no answer comes before the call is over
 			})
 			r := newRig(t, s.Addr(), nil)
 			enough := errors.New("enough")
 			ctx, cancel := context.WithCancelCause(t.Context())
 			defer cancel(nil)
-			last := strings.Repeat("z", size)
+			last := strings.Repeat("z", tt.size)
 			up := &uplink{run: func(s Sender) {
 				if err := errors.Join(s.Send([]byte("first")), s.Last([]byte(last))); err != nil {
 					t.Errorf("Last() = %v", err)

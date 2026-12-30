@@ -48,15 +48,11 @@ func TestCachedRequests(t *testing.T) {
 		t.Helper()
 		return w.get(t, target, fields)
 	}
-	// stored asks for target until the Response Cache has the answer, and returns that.
+	// stored asks for target, and returns the answer that the Response Cache has then.
 	stored := func(target string) *answer {
 		t.Helper()
-		var a *answer
-		n.eventually("the answer to be stored", func() bool {
-			a = get(target, nil)
-			return a.cached()
-		})
-		return a
+		get(target, nil)
+		return w.stored(t, target)
 	}
 	want := func(name string, n int64) string { return fmt.Sprintf(`{"name":%q,"count":"%d"}`, name, n) }
 

@@ -76,11 +76,25 @@ func (r *controlRig) routing(prefix string) []byte {
 	return canonicalOf(r.t, r.f.bundle)
 }
 
-// accept moves n's clock until it opened a stream.
+// accept waits until n, which just started, opened a stream. Its clock stands
+// meanwhile: the Node boots without a delivery once it waited 5 s for one.
 func (r *controlRig) accept(n *testNode) *mockcontrol.Stream {
 	r.t.Helper()
+	return r.stream(n.still)
+}
+
+// redialed moves n's clock until it opened another stream: a Node waits before
+// it dials again.
+func (r *controlRig) redialed(n *testNode) *mockcontrol.Stream {
+	r.t.Helper()
+	return r.stream(n.eventually)
+}
+
+// stream returns the stream that a Node opened, once wait has seen it.
+func (r *controlRig) stream(wait func(what string, cond func() bool)) *mockcontrol.Stream {
+	r.t.Helper()
 	var st *mockcontrol.Stream
-	n.eventually("the Node to open a stream", func() bool { st = r.Poll(); return st != nil })
+	wait("the Node to open a stream", func() bool { st = r.Poll(); return st != nil })
 	return st
 }
 
@@ -186,9 +200,7 @@ func TestRunControlMode(t *testing.T) {
 	if !r.serves("/c") {
 		t.Fatal("the Node does not serve the Snapshot")
 	}
-	if !strings.Contains(n.logs.String(), `"msg":"admin port bound"`) || !strings.Contains(n.logs.String(), `"from":"source"`) {
-		t.Error("the admin port was not bound from the delivery")
-	}
+	n.boundFrom(portFromSource)
 	n.eventually("Last-Known-Good written", func() bool { return r.lastKnownGood() == revision.Sum(first).String() })
 	if !r.metric("ruralz_node_detached_seconds 0") || r.metric(degraded("detached")) {
 		t.Error("an attached Node reports itself detached")
@@ -244,7 +256,7 @@ func TestRunControlMode(t *testing.T) {
 	// Ruralz Control is back: Hello says what the Node has, and the same
 	// assignment as before brings the second Revision again.
 	r.Up()
-	st = r.accept(n)
+	st = r.redialed(n)
 	if h := st.Hello; h.GetActiveDigest() != revision.Sum(first).String() || h.GetLkgDigest() != revision.Sum(first).String() || h.GetAssignmentSeq() != 2 || st.Peer.NodeID != r.nodeID() {
 		t.Errorf("the restarted Node's Hello is %v", h)
 	}
@@ -518,7 +530,7 @@ func TestRunControlModeRevocations(t *testing.T) {
 	wantAnswers("after a restart without Ruralz Control", http.StatusUnauthorized, http.StatusOK)
 
 	r.Up()
-	st = r.accept(n)
+	st = r.redialed(n)
 	if got := st.Hello.GetRevocationSeq(); got != 1 {
 		t.Errorf("Hello.revocationSeq = %d, want 1", got)
 	}
@@ -592,16 +604,14 @@ func TestRunControlModeHandsOver(t *testing.T) {
 	for last == nil || !last.GetDraining() {
 		last = st.Heartbeat(t)
 	}
-	next := r.accept(succ)
+	next := r.redialed(succ)
 	if h := next.Hello; next.Peer.NodeID != st.Peer.NodeID || h.GetActiveDigest() != revision.Sum(content).String() || h.GetLkgDigest() != revision.Sum(content).String() || h.GetAssignmentSeq() != 1 {
 		t.Errorf("the successor dialed as %s with %v", next.Peer.NodeID, h)
 	}
 	if got := len(r.Enrollments()); got != 1 {
 		t.Errorf("%d Enrollments, want the holder's alone", got)
 	}
-	if !strings.Contains(succ.logs.String(), `"nodes":7`) {
-		t.Errorf("the successor did not take the Node count over:\n%s", succ.logs.String())
-	}
+	succ.still("the record of the Node count taken over", func() bool { return strings.Contains(succ.logs.String(), `"nodes":7`) })
 	if !r.ready() || !r.serves("/d") {
 		t.Error("the successor does not serve")
 	}
@@ -635,7 +645,7 @@ func TestRunControlModeReenrolls(t *testing.T) {
 	r.RefuseNode(former, revoked)
 	st.End(revoked)
 	n.eventually("the second Enrollment", func() bool { return len(r.Enrollments()) == 2 })
-	st = r.accept(n)
+	st = r.redialed(n)
 	if st.Peer.NodeID == former || st.Peer.NodeID != r.nodeID() {
 		t.Errorf("the Node dials as %s after %s, identity.json names %s", st.Peer.NodeID, former, r.nodeID())
 	}

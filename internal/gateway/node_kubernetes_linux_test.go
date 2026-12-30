@@ -19,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
-	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 )
 
@@ -98,16 +97,8 @@ func TestRunDiscoversKubernetesServices(t *testing.T) {
 
 	f := newFixture(t, "")
 	f.writeServiceUpstream(t)
-	n := &testNode{t: t, clk: clocktest.New(epoch()), logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
-	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
-	n.cancel = cancel
-	p := testProcess(n.clk, f.env(map[string]string{"KUBERNETES_SERVICE_HOST": host, "KUBERNETES_SERVICE_PORT": port}))
-	p.serviceAccountDir = sa
-	go func() {
-		defer close(n.exited)
-		n.code = run(ctx, nil, n.logs, n.stderr, p)
-	}()
-	t.Cleanup(func() { n.stop() })
+	env := f.env(map[string]string{"KUBERNETES_SERVICE_HOST": host, "KUBERNETES_SERVICE_PORT": port})
+	n := startNode(t, env, func(p *process) { p.serviceAccountDir = sa })
 
 	web := "http://127.0.0.1:" + strconv.Itoa(f.webPort)
 	n.eventually("the Service's Endpoint", func() bool {

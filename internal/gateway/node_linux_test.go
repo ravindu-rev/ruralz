@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
+	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
@@ -117,28 +119,42 @@ type testNode struct {
 	clk    *clocktest.Fake
 	logs   *syncBuffer
 	stderr *syncBuffer
-	cancel context.CancelFunc
+	end    context.CancelFunc
 	exited chan struct{}
 	code   int
 	once   sync.Once
+	// signaled is what the clock said at the stop signal, nil before it.
+	signaled atomic.Pointer[time.Time]
 }
 
 // startNode runs a Node with env, its process as adjust leaves it, in the
 // background; the test's cleanup stops it.
 func startNode(t *testing.T, env map[string]string, adjust ...func(*process)) *testNode {
 	t.Helper()
-	n := &testNode{t: t, clk: clocktest.New(epoch()), logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
-	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
-	n.cancel = cancel
-	p := testProcess(n.clk, env)
+	clk := clocktest.New(epoch())
+	p := testProcess(clk, env)
 	for _, f := range adjust {
 		f(&p)
 	}
+	return launch(t.Context(), t, clk, func(ctx context.Context, n *testNode) int { return run(ctx, nil, n.logs, n.stderr, p) })
+}
+
+// launch runs the Node that serve is on clk, in the background; the test's cleanup
+// stops it, and shows its log when the test failed.
+func launch(ctx context.Context, t *testing.T, clk *clocktest.Fake, serve func(ctx context.Context, n *testNode) int) *testNode {
+	t.Helper()
+	n := &testNode{t: t, clk: clk, logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
+	ctx, n.end = context.WithCancel(context.WithoutCancel(ctx))
 	go func() {
 		defer close(n.exited)
-		n.code = run(ctx, nil, n.logs, n.stderr, p)
+		n.code = serve(ctx, n)
 	}()
-	t.Cleanup(func() { n.stop() })
+	t.Cleanup(func() {
+		n.stop()
+		if t.Failed() {
+			t.Logf("the Node's log:\n%s", n.logs.String())
+		}
+	})
 	return n
 }
 
@@ -176,14 +192,31 @@ func (n *testNode) poll(what string, step time.Duration, cond func() bool) {
 	}
 }
 
-// wait moves the process clock until Run returns, and returns its code.
+// boundFrom checks where n took the port of its admin API from. It waits for the
+// record of that, which the process log's worker writes after the Node logged it.
+func (n *testNode) boundFrom(from string) {
+	n.t.Helper()
+	waitLog(n.t, n, "admin port bound")
+	if recs := records(n.logs.String(), "admin port bound"); len(recs) != 1 || recs[0]["from"] != from {
+		n.t.Errorf("the admin port was bound as %v, want once from %s\n%s", recs, from, n.logs.String())
+	}
+}
+
+// wait moves the process clock until Run returns, and returns its code. The clock runs
+// far ahead of real time, but not from the deadline of a Drain on: what the Node does
+// then, such as writing the rest of its process log, has a bound on that clock and
+// takes real time.
 func (n *testNode) wait() int {
 	deadline := time.Now().Add(realBound)
 	for {
+		pause := 5 * time.Millisecond
+		if n.ending() {
+			pause = 100 * time.Millisecond
+		}
 		select {
 		case <-n.exited:
 			return n.code
-		case <-time.After(5 * time.Millisecond):
+		case <-time.After(pause):
 		}
 		if time.Now().After(deadline) {
 			n.t.Errorf("the Node did not exit within %v\nlogs:\n%s", realBound, n.logs.String())
@@ -191,6 +224,22 @@ func (n *testNode) wait() int {
 		}
 		n.clk.Advance(250 * time.Millisecond)
 	}
+}
+
+// ending reports whether the Drain of n reached its deadline: by the clock after a stop
+// signal, by the log after anything else that started it.
+func (n *testNode) ending() bool {
+	if at := n.signaled.Load(); at != nil && !n.clk.Now().Before(at.Add(drain.AcceptWindow+drain.Deadline)) {
+		return true
+	}
+	return strings.Contains(n.logs.String(), `"msg":"drain deadline reached"`)
+}
+
+// cancel ends Run's context, a stop signal.
+func (n *testNode) cancel() {
+	now := n.clk.Now()
+	n.signaled.CompareAndSwap(nil, &now)
+	n.end()
 }
 
 // stop ends Run's context, a stop signal, moves the clock through the
@@ -466,16 +515,11 @@ func TestRunWithRootCAs(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			env := f.env(map[string]string{setting.EnvDataDir: filepath.Join(t.TempDir(), "data")})
-			n := &testNode{t: t, clk: clk, logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
-			nctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-			n.cancel = cancel
-			go func() {
-				defer close(n.exited)
-				n.code = RunWith(nctx, nil, n.logs, n.stderr, Options{
+			n := launch(ctx, t, clk, func(ctx context.Context, n *testNode) int {
+				return RunWith(ctx, nil, n.logs, n.stderr, Options{
 					Clock: clk, LookupEnv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }, Hosts: []string{tt.host}, RootCAs: tt.roots, Embedded: true,
 				})
-			}()
-			t.Cleanup(func() { n.stop() })
+			})
 			ask := func(token string) int {
 				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(tt.host, strconv.Itoa(f.webPort))+"/a", nil)
 				if err != nil {
@@ -518,9 +562,7 @@ func TestRunServesReloadsAndDrains(t *testing.T) {
 
 	n.eventually("/readyz ready", func() bool { code, _, _ := get(ctx, adminURL+admin.PathReadyz, false); return code == http.StatusOK })
 	n.eventually("READY=1", func() bool { return ns.has("READY=1") })
-	if !strings.Contains(n.logs.String(), `"msg":"admin port bound"`) || !strings.Contains(n.logs.String(), `"from":"source"`) {
-		t.Errorf("the admin port was not bound from the source:\n%s", n.logs.String())
-	}
+	n.boundFrom(portFromSource)
 
 	// The admin server: /healthz is open and carries no version; an
 	// authenticated response carries Ruralz-Version; a missing token is
@@ -592,9 +634,7 @@ func TestRunBootsLastKnownGood(t *testing.T) {
 		code, _, _ := get(ctx, adminURL+admin.PathReadyz, false)
 		return code == http.StatusOK
 	})
-	if !strings.Contains(second.logs.String(), `"from":"last_known_good"`) {
-		t.Errorf("the admin port was not bound from Last-Known-Good:\n%s", second.logs.String())
-	}
+	second.boundFrom(portFromLKG)
 	if code, _, body := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.webPort)+"/c", false); code != http.StatusOK || body != "orders:/c" {
 		t.Errorf("GET /c = %d %q on Last-Known-Good", code, body)
 	}

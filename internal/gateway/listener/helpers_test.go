@@ -390,6 +390,21 @@ func client(t *testing.T, cfg *tls.Config, h1, h2, h2c bool) (*http.Client, *dia
 	return &http.Client{Transport: tr}, dials
 }
 
+// pinned returns a client whose requests all go out on one connection to addr,
+// which it dials as c does. A client with a pool may dial again for its second
+// request: a new connection serves the first one a moment before it is in the
+// pool.
+func pinned(t *testing.T, c *http.Client, scheme, addr string) *http.Client {
+	t.Helper()
+	tr, _ := c.Transport.(*http.Transport)
+	cc, err := tr.NewClientConn(t.Context(), scheme, addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cc.Close() })
+	return &http.Client{Transport: cc}
+}
+
 // dialLog records, in order, the connections a test client dials, and when
 // its transport closes each. The HTTP/2 transport marks a connection dead
 // before it closes it, once it processed the server's GOAWAY or close, so
@@ -407,13 +422,6 @@ func (l *dialLog) add(c net.Conn) net.Conn {
 	defer l.mu.Unlock()
 	l.conns = append(l.conns, tc)
 	return tc
-}
-
-// count returns the number of connections dialed.
-func (l *dialLog) count() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.conns)
 }
 
 // closed returns a channel closed once the client closed dialed
