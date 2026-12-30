@@ -35,7 +35,7 @@ const (
 // skipped call; once the replies pass, the held calls complete.
 func TestInFlightCeiling(t *testing.T) {
 	answer := []byte("admitted")
-	e := newEnv(t, envOptions{upstream: mockup.Behavior{Body: answer}})
+	e := newEnv(t, envOptions{upstream: mockup.Behavior{Body: answer}, holds: true})
 	// The Upstream's bulkhead takes the whole burst once the replies
 	// pass.
 	e.start(bundle{
@@ -52,14 +52,10 @@ func TestInFlightCeiling(t *testing.T) {
 	total := inFlightCeiling + over
 	b := openBurst(e, total, inFlightBurstTimeout)
 	b.admitted = answer
-	release := m.hold(queueHold)
+	release := m.hold(untilReleased)
 	defer release()
-	start := time.Now()
 	b.send("/limited", "x-client", "hot")
 	e.waitFor("the calls past the ceiling to be skipped", func() bool { return b.skipped.Load() >= over || b.failed.Load() != nil })
-	if since := time.Since(start); since > queueHold-time.Second {
-		t.Fatalf("the burst took %v, too long for the held replies", since)
-	}
 	if got := b.passed.Load(); got != 0 {
 		t.Errorf("%d requests completed while their replies were held", got)
 	}

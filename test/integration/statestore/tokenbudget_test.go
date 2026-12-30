@@ -307,7 +307,7 @@ func TestTokenBudgetFilterFails(t *testing.T) {
 		{
 			name: "slow", code: statestore.ErrTimeout.Code(), late: true, settles: true,
 			begin: func(d *direct) {
-				proxied(d, d.proxy.SetReplyDelays(respproxy.ReplyDelay{Command: "EVALSHA", Delay: queueHold}))
+				proxied(d, d.proxy.SetReplyDelays(respproxy.ReplyDelay{Command: "EVALSHA", Delay: slowReply}))
 			},
 			stop: func(d *direct) { proxied(d, d.proxy.SetReplyDelays()) },
 		},

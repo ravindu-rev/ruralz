@@ -408,7 +408,7 @@ func TestSemanticCacheNodeFaults(t *testing.T) {
 			// The search is under way when the State Store timeout of the Policy ends, and the
 			// connection of the search waits on for the reply.
 			search := searchCommand(k)
-			if err := proxy.SetReplyDelays(respproxy.ReplyDelay{Command: search, Delay: queueHold}); err != nil {
+			if err := proxy.SetReplyDelays(respproxy.ReplyDelay{Command: search, Delay: slowReply}); err != nil {
 				t.Fatal(err)
 			}
 			before := proxy.Snapshot().Count(search)

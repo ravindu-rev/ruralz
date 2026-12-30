@@ -174,6 +174,9 @@ type envOptions struct {
 	replica bool
 	// config holds extra redis-server directives of process State Stores.
 	config []string
+	// holds has the State clients of the Nodes wait as long as meter.hold can
+	// hold a reply back.
+	holds bool
 	// upstream is the mock Upstream's default Behavior.
 	upstream mockup.Behavior
 }
@@ -191,9 +194,11 @@ func newEnv(t *testing.T, o envOptions) *env {
 	})
 	e := &env{t: t, top: top, kind: o.kind, stores: map[string]*topology.StateStore{}}
 	if !o.noStore {
-		e.stores["main"] = top.StartStateStore("main", topology.StateStoreOptions{
-			Kind: o.kind, RESPProxy: counted(o.kind) && !o.tlsStore, Replica: o.replica, Config: o.config,
-		})
+		main := topology.StateStoreOptions{Kind: o.kind, RESPProxy: counted(o.kind) && !o.tlsStore, Replica: o.replica, Config: o.config}
+		if o.holds {
+			main.WriteTimeout = 2 * untilReleased
+		}
+		e.stores["main"] = top.StartStateStore("main", main)
 		for _, name := range o.stores {
 			e.stores[name] = top.StartStateStore(name, topology.StateStoreOptions{RESPProxy: true, Config: o.config})
 		}

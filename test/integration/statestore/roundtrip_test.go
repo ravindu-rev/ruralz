@@ -22,6 +22,15 @@ import (
 // far below the State client's 10 s keepalive, so no connection is lost.
 const replyHold = time.Second
 
+// untilReleased holds replies until the test lets them pass, however long its
+// machine takes to come there. The env has to be one with envOptions.holds.
+const untilReleased = time.Hour
+
+// slowReply is how long the replies of a State Store that is too slow take:
+// longer than any call waits, and below the State client's 10 s keepalive, so
+// no connection is lost.
+const slowReply = 9 * time.Second
+
 // cacheable is the mock Upstream's default answer on the round-trip
 // Routes: a small response a shared cache stores for 10 minutes.
 func cacheable() mockup.Behavior {

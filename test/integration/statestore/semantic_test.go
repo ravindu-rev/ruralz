@@ -817,7 +817,7 @@ func TestSemanticCacheStuckSearch(t *testing.T) {
 
 			search := searchCommand(k)
 			before := p.Snapshot().Count(search)
-			if err := p.SetReplyDelays(respproxy.ReplyDelay{Command: search, Delay: queueHold}); err != nil {
+			if err := p.SetReplyDelays(respproxy.ReplyDelay{Command: search, Delay: slowReply}); err != nil {
 				t.Fatal(err)
 			}
 			held := make([]*statestore.Call, lim.DedicatedPerShard-1)

@@ -192,7 +192,7 @@ func storePassword(t *testing.T, s *StateStore) string {
 func TestStateStoreURL(t *testing.T) {
 	topo := standinTopology(t)
 	topo.StartStateStore("main", StateStoreOptions{})
-	topo.StartStateStore("other", StateStoreOptions{})
+	topo.StartStateStore("other", StateStoreOptions{WriteTimeout: time.Hour})
 	o := nodeOptions(t, topo)
 	o.StateStoreURLs = map[string]string{refStoreURL: "main", "file:/etc/ruralz/unused-url": "other"}
 	n := addNodes(t, topo, 1, o)[0]
@@ -202,8 +202,8 @@ func TestStateStoreURL(t *testing.T) {
 	}
 	other, ok := n.StateStoreURL("other")
 	proxies, _ := n.StateStoreProxy("other")
-	if u, err := url.Parse(other); !ok || err != nil || len(proxies) != 1 || u.Host != proxies[0].Addr() {
-		t.Errorf("StateStoreURL(other) = %q, %v; want the URL through the Node's own proxy", other, ok)
+	if u, err := url.Parse(other); !ok || err != nil || len(proxies) != 1 || u.Host != proxies[0].Addr() || u.RawQuery != "write_timeout=1h0m0s" {
+		t.Errorf("StateStoreURL(other) = %q, %v; want the URL through the Node's own proxy, with the State Store's WriteTimeout", other, ok)
 	}
 	if _, ok := n.StateStoreURL("none"); ok {
 		t.Error("StateStoreURL of a State Store the Node has no proxy to reports one")

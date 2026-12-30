@@ -13,7 +13,9 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest/redisserver"
@@ -44,6 +46,11 @@ type StateStoreOptions struct {
 	// every Node (Proxies), so the commands a cluster's slot map and
 	// redirects send to the servers directly cross one too.
 	RESPProxy bool
+	// WriteTimeout is how long the State client of a Node waits for a reply
+	// before it gives the connection up (write_timeout of the URL); 0 leaves
+	// it the 10 s that it has by itself. It counts on the machine's clock, so
+	// a test that holds replies sets one that no machine reaches.
+	WriteTimeout time.Duration
 }
 
 // StateStore is a State Store of the topology and the proxies its Nodes
@@ -235,6 +242,13 @@ func (s *StateStore) link(_ context.Context, n *Node) (*storeLink, error) {
 	if err != nil {
 		l.close()
 		return nil, fmt.Errorf("topology: State Store %s: %w", s.name, err)
+	}
+	if d := s.opts.WriteTimeout; d > 0 {
+		sep := "?"
+		if strings.Contains(u, sep) {
+			sep = "&"
+		}
+		u += sep + "write_timeout=" + d.String()
 	}
 	l.url = u
 	s.mu.Lock()
