@@ -181,6 +181,7 @@ func TestSharedConnectionLostWithManySessions(t *testing.T) {
 		u.say(g, "one")
 		u.say(g, "two")
 	}
+	l.waitHeard(u)
 	// The Upstream takes nothing any more: messages of ten others wait for it, and so
 	// do the open envelopes of five new sessions.
 	l.waitEnvelopes(0, 0)

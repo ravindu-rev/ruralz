@@ -290,8 +290,18 @@ func (l *lobby) conn() *shared {
 	return nil
 }
 
+// waitHeard waits until the Node dealt with all that the Upstream sent: the reader
+// of the connection answers a ping once it is at the next frame.
+func (l *lobby) waitHeard(u line) {
+	l.t.Helper()
+	u.Send(fin|ping, "")
+	u.Want(fin|pong, "")
+}
+
 // waitEnvelopes waits until so many envelopes for the Upstream are in hand of the
-// connection, of which some wait for their turns and one at most is on its way.
+// connection, of which some wait for their turns and one at most is on its way. An
+// envelope of the Upstream counts too, but only once the reader found it: waitHeard
+// waits for that one.
 func (l *lobby) waitEnvelopes(inHand, waiting int) {
 	l.t.Helper()
 	c := l.conn()
