@@ -48,6 +48,9 @@ type exchange struct {
 	// body is what the handler reads; r.Body holds it unless the request
 	// proved to have no content.
 	body *body
+	// sendsFirst is set for a client that shows no response before its whole
+	// request is out.
+	sendsFirst bool
 	// cancel ends the request's context.
 	cancel context.CancelFunc
 }
@@ -56,7 +59,7 @@ type exchange struct {
 // leaves a stream taken over to its new owner: end or reset closes it.
 func newExchange(clk clock.Clock, u *unread, w http.ResponseWriter, r *http.Request) *exchange {
 	str := w.(http3.HTTPStreamer).HTTPStream()
-	x := &exchange{clk: clk, str: str, qs: str.QUICStream(), unread: u}
+	x := &exchange{clk: clk, str: str, qs: str.QUICStream(), unread: u, sendsFirst: sendsFirst(r.Header)}
 	u.take(str.StreamID())
 	ctx, cancel := context.WithCancel(r.Context())
 	x.cancel = cancel
@@ -150,7 +153,7 @@ func contentUnusual(method string) bool {
 }
 
 // received reports whether the end of the request already arrived, though
-// not necessarily everything before it.
+// not necessarily everything before it: the client sent it all.
 func (x *exchange) received() bool {
 	var known atomic.Bool
 	x.qs.SetReceiveFinalSizeCallback(func(int64) { known.Store(true) })
@@ -167,13 +170,42 @@ func (x *exchange) received() bool {
 func (x *exchange) end(completed bool) {
 	defer x.cancel()
 	x.body.stop()
-	if x.w.finish(completed) {
+	switch {
+	case !x.w.finish(completed):
+		x.reset(x.abortCode())
+	case !x.takeRest():
+		x.reset(http3.ErrCodeRequestCanceled)
+	default:
 		x.stopReading(http3.ErrCodeNoError)
 		_ = x.str.Close()
-	} else {
-		x.reset(x.abortCode())
 	}
 	x.letGo()
+}
+
+// takeRest reads and drops the rest of the request of a client that sends it
+// all before it shows the response, unless it already did. It has as long as
+// the handler had to read it, so no time where no deadline was set. It returns
+// false when the client was not done by then, which would now wait for ever: a
+// reset ends its wait.
+func (x *exchange) takeRest() bool {
+	until := x.body.deadline()
+	if !x.sendsFirst || until.IsZero() || x.received() {
+		return true
+	}
+	x.cancel() // The handler returned, so what still runs for it ends.
+	_ = x.qs.SetReadDeadline(until)
+	_, err := io.Copy(io.Discard, rest{x})
+	return !errors.Is(err, os.ErrDeadlineExceeded)
+}
+
+// rest reads what is left of the request, frames and all.
+type rest struct{ x *exchange }
+
+// Read implements io.Reader.
+func (r rest) Read(p []byte) (int, error) {
+	n, err := r.x.qs.Read(p)
+	r.x.unread.advance(r.x.qs.StreamID(), int64(n))
+	return n, err
 }
 
 // letGo drops the stream, which nothing uses any more. Something may still
@@ -198,8 +230,7 @@ func (x *exchange) stopReading(code http3.ErrCode) {
 	id := x.qs.StreamID()
 	if n := x.unread.left(id); n > 0 {
 		_ = x.qs.SetReadDeadline(x.clk.Now().Add(dropWait))
-		n, _ = io.CopyN(io.Discard, x.qs, n)
-		x.unread.advance(id, n)
+		_, _ = io.CopyN(io.Discard, rest{x}, n)
 	}
 	x.str.CancelRead(quic.StreamErrorCode(code))
 	x.unread.give(id)
@@ -231,6 +262,9 @@ type body struct {
 	// a Read wait that Close ended; closed is set under it.
 	gate   sync.Mutex
 	closed atomic.Bool
+	// until is the last deadline set that had not passed yet. One that had
+	// only ends a Read.
+	until time.Time
 
 	mu   sync.Mutex // held by the one Read at a time
 	left int64      // content to come by the Content-Length, negative without one
@@ -324,10 +358,20 @@ func (b *body) Close() error {
 func (b *body) setDeadline(t time.Time) error {
 	b.gate.Lock()
 	defer b.gate.Unlock()
+	if t.IsZero() || t.After(b.x.clk.Now()) {
+		b.until = t
+	}
 	if b.closed.Load() {
 		return nil
 	}
 	return b.x.str.SetReadDeadline(t)
+}
+
+// deadline returns until when the content may be read, zero without a bound.
+func (b *body) deadline() time.Time {
+	b.gate.Lock()
+	defer b.gate.Unlock()
+	return b.until
 }
 
 // stop closes the body and waits for a Read under way, so nothing touches

@@ -28,6 +28,7 @@ import (
 // the FIPS refusal and the binary upgrade.
 const (
 	http3Doc    = "docs/architecture/03-data-plane.md#listeners-and-protocols"
+	earlyDoc    = "docs/architecture/07-multi-protocol.md#http3"
 	fipsDoc     = "docs/architecture/08-security-and-identity.md#fips-build"
 	handoverDoc = "docs/adr/0015-zero-downtime-upgrades-so-reuseport.md#decision-outcome"
 )
@@ -90,6 +91,62 @@ func TestAltSvc(t *testing.T) {
 				wantAltSvc(t, r, want)
 			})
 		})
+	}
+}
+
+// TestHTTP3EarlyResponse refuses uploads before they came, by a limit and by a
+// Policy. A client is told to stop sending, except a browser that would then
+// never show the response: the Node reads its whole upload and then ends the
+// response.
+func TestHTTP3EarlyResponse(t *testing.T) {
+	t.Parallel()
+	node.NeedServed(t, http3Item())
+	t.Logf("rule: %s", earlyDoc)
+	g := startGateway(t, bundleOptions{})
+	const agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%d.0.0.0 Safari/537.36"
+	for _, tt := range []struct {
+		name    string
+		version int
+		stopped bool
+	}{{"a browser that sends first", 160, false}, {"a repaired browser", 161, true}} {
+		for _, c := range []struct {
+			name, target string
+			// declared uploads name their length, which is over the limit.
+			declared bool
+			check    func(testing.TB, *response)
+		}{
+			{"too large", upH1.path(bOK), true, func(t testing.TB, r *response) {
+				wantProblem(t, r, http.StatusRequestEntityTooLarge, "RZ-RT-003")
+			}},
+			{"denied", "/auth/api-key/" + bOK, false, func(t testing.TB, r *response) {
+				if r.Status != http.StatusUnauthorized {
+					t.Errorf("response %v, want 401", r)
+				}
+			}},
+		} {
+			t.Run(tt.name+"/"+c.name, func(t *testing.T) {
+				ctx := guard(t, exchangeGuard)
+				id := g.origin.newCase()
+				s := g.dialH3(t).mustOpen(ctx)
+				req := request{
+					Method: http.MethodPost, Target: c.target, Body: make([]byte, 4<<20), Chunked: !c.declared,
+					Header: withCase(id, [2]string{"User-Agent", fmt.Sprintf(agent, tt.version)}),
+				}
+				s.must(s.writeHead(req))
+				err := s.writeFrame(h3FrameData, req.Body)
+				switch se, ok := errors.AsType[*quic.StreamError](err); {
+				case !tt.stopped && err != nil:
+					t.Errorf("the upload ended with %v, want the Node to read it", err)
+				case tt.stopped && (!ok || !se.Remote || se.ErrorCode != quic.StreamErrorCode(http3.ErrCodeNoError)):
+					t.Errorf("the upload ended with %v, want H3_NO_ERROR", err)
+				}
+				_ = s.str.Close()
+				c.check(t, s.collect(ctx))
+				if n := len(g.origin.requests(id)); n != 0 {
+					t.Errorf("the origin saw %d requests", n)
+				}
+			})
+		}
 	}
 }
 
