@@ -296,7 +296,7 @@ func TestHelloSettlesAtOnce(t *testing.T) {
 	base := d.deliver(prod, d.revision(upstream("orders", "v1", 10)))
 	n, l := d.running(r, base)
 	l.conn.Close()
-	r.waitStatus(n, "the stream to end", func(st fleet.NodeStatus) bool { return !st.Connected })
+	waitFor(t, "the leader to know the end", func() bool { return !leader.known(n).Connected })
 
 	target := d.assign(prod, d.revision(upstream("orders", "v2", 10)), "rollout-1")
 	object := must(fleet.Plan{Rollout: "rollout-1", Nodes: []string{n.id.NodeID}, Batches: []fleet.Batch{{End: 1, Digest: target.Digest}}}.Object())(t)
