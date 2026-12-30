@@ -673,6 +673,7 @@ func TestControlOnlyList(t *testing.T) {
 		"The `Environment` the field names exists":       "`Cluster.spec.environment`",
 		"The CEL expression compiles to its result type": "`Policy.spec.when`",
 		"The content of the field is valid":              "`Plugin.spec.configSchema`, `Policy.spec.config` / The CRD stores the field without a schema",
+		"No value stands in the list twice":              "`Route.spec.match.hosts`",
 		"Every semantic check of the [configuration model](../../docs/architecture/02-configuration-model.md#semantic-validation)": "Every kind",
 	} {
 		if !strings.Contains(rows[what], want) {

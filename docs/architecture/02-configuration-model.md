@@ -125,6 +125,7 @@ Mirrored CRDs cover all ten kinds ([ADR-0016](../adr/0016-kubernetes-helm-and-cr
 | `x-ruralz-validations`, and which fields go together | Checked by `ruralz bundle validate` | Emitted as `x-kubernetes-validations`; rules in a Plugin `configSchema` run only in Ruralz Control, because Policy `config` is schemaless in the CRD |
 | Defaults | Materialized at stage G | The same: a stored object keeps what its author wrote, and the CRD states each default as text |
 | Keyed lists (`map`, `orderedMap`) | Merged by key in an overlay | Merged by key in a server-side apply |
+| Other lists (`set`, `atomic`) | Replaced whole in an overlay | Replaced whole in a server-side apply. Ruralz Control, not the API server, refuses a value that stands in a set twice (RZ-CFG-005) |
 | Unknown fields | Rejected (RZ-CFG-006) | Rejected for a client that asks for strict field validation, as `kubectl` does; otherwise the API server drops them before Ruralz Control reads the object |
 | `${VAR}` in non-string fields and in enum- or pattern-constrained strings | Allowed (authoring view) | Rejected by the structural schema |
 | `status` | Rejected | Status subresource with conditions |

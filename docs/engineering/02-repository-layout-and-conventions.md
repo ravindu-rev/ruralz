@@ -613,7 +613,7 @@ From the rendered view of every apiVersion the release serves schemagen writes `
 | An object left open (`+ruralz:open` and raw JSON) | `x-kubernetes-preserve-unknown-fields: true`; today `Policy.spec.config` and `Plugin.spec.configSchema` |
 | `anyOf` of an integer and a string (byte sizes, ports) | `x-kubernetes-int-or-string: true` with the constraints of both alternatives |
 | `default` | Text at the end of the `description`: stage G materializes defaults for every source, so a stored object keeps what its author wrote |
-| `x-ruralz-list` | `map` and `orderedMap` become the list type `map` with their key, so a server-side apply merges entries by key as an overlay does; `set` and `atomic` keep their name, and a list without the keyword is `atomic` |
+| `x-ruralz-list` | `map` and `orderedMap` become the list type `map` with their key, so a server-side apply merges entries by key as an overlay does; every other list is `atomic`, a `set` too, whose check for a repeated value becomes a row of `control-only-checks.md` |
 | Field combinations and `+ruralz:requiredIf` | One `x-kubernetes-validations` rule each, whose message has the words of `ruralz bundle validate` |
 | `x-ruralz-validations` | `x-kubernetes-validations`, each field under the name Kubernetes gives it in a rule (`namespace` becomes `__namespace__`) |
 | `x-ruralz-ref`, `x-ruralz-cel`, `x-ruralz-since`, and a `config` schema chosen by `Policy.spec.type` | A row of `control-only-checks.md` |

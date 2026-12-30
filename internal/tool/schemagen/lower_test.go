@@ -134,9 +134,9 @@ func TestLowering(t *testing.T) {
 			  "items": {"type": "object", "required": ["n"], "properties": {"n": {"type": "integer"}}}}`,
 		},
 		{
-			"a set list refuses a repeated entry",
+			"a set is replaced whole",
 			`{"type": "array", "items": {"type": "string"}, "x-ruralz-list": {"type": "set"}}`,
-			`{"type": "array", "items": {"type": "string"}, "x-kubernetes-list-type": "set"}`,
+			`{"type": "array", "items": {"type": "string"}, "x-kubernetes-list-type": "atomic"}`,
 		},
 		{
 			"an atomic list is replaced whole",
@@ -286,7 +286,6 @@ func TestLoweringErrors(t *testing.T) {
 		{"a list without items", `{"type": "array"}`, "a list without items"},
 		{"a list key that is optional", `{"type": "array", "x-ruralz-list": {"type": "map", "key": "n"}, "items": {"type": "object", "additionalProperties": false, "properties": {"n": {"type": "string"}}}}`, "the list key n is no required scalar"},
 		{"a list key that is an object", `{"type": "array", "x-ruralz-list": {"type": "map", "key": "n"}, "items": {"type": "object", "additionalProperties": false, "required": ["n"], "properties": {"n": {"type": "object", "additionalProperties": false}}}}`, "the list key n is no required scalar"},
-		{"a set of objects", `{"type": "array", "x-ruralz-list": {"type": "set"}, "items": {"type": "object", "additionalProperties": false}}`, "a set holds only scalars"},
 		{"a oneOf that is no choice of fields", `{"type": "object", "additionalProperties": false, "allOf": [{"oneOf": [{"minProperties": 1}, {"required": ["a"]}]}]}`, "a oneOf that is no choice of fields"},
 		{"an anyOf that is no choice of fields", `{"type": "object", "additionalProperties": false, "allOf": [{"anyOf": [{"required": ["a", "b"]}, {"required": ["c"]}]}]}`, "an anyOf that is no choice of fields"},
 		{"a not that is no pair of fields", `{"type": "object", "additionalProperties": false, "allOf": [{"not": {"required": ["a"]}}]}`, "a not that is no pair of fields"},
@@ -328,6 +327,11 @@ func TestControlOnlyChecks(t *testing.T) {
 			"a schema level, once for a field and what is in it",
 			`{"type": "object", "additionalProperties": false, "x-ruralz-since": 2, "properties": {"a": {"type": "string", "x-ruralz-since": 2}}}`,
 			"Every Node of a target Cluster serves schema level 2, which added the field", "The API server does not know the schema level of the Nodes",
+			[]string{"F.spec"},
+		},
+		{
+			"a set, whose values the API server does not compare", `{"type": "array", "items": {"type": "string"}, "x-ruralz-list": {"type": "set"}}`,
+			"No value stands in the list twice", "The API server looks for a repeated value only in a list it merges by value, and this one is replaced whole",
 			[]string{"F.spec"},
 		},
 		{

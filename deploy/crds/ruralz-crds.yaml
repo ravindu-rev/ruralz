@@ -136,7 +136,7 @@ spec:
                         items:
                           type: string
                         type: array
-                        x-kubernetes-list-type: set
+                        x-kubernetes-list-type: atomic
                       http3:
                         description: "HTTP3 adds HTTP/3 on UDP on the same port; https only, and not beside proxyProtocol: true. Planned (M3: HTTP/3); refused in FIPS 140-3 mode."
                         type: boolean
@@ -773,7 +773,7 @@ spec:
                   items:
                     type: string
                   type: array
-                  x-kubernetes-list-type: set
+                  x-kubernetes-list-type: atomic
               required:
                 - listeners
               type: object
@@ -1271,7 +1271,7 @@ spec:
                       items:
                         type: string
                       type: array
-                      x-kubernetes-list-type: set
+                      x-kubernetes-list-type: atomic
                     compression:
                       description: "Compression negotiates permessage-deflate on both hops. Default: false."
                       type: boolean
@@ -1286,7 +1286,7 @@ spec:
                       items:
                         type: string
                       type: array
-                      x-kubernetes-list-type: set
+                      x-kubernetes-list-type: atomic
                     writeTimeout:
                       description: "WriteTimeout bounds one blocked message write; it is not zero. Default: \"30s\"."
                       pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
@@ -1444,7 +1444,7 @@ spec:
                       - crypto.use
                     type: string
                   type: array
-                  x-kubernetes-list-type: set
+                  x-kubernetes-list-type: atomic
                 configSchema:
                   description: "ConfigSchema is the JSON Schema for the config of plugin Policies using this Plugin; it may carry x-ruralz-validations."
                   type: object
@@ -1485,7 +1485,7 @@ spec:
                     type: string
                   minItems: 1
                   type: array
-                  x-kubernetes-list-type: set
+                  x-kubernetes-list-type: atomic
               required:
                 - image
                 - abi
@@ -2001,7 +2001,7 @@ spec:
                   items:
                     type: string
                   type: array
-                  x-kubernetes-list-type: set
+                  x-kubernetes-list-type: atomic
                 tier:
                   description: "Tier is a free-form Tier name read by Policies."
                   type: string
@@ -2125,7 +2125,7 @@ spec:
                   items:
                     type: string
                   type: array
-                  x-kubernetes-list-type: set
+                  x-kubernetes-list-type: atomic
                 baseUrl:
                   description: "BaseURL overrides the dialect's default base URL; required for ollama. It is where credentials.apiKey is sent; it MUST be an https URL without user information, query and fragment (RZ-CFG-058)."
                   type: string
@@ -2220,7 +2220,7 @@ spec:
                           items:
                             type: string
                           type: array
-                          x-kubernetes-list-type: set
+                          x-kubernetes-list-type: atomic
                         serviceAccount:
                           description: "ServiceAccount is the email of the service account token-exchange impersonates for its access token, or for an ID token; token-exchange only."
                           type: string
@@ -2724,7 +2724,7 @@ spec:
                     pattern: "^[a-z0-9-]+$"
                     type: string
                   type: array
-                  x-kubernetes-list-type: set
+                  x-kubernetes-list-type: atomic
                 cache:
                   description: "Cache configures the Prompt Cache and Semantic Cache parameters."
                   properties:
@@ -2991,7 +2991,7 @@ spec:
                             items:
                               type: string
                             type: array
-                            x-kubernetes-list-type: set
+                            x-kubernetes-list-type: atomic
                           target:
                             description: "Target is a dot path that unwraps a nested value of the response body first."
                             type: string
@@ -3106,7 +3106,7 @@ spec:
                   items:
                     type: string
                   type: array
-                  x-kubernetes-list-type: set
+                  x-kubernetes-list-type: atomic
                 match:
                   description: "Match selects requests; every criterion must hold."
                   minProperties: 1
@@ -3169,13 +3169,13 @@ spec:
                       items:
                         type: string
                       type: array
-                      x-kubernetes-list-type: set
+                      x-kubernetes-list-type: atomic
                     methods:
                       description: "Methods are HTTP methods."
                       items:
                         type: string
                       type: array
-                      x-kubernetes-list-type: set
+                      x-kubernetes-list-type: atomic
                     path:
                       description: "Path matches the request path."
                       properties:
