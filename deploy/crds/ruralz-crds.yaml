@@ -65,6 +65,7 @@ spec:
                       minimum: 1
                       type: integer
                   type: object
+                  x-kubernetes-map-type: atomic
                 limits:
                   description: "Limits are Node-wide limits."
                   properties:
@@ -126,6 +127,7 @@ spec:
                       pattern: "^[0-9]+(\\.[0-9]+)?(k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)$|^[0-9]+$"
                       x-kubernetes-int-or-string: true
                   type: object
+                  x-kubernetes-map-type: atomic
                 listeners:
                   description: "Listeners are the client listeners; at least one."
                   items:
@@ -255,6 +257,7 @@ spec:
                               - "1.3"
                             type: string
                         type: object
+                        x-kubernetes-map-type: atomic
                     required:
                       - name
                       - protocol
@@ -276,6 +279,7 @@ spec:
                     required:
                       - name
                     type: object
+                  nullable: true
                   type: array
                   x-kubernetes-list-map-keys:
                     - name
@@ -634,6 +638,7 @@ spec:
                         - host
                       x-kubernetes-list-type: map
                   type: object
+                  x-kubernetes-map-type: atomic
                   x-kubernetes-validations:
                     - message: "url is required when driver is redis"
                       rule: "!(has(self.driver) && self.driver == 'redis') || has(self.url)"
@@ -768,6 +773,7 @@ spec:
                       minimum: 0
                       type: number
                   type: object
+                  x-kubernetes-map-type: atomic
                 trustedProxies:
                   description: "TrustedProxies are CIDRs whose forwarding headers set source.ip; default empty."
                   items:
@@ -914,6 +920,7 @@ spec:
                         - native
                       type: string
                   type: object
+                  x-kubernetes-map-type: atomic
                 circuitBreaker:
                   description: "CircuitBreaker configures the circuit breaker and the in-flight ceiling."
                   properties:
@@ -938,6 +945,7 @@ spec:
                       pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
                       type: string
                   type: object
+                  x-kubernetes-map-type: atomic
                 connectTimeout:
                   description: "ConnectTimeout bounds the dial of a new connection to an Endpoint, shared by every address the Endpoint resolves to; when it expires the attempt fails with error kind connect. Default: \"1s\"."
                   pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
@@ -981,6 +989,7 @@ spec:
                     required:
                       - address
                     type: object
+                  nullable: true
                   type: array
                   x-kubernetes-list-map-keys:
                     - address
@@ -995,6 +1004,7 @@ spec:
                         - sse
                       type: string
                   type: object
+                  x-kubernetes-map-type: atomic
                 grpc:
                   description: "GRPC holds the protobuf descriptors of a grpc Upstream, or of an http one that gRPC clients call. Planned (M3: gRPC and GraphQL)."
                   properties:
@@ -1019,6 +1029,7 @@ spec:
                         - message: "exactly one of digest, image is required"
                           rule: "has(self.digest) != has(self.image)"
                   type: object
+                  x-kubernetes-map-type: atomic
                 healthCheck:
                   description: "HealthCheck configures active and passive health checks; passive ejection runs even without it."
                   properties:
@@ -1069,6 +1080,7 @@ spec:
                       pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
                       type: string
                   type: object
+                  x-kubernetes-map-type: atomic
                 httpVersion:
                   description: "HTTPVersion is the HTTP version of the connections to an http or graphql Upstream: auto, h2c or http3. Planned (M3: HTTP/3). Default: \"auto\"."
                   enum:
@@ -1092,6 +1104,7 @@ spec:
                       minLength: 1
                       type: string
                   type: object
+                  x-kubernetes-map-type: atomic
                   x-kubernetes-validations:
                     - message: "hashKey is required when algorithm is ring-hash"
                       rule: "!(has(self.algorithm) && self.algorithm == 'ring-hash') || has(self.hashKey)"
@@ -1106,6 +1119,7 @@ spec:
                       description: "Topic is the topic or subject."
                       type: string
                   type: object
+                  x-kubernetes-map-type: atomic
                 policies:
                   description: "Policies attaches upstream-leg Policies in authored order."
                   items:
@@ -1117,6 +1131,7 @@ spec:
                     required:
                       - name
                     type: object
+                  nullable: true
                   type: array
                   x-kubernetes-list-map-keys:
                     - name
@@ -1149,6 +1164,7 @@ spec:
                       minLength: 1
                       type: string
                   type: object
+                  x-kubernetes-map-type: atomic
                 timeout:
                   description: "Timeout is the per-leg deadline; default the Route's timeout."
                   pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
@@ -1263,6 +1279,7 @@ spec:
                       description: "SNI is the server name sent in the TLS handshake and verified in the server certificate."
                       type: string
                   type: object
+                  x-kubernetes-map-type: atomic
                 websocket:
                   description: "WebSocket configures the sessions of a websocket Upstream."
                   properties:
@@ -1292,6 +1309,7 @@ spec:
                       pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
                       type: string
                   type: object
+                  x-kubernetes-map-type: atomic
               required:
                 - protocol
               type: object
@@ -1448,6 +1466,7 @@ spec:
                 configSchema:
                   description: "ConfigSchema is the JSON Schema for the config of plugin Policies using this Plugin; it may carry x-ruralz-validations."
                   type: object
+                  x-kubernetes-map-type: atomic
                   x-kubernetes-preserve-unknown-fields: true
                 image:
                   description: "Image is the OCI reference; it MUST carry an @sha256 digest (RZ-CFG-021), and the tag is informational."
@@ -1468,6 +1487,7 @@ spec:
                       pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
                       type: string
                   type: object
+                  x-kubernetes-map-type: atomic
                 phases:
                   description: "Phases are the Filter Chain Phases the Plugin implements."
                   items:
@@ -1606,6 +1626,7 @@ spec:
                 config:
                   description: "Config is validated by the schema registered for type."
                   type: object
+                  x-kubernetes-map-type: atomic
                   x-kubernetes-preserve-unknown-fields: true
                 failureMode:
                   description: "FailureMode is open or closed; default from the type registry. Security types allow closed only (RZ-CFG-029)."
@@ -1936,6 +1957,7 @@ spec:
                         - clientId
                       x-kubernetes-list-type: map
                   type: object
+                  x-kubernetes-map-type: atomic
                 quotas:
                   description: "Quotas are named quotas used by quota and ai.token-budget Policies."
                   items:
@@ -1992,6 +2014,7 @@ spec:
                         rule: "!(has(self.limit) && has(self.currency))"
                       - message: "at most one of limit, amount is allowed"
                         rule: "!(has(self.limit) && has(self.amount))"
+                  nullable: true
                   type: array
                   x-kubernetes-list-map-keys:
                     - name
@@ -2418,6 +2441,7 @@ spec:
                         - message: "roleArn is required when source is web-identity"
                           rule: "!(has(self.source) && self.source == 'web-identity') || has(self.roleArn)"
                   type: object
+                  x-kubernetes-map-type: atomic
                   x-kubernetes-validations:
                     - message: "exactly one of apiKey, sigv4, oauth2 is required"
                       rule: "(has(self.apiKey) ? 1 : 0) + (has(self.sigv4) ? 1 : 0) + (has(self.oauth2) ? 1 : 0) == 1"
@@ -2515,6 +2539,7 @@ spec:
                           - inputPerMillionTokens
                           - outputPerMillionTokens
                         type: object
+                      nullable: true
                       type: array
                       x-kubernetes-list-map-keys:
                         - model
@@ -2539,6 +2564,7 @@ spec:
                           - tool
                           - perThousandCalls
                         type: object
+                      nullable: true
                       type: array
                       x-kubernetes-list-map-keys:
                         - tool
@@ -2587,6 +2613,7 @@ spec:
                       pattern: "^[0-9]+(\\.[0-9]+)?$"
                       type: string
                   type: object
+                  x-kubernetes-map-type: atomic
               required:
                 - dialect
               type: object
@@ -2755,6 +2782,7 @@ spec:
                         - ttl
                       type: object
                   type: object
+                  x-kubernetes-map-type: atomic
                 candidates:
                   description: "Candidates are provider models in fallback order."
                   items:
@@ -2813,6 +2841,7 @@ spec:
                       minimum: 1
                       type: integer
                   type: object
+                  x-kubernetes-map-type: atomic
                 strategy:
                   description: "Strategy selects among candidates."
                   enum:
@@ -2985,6 +3014,7 @@ spec:
                             additionalProperties:
                               type: string
                             description: "Rename renames response fields."
+                            nullable: true
                             type: object
                           select:
                             description: "Select is an allowlist of response fields."
@@ -3031,6 +3061,7 @@ spec:
                     required:
                       - name
                     type: object
+                  nullable: true
                   type: array
                   x-kubernetes-list-map-keys:
                     - name
@@ -3098,6 +3129,7 @@ spec:
                         - message: "exactly one of digest, image is required"
                           rule: "has(self.digest) != has(self.image)"
                   type: object
+                  x-kubernetes-map-type: atomic
                   x-kubernetes-validations:
                     - message: "at least one of supergraph, operation is required"
                       rule: "has(self.supergraph) || has(self.operation)"
@@ -3203,6 +3235,7 @@ spec:
                       minLength: 1
                       type: string
                   type: object
+                  x-kubernetes-map-type: atomic
                 mirrors:
                   description: "Mirrors send a copy of a sampled share of the requests to other Upstreams and discard their responses; valid only beside upstreams, to Upstreams of the same protocol, and never on a Route to ai or websocket Upstreams (RZ-CFG-005)."
                   items:
@@ -3223,6 +3256,7 @@ spec:
                     required:
                       - upstream
                     type: object
+                  nullable: true
                   type: array
                   x-kubernetes-list-map-keys:
                     - upstream
@@ -3238,6 +3272,7 @@ spec:
                     required:
                       - name
                     type: object
+                  nullable: true
                   type: array
                   x-kubernetes-list-map-keys:
                     - name
@@ -3276,6 +3311,7 @@ spec:
                       minimum: 301
                       type: integer
                   type: object
+                  x-kubernetes-map-type: atomic
                   x-kubernetes-validations:
                     - message: "at most one of path, prefix is allowed"
                       rule: "!(has(self.path) && has(self.prefix))"
@@ -3308,6 +3344,7 @@ spec:
                     required:
                       - name
                     type: object
+                  nullable: true
                   type: array
                   x-kubernetes-list-map-keys:
                     - name
@@ -3432,6 +3469,7 @@ spec:
               type: object
             spec:
               description: "EnvironmentSpec is the spec of an Environment. Every field is optional; CLI renders read only overlay and variables."
+              nullable: true
               properties:
                 overlay:
                   description: "Overlay selects overlays/<overlay>/; default the Environment's metadata.name."
@@ -3452,6 +3490,7 @@ spec:
                   additionalProperties:
                     type: string
                   description: "Variables are non-secret values for ${VAR} substitution."
+                  nullable: true
                   type: object
               type: object
             status:
@@ -3647,6 +3686,7 @@ spec:
                         - canary
                       type: string
                   type: object
+                  x-kubernetes-map-type: atomic
               required:
                 - environment
               type: object

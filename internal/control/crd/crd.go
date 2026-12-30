@@ -12,14 +12,14 @@
 // # Taking a set
 //
 // Each source follows its kinds through internal/kube and holds their
-// objects in the Bundle form: the API group changed and, but for the name,
-// labels and annotations, what the API server sets dropped. A change of
-// that form, of nothing else, starts a window; once the set was quiet for
-// Window, or MaxDelay after the first change, it is taken, so one apply of
-// many objects is one change. Nothing is taken while a kind is not known
-// as it is: an API server outage, a missing permission or a missing
-// CustomResourceDefinition stops new changes and nothing else, and the
-// window starts again after it.
+// objects in the Bundle form: the API group changed, the fields that are null
+// dropped and, but for the name, labels and annotations, what the API server
+// sets dropped. A change of that form, of nothing else, starts a window; once
+// the set was quiet for Window, or MaxDelay after the first change, it is
+// taken, so one apply of many objects is one change. Nothing is taken while a
+// kind is not known as it is: an API server outage, a missing permission or a
+// missing CustomResourceDefinition stops new changes and nothing else, and
+// the window starts again after it.
 //
 // A set's reference is a digest over its objects, which stands where a
 // commit does. The first time a reference differs from the last one taken

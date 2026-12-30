@@ -409,9 +409,9 @@ func TestCRDColumns(t *testing.T) {
 func TestCRDsAreStructural(t *testing.T) {
 	keywords := []string{
 		"type", "description", "properties", "items", "additionalProperties", "required", "enum", "pattern", "format",
-		"minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems", "minProperties", "maxProperties", "anyOf", "allOf",
+		"minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems", "minProperties", "maxProperties", "anyOf", "allOf", "nullable",
 		"x-kubernetes-int-or-string", "x-kubernetes-preserve-unknown-fields", "x-kubernetes-list-type",
-		"x-kubernetes-list-map-keys", "x-kubernetes-validations",
+		"x-kubernetes-list-map-keys", "x-kubernetes-map-type", "x-kubernetes-validations",
 	}
 	var walk func(t *testing.T, at string, n map[string]any)
 	walk = func(t *testing.T, at string, n map[string]any) {

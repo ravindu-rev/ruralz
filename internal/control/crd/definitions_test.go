@@ -227,6 +227,27 @@ func TestControlKindsDefine(t *testing.T) {
 	}
 }
 
+func TestEmptiedEnvironment(t *testing.T) {
+	// An Environment whose variables or whose whole spec a server-side apply
+	// empties says what one with {} there says, whether it is listed or
+	// changes.
+	r := newControlRig(t)
+	r.api.put(v1alpha1.KindEnvironment, "", "staging", `{"variables":{"HOST":"eu"}}`, "flux")
+	r.api.put(v1alpha1.KindEnvironment, "", "prod", `{"promotion":{"from":"staging"},"variables":null}`, "flux")
+	r.lead()
+	r.defines("Environment/prod", "Environment/staging")
+	if e := r.environmentOf("prod"); e.From() != "staging" || len(e.Spec.Variables) != 0 {
+		t.Errorf("prod is %+v, want its promotion and no variable", e)
+	}
+	r.says(v1alpha1.KindEnvironment, "prod", typeAccepted, "True Accepted")
+	r.api.put(v1alpha1.KindEnvironment, "", "staging", `null`, "flux")
+	r.defines("Environment/staging")
+	if e := r.environmentOf("staging"); len(e.Spec.Variables) != 0 {
+		t.Errorf("staging is %+v, want no variable", e)
+	}
+	r.says(v1alpha1.KindEnvironment, "staging", typeAccepted, "True Accepted")
+}
+
 func TestNoControlObjectsDeleteNothing(t *testing.T) {
 	// Turning controlKinds on in a cluster without objects changes nothing;
 	// a new leader finds the definitions it made in force.

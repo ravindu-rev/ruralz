@@ -614,6 +614,8 @@ From the rendered view of every apiVersion the release serves schemagen writes `
 | `anyOf` of an integer and a string (byte sizes, ports) | `x-kubernetes-int-or-string: true` with the constraints of both alternatives |
 | `default` | Text at the end of the `description`: stage G materializes defaults for every source, so a stored object keeps what its author wrote |
 | `x-ruralz-list` | `map` and `orderedMap` become the list type `map` with their key, so a server-side apply merges entries by key as an overlay does; every other list is `atomic`, a `set` too, whose check for a repeated value becomes a row of `control-only-checks.md` |
+| An object without a required field, but for the `spec` of a kind | `x-kubernetes-map-type: atomic`, so what a server-side apply empties [stays as its author wrote it](../architecture/02-configuration-model.md#kubernetes-mapping) |
+| An optional list with a key, an optional map, and a `spec` without a required field, outside what is replaced whole | `nullable: true`, because a server-side apply may leave `null` there. A required one that may be empty fails generation: the apply that empties it would drop it |
 | Field combinations and `+ruralz:requiredIf` | One `x-kubernetes-validations` rule each, whose message has the words of `ruralz bundle validate` |
 | `x-ruralz-validations` | `x-kubernetes-validations`, each field under the name Kubernetes gives it in a rule (`namespace` becomes `__namespace__`) |
 | `x-ruralz-ref`, `x-ruralz-cel`, `x-ruralz-since`, and a `config` schema chosen by `Policy.spec.type` | A row of `control-only-checks.md` |

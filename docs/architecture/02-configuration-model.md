@@ -124,12 +124,16 @@ Mirrored CRDs cover all ten kinds ([ADR-0016](../adr/0016-kubernetes-helm-and-cr
 | Overlays | One directory per Environment | None: the Environments of one namespace differ by their `variables` ([CRD sources](04-control-plane-and-gitops.md#crd-sources)) |
 | `x-ruralz-validations`, and which fields go together | Checked by `ruralz bundle validate` | Emitted as `x-kubernetes-validations`; rules in a Plugin `configSchema` run only in Ruralz Control, because Policy `config` is schemaless in the CRD |
 | Defaults | Materialized at stage G | The same: a stored object keeps what its author wrote, and the CRD states each default as text |
-| Keyed lists (`map`, `orderedMap`) | Merged by key in an overlay | Merged by key in a server-side apply |
+| Objects | Merged by field in an overlay | Merged by field in a server-side apply, except that an object that requires no field, such as `tls`, `retries` or the `config` of a Policy, is replaced whole |
+| Keyed lists (`map`, `orderedMap`) and maps | Merged by key in an overlay | Merged by key in a server-side apply |
 | Other lists (`set`, `atomic`) | Replaced whole in an overlay | Replaced whole in a server-side apply. Ruralz Control, not the API server, refuses a value that stands in a set twice (RZ-CFG-005) |
+| `null` | Rejected (RZ-CFG-005); in an overlay it removes the field | A field that is `null` is not there, and a `spec` that is `null` is `{}`. Only what the CRD stores without a schema keeps its `null`: the `config` of a Policy, where it is rejected too, and the `configSchema` of a Plugin |
 | Unknown fields | Rejected (RZ-CFG-006) | Rejected for a client that asks for strict field validation, as `kubectl` does; otherwise the API server drops them before Ruralz Control reads the object |
 | `${VAR}` in non-string fields and in enum- or pattern-constrained strings | Allowed (authoring view) | Rejected by the structural schema |
 | `status` | Rejected | Status subresource with conditions |
 | `Environment`, `Cluster` | Outside the Bundle | Cluster-scoped CRDs read only by Ruralz Control |
+
+Which values merge follows from what a server-side apply does when an author takes away the last thing in one that merges: the API server keeps no `{}` and no `[]` but stores `null` or drops the field ([source](https://github.com/kubernetes/kubernetes/issues/104694)). An empty value and none can differ: `tls: {}` turns TLS on, and an empty `allowedRegions` allows a model no Region where none allows it any. So an object that requires no field and a set are replaced whole, and the API server stores them as their author wrote them. An object that requires a field is never empty and merges. An empty keyed list and an empty map mean the same as none, as does the empty `spec` of an Environment, so these merge, and the CRD lets them be `null`. A value that is replaced whole has one owner: a second field manager that applies another one gets a conflict, as for a scalar.
 
 Ruralz Control is the only Kubernetes controller in this path: it watches the CRDs, converts and assembles each bound namespace's objects into a Bundle and runs it through the same Revision pipeline as Git; `ruralzd` never reads CRDs (OQ-configuration-model-2). Each Environment, whose Clusters share one Revision, has one primary source, a Git path or one bound namespace ([Deployment topologies](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)). Mirrored CRDs expose every feature, so Gateway API ([source](https://gateway-api.sigs.k8s.io/implementations/)) is a later adapter.
 

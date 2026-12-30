@@ -67,14 +67,14 @@ func quoted(s string) string {
 }
 
 // stored is an object of a kind as the API server holds it, with what no
-// Bundle may hold: metadata of the server, a status, a field that no schema
-// defines, numbers past 64 bits and white space.
+// Bundle may hold: metadata of the server, a status, a null, a field that no
+// schema defines, numbers past 64 bits and white space.
 func stored(apiVersion, kind, name string) string {
 	return `{"apiVersion":"` + apiVersion + `","kind":"` + kind + `","metadata":{"name":"` + name + `","namespace":"shop",` +
 		`"uid":"7d6e5c4b","resourceVersion":"812","generation":3,"creationTimestamp":"2026-03-01T10:00:00Z","labels":{"team":"shop"},` +
 		`"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"{\"apiVersion\":\"ruralz.io/v1alpha1\"}\n"},` +
 		`"managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"ruralz.io/v1alpha1","time":"2026-03-01T10:00:00Z","fieldsType":"FieldsV1","fieldsV1":{"f:spec":{".":{}}}}]},` +
-		`"spec":{"later":[1.50, 100000000000000000000, -0, 1e400],"secret":"s3cr3t","é":"\u00e9<&>"},` +
+		`"spec":{"later":[1.50, 100000000000000000000, -0, 1e400],"policies":null,"secret":"s3cr3t","é":"\u00e9<&>"},` +
 		`"status":{"conditions":[{"type":"Accepted","status":"True","reason":"Accepted","message":"","lastTransitionTime":"2026-03-01T10:00:05Z","observedGeneration":3}]}}`
 }
 
