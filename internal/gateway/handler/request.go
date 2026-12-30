@@ -95,8 +95,10 @@ type state struct {
 	pathCode     string
 	hints        bool
 	// prefix is the beginning of the request body, read for a Router that
-	// needs the operation in it (readPrefix).
-	prefix *body.Prefix
+	// needs the operation in it (readPrefix), and readsCut is set once the
+	// client took too long to send it (cutReads); rec.Mu guards readsCut.
+	prefix   *body.Prefix
+	readsCut bool
 	// connOpts are the client's Connection field values, read before the
 	// admission strip removes them: they name hop-by-hop fields of the
 	// request's trailer section too.
@@ -197,7 +199,7 @@ func (st *state) reset() {
 	st.snap, st.view, st.lis, st.lm, st.x, st.run, st.route = nil, nil, nil, nil, nil, nil, nil
 	st.decision, st.span, st.spanEnded, st.tls, st.src, st.resp = emit.Decision{}, nil, false, filter.ConnTLS{}, filter.Source{}, filter.Response{}
 	st.deadline, st.listenerName, st.scheme, st.path, st.pathCode, st.hints, st.connOpts = time.Time{}, "", "", "", "", false, nil
-	st.prefix = nil
+	st.prefix, st.readsCut = nil, false
 	st.redirect, st.offer = snapshot.RedirectRequest{}, mirror.Offer{}
 	clear(st.locHdr)
 	st.status, st.code, st.generated, st.fromUpstream, st.abort, st.respBytes = 0, "", false, false, false, 0
@@ -264,7 +266,9 @@ func (st *state) begin(w http.ResponseWriter, r *http.Request, conn Conn, start 
 func (st *state) unpublished() {
 	h := st.h
 	h.tracer.Decide(st.r.Header, 0, &st.decision)
-	_ = st.rc.SetWriteDeadline(st.wallStart.Add(AdmissionWindow))
+	until := st.wallStart.Add(AdmissionWindow)
+	_ = st.rc.SetWriteDeadline(until)
+	_ = st.rc.SetReadDeadline(until)
 	h.writeBareProblem(st.w, st.r, codeDrain, &st.decision)
 	h.countBare(st.r, st.conn, codeDrain)
 }
@@ -596,6 +600,37 @@ func (st *state) preRouting(ctx context.Context, code string) {
 	st.beforeRouting(ctx, st.nodeResponse(code))
 }
 
+// bareConn is the client connection of an answer before routing. The limiter gives
+// the client time for the rest of its request. A client whose time was over already
+// gets no more of it: where its reads were cut off, or the ending protocol ended its
+// request, the deadlines stay as they were set then.
+type bareConn struct{ st *state }
+
+// SetReadDeadline implements admission.Conn.
+func (c bareConn) SetReadDeadline(t time.Time) error {
+	st := c.st
+	st.rec.Mu.Lock()
+	defer st.rec.Mu.Unlock()
+	if st.readsCut || st.rec.Ended != snapshot.EndNone {
+		return nil
+	}
+	return st.rc.SetReadDeadline(t)
+}
+
+// SetWriteDeadline implements admission.Conn.
+func (c bareConn) SetWriteDeadline(t time.Time) error {
+	st := c.st
+	st.rec.Mu.Lock()
+	defer st.rec.Mu.Unlock()
+	if st.rec.Ended != snapshot.EndNone {
+		return nil
+	}
+	return st.rc.SetWriteDeadline(t)
+}
+
+// Flush implements admission.Conn.
+func (c bareConn) Flush() error { return c.st.rc.Flush() }
+
 // beforeRouting answers a request that has no Route with gen, which without
 // content is the problem document of its code, and for a call, whatever its content,
 // the code in the words of its protocol. No Filter Chain runs; the response
@@ -613,7 +648,7 @@ func (st *state) beforeRouting(ctx context.Context, gen *filter.Response) {
 	if st.caller != nil {
 		commit()
 	} else {
-		st.h.pre.Do(&st.rc, commit)
+		st.h.pre.Do(bareConn{st}, commit)
 	}
 	st.finish(ctx)
 }

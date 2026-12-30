@@ -212,6 +212,7 @@ func (st *state) cutReads() {
 	st.rec.Mu.Lock()
 	defer st.rec.Mu.Unlock()
 	if st.rec.RC != nil && st.rec.Ended == snapshot.EndNone {
+		st.readsCut = true
 		_ = st.rec.RC.SetReadDeadline(time.Unix(1, 0))
 	}
 }

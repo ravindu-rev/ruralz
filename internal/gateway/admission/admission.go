@@ -47,6 +47,10 @@ const (
 	// PreRoutingWriteTimeout is the write deadline of a pre-routing
 	// response.
 	PreRoutingWriteTimeout = 5 * time.Second
+	// PreRoutingReadTimeout is how long a pre-routing response lets the
+	// client send the rest of its request. It is the shorter of the two, so
+	// that a client too slow for it still gets the response.
+	PreRoutingReadTimeout = 4 * time.Second
 )
 
 // CodeFull is the RZ code of a request rejected because the in-flight

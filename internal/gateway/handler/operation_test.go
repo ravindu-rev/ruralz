@@ -4,6 +4,7 @@
 package handler
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
@@ -454,7 +456,59 @@ func TestRouteByOperationSlowBody(t *testing.T) {
 	if r := k.record(); r.Route != unmatchedRoute || r.Code != "RZ-RT-031" || r.GatewayDuration != 0 {
 		t.Errorf("the access record has Route %s, code %s and %v of gateway-added time, want %s, RZ-RT-031 and none", r.Route, r.Code, r.GatewayDuration, unmatchedRoute)
 	}
+	if n := len(c.reads); !c.reads[n-1].Before(epoch()) || len(c.writes) != 2 || !c.writes[1].Equal(k.clk.Now().Add(admission.PreRoutingWriteTimeout)) {
+		t.Errorf("read deadlines %v and write deadlines %v, want the reads to stay cut off and 5 s for the answer", c.reads, c.writes)
+	}
 	k.idle(s)
+}
+
+// TestRouteByOperationUnsentBody checks when a client over HTTP/1.1 gets the answer
+// to a request whose body stays out. net/http reads the rest of a short body before
+// it sends a response, and the time for this one is over.
+func TestRouteByOperationUnsentBody(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// after is how long the request waits for its operation, and ends what
+		// happens then.
+		after  time.Duration
+		ends   func(t *testing.T, k *kit)
+		status int
+		code   string
+	}{
+		{"it does not come in time", PrefixWindow, func(*testing.T, *kit) {}, http.StatusRequestTimeout, "RZ-RT-031"},
+		{"the Node ends the request", PrefixWindow / 2, func(t *testing.T, k *kit) {
+			if _, err := k.holder.EndAll(t.Context(), snapshot.EndDrain); err != nil {
+				t.Error(err)
+			}
+		}, http.StatusServiceUnavailable, "RZ-RT-016"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				k := newKit(t, func(o *kitOptions) { o.start = time.Now() })
+				k.publish(handlertest.Spec{Routes: []handlertest.Route{byOperation("queries", v1alpha1.GraphQLOperationTypeQuery, ok()), byOperation("rest", "", ok())}})
+				client, start := overHTTP1(t, k.h), time.Now()
+				_ = client.SetDeadline(start.Add(time.Minute))
+				if _, err := io.WriteString(client, "POST /graphql HTTP/1.1\r\nHost: shop.example\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{"); err != nil {
+					t.Fatal(err)
+				}
+				go func() {
+					time.Sleep(tt.after)
+					k.clk.Set(time.Now())
+					tt.ends(t, k)
+				}()
+				res, err := http.ReadResponse(bufio.NewReader(client), nil)
+				if err != nil {
+					t.Fatalf("no answer after %v: %v", time.Since(start), err)
+				}
+				took := time.Since(start)
+				text, _ := io.ReadAll(res.Body)
+				_ = res.Body.Close()
+				if res.StatusCode != tt.status || !strings.Contains(string(text), tt.code) || took != tt.after || !res.Close {
+					t.Errorf("the client got %d %s after %v, close %t, want %d %s after %v and the end of the connection", res.StatusCode, text, took, res.Close, tt.status, tt.code, tt.after)
+				}
+			})
+		})
+	}
 }
 
 // TestRouteByOperationWindowEnds checks that a body whose beginning came in time
@@ -535,6 +589,9 @@ func TestRouteByOperationReadErrors(t *testing.T) {
 	}
 	<-done
 	wantProblem(t, result{ResponseRecorder: c.ResponseRecorder}, http.StatusServiceUnavailable, "RZ-RT-016")
+	if n := len(c.reads); !c.reads[n-1].Before(epoch()) {
+		t.Errorf("read deadlines %v, want the last one to stay in the past, where the ending protocol moved it", c.reads)
+	}
 }
 
 // TestRouteByOperationLimiter checks that an answer that needs no Route is bounded
