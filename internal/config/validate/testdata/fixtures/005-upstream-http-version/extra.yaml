@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: auto-grpc}
 spec:
@@ -6,7 +6,7 @@ spec:
   httpVersion: auto
   endpoints: [{address: "a.shop.svc:8080"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: h2c}
 spec:
@@ -14,7 +14,7 @@ spec:
   httpVersion: h2c
   endpoints: [{address: "a.shop.svc:8080"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: h2c-grpc}
 spec:
@@ -22,7 +22,7 @@ spec:
   httpVersion: h2c
   endpoints: [{address: "a.shop.svc:8080"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: h2c-tls}
 spec:
@@ -31,7 +31,7 @@ spec:
   endpoints: [{address: "a.shop.svc:8443"}]
   tls: {sni: a.shop.svc}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: http3}
 spec:
@@ -40,7 +40,7 @@ spec:
   endpoints: [{address: "a.shop.svc:8443"}]
   tls: {}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: http3-cleartext}
 spec:
@@ -48,7 +48,7 @@ spec:
   httpVersion: http3
   endpoints: [{address: "a.shop.svc:8080"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: http3-websocket}
 spec:

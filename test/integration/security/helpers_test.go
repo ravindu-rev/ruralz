@@ -40,7 +40,7 @@ func bundle(resources ...string) []byte {
 // gatewayDoc is the Gateway edge with the spec members given as YAML
 // lines indented by two spaces under spec.
 func gatewayDoc(spec string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n" + spec
+	return "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n" + spec
 }
 
 // webListener is a cleartext listener named web.
@@ -49,23 +49,23 @@ const webListener = "  listeners:\n    - name: web\n      protocol: http\n      
 // upstreamDoc is the Upstream name with one static Endpoint addr and the
 // extra spec lines.
 func upstreamDoc(name, addr, extra string) string {
-	return fmt.Sprintf("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: %s\nspec:\n  protocol: http\n  endpoints:\n    - address: %q\n%s", name, addr, extra)
+	return fmt.Sprintf("apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: %s\nspec:\n  protocol: http\n  endpoints:\n    - address: %q\n%s", name, addr, extra)
 }
 
 // policyDoc is the Policy name of type typ with the config lines indented
 // by four spaces under config; an empty config is {}.
 func policyDoc(name, typ, config string) string {
 	if config == "" {
-		return fmt.Sprintf("apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: %s\nspec:\n  type: %s\n  config: {}\n", name, typ)
+		return fmt.Sprintf("apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: %s\nspec:\n  type: %s\n  config: {}\n", name, typ)
 	}
-	return fmt.Sprintf("apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: %s\nspec:\n  type: %s\n  config:\n%s", name, typ, config)
+	return fmt.Sprintf("apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: %s\nspec:\n  type: %s\n  config:\n%s", name, typ, config)
 }
 
 // routeDoc is the Route name for the path prefix, with the Policies
 // attached in order, to the Upstream upstream.
 func routeDoc(name, prefix, upstream string, policies ...string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: %s\nspec:\n  match:\n    path:\n      prefix: %q\n", name, prefix)
+	fmt.Fprintf(&b, "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: %s\nspec:\n  match:\n    path:\n      prefix: %q\n", name, prefix)
 	if len(policies) > 0 {
 		b.WriteString("  policies:\n")
 		for _, p := range policies {

@@ -68,15 +68,15 @@ func TestRunEnforcesTheRevocationFile(t *testing.T) {
 	}
 	enc := base64.RawURLEncoding
 	hash := identity.BasicHashPrefix + enc.EncodeToString(salt) + ":" + enc.EncodeToString(key)
-	writeFile(t, f.bundle, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: "+strconv.Itoa(f.adminPort)+
+	writeFile(t, f.bundle, "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: "+strconv.Itoa(f.adminPort)+
 		"\n  listeners:\n    - name: web\n      protocol: http\n      port: "+strconv.Itoa(f.webPort)+"\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n      - name: leaked\n        hash: "+apiKeyHash("leaked-key")+
+		"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+
+		"---\napiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n      - name: leaked\n        hash: "+apiKeyHash("leaked-key")+
 		"\n      - name: good\n        hash: "+apiKeyHash("good-key")+"\n    basic:\n      - username: bob\n        hash: \""+hash+"\"\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: keys\nspec:\n  type: auth.api-key\n  config: {}\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: users\nspec:\n  type: auth.basic\n  config: {}\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: keyed\nspec:\n  match:\n    path:\n      prefix: /key\n  upstreams:\n    - name: orders\n  policies:\n    - name: keys\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: named\nspec:\n  match:\n    path:\n      prefix: /user\n  upstreams:\n    - name: orders\n  policies:\n    - name: users\n")
+		"---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: keys\nspec:\n  type: auth.api-key\n  config: {}\n"+
+		"---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: users\nspec:\n  type: auth.basic\n  config: {}\n"+
+		"---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: keyed\nspec:\n  match:\n    path:\n      prefix: /key\n  upstreams:\n    - name: orders\n  policies:\n    - name: keys\n"+
+		"---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: named\nspec:\n  match:\n    path:\n      prefix: /user\n  upstreams:\n    - name: orders\n  policies:\n    - name: users\n")
 	revoked := filepath.Join(t.TempDir(), "revoked.json")
 	leaked := `{"item":{"type":"api-key","hash":"` + apiKeyHash("leaked-key") + `"},"reason":"found in a public repository"}`
 	bob := `{"item":{"type":"basic","username":"bob"}}`

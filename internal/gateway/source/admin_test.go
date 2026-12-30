@@ -29,7 +29,7 @@ var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 
 // gatewayDoc is a Gateway with one listener and the spec lines extra.
 func gatewayDoc(extra string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  listeners:\n    - name: http\n      protocol: http\n      port: 8080\n" + extra
+	return "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  listeners:\n    - name: http\n      protocol: http\n      port: 8080\n" + extra
 }
 
 // TestAdminPort: the admin port of the Bundle a Node boots is its
@@ -41,7 +41,7 @@ func TestAdminPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	route := "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: broken\nspec:\n  match:\n    path:\n      prefix: /\n  upstreams:\n    - name: missing\n"
+	route := "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: broken\nspec:\n  match:\n    path:\n      prefix: /\n  upstreams:\n    - name: missing\n"
 	tests := []struct {
 		name string
 		yaml string
@@ -57,7 +57,7 @@ func TestAdminPort(t *testing.T) {
 		{"string port", gatewayDoc("  admin:\n    port: nine\n"), nil, 0, false},
 		{"port out of range", gatewayDoc("  admin:\n    port: 70000\n"), nil, 0, false},
 		{"admin not a map", gatewayDoc("  admin: 9\n"), nil, 0, false},
-		{"no Gateway", "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: u\nspec:\n  protocol: http\n", nil, 0, false},
+		{"no Gateway", "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: u\nspec:\n  protocol: http\n", nil, 0, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

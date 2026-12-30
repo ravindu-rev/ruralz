@@ -199,7 +199,7 @@ type graphQLBundle struct{ text strings.Builder }
 // gateway writes the Gateway name with the listeners web and secure and with further
 // lines of its spec.
 func (b *graphQLBundle) gateway(name, lines string) {
-	fmt.Fprintf(&b.text, `apiVersion: ruralz/v1alpha1
+	fmt.Fprintf(&b.text, `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: %s
@@ -227,19 +227,19 @@ const once = "\n  retries: {attempts: 0}"
 // upstream writes an Upstream with one Endpoint and with further lines of its spec, each
 // behind a line end.
 func (b *graphQLBundle) upstream(name, protocol, address, more string) {
-	fmt.Fprintf(&b.text, "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: %s}\nspec:\n  protocol: %s\n  connectTimeout: %s\n  endpoints:\n    - address: %q%s\n",
+	fmt.Fprintf(&b.text, "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: %s}\nspec:\n  protocol: %s\n  connectTimeout: %s\n  endpoints:\n    - address: %q%s\n",
 		name, protocol, originConnectTimeout, address, more)
 }
 
 // policy writes a Policy.
 func (b *graphQLBundle) policy(name, typ, config string) {
-	fmt.Fprintf(&b.text, "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: %s}\nspec:\n  type: %s\n  config: %s\n", name, typ, config)
+	fmt.Fprintf(&b.text, "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: %s}\nspec:\n  type: %s\n  config: %s\n", name, typ, config)
 }
 
 // route writes a Route with the lines of its spec that say what serves it, and with
 // these Policies.
 func (b *graphQLBundle) route(name, match, lines string, policies ...string) {
-	fmt.Fprintf(&b.text, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: %s}\nspec:\n  match: {%s}\n%s", name, match, lines)
+	fmt.Fprintf(&b.text, "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: %s}\nspec:\n  match: {%s}\n%s", name, match, lines)
 	if len(policies) > 0 {
 		b.text.WriteString("  policies: [{name: " + strings.Join(policies, "}, {name: ") + "}]\n")
 	}

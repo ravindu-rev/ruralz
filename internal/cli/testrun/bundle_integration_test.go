@@ -86,7 +86,7 @@ func (b *lockedBuffer) String() string {
 }
 
 // bundleYAML is a Bundle whose one Route redirects /old to /new.
-const bundleYAML = `apiVersion: ruralz/v1alpha1
+const bundleYAML = `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -96,7 +96,7 @@ spec:
       protocol: http
       port: 8080
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: moved
@@ -291,7 +291,7 @@ func TestBundleRunStopsAtOnce(t *testing.T) {
 func TestBundleRunRefused(t *testing.T) {
 	const cause = `RZ-CFG-040 protocol "kafka" is not served by this release (Planned (M4))`
 	dir := t.TempDir()
-	write(t, dir, "bundle/ruralz.yaml", bundleYAML+"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: events}\n"+
+	write(t, dir, "bundle/ruralz.yaml", bundleYAML+"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: events}\n"+
 		"spec:\n  protocol: kafka\n  endpoints: [{address: \"127.0.0.1:9092\"}]\n")
 	cases := write(t, dir, "redirects.yaml", bundleCases)
 	for _, output := range []string{"text", "json"} {
@@ -354,7 +354,7 @@ func TestBundleRunPinnedFiles(t *testing.T) {
 	descriptors := descriptortest.Named("cart")
 	code, stdout, stderr := runBundle(t, map[string]string{
 		"pb/cart.pb": descriptors,
-		"cart.yaml": "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: cart}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"cart:9090\"}]\n" +
+		"cart.yaml": "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: cart}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"cart:9090\"}]\n" +
 			"  grpc: {descriptors: {file: pb/cart.pb, digest: \"" + revision.Sum([]byte(descriptors)).String() + "\"}}\n",
 	})
 	if code != command.ExitNegative || !strings.Contains(stdout, "1/2 cases passed\n") {
@@ -370,7 +370,7 @@ func TestBundleRunMemoryStateStore(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "bundle/ruralz.yaml", strings.Replace(bundleYAML, "      port: 8080\n",
 		"      port: 8080\n  stateStore:\n    driver: redis\n    url: {secretRef: {provider: env, name: RURALZ_SECRET_UNSET_IN_TEST}}\n", 1)+
-		"  policies: [{name: two}]\n---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: two}\nspec:\n  type: ratelimit\n"+
+		"  policies: [{name: two}]\n---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: two}\nspec:\n  type: ratelimit\n"+
 		"  failureMode: closed\n  config: {limits: [{requests: 2, window: 1h}]}\n")
 	cases := write(t, dir, "limit.yaml", `format: ruralz.test.v1
 name: limit

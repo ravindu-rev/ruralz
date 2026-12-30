@@ -187,7 +187,7 @@ func ordinals() []string { return []string{first, second, third} }
 func (n *routedNode) bundle(models ...routedModel) []byte {
 	var b strings.Builder
 	doc := func(kind, name, spec string) {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: %s\nmetadata:\n  name: %s\nspec:%s\n", kind, name, spec)
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: %s\nmetadata:\n  name: %s\nspec:%s\n", kind, name, spec)
 	}
 	doc("Gateway", "routed", `
   admin:

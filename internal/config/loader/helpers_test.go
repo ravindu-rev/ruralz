@@ -50,7 +50,7 @@ func newLoader(t testing.TB, o Options) *Loader {
 }
 
 // gateway is ruralz.yaml of the test Bundles.
-const gateway = `apiVersion: ruralz/v1alpha1
+const gateway = `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -63,7 +63,7 @@ spec:
 
 // upstream returns an Upstream document.
 func upstream(name string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: ` + name + `
@@ -76,7 +76,7 @@ spec:
 
 // route returns a Route document to upstream "orders".
 func route(name string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: ` + name + `

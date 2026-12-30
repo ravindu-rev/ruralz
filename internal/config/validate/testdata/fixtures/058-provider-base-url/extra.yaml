@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: authored-empty}
 spec:
@@ -6,7 +6,7 @@ spec:
   baseUrl: ""
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_EMPTY}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: cleartext}
 spec:
@@ -14,14 +14,14 @@ spec:
   baseUrl: http://api.anthropic.example
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_CLEARTEXT}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: cleartext-ollama}
 spec:
   dialect: ollama
   baseUrl: http://10.4.5.6:11434
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: no-host}
 spec:
@@ -29,7 +29,7 @@ spec:
   baseUrl: https:///v1beta
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_NO_HOST}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: no-scheme}
 spec:
@@ -37,7 +37,7 @@ spec:
   baseUrl: api.mistral.example
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_NO_SCHEME}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: unparsable}
 spec:
@@ -45,63 +45,63 @@ spec:
   baseUrl: "https://bedrock.example:port"
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_UNPARSABLE}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: user-information}
 spec:
   dialect: ollama
   baseUrl: "https://user:pass@ollama.example"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: user-name}
 spec:
   dialect: ollama
   baseUrl: "https://user@ollama.example/base"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: query}
 spec:
   dialect: ollama
   baseUrl: "https://ollama.example/base?tenant=shop"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: empty-query}
 spec:
   dialect: ollama
   baseUrl: "https://ollama.example?"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: fragment}
 spec:
   dialect: ollama
   baseUrl: "https://ollama.example#models"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: empty-fragment}
 spec:
   dialect: ollama
   baseUrl: "https://ollama.example/#"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: default-of-its-dialect}
 spec:
   dialect: openai
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_DEFAULT}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: https-ollama}
 spec:
   dialect: ollama
   baseUrl: HTTPS://ollama.example:11434/base
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: https-with-escapes}
 spec:

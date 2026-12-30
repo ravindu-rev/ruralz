@@ -195,7 +195,7 @@ func TestRouteSettings(t *testing.T) {
 		upstreamDoc("audit", "127.0.0.1:9002", ""),
 		doc("Route", "z", "  match:\n    path:\n      prefix: /z\n  listeners: [public, internal]\n  timeout: 5s\n  upstreams:\n    - name: orders\n"+attach("rl", "cache")),
 		doc("Route", "m", "  match:\n    path:\n      prefix: /m\n  listeners: [internal]\n  timeout: 0s\n  upstreams:\n    - name: orders\n"+attach("hdr")),
-		"apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: c\n  labels:\n    team: shop\nspec:\n  match:\n    path:\n      prefix: /c\n"+
+		"apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: c\n  labels:\n    team: shop\nspec:\n  match:\n    path:\n      prefix: /c\n"+
 			"  composition:\n    mode: sequential\n    steps:\n      - name: s1\n        upstream: audit\n        path: /x\n",
 		policyDoc("rl", "ratelimit", rateLimitConfig, "  stateStoreTimeout: 80ms\n"),
 		policyDoc("cache", "cache", cacheConfig, ""),

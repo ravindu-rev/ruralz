@@ -68,7 +68,7 @@ func TestFoldedMemberNames(t *testing.T) {
 		{"upper case", policyDoc("auth.api-key", `{"header": "x-a", "HEADER": "x-c"}`), []string{"spec.config.HEADER: " + foldMessage("HEADER", "header")}},
 		{"Kelvin sign", jwt(`, "jw` + "\u212a" + `sUrl": "x"`), []string{"spec.config.issuers[issuer=idp][\"jw\u212asUrl\"]: " + foldMessage("jw\u212asUrl", "jwksUrl")}},
 		{"long s", jwt(`, "iſsuer": "x"`), []string{`spec.config.issuers[issuer=idp]["iſsuer"]: ` + foldMessage("iſsuer", "issuer")}},
-		{"typed-map keys differ in case", `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r", "labels": {"team": "a", "Team": "b"}}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`, nil},
+		{"typed-map keys differ in case", `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r", "labels": {"team": "a", "Team": "b"}}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`, nil},
 		{"free content below an undeclared member", policyDoc("auth.api-key", `{"header": "x", "extra": {"Header": 1, "header": 2}}`), nil},
 		{"plugin config", pluginDoc(`{"a": 1, "A": 2}`), nil},
 		{"JSON Schema document", policyDoc("validation.json-schema", `{"schema": {"type": "object", "Type": "x"}}`), nil},

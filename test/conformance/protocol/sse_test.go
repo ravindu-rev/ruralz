@@ -77,7 +77,7 @@ const (
 // percent is limits.maxLongLivedPercent, its default when 0.
 func streamsBundle(o *origin, image string, percent int) []byte {
 	var b strings.Builder
-	fmt.Fprintf(&b, `apiVersion: ruralz/v1alpha1
+	fmt.Fprintf(&b, `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: streams
@@ -104,7 +104,7 @@ spec:
 		fmt.Fprintf(&b, "    maxLongLivedPercent: %d\n", percent)
 	}
 	fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata: {name: mark}
 spec:
@@ -113,7 +113,7 @@ spec:
   phases: [onChunk]
   capabilities: [stream.read, stream.write]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: mark}
 spec:
@@ -122,7 +122,7 @@ spec:
   failureMode: closed
   config: {mark: "1"}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: gate}
 spec:
@@ -131,7 +131,7 @@ spec:
     replace: [{pattern: one, replacement: two, literal: true}]
 `, image)
 	route := func(name, prefix string, u upstream, policy string, timeout time.Duration) {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: %s\nspec:\n  match:\n    path: {prefix: %s}\n  timeout: %s\n", name, prefix, timeout)
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: %s\nspec:\n  match:\n    path: {prefix: %s}\n  timeout: %s\n", name, prefix, timeout)
 		if policy != "" {
 			fmt.Fprintf(&b, "  policies:\n    - name: %s\n", policy)
 		}
@@ -142,7 +142,7 @@ spec:
 			continue
 		}
 		fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: %s

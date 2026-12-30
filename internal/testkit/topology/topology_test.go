@@ -128,7 +128,7 @@ func TestTestRenderKeepsSubstitutionEscapes(t *testing.T) {
 	topo := standinTopology(t)
 	o := nodeOptions(t, topo)
 	o.Bundle = []byte(testBundle + `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: literal
@@ -156,7 +156,7 @@ func TestTestRenderRewritesSecretRefFieldsAndKeepsAuthored(t *testing.T) {
 	topo := standinTopology(t)
 	o := nodeOptions(t, topo)
 	o.Bundle = []byte(testBundle + `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: app
@@ -228,7 +228,7 @@ func TestTestRenderRewritesPluginConfigSecretRefs(t *testing.T) {
 	topo := standinTopology(t)
 	o := nodeOptions(t, topo)
 	o.Bundle = []byte(testBundle + `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: signer
@@ -250,7 +250,7 @@ spec:
               x-ruralz-key: {algorithm: HS256, operations: [hmac]}
       plain: {type: object}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: sign
@@ -343,8 +343,8 @@ func checkRewrittenRefs(t *testing.T, n *Node, r *Render) {
 // supplies must carry one; and the render refuses Bundles it cannot
 // rewrite.
 func TestAddNodesRefuses(t *testing.T) {
-	gateway := "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: gw\nspec:\n  listeners:\n    - {name: http, protocol: http, port: 8080}\n"
-	upstream := "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: up\nspec:\n  protocol: http\n  endpoints: [{address: \"127.0.0.1:9000\"}]\n"
+	gateway := "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: gw\nspec:\n  listeners:\n    - {name: http, protocol: http, port: 8080}\n"
+	upstream := "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: up\nspec:\n  protocol: http\n  endpoints: [{address: \"127.0.0.1:9000\"}]\n"
 	tests := []struct {
 		name string
 		mod  func(*NodeOptions)

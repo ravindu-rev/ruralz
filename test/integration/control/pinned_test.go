@@ -109,7 +109,7 @@ func (p *pinning) files(cart string) map[string]string {
 	set := descriptortest.Named(cart)
 	pin := fmt.Sprintf("{file: %s, digest: %q}", pinnedFile, revision.Sum([]byte(set)))
 	upstream := func(name, descriptors string) string {
-		return fmt.Sprintf(`apiVersion: ruralz/v1alpha1
+		return fmt.Sprintf(`apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: %s}
 spec: {protocol: grpc, endpoints: [{address: "127.0.0.1:9"}], grpc: {descriptors: %s}}

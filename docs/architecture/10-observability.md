@@ -88,7 +88,7 @@ flowchart LR
 Resource attributes are `service.name`, `service.version`, `service.instance.id` (`node.id` or replica) and, in Control mode, `ruralz.cluster` and `ruralz.environment`, never the active Revision. Providers rebuild once after each Enrollment, whose `node.id` a re-enrollment changes; aggregates, queues and the collector connection carry over, so counters never reset.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge

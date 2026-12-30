@@ -1,0 +1,42 @@
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: shop-graph
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {exact: /graphql}
+  policies:
+    - name: shop-pages
+    - name: shop-cache                  # a GET with the hash of a document can be answered from it
+    - name: page-documents
+  graphql:                              # instead of upstreams
+    supergraph:
+      file: graphql/shop.supergraph.graphql
+      digest: "sha256:50a505380a3db675bf6f639b74c94c2b74896e4dc20547f798818a041e6409ce"
+    subgraphs:
+      - name: products
+        upstream: products
+      - name: reviews
+        upstream: reviews
+  timeout: 5s
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: shop-pages}
+spec:
+  type: cors
+  config:
+    allowOrigins: ["https://www.shop.example"]
+    allowMethods: [GET, POST]
+    allowHeaders: [content-type]
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: page-documents}
+spec:
+  type: validation.graphql
+  config:
+    trustedDocuments:                   # nothing else runs, whatever a client sends
+      file: graphql/documents.json
+      digest: "sha256:bfaf660d1d8038db07ab18aa0c4f9bd518bbc94e408fdb80f96823e69f7cc864"

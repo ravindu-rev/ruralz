@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: cart-rest
@@ -11,7 +11,7 @@ spec:
     - name: cart          # protocol grpc; its descriptors carry the google.api.http annotations
   timeout: 2s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: cart

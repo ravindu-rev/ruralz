@@ -34,11 +34,11 @@ import (
 
 // The files of the tests' repository.
 const (
-	gitEnvironments = "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: prod}\nspec: {variables: {ORDERS_ADDR: \"orders.prod:80\"}}\n" +
-		"---\napiVersion: ruralz/v1alpha1\nkind: Cluster\nmetadata: {name: prod-1}\nspec: {environment: prod}\n"
-	gitBundle = "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: {name: shop}\nspec: {listeners: [{name: web, protocol: http, port: 8080}]}\n" +
-		"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: orders}\nspec: {protocol: http, endpoints: [{address: \"${ORDERS_ADDR}\"}]}\n" +
-		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: orders}\nspec: {timeout: 3s, match: {path: {prefix: /orders}}, upstreams: [{name: orders}]}\n"
+	gitEnvironments = "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: prod}\nspec: {variables: {ORDERS_ADDR: \"orders.prod:80\"}}\n" +
+		"---\napiVersion: ruralz/v1beta1\nkind: Cluster\nmetadata: {name: prod-1}\nspec: {environment: prod}\n"
+	gitBundle = "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {name: shop}\nspec: {listeners: [{name: web, protocol: http, port: 8080}]}\n" +
+		"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: orders}\nspec: {protocol: http, endpoints: [{address: \"${ORDERS_ADDR}\"}]}\n" +
+		"---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: orders}\nspec: {timeout: 3s, match: {path: {prefix: /orders}}, upstreams: [{name: orders}]}\n"
 )
 
 // built waits for a build of Environment prod at a commit, as the replica's

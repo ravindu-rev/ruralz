@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: no-digest
@@ -7,7 +7,7 @@ spec:
   abi: ruralz.plugin.v1
   phases: [onRequestHeaders]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: not-sha256
@@ -16,7 +16,7 @@ spec:
   abi: ruralz.plugin.v1
   phases: [onRequestHeaders]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: upper-hex
@@ -25,7 +25,7 @@ spec:
   abi: ruralz.plugin.v1
   phases: [onRequestHeaders]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: short-hex
@@ -34,7 +34,7 @@ spec:
   abi: ruralz.plugin.v1
   phases: [onRequestHeaders]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: pinned
@@ -43,7 +43,7 @@ spec:
   abi: ruralz.plugin.v1
   phases: [onRequestHeaders]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: pinned-no-tag

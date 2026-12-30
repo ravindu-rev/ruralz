@@ -64,7 +64,7 @@ const maxRequestAllocs = 14
 // allocBundle is one GET Route without Policies to one Upstream at an
 // address the canned transport stands in for, with no OTLP export (the
 // access log still writes every record) and every trace unsampled.
-const allocBundle = `apiVersion: ruralz/v1alpha1
+const allocBundle = `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -78,7 +78,7 @@ spec:
   telemetry:
     traceSampling: 0
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: items
@@ -92,7 +92,7 @@ spec:
     maxPendingRequests: 1024
   timeout: 2s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: items-1k

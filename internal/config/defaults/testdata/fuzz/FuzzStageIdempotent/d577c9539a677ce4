@@ -1,2 +1,2 @@
 go test fuzz v1
-string("{\"apiVersion\":\"ruralz/v1alpha1\",\"kind\":\"Policy\",\"spec\":{\"type\":\"ratelimit\"}}")
+string("{\"apiVersion\":\"ruralz/v1beta1\",\"kind\":\"Policy\",\"spec\":{\"type\":\"ratelimit\"}}")

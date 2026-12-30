@@ -222,7 +222,7 @@ func (n *modelNode) provider(name string, d v1alpha1.AIDialect, spec string) *mo
 
 // document returns the YAML of a resource, whose spec is a flow mapping.
 func document(kind, name, spec string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: " + kind + "\nmetadata: {name: " + name + "}\nspec: " + spec + "\n"
+	return "apiVersion: ruralz/v1beta1\nkind: " + kind + "\nmetadata: {name: " + name + "}\nspec: " + spec + "\n"
 }
 
 // aiModel returns the AIModel name with the fields spec, whose candidates are called like

@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -18,7 +18,7 @@ spec:
   policies:
     - name: caller-token                # the MCP Route and the Routes of its tools ask for the same token
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: caller-token}
 spec:

@@ -549,7 +549,7 @@ func TestDuplicateOverlayKeys(t *testing.T) {
 					}
 				}()
 				pol := func(config string) string {
-					return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"plugin","plugin":"g","config":` + config + `}}`
+					return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"plugin","plugin":"g","config":` + config + `}}`
 				}
 				out, ds, _ := run(t, []file{{"b.yaml", pol(tc.base)}}, []file{{"o.yaml", pol(tc.over)}})
 				if len(ds) != 0 {

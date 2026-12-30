@@ -44,7 +44,7 @@ func keyedRoute(addr, keyRef string) []byte {
 		gatewayDoc(webListener),
 		upstreamDoc("backend", addr, ""),
 		policyDoc("apikey", "auth.api-key", "    header: x-api-key\n"),
-		"apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: app\nspec:\n  credentials:\n    apiKeys:\n      - name: main\n        secretRef: "+keyRef+"\n",
+		"apiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: app\nspec:\n  credentials:\n    apiKeys:\n      - name: main\n        secretRef: "+keyRef+"\n",
 		routeDoc("keyed", "/keyed", "backend", "apikey"),
 	)
 }

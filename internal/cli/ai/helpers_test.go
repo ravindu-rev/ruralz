@@ -163,7 +163,7 @@ func build(t *testing.T, path string) revision.Revision {
 func docs(ds ...string) string { return strings.Join(ds, "---\n") }
 
 // gatewayDoc is the Gateway of the test Bundles.
-const gatewayDoc = `apiVersion: ruralz/v1alpha1
+const gatewayDoc = `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata: {name: edge}
 spec:
@@ -172,7 +172,7 @@ spec:
 `
 
 // anthropicDoc is a priced AIProvider that says where it processes data.
-const anthropicDoc = `apiVersion: ruralz/v1alpha1
+const anthropicDoc = `apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: anthropic-prod}
 spec:
@@ -201,7 +201,7 @@ spec:
 `
 
 // openaiDoc is an AIProvider without prices and without a region.
-const openaiDoc = `apiVersion: ruralz/v1alpha1
+const openaiDoc = `apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: openai-prod}
 spec:
@@ -212,7 +212,7 @@ spec:
 
 // supportDoc is an AIModel whose candidates are not in the order of their
 // names, the last with an expression of two lines.
-const supportDoc = `apiVersion: ruralz/v1alpha1
+const supportDoc = `apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: support-chat}
 spec:
@@ -230,7 +230,7 @@ spec:
 
 // draftDoc is an AIModel named before support-chat, with one candidate, which
 // has no weight.
-const draftDoc = `apiVersion: ruralz/v1alpha1
+const draftDoc = `apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: draft}
 spec:

@@ -122,14 +122,14 @@ func TestEffectiveTableLayout(t *testing.T) {
 func TestEffectiveEmptyChain(t *testing.T) {
 	sources := []source{
 		{"ruralz.yaml", []byte(minimalGateway)},
-		{"routes.yaml", []byte(`apiVersion: ruralz/v1alpha1
+		{"routes.yaml", []byte(`apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: web}
 spec:
   match: {path: {prefix: /}}
   upstreams: [{name: backend}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: backend}
 spec:

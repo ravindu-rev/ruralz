@@ -54,7 +54,7 @@ func TestHostileInputsBounded(t *testing.T) {
 		docs.WriteString("a: 1\n---\n")
 	}
 	for i := 0; routes.Len() < 3*mib; i++ {
-		routes.WriteString("---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: r" + strconv.Itoa(i) + "\nspec:\n  hosts: [a.example]\n")
+		routes.WriteString("---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: r" + strconv.Itoa(i) + "\nspec:\n  hosts: [a.example]\n")
 	}
 	// The node limit: the rows "at" it hold exactly that many nodes, the
 	// rows "past" it one more.

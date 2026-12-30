@@ -96,7 +96,7 @@ func (acceptSchema) Validate(any) (string, bool) { return "", true }
 func (acceptSchema) Obstacle([]string) (string, bool) { return "", false }
 
 // gatewayDoc is ruralz.yaml of the test Bundles: one http listener.
-const gatewayDoc = `apiVersion: ruralz/v1alpha1
+const gatewayDoc = `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -109,7 +109,7 @@ spec:
 
 // upstreamDoc returns an Upstream document.
 func upstreamDoc(name string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: ` + name + `
@@ -127,7 +127,7 @@ func routeDoc(name, up, tail string) string { return routeWhen(name, up, "", tai
 // routeWhen returns a Route document to Upstream up whose match holds the
 // lines of match, indented by four spaces, with tail appended under spec.
 func routeWhen(name, up, match, tail string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: ` + name + `
@@ -142,7 +142,7 @@ spec:
 // policyDoc returns a Policy document of type t with the YAML of spec
 // members after type, indented by two spaces.
 func policyDoc(name, t, spec string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: ` + name + `

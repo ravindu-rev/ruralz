@@ -315,7 +315,7 @@ While GCRA fails, a key's buckets refill per epoch-aligned `window` instead of c
 A service limit uses a constant or absent `key`; a tiered limit is one Policy per Tier, guarded by `when`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ratelimit-gold}
 spec:
@@ -327,7 +327,7 @@ spec:
       - {requests: 100, window: 1s}
       - {requests: 5000, window: 1m}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ratelimit-free}
 spec:
@@ -342,7 +342,7 @@ spec:
 One Policy can hold every Tier instead, its `limits[].when` selecting each Tier's entries. Keying anonymous clients by `net.prefix(source.ip, 32, 64)` ([Configuration model](02-configuration-model.md#limits)) gives an IPv4 client its address and an IPv6 client its /64, so rotating addresses within that prefix shares one bucket:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ratelimit-tiers}
 spec:
@@ -398,7 +398,7 @@ An `ai.token-budget` with `config.limits` budgets any key, such as a team, with 
 A Consumer quota's `window` is at least 1 s, in whole seconds, else RZ-CFG-005; `calendar: month` replaces it with the UTC calendar month, which starts at 00:00 UTC on the month's first day and lasts 28 to 31 days, for `tokens` and `currency` quotas too. Windows are fixed and epoch-aligned in UTC: `24h` resets at midnight, `720h` every 30 days. Each key and window costs one counter, `rz:qt:<consumerQuota>:<window>:<window start>:{<SHA-256 of the key value>}`, `<window>` being `month` for a calendar quota, expiring a window after it closes. A request charges each counter once: a later `quota` Policy whose counter, the Consumer quota, window and key value, an earlier Policy charged in the same request takes that Policy's decision without a call, and only the charging Policy refunds. The same holds for `ai.token-budget` Policies that name one Consumer quota, where only the one that reserved settles ([Token Budget](06-ai-llm-gateway.md#token-budget)). Renaming a Consumer resets usage under the default `key`. Scripts get `KEYS` for the Node clock's window and its nearer neighbor, pick by server `TIME` and tolerate skew up to half the window (target), half the shorter month for a calendar quota. Quotas apply per Cell.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata: {name: partner-acme}
 spec:
@@ -411,7 +411,7 @@ spec:
     - {name: monthly-requests, unit: requests, limit: 3000000, calendar: month}
     - {name: daily-tokens, unit: tokens, limit: 2000000, window: 24h}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: quota-monthly}
 spec:
@@ -493,7 +493,7 @@ Each job that ran counts `ruralz_cache_revalidations_total` on the Route that qu
 Concurrent misses for one key on one Node, up to 4,096 keys (target), reuse the first fetch like a hit through their own response chain, if storable with matching `Vary`-selected values, and record the result `coalesced`; otherwise each fetches itself. The key is the partition's URI and partition digests plus the generation token the miss's lookup read, or none, so no miss reuses a fetch from before an invalidation, and a HEAD miss, or one whose `Range` its leg forwards, only follows, as a HEAD response has no body for GET misses and a 206 is never stored. A follower waits for the leader's response headers as long as its own request lives; once the leader starts copying a storable response, a new miss leads a new flight, and the follower waits for the body at most 1 s more (target) and fetches alone as soon as the copy stops without completing, past the copy limit or the buffer budget, which the leader's tee signals at once.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: cache-catalog}
 spec:
@@ -536,7 +536,7 @@ sequenceDiagram
 Weighted splits and blue-green use `upstreams[].weight` per request; header, cookie or query canaries a higher-ranked Route with `match.headers` or `match.when`; spike arrest a short-`window` `ratelimit`; the bulkhead `circuitBreaker.maxConnections`. Splits stick only through a client-sent header or cookie (percentage-sticky: OQ-traffic-management-and-resilience-17). Mirroring is `Route.spec.mirrors` ([Mirroring](#mirroring)).
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: orders-split}
 spec:

@@ -18,7 +18,7 @@ import (
 )
 
 // gatewayDoc is a Bundle's one file.
-const gatewayDoc = "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: {name: edge}\nspec: {listeners: [{name: http, protocol: http, port: 8080}]}\n"
+const gatewayDoc = "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {name: edge}\nspec: {listeners: [{name: http, protocol: http, port: 8080}]}\n"
 
 // fetched returns a Repo that holds one commit c, and the commit's ID.
 func fetched(t *testing.T, c gitserver.Commit) (*Repo, string) {
@@ -140,7 +140,7 @@ func TestTreeLoads(t *testing.T) {
 			Files: map[string][]byte{"bundle/ruralz.yaml": []byte(gatewayDoc), "bundle/big.yaml": bytes.Repeat([]byte("#"), int(loader.DefaultMaxSourceBytes)+1)},
 		}, "RZ-CFG-001", "big.yaml 1 67108865"},
 		{"an Environment", gitserver.Commit{
-			Files: gitserver.Text(map[string]string{"bundle/ruralz.yaml": gatewayDoc, "bundle/env.yaml": "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: prod}\nspec: {}\n"}),
+			Files: gitserver.Text(map[string]string{"bundle/ruralz.yaml": gatewayDoc, "bundle/env.yaml": "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: prod}\nspec: {}\n"}),
 		}, "RZ-CFG-017", "env.yaml"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

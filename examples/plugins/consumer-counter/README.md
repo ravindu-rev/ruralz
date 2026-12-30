@@ -17,7 +17,7 @@ cargo build --release --target wasm32-unknown-unknown
 Push the module to an OCI registry as a signed Plugin artifact, then name its digest in `spec.image`. The Plugin and a Policy using it; `clock.read` and `random.read` serve only the Go build's TinyGo runtime:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: consumer-counter
@@ -35,7 +35,7 @@ spec:
         minimum: 1
         maximum: 86400
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: count-requests

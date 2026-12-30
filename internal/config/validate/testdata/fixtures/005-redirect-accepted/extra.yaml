@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: to-https
@@ -9,7 +9,7 @@ spec:
   listeners: [http]
   redirect: {status: 301, scheme: https}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: moved
@@ -18,7 +18,7 @@ spec:
     path: {prefix: /v1/legacy/}
   redirect: {status: 307, host: "[2001:db8::1]:8443", prefix: /v2/, query: drop}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: renamed
@@ -27,7 +27,7 @@ spec:
     path: {exact: /old}
   redirect: {status: 302, host: "10.0.0.1:65535", path: "/a%3Fb/%2F/.../c d"}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: defaults

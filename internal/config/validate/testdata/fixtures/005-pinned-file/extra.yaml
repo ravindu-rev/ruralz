@@ -1,11 +1,11 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: products}
 spec:
   protocol: graphql
   endpoints: [{address: "products.shop.svc:8080"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: cart}
 spec:
@@ -13,21 +13,21 @@ spec:
   endpoints: [{address: "cart.shop.svc:9090"}]
   grpc: {descriptors: {file: protos//cart.binpb, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: trusted-parent}
 spec:
   type: validation.graphql
   config: {trustedDocuments: {file: ../trusted.json, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: trusted}
 spec:
   type: validation.graphql
   config: {trustedDocuments: {file: graphql/..trusted/v1.json, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: absolute}
 spec:
@@ -36,7 +36,7 @@ spec:
     supergraph: {file: '/etc/shop.graphql', digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
     subgraphs: [{name: products, upstream: products}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: backslash}
 spec:
@@ -45,7 +45,7 @@ spec:
     supergraph: {file: 'graphql\shop.graphql', digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
     subgraphs: [{name: products, upstream: products}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: below-dot}
 spec:
@@ -54,7 +54,7 @@ spec:
     supergraph: {file: './graphql/shop.graphql', digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
     subgraphs: [{name: products, upstream: products}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: empty}
 spec:
@@ -63,7 +63,7 @@ spec:
     supergraph: {file: '', digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
     subgraphs: [{name: products, upstream: products}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: ends-in-slash}
 spec:
@@ -72,7 +72,7 @@ spec:
     supergraph: {file: 'graphql/', digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
     subgraphs: [{name: products, upstream: products}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: inside}
 spec:
@@ -81,7 +81,7 @@ spec:
     supergraph: {file: 'graphql/shop.graphql', digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
     subgraphs: [{name: products, upstream: products}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: one-segment}
 spec:
@@ -90,7 +90,7 @@ spec:
     supergraph: {file: 'shop.graphql', digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
     subgraphs: [{name: products, upstream: products}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: image}
 spec:

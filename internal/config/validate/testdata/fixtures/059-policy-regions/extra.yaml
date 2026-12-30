@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: in-europe}
 spec:
@@ -6,7 +6,7 @@ spec:
   region: eu
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_EU}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: in-america}
 spec:
@@ -14,14 +14,14 @@ spec:
   region: us
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_US}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: nowhere}
 spec:
   dialect: openai
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_NOWHERE}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: european}
 spec:
@@ -29,28 +29,28 @@ spec:
   allowedRegions: [eu]
   candidates: [{name: only, provider: in-europe, model: large}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: unlimited}
 spec:
   strategy: fallback
   candidates: [{name: only, provider: in-europe, model: large}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: embeds-in-america}
 spec:
   type: ai.semantic-cache
   config: {embedding: {provider: in-america, model: embed, dimensions: 1024}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: embeds-in-europe}
 spec:
   type: ai.semantic-cache
   config: {embedding: {provider: in-europe, model: embed, dimensions: 1024}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: gateway-guardrail}
 spec:
@@ -59,7 +59,7 @@ spec:
     detectors:
       - {name: moderated, moderation: {provider: in-america, model: omni}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: moderates-nowhere}
 spec:
@@ -70,7 +70,7 @@ spec:
       - {name: again, moderation: {provider: nowhere, model: omni}}
       - {name: words, denyList: [nightjar]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: replaces-the-gateway-guardrail}
 spec:
@@ -78,7 +78,7 @@ spec:
   slot: gateway-guardrail
   config: {detectors: [{name: words, denyList: [nightjar]}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: unreached}
 spec:
@@ -87,22 +87,22 @@ spec:
     detectors:
       - {name: moderated, moderation: {provider: in-america, model: omni}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: llm-checked}
 spec: {protocol: ai, ai: {models: [{name: european}, {name: unlimited}]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: llm-excluded}
 spec: {protocol: ai, ai: {models: [{name: european}]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: llm-unlimited}
 spec: {protocol: ai, ai: {models: [{name: unlimited}]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: checked}
 spec:
@@ -110,7 +110,7 @@ spec:
   policies: [{name: embeds-in-america}, {name: moderates-nowhere}]
   upstreams: [{name: llm-checked}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: excludes}
 spec:
@@ -119,7 +119,7 @@ spec:
   policies: [{name: embeds-in-europe}]
   upstreams: [{name: llm-excluded}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: replaces}
 spec:
@@ -127,7 +127,7 @@ spec:
   policies: [{name: replaces-the-gateway-guardrail}]
   upstreams: [{name: llm-excluded}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: serves-no-limited-model}
 spec:

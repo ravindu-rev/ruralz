@@ -134,17 +134,17 @@ func (b pluginBundle) write(t *testing.T, f fixture) {
 	var policies, attached strings.Builder
 	for i := range b.policies {
 		name := "plugin-" + strconv.Itoa(i)
-		policies.WriteString("---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: " + name +
+		policies.WriteString("---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: " + name +
 			"\nspec:\n  type: plugin\n  plugin: guest\n  filterClass: authz\n  failureMode: closed\n  config: {pool: " + name + "}\n")
 		attached.WriteString("    - name: " + name + "\n")
 	}
-	writeFile(t, f.bundle, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: "+strconv.Itoa(f.adminPort)+nodeCap+
+	writeFile(t, f.bundle, "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: "+strconv.Itoa(f.adminPort)+nodeCap+
 		"\n  listeners:\n    - name: web\n      protocol: http\n      port: "+strconv.Itoa(f.webPort)+"\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Plugin\nmetadata:\n  name: guest\nspec:\n  image: "+b.image+
+		"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+
+		"---\napiVersion: ruralz/v1beta1\nkind: Plugin\nmetadata:\n  name: guest\nspec:\n  image: "+b.image+
 		"\n  abi: ruralz.plugin.v1\n  phases: [onRequestHeaders]\n  capabilities: ["+cmp.Or(b.capabilities, "response.send")+"]"+limits+"\n"+
 		policies.String()+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: /\n  upstreams:\n    - name: orders\n  policies:\n"+attached.String())
+		"---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: /\n  upstreams:\n    - name: orders\n  policies:\n"+attached.String())
 }
 
 // writePluginBundle writes f's Bundle with a Route that runs the Plugin of
@@ -298,7 +298,7 @@ func TestRunHoldsLastKnownGoodBack(t *testing.T) {
 			})
 			f := newFixture(t, up.Listener.Addr().String())
 			env := pluginEnv(t, f, signer)
-			unparsable := func() { writeFile(t, f.bundle, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: [unclosed\n") }
+			unparsable := func() { writeFile(t, f.bundle, "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: [unclosed\n") }
 			// serving starts a Node and waits until its Route answers want.
 			serving := func(want int) *testNode {
 				t.Helper()

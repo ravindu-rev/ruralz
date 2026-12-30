@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: tools}
 spec:
@@ -16,21 +16,21 @@ spec:
       - {name: listed, route: get-or-put, method: PUT, description: A tool., inputSchema: {type: object}}
       - {name: any, route: any-method, method: PATCH, description: A tool., inputSchema: {type: object}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: any-method}
 spec:
   match: {hosts: [api.shop.example], path: {exact: /any}}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: get-or-put}
 spec:
   match: {hosts: [api.shop.example], path: {exact: /several}, methods: [GET, PUT]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: only-get}
 spec:

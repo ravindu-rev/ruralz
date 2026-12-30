@@ -269,7 +269,7 @@ const (
 // 8443 serving the certificate webCert, admin on 9901, and the given
 // telemetry block.
 func tlsGatewayDoc(telemetry string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n" +
+	return "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n" +
 		"  admin:\n    port: 9901\n" +
 		"  listeners:\n    - name: web\n      protocol: https\n      port: 8443\n      tls:\n        certificates:\n" +
 		"          - name: web\n            certificate:\n              secretRef:\n                provider: file\n                name: " + webCert + "\n" +

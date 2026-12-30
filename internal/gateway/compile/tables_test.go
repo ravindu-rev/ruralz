@@ -144,7 +144,7 @@ func TestBuiltinTables(t *testing.T) {
 		policyDoc("schema", "validation.json-schema", `{"schema":{"type":"object"}}`, ""),
 		policyDoc("body", "transform.request", `{"body":"request.body"}`, ""),
 		policyDoc("up-hdr", "headers", headersConfig, ""),
-		"apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n"+
+		"apiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n"+
 			"      - name: k1\n        hash: \"sha256:abababababababababababababababababababababababababababababababab\"\n"+
 			"  quotas:\n    - name: daily\n      unit: requests\n      limit: 1000\n      window: 24h\n",
 	), nil)

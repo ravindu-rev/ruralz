@@ -181,7 +181,7 @@ func breakOff(w http.ResponseWriter, r *http.Request) {
 // callGateway returns the Gateway of a Bundle for calls: the listeners web and secure,
 // the second with http3, and the limits of callLimit, with the lines limits behind them.
 func callGateway(limits string) string {
-	return fmt.Sprintf(`apiVersion: ruralz/v1alpha1
+	return fmt.Sprintf(`apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: calls
@@ -230,7 +230,7 @@ func (g *callNode) bundle(o callOptions) []byte {
 		once = calm + "  retries: {attempts: 0}\n"
 	)
 	upstream := func(name, more string, addresses ...string) {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: %s}\nspec:\n  protocol: grpc\n  connectTimeout: %s\n  endpoints:\n", name, originConnectTimeout)
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: %s}\nspec:\n  protocol: grpc\n  connectTimeout: %s\n  endpoints:\n", name, originConnectTimeout)
 		for _, a := range addresses {
 			fmt.Fprintf(&b, "    - address: %q\n", a)
 		}
@@ -251,7 +251,7 @@ func (g *callNode) bundle(o callOptions) []byte {
 	// A mirror needs no descriptors.
 	upstream("shadow", once, twin)
 	policy := func(name, typ, config string) {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: %s}\nspec:\n  type: %s\n  config: %s\n", name, typ, config)
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: %s}\nspec:\n  type: %s\n  config: %s\n", name, typ, config)
 	}
 	policy("key", "auth.api-key", "{header: x-api-key}")
 	policy("nobody", "authz.cel", `{rule: 'request.method == "GET"'}`)
@@ -262,13 +262,13 @@ func (g *callNode) bundle(o callOptions) []byte {
 	policy("recount", "transform.request", `{set: [{target: body, name: count, valueExpression: '"7"'}]}`)
 	policy("rename", "transform.response", `{set: [{target: body, name: name, valueExpression: '"ink"'}]}`)
 	policy("keep", "cache", "{}")
-	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata: {name: alice}\nspec:\n  credentials: {apiKeys: [{name: primary, hash: %q}]}\n", apiKeyHash(g.apiKey))
+	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata: {name: alice}\nspec:\n  credentials: {apiKeys: [{name: primary, hash: %q}]}\n", apiKeyHash(g.apiKey))
 	route := func(service, method, upstream string, timeout time.Duration, policies ...string) {
 		match := "service: " + shopPackage + "." + service
 		if method != "" {
 			match += ", method: " + method
 		}
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: %s}\nspec:\n  match: {grpc: {%s}}\n  timeout: %s\n  upstreams: [{name: %s}]\n", strings.ToLower(service), match, timeout, upstream)
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: %s}\nspec:\n  match: {grpc: {%s}}\n  timeout: %s\n  upstreams: [{name: %s}]\n", strings.ToLower(service), match, timeout, upstream)
 		if len(policies) > 0 {
 			b.WriteString("  policies: [{name: " + strings.Join(policies, "}, {name: ") + "}]\n")
 		}
@@ -287,20 +287,20 @@ func (g *callNode) bundle(o callOptions) []byte {
 	route(sCached, mGet, "plain", callTimeout, "keep")
 	route(sBrief, "", "plain", briefCall)
 	route(sBeside, "", "plain", callTimeout)
-	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: pages}\nspec:\n  protocol: http\n  endpoints: [{address: %q}]\n", g.dead)
+	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: pages}\nspec:\n  protocol: http\n  endpoints: [{address: %q}]\n", g.dead)
 	for _, r := range [][3]string{
 		{"put-operations", mPut, ", graphql: {}"},
 		{"put-pages", mPut, ", methods: [GET]"},
 		{"get-operations", mGet, ", graphql: {}"},
 		{"get-pages", mGet, ""},
 	} {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: %s}\nspec:\n  match: {path: {exact: /%s.%s/%s}%s}\n  upstreams: [{name: pages}]\n", r[0], shopPackage, sBeside, r[1], r[2])
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: %s}\nspec:\n  match: {path: {exact: /%s.%s/%s}%s}\n  upstreams: [{name: pages}]\n", r[0], shopPackage, sBeside, r[1], r[2])
 	}
 	route(sNamed, "", "plain", callTimeout, "nobody")
-	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: named-put}\nspec:\n  match: {grpc: {service: %s.%s, method: %s}}\n  upstreams: [{name: plain}]\n", shopPackage, sNamed, mPut)
+	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: named-put}\nspec:\n  match: {grpc: {service: %s.%s, method: %s}}\n  upstreams: [{name: plain}]\n", shopPackage, sNamed, mPut)
 	route(sMirrored, "", "stamped", callTimeout)
 	b.WriteString("  mirrors: [{upstream: shadow}, {upstream: dead}]\n")
-	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: reflection}\nspec:\n  match: {grpc: {service: %s}}\n  upstreams: [{name: opaque}]\n", grpc_reflection_v1.ServerReflection_ServiceDesc.ServiceName)
+	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: reflection}\nspec:\n  match: {grpc: {service: %s}}\n  upstreams: [{name: opaque}]\n", grpc_reflection_v1.ServerReflection_ServiceDesc.ServiceName)
 	return []byte(b.String())
 }
 

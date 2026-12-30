@@ -135,7 +135,7 @@ func (l *lab) provider(name string, dialect v1alpha1.AIDialect, base, credential
 	if credentials != "" {
 		spec += "  credentials: " + credentials + "\n"
 	}
-	l.docs = append(l.docs, "apiVersion: ruralz/v1alpha1\nkind: AIProvider\nmetadata: {name: "+name+"}\nspec:\n"+spec)
+	l.docs = append(l.docs, "apiVersion: ruralz/v1beta1\nkind: AIProvider\nmetadata: {name: "+name+"}\nspec:\n"+spec)
 	for _, m := range models {
 		l.candidates = append(l.candidates, fmt.Sprintf("    - {name: c%d, provider: %s, model: %q}\n", len(l.candidates), name, m))
 	}
@@ -146,7 +146,7 @@ func (l *lab) bundle() string {
 	l.t.Helper()
 	ds := l.docs
 	if len(l.candidates) > 0 {
-		ds = append(ds[:len(ds):len(ds)], "apiVersion: ruralz/v1alpha1\nkind: AIModel\nmetadata: {name: chat}\nspec:\n  strategy: fallback\n  candidates:\n"+
+		ds = append(ds[:len(ds):len(ds)], "apiVersion: ruralz/v1beta1\nkind: AIModel\nmetadata: {name: chat}\nspec:\n  strategy: fallback\n  candidates:\n"+
 			strings.Join(l.candidates, ""))
 	}
 	return writeBundle(l.t, map[string]string{"ruralz.yaml": docs(ds...)})
@@ -216,6 +216,6 @@ func (r *running) wait() result {
 // ratioDoc is the document that calibrate prints for the ratio of one model
 // of an AIProvider.
 func ratioDoc(provider, model, ratio string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: AIProvider\nmetadata:\n  name: " + provider +
+	return "apiVersion: ruralz/v1beta1\nkind: AIProvider\nmetadata:\n  name: " + provider +
 		"\nspec:\n  tokenEstimate:\n    models:\n      - model: " + model + "\n        ratio: \"" + ratio + "\"\n"
 }

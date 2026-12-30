@@ -106,7 +106,7 @@ func (g *callNode) restBundle(file string, set []byte, loop string) []byte {
 	var b strings.Builder
 	b.WriteString(callGateway(""))
 	document := func(kind, name, spec string) {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: %s\nmetadata: {name: %s}\nspec:\n%s", kind, name, spec)
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: %s\nmetadata: {name: %s}\nspec:\n%s", kind, name, spec)
 	}
 	described := describedBy(file, set)
 	// As in the calls Bundle, the legs that fail are the cases' own.

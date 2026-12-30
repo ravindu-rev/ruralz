@@ -331,7 +331,7 @@ func TestServingFederationRefusals(t *testing.T) {
 // a fault of it, and no Route that answers nothing.
 func TestSupergraphNotRead(t *testing.T) {
 	sdl := shop(t)
-	h := newHarnessOf(t, previewToolchain, func(d *Deps) { d.GraphQL = graphql.NewEngine(t.Context(), graphql.EngineConfig{}) })
+	h := newHarnessOf(t, m3Toolchain, func(d *Deps) { d.GraphQL = graphql.NewEngine(t.Context(), graphql.EngineConfig{}) })
 	res := runPinning(t, h.tc.pipe, map[string]string{"shop.graphql": sdl},
 		gateway(""), graphQLDoc("products"), graphQLDoc("reviews"), shopDoc("graph", sdl, "", ""))
 	if c, ds, err := h.compile(res, nil); c != nil || len(ds) != 0 || !errors.Is(err, errNoGraph) {

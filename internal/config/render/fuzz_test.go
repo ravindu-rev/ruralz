@@ -20,7 +20,7 @@ import (
 // verbatim, as an author would write it.
 func fuzzSource(t *testing.T, literal string) []byte {
 	t.Helper()
-	root := resource(t, &tree.FileTable{}, "ruralz.yaml", `apiVersion: ruralz/v1alpha1
+	root := resource(t, &tree.FileTable{}, "ruralz.yaml", `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge

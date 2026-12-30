@@ -366,7 +366,7 @@ Publishers sign at `ruralz plugin push` with Sigstore, keyless or with a key, as
 The example Bundle's `geo-block` uses the Rust PDK, which needs no WASI. Its country header MUST come from a trusted edge that overwrites client values; otherwise use `authz.geoip`.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: geo-block
@@ -385,7 +385,7 @@ spec:
       - rule: "self.denyCountries.size() <= 50"
         message: "at most 50 countries"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: geo-block-default

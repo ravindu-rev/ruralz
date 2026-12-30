@@ -34,14 +34,14 @@ func run(t *testing.T, base, over []file, extraVersions ...string) ([]*tree.Reso
 	return out, ds, files
 }
 
-const gateway = `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge","labels":{"team":"core"}},
+const gateway = `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge","labels":{"team":"core"}},
 "spec":{"listeners":[{"name":"http","protocol":"http","port":8080},
  {"name":"https","protocol":"https","port":8443,"tls":{"certificates":[{"name":"main","certificate":{"secretRef":{"provider":"file","name":"/c"}},"privateKey":{"secretRef":{"provider":"file","name":"/k"}}}]}},
  {"name":"admin","protocol":"http","port":9000}],
 "policies":[{"name":"cors"},{"name":"auth"},{"name":"rl"}],
 "trustedProxies":["10.0.0.0/8","192.168.0.0/16"]}}`
 
-const route = `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},
+const route = `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},
 "spec":{"timeout":"5s","match":{"path":{"prefix":"/a"},"when":"true"},"upstreams":[{"name":"u","weight":1}]}}`
 
 // TestMergeRules covers the merge table (CM "Overlays"): objects merge
@@ -56,16 +56,16 @@ func TestMergeRules(t *testing.T) {
 		{
 			name: "objects merge, scalar wins, null removes, new members appended",
 			base: route,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","labels":{"env":"prod"}},
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","labels":{"env":"prod"}},
 				"spec":{"timeout":"10s","match":{"when":null,"methods":["GET"]}}}`,
 			path: "",
-			want: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","labels":{"env":"prod"}},
+			want: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","labels":{"env":"prod"}},
 				"spec":{"timeout":"10s","match":{"path":{"prefix":"/a"},"methods":["GET"]},"upstreams":[{"name":"u","weight":1}]}}`,
 		},
 		{
 			name: "map list merges by key, appends new entries, deletes entries",
 			base: gateway,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"listeners":[
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"listeners":[
 				{"name":"https","port":9443},{"name":"grpc","protocol":"http","port":50051},
 				{"name":"admin","$patch":"delete"},{"name":"absent","$patch":"delete"}]}}`,
 			path: "spec.listeners",
@@ -76,7 +76,7 @@ func TestMergeRules(t *testing.T) {
 		{
 			name: "nested map list inside a map list entry",
 			base: gateway,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"listeners":[
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"listeners":[
 				{"name":"https","tls":{"minVersion":"1.2","certificates":[{"name":"main","privateKey":{"secretRef":{"name":"/k2"}}},{"name":"alt"}]}}]}}`,
 			path: "spec.listeners.1.tls",
 			want: `{"certificates":[{"name":"main","certificate":{"secretRef":{"provider":"file","name":"/c"}},"privateKey":{"secretRef":{"provider":"file","name":"/k2"}}},{"name":"alt"}],"minVersion":"1.2"}`,
@@ -84,84 +84,84 @@ func TestMergeRules(t *testing.T) {
 		{
 			name: "orderedMap merges in place and appends new entries at the end",
 			base: gateway,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"policies":[{"name":"rl"},{"name":"extra"},{"name":"cors"}]}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"policies":[{"name":"rl"},{"name":"extra"},{"name":"cors"}]}}`,
 			path: "spec.policies",
 			want: `[{"name":"cors"},{"name":"auth"},{"name":"rl"},{"name":"extra"}]`,
 		},
 		{
 			name: "orderedMap reorder with a first {$patch: replace}",
 			base: gateway,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"policies":[{"$patch":"replace"},{"name":"rl"},{"name":"cors"}]}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"policies":[{"$patch":"replace"},{"name":"rl"},{"name":"cors"}]}}`,
 			path: "spec.policies",
 			want: `[{"name":"rl"},{"name":"cors"}]`,
 		},
 		{
 			name: "orderedMap delete entry",
 			base: gateway,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"policies":[{"name":"auth","$patch":"delete"}]}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"policies":[{"name":"auth","$patch":"delete"}]}}`,
 			path: "spec.policies",
 			want: `[{"name":"cors"},{"name":"rl"}]`,
 		},
 		{
 			name: "set list replaced",
 			base: gateway,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"trustedProxies":["172.16.0.0/12"]}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"trustedProxies":["172.16.0.0/12"]}}`,
 			path: "spec.trustedProxies",
 			want: `["172.16.0.0/12"]`,
 		},
 		{
 			name: "atomic list replaced",
-			base: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"add":[{"name":"a","value":"1"},{"name":"b","value":"2"}]}}}}`,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"h"},"spec":{"config":{"request":{"add":[{"name":"b","value":"3"}]}}}}`,
+			base: `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"add":[{"name":"a","value":"1"},{"name":"b","value":"2"}]}}}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"h"},"spec":{"config":{"request":{"add":[{"name":"b","value":"3"}]}}}}`,
 			path: "spec.config.request.add",
 			want: `[{"name":"b","value":"3"}]`,
 		},
 		{
 			name: "empty keyed overlay list changes nothing",
 			base: gateway,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"policies":[]}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"policies":[]}}`,
 			path: "spec.policies",
 			want: `[{"name":"cors"},{"name":"auth"},{"name":"rl"}]`,
 		},
 		{
 			name: "keyed list added to a base without it consumes the directives",
 			base: route,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"policies":[{"$patch":"replace"},{"name":"a","x":null},{"name":"gone","$patch":"delete"}]}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"policies":[{"$patch":"replace"},{"name":"a","x":null},{"name":"gone","$patch":"delete"}]}}`,
 			path: "spec.policies",
 			want: `[{"name":"a"}]`,
 		},
 		{
 			name: "a composite replaces a scalar and nulls inside it are dropped",
 			base: route,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":{"a":1,"b":null}}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":{"a":1,"b":null}}}`,
 			path: "spec.timeout",
 			want: `{"a":1}`,
 		},
 		{
 			name: "a null for an absent member is a no-op",
 			base: route,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"composition":null}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"composition":null}}`,
 			path: "spec",
 			want: `{"timeout":"5s","match":{"path":{"prefix":"/a"},"when":"true"},"upstreams":[{"name":"u","weight":1}]}`,
 		},
 		{
 			name: "config dispatch uses the merged spec.type: issuers becomes a map list",
-			base: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"authz.ip","config":{"issuers":[{"issuer":"a","x":1}]}}}`,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"auth.jwt","config":{"issuers":[{"issuer":"a","y":2}]}}}`,
+			base: `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"authz.ip","config":{"issuers":[{"issuer":"a","x":1}]}}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"auth.jwt","config":{"issuers":[{"issuer":"a","y":2}]}}}`,
 			path: "spec",
 			want: `{"type":"auth.jwt","config":{"issuers":[{"issuer":"a","x":1,"y":2}]}}`,
 		},
 		{
 			name: "config dispatch uses the merged spec.type: issuers becomes atomic",
-			base: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"auth.jwt","config":{"issuers":[{"issuer":"a","x":1}]}}}`,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"authz.ip","config":{"issuers":[{"issuer":"a","y":2}]}}}`,
+			base: `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"auth.jwt","config":{"issuers":[{"issuer":"a","x":1}]}}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"authz.ip","config":{"issuers":[{"issuer":"a","y":2}]}}}`,
 			path: "spec",
 			want: `{"type":"authz.ip","config":{"issuers":[{"issuer":"a","y":2}]}}`,
 		},
 		{
 			name: "free content of an open config merges objects and replaces lists",
-			base: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","plugin":"geo","config":{"a":{"x":1,"y":[1,2]},"b":1}}}`,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"a":{"y":[3],"z":null},"c":2}}}`,
+			base: `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","plugin":"geo","config":{"a":{"x":1,"y":[1,2]},"b":1}}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"a":{"y":[3],"z":null},"c":2}}}`,
 			path: "spec.config",
 			want: `{"a":{"x":1,"y":[3]},"b":1,"c":2}`,
 		},
@@ -191,7 +191,7 @@ func TestMergeRules(t *testing.T) {
 // one atomic value: an overlay sharing keys with the base replaces it
 // whole, nothing inside merges, and $patch and null inside it are data.
 func TestSchemaDocumentReplacedWhole(t *testing.T) {
-	base := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"validation.json-schema",
+	base := `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"validation.json-schema",
 		"config":{"schema":{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"integer"}},"required":["a","b"],"enum":[1,2]}}}}`
 	cases := []struct{ name, schema string }{
 		{"one keyword changed replaces the whole document", `{"required":["a"]}`},
@@ -201,7 +201,7 @@ func TestSchemaDocumentReplacedWhole(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			over := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},"spec":{"config":{"schema":` + tc.schema + `}}}`
+			over := `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"v"},"spec":{"config":{"schema":` + tc.schema + `}}}`
 			out, ds, _ := run(t, []file{{"ruralz.yaml", base}}, []file{{"overlays/prod/v.yaml", over}})
 			if len(ds) != 0 {
 				t.Fatalf("diagnostics: %q", texts(ds))
@@ -213,7 +213,7 @@ func TestSchemaDocumentReplacedWhole(t *testing.T) {
 	}
 	t.Run("new identity keeps the document verbatim", func(t *testing.T) {
 		doc := `{"properties":{"$patch":{"const":null}},"$patch":"replace"}`
-		over := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"w"},"spec":{"type":"validation.json-schema","config":{"schema":` + doc + `}}}`
+		over := `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"w"},"spec":{"type":"validation.json-schema","config":{"schema":` + doc + `}}}`
 		out, ds, _ := run(t, nil, []file{{"overlays/prod/w.yaml", over}})
 		if len(ds) != 0 {
 			t.Fatalf("diagnostics: %q", texts(ds))
@@ -223,7 +223,7 @@ func TestSchemaDocumentReplacedWhole(t *testing.T) {
 		}
 	})
 	t.Run("base $patch inside the document is data", func(t *testing.T) {
-		b := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"validation.json-schema","config":{"schema":{"$patch":1}}}}`
+		b := `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"validation.json-schema","config":{"schema":{"$patch":1}}}}`
 		if _, ds, _ := run(t, []file{{"ruralz.yaml", b}}, nil); len(ds) != 0 {
 			t.Errorf("diagnostics: %q", texts(ds))
 		}
@@ -240,13 +240,13 @@ func TestSchemaDocumentReplacedWhole(t *testing.T) {
 // position, or one way it does not.
 func TestRedispatchedBasePatch(t *testing.T) {
 	base := func(schema string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"validation.json-schema","config":{"schema":` + schema + `}}}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"validation.json-schema","config":{"schema":` + schema + `}}}`
 	}
 	over := func(rest string) string {
 		if strings.HasPrefix(rest, `"metadata"`) {
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy",` + strings.Replace(rest, `"metadata":{`, `"metadata":{"name":"v",`, 1) + `}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Policy",` + strings.Replace(rest, `"metadata":{`, `"metadata":{"name":"v",`, 1) + `}`
 		}
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},` + rest + `}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"v"},` + rest + `}`
 	}
 	stray := func(col, path, related string) string {
 		return `ruralz.yaml:1:` + col + ` error RZ-CFG-006 Policy/v ` + path + `: $patch is valid only in overlays: this base $patch is no longer inside a JSON Schema document after the overlay merge ` +
@@ -358,13 +358,13 @@ func TestRedispatchedBasePatch(t *testing.T) {
 		},
 		{
 			name: "free content of an open config, type changed to another open config",
-			base: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"cors","config":{"x":{"$patch":1}}}}`,
+			base: `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"cors","config":{"x":{"$patch":1}}}}`,
 			over: over(`"spec":{"type":"plugin","plugin":"geo"}`),
 			want: []string{`ruralz.yaml:1:109 error RZ-CFG-006 Policy/v spec.config.x.$patch: $patch is valid only in overlays`},
 		},
 		{
 			name: "free content moved into a JSON Schema document",
-			base: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"cors","config":{"schema":{"$patch":1}}}}`,
+			base: `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"cors","config":{"schema":{"$patch":1}}}}`,
 			over: over(`"spec":{"type":"validation.json-schema"}`),
 			want: []string{`ruralz.yaml:1:114 error RZ-CFG-006 Policy/v spec.config.schema.$patch: $patch is valid only in overlays`},
 		},
@@ -390,7 +390,7 @@ func TestRedispatchedBasePatch(t *testing.T) {
 func TestBasePatchMessage(t *testing.T) {
 	const rule = "$patch is valid only in overlays"
 	policy := func(spec string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},"spec":` + spec + `}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"v"},"spec":` + spec + `}`
 	}
 	thing := func(spec string) string {
 		return `{"apiVersion":"test/v1","kind":"Thing","metadata":{"name":"t"},"spec":` + spec + `}`
@@ -400,7 +400,7 @@ func TestBasePatchMessage(t *testing.T) {
 		name, base, over string
 		set              *schemaidx.Set
 	}{
-		{name: "CheckBase in a described object", base: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"$patch":1}}}`},
+		{name: "CheckBase in a described object", base: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"$patch":1}}}`},
 		{name: "CheckBase in free content", base: policy(`{"type":"plugin","config":{"a":{"$patch":1}}}`)},
 		{name: "a new spec.type", base: document, over: policy(`{"type":"cors"}`)},
 		{name: "a removed spec.type", base: document, over: policy(`{"type":null}`)},
@@ -618,7 +618,7 @@ func TestExemptHolders(t *testing.T) {
 func TestRedispatchRelated(t *testing.T) {
 	synthetic, fixed := syntheticSet(t, nestedDispatch), syntheticSet(t, fixedDispatch)
 	policy := func(spec string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},"spec":` + spec + `}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"v"},"spec":` + spec + `}`
 	}
 	thing := func(spec string) string {
 		return `{"apiVersion":"test/v1","kind":"Thing","metadata":{"name":"t"},"spec":` + spec + `}`
@@ -710,9 +710,9 @@ func TestRedispatchRelated(t *testing.T) {
 // removes the resource (absent base: no-op), replace replaces spec whole
 // while metadata merges, and the annotation never survives.
 func TestPatchAnnotation(t *testing.T) {
-	other := `{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"u"},"spec":{"protocol":"http","endpoints":[{"address":"a:1"}]}}`
+	other := `{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"u"},"spec":{"protocol":"http","endpoints":[{"address":"a:1"}]}}`
 	t.Run("delete removes the base resource", func(t *testing.T) {
-		over := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"delete"}},"spec":{"timeout":"1s"}}`
+		over := `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"delete"}},"spec":{"timeout":"1s"}}`
 		out, ds, _ := run(t, []file{{"ruralz.yaml", route + "\n---\n" + other}}, []file{{"overlays/prod/r.yaml", over}})
 		if len(ds) != 0 {
 			t.Fatalf("diagnostics: %q", texts(ds))
@@ -722,29 +722,29 @@ func TestPatchAnnotation(t *testing.T) {
 		}
 	})
 	t.Run("delete of an absent resource is a no-op", func(t *testing.T) {
-		over := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"gone","annotations":{"ruralz.io/patch":"delete"}}}`
+		over := `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"gone","annotations":{"ruralz.io/patch":"delete"}}}`
 		out, ds, _ := run(t, []file{{"ruralz.yaml", other}}, []file{{"overlays/prod/r.yaml", over}})
 		if len(ds) != 0 || len(out) != 1 {
 			t.Fatalf("resources %v, diagnostics %q; want Upstream/u only", ids(out), texts(ds))
 		}
 	})
 	t.Run("replace replaces spec whole and merges metadata", func(t *testing.T) {
-		base := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","labels":{"a":"1"},"annotations":{"keep":"x"}},
+		base := `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","labels":{"a":"1"},"annotations":{"keep":"x"}},
 			"spec":{"timeout":"5s","match":{"path":{"prefix":"/a"}},"policies":[{"name":"p"}]}}`
-		over := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","labels":{"b":"2"},"annotations":{"ruralz.io/patch":"replace"}},
+		over := `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","labels":{"b":"2"},"annotations":{"ruralz.io/patch":"replace"}},
 			"spec":{"match":{"methods":["GET"]},"policies":[{"$patch":"replace"},{"name":"q"}]}}`
 		out, ds, _ := run(t, []file{{"ruralz.yaml", base}}, []file{{"overlays/prod/r.yaml", over}})
 		if len(ds) != 0 {
 			t.Fatalf("diagnostics: %q", texts(ds))
 		}
-		want := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","labels":{"a":"1","b":"2"},"annotations":{"keep":"x"}},
+		want := `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","labels":{"a":"1","b":"2"},"annotations":{"keep":"x"}},
 			"spec":{"match":{"methods":["GET"]},"policies":[{"name":"q"}]}}`
 		if g, w := dump(out[0].Root), compact(t, want); g != w {
 			t.Errorf("replaced =\n%s\nwant\n%s", g, w)
 		}
 	})
 	t.Run("replace without an overlay spec leaves no spec", func(t *testing.T) {
-		over := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"replace"}}}`
+		over := `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"replace"}}}`
 		out, ds, _ := run(t, []file{{"ruralz.yaml", route}}, []file{{"overlays/prod/r.yaml", over}})
 		if len(ds) != 0 {
 			t.Fatalf("diagnostics: %q", texts(ds))
@@ -754,12 +754,12 @@ func TestPatchAnnotation(t *testing.T) {
 		}
 	})
 	t.Run("replace of an absent resource adds it without the annotation", func(t *testing.T) {
-		over := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"n","annotations":{"ruralz.io/patch":"replace","x":"y"}},"spec":{"timeout":"1s"}}`
+		over := `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"n","annotations":{"ruralz.io/patch":"replace","x":"y"}},"spec":{"timeout":"1s"}}`
 		out, ds, _ := run(t, nil, []file{{"overlays/prod/n.yaml", over}})
 		if len(ds) != 0 {
 			t.Fatalf("diagnostics: %q", texts(ds))
 		}
-		want := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"n","annotations":{"x":"y"}},"spec":{"timeout":"1s"}}`
+		want := `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"n","annotations":{"x":"y"}},"spec":{"timeout":"1s"}}`
 		if g, w := dump(out[0].Root), compact(t, want); g != w {
 			t.Errorf("added = %s, want %s", g, w)
 		}
@@ -773,27 +773,27 @@ func TestPatchAnnotation(t *testing.T) {
 	for _, tc := range []struct{ name, base, over, want string }{
 		{
 			name: "a duplicated annotation key on an existing identity", base: route,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"replace","ruralz.io/patch":"delete"}},"spec":{"timeout":"1s"}}`,
-			want: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":"1s"}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"replace","ruralz.io/patch":"delete"}},"spec":{"timeout":"1s"}}`,
+			want: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":"1s"}}`,
 		},
 		{
 			name: "a duplicated annotation key on a new identity",
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"n","annotations":{"ruralz.io/patch":"replace","x":"y","ruralz.io/patch":"delete"}},"spec":{"timeout":"1s"}}`,
-			want: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"n","annotations":{"x":"y"}},"spec":{"timeout":"1s"}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"n","annotations":{"ruralz.io/patch":"replace","x":"y","ruralz.io/patch":"delete"}},"spec":{"timeout":"1s"}}`,
+			want: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"n","annotations":{"x":"y"}},"spec":{"timeout":"1s"}}`,
 		},
 		// The annotation is a directive in an overlay only; a base
 		// document's is data, which stage F reports for its reserved
 		// prefix.
 		{
 			name: "a base document's annotation is data",
-			base: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"delete"}},"spec":{"timeout":"5s"}}`,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":"1s"}}`,
-			want: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"delete"}},"spec":{"timeout":"1s"}}`,
+			base: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"delete"}},"spec":{"timeout":"5s"}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":"1s"}}`,
+			want: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"delete"}},"spec":{"timeout":"1s"}}`,
 		},
 		{
 			name: "an annotations object left empty hides a later one", base: route,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"replace"},"annotations":{"ruralz.io/patch":"delete","x":"y"}},"spec":{"timeout":"1s"}}`,
-			want: `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":"1s"}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"replace"},"annotations":{"ruralz.io/patch":"delete","x":"y"}},"spec":{"timeout":"1s"}}`,
+			want: `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":"1s"}}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -811,7 +811,7 @@ func TestPatchAnnotation(t *testing.T) {
 		})
 	}
 	t.Run("unsupported value is RZ-CFG-005 and the document is not applied", func(t *testing.T) {
-		over := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"patch"}},"spec":{"timeout":"1s"}}`
+		over := `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"patch"}},"spec":{"timeout":"1s"}}`
 		out, ds, _ := run(t, []file{{"ruralz.yaml", route}}, []file{{"overlays/prod/r.yaml", over}})
 		want := []string{`overlays/prod/r.yaml:1:103 error RZ-CFG-005 Route/r metadata.annotations["ruralz.io/patch"]: unsupported ruralz.io/patch value "patch" (use delete or replace)`}
 		if g := texts(ds); !slices.Equal(g, want) {
@@ -835,7 +835,7 @@ func ids(rs []*tree.Resource) []string {
 // overlays, RZ-CFG-006 for $patch in a base document), each at its
 // position and key-aware path.
 func TestDirectiveErrors(t *testing.T) {
-	head := `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":`
+	head := `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":`
 	cases := []struct {
 		name, spec string
 		want       []string
@@ -903,7 +903,7 @@ func TestDirectiveErrors(t *testing.T) {
 		})
 	}
 	t.Run("$patch in a base document is RZ-CFG-006", func(t *testing.T) {
-		b := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"policies":[{"name":"a","$patch":"delete"}],"match":{"$patch":"x"}}}`
+		b := `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"policies":[{"name":"a","$patch":"delete"}],"match":{"$patch":"x"}}}`
 		_, ds, _ := run(t, []file{{"routes/r.yaml", b}}, nil)
 		want := []string{
 			`routes/r.yaml:1:103 error RZ-CFG-006 Route/r spec.policies[name=a].$patch: $patch is valid only in overlays`,
@@ -914,7 +914,7 @@ func TestDirectiveErrors(t *testing.T) {
 		}
 	})
 	t.Run("$patch inside free content of a base document is RZ-CFG-006", func(t *testing.T) {
-		b := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","config":{"a":{"$patch":"delete"},"l":[{"k":"b","$patch":"delete"}]}}}`
+		b := `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","config":{"a":{"$patch":"delete"},"l":[{"k":"b","$patch":"delete"}]}}}`
 		_, ds, _ := run(t, []file{{"ruralz.yaml", b}}, nil)
 		want := []string{
 			`ruralz.yaml:1:111 error RZ-CFG-006 Policy/p spec.config.a.$patch: $patch is valid only in overlays`,
@@ -932,8 +932,8 @@ func TestDirectiveErrors(t *testing.T) {
 // replace} is valid only in an orderedMap list and any other $patch is
 // misplaced (RZ-CFG-005); no directive survives into the result.
 func TestFreeContentDirectives(t *testing.T) {
-	plugin := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","plugin":"geo","config":{"l":[{"k":"a"}],"m":{"x":1}}}}`
-	headers := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"add":[{"name":"a","value":"1"}]}}}}`
+	plugin := `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","plugin":"geo","config":{"l":[{"k":"a"}],"m":{"x":1}}}}`
+	headers := `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"add":[{"name":"a","value":"1"}]}}}}`
 	cases := []struct {
 		name, base, over, path, result string
 		want                           []string
@@ -941,7 +941,7 @@ func TestFreeContentDirectives(t *testing.T) {
 		{
 			name: "list without x-ruralz-list in a plugin config",
 			base: plugin,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"l":[{"$patch":"replace"},{"k":"b","$patch":"delete"}]}}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"l":[{"$patch":"replace"},{"k":"b","$patch":"delete"}]}}}`,
 			path: "spec.config.l", result: `[{"k":"b"}]`,
 			want: []string{
 				`o.yaml:1:95 error RZ-CFG-005 Policy/p spec.config.l[0]: {$patch: replace} is valid only in an orderedMap list (a list without x-ruralz-list is replaced whole: write the complete list)`,
@@ -951,7 +951,7 @@ func TestFreeContentDirectives(t *testing.T) {
 		{
 			name: "undeclared member of an open config",
 			base: plugin,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"m":{"$patch":"delete","y":2}}}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"m":{"$patch":"delete","y":2}}}}`,
 			path: "spec.config.m", result: `{"x":1,"y":2}`,
 			want: []string{
 				`o.yaml:1:95 error RZ-CFG-005 Policy/p spec.config.m.$patch: $patch is not valid in an object (content without a schema merges as data, objects member by member and lists replaced whole; remove $patch)`,
@@ -960,7 +960,7 @@ func TestFreeContentDirectives(t *testing.T) {
 		{
 			name: "free content added by an overlay",
 			base: plugin,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"n":[[{"$patch":"x"}]]}}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"n":[[{"$patch":"x"}]]}}}`,
 			path: "spec.config.n", result: `[[]]`,
 			want: []string{
 				`o.yaml:1:97 error RZ-CFG-005 Policy/p spec.config.n[0][0].$patch: $patch is valid only in an entry of a map or orderedMap list (a list without x-ruralz-list is replaced whole: write the complete list)`,
@@ -969,7 +969,7 @@ func TestFreeContentDirectives(t *testing.T) {
 		{
 			name: "{$patch: replace} in an atomic list of objects",
 			base: headers,
-			over: `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"h"},"spec":{"config":{"request":{"add":[{"$patch":"replace"},{"name":"b","value":"2"}]}}}}`,
+			over: `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"h"},"spec":{"config":{"request":{"add":[{"$patch":"replace"},{"name":"b","value":"2"}]}}}}`,
 			path: "spec.config.request.add", result: `[{"name":"b","value":"2"}]`,
 			want: []string{
 				`o.yaml:1:108 error RZ-CFG-005 Policy/h spec.config.request.add[0]: {$patch: replace} is valid only in an orderedMap list (an atomic list is replaced whole: write the complete list)`,
@@ -1000,11 +1000,11 @@ func TestFreeContentDirectives(t *testing.T) {
 // once the variable names validation.json-schema.
 func TestUnresolvedDispatch(t *testing.T) {
 	policy := func(typ, config string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"` + typ + `","config":` + config + `}}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"` + typ + `","config":` + config + `}}`
 	}
 	t.Run("composite members merge as free content", func(t *testing.T) {
 		base := policy("${PT}", `{"issuers":[{"issuer":"a","x":1}]}`)
-		over := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"issuers":[{"issuer":"a","y":2}]}}}`
+		over := `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"issuers":[{"issuer":"a","y":2}]}}}`
 		out, ds, _ := run(t, []file{{"ruralz.yaml", base}}, []file{{"o.yaml", over}})
 		if len(ds) != 0 {
 			t.Fatalf("diagnostics: %q", texts(ds))
@@ -1015,7 +1015,7 @@ func TestUnresolvedDispatch(t *testing.T) {
 	})
 	t.Run("an overlay $patch inside them is RZ-CFG-005", func(t *testing.T) {
 		base := policy("${PT}", `{"issuers":[{"issuer":"a","x":1}]}`)
-		del := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"issuers":[{"issuer":"a","$patch":"delete"}]}}}`
+		del := `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"config":{"issuers":[{"issuer":"a","$patch":"delete"}]}}}`
 		_, ds, _ := run(t, []file{{"ruralz.yaml", base}}, []file{{"o.yaml", del}})
 		if g := codes(ds); !slices.Equal(g, []string{CodeSchema}) {
 			t.Errorf("codes = %v, want [%s]: %q", g, CodeSchema, texts(ds))
@@ -1034,7 +1034,7 @@ func TestUnresolvedDispatch(t *testing.T) {
 	})
 	t.Run("an overlay spec.type expression changes the base dispatch", func(t *testing.T) {
 		base := policy("validation.json-schema", `{"schema":{"$patch":1}}`)
-		over := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"${T}"}}`
+		over := `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"${T}"}}`
 		out, ds, _ := run(t, []file{{"ruralz.yaml", base}}, []file{{"o.yaml", over}})
 		want := []string{`ruralz.yaml:1:132 error RZ-CFG-006 Policy/p spec.config.schema.$patch: $patch is valid only in overlays: this base $patch is no longer inside a JSON Schema document after the overlay merge ` +
 			`(the overlay changes how this value is read, as a new Policy spec.type does; remove $patch from the base value or keep the base type) (the overlay changes its schema in o.yaml:1:87)`}
@@ -1050,7 +1050,7 @@ func TestUnresolvedDispatch(t *testing.T) {
 // TestSetElementDirective: an object element of a set list is a
 // described object, so $patch in it is a misplaced directive.
 func TestSetElementDirective(t *testing.T) {
-	over := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"upstreams":[{"name":"u","weight":2,"$patch":"x"}]}}`
+	over := `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"upstreams":[{"name":"u","weight":2,"$patch":"x"}]}}`
 	_, ds, _ := run(t, []file{{"ruralz.yaml", route}}, []file{{"o.yaml", over}})
 	if g := codes(ds); !slices.Equal(g, []string{CodeSchema}) {
 		t.Errorf("codes = %v, want [%s]: %q", g, CodeSchema, texts(ds))
@@ -1064,7 +1064,7 @@ func TestSetElementDirective(t *testing.T) {
 // RZ-CFG-007 only.
 func TestIdentityRules(t *testing.T) {
 	p := func(timeout string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":"` + timeout + `"}}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":"` + timeout + `"}}`
 	}
 	t.Run("two files", func(t *testing.T) {
 		out, ds, _ := run(t, []file{{"ruralz.yaml", route}}, []file{{"overlays/prod/b.yaml", p("2s")}, {"overlays/prod/a.yaml", p("1s")}})
@@ -1119,7 +1119,7 @@ func TestIdentityRules(t *testing.T) {
 		}
 	})
 	t.Run("unknown kind is RZ-CFG-007", func(t *testing.T) {
-		over := `{"apiVersion":"ruralz/v1alpha1","kind":"Rout","metadata":{"name":"r"}}`
+		over := `{"apiVersion":"ruralz/v1beta1","kind":"Rout","metadata":{"name":"r"}}`
 		_, ds, _ := run(t, nil, []file{{"overlays/prod/a.yaml", over}})
 		if g := codes(ds); !slices.Equal(g, []string{CodeAPIVersion}) {
 			t.Errorf("codes = %v", g)
@@ -1142,7 +1142,7 @@ func TestIdentityRules(t *testing.T) {
 // no-op.
 func TestNewIdentities(t *testing.T) {
 	mk := func(kind, name string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"` + kind + `","metadata":{"name":"` + name + `"},"spec":{"x":null}}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"` + kind + `","metadata":{"name":"` + name + `"},"spec":{"x":null}}`
 	}
 	files := &tree.FileTable{}
 	b := docs(t, files, tree.RoleBase, "ruralz.yaml", route)
@@ -1165,7 +1165,7 @@ func TestNewIdentities(t *testing.T) {
 // TestPositions checks that each result node keeps the position of the
 // document that supplied it.
 func TestPositions(t *testing.T) {
-	over := `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},
+	over := `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},
 "spec":{"listeners":[{"name":"http","protocol":"http","port":8081,"hostnames":["a"]}]}}`
 	out, ds, files := run(t, []file{{"ruralz.yaml", gateway}}, []file{{"overlays/prod/gw.yaml", over}})
 	if len(ds) != 0 {
@@ -1198,8 +1198,8 @@ func TestPositions(t *testing.T) {
 // and the string "1" are different entries, and an overlay scalar equal
 // to the base keeps the base node.
 func TestKeyKinds(t *testing.T) {
-	base := `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"listeners":[{"name":1,"port":1},{"name":"1","port":2},{"name":1.5,"port":3}],"admin":{"enabled":true,"x":null}}}`
-	over := `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"listeners":[{"name":"1","port":20},{"name":1.5,"port":30},{"name":true}],"admin":{"enabled":true,"x":null}}}`
+	base := `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"listeners":[{"name":1,"port":1},{"name":"1","port":2},{"name":1.5,"port":3}],"admin":{"enabled":true,"x":null}}}`
+	over := `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"listeners":[{"name":"1","port":20},{"name":1.5,"port":30},{"name":true}],"admin":{"enabled":true,"x":null}}}`
 	out, ds, _ := run(t, []file{{"ruralz.yaml", base}}, []file{{"o.yaml", over}})
 	if g := codes(ds); !slices.Equal(g, []string{CodeSchema}) {
 		t.Fatalf("codes = %v, want one %s for the boolean key: %q", g, CodeSchema, texts(ds))
@@ -1267,7 +1267,7 @@ func TestUnknownPositions(t *testing.T) {
 func TestCancellation(t *testing.T) {
 	files := &tree.FileTable{}
 	b := docs(t, files, tree.RoleBase, "ruralz.yaml", route)
-	o := docs(t, files, tree.RoleOverlay, "o.yaml", `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":"1s"}}`)
+	o := docs(t, files, tree.RoleOverlay, "o.yaml", `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":"1s"}}`)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	opts := Options{Schemas: schemas(t), Files: files}

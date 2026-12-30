@@ -22,7 +22,7 @@ func TestConcurrentApply(t *testing.T) {
 	var srcs []string
 	for _, typ := range []string{"headers", "authz.cel", "cors", "plugin", "validation.json-schema", "ratelimit", "quota", "auth.jwt"} {
 		srcs = append(srcs,
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"${T_`+typ+`}","config":{"rule":"${A}","schema":{"enum":["${A}"]},"request":{"set":[{"name":"authorization","value":"${UNSET_X:-pw}"}]},"x":"${UNDEFINED}"}}}`)
+			`{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"${T_`+typ+`}","config":{"rule":"${A}","schema":{"enum":["${A}"]},"request":{"set":[{"name":"authorization","value":"${UNSET_X:-pw}"}]},"x":"${UNDEFINED}"}}}`)
 	}
 	vars := Map{"A": "a"}
 	var hints []string

@@ -32,7 +32,7 @@ func TestSum(t *testing.T) {
 	if d.IsZero() {
 		t.Fatal("the digest of empty content is the zero Digest")
 	}
-	content := []byte(`{"apiVersion":"ruralz/v1alpha1"}`)
+	content := []byte(`{"apiVersion":"ruralz/v1beta1"}`)
 	want := sha256.Sum256(content)
 	got := Sum(content)
 	if got.Bytes() != want || got.Hex() != hex.EncodeToString(want[:]) {

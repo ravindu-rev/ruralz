@@ -29,7 +29,7 @@ func auditTranscript(r result) string {
 // Upstream and a Route that authenticates with an API key.
 func auditSecureDocs() map[string]string {
 	return map[string]string{
-		"ruralz.yaml": `apiVersion: ruralz/v1alpha1
+		"ruralz.yaml": `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -46,7 +46,7 @@ spec:
 `,
 		"upstreams.yaml": upstreamDoc("  tls: {}\n"),
 		"policies.yaml":  policyDoc("key", "auth.api-key", "  config: {}\n"),
-		"consumers.yaml": `apiVersion: ruralz/v1alpha1
+		"consumers.yaml": `apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: acme
@@ -158,7 +158,7 @@ func TestAuditInvalidBundle(t *testing.T) {
 // never a cleartext-hop warning, whatever other hop the Bundle has.
 func TestAuditCleartextAIProvider(t *testing.T) {
 	files := simpleBundle()
-	files["ai.yaml"] = `apiVersion: ruralz/v1alpha1
+	files["ai.yaml"] = `apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: local

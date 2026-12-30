@@ -68,10 +68,10 @@ func newFixture(t *testing.T, upstream string) fixture {
 func (f fixture) write(t *testing.T, prefix string) {
 	t.Helper()
 	tmp := f.bundle + ".tmp"
-	writeFile(t, tmp, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: "+strconv.Itoa(f.adminPort)+
+	writeFile(t, tmp, "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: "+strconv.Itoa(f.adminPort)+
 		"\n  listeners:\n    - name: web\n      protocol: http\n      port: "+strconv.Itoa(f.webPort)+"\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: "+prefix+"\n  upstreams:\n    - name: orders\n")
+		"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+
+		"---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: "+prefix+"\n  upstreams:\n    - name: orders\n")
 	if err := os.Rename(tmp, f.bundle); err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +499,7 @@ func TestRunWithRootCAs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, f.bundle, string(b)+"  policies:\n    - name: people\n---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: people\nspec:\n  type: auth.jwt\n"+
+	writeFile(t, f.bundle, string(b)+"  policies:\n    - name: people\n---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: people\nspec:\n  type: auth.jwt\n"+
 		"  config:\n    issuers:\n      - issuer: "+idp.Issuer()+"\n        jwksUrl: "+idp.JWKSURL()+"\n        audiences: [shop]\n")
 	token, err := idp.Mint(mockidp.ES256, map[string]any{"aud": "shop", "sub": "ann"})
 	if err != nil {
@@ -628,7 +628,7 @@ func TestRunBootsLastKnownGood(t *testing.T) {
 
 	// The source no longer parses: the restarted Node binds Last-Known-Good's
 	// admin port and serves its Revision.
-	writeFile(t, f.bundle, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: [unclosed\n")
+	writeFile(t, f.bundle, "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: [unclosed\n")
 	second := startNode(t, f.env(nil))
 	second.eventually("/readyz ready on Last-Known-Good", func() bool {
 		code, _, _ := get(ctx, adminURL+admin.PathReadyz, false)

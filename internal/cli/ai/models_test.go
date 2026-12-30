@@ -137,7 +137,7 @@ func TestModelsNone(t *testing.T) {
 // no control or bidirectional formatting character of a name, which the
 // JSON form carries as the Bundle has it.
 func TestModelsUnprintable(t *testing.T) {
-	dir := writeBundle(t, map[string]string{"ruralz.yaml": gatewayDoc, "ai.yaml": docs(openaiDoc, `apiVersion: ruralz/v1alpha1
+	dir := writeBundle(t, map[string]string{"ruralz.yaml": gatewayDoc, "ai.yaml": docs(openaiDoc, `apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: chat}
 spec:
@@ -163,7 +163,7 @@ spec:
 func overlaid() map[string]string {
 	files := modelsBundle()
 	files["ai/a-support.yaml"] = strings.Replace(supportDoc, "model: claude-sonnet-4-5", "model: \"${MODEL:-claude-sonnet-4-5}\"", 1)
-	files["overlays/prod/models.yaml"] = `apiVersion: ruralz/v1alpha1
+	files["overlays/prod/models.yaml"] = `apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: support-chat}
 spec:
@@ -180,12 +180,12 @@ support-chat  weighted  primary    anthropic-prod  anthropic  us      claude-opu
 `
 
 // environments is a file of the Environments staging and prod.
-const environments = `apiVersion: ruralz/v1alpha1
+const environments = `apiVersion: ruralz/v1beta1
 kind: Environment
 metadata: {name: staging}
 spec: {}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Environment
 metadata: {name: prod}
 spec:
@@ -332,7 +332,7 @@ func TestModelsOfARevisionWithPins(t *testing.T) {
 	files := modelsBundle()
 	files["trusted.json"] = trusted
 	files[".ruralzignore"] = "trusted.json\n"
-	files["trusted.yaml"] = `apiVersion: ruralz/v1alpha1
+	files["trusted.yaml"] = `apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: trusted}
 spec:

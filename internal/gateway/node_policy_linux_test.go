@@ -72,11 +72,11 @@ func pushPolicy(t *testing.T, s *ociregistry.Server, k *signingtest.Key, layer, 
 // Policy of the policy artifact ref.
 func writePolicyBundle(t *testing.T, f fixture, ref string) {
 	t.Helper()
-	writeFile(t, f.bundle, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: "+strconv.Itoa(f.adminPort)+
+	writeFile(t, f.bundle, "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: "+strconv.Itoa(f.adminPort)+
 		"\n  listeners:\n    - name: web\n      protocol: http\n      port: "+strconv.Itoa(f.webPort)+"\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: gate\nspec:\n  type: authz.opa\n  config:\n    bundle: "+ref+"\n    query: data.ruralz.allow\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: /\n  upstreams:\n    - name: orders\n  policies:\n    - name: gate\n")
+		"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+
+		"---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: gate\nspec:\n  type: authz.opa\n  config:\n    bundle: "+ref+"\n    query: data.ruralz.allow\n"+
+		"---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: /\n  upstreams:\n    - name: orders\n  policies:\n    - name: gate\n")
 }
 
 // TestRunPullsPolicyArtifacts checks an authz.opa Policy whose Rego is a
@@ -217,10 +217,10 @@ func TestRunHoldsPolicyBodiesToStrictJSON(t *testing.T) {
 	s := ociregistry.Start(t, ociregistry.Options{})
 	k := signingtest.NewKey(t)
 	resource := func(kind, name, spec string) string {
-		return "---\napiVersion: ruralz/v1alpha1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nspec:\n" + spec
+		return "---\napiVersion: ruralz/v1beta1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nspec:\n" + spec
 	}
 	upstream := "  protocol: http\n  endpoints:\n    - address: \"" + f.upstream + "\"\n"
-	bundle := "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: " + strconv.Itoa(f.adminPort) +
+	bundle := "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: " + strconv.Itoa(f.adminPort) +
 		"\n  listeners:\n    - name: web\n      protocol: http\n      port: " + strconv.Itoa(f.webPort) + "\n" +
 		resource("Upstream", "plain", upstream) +
 		resource("Upstream", "edited", upstream+"  policies:\n    - name: strip\n") +

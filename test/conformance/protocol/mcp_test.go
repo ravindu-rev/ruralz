@@ -200,14 +200,14 @@ func startStreamServer(t testing.TB) *agentPeer {
 // beside those of the example Bundle, whose allow list they use.
 func streamServerRoutes(addr string) string {
 	return `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: stream-mcp}
 spec:
   protocol: http
   endpoints: [{address: "` + addr + `"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: stream-mcp-events}
 spec:
@@ -218,7 +218,7 @@ spec:
   upstreams: [{name: stream-mcp}]
   timeout: 1h
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: stream-mcp}
 spec:

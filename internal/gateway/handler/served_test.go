@@ -376,7 +376,7 @@ func (n *served) last() emit.AccessRecord {
 // resource returns the document of one resource, whose spec is the YAML block
 // spec, indented by two spaces.
 func resource(kind, name, spec string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nspec:\n" + spec
+	return "apiVersion: ruralz/v1beta1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nspec:\n" + spec
 }
 
 // edge returns the Gateway of a served Node, with the spec lines extra.

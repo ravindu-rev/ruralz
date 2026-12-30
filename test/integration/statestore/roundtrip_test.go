@@ -146,7 +146,7 @@ func roundTripBundle(k redisserver.Kind, upstream, quota string) []byte {
 // connections, so no attempt reaches it; it makes no retry, whose backoff
 // would wait on the Node clock.
 func deadUpstream() string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: dead\nspec:\n  protocol: http\n" +
+	return "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: dead\nspec:\n  protocol: http\n" +
 		"  endpoints:\n    - address: \"127.0.0.1:1\"\n  retries:\n    attempts: 0\n"
 }
 

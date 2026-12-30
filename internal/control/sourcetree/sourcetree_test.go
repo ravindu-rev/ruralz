@@ -129,7 +129,7 @@ func TestEncode(t *testing.T) {
 // TestRecorder keeps the files a load of a Bundle reads, of every overlay,
 // and nothing else its directory holds.
 func TestRecorder(t *testing.T) {
-	const doc = "apiVersion: ruralz/v1alpha1\nkind: %s\nmetadata: {name: %s}\n"
+	const doc = "apiVersion: ruralz/v1beta1\nkind: %s\nmetadata: {name: %s}\n"
 	resource := func(kind, name, spec string) string {
 		return strings.NewReplacer("%s", kind).Replace(strings.Replace(doc, "name: %s", "name: "+name, 1)) + spec
 	}

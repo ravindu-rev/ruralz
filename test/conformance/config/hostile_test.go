@@ -50,7 +50,7 @@ const (
 func gatewayDoc(fill []int) (string, int) {
 	var b strings.Builder
 	nodes := gatewayNodes
-	b.WriteString("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\n")
+	b.WriteString("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\n")
 	if len(fill) > 0 {
 		b.WriteString("  annotations:\n")
 		nodes += 2
@@ -68,7 +68,7 @@ func gatewayDoc(fill []int) (string, int) {
 // upstreamNodes, plus the list's key, the list and its items.
 func upstreamDoc(i, pad int) string {
 	name := "u" + strconv.Itoa(i)
-	doc := "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: " + name +
+	doc := "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: " + name +
 		"\nspec:\n  protocol: http\n  endpoints:\n    - address: \"" + name + ".shop.svc:8080\"\n"
 	if pad >= 0 {
 		doc += "  pad: [" + strings.TrimSuffix(strings.Repeat("0,", pad), ",") + "]\n"

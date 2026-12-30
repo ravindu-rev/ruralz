@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: shop-mcp
@@ -9,7 +9,7 @@ spec:
   policies:
     - name: shop-tools                  # answers every request, so the Route has no upstreams
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: shop-tools}
 spec:

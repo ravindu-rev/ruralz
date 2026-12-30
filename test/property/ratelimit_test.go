@@ -164,11 +164,11 @@ func (p rlParams) bundle() map[string][]byte {
 	limit += "}"
 	localOnly := p.mode == rlLocalOnly
 	return map[string][]byte{
-		"ruralz.yaml": []byte("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: {name: edge}\nspec:\n  listeners:\n    - {name: http, protocol: http, port: 8080}\n"),
+		"ruralz.yaml": []byte("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {name: edge}\nspec:\n  listeners:\n    - {name: http, protocol: http, port: 8080}\n"),
 		"rl.yaml": []byte(strings.Join([]string{
-			"apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: u}\nspec:\n  protocol: http\n  endpoints: [{address: \"127.0.0.1:9\"}]\n",
-			"apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: rl}\nspec:\n  match: {path: {prefix: /}}\n  upstreams: [{name: u}]\n  policies: [{name: rl}]\n",
-			"apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: rl}\nspec:\n  type: ratelimit\n  failureMode: open\n  config:\n" +
+			"apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: u}\nspec:\n  protocol: http\n  endpoints: [{address: \"127.0.0.1:9\"}]\n",
+			"apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: rl}\nspec:\n  match: {path: {prefix: /}}\n  upstreams: [{name: u}]\n  policies: [{name: rl}]\n",
+			"apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: rl}\nspec:\n  type: ratelimit\n  failureMode: open\n  config:\n" +
 				"    key: 'request.headers[\"x-key\"]'\n    cost: 'int(request.headers[\"x-cost\"])'\n" +
 				"    localOnly: " + strconv.FormatBool(localOnly) + "\n    limits: [" + limit + "]\n",
 		}, "---\n")),

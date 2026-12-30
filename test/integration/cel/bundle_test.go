@@ -17,7 +17,7 @@ import (
 // doc is one YAML document of kind and name with spec lines indented two
 // spaces.
 func doc(kind, name, spec string) string {
-	return "---\napiVersion: ruralz/v1alpha1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nspec:\n" + spec
+	return "---\napiVersion: ruralz/v1beta1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nspec:\n" + spec
 }
 
 // routeDoc is a Route matching prefix, with match.when when set, to
@@ -79,7 +79,7 @@ func modes() []string { return []string{"closed", "open"} }
 // a provider does not have.
 func bundle(main, retry, provider string) string {
 	var b strings.Builder
-	b.WriteString("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n" +
+	b.WriteString("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n" +
 		"  admin:\n    port: 9901\n" +
 		"  listeners:\n    - name: web\n      protocol: http\n      port: 8080\n" +
 		"  telemetry:\n    traceSampling: 0\n    accessLog:\n      when: " +

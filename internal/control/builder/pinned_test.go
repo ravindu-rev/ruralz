@@ -25,7 +25,7 @@ const pinnedImage = "GHCR.example/acme/cart:2.1@sha256:3333333333333333333333333
 
 // pinning returns a grpc Upstream whose descriptors pin pins.
 func pinning(name, pin string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"" + name + ":9090\"}]\n  grpc: {descriptors: " + pin + "}\n"
+	return "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"" + name + ":9090\"}]\n  grpc: {descriptors: " + pin + "}\n"
 }
 
 // pinOf returns the pin of the file at path that holds content.

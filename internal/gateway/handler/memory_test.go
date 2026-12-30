@@ -43,7 +43,7 @@ const (
 // Policy that reads or writes a whole body.
 func crowdBundle() string {
 	var b strings.Builder
-	b.WriteString(`apiVersion: ruralz/v1alpha1
+	b.WriteString(`apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -59,7 +59,7 @@ spec:
   telemetry:
     traceSampling: 0
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -72,13 +72,13 @@ spec:
 	policies := crowdPolicies()
 	for _, name := range slices.Sorted(maps.Keys(policies)) {
 		b.WriteString(`---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: ` + name + `
 spec:
 ` + policies[name] + `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: ` + name + `

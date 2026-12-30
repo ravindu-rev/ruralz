@@ -96,7 +96,7 @@ func (n *aiNode) start(env []string, docs ...string) {
 
 // resourceDoc is the document of a resource, whose spec is a flow mapping.
 func resourceDoc(kind, name, spec string) string {
-	return "---\napiVersion: ruralz/v1alpha1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nspec: " + spec + "\n"
+	return "---\napiVersion: ruralz/v1beta1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nspec: " + spec + "\n"
 }
 
 // provider is the AIProvider name at the account of dialect d, with the prices of models.

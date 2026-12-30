@@ -1,11 +1,11 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: api-key-alone}
 spec:
   dialect: bedrock
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_ALONE}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: api-key-and-base-url}
 spec:
@@ -13,7 +13,7 @@ spec:
   baseUrl: https://bedrock-runtime.eu-central-1.amazonaws.com
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_BASE_URL}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: signed}
 spec:

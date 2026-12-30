@@ -37,17 +37,17 @@ import (
 // The Bundle of the tests: a Route to an Upstream whose address differs per
 // Environment, and an overlay that prod applies.
 const (
-	gatewayDoc  = "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: {name: edge}\nspec: {listeners: [{name: http, protocol: http, port: 8080}]}\n"
-	upstreamDoc = "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: orders}\nspec: {protocol: http, endpoints: [{address: \"${ORDERS_ADDR}\"}]}\n"
-	routeDoc    = "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: orders}\nspec: {match: {path: {prefix: /orders}}, upstreams: [{name: orders}]}\n"
-	overlayDoc  = "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: orders}\nspec: {timeout: 3s}\n"
+	gatewayDoc  = "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {name: edge}\nspec: {listeners: [{name: http, protocol: http, port: 8080}]}\n"
+	upstreamDoc = "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: orders}\nspec: {protocol: http, endpoints: [{address: \"${ORDERS_ADDR}\"}]}\n"
+	routeDoc    = "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: orders}\nspec: {match: {path: {prefix: /orders}}, upstreams: [{name: orders}]}\n"
+	overlayDoc  = "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: orders}\nspec: {timeout: 3s}\n"
 	pluginImage = "GHCR.example/acme/deny:1.0@sha256:1111111111111111111111111111111111111111111111111111111111111111"
-	pluginDocs  = "apiVersion: ruralz/v1alpha1\nkind: Plugin\nmetadata: {name: deny}\nspec: {image: \"" + pluginImage + "\", abi: ruralz.plugin.v1, phases: [onRequestHeaders], capabilities: [response.send]}\n" +
-		"---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: deny-all}\nspec: {type: plugin, plugin: deny, filterClass: authz, failureMode: closed, config: {}}\n"
+	pluginDocs  = "apiVersion: ruralz/v1beta1\nkind: Plugin\nmetadata: {name: deny}\nspec: {image: \"" + pluginImage + "\", abi: ruralz.plugin.v1, phases: [onRequestHeaders], capabilities: [response.send]}\n" +
+		"---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: deny-all}\nspec: {type: plugin, plugin: deny, filterClass: authz, failureMode: closed, config: {}}\n"
 	policyImage = "ghcr.example/acme/rules@sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	// signDoc uses fields of schema level 1.
-	signDoc   = "apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: sign}\nspec: {type: auth.jwt-sign, config: {algorithm: RS256, paths: [data.token], signingKey: {secretRef: {provider: file, name: /run/key.pem}}}}\n"
-	engineDoc = "apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: rules}\nspec: {type: authz.opa, config: {bundle: \"" + policyImage + "\", query: data.shop.allow}}\n"
+	signDoc   = "apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: sign}\nspec: {type: auth.jwt-sign, config: {algorithm: RS256, paths: [data.token], signingKey: {secretRef: {provider: file, name: /run/key.pem}}}}\n"
+	engineDoc = "apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: rules}\nspec: {type: authz.opa, config: {bundle: \"" + policyImage + "\", query: data.shop.allow}}\n"
 )
 
 func testTime() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
@@ -242,8 +242,8 @@ func TestBuild(t *testing.T) {
 
 	// The same Bundle through the pipeline as the CLI runs it, with an
 	// environments file that declares every Environment.
-	envs := tree(t, map[string]string{"environments.yaml": "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: staging}\nspec: {}\n---\n" +
-		"apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: prod}\nspec: {overlay: production, promotion: {from: staging, requireApproval: true}, variables: {ORDERS_ADDR: \"orders.prod:80\"}}\n"})
+	envs := tree(t, map[string]string{"environments.yaml": "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: staging}\nspec: {}\n---\n" +
+		"apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: prod}\nspec: {overlay: production, promotion: {from: staging, requireApproval: true}, variables: {ORDERS_ADDR: \"orders.prod:80\"}}\n"})
 	want, err := r.p.Run(t.Context(), pipeline.Request{
 		Source: loader.Source{FS: tree(t, files), Path: "."}, Environments: loader.Source{FS: envs, Path: "environments.yaml"}, Environment: "prod",
 	})
@@ -679,7 +679,7 @@ func TestBuildNewVersion(t *testing.T) {
 		}
 	}
 	control := loader.Source{Path: "control", FS: tree(t, map[string]string{
-		"control/environments.yaml": beta("apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: qa}\nspec: {overlay: production}\n"),
+		"control/environments.yaml": beta("apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: qa}\nspec: {overlay: production}\n"),
 	})}
 	if d, err := r.Definitions(t.Context(), control); err != nil || d.Diagnostics().FirstErrorCode() != "RZ-CFG-007" || len(d.All()) != 0 {
 		t.Errorf("control/ in ruralz/v1beta1 before the upgrade is finalized = %+v, %v, want RZ-CFG-007", d, err)

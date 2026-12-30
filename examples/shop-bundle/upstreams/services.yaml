@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -22,7 +22,7 @@ spec:
     - name: upstream-oauth
     - name: headers-internal
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: inventory
@@ -34,7 +34,7 @@ spec:
   policies:
     - name: headers-internal
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: cart
@@ -47,7 +47,7 @@ spec:
     caCertificate: {secretRef: {provider: file, name: /etc/ruralz/ca/ca.crt}}
   timeout: 2s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: llm

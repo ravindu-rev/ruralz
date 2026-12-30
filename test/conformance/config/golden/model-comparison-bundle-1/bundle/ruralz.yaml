@@ -1,0 +1,14 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http                    # the load balancer in front of the Nodes ends TLS
+      port: 8080
+  trustedProxies: ["10.0.0.0/8"]        # its network
+  admin:
+    port: 9901
+  policies:
+    - name: caller-key                  # every request names its Consumer

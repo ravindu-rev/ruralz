@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: llm
@@ -9,7 +9,7 @@ spec:
     models:
       - name: support-chta
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata:
   name: support-chat
@@ -20,7 +20,7 @@ spec:
       provider: anthropic-prd
       model: claude-sonnet-4-5
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: anthropic-prod

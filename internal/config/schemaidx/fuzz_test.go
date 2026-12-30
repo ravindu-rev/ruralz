@@ -83,7 +83,7 @@ func FuzzLoad(f *testing.F) {
 // position below one, shares the path of an earlier position.
 func FuzzWalkLookup(f *testing.F) {
 	for _, s := range []string{
-		`{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"q"},"spec":{"type":"quota","config":{"consumerQuota":"c","extra":[1,{"a":2}]}}}`,
+		`{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"q"},"spec":{"type":"quota","config":{"consumerQuota":"c","extra":[1,{"a":2}]}}}`,
 		`{"spec":{"listeners":[{"name":"h","port":80,"tls":{"certificates":[{"name":"c","privateKey":{"secretRef":{"provider":"env","name":"K"}}}]}}],"trustedProxies":["10.0.0.0/8",1.5]}}`,
 		`{"spec":{"upstreams":[{"name":"a"},{"name":"a"},{"weight":2}],"policies":[{"name":"p"}],"match":{"methods":["GET","GET"],"headers":[{"name":1}]}}}`,
 		`{"metadata":{"labels":{"a":"b"},"namespace":"x"},"spec":{"credentials":{"apiKeys":[{"name":"k","secretRef":{"name":"n"}}]}}}`,

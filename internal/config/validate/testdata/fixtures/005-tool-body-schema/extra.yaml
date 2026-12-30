@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: tools}
 spec:
@@ -14,17 +14,17 @@ spec:
       - {name: merged, route: merged, description: A tool., inputSchemaFrom: openapi}
       - {name: no-body, route: no-body, description: A tool., inputSchemaFrom: openapi}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: any-body}
 spec: {type: validation.json-schema, config: {schema: true}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: array-body}
 spec: {type: validation.json-schema, config: {schema: {type: array, items: {type: string}}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: annotated-body}
 spec:
@@ -37,7 +37,7 @@ spec:
         lines: {type: array, items: {type: string, x-mcp-header: Line}}
         region: {type: string, x-mcp-header: Region}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: order-body}
 spec:
@@ -49,7 +49,7 @@ spec:
         orderId: {type: string}
         note: {type: string}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: annotated-body}
 spec:
@@ -57,7 +57,7 @@ spec:
   policies: [{name: annotated-body}]
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: any-body}
 spec:
@@ -65,7 +65,7 @@ spec:
   policies: [{name: any-body}]
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: array-body}
 spec:
@@ -73,7 +73,7 @@ spec:
   policies: [{name: array-body}]
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: capture-in-body}
 spec:
@@ -81,7 +81,7 @@ spec:
   policies: [{name: quota-daily}, {name: order-body}]
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: merged}
 spec:
@@ -89,7 +89,7 @@ spec:
   policies: [{name: order-body}]
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: no-body}
 spec:

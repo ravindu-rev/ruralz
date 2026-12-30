@@ -113,7 +113,7 @@ func TestIgnoreFile(t *testing.T) {
 	for _, p := range []string{"node_modules/x.yaml", "node_modules/keep.yaml", "a.json", "drafts/x.yaml", ".hidden.yaml", "overlays/staging/x.yaml"} {
 		m[p] = &fstest.MapFile{Data: broken}
 	}
-	m["keep.json"] = &fstest.MapFile{Data: []byte(`{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"kept"},"spec":{"protocol":"http","endpoints":[{"address":"k:80"}]}}`)}
+	m["keep.json"] = &fstest.MapFile{Data: []byte(`{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"kept"},"spec":{"protocol":"http","endpoints":[{"address":"k:80"}]}}`)}
 	m["drafts/keep.yaml"] = &fstest.MapFile{Data: []byte(upstream("draft"))}
 	m["overlays/prod/x.yaml"] = &fstest.MapFile{Data: []byte(upstream("draft"))}
 	b := newBundle(t, m)
@@ -181,7 +181,7 @@ func TestNestedIgnoreFiles(t *testing.T) {
 	m["routes/sub/"+IgnoreFile] = &fstest.MapFile{Data: []byte("/x.yaml\n")}
 	m["a.json"] = &fstest.MapFile{Data: broken}
 	m["skip-keep.yaml"] = &fstest.MapFile{Data: broken}
-	m["routes/keep.json"] = &fstest.MapFile{Data: []byte(`{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"kept"},"spec":{"protocol":"http","endpoints":[{"address":"k:80"}]}}`)}
+	m["routes/keep.json"] = &fstest.MapFile{Data: []byte(`{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"kept"},"spec":{"protocol":"http","endpoints":[{"address":"k:80"}]}}`)}
 	m["routes/skip-keep.yaml"] = &fstest.MapFile{Data: []byte(upstream("deeper-wins"))}
 	m["routes/drafts/x.yaml"] = &fstest.MapFile{Data: broken}
 	m["routes/sub/drafts/x.yaml"] = &fstest.MapFile{Data: broken}

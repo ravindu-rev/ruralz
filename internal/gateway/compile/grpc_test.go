@@ -19,9 +19,9 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// grpcToolchain is previewToolchain with what reads descriptors as a Node does.
+// grpcToolchain is m3Toolchain with what reads descriptors as a Node does.
 var grpcToolchain = sync.OnceValues(func() (*toolchain, error) {
-	tc, err := previewToolchain()
+	tc, err := m3Toolchain()
 	if err != nil {
 		return nil, err
 	}

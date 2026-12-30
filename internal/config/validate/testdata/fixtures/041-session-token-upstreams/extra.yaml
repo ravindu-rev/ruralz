@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: s3-reports
@@ -9,7 +9,7 @@ spec:
   policies:
     - name: sign-s3
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: s3-assets
@@ -20,7 +20,7 @@ spec:
   policies:
     - name: sign-s3
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: sign-s3
@@ -34,7 +34,7 @@ spec:
     secretAccessKey: {secretRef: {provider: file, name: /etc/ruralz/aws/keys.json, key: secretAccessKey}}
     sessionToken: {secretRef: {provider: file, name: /etc/ruralz/aws/keys.json, key: sessionToken}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: sign-unattached

@@ -17,7 +17,7 @@ cargo build --release --target wasm32-unknown-unknown
 Push the module to an OCI registry as a signed Plugin artifact, then name its digest in `spec.image`. The Plugin and a Policy using it, whose `key` holds the raw HMAC secret through a `secretRef`; `random.read` and `log.write` serve only the Go build's TinyGo runtime:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: hmac-auth
@@ -38,7 +38,7 @@ spec:
         minimum: 1
         maximum: 3600
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: signed-requests

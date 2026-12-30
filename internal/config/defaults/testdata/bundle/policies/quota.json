@@ -1,5 +1,5 @@
 {
-  "apiVersion": "ruralz/v1alpha1",
+  "apiVersion": "ruralz/v1beta1",
   "kind": "Policy",
   "metadata": {"name": "quota-partner"},
   "spec": {"type": "quota", "config": {"consumerQuota": "monthly"}}

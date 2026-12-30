@@ -269,7 +269,7 @@ A Route matching HTTP criteria to a `grpc` Upstream transcodes unary calls: `goo
 `examples/transcoding-bundle/cart.yaml`, a Route for REST clients to a service that speaks gRPC:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: cart-rest
@@ -282,7 +282,7 @@ spec:
     - name: cart          # protocol grpc; its descriptors carry the google.api.http annotations
   timeout: 2s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: cart
@@ -497,7 +497,7 @@ A unary call on a `match.grpc` Route to an `http` Upstream becomes the request o
 `examples/transcoding-bundle/inventory.yaml`, a Route for gRPC clients to a REST API:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: inventory-grpc
@@ -509,7 +509,7 @@ spec:
     - name: inventory     # protocol http; its descriptors say which request a call becomes
   timeout: 2s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: inventory
@@ -586,7 +586,7 @@ A Route that reaches no unary method with a rule is RZ-CFG-061, as is one to an 
 `examples/transcoding-bundle/ruralz.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -680,7 +680,7 @@ The gRPC and GraphQL study (R-1) measured the engine as the tests of `test/study
 A subgraph is called on its Upstream's Endpoints, with the Upstream's TLS settings, at the path of its `url` in the supergraph, or at `/graphql` when the supergraph gives none; the scheme, host and query of that `url` are not used. A `url` whose path a Node would not forward, such as one with a `..` segment ([Router](03-data-plane.md#router)), is RZ-CFG-062.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: shop-graph
@@ -904,7 +904,7 @@ An answer that is a GraphQL result counts as one whatever its status. A place in
 `Route.spec.graphql.operation` lets a REST client call GraphQL: the Route sends one query or mutation written in the Bundle, to its supergraph or to its `upstreams`, which are then all `graphql` Upstreams.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: product-rest
@@ -1247,7 +1247,7 @@ sequenceDiagram
 `examples/graphql-bundle/ruralz.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -1269,7 +1269,7 @@ spec:
 `examples/graphql-bundle/graph.yaml`, with the digest of what composition makes of the two services' schemas, `examples/graphql-bundle/graphql/shop.supergraph.graphql`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: shop-graph
@@ -1292,7 +1292,7 @@ spec:
         upstream: reviews
   timeout: 5s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: shop-pages}
 spec:
@@ -1302,7 +1302,7 @@ spec:
     allowMethods: [GET, POST]
     allowHeaders: [content-type]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: page-documents}
 spec:
@@ -1316,7 +1316,7 @@ spec:
 `examples/graphql-bundle/rest.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: product-rest
@@ -1344,7 +1344,7 @@ spec:
       target: product                   # the answer is the product alone
   timeout: 3s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: shop-cache}
 spec:
@@ -1355,7 +1355,7 @@ spec:
 `examples/graphql-bundle/upstreams.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: products
@@ -1367,7 +1367,7 @@ spec:
   retries:                              # the graph has no mutation, so every request may be sent again
     retryOn: 'error != null ? error.kind in ["connect", "reset"] : response.status == 503'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: reviews
@@ -1603,7 +1603,7 @@ The connections of a snapshot that is over have 1 s (target) to end and are cut 
 The `chat` example runs in direct mode, the default.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: chat
@@ -1613,7 +1613,7 @@ spec:
     - address: "chat.shop.svc:8080"
   timeout: 5s               # dial and upgrade
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: chat-ws
@@ -1741,7 +1741,7 @@ Advanced Kafka publisher settings, Planned (M4), live on the same `kafka` `Upstr
 A rejected field is RZ-CFG-005. MQTT retain, a per-broker value-size bound and a deduplication ID stay open in OQ-multi-protocol-8.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders-events
@@ -1760,7 +1760,7 @@ spec:
   retries: {attempts: 2, perTryTimeout: 1s}   # a retry MAY duplicate a record; per-key order holds only without retries
   timeout: 2s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: orders-created

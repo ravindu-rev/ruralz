@@ -1,0 +1,75 @@
+apiVersion: ruralz/v1beta1
+kind: AIProvider
+metadata:
+  name: openai
+spec:
+  dialect: openai
+  baseUrl: https://api.openai.com
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI_KEY}}
+  pricing:                              # illustrative values, not vendor quotes
+    currency: USD
+    version: "2026-09-01"
+    models:
+      - {model: gpt-4.1-mini, inputPerMillionTokens: "0.40", outputPerMillionTokens: "1.60"}
+---
+apiVersion: ruralz/v1beta1
+kind: AIProvider
+metadata:
+  name: anthropic
+spec:
+  dialect: anthropic
+  baseUrl: https://api.anthropic.com
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_ANTHROPIC_KEY}}
+  tokenEstimate: {ratio: "1.15"}        # what ruralz ai calibrate measures
+  pricing:                              # illustrative values, not vendor quotes
+    currency: USD
+    version: "2026-09-01"
+    models:
+      - {model: claude-sonnet-4-5, inputPerMillionTokens: "3.00", outputPerMillionTokens: "15.00"}
+---
+apiVersion: ruralz/v1beta1
+kind: AIModel
+metadata:
+  name: advisor-small
+spec:
+  strategy: fallback
+  candidates:
+    - {name: primary, provider: openai, model: gpt-4.1-mini}
+  limits: {maxOutputTokens: 400}        # required for a budget: the most that an answer may cost
+---
+apiVersion: ruralz/v1beta1
+kind: AIModel
+metadata:
+  name: advisor-large
+spec:
+  strategy: fallback
+  candidates:
+    - {name: primary, provider: anthropic, model: claude-sonnet-4-5}
+  limits: {maxOutputTokens: 400}
+---
+# Each Upstream has the name of the one AIModel that it serves, which the prompt gives as the model.
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: advisor-small
+spec:
+  protocol: ai
+  ai:
+    surface: openai                     # one form for the requests and answers of both providers
+    models: [{name: advisor-small}]
+  policies:
+    - name: advisor-prompt
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: advisor-large
+spec:
+  protocol: ai
+  ai:
+    surface: openai
+    models: [{name: advisor-large}]
+  policies:
+    - name: advisor-prompt

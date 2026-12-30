@@ -51,7 +51,7 @@ const (
 	committedEnvironment = "committed"
 	committedDirectory   = "committed"
 	// deploymentBundle is the ruralz.yaml of bundle/.
-	deploymentBundle = "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  listeners:\n" +
+	deploymentBundle = "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  listeners:\n" +
 		"    - name: http\n      protocol: http\n      port: 8080\n"
 )
 

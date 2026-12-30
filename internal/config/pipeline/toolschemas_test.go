@@ -31,7 +31,7 @@ func toolFiles(orders, carts string) map[string]string {
 		return "      - name: " + name + "\n        route: " + name + "\n        method: PUT\n        description: A tool.\n        " + schema + "\n"
 	}
 	route := func(name, path, tail string) string {
-		return "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: " + name + "}\nspec:\n  match: {hosts: [api.example], path: {template: " + path + "}, methods: [PUT]}\n  upstreams: [{name: shop}]\n" + tail
+		return "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: " + name + "}\nspec:\n  match: {hosts: [api.example], path: {template: " + path + "}, methods: [PUT]}\n  upstreams: [{name: shop}]\n" + tail
 	}
 	return map[string]string{
 		"ruralz.yaml": docs(gatewayDoc, upstreamDoc("shop")),
@@ -40,7 +40,7 @@ func toolFiles(orders, carts string) map[string]string {
 		"routes.yaml": docs(
 			route("orders", `"/shops/{shop}/orders/{id}"`, "  policies: [{name: order-body}]\n"),
 			route("carts", `"/carts/{cart}"`, ""),
-			"apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: mcp}\nspec:\n  match: {path: {exact: /mcp}}\n  policies: [{name: tools}]\n",
+			"apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: mcp}\nspec:\n  match: {path: {exact: /mcp}}\n  policies: [{name: tools}]\n",
 		),
 	}
 }

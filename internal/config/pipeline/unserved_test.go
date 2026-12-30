@@ -22,7 +22,7 @@ import (
 
 // eventsDoc is a kafka Upstream with messaging, two uses of what milestone M4
 // delivers, on lines 6 and 9.
-const eventsDoc = `apiVersion: ruralz/v1alpha1
+const eventsDoc = `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: events
@@ -34,7 +34,7 @@ spec:
 `
 
 // stockDoc is a nats Upstream, which milestone M4 delivers, on line 6.
-const stockDoc = `apiVersion: ruralz/v1alpha1
+const stockDoc = `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: stock
@@ -44,7 +44,7 @@ spec:
 `
 
 // guardDoc is a Policy of a type that milestone M3 delivers, on line 6.
-const guardDoc = `apiVersion: ruralz/v1alpha1
+const guardDoc = `apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: guard
@@ -154,7 +154,7 @@ func TestWarnUnservedPerEnvironment(t *testing.T) {
 		"ruralz.yaml":                gatewayDoc,
 		"u.yaml":                     docs(upstreamDoc("orders"), upstreamDoc("spare")),
 		"r.yaml":                     routeDoc("a", "orders", ""),
-		"overlays/prod/spare.yaml":   "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: spare}\nspec:\n  protocol: kafka\n",
+		"overlays/prod/spare.yaml":   "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: spare}\nspec:\n  protocol: kafka\n",
 		"overlays/prod/events.yaml":  eventsDoc,
 		"overlays/staging/unit.yaml": upstreamDoc("unit"),
 	})

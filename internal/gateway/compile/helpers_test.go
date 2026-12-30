@@ -70,8 +70,8 @@ var sharedToolchain = sync.OnceValues(func() (*toolchain, error) {
 // is planned for later.
 func m3() milestone.Serving { return milestone.Serving{Release: 3} }
 
-// previewToolchain is sharedToolchain for a build of M3.
-var previewToolchain = sync.OnceValues(func() (*toolchain, error) {
+// m3Toolchain is sharedToolchain for a build of M3.
+var m3Toolchain = sync.OnceValues(func() (*toolchain, error) {
 	c, err := cel.New()
 	if err != nil {
 		return nil, err

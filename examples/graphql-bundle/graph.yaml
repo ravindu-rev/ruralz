@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: shop-graph
@@ -21,7 +21,7 @@ spec:
         upstream: reviews
   timeout: 5s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: shop-pages}
 spec:
@@ -31,7 +31,7 @@ spec:
     allowMethods: [GET, POST]
     allowHeaders: [content-type]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: page-documents}
 spec:

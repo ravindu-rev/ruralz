@@ -38,24 +38,24 @@ func (s *site) bundle(more ...string) string {
 		listeners += ", " + s.listeners
 	}
 	return strings.Join(append([]string{
-		fmt.Sprintf(`apiVersion: ruralz/v1alpha1
+		fmt.Sprintf(`apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata: {name: shop}
 spec:
   admin: {port: %d}
   listeners: [%s]
 `, s.adminPort, listeners),
-		`apiVersion: ruralz/v1alpha1
+		`apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: orders}
 spec: {protocol: http, endpoints: [{address: "${ORDERS_ADDR}"}]}
 `,
-		`apiVersion: ruralz/v1alpha1
+		`apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: release}
 spec: {type: headers, config: {response: {set: [{name: ` + releaseHeader + `, value: "${RELEASE}"}]}}}
 `,
-		`apiVersion: ruralz/v1alpha1
+		`apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: orders}
 spec: {match: {path: {prefix: /orders}}, upstreams: [{name: orders}], policies: [{name: release}]}
@@ -119,12 +119,12 @@ func (c *cluster) definition() (path, content string) {
 	if c.rollout != "" {
 		spec += ", rollout: " + c.rollout
 	}
-	return "control/" + c.name + ".yaml", fmt.Sprintf(`apiVersion: ruralz/v1alpha1
+	return "control/" + c.name + ".yaml", fmt.Sprintf(`apiVersion: ruralz/v1beta1
 kind: Environment
 metadata: {name: %[1]s}
 spec: {variables: {%[2]s}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Cluster
 metadata: {name: %[1]s}
 spec: {%[3]s}

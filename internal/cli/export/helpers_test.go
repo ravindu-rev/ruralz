@@ -112,7 +112,7 @@ func bundleOf(gateway string, docs ...string) map[string]string {
 // gatewayYAML returns a Gateway edge with the listeners web (http, 8080)
 // and secure (https, 8443), and tail appended under spec.
 func gatewayYAML(tail string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -134,7 +134,7 @@ spec:
 
 // upstreamYAML returns an Upstream of protocol proto.
 func upstreamYAML(name, proto string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: ` + name + `
@@ -148,21 +148,21 @@ spec:
 // aiUpstreamYAML returns an Upstream of protocol ai with the AIModel and
 // the AIProvider it names.
 func aiUpstreamYAML(name string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: ` + name + `}
 spec:
   protocol: ai
   ai: {models: [{name: ` + name + `}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: ` + name + `}
 spec:
   strategy: fallback
   candidates: [{name: only, provider: ` + name + `, model: llama}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: ` + name + `}
 spec:
@@ -174,7 +174,7 @@ spec:
 // routeYAML returns a Route with the YAML of match members and the spec
 // members of tail, both indented under their parent.
 func routeYAML(name, match, tail string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: ` + name + `
@@ -189,7 +189,7 @@ func toUpstream(up string) string { return "  upstreams:\n    - name: " + up + "
 // policyYAML returns a Policy of type typ with the YAML of spec members
 // after type.
 func policyYAML(name, typ, spec string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: ` + name + `

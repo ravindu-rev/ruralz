@@ -296,7 +296,7 @@ func TestSchemaReportsWhatCheckLeavesOut(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "transform-test"},` +
+			src := `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "transform-test"},` +
 				`"spec": {"type": "` + tc.typ + `", "config": ` + tc.config + `}}`
 			ds := schemaDiagnostics(t, src)
 			found := false
@@ -310,7 +310,7 @@ func TestSchemaReportsWhatCheckLeavesOut(t *testing.T) {
 			}
 		})
 	}
-	valid := `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "transform-test"},` +
+	valid := `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "transform-test"},` +
 		`"spec": {"type": "transform.request", "config": {"set": [{"target": "path", "valueExpression": "\"/a\""}],` +
 		`"arrayOps": [{"op": "delete", "from": "a.0"}], "replace": [{"pattern": "a", "literal": true}]}}}`
 	if ds := schemaDiagnostics(t, valid); len(ds) != 0 {

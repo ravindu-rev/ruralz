@@ -1,0 +1,30 @@
+apiVersion: ruralz/v1beta1
+kind: Consumer
+metadata:
+  name: catalog-team
+spec:
+  credentials:
+    apiKeys:
+      - name: primary                   # SHA-256 of the issued key; the key itself is never stored
+        hash: "sha256:afe06ee20db446f959d8bf6aae00618fa23f9b5500aa7134b8785d570b23b0fd"
+  quotas:
+    - name: model-spend                 # for every model that the team asks, together
+      unit: currency
+      currency: USD
+      amount: "20.00"
+      window: 24h
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: caller-key}
+spec:
+  type: auth.api-key
+  config: {header: x-api-key}
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: model-spend}
+spec:
+  type: ai.token-budget
+  config:
+    consumerQuota: model-spend          # one reservation covers both answers, else 429 and no model is asked

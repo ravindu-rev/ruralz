@@ -235,7 +235,7 @@ A leaf MUST carry the `clientAuth` extended key usage. A leaf matching no Consum
 A Route accepts several credential types through distinct slots with complementary `when` conditions (OQ-configuration-model-13). The Route MUST exclude any Gateway slot-`auth` Policy, so the pattern fails where that Policy is `overridable: false`; if a `when` errors, both run and rule 2 applies. `auth.basic` and `auth.api-key` strip their field whatever the decision, so a later Policy reading the same field answers RZ-AUTH-001.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: auth-either-apikey}
 spec:
@@ -244,7 +244,7 @@ spec:
   when: '"x-api-key" in request.headers'
   config: {header: x-api-key}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: auth-either-jwt}
 spec:
@@ -257,7 +257,7 @@ spec:
         jwksUrl: https://auth.shop.example/.well-known/jwks.json
         audiences: [shop-api]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: partner-orders}
 spec:
@@ -330,7 +330,7 @@ A CEL runtime error, a `claims` result that is not a map, refused claims, a path
 A Node refuses at activation, with RZ-CFG-026, a `signingKey` it cannot resolve or whose value is not a private key fitting `algorithm`: a public key, a key of another type, such as a P-256 key for RS256, an encrypted or unparsable PEM key, a JWK whose public members do not match its private key, or an RSA key below 2,048 bits. A rotation by watch signs from the next response; a rotated value the Policy refuses keeps the last key, increments `ruralz_config_secret_rotation_failures_total` and raises `secret_rotation_failed` ([Secrets](#secrets)). The Node signs with the standard library's `crypto/rsa`, `crypto/ecdsa` and `crypto/ed25519`, which the Go Cryptographic Module provides ([Tech stack](../engineering/01-tech-stack-and-libraries.md#fips-build)).
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: session-token}
 spec:
@@ -375,7 +375,7 @@ Authorization runs in Filter class `authz`. Each type's slot defaults to its nam
 Identical engines compile once, by digest. A Revision-wide ceiling of 64 MiB of compiled engine memory and 50,000 entities (target), reported per snapshot, counts toward snapshot size, so peak engine memory is (K + 2) = 4 times it, 256 MiB (hypothesis) ([System overview](01-system-overview.md#compile-before-swap)); compilation counts against the 2 s compile time budget. A Policy over its engine's caps in the table, or engines over the ceiling, fail with RZ-CFG-046: in `ruralz bundle validate` for inline policies, and for an [OCI policy artifact](#opa-and-cedar-schemas) in the online stage of `ruralz bundle build`, Ruralz Control ingest and Node activation, where it is a NACK. CEL SHOULD come first; cedar-go is idle since 2026-06-01 ([source](https://github.com/cedar-policy/cedar-go)), so OPA is the fallback.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: authz-gold-only}
 spec:
@@ -538,7 +538,7 @@ A `Consumer` is a Bundle caller identity with credentials, a Tier, Quotas and ta
 | Cache partitioning | Authenticated Routes key `cache` and `ai.semantic-cache` entries by principal, so entries grow with principals (hypothesis); sharing needs a field (OQ-security-and-identity-25). The principal is the bound Consumer's name, else `jwt:<iss>#<sub>` for a non-empty string `sub`, else `mtls:<subject>` (RFC 4514) for a non-empty subject. Without one, an authenticated request bypasses `cache` unless `config.key` replaces the principal (OQ-security-and-identity-32) |
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata: {name: partner-beta}
 spec:

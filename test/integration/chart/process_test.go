@@ -772,7 +772,7 @@ func proxied(t *testing.T, over http.RoundTripper, base string) (string, http.He
 // the port of the chart's Service, and has the YAML of listeners beside its
 // http listener.
 func nodeBundle(upstream, listeners string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -782,7 +782,7 @@ spec:
       protocol: http
       port: 8080` + listeners + `
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: shop
@@ -791,7 +791,7 @@ spec:
   endpoints:
     - address: "` + upstream + `"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: shop

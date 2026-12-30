@@ -24,7 +24,7 @@ import (
 )
 
 // minimalGateway is the smallest valid Bundle root.
-const minimalGateway = `apiVersion: ruralz/v1alpha1
+const minimalGateway = `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -48,9 +48,9 @@ metadata:
   labels: {team: web}
   name: zeta
 kind: Route
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: alpha}
 spec:
@@ -58,7 +58,7 @@ spec:
   upstreams: [{name: backend}]
 `)},
 		{"b-upstreams.yaml", []byte(`kind: Upstream
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 metadata: {name: backend}
 spec:
   protocol: http
@@ -149,7 +149,7 @@ func TestEnvelopeMemberOrder(t *testing.T) {
 func TestNoDefaultsWritten(t *testing.T) {
 	sources := []source{
 		{"ruralz.yaml", []byte(minimalGateway + "  policies: [{name: limit}]\n")},
-		{"policies.yaml", []byte(`apiVersion: ruralz/v1alpha1
+		{"policies.yaml", []byte(`apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: limit}
 spec:
@@ -158,14 +158,14 @@ spec:
     key: source.ip
     limits: [{requests: 10, window: 90s}]
 `)},
-		{"routes.yaml", []byte(`apiVersion: ruralz/v1alpha1
+		{"routes.yaml", []byte(`apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: web}
 spec:
   match: {path: {prefix: /}}
   upstreams: [{name: backend}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: backend}
 spec:
@@ -197,7 +197,7 @@ spec:
 // loads back to the same text and renders to the same bytes; keys are
 // written as they are.
 func TestLiteralDollarBraceEscaped(t *testing.T) {
-	gateway := `apiVersion: ruralz/v1alpha1
+	gateway := `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -253,7 +253,7 @@ spec:
 // that looks like a number stays a quoted string, so the rendered Bundle
 // validates against the rendered view as it stands.
 func TestRetypedValuesKeepTheirType(t *testing.T) {
-	gateway := `apiVersion: ruralz/v1alpha1
+	gateway := `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge

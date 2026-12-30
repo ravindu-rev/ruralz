@@ -158,7 +158,7 @@ func readFile(t *testing.T, path string) string {
 }
 
 // gatewayDoc is ruralz.yaml of the test Bundles: one http listener.
-const gatewayDoc = `apiVersion: ruralz/v1alpha1
+const gatewayDoc = `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -171,7 +171,7 @@ spec:
 
 // upstreamDoc returns the Upstream orders with tail appended under spec.
 func upstreamDoc(tail string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -185,7 +185,7 @@ spec:
 // routeDoc returns a Route document to Upstream up with tail appended
 // under spec.
 func routeDoc(name, up, tail string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: ` + name + `
@@ -200,7 +200,7 @@ spec:
 // policyDoc returns a Policy document of type typ with the YAML of spec
 // members after type, indented by two spaces.
 func policyDoc(name, typ, spec string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: ` + name + `
@@ -210,7 +210,7 @@ spec:
 }
 
 // pluginDoc is a Plugin pinned by digest.
-const pluginDoc = `apiVersion: ruralz/v1alpha1
+const pluginDoc = `apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: geo
@@ -225,7 +225,7 @@ spec:
 // environmentDoc returns an Environment document with the YAML of spec
 // after "spec:".
 func environmentDoc(name, spec string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Environment
 metadata:
   name: ` + name + `

@@ -28,7 +28,7 @@ func nilCases() []struct {
 	unknownKind bool
 } {
 	route := func(meta string) string {
-		return `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x"` + meta + `}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`
+		return `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x"` + meta + `}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`
 	}
 	twoListeners := envelope("Gateway", `{"listeners": [{"name": "a", "port": 1, "protocol": "http"}, {"name": "b", "port": 2, "protocol": "http", "hostnames": ["h", "i"]}]}`)
 	type nilCase = struct {

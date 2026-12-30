@@ -23,7 +23,7 @@ import (
 
 // compositionRoute is the Route c whose sequential composition calls
 // Upstream audit.
-const compositionRoute = "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: c\nspec:\n  match:\n    path:\n      prefix: /c\n" +
+const compositionRoute = "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: c\nspec:\n  match:\n    path:\n      prefix: /c\n" +
 	"  composition:\n    mode: sequential\n    steps:\n      - name: s1\n        upstream: audit\n        path: /x\n"
 
 // built is one Build: its Policy and scope.

@@ -25,7 +25,7 @@ func pinning(files map[string]string) string {
 	out := testBundle
 	for i, file := range slices.Sorted(maps.Keys(files)) {
 		name := "grpc-" + strconv.Itoa(i)
-		out += "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"" + name + ":9090\"}]\n" +
+		out += "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"" + name + ":9090\"}]\n" +
 			"  grpc: {descriptors: {file: " + strconv.Quote(file) + ", digest: \"" + revision.Sum([]byte(files[file])).String() + "\"}}\n"
 	}
 	return out

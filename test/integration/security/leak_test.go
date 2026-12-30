@@ -135,7 +135,7 @@ func TestSecretLeaks(t *testing.T) {
 		policyDoc("basic", "auth.basic", ""),
 		policyDoc("jwt", "auth.jwt", fmt.Sprintf("    issuers:\n      - issuer: %q\n        jwksUrl: %q\n        audiences: [api]\n", idp.Issuer(), idp.JWKSURL())),
 		policyDoc("cache", "cache", ""),
-		"apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: app\nspec:\n  credentials:\n    apiKeys:\n      - name: main\n        secretRef: "+rawFileRef("/etc/ruralz/keys/app")+"\n"+
+		"apiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: app\nspec:\n  credentials:\n    apiKeys:\n      - name: main\n        secretRef: "+rawFileRef("/etc/ruralz/keys/app")+"\n"+
 			"    basic:\n      - username: alice\n        hash: "+basicHash(t, password)+"\n",
 		routeDoc("keyed", "/keyed", "backend", "apikey"),
 		routeDoc("cached", "/cached", "plain", "cache"),

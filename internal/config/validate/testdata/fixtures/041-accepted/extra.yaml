@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: upstream-oauth-same-origin
@@ -9,7 +9,7 @@ spec:
     clientId: gateway-edge
     clientSecret: {secretRef: {provider: file, name: /etc/ruralz/oauth/client-secret}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: upstream-oauth-member
@@ -20,7 +20,7 @@ spec:
     clientId: gateway-edge
     clientSecret: {secretRef: {provider: file, name: /etc/ruralz/creds.json, key: billing}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: beta

@@ -146,7 +146,7 @@ type bundle struct {
 
 // doc returns a resource with the spec given, whose lines are indented by two.
 func doc(kind, name, spec string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: " + kind + "\nmetadata: {name: " + name + "}\nspec:\n" + strings.TrimRight(spec, "\n") + "\n"
+	return "apiVersion: ruralz/v1beta1\nkind: " + kind + "\nmetadata: {name: " + name + "}\nspec:\n" + strings.TrimRight(spec, "\n") + "\n"
 }
 
 // shopFile is the file with the descriptors of the service.

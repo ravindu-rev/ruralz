@@ -209,22 +209,22 @@ func (n *broadcast) programs(note string) []byte {
 	}
 	b.gateway("subscriptions\n  labels: {note: "+note+"}", "  limits: {"+limits+"}\n"+policies+n.telemetry)
 	fmt.Fprintf(&b.text, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata: {name: results}
 spec: {image: %q, abi: ruralz.plugin.v1, phases: [onChunk], capabilities: [stream.read, stream.write]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: mark}
 spec: {type: plugin, plugin: results, failureMode: closed, config: {}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: mark-open}
 spec: {type: plugin, plugin: results, failureMode: open, config: {}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata: {name: alice}
 spec:

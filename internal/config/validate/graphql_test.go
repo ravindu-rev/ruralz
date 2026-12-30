@@ -57,17 +57,17 @@ const (
 // graphRoute returns a Route document with these lines in its graphql object,
 // each a member of it.
 func graphRoute(name string, lines ...string) string {
-	return "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: " + name + "}\nspec:\n  match: {path: {exact: /" + name + "}}\n  graphql:\n    " +
+	return "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: " + name + "}\nspec:\n  match: {path: {exact: /" + name + "}}\n  graphql:\n    " +
 		strings.Join(lines, "\n    ") + "\n"
 }
 
 // graphUpstreams are the Upstreams of the subgraphs.
-const graphUpstreams = `apiVersion: ruralz/v1alpha1
+const graphUpstreams = `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: products}
 spec: {protocol: graphql, endpoints: [{address: "products.shop.svc:8080"}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: reviews}
 spec: {protocol: graphql, endpoints: [{address: "reviews.shop.svc:8080"}]}

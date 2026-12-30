@@ -35,7 +35,7 @@ import (
 // holds the keys of the AIProviders openai and anthropic.
 func aiHarness(t *testing.T, edit ...func(*Deps)) *harness {
 	t.Helper()
-	h := newHarnessOf(t, previewToolchain, edit...)
+	h := newHarnessOf(t, m3Toolchain, edit...)
 	h.env.set("RURALZ_SECRET_OPENAI", "k1")
 	h.env.set("RURALZ_SECRET_ANTHROPIC", "k2")
 	return h

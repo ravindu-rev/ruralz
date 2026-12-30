@@ -163,15 +163,15 @@ func (r *registry) callers() map[string]int {
 func (c *cluster) addPlugin(t *testing.T, image, release string) string {
 	t.Helper()
 	c.variables["RELEASE"] = release
-	return c.publish(t, "Run a Plugin in "+c.name, map[string]string{"bundles/" + c.name + "/ruralz.yaml": c.d.bundle(fmt.Sprintf(`apiVersion: ruralz/v1alpha1
+	return c.publish(t, "Run a Plugin in "+c.name, map[string]string{"bundles/" + c.name + "/ruralz.yaml": c.d.bundle(fmt.Sprintf(`apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata: {name: deny}
 spec: {image: %q, abi: ruralz.plugin.v1, phases: [onRequestHeaders], capabilities: [clock.read, response.send]}
-`, image), `apiVersion: ruralz/v1alpha1
+`, image), `apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: deny}
 spec: {type: plugin, plugin: deny, filterClass: authz, failureMode: closed, config: {}}
-`, `apiVersion: ruralz/v1alpha1
+`, `apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: denied}
 spec: {match: {path: {prefix: /denied}}, upstreams: [{name: orders}], policies: [{name: deny}]}

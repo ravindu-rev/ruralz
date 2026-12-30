@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -7,7 +7,7 @@ spec:
   endpoints:
     - address: "orders.shop.svc:8080"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: order-by-id
@@ -22,7 +22,7 @@ spec:
   upstreams:
     - name: orders
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: new-order
@@ -38,7 +38,7 @@ spec:
   upstreams:
     - name: orders
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: caller-name}
 spec:
@@ -47,7 +47,7 @@ spec:
     request:                            # the orders service knows the caller by this; the token of a tool call stays on the Node
       set: [{name: x-caller, valueExpression: auth.claims.sub}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: orders-read}
 spec:
@@ -55,7 +55,7 @@ spec:
   config:
     rule: 'auth.claims.scope.split(" ").exists(s, s == "orders:read")'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: orders-write}
 spec:
@@ -63,7 +63,7 @@ spec:
   config:
     rule: 'auth.claims.scope.split(" ").exists(s, s == "orders:write")'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: order-body}
 spec:

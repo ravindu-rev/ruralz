@@ -192,7 +192,7 @@ func TestDecodeForm(t *testing.T) {
 		{"cluster", doc(`{"kind":"Cluster","metadata":{"name":"c"},"spec":{}}`), "kind Cluster never appears", 54},
 		{"no metadata", doc(`{"kind":"Route","spec":{}}`), "no metadata.name", 46},
 		{"name not a string", doc(`{"kind":"Route","metadata":{"name":1}}`), "no metadata.name", 46},
-		{"apiVersion member", doc(`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{}}`), "a resource carries no apiVersion", 47},
+		{"apiVersion member", doc(`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{}}`), "a resource carries no apiVersion", 47},
 		{"whitespace", strings.Replace(doc(r), `"spec":{`, `"spec": {`, 1), "differs here", 0},
 		{"leading whitespace", " " + doc(r), "differs here", 1},
 		{"trailing newline", doc(r) + "\n", "differs here", 0},
@@ -268,7 +268,7 @@ func TestDecodePrecedence(t *testing.T) {
 		{"no kind, newer field", doc(`{"metadata":{"name":"a"}}`, owner), []string{"Route/b metadata.owner"}},
 		{"resource not an object, newer field", doc(`[]`, owner), []string{"Route/b metadata.owner"}},
 		{"Environment kind, newer field", doc(`{"kind":"Environment","metadata":{"name":"e"},"spec":{}}`, owner), []string{"Route/b metadata.owner"}},
-		{"apiVersion member, newer field in it", doc(`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"b","owner":"x"},"spec":{}}`), []string{"Route/b metadata.owner"}},
+		{"apiVersion member, newer field in it", doc(`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"b","owner":"x"},"spec":{}}`), []string{"Route/b metadata.owner"}},
 		{"no metadata.name, unknown kind", `{"format":"ruralz.canonical.v1","resources":[{"kind":"Route","spec":{}},{"kind":"Widget","metadata":{"name":"w"}}]}`, []string{"Widget/w kind"}},
 		// Resource-level form problems beside newer fields of the same
 		// resource.
@@ -382,7 +382,7 @@ func TestDecodeIdentity(t *testing.T) {
 		{"unknown kind", doc(`{"kind":"Widget","metadata":{"name":"w"},"spec":{}}`), CodeNewer, "Widget/w", "kind"},
 		{"field", doc(`{"kind":"Route","metadata":{"name":"r"},"spec":{"zz":1}}`), CodeNewer, "Route/r", "spec.zz"},
 		{"document member", `{"format":"ruralz.canonical.v1","resources":[` + r + `],"x":1}`, CodeNewer, "", "x"},
-		{"apiVersion member", doc(`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{}}`), CodeMismatch, "Route/r", "apiVersion"},
+		{"apiVersion member", doc(`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{}}`), CodeMismatch, "Route/r", "apiVersion"},
 		{"Environment kind", doc(`{"kind":"Environment","metadata":{"name":"prod"},"spec":{}}`), CodeMismatch, "Environment/prod", "kind"},
 		{"Cluster kind", doc(`{"kind":"Cluster","metadata":{"name":"c"},"spec":{}}`), CodeMismatch, "Cluster/c", "kind"},
 		{"no metadata.name", doc(`{"kind":"Route","metadata":{},"spec":{}}`), CodeMismatch, "", "resources[0]"},

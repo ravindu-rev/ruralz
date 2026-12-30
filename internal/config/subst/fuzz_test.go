@@ -172,7 +172,7 @@ func (r referenceResult) detected(ds []detector) bool {
 // headerSpot places text, a JSON-safe string, as the value of an
 // authorization entry of a headers Policy request.set[] list.
 func headerSpot(text string) string {
-	return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"set":[{"name":"authorization","value":` +
+	return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"set":[{"name":"authorization","value":` +
 		quote(text) + `}]}}}}`
 }
 
@@ -183,9 +183,9 @@ func headerSpot(text string) string {
 func forbiddenSpots(text string) [][2]string {
 	q := quote(text)
 	return [][2]string{
-		{`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":` + q + `}}}`, "spec.match.when"},
-		{`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"upstreams":[{"name":` + q + `}]}}`, "spec.upstreams.0.name"},
-		{`{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"g"},"spec":{"stateStore":{"url":{"secretRef":{"provider":"env","name":` + q + `}}}}}`, "spec.stateStore.url.secretRef.name"},
+		{`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":` + q + `}}}`, "spec.match.when"},
+		{`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"upstreams":[{"name":` + q + `}]}}`, "spec.upstreams.0.name"},
+		{`{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"g"},"spec":{"stateStore":{"url":{"secretRef":{"provider":"env","name":` + q + `}}}}}`, "spec.stateStore.url.secretRef.name"},
 	}
 }
 

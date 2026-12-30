@@ -129,7 +129,7 @@ func toolRoute(name, path string, policies ...string) string {
 		refs.WriteString("{name: " + p + "},")
 	}
 	return `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: ` + name + `}
 spec:
@@ -142,14 +142,14 @@ spec:
 // bodyPolicyDoc returns a validation.json-schema Policy with schema, a YAML flow
 // mapping, on line 5 of its document.
 func bodyPolicyDoc(name, schema string) string {
-	return "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: " + name + "}\nspec: {type: validation.json-schema, config: {schema: " + schema + "}}\n"
+	return "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: " + name + "}\nspec: {type: validation.json-schema, config: {schema: " + schema + "}}\n"
 }
 
 // toolsDoc returns an ai.mcp Policy whose tools are named after the Routes they
 // call and take their schema from them.
 func toolsDoc(name string, routes ...string) string {
 	var b strings.Builder
-	b.WriteString("---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: " + name + "}\nspec:\n  type: ai.mcp\n  config:\n    serverName: shop\n    tools:\n")
+	b.WriteString("---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: " + name + "}\nspec:\n  type: ai.mcp\n  config:\n    serverName: shop\n    tools:\n")
 	for _, r := range routes {
 		b.WriteString("      - {name: " + r + ", route: " + r + ", description: A tool., inputSchemaFrom: openapi}\n")
 	}

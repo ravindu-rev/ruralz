@@ -105,7 +105,7 @@ func messagesGuest() []byte {
 // that tells two Revisions apart.
 func sessionsBundle(o *origin, image, apiKey string, percent int, note string) []byte {
 	var b strings.Builder
-	fmt.Fprintf(&b, `apiVersion: ruralz/v1alpha1
+	fmt.Fprintf(&b, `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: sessions
@@ -132,7 +132,7 @@ spec:
 		fmt.Fprintf(&b, "    maxLongLivedPercent: %d\n", percent)
 	}
 	fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata: {name: messages}
 spec:
@@ -141,17 +141,17 @@ spec:
   phases: [onChunk]
   capabilities: [stream.read, stream.write]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: mark}
 spec: {type: plugin, plugin: messages, failureMode: closed, config: {}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: mark-open}
 spec: {type: plugin, plugin: messages, failureMode: open, config: {}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: fields}
 spec:
@@ -162,7 +162,7 @@ spec:
     response:
       set: [{name: x-route-response, value: applied}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: rewrite}
 spec:
@@ -174,27 +174,27 @@ spec:
       - {target: header, name: x-route-request, valueExpression: "'rewritten'"}
     remove: [{target: query, name: token}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: app-pages}
 spec: {type: cors, config: {allowOrigins: ["%[4]s"], allowMethods: [GET]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: app-members}
 spec: {type: cors, config: {allowOrigins: ["%[4]s"], allowMethods: [GET], allowCredentials: true}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: app-forms}
 spec: {type: cors, config: {allowOrigins: ["%[4]s"], allowMethods: [POST]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: few}
 spec: {type: ratelimit, config: {limits: [{requests: %[2]d, window: 24h}]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata: {name: alice}
 spec:
@@ -202,19 +202,19 @@ spec:
     apiKeys: [{name: primary, hash: "%[3]s"}]
   quotas: [{name: daily, unit: requests, limit: %[2]d, window: 24h}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: api-key}
 spec: {type: auth.api-key, config: {header: x-api-key}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: daily}
 spec: {type: quota, config: {consumerQuota: daily}}
 `, image, sessionLimit, apiKeyHash(apiKey), pageOrigin)
 	route := func(name, prefix, to, policies string, timeout time.Duration) {
 		fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: %s}
 spec:
@@ -237,7 +237,7 @@ spec:
 		{name: "nobody", address: "127.0.0.1:1"},
 	} {
 		fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: %s}
 spec:

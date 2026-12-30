@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: compare-advice
@@ -32,7 +32,7 @@ spec:
   timeout: 60s                          # both answers arrive whole, which takes longer than the default of 15s
 ---
 # What a client sends: a question, and no message, model or parameter of its own.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: advice-question}
 spec:
@@ -46,7 +46,7 @@ spec:
         question: {type: string, minLength: 1, maxLength: 2000}
 ---
 # The prompt, once for both models. The question is text at its place, whatever it holds.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: advisor-prompt}
 spec:

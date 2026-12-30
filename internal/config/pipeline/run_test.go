@@ -97,10 +97,10 @@ func sortedKeys[V any](m map[string]V) []string {
 // ai.token-budget Policy that Route chat attaches: RZ-CFG-034 at stage K.
 func aiFiles(model string) string {
 	return docs(
-		"apiVersion: ruralz/v1alpha1\nkind: AIProvider\nmetadata:\n  name: provider\nspec:\n  dialect: openai\n  credentials:\n    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_AI}}\n",
-		"apiVersion: ruralz/v1alpha1\nkind: AIModel\nmetadata:\n  name: chat\nspec:\n  strategy: fallback\n  candidates:\n    - name: primary\n      provider: provider\n      model: gpt\n"+model,
-		"apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: llm\nspec:\n  protocol: ai\n  ai:\n    models:\n      - name: chat\n",
-		"apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n      - name: primary\n        hash: \"sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6\"\n  quotas:\n    - name: daily-tokens\n      unit: tokens\n      limit: 1000\n      window: 24h\n",
+		"apiVersion: ruralz/v1beta1\nkind: AIProvider\nmetadata:\n  name: provider\nspec:\n  dialect: openai\n  credentials:\n    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_AI}}\n",
+		"apiVersion: ruralz/v1beta1\nkind: AIModel\nmetadata:\n  name: chat\nspec:\n  strategy: fallback\n  candidates:\n    - name: primary\n      provider: provider\n      model: gpt\n"+model,
+		"apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: llm\nspec:\n  protocol: ai\n  ai:\n    models:\n      - name: chat\n",
+		"apiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n      - name: primary\n        hash: \"sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6\"\n  quotas:\n    - name: daily-tokens\n      unit: tokens\n      limit: 1000\n      window: 24h\n",
 		policyDoc("budget", "ai.token-budget", "  config:\n    consumerQuota: daily-tokens\n"),
 		routeDoc("chat", "llm", "  policies:\n    - name: budget\n"),
 	)
@@ -138,7 +138,7 @@ func TestRunReportsEveryStageInOneRun(t *testing.T) {
 // stage C, F or G is left out, and one that does not stays.
 func TestRunLeavesOutRestatedFindings(t *testing.T) {
 	steps := func(n int) string {
-		s := "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: comp\nspec:\n  match:\n    path: {prefix: /comp}\n  composition:\n    mode: aggregate\n    steps:\n"
+		s := "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: comp\nspec:\n  match:\n    path: {prefix: /comp}\n  composition:\n    mode: aggregate\n    steps:\n"
 		for i := range n {
 			name := "s" + string(rune('a'+i))
 			s += "      - name: " + name + "\n        upstream: orders\n        path: /x\n        group: " + name + "\n"
@@ -146,7 +146,7 @@ func TestRunLeavesOutRestatedFindings(t *testing.T) {
 		return s
 	}
 	consumer := func(quota string) string {
-		return "apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  bogus: 1\n  credentials:\n    apiKeys:\n      - name: primary\n        hash: \"sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6\"\n  quotas:\n    - name: " + quota + "\n      unit: requests\n      limit: 10\n      window: 1h\n"
+		return "apiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  bogus: 1\n  credentials:\n    apiKeys:\n      - name: primary\n        hash: \"sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6\"\n  quotas:\n    - name: " + quota + "\n      unit: requests\n      limit: 10\n      window: 1h\n"
 	}
 	quota := policyDoc("q", "quota", "  config:\n    consumerQuota: daily\n") + "---\n" + routeDoc("quota-route", "orders", "  policies:\n    - name: q\n")
 	unserved := func(doc string) string { return versions.In("ruralz/v9", doc) }
@@ -380,7 +380,7 @@ func TestRunVariables(t *testing.T) {
 		"u.yaml":      strings.Replace(upstreamDoc("orders"), "orders.internal:80", "${HOST}:80", 1),
 		"r.yaml":      routeDoc("a", "orders", ""),
 	})
-	control := fstest.MapFS{"envs.yaml": &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: prod\nspec:\n  variables:\n    HOST: prod.internal\n")}}
+	control := fstest.MapFS{"envs.yaml": &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: prod\nspec:\n  variables:\n    HOST: prod.internal\n")}}
 	p := newPipeline(t, Options{})
 	address := func(res *Result) string {
 		t.Helper()
@@ -414,7 +414,7 @@ func TestRunSelected(t *testing.T) {
 	files := bundle(map[string]string{
 		"ruralz.yaml":                     gatewayDoc,
 		"orders.yaml":                     strings.Replace(upstreamDoc("orders"), "orders.internal", "${HOST}", 1),
-		"overlays/production/orders.yaml": "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n",
+		"overlays/production/orders.yaml": "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n",
 	})
 	p := newPipeline(t, Options{})
 	at := diag.Location{File: "control/environments.yaml", Line: 6, Column: 12}
@@ -458,7 +458,7 @@ func TestRunRequestErrors(t *testing.T) {
 	if _, err := p.Run(ctx, Request{Source: loader.Source{FS: m, Path: "."}}); !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled: %v, want context.Canceled", err)
 	}
-	control := fstest.MapFS{"envs.yaml": &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: prod\nspec: {}\n")}}
+	control := fstest.MapFS{"envs.yaml": &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: prod\nspec: {}\n")}}
 	res := run(t, p, m, Request{Environments: loader.Source{FS: control, Path: "envs.yaml"}, Environment: "qa"})
 	if !res.Stopped || res.Validated != nil || !slices.Equal(codes(res.Diagnostics), []string{"RZ-CFG-009"}) {
 		t.Errorf("undeclared Environment: Stopped %v, %q", res.Stopped, texts(res.Diagnostics))

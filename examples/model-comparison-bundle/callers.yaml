@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: catalog-team
@@ -14,14 +14,14 @@ spec:
       amount: "20.00"
       window: 24h
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: caller-key}
 spec:
   type: auth.api-key
   config: {header: x-api-key}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: model-spend}
 spec:

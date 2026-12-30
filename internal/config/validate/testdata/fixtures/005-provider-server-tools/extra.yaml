@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: bedrock}
 spec:
@@ -10,7 +10,7 @@ spec:
     version: "1"
     serverTools: [{tool: web_search, perThousandCalls: "10.00"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: gemini}
 spec:
@@ -23,7 +23,7 @@ spec:
       - {tool: web_search, perThousandCalls: "10.00"}
       - {tool: web_fetch, perThousandCalls: "0"}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: openai}
 spec:
@@ -36,7 +36,7 @@ spec:
       - {tool: web_search, perThousandCalls: "10.00"}
       - {tool: web_fetch, perThousandCalls: "10.00"}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: anthropic}
 spec:

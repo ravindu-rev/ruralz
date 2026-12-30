@@ -850,12 +850,12 @@ func (n *operationNode) traced(image string) []byte {
 	b.policy("leg", "headers", "{request: {set: [{name: x-leg, value: a}]}, response: {set: [{name: x-leg, value: b}]}}")
 	b.policy("answer", "transform.response", `{set: [{target: header, name: x-answer, valueExpression: 'string(response.body.size())'}]}`)
 	_, _ = fmt.Fprintf(&b.text, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata: {name: guest}
 spec: {image: %q, abi: ruralz.plugin.v1, phases: [onRoute, onChunk], capabilities: []}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: guest}
 spec: {type: plugin, plugin: guest, config: {}}

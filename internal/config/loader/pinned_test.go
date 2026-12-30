@@ -175,7 +175,7 @@ func TestPinnedFilesElsewhere(t *testing.T) {
 // pinning is a document of an overlay or of the base that sets the pin at
 // one site; pin is the YAML flow mapping of the pin.
 func pinning(kind, name, pin string) string {
-	const head = "apiVersion: ruralz/v1alpha1\nkind: "
+	const head = "apiVersion: ruralz/v1beta1\nkind: "
 	switch kind {
 	case "Upstream":
 		return head + "Upstream\nmetadata:\n  name: " + name + "\nspec:\n  grpc:\n    descriptors: " + pin + "\n"
@@ -399,7 +399,7 @@ func TestPinnedFilesLooked(t *testing.T) {
 // pinned files: every file it read counts, overlays it did not select and
 // .ruralzignore files included.
 func TestSourceBytes(t *testing.T) {
-	const ignore, overlay = "drafts/\n", "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n"
+	const ignore, overlay = "drafts/\n", "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n"
 	m := mapFS(map[string]string{
 		RootFile: gateway, "u.yaml": upstream("orders"), "overlays/prod/u.yaml": overlay,
 		IgnoreFile: ignore, "drafts/a.yaml": "not read", "api.pb": "not configuration",

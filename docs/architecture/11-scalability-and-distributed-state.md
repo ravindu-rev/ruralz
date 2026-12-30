@@ -542,7 +542,7 @@ Enforcement is per Cell.
 A divided Quota: the Bundle's `consumers/partner-acme.yaml`, plus its enforcing Policy:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: partner-acme
@@ -568,7 +568,7 @@ spec:
       window: 24h
   tags: [partner, eu]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: quota-partner-daily}      # attach to the partner Routes
 spec:
@@ -580,7 +580,7 @@ spec:
 `control/environments.yaml` and `control/clusters.yaml`, outside the Bundle, are applied to Ruralz Control:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Environment
 metadata:
   name: prod-eu
@@ -589,7 +589,7 @@ spec:
   variables:
     PARTNER_ACME_DAILY_REQUESTS: "600000"    # 60% of a 1,000,000 global allowance
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Environment
 metadata:
   name: prod-us
@@ -598,7 +598,7 @@ spec:
   variables:
     PARTNER_ACME_DAILY_REQUESTS: "400000"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Cluster
 metadata:
   name: prod-us-east

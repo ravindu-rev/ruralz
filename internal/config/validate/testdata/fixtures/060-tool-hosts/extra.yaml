@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: tools-everywhere}
 spec:
@@ -13,7 +13,7 @@ spec:
       - {name: wildcard-hostname, route: wildcard-hostname, description: A tool., inputSchema: {type: object}}
       - {name: upper-case, route: upper-case, description: A tool., inputSchema: {type: object}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: tools-on-http}
 spec:
@@ -23,14 +23,14 @@ spec:
     tools:
       - {name: other-host, route: other-host, description: A tool., inputSchema: {type: object}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mcp-everywhere}
 spec:
   match: {hosts: [mcp.shop.example], path: {exact: /everywhere}}
   policies: [{name: tools-everywhere}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mcp-on-http}
 spec:
@@ -38,42 +38,42 @@ spec:
   match: {hosts: [mcp.shop.example], path: {exact: /http}}
   policies: [{name: tools-on-http}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: other-host}
 spec:
   match: {hosts: [orders.internal.example], path: {exact: /other}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: bare-suffix}
 spec:
   match: {hosts: [shop.example], path: {exact: /bare}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: first-host}
 spec:
   match: {hosts: ["*.internal.example", api.shop.example, a.internal.example], path: {exact: /first}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: exact-hostname}
 spec:
   match: {hosts: [api.shop.example], path: {exact: /exact}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: wildcard-hostname}
 spec:
   match: {hosts: [eu.orders.shop.example], path: {exact: /wildcard}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: upper-case}
 spec:

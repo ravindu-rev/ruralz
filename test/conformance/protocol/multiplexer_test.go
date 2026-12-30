@@ -140,12 +140,12 @@ func sharedUpstreams(o *origin) []sharedUpstream {
 func sharedDocs(o *origin, idp *mockidp.Server) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata: {name: bob}
 spec: {credentials: {jwt: [{issuer: "%[1]s", subject: bob}]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: jwt}
 spec:
@@ -153,24 +153,24 @@ spec:
   config:
     issuers: [{issuer: "%[1]s", jwksUrl: "%[2]s", audiences: [conformance]}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: answer}
 spec: {type: headers, config: {response: {set: [{name: sec-websocket-protocol, value: %[3]s}]}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: hub}
 spec: {type: transform.request, config: {set: [{target: path, valueExpression: '"%[4]s"'}]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: pages}
 spec: {type: cors, config: {allowOrigins: ["%[5]s"], allowMethods: [GET], allowCredentials: true}}
 `, idp.Issuer(), idp.JWKSURL(), chosenProtocol, hubPath, pageOrigin)
 	for _, u := range sharedUpstreams(o) {
 		fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: handshake-%[1]s}
 spec:
@@ -179,7 +179,7 @@ spec:
     request: {set: [{name: %[2]s, value: shared-%[1]s}]}
     response: {set: [{name: %[3]s, value: applied}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: shared-%[1]s}
 spec:
@@ -197,7 +197,7 @@ spec:
 			timeout = r.timeout
 		}
 		fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: shared-%[1]s}
 spec:

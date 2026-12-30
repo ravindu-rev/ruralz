@@ -227,7 +227,7 @@ Every command that calls an OCI registry reads its credentials from the standard
 
 Flag combinations: `--route` needs `--effective`; `--api-version` needs `--output-dir` and `--environments`, and excludes `--effective` and `--route`; `--output-dir` needs `--api-version`; `--output-file` receives the YAML or JSON Bundle, the `--effective` output or the `--api-version` report. Any other combination is a usage error, exit 2.
 
-`ruralz bundle render --api-version VERSION --output-dir DIR` converts sources instead, to a newer or an older apiVersion. VERSION is the full name of one the release serves, such as `ruralz/v1alpha1`, and the source MAY mix several. Each base and overlay file is rewritten under VERSION into DIR at its own path and in its own format, keeping `overlays/<env>/`, `$patch` entries and `${VAR}` expressions, unmerged and unsubstituted. Comments are lost; conversion is rare. An unserved VERSION is RZ-CFG-007 and exits 2; a source document whose `apiVersion` is not served is RZ-CFG-007 and exits 1, as any invalid Bundle does; neither writes anything. DIR MUST NOT exist or MUST be empty, and MUST lie outside the source Bundle; the files are written into a hidden directory beside DIR and renamed into place, so DIR holds all of them or none. It copies no file that the Bundle pins, and builds both trees with those of the source: the operator copies them into DIR, with the `.ruralzignore` entries they need.
+`ruralz bundle render --api-version VERSION --output-dir DIR` converts sources instead, to a newer or an older apiVersion. VERSION is the full name of one the release serves, such as `ruralz/v1beta1`, and the source MAY mix several. Each base and overlay file is rewritten under VERSION into DIR at its own path and in its own format, keeping `overlays/<env>/`, `$patch` entries and `${VAR}` expressions, unmerged and unsubstituted. Comments are lost; conversion is rare. An unserved VERSION is RZ-CFG-007 and exits 2; a source document whose `apiVersion` is not served is RZ-CFG-007 and exits 1, as any invalid Bundle does; neither writes anything. DIR MUST NOT exist or MUST be empty, and MUST lie outside the source Bundle; the files are written into a hidden directory beside DIR and renamed into place, so DIR holds all of them or none. It copies no file that the Bundle pins, and builds both trees with those of the source: the operator copies them into DIR, with the `.ruralzignore` entries they need.
 
 The command then builds both trees for every Environment of the required `--environments`, or only for `--env` when it is given, offline, and compares their Revisions, exiting 1 unless all are equal, which is exactly when every diff is empty; a file without an Environment exits 2. It prints one line per Environment, in file order, the source Revision before the converted one, such as `prod: rev-162af81f5de4 -> rev-162af81f5de4 equal`, ending in `differs` when the Revisions differ or `invalid` when a tree fails to build, with `-` for the Revision it lacks; then the [human diff](../architecture/02-configuration-model.md#diff-semantics) of each Environment whose Revisions differ. Standard error holds the diagnostics, warnings included: those of the environments file once, then those of each tree per Environment, behind `source: ` or `converted: `. `--output json` prints one array of `{"environment", "source": {"revision", "digest"}, "converted": {"revision", "digest"}, "equal", "diff"}`, with full `sha256:<64 hex>` digests, the `ruralz.diff.v1` document as `diff` only when the Revisions differ, and `diagnostics` in place of `revision` and `digest` on a side that failed to build.
 
@@ -528,7 +528,7 @@ A `FILE` that cannot be read, a directory, a tar archive, and one that is binary
 `ruralz ai calibrate --env prod --environments control/environments.yaml ./bundle` prints one `AIProvider` document for each provider it measured:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: anthropic-prod
@@ -538,7 +538,7 @@ spec:
       - model: claude-sonnet-4-5
         ratio: "1.15"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: openai-prod
@@ -976,7 +976,7 @@ Data goes to standard output; progress, warnings and prompts to standard error. 
 | `ruralz node dump` | The `/config/dump` document exactly as received | Not applicable |
 | `ruralz version` | Text | `version`, `commit`, `flavor`, `apiVersions`, `schemaLevels`, `pluginAbi`, `controlStream` |
 
-`pluginAbi` and `controlStream` name the Plugin ABI and the Control Stream protocol that the binaries of its release serve, `ruralz.plugin.v1` and `ruralz.control.v1`; `apiVersions` lists the configuration apiVersions the binary serves, and `schemaLevels` maps each to the highest schema level the binary serves, such as `{"ruralz/v1alpha1": 1}`, which the text form prints as `ruralz/v1alpha1=1`.
+`pluginAbi` and `controlStream` name the Plugin ABI and the Control Stream protocol that the binaries of its release serve, `ruralz.plugin.v1` and `ruralz.control.v1`; `apiVersions` lists the configuration apiVersions the binary serves, and `schemaLevels` maps each to the highest schema level the binary serves, such as `{"ruralz/v1alpha1": 2, "ruralz/v1beta1": 0}`, which the text form prints as `ruralz/v1alpha1=2, ruralz/v1beta1=0`.
 
 `ruralz bundle validate` prints its diagnostics as its data. `ruralz bundle render`, `build`, `push` and `diff`, and `ruralz ai models` and `ruralz ai calibrate`, print theirs, errors and warnings alike, as text lines on standard error in every mode, `diff` prefixing each line with `from:` or `to:` for its side. With `--output json`, a `render` or `diff` that fails on diagnostics also prints them as one array on standard output, each `diff` entry carrying `side` (`from` or `to`), and exits as an invalid Bundle does: 1 for `render`, 2 for `diff`; the objects of `build` and `push` carry them in `diagnostics`.
 

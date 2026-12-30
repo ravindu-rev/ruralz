@@ -79,10 +79,10 @@ func revisionDigest(t *testing.T) func([]byte) (string, error) {
 // topologyBundle is a Bundle routing /orders to an Upstream that need not
 // answer; the topology rewrites its ports.
 func topologyBundle(prefix string) []byte {
-	return []byte("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: 9901\n" +
+	return []byte("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: 9901\n" +
 		"  listeners:\n    - name: web\n      protocol: http\n      port: 8080\n" +
-		"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \"127.0.0.1:9\"\n" +
-		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: " + prefix + "\n  upstreams:\n    - name: orders\n")
+		"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \"127.0.0.1:9\"\n" +
+		"---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: " + prefix + "\n  upstreams:\n    - name: orders\n")
 }
 
 // advancing runs wait while the topology's clock walks with real time, so

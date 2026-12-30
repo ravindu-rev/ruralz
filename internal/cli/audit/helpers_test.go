@@ -78,7 +78,7 @@ func ofRule(fs []Finding, rule string) []string {
 // gateway returns a Gateway document named edge with one https listener
 // and the YAML of spec members after listeners, indented by two spaces.
 func gateway(tail string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -97,7 +97,7 @@ spec:
 
 // orders returns the TLS Upstream orders, which every test Route names.
 func orders() string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -112,7 +112,7 @@ spec:
 // route returns a Route document to Upstream orders with the YAML of spec
 // members after upstreams, indented by two spaces.
 func route(name, tail string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: ` + name + `
@@ -127,7 +127,7 @@ spec:
 // policy returns a Policy document of type typ with the YAML of spec
 // members after type, indented by two spaces.
 func policy(name, typ, tail string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: ` + name + `
@@ -141,7 +141,7 @@ spec:
 func apiKey() []string {
 	return []string{
 		policy("key", "auth.api-key", "  config: {}\n"),
-		`apiVersion: ruralz/v1alpha1
+		`apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: acme
@@ -157,7 +157,7 @@ spec:
 // plugin returns a Plugin document named name granting caps, with the
 // YAML of spec members after capabilities, indented by two spaces.
 func plugin(name, caps, tail string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: ` + name + `

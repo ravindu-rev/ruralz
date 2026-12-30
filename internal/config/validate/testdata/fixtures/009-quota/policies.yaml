@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: jwt
@@ -10,7 +10,7 @@ spec:
         jwksUrl: https://auth.shop.example/.well-known/jwks.json
         audiences: [shop-api]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: quota-daily
@@ -19,7 +19,7 @@ spec:
   config:
     consumerQuota: daily-request
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: upstream-oauth

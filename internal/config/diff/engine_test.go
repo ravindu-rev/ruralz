@@ -139,7 +139,7 @@ func bulk(t *testing.T, n int, timeout func(i int) string) []source {
 	var b strings.Builder
 	for i := range n {
 		fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: svc-%03d
@@ -148,7 +148,7 @@ spec:
   endpoints:
     - address: "svc-%03d.shop.svc:8080"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: route-%03d

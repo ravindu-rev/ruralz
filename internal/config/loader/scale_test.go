@@ -22,7 +22,7 @@ func scaleBundle() fstest.MapFS {
 			name := "u" + strconv.Itoa(i)
 			ds = append(ds, upstream(name)+"  timeout: ${TIMEOUT:-3s}\n", strings.Replace(route("r"+strconv.Itoa(i)), "name: orders", "name: "+name, 1))
 			if i%10 == 0 {
-				patches = append(patches, "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: "+name+"\nspec:\n  timeout: 9s\n")
+				patches = append(patches, "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: "+name+"\nspec:\n  timeout: 9s\n")
 			}
 		}
 		m["r/"+strconv.Itoa(f)+".yaml"] = &fstest.MapFile{Data: []byte(docs(ds...))}

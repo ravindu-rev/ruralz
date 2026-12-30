@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: tools}
 spec:
@@ -8,14 +8,14 @@ spec:
     tools:
       - {name: get-order, route: get-order, method: GET, description: One order., inputSchema: {type: object, properties: {orderId: {type: string}}, required: [orderId]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: products}
 spec:
   protocol: graphql
   endpoints: [{address: "products.shop.svc:8080"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: to-composition}
 spec:
@@ -25,7 +25,7 @@ spec:
     steps: [{name: order, upstream: orders, path: /orders/latest}]
   graphql: {operation: {document: "{ products { id } }"}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: to-graphql}
 spec:
@@ -33,7 +33,7 @@ spec:
   upstreams: [{name: products}]
   graphql: {operation: {document: "{ products { id } }"}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: to-http}
 spec:
@@ -41,7 +41,7 @@ spec:
   upstreams: [{name: orders}, {name: inventory}]
   graphql: {operation: {document: "{ products { id } }"}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: to-mcp}
 spec:
@@ -49,7 +49,7 @@ spec:
   policies: [{name: tools}]
   graphql: {operation: {document: "{ products { id } }"}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: to-redirect}
 spec:
@@ -57,7 +57,7 @@ spec:
   redirect: {path: /products}
   graphql: {operation: {document: "{ products { id } }"}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: to-supergraph}
 spec:
@@ -67,7 +67,7 @@ spec:
     subgraphs: [{name: products, upstream: products}]
     operation: {document: "{ products { id } }"}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: get-order}
 spec:

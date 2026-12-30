@@ -20,9 +20,9 @@ import (
 )
 
 const (
-	discoveryUpstream = `{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"u"},"spec":{"protocol":"http","discovery":{"type":"dns","service":"s.example","port":80}}}`
-	plainUpstream     = `{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"u"},"spec":{"protocol":"http","endpoints":[{"address":"a:1"}]}}`
-	pluginPolicy      = `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","plugin":"geo","config":{"k":1}}}`
+	discoveryUpstream = `{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"u"},"spec":{"protocol":"http","discovery":{"type":"dns","service":"s.example","port":80}}}`
+	plainUpstream     = `{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"u"},"spec":{"protocol":"http","endpoints":[{"address":"a:1"}]}}`
+	pluginPolicy      = `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","plugin":"geo","config":{"k":1}}}`
 )
 
 // TestRemovalOnlyIsNoop checks that removing an absent key is a no-op: an
@@ -34,7 +34,7 @@ const (
 // or "absent".
 func TestRemovalOnlyIsNoop(t *testing.T) {
 	over := func(kind, name, spec string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"` + kind + `","metadata":{"name":"` + name + `"},"spec":` + spec + `}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"` + kind + `","metadata":{"name":"` + name + `"},"spec":` + spec + `}`
 	}
 	cases := []struct {
 		name, base, over, member, want string
@@ -106,7 +106,7 @@ func TestRemovalOnlyIsNoop(t *testing.T) {
 		},
 		{
 			"delete-only list against a base object leaves it",
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"u"},"spec":{"protocol":"http","endpoints":{"a":1}}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"u"},"spec":{"protocol":"http","endpoints":{"a":1}}}`,
 			over("Upstream", "u", `{"endpoints":[{"address":"a:1","$patch":"delete"}]}`), "endpoints", `{"a":1}`,
 		},
 		{
@@ -130,7 +130,7 @@ func TestRemovalOnlyIsNoop(t *testing.T) {
 		},
 		{
 			"an element of a list replaced whole stays empty",
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"add":[{"name":"a","value":"1"}]}}}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"add":[{"name":"a","value":"1"}]}}}}`,
 			over("Policy", "h", `{"config":{"request":{"add":[{"x":null},{"name":"b","value":"2"}]}}}`), "config.request.add", `[{},{"name":"b","value":"2"}]`,
 		},
 	}
@@ -179,16 +179,16 @@ func TestRemovalOnlyEndToEnd(t *testing.T) {
 	for _, tc := range []struct{ name, base, over string }{
 		{
 			"Upstream with discovery, delete an absent endpoint", discoveryUpstream,
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"u"},"spec":{"endpoints":[{"address":"a:1","$patch":"delete"}]}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"u"},"spec":{"endpoints":[{"address":"a:1","$patch":"delete"}]}}`,
 		},
 		{
 			"Route without policies, delete an absent policy",
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"path":{"prefix":"/a"}},"upstreams":[{"name":"u"}]}}`,
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"policies":[{"name":"x","$patch":"delete"}]}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"path":{"prefix":"/a"}},"upstreams":[{"name":"u"}]}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"policies":[{"name":"x","$patch":"delete"}]}}`,
 		},
 		{
 			"Upstream without tls, null a tls member", plainUpstream,
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"u"},"spec":{"tls":{"sni":null}}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"u"},"spec":{"tls":{"sni":null}}}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -217,7 +217,7 @@ func TestPatchReplaceKeepsSpec(t *testing.T) {
 		if annotation != "" {
 			md = `{"name":"u","annotations":{"ruralz.io/patch":"` + annotation + `"}}`
 		}
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":` + md + `,"spec":` + spec + `}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":` + md + `,"spec":` + spec + `}`
 	}
 	for _, tc := range []struct {
 		name, base, over, want string
@@ -507,7 +507,7 @@ func syntheticSet(t *testing.T, src string) *schemaidx.Set {
 func TestRemovalOnlyDispatchMember(t *testing.T) {
 	synthetic, fixed := syntheticSet(t, nestedDispatch), syntheticSet(t, fixedDispatch)
 	policy := func(spec string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},"spec":` + spec + `}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"v"},"spec":` + spec + `}`
 	}
 	thing := func(spec string) string {
 		return `{"apiVersion":"test/v1","kind":"Thing","metadata":{"name":"t"},"spec":` + spec + `}`

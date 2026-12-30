@@ -22,10 +22,10 @@ import (
 )
 
 const (
-	gatewayDoc  = `{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "edge", "labels": {"team": "platform"}}, "spec": {"listeners": [{"name": "http", "port": 8080, "protocol": "http"}], "policies": [{"name": "cors"}]}}`
-	routeDoc    = `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "orders"}, "spec": {"match": {"path": {"prefix": "/orders"}}, "upstreams": [{"name": "orders", "weight": 1}]}}`
-	upstreamDoc = `{"apiVersion": "ruralz/v1alpha1", "kind": "Upstream", "metadata": {"name": "orders"}, "spec": {"protocol": "http", "endpoints": [{"address": "orders:8080"}]}}`
-	policyDoc   = `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "cors"}, "spec": {"type": "cors", "config": {"allowOrigins": ["https://shop.example"]}}}`
+	gatewayDoc  = `{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "edge", "labels": {"team": "platform"}}, "spec": {"listeners": [{"name": "http", "port": 8080, "protocol": "http"}], "policies": [{"name": "cors"}]}}`
+	routeDoc    = `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "orders"}, "spec": {"match": {"path": {"prefix": "/orders"}}, "upstreams": [{"name": "orders", "weight": 1}]}}`
+	upstreamDoc = `{"apiVersion": "ruralz/v1beta1", "kind": "Upstream", "metadata": {"name": "orders"}, "spec": {"protocol": "http", "endpoints": [{"address": "orders:8080"}]}}`
+	policyDoc   = `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "cors"}, "spec": {"type": "cors", "config": {"allowOrigins": ["https://shop.example"]}}}`
 )
 
 // TestEnvelope covers the document shape and resource order: format then
@@ -34,11 +34,11 @@ const (
 // no whitespace and no trailing newline.
 func TestEnvelope(t *testing.T) {
 	got := encode(t, routeDoc, policyDoc, upstreamDoc, gatewayDoc,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "a-first"}, "spec": {}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "AIModel", "metadata": {"name": "m"}, "spec": {}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "AIProvider", "metadata": {"name": "p"}, "spec": {}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Plugin", "metadata": {"name": "g"}, "spec": {}}`)
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "a-first"}, "spec": {}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "AIModel", "metadata": {"name": "m"}, "spec": {}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "AIProvider", "metadata": {"name": "p"}, "spec": {}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Plugin", "metadata": {"name": "g"}, "spec": {}}`)
 	want := `{"format":"ruralz.canonical.v1","resources":[` +
 		`{"kind":"Gateway","metadata":{"labels":{"team":"platform"},"name":"edge"},"spec":{"listeners":[{"name":"http","port":8080,"protocol":"http"}],"policies":[{"name":"cors"}]}},` +
 		`{"kind":"Upstream","metadata":{"name":"orders"},"spec":{"endpoints":[{"address":"orders:8080"}],"protocol":"http"}},` +
@@ -336,9 +336,9 @@ func largeBundle(t testing.TB, n int) *hub.Bundle {
 	for i := range n {
 		s := strconv.Itoa(i)
 		rs = append(rs,
-			resourceOf(t, jsonTree(t, `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "route-`+s+`", "labels": {"team": "t`+s+`", "tier": "gold"}}, "spec": {"match": {"hosts": ["api.shop.example"], "path": {"template": "/v1/orders/{id}/`+s+`"}, "methods": ["GET", "POST"]}, "policies": [{"name": "policy-`+s+`"}], "upstreams": [{"name": "upstream-`+s+`", "weight": 1}], "timeout": "4s"}}`)),
-			resourceOf(t, jsonTree(t, `{"apiVersion": "ruralz/v1alpha1", "kind": "Upstream", "metadata": {"name": "upstream-`+s+`"}, "spec": {"protocol": "http", "endpoints": [{"address": "orders-`+s+`.shop.svc:8080", "weight": 1}], "loadBalancing": {"algorithm": "least-request"}, "retries": {"attempts": 2, "retryOn": "error != null ? error.kind in [\"connect\"] : response.status == 503"}, "timeout": "3s"}}`)),
-			resourceOf(t, jsonTree(t, `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "policy-`+s+`"}, "spec": {"type": "ratelimit", "slot": "policy-`+s+`", "failureMode": "open", "overridable": true, "config": {"key": "consumer == null ? source.ip : consumer.name", "limits": [{"requests": 50, "window": "1s"}], "localOnly": false}}}`)),
+			resourceOf(t, jsonTree(t, `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "route-`+s+`", "labels": {"team": "t`+s+`", "tier": "gold"}}, "spec": {"match": {"hosts": ["api.shop.example"], "path": {"template": "/v1/orders/{id}/`+s+`"}, "methods": ["GET", "POST"]}, "policies": [{"name": "policy-`+s+`"}], "upstreams": [{"name": "upstream-`+s+`", "weight": 1}], "timeout": "4s"}}`)),
+			resourceOf(t, jsonTree(t, `{"apiVersion": "ruralz/v1beta1", "kind": "Upstream", "metadata": {"name": "upstream-`+s+`"}, "spec": {"protocol": "http", "endpoints": [{"address": "orders-`+s+`.shop.svc:8080", "weight": 1}], "loadBalancing": {"algorithm": "least-request"}, "retries": {"attempts": 2, "retryOn": "error != null ? error.kind in [\"connect\"] : response.status == 503"}, "timeout": "3s"}}`)),
+			resourceOf(t, jsonTree(t, `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "policy-`+s+`"}, "spec": {"type": "ratelimit", "slot": "policy-`+s+`", "failureMode": "open", "overridable": true, "config": {"key": "consumer == null ? source.ip : consumer.name", "limits": [{"requests": 50, "window": "1s"}], "localOnly": false}}}`)),
 		)
 	}
 	return hub.NewBundle(rs)

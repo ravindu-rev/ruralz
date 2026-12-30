@@ -233,7 +233,7 @@ These files are read for each connection, so a rotated token, key or host key ne
 The mapping is trunk-based (OQ-system-overview-11): one tracked branch feeds every Environment, each rendering the same commit with its overlay and variables. An Environment that a `git.bundles[]` entry binds renders that entry's branch and directory instead.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Environment
 metadata:
   name: prod
@@ -243,7 +243,7 @@ spec:
     from: staging               # the commit must reach complete in staging first
     requireApproval: true       # ruralz rollout approve before any prod Rollout exists
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Cluster
 metadata:
   name: prod-eu-west

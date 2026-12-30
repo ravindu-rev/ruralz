@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: openai}
 spec:
@@ -6,7 +6,7 @@ spec:
   baseUrl: https://openai.example
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: kept}
 spec:
@@ -15,7 +15,7 @@ spec:
     - {name: only, provider: openai, model: gpt}
   cache: {semantic: {similarityThreshold: 0.92, ttl: 1ms}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: never-kept}
 spec:
@@ -24,7 +24,7 @@ spec:
     - {name: only, provider: openai, model: gpt}
   cache: {semantic: {similarityThreshold: 0.92, ttl: 0s}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: not-cached}
 spec:

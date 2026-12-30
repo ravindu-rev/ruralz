@@ -119,7 +119,7 @@ func TestTextCharges(t *testing.T) {
 			return checked(envelope("Gateway", `{"listeners": [{"name": "l", "port": 1, "protocol": "http", "hostnames": [`+lit+`, `+lit+`]}]}`))
 		}, func(n int) int { return 8 * n }},
 		{"reserved label key", func(n int) int {
-			return checked(`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x", "labels": {"ruralz.io/` + a(n) + `": "v"}}, "spec": {}}`)
+			return checked(`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x", "labels": {"ruralz.io/` + a(n) + `": "v"}}, "spec": {}}`)
 		}, func(n int) int { return 3 * n }},
 		{"member name in the instance", func(n int) int {
 			w, _ := counter()

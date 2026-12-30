@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: support-agent
@@ -8,7 +8,7 @@ spec:
       - name: primary                   # SHA-256 of the issued key; the key itself is never stored
         hash: "sha256:60f58c931dc4812777dc8c65272e136023183e3bb4debdeb1accb9537c774a5d"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: agent-key}
 spec:

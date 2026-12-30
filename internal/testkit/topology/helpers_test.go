@@ -23,7 +23,7 @@ import (
 // testBundle is a rendered Bundle with an http and an https listener and
 // file, env and keyed secret references, the shapes the test render
 // rewrites.
-const testBundle = `apiVersion: ruralz/v1alpha1
+const testBundle = `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: gateway

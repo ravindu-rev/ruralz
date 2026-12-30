@@ -86,7 +86,7 @@ func callees() []callee {
 // without those of leave.
 func toolsBundle(o *origin, c *credentials, leave ...string) []byte {
 	var b strings.Builder
-	fmt.Fprintf(&b, `apiVersion: ruralz/v1alpha1
+	fmt.Fprintf(&b, `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: tools
@@ -110,24 +110,24 @@ spec:
     maxRequestBodyBytes: 64Ki
     maxResponseBodyBytes: 64Ki
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata: {name: alice}
 spec:
   credentials:
     apiKeys: [{name: primary, hash: "%s"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: mcp-key}
 spec: {type: auth.api-key, config: {header: x-api-key}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: tool-key}
 spec: {type: auth.api-key, config: {header: x-tool-key}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: jwt}
 spec:
@@ -135,7 +135,7 @@ spec:
   config:
     issuers: [{issuer: "%s", jwksUrl: "%s", audiences: [conformance]}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: case-name}
 spec:
@@ -144,17 +144,17 @@ spec:
     request:
       set: [{name: x-conformance-case, valueExpression: request.pathParams.case}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: nobody}
 spec: {type: authz.cel, config: {rule: 'false'}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: once}
 spec: {type: ratelimit, config: {key: '"all"', limits: [{requests: 1, window: 1h}], localOnly: true}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: listed}
 spec: {type: authz.cel, config: {rule: 'request.body.method != "tools/call" || request.body.params.name == "find"'}}
@@ -164,11 +164,11 @@ spec: {type: authz.cel, config: {rule: 'request.body.method != "tools/call" || r
 		{"h2", `endpoints: [{address: "` + o.addr(upH2) + `"}]` + "\n  tls: {}", "retries: {attempts: 0}"},
 		{"again", `endpoints: [{address: "` + o.addr(upH1) + `"}]`, "retries: {attempts: 1}"},
 	} {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: %s}\nspec:\n  protocol: http\n  connectTimeout: %s\n  %s\n  %s\n", u.name, originConnectTimeout, u.spec, u.retries)
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: %s}\nspec:\n  protocol: http\n  connectTimeout: %s\n  %s\n  %s\n", u.name, originConnectTimeout, u.spec, u.retries)
 	}
 	var tools strings.Builder
 	for _, c := range callees() {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: %s}\nspec:\n  match:\n    hosts: [%s]\n    path: {template: \"/tools/{case}/%s\"}\n    methods: [%s]\n  policies:\n    - name: case-name\n", c.name, toolHost, c.path, c.method)
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: %s}\nspec:\n  match:\n    hosts: [%s]\n    path: {template: \"/tools/{case}/%s\"}\n    methods: [%s]\n  policies:\n    - name: case-name\n", c.name, toolHost, c.path, c.method)
 		for _, p := range c.policies {
 			fmt.Fprintf(&b, "    - name: %s\n", p)
 		}
@@ -183,7 +183,7 @@ spec: {type: authz.cel, config: {rule: 'request.body.method != "tools/call" || r
 		fmt.Fprintf(&tools, "      - name: %s\n        route: %s\n        description: Calls %s.\n        inputSchema: {type: object, required: [case], properties: {%s}}\n", c.name, c.name, c.name, input)
 	}
 	fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: export}
 spec:
@@ -192,7 +192,7 @@ spec:
     path: {exact: /tools/export/find/ok}
   upstreams: [{name: h1}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: tools}
 spec:
@@ -203,7 +203,7 @@ spec:
     allowOrigins: ["%s"]
     tools:
 %s---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mcp}
 spec:
@@ -211,7 +211,7 @@ spec:
     path: {exact: /mcp}
   policies: [{name: mcp-key}, {name: tools}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mcp-listed}
 spec:

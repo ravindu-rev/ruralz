@@ -42,7 +42,7 @@ func TestOSDirectory(t *testing.T) {
 		RootFile:                   gateway,
 		"routes/orders.yaml":       route("orders"),
 		"upstreams/orders.yaml":    upstream("orders"),
-		"overlays/prod/scale.yaml": "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n",
+		"overlays/prod/scale.yaml": "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n",
 		IgnoreFile:                 "drafts/\n",
 		"drafts/broken.yaml":       "{",
 		"routes/bad.yaml":          "kind: Route\nmetadata:\n  name: bad\n",

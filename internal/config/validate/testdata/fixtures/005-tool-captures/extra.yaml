@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: tools}
 spec:
@@ -16,21 +16,21 @@ spec:
       - {name: no-captures, route: orders-of-today, description: A tool., inputSchema: {type: object}}
       - {name: composed, route: composed-order, description: A tool., inputSchema: {type: object, properties: {note: {type: string}}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: one-order}
 spec:
   match: {hosts: [api.shop.example], path: {template: "/v1/shops/{shopId}/orders/{orderId}"}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: orders-of-today}
 spec:
   match: {hosts: [api.shop.example], path: {exact: /v1/orders}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: composed-order}
 spec:

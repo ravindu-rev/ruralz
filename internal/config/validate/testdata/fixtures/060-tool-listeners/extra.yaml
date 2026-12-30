@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: tools-everywhere}
 spec:
@@ -10,7 +10,7 @@ spec:
       - {name: on-both, route: on-both, description: A tool., inputSchema: {type: object}}
       - {name: on-every, route: on-every, description: A tool., inputSchema: {type: object}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: tools-on-https}
 spec:
@@ -21,7 +21,7 @@ spec:
       - {name: on-http, route: on-http, description: A tool., inputSchema: {type: object}}
       - {name: on-https, route: on-https, description: A tool., inputSchema: {type: object}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: tools-on-no-route}
 spec:
@@ -31,14 +31,14 @@ spec:
     tools:
       - {name: on-http, route: on-http, description: A tool., inputSchema: {type: object}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mcp-everywhere}
 spec:
   match: {hosts: [mcp.shop.example], path: {exact: /everywhere}}
   policies: [{name: tools-everywhere}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mcp-on-https}
 spec:
@@ -46,7 +46,7 @@ spec:
   match: {hosts: [mcp.shop.example], path: {exact: /https}}
   policies: [{name: tools-on-https}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: on-both}
 spec:
@@ -54,14 +54,14 @@ spec:
   match: {hosts: [api.shop.example], path: {exact: /both}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: on-every}
 spec:
   match: {hosts: [api.shop.example], path: {exact: /every}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: on-http}
 spec:
@@ -69,7 +69,7 @@ spec:
   match: {hosts: [api.shop.example], path: {exact: /http}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: on-https}
 spec:

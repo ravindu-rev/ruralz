@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: signer
@@ -13,7 +13,7 @@ spec:
       token: {x-ruralz-secret: true}
       key: {x-ruralz-key: {algorithm: ES256, operations: [sign]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: signer-literal
@@ -24,7 +24,7 @@ spec:
     token: plaintext-token
     key: {secretRef: {provider: file, name: /etc/ruralz/es256.pem}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: signer-referenced
@@ -34,7 +34,7 @@ spec:
   config:
     token: {secretRef: {provider: file, name: /etc/ruralz/token}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: bad-key
@@ -46,7 +46,7 @@ spec:
     properties:
       key: {x-ruralz-key: {algorithm: HS256, operations: [sign]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: bad-secret

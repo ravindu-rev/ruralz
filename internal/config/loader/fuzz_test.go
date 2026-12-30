@@ -15,10 +15,10 @@ import (
 // result for one worker and for several, and resources exactly when it did
 // not stop.
 func FuzzLoad(f *testing.F) {
-	f.Add(upstream("orders")+"  timeout: ${T:-1s}\n", "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 2s\n", "", environment("prod", "\n  variables:\n    T: 3s"))
+	f.Add(upstream("orders")+"  timeout: ${T:-1s}\n", "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 2s\n", "", environment("prod", "\n  variables:\n    T: 3s"))
 	f.Add("a: &x 1\nb: *x\n", "{", "*.yaml\n!ruralz.yaml\n", "kind: [")
 	f.Add(docs(upstream("a"), upstream("a")), upstream("b")+"  $patch: delete\n", "[", environment("prod", "\n  overlay: ../x"))
-	f.Add("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: x\nspec: {}\n", "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\n  annotations:\n    ruralz.io/patch: delete\n", "overlays/\n", environment("prod", "\n  promotion:\n    from: prod"))
+	f.Add("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: x\nspec: {}\n", "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\n  annotations:\n    ruralz.io/patch: delete\n", "overlays/\n", environment("prod", "\n  promotion:\n    from: prod"))
 	f.Add("version https://git-lfs.github.com/spec/v1\n", "\xef\xbb\xbfkind: Route\n", "\\", "")
 	one := newLoader(f, Options{Workers: 1, Limits: Limits{MaxDiagnostics: 20}})
 	many := newLoader(f, Options{Workers: 3, Limits: Limits{MaxDiagnostics: 20}})

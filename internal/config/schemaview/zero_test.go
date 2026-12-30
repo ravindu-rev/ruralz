@@ -149,8 +149,8 @@ func parsed(t *testing.T, v *View, src string, format profile.Format) string {
 func TestZeroFrontEnds(t *testing.T) {
 	v := testView(t)
 	yamlDocs := map[string]string{
-		"traceSampling": "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: x\nspec:\n  listeners:\n  - name: http\n    port: 8080\n    protocol: http\n  telemetry:\n    traceSampling: %s\n",
-		"port":          "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: x\nspec:\n  listeners:\n  - name: http\n    protocol: http\n    port: %s\n",
+		"traceSampling": "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: x\nspec:\n  listeners:\n  - name: http\n    port: 8080\n    protocol: http\n  telemetry:\n    traceSampling: %s\n",
+		"port":          "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: x\nspec:\n  listeners:\n  - name: http\n    protocol: http\n    port: %s\n",
 	}
 	substDocs := map[string]string{
 		"similarityThreshold": envelope("AIModel", `{"strategy": "fallback", "candidates": [{"name": "a", "provider": "p", "model": "m"}], "cache": {"semantic": {"ttl": "10m", "similarityThreshold": "${R}"}}}`),
@@ -318,7 +318,7 @@ func keyedZeros() []struct{ name, src, shown string } {
 		{"duplicates 0 and -0.0", `{"kind":"Gateway","spec":{"listeners":[{"name":0},{"name":-0.0}]}}`, "[name=-0.0]: duplicate entry: name 0 is already used"},
 		{"duplicates -0.0 and 0e3", `{"kind":"Gateway","spec":{"listeners":[{"name":-0.0},{"name":0e3}]}}`, "[name=0e3]: duplicate entry: name 0 is already used"},
 		{"keyed list of a Route", envelope("Route", `{"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": -0.0, "weight": "x"}]}`), "[name=-0.0].weight"},
-		{"corpus reproducer", `{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "x"}, "spec": {"listeners": [{"name": 0.0, "port": "x", "protocol": "http"}]}}`, "[name=0.0].port"},
+		{"corpus reproducer", `{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "x"}, "spec": {"listeners": [{"name": 0.0, "port": "x", "protocol": "http"}]}}`, "[name=0.0].port"},
 	}
 }
 

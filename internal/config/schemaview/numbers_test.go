@@ -1046,9 +1046,9 @@ func TestInvalidNumberText(t *testing.T) {
 func TestNumberFrontEnds(t *testing.T) {
 	v := testView(t)
 	yamlDocs := map[string]string{
-		"traceSampling":       "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: x\nspec:\n  listeners:\n  - name: http\n    port: 8080\n    protocol: http\n  telemetry:\n    traceSampling: %s\n",
-		"similarityThreshold": "apiVersion: ruralz/v1alpha1\nkind: AIModel\nmetadata:\n  name: x\nspec:\n  strategy: fallback\n  candidates:\n  - name: a\n    provider: p\n    model: m\n  cache:\n    semantic:\n      ttl: 10m\n      similarityThreshold: %s\n",
-		"port":                "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: x\nspec:\n  listeners:\n  - name: http\n    protocol: http\n    port: %s\n",
+		"traceSampling":       "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: x\nspec:\n  listeners:\n  - name: http\n    port: 8080\n    protocol: http\n  telemetry:\n    traceSampling: %s\n",
+		"similarityThreshold": "apiVersion: ruralz/v1beta1\nkind: AIModel\nmetadata:\n  name: x\nspec:\n  strategy: fallback\n  candidates:\n  - name: a\n    provider: p\n    model: m\n  cache:\n    semantic:\n      ttl: 10m\n      similarityThreshold: %s\n",
+		"port":                "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: x\nspec:\n  listeners:\n  - name: http\n    protocol: http\n    port: %s\n",
 	}
 	parse := func(t *testing.T, src string, f profile.Format) (diag.List, *tree.FileTable) {
 		t.Helper()

@@ -66,7 +66,7 @@ func TestRenameIsRemovalPlusAddition(t *testing.T) {
 // a real change then reports TO's file.
 func TestFormattingAndFileMovesNeverAppear(t *testing.T) {
 	a := shop(t, "to")
-	b := edit(t, a, "policies/common.yaml", `apiVersion: ruralz/v1alpha1
+	b := edit(t, a, "policies/common.yaml", `apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: cors-default}
 spec:
@@ -85,7 +85,7 @@ spec:
 metadata:
   name: cors-default
 kind: Policy
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 `)
 	b = edit(t, b, "routes/orders-summary.yaml", "  timeout: 4s", "  timeout: 4000ms")
 	da, db := render(t, a), render(t, b)
@@ -288,7 +288,7 @@ func TestOrderedMapMoves(t *testing.T) {
 func TestKeyedEntries(t *testing.T) {
 	a := shop(t, "to")
 	b := edit(t, a, "ruralz.yaml", "    - name: http\n      protocol: http\n      port: 8080\n", "    - name: http\n      protocol: http\n      port: 8081\n    - name: metrics\n      protocol: http\n      port: 9100\n")
-	b = edit(t, b, "upstreams/services.yaml", "    - name: headers-internal\n---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: inventory", "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: inventory")
+	b = edit(t, b, "upstreams/services.yaml", "    - name: headers-internal\n---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: inventory", "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: inventory")
 	d := compare(t, render(t, a), render(t, b))
 	sameLines(t, "Gateway ops", opLines(t, d, "Gateway/edge"), []string{
 		"~ spec.listeners[name=http].port: 8080 -> 8081",
@@ -407,7 +407,7 @@ func TestCapabilityGrant(t *testing.T) {
 			}
 		})
 	}
-	added := with(a, "plugins/rewrite.yaml", `apiVersion: ruralz/v1alpha1
+	added := with(a, "plugins/rewrite.yaml", `apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: rewrite

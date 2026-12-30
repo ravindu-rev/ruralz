@@ -16,7 +16,7 @@ import (
 // aiProvider returns an ollama AIProvider document named name with the
 // region region, or without one when that is "".
 func aiProvider(name, region string) string {
-	doc := `apiVersion: ruralz/v1alpha1
+	doc := `apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: ` + name + `
@@ -37,7 +37,7 @@ type candidate struct{ name, provider, when string }
 // and the YAML of spec members after them, indented by two spaces.
 func aiModel(name, tail string, cands ...candidate) string {
 	var b strings.Builder
-	b.WriteString(`apiVersion: ruralz/v1alpha1
+	b.WriteString(`apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata:
   name: ` + name + `
@@ -57,7 +57,7 @@ spec:
 
 // aiUpstream returns an ai Upstream document named name that serves models.
 func aiUpstream(name string, models ...string) string {
-	doc := `apiVersion: ruralz/v1alpha1
+	doc := `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: ` + name + `
@@ -75,7 +75,7 @@ spec:
 // aiRoute returns a Route document named name to the ai Upstream upstream
 // that attaches policies.
 func aiRoute(name, upstream string, policies ...string) string {
-	doc := `apiVersion: ruralz/v1alpha1
+	doc := `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: ` + name + `

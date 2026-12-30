@@ -63,7 +63,7 @@ func executeDump(ctx context.Context, clk *clocktest.Fake, environ []string, arg
 
 // dumpBody is a /config/dump document; its bytes reach standard output
 // unchanged.
-const dumpBody = `{"content":{"apiVersion":"ruralz/v1alpha1"},"digest":"sha256:68f7","lastKnownGood":null,"revision":"rev-68f782530463"}`
+const dumpBody = `{"content":{"apiVersion":"ruralz/v1beta1"},"digest":"sha256:68f7","lastKnownGood":null,"revision":"rev-68f782530463"}`
 
 // TestExecuteDump covers the results of the command and their streams.
 func TestExecuteDump(t *testing.T) {

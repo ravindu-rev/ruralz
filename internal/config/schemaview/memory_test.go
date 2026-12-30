@@ -69,7 +69,7 @@ func memoryDocs(n int) map[string]string {
 		"duplicate keyed entries": envelope("Route", `{"match": {"path": {"prefix": "/"}}, "upstreams": [`+join(func(int) string {
 			return `{"name": "u"}`
 		})+`]}`),
-		"reserved label keys": `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x", "labels": {` + join(func(i int) string {
+		"reserved label keys": `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x", "labels": {` + join(func(i int) string {
 			return `"ruralz.io/k` + strconv.Itoa(i) + `": "v"`
 		}) + `}}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
 		"literal secrets": envelope("Consumer", `{"credentials": {"apiKeys": [`+join(func(i int) string {

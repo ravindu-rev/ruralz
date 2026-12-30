@@ -80,7 +80,7 @@ func migratedBundle() map[string]string {
 	files := convertBundle()
 	files["pins.yaml"] = docs(grpcDoc("cart", pinOf("pb/cart.pb", cartPB)), trustedDoc("trusted", pinOf("graphql/docs.json", trustedJSON)))
 	files["split.yaml"] = docs(routeDoc("split", "orders", "    - name: spare\n      weight: 0\n"), strings.Replace(upstreamDoc(""), "name: orders", "name: spare", 1))
-	files["overlays/prod/split.yaml"] = "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: split}\nspec:\n  upstreams:\n    - {name: spare, $patch: delete}\n"
+	files["overlays/prod/split.yaml"] = "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: split}\nspec:\n  upstreams:\n    - {name: spare, $patch: delete}\n"
 	files["overlays/prod/cart.yaml"] = repin(pinOf("pb/cart.v2.pb", descriptortest.Named("cart v2")))
 	for path, content := range pinnedBeside() {
 		files[path] = content

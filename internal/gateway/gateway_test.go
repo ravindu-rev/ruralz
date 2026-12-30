@@ -112,7 +112,7 @@ func writeFile(t *testing.T, path, data string) {
 func TestRunRefusesStart(t *testing.T) {
 	dir := t.TempDir()
 	bundle := filepath.Join(dir, "ruralz.yaml")
-	writeFile(t, bundle, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec: {}\n")
+	writeFile(t, bundle, "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec: {}\n")
 	notDir := filepath.Join(dir, "file")
 	writeFile(t, notDir, "x")
 	revoked := filepath.Join(dir, "revoked.json")

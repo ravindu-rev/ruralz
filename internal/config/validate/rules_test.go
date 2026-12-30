@@ -61,7 +61,7 @@ func TestClipAndCause(t *testing.T) {
 // reports one finding whose message stays bounded.
 func TestHostileValuesBounded(t *testing.T) {
 	files := readDirs(t, baseDir)
-	files["extra.yaml"] = "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: hostile\nspec:\n  match:\n    hosts: [\"" +
+	files["extra.yaml"] = "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: hostile\nspec:\n  match:\n    hosts: [\"" +
 		strings.Repeat("a", 1<<20) + ".*.example\"]\n  upstreams:\n    - name: orders\n"
 	b, table := loadFiles(t, files)
 	_, ds := stageH(t, newValidator(t, nil), b, table, 2)

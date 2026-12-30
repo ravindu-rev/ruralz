@@ -42,7 +42,7 @@ func TestSecretValuesNeverEncoded(t *testing.T) {
 		t.Fatal(err)
 	}
 	bundleDir := t.TempDir()
-	gateway := `apiVersion: ruralz/v1alpha1
+	gateway := `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge

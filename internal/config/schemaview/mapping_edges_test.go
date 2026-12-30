@@ -137,7 +137,7 @@ func TestPatchMatchesCheckBase(t *testing.T) {
 // duplicate hostname, one node per line: the spec at line 3, the list at
 // line 4, the first entry at line 5, its hostnames at lines 6 and 7, the
 // second entry at line 8 and its port at line 9.
-const fallbackListeners = `{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "g"},
+const fallbackListeners = `{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "g"},
 "spec":
 {"listeners":
 [
@@ -235,7 +235,7 @@ func TestFallbackPositions(t *testing.T) {
 	}
 	// A reserved label key without a position points at the labels
 	// object, else at metadata, else at the root.
-	const labels = `{"apiVersion": "ruralz/v1alpha1", "kind": "Route",
+	const labels = `{"apiVersion": "ruralz/v1beta1", "kind": "Route",
 "metadata":
 {"name": "x", "labels":
 {"ruralz.io/a": "1"}},

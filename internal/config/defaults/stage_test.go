@@ -225,7 +225,7 @@ func TestOverridablePresence(t *testing.T) {
 	s := newStage(t)
 	tree := func(spec string) string {
 		f := newFixture()
-		r, ds := s.Resource(f.resource(t, "p.json", `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "ratelimit-global"}, "spec": `+spec+`}`), f.files)
+		r, ds := s.Resource(f.resource(t, "p.json", `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "ratelimit-global"}, "spec": `+spec+`}`), f.files)
 		if len(ds) != 0 {
 			t.Fatalf("Resource: %q", texts(ds))
 		}
@@ -462,7 +462,7 @@ func TestOwnLocatesOnce(t *testing.T) {
 		t.Errorf("own with every location known counted %d units, want 0", w.total)
 	}
 	// Without a position anywhere on the path, the fallback applies.
-	bare := &tree.Resource{ID: res.ID, Root: mustParse(t, `{"apiVersion": "ruralz/v1alpha1", "spec": {}}`)}
+	bare := &tree.Resource{ID: res.ID, Root: mustParse(t, `{"apiVersion": "ruralz/v1beta1", "spec": {}}`)}
 	clearPositions(bare.Root)
 	if got := s.own(bare, nil, diag.List{{Path: diag.Path{diag.Field("spec")}}}, newWork()); got[0].Location != (diag.Location{}) {
 		t.Errorf("unpositioned tree: location %+v, want none", got[0].Location)

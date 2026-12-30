@@ -23,7 +23,7 @@ func withCEL(t testing.TB) func(*Options) {
 // policyDoc returns the Policy name of a type, with the config config and the spec fields
 // more, on line 5 of its document.
 func policyDoc(name, typ, config, more string) string {
-	return "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: " + name + "}\nspec: {type: " + typ + ", config: " + config + more + "}\n"
+	return "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: " + name + "}\nspec: {type: " + typ + ", config: " + config + more + "}\n"
 }
 
 // operationRoute returns the Route name with the match match and the Policies policies. It
@@ -37,7 +37,7 @@ func operationRoute(name, match, declares string, variables map[string]string, p
 	for _, v := range slices.Sorted(maps.Keys(variables)) {
 		vars.WriteString(v + ": '" + variables[v] + "',")
 	}
-	return "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: " + name + "}\nspec:\n  match: {hosts: [api.shop.example], " + match + "}\n" +
+	return "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: " + name + "}\nspec:\n  match: {hosts: [api.shop.example], " + match + "}\n" +
 		"  policies: [" + refs.String() + "]\n  upstreams: [{name: products}]\n" +
 		"  graphql:\n    operation:\n      document: 'query Q(" + declares + ") { a }'\n      variables: {" + vars.String() + "}\n"
 }
@@ -168,7 +168,7 @@ func TestOperationTools(t *testing.T) {
 		{
 			name: "a Plugin, which may write all that a call lacks", method: "GET",
 			docs: []string{
-				"---\napiVersion: ruralz/v1alpha1\nkind: Plugin\nmetadata: {name: tenancy}\nspec: {image: \"registry.shop.example/tenancy@sha256:" + strings.Repeat("a", 64) + "\", abi: ruralz.plugin.v1, phases: [onRequestHeaders]}\n",
+				"---\napiVersion: ruralz/v1beta1\nkind: Plugin\nmetadata: {name: tenancy}\nspec: {image: \"registry.shop.example/tenancy@sha256:" + strings.Repeat("a", 64) + "\", abi: ruralz.plugin.v1, phases: [onRequestHeaders]}\n",
 				policyDoc("tenant", "plugin", `{}`, `, plugin: tenancy`),
 				operationRoute("r", exact, "$a: JSON", vars(`[request.headers["x-tenant"], request.body.q]`), "tenant"),
 			},

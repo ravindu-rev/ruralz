@@ -474,18 +474,18 @@ func writeFiles[T string | []byte](t testing.TB, root string, files map[string]T
 func TestCheckExampleTree(t *testing.T) {
 	s := mustSuite(t)
 	base := map[string]string{
-		"b/ruralz.yaml": "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  listeners:\n" +
+		"b/ruralz.yaml": "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  listeners:\n" +
 			"    - name: http\n      protocol: http\n      port: ${PORT:-8080}\n",
-		"b/upstreams.yaml": "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n" +
+		"b/upstreams.yaml": "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n" +
 			"  endpoints:\n    - address: \"orders.shop.svc:8080\"\n",
-		"b/routes.yaml": "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path: {prefix: /orders}\n" +
+		"b/routes.yaml": "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path: {prefix: /orders}\n" +
 			"  upstreams:\n    - name: orders\n",
-		"b/overlays/env1/patch.yaml": "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 2s\n",
+		"b/overlays/env1/patch.yaml": "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 2s\n",
 		"b/.ruralzignore":            "drafts/\n",
 		"b/drafts/x.yaml":            "kind: [broken\n",
 		"b/.hidden.yaml":             "kind: [broken\n",
-		"control/environments.yaml":  "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: env1\nspec:\n  variables:\n    PORT: \"8081\"\n",
-		"control/clusters.yaml":      "apiVersion: ruralz/v1alpha1\nkind: Cluster\nmetadata:\n  name: c1\nspec:\n  environment: env1\n",
+		"control/environments.yaml":  "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: env1\nspec:\n  variables:\n    PORT: \"8081\"\n",
+		"control/clusters.yaml":      "apiVersion: ruralz/v1beta1\nkind: Cluster\nmetadata:\n  name: c1\nspec:\n  environment: env1\n",
 		"other/compose.yaml":         "x: &anchor 1\n",
 	}
 	for _, tc := range []struct {

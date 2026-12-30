@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document defines how Ruralz is configured: YAML 1.2 resources in the Kubernetes style (`apiVersion: ruralz/v1alpha1`, `kind`, `metadata`, `spec`), validated by one published JSON Schema, grouped into a Bundle and rendered into a content-addressed Revision. It fixes the schema of all ten kinds, merge and overlay rules, slot-based Policy precedence with guardrails, where CEL may appear, `secretRef` and `${VAR}` handling, validation, the diff format, apiVersion evolution and the CRD mapping. Capabilities carry `Planned (Mx)` tags, and a rule without its own tag ships with the kind or verb that applies it. Architects, contributors and operators should read it before writing or reviewing a Bundle or schema change.
+This document defines how Ruralz is configured: YAML 1.2 resources in the Kubernetes style (`apiVersion: ruralz/v1beta1`, `kind`, `metadata`, `spec`), validated by one published JSON Schema, grouped into a Bundle and rendered into a content-addressed Revision. It fixes the schema of all ten kinds, merge and overlay rules, slot-based Policy precedence with guardrails, where CEL may appear, `secretRef` and `${VAR}` handling, validation, the diff format, apiVersion evolution and the CRD mapping. Capabilities carry `Planned (Mx)` tags, and a rule without its own tag ships with the kind or verb that applies it. Architects, contributors and operators should read it before writing or reviewing a Bundle or schema change.
 
 ## Scope and non-goals
 
@@ -61,7 +61,7 @@ The loader parses with Ruralz code in `internal/config/profile`, written for the
 Every resource has the same envelope:
 
 ```yaml
-apiVersion: ruralz/v1alpha1     # required; the first served version
+apiVersion: ruralz/v1beta1      # required; the newest version served
 kind: Route                      # required; one of the ten kinds
 metadata:
   name: orders-summary           # required; RFC 1123 label, 1 to 63 chars
@@ -118,7 +118,7 @@ Mirrored CRDs cover all ten kinds ([ADR-0016](../adr/0016-kubernetes-helm-and-cr
 
 | Aspect | Bundle form | CRD form |
 |---|---|---|
-| `apiVersion` | `ruralz/v1alpha1`; `ruralz/v1beta1` | The same versions of the group `ruralz.io`, category `ruralz`. The API server stores every object in `ruralz.io/v1alpha1`, whichever version it is applied in |
+| `apiVersion` | `ruralz/v1beta1`; the deprecated `ruralz/v1alpha1` | The same versions of the group `ruralz.io`, category `ruralz`. The API server stores every object in `ruralz.io/v1alpha1`, whichever version it is applied in |
 | `metadata.namespace` | Rejected | One namespace becomes one Bundle |
 | Other `metadata` | `name`, `labels`, `annotations` | The same three; what the API server, controllers and clients keep beside them, such as `managedFields`, `finalizers` and `ownerReferences`, is no part of the resource |
 | Overlays | One directory per Environment | None: the Environments of one namespace differ by their `variables` ([CRD sources](04-control-plane-and-gitops.md#crd-sources)) |
@@ -137,7 +137,7 @@ Which values merge follows from what a server-side apply does when an author tak
 
 Ruralz Control is the only Kubernetes controller in this path: it watches the CRDs, converts and assembles each bound namespace's objects into a Bundle and runs it through the same Revision pipeline as Git; `ruralzd` never reads CRDs (OQ-configuration-model-2). Each Environment, whose Clusters share one Revision, has one primary source, a Git path or one bound namespace ([Deployment topologies](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)). Mirrored CRDs expose every feature, so Gateway API ([source](https://gateway-api.sigs.k8s.io/implementations/)) is a later adapter.
 
-An object is applied and read in either version, and one namespace MAY mix them; the API server converts through the [conversion webhook](04-control-plane-and-gitops.md#conversion-webhook) of Ruralz Control. The Revision is the same whichever version the objects were applied in, because Ruralz Control reads them as they are stored and the digest covers no `apiVersion`. The stored version is not one an author chose, so a build does not warn of it: once it is deprecated and the [Control Store version](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades) serves its successor, Ruralz Control builds the objects in the successor, without RZ-CFG-025. The API server warns the client that names a deprecated version ([source](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definition-versioning/#version-deprecation)).
+An object is applied and read in either version, `ruralz.io/v1beta1` being the one to write, and one namespace MAY mix them; the API server converts through the [conversion webhook](04-control-plane-and-gitops.md#conversion-webhook) of Ruralz Control. The Revision is the same whichever version the objects were applied in, because Ruralz Control reads them as they are stored and the digest covers no `apiVersion`. The stored version, a deprecated one, is not one an author chose, so a build does not warn of it: once the [Control Store version](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades) serves its successor, Ruralz Control builds the objects in the successor, without RZ-CFG-025. The API server warns the client that names a deprecated version ([source](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definition-versioning/#version-deprecation)).
 
 A string spelled `yes`, `no`, `on` or `off` needs quotes in a file that `kubectl` applies: `kubectl` reads YAML 1.1, where the plain words are booleans ([source](https://yaml.org/type/bool.html)), and a Bundle reads them as strings.
 
@@ -1421,7 +1421,7 @@ A failing object blocks the namespace's Revision and Nodes keep the previous one
 
 ## apiVersion versioning and migration
 
-The first served version is `ruralz/v1alpha1`; it names the schema, not the product. The lifecycle follows Kubernetes API conventions:
+A release serves `ruralz/v1beta1`, the version to write, and `ruralz/v1alpha1`, which is deprecated: each resource in it gets the warning RZ-CFG-025 and works like one in its successor. A version names the schema, not the product. The lifecycle follows Kubernetes API conventions:
 
 | Version | Promise | Field removal | Conversion |
 |---|---|---|---|
@@ -1460,7 +1460,7 @@ The repository holds this Bundle as `examples/shop-bundle/`, with `examples/cont
 `ruralz.yaml`, the Bundle root:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -1520,7 +1520,7 @@ samples/
 `upstreams/services.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -1544,7 +1544,7 @@ spec:
     - name: upstream-oauth
     - name: headers-internal
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: inventory
@@ -1556,7 +1556,7 @@ spec:
   policies:
     - name: headers-internal
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: cart
@@ -1569,7 +1569,7 @@ spec:
     caCertificate: {secretRef: {provider: file, name: /etc/ruralz/ca/ca.crt}}
   timeout: 2s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: llm
@@ -1584,7 +1584,7 @@ spec:
 `routes/orders-summary.yaml`, REST aggregation:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: orders-summary
@@ -1618,7 +1618,7 @@ spec:
 `routes/cart-grpc.yaml`, a gRPC Route:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: cart-grpc
@@ -1637,7 +1637,7 @@ spec:
 `routes/support-chat.yaml`, an AI Route:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: support-chat
@@ -1657,7 +1657,7 @@ spec:
 `routes/orders-history.draft.yaml`, a Route still being written, which the `*.draft.yaml` pattern keeps out of every Revision:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: orders-history
@@ -1679,7 +1679,7 @@ spec:
 `ai/providers.yaml` and `ai/models.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: anthropic-prod
@@ -1698,7 +1698,7 @@ spec:
         outputPerMillionTokens: "15.00"
         cachedInputPerMillionTokens: "0.30"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: openai-prod
@@ -1708,7 +1708,7 @@ spec:
     apiKey: {secretRef: {provider: kubernetes, name: llm-keys, key: openai}}
   region: us
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata:
   name: support-chat                    # virtual model name sent by clients
@@ -1731,7 +1731,7 @@ spec:
 `plugins/geo-block.yaml`, a WASM Plugin and the Policy that configures it:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: geo-block
@@ -1750,7 +1750,7 @@ spec:
       - rule: "self.denyCountries.size() <= 50"
         message: "at most 50 countries"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: geo-block-default
@@ -1766,7 +1766,7 @@ spec:
 `consumers/partner-acme.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: partner-acme
@@ -1792,21 +1792,21 @@ spec:
 `policies/common.yaml`, every other referenced Policy:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: cors-default}
 spec:
   type: cors
   config: {allowOrigins: ["https://shop.example"], allowMethods: [GET, POST]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: cors-partner}
 spec:
   type: cors
   config: {allowOrigins: ["https://portal.acme.example"], allowMethods: [GET]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: jwt-default}
 spec:
@@ -1817,14 +1817,14 @@ spec:
         jwksUrl: https://auth.shop.example/.well-known/jwks.json
         audiences: [shop-api]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: apikey-partner}
 spec:
   type: auth.api-key
   config: {header: x-api-key}           # looked up against Consumer apiKeys by hash
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: authz-orders}
 spec:
@@ -1832,7 +1832,7 @@ spec:
   config:
     rule: 'auth.claims.scope.split(" ").exists(s, s == "orders:read")'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ratelimit-global}
 spec:
@@ -1843,7 +1843,7 @@ spec:
     key: "source.ip"
     limits: [{requests: 1000, window: 1s}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ratelimit-orders}
 spec:
@@ -1852,7 +1852,7 @@ spec:
     key: 'consumer == null ? source.ip : consumer.name'
     limits: [{requests: 50, window: 1s}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: token-budget-partner}
 spec:
@@ -1862,7 +1862,7 @@ spec:
   config:
     consumerQuota: daily-tokens         # the Consumer quota with unit tokens
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: semantic-cache-support}   # attached nowhere: see the note after this file
 spec:
@@ -1874,7 +1874,7 @@ spec:
       model: text-embedding-3-small
       dimensions: 1536                  # the vector length the index is built with
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: headers-security}
 spec:
@@ -1884,7 +1884,7 @@ spec:
     response:
       set: [{name: strict-transport-security, value: "max-age=31536000"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: headers-internal}
 spec:
@@ -1895,7 +1895,7 @@ spec:
         - name: x-shop-consumer
           valueExpression: 'consumer == null ? "anonymous" : consumer.name'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: upstream-oauth}
 spec:
@@ -1912,7 +1912,7 @@ spec:
 `overlays/prod/scale.yaml`, applied only when rendering for Environment `prod`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -1922,7 +1922,7 @@ spec:
   circuitBreaker:
     consecutiveFailures: 10
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata:
   name: support-chat
@@ -1935,7 +1935,7 @@ spec:
 `overlays/staging/models.yaml`, which removes the fallback candidate in staging:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata:
   name: support-chat
@@ -1948,7 +1948,7 @@ spec:
 `control/environments.yaml` and `control/clusters.yaml` sit outside the Bundle and are applied to Ruralz Control:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Environment
 metadata:
   name: staging
@@ -1956,7 +1956,7 @@ spec:
   variables:
     OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel-collector.observability:4317"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Environment
 metadata:
   name: prod
@@ -1967,7 +1967,7 @@ spec:
   variables:
     OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel-collector.observability:4317"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Cluster
 metadata:
   name: staging-eu-west
@@ -1978,7 +1978,7 @@ spec:
     strategy: all-at-once
     autoRollback: true
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Cluster
 metadata:
   name: prod-eu-west
@@ -2013,7 +2013,7 @@ The repository holds it as `examples/shop-rest-bundle/`, each file byte for byte
 `ruralz.yaml`, the Bundle root:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -2064,7 +2064,7 @@ spec:
 `upstreams/services.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -2087,7 +2087,7 @@ spec:
     - name: upstream-oauth
     - name: headers-internal
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: inventory
@@ -2103,7 +2103,7 @@ spec:
 `routes/orders-summary.yaml`, the `shop-bundle` file unchanged:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: orders-summary
@@ -2137,7 +2137,7 @@ spec:
 `routes/partner-orders.yaml`, a partner API that authenticates by API key:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: partner-orders
@@ -2159,7 +2159,7 @@ spec:
 `consumers/partner-acme.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: partner-acme
@@ -2182,21 +2182,21 @@ spec:
 `policies/common.yaml`, every referenced Policy:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: cors-default}
 spec:
   type: cors
   config: {allowOrigins: ["https://shop.example"], allowMethods: [GET, POST]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: cors-partner}
 spec:
   type: cors
   config: {allowOrigins: ["https://portal.acme.example"], allowMethods: [GET]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: jwt-default}
 spec:
@@ -2207,14 +2207,14 @@ spec:
         jwksUrl: https://auth.shop.example/.well-known/jwks.json
         audiences: [shop-api]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: apikey-partner}
 spec:
   type: auth.api-key
   config: {header: x-api-key}           # looked up against Consumer apiKeys by hash
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: authz-orders}
 spec:
@@ -2222,7 +2222,7 @@ spec:
   config:
     rule: 'auth.claims.scope.split(" ").exists(s, s == "orders:read")'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ratelimit-global}
 spec:
@@ -2233,7 +2233,7 @@ spec:
     key: "source.ip"
     limits: [{requests: 1000, window: 1s}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ratelimit-orders}
 spec:
@@ -2242,7 +2242,7 @@ spec:
     key: 'consumer == null ? source.ip : consumer.name'
     limits: [{requests: 50, window: 1s}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: quota-partner}
 spec:
@@ -2250,7 +2250,7 @@ spec:
   config:
     consumerQuota: daily-requests       # the Consumer quota with unit requests; 429 once spent
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: headers-security}
 spec:
@@ -2260,7 +2260,7 @@ spec:
     response:
       set: [{name: strict-transport-security, value: "max-age=31536000"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: headers-internal}
 spec:
@@ -2271,7 +2271,7 @@ spec:
         - name: x-shop-consumer
           valueExpression: 'consumer == null ? "anonymous" : consumer.name'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: upstream-oauth}
 spec:
@@ -2286,7 +2286,7 @@ spec:
 `overlays/prod/scale.yaml`, applied only when rendering for Environment `prod`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders

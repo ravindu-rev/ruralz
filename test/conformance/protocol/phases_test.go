@@ -47,7 +47,7 @@ func phasesGuest() []byte {
 // run on the Node clock, which the test moves while the request runs, so they are
 // set well beyond it.
 func phasesBundle(o *origin, sink *otlpsink.Sink, apiKey, image string) []byte {
-	b := fmt.Appendf(nil, `apiVersion: ruralz/v1alpha1
+	b := fmt.Appendf(nil, `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: phases
@@ -63,7 +63,7 @@ spec:
       endpoint: "%s"
     traceSampling: 1
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: alice
@@ -78,21 +78,21 @@ spec:
       limit: 1000
       window: 24h
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ph-auth}
 spec:
   type: auth.api-key
   config: {header: x-api-key}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ph-quota}
 spec:
   type: quota
   config: {consumerQuota: daily}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ph-route-headers}
 spec:
@@ -103,7 +103,7 @@ spec:
     response:
       set: [{name: x-phase-response, value: route}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ph-body}
 spec:
@@ -114,7 +114,7 @@ spec:
         name: x-phase-body
         valueExpression: '"route"'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata: {name: ph-guest}
 spec:
@@ -123,7 +123,7 @@ spec:
   phases: [onRoute, onChunk]
   capabilities: []
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ph-route}
 spec:
@@ -131,7 +131,7 @@ spec:
   plugin: ph-guest
   config: {}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ph-up-headers}
 spec:
@@ -142,7 +142,7 @@ spec:
     response:
       set: [{name: x-phase-attempt-response, value: upstream}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ph-up-body}
 spec:
@@ -153,7 +153,7 @@ spec:
         name: x-phase-upstream-body
         valueExpression: '"upstream"'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: phases
@@ -168,7 +168,7 @@ spec:
     - name: ph-up-headers
     - name: ph-up-body
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: phases
@@ -187,7 +187,7 @@ spec:
 `, sink.URL(), apiKeyHash(apiKey), image, originConnectTimeout, o.addr(upH1))
 	if node.Serves(graphQLRoutes()) {
 		b = fmt.Appendf(b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: operations
@@ -202,7 +202,7 @@ spec:
     - name: ph-up-headers
     - name: ph-up-body
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: operations
@@ -224,7 +224,7 @@ spec:
 		return b
 	}
 	return fmt.Appendf(b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: sessions
@@ -238,7 +238,7 @@ spec:
   policies:
     - name: ph-up-headers
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: sessions

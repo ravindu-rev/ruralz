@@ -18,7 +18,7 @@ import (
 )
 
 // consumerDoc is the Consumer acme with one API key hash.
-const consumerDoc = "apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n" +
+const consumerDoc = "apiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n" +
 	"      - name: k1\n        hash: \"sha256:abababababababababababababababababababababababababababababababab\"\n"
 
 // shopBundle is a Revision with a Gateway-scope Policy, two Routes

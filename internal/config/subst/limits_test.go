@@ -25,7 +25,7 @@ func repeat(n int, sep string, f func(i int) string) string {
 // both JSON-safe.
 func labelsRoute(n int, key, v func(i int) string) string {
 	labels := repeat(n, ",", func(i int) string { return quote(key(i)) + ":" + quote(v(i)) })
-	return `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","labels":{` + labels + `}},"spec":{}}`
+	return `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","labels":{` + labels + `}},"spec":{}}`
 }
 
 func keyN(i int) string { return "k" + strconv.Itoa(i) }
@@ -73,14 +73,14 @@ func substProducers() []substProducer {
 		}, false},
 		{"expressions in reference fields", CodeForbidden, func(k int) string {
 			ups := repeat(k, ",", func(i int) string { return `{"name":"${A` + strconv.Itoa(i) + `}"}` })
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"upstreams":[` + ups + `]}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"upstreams":[` + ups + `]}}`
 		}, true},
 		{"credential-shaped literals", CodeWarning, func(k int) string {
 			return labelsRoute(k, keyN, func(int) string { return "AKIAABCDEFGHIJKLMNOP" })
 		}, false},
 		{"credential header literals", CodeWarning, func(k int) string {
 			set := repeat(k, ",", func(i int) string { return `{"name":"authorization","value":"v` + strconv.Itoa(i) + `"}` })
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"set":[` + set + `]}}}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"set":[` + set + `]}}}}`
 		}, false},
 	}
 }
@@ -257,7 +257,7 @@ func scaleShapes() []scaleShape {
 		}},
 		{name: "credential header entries", build: func(n int) string {
 			set := repeat(n, ",", func(int) string { return `{"name":"x-api-key","value":"${A}"}` })
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"set":[` + set + `]}}}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"set":[` + set + `]}}}}`
 		}},
 		// Hostile input: malformed scalars, which the credential detectors
 		// re-read leniently.

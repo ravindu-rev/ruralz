@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: path-exact
@@ -8,7 +8,7 @@ spec:
   upstreams:
     - name: orders
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: path-empty
@@ -18,7 +18,7 @@ spec:
   upstreams:
     - name: orders
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: path-template
@@ -28,7 +28,7 @@ spec:
   upstreams:
     - name: orders
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: path-regex
@@ -38,7 +38,7 @@ spec:
   upstreams:
     - name: orders
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: path-regex-empty

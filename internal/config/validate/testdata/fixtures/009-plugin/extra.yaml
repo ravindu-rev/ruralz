@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: geo-block
@@ -7,7 +7,7 @@ spec:
   abi: ruralz.plugin.v1
   phases: [onRequestHeaders]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: geo-block-default

@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: in-euros}
 spec:
@@ -10,7 +10,7 @@ spec:
     models:
       - {model: large, inputPerMillionTokens: "2.00", outputPerMillionTokens: "6.00"}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: in-dollars}
 spec:
@@ -23,7 +23,7 @@ spec:
       - {model: sonnet, inputPerMillionTokens: "3.00", outputPerMillionTokens: "15.00"}
       - {model: haiku, inputPerMillionTokens: "1.00", outputPerMillionTokens: "5.00"}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: two-currencies}
 spec:
@@ -35,7 +35,7 @@ spec:
     - {name: third, provider: in-euros, model: large}
     - {name: fourth, provider: in-euros, model: large}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: one-currency}
 spec:
@@ -45,7 +45,7 @@ spec:
     - {name: second, provider: in-dollars, model: haiku}
     - {name: unpriced, provider: in-euros, model: unknown}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: another-strategy}
 spec:

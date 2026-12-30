@@ -69,7 +69,7 @@ func TestSchemaRefusesEmptyValueExpression(t *testing.T) {
 		{"response", "add", "spec.config.response.add[0].valueExpression"},
 	} {
 		for _, expression := range []string{`""`, `"route.name"`} {
-			src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "headers-test"},` +
+			src := `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "headers-test"},` +
 				`"spec": {"type": "headers", "config": {"` + tc.side + `": {"` + tc.list + `": ` +
 				`[{"name": "x-a", "valueExpression": ` + expression + `}]}}}}`
 			ds := schemaDiagnostics(t, src)

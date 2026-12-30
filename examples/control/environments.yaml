@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Environment
 metadata:
   name: staging
@@ -6,7 +6,7 @@ spec:
   variables:
     OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel-collector.observability:4317"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Environment
 metadata:
   name: prod

@@ -53,11 +53,11 @@ import (
 // The files of the tests' repository: two Environments, of which prod
 // requires approval, and their Bundle.
 const (
-	devDoc      = "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: dev}\nspec: {variables: {ORDERS_ADDR: \"orders.dev:80\"}}\n"
-	prodDoc     = "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: prod}\nspec: {variables: {ORDERS_ADDR: \"orders.prod:80\"}, promotion: {from: dev, requireApproval: true}}\n"
-	gatewayDoc  = "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: {name: shop}\nspec: {listeners: [{name: web, protocol: http, port: 8080}]}\n"
-	upstreamDoc = "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: orders}\nspec: {protocol: http, endpoints: [{address: \"${ORDERS_ADDR}\"}]}\n"
-	routeDoc    = "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: orders}\nspec: {match: {path: {prefix: /orders}}, upstreams: [{name: orders}]}\n"
+	devDoc      = "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: dev}\nspec: {variables: {ORDERS_ADDR: \"orders.dev:80\"}}\n"
+	prodDoc     = "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: prod}\nspec: {variables: {ORDERS_ADDR: \"orders.prod:80\"}, promotion: {from: dev, requireApproval: true}}\n"
+	gatewayDoc  = "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {name: shop}\nspec: {listeners: [{name: web, protocol: http, port: 8080}]}\n"
+	upstreamDoc = "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: orders}\nspec: {protocol: http, endpoints: [{address: \"${ORDERS_ADDR}\"}]}\n"
+	routeDoc    = "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: orders}\nspec: {match: {path: {prefix: /orders}}, upstreams: [{name: orders}]}\n"
 )
 
 // shopBundle returns the Bundle's files by path, changed by files, of which
@@ -504,7 +504,7 @@ func TestChanges(t *testing.T) {
 	if checked.Valid || checked.Code != "RZ-CFG-009" || !checked.Digest.IsZero() || checked.Diff != nil || !strings.Contains(string(checked.Diagnostics), `"RZ-CFG-009"`) {
 		t.Errorf("changes.validate answers a broken edit %+v", checked)
 	}
-	plugin := "apiVersion: ruralz/v1alpha1\nkind: Plugin\nmetadata: {name: deny}\nspec: {image: \"registry.example/acme/deny@sha256:" + strings.Repeat("1", 64) + "\", abi: ruralz.plugin.v1, phases: [onRequestHeaders]}\n"
+	plugin := "apiVersion: ruralz/v1beta1\nkind: Plugin\nmetadata: {name: deny}\nspec: {image: \"registry.example/acme/deny@sha256:" + strings.Repeat("1", 64) + "\", abi: ruralz.plugin.v1, phases: [onRequestHeaders]}\n"
 	online := edit(map[string]any{"online": true, "files": []any{map[string]any{"path": "plugin.yaml", "text": plugin}}})
 	checked = checkedChange{}
 	if r.post(t, "/api/v1/changes/validate", editor, online).into(t, http.StatusOK, &checked); checked.Valid || checked.Code != "RZ-CFG-028" || checked.Diff == nil {

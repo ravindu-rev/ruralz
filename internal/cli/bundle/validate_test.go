@@ -108,7 +108,7 @@ func TestValidateProcessEnvironment(t *testing.T) {
 // Upstream retry count, so only a render for prod fails.
 func overlayBundle() map[string]string {
 	files := simpleBundle()
-	files["overlays/prod/upstream.yaml"] = `apiVersion: ruralz/v1alpha1
+	files["overlays/prod/upstream.yaml"] = `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -143,7 +143,7 @@ func TestValidateEnv(t *testing.T) {
 // Environment, naming it; the exit code is the worst.
 func TestValidateEachEnvironment(t *testing.T) {
 	files := overlayBundle()
-	files["extra.yaml"] = "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: 7}\n"
+	files["extra.yaml"] = "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: 7}\n"
 	dir := writeBundle(t, files)
 	envs := writeFile(t, "environments.yaml", docs(
 		environmentDoc("prod", "\n  variables:\n    TIMEOUT: 4s"),
@@ -182,7 +182,7 @@ func TestValidateEachEnvironment(t *testing.T) {
 // that declares no Environment exits 2 with "no Environment in FILE".
 func TestNoEnvironmentInFile(t *testing.T) {
 	dir := writeBundle(t, simpleBundle())
-	envs := writeFile(t, "clusters.yaml", `apiVersion: ruralz/v1alpha1
+	envs := writeFile(t, "clusters.yaml", `apiVersion: ruralz/v1beta1
 kind: Cluster
 metadata:
   name: eu
@@ -320,7 +320,7 @@ func TestSourceLimit(t *testing.T) {
 	}
 	o := testOptions()
 	o.pipelineFunc = func(Options) (*pipeline.Pipeline, error) { return small, nil }
-	o.Stdin = io.MultiReader(strings.NewReader("apiVersion: ruralz/v1alpha1\n"), endless{})
+	o.Stdin = io.MultiReader(strings.NewReader("apiVersion: ruralz/v1beta1\n"), endless{})
 	r := execute(t, o, nil, "bundle", "validate", "-")
 	r.wantCode(t, "endless standard input", command.ExitNegative)
 	if !strings.Contains(r.stdout, "error RZ-CFG-001") || !strings.Contains(r.stdout, "passes the limit of 64 bytes") {

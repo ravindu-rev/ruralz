@@ -42,7 +42,7 @@ Per P8 ([Principles](../vision/01-vision-and-positioning.md#principles)), AI tra
 An AI Route is a `Route` whose Upstream has `protocol: ai`: `ai.models` lists the `AIModel` resources clients may name in `model` (or the Bedrock or Gemini path segment), and `ai.surface` selects one of two surfaces ([ADR-0014](../adr/0014-ai-api-surface.md)). AI Routes buffer the request body within `maxRequestBodyBytes` ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)), so every attempt stays replayable until commit.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: llm
@@ -52,7 +52,7 @@ spec:
     surface: openai                   # OpenAI-compatible façade
     models: [{name: support-chat}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: claude-native
@@ -62,7 +62,7 @@ spec:
     surface: native                   # provider wire format, edited in place
     models: [{name: claude-direct}]   # an AIModel whose candidates all use dialect anthropic
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: claude-messages
@@ -590,7 +590,7 @@ A Token Budget is an `ai.token-budget` Policy: Filter class admission, Phases `o
 A Consumer quota with `window: 1m` expresses tokens per minute, so per-minute and per-day limits are two Token Budgets in one script. Request floods stop earlier at `ratelimit` in `onRequestHeaders`: a local token bucket plus GCRA in the State Store, failing open by default ([ADR-0008](../adr/0008-rate-limiting-local-bucket-and-gcra.md)).
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: partner-acme
@@ -611,7 +611,7 @@ spec:
       window: 24h
   tags: [partner, eu]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: token-budget-minute}
 spec:
@@ -621,7 +621,7 @@ spec:
   when: 'consumer != null && "minute-tokens" in consumer.quotas'
   config: {consumerQuota: minute-tokens}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: token-budget-daily}
 spec:
@@ -630,7 +630,7 @@ spec:
   stateStoreTimeout: 30ms
   config: {consumerQuota: daily-tokens}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ratelimit-ai}
 spec:
@@ -639,7 +639,7 @@ spec:
     key: 'consumer == null ? source.ip : consumer.name'
     limits: [{requests: 20, window: 1s}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: support-chat
@@ -665,7 +665,7 @@ Tier-specific budgets use exclusive `when` expressions on `consumer.tier`, and a
 `config.limits` takes the place of `consumerQuota` where a budget belongs to something other than one Consumer. `config.key`, a CEL string, names the counter that a request draws on, such as a team, a partner or a model; without it, all requests on the Policy share one counter. Each entry of `limits` is an amount of `tokens` or, with `amount` and `currency`, of money, over a `window` or a calendar month:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: token-budget-team}
 spec:
@@ -742,7 +742,7 @@ OpenAI's own explicit marker, `prompt_cache_breakpoint` ([source](https://develo
 A Route caches only with an `ai.semantic-cache` Policy (Filter class cache, Route scope, default `failureMode: open`), using the selected `AIModel`'s `cache.semantic`. An `AIModel` without it is never cached. Each request for an answer of a model that reaches the Policy counts once, as a hit, a miss or a bypass ([AI metrics](10-observability.md#ai-metrics)); one for the list of models or for embeddings has no part in the cache.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: semantic-cache-chat}
 spec:
@@ -856,7 +856,7 @@ An answer that ends at C is whole for every request with that C, so it is stored
 The built-in `ai.guardrail` type (Filter class validation, Gateway or Route scope, default `failureMode: closed`) runs the detectors of its `config` and applies one `action` to what they find. At Gateway scope it joins only the Routes with an `ai` Upstream (pack 8.12). Validation-class `plugin` Policies run detectors under Plugin ABI v1 ([ADR-0005](../adr/0005-plugin-abi-v1.md)), which has no outbound calls ([WASM plugin system](05-wasm-plugin-system.md)), so detectors that call other services wait for OQ-wasm-plugin-system-5 option (b).
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: guardrail-support}
 spec:
@@ -1030,7 +1030,7 @@ MCP and A2A are agent traffic over HTTP (JSON-RPC, SSE), so P7 and P8 apply: Rou
 `examples/mcp-gateway-bundle/policies/mcp-tool-allowlist.yaml`, the tools that a Consumer may call:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: mcp-tool-allowlist}
 spec:
@@ -1237,7 +1237,7 @@ A Bundle of each kind is in `examples/`. Each serves as it is once its addresses
 `examples/mcp-gateway-bundle/ruralz.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: agents
@@ -1261,7 +1261,7 @@ spec:
 `examples/mcp-gateway-bundle/agents.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: support-agent
@@ -1271,7 +1271,7 @@ spec:
       - name: primary                   # SHA-256 of the issued key; the key itself is never stored
         hash: "sha256:60f58c931dc4812777dc8c65272e136023183e3bb4debdeb1accb9537c774a5d"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: agent-key}
 spec:
@@ -1283,7 +1283,7 @@ spec:
 
 ```yaml
 # A server that keeps no sessions: any Endpoint answers any message.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders-mcp
@@ -1292,7 +1292,7 @@ spec:
   endpoints:
     - address: "orders-mcp.shop.svc:8080"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: orders-mcp
@@ -1314,7 +1314,7 @@ The second server keeps sessions, so it has a Route for their `GET` and `DELETE`
 ```yaml
 # A server of an earlier version, which keeps sessions: the Endpoint that opened
 # one has to get every message of it.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: catalog-mcp
@@ -1327,7 +1327,7 @@ spec:
     algorithm: ring-hash
     hashKey: consumer.name              # the sessions of an agent are on one Endpoint
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: catalog-mcp
@@ -1344,7 +1344,7 @@ spec:
 ---
 # GET opens the event stream of a session and DELETE ends the session. Neither
 # carries a message, so there is no tool to allow.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: catalog-mcp-session
@@ -1357,7 +1357,7 @@ spec:
     - name: catalog-mcp
   timeout: 1h                           # ends the stream; the client opens the next one
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: catalog-tool-allowlist}
 spec:
@@ -1376,7 +1376,7 @@ spec:
 `examples/mcp-server-bundle/ruralz.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -1396,7 +1396,7 @@ spec:
   policies:
     - name: caller-token                # the MCP Route and the Routes of its tools ask for the same token
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: caller-token}
 spec:
@@ -1414,7 +1414,7 @@ spec:
 `examples/mcp-server-bundle/orders.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -1423,7 +1423,7 @@ spec:
   endpoints:
     - address: "orders.shop.svc:8080"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: order-by-id
@@ -1438,7 +1438,7 @@ spec:
   upstreams:
     - name: orders
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: new-order
@@ -1454,7 +1454,7 @@ spec:
   upstreams:
     - name: orders
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: caller-name}
 spec:
@@ -1463,7 +1463,7 @@ spec:
     request:                            # the orders service knows the caller by this; the token of a tool call stays on the Node
       set: [{name: x-caller, valueExpression: auth.claims.sub}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: orders-read}
 spec:
@@ -1471,7 +1471,7 @@ spec:
   config:
     rule: 'auth.claims.scope.split(" ").exists(s, s == "orders:read")'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: orders-write}
 spec:
@@ -1479,7 +1479,7 @@ spec:
   config:
     rule: 'auth.claims.scope.split(" ").exists(s, s == "orders:write")'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: order-body}
 spec:
@@ -1497,7 +1497,7 @@ spec:
 `examples/mcp-server-bundle/mcp.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: shop-mcp
@@ -1508,7 +1508,7 @@ spec:
   policies:
     - name: shop-tools                  # answers every request, so the Route has no upstreams
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: shop-tools}
 spec:
@@ -1540,7 +1540,7 @@ An MCP client without a token has to find out where to get one ([source](https:/
 ```yaml
 # The document that the challenge of caller-token names (RFC 9728). It lists the
 # servers that issue a token, and any web server can hold it.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: shop-mcp-metadata
@@ -1554,7 +1554,7 @@ spec:
   upstreams:
     - name: static-files
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: static-files
@@ -1569,7 +1569,7 @@ spec:
 `examples/a2a-bundle/ruralz.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: agents
@@ -1591,7 +1591,7 @@ spec:
 `examples/a2a-bundle/agents/returns.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: returns-agent
@@ -1601,7 +1601,7 @@ spec:
     - address: "returns-agent.shop.svc:8080"
 ---
 # The card says where the agent is and how to authenticate, so anybody may read it.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: returns-agent-card
@@ -1614,7 +1614,7 @@ spec:
     - name: returns-agent
 ---
 # JSON-RPC on /a2a, and the HTTP+JSON binding below it, such as /a2a/message:send.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: returns-agent
@@ -1630,7 +1630,7 @@ spec:
     - name: returns-agent
   timeout: 15m                          # ends the event stream of a task; the client subscribes again
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: agent-token}
 spec:
@@ -1641,7 +1641,7 @@ spec:
         jwksUrl: https://auth.shop.example/.well-known/jwks.json
         audiences: ["https://returns.agents.shop.example/a2a"]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: agent-scope}
 spec:
@@ -1649,7 +1649,7 @@ spec:
   config:
     rule: 'auth.claims.scope.split(" ").exists(s, s == "returns:write")'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: agent-rate}
 spec:
@@ -1768,7 +1768,7 @@ The decoder makes the second check for every call of the model, whoever asks: a 
 **Candidate terms.** Candidate `when` expressions over Consumer tags route by residency inside one model; Provider Fallback never reaches a candidate whose `when` is false, so the request fails with `RZ-AI-004`, or `RZ-AI-005` after a failed attempt, rather than leave its Region, and a null-Consumer guard fails anonymous requests closed. As [Security and identity](08-security-and-identity.md#compliance) requires (T21), residency terms MUST read only Consumer tags, Tier and `route`, never `request`, `auth.claims`, `ai` or `region`, which may only narrow them with `&&`, since a client controls the first three and picks the Node it reaches; `ruralz bundle audit` reports violations as `ai-residency-mixed-term` and tells the terms apart on the checked expression ([Bundle audit](../reference/01-cli-and-api-surface.md#bundle-audit)). Such a model has candidates in several Regions, so `allowedRegions` cannot tell its classes apart, and only the audit covers it. Strict residency therefore uses one model per class, each with its own `allowedRegions`, as `support-chat-eu` below does.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: bedrock-eu
@@ -1787,7 +1787,7 @@ spec:
         outputPerMillionTokens: "14.00"
         cachedInputPerMillionTokens: "0.28"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata:
   name: support-chat
@@ -1811,7 +1811,7 @@ spec:
     prompt: {mode: passthrough}
     semantic: {similarityThreshold: 0.92, ttl: 1h}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata:
   name: support-chat-eu                     # one residency class: both checks cover it
@@ -1838,7 +1838,7 @@ It serves as it is once the hash of the caller's key and the network of the load
 `examples/model-comparison-bundle/ruralz.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -1857,7 +1857,7 @@ spec:
 `examples/model-comparison-bundle/callers.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: catalog-team
@@ -1873,14 +1873,14 @@ spec:
       amount: "20.00"
       window: 24h
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: caller-key}
 spec:
   type: auth.api-key
   config: {header: x-api-key}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: model-spend}
 spec:
@@ -1892,7 +1892,7 @@ spec:
 `examples/model-comparison-bundle/models.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: openai
@@ -1907,7 +1907,7 @@ spec:
     models:
       - {model: gpt-4.1-mini, inputPerMillionTokens: "0.40", outputPerMillionTokens: "1.60"}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: anthropic
@@ -1923,7 +1923,7 @@ spec:
     models:
       - {model: claude-sonnet-4-5, inputPerMillionTokens: "3.00", outputPerMillionTokens: "15.00"}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata:
   name: advisor-small
@@ -1933,7 +1933,7 @@ spec:
     - {name: primary, provider: openai, model: gpt-4.1-mini}
   limits: {maxOutputTokens: 400}        # required for a budget: the most that an answer may cost
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata:
   name: advisor-large
@@ -1944,7 +1944,7 @@ spec:
   limits: {maxOutputTokens: 400}
 ---
 # Each Upstream has the name of the one AIModel that it serves, which the prompt gives as the model.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: advisor-small
@@ -1956,7 +1956,7 @@ spec:
   policies:
     - name: advisor-prompt
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: advisor-large
@@ -1972,7 +1972,7 @@ spec:
 `examples/model-comparison-bundle/advice.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: compare-advice
@@ -2006,7 +2006,7 @@ spec:
   timeout: 60s                          # both answers arrive whole, which takes longer than the default of 15s
 ---
 # What a client sends: a question, and no message, model or parameter of its own.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: advice-question}
 spec:
@@ -2020,7 +2020,7 @@ spec:
         question: {type: string, minLength: 1, maxLength: 2000}
 ---
 # The prompt, once for both models. The question is text at its place, whatever it holds.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: advisor-prompt}
 spec:

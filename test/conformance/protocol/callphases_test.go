@@ -47,7 +47,7 @@ func callPhasesBundle(base []byte, pins pinned, shop, api string) []byte {
 		{sAPI, service + sAPI + "}}", "http", api, nextFile, upstream},
 	} {
 		base = fmt.Appendf(base, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: %[1]s}
 spec:
@@ -59,7 +59,7 @@ spec:
     retryOn: 'response != null && response.status == 503'
   policies: %[6]s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: %[1]s}
 spec:

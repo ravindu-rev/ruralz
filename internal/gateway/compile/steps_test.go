@@ -85,7 +85,7 @@ func TestServeCheck(t *testing.T) {
 // are RZ-CFG-040 where they are written, whichever apiVersion their resource
 // is in, although the check reads the Revision in its hub form.
 func TestServeCheckInEitherVersion(t *testing.T) {
-	h := newHarnessOf(t, previewToolchain)
+	h := newHarnessOf(t, m3Toolchain)
 	served := h.tc.pipe.Converters().Served()
 	if len(served) < 2 {
 		t.Fatalf("the build serves %q alone", served)

@@ -1,0 +1,24 @@
+# The document that the challenge of caller-token names (RFC 9728). It lists the
+# servers that issue a token, and any web server can hold it.
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: shop-mcp-metadata
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {exact: /.well-known/oauth-protected-resource/mcp}
+    methods: [GET]
+  excludePolicies:
+    - name: caller-token
+  upstreams:
+    - name: static-files
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: static-files
+spec:
+  protocol: http
+  endpoints:
+    - address: "static.shop.svc:8080"

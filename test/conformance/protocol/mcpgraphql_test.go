@@ -133,7 +133,7 @@ func (n *operationNode) toolGraph() []byte {
 	var b graphQLBundle
 	var tools strings.Builder
 	b.gateway("graph-tools", "")
-	fmt.Fprintf(&b.text, "---\napiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata: {name: alice}\nspec:\n  credentials: {apiKeys: [{name: primary, hash: %q}]}\n", apiKeyHash(n.creds.apiKey))
+	fmt.Fprintf(&b.text, "---\napiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata: {name: alice}\nspec:\n  credentials: {apiKeys: [{name: primary, hash: %q}]}\n", apiKeyHash(n.creds.apiKey))
 	b.policy("mcp-key", "auth.api-key", "{header: x-api-key}")
 	b.policy("tool-key", "auth.api-key", "{header: x-tool-key}")
 	b.policy("case-name", "headers", "{request: {set: [{name: x-conformance-case, valueExpression: request.pathParams.case}]}}")

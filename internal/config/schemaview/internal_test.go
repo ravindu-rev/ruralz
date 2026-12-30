@@ -45,11 +45,11 @@ func TestFieldSyntax(t *testing.T) {
 			finding{CodeSchema, "spec.pricing.models[model=m].inputPerMillionTokens", `must be a decimal number of at most 32 characters, written as a string, such as "1.50"`, ""},
 		},
 		{
-			"name too long", `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "` + strings.Repeat("a", 64) + `"}, "spec": {"type": "cors", "config": {}}}`,
+			"name too long", `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "` + strings.Repeat("a", 64) + `"}, "spec": {"type": "cors", "config": {}}}`,
 			finding{CodeSchema, "metadata.name", "must be an RFC 1123 label of 1 to 63 characters: lower-case letters, digits and '-', starting and ending with a letter or digit", ""},
 		},
 		{
-			"label value", `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p", "labels": {"tier": 1}}, "spec": {"type": "cors", "config": {}}}`,
+			"label value", `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p", "labels": {"tier": 1}}, "spec": {"type": "cors", "config": {}}}`,
 			finding{CodeSchema, "metadata.labels.tier", "must be a string, not an integer", "quote the value to make it a string"},
 		},
 		{

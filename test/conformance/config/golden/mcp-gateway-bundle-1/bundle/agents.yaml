@@ -1,0 +1,16 @@
+apiVersion: ruralz/v1beta1
+kind: Consumer
+metadata:
+  name: support-agent
+spec:
+  credentials:
+    apiKeys:
+      - name: primary                   # SHA-256 of the issued key; the key itself is never stored
+        hash: "sha256:60f58c931dc4812777dc8c65272e136023183e3bb4debdeb1accb9537c774a5d"
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: agent-key}
+spec:
+  type: auth.api-key
+  config: {header: x-api-key}           # the Node takes the key out, so no server sees it

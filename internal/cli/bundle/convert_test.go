@@ -28,12 +28,12 @@ func convertBundle() map[string]string {
 	return map[string]string{
 		"ruralz.yaml":    gatewayDoc,
 		"upstreams.yaml": upstreamDoc("  timeout: ${UP_TIMEOUT:-2s}\n"),
-		"routes/orders.json": `{"apiVersion": "ruralz/v1alpha1", "kind": "Route",
+		"routes/orders.json": `{"apiVersion": "ruralz/v1beta1", "kind": "Route",
  "metadata": {"name": "orders", "labels": {"template": "/v1/$${id}"}},
  "spec": {"match": {"path": {"prefix": "/orders"}}, "upstreams": [{"name": "orders"}], "timeout": "${TIMEOUT:-5s}"}}
 `,
 		"overlays/prod/upstream.yaml": `# retry once more in prod
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -135,7 +135,7 @@ func TestConvertUnservedVersion(t *testing.T) {
 func TestConvertRefusedSources(t *testing.T) {
 	for name, content := range map[string]string{
 		"unserved": "apiVersion: ruralz/v9\nkind: Upstream\nmetadata: {name: legacy}\nspec: {}\n",
-		"broken":   "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: [\n",
+		"broken":   "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: [\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			files := convertBundle()

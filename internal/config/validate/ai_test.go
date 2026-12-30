@@ -22,7 +22,7 @@ import (
 // dialect does not take reach neither, nor does an API key.
 func TestProviderCredentialChecks(t *testing.T) {
 	files := readDirs(t, baseDir)
-	files["extra.yaml"] = `apiVersion: ruralz/v1alpha1
+	files["extra.yaml"] = `apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: bedrock}
 spec:
@@ -30,7 +30,7 @@ spec:
   credentials:
     sigv4: {region: eu-central-1, source: instance-metadata}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: vertex}
 spec:
@@ -39,7 +39,7 @@ spec:
     oauth2:
       grantType: metadata-server
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: keyed}
 spec:
@@ -47,7 +47,7 @@ spec:
   credentials:
     apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_KEYED}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: signed-openai}
 spec:
@@ -55,7 +55,7 @@ spec:
   credentials:
     sigv4: {region: eu-central-1, source: instance-metadata}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: bearer-bedrock}
 spec:
@@ -172,7 +172,7 @@ func TestAIRulesScale(t *testing.T) {
 	units := func(n int) int {
 		files := readDirs(t, baseDir)
 		var b strings.Builder
-		b.WriteString(`apiVersion: ruralz/v1alpha1
+		b.WriteString(`apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: openai}
 spec:
@@ -182,7 +182,7 @@ spec:
 `)
 		for i := range n {
 			fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: model-%05[1]d}
 spec:
@@ -190,21 +190,21 @@ spec:
   allowedRegions: [eu]
   candidates: [{name: primary, provider: openai, model: m}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: llm-%05[1]d}
 spec:
   protocol: ai
   ai: {surface: openai, models: [{name: model-%05[1]d}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: cache-%05[1]d}
 spec:
   type: ai.semantic-cache
   config: {embedding: {provider: openai, model: e, dimensions: 256}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: ai-%05[1]d}
 spec:
@@ -212,7 +212,7 @@ spec:
   policies: [{name: cache-%05[1]d}]
   upstreams: [{name: llm-%05[1]d}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: order-%05[1]d}
 spec:
@@ -220,7 +220,7 @@ spec:
   policies: [{name: order-body}]
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: cart-%05[1]d}
 spec:
@@ -228,18 +228,18 @@ spec:
   upstreams: [{name: carts}]
 `, i)
 		}
-		b.WriteString("---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: tools}\nspec:\n  type: ai.mcp\n  config:\n    serverName: shop\n    tools:\n")
+		b.WriteString("---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: tools}\nspec:\n  type: ai.mcp\n  config:\n    serverName: shop\n    tools:\n")
 		for i := range n {
 			fmt.Fprintf(&b, "      - {name: tool-%05[1]d, description: Reads an order, route: order-%05[1]d, inputSchemaFrom: openapi}\n", i)
 			fmt.Fprintf(&b, "      - {name: cart-%05[1]d, description: Reads a cart, route: cart-%05[1]d, inputSchemaFrom: openapi}\n", i)
 		}
 		b.WriteString(`---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: order-body}
 spec: {type: validation.json-schema, config: {schema: {type: object, properties: {note: {type: string}}}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mcp}
 spec:

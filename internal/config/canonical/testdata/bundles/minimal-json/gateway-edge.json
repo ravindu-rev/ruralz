@@ -22,5 +22,5 @@
     "name": "edge"
   },
   "kind": "Gateway",
-  "apiVersion": "ruralz/v1alpha1"
+  "apiVersion": "ruralz/v1beta1"
 }

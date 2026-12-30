@@ -145,7 +145,7 @@ func (e *aiEnv) serve(models ...aiModel) []string {
 
 // document returns a document of kind whose spec has the lines given.
 func document(kind, name string, spec ...string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nspec:\n  " + strings.Join(spec, "\n  ") + "\n"
+	return "apiVersion: ruralz/v1beta1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nspec:\n  " + strings.Join(spec, "\n  ") + "\n"
 }
 
 // aiRoute returns the Route name to the Upstream up, for the requests whose header

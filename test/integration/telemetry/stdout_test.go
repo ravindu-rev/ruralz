@@ -47,9 +47,9 @@ const (
 // otlp is the telemetry block.
 func noisyBundle(telemetry, upstream string) string {
 	return gatewayDoc(telemetry) + upstreamDoc(upstream) +
-		"---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: noisy\nspec:\n  type: headers\n  failureMode: open\n" +
+		"---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: noisy\nspec:\n  type: headers\n  failureMode: open\n" +
 		"  when: 'request.headers[\"x-absent\"] == \"y\"'\n  config:\n    response:\n      set:\n        - name: x-noisy\n          value: \"1\"\n" +
-		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: work\nspec:\n  match:\n    path:\n      prefix: /work\n" +
+		"---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: work\nspec:\n  match:\n    path:\n      prefix: /work\n" +
 		"  upstreams:\n    - name: u\n  policies:\n    - name: noisy\n"
 }
 

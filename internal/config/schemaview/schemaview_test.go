@@ -110,7 +110,7 @@ func TestSetValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := &tree.FileTable{}
-	res := mustResource(t, files, "r.json", `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r"}}`)
+	res := mustResource(t, files, "r.json", `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r"}}`)
 	got, ok := s.Validate(res, files)
 	if !ok || len(got) != 1 || got[0].Message != "missing required field spec" {
 		t.Errorf("Set.Validate() = %s, %v, want one missing-spec finding", texts(got), ok)
@@ -288,15 +288,15 @@ func TestValidateWithoutFiles(t *testing.T) {
 // cache config member the schema does not register).
 func TestValidResources(t *testing.T) {
 	for _, src := range []string{
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "edge", "labels": {"team": "a"}, "annotations": {"ruralz.io/conversion-data": "x"}},
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "edge", "labels": {"team": "a"}, "annotations": {"ruralz.io/conversion-data": "x"}},
 		  "spec": {"listeners": [{"name": "http", "port": 8080, "protocol": "http"}], "limits": {"maxRequestBodyBytes": "10Mi", "maxResponseBodyBytes": 1024}}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r"},
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r"},
 		  "spec": {"match": {"path": {"prefix": "/"}, "methods": ["GET", "POST"]}, "upstreams": [{"name": "u"}], "timeout": "1m30s"}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Upstream", "metadata": {"name": "u"},
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Upstream", "metadata": {"name": "u"},
 		  "spec": {"protocol": "http", "endpoints": [{"address": "10.0.0.1:80"}]}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "c"},
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "c"},
 		  "spec": {"type": "cache", "config": {"futureField": 600}}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Consumer", "metadata": {"name": "c"},
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Consumer", "metadata": {"name": "c"},
 		  "spec": {"credentials": {"apiKeys": [{"name": "k", "secretRef": {"provider": "env", "name": "RURALZ_SECRET_K"}}]}}}`,
 	} {
 		if got := validateJSON(t, src); len(got) != 0 {
@@ -309,7 +309,7 @@ func TestValidResources(t *testing.T) {
 // (the pipeline's workers share the compiled view).
 func TestConcurrentValidate(t *testing.T) {
 	v := testView(t)
-	src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r"}, "spec": {"timout": "1s", "match": {"path": {"exact": "/", "prefix": "/"}}}}`
+	src := `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r"}, "spec": {"timout": "1s", "match": {"path": {"exact": "/", "prefix": "/"}}}}`
 	files := &tree.FileTable{}
 	res := mustResource(t, files, "r.json", src)
 	want := texts(v.Validate(res, files))

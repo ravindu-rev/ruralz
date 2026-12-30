@@ -48,7 +48,7 @@ func TestT8(t *testing.T) {
 	files := func(v release) map[string]string {
 		changed := map[string]string{bundle: v.bundle()}
 		if overlay {
-			changed["bundle/overlays/prod/release.yaml"] = `apiVersion: ruralz/v1alpha1
+			changed["bundle/overlays/prod/release.yaml"] = `apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: release}
 spec:

@@ -122,7 +122,7 @@ func testCounter(t *testing.T, modules map[string][]byte) {
 	w.top.StartStateStore("main", topology.StateStoreOptions{})
 	keys := map[string]string{"alice": w.top.Canary(), "bob": w.top.Canary()}
 	consumer := func(name string) string {
-		return fmt.Sprintf("apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: %s\nspec:\n  credentials:\n    apiKeys:\n      - name: main\n        secretRef: {provider: file, name: \"/etc/ruralz/keys/%s\"}\n", name, name)
+		return fmt.Sprintf("apiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: %s\nspec:\n  credentials:\n    apiKeys:\n      - name: main\n        secretRef: {provider: file, name: \"/etc/ruralz/keys/%s\"}\n", name, name)
 	}
 	n := w.node(t, bundle(
 		gatewayDoc("  stateStore:\n    driver: redis\n    url: "+fileRef("/etc/ruralz/state-store-url")+"\n"),
@@ -130,7 +130,7 @@ func testCounter(t *testing.T, modules map[string][]byte) {
 		readmeYAML(t, "consumer-counter", w.images["consumer-counter"]),
 		consumer("alice"),
 		consumer("bob"),
-		"apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: api-key\nspec:\n  type: auth.api-key\n  config:\n    header: x-api-key\n",
+		"apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: api-key\nspec:\n  type: auth.api-key\n  config:\n    header: x-api-key\n",
 		routeDoc("counted", "/counted", "api-key", "count-requests"),
 		routeDoc("anonymous", "/anonymous", "count-requests"),
 	), topology.NodeOptions{

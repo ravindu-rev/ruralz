@@ -208,7 +208,7 @@ func TestConversionKeepsRevision(t *testing.T) {
 // object indented by two spaces, with ${VAR} text and $${ escapes as
 // authored, since substitution has not run.
 func TestConvertJSONVerbatim(t *testing.T) {
-	data := []byte(`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "web",
+	data := []byte(`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "web",
   "annotations": {"shop.example/note": "costs $${PRICE}"}},
   "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "backend", "weight": "${WEIGHT}"}]}}`)
 	docs, ds, err := profile.Parse(t.Context(), data, 0, "routes/web.json", profile.FormatJSON, profile.Options{})
@@ -235,8 +235,8 @@ func TestConvertJSONVerbatim(t *testing.T) {
 func TestConvertMultiDocumentOrder(t *testing.T) {
 	src := []SourceFile{
 		{Path: "x.yaml", Documents: []*tree.Node{
-			resource(t, &tree.FileTable{}, "x.yaml", "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: z}\nspec: {protocol: http}\n").Root,
-			resource(t, &tree.FileTable{}, "x.yaml", "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: a}\nspec: {protocol: http}\n").Root,
+			resource(t, &tree.FileTable{}, "x.yaml", "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: z}\nspec: {protocol: http}\n").Root,
+			resource(t, &tree.FileTable{}, "x.yaml", "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: a}\nspec: {protocol: http}\n").Root,
 		}},
 		{Path: "empty.yml"},
 	}

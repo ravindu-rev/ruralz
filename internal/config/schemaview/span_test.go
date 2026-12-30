@@ -43,7 +43,7 @@ func spanDocs(n int) map[string]string {
 		"policy dispatch":   largePolicy(n),
 		"set of strings":    envelope("Gateway", `{"listeners": [{"name": "a", "port": 1, "protocol": "http", "hostnames": [`+hosts.String()+`]}]}`),
 		"typed-map errors":  largeLabels(n),
-		"long string":       `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x", "annotations": {"a": "` + long + `"}}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
+		"long string":       `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x", "annotations": {"a": "` + long + `"}}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
 		"long member name":  envelope("Route", `{"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}], "`+long+`": 1}`),
 		"long quoted names": envelope("Route", `{"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}], "`+strings.Repeat("a ", 1<<19)+`": 1, "`+strings.Repeat("a ", 1<<19)+`b": 2}`),
 	}

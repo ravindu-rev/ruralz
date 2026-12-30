@@ -85,7 +85,7 @@ func TestRouteWithoutAuthIsResourceLevel(t *testing.T) {
 // endpoint are cleartext hops; https and TLS ones are not, nor is an ai
 // Upstream or its AIProvider, which is called over https alone.
 func TestCleartextHop(t *testing.T) {
-	httpGateway := `apiVersion: ruralz/v1alpha1
+	httpGateway := `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -98,7 +98,7 @@ spec:
     otlp: {endpoint: "http://otel.internal:4317"}
 `
 	tlsGateway := gateway("  telemetry:\n    otlp: {endpoint: \"https://otel.internal:4317\"}\n")
-	cleartextUpstream := `apiVersion: ruralz/v1alpha1
+	cleartextUpstream := `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: legacy
@@ -108,7 +108,7 @@ spec:
     - address: legacy.internal:80
 `
 	ai := []string{
-		`apiVersion: ruralz/v1alpha1
+		`apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: local
@@ -116,7 +116,7 @@ spec:
   dialect: ollama
   baseUrl: https://ollama.internal:11434
 `,
-		`apiVersion: ruralz/v1alpha1
+		`apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata:
   name: chat
@@ -127,7 +127,7 @@ spec:
       provider: local
       model: llama3
 `,
-		`apiVersion: ruralz/v1alpha1
+		`apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: llm
@@ -524,7 +524,7 @@ func TestCheckWithoutBundle(t *testing.T) {
 // rule of Rules is reported.
 func TestEveryFindingHasItsRuleSeverity(t *testing.T) {
 	docs := []string{
-		`apiVersion: ruralz/v1alpha1
+		`apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge

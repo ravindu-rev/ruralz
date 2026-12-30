@@ -21,7 +21,7 @@ import (
 // remove nothing, keeps the base's.
 func TestSuppliedPositions(t *testing.T) {
 	const basePath, overPath = "ruralz.yaml", "overlays/prod/o.yaml"
-	policy := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"validation.json-schema","config":{"schema":{"type":"object"}}}}`
+	policy := `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"v"},"spec":{"type":"validation.json-schema","config":{"schema":{"type":"object"}}}}`
 	cases := []struct {
 		name, base, over, path string
 		// from names the file supplying the value and the key; needle is
@@ -31,42 +31,42 @@ func TestSuppliedPositions(t *testing.T) {
 	}{
 		{
 			"orderedMap list rebuilt by {$patch: replace}", gateway,
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"policies":[{"$patch":"replace"},{"name":"auth"}]}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"policies":[{"$patch":"replace"},{"name":"auth"}]}}`,
 			"spec.policies", overPath, `[{"$patch"`, `"policies"`,
 		},
 		{
 			"orderedMap list merged in place", gateway,
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"policies":[{"name":"auth"}]}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"policies":[{"name":"auth"}]}}`,
 			"spec.policies", basePath, `[{"name":"cors"}`, `"policies"`,
 		},
 		{
 			"set list replaced whole", gateway,
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"trustedProxies":["172.16.0.0/12"]}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"trustedProxies":["172.16.0.0/12"]}}`,
 			"spec.trustedProxies", overPath, `["172.16.0.0/12"]`, `"trustedProxies"`,
 		},
 		{
 			"scalar replaced", route,
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":"9s"}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":"9s"}}`,
 			"spec.timeout", overPath, `"9s"`, `"timeout"`,
 		},
 		{
 			"object replacing a scalar", route,
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":{"a":1}}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":{"a":1}}}`,
 			"spec.timeout", overPath, `{"a":1}`, `"timeout"`,
 		},
 		{
 			"removals against a scalar keep the base", route,
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":{"a":null}}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"timeout":{"a":null}}}`,
 			"spec.timeout", basePath, `"5s"`, `"timeout"`,
 		},
 		{
 			"object merged into", route,
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"methods":["GET"]}}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"methods":["GET"]}}}`,
 			"spec.match", basePath, `{"path"`, `"match"`,
 		},
 		{
 			"JSON Schema document replaced whole", policy,
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"v"},"spec":{"config":{"schema":{"type":"string"}}}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"v"},"spec":{"config":{"schema":{"type":"string"}}}}`,
 			"spec.config.schema", overPath, `{"type":"string"}`, `"schema"`,
 		},
 	}

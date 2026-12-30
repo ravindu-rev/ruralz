@@ -18,7 +18,7 @@ import (
 
 // environment returns an Environment document with a spec body.
 func environment(name, spec string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: " + name + "\nspec:" + spec + "\n"
+	return "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: " + name + "\nspec:" + spec + "\n"
 }
 
 // readEnvs reads src as an environments file.
@@ -71,7 +71,7 @@ func TestReadEnvironments(t *testing.T) {
 func TestEnvironmentsKinds(t *testing.T) {
 	e := readEnvs(t, newLoader(t, Options{}), docs(
 		environment("prod", " {}"),
-		"apiVersion: ruralz/v1alpha1\nkind: Cluster\nmetadata:\n  name: eu\nspec:\n  environment: prod\n",
+		"apiVersion: ruralz/v1beta1\nkind: Cluster\nmetadata:\n  name: eu\nspec:\n  environment: prod\n",
 		upstream("orders"),
 		"apiVersion: ruralz/v2\nkind: Environment\nmetadata:\n  name: qa\nspec: {}\n",
 	))

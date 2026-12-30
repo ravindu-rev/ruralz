@@ -254,7 +254,7 @@ func severalChunks(t *testing.T, d *deployment) {
 	bundle := func(changed string) map[string]string {
 		var b strings.Builder
 		route := func(name, prefix string) {
-			fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: %s, labels: {team: %s}}\nspec: {match: {path: {prefix: %s}}, upstreams: [{name: orders}]}\n",
+			fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: %s, labels: {team: %s}}\nspec: {match: {path: {prefix: %s}}, upstreams: [{name: orders}]}\n",
 				name, strings.Repeat("x", 60), prefix)
 		}
 		for i := range routes {

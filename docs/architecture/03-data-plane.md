@@ -456,7 +456,7 @@ A side evaluates every `valueExpression` first, over the message as it reached t
 The schema serves the [Feature catalog](../features/01-feature-catalog.md) rows for body extraction, CEL body templating, response queries, regular expression replacements, flatmap array operations and URL rewrite on plain `upstreams`, plus prompt templates on an `ai` Upstream and, Planned (M5), SOAP request envelopes.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: orders-shape

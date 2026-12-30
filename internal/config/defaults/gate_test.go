@@ -42,11 +42,11 @@ func TestInvalidUTF8(t *testing.T) {
 		path    string
 	}{
 		{
-			"typed string", `{"apiVersion": "ruralz/v1alpha1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [{"address": "x"}]}}`,
+			"typed string", `{"apiVersion": "ruralz/v1beta1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [{"address": "x"}]}}`,
 			"spec.endpoints[0].address", "", `spec.endpoints[address="caf�"].address`,
 		},
 		{
-			"map value", `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r", "labels": {"team": "x"}}, "spec": {"match": {}}}`,
+			"map value", `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r", "labels": {"team": "x"}}, "spec": {"match": {}}}`,
 			"metadata.labels.team", "", "metadata.labels.team",
 		},
 		{
@@ -60,7 +60,7 @@ func TestInvalidUTF8(t *testing.T) {
 		{"duration", route(`{"match": {}, "timeout": "1s"}`), "spec.timeout", "", "spec.timeout"},
 		{"byte size", gw(`{"limits": {"maxBufferedBytes": "1Ki"}}`), "spec.limits.maxBufferedBytes", "", "spec.limits.maxBufferedBytes"},
 		{
-			"decimal", `{"apiVersion": "ruralz/v1alpha1", "kind": "AIProvider", "metadata": {"name": "p"}, "spec": {"dialect": "openai", "pricing": {"models": [{"model": "m", "inputPerMillionTokens": "3.50"}]}}}`,
+			"decimal", `{"apiVersion": "ruralz/v1beta1", "kind": "AIProvider", "metadata": {"name": "p"}, "spec": {"dialect": "openai", "pricing": {"models": [{"model": "m", "inputPerMillionTokens": "3.50"}]}}}`,
 			"spec.pricing.models[0].inputPerMillionTokens", "", "spec.pricing.models[model=m].inputPerMillionTokens",
 		},
 		{"plugin config string", pluginDoc(`{"x": ["y"]}`), "spec.config.x[0]", "", "spec.config.x[0]"},
@@ -74,7 +74,7 @@ func TestInvalidUTF8(t *testing.T) {
 			"spec.stateStore.url.secretRef.name", "", "spec.stateStore.url.secretRef.name",
 		},
 		{
-			"member name", `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r", "labels": {"x": "v"}}, "spec": {"match": {}}}`,
+			"member name", `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r", "labels": {"x": "v"}}, "spec": {"match": {}}}`,
 			"metadata.labels", "x", `metadata.labels["caf�"]`,
 		},
 		{"plugin config member name", pluginDoc(`{"x": 1}`), "spec.config", "x", `spec.config["caf�"]`},
@@ -143,9 +143,9 @@ func TestSubstitutedInvalidUTF8(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ src, path string }{
-		{`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r", "labels": {"team": "${TEAM}"}}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`, "metadata.labels.team"},
-		{`{"apiVersion": "ruralz/v1alpha1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [{"address": "${TEAM}:80"}]}}`, `spec.endpoints[address="caf�:80"].address`},
-		{`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "auth.api-key", "config": {"header": "x-${TEAM}"}}}`, "spec.config.header"},
+		{`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r", "labels": {"team": "${TEAM}"}}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`, "metadata.labels.team"},
+		{`{"apiVersion": "ruralz/v1beta1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [{"address": "${TEAM}:80"}]}}`, `spec.endpoints[address="caf�:80"].address`},
+		{`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "auth.api-key", "config": {"header": "x-${TEAM}"}}}`, "spec.config.header"},
 	} {
 		f := newFixture()
 		res := f.resource(t, "r.json", tc.src)
@@ -253,7 +253,7 @@ func TestNilNodes(t *testing.T) {
 		{"free content", pluginDoc(`{"a": [1, 2]}`), "spec.config.a", "", 1, "spec.config.a[1]: " + nullMessage("element")},
 		{"apiVersion", route(`{"match": {}}`), "", "apiVersion", 0, "apiVersion: " + nullMessage("member")},
 		{
-			"annotations", `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r", "annotations": {}}, "spec": {"match": {}}}`, "metadata", "annotations", 0,
+			"annotations", `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r", "annotations": {}}, "spec": {"match": {}}}`, "metadata", "annotations", 0,
 			"metadata.annotations: " + nullMessage("member"),
 		},
 	}

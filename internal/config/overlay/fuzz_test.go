@@ -20,14 +20,14 @@ import (
 // orderDocs is an overlay touching every directive: a merge, a delete, a
 // replace, two new identities and an ordered list reorder.
 var orderDocs = []string{
-	`{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"listeners":[{"name":"https","port":9443},{"name":"admin","$patch":"delete"}],"policies":[{"$patch":"replace"},{"name":"rl"},{"name":"cors"}]}}`,
-	`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"delete"}}}`,
-	`{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"u","annotations":{"ruralz.io/patch":"replace"}},"spec":{"protocol":"http","endpoints":[{"address":"b:2"}]}}`,
-	`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"new"},"spec":{"match":{"path":{"prefix":"/n"}}}}`,
-	`{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"added"},"spec":{"type":"cors","config":{"allowOrigins":["*"]}}}`,
+	`{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"listeners":[{"name":"https","port":9443},{"name":"admin","$patch":"delete"}],"policies":[{"$patch":"replace"},{"name":"rl"},{"name":"cors"}]}}`,
+	`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{"ruralz.io/patch":"delete"}}}`,
+	`{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"u","annotations":{"ruralz.io/patch":"replace"}},"spec":{"protocol":"http","endpoints":[{"address":"b:2"}]}}`,
+	`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"new"},"spec":{"match":{"path":{"prefix":"/n"}}}}`,
+	`{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"added"},"spec":{"type":"cors","config":{"allowOrigins":["*"]}}}`,
 }
 
-const upstream = `{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"u"},"spec":{"protocol":"http","endpoints":[{"address":"a:1"}],"timeout":"3s"}}`
+const upstream = `{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"u"},"spec":{"protocol":"http","endpoints":[{"address":"a:1"}],"timeout":"3s"}}`
 
 // permutations returns every ordering of n indexes.
 func permutations(n int) [][]int {

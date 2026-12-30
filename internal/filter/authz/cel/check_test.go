@@ -54,7 +54,7 @@ func TestSchemaRefusesEmptyRule(t *testing.T) {
 		rule    string
 		refused bool
 	}{{`""`, true}, {`"consumer != null"`, false}} {
-		src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "authz-test"},` +
+		src := `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "authz-test"},` +
 			`"spec": {"type": "authz.cel", "config": {"rule": ` + tc.rule + `}}}`
 		ds := schemaDiagnostics(t, src)
 		refused := false

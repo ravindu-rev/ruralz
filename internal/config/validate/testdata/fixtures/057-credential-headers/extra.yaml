@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: edits-headers}
 spec:
@@ -13,7 +13,7 @@ spec:
       add: [{name: authorization, value: ""}]
       remove: [x-api-key, x-amzn-requestid]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: edits-request}
 spec:
@@ -27,7 +27,7 @@ spec:
       - {target: query, name: x-api-key}
       - {target: header, name: X-Amz-Date}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: names-no-credential}
 spec:
@@ -35,14 +35,14 @@ spec:
   config:
     request: {set: [{name: x-team, value: search}], remove: [x-amz, x-api-keys, proxy-authorization]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: llm}
 spec:
   protocol: ai
   policies: [{name: edits-headers}, {name: names-no-credential}, {name: edits-request}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: service}
 spec:

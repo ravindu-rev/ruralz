@@ -42,14 +42,14 @@ import (
 
 // The definitions and files the tests commit.
 const (
-	devDoc       = "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: dev}\nspec: {variables: {ORDERS_ADDR: \"orders.dev:80\"}}\n"
-	prodDoc      = "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: prod}\nspec: {variables: {ORDERS_ADDR: \"orders.prod:80\"}, promotion: {from: dev, requireApproval: true}}\n"
-	paymentsDoc  = "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: payments}\nspec: {variables: {ORDERS_ADDR: \"orders.pay:80\"}}\n"
-	devClusters  = "apiVersion: ruralz/v1alpha1\nkind: Cluster\nmetadata: {name: dev-1}\nspec: {environment: dev, rollout: {strategy: all-at-once}}\n"
-	upstreamDoc  = "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: orders}\nspec: {protocol: http, endpoints: [{address: \"${ORDERS_ADDR}\"}]}\n"
-	routeDoc     = "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: orders}\nspec: {match: {path: {prefix: /orders}}, upstreams: [{name: orders}]}\n"
-	pluginDoc    = "apiVersion: ruralz/v1alpha1\nkind: Plugin\nmetadata: {name: deny}\nspec: {image: \"registry.example/acme/deny@sha256:1111111111111111111111111111111111111111111111111111111111111111\", abi: ruralz.plugin.v1, phases: [onRequestHeaders], capabilities: [response.send]}\n"
-	signDoc      = "apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: sign}\nspec: {type: auth.jwt-sign, config: {algorithm: RS256, paths: [data.token], signingKey: {secretRef: {provider: file, name: /run/key.pem}}}}\n"
+	devDoc       = "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: dev}\nspec: {variables: {ORDERS_ADDR: \"orders.dev:80\"}}\n"
+	prodDoc      = "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: prod}\nspec: {variables: {ORDERS_ADDR: \"orders.prod:80\"}, promotion: {from: dev, requireApproval: true}}\n"
+	paymentsDoc  = "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: payments}\nspec: {variables: {ORDERS_ADDR: \"orders.pay:80\"}}\n"
+	devClusters  = "apiVersion: ruralz/v1beta1\nkind: Cluster\nmetadata: {name: dev-1}\nspec: {environment: dev, rollout: {strategy: all-at-once}}\n"
+	upstreamDoc  = "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: orders}\nspec: {protocol: http, endpoints: [{address: \"${ORDERS_ADDR}\"}]}\n"
+	routeDoc     = "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: orders}\nspec: {match: {path: {prefix: /orders}}, upstreams: [{name: orders}]}\n"
+	pluginDoc    = "apiVersion: ruralz/v1beta1\nkind: Plugin\nmetadata: {name: deny}\nspec: {image: \"registry.example/acme/deny@sha256:1111111111111111111111111111111111111111111111111111111111111111\", abi: ruralz.plugin.v1, phases: [onRequestHeaders], capabilities: [response.send]}\n"
+	signDoc      = "apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: sign}\nspec: {type: auth.jwt-sign, config: {algorithm: RS256, paths: [data.token], signingKey: {secretRef: {provider: file, name: /run/key.pem}}}}\n"
 	environments = "control/environments.yaml"
 )
 
@@ -564,7 +564,7 @@ func TestMissingOverlay(t *testing.T) {
 	other := commitText(t, payments, "payments", map[string]string{"ruralz.yaml": gatewayDoc})
 	r.cfg.Git.Bundles = []config.GitBundle{{Repository: r.repository(t, "payments"), Directory: ".", Environments: []string{"payments"}}}
 	doc := func(overlay string) string {
-		return "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: payments\nspec:\n" + overlay + "  variables: {ORDERS_ADDR: \"orders.pay:80\"}\n"
+		return "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: payments\nspec:\n" + overlay + "  variables: {ORDERS_ADDR: \"orders.pay:80\"}\n"
 	}
 	finding := func(line int, name string) string {
 		return fmt.Sprintf(`[{"code":"RZ-CFG-009","severity":"error","file":"control/environments.yaml","line":%d,"column":12,"resource":{"kind":"Environment","name":"payments"},`+

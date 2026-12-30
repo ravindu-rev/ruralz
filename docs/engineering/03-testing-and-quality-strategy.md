@@ -105,7 +105,7 @@ A release serves an item of the milestone in progress only once the item's track
 
 The release that ships an apiVersion deprecates the one before it, and every resource in that one then gets RZ-CFG-025 ([apiVersion lifecycle and deprecation windows](04-release-versioning-and-compatibility.md#apiversion-lifecycle-and-deprecation-windows)). Tests keep their meaning across that change by these rules:
 
-- A document in a test is written as a user would write it: a literal `apiVersion: ruralz/v1alpha1`, the newest apiVersion the release serves. The change that deprecates it rewrites these literals and nothing else in the tests.
+- A document in a test is written as a user would write it: a literal `apiVersion: ruralz/v1beta1`, the newest apiVersion the release serves. The change that deprecates it rewrites these literals and nothing else in the tests.
 - A resource that a user is shown, in `examples/`, in `README.md`, in a document or in the README of an example or a PDK, is in that apiVersion too. `TestExampleTree` and `TestDocumentedAPIVersion` of the configuration conformance suite fail on one in another.
 - A test about a given apiVersion, a schema level, the hub, a conversion or a deprecation names its apiVersions by their Go constants, and takes a registry that no release decides from `internal/testkit/versions`: `All` serves every apiVersion of the source and deprecates none, and `Deprecating` deprecates `ruralz/v1alpha1` beside `ruralz/v1beta1`. `In` puts documents into an apiVersion.
 - A test whose expected value depends on the length of an apiVersion, such as a column behind it in a one-line document or a number of bytes, names the apiVersion too, or gives it a line of its own.

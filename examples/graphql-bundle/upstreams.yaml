@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: products
@@ -10,7 +10,7 @@ spec:
   retries:                              # the graph has no mutation, so every request may be sent again
     retryOn: 'error != null ? error.kind in ["connect", "reset"] : response.status == 503'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: reviews

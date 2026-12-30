@@ -14,7 +14,7 @@ import (
 )
 
 // burstPolicy is a ratelimit Policy in its own slot.
-const burstPolicy = `apiVersion: ruralz/v1alpha1
+const burstPolicy = `apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ratelimit-burst}
 spec:
@@ -99,7 +99,7 @@ func TestEffectiveLegs(t *testing.T) {
 // whole chain added or removed.
 func TestEffectiveAddedAndRemovedRoutes(t *testing.T) {
 	a := shop(t, "to")
-	b := with(a, "routes/health.yaml", `apiVersion: ruralz/v1alpha1
+	b := with(a, "routes/health.yaml", `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: health
