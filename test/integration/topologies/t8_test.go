@@ -110,9 +110,10 @@ spec:
 	passes := func(t *testing.T, v string) (staged, next string) {
 		t.Helper()
 		l := r.startLoad(t, shop.key, stage, live)
+		d.knows(t, brisk, stagingCell, stage)
 		commit := repo.pushAs(t, dev, "Release "+v, files(version(v)))
 		staged, next = d.revision(t, staging, commit), d.revision(t, prod, commit)
-		d.reaches(t, brisk, stagingCell, staged, canary)
+		d.reaches(t, realTime, stagingCell, staged, canary)
 		func() { // its gate is open: with the clock held, it stays so
 			defer r.pace.at(held)()
 			list, err := d.promotions(t.Context(), prod, next)
@@ -201,7 +202,7 @@ spec:
 		// Its author may not approve it, nor anyone without a code.
 		contains(t, "ruralz rollout approve by the author", approves(t, amir, next, 2).Stderr, "RZ-CP-007")
 		contains(t, "ruralz rollout approve without a code", bea.ruralz(t, command{args: []string{"rollout", "approve", "--env", prod, "--digest", next}, want: 2}).Stderr, "TOTP")
-		used := topology.Answer{Prompt: "TOTP code: ", Type: func() (string, error) { return bea.used, nil }}
+		used := topology.Answer{Prompt: codePrompt, Type: func() (string, error) { return bea.used, nil }}
 		contains(t, "ruralz rollout approve with a code used before", bea.ruralz(t, command{
 			args: []string{"rollout", "approve", "--env", prod, "--digest", next}, typed: []topology.Answer{used}, want: 2,
 		}).Stderr, "RZ-CP-007")

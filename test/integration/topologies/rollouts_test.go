@@ -88,6 +88,44 @@ func (d *deployment) rolls(t *testing.T, factor time.Duration, cluster, digest, 
 	return found
 }
 
+// knows waits until every Node of nodes, which are in cluster, has its stream and the
+// leader counts it as connected. A Rollout plans with the Nodes that it counts then, and a
+// busy machine ends streams while the clock runs fast, which are open again a moment
+// later. So a step that wants every Node in a plan asks for this first, and has the clock
+// run as time does until the plan is there.
+func (d *deployment) knows(t *testing.T, factor time.Duration, cluster string, nodes ...*topology.Node) {
+	t.Helper()
+	d.r.until(t, factor, fmt.Sprintf("the leader counts %d Nodes of %s as connected", len(nodes), cluster), func() error {
+		var list struct {
+			Nodes []struct {
+				ID    string `json:"nodeId"`
+				State string `json:"state"`
+			} `json:"nodes"`
+		}
+		if _, err := d.ask(t.Context(), call{method: http.MethodGet, path: "/api/v1/nodes?cluster=" + url.QueryEscape(cluster), as: d.admin}, &list); err != nil {
+			return err
+		}
+		states := map[string]string{}
+		for _, n := range list.Nodes {
+			states[n.ID] = n.State
+		}
+		for _, n := range nodes {
+			if state := states[nodeID(t, n)]; state != "connected" {
+				return fmt.Errorf("%s is %q", n.Name(), state)
+			}
+			// A Node may miss its stream before the leader does.
+			reasons, err := d.r.degraded(t, n)
+			if err == nil && slices.Contains(reasons, detached) {
+				err = fmt.Errorf("%s is degraded for %q", n.Name(), reasons)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // promotion is a promotion of a Revision as GET /api/v1/promotions lists it.
 type promotion struct {
 	ID     string `json:"id"`
