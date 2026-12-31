@@ -471,7 +471,7 @@ Scripts read server `TIME`, so Node clock skew up to half a window does not matt
 
 ## Multi-region
 
-Multi-region is Planned (M4); single-Region Cells work without it. Pack 8.13 fixes the rules: no request crosses a Region to reach a State Store, and each Region's Nodes resolve their own `stateStore.url` through `secretRef`, so Regions share one Revision.
+Multi-region is Planned (M4: Multi-region); single-Region Cells work without it. Pack 8.13 fixes the rules: no request crosses a Region to reach a State Store, and each Region's Nodes resolve their own `stateStore.url` through `secretRef`, so Regions share one Revision.
 
 ### Topologies
 
@@ -503,7 +503,7 @@ flowchart TB
         upa["Upstreams and AIProviders in eu"]
     end
     subgraph rb["Region us-east-1"]
-        rly["Regional Ruralz Control relay, Planned (M4)"]
+        rly["Regional Ruralz Control relay, Planned (M4: Multi-region)"]
         subgraph cb["Cell: Cluster prod-us-east"]
             lb["L4 load balancer"]
             nb["Nodes"]
@@ -532,9 +532,9 @@ A shared Revision gives every Region the same `limit`, enforced alone: each Regi
 
 | Pattern | How | Accuracy | Status |
 |---|---|---|---|
-| Regional (default) | Nothing to configure | At most R × `limit` globally (target) | Planned (M4) |
-| Divided | One Environment per Region renders the Consumer quota `limit` from `${VAR}` | At most the sum of shares (target); shares never borrow | Planned (M4) |
-| Home Region | Region-pinned tenants | Exact in the home Cell (target) | Planned (M4) |
+| Regional (default) | Nothing to configure | At most R × `limit` globally (target) | Planned (M4: Multi-region) |
+| Divided | One Environment per Region renders the Consumer quota `limit` from `${VAR}` | At most the sum of shares (target); shares never borrow | Planned (M4: Multi-region) |
+| Home Region | Region-pinned tenants | Exact in the home Cell (target) | Planned (M4: Multi-region) |
 | Leased global budget | A home Region leases allowances to others | Bounded by lease size and refresh | OQ-scalability-and-distributed-state-5 |
 
 Enforcement is per Cell.
@@ -621,7 +621,7 @@ Geo DNS, anycast or clients choose the Region, a router AWS advises keeping simp
 
 ### Cross-region configuration sync
 
-One Revision per Environment reaches every Region over the Control Stream ([ADR-0007](../adr/0007-control-stream-protocol.md)). Remote Nodes dial the home Region until a read-only regional relay, Planned (M4), serves them ([relay feed](04-control-plane-and-gitops.md#relay-feed), OQ-system-overview-16; its 8092 feed awaits OQ-control-plane-and-gitops-15). Nodes verify signatures end to end, so a relay cannot forge configuration.
+One Revision per Environment reaches every Region over the Control Stream ([ADR-0007](../adr/0007-control-stream-protocol.md)). Remote Nodes dial the home Region until a read-only regional relay, Planned (M4: Multi-region), serves them ([relay feed](04-control-plane-and-gitops.md#relay-feed), OQ-system-overview-16; its 8092 feed awaits OQ-control-plane-and-gitops-15). Nodes verify signatures end to end, so a relay cannot forge configuration.
 
 Clusters of one Environment promote one at a time, so a bad Revision passing one Region's canary meets the next.
 

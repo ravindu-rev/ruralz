@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document designs differentiator (1), the WASM plugin system: how Ruralz Gateway runs sandboxed Plugins on wazero under Plugin ABI v1 (`ruralz.plugin.v1`). It fixes Host Functions, Capabilities, limits, packaging, hot-swap, PDKs, the Plugin threat model and the proxy-wasm stance, for Plugin authors, contributors, architects and security engineers. The proxy-wasm adapter is Planned (M4).
+This document designs differentiator (1), the WASM plugin system: how Ruralz Gateway runs sandboxed Plugins on wazero under Plugin ABI v1 (`ruralz.plugin.v1`). It fixes Host Functions, Capabilities, limits, packaging, hot-swap, PDKs, the Plugin threat model and the proxy-wasm stance, for Plugin authors, contributors, architects and security engineers. The proxy-wasm adapter is Planned (M4: Traffic and Plugins).
 
 ## Scope and non-goals
 
@@ -316,7 +316,7 @@ Additional rules:
 - `ruralz bundle audit` also reports unused grants, key-like values in plaintext `config`, warm reservations above 50% of the Node cap (target), `state.*` pools with a guaranteed parked bound below 16 (target), and, as errors, `state.*` pools with N below 4 and enforcing Plugins (`response.send`, body or stream writes) set to `open`, which a fault breaker trip bypasses.
 - `ruralz bundle diff` flags `capabilities` and `image` changes, a `credentials.read` grant included, with impact `plugin` and `security` ([Configuration model](02-configuration-model.md#diff-semantics)).
 - `phases` fixes scope (RZ-CFG-020); Upstream-scoped Plugin Policies run only in their upstream leg (pack section 8.12).
-- The engine-based PDKs, TypeScript and, Planned (M4), C#, link every Host Function, so `ruralz plugin build` puts an [import shim](#import-shim) over those whose Capability the Plugin does not declare.
+- The engine-based PDKs, TypeScript and, Planned (M4: Traffic and Plugins), C#, link every Host Function, so `ruralz plugin build` puts an [import shim](#import-shim) over those whose Capability the Plugin does not declare.
 
 ### Sandbox layers
 
@@ -463,7 +463,7 @@ Each PDK exports the four required functions, so a Plugin author exports only th
 | Rust | `wasm32-unknown-unknown` and `wasm32v1-none`, Rust 1.100.1 | `ruralz-pdk` crate | All, including `onChunk` | | Reference PDK: `no_std` with `alloc` and no dependencies, so no WASI; the `allocator` feature is a size-class allocator over the linear memory, `panic-handler` a panic handler that traps, and the `plugin!` macro emits the required exports, with an optional configure function; Phases are `#[unsafe(no_mangle)]` functions; 16 MiB suggested (hypothesis) |
 | Go / TinyGo | TinyGo, verified at 0.45.0, as a WASI reactor (`-target=wasip1 -buildmode=c-shared`); standard Go is not supported | `github.com/ravindu-rev/ruralz/sdk/go`, its own module | All, including `onChunk` | | Phases are `//go:wasmexport` functions; a package initializer, which `_initialize` runs, registers the configure handler with `pdk.SetConfigure`; the TinyGo runtime imports WASI's clock, random and `fd_write`, so its Plugins, the scaffold included, grant `clock.read`, `random.read` and `log.write`; 32 MiB suggested (hypothesis) |
 | TypeScript | QuickJS-ng for `wasm32-unknown-unknown`, prebuilt; esbuild, which needs Node.js 18 or newer ([source](https://registry.npmjs.org/esbuild/0.28.2)), bundles the script | `@ruralz/pdk`, an npm package | All, including `onChunk` | M3 | An exported function per Phase ([TypeScript PDK](#typescript-pdk)); [import shim](#import-shim), no WASI; 16 MiB suggested (hypothesis), of which an instance starts with 1 MiB or less (hypothesis) |
-| C# | .NET WebAssembly, per Extism's PDK convention ([source](https://extism.org/docs/concepts/pdk)) | `Ruralz.Pdk` (proposed) | Request and response Phases first | Planned (M4) | Import shim; largest footprint (hypothesis) |
+| C# | .NET WebAssembly, per Extism's PDK convention ([source](https://extism.org/docs/concepts/pdk)) | `Ruralz.Pdk` (proposed) | Request and response Phases first | Planned (M4: Traffic and Plugins) | Import shim; largest footprint (hypothesis) |
 | AssemblyScript, C, Zig | Community PDKs from this specification | None from Ruralz | Any | Not planned | Specification and conformance suite |
 | Python | None selected | None | None | Not planned (OQ-wasm-plugin-system-11) | Revisit after M3 |
 
@@ -614,7 +614,7 @@ This is the Plugin part of the threat model [Security and identity](08-security-
 
 ## proxy-wasm stance
 
-Decision ([ADR-0005](../adr/0005-plugin-abi-v1.md)): Plugin ABI v1 is the only primary contract, and a proxy-wasm compatibility adapter is Planned (M4); the proxy-wasm ABI lacks deny-by-default Capabilities, `onChunk` and the one-round-trip rule. The adapter is Ruralz code: `mosn.io/proxy-wasm-go-host` was last pushed in 2024 ([source](https://github.com/mosn/proxy-wasm-go-host)) on wazero v1.2.1 and `wasmer-go` ([source](https://github.com/mosn/proxy-wasm-go-host/blob/main/go.mod)), and the original repository is gone ([source](https://github.com/tetratelabs/proxy-wasm-go-host)).
+Decision ([ADR-0005](../adr/0005-plugin-abi-v1.md)): Plugin ABI v1 is the only primary contract, and a proxy-wasm compatibility adapter is Planned (M4: Traffic and Plugins); the proxy-wasm ABI lacks deny-by-default Capabilities, `onChunk` and the one-round-trip rule. The adapter is Ruralz code: `mosn.io/proxy-wasm-go-host` was last pushed in 2024 ([source](https://github.com/mosn/proxy-wasm-go-host)) on wazero v1.2.1 and `wasmer-go` ([source](https://github.com/mosn/proxy-wasm-go-host/blob/main/go.mod)), and the original repository is gone ([source](https://github.com/tetratelabs/proxy-wasm-go-host)).
 
 | Adapter rule | Statement |
 |---|---|
@@ -634,12 +634,12 @@ Decision ([ADR-0005](../adr/0005-plugin-abi-v1.md)): Plugin ABI v1 is the only p
 | OQ-wasm-plugin-system-2 | How is a weighted per-request canary expressed? | (a) Rollout canary only (current); (b) A Policy weight; (c) A CEL hash | configuration-model | No |
 | OQ-wasm-plugin-system-5 | Should Plugins make outbound calls? | (a) No (current); (b) An `http.call` Capability | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-7 | May `ruralz dev run` load an unpushed artifact? | (a) No, use a local registry; (b) A local path | cli-and-api-surface | No |
-| OQ-wasm-plugin-system-8 | How does a Plugin declare the proxy-wasm ABI? | (a) A new `abi` value; (b) Import detection; (c) A separate kind | configuration-model | Yes, for Planned (M4) |
+| OQ-wasm-plugin-system-8 | How does a Plugin declare the proxy-wasm ABI? | (a) A new `abi` value; (b) Import detection; (c) A separate kind | configuration-model | Yes, for Planned (M4: Traffic and Plugins) |
 | OQ-wasm-plugin-system-10 | Is a wall-clock limit enough? | (a) Wall clock, budget, fault breaker (current); (b) CPU time; (c) Upstream metering | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-11 | Does Ruralz ship a Python PDK? | (a) Not planned (current); (b) Community | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-13 | How do Nodes advertise their ABI level to Rollouts? | (a) A heartbeat field; (b) A new identifier per addition | control-plane-and-gitops | Yes, for the first addition |
 | OQ-wasm-plugin-system-15 | Will the Configuration model register maxima of 256 MiB and 1 s (target) and grant `response.send` in `geo-block`? | (a) Yes (proposed); (b) Other values | configuration-model | No |
-| OQ-wasm-plugin-system-17 | How does adapter pinning interact with recycling and faults? | (a) Recycle only when unpinned; (b) No adapter recycling | wasm-plugin-system | Yes, for Planned (M4) |
+| OQ-wasm-plugin-system-17 | How does adapter pinning interact with recycling and faults? | (a) Recycle only when unpinned; (b) No adapter recycling | wasm-plugin-system | Yes, for Planned (M4: Traffic and Plugins) |
 | OQ-wasm-plugin-system-18 | Should Security and identity reword "never share memory across requests"? | (a) Reword (proposed); (b) A fresh-instance mode | security-and-identity | No |
 | OQ-wasm-plugin-system-23 | The wazero study refuted the interim early-release rule: `CompiledModule.Close` leaves the last closed module mapped while a shared compilation cache lives. Does the owner adopt the measured replacement that ADR-0004 and this document now state? | (a) A compilation cache per digest, closed with the digest's last pool (current); (b) One shared cache, accepting retained code up to the peak number of compiled digests | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-24 | The wazero study refuted the interim accounting of 4 × Wasm bytes per digest and `limits.memoryBytes`: a digest compiles once, and toolchain binaries map up to 5.34 times their bytes. Does the owner adopt the measured replacement? | (a) 6 × Wasm bytes plus 128 KiB per distinct digest (current); (b) Another factor or allowance | wasm-plugin-system | No |

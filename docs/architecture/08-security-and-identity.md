@@ -37,7 +37,7 @@ flowchart LR
         ctl["Ruralz Control"]
         cadm["Admin port 9902"]
         cst["Control Store"]
-        rctl["Regional Ruralz Control, Planned (M4)"]
+        rctl["Regional Ruralz Control, Planned (M4: Multi-region)"]
         ops["Operators and CI"]
         otel["OpenTelemetry collector"]
         aud["Audit sink"]
@@ -123,7 +123,7 @@ Every TLS hop verifies the server certificate; no field disables it. Cleartext, 
 | 8091 (TB-5) | TLS 1.3; client certificate required for every RPC except `Enroll`, which uses server-authenticated TLS with a pinned server CA and a one-time token or a projected service account token | Node certificate or token | |
 | 8092 (TB-11) | mTLS, TLS 1.3 only, except token `Join` from a replica without a peer certificate, over server-authenticated TLS | Disjoint CAs, so a Node key cannot join Raft; `Join` redeems a one-time `admin` token over the peer CA the token pins | |
 | 8093 (TB-7) | TLS 1.3 only | Server certificate of the server CA, which the CRDs name; no client credential, since the API server presents none by default | |
-| Relay (TB-13) | mTLS, TLS 1.3 only | Relay certificate | Planned (M4) |
+| Relay (TB-13) | mTLS, TLS 1.3 only | Relay certificate | Planned (M4: Multi-region) |
 | 8090 (TB-6) | TLS 1.3 by default | Sessions or API tokens | |
 
 TLS 1.2 suites are fixed to ECDHE with AES-GCM or ChaCha20-Poly1305. Go 1.26 enables hybrid post-quantum key exchange by default ([source](https://go.dev/doc/go1.26)). 0-RTT is off, since early data can be replayed.

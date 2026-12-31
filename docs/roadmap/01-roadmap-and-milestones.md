@@ -25,11 +25,15 @@ Pack name: **M4** Event protocols + multi-region. M4 completes differentiator (4
 
 ### M4 scope
 
-| Area | Planned (M4) items |
+M4 exits per track, in the order of the table ([Release milestone and tracks](../engineering/02-repository-layout-and-conventions.md#release-milestone-and-tracks)): a release serves the items of the tracks that have exited, and those of no track once they are built.
+
+| Track | Planned (M4) items |
 |---|---|
-| Event protocols | `kafka`, `nats` and `mqtt` Upstreams ([ADR-0013](../adr/0013-messaging-client-libraries.md)) with MQTT client and integration tests; `Upstream.spec.messaging.key`; topic ingress (OQ-configuration-model-11) and async agents; embedded MQTT broker; event rows of the Multi-protocol milestone table; `ruralz_ingress_paused_partitions`, `ruralz_ingress_hold_expiries_total`; traceparent injection into Kafka, NATS and MQTT 5; no Kafka wire proxying |
-| Multi-region | Cells across Regions; relay (TB-13): a read-only regional Ruralz Control, peer CA role relay on 8092, server CA on 8091; relay version skew; regional (default), divided and home Region Quota patterns; topology T9 multi-region with Cells |
-| Other | Optional `postgres` Control Store; proxy-wasm adapter on the same host ([ADR-0005](../adr/0005-plugin-abi-v1.md)); C# PDK in `sdk/`; `surface: openai` Responses API; `surface: native` Bedrock `POST /model/{modelId}/invoke` and `/invoke-with-response-stream`, Claude-family bodies only; request hedging (Traffic management) |
+| Event publishing | `kafka`, `nats` and `mqtt` Upstreams ([ADR-0013](../adr/0013-messaging-client-libraries.md)) with their client and integration tests; the `messaging` fields, broker credentials among them; traceparent injection into Kafka, NATS and MQTT 5; no Kafka wire proxying |
+| Traffic and Plugins | Request hedging, `retries.budget` and `retries.backoff` (Traffic management); proxy-wasm adapter on the same host ([ADR-0005](../adr/0005-plugin-abi-v1.md)); C# PDK in `sdk/` |
+| Event ingress | Topic ingress (OQ-configuration-model-11) and async agents; embedded MQTT broker; `ruralz_ingress_paused_partitions`, `ruralz_ingress_hold_expiries_total` |
+| Multi-region | Cells across Regions; relay (TB-13): a read-only regional Ruralz Control, peer CA role relay on 8092, server CA on 8091; relay version skew; regional (default), divided and home Region Quota patterns; topology T9 multi-region with Cells; optional `postgres` Control Store |
+| None | `surface: openai` Responses API; `surface: native` Bedrock `POST /model/{modelId}/invoke` and `/invoke-with-response-stream`, Claude-family bodies only; `ruralz.io/v1beta1` as the storage version; limits for the ports of operators and Nodes; the end of `ruralz/v1alpha1` |
 
 Not planned: OQ-scalability-and-distributed-state-1 (GCRA leases; current: per request); Gateway API conformance, deferred beyond M5 by Deployment topologies (OQ-vision-and-positioning-4).
 

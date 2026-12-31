@@ -26,7 +26,7 @@ Ruralz Gateway is stateless (P4): a Node persists only identity, Last-Known-Good
 | T6 Edge | Many small sites, intermittent links | Few Nodes and a State Store per site | One site | Mirror pull (default), or mostly detached Control mode | One Cluster per site | |
 | T7 Per-team | Own blast radius or pace per team | A Bundle and Clusters per team | One team's Clusters | As T2 or T3 | Clusters per team; voters too with a Ruralz Control each | |
 | T8 Multi-cluster | Staging and production, or several Cells | One Ruralz Control; Clusters in Environments | One Cluster, one Cell | Commit promotion | Clusters, then Cells, to 10,000 Nodes per Ruralz Control (target) | |
-| T9 Multi-region with Cells | Latency, residency, Region failure | Cells per Region, home-Region voters, relays | One Cell; home Region loss stops changes | One Revision per Environment everywhere | Cells per Region; R / (R − 1) pre-provisioning | Planned (M4) |
+| T9 Multi-region with Cells | Latency, residency, Region failure | Cells per Region, home-Region voters, relays | One Cell; home Region loss stops changes | One Revision per Environment everywhere | Cells per Region; R / (R − 1) pre-provisioning | Planned (M4: Multi-region) |
 | T10 Hybrid: managed Ruralz Control with self-hosted Nodes | Ruralz Control operated for you | Managed `ruralz-control` per customer; self-hosted Nodes and State Store | Management: one customer; traffic: each Cell | Outbound Control Stream | As T3 | Ruralz Cloud has no milestone |
 
 *Figure 1: choosing a topology.*
@@ -40,7 +40,7 @@ flowchart TD
     q3{"Who operates Ruralz Control?"}
     t10["T10 Hybrid: managed Ruralz Control"]
     q4{"More than one Region?"}
-    t9["T9 Multi-region with Cells, Planned (M4)"]
+    t9["T9 Multi-region with Cells, Planned (M4: Multi-region)"]
     q5{"Separate blast radius per team or Environment?"}
     t78["T7 Per-team or T8 Multi-cluster"]
     t3["T3 Cluster with Ruralz Control"]
@@ -406,7 +406,7 @@ Per canary Cluster   canary.bake + 3 batches × max(30 s, 3 × 15 s heartbeats) 
 
 ### T9: multi-region with Cells
 
-Each Region's Nodes resolve their own `stateStore.url` through `secretRef`, so Regions share one Revision and no request crosses Regions to a State Store (pack 8.13). Raft voters SHOULD share the home Region; remote Nodes dial it until read-only relays without signing keys serve them, Planned (M4), their 8092 feed pending OQ-control-plane-and-gitops-15 ([Relay feed](../architecture/04-control-plane-and-gitops.md#relay-feed)); losing a Region's relays is OQ-deployment-topologies-17.
+Each Region's Nodes resolve their own `stateStore.url` through `secretRef`, so Regions share one Revision and no request crosses Regions to a State Store (pack 8.13). Raft voters SHOULD share the home Region; remote Nodes dial it until read-only relays without signing keys serve them, Planned (M4: Multi-region), their 8092 feed pending OQ-control-plane-and-gitops-15 ([Relay feed](../architecture/04-control-plane-and-gitops.md#relay-feed)); losing a Region's relays is OQ-deployment-topologies-17.
 
 Losing the home Region stops Enrollment and Rollouts everywhere, so active-active Regions SHOULD each hold R / (R − 1) times their peak share (target) ([Home Region loss](../architecture/11-scalability-and-distributed-state.md#topologies)) in every Cell resource, within Cell ceilings: Nodes, State Store calls under 50% of shard capacity (hypothesis), client limits above 10 × N_serving (target). A shared Revision allows up to R × each limit (target) unless Consumers are Region-pinned or quotas divided.
 
@@ -428,8 +428,8 @@ flowchart TB
         end
     end
     subgraph rb["Region us-east-1"]
-        rly1["Relay 1, zone a, Planned (M4)"]
-        rly2["Relay 2, zone b, Planned (M4)"]
+        rly1["Relay 1, zone a, Planned (M4: Multi-region)"]
+        rly2["Relay 2, zone b, Planned (M4: Multi-region)"]
         subgraph cb1["Cell: Cluster prod-us-east"]
             nb1["Nodes"]
             sb1["State Store"]
@@ -517,7 +517,7 @@ Ports follow pack 8.4; Ruralz Control never dials a Node, and Nodes never dial e
 | 9901 TCP | `ruralzd` | Probes, scrapers, operators | Operator networks; binds all interfaces, so network policies SHOULD fence it | Only `/healthz` and `/readyz` unauthenticated ([Admin ports](../architecture/08-security-and-identity.md#admin-ports)) | |
 | 8090 TCP | `ruralz-control` | Operators, CI, forge webhooks; in T4 the chart's bootstrap and replacement Jobs | Operator networks; the forge; in T4 the release's namespace | Sessions or tokens, RBAC, audit log; HMAC for webhooks | |
 | 8091 TCP | `ruralz-control` | Every Node | Node networks, L4 passthrough | mTLS, per-Node certificates; for `Enroll`, a one-time token or, in T4, a projected service account token | |
-| 8092 TCP | `ruralz-control` | Other replicas; relays and token `Join` pending OQ-control-plane-and-gitops-15 | Replica networks only; unused with `postgres` | mTLS peer certificates; Node certificates rejected | Relays Planned (M4) |
+| 8092 TCP | `ruralz-control` | Other replicas; relays and token `Join` pending OQ-control-plane-and-gitops-15 | Replica networks only; unused with `postgres` | mTLS peer certificates; Node certificates rejected | Relays Planned (M4: Multi-region) |
 | 8093 TCP | `ruralz-control` | The Kubernetes API server, in T4 with CRDs from `ruralz.io/v1beta1` | The cluster's control plane only | TLS with a server certificate of the server CA; no client credential, since the API server presents none by default; it converts `ConversionReview` objects, holds no state and serves no other path | |
 | 9902 TCP | `ruralz-control` | Probes, scrapers, operators | As 9901 | As 9901 | |
 
@@ -695,7 +695,7 @@ Failure behavior: a lost zone leaves at least four Nodes under 80% CPU at unchan
 
 ### RA-3: multi-region active-active with Cells
 
-A public API in two Regions with residency constraints, Planned (M4).
+A public API in two Regions with residency constraints, Planned (M4: Multi-region).
 
 | Component | Count and placement | Notes |
 |---|---|---|
@@ -717,6 +717,6 @@ Failure behavior: a lost Region's traffic moves to pre-provisioned capacity. A l
 | OQ-deployment-topologies-9 | In T10, who holds the offline trust-root key and Plugin trust policy? | (a) The customer (proposed), the root staying offline as in every deployment ([Revision signing](../architecture/04-control-plane-and-gitops.md#revision-signing-and-verification)); (b) the managed party | security-and-identity | No |
 | OQ-deployment-topologies-10 | How does a managed Ruralz Control reach a forge or registry refusing inbound connections? | (a) Customer CI pushes Bundles and runs the Plugin check; (b) reachable mirrors; (c) both | deployment-topologies | No |
 | OQ-deployment-topologies-14 | How does the chart scale in only below half of every threshold? | (a) Scale-down policies only (current); (b) an external autoscaler | deployment-topologies | No |
-| OQ-deployment-topologies-17 | What do Nodes do when all their Region's relays are lost? | (a) Stay detached; (b) dial the home Region, sized to cover them | control-plane-and-gitops | Yes, for Planned (M4) |
+| OQ-deployment-topologies-17 | What do Nodes do when all their Region's relays are lost? | (a) Stay detached; (b) dial the home Region, sized to cover them | control-plane-and-gitops | Yes, for Planned (M4: Multi-region) |
 | OQ-deployment-topologies-21 | Can small Nodes get a lower connection ceiling? | (a) Fixed (current, OQ-data-plane-1 (a)); (b) or (c) of OQ-data-plane-1, with OQ-capacity-planning-5 | data-plane | No |
 | OQ-deployment-topologies-22 | Should a declared per-Node cap bound the derived ceiling, min(derived, cap), not replace it? | (a) Yes (proposed); (b) replace (current) | traffic-management-and-resilience | No |

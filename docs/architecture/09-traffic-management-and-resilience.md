@@ -171,7 +171,7 @@ Each Node keeps a retry budget per Upstream: in-flight retries, backoff included
 
 ### Hedging
 
-A hedge sends a second attempt to another Endpoint after a delay, only for idempotent methods with replayable bodies; the first response wins, the loser is cancelled, and hedges spend retry budget. Planned (M4) with `hedgeDelay` (proposed, OQ-traffic-management-and-resilience-5).
+A hedge sends a second attempt to another Endpoint after a delay, only for idempotent methods with replayable bodies; the first response wins, the loser is cancelled, and hedges spend retry budget. Planned (M4: Traffic and Plugins) with `hedgeDelay` (proposed, OQ-traffic-management-and-resilience-5).
 
 *Figure 2: retry and circuit breaker states.*
 
@@ -666,7 +666,7 @@ An attempt that ends because the client's streamed body passed `limits.maxReques
 | RZ-UP-009 | Not applicable | Upstream failed after commit; the stream ended with an error |
 | RZ-UP-010 | 502 | Buffered plain `upstreams` response over its cap (area per [Data plane](03-data-plane.md#rz-rt-registry)) |
 | RZ-UP-011 | 502 | A merged or non-final composition step or a Route's fixed GraphQL operation ([Fixed operations](07-multi-protocol.md#fixed-operations)), an operation on a GraphQL session, a [subscription](07-multi-protocol.md#subscriptions) or a request to a subgraph ([Errors in a result](07-multi-protocol.md#errors-in-a-result)) got a non-2xx response |
-| RZ-UP-012 | 503 | The producer buffer of a broker Upstream is full ([Kafka, NATS JetStream and MQTT](07-multi-protocol.md#kafka-nats-jetstream-and-mqtt)); Planned (M4) |
+| RZ-UP-012 | 503 | The producer buffer of a broker Upstream is full ([Kafka, NATS JetStream and MQTT](07-multi-protocol.md#kafka-nats-jetstream-and-mqtt)); Planned (M4: Event publishing) |
 | RZ-RL-001 | 429 | Denied by a local token bucket |
 | RZ-RL-002 | 429 | Denied by GCRA or the over-limit cache |
 | RZ-RL-003 | 429 | Consumer quota exhausted |

@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document tells operators what fails, what keeps working and how to recover: degraded modes (Last-Known-Good, local rate-limit fallback, `failureMode`), recovery objectives, backups, runbooks and game days. Nodes never wait on Ruralz Control, so its failures cost requests nothing; State Store and Region losses have their own traffic RTOs. Multi-region is Planned (M4). For operators and architects.
+This document tells operators what fails, what keeps working and how to recover: degraded modes (Last-Known-Good, local rate-limit fallback, `failureMode`), recovery objectives, backups, runbooks and game days. Nodes never wait on Ruralz Control, so its failures cost requests nothing; State Store and Region losses have their own traffic RTOs. Multi-region is Planned (M4: Multi-region). For operators and architects.
 
 ## Scope and non-goals
 
@@ -27,7 +27,7 @@ flowchart TB
         end
     end
     subgraph regb["Region B"]
-        rly["Regional Ruralz Control relay, Planned (M4)"]
+        rly["Regional Ruralz Control relay, Planned (M4: Multi-region)"]
         subgraph cellb["Cell B"]
             nb["Nodes"]
             ssb["State Store"]
@@ -233,7 +233,7 @@ Rules:
 
 ## Runbooks
 
-Relay and multi-region runbooks are Planned (M4). First confirm request traffic is healthy; most failures here are management-only.
+Relay and multi-region runbooks are Planned (M4: Multi-region). First confirm request traffic is healthy; most failures here are management-only.
 
 ### Holding deliveries during recovery
 
@@ -311,7 +311,7 @@ Non-home Region lost (FC-4):
 4. A running Rollout into the lost Cluster pauses, and a later promotion's plan for it stays `pending`, until its Nodes return ([Rollout plan](../architecture/04-control-plane-and-gitops.md#rollout-plan-batches-and-gates)); a pending one re-plans with them, canary first ([hold](#holding-deliveries-during-recovery)). While the Region is lost, never resume such a plan with `ruralz rollout resume`: it would complete without those Nodes, which would then activate its Revision without a canary.
 5. Before the Region returns or its weight rises, check its Clusters with `ruralz rollout status <cluster>`, and revert any Rollout resumed during the loss (`ruralz rollout start` of the replaced Revision) unless it passed a canary elsewhere. Returning Nodes get their assigned Revision and an empty State Store; ramp weight back gradually, slow-starting 30 to 60 s (target).
 
-Home Region lost (FC-5), Planned (M4) for multi-region, or a single-Region total loss:
+Home Region lost (FC-5), Planned (M4: Multi-region) for multi-region, or a single-Region total loss:
 
 1. Run non-home steps 1 to 3 and 5 for the home Region's Cells. Restore only if Rollouts, Enrollment, revocations or scale-out cannot wait.
 2. Keep the old replicas, a second, older deployment, from serving when their Region returns: scale their StatefulSet to zero or block 8090 to 8092 at the network or DNS until they hold the retirement record of step 3. The restored deployment sends that record to every Node with its anchor set; Nodes refuse the deployment it names and present the record in `Hello`, and an old replica or relay given a record naming its own deployment stops serving, stays not ready and sets `ruralz_control_retired_info` to 1 ([A retired deployment](../architecture/04-control-plane-and-gitops.md#a-retired-deployment)), so the old replicas need no wipe.
@@ -432,7 +432,7 @@ Game days rehearse the runbooks of this document. An operator runs each procedur
 | GD-11 | External dependencies | Git, OCI registry and JWKS unreachable for 1 hour (target) | No request errors until cached keys expire, then `RZ-AUTH-006`; changes resume | M2 |
 | GD-12 | LLM provider outage | Primary candidate returns 429 and 5xx | Provider Fallback before commit; no residency violation | M3: AI gateway |
 | GD-13 | Plugin crash | Plugin traps on every call | Node stays up; `failureMode` per Policy; canary rolls back | M2 |
-| GD-14 | Region evacuation | Cut a Region off with its State Store and relay | No cross-Region State Store dial; survivors serve full peak, 99% of requests within 5 minutes (target), script CPU under 70% (target), no breaker open, TLS handshake p99 at most 1 s in `ruralz_listener_tls_handshake_duration_seconds` (target) | Planned (M4) |
+| GD-14 | Region evacuation | Cut a Region off with its State Store and relay | No cross-Region State Store dial; survivors serve full peak, 99% of requests within 5 minutes (target), script CPU under 70% (target), no breaker open, TLS handshake p99 at most 1 s in `ruralz_listener_tls_handshake_duration_seconds` (target) | Planned (M4: Multi-region) |
 | GD-15 | Secret provider down | Stop Vault or the Kubernetes API with one zone | Nodes with only `file` or `env` references boot within 30 s (target); others stay not ready | M2 |
 | GD-16 | Rebuild with derived ceilings | GD-10 on Clusters with derived ceilings only, with traffic on one hot key | Digests and count as GD-10; per key at most N_serving × max(1, 2 × `requests` / N_frozen) per window (target), the frozen-count bound | M2 |
 

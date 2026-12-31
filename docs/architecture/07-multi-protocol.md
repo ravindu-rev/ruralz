@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document decides how Ruralz Gateway carries HTTP/1.1, HTTP/2, HTTP/3, gRPC, GraphQL, WebSocket, Server-Sent Events, Kafka, NATS JetStream and MQTT through a `Route` match, an `Upstream` `protocol` and the fixed Filter Chain. It fixes the protocol matrix, libraries, Phase mapping, limits and wire-proxy stance: no Kafka wire proxying before M4; embedded MQTT broker mode Planned (M4). Read it before designing a non-REST Route.
+This document decides how Ruralz Gateway carries HTTP/1.1, HTTP/2, HTTP/3, gRPC, GraphQL, WebSocket, Server-Sent Events, Kafka, NATS JetStream and MQTT through a `Route` match, an `Upstream` `protocol` and the fixed Filter Chain. It fixes the protocol matrix, libraries, Phase mapping, limits and wire-proxy stance: no Kafka wire proxying before M4; embedded MQTT broker mode Planned (M4: Event ingress). Read it before designing a non-REST Route.
 
 ## Scope and non-goals
 
@@ -16,16 +16,16 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 
 | Ingress | `http` | `grpc` | `graphql` | `websocket` | `kafka` | `nats` | `mqtt` | `ai` |
 |---|---|---|---|---|---|---|---|---|
-| REST and plain HTTP over HTTP/1.1, HTTP/2 or h2c | Yes | Yes | Yes | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Yes |
-| REST and plain HTTP over HTTP/3 | Yes | Yes | Yes | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Yes |
+| REST and plain HTTP over HTTP/1.1, HTTP/2 or h2c | Yes | Yes | Yes | N/A | Planned (M4: Event publishing) | Planned (M4: Event publishing) | Planned (M4: Event publishing) | Yes |
+| REST and plain HTTP over HTTP/3 | Yes | Yes | Yes | N/A | Planned (M4: Event publishing) | Planned (M4: Event publishing) | Planned (M4: Event publishing) | Yes |
 | gRPC | Yes | Yes | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
 | gRPC-Web and Connect | Yes | Yes | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
 | GraphQL query and mutation | Not planned | Not planned | Yes | N/A | Not planned | Not planned | Not planned | N/A |
 | GraphQL subscription | N/A | N/A | Yes | N/A | Not planned | Not planned | Not planned | N/A |
 | WebSocket | N/A | N/A | N/A | Yes | Not planned | Not planned | Not planned | N/A |
 | Server-Sent Events | Yes | Not planned | Yes | N/A | Not planned | Not planned | Not planned | Yes |
-| MQTT, embedded broker mode | Planned (M4) | Not planned | Not planned | N/A | Planned (M4) | Planned (M4) | Planned (M4) | N/A |
-| Topic consumption from Kafka, NATS or MQTT | Planned (M4) | Not planned | Not planned | N/A | Planned (M4) | Planned (M4) | Planned (M4) | N/A |
+| MQTT, embedded broker mode | Planned (M4: Event ingress) | Not planned | Not planned | N/A | Planned (M4: Event ingress) | Planned (M4: Event ingress) | Planned (M4: Event ingress) | N/A |
+| Topic consumption from Kafka, NATS or MQTT | Planned (M4: Event ingress) | Not planned | Not planned | N/A | Planned (M4: Event ingress) | Planned (M4: Event ingress) | Planned (M4: Event ingress) | N/A |
 | Kafka or NATS wire protocol from clients | N/A | N/A | N/A | N/A | Not planned | Not planned | N/A | N/A |
 
 - REST to `grpc` (transcoding) and gRPC to `http` (reverse) need descriptors from `grpc.descriptors` ([HTTP/JSON transcoding](#httpjson-transcoding-and-reflection)); REST to `graphql` sends one fixed operation ([Fixed operations](#fixed-operations)).
@@ -52,7 +52,7 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 | Other requests to a `graphql` Upstream or a supergraph | GraphQL pass-through, or with a supergraph the engine, with the client's operation or that of `graphql.operation` | |
 | `ai` Upstream | AI surface decoder ([Surface decoder](06-ai-llm-gateway.md#surface-decoder)) | |
 | No Upstream, an `ai.mcp` Policy | MCP Server ([MCP Server](06-ai-llm-gateway.md#mcp-server)) | |
-| `kafka`, `nats` or `mqtt` Upstream | Publisher | Planned (M4) |
+| `kafka`, `nats` or `mqtt` Upstream | Publisher | Planned (M4: Event publishing) |
 | Anything else | HTTP reverse proxy: a response without `Content-Length` or with `text/event-stream` flushes after every Upstream read, trailers follow the body and a 103 Early Hints is relayed ([Streaming](03-data-plane.md#streaming), [Upstream layer](03-data-plane.md#upstream-layer)) | |
 
 A WebSocket upgrade, `Upgrade: websocket`, on a Route that serves no session, such as one whose Upstream protocol is `http`, is rejected after the match and before `onRequestHeaders` with 400 `RZ-RT-023`, and the response Phases run on it as on any generated response. Any other `Upgrade` token, `h2c` included, is dropped with the other hop-by-hop fields, and the request is served as HTTP/1.1. A plain request to a `websocket` Upstream is rejected at the same point with 426 `RZ-RT-030` and `Upgrade: websocket`, a field an HTTP/2 or HTTP/3 client does not get.
@@ -1716,7 +1716,7 @@ The stream of an AI Route ends in the words of its own API, whatever its framing
 
 | Aspect | Kafka | NATS JetStream | MQTT |
 |---|---|---|---|
-| Milestone | Planned (M4) | Planned (M4) | Planned (M4) |
+| Milestone | Planned (M4: Event publishing) | Planned (M4: Event publishing) | Planned (M4: Event publishing) |
 | Use cases | HTTP to a log; topics to HTTP as async agents | The same | External brokers; device ingress |
 | Library ([ADR-0013](../adr/0013-messaging-client-libraries.md)) | twmb/franz-go | nats.go `jetstream` | paho.golang `autopaho`; mochi-mqtt broker |
 | Kind mapping | Publish: `path` Route; ingress: `match.topic`; `protocol: kafka`, bootstrap `endpoints`, `messaging.topic`, `messaging.key` as record key | `nats`; topic as subject; no key | `mqtt`; no key; embedded PUBLISH matches `match.topic` |
@@ -1735,7 +1735,7 @@ The Node answers 202 once the broker acknowledges, 502 with an `RZ-UP` code when
 
 ### Advanced Kafka options
 
-Advanced Kafka publisher settings, Planned (M4), live on the same `kafka` `Upstream` through the `messaging` fields below, proposed as OQ-multi-protocol-8 option (a) until the Configuration model adds them; broker credentials stay with OQ-multi-protocol-9, and consumer-side settings (groups, fetch bounds, start offset) with OQ-multi-protocol-10.
+Advanced Kafka publisher settings, Planned (M4: Event publishing), live on the same `kafka` `Upstream` through the `messaging` fields below, proposed as OQ-multi-protocol-8 option (a) until the Configuration model adds them; broker credentials stay with OQ-multi-protocol-9, and consumer-side settings (groups, fetch bounds, start offset) with OQ-multi-protocol-10.
 
 | Proposed field | Values and default | Kafka | NATS and MQTT |
 |---|---|---|---|
@@ -1784,7 +1784,7 @@ spec:
 
 ### Topic ingress
 
-In the async-agent direction, Planned (M4), Nodes consume messages and call Upstreams (declaration: OQ-multi-protocol-10, OQ-configuration-model-11). Each message is a request on the Route whose `match.topic` matches, headers as headers and value as body, running the request Phases (a P7 exception: OQ-multi-protocol-18). Rules apply to the effective Filter Chain (pack 8.12):
+In the async-agent direction, Planned (M4: Event ingress), Nodes consume messages and call Upstreams (declaration: OQ-multi-protocol-10, OQ-configuration-model-11). Each message is a request on the Route whose `match.topic` matches, headers as headers and value as body, running the request Phases (a P7 exception: OQ-multi-protocol-18). Rules apply to the effective Filter Chain (pack 8.12):
 
 - An effective `auth`-slot, `quota`, `cors` or `cache` Policy is RZ-CFG-064, since `consumer` is null; authors exclude inherited ones with `excludePolicies`, which one with `overridable: false` forbids, so its Gateway takes no topic ingress.
 - `authz.*`, `validation.json-schema` and `transform.request` read headers and value, and `ratelimit` admits per message. Response-Phase operations of Gateway- and Route-scoped Policies are skipped with a validation warning; a Policy or Plugin using only response Phases is RZ-CFG-064. Upstream-scoped Policies run in their leg.
@@ -1804,7 +1804,7 @@ Scaling Nodes rebalances through the broker (franz-go's cooperative-sticky and K
 
 ### Embedded MQTT broker mode
 
-The embedded broker mode, Planned (M4), runs mochi-mqtt's core and auth packages in `ruralzd`: MQTT 5 and 3.1.1, `OnConnectAuthenticate` and `OnACLCheck` hooks, Paho interoperability ([source](https://pkg.go.dev/github.com/mochi-mqtt/server/v2)). It keeps connection-scoped state only (P4, pack 8.11); the OQ-multi-protocol-10 spike confirms each rule:
+The embedded broker mode, Planned (M4: Event ingress), runs mochi-mqtt's core and auth packages in `ruralzd`: MQTT 5 and 3.1.1, `OnConnectAuthenticate` and `OnACLCheck` hooks, Paho interoperability ([source](https://pkg.go.dev/github.com/mochi-mqtt/server/v2)). It keeps connection-scoped state only (P4, pack 8.11); the OQ-multi-protocol-10 spike confirms each rule:
 
 | Aspect | Rule |
 |---|---|
@@ -1863,7 +1863,7 @@ Ruralz Gateway mediates rather than proxying broker protocols, keeping every mes
 | Protocol | Decision | Reason |
 |---|---|---|
 | Kafka | No native Kafka wire-protocol proxying before M4 (pack 7, [ADR-0013](../adr/0013-messaging-client-libraries.md)); Not planned in M0 to M5, revisited at M4 (OQ-multi-protocol-11) | A proxy rewrites metadata and coordinator responses, and Phases would see record batches without a per-message Route |
-| MQTT | Native ingress only through the embedded broker mode, Planned (M4); transparent proxying Not planned | Terminating MQTT gives each PUBLISH a Route; external brokers are `mqtt` Upstreams |
+| MQTT | Native ingress only through the embedded broker mode, Planned (M4: Event ingress); transparent proxying Not planned | Terminating MQTT gives each PUBLISH a Route; external brokers are `mqtt` Upstreams |
 | NATS | Native client-protocol proxying Not planned | NATS has its own clustering and authorization |
 | Other brokers (AMQP, cloud queues) | Not planned in M0 to M5 | No library in the [Tech stack](../engineering/01-tech-stack-and-libraries.md#library-catalog) catalog for AMQP, Azure Service Bus, Google Cloud Pub/Sub, Amazon SNS or Amazon SQS (OQ-multi-protocol-14) |
 
@@ -1928,13 +1928,13 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 
 | ID | Question | Options | Owner | Blocking? |
 |---|---|---|---|---|
-| OQ-multi-protocol-7 | How do browser WebSocket sessions and MQTT CONNECT present credentials to `auth.*`? | (a) Map the carrier into what `auth.*` reads; (b) Cookies and passwords only; (c) A Plugin | security-and-identity | Yes, for the embedded broker, Planned (M4) |
-| OQ-multi-protocol-8 | Which `messaging` options are needed: acknowledgment mode (covering core NATS and MQTT QoS), headers, compression, partitioner, retain, a per-broker value-size bound, a retry-stable deduplication ID (unresearched)? Spikes: non-blocking franz-go produce; `acks` below `all` without idempotence | (a) New `messaging` fields (proposed, [Advanced Kafka options](#advanced-kafka-options)): `acks: all \| leader \| none`, `headers` (CEL map), and Kafka-only `compression: none \| gzip \| snappy \| lz4 \| zstd` and `partitioner: key-hash \| round-robin`; retain, the value-size bound and the deduplication ID undecided; (b) A Policy type; (c) Fixed defaults | multi-protocol | Yes, for event publishing, Planned (M4) |
-| OQ-multi-protocol-9 | How do Nodes authenticate to brokers beyond mutual TLS? | (a) `SecretValue` fields under `messaging`; (b) An `Upstream` credentials object; (c) Mutual TLS only | security-and-identity | Yes, for event publishing, Planned (M4) |
-| OQ-multi-protocol-10 | How is event ingress declared (answers OQ-configuration-model-11): sources, groups, fetch bounds, poison action and resume (dead-letter or skip-and-count before M4; JetStream `MaxDeliver` or `Term`), the `RZ-PLG` poison split, MQTT listener and connection ceiling, shared subscriptions (unresearched), mixed Routes? Spike: held PUBACK blocking reads (fallback: PUBACK on receipt) | (a) A Gateway event-source list and `mqtt` listener protocol (proposed); (b) `messaging` consumer groups; (c) A new kind | multi-protocol | Yes, for topic ingress, Planned (M4) |
+| OQ-multi-protocol-7 | How do browser WebSocket sessions and MQTT CONNECT present credentials to `auth.*`? | (a) Map the carrier into what `auth.*` reads; (b) Cookies and passwords only; (c) A Plugin | security-and-identity | Yes, for the embedded broker, Planned (M4: Event ingress) |
+| OQ-multi-protocol-8 | Which `messaging` options are needed: acknowledgment mode (covering core NATS and MQTT QoS), headers, compression, partitioner, retain, a per-broker value-size bound, a retry-stable deduplication ID (unresearched)? Spikes: non-blocking franz-go produce; `acks` below `all` without idempotence | (a) New `messaging` fields (proposed, [Advanced Kafka options](#advanced-kafka-options)): `acks: all \| leader \| none`, `headers` (CEL map), and Kafka-only `compression: none \| gzip \| snappy \| lz4 \| zstd` and `partitioner: key-hash \| round-robin`; retain, the value-size bound and the deduplication ID undecided; (b) A Policy type; (c) Fixed defaults | multi-protocol | Yes, for event publishing, Planned (M4: Event publishing) |
+| OQ-multi-protocol-9 | How do Nodes authenticate to brokers beyond mutual TLS? | (a) `SecretValue` fields under `messaging`; (b) An `Upstream` credentials object; (c) Mutual TLS only | security-and-identity | Yes, for event publishing, Planned (M4: Event publishing) |
+| OQ-multi-protocol-10 | How is event ingress declared (answers OQ-configuration-model-11): sources, groups, fetch bounds, poison action and resume (dead-letter or skip-and-count before M4; JetStream `MaxDeliver` or `Term`), the `RZ-PLG` poison split, MQTT listener and connection ceiling, shared subscriptions (unresearched), mixed Routes? Spike: held PUBACK blocking reads (fallback: PUBACK on receipt) | (a) A Gateway event-source list and `mqtt` listener protocol (proposed); (b) `messaging` consumer groups; (c) A new kind | multi-protocol | Yes, for topic ingress, Planned (M4: Event ingress) |
 | OQ-multi-protocol-11 | Should native Kafka wire proxying follow the M4 review? | (a) Not planned (current); (b) Produce-only, Planned (M5); (c) An external proxy | multi-protocol | No |
 | OQ-multi-protocol-14 | Should AMQP (consumer and producer), Azure Service Bus, Google Cloud Pub/Sub, Amazon SNS or Amazon SQS join `Upstream.spec.protocol`? | (a) Not planned in M0 to M5 (current); (b) New values by ADR; (c) Plugins | multi-protocol | No |
-| OQ-multi-protocol-18 | Should an ADR record the P7 exception for per-message routing and its pack 8.12 interaction, with a pack section 4 amendment for a Route-less `onRequestHeaders` at MQTT CONNECT? | (a) Yes (proposed); (b) A session Route at CONNECT, PUBLISH as `onChunk`, conforming to P7; (c) No per-message routing; (d) Exempt slot `auth` on `match.topic` Routes, which an `overridable: false` Gateway baseline blocks, and allow mixed Routes | vision-and-positioning | Yes, for event ingress, Planned (M4) |
+| OQ-multi-protocol-18 | Should an ADR record the P7 exception for per-message routing and its pack 8.12 interaction, with a pack section 4 amendment for a Route-less `onRequestHeaders` at MQTT CONNECT? | (a) Yes (proposed); (b) A session Route at CONNECT, PUBLISH as `onChunk`, conforming to P7; (c) No per-message routing; (d) Exempt slot `auth` on `match.topic` Routes, which an `overridable: false` Gateway baseline blocks, and allow mixed Routes | vision-and-positioning | Yes, for event ingress, Planned (M4: Event ingress) |
 | OQ-multi-protocol-19 | Should the embedded broker offer persistent sessions, retained messages or SUBSCRIBE? | (a) No (current); (b) State Store-backed, under pack 8.7 limits; (c) A bridge from an external broker | multi-protocol | No |
 | OQ-multi-protocol-20 | Which answer gets a transcoded request that no HTTP rule within the Route's reach matches, or only one for another HTTP method, or whose method streams? | (a) 404 `RZ-RT-001` for all three, with a detail that tells them apart (current); (b) A code of its own, and 405 with `Allow` where only the HTTP method differs | multi-protocol | No |
 | OQ-multi-protocol-21 | Should a transcoded request with a query parameter that its message does not declare, such as one that a tracker adds, be refused? | (a) Yes, since a typo is an error then, and a `transform.request` can remove what is known to come (current); (b) No, the parameter is left out; (c) A list in the Upstream names the parameters to leave out | multi-protocol | No |

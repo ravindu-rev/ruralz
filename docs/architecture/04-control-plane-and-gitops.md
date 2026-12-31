@@ -100,14 +100,14 @@ flowchart LR
 1. Replicas serve their Nodes from committed assignments, subject to [fencing](#fencing-stale-replicas); Enrollment and renewal go to the leader, or fail with `RZ-CP-004`.
 2. Every replica keeps the latest status of its own Nodes in memory and reports it to the leader: an `Ack`, a `Nack` and a connect or disconnect at once, heartbeats as one aggregate every 5 s (target), through a bounded queue that drops the oldest ([Node status](#node-status)).
 3. `clusterNodeCount` counts qualified Nodes: ready Nodes that ACKed a Revision and stayed connected 10 minutes (target), each qualification recorded per `node.id` in committed state. Only a qualified Node missing three heartbeats (target) lowers it, and only once the replica holding its aggregates has been up and fresh for a 5-minute reconnect grace (target), which a replica loss or leader failover restarts, so Ruralz Control restarts, failovers and lost streams never collapse it ([Ruralz Control availability](11-scalability-and-distributed-state.md#ruralz-control-availability)). Large decreases publish at once, and increases rise at most 10% per minute, with an alert (target); each published value is committed through Raft.
-4. 8092 authorizes classes by certificate role, at most 64 MiB/s per peer (target), with Raft writes ahead of the other classes: Raft and write forwarding for Raft members; status forwarding and content replication for replicas; status forwarding, content fetch and the [relay feed](#relay-feed) for relays; and a token `Join` (OQ-control-plane-and-gitops-15). Each connection names exactly one class by ALPN, over TLS 1.3: `ruralz-raft`, `ruralz-forward`, `ruralz-status`, `ruralz-content` and `ruralz-join`; the relay classes are Planned (M4), so no class admits a relay certificate yet. The leader re-authorizes forwarded writes as their original principal.
+4. 8092 authorizes classes by certificate role, at most 64 MiB/s per peer (target), with Raft writes ahead of the other classes: Raft and write forwarding for Raft members; status forwarding and content replication for replicas; status forwarding, content fetch and the [relay feed](#relay-feed) for relays; and a token `Join` (OQ-control-plane-and-gitops-15). Each connection names exactly one class by ALPN, over TLS 1.3: `ruralz-raft`, `ruralz-forward`, `ruralz-status`, `ruralz-content` and `ruralz-join`; the relay classes are Planned (M4: Multi-region), so no class admits a relay certificate yet. The leader re-authorizes forwarded writes as their original principal.
 5. A replica waits at most 10 s for another one that is silent (target), so one whose host vanished holds nothing up for the minutes that TCP alone would wait. That is the time to connect, TLS handshake included, on both sides, and for each call of Raft but a large snapshot and the request to take over that ends a [leadership transfer](#leadership-transfer), which gets one election timeout. It is also the time for a whole status request, which then goes to the replica that leads by now, else to the next one. A forwarded request or a content transfer may take a living replica longer, so it ends only once nothing went over its connection for 10 s and Raft did not hear from the other replica either; the fetch of an object goes by its connection alone, since another replica may hold the object. The client of a forwarded request that ends so gets `RZ-CP-004`, or an answer that breaks off, though the leader may have carried the request out. A `Join` has 30 s in all (target).
 
 A new leader continues every Rollout from committed state, its timers included: an open gate window keeps its start and its end. It evaluates no gate until every Node the gate counts reported to it, or one ACK timeout passed since the election or the last loss of a replica, and it queries external gates anew at once. What only reports say, such as since when a Node is not ready, starts over.
 
 ### Process configuration
 
-Ruralz Control's own settings are process configuration, never a kind or field, so they never change a Revision. `ruralz-control` reads one YAML file named by `RURALZ_CONFIG` (pack section 2) with `camelCase` keys; `RURALZ_DATA_DIR` holds the Control Store and `RURALZ_LOG_LEVEL` the log level. Secrets appear only as file paths, never inline, so the file itself holds no secret. Every replica SHOULD carry the same file; the leader's copy governs leader-only work, and each replica exports its file's digest so a mismatch shows on the Drift screen. `postgres` is Planned (M4).
+Ruralz Control's own settings are process configuration, never a kind or field, so they never change a Revision. `ruralz-control` reads one YAML file named by `RURALZ_CONFIG` (pack section 2) with `camelCase` keys; `RURALZ_DATA_DIR` holds the Control Store and `RURALZ_LOG_LEVEL` the log level. Secrets appear only as file paths, never inline, so the file itself holds no secret. Every replica SHOULD carry the same file; the leader's copy governs leader-only work, and each replica exports its file's digest so a mismatch shows on the Drift screen. `postgres` is Planned (M4: Multi-region).
 
 | Setting | Holds | Applies |
 |---|---|---|
@@ -878,7 +878,7 @@ flowchart TB
         end
     end
     subgraph rb["Region us-east-1"]
-        rctl["Regional Ruralz Control relay, Planned (M4)"]
+        rctl["Regional Ruralz Control relay, Planned (M4: Multi-region)"]
         subgraph c3["Cell: Cluster prod-us-east (Environment prod)"]
             n3["Nodes"]
             ss3["State Store"]
@@ -887,8 +887,8 @@ flowchart TB
     git -.->|"fetch"| ctl
     n1 -.->|"Control Stream 8091"| ctl
     n2 -.->|"Control Stream 8091"| ctl
-    n3 -.->|"Control Stream, direct before Planned (M4)"| ctl
-    n3 -.->|"Control Stream 8091, Planned (M4)"| rctl
+    n3 -.->|"Control Stream, direct before Planned (M4: Multi-region)"| ctl
+    n3 -.->|"Control Stream 8091, Planned (M4: Multi-region)"| rctl
     rctl -.->|"8092, relay role: feed, fetch, status"| ctl
     n1 --> ss1
     n2 --> ss2
@@ -897,7 +897,7 @@ flowchart TB
 
 Cross-Region latency slows Rollouts, never requests (pack 8.13); Raft voters SHOULD share a Region.
 
-The regional Ruralz Control, Planned (M4), is a read-only relay (OQ-system-overview-16) with no signing key and an allowed-Cluster list. It dials 8092 with a peer certificate of role `relay` and serves 8091 with a server certificate naming its Clusters; a Node accepts it only when its Cluster is named. It forwards reports, fetches content by digest, enforces revocations and follows the [fencing rule](#fencing-stale-replicas). Nodes verify signatures end to end, so a relay cannot forge configuration; the leader drops its reports for other Clusters.
+The regional Ruralz Control, Planned (M4: Multi-region), is a read-only relay (OQ-system-overview-16) with no signing key and an allowed-Cluster list. It dials 8092 with a peer certificate of role `relay` and serves 8091 with a server certificate naming its Clusters; a Node accepts it only when its Cluster is named. It forwards reports, fetches content by digest, enforces revocations and follows the [fencing rule](#fencing-stale-replicas). Nodes verify signatures end to end, so a relay cannot forge configuration; the leader drops its reports for other Clusters.
 
 ### Relay feed
 
@@ -1090,11 +1090,11 @@ Production runs three voters, or five to survive two failures (target); etcd rec
 | Node client, naming `node.id` and Cluster | Node CA | 30 days (target) |
 | 8091 server | Server CA, pinned by tokens and anchor sets | 90 days (target) |
 | 8092 peer | Peer CA | 90 days (target) |
-| Relay, Planned (M4) | Peer CA (role `relay`) on 8092; server CA on 8091 | 90 days (target) |
+| Relay, Planned (M4: Multi-region) | Peer CA (role `relay`) on 8092; server CA on 8091 | 90 days (target) |
 | 8090 TLS | Server CA, or the operator's `api.tlsCertFile` | 90 days (target), or the operator's choice |
 | 8093 server | Server CA, which the CRDs name in `caBundle` | 90 days (target) |
 
-8092 rejects Node CA certificates, and 8091 peer certificates. A peer certificate names its role and server ID in one URI SAN, `urn:ruralz:replica:<server ID>`, or `urn:ruralz:relay:<server ID>` for a relay, Planned (M4), beside its advertised host; a certificate without exactly one such SAN opens no class. CA keys are encrypted in the Control Store under the key-encryption key, whichever `signer.driver` holds the online key. `ruralz control serve` on an empty Control Store generates the CAs or loads supplied ones; `ruralz control join` redeems a one-time `admin` token in `Join`, and the leader signs the replica's certificate and records a pending member. The leader adds it as a non-voter on its first 8092 connection, its first status report, and promotes it to voter once a report's applied index reaches the leader's commit index, so quorum never counts a stopped replica. Every replica reports to the leader over the status-forwarding class every 5 s (target), at start, when the leader changes and after a forced snapshot. Every replica refuses a revoked server ID on 8092; once it knows the membership, it also refuses one that is neither a member nor pending, while a replica that joined admits any unrevoked replica certificate until the leader's state reaches it.
+8092 rejects Node CA certificates, and 8091 peer certificates. A peer certificate names its role and server ID in one URI SAN, `urn:ruralz:replica:<server ID>`, or `urn:ruralz:relay:<server ID>` for a relay, Planned (M4: Multi-region), beside its advertised host; a certificate without exactly one such SAN opens no class. CA keys are encrypted in the Control Store under the key-encryption key, whichever `signer.driver` holds the online key. `ruralz control serve` on an empty Control Store generates the CAs or loads supplied ones; `ruralz control join` redeems a one-time `admin` token in `Join`, and the leader signs the replica's certificate and records a pending member. The leader adds it as a non-voter on its first 8092 connection, its first status report, and promotes it to voter once a report's applied index reaches the leader's commit index, so quorum never counts a stopped replica. Every replica reports to the leader over the status-forwarding class every 5 s (target), at start, when the leader changes and after a forced snapshot. Every replica refuses a revoked server ID on 8092; once it knows the membership, it also refuses one that is neither a member nor pending, while a replica that joined admits any unrevoked replica certificate until the leader's state reaches it.
 
 Every certificate here is ECDSA P-256, the CAs valid 10 years (target). A replica's data directory, `RURALZ_DATA_DIR`, holds beside the Control Store its server ID, a ULID, in `server-id`; its advertised peer address in `advertise`; the peer a joined replica reports to until it knows the leader in `join-peer`; its local keys and certificates in `peer/`, with the peer CA, `server/`, `api/` and `webhook/`, each key a PKCS #8 file readable only by its user that never leaves the host; and in `git/` the tracked branches a leader fetched, which any leader fetches anew. The first `serve` of an empty data directory needs `RURALZ_ADVERTISE`, generates its server ID and, as the first leader, generates the three CAs or loads those `ca.*` names, each committed with its audit entry `control.ca.created`, then issues its own certificates; later serves read the server ID and the address from the data directory, whose peer certificate must name them.
 
@@ -1157,7 +1157,7 @@ In the Control Store a restore refuses, with `RZ-CP-015` and leaving no Control 
 
 `GET /api/v1/control-store` shows the restore: the backup and its index, both `storeEpoch`s, whether a revocation list came with it, and each deployment a stored retirement record names.
 
-The `postgres` implementation, Planned (M4), keeps everything in PostgreSQL, with leadership as a fenced lease row renewed every 2 s and expiring after 10 s (target). Sequences keep their compare-and-swap in a transaction; moving between Raft and `postgres` opens a new `storeEpoch`. Status forwarding and content placement are OQ-control-plane-and-gitops-22; the driver is OQ-tech-stack-and-libraries-20.
+The `postgres` implementation, Planned (M4: Multi-region), keeps everything in PostgreSQL, with leadership as a fenced lease row renewed every 2 s and expiring after 10 s (target). Sequences keep their compare-and-swap in a transaction; moving between Raft and `postgres` opens a new `storeEpoch`. Status forwarding and content placement are OQ-control-plane-and-gitops-22; the driver is OQ-tech-stack-and-libraries-20.
 
 ### A retired deployment
 
@@ -1356,5 +1356,5 @@ New crossings map to [System overview](01-system-overview.md#trust-boundaries) b
 | OQ-control-plane-and-gitops-15 | Should pack 8.4 add the 8092 classes, relay feed included, and pack 8.3 transitions to `failed`, plus `resume` from `pending`? | (a) Amend (proposed); (b) a forwarding port | control-plane-and-gitops | No |
 | OQ-control-plane-and-gitops-18 | Should a revert skip `canary.bake`? | (a) No (current); (b) a field | configuration-model | No |
 | OQ-control-plane-and-gitops-21 | Password KDF, and a memory-hard G3 exception? | (a) PBKDF2 (current); (b) argon2id outside FIPS builds | tech-stack-and-libraries | No |
-| OQ-control-plane-and-gitops-22 | Status forwarding and content placement under `postgres`, amending pack section 2? | (a) PostgreSQL tables (proposed); (b) 8092 without Raft | control-plane-and-gitops | Yes, for Planned (M4) |
+| OQ-control-plane-and-gitops-22 | Status forwarding and content placement under `postgres`, amending pack section 2? | (a) PostgreSQL tables (proposed); (b) 8092 without Raft | control-plane-and-gitops | Yes, for Planned (M4: Multi-region) |
 | OQ-control-plane-and-gitops-23 | Node cap and minting quota as fields? | (a) Process configuration (current); (b) `Cluster.spec` fields | configuration-model | No |
