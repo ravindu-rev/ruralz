@@ -4,22 +4,27 @@
 package handler
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
@@ -154,6 +159,110 @@ func TestOverloadAnswers503(t *testing.T) {
 	}
 }
 
+// lone is a listener with one connection.
+type lone struct {
+	conn   chan net.Conn
+	closed chan struct{}
+}
+
+func (l lone) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conn:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l lone) Close() error { close(l.closed); return nil }
+func (lone) Addr() net.Addr { return &net.TCPAddr{} }
+
+// overHTTP1 returns the client's end of a connection that net/http serves with h
+// over HTTP/1.1, until the end of the synctest bubble of t.
+func overHTTP1(t *testing.T, h http.Handler) net.Conn {
+	t.Helper()
+	client, conn := net.Pipe()
+	l := lone{conn: make(chan net.Conn, 1), closed: make(chan struct{})}
+	l.conn <- conn
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: time.Hour}
+	var running sync.WaitGroup
+	running.Go(func() { _ = srv.Serve(l) })
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = srv.Close()
+		running.Wait()
+		time.Sleep(time.Second) // net/http ends a connection half a second after it closed it.
+	})
+	return client
+}
+
+// TestOverloadUnsentBody checks when a client gets the refusal at the
+// in-flight ceiling whose body is not in. On HTTP/1.1 net/http reads the rest
+// of a short body before it sends a response, so a client that never sent it
+// got none and held a slot of the pre-routing responses for ever.
+func TestOverloadUnsentBody(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// head ends the header section and begins the body, whose rest the
+		// client sends after the time sent, 0 for never.
+		head, rest     string
+		sent, answered time.Duration
+		// closes is set where the connection ends with the response.
+		closes bool
+	}{
+		{"a body that comes", "Content-Length: 6\r\n\r\nabc", "def", 3 * time.Second, 3 * time.Second, false},
+		{"a chunked one", "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n", "0\r\n\r\n", 3 * time.Second, 3 * time.Second, false},
+		{"a body too slow", "Content-Length: 6\r\n\r\nabc", "def", time.Minute, admission.PreRoutingReadTimeout, true},
+		{"a body that never comes", "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n", "", 0, admission.PreRoutingReadTimeout, true},
+		{"no body", "\r\n", "", 0, 0, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				k := newKit(t, func(o *kitOptions) { o.units, o.start = 0, time.Now() })
+				client := overHTTP1(t, k.h)
+				var writing sync.WaitGroup
+				defer writing.Wait()
+				start := time.Now()
+				_ = client.SetReadDeadline(start.Add(time.Minute))
+				writing.Go(func() {
+					_, _ = io.WriteString(client, "POST / HTTP/1.1\r\nHost: shop.example\r\n"+tt.head)
+					if tt.sent > 0 {
+						time.Sleep(tt.sent)
+						_, _ = io.WriteString(client, tt.rest)
+					}
+				})
+				br := bufio.NewReader(client)
+				res, err := http.ReadResponse(br, nil)
+				if err != nil {
+					t.Fatalf("no response after %v: %v", time.Since(start), err)
+				}
+				_, _ = io.Copy(io.Discard, res.Body)
+				_ = res.Body.Close()
+				if took := time.Since(start); res.StatusCode != http.StatusServiceUnavailable || res.Close != tt.closes || took != tt.answered {
+					t.Errorf("the client got %d after %v, close %t, want 503 after %v, close %t", res.StatusCode, took, res.Close, tt.answered, tt.closes)
+				}
+				synctest.Wait()
+				if n := k.pre.InUse(); n != 0 {
+					t.Errorf("%d pre-routing responses are still being written", n)
+				}
+				if tt.closes {
+					return
+				}
+				// The connection serves on, also past the time of the first request.
+				time.Sleep(10 * time.Minute)
+				k.clk.Set(time.Now())
+				_ = client.SetReadDeadline(time.Now().Add(time.Minute))
+				writing.Go(func() { _, _ = io.WriteString(client, "GET / HTTP/1.1\r\nHost: shop.example\r\n\r\n") })
+				if res, err = http.ReadResponse(br, nil); err != nil {
+					t.Fatalf("the next request on the connection: %v", err)
+				}
+				_, _ = io.Copy(io.Discard, res.Body)
+				_ = res.Body.Close()
+			})
+		})
+	}
+}
+
 // TestNoPublishedSnapshot checks that a request finding no published
 // snapshot gets 503 RZ-RT-016 without an access record.
 func TestNoPublishedSnapshot(t *testing.T) {
@@ -271,6 +380,39 @@ func TestDeadlines(t *testing.T) {
 	}
 	if RouteGrace != 5*time.Second {
 		t.Errorf("RouteGrace = %v, want the 5 s pre-routing write deadline", RouteGrace)
+	}
+}
+
+// TestDeadlinesWithoutRoute checks the connection deadlines of the answers
+// that no Route bounds: for their write and for the rest of the request.
+func TestDeadlinesWithoutRoute(t *testing.T) {
+	admitted := epoch().Add(AdmissionWindow)
+	read, write := epoch().Add(admission.PreRoutingReadTimeout), epoch().Add(admission.PreRoutingWriteTimeout)
+	for _, tt := range []struct {
+		name          string
+		units         int64
+		spec          *handlertest.Spec
+		code          string
+		reads, writes []time.Time
+	}{
+		{"no in-flight unit", 0, &handlertest.Spec{}, codeFull, []time.Time{read}, []time.Time{write}},
+		{"no snapshot", 1, nil, codeDrain, []time.Time{admitted}, []time.Time{admitted}},
+		{"no Route", 1, &handlertest.Spec{}, codeNoRoute, []time.Time{admitted, read}, []time.Time{admitted, write}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			k := newKit(t, func(o *kitOptions) { o.units = tt.units })
+			if tt.spec != nil {
+				k.publish(*tt.spec)
+			}
+			w := newRecordingWriter()
+			k.h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader("abc")))
+			if !strings.Contains(w.Body.String(), tt.code) {
+				t.Errorf("the answer is %d %s, want %s", w.Code, w.Body, tt.code)
+			}
+			if !slices.EqualFunc(w.reads, tt.reads, time.Time.Equal) || !slices.EqualFunc(w.writes, tt.writes, time.Time.Equal) {
+				t.Errorf("read deadlines %v, write deadlines %v, want %v and %v", w.reads, w.writes, tt.reads, tt.writes)
+			}
+		})
 	}
 }
 

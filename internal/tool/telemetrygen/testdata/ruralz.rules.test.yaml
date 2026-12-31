@@ -184,6 +184,10 @@ tests:
         values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_sse_buffered_total"}'
         values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_graphql_session_operations_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_graphql_session_operation_duration_seconds"}'
+        values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_tokens_total"}'
         values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_cost_total"}'
@@ -198,9 +202,15 @@ tests:
         values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_fallbacks_total"}'
         values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_unfit_candidates_total"}'
+        values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_failed_attempts_total"}'
         values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_abandoned_attempts_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_provider_token_age_seconds"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_provider_refresh_failures_total"}'
         values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_budget_decisions_total"}'
         values: '0x40'
@@ -217,6 +227,14 @@ tests:
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_guardrail_decisions_total"}'
         values: '0x40'
       - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_cache_markers_dropped_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_mcp_messages_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_mcp_rpc_errors_total"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_mcp_tool_duration_seconds"}'
+        values: '0x40'
+      - series: 'ruralz_telemetry_folded_label_sets{instance="n1",instrument="ruralz_ai_mcp_tool_errors_total"}'
         values: '0x40'
       - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="connect"}'
         values: '0x40'
@@ -237,6 +255,18 @@ tests:
       - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="unknown_model"}'
         values: '0x40'
       - series: 'ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="invalid_request"}'
+        values: '0x40'
+      - series: 'ruralz_ai_provider_refresh_failures_total{instance="n1",provider="openai-prod",reason="secret"}'
+        values: '0x40'
+      - series: 'ruralz_ai_provider_refresh_failures_total{instance="n1",provider="openai-prod",reason="connect"}'
+        values: '0x40'
+      - series: 'ruralz_ai_provider_refresh_failures_total{instance="n1",provider="openai-prod",reason="timeout"}'
+        values: '0x40'
+      - series: 'ruralz_ai_provider_refresh_failures_total{instance="n1",provider="openai-prod",reason="denied"}'
+        values: '0x40'
+      - series: 'ruralz_ai_provider_refresh_failures_total{instance="n1",provider="openai-prod",reason="unavailable"}'
+        values: '0x40'
+      - series: 'ruralz_ai_provider_refresh_failures_total{instance="n1",provider="openai-prod",reason="invalid"}'
         values: '0x40'
       - series: 'ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="error"}'
         values: '0x40'
@@ -289,6 +319,9 @@ tests:
         alertname: RuralzAIProviderCredential
         exp_alerts: []
       - eval_time: 1m
+        alertname: RuralzAIProviderRefresh
+        exp_alerts: []
+      - eval_time: 1m
         alertname: RuralzAISemanticCacheMemory
         exp_alerts: []
       - eval_time: 1m
@@ -319,6 +352,9 @@ tests:
         alertname: RuralzAIProviderCredential
         exp_alerts: []
       - eval_time: 20m
+        alertname: RuralzAIProviderRefresh
+        exp_alerts: []
+      - eval_time: 20m
         alertname: RuralzAISemanticCacheMemory
         exp_alerts: []
       - eval_time: 20m
@@ -347,6 +383,9 @@ tests:
         exp_alerts: []
       - eval_time: 40m
         alertname: RuralzAIProviderCredential
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: RuralzAIProviderRefresh
         exp_alerts: []
       - eval_time: 40m
         alertname: RuralzAISemanticCacheMemory
@@ -680,6 +719,56 @@ tests:
               summary: 'Node n1 has no working credential for AIProvider anthropic-prod: attempts at its model claude-sonnet-4-5 fail'
       - eval_time: 55m
         alertname: RuralzAIProviderCredential
+        exp_alerts: []
+
+  # A failed fetch of the token of an AIProvider tickets, by reason, also when
+  # it was counted before the first scrape (the series starts at 1). It ends
+  # 15 minutes after the last one.
+  - name: fetched provider credentials
+    interval: 1m
+    input_series:
+      - series: 'ruralz_ai_provider_refresh_failures_total{instance="n1",provider="openai-prod",reason="denied"}'
+        values: '1x29 2x30'
+      - series: 'ruralz_ai_provider_refresh_failures_total{instance="n1",provider="openai-prod",reason="timeout"}'
+        values: '0x29 1x30'
+      - series: 'ruralz_ai_provider_refresh_failures_total{instance="n1",provider="bedrock-prod",reason="denied"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RuralzAIProviderRefresh
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              provider: openai-prod
+              reason: denied
+            exp_annotations:
+              dashboard: AI gateway
+              summary: 'Node n1 could not fetch the token or credentials of AIProvider openai-prod: denied'
+      - eval_time: 25m
+        alertname: RuralzAIProviderRefresh
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: RuralzAIProviderRefresh
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              provider: openai-prod
+              reason: denied
+            exp_annotations:
+              dashboard: AI gateway
+              summary: 'Node n1 could not fetch the token or credentials of AIProvider openai-prod: denied'
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              provider: openai-prod
+              reason: timeout
+            exp_annotations:
+              dashboard: AI gateway
+              summary: 'Node n1 could not fetch the token or credentials of AIProvider openai-prod: timeout'
+      - eval_time: 55m
+        alertname: RuralzAIProviderRefresh
         exp_alerts: []
 
   # Stores of the Semantic Cache skipped for memory ticket after 10 minutes,

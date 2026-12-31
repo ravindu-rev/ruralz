@@ -296,6 +296,40 @@ func TestReplaceResponse(t *testing.T) {
 	}
 }
 
+// TestResponseCode checks CEL response.code in onResponse: the code of a generated
+// response, one of a leg's Filter included, and none for a response of an Upstream or of
+// the Response Cache, whatever the response before it had.
+func TestResponseCode(t *testing.T) {
+	f := newFixture(t)
+	x := f.routed(serverRequest(http.MethodGet, "/", "", nil), testRoute("r", snapshot.BodyNeeds{}))
+	defer f.pool.Put(x)
+	u, _ := upstreamReply(http.StatusBadGateway, `{}`)
+	for _, tt := range []struct {
+		name string
+		set  func()
+		want string
+	}{
+		{"a refusal", func() { x.SetGenerated(&filter.Response{Status: http.StatusUnauthorized, Code: "RZ-AUTH-001"}) }, "RZ-AUTH-001"},
+		{"an answer of the Upstream", func() { x.SetResponse(u) }, ""},
+		{"a refusal of a leg", func() {
+			x.SetResponse(&snapshot.UpstreamResponse{Upstream: "orders", Generated: &filter.Response{Status: http.StatusServiceUnavailable, Code: "RZ-RT-011"}})
+		}, "RZ-RT-011"},
+		{"a redirect", func() { x.SetGenerated(&filter.Response{Status: http.StatusFound, Body: []byte{}}) }, ""},
+		{"an error in the place of the response", func() {
+			x.Exchange().ReplaceResponse(&filter.Response{Status: http.StatusBadGateway, Code: "RZ-RT-012"})
+		}, "RZ-RT-012"},
+		{"an answer of the Response Cache", func() {
+			x.Exchange().ReplaceResponse(&filter.Response{Status: http.StatusOK, Code: "RZ-RT-012", Body: []byte("ok"), Cached: true})
+		}, ""},
+	} {
+		responder(x)
+		tt.set()
+		if got := x.Exchange().Vars().Response.Code; got != tt.want {
+			t.Errorf("%s: response.code = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
 // TestSetGeneratedResponse checks that a generated response is the client
 // response with its literal body buffered, and that onResponse edits never
 // reach the Filter's header map or its value arrays; a response a leg
@@ -331,6 +365,31 @@ func TestSetGeneratedResponse(t *testing.T) {
 	}
 	if v := y.Exchange().Vars().Upstream; v == nil || v.Name != "orders" {
 		t.Errorf("upstream = %+v", v)
+	}
+}
+
+// TestAnswerInWords covers an answer in the words of the request's protocol: the handler
+// learns that it is one, until a Policy has another answer for the client, and onLog
+// reads the status that the client got in the place of that which the response had.
+func TestAnswerInWords(t *testing.T) {
+	const text = `{"errors":[{"message":"no"}]}`
+	f := newFixture(t)
+	x := f.begin(serverRequest(http.MethodPost, "/", "", nil))
+	defer f.pool.Put(x)
+	x.SetGenerated(&filter.Response{Status: http.StatusBadRequest, Code: "RZ-RT-033", Body: []byte(text), Words: true})
+	if r := x.Reply(); !r.Words || !r.Generated || !r.Buffered || string(r.Body) != text || r.Status != http.StatusBadRequest {
+		t.Errorf("Reply() = %+v, want the refusal in its own words", r)
+	}
+	status := func() int { return x.Exchange().Vars().Response.Status }
+	if got := status(); got != http.StatusBadRequest {
+		t.Errorf("response.status = %d before the commit, want 400", got)
+	}
+	if x.SetSent(http.StatusOK); status() != http.StatusOK || x.Reply().Status != http.StatusBadRequest {
+		t.Errorf("response.status = %d and the response has %d, want what the client got beside the 400", status(), x.Reply().Status)
+	}
+	x.SetGenerated(&filter.Response{Status: http.StatusForbidden, Code: "RZ-AUTH-020"})
+	if r := x.Reply(); r.Words || r.Status != http.StatusForbidden || status() != http.StatusForbidden {
+		t.Errorf("Reply() = %+v with response.status %d, want the words of a Policy", r, status())
 	}
 }
 

@@ -1,0 +1,1 @@
+ruralz.yaml:39:7 error RZ-CFG-062 Route/shop-graph spec.graphql.supergraph: the supergraph does not parse: expected a name, found the end of the document at 63:1

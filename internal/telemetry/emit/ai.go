@@ -22,12 +22,17 @@ import (
 //     AICallMetrics, and the Provider Fallbacks between them.
 //   - Plan.Route(route).AI is what a Route records about its Semantic Cache
 //     and about the provider calls that its Policies make.
-//   - Plan.Policy(policy).AI is what a Token Budget and a guardrail record,
-//     with the IDs of the provider calls that the Policy makes.
+//   - Plan.Policy(policy).AI is what a Token Budget, a guardrail and an MCP
+//     Server record, with the IDs of the provider calls that the Policy makes.
+//   - Plan.AICredential(provider) is what the Node records about the token or
+//     the keyless credentials that it fetches for an AIProvider.
+//   - NodeMetrics.AICaptures is what every AIModel with captureContent records
+//     about the text on its spans.
 //
 // During a request, a streamed answer records the time to its first content
-// event and between the content events (AIModelCallMetrics), and a Provider
-// Fallback is counted as it happens (AIModelMetrics.Fallback). Once nothing
+// event and between the content events (AIModelCallMetrics), and a candidate that
+// is passed over (AIModelCallMetrics.Unfit) and a Provider Fallback
+// (AIModelMetrics.Fallback) are counted as they happen. Once nothing
 // changes an attempt any more, it records its duration, Settle takes the
 // usage.Attempt that the access log gets, and Estimated the input tokens that
 // the Node estimated for it.
@@ -61,6 +66,19 @@ const (
 	AIErrorInvalidRequest
 	NumAIAttemptErrorClasses
 	NumAIErrorClasses = AIErrorInvalidRequest
+)
+
+// Reasons for a failed fetch of the token or the keyless credentials of an
+// AIProvider, in catalog.AIRefreshFailureReasons() order: secret, connect,
+// timeout, denied, unavailable, invalid.
+const (
+	AIRefreshSecret = iota
+	AIRefreshConnect
+	AIRefreshTimeout
+	AIRefreshDenied
+	AIRefreshUnavailable
+	AIRefreshInvalid
+	NumAIRefreshFailureReasons
 )
 
 // Token Budget results, in catalog.AIBudgetResults() order: reserved,
@@ -120,6 +138,51 @@ const (
 	NumAIGuardrailActions
 )
 
+// Reasons for a model call whose span lacks text that it should show, in
+// catalog.AICaptureLossReasons() order: size_limit, buffer_budget.
+const (
+	AICaptureSizeLimit = iota
+	AICaptureBufferBudget
+	NumAICaptureLossReasons
+)
+
+// Methods of a message to an MCP Server, in catalog.AIMCPMethods() order:
+// server/discover, initialize, ping, tools/list, tools/call, the two
+// notifications, _OTHER.
+const (
+	AIMCPDiscover = iota
+	AIMCPInitialize
+	AIMCPPing
+	AIMCPToolsList
+	AIMCPToolsCall
+	AIMCPInitialized
+	AIMCPCancelled
+	AIMCPMethodOther
+	NumAIMCPMethods
+)
+
+// Protocol versions of a message to an MCP Server, in catalog.AIMCPVersions()
+// order: 2026-07-28, 2025-11-25, 2025-06-18, _OTHER.
+const (
+	AIMCPVersion2026July = iota
+	AIMCPVersion2025November
+	AIMCPVersion2025June
+	AIMCPVersionOther
+	NumAIMCPVersions
+)
+
+// JSON-RPC errors of an MCP Server, in catalog.AIMCPErrors() order: -32700,
+// -32600, -32601, -32602, -32020, -32022.
+const (
+	AIMCPErrorParse = iota
+	AIMCPErrorInvalidRequest
+	AIMCPErrorMethodNotFound
+	AIMCPErrorInvalidParams
+	AIMCPErrorHeaderMismatch
+	AIMCPErrorUnsupportedVersion
+	NumAIMCPErrors
+)
+
 // MoneyCounter is a monotonic counter of money in one currency. It adds
 // costs up exactly; only its exported value is a float64.
 type MoneyCounter interface {
@@ -143,10 +206,21 @@ type AIProviderMetrics struct {
 	EstimateError Histogram
 }
 
+// AICredentialMetrics are the handles of the token or the keyless credentials
+// that the Node fetches for one AIProvider.
+type AICredentialMetrics struct {
+	// Age records ruralz_ai_provider_token_age_seconds: how long ago the one that
+	// an attempt used was asked for.
+	Age Gauge
+	// Failures count ruralz_ai_provider_refresh_failures_total by the AIRefresh*
+	// reason.
+	Failures [NumAIRefreshFailureReasons]Counter
+}
+
 // AIModelCallMetrics are the handles of one model of an AIProvider as a
 // candidate of one AIModel, or as what a Policy calls. A Policy's call has
-// neither content events, nor Prompt Cache markers, nor an estimate: those
-// handles are no-ops there.
+// neither content events, nor Prompt Cache markers, nor an estimate, and it is
+// never passed over: those handles are no-ops there.
 type AIModelCallMetrics struct {
 	// Unpriced counts ruralz_ai_unpriced_requests_total, for
 	// AICallMetrics.Settle.
@@ -165,6 +239,9 @@ type AIModelCallMetrics struct {
 	// MarkersDropped counts ruralz_ai_cache_markers_dropped_total: the
 	// Prompt Cache markers that a translation left out.
 	MarkersDropped Counter
+	// Unfit counts ruralz_ai_unfit_candidates_total: the requests that passed
+	// the candidate over because its API cannot express them.
+	Unfit Counter
 	*AIProviderMetrics
 }
 
@@ -338,8 +415,8 @@ func (m *RouteAIMetrics) Call(id AICallID) *AICallMetrics {
 	return NoopAICall()
 }
 
-// PolicyAIMetrics are the handles of an ai.token-budget, ai.guardrail or
-// ai.semantic-cache Policy, which its Factory takes from
+// PolicyAIMetrics are the handles of an ai.token-budget, ai.guardrail,
+// ai.semantic-cache or ai.mcp Policy, which its Factory takes from
 // filter.BuildEnv.Metrics.AI. Those that its type never records are no-ops.
 type PolicyAIMetrics struct {
 	// Budget counts ruralz_ai_budget_decisions_total by the AIBudget* result:
@@ -351,6 +428,31 @@ type PolicyAIMetrics struct {
 	Guardrail [phase.Count][NumAIGuardrailActions]Counter
 	// Calls are the calls of the Policy, in the order of PolicyShape.Calls.
 	Calls []AICallID
+	// MCP is what an ai.mcp Policy records.
+	MCP AIMCPMetrics
+}
+
+// AIMCPMetrics are the handles of an MCP Server.
+type AIMCPMetrics struct {
+	// Messages counts ruralz_ai_mcp_messages_total by the AIMCP* method and the
+	// AIMCPVersion* version: each JSON-RPC message that the server could read,
+	// whatever became of it.
+	Messages [NumAIMCPMethods][NumAIMCPVersions]Counter
+	// Errors counts ruralz_ai_mcp_rpc_errors_total by the AIMCPError* code: the
+	// JSON-RPC errors that the server answered with.
+	Errors [NumAIMCPErrors]Counter
+	// Tools are the handles of the tools, in the order of PolicyShape.Tools.
+	Tools []AIMCPToolMetrics
+}
+
+// AIMCPToolMetrics are the handles of one tool of an MCP Server.
+type AIMCPToolMetrics struct {
+	// Duration records ruralz_ai_mcp_tool_duration_seconds: one call of the tool,
+	// from its message to its result.
+	Duration Histogram
+	// Errors counts ruralz_ai_mcp_tool_errors_total: the calls whose result says
+	// that they failed.
+	Errors Counter
 }
 
 // Decided counts one decision of an ai.guardrail Policy, as the usage record
@@ -382,6 +484,10 @@ type AIShape struct {
 	// Routes are the Routes that serve an AIModel or have a Policy with
 	// PolicyShape.Calls or a Semantic Cache.
 	Routes []AIRouteShape
+	// Credentials name the AIProviders of all these calls for which the Node
+	// fetches a token or keyless credentials, each once: only they get the label
+	// sets of AICredentialMetrics.
+	Credentials []string
 }
 
 // AIModelShape describes one AIModel for admission.
@@ -417,16 +523,23 @@ type AIRouteShape struct {
 	SemanticCache bool
 }
 
-// No-op handles of the AI metrics, for what a resource never records; those
-// of emit's callers in tests too.
+// No-op handles of the AI metrics, and of those of GraphQL sessions, for what a
+// resource never records; those of emit's callers in tests too.
 type (
 	noopAICounter   struct{}
+	noopAIGauge     struct{}
 	noopAIMoney     struct{}
 	noopAIHistogram struct{}
 )
 
 // Add implements Counter.
 func (noopAICounter) Add(Stripe, uint64) {}
+
+// Add implements Gauge.
+func (noopAIGauge) Add(Stripe, int64) {}
+
+// Set implements Gauge.
+func (noopAIGauge) Set(int64) {}
 
 // Add implements MoneyCounter.
 func (noopAIMoney) Add(Stripe, price.Cost) {}
@@ -450,12 +563,23 @@ func NoopAIProvider() *AIProviderMetrics {
 	return m
 }
 
+// NoopAICredential returns handles of the credentials of an AIProvider that
+// record nothing.
+func NoopAICredential() *AICredentialMetrics {
+	m := &AICredentialMetrics{Age: noopAIGauge{}}
+	for i := range m.Failures {
+		m.Failures[i] = noopAICounter{}
+	}
+	return m
+}
+
 // NoopAIModelCall returns handles of a model of an AIProvider, as an AIModel
 // calls it, that record nothing.
 func NoopAIModelCall() *AIModelCallMetrics {
 	return &AIModelCallMetrics{
 		Unpriced: noopAICounter{}, Duration: noopAIHistogram{}, FirstToken: noopAIHistogram{},
-		PerOutputChunk: noopAIHistogram{}, MarkersDropped: noopAICounter{}, AIProviderMetrics: NoopAIProvider(),
+		PerOutputChunk: noopAIHistogram{}, MarkersDropped: noopAICounter{}, Unfit: noopAICounter{},
+		AIProviderMetrics: NoopAIProvider(),
 	}
 }
 
@@ -511,6 +635,24 @@ func NoopPolicyAI() PolicyAIMetrics {
 		for i := range m.Guardrail[p] {
 			m.Guardrail[p][i] = noopAICounter{}
 		}
+	}
+	for method := range m.MCP.Messages {
+		for version := range m.MCP.Messages[method] {
+			m.MCP.Messages[method][version] = noopAICounter{}
+		}
+	}
+	for i := range m.MCP.Errors {
+		m.MCP.Errors[i] = noopAICounter{}
+	}
+	return m
+}
+
+// NoopAIMCPTools returns the handles of tools of an MCP Server that record
+// nothing.
+func NoopAIMCPTools(tools int) []AIMCPToolMetrics {
+	m := make([]AIMCPToolMetrics, tools)
+	for i := range m {
+		m[i] = AIMCPToolMetrics{Duration: noopAIHistogram{}, Errors: noopAICounter{}}
 	}
 	return m
 }

@@ -17,8 +17,8 @@ import (
 
 // Lock is the held data-directory lock: an exclusive BSD flock on the
 // lock file, taken with TryLock and kept until Release. Only a Lock
-// writes holder.json and files under the data directory, and never after
-// Release, which the Drain calls at its start. The owner keeps the Lock
+// writes holder.json, admin.json and files under the data directory, and
+// never after Release, which the Drain calls at its start. The owner keeps the Lock
 // reachable for the process lifetime: a collected Lock closes its file,
 // which drops the lock. Methods are safe for concurrent use.
 type Lock struct {
@@ -32,11 +32,16 @@ type Lock struct {
 // TryLock takes the lock without blocking. It returns ErrLocked when
 // another open file description holds it, in this process or another (a
 // starting ruralzd then enters handover on Linux or exits 1), and an
-// error matching errors.ErrUnsupported on platforms without flock.
+// error matching errors.ErrUnsupported on platforms without flock. The
+// admin.json of a holder that crashed is removed: nothing of it listens
+// there any more.
 func (d *Dir) TryLock() (*Lock, error) {
 	f, err := lockFile(d.LockPath())
 	if err != nil {
 		return nil, err
+	}
+	if err := d.removeAdmin(); err != nil {
+		return nil, errors.Join(err, unlockFile(f))
 	}
 	return &Lock{dir: d, f: f}, nil
 }
@@ -51,19 +56,22 @@ func (l *Lock) Held() bool {
 	return l.f != nil
 }
 
-// Release removes holder.json when this Lock wrote it, then drops the
-// lock and closes the lock file. It waits for an in-flight write and makes
-// every later write fail with ErrReleased. It is idempotent.
+// Release removes admin.json, and holder.json when this Lock wrote it, then
+// drops the lock and closes the lock file. It waits for an in-flight write
+// and makes every later write fail with ErrReleased. It is idempotent.
 func (l *Lock) Release() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.f == nil {
 		return nil
 	}
+	// Both records are removed while still locked, so this can never delete
+	// those a successor writes after taking the lock.
 	var errs []error
+	if err := l.dir.removeAdmin(); err != nil {
+		errs = append(errs, err)
+	}
 	if l.wroteHolder {
-		// Removed while still locked, so it can never delete the record
-		// a successor writes after taking the lock.
 		if err := os.Remove(l.dir.HolderPath()); err != nil && !errors.Is(err, fs.ErrNotExist) { //nolint:gosec // G703: a fixed name under the data directory.
 			errs = append(errs, fmt.Errorf("nodedir: %w", err))
 		}
@@ -97,10 +105,42 @@ func (l *Lock) WriteHolder(h Holder) error {
 	return nil
 }
 
+// WriteAdmin atomically writes admin.json. The holder calls it once its admin
+// API listens at a's addresses, and before it leaves those of the record
+// before. An empty Format is set to AdminFormat; the record must then pass
+// Admin.Validate. When a cannot be written, the record before is removed, so
+// none is left that names an address the holder leaves.
+func (l *Lock) WriteAdmin(a Admin) error {
+	if a.Format == "" {
+		a.Format = AdminFormat
+	}
+	data, err := a.Encode()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
+		return ErrReleased
+	}
+	if err == nil {
+		err = WriteFileAtomic(l.dir.root, AdminFile, data, FilePerm)
+	}
+	if err != nil {
+		return errors.Join(err, l.dir.removeAdmin())
+	}
+	return nil
+}
+
+// removeAdmin removes admin.json, if there is one; its caller holds the lock.
+func (d *Dir) removeAdmin() error {
+	if err := os.Remove(d.AdminPath()); err != nil && !errors.Is(err, fs.ErrNotExist) { //nolint:gosec // G703: a fixed name under the data directory.
+		return fmt.Errorf("nodedir: %w", err)
+	}
+	return nil
+}
+
 // WriteFile atomically replaces rel, a slash-separated path under the data
 // directory whose parent exists (for example "lkg/lkg.json"), with data
-// and mode FilePerm. The lock and holder files are refused; they have
-// their own methods.
+// and mode FilePerm. The lock, holder.json, admin.json and node-id are
+// refused; they have their own methods.
 func (l *Lock) WriteFile(rel string, data []byte) error {
 	path, err := l.dir.writablePath(rel)
 	if err != nil {
@@ -223,7 +263,7 @@ func (d *Dir) writablePath(rel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if path == d.LockPath() || path == d.HolderPath() || path == d.NodeIDPath() {
+	if path == d.LockPath() || path == d.HolderPath() || path == d.AdminPath() || path == d.NodeIDPath() {
 		return "", fmt.Errorf("%w: %q is managed by nodedir", ErrBadName, rel)
 	}
 	return path, nil

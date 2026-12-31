@@ -1,0 +1,31 @@
+[
+  {
+    "code": "RZ-CFG-065",
+    "severity": "warning",
+    "file": "ruralz.yaml",
+    "line": 62,
+    "column": 9,
+    "resource": {
+      "kind": "Policy",
+      "name": "moderation"
+    },
+    "path": [
+      "spec",
+      "config",
+      "detectors",
+      {
+        "name": "harm"
+      }
+    ],
+    "message": "moderation detector \"harm\" reads no streamed answer, since streaming: incremental gives it to the client as it arrives",
+    "hint": "set streaming: buffer, so that the Node holds a stream until every detector has read it",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 40,
+        "column": 1,
+        "message": "run by Route \"chat\" in"
+      }
+    ]
+  }
+]

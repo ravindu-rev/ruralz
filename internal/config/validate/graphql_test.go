@@ -29,6 +29,9 @@ func (f federation) Check(context.Context, *graphql.Operation, graphql.Limits, i
 	return errors.New("stage H plans no operation")
 }
 
+// Types are those of the supergraph, as planner.Graph has them.
+func (f federation) Types() graphql.Types { return f.graph }
+
 // shopGraph returns the supergraph of the subgraphs products and reviews.
 func shopGraph(t testing.TB) federation {
 	t.Helper()

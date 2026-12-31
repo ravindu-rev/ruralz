@@ -34,7 +34,7 @@ type imagesFake struct {
 	before func()
 }
 
-func (f *imagesFake) Fetch(ctx context.Context, image string) ([]byte, error) {
+func (f *imagesFake) Fetch(ctx context.Context, image string, limit int64) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.fetched = append(f.fetched, image)
@@ -43,6 +43,9 @@ func (f *imagesFake) Fetch(ctx context.Context, image string) ([]byte, error) {
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if n := len(f.contents[image]); int64(n) > limit {
+		return nil, errcode.Errorf(hub.CodePinnedLimit, "the layer holds %d bytes", n)
 	}
 	return []byte(f.contents[image]), f.errs[image]
 }
@@ -72,17 +75,21 @@ func pinnedHooks() hub.PinnedHooks {
 // pinningHarness is a harness that serves the milestone in progress, whose
 // fields pin content, with the policy artifacts of arts, and the Factory of
 // its authz.opa Policies.
-func pinningHarness(t *testing.T, arts hub.PolicyArtifacts, images hub.PinnedImages) (*harness, *pipeline.Pipeline, *fakeFactory) {
+func pinningHarness(t *testing.T, arts hub.PolicyArtifacts, images hub.PinnedImages, edit ...func(*pipeline.Options)) (*harness, *pipeline.Pipeline, *fakeFactory) {
 	t.Helper()
 	tc, err := sharedToolchain()
 	if err != nil {
 		t.Fatal(err)
 	}
 	engines := hub.Engines{v1alpha1.PolicyTypeAuthzOPA: engineFake{}}
-	p, err := pipeline.New(pipeline.Options{
+	o := pipeline.Options{
 		Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: engines, CEL: tc.cel, Workers: 1,
 		Schemas: tc.pipe.Schemas(), Registry: registry.NewFor(m3()), Pinned: pinnedHooks(),
-	})
+	}
+	for _, fn := range edit {
+		fn(&o)
+	}
+	p, err := pipeline.New(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,12 +190,12 @@ func TestPinnedImageFailures(t *testing.T) {
 	noAnswer := errors.New("connection refused")
 	arts := &artifactsFake{
 		layers: map[string]string{opa: "opa"},
-		errs:   map[string]error{opaDown: noAnswer, opaUnsigned: errcode.Wrap(hub.CodeEngineArtifact, errors.New("no valid signature"))},
+		errs:   map[string]error{opaDown: noAnswer, opaUnsigned: errcode.Wrap(hub.CodeEngineArtifact, errcode.Errorf(hub.CodePluginSignature, "no valid signature"))},
 	}
 	images := &imagesFake{
 		contents: map[string]string{good: "api", bad: "bad api"},
 		errs: map[string]error{
-			down: noAnswer, unsigned: errcode.Wrap(hub.CodePinnedContent, errors.New("no valid signature")),
+			down: noAnswer, unsigned: errcode.Wrap(hub.CodePinnedContent, errcode.Errorf(hub.CodePluginSignature, "no valid signature")),
 			other: errcode.Wrap(hub.CodePinnedDigest, errors.New("other bytes")),
 		},
 	}
@@ -211,8 +218,8 @@ func TestPinnedImageFailures(t *testing.T) {
 		{"a registry that does not answer", down, opa, []string{atImage + down + " is unavailable: connection refused"}, ErrPinnedUnavailable},
 		{"no answer for either", down, opaDown, []string{atImage + down, atBundle + opaDown + " is unavailable"}, ErrTransient},
 		{"no answer beside a refused policy artifact", down, opaUnsigned, []string{atImage + down, atBundle + opaUnsigned}, nil},
-		{"a refused image beside no answer", unsigned, opaDown, []string{atImage + unsigned + ": no valid signature", atBundle + opaDown}, nil},
-		{"an image without a valid signature", unsigned, opa, []string{atImage + unsigned + ": no valid signature"}, nil},
+		{"a refused image beside no answer", unsigned, opaDown, []string{atImage + unsigned + ": RZ-CFG-033: no valid signature", atBundle + opaDown}, nil},
+		{"an image without a valid signature", unsigned, opa, []string{atImage + unsigned + ": RZ-CFG-033: no valid signature"}, nil},
 		{"an image of other bytes", other, opa, []string{" error RZ-CFG-027 Upstream/cart spec.grpc.descriptors: image " + other + ": other bytes"}, nil},
 		{"content that breaks the rules of its field", bad, opa, []string{" error RZ-CFG-062 Upstream/cart spec.grpc.descriptors: no Query type"}, nil},
 		{"a policy artifact alone", good, opaDown, []string{atBundle + opaDown + " is unavailable"}, ErrArtifactsUnavailable},
@@ -225,6 +232,9 @@ func TestPinnedImageFailures(t *testing.T) {
 			for i, got := range lines(ds) {
 				if !strings.Contains(got, tt.want[i]) {
 					t.Errorf("finding %d: %s, want %s", i, got, tt.want[i])
+				}
+				if ds[i].SignatureFailed != strings.Contains(got, "no valid signature") {
+					t.Errorf("finding %d: %s, says a signature failed: %v", i, got, ds[i].SignatureFailed)
 				}
 			}
 			if (tt.err == nil && err != nil) || !errors.Is(err, tt.err) || errors.Is(err, ErrTransient) != (tt.err != nil) {
@@ -243,6 +253,43 @@ func TestPinnedImageFailures(t *testing.T) {
 	}
 }
 
+// TestPinnedImageLimit covers the source limit of a Node, which the canonical
+// bytes, the pinned files and the pinned images of a Revision share: the image
+// that passes it refuses the Revision for good with RZ-CFG-001.
+func TestPinnedImageLimit(t *testing.T) {
+	one, two := pinnedRef("one", "a"), pinnedRef("two", "b")
+	images := &imagesFake{contents: map[string]string{one: strings.Repeat("1", 3000), two: strings.Repeat("2", 3000)}}
+	file := strings.Repeat("f", 3000)
+	docs := []string{
+		gateway(""), grpcDoc("one", `{image: "`+one+`"}`), grpcDoc("two", `{image: "`+two+`"}`),
+		grpcDoc("shop", `{file: "shop.pb", digest: "`+pinnedDigest(file)+`"}`),
+	}
+	files := map[string]string{"shop.pb": file}
+	_, p, _ := pinningHarness(t, nil, images)
+	size := int64(len(runPinning(t, p, files, docs...).Validated.Revision.Content)) + 9000
+	for _, tt := range []struct {
+		name  string
+		limit int64
+		want  string
+	}{
+		{name: "at the limit", limit: size},
+		{name: "one byte past it", limit: size - 1, want: "error RZ-CFG-001 Upstream/two spec.grpc.descriptors: image " + two + " takes the content of the Revision past the limit of"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h, p, _ := pinningHarness(t, nil, images, func(o *pipeline.Options) { o.Limits.MaxSourceBytes = tt.limit })
+			res := runPinning(t, p, files, docs...)
+			if tt.want == "" {
+				h.mustCompile(res, nil).Discard()
+				return
+			}
+			c, ds, err := h.compile(res, nil)
+			if c != nil || err != nil || len(ds) != 1 || !strings.Contains(text(ds), tt.want) {
+				t.Errorf("Compile = %v, %v, %s; want %s and no other try", c, err, text(ds), tt.want)
+			}
+		})
+	}
+}
+
 // TestPinnedImageDeadline covers the compile deadline and Stop: a fetch they
 // end is ctx's error, no finding.
 func TestPinnedImageDeadline(t *testing.T) {
@@ -256,12 +303,13 @@ func TestPinnedImageDeadline(t *testing.T) {
 	}
 }
 
-// TestPinnedServeCheck covers a release that does not serve the fields that
-// pin content: the serve check refuses the Revision before any fetch.
+// TestPinnedServeCheck covers a Revision that pins content and has what the
+// release does not serve: the serve check refuses it before any fetch.
 func TestPinnedServeCheck(t *testing.T) {
 	images := &imagesFake{}
 	h := newHarness(t, func(d *Deps) { d.PinnedImages = images })
-	res := h.validate(gateway(""), grpcDoc("cart", `{image: "`+pinnedRef("a", "a")+`"}`))
+	res := h.validate(gateway(""), grpcDoc("cart", `{image: "`+pinnedRef("a", "a")+`"}`),
+		doc("Upstream", "events", "  protocol: kafka\n  endpoints:\n    - address: \"127.0.0.1:9092\"\n  messaging:\n    topic: orders\n"))
 	for _, got := range h.rejects(res) {
 		if !strings.Contains(got, "RZ-CFG-040") {
 			t.Errorf("finding %s, want RZ-CFG-040", got)

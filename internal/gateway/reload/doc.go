@@ -48,17 +48,18 @@
 // error, the number of diagnostics and up to ten of them, the rest at
 // debug, counts once in ruralz_config_activations_total with that code,
 // parse and schema failures included, and becomes lastRejected of
-// /debug/snapshots. A file-mode load whose every failure is transient in
-// the validation gate (RZ-CFG-026, RZ-CFG-039, RZ-CFG-042, RZ-CFG-044, and
-// what the compile marks so, compile.ErrTransient, as an artifact or a
-// pinned image whose registry did not answer) is retried with full-jitter
-// backoff from 1 s to
-// 60 s (target) until it activates or the source changes; a retry that
-// fails again logs at info and counts nothing more. While no Revision is
-// active, /readyz names the unresolved secretRef values and unbound
-// listeners of the boot load being retried; once one is active, a newer
-// one that fails never changes readiness. A load that renders the active
-// Revision activates nothing, counts nothing and logs at debug.
+// /debug/snapshots, with the message of that error and the time of the next
+// try, null when the Node waits for a change. A file-mode load whose every
+// failure is transient in the validation gate (RZ-CFG-026, RZ-CFG-039,
+// RZ-CFG-042, RZ-CFG-044, and what the compile marks so,
+// compile.ErrTransient, as an artifact or a pinned image whose registry did
+// not answer) is retried with full-jitter backoff from 1 s to 60 s (target)
+// until it activates or the source changes; a retry that fails again logs at
+// info and counts nothing more. While no Revision is active, /readyz names
+// the unresolved secretRef values and unbound listeners of the boot load
+// being retried; once one is active, a newer one that fails never changes
+// readiness. A load that renders the active Revision activates nothing,
+// counts nothing and logs at debug.
 //
 // # Pending Revisions
 //
@@ -123,10 +124,12 @@
 // lkg.json names.
 //
 // Before a file of lkg/ names a Revision, the artifact cache holds
-// everything it pins (Pinned.Keep; docs/architecture/02-configuration-model.md
-// "Content pinned by digest"), so a restart finds it without a registry or
-// Ruralz Control; a cache that cannot take it is a failed write. The
-// content of the pinned files stays in memory until then.
+// everything that a restart needs beside it (Cache.Keep): the Plugin and
+// policy artifacts its snapshot runs and the content it pins
+// (docs/architecture/02-configuration-model.md "Content pinned by digest"). So
+// a restart finds it without a registry or Ruralz Control. A cache that cannot
+// take it is a failed write: the Revision serves, and the Node starts with the
+// older one. The content of the pinned files stays in memory until then.
 //
 // # Handover and Drain
 //

@@ -88,8 +88,8 @@ Ruralz treats configuration as code: a Bundle in Git is validated, rendered, dif
 | SSO and SAML for Ruralz Console | Planned (M5) | Operator sign-in through an external identity provider over OIDC and SAML; timing per OQ-feature-catalog-15 | [Security and identity: Operator identity, SSO and RBAC](../architecture/08-security-and-identity.md#operator-identity-sso-and-rbac) |
 | Configuration audit | 0.2.0 | `ruralz bundle audit` reports findings such as a `Route` without an auth Policy or broad `Plugin` Capabilities, on the rendered Bundle | [CLI and API surface: Bundle audit](../reference/01-cli-and-api-surface.md#bundle-audit) |
 | End-to-end testing | 0.2.0 | `ruralz test run` sends declarative request cases, kept outside the Bundle, to a local `ruralzd` or a URL and checks each `Route` response | [CLI and API surface: Test case format](../reference/01-cli-and-api-surface.md#test-case-format) |
-| End-to-end tests for gRPC, SSE, WebSocket and TLS | 0.3.0 | `ruralz test run` cases with `protocol`, `tls` and, for limits, `repeat`; gRPC cases Planned (M3: gRPC and GraphQL), WebSocket cases with `steps` Planned (M3: WebSocket and SSE) | [CLI and API surface: Protocol cases](../reference/01-cli-and-api-surface.md#protocol-cases) |
-| Content pinned by digest | Planned (M3: gRPC and GraphQL) | A gRPC descriptor set, a GraphQL supergraph or a trusted-document list, named by `file` or OCI `image` with its `digest`, travels beside the Revision and is checked against its pin on every Node | [Configuration model: Content pinned by digest](../architecture/02-configuration-model.md#content-pinned-by-digest) |
+| End-to-end tests for gRPC, SSE, WebSocket and TLS | 0.3.0 | `ruralz test run` cases with `protocol`, `steps`, `tls` and, for limits, `repeat` | [CLI and API surface: Protocol cases](../reference/01-cli-and-api-surface.md#protocol-cases) |
+| Content pinned by digest | 0.4.0 | A gRPC descriptor set, a GraphQL supergraph or a trusted-document list, named by `file` or OCI `image` with its `digest`, travels beside the Revision and is checked against its pin on every Node | [Configuration model: Content pinned by digest](../architecture/02-configuration-model.md#content-pinned-by-digest) |
 | OpenAPI import | 0.2.0 | `ruralz bundle import openapi` generates `Route` and `Upstream` resources from an OpenAPI 3.x document into an ordinary Bundle | [CLI and API surface: OpenAPI import](../reference/01-cli-and-api-surface.md#openapi-import) |
 | OpenAPI export | 0.2.0 | `ruralz bundle export openapi` emits OpenAPI 3.x for a rendered Bundle's HTTP `Route` resources | [CLI and API surface: Bundle exports](../reference/01-cli-and-api-surface.md#bundle-exports) |
 | OpenAPI document serving | Planned (M5) | Ruralz Gateway serves the exported document for a `Route` set; design per OQ-vision-and-positioning-11, and until then operators publish the exported file | [CLI and API surface: CLI command tree](../reference/01-cli-and-api-surface.md#cli-command-tree) |
@@ -234,16 +234,16 @@ Ruralz carries protocols natively through `Route` matching and `Upstream.spec.pr
 | Kubernetes service discovery | 0.2.0 | `Upstream` `discovery.type: kubernetes` watching EndpointSlices, which avoids DNS TTL lag | [Traffic management and resilience: Service discovery](../architecture/09-traffic-management-and-resilience.md#service-discovery) |
 | HTTP/3 listeners | Planned (M3: HTTP/3) | `Gateway` `listeners[].http3` on quic-go, UDP 8443, advertised to clients at `http3AdvertisedPort`; refused in FIPS 140-3 mode ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)) | [Multi-protocol: HTTP/1.1, HTTP/2 and HTTP/3](../architecture/07-multi-protocol.md#http11-http2-and-http3) |
 | h2c and HTTP/3 toward Upstreams | Planned (M3: HTTP/3) | `Upstream` `httpVersion`: `auto`, `h2c` or `http3`; `http3` refused in FIPS 140-3 mode | [Multi-protocol: Upstream HTTP versions](../architecture/07-multi-protocol.md#upstream-http-versions) |
-| gRPC, gRPC-Web and Connect serving | Planned (M3: gRPC and GraphQL) | `Route` `match.grpc` by service and method, serving gRPC, gRPC-Web and Connect clients | [Multi-protocol: gRPC](../architecture/07-multi-protocol.md#grpc) |
-| gRPC Upstreams | Planned (M3: gRPC and GraphQL) | `Upstream` `protocol: grpc` with per-method retries, balancing and `grpc.health.v1` checks of `healthCheck.active.service` | [Multi-protocol: gRPC](../architecture/07-multi-protocol.md#grpc) |
-| HTTP/JSON transcoding | Planned (M3: gRPC and GraphQL) | HTTP/JSON transcoding in both directions, a REST `Route` to a `grpc` Upstream and a `match.grpc` `Route` to an `http` one, from the descriptors that `Upstream` `grpc.descriptors` pins by digest | [Multi-protocol: HTTP/JSON transcoding and reflection](../architecture/07-multi-protocol.md#httpjson-transcoding-and-reflection) |
-| GraphQL Upstreams and federation | Planned (M3: gRPC and GraphQL) | `Upstream` `protocol: graphql` and `Route` `match.graphql` by operation; federation versions 1 and 2 through `Route` `graphql.supergraph`, pinned by digest, and `graphql.subgraphs[]` ([ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md)) | [Multi-protocol: GraphQL](../architecture/07-multi-protocol.md#graphql) |
-| REST to GraphQL | Planned (M3: gRPC and GraphQL) | `Route` `graphql.operation`: one fixed query or mutation whose variables come from the REST request through CEL | [Multi-protocol: Fixed operations](../architecture/07-multi-protocol.md#fixed-operations) |
-| GraphQL subscriptions | Planned (M3: gRPC and GraphQL) | Subscriptions from clients over WebSocket and SSE, and toward the `graphql` Upstream as `graphql.subscriptions` says: `websocket` or `sse` | [Multi-protocol: Subscriptions](../architecture/07-multi-protocol.md#subscriptions) |
-| GraphQL depth, complexity and persisted queries | Planned (M3: gRPC and GraphQL) | `validation.graphql`: depth, alias, field and complexity limits after fragment expansion, whose defaults apply without the Policy too, with automatic persisted queries and trusted documents | [Multi-protocol: Depth, complexity and persisted queries](../architecture/07-multi-protocol.md#depth-complexity-and-persisted-queries) |
+| gRPC, gRPC-Web and Connect serving | 0.4.0 | `Route` `match.grpc` by service and method, serving gRPC, gRPC-Web and Connect clients | [Multi-protocol: gRPC](../architecture/07-multi-protocol.md#grpc) |
+| gRPC Upstreams | 0.4.0 | `Upstream` `protocol: grpc` with per-method retries, balancing and `grpc.health.v1` checks of `healthCheck.active.service` | [Multi-protocol: gRPC](../architecture/07-multi-protocol.md#grpc) |
+| HTTP/JSON transcoding | 0.4.0 | HTTP/JSON transcoding in both directions, a REST `Route` to a `grpc` Upstream and a `match.grpc` `Route` to an `http` one, from the descriptors that `Upstream` `grpc.descriptors` pins by digest | [Multi-protocol: HTTP/JSON transcoding and reflection](../architecture/07-multi-protocol.md#httpjson-transcoding-and-reflection) |
+| GraphQL Upstreams and federation | 0.4.0 | `Upstream` `protocol: graphql` and `Route` `match.graphql` by operation; federation versions 1 and 2 through `Route` `graphql.supergraph`, pinned by digest, and `graphql.subgraphs[]` ([ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md)) | [Multi-protocol: GraphQL](../architecture/07-multi-protocol.md#graphql) |
+| REST to GraphQL | 0.4.0 | `Route` `graphql.operation`: one fixed query or mutation whose variables come from the REST request through CEL | [Multi-protocol: Fixed operations](../architecture/07-multi-protocol.md#fixed-operations) |
+| GraphQL subscriptions | 0.4.0 | Subscriptions from clients over WebSocket and SSE, and toward the `graphql` Upstream as `graphql.subscriptions` says: `websocket` or `sse` | [Multi-protocol: Subscriptions](../architecture/07-multi-protocol.md#subscriptions) |
+| GraphQL depth, complexity and persisted queries | 0.4.0 | `validation.graphql`: depth, alias, field and complexity limits after fragment expansion, whose defaults apply without the Policy too, with automatic persisted queries and trusted documents | [Multi-protocol: Depth, complexity and persisted queries](../architecture/07-multi-protocol.md#depth-complexity-and-persisted-queries) |
 | Server-Sent Events with per-event Policies | 0.3.0 | SSE responses stream through `onChunk`, where Policies such as `ai.guardrail` act per event | [Multi-protocol: Server-Sent Events](../architecture/07-multi-protocol.md#server-sent-events) |
-| Direct WebSockets | Planned (M3: WebSocket and SSE) | `Upgrade: websocket` on a `Route` to a `websocket` Upstream, set up by `Upstream` `websocket`; `onChunk` per message | [Multi-protocol: Backpressure and per-message Policies](../architecture/07-multi-protocol.md#backpressure-and-per-message-policies) |
-| WebSocket multiplexing | Planned (M3: WebSocket and SSE) | `Upstream` `websocket.mode: multiplex`: one shared connection per Route and Endpoint per Node, envelope `ruralz.mux.v1` | [Multi-protocol: Multiplexing](../architecture/07-multi-protocol.md#multiplexing) |
+| Direct WebSockets | 0.4.0 | `Upgrade: websocket` on a `Route` to a `websocket` Upstream, set up by `Upstream` `websocket`; `onChunk` per message | [Multi-protocol: Backpressure and per-message Policies](../architecture/07-multi-protocol.md#backpressure-and-per-message-policies) |
+| WebSocket multiplexing | 0.4.0 | `Upstream` `websocket.mode: multiplex`: one shared connection per Route and Endpoint per Node, envelope `ruralz.mux.v1` | [Multi-protocol: Multiplexing](../architecture/07-multi-protocol.md#multiplexing) |
 | HTTP publish to Kafka, NATS and MQTT | Planned (M4) | A REST `Route` to a `kafka`, `nats` or `mqtt` Upstream publishes the body as a message | [Multi-protocol: Publishing from HTTP](../architecture/07-multi-protocol.md#publishing-from-http) |
 | Kafka Upstreams | Planned (M4) | `Upstream` `protocol: kafka` with `messaging.topic` and CEL `messaging.key` | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
 | Advanced Kafka options | Planned (M4) | Further `messaging` options on the `kafka` Upstream; options per OQ-multi-protocol-8, credentials per OQ-multi-protocol-9 | [Multi-protocol: Advanced Kafka options](../architecture/07-multi-protocol.md#advanced-kafka-options) |
@@ -287,7 +287,7 @@ Ruralz is OpenTelemetry-first ([ADR-0018](../adr/0018-telemetry-opentelemetry-pr
 |---|---|---|---|
 | OpenTelemetry tracing | 0.1.0 | `Gateway` `telemetry.otlp.endpoint`, `telemetry.otlp.tls` and `traceSampling` | [Observability: Tracing](../architecture/10-observability.md#tracing) |
 | Spans per Filter and upstream leg | 0.1.0 | Spans `ruralz.filter.<name>`, `ruralz.upstream.<name>` and `ruralz.route.match`; per-Route sampling per OQ-observability-5 | [Observability: Span model](../architecture/10-observability.md#span-model) |
-| Trace context propagation | 0.1.0 | `traceparent` and `tracestate` injected into every HTTP leg; gRPC legs Planned (M3: gRPC and GraphQL); Kafka, NATS and MQTT 5 legs Planned (M4) | [Observability: Propagation](../architecture/10-observability.md#propagation) |
+| Trace context propagation | 0.1.0 | `traceparent` and `tracestate` injected into every HTTP and gRPC leg; Kafka, NATS and MQTT 5 legs Planned (M4) | [Observability: Propagation](../architecture/10-observability.md#propagation) |
 | Prometheus metrics | 0.1.0 | `/metrics` on admin port 9901 with `ruralz_<component>_<name>_<unit>` metrics labeled by `Route` and `Upstream` | [Observability: Metrics catalog](../architecture/10-observability.md#metrics-catalog) |
 | Structured process logs | 0.1.0 | `slog` JSON lines on stdout at the level from `RURALZ_LOG_LEVEL`; OTLP logs when `Gateway` `telemetry.otlp` is set | [Observability: Process logs](../architecture/10-observability.md#process-logs) |
 | Selectable access logs | 0.1.0 | `Gateway` `telemetry.accessLog.when` selects records written in `onLog`, keyed by `Route`, `Consumer` and `Upstream`; format and destination per OQ-observability-3 | [Observability: Access logs](../architecture/10-observability.md#access-logs) |
@@ -337,19 +337,19 @@ These features are deliberately outside M0 to M5.
 
 Counts of catalog rows per category and status, a release or a milestone still planned; each row sums across to its Total, and the category rows sum to the Total row. Not planned features are counted separately below.
 
-| Category | 0.1.0 | 0.2.0 | 0.3.0 | M3 | M4 | M5 | Total |
-|---|---|---|---|---|---|---|---|
-| CI/CD, GitOps and development tools | 12 | 15 | 1 | 1 | 0 | 2 | 31 |
-| Request and response transformation | 16 | 3 | 0 | 0 | 1 | 3 | 23 |
-| Security | 10 | 3 | 0 | 0 | 0 | 1 | 14 |
-| Routing | 9 | 2 | 0 | 0 | 0 | 0 | 11 |
-| Authentication and authorization | 9 | 6 | 0 | 0 | 0 | 0 | 15 |
-| AI gateway | 0 | 0 | 25 | 0 | 0 | 1 | 26 |
-| Services connectivity | 2 | 1 | 1 | 11 | 7 | 3 | 25 |
-| Traffic management | 14 | 1 | 0 | 0 | 2 | 0 | 17 |
-| Observability | 10 | 1 | 2 | 0 | 0 | 3 | 16 |
-| API governance and monetization | 3 | 0 | 0 | 0 | 0 | 1 | 4 |
-| Total | 85 | 32 | 29 | 12 | 10 | 14 | 182 |
+| Category | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | M3 | M4 | M5 | Total |
+|---|---|---|---|---|---|---|---|---|
+| CI/CD, GitOps and development tools | 12 | 15 | 1 | 1 | 0 | 0 | 2 | 31 |
+| Request and response transformation | 16 | 3 | 0 | 0 | 0 | 1 | 3 | 23 |
+| Security | 10 | 3 | 0 | 0 | 0 | 0 | 1 | 14 |
+| Routing | 9 | 2 | 0 | 0 | 0 | 0 | 0 | 11 |
+| Authentication and authorization | 9 | 6 | 0 | 0 | 0 | 0 | 0 | 15 |
+| AI gateway | 0 | 0 | 25 | 0 | 0 | 0 | 1 | 26 |
+| Services connectivity | 2 | 1 | 1 | 9 | 2 | 7 | 3 | 25 |
+| Traffic management | 14 | 1 | 0 | 0 | 0 | 2 | 0 | 17 |
+| Observability | 10 | 1 | 2 | 0 | 0 | 0 | 3 | 16 |
+| API governance and monetization | 3 | 0 | 0 | 0 | 0 | 0 | 1 | 4 |
+| Total | 85 | 32 | 29 | 10 | 2 | 10 | 14 | 182 |
 
 Not planned: 13 features, listed in [Not planned](#not-planned).
 
@@ -360,12 +360,13 @@ flowchart LR
     C["182 features, all free"] --> R1["0.1.0: 85"]
     C --> R2["0.2.0: 32"]
     C --> R3["0.3.0: 29"]
-    C --> M3["Planned (M3): 12"]
+    C --> R4["0.4.0: 10"]
+    C --> M3["Planned (M3): 2"]
     C --> M4["Planned (M4): 10"]
     C --> M5["Planned (M5): 14"]
 ```
 
-A row whose Status names a release works in that release; a Policy type or protocol of a later milestone fails validation with `RZ-CFG-040` until its release serves it.
+A row whose Status names a release works in that release; a Node refuses a Policy type or protocol of a later milestone with `RZ-CFG-040` until its release serves it, and `ruralz bundle validate` warns of it with that code.
 
 ## Open questions
 
@@ -383,5 +384,4 @@ A row whose Status names a release works in that release; a Policy type or proto
 | OQ-feature-catalog-15 | Should SSO for Ruralz Console move earlier than M5? | (a) Keep Planned (M5); (b) OIDC at M3 and SAML at M5; (c) all of it at M3 | control-plane-and-gitops | No |
 | OQ-feature-catalog-16 | Should the A2A-aware gateway (agent cards, per-skill authorization, usage attribution) move earlier than M5? A2A over plain HTTP and SSE Routes is served either way | (a) Keep Planned (M5); (b) move to M4; (c) ship A2A-aware features as Plugins first | ai-llm-gateway | No |
 | OQ-feature-catalog-17 | Should Ruralz add an out-of-process extension point beside WASM Plugins and CEL? | (a) Not planned; (b) a registered Policy type; (c) a Plugin Host Function | wasm-plugin-system | No |
-| OQ-feature-catalog-18 | gRPC is Planned (M3: gRPC and GraphQL), so deployments that need gRPC before M3 cannot adopt Ruralz. Should part of it arrive earlier? | (a) Keep Planned (M3: gRPC and GraphQL); (b) gRPC passthrough over HTTP/2 earlier, with gRPC-aware Policies at M3 | multi-protocol | No |
 | OQ-feature-catalog-19 | Pack section 1, P1 and vision product non-goal 8 promise one feature set in every public build, including the FIPS build, while pack section 8.4 turns HTTP/3 off in FIPS builds (OQ-tech-stack-and-libraries-9). Which rule wins? | (a) Amend the pack, P1 and non-goal 8 to exempt HTTP/3 from the FIPS build; (b) ship HTTP/3 in the FIPS build with a caveat (OQ-tech-stack-and-libraries-9 option (b)) | ruralz-core | Yes, for the FIPS build, Planned (M5) |

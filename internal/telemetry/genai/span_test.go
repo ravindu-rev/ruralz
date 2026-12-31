@@ -29,7 +29,7 @@ import (
 // candidateOf returns the one candidate of an AIModel that calls p.
 func candidateOf(p *v1alpha1.AIProviderSpec) *Candidate {
 	m := &v1alpha1.AIModelSpec{Candidates: []v1alpha1.AIModelCandidate{{Name: "primary", Provider: "account", Model: "vendor-model-1"}}}
-	return NewModel(m, func(string) *v1alpha1.AIProviderSpec { return p }).Candidate(0)
+	return NewModel(m, func(string) *v1alpha1.AIProviderSpec { return p }, losses{}).Candidate(0)
 }
 
 // TestNamesOfThePinnedConventions holds every name of the gen_ai conventions
@@ -125,6 +125,29 @@ func TestNamesOfThePinnedConventions(t *testing.T) {
 				t.Errorf("%s: %q is none of the conventions, %q", c.what, v, c.defined)
 			}
 		}
+	}
+}
+
+// TestMCPNamesOfThePinnedConventions holds the names on the span of an ai.mcp
+// Policy to the conventions for MCP at the same commit. The Node adds one method
+// to theirs, server/discover, which only MCP 2026-07-28 has.
+func TestMCPNamesOfThePinnedConventions(t *testing.T) {
+	known, onSpan := attributes(t), strings.Fields(string(conventions(t, "mcp-spans.txt")))
+	for _, key := range []string{
+		catalog.AttrMCPMethod, catalog.AttrMCPVersion, catalog.AttrMCPTool, catalog.AttrMCPStatus, catalog.AttrErrorType,
+		catalog.AttrGenAIOperation,
+	} {
+		if !slices.Contains(onSpan, key) {
+			t.Errorf("%s is no attribute of a span of MCP, which has %q", key, onSpan)
+		}
+	}
+	if a := known[catalog.AttrGenAIOperation]; !slices.Contains(a.values, catalog.GenAIOperationExecuteTool) {
+		t.Errorf("%q is no operation of the conventions, which have %q", catalog.GenAIOperationExecuteTool, a.values)
+	}
+	got, want := catalog.MCPMethods(), append([]string{"server/discover"}, known[catalog.AttrMCPMethod].values...)
+	slices.Sort(got)
+	if slices.Sort(want); !slices.Equal(got, want) {
+		t.Errorf("methods of MCP on a span\n%q\nwant those of the conventions and server/discover\n%q", got, want)
 	}
 }
 
@@ -377,7 +400,7 @@ func TestFallbackIsSpansSideBySide(t *testing.T) {
 	model := NewModel(&v1alpha1.AIModelSpec{Candidates: []v1alpha1.AIModelCandidate{
 		{Name: "primary", Provider: "anthropic-prod", Model: "vendor-large"},
 		{Name: "backup", Provider: "openai-prod", Model: "vendor-small"},
-	}}, func(name string) *v1alpha1.AIProviderSpec { return accounts[name] })
+	}}, func(name string) *v1alpha1.AIProviderSpec { return accounts[name] }, losses{})
 
 	tr, err := tracing.New(tracing.Options{})
 	if err != nil {

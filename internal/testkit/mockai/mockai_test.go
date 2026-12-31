@@ -207,6 +207,10 @@ func TestRequestRules(t *testing.T) {
 		{"a page of another dialect", v1alpha1.AIDialectGemini, "/v1beta/models?limit=5", "", nil, 400, `unknown query parameter "limit"`},
 		{"a page twice", v1alpha1.AIDialectAnthropic, "/v1/models?limit=5&limit=6", "", nil, 400, `unknown query parameter "limit"`},
 		{"a page of mistral", v1alpha1.AIDialectMistral, "/v1/models?limit=5", "", nil, 422, `unknown query parameter "limit"`},
+		{"a filter of mistral twice", v1alpha1.AIDialectMistral, "/v1/models?model=a&model=b", "", nil, 422, `unknown query parameter "model"`},
+		{"a filter of mistral with openai", v1alpha1.AIDialectOpenAI, "/v1/models?provider=a", "", nil, 400, `unknown query parameter "provider"`},
+		{"four stages of the models of anthropic", v1alpha1.AIDialectAnthropic, "/v1/models?lifecycle[]=active&lifecycle[]=active&lifecycle[]=active&lifecycle[]=active", "", nil, 400, "at most 3 items"},
+		{"a stage that no model has", v1alpha1.AIDialectAnthropic, "/v1/models?lifecycle[]=young", "", nil, 400, `"young" is no stage of a model`},
 		{"no media type", v1alpha1.AIDialectOpenAI, "/v1/chat/completions", `{"model":"m",` + messages + `}`, func(r *http.Request) { r.Header.Del("Content-Type") }, 400, "is not application/json"},
 		{"a body that is no JSON", v1alpha1.AIDialectOpenAI, "/v1/chat/completions", `{"model":`, nil, 400, "not a JSON object"},
 		{"a body that is no object", v1alpha1.AIDialectOpenAI, "/v1/chat/completions", `[]`, nil, 400, "not a JSON object"},
@@ -260,7 +264,10 @@ func TestQueryParameters(t *testing.T) {
 	}{
 		{v1alpha1.AIDialectAnthropic, "/v1/messages?beta=true", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}`},
 		{v1alpha1.AIDialectAnthropic, "/v1/models?limit=5&after_id=a", ""},
+		{v1alpha1.AIDialectAnthropic, "/v1/models?beta=true&limit=5", ""},
 		{v1alpha1.AIDialectAnthropic, "/v1/models?before_id=a", ""},
+		{v1alpha1.AIDialectAnthropic, "/v1/models?lifecycle[]=active&lifecycle%5B%5D=deprecated&lifecycle[]=retired", ""},
+		{v1alpha1.AIDialectMistral, "/v1/models?provider=a&model=b", ""},
 		{v1alpha1.AIDialectOpenAI, "/v1/models?limit=5&order=asc&after=a", ""},
 		{v1alpha1.AIDialectGemini, "/v1beta/models?alt=json&pageSize=5&pageToken=a", ""},
 	} {

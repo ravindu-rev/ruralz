@@ -146,19 +146,13 @@ func TestDialRealSockets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ln.Close() }()
-	closed, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closedAddr := closed.Addr().String()
-	_ = closed.Close()
 	go func() {
 		if c, aerr := ln.Accept(); aerr == nil {
 			_ = c.Close()
 		}
 	}()
 	var nd net.Dialer
-	c, err := Dial(t.Context(), clock.Real(), nd.DialContext, "tcp", aps(closedAddr, ln.Addr().String()), 0)
+	c, err := Dial(t.Context(), clock.Real(), nd.DialContext, "tcp", aps("127.0.0.1:1", ln.Addr().String()), 0)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}

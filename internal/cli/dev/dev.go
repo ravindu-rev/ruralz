@@ -55,13 +55,25 @@
 // directory of mode 0700, launches ruralzd on that test render once a render
 // is valid, prints a readiness block (or a ready NDJSON event with --output
 // json), then polls the source every 500 ms (target) and swaps a new test
-// render in by atomic rename once a change has settled for 250 ms (target),
-// reporting each swap's activation or rejection. Ctrl-C sends ruralzd
-// SIGTERM, which starts a Drain, a second Ctrl-C a second SIGTERM, and
-// SIGKILL follows once the 30 s exit bound (target) passes; a SIGTERM the
-// CLI receives is forwarded the same way. The command removes the private
-// directory once ruralzd has exited and ends with 130, or 143 after SIGTERM;
-// a ruralzd that exits on its own ends it with 2.
+// render in by atomic rename once a change has settled for 250 ms (target).
+// A first Bundle that ruralzd refuses and does not try again ends the command
+// at once instead, exit 2 with the first error of the load, which --output json
+// also gives as a rejected event without a test render.
+//
+// After a swap it asks ruralzd what it serves, at the admin port to which the
+// activations have taken it (launch.Admin), until ruralzd serves the newest
+// test render. It reports each one that ruralzd activates as active, with the
+// URLs of the ports that changed, and one that ruralzd does not serve as
+// rejected, with the first error of the load: at once when ruralzd does not try
+// the load again (lastRejected of /debug/snapshots), else once --ready-timeout
+// has passed. A change that ruralzd need not load, as the test render stays the
+// same, is active at once.
+//
+// Ctrl-C sends ruralzd SIGTERM, which starts a Drain, a second Ctrl-C a second
+// SIGTERM, and SIGKILL follows once the 30 s exit bound (target) passes; a
+// SIGTERM the CLI receives is forwarded the same way. The command removes the
+// private directory once ruralzd has exited and ends with 130, or 143 after
+// SIGTERM; a ruralzd that exits on its own ends it with 2.
 package dev
 
 import (

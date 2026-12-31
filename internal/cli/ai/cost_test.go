@@ -211,8 +211,9 @@ CURRENCY  PROVIDER     REQUESTS  INPUT  CACHE READ  CACHE WRITE  OUTPUT  USAGE M
 }
 
 // TestCostSources reads any number of files, and standard input without
-// one, each with the lines of a Node's output, of the Collector's file
-// exporter or of both.
+// one or by its name -, each with the lines of a Node's output, of a
+// kubelet's log file, of the Collector's file exporter or of several of them,
+// compressed with gzip or not, which its content tells and not its name.
 func TestCostSources(t *testing.T) {
 	log := costLog(t)
 	lines := strings.SplitAfter(log, "\n")
@@ -222,6 +223,12 @@ func TestCostSources(t *testing.T) {
 		records = append(records, otlpRecord(t, line, eventName))
 	}
 	exported := otlpBatch(records[:2]...) + "\n" + otlpBatch(records[2:]...) + "\n"
+	// The first two records are whole in the kubelet's file, and the others in
+	// parts.
+	kept := tagged("stdout", "F", strings.TrimSuffix(lines[0], "\n")) + tagged("stdout", "F", strings.TrimSuffix(lines[1], "\n"))
+	for line := range strings.Lines(rest) {
+		kept += strings.Join(inParts("stdout", strings.TrimSuffix(line, "\n"), 300), "")
+	}
 	for _, tt := range []struct {
 		name, stdin string
 		args        []string
@@ -231,6 +238,24 @@ func TestCostSources(t *testing.T) {
 		{"standard input", log, nil},
 		{"a batch per line", "not read", []string{writeFile(t, "otlp.json", exported), first}},
 		{"both on standard input", strings.Join(lines[:2], "") + exported, nil},
+		{"standard input by its name", log, []string{"-"}},
+		{"standard input after a file", rest, []string{first, "-"}},
+		{"standard input before a file", rest, []string{"-", first}},
+		{"a compressed file", "not read", []string{writeFile(t, "access.log.gz", gzipped(t, log))}},
+		{"a compressed file with another name", "not read", []string{writeFile(t, "access.log", gzipped(t, log))}},
+		{"a plain file with the name of a compressed one", "not read", []string{writeFile(t, "access.log.gz", log)}},
+		{"a compressed file and a plain one", "not read", []string{writeFile(t, "rest.log.1.gz", gzipped(t, rest)), first}},
+		{"compressed files joined into one", "not read", []string{writeFile(t, "access.log.gz", gzipped(t, log[:1000])+gzipped(t, "")+gzipped(t, log[1000:]))}},
+		{"a compressed file with a byte order mark", "not read", []string{writeFile(t, "access.log.gz", gzipped(t, "\ufeff"+log))}},
+		{"a compressed batch per line", "not read", []string{first, writeFile(t, "otlp.json.gz", gzipped(t, exported))}},
+		{"compressed standard input", gzipped(t, log), nil},
+		{"compressed standard input by its name", gzipped(t, rest), []string{"-", first}},
+		{"a kubelet's file", "not read", []string{writeFile(t, "0.log", kept)}},
+		{"a compressed kubelet's file", "not read", []string{writeFile(t, "0.log.20261226-120000.gz", gzipped(t, kept))}},
+		{"a kubelet's file on standard input", kept, nil},
+		{"a compressed kubelet's file on standard input", gzipped(t, kept), []string{"-"}},
+		{"a kubelet's file that ends in plain lines", tagged("stdout", "F", strings.TrimSuffix(lines[0], "\n")) + strings.Join(lines[1:], ""), nil},
+		{"a kubelet's file and a plain one", "not read", []string{writeFile(t, "0.log", kept[:strings.Index(kept, "\n")+1]), writeFile(t, "rest.log", strings.Join(lines[1:], ""))}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := runWith(t, Options{Stdin: strings.NewReader(tt.stdin)}, nil, append([]string{"ai", "cost"}, tt.args...)...)
@@ -250,6 +275,7 @@ func TestCostNone(t *testing.T) {
 	}{
 		{"an empty log", "", ""},
 		{"requests without usage", accessLine("", "") + "\n" + accessLine("", `,"ai":[]`) + "\n", ""},
+		{"a compressed log without a line", gzipped(t, ""), ""},
 		{"a line of another kind", processLine + "\n", "skipped 1 line or record of another kind\n"},
 		{"lines of another kind", processLine + "\ntext\n", "skipped 2 lines or records of another kind\n"},
 	} {
@@ -332,12 +358,18 @@ func TestCostUnreadable(t *testing.T) {
 	}{
 		{"a missing file", []string{good, missing}, "cannot read " + missing + ": "},
 		{"a directory", []string{good, dir}, "cannot read " + dir + ": it is a directory\n"},
-		{"gzip", []string{good, writeFile(t, "a.gz", "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03")}, ": it is compressed with gzip: decompress it first\n"},
+		{"gzip of gzip", []string{good, writeFile(t, "a.gz", gzipped(t, gzipped(t, costLog(t))))}, ": it is compressed with gzip twice: decompress it first\n"},
 		{"zstd", []string{writeFile(t, "a.zst", "\x28\xb5\x2f\xfd\x04\x00")}, ": it is compressed with zstd: decompress it first\n"},
+		{"gzip of zstd", []string{writeFile(t, "a.gz", gzipped(t, "\x28\xb5\x2f\xfd\x04\x00"))}, ": it is compressed with zstd: decompress it first\n"},
 		{"zstd of the Collector", []string{writeFile(t, "a.json", "\x00\x00\x01\x7f\x28\xb5\x2f\xfd\x04\x00")}, ": it is compressed with zstd: decompress it first\n"},
 		{"UTF-16, little-endian", []string{writeFile(t, "a.log", "\xff\xfe{\x00")}, ": it is UTF-16 text: convert it to UTF-8 first\n"},
 		{"UTF-16, big-endian", []string{writeFile(t, "a.log", "\xfe\xff\x00{")}, ": it is UTF-16 text: convert it to UTF-8 first\n"},
+		{"UTF-16, compressed", []string{writeFile(t, "a.gz", gzipped(t, "\xff\xfe{\x00"))}, ": it is UTF-16 text: convert it to UTF-8 first\n"},
 		{"OTLP as protobuf", []string{writeFile(t, "a.pb", "\x00\x00\x01\x7f\x0a\x05\x12\x03\x01")}, ": it is binary, not lines of JSON\n"},
+		{"OTLP as protobuf, compressed", []string{writeFile(t, "a.gz", gzipped(t, "\x00\x00\x01\x7f\x0a\x05\x12\x03\x01"))}, ": it is binary, not lines of JSON\n"},
+		{"a tar archive", []string{writeFile(t, "a.tar", archived(t, "access.log", costLog(t)))}, ": it is a tar archive: unpack it first\n"},
+		{"a tar archive of a short name", []string{writeFile(t, "a.tar", archived(t, "a", costLog(t)))}, ": it is a tar archive: unpack it first\n"},
+		{"a compressed tar archive", []string{good, writeFile(t, "a.tar.gz", gzipped(t, archived(t, "access.log", costLog(t))))}, ": it is a tar archive: unpack it first\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := run(t, nil, append([]string{"ai", "cost"}, tt.args...)...)
@@ -389,7 +421,7 @@ func TestCostUsage(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"standard input by name", []string{"-"}, "FILE cannot be -: without a FILE, standard input is read"},
+		{"standard input twice", []string{"-", "-"}, "only one FILE can be -, since standard input is read to its end"},
 		{"another group", []string{"--group-by", "model"}, `unsupported --group-by "model" (want consumer, tier, route, aimodel or provider)`},
 		{"an empty group", []string{"--group-by="}, `unsupported --group-by "" (want consumer, tier, route, aimodel or provider)`},
 		{"another output format", []string{"--output", "yaml"}, `unsupported --output "yaml" (want text, json or csv)`},

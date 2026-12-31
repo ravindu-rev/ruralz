@@ -264,9 +264,10 @@ var _ hub.PinnedImages = pinnedFetcher{}
 
 // Fetch returns the content of the image that a Bundle pins, as a Node pulls
 // it: an image not pinned by digest, another layout and a signature that does
-// not pass are RZ-CFG-063, and bytes of another digest RZ-CFG-027.
-func (p pinnedFetcher) Fetch(ctx context.Context, image string) ([]byte, error) {
-	pulled, err := p.f.pull(ctx, image, signing.PinnedImageOptions(nil))
+// not pass are RZ-CFG-063, more than limit bytes RZ-CFG-001, refused before
+// they are fetched, and bytes of another digest RZ-CFG-027.
+func (p pinnedFetcher) Fetch(ctx context.Context, image string, limit int64) ([]byte, error) {
+	pulled, err := p.f.pull(ctx, image, signing.PinnedImageOptions(nil, limit))
 	if err != nil {
 		return nil, err
 	}

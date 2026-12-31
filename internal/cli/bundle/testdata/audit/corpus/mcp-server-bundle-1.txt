@@ -1,0 +1,15 @@
+exit 0
+--- stdout ---
+orders.yaml:6:13 warning cleartext-hop Upstream/orders spec.protocol: Upstream "orders" connects to its Endpoints without TLS
+sign-in.yaml:3:1 warning route-without-auth Route/shop-mcp-metadata: Route "shop-mcp-metadata" runs no authentication Policy
+sign-in.yaml:22:13 warning cleartext-hop Upstream/static-files spec.protocol: Upstream "static-files" connects to its Endpoints without TLS
+--- stderr ---
+exit 0
+--- stdout ---
+orders.yaml:6:13 warning cleartext-hop Upstream/orders spec.protocol: Upstream "orders" connects to its Endpoints without TLS [environment=staging]
+sign-in.yaml:3:1 warning route-without-auth Route/shop-mcp-metadata: Route "shop-mcp-metadata" runs no authentication Policy [environment=staging]
+sign-in.yaml:22:13 warning cleartext-hop Upstream/static-files spec.protocol: Upstream "static-files" connects to its Endpoints without TLS [environment=staging]
+orders.yaml:6:13 warning cleartext-hop Upstream/orders spec.protocol: Upstream "orders" connects to its Endpoints without TLS [environment=prod]
+sign-in.yaml:3:1 warning route-without-auth Route/shop-mcp-metadata: Route "shop-mcp-metadata" runs no authentication Policy [environment=prod]
+sign-in.yaml:22:13 warning cleartext-hop Upstream/static-files spec.protocol: Upstream "static-files" connects to its Endpoints without TLS [environment=prod]
+--- stderr ---

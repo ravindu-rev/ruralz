@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -230,12 +231,61 @@ func TestConnWrites(t *testing.T) {
 	}
 }
 
+// TestConnWritesParts checks that a message whose parts lie in different places
+// is one message, in as few frames as one that lies in one place, and that the
+// caller's list of parts is left as it is.
+func TestConnWritesParts(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		parts  []int
+		frames int
+	}{
+		{"none", nil, 1},
+		{"empty ones", []int{0, 0}, 1},
+		{"short ones", []int{10, 0, 20, 1}, 1},
+		{"a full frame and nothing", []int{10, pieceSize - 10, 0}, 1},
+		{"a full frame and one byte", []int{10, pieceSize - 10, 0, 1}, 2},
+		{"a long one between short ones", []int{17, 2 * pieceSize, 1}, 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			hops(t, pipeSettings(), func(t *testing.T, c *Conn, p peer) {
+				var parts [][]byte
+				var whole []byte
+				for i, n := range tt.parts {
+					parts = append(parts, noise(i+1, n))
+					whole = append(whole, parts[i]...)
+				}
+				before := slices.Clone(parts)
+				wrote := make(chan error, 1)
+				go func() { wrote <- c.WriteParts(t.Context(), true, parts...) }()
+				f := p.Next()
+				payload, n := f.Payload, 1
+				for f.First&fin == 0 {
+					f = p.Next()
+					payload = append(payload, f.Payload...)
+					n++
+				}
+				if err := await(t, wrote, "end of the write"); err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(payload, whole) || n != tt.frames {
+					t.Errorf("%d bytes arrive as %d in %d frames, want %d frames", len(whole), len(payload), n, tt.frames)
+				}
+				if !slices.EqualFunc(parts, before, bytes.Equal) {
+					t.Error("the list of parts has changed")
+				}
+			})
+		})
+	}
+}
+
 // TestConnTraffic checks the bytes of a hop, those of the frames' headers
-// included, in both directions.
+// included, in both directions: also those of a frame that came with the last
+// message and that nobody took any more.
 func TestConnTraffic(t *testing.T) {
 	hops(t, pipeSettings(), func(t *testing.T, c *Conn, p peer) {
 		first := wireBytes(p.Client(), part{fin | text, "hello", 0}, part{fin | ping, "p", 0})
-		second := wireBytes(p.Client(), part{fin | binry, "x", 0})
+		second := wireBytes(p.Client(), part{fin | binry, "x", 0}, part{fin | ping, "late", 0})
 		wrote := make(chan struct{})
 		go func() {
 			defer close(wrote)

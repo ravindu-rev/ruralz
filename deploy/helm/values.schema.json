@@ -46,6 +46,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "cleanupJob": {
+          "description": "The Job that takes the release's conversion webhook out of the CustomResourceDefinitions after an uninstall.",
+          "type": "boolean"
+        },
         "config": {
           "description": "The process configuration file of ruralz-control.",
           "type": "object",
@@ -812,6 +816,30 @@
         "http3": {
           "description": "Whether the Service and the pods have UDP 8443, which carries HTTP/3.",
           "type": "boolean"
+        },
+        "sysctls": {
+          "description": "securityContext.sysctls of the pods: kernel settings that hold for the pod alone.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "value"
+            ],
+            "properties": {
+              "name": {
+                "description": "The setting, such as net.ipv4.tcp_wmem.",
+                "type": "string",
+                "pattern": "^[a-z0-9]([-_a-z0-9]*[a-z0-9])?([./][a-z0-9]([-_a-z0-9]*[a-z0-9])?)*$",
+                "maxLength": 253
+              },
+              "value": {
+                "description": "Its value, as text even when it is a number.",
+                "type": "string"
+              }
+            }
+          }
         },
         "image": {
           "description": "The image ghcr.io/ravindu-rev/ruralzd.",

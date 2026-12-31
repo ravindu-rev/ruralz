@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
@@ -228,6 +229,118 @@ func TestTokensServeAnAIProvider(t *testing.T) {
 	log := string(h.logs.Bytes())
 	if n := strings.Count(log, `"resource_kind":"AIProvider","resource_name":"other"`); n != 1 || strings.Contains(log, testSecret) || strings.Contains(log, `"policy"`) {
 		t.Errorf("log = %s, want one warning that names the AIProvider and no secret", log)
+	}
+}
+
+// TestTokensRecordFailures: a failed fetch for an AIProvider counts by what kept
+// the Node from a token: a secret it cannot use, no connection or no answer in
+// time, an endpoint that refuses it or cannot serve it now, or an answer without a
+// usable token.
+func TestTokensRecordFailures(t *testing.T) {
+	const (
+		audience = "https://llm.example"
+		granted  = `{"access_token":"fed","token_type":"Bearer","expires_in":3600}`
+	)
+	jwt := func(g *googleHarness) *v1alpha1.AuthUpstreamOAuth2Config { return jwtConfig(g.ts.url()) }
+	exchange := func(g *googleHarness) *v1alpha1.AuthUpstreamOAuth2Config { return exchangeConfig(g.ts.url()) }
+	idToken := func(cfg *v1alpha1.AuthUpstreamOAuth2Config) *v1alpha1.AuthUpstreamOAuth2Config {
+		cfg.Scopes, cfg.Audience = nil, audience
+		return cfg
+	}
+	for _, tt := range []struct {
+		name string
+		// cfg returns the config, of client-credentials when nil.
+		cfg func(*googleHarness) *v1alpha1.AuthUpstreamOAuth2Config
+		// ts, iam and md are the answers of the endpoints. A nil one gets no request.
+		ts, iam, md responder
+		// set changes the harness before the AIProvider is built, and later after it.
+		set, later func(*googleHarness)
+		want       int
+	}{
+		{name: "no secret", later: func(g *googleHarness) {
+			g.secrets.mu.Lock()
+			defer g.secrets.mu.Unlock()
+			clear(g.secrets.vals)
+		}, want: emit.AIRefreshSecret},
+		{name: "a key that is none", cfg: jwt, set: func(g *googleHarness) {
+			g.secrets.set(secret.RefOf(keyRef()), `{"type":"service_account"}`)
+		}, want: emit.AIRefreshSecret},
+		{name: "an empty subject token", cfg: exchange, set: func(g *googleHarness) {
+			g.secrets.set(secret.RefOf(subjectRef()), " \n")
+		}, want: emit.AIRefreshSecret},
+		{name: "a certificate that does not verify", set: func(g *googleHarness) { g.fa.TLS = nil }, want: emit.AIRefreshConnect},
+		{name: "an address that the guard refuses", set: func(g *googleHarness) { g.fa.Guard = nil }, want: emit.AIRefreshConnect},
+		{name: "a connection that breaks", ts: func(int, http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, want: emit.AIRefreshConnect},
+		{name: "no answer in time", cfg: func(g *googleHarness) *v1alpha1.AuthUpstreamOAuth2Config {
+			return g.config(func(c *v1alpha1.AuthUpstreamOAuth2Config) { c.Timeout = duration(50 * time.Millisecond) })
+		}, ts: held(newGate(t), issue(600)), want: emit.AIRefreshTimeout},
+		{name: "refused", ts: fail(http.StatusUnauthorized, "invalid_client"), want: emit.AIRefreshDenied},
+		{name: "refused without a code", ts: answer(http.StatusForbidden, "no"), want: emit.AIRefreshDenied},
+		{
+			name: "no account of the workload", cfg: func(*googleHarness) *v1alpha1.AuthUpstreamOAuth2Config { return metadataConfig() },
+			md: answer(http.StatusNotFound, ""), want: emit.AIRefreshDenied,
+		},
+		{name: "an account that may not be impersonated", cfg: func(g *googleHarness) *v1alpha1.AuthUpstreamOAuth2Config {
+			cfg := exchange(g)
+			cfg.ServiceAccount = testAccount
+			return cfg
+		}, ts: answer(http.StatusOK, granted), iam: answer(http.StatusForbidden, `{"error":{"code":403}}`), want: emit.AIRefreshDenied},
+		{name: "down", ts: answer(http.StatusServiceUnavailable, "<html>down</html>"), want: emit.AIRefreshUnavailable},
+		{name: "too many requests", ts: answer(http.StatusTooManyRequests, ""), want: emit.AIRefreshUnavailable},
+		{name: "unavailable by its code", ts: fail(http.StatusBadRequest, "temporarily_unavailable"), want: emit.AIRefreshUnavailable},
+		{name: "an error of the server by its code", ts: fail(http.StatusBadRequest, "server_error"), want: emit.AIRefreshUnavailable},
+		{name: "no JSON", ts: answer(http.StatusOK, "access_token=a"), want: emit.AIRefreshInvalid},
+		{name: "no token", ts: answer(http.StatusOK, `{"expires_in":60}`), want: emit.AIRefreshInvalid},
+		{name: "a token of other characters", ts: answer(http.StatusOK, `{"access_token":"a b","expires_in":60}`), want: emit.AIRefreshInvalid},
+		{name: "a token of another type", ts: answer(http.StatusOK, `{"access_token":"a","token_type":"mac","expires_in":60}`), want: emit.AIRefreshInvalid},
+		{name: "a lifetime of nothing", ts: answer(http.StatusOK, `{"access_token":"a","expires_in":0}`), want: emit.AIRefreshInvalid},
+		{
+			name: "no ID token", cfg: func(g *googleHarness) *v1alpha1.AuthUpstreamOAuth2Config { return idToken(jwt(g)) },
+			ts: answer(http.StatusOK, granted), want: emit.AIRefreshInvalid,
+		},
+		{
+			name: "an ID token of other characters", cfg: func(*googleHarness) *v1alpha1.AuthUpstreamOAuth2Config { return idToken(metadataConfig()) },
+			md: answer(http.StatusOK, "a b"), want: emit.AIRefreshInvalid,
+		},
+		{
+			name: "another token than an access token", cfg: exchange,
+			ts: answer(http.StatusOK, `{"access_token":"x","issued_token_type":"urn:ietf:params:oauth:token-type:id_token"}`), want: emit.AIRefreshInvalid,
+		},
+		{name: "created", ts: answer(http.StatusCreated, granted), want: emit.AIRefreshInvalid},
+		{name: "too long", ts: answer(http.StatusOK, `{"access_token":"`+strings.Repeat("a", MaxResponseBytes)+`"}`), want: emit.AIRefreshInvalid},
+		{name: "a redirect", ts: func(_ int, w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://127.0.0.1:1/", http.StatusFound)
+		}, want: emit.AIRefreshInvalid},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, r := range []*responder{&tt.ts, &tt.iam, &tt.md} {
+				if *r == nil {
+					*r = none(t)
+				}
+			}
+			g := newGoogleHarness(t, tt.ts, tt.iam, tt.md)
+			cfg := g.config()
+			if tt.cfg != nil {
+				cfg = tt.cfg(g)
+			}
+			if tt.set != nil {
+				tt.set(g)
+			}
+			reasons := &recReasons{}
+			tokens, err := g.fa.Tokens(testProviderName, cfg, upstreamcred.Holder{Secrets: g.secrets, Reasons: reasons.handles()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tokens.Close() }()
+			if tt.later != nil {
+				tt.later(g)
+			}
+			if v, err := tokens.Authorization(t.Context(), emit.NoopExcluder()); err == nil {
+				t.Fatalf("Authorization = %q, want a failed fetch", v)
+			}
+			g.waitFetches(1)
+			reasons.only(t, tt.want)
+		})
 	}
 }
 

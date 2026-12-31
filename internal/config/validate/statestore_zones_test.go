@@ -101,23 +101,66 @@ func TestStateStoreZoneForm(t *testing.T) {
 	}
 }
 
-// TestZonesBesideMemoryWithoutDefaults: stage H reads an unset driver as
-// its default, memory, so a Gateway that no stage G materialized still
-// gets the stateStore.zones finding; driver redis passes, and so does an
-// empty zone map beside memory, which can never label anything.
-func TestZonesBesideMemoryWithoutDefaults(t *testing.T) {
+// TestStateStoreNodesForm: stateStore.nodes counts Nodes, so stage F refuses
+// 0 and less at the field, and a Node alone passes stages F to H.
+func TestStateStoreNodesForm(t *testing.T) {
+	v := newValidator(t, nil)
+	for _, tc := range []struct {
+		nodes string
+		ok    bool
+	}{{"1", true}, {"1000", true}, {"0", false}, {"-1", false}, {"2.5", false}} {
+		t.Run(tc.nodes, func(t *testing.T) {
+			files := stateStoreGateway(t, "    nodes: "+tc.nodes+"\n")
+			ds := stageF(t, files)
+			if tc.ok {
+				b, table := loadFiles(t, files)
+				_, hs := stageH(t, v, b, table, 2)
+				if ds = append(ds, hs...); len(ds) > 0 {
+					t.Fatalf("nodes %s: want no finding, got:\n%s", tc.nodes, diagText(t, ds))
+				}
+				return
+			}
+			if len(ds) != 1 || ds[0].Code != CodeSchema || ds[0].Path.String() != "spec.stateStore.nodes" {
+				t.Fatalf("nodes %s: want one %s at the field, got:\n%s", tc.nodes, CodeSchema, diagText(t, ds))
+			}
+		})
+	}
+}
+
+// TestRedisFieldsBesideMemoryWithoutDefaults: stage H reads an unset driver
+// as its default, memory, so a Gateway that no stage G materialized still
+// gets the stateStore.zones and stateStore.nodes findings; driver redis
+// passes, and so does an empty zone map beside memory, which can never label
+// anything. stateStore.nodes passes beside stateStore.cache too, whose server
+// the Nodes share whatever the driver is, while stateStore.zones, which speaks
+// of the main connection, does not.
+func TestRedisFieldsBesideMemoryWithoutDefaults(t *testing.T) {
+	const (
+		zonesRule = "stateStore.zones applies to driver redis only"
+		nodesRule = "stateStore.nodes counts the Nodes that share a server, and this State Store names none"
+	)
 	redis, memory := v1alpha1.StateStoreDriverRedis, v1alpha1.StateStoreDriverMemory
 	zones := []v1alpha1.StateStoreZone{{Host: "valkey-0.state.internal", Zone: "eu-west-1a"}}
+	cache := &v1alpha1.StateStoreCache{}
+	nodes := int32(3)
 	tests := []struct {
 		name string
 		ss   *v1alpha1.StateStore
 		path string // "" for no finding
+		rule string
 	}{
-		{"unset driver", &v1alpha1.StateStore{Zones: zones}, "spec.stateStore.zones"},
-		{"driver memory", &v1alpha1.StateStore{Driver: &memory, Zones: zones}, "spec.stateStore.zones"},
-		{"driver redis", &v1alpha1.StateStore{Driver: &redis, Zones: zones}, ""},
-		{"driver memory, empty zone map", &v1alpha1.StateStore{Driver: &memory, Zones: []v1alpha1.StateStoreZone{}}, ""},
-		{"driver memory, cache zones", &v1alpha1.StateStore{Driver: &memory, Cache: &v1alpha1.StateStoreCache{Zones: zones}}, ""},
+		{"unset driver", &v1alpha1.StateStore{Zones: zones}, "spec.stateStore.zones", zonesRule},
+		{"driver memory", &v1alpha1.StateStore{Driver: &memory, Zones: zones}, "spec.stateStore.zones", zonesRule},
+		{"driver memory with a cache", &v1alpha1.StateStore{Driver: &memory, Zones: zones, Cache: cache}, "spec.stateStore.zones", zonesRule},
+		{"driver redis", &v1alpha1.StateStore{Driver: &redis, Zones: zones}, "", ""},
+		{"driver memory, empty zone map", &v1alpha1.StateStore{Driver: &memory, Zones: []v1alpha1.StateStoreZone{}}, "", ""},
+		{"driver memory, cache zones", &v1alpha1.StateStore{Driver: &memory, Cache: &v1alpha1.StateStoreCache{Zones: zones}}, "", ""},
+		{"nodes, unset driver", &v1alpha1.StateStore{Nodes: &nodes}, "spec.stateStore.nodes", nodesRule},
+		{"nodes, driver memory", &v1alpha1.StateStore{Driver: &memory, Nodes: &nodes}, "spec.stateStore.nodes", nodesRule},
+		{"nodes, driver redis", &v1alpha1.StateStore{Driver: &redis, Nodes: &nodes}, "", ""},
+		{"nodes, unset driver with a cache", &v1alpha1.StateStore{Nodes: &nodes, Cache: cache}, "", ""},
+		{"nodes, driver memory with a cache", &v1alpha1.StateStore{Driver: &memory, Nodes: &nodes, Cache: cache}, "", ""},
+		{"nodes, driver redis with a cache", &v1alpha1.StateStore{Driver: &redis, Nodes: &nodes, Cache: cache}, "", ""},
 	}
 	v := newValidator(t, nil)
 	for _, tc := range tests {
@@ -134,9 +177,8 @@ func TestZonesBesideMemoryWithoutDefaults(t *testing.T) {
 				}
 				return
 			}
-			if len(ds) != 1 || ds[0].Code != CodeSchema || ds[0].Path.String() != tc.path ||
-				!strings.Contains(ds[0].Message, "applies to driver redis only") {
-				t.Fatalf("want one %s at %s, got:\n%s", CodeSchema, tc.path, diagText(t, ds))
+			if len(ds) != 1 || ds[0].Code != CodeSchema || ds[0].Path.String() != tc.path || !strings.HasPrefix(ds[0].Message, tc.rule) {
+				t.Fatalf("want one %s at %s that says %q, got:\n%s", CodeSchema, tc.path, tc.rule, diagText(t, ds))
 			}
 		})
 	}

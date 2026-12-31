@@ -67,26 +67,78 @@ type Call struct {
 // Plan checks the operation o of a request with the JSON object variables,
 // nil for none, as supergraph.Supergraph.Prepare does, and returns how it
 // runs. What it writes for the request, the requests to the subgraphs
-// included, comes from b, and so does the memory of the plan. The memory that
-// planning takes meanwhile does not: that is bounded by the workers of the Cache.
-// Its error is a *graphql.Error, what the Memory of b returned, or that of ctx.
+// included, comes from b. The plan is in the Memory of the Cache, and b shares it
+// with the other requests that run it until Free. What planning takes meanwhile is
+// in neither: that is bounded by the workers of the Cache. Its error is a
+// *graphql.Error, what one of the two memories returned, or that of ctx. A caller
+// that has the limits of several Policies to hold o to takes the steps one by one,
+// with Validate.
 func (p *Planner) Plan(ctx context.Context, o *graphql.Operation, variables []byte, l graphql.Limits, b *graphql.Budget) (*Call, error) {
-	prepared, err := p.engine.of.Prepare(o, variables, l, b)
+	if err := l.Check(o); err != nil {
+		return nil, err
+	}
+	of, err := p.Validate(o, variables, b)
 	if err != nil {
 		return nil, err
 	}
-	made, err := p.engine.planned(ctx, o, prepared, p.cache)
+	if err := of.Check(l); err != nil {
+		return nil, err
+	}
+	return of.Plan(ctx)
+}
+
+// Operation is an operation of one request that is valid on the supergraph, on
+// its way to a Call: where several Policies have limits of their own, each holds
+// it to these with Check, and Plan follows once all have. It belongs to one
+// goroutine.
+type Operation struct {
+	planner *Planner
+	of      *graphql.Operation
+	valid   *supergraph.Valid
+	budget  *graphql.Budget
+}
+
+// Validate is the part of Plan that knows no limits: it checks the operation o
+// of a request, and the JSON object variables, nil for none, by the schema that
+// clients see. It keeps nothing of variables. The Operation takes what it writes
+// from b, and has it until the caller frees b. The error is that of Plan.
+func (p *Planner) Validate(o *graphql.Operation, variables []byte, b *graphql.Budget) (*Operation, error) {
+	valid, err := p.engine.of.Validate(o, variables, b)
+	if err != nil {
+		return nil, err
+	}
+	return &Operation{planner: p, of: o, valid: valid, budget: b}, nil
+}
+
+// Check refuses the operation when it costs more points than l allows. The other
+// limits need no supergraph (graphql.Limits.Check). Its error is a
+// *graphql.Error, or what the Memory of the budget returned.
+func (o *Operation) Check(l graphql.Limits) error { return o.valid.Check(l) }
+
+// Plan returns how the operation runs, whose Points are those that Check counted
+// last. It is the last call, whatever comes of it. Its error is that of Planner.Plan.
+func (o *Operation) Plan(ctx context.Context) (*Call, error) {
+	p, b, of, valid := o.planner, o.budget, o.of, o.valid
+	// The checks are over, and what they know of the operation goes once it has its plan.
+	o.of, o.valid = nil, nil
+	prepared, err := valid.Prepare()
+	if err != nil {
+		return nil, err
+	}
+	out, err := p.engine.planned(ctx, of, prepared, p.cache)
 	prepared.Drop()
 	if err != nil {
 		return nil, err
 	}
+	made := out.plan
 	opens, each := made.bytes(prepared.Variables)
 	if err := b.Take(opens + each); err != nil {
 		return nil, err
 	}
-	// Others may share the plan, but the Cache can let go of it while this request
-	// goes on.
-	keeps := made.size + jsonval.AllocSize(opens, false) - opens
+	if err := p.hold(out, b); err != nil {
+		return nil, err
+	}
+	keeps := jsonval.AllocSize(opens, false) - opens
 	if n := int64(len(prepared.Introspected)); n > 0 {
 		member := jsonval.SizeOf[string]() + jsonval.SizeOf[[]byte]()
 		keeps += jsonval.MapSizeOf(n, member) + jsonval.MapSpare(n, member)
@@ -102,4 +154,13 @@ func (p *Planner) Plan(ctx context.Context, o *graphql.Operation, variables []by
 		}
 	}
 	return c, nil
+}
+
+// hold has b hold the plan of out: with the other requests that run it, or alone where
+// no Cache has it for others.
+func (p *Planner) hold(out *outcome, b *graphql.Budget) error {
+	if p.cache == nil {
+		return b.Reserve(out.size())
+	}
+	return b.Share(&out.usage)
 }

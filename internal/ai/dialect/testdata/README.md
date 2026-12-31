@@ -17,7 +17,7 @@ Every fixture is written by hand from the documentation of its provider. None is
 |---|---|
 | `openai-chat`, `openai-embeddings`, `openai-responses`, `facade-*` | <https://github.com/openai/openai-python/tree/main/src/openai/types>, <https://developers.openai.com/api/docs/guides/prompt-caching> |
 | `anthropic-messages` | <https://github.com/anthropics/anthropic-sdk-python/tree/main/src/anthropic/types>, <https://platform.claude.com/docs/en/api/messages/create> |
-| `gemini-generate`, `gemini-embed` | <https://github.com/googleapis/googleapis/tree/master/google/ai/generativelanguage/v1beta>, <https://ai.google.dev/api/generate-content>, <https://ai.google.dev/api/embeddings>, <https://docs.cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/Content> |
+| `gemini-generate`, `gemini-embed` | <https://github.com/googleapis/googleapis/tree/master/google/ai/generativelanguage/v1beta>, <https://ai.google.dev/api/generate-content>, <https://ai.google.dev/api/embeddings>, <https://docs.cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/Content>, <https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/Shared.Types/GeminiExample>, <https://github.com/googleapis/python-genai/blob/main/google/genai/types.py> |
 | `bedrock-converse` | <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html> |
 | `mistral-chat`, `mistral-embeddings` | <https://docs.mistral.ai/openapi.yaml> |
 | `ollama-chat`, `ollama-embed` | <https://docs.ollama.com/api/chat>, <https://docs.ollama.com/api/embed>, <https://github.com/ollama/ollama/blob/main/api/types.go> |

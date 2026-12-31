@@ -34,6 +34,17 @@ const (
 // AnyMethod is the kind of a custom pattern that takes every HTTP method.
 const AnyMethod = "*"
 
+// Bodyless reports whether the requests of an HTTP method carry no body: no rule has a
+// body for it, and that of a rule for every HTTP method stays unset.
+func Bodyless(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodDelete, http.MethodTrace:
+		return true
+	default:
+		return false
+	}
+}
+
 // Binding is one mapping between a method and an HTTP request: the rule of a
 // method, or one entry of its additional_bindings.
 type Binding struct {
@@ -277,11 +288,9 @@ func (b *Binding) bindBody(at where, body string) error {
 	if body == "" {
 		return nil
 	}
-	switch b.httpMethod {
-	case "GET", "HEAD", "DELETE", "TRACE":
+	if Bodyless(b.httpMethod) {
 		return at.failHint("leave body out, so that the fields become query parameters, or use another HTTP method",
 			"has a body on %s, whose requests carry none", b.httpMethod)
-	default:
 	}
 	in := at.method.Input()
 	if body == "*" {

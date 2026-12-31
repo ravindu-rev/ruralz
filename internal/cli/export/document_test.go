@@ -76,8 +76,7 @@ func encodeYAML(t *testing.T, n *tree.Node) string {
 // Revision.
 func TestOpenAPIGolden(t *testing.T) {
 	v := validated(t, goldenBundle())
-	ops, _ := Operations(v)
-	doc := OpenAPI(v, ops)
+	doc := OpenAPI(v, apiOf(t, v))
 	golden(t, "openapi.yaml", encodeYAML(t, doc))
 	golden(t, "openapi.json", encodeJSON(t, doc))
 	if got, want := encodeYAML(t, doc), "  version: "+v.Revision.Digest.Short()+"\n"; !strings.Contains(got, want) {
@@ -90,8 +89,7 @@ func TestOpenAPIGolden(t *testing.T) {
 // openapi member is 3.1.0 and whose paths hold the operations.
 func TestOpenAPIParsesBack(t *testing.T) {
 	v := validated(t, goldenBundle())
-	ops, _ := Operations(v)
-	doc := OpenAPI(v, ops)
+	doc := OpenAPI(v, apiOf(t, v))
 	for _, tc := range []struct {
 		name   string
 		text   string
@@ -134,12 +132,12 @@ func TestOpenAPIParsesBack(t *testing.T) {
 func TestOpenAPIEmpty(t *testing.T) {
 	v := validated(t, bundleOf(gatewayYAML(""), upstreamYAML("spare", "http"),
 		routeYAML("assets", "    path: {prefix: /assets}\n", toUpstream("spare"))))
-	ops, skips := Operations(v)
-	if len(ops) != 0 || len(skips) != 1 {
-		t.Fatalf("Operations() = %v, %v; want no operation and one Skip", ops, skips)
+	api := apiOf(t, v)
+	if len(api.Operations) != 0 || len(api.Skips) != 1 {
+		t.Fatalf("Operations() = %+v; want no operation and one Skip", api)
 	}
 	want := "openapi: \"3.1.0\"\ninfo:\n  title: edge\n  version: " + v.Revision.Digest.Short() + "\npaths: {}\n"
-	if got := encodeYAML(t, OpenAPI(v, ops)); got != want {
+	if got := encodeYAML(t, OpenAPI(v, api)); got != want {
 		t.Errorf("OpenAPI() =\n%s\nwant\n%s", got, want)
 	}
 }
@@ -148,9 +146,9 @@ func TestOpenAPIEmpty(t *testing.T) {
 // changing the document leaves the validated Bundle as it was.
 func TestOpenAPIBodyIsACopy(t *testing.T) {
 	v := validated(t, goldenBundle())
-	ops, _ := Operations(v)
-	before := encodeJSON(t, bodySchema(v, "orders"))
-	doc := OpenAPI(v, ops)
+	_, own := bodySchema(v, "orders")
+	before := encodeJSON(t, own)
+	doc := OpenAPI(v, apiOf(t, v))
 	paths, _ := doc.Get("paths")
 	item, _ := paths.Get("/v1/orders/{orderId}")
 	post, _ := item.Get("post")
@@ -159,7 +157,7 @@ func TestOpenAPIBodyIsACopy(t *testing.T) {
 	media, _ := content.Get("application/json")
 	schema, _ := media.Get("schema")
 	schema.Members = nil
-	if after := encodeJSON(t, bodySchema(v, "orders")); after != before {
+	if after := encodeJSON(t, own); after != before {
 		t.Errorf("changing the document changed the validated Bundle:\n%s\nwas\n%s", after, before)
 	}
 }
@@ -170,7 +168,7 @@ func TestOpenAPIBodyIsACopy(t *testing.T) {
 // with a body schema, and baseUrl from the first listener by name.
 func TestPostmanGolden(t *testing.T) {
 	v := validated(t, goldenBundle())
-	ops, _ := Operations(v)
+	ops, _ := operationsOf(t, v)
 	out, err := Postman(v, ops)
 	if err != nil {
 		t.Fatal(err)
@@ -178,12 +176,29 @@ func TestPostmanGolden(t *testing.T) {
 	golden(t, "postman.json", string(out))
 }
 
+// TestCompositionGolden pins both documents of the example Bundle that asks two
+// models one question: for a client its Route is one POST with a JSON body, which
+// the validation Policy of the Route describes, whatever the steps send.
+func TestCompositionGolden(t *testing.T) {
+	v := validatedDir(t, examplesDir+"/model-comparison-bundle")
+	api := apiOf(t, v)
+	if len(api.Skips) != 0 {
+		t.Errorf("skips = %q, want none", api.Skips)
+	}
+	golden(t, "openapi-composition.yaml", encodeYAML(t, OpenAPI(v, api)))
+	out, err := Postman(v, api.Operations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	golden(t, "postman-composition.json", string(out))
+}
+
 // TestPostmanShape decodes the collection: its schema, its name, the
 // items in the document's order and the collection variable baseUrl of
 // the first listener by name, secure (https on 8443) before web.
 func TestPostmanShape(t *testing.T) {
 	v := validated(t, goldenBundle())
-	ops, _ := Operations(v)
+	ops, _ := operationsOf(t, v)
 	out, err := Postman(v, ops)
 	if err != nil {
 		t.Fatal(err)
@@ -318,6 +333,25 @@ func TestDOTRoute(t *testing.T) {
 	}
 }
 
+// TestDOTOfAGraph: the graph of a Route with a supergraph holds the Upstreams of
+// its subgraphs.
+func TestDOTOfAGraph(t *testing.T) {
+	out, err := DOT(validatedDir(t, examplesDir+"/graphql-bundle"), "shop-graph")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"Upstream/products" [shape=cylinder, label="Upstream\nproducts"];`,
+		`"Upstream/reviews" [shape=cylinder, label="Upstream\nreviews"];`,
+		`"Route/shop-graph" -> "Upstream/products";`,
+		`"Route/shop-graph" -> "Upstream/reviews";`,
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("DOT lacks %s:\n%s", want, out)
+		}
+	}
+}
+
 // TestDOTUnknownRoute: a Route the Bundle lacks is ErrUnknownRoute, with
 // the nearest Route name as a hint when one is near.
 func TestDOTUnknownRoute(t *testing.T) {
@@ -354,7 +388,7 @@ func TestDOTQuoting(t *testing.T) {
 // composition Route reaching both Upstreams.
 func TestShopRestBundle(t *testing.T) {
 	v := validatedDir(t, examplesDir+"/shop-rest-bundle")
-	ops, skips := Operations(v)
+	ops, skips := operationsOf(t, v)
 	if got := keysOf(ops); len(skips) != 0 || !slices.Equal(got, []opKey{
 		{"orders-summary", "GET", "/v1/orders/{orderId}/summary", "orderId", "orders-summary", false},
 		{"partner-orders", "GET", "/partner/v1/orders/{orderId}", "orderId", "partner-orders", false},

@@ -65,6 +65,8 @@ func TestSingle(t *testing.T) {
 			f.leg("a").fn = answer(func() *snapshot.UpstreamResponse {
 				r := jsonResp(http.StatusOK, tt.body)
 				r.Header["Cache-Control"] = []string{"public, max-age=60"}
+				r.Header["Cdn-Cache-Control"] = []string{"no-store"}
+				r.Header["X-Accel-Expires"] = []string{"20"}
 				r.Header["Vary"] = []string{"Accept"}
 				r.Header["Etag"] = []string{`"v1"`}
 				return r
@@ -75,7 +77,7 @@ func TestSingle(t *testing.T) {
 			}
 			want := http.Header{
 				"Content-Type": {"application/json"}, "Content-Length": {strconv.Itoa(len(tt.want))},
-				"Cache-Control": {"public, max-age=60"}, "Vary": {"Accept"},
+				"Cache-Control": {"public, max-age=60"}, "Cdn-Cache-Control": {"no-store"}, "X-Accel-Expires": {"20"}, "Vary": {"Accept"},
 			}
 			if tt.partial {
 				want["Ruralz-Partial"] = []string{"true"}
@@ -97,10 +99,36 @@ func TestSingle(t *testing.T) {
 				t.Fatalf("the leg ran %d times, want once", len(calls))
 			}
 			target := upstream.Target{Method: http.MethodPost, Path: "/graphql", MaxBodyBytes: f.limits.MaxResponseBodyBytes}
-			if c := calls[0]; c.target != target || c.sendsBody || !c.readable {
-				t.Errorf("the leg got %+v (client body %v, readable %v), want %+v without the body, readable", c.target, c.sendsBody, c.readable, target)
+			if c := calls[0]; c.target != target || c.sendsBody || !c.readable || !c.unconditional {
+				t.Errorf("the leg got %+v (client body %v, readable %v, unconditional %v), want %+v without the body and the preconditions, readable", c.target, c.sendsBody, c.readable, c.unconditional, target)
 			}
 		})
+	}
+}
+
+// TestSingleNoStore checks the answer that no cache may give to another request: it has
+// no-store and none of the fields on caching of the response, neither those for some
+// caches alone nor Vary, and is else that of any Composition of one leg.
+func TestSingleNoStore(t *testing.T) {
+	f := newFixture(t, "a")
+	f.leg("a").fn = answer(func() *snapshot.UpstreamResponse {
+		r := jsonResp(http.StatusOK, `<1>!`)
+		for name, value := range map[string]string{
+			"Cache-Control": "public, max-age=60", "Cdn-Cache-Control": "max-age=60", "Surrogate-Control": "max-age=60",
+			"Edge-Control": "max-age=60", "X-Accel-Expires": "60", "Expires": "Thu, 01 Jan 2099 00:00:00 GMT", "Vary": "Accept",
+		} {
+			r.Header[name] = []string{value}
+		}
+		return r
+	})
+	c := f.e.Single(Single{Route: "r", Leg: f.leg("a"), Method: http.MethodPost, Path: "/graphql", Read: inner, NoStore: true, Limits: f.limits})
+	resp, err := c.Forward(t.Context(), f.outbound(exchange(http.MethodGet, "/v1/products/1", ""), ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := http.Header{"Content-Type": {"application/json"}, "Content-Length": {"1"}, "Cache-Control": {"no-store"}, "Ruralz-Partial": {"true"}}
+	if got := read(t, resp); got != "1" || resp.Status != http.StatusOK || resp.Upstream != "a" || !reflect.DeepEqual(resp.Header, want) {
+		t.Errorf("answered %d %v %s (Upstream %q), want 200 %v 1", resp.Status, resp.Header, got, resp.Upstream, want)
 	}
 }
 

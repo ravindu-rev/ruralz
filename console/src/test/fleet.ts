@@ -246,6 +246,7 @@ export function revisionOf(digit: string, change: Partial<RevisionDetail> = {}):
     tombstoned: false,
     conditions: programmed,
     environments: ["prod"],
+    pinned: [],
     ...change,
   };
 }

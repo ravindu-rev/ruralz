@@ -36,7 +36,7 @@ const (
 	PolicyTypeQuota PolicyType = "quota"
 	// PolicyTypeValidationJSONSchema validates request bodies.
 	PolicyTypeValidationJSONSchema PolicyType = "validation.json-schema"
-	// PolicyTypeValidationGraphQL limits GraphQL operations. Planned (M3: gRPC and GraphQL).
+	// PolicyTypeValidationGraphQL limits GraphQL operations.
 	PolicyTypeValidationGraphQL PolicyType = "validation.graphql"
 	// PolicyTypeCORS handles CORS.
 	PolicyTypeCORS PolicyType = "cors"

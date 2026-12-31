@@ -84,6 +84,10 @@ func TestErrorsBecomeConditions(t *testing.T) {
 			"Policy/opa":    {ok, "False RefNotFound: RZ-CFG-054: wrong"},
 			"Plugin/signed": {ok, "False RefNotFound: RZ-CFG-033: wrong"},
 		}, [2]string{ok, resolves}},
+		{"pinned content", diag.List{about("Upstream/order", "RZ-CFG-027", "spec", "grpc", "descriptors"), about("Route/orders", "RZ-CFG-063", "spec", "graphql", "supergraph")}, false, map[string][2]string{
+			"Upstream/order": {ok, "False RefNotFound: RZ-CFG-027 at spec.grpc.descriptors: wrong"},
+			"Route/orders":   {ok, "False RefNotFound: RZ-CFG-063 at spec.graphql.supergraph: wrong"},
+		}, [2]string{ok, resolves}},
 		{"Plugin without a digest", diag.List{about("Plugin/geo", "RZ-CFG-021", "spec", "image"), about("Plugin/signed", "RZ-CFG-021", "spec", "configSchema"), about("Policy/opa", "RZ-CFG-021", "spec", "image")}, false, map[string][2]string{
 			"Plugin/geo":    {ok, "False PluginDigestMissing: RZ-CFG-021 at spec.image: wrong"},
 			"Plugin/signed": {"False InvalidSpec: RZ-CFG-021 at spec.configSchema: wrong", later},
@@ -180,6 +184,15 @@ func TestPipelineErrorsBecomeConditions(t *testing.T) {
 				v1alpha1.KindGateway: {"shop": gateway}, v1alpha1.KindPlugin: {"geo": `{"image":"registry.example/geo:1","abi":"ruralz.plugin.v1","phases":["onRequestHeaders"]}`},
 			},
 			map[string]string{"Gateway/shop": "Accepted ResolvedRefs", "Plugin/geo": "Accepted PluginDigestMissing"},
+			false,
+		},
+		{
+			"pinned file that is missing",
+			map[v1alpha1.Kind]map[string]string{
+				v1alpha1.KindGateway:  {"shop": gateway},
+				v1alpha1.KindUpstream: {"cart": `{"protocol":"grpc","endpoints":[{"address":"10.0.0.1:80"}],"grpc":{"descriptors":{"file":"cart.pb","digest":"sha256:` + strings.Repeat("3", 64) + `"}}}`, "orders": sound},
+			},
+			map[string]string{"Gateway/shop": "Accepted ResolvedRefs", "Upstream/cart": "Accepted RefNotFound", "Upstream/orders": "Accepted ResolvedRefs"},
 			false,
 		},
 		{

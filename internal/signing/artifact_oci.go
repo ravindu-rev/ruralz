@@ -69,9 +69,22 @@ type ArtifactOptions struct {
 	// a signature that does not pass is reported in
 	// PulledArtifact.Unverified and the pull goes on.
 	Verifier *SigstoreVerifier
-	// MaxBytes bounds the layers' total size; zero or more than
-	// MaxArtifactBytes means MaxArtifactBytes.
+	// MaxBytes bounds the layers' total size: zero or more than
+	// MaxArtifactBytes means MaxArtifactBytes, and a negative one admits only
+	// empty layers.
 	MaxBytes int64
+}
+
+// limit returns the bytes that the layers may hold together.
+func (o *ArtifactOptions) limit() int64 {
+	switch {
+	case o.MaxBytes < 0:
+		return 0
+	case o.MaxBytes == 0:
+		return MaxArtifactBytes
+	default:
+		return min(o.MaxBytes, MaxArtifactBytes)
+	}
 }
 
 // ArtifactLayer is one layer of a pulled artifact.
@@ -175,11 +188,20 @@ func artifactLayout(manifest []byte, want ArtifactLayout) ([]ociDescriptor, erro
 // PinnedImageOptions returns how the image that a Bundle pins by digest is
 // pulled (docs/architecture/02-configuration-model.md "Content pinned by
 // digest"): an OCI image manifest with exactly one layer, whose bytes are the
-// content, its signature checked by v under the Plugin trust policy. Bytes
-// that do not hash to their digest are RZ-CFG-027, and every other
-// deterministic failure is RZ-CFG-063.
-func PinnedImageOptions(v *SigstoreVerifier) ArtifactOptions {
-	return ArtifactOptions{ArtifactLayout: ArtifactLayout{AnyType: true, Layers: 1}, Code: hub.CodePinnedContent, DigestCode: hub.CodePinnedDigest, Verifier: v}
+// content, its signature checked by v under the Plugin trust policy. More than
+// limit bytes, what the source limit leaves, are RZ-CFG-001, bytes that do not
+// hash to their digest RZ-CFG-027, and every other deterministic failure is
+// RZ-CFG-063, one image past MaxArtifactBytes under a larger limit too.
+func PinnedImageOptions(v *SigstoreVerifier, limit int64) ArtifactOptions {
+	o := ArtifactOptions{ArtifactLayout: ArtifactLayout{AnyType: true, Layers: 1}, Code: hub.CodePinnedContent, DigestCode: hub.CodePinnedDigest, Verifier: v}
+	switch {
+	case limit <= 0:
+		o.MaxBytes, o.SizeCode = -1, hub.CodePinnedLimit
+	case limit <= MaxArtifactBytes:
+		o.MaxBytes, o.SizeCode = limit, hub.CodePinnedLimit
+	default:
+	}
+	return o
 }
 
 // PullArtifact pulls the OCI artifact whose manifest is m from repo,
@@ -197,10 +219,7 @@ func PullArtifact(ctx context.Context, repo *Repository, m Descriptor, o Artifac
 	if (o.ArtifactType == "" && !o.AnyType) || o.Code == "" {
 		return nil, errors.New("signing: PullArtifact needs an artifact type and a code")
 	}
-	limit := o.MaxBytes
-	if limit <= 0 || limit > MaxArtifactBytes {
-		limit = MaxArtifactBytes
-	}
+	limit := o.limit()
 	if m.MediaType == "" {
 		m.MediaType = MediaTypeImageManifest
 	}

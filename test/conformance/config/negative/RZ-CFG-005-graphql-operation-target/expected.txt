@@ -1,0 +1,2 @@
+ruralz.yaml:35:15 error RZ-CFG-005 Route/product spec.graphql.operation.target: target "product" names nothing that the document selects (in the place of "product" it selects "item")
+ruralz.yaml:50:15 error RZ-CFG-005 Route/top-products spec.graphql.operation.target: target "topProducts.*.reviews.0.author" names nothing that the document selects (in the place of "author" it selects "body")

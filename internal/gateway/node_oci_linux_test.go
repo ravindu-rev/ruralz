@@ -6,7 +6,6 @@
 package gateway
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -170,16 +169,7 @@ func TestRunPullsOCIRevisions(t *testing.T) {
 		setting.EnvOCIPollInterval: "10s",
 	})
 
-	n := &testNode{t: t, clk: clocktest.New(epoch()), logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
-	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
-	n.cancel = cancel
-	p := testProcess(n.clk, env)
-	p.roots = reg.s.RootCAs()
-	go func() {
-		defer close(n.exited)
-		n.code = run(ctx, nil, n.logs, n.stderr, p)
-	}()
-	t.Cleanup(func() { n.stop() })
+	n := startNode(t, env, func(p *process) { p.roots = reg.s.RootCAs() })
 
 	adminURL := "http://127.0.0.1:" + strconv.Itoa(f.adminPort)
 	webURL := "http://127.0.0.1:" + strconv.Itoa(f.webPort)

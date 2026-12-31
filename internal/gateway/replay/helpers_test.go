@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -28,7 +29,7 @@ func newUpstreamServer(t *testing.T, h http.HandlerFunc) *httptest.Server {
 func compileUpstreams(t *testing.T, f *fixture, name string, srv *httptest.Server) *upstream.Set {
 	t.Helper()
 	var d net.Dialer
-	m := upstream.NewManager(upstream.Options{Clock: f.clk, Dial: d.DialContext, Tracer: f.tracer})
+	m := upstream.NewManager(upstream.Options{Clock: f.clk, Resolver: discoverytest.NoNames{}, Dial: d.DialContext, Tracer: f.tracer})
 	u := &v1alpha1.Upstream{
 		Metadata: v1alpha1.ObjectMeta{Name: name},
 		Spec: v1alpha1.UpstreamSpec{

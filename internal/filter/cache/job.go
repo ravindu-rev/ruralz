@@ -59,10 +59,11 @@ func (j *jobEntry) Refresh(r *revalidate.Refreshed) ([]byte, error) {
 
 // Replace implements revalidate.Entry: the full response as the leg
 // delivered it, its header kept as a store keeps it, over the stored
-// entry's saved request, Route, Upstream, flags and token. The worker
-// checks the size cap.
+// entry's saved request, Route, Upstream, flags and token. A composition may
+// have answered with another step than before. The worker checks the size cap.
 func (j *jobEntry) Replace(r *revalidate.Replacement) ([]byte, error) {
 	e := *j.e
 	e.status, e.header, e.initialAge, e.body = r.Status, storedHeader(r.Header, r.Received), r.InitialAge, r.Body
+	e.step = r.Step
 	return encodeEntry(&e), nil
 }

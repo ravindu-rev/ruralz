@@ -5,10 +5,12 @@ package supergraph
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 )
 
@@ -368,9 +370,9 @@ func TestPrepareLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 1 for products, 4 for their ids, 4 for related, 40 for their ids, and
-	// 2 for the schema.
-	if p.Points != 51 {
-		t.Errorf("Points = %d, want 51", p.Points)
+	// 1 for the schema.
+	if p.Points != 50 {
+		t.Errorf("Points = %d, want 50", p.Points)
 	}
 	exact := open
 	exact.MaxDepth, exact.MaxAliases, exact.MaxComplexity = 3, 0, p.Points
@@ -401,6 +403,64 @@ func TestPrepareLimits(t *testing.T) {
 	exact.MaxAliases = 1
 	if _, err := s.Prepare(aliased, nil, exact, budget()); err != nil {
 		t.Errorf("Prepare at the limit of the aliases = %v, want none", err)
+	}
+}
+
+// TestValid takes the steps of Prepare one by one: an operation is valid by itself,
+// each Check prices it by the limits it is given, and the operation that the planner
+// gets is that of Prepare, whatever became of the bytes of the variables.
+func TestValid(t *testing.T) {
+	s := rules(t)
+	const document = `query ($n: Int, $id: ID!) { products(first: $n) { id related { id } } product(id: $id) { name } }`
+	variables := []byte(`{"n": 4, "id": "p1", "other": [1]}`)
+	want, err := s.Prepare(mustOperation(t, document), variables, limits(), budget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := budget()
+	v, err := s.Validate(mustOperation(t, document), variables, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range variables {
+		variables[i] = 'x'
+	}
+	l := limits()
+	for _, tc := range []struct{ size, points int }{{10, want.Points}, {1, want.Points - 4*9}, {20, want.Points + 4*10}, {10, want.Points}} {
+		l.DefaultListSize, l.MaxComplexity = tc.size, tc.points
+		if err := v.Check(l); err != nil {
+			t.Errorf("Check of %d points with %d elements in a list = %v, want none", tc.points, tc.size, err)
+		}
+		l.MaxComplexity--
+		var e *graphql.Error
+		if err := v.Check(l); !errors.As(err, &e) || e.Limit != "maxComplexity" {
+			t.Errorf("Check of %d points with %d elements in a list and one point less = %v, want a refusal", tc.points, tc.size, err)
+		}
+	}
+	got, err := v.Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Text != want.Text || got.Points != want.Points || object(t, got) != object(t, want) || got.PlanKey() != want.PlanKey() {
+		t.Errorf("the steps give %s with %s for %d points, want %s with %s for %d", got.Text, object(t, got), got.Points, want.Text, object(t, want), want.Points)
+	}
+	whole := budget()
+	if _, err := s.Prepare(mustOperation(t, document), []byte(`{"n": 4, "id": "p1"}`), limits(), whole); err != nil || b.Used() != whole.Used() {
+		t.Errorf("the steps take %d bytes, and Prepare %d, %v", b.Used(), whole.Used(), err)
+	}
+
+	// What an operation multiplies is bounded although nobody has priced it.
+	twice := doubling("{ products { ...F0 id } }", "Product", 20, "id @skip(if: true)")
+	if v, err = s.Validate(mustOperation(t, twice), nil, graphql.NewBudget(1<<20, nil)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = v.Prepare()
+	tooLarge(t, err)
+	if _, err := s.Validate(mustOperation(t, `{ nothing }`), nil, budget()); err == nil {
+		t.Error("Validate of a field that is not there = nil, want an error")
+	}
+	if _, err := s.Validate(mustOperation(t, document), []byte(`{"n": 4}`), budget()); err == nil {
+		t.Error("Validate without a value that the operation requires = nil, want an error")
 	}
 }
 

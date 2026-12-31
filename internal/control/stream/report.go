@@ -339,21 +339,21 @@ func (l *local) answered(a reportAnswer) (superseded, refused []*session) {
 }
 
 // report runs the reports of this replica to the leader until ctx ends: at
-// once for what the leader acts on, every reportInterval for the
-// heartbeats. An empty report still goes with each aggregate, so the leader
+// once for what the leader acts on, every reportInterval from began on for
+// the heartbeats. An empty report still goes with each aggregate, so the leader
 // knows that the replica is there and answers which streams end. A retired
 // replica serves nobody: it reports how its streams ended, if a leader
 // still takes that, and nothing after, no empty report either.
-func (s *Service) report(ctx context.Context) {
+func (s *Service) report(ctx context.Context, began time.Time) {
 	if s.retired.Load() {
 		return
 	}
-	tick := s.clk.NewTimer(reportInterval)
+	due := began.Add(reportInterval)
+	tick := s.clk.NewTimerAt(due)
 	defer tick.Stop()
 	retry := s.clk.NewTimer(reportInterval)
 	defer retry.Stop()
 	retry.Stop()
-	due := s.clk.Now().Add(reportInterval)
 	failed := false
 	for {
 		aggregate := false

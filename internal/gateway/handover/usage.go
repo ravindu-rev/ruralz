@@ -5,22 +5,13 @@ package handover
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
-	"io/fs"
 	"math"
-	"os"
-	"path/filepath"
-	"runtime/debug"
 	"strconv"
-	"strings"
 	"sync"
-)
 
-// MemorySharePercent is the share of the cgroup's memory.max, in percent,
-// under which a new process sets its soft memory limit while the holder
-// runs, minus the holder's resident set (target).
-const MemorySharePercent = 90
+	"github.com/ravindu-rev/ruralz/internal/cgroup"
+)
 
 // Meter reads the holder's usage of the Node-wide ceilings for accepted
 // and usage messages. A nil reader reports 0.
@@ -80,12 +71,11 @@ type Ceilings struct {
 	// PluginMemory is limits.maxPluginMemoryBytes (pluginhost.Engine).
 	PluginMemory Ceiling
 	// SetMemoryLimit sets the soft memory limit and returns the previous
-	// one, a negative value only reading it; nil means
-	// debug.SetMemoryLimit.
+	// one, a negative value only reading it (debug.SetMemoryLimit); nil
+	// leaves the limit alone.
 	SetMemoryLimit func(int64) int64
-	// MemoryMax returns memory.max of the process's cgroup, false when it
-	// sets none; nil reads it through /proc/self/cgroup and
-	// /sys/fs/cgroup (cgroup v2).
+	// MemoryMax returns the memory limit of the process's cgroups, false
+	// when they set none (cgroup.MemoryLimit); nil is none.
 	MemoryMax func() (int64, bool, error)
 }
 
@@ -103,22 +93,20 @@ type shared struct {
 	applied bool
 }
 
-// newShared returns the ceilings of c, with the defaults filled in.
+// newShared returns the ceilings of c.
 func newShared(c Ceilings) *shared {
-	if c.SetMemoryLimit == nil {
-		c.SetMemoryLimit = debug.SetMemoryLimit
-	}
 	if c.MemoryMax == nil {
-		c.MemoryMax = cgroupMemoryMax
+		c.MemoryMax = func() (int64, bool, error) { return 0, false, nil }
 	}
 	return &shared{c: c}
 }
 
 // apply lowers each ceiling by u and sets the soft memory limit: the
-// share of the cgroup's memory.max, or without a cgroup limit the
-// process's own limit (GOMEMLIMIT), minus the holder's resident set; with
-// neither it keeps the limit. A memory.max that cannot be read counts as
-// none and is returned.
+// share of the cgroups' memory limit that the Go runtime keeps to
+// (cgroup.GoShare), or without such a limit the process's own limit
+// (GOMEMLIMIT), minus the holder's resident set; with neither it keeps
+// the limit. A limit of the cgroups that does not read counts as none, and
+// its error is returned.
 func (s *shared) apply(u Usage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -127,6 +115,9 @@ func (s *shared) apply(u Usage) error {
 	lower(s.c.Units, u.InflightUnits)
 	lower(s.c.Budget, u.BufferedBytes)
 	lower(s.c.PluginMemory, u.PluginMemoryBytes)
+	if s.c.SetMemoryLimit == nil {
+		return nil
+	}
 	if !s.saved {
 		s.own, s.saved = s.c.SetMemoryLimit(-1), true
 	}
@@ -143,18 +134,12 @@ func (s *shared) memoryLimit(rss int64) (int64, bool, error) {
 	cgroupMax, has, err := s.c.MemoryMax()
 	switch {
 	case err == nil && has:
-		return max(0, share(cgroupMax)-rss), true, nil
+		return max(0, cgroup.GoShare(cgroupMax)-rss), true, nil
 	case s.own != math.MaxInt64:
 		return max(0, s.own-rss), true, err
 	default:
 		return 0, false, err
 	}
-}
-
-// share returns MemorySharePercent of n, rounded down, without
-// overflowing.
-func share(n int64) int64 {
-	return n/100*MemorySharePercent + n%100*MemorySharePercent/100
 }
 
 // restore sets every ceiling back to its full value and the soft memory
@@ -195,55 +180,4 @@ func parseStatm(b []byte, pageSize int) (int64, error) {
 		return 0, fmt.Errorf("handover: statm resident %q is not a page count", f[1])
 	}
 	return pages * int64(pageSize), nil
-}
-
-// memoryMaxAt returns memory.max of the cgroup v2 that the
-// /proc/<pid>/cgroup file at procCgroup names, under the cgroup root
-// (/sys/fs/cgroup); false when the cgroup sets none ("max"), the process
-// is in no cgroup v2, or the file does not exist.
-func memoryMaxAt(procCgroup, root string) (int64, bool, error) {
-	data, err := os.ReadFile(procCgroup) //nolint:gosec // G304: /proc/self/cgroup, or a test's file.
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0, false, nil
-	}
-	if err != nil {
-		return 0, false, fmt.Errorf("handover: %w", err)
-	}
-	path, ok := unifiedPath(data)
-	if !ok {
-		return 0, false, nil
-	}
-	b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path), "memory.max")) //nolint:gosec // G304: the kernel's cgroup path under the cgroup root.
-	if errors.Is(err, fs.ErrNotExist) {
-		return 0, false, nil
-	}
-	if err != nil {
-		return 0, false, fmt.Errorf("handover: %w", err)
-	}
-	return parseMemoryMax(b)
-}
-
-// unifiedPath returns the cgroup v2 path of a /proc/<pid>/cgroup file:
-// the path of its "0::" line.
-func unifiedPath(data []byte) (string, bool) {
-	for l := range strings.SplitSeq(string(data), "\n") {
-		if path, ok := strings.CutPrefix(l, "0::"); ok && strings.HasPrefix(path, "/") {
-			return path, true
-		}
-	}
-	return "", false
-}
-
-// parseMemoryMax parses a memory.max file: a byte count, or "max" for
-// none.
-func parseMemoryMax(b []byte) (int64, bool, error) {
-	s := string(bytes.TrimSpace(b))
-	if s == "max" {
-		return 0, false, nil
-	}
-	n, err := strconv.ParseInt(s, 10, 64)
-	if err != nil || n < 0 {
-		return 0, false, fmt.Errorf("handover: memory.max %q is not a byte count", s)
-	}
-	return n, true, nil
 }

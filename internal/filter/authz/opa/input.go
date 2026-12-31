@@ -12,7 +12,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
 
-// The memory of a body as Rego reads it. ast.InterfaceToValue makes a second tree of
+// The memory of what Rego reads of a body. ast.InterfaceToValue makes a second tree of
 // the decoded one, which shares the text of its names, strings and numbers. A value
 // takes there, in allocations of the sizes that Go 1.27 has on a 64-bit machine:
 //
@@ -41,8 +41,8 @@ const (
 )
 
 // inputSize returns what ast.InterfaceToValue takes at most to convert the request body
-// of the base variables in as JSON (expr.BaseJSON), 0 where they have none, or the error
-// of values that take OPA too long (work), of which secret is the secret number.
+// that is in the input in, 0 where it holds none, or the error of values that take OPA
+// too long (work), of which secret is the secret number.
 func inputSize(in map[string]any, secret uint64) (int64, error) {
 	s := size{work: work{secret: secret}}
 	request, _ := in["request"].(map[string]any)

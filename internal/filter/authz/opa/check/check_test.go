@@ -5,6 +5,7 @@ package check
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -79,7 +80,7 @@ func TestInlineCompiles(t *testing.T) {
 		t.Fatalf("Inline = %v, %v, %v", ce, fs, err)
 	}
 	p := ce.Value.(*Program)
-	if p.ReadsBody || p.Key != ce.Usage.Key || !strings.HasPrefix(p.Key, "sha256:") || ce.Usage.Entities != 0 {
+	if p.ReadsBody("data.ruralz.allow") || p.Key != ce.Usage.Key || !strings.HasPrefix(p.Key, "sha256:") || ce.Usage.Entities != 0 {
 		t.Errorf("program %+v, usage %+v", p, ce.Usage)
 	}
 	if p.Data.Len() != 0 {
@@ -174,29 +175,36 @@ func TestEngineKey(t *testing.T) {
 
 // TestReadsBody covers the body analysis: a reference that reaches
 // input.request.body, input or input.request whole, or a computed key on
-// the way reads the body; others do not.
+// the way reads the body, in the module or in the query; others do not.
 func TestReadsBody(t *testing.T) {
 	e := New()
 	for _, tt := range []struct {
-		name, module string
-		want         bool
+		name, module, query string
+		want                bool
 	}{
-		{"body field", "package ruralz\nallow if input.request.body.amount < 100", true},
-		{"body whole", "package ruralz\nallow if input.request.body", true},
-		{"request whole", "package ruralz\nr := input.request\nallow if r.method == \"GET\"", true},
-		{"input whole", "package ruralz\nallow if count(input) > 0", true},
-		{"computed request key", "package ruralz\nallow if input.request[k] == 1", true},
-		{"computed root key", "package ruralz\nallow if input[k].body", true},
-		{"import alias", "package ruralz\nimport input.request.body as b\nallow if b.amount < 100", true},
-		{"walk", "package ruralz\nallow if { walk(input, [p, v]); v == 1 }", true},
-		{"headers", "package ruralz\nallow if input.request.headers[\"x-tenant\"] == \"a\"", false},
-		{"method", "package ruralz\nallow if input.request.method == \"GET\"", false},
-		{"consumer", "package ruralz\nallow if input.consumer.tier == \"gold\"", false},
-		{"no input", "package ruralz\nallow := true", false},
-		{"does not compile", "package ruralz\nallow if input.request.body.x == {", false},
+		{"body field", "package ruralz\nallow if input.request.body.amount < 100", "", true},
+		{"body whole", "package ruralz\nallow if input.request.body", "", true},
+		{"request whole", "package ruralz\nr := input.request\nallow if r.method == \"GET\"", "", true},
+		{"input whole", "package ruralz\nallow if count(input) > 0", "", true},
+		{"computed request key", "package ruralz\nallow if input.request[k] == 1", "", true},
+		{"computed root key", "package ruralz\nallow if input[k].body", "", true},
+		{"import alias", "package ruralz\nimport input.request.body as b\nallow if b.amount < 100", "", true},
+		{"walk", "package ruralz\nallow if { walk(input, [p, v]); v == 1 }", "", true},
+		{"query", "package ruralz\nroles.admin := true", "data.ruralz.roles[input.request.body.role]", true},
+		{"call in the query", "package ruralz\nroles.admin := true", "data.ruralz.roles[lower(input.request.body.role)]", true},
+		{"headers", "package ruralz\nallow if input.request.headers[\"x-tenant\"] == \"a\"", "", false},
+		{"method", "package ruralz\nallow if input.request.method == \"GET\"", "", false},
+		{"consumer", "package ruralz\nallow if input.consumer.tier == \"gold\"", "", false},
+		{"no input", "package ruralz\nallow := true", "", false},
+		{"query of the consumer", "package ruralz\ntiers.gold := true", "data.ruralz.tiers[input.consumer.tier]", false},
+		{"does not compile", "package ruralz\nallow if input.request.body.x == {", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := e.ReadsRequestBody(opaConfig(tt.module, nil))
+			cfg := opaConfig(tt.module, nil)
+			if tt.query != "" {
+				cfg.Query = tt.query
+			}
+			got, err := e.ReadsRequestBody(cfg)
 			if err != nil || got != tt.want {
 				t.Errorf("ReadsRequestBody = %v, %v, want %v", got, err, tt.want)
 			}
@@ -205,6 +213,94 @@ func TestReadsBody(t *testing.T) {
 	if got, _ := e.ReadsRequestBody(&v1alpha1.AuthzOPAConfig{Bundle: "r.example/p@sha256:" + strings.Repeat("a", 64), Query: "data.x"}); got {
 		t.Error("a bundle reads the body here: readsBody declares it")
 	}
+}
+
+// TestReads checks which part of the input the Rego can read: the members that it names
+// one after the other, and all of a value that it uses as it is or takes a computed key
+// of.
+func TestReads(t *testing.T) {
+	const (
+		source  = `{"ip":"192.0.2.1","port":7}`
+		deep    = `{"a":{"b":1,"c":2},"d":[1]}`
+		body    = `{"amount":1,"deep":` + deep + `,"lines":[{"sku":"a"}],"none":null}`
+		headers = `{"x-a":"1","x-b":"2"}`
+		request = `{"body":` + body + `,"headers":` + headers + `,"method":"GET"}`
+		all     = `{"auth":null,"request":` + request + `,"source":` + source + `}`
+	)
+	inBody := func(members string) string { return `{"request":{"body":{` + members + `}}}` }
+	for rego, want := range map[string]string{
+		`allow := true`:                                                                                    `{}`,
+		`allow if data.other`:                                                                              `{}`,
+		`allow if input.request.body.amount == 1`:                                                          inBody(`"amount":1`),
+		`allow if input["request"]["body"]["amount"] == 1`:                                                 inBody(`"amount":1`),
+		`allow if not input.request.body.amount`:                                                           inBody(`"amount":1`),
+		`allow if input.request.body.deep.a.b == 1`:                                                        inBody(`"deep":{"a":{"b":1}}`),
+		"allow if input.request.body.deep.a.b == 1\nd := input.request.body.deep":                          inBody(`"deep":` + deep),
+		`allow if input.request.body.lines[0].sku == "a"`:                                                  inBody(`"lines":[{"sku":"a"}]`),
+		`allow if input.request.body.lines[_].sku == "a"`:                                                  inBody(`"lines":[{"sku":"a"}]`),
+		`allow if { some line in input.request.body.lines; line.sku == "a" }`:                              inBody(`"lines":[{"sku":"a"}]`),
+		`allow if { every line in input.request.body.lines { line.sku } }`:                                 inBody(`"lines":[{"sku":"a"}]`),
+		`allow if "a" in {line.sku | line := input.request.body.lines[_]}`:                                 inBody(`"lines":[{"sku":"a"}]`),
+		`allow if input.request.body.lines.sku == "a"`:                                                     inBody(`"lines":[]`),
+		`allow if input.request.body.amount.x == 1`:                                                        inBody(`"amount":1`),
+		`allow if input.request.body.none == null`:                                                         inBody(`"none":null`),
+		`allow if input.request.body.other == 1`:                                                           inBody(``),
+		`allow if count(input.request.body) > 1`:                                                           `{"request":{"body":` + body + `}}`,
+		`allow if object.get(input.request.headers, "x-a", "") == "1"`:                                     `{"request":{"headers":` + headers + `}}`,
+		`allow if input.request.headers["x-a"] == "1"`:                                                     `{"request":{"headers":{"x-a":"1"}}}`,
+		`allow if input.request.headers[sprintf("x-%s", ["a"])] == "1"`:                                    `{"request":{"headers":` + headers + `}}`,
+		`allow if input.request.headers[input.request.method] == "1"`:                                      `{"request":{"headers":` + headers + `,"method":"GET"}}`,
+		`allow if input.request.method in ["GET"]`:                                                         `{"request":{"method":"GET"}}`,
+		`allow if { r := input.request; r.method == "GET" }`:                                               `{"request":` + request + `}`,
+		`allow if input.request[_] == "GET"`:                                                               `{"request":` + request + `}`,
+		`allow if input == {}`:                                                                             all,
+		`allow if input[_].method == "GET"`:                                                                all,
+		`allow if { some k; input[k].port == 7 }`:                                                          all,
+		`allow if { x := "request"; input[x].method == "GET" }`:                                            all,
+		`allow if input.auth.claims.sub == "a"`:                                                            `{"auth":null}`,
+		`allow if input.auth == null`:                                                                      `{"auth":null}`,
+		`allow if {"a": input.source}.a.port == 7`:                                                         `{"source":` + source + `}`,
+		`allow if port(input.source) == 7` + "\nport(s) := s.port":                                         `{"source":` + source + `}`,
+		`allow if d with input.request.body.amount as 2` + "\nd if input.source.port == 7":                 `{"request":{"body":{"amount":1}},"source":{"port":7}}`,
+		"import input.source as s\nallow if s.port == 7":                                                   `{"source":{"port":7}}`,
+		"import input.source as s\nallow := true":                                                          `{}`,
+		"default allow := false\nallow if input.source.port == 8\nelse := input.request.method == \"GET\"": `{"request":{"method":"GET"},"source":{"port":7}}`,
+		`allow := $"{input.request.method}" == "GET"`:                                                      `{"request":{"method":"GET"}}`,
+	} {
+		if got := readBy(t, "package ruralz\n"+rego, "data.ruralz.allow", all); got != want {
+			t.Errorf("%s\nreads %s, want %s", rego, got, want)
+		}
+	}
+	for query, want := range map[string]string{
+		`data.ruralz.allow`:                          `{"source":{"port":7}}`,
+		`data.ruralz[input.request.method]`:          `{"request":{"method":"GET"},"source":{"port":7}}`,
+		`data.ruralz[input.source.ip]`:               `{"source":` + source + `}`,
+		`data.ruralz[lower(input.request.method)].x`: `{"request":{"method":"GET"},"source":{"port":7}}`,
+		`data.ruralz[input.request.headers[_]]`:      `{"request":{"headers":` + headers + `},"source":{"port":7}}`,
+		`data.ruralz[count(input)]`:                  all,
+	} {
+		if got := readBy(t, "package ruralz\nallow if input.source.port == 7", query, all); got != want {
+			t.Errorf("%s reads %s, want %s", query, got, want)
+		}
+	}
+}
+
+// readBy returns the part of the JSON text input that query can read by the module.
+func readBy(t *testing.T, module, query, input string) string {
+	t.Helper()
+	ce, fs, err := New().Inline(t.Context(), opaConfig(module, nil))
+	if err != nil || len(fs) > 0 {
+		t.Fatalf("%s: %+v, %v", module, fs, err)
+	}
+	var v any
+	if err := json.Unmarshal([]byte(input), &v); err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(ce.Value.(*Program).Reads(query).Of(v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(got)
 }
 
 // bundleConfig is a bundle authz.opa config.
@@ -279,6 +375,12 @@ func TestArtifact(t *testing.T) {
 				t.Errorf("finding %+v, want %s at bundle naming %q", fs[0], tt.code, tt.want)
 			}
 		})
+	}
+	// A query that reads the body needs the declaration as the modules do.
+	byQuery := bundleConfig(false)
+	byQuery.Query = "data.ruralz[input.request.body.role]"
+	if ce, fs, err := e.Artifact(t.Context(), byQuery, []hub.PolicyLayer{rego("m.rego", "package ruralz\nallow := true")}); err != nil || ce != nil || len(fs) != 1 || fs[0].Code != hub.CodeEngineCompile {
+		t.Errorf("Artifact of a query that reads the body = %v, %+v, %v, want RZ-CFG-053", ce, fs, err)
 	}
 	// A declared body read passes, and so does a declaration the Rego does
 	// not need.

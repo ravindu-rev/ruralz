@@ -67,14 +67,14 @@ func quoted(s string) string {
 }
 
 // stored is an object of a kind as the API server holds it, with what no
-// Bundle may hold: metadata of the server, a status, a field that no schema
-// defines, numbers past 64 bits and white space.
+// Bundle may hold: metadata of the server, a status, a null, a field that no
+// schema defines, numbers past 64 bits and white space.
 func stored(apiVersion, kind, name string) string {
 	return `{"apiVersion":"` + apiVersion + `","kind":"` + kind + `","metadata":{"name":"` + name + `","namespace":"shop",` +
 		`"uid":"7d6e5c4b","resourceVersion":"812","generation":3,"creationTimestamp":"2026-03-01T10:00:00Z","labels":{"team":"shop"},` +
 		`"annotations":{"kubectl.kubernetes.io/last-applied-configuration":"{\"apiVersion\":\"ruralz.io/v1alpha1\"}\n"},` +
 		`"managedFields":[{"manager":"kubectl","operation":"Apply","apiVersion":"ruralz.io/v1alpha1","time":"2026-03-01T10:00:00Z","fieldsType":"FieldsV1","fieldsV1":{"f:spec":{".":{}}}}]},` +
-		`"spec":{"later":[1.50, 100000000000000000000, -0, 1e400],"secret":"s3cr3t","é":"\u00e9<&>"},` +
+		`"spec":{"later":[1.50, 100000000000000000000, -0, 1e400],"policies":null,"secret":"s3cr3t","é":"\u00e9<&>"},` +
 		`"status":{"conditions":[{"type":"Accepted","status":"True","reason":"Accepted","message":"","lastTransitionTime":"2026-03-01T10:00:05Z","observedGeneration":3}]}}`
 }
 
@@ -189,8 +189,9 @@ func TestWebhookReadsTheContract(t *testing.T) {
 }
 
 // moved is a converter of a version that has the hub's field spec.host as
-// spec.address, keeps what it cannot say in the annotation and refuses an
-// object whose spec.refuse is there.
+// spec.address, keeps what it cannot say in the annotation, refuses an object
+// whose spec.refuse is there and makes one that is no JSON of an object whose
+// spec.broken is.
 type moved struct{}
 
 func (moved) APIVersion() string { return "ruralz/v2" }
@@ -215,9 +216,12 @@ func rename(doc *tree.Node, from, to string) (*tree.Node, diag.List) {
 			{Code: "RZ-CFG-005", Severity: diag.SeverityError, Message: "and another"},
 		}
 	}
-	for i := range spec.Members {
-		if spec.Members[i].Key == from {
+	for i, m := range spec.Members {
+		switch m.Key {
+		case from:
 			spec.Members[i].Key = to
+		case "broken":
+			spec.Members[i].Value = &tree.Node{Kind: tree.KindString, Text: "\xff"}
 		}
 	}
 	return doc, nil

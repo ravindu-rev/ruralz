@@ -17,11 +17,17 @@ func TestMuxReads(t *testing.T) {
 	say := func(s string) { node.Send(Fin|Text, s) }
 
 	const session = "01K5ZQ8M2V3T9B7C4D6E8F0G1H"
-	say(`{"type": "open", "session": "01K5ZQ8M2V3T9B7C4D6E8F0G1H", "route": "chat-ws", "consumer": "partner-app", "claims": {"sub": "user-42"}, "path": "/v1/chat/ws?room=7"}`)
-	partner := "partner-app"
-	want := Envelope{Type: OpenEnvelope, Session: session, Route: "chat-ws", Consumer: &partner, Claims: map[string]any{"sub": "user-42"}, Path: "/v1/chat/ws?room=7"}
+	say(`{"type": "open", "session": "01K5ZQ8M2V3T9B7C4D6E8F0G1H", "route": "chat-ws", "consumer": "partner-app", "claims": {"sub": "user-42"}, "path": "/v1/chat/ws?room=7", "subprotocol": "chat.v2"}`)
+	partner, chat := "partner-app", "chat.v2"
+	want := Envelope{
+		Type: OpenEnvelope, Session: session, Route: "chat-ws", Consumer: &partner, Claims: map[string]any{"sub": "user-42"}, Path: "/v1/chat/ws?room=7", Subprotocol: &chat,
+	}
 	if e := m.WantOpen(); !reflect.DeepEqual(e, want) {
 		t.Errorf("the open envelope is read as %+v, want %+v", e, want)
+	}
+	say(`{"type":"open","session":"a","route":"r","consumer":null,"claims":{},"path":"/","subprotocol":null}`)
+	if e, want := m.WantOpen(), (Envelope{Type: OpenEnvelope, Session: "a", Route: "r", Claims: map[string]any{}, Path: "/"}); !reflect.DeepEqual(e, want) {
+		t.Errorf("the open envelope of a client that has nothing is read as %+v, want %+v", e, want)
 	}
 	say(`{"type": "message", "session": "01K5ZQ8M2V3T9B7C4D6E8F0G1H", "data": "hello"}`)
 	m.WantText(session, "hello")
@@ -64,9 +70,13 @@ func (v *verdict) Fatalf(string, ...any) {
 // envelope, or another one than it waits for.
 func TestMuxRefuses(t *testing.T) {
 	const message = `{"type":"message","session":"a","data":"b"}`
+	const opens = `{"type":"open","session":"a","route":"r","consumer":null,"claims":{},"path":"/","subprotocol":`
 	envelope := func(m Mux) { m.Envelope() }
 	open := func(m Mux) { m.WantOpen() }
 	text := func(m Mux) { m.WantText("a", "b") }
+	speaks := func(subprotocol string) func(Mux) {
+		return func(m Mux) { m.WantSubprotocol(m.WantOpen(), subprotocol) }
+	}
 	for _, tt := range []struct {
 		name    string
 		first   byte
@@ -80,7 +90,15 @@ func TestMuxRefuses(t *testing.T) {
 		{"a member that no envelope has", Fin | Text, `{"type":"message","session":"a","data":"b","extra":1}`, envelope, true},
 		{"two envelopes", Fin | Text, message + message, envelope, true},
 		{"a message for the open envelope", Fin | Text, message, open, true},
-		{"an open envelope without a session", Fin | Text, `{"type":"open"}`, open, true},
+		{"an open envelope", Fin | Text, opens + `null}`, open, false},
+		{"an open envelope without a session", Fin | Text, `{"type":"open","session":"","route":"r","consumer":null,"claims":{},"path":"/","subprotocol":null}`, open, true},
+		{"an open envelope that lacks a member", Fin | Text, `{"type":"open","session":"a","route":"r","consumer":null,"claims":{},"path":"/"}`, open, true},
+		{"the subprotocol", Fin | Text, opens + `"chat"}`, speaks("chat"), false},
+		{"another subprotocol", Fin | Text, opens + `"talk"}`, speaks("chat"), true},
+		{"no subprotocol", Fin | Text, opens + `null}`, speaks(""), false},
+		{"null for the subprotocol", Fin | Text, opens + `null}`, speaks("chat"), true},
+		{"a subprotocol for null", Fin | Text, opens + `"chat"}`, speaks(""), true},
+		{"an empty subprotocol for null", Fin | Text, opens + `""}`, speaks(""), true},
 		{"the message", Fin | Text, message, text, false},
 		{"another message", Fin | Text, `{"type":"message","session":"a","data":"c"}`, text, true},
 		{"the message of another session", Fin | Text, `{"type":"message","session":"b","data":"b"}`, text, true},

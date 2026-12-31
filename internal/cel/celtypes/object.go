@@ -283,7 +283,7 @@ func isFieldSet(k objKind, i int, target any) bool {
 	case kindResponse:
 		if r, ok := target.(*expr.Response); ok && r != nil {
 			return i == respStatus && r.Status != 0 || i == respHeaders && headerSize(r.Header, false) > 0 ||
-				i == respBody && r.Body != nil
+				i == respBody && r.Body != nil || i == respCode && r.Code != ""
 		}
 	case kindError:
 		if e, ok := target.(*expr.AttemptError); ok && e != nil {
@@ -486,6 +486,8 @@ func responseField(r *expr.Response, i int) (any, error) {
 		return statusVal(r.Status), nil
 	case respHeaders:
 		return mapView[headerSource]{headerSource{&r.Header}}, nil
+	case respCode:
+		return types.String(r.Code), nil
 	default:
 		return bodyField(r.Body)
 	}

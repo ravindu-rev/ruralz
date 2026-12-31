@@ -8,8 +8,8 @@
 # SM-8 OpenAPI corpus (docs/vision/01-vision-and-positioning.md "Success
 # metrics") that ruralz bundle import openapi runs, the AWS signing test
 # suite that the auth.upstream-sigv4 unit tests sign, and the attributes and
-# message schemas of OpenTelemetry's gen_ai conventions, to which the unit
-# tests hold the spans of the AI gateway
+# message schemas of OpenTelemetry's gen_ai and MCP conventions, to which the
+# unit tests hold the spans of the AI gateway
 # (docs/engineering/03-testing-and-quality-strategy.md "Conformance
 # suites"):
 #
@@ -64,9 +64,12 @@
 # the package that writes them on spans, in
 # internal/telemetry/genai/testdata/semconv-genai:
 #
-#   attributes.txt             the attributes of model/gen-ai/registry.yaml,
-#                              one on a line: its name, its type and, for an
-#                              enum, its values
+#   attributes.txt             the attributes of model/gen-ai/registry.yaml
+#                              and model/mcp/registry.yaml, one on a line: its
+#                              name, its type and, for an enum, its values
+#   mcp-spans.txt              the names of the attributes that a span of MCP
+#                              can have, those of other registries included,
+#                              from model/mcp/common.yaml and spans.yaml
 #   gen-ai-*.json              the JSON Schemas of the messages and the system
 #                              instructions that a span can hold
 #   LICENSE, SOURCE            the license of the same commit
@@ -127,6 +130,7 @@ GENAI_REF=v0.1.0
 GENAI_COMMIT=d0e74ba6c48bcc4ded473b1828a8212f06b23753
 GENAI_SHA256=f99ca4774066347cb34d0182795782d8d8a88da4cb669df7a98f9a23ac1ffb6e
 GENAI_PATH=model/gen-ai
+GENAI_MCP_PATH=model/mcp
 GENAI_SCHEMAS=(gen-ai-input-messages.json gen-ai-output-messages.json gen-ai-system-instructions.json)
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -263,11 +267,11 @@ vendor_gen_ai() {
   archive "$repo" "$GENAI_COMMIT" "$tar"
   check "$tar" "$GENAI_SHA256" "$GENAI_NAME $GENAI_REF"
   mkdir -p "$stage" "$dest"
-  tar -xf "$tar" -C "$stage" "$GENAI_PATH" LICENSE
+  tar -xf "$tar" -C "$stage" "$GENAI_PATH" "$GENAI_MCP_PATH" LICENSE
   for file in "${GENAI_SCHEMAS[@]}"; do
     cp "$stage/$GENAI_PATH/$file" "$dest/$file"
   done
-  # The registry is a YAML document of one regular shape: the indentation
+  # A registry is a YAML document of one regular shape: the indentation
   # tells an attribute's own type from the members of an enum.
   awk '
     function flush() { if (name != "") print name, type values }
@@ -276,18 +280,20 @@ vendor_gen_ai() {
     /^    type:$/ { type = "enum"; next }
     /^          value: / { value = $2; gsub(/"/, "", value); values = values " " value }
     END { flush() }
-  ' "$stage/$GENAI_PATH/registry.yaml" >"$dest/attributes.txt"
+  ' "$stage/$GENAI_PATH/registry.yaml" "$stage/$GENAI_MCP_PATH/registry.yaml" >"$dest/attributes.txt"
+  awk '/^      - ref: / { print $3 }' "$stage/$GENAI_MCP_PATH/common.yaml" "$stage/$GENAI_MCP_PATH/spans.yaml" |
+    LC_ALL=C sort -u >"$dest/mcp-spans.txt"
   cp "$stage/LICENSE" "$dest/LICENSE"
   cat >"$dest/SOURCE" <<EOF
 name: $GENAI_NAME
 url: $GENAI_URL
 ref: $GENAI_REF
 commit: $GENAI_COMMIT
-path: $GENAI_PATH
+path: $GENAI_PATH, $GENAI_MCP_PATH
 sha256: $GENAI_SHA256
 sha256-of: git -c core.autocrlf=false -c core.eol=lf archive --format=tar $GENAI_COMMIT
 license: Apache-2.0 (LICENSE of the same commit)
-kept: ${GENAI_SCHEMAS[*]}, and of registry.yaml the names, types and enum values, in attributes.txt
+kept: ${GENAI_SCHEMAS[*]}, of each registry.yaml the names, types and enum values, in attributes.txt, and the names of the attributes of a span of MCP, in mcp-spans.txt
 updated-by: scripts/update-test-suites.sh
 EOF
   echo "vendored $GENAI_NAME $GENAI_REF into ${dest#"$root"/}"

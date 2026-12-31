@@ -198,18 +198,19 @@ guardrails	other text	other text
 guardrails[0]	other text	other text
 guardrails[0]{"added_later":...}	other text	other text
 guardrails[0]{"added_later":{"items":[...]}}	other text	other text
-guardrails[0]{...:true}	other text	other text
+guardrails[0]{...:true}	other text	-
 guardrails[0].block_on_error	other text	other text
 guardrails[0].moderation_llm_v2	other text	other text
 guardrails[0].moderation_llm_v2{"added_later":...}	other text	other text
 guardrails[0].moderation_llm_v2{"added_later":{"items":[...]}}	other text	other text
-guardrails[0].moderation_llm_v2{...:true}	other text	other text
+guardrails[0].moderation_llm_v2{...:true}	other text	-
+guardrails[0].moderation_llm_v2.model_name	refused	refused
 guardrails[0].moderation_llm_v2.custom_category_thresholds	other text	other text
 guardrails[0].moderation_llm_v2.custom_category_thresholds{"added_later":...}	other text	other text
 guardrails[0].moderation_llm_v2.custom_category_thresholds{"added_later":{"items":[...]}}	other text	other text
-guardrails[0].moderation_llm_v2.custom_category_thresholds{...:true}	other text	other text
+guardrails[0].moderation_llm_v2.custom_category_thresholds{...:true}	other text	-
 guardrails[0].moderation_llm_v2.custom_category_thresholds.pii	other text	other text
-guardrails[0].moderation_llm_v2.action	other text	other text
+guardrails[0].moderation_llm_v2.action	other text	-
 max_tokens	refused	refused
 metadata	other text	other text
 metadata{"added_later":...}	other text	other text

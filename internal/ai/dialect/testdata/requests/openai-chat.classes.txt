@@ -242,7 +242,7 @@ moderation	other text	other text
 moderation{"added_later":...}	other text	other text
 moderation{"added_later":{"items":[...]}}	other text	other text
 moderation{...:true}	other text	-
-moderation.model	other text	-
+moderation.model	refused	refused
 moderation.policy	other text	other text
 moderation.policy{"added_later":...}	other text	other text
 moderation.policy{"added_later":{"items":[...]}}	other text	other text

@@ -113,14 +113,15 @@
 // fields the client's Connection field named, which are hop-by-hop in the
 // trailer section too: httpfield.StripNamed) and, on a Route with upstreams
 // for an HTTP/1.1 or later client, the 103 Early Hints relay, and, on a Route
-// with mirrors when the Node runs a mirror Runner, the request as the
-// snapshot.MirrorSink its first sent attempt is offered to, which hands it to
-// the Runner with the request's snapshot, Base variables, Route deadline and
-// stripe (upstream/mirror); a composition keeps Ruralz-Partial on the response
-// it builds when an optional step was left out. A streamed body cut at its
-// limit while a leg sent it is 413 RZ-RT-003; one whose read fails while a leg
-// sends it (its framing broke, it ended short of its declared length, its read
-// deadline passed) is no Upstream failure, and the request aborts. A leg
+// with mirrors when the Node runs a mirror Runner, unless the Decoder found a
+// request for a stream, the request as the snapshot.MirrorSink its first sent
+// attempt is offered to, which hands it to the Runner with the request's
+// snapshot, Base variables, Route deadline and stripe (upstream/mirror); a
+// composition keeps Ruralz-Partial on the response it builds when an optional
+// step was left out. A streamed body cut at its limit while a leg sent it is
+// 413 RZ-RT-003; one whose read fails while a leg sends it (its framing broke,
+// it ended short of its declared length, its read deadline passed) is no
+// Upstream failure, and the request aborts. A leg
 // failure becomes the problem document of its RZ code; one with an RZ-UP code,
 // or that of a model for which no provider answers, is an Upstream failure, on
 // which the Response Cache may still serve stale-if-error. A Forwarder that has
@@ -148,12 +149,35 @@
 // or streams its messages says so with LongLived: from there on it is a
 // long-lived operation, and is told to go away, as an event stream is
 // ("Streams"), with a write deadline of its own; Stream passes its messages
-// through the onChunk Policies, and Operation counts what the session carries
-// beside itself. The request then ends as any other:
+// through the onChunk Policies. A Server that answers a handshake itself may
+// have the response Phases run on its 101 before there is a leg, to know which
+// pages may read it (docs/architecture/07-multi-protocol.md "Pages of other
+// origins"). They do not run again on what that Server then answers with, which
+// has the header fields that they left, but they do on the response of an
+// Upstream. The request then ends as any other:
 // onLog, the access record and /tap, with the status its framing ended with
 // where the Server gave one, and the metrics by the committed status. A
 // Server that returns without an answer is a fault, 500 RZ-RT-025, unless
 // the client went away, when the request aborts.
+//
+// The leg of a unary call (Unary) has the mirrors of the Route, as that of an HTTP
+// exchange does. No mirror gets a stream or a session, whose operations are mirrored
+// one by one.
+//
+// Operation begins an operation that a session carries, such as a GraphQL
+// operation (docs/architecture/07-multi-protocol.md "Subscriptions"), which is
+// admitted like a request: a POST with the body its Server read, from the client
+// that the session's onRequestHeaders authenticated and to the path it left. It has
+// an in-flight unit, an exchange, a run of the Route's chain and a stream of its
+// own. The ratelimit and quota Policies of onRequestHeaders run for it, but no
+// other Policy of that Phase, then onRequestBody, its legs and, for each of its
+// messages, onChunk. The one result of a query or a mutation passes the onResponse
+// Policies that read a response body before that (Result), while the others ran on
+// the 101 of the session. It has the Route's timeout for a request and the Route's
+// mirrors, unless LongLived makes it one that lasts with its session, as a
+// subscription does, which no mirror gets. At its end a quota settles what it
+// reserved; onLog runs for the session alone, whose access record tells what the
+// Policies of all its operations did and which leg answered last.
 //
 // # Internal requests
 //
@@ -171,9 +195,10 @@
 //     matched, and that Route's chain does not run.
 //   - Its header section is the Node's own. Of the client's fields it holds
 //     the credentials the Route's Policies read, as the client sent them, and
-//     the client address where a trusted proxy named it; the client's TLS
-//     state goes with it. No identity does: the Route authenticates the client
-//     itself.
+//     the client address and the client's scheme where a trusted proxy named
+//     them, so that every leg forwards what it would for a request of the
+//     client's own; the client's TLS state goes with it. No identity does: the
+//     Route authenticates the client itself.
 //   - Those credentials are for the Route's Policies alone. What of them no
 //     Policy wrote itself is withheld from every leg (snapshot.Outbound
 //     .Withheld), so an Upstream gets neither the client's token nor its key,
@@ -244,10 +269,24 @@
 //     onChunk Policies run behind onResponse, so they see the events of a
 //     gated, a replaced and a stored body as those go out (replayStream). A
 //     gate that the Route deadline ended is 504 RZ-RT-034.
+//   - A response that is only the beginning of something, of the events of a
+//     GraphQL subscription or of a session of operations
+//     (snapshot.UpstreamResponse.Live), is never gated, and neither the Response
+//     Cache nor a Policy that reads a body whole runs on it.
+//   - A Source whose messages stand between words of their protocol frames each
+//     behind the Policies, which see the message alone, and has the last word where
+//     the stream is complete (stream.Framer).
+//   - A Source may say something of its own while its service is silent, such as a
+//     comment that keeps the connection busy (stream.Piece.Idle). It goes out as it is,
+//     and no Policy sees it.
+//   - The result of a GraphQL query or mutation goes out as a stream of that one message
+//     to a client that takes events alone, in the place of its body behind onResponse,
+//     and a refusal in the words of GraphQL as a body of events (replyEvents).
 //
 // An open stream ends early in the words of its protocol: with a retry hint
 // and no code when it has to go away, because its snapshot becomes closing or
-// its Node drains (Deps.Streams), and with an error event that holds the
+// its Node drains (Deps.Streams) and its client can take it up again
+// (stream.Resumer), and with an error event that holds the
 // problem document of the code when its Upstream or a closed Policy failed or
 // a message is over limits.maxChunkBytes. Where the words do not fit, inside
 // an event or in a content coding, and at the hard end of the ending protocol,

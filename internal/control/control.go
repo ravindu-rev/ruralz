@@ -5,13 +5,14 @@
 // (docs/architecture/04-control-plane-and-gitops.md). A replica reads its
 // settings from RURALZ_* environment variables and the process
 // configuration file RURALZ_CONFIG names, which it reloads on SIGHUP or
-// when the file changes; it runs the Control Store over Raft on 8092,
-// with the CAs the first serve of an empty Control Store creates or
-// loads, replica join and certificate renewal over 8092, the REST API on
-// 8090, the Control Stream on 8091 and port 9902, and, as a replica of the
-// Helm chart whose build serves several apiVersions, the conversion webhook
-// on 8093. SIGTERM fails /readyz, sends the Nodes to other replicas,
-// transfers leadership and stops.
+// when the file changes. Where GOMEMLIMIT is unset it gives the Go runtime
+// 90% of the memory limit of the process's cgroups (internal/cgroup) and logs
+// the value. It runs the Control Store over Raft on 8092, with the CAs the
+// first serve of an empty Control Store creates or loads, replica join and
+// certificate renewal over 8092, the REST API on 8090, the Control Stream on
+// 8091 and port 9902, and, as a replica of the Helm chart whose build serves
+// several apiVersions, the conversion webhook on 8093. SIGTERM fails /readyz,
+// sends the Nodes to other replicas, transfers leadership and stops.
 //
 // Run is what ruralz-control calls. It is RunWith on the real machine, so
 // test/integration/control, which runs several replicas in one process
@@ -25,10 +26,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"time"
 
@@ -162,7 +165,8 @@ type Options struct {
 	// is.
 	Stream func(http.Handler) http.Handler
 	// Embedded marks a replica that shares its process with others: it
-	// leaves hashicorp/raft's metric sink alone, a library global that
+	// leaves alone what the whole process has one of. That is the memory limit
+	// of the Go runtime and hashicorp/raft's metric sink, a library global that
 	// every raft of the process reports to, so its
 	// ruralz_control_raft_commit_duration_seconds counts no commit.
 	Embedded bool
@@ -185,6 +189,11 @@ type Options struct {
 	// Releases are builder.Options.Releases, for a test that upgrades to a
 	// release that is not made yet; nil is those up to this one.
 	Releases []builder.Release
+
+	// files replaces the root directory of the process, which has the files of
+	// its cgroups, and setMemoryLimit debug.SetMemoryLimit (tests).
+	files          fs.FS
+	setMemoryLimit func(int64) int64
 }
 
 // getenv returns the configured settings reader.
@@ -193,6 +202,22 @@ func (o Options) getenv() func(string) string {
 		return os.Getenv
 	}
 	return o.Getenv
+}
+
+// memory returns the root directory of the process and what sets the memory limit
+// of its Go runtime, nil for a replica that shares the process.
+func (o Options) memory() (fs.FS, func(int64) int64) {
+	files, set := o.files, o.setMemoryLimit
+	if files == nil {
+		files = os.DirFS("/")
+	}
+	if set == nil {
+		set = debug.SetMemoryLimit
+	}
+	if o.Embedded {
+		set = nil
+	}
+	return files, set
 }
 
 // clock returns the configured clock.

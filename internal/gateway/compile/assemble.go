@@ -155,10 +155,10 @@ func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
 }
 
 // result assembles the compiled snapshot. Its Resources hold what the calls to
-// AIProviders do, the Upstream set and every Filter that holds resources,
-// those the previous snapshot shares included, so each stays open while a
-// snapshot holding it lives; the retirer closes each instance once, from the
-// last to the first (internal/gateway/retire).
+// AIProviders do, the Upstream set, the supergraphs of its Routes and every
+// Filter that holds resources, those the previous snapshot shares included, so
+// each stays open while a snapshot holding it lives; the retirer closes each
+// instance once, from the last to the first (internal/gateway/retire).
 func (b *build) result() *Compiled {
 	hs := b.opened.handles
 	res := slices.Clone(b.opened.models)
@@ -167,6 +167,7 @@ func (b *build) result() *Compiled {
 		// The shared connections are of the Upstream set, and end before it.
 		res = append(res, b.sharers)
 	}
+	res = append(res, b.opened.graphs...)
 	res = append(res, b.closers()...)
 	s := &snapshot.Snapshot{
 		Revision: b.v.Revision, Validated: b.v, Gateway: b.gateway, Listeners: b.listeners,
@@ -180,8 +181,26 @@ func (b *build) result() *Compiled {
 	return &Compiled{
 		Snapshot: s, Secrets: b.secrets, Upstreams: b.set, Warnings: b.warnings,
 		UpstreamConnections: b.upstreamConns, resolver: b.c.d.Secrets, opened: b.opened,
-		artifacts: slices.Concat(b.artifacts, pluginImages(b.b), pinnedNames(b.b)), retainer: retainer,
+		Artifacts: Artifacts{Plugins: b.pluginsRun(), Policies: b.artifacts},
+		retained:  slices.Concat(b.artifacts, pluginImages(b.b), pinnedNames(b.b)), retainer: retainer,
 	}
+}
+
+// pluginsRun returns the images of the Plugins whose Policies some Route runs,
+// on its client leg or on an Upstream leg, sorted, each once: those the compile
+// loaded.
+func (b *build) pluginsRun() []string {
+	var out []string
+	for _, a := range b.atts {
+		if a.pol.Spec.Type != v1alpha1.PolicyTypePlugin {
+			continue
+		}
+		if pl, ok := b.b.Plugin(a.pol.Spec.Plugin); ok {
+			out = append(out, pl.Spec.Image)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // pluginTimeout returns the largest limits.timeout of the Plugins whose

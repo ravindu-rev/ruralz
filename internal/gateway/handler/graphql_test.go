@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/wspeer"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -27,9 +28,9 @@ import (
 // (docs/architecture/07-multi-protocol.md "GraphQL"): the Bundle compiled, the
 // Filters of the release in their chain, and what the leg sends.
 
-// shopUpstream returns the graphql Upstream shop with the spec lines extra.
-func shopUpstream(extra string) string {
-	return resource("Upstream", "shop", "  protocol: graphql\n  endpoints:\n    - address: \"shop.example:4000\"\n"+extra)
+// graphUpstream returns the graphql Upstream name with the spec lines extra.
+func graphUpstream(name, extra string) string {
+	return resource("Upstream", name, "  protocol: graphql\n  endpoints:\n    - address: \""+name+".example:4000\"\n"+extra)
 }
 
 // graphRoute returns the Route name on path /name to the graphql Upstream shop,
@@ -140,7 +141,7 @@ func TestGraphQLQueryString(t *testing.T) {
 		{"a parameter that nobody touched", "", nil, "tenant=evil&debug=1", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			policies, docs := []string{}, []string{edge(""), shopUpstream("")}
+			policies, docs := []string{}, []string{edge(""), graphUpstream("shop", "")}
 			if tt.transform != "" {
 				policies = append(policies, "transform")
 				docs = append(docs, policy("transform", v1alpha1.PolicyTypeTransformRequest, tt.transform, ""))
@@ -187,16 +188,19 @@ func TestGraphQLQueryString(t *testing.T) {
 // access record and in ruralz_http_listener_requests_total: graphql for every one
 // that its client sends an operation with, over any HTTP version and whatever comes
 // of it. One that no Route was found for counts under its HTTP version, as one of
-// a fixed operation does, whose client speaks plain HTTP.
+// a fixed operation does, whose client speaks plain HTTP and gets no session there.
 func TestGraphQLProtocol(t *testing.T) {
 	ask := func(path, body string) *http.Request {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		return r
 	}
-	query := operation("query{me{id}}", "")
-	upgrade := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/graphql", http.NoBody)
-	upgrade.Header = http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}, "Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {"dGhlIHNhbXBsZSBub25jZQ=="}}
+	query, version, one := operation("query{me{id}}", ""), operation("{version}", ""), jsonReply(`{"data":{"version":"1"}}`)
+	upgrade := func(path, key string) *http.Request {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody)
+		r.Header = http.Header{"Connection": {"Upgrade"}, "Upgrade": {"websocket"}, "Sec-Websocket-Version": {"13"}, "Sec-Websocket-Key": {key}}
+		return r
+	}
 	for _, tt := range []struct {
 		name    string
 		request *http.Request
@@ -212,19 +216,29 @@ func TestGraphQLProtocol(t *testing.T) {
 		{"an operation over HTTP/3", overVersion(ask("/graphql", query), 3, 0), jsonReply(`{"data":{}}`), http.StatusOK, "", emit.ProtoGraphQL, emit.OriginUpstream, ""},
 		{"an operation that the checks refuse", ask("/graphql", operation("{me{", "")), reply{}, http.StatusBadRequest, "RZ-RT-033", emit.ProtoGraphQL, emit.OriginNode, `h3=":443"`},
 		{"an Upstream that fails", ask("/graphql", query), reply{err: errors.New("reset")}, http.StatusBadGateway, "RZ-UP-004", emit.ProtoGraphQL, emit.OriginDependency, `h3=":443"`},
-		{"an upgrade", upgrade, reply{}, http.StatusBadRequest, "RZ-RT-023", emit.ProtoGraphQL, emit.OriginNode, `h3=":443"`},
+		{"a handshake without a key", upgrade("/graphql", ""), reply{}, http.StatusBadRequest, "RZ-RT-017", emit.ProtoGraphQL, emit.OriginNode, `h3=":443"`},
 		{
 			"a result that is an event stream", overVersion(ask("/graphql", query), 3, 0),
 			reply{status: http.StatusOK, header: http.Header{"Content-Type": {"text/event-stream"}}, body: "event: complete\ndata:\n\n"},
 			http.StatusOK, "", emit.ProtoSSE, emit.OriginUpstream, "",
 		},
 		{"a fixed operation", ask("/products/7", ""), jsonReply(`{"data":{}}`), http.StatusOK, "", emit.ProtoHTTP1, emit.OriginUpstream, `h3=":443"`},
+		{"an operation on a supergraph", ask("/library", version), one, http.StatusOK, "", emit.ProtoGraphQL, emit.OriginUpstream, `h3=":443"`},
+		{"one over HTTP/3", overVersion(ask("/library", version), 3, 0), one, http.StatusOK, "", emit.ProtoGraphQL, emit.OriginUpstream, ""},
+		{"one whose subgraph fails", ask("/library", version), reply{err: errors.New("reset")}, http.StatusOK, "", emit.ProtoGraphQL, emit.OriginUpstream, `h3=":443"`},
+		{"one that the checks refuse", ask("/library", operation("{audit}", "")), reply{}, http.StatusBadRequest, "RZ-RT-033", emit.ProtoGraphQL, emit.OriginNode, `h3=":443"`},
+		{"a handshake without a key on its Route", upgrade("/library", ""), reply{}, http.StatusBadRequest, "RZ-RT-017", emit.ProtoGraphQL, emit.OriginNode, `h3=":443"`},
+		{"an upgrade on the Route of a fixed operation", upgrade("/products/7", wspeer.UpgradeKey), reply{}, http.StatusBadRequest, "RZ-RT-023", emit.ProtoHTTP1, emit.OriginNode, `h3=":443"`},
+		{"a fixed operation on a supergraph", ask("/rest", ""), one, http.StatusOK, "", emit.ProtoHTTP1, emit.OriginUpstream, `h3=":443"`},
 		{"no Route", ask("/none", query), reply{}, http.StatusNotFound, "RZ-RT-001", emit.ProtoHTTP1, emit.OriginNode, `h3=":443"`},
 		{"a request refused before a Route is found", ask("/selected", operation("{me{", "")), reply{}, http.StatusBadRequest, "RZ-RT-033", emit.ProtoHTTP1, emit.OriginNode, `h3=":443"`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newServed(t, nil, func(sent) reply { return tt.answer })
-			s := n.apply(nil, edge(""), shopUpstream(""), graphRoute("graphql", ""), fixedRoute(byID(), "", ""),
+			sdl := supergraph(t, version2)
+			s := n.apply(map[string]string{graphFile: sdl}, edge(""), graphUpstream("shop", ""), graphRoute("graphql", ""), fixedRoute(byID(), "", ""),
+				graphUpstream("books", ""), graphUpstream("loans", ""), graphUpstream("people", ""),
+				libraryRoute("library", "/library", sdl, ""), strings.Replace(fixedLibrary(t, "{ version }", nil, "", ""), "name: rest\n", "name: rest-library\n", 1),
 				resource("Route", "selected", "  match:\n    path:\n      exact: /selected\n    graphql:\n      operationName: Me\n  upstreams:\n    - name: shop\n"))
 			m := handlertest.NewListener()
 			l := s.Listeners[0]
@@ -255,7 +269,7 @@ func TestGraphQLRequestForms(t *testing.T) {
 	const typed, value = "Content-Type", "application/json"
 	query := operation("{me{id}}", "")
 	n := newServed(t, nil, answered)
-	n.apply(nil, edge("  limits:\n    maxRequestBodyBytes: 1024\n"), shopUpstream(""), graphRoute("graphql", ""))
+	n.apply(nil, edge("  limits:\n    maxRequestBodyBytes: 1024\n"), graphUpstream("shop", ""), graphRoute("graphql", ""))
 	for _, tt := range []struct {
 		name string
 		r    *http.Request
@@ -339,7 +353,7 @@ func TestGraphQLRetries(t *testing.T) {
 				}
 				return jsonReply(`{"data":{}}`)
 			})
-			n.apply(nil, edge(""), shopUpstream(tt.upstream), graphRoute("graphql", ""))
+			n.apply(nil, edge(""), graphUpstream("shop", tt.upstream), graphRoute("graphql", ""))
 			ask := n.request("POST", "/graphql", operation("{ me { id } }", ""), "Content-Type", "application/json")
 			want := sent{method: "POST", uri: "/graphql", body: operation("query{me{id}}", "")}
 			if tt.method == "GET" {
@@ -365,7 +379,7 @@ func TestGraphQLRetries(t *testing.T) {
 // the Upstream, after the checks, which are for what clients send.
 func TestGraphQLUpstreamPolicies(t *testing.T) {
 	n := newServed(t, nil, answered)
-	n.apply(nil, edge(""), shopUpstream(attached("sign")), graphRoute("graphql", attached("rules")), operationRules("rules", `{maxDepth: 2}`, ""),
+	n.apply(nil, edge(""), graphUpstream("shop", attached("sign")), graphRoute("graphql", attached("rules")), operationRules("rules", `{maxDepth: 2}`, ""),
 		policy("sign", v1alpha1.PolicyTypeTransformRequest, `{"set":[`+
 			`{"target":"path","valueExpression":"\"/api\" + request.path"},`+
 			`{"target":"query","name":"tenant","valueExpression":"\"acme\""},`+
@@ -396,7 +410,7 @@ func TestGraphQLAnswers(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.answer.header = tt.answer.header.Clone()
 			n := newServed(t, nil, func(sent) reply { return tt.answer })
-			n.apply(nil, edge(""), shopUpstream(""), graphRoute("graphql", ""))
+			n.apply(nil, edge(""), graphUpstream("shop", ""), graphRoute("graphql", ""))
 			res := n.ask("/graphql", operation("{me{id}}", ""), "Accept", gql.MediaTypeResult)
 			if res.Code != tt.answer.status || res.Body.String() != tt.answer.body || res.Header().Get("Content-Type") != tt.answer.header.Get("Content-Type") {
 				t.Errorf("answered %d %s %q, want %+v", res.Code, res.Header().Get("Content-Type"), res.Body, tt.answer)

@@ -121,7 +121,8 @@ func TestForward(t *testing.T) {
 			method, target, _ := strings.Cut(line, " ")
 			b, err := f.Find(method, target)
 			if e, fails := want.(error); fails {
-				if _, coded := errcode.CodeOf(err); b != nil || !errors.Is(err, e) || coded {
+				named := errors.Is(e, transcode.ErrStreams) || errors.Is(e, transcode.ErrNotShared)
+				if _, coded := errcode.CodeOf(err); (b != nil) != named || !errors.Is(err, e) || coded {
 					t.Errorf("%s: %s finds %v, %v, want %v", tt.name, line, b, err, e)
 				}
 				continue
@@ -132,6 +133,129 @@ func TestForward(t *testing.T) {
 			}
 			if got := fmt.Sprintf("%s %d", b.Method().Name(), b.Index()); got != want {
 				t.Errorf("%s: %s finds %s, want %s", tt.name, line, got, want)
+			}
+		}
+	}
+}
+
+// TestForwardRules yields the rules within reach that make a call: none of a method that
+// streams or that an Upstream lacks.
+func TestForwardRules(t *testing.T) {
+	one := newService(t, carts)
+	get := newService(t, `service Carts { rpc Get(Cart) returns (Cart); rpc Watch(Cart) returns (Cart); } message Cart { string id = 1; }`)
+	for _, tt := range []struct {
+		name     string
+		criteria *routematch.Criteria
+		sets     []*service
+		want     string
+	}{
+		{"every rule", path(""), []*service{one}, "Get 0, Put 0, Put 1"},
+		{"the rules within reach", path("/v1/carts", "PUT"), []*service{one}, "Put 0"},
+		{"the methods of every Upstream", path(""), []*service{one, get}, "Get 0"},
+	} {
+		f, err := transcode.NewForward(reach.New(tt.criteria), transcoders(tt.sets)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for b := range f.Rules() {
+			got = append(got, fmt.Sprintf("%s %d", b.Method().Name(), b.Index()))
+		}
+		if strings.Join(got, ", ") != tt.want {
+			t.Errorf("%s: Rules() = %q, want %q", tt.name, got, tt.want)
+		}
+		for b := range f.Rules() {
+			if b != nil {
+				break
+			}
+		}
+	}
+}
+
+// TestForwardFindAll finds the rule that all requests of an exact path or a template
+// have, or says that the values of the parameters decide.
+func TestForwardFindAll(t *testing.T) {
+	const cart = `message Cart { string id = 1; string name = 2; string kind = 3; }`
+	one := newService(t, `
+		service Carts {
+			rpc Get(Cart) returns (Cart) { option (google.api.http) = { get: "/v1/carts/{id}" additional_bindings { get: "/v1/{name=shelves/*}/first" } }; }
+			rpc Watch(Cart) returns (stream Cart) { option (google.api.http) = { get: "/v1/carts/watch" }; }
+			rpc Put(Cart) returns (Cart) { option (google.api.http) = { put: "/v1/carts/{id}" body: "*" }; }
+			rpc Orders(Cart) returns (Cart) { option (google.api.http) = { get: "/v1/orders/{id}" }; }
+			rpc Tail(Cart) returns (stream Cart) { option (google.api.http) = { get: "/v1/logs/{id}" }; }
+			rpc Last(Cart) returns (Cart) { option (google.api.http) = { get: "/v1/logs/last" }; }
+			rpc Feed(Cart) returns (stream Cart) { option (google.api.http) = { get: "/v1/feeds/{id}" }; }
+			rpc Any(Cart) returns (Cart) { option (google.api.http) = { custom { kind: "*" path: "/v1/feeds/{id}" } }; }
+			rpc Cancel(Cart) returns (Cart) { option (google.api.http) = { post: "/v1/jobs/{id}:cancel" body: "*" additional_bindings { post: "/v1/jobs/{id}/run:now" body: "*" } }; }
+			rpc Files(Cart) returns (Cart) { option (google.api.http) = { get: "/v1/files/{name=**}" }; }
+			rpc Own(Cart) returns (Cart) { option (google.api.http) = { get: "/v1/own/{id}" }; }
+		}`+cart)
+	other := newService(t, `
+		service Carts {
+			rpc Get(Cart) returns (Cart);
+			rpc Watch(Cart) returns (stream Cart);
+			rpc Put(Cart) returns (Cart);
+			rpc Orders(Cart) returns (Cart);
+			rpc Tail(Cart) returns (stream Cart);
+			rpc Last(Cart) returns (Cart);
+			rpc Feed(Cart) returns (stream Cart);
+			rpc Any(Cart) returns (Cart);
+			rpc Cancel(Cart) returns (Cart);
+			rpc Files(Cart) returns (Cart);
+		}`+cart)
+	exact := func(s string) routematch.PathCriteria { return routematch.PathCriteria{Exact: s} }
+	template := func(s string) routematch.PathCriteria { return routematch.PathCriteria{Template: s} }
+	for _, tt := range []struct {
+		name   string
+		method string
+		path   routematch.PathCriteria
+		// want is the method and the number of the rule, "" for none, and err the
+		// error.
+		want string
+		err  error
+	}{
+		{"an exact path", "GET", exact("/v1/carts/42"), "Get 0", nil},
+		{"an exact path in another form", "GET", exact("/v1/%63arts/./42"), "Get 0", nil},
+		{"an exact path of another rule", "GET", exact("/v1/carts/watch"), "Watch 0", transcode.ErrStreams},
+		{"HEAD", "HEAD", exact("/v1/carts/42"), "Get 0", nil},
+		{"a template", "GET", template("/v1/carts/{cart}"), "Get 0", nil},
+		{"another HTTP method", "PUT", template("/v1/carts/{cart}"), "Put 0", nil},
+		{"a parameter in a variable of several segments", "GET", template("/v1/shelves/{shelf}/first"), "Get 1", nil},
+		{"parameters under the rest", "GET", template("/v1/files/{dir}/{file}/"), "Files 0", nil},
+		{"a literal with a verb", "POST", template("/v1/jobs/{job}/run:now"), "Cancel 1", nil},
+		{"a parameter that says the rule", "GET", template("/v1/{kind}/{id}"), "", transcode.ErrVaries},
+		{"a parameter that one rule spells out", "PUT", template("/v1/{kind}/{id}"), "", transcode.ErrVaries},
+		{"a unary method beside one that streams", "GET", template("/v1/logs/{id}"), "", transcode.ErrVaries},
+		// The rule for every HTTP method on the same path never has a GET.
+		{"a method that streams before a unary one", "GET", template("/v1/feeds/{id}"), "Feed 0", transcode.ErrStreams},
+		{"a method of one Upstream", "GET", template("/v1/own/{id}"), "Own 0", transcode.ErrNotShared},
+		{"no rule for the HTTP method", "DELETE", template("/v1/carts/{cart}"), "", transcode.ErrNoMethod},
+		{"no rule for the path", "GET", template("/v1/carts/{cart}/items"), "", transcode.ErrNoPath},
+		{"a slash that no rule has", "GET", template("/v1/carts/{cart}/"), "", transcode.ErrNoPath},
+		{"a verb that no parameter holds", "POST", template("/v1/jobs/{job}"), "", transcode.ErrNoPath},
+		{"a template without a parameter", "GET", template("/v1/carts/watch"), "Watch 0", transcode.ErrStreams},
+		{"the root path", "GET", template("/"), "", transcode.ErrNoPath},
+		{"a prefix", "GET", routematch.PathCriteria{Prefix: "/v1/carts/42"}, "", transcode.ErrVaries},
+		{"an expression", "GET", routematch.PathCriteria{Regex: "/v1/carts/42"}, "", transcode.ErrVaries},
+		{"no form", "GET", routematch.PathCriteria{}, "", transcode.ErrVaries},
+		{"two forms", "GET", routematch.PathCriteria{Exact: "/v1/carts/42", Template: "/v1/carts/{id}"}, "", transcode.ErrVaries},
+		{"no path", "GET", exact("/%zz"), "", transcode.ErrVaries},
+		{"no template", "GET", template("/v1/{a}{b}"), "", transcode.ErrVaries},
+	} {
+		// The rules within the reach of the Route and all of them give one answer.
+		for _, c := range []*routematch.Criteria{{Path: &tt.path, Methods: []string{tt.method}}, {}} {
+			f, err := transcode.NewForward(reach.New(c), one.t, other.t)
+			if err != nil {
+				// A Route that reaches nothing that can be called is no Route.
+				continue
+			}
+			b, err := f.FindAll(tt.method, &tt.path)
+			got := ""
+			if b != nil {
+				got = fmt.Sprintf("%s %d", b.Method().Name(), b.Index())
+			}
+			if got != tt.want || !errors.Is(err, tt.err) {
+				t.Errorf("%s: FindAll(%s) = %q, %v, want %q, %v", tt.name, tt.method, got, err, tt.want, tt.err)
 			}
 		}
 	}

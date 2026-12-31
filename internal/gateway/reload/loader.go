@@ -165,10 +165,12 @@ type Config struct {
 	// Pipeline re-enters Last-Known-Good and candidate content, and in
 	// Control mode what Ruralz Control delivers; required.
 	Pipeline Canonical
-	// Pinned finds the pinned files of a Revision that comes without them
-	// and keeps in the artifact cache what a Revision pins, before lkg/
-	// names it. Nil finds none, RZ-CFG-063 at each pin, and keeps nothing.
-	Pinned Pinned
+	// Pinned finds the pinned files of a Revision that comes without them,
+	// from Ruralz Control or lkg/. Nil finds none, RZ-CFG-063 at each pin.
+	Pinned pinned.Source
+	// Cache keeps on disk what a restart needs of a Revision beside its
+	// canonical form, before lkg/ names it. Nil keeps nothing.
+	Cache Cache
 	// Compiler compiles each Revision (CompilerOf); required.
 	Compiler Compiler
 	// Holder publishes and retires the snapshots; required.
@@ -261,9 +263,9 @@ type Loader struct {
 	// holds it.
 	seqMark    *lkg.Mark
 	seqWritten bool
-	// pins is what the active Revision pins, its files with their content,
-	// until the artifact cache holds it.
-	pins pinned.Pins
+	// needs is what a restart needs of the artifact cache for the active
+	// Revision, until the cache holds it.
+	needs needs
 	// controlState is zero in file mode.
 	controlState
 	// holds counts the handover holds; activations wait while positive.

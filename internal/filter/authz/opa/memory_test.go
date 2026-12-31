@@ -36,7 +36,7 @@ func TestBodyIsReservedFirst(t *testing.T) {
 	v := withBody(t, body)
 	need := bodySize(decoded(t, body))
 	rec := &decisions{}
-	f := build(t, Factory{}, env(t, "package ruralz\nallow if input.request.body.amount < 1000", nil, bodyOnly, rec))
+	f := build(t, Factory{}, env(t, "package ruralz\nallow if input.request.body != {}", nil, bodyOnly, rec))
 	for _, limit := range []int64{1, need / 2, need - 1} {
 		x := exchange(v, nil)
 		x.Budget.Limit = limit
@@ -59,6 +59,20 @@ func TestBodyIsReservedFirst(t *testing.T) {
 	}
 	if x.Budget.Peak != need || x.Budget.Reserved != 0 {
 		t.Errorf("%d bytes were reserved, want %d; %d stay", x.Budget.Peak, need, x.Budget.Reserved)
+	}
+}
+
+// TestOnlyWhatIsReadIsReserved decides over a large body of which the Rego names two
+// members, and one that an array does not have, and checks that only these are reserved.
+func TestOnlyWhatIsReadIsReserved(t *testing.T) {
+	lines := list(4000, `{"sku":"a-1"}`)
+	x := exchange(withBody(t, `{"amount":250,"lines":`+lines+`,"notes":`+lines+`,"tags":["a","b"]}`), nil)
+	f := build(t, Factory{}, env(t, "package ruralz\nallow if {\n\tinput.request.body.amount == 250\n\t\"a\" in input.request.body.tags\n\tnot input.request.body.lines.sku\n}", nil, bodyOnly, nil))
+	if res := f.Handle(t.Context(), phase.OnRequestBody, x); res.Outcome != filter.Continue {
+		t.Errorf("%+v, want an allow", res)
+	}
+	if want := bodySize(decoded(t, `{"amount":250,"lines":[],"tags":["a","b"]}`)); x.Budget.Peak != want || x.Budget.Reserved != 0 {
+		t.Errorf("%d bytes were reserved, want %d; %d stay", x.Budget.Peak, want, x.Budget.Reserved)
 	}
 }
 

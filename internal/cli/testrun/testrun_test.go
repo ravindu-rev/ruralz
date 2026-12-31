@@ -360,6 +360,7 @@ func TestUsage(t *testing.T) {
 		{"control with target", "linux", []string{"--target", "http://127.0.0.1:1", "--control", "https://control.example:8090", file}, "--control needs --bundle"},
 		{"token file with target", "linux", []string{"--target", "http://127.0.0.1:1", "--token-file", "/x", file}, "--token-file needs --bundle"},
 		{"CA file with target", "linux", []string{"--target", "http://127.0.0.1:1", "--ca-file", "/x", file}, "--ca-file needs --bundle"},
+		{"memory State Store with target", "linux", []string{"--target", "http://127.0.0.1:1", "--memory-state-store", file}, "--memory-state-store needs --bundle"},
 		{"control that serves nothing", "linux", []string{"--bundle", dir, "--control", "https://control.example:8090", "--token-file", "/x", file}, "--control"},
 		{"bundle on windows", "windows", []string{"--bundle", dir, file}, "--bundle is not planned on windows"},
 		{"env without environments", "linux", []string{"--bundle", dir, "--env", "staging", file}, "--env needs --environments"},

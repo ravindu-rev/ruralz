@@ -132,7 +132,8 @@ func TestSavedRequest(t *testing.T) {
 // TestSavedTarget checks what a store saves of where the request went: the path and
 // the query string that the leg sent, with the path that the client asked for beside
 // them only where a Policy rewrote it, so that a replay finds both; and the Upstream
-// that answered, but none for a composition, of which a replay runs every step.
+// that answered, but none for a composition, of which a replay runs every step, and
+// instead the step whose own response it is, if any.
 func TestSavedTarget(t *testing.T) {
 	const query = "page=2"
 	for _, tt := range []struct {
@@ -140,20 +141,22 @@ func TestSavedTarget(t *testing.T) {
 		// asked is the path of the client and sent that of the leg.
 		asked, sent, query string
 		composed           bool
+		step               string
 		target, upstream   string
 	}{
-		{"as the client asked", "/v1/a%2Fb", "/v1/a%2Fb", query, false, "https://shop.example/v1/a%2Fb?page=2", testUpstream},
-		{"a path that a Policy rewrote", "/v1/a%2Fb", "/items/a", query, false, "https://shop.example/items/a?page=2#%2Fv1%2Fa%252Fb", testUpstream},
-		{"a path and a query string that Policies rewrote", "/v1/a%23b", "/items/a", "", false, "https://shop.example/items/a#%2Fv1%2Fa%2523b", testUpstream},
-		{"a composition", "/v1/a", "/v1/a", query, true, "https://shop.example/v1/a?page=2", ""},
-		{"a composition for a path that a Policy rewrote", "/v1/a", "/items/a", query, true, "https://shop.example/items/a?page=2#%2Fv1%2Fa", ""},
+		{"as the client asked", "/v1/a%2Fb", "/v1/a%2Fb", query, false, "", "https://shop.example/v1/a%2Fb?page=2", testUpstream},
+		{"a path that a Policy rewrote", "/v1/a%2Fb", "/items/a", query, false, "", "https://shop.example/items/a?page=2#%2Fv1%2Fa%252Fb", testUpstream},
+		{"a path and a query string that Policies rewrote", "/v1/a%23b", "/items/a", "", false, "", "https://shop.example/items/a#%2Fv1%2Fa%2523b", testUpstream},
+		{"a composition that merges", "/v1/a", "/v1/a", query, true, "", "https://shop.example/v1/a?page=2", ""},
+		{"a composition step", "/v1/a", "/v1/a", query, true, "last", "https://shop.example/v1/a?page=2", ""},
+		{"a composition for a path that a Policy rewrote", "/v1/a", "/items/a", query, true, "last", "https://shop.example/items/a?page=2#%2Fv1%2Fa", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t)
 			x := h.get(nil)
 			x.PathV, x.VarsV.Request.Path = tt.asked, tt.sent
 			x.VarsV.Request.SetRawQuery(tt.query)
-			h.do(x, leg{status: http.StatusOK, header: header("max-age=60", t0), body: "x", composed: tt.composed})
+			h.do(x, leg{status: http.StatusOK, header: header("max-age=60", t0), body: "x", composed: tt.composed, step: tt.step})
 			ws := h.queue.recorded()
 			if len(ws) != 1 {
 				t.Fatalf("%d writes", len(ws))
@@ -162,8 +165,8 @@ func TestSavedTarget(t *testing.T) {
 			if err := decodeEntry(&e, ws[0].w.Cache.Entry); err != nil {
 				t.Fatal(err)
 			}
-			if e.target != tt.target || e.upstream != tt.upstream || e.flags&flagComposition != 0 != tt.composed {
-				t.Errorf("saved %s of the Upstream %q with the flags %d, want %s of %q", e.target, e.upstream, e.flags, tt.target, tt.upstream)
+			if e.target != tt.target || e.upstream != tt.upstream || e.step != tt.step || e.flags&flagComposition != 0 != tt.composed {
+				t.Errorf("saved %s of the Upstream %q and the step %q with the flags %d, want %s of %q and %q", e.target, e.upstream, e.step, e.flags, tt.target, tt.upstream, tt.step)
 			}
 			r, err := (&jobEntry{e: &e}).Request(t.Context())
 			if err != nil {
@@ -524,6 +527,51 @@ func TestInvalidation(t *testing.T) {
 	}
 	if o := h.do(h.get(nil), leg{}); string(o.body) != "new" {
 		t.Errorf("after the new store: %q", o.body)
+	}
+}
+
+// TestMutatingRequests checks the requests of a Route that runs a GraphQL mutation for
+// each of them (filter.Received.Mutates): to the cache they are POSTs, whatever their
+// method is. None is answered from the store, which here has the answer of a query that
+// the Route ran before, and none by the 504 of only-if-cached. None is stored or has a
+// result. A success bumps the generation key of the URI, and a failure does not.
+func TestMutatingRequests(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			h := newHarness(t)
+			h.prime(nil, header("max-age=60, stale-while-revalidate=300, stale-if-error=300", t0), "old")
+			before := h.count()
+			run := func(status int, hdr http.Header) {
+				t.Helper()
+				x := h.request(method, "page=2", hdr)
+				x.ReceivedV.Mutates = true
+				x.FinalV = filter.Final{Status: status, LegStatus: status}
+				o := h.do(x, leg{status: status, header: header("max-age=60", t0), body: "changed"})
+				h.f.Invalidate(t.Context(), x)
+				if !o.forwarded || o.cached || o.status != status || string(o.body) != "changed" {
+					t.Errorf("forwarded %v, from the cache %v: %d %q; want the answer of the mutation", o.forwarded, o.cached, o.status, o.body)
+				}
+				if x.CacheResult != "" || len(cacheStatus(o.header)) != 0 || x.TeeLimit != 0 || h.count() != before {
+					t.Errorf("result %q, Cache-Status %q, %d bytes copied for a store; want nothing of the cache", x.CacheResult, cacheStatus(o.header), x.TeeLimit)
+				}
+			}
+			run(http.StatusBadGateway, nil)
+			if n := len(h.queue.recorded()); n != 1 {
+				t.Fatalf("%d writes after a failure, want none beyond the store", n)
+			}
+			if o := h.do(h.get(nil), leg{}); string(o.body) != "old" {
+				t.Errorf("after a failure the cache has %q, want its entry", o.body)
+			}
+			before = h.count()
+			run(http.StatusOK, http.Header{"Cache-Control": {"only-if-cached"}})
+			ws := h.queue.recorded()
+			if len(ws) != 2 || ws[1].class != statestore.ClassInvalidate || ws[1].w.Invalidate != ws[0].w.Cache.Key.URI {
+				t.Fatalf("%d writes after a success, want an invalidation beyond the store", len(ws))
+			}
+			if o := h.do(h.get(nil), leg{status: http.StatusNotFound}); !o.forwarded {
+				t.Error("after a success the cache still has its entry")
+			}
+		})
 	}
 }
 

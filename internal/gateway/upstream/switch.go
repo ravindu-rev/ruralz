@@ -17,25 +17,35 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// Errors of an Endpoint's 101.
+// Errors of an Endpoint's answer to a handshake, or of its 101 to anything else.
 var (
 	// errUnasked is a 101 for a request that asked for no upgrade, which RFC
 	// 9110 section 7.8 forbids a server.
 	errUnasked = errors.New("upstream: the Endpoint switched protocols unasked")
 	// errNoConn is a 101 whose connection the transport did not hand over.
 	errNoConn = errors.New("upstream: the 101 came without its connection")
+	// errNoSocket is a success without a connection for the handshake of a
+	// subscription, which the operation is no part of
+	// (docs/architecture/07-multi-protocol.md "Subscriptions").
+	errNoSocket = errors.New("upstream: the Endpoint answered the handshake of a subscription and switched no protocols")
 )
 
-// webSocket is how every attempt to a websocket Upstream begins: with an
-// opening handshake of its own (docs/architecture/07-multi-protocol.md
-// "Session lifecycle"), in the place of the one the client sent.
+// webSocket is how an attempt that opens a connection begins: with an opening
+// handshake of its own. One to a websocket Upstream has it in the place of the
+// one the client sent (docs/architecture/07-multi-protocol.md "Session
+// lifecycle"), and one that opens the subscription of an operation in the place
+// of a request (docs/architecture/07-multi-protocol.md "Subscriptions").
 type webSocket struct {
 	// compression is Upstream.spec.websocket.compression, which offers the
 	// Endpoint permessage-deflate.
 	compression bool
 	// multiplex is mode: multiplex. An attempt then opens a connection for all
-	// sessions on the Endpoint, whose one subprotocol is that of the envelopes.
+	// sessions on the Endpoint.
 	multiplex bool
+	// protocol is the one subprotocol that the connection can have, that of the
+	// envelopes in multiplex mode; empty where the client and the Endpoint agree
+	// on one.
+	protocol string
 }
 
 // webSocketOf returns the handshake settings of an Upstream; nil for one of
@@ -49,23 +59,35 @@ func webSocketOf(sp *v1alpha1.UpstreamSpec) *webSocket {
 		w.compression = ws.Compression != nil && *ws.Compression
 		w.multiplex = ws.Mode != nil && *ws.Mode == v1alpha1.WebSocketModeMultiplex
 	}
+	if w.multiplex {
+		w.protocol = handshake.Multiplexed
+	}
 	return w
+}
+
+// socketsOf returns the handshake settings of the connections that the
+// subscriptions at a graphql Upstream have, one for each; nil for one whose
+// graphql.subscriptions is sse, and for one of another protocol.
+func socketsOf(sp *v1alpha1.UpstreamSpec) *webSocket {
+	if sp.Protocol != v1alpha1.UpstreamProtocolGraphQL {
+		return nil
+	}
+	if g := sp.GraphQL; g != nil && g.Subscriptions != nil && *g.Subscriptions == v1alpha1.GraphQLSubscriptionsSSE {
+		return nil
+	}
+	return &webSocket{protocol: handshake.GraphQL}
 }
 
 // shares reports whether the sessions of the Upstream share their connections to it.
 func (w *webSocket) shares() bool { return w != nil && w.multiplex }
 
-// open returns the handshake of one attempt; nil when the Upstream takes
-// ordinary requests.
+// open returns the handshake of one attempt; nil for one that sends an ordinary
+// request.
 func (w *webSocket) open() *handshake.Request {
 	if w == nil {
 		return nil
 	}
-	r := &handshake.Request{Key: handshake.NewKey(), Deflate: w.compression}
-	if w.multiplex {
-		r.Protocol = handshake.Multiplexed
-	}
-	return r
+	return &handshake.Request{Key: handshake.NewKey(), Deflate: w.compression, Protocol: w.protocol}
 }
 
 // switched settles a 101 that answered req, whose handshake was ask, nil
@@ -94,8 +116,8 @@ func switched(ask *handshake.Request, req *http.Request, resp *http.Response) er
 	return nil
 }
 
-// switchedBody is the Body of the 101 a leg to a websocket Upstream returns
-// (snapshot.Switched).
+// switchedBody is the Body of the 101 that a leg returns which opened a
+// connection (snapshot.Switched).
 type switchedBody struct {
 	conn io.ReadWriteCloser
 	// raw is the connection to the Endpoint, under its TLS session when there

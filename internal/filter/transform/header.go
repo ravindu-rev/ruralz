@@ -6,7 +6,6 @@ package transform
 import (
 	"net/http"
 	"slices"
-	"strings"
 )
 
 // Canonical keys of the fields a transform reads or writes besides its header
@@ -70,27 +69,6 @@ func foldVariants(h http.Header, names []string) {
 			continue
 		}
 		h[n] = slices.Clip(lines)
-	}
-}
-
-// weakenETag turns every strong entity-tag line of h's ETag weak by
-// prefixing W/, since a rewritten body no longer equals the Upstream's
-// bytes (docs/architecture/03-data-plane.md "Transform Policies",
-// "Validators"); weak tags and other lines stay.
-func weakenETag(h http.Header) {
-	lines := h[keyETag]
-	var out []string
-	for i, l := range lines {
-		if !strings.HasPrefix(l, `"`) {
-			continue
-		}
-		if out == nil {
-			out = slices.Clone(lines)
-		}
-		out[i] = "W/" + l
-	}
-	if out != nil {
-		h[keyETag] = out
 	}
 }
 

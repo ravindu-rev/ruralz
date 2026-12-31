@@ -67,6 +67,7 @@ func (b *build) policyOf(e hub.Entry, index int) *snapshot.Policy {
 	}
 	if a := b.byKey[attachKey{policy: e.Policy, scope: e.Scope, phases: e.Phases}]; a != nil {
 		p.When, p.StateStoreTimeout, p.Filter, p.Consumptive, p.Metrics = a.when, a.timeout, a.filter, a.consumptive, a.metrics
+		p.ReadsResponse = a.readsResponse || a.readsDocuments
 	}
 	return p
 }
@@ -137,9 +138,8 @@ func (b *build) legChain(leg *hub.Leg) *snapshot.LegChain {
 // its match.when, chain, what its protocol serves it with and its mirrors,
 // or its redirect, body needs, timeouts and State Store bound, recording
 // each refusal. Without an Upstream set (an Upstream was refused)
-// forwarders and mirrors are left out. No request of a Route to graphql
-// Upstreams is mirrored. It returns the compiled match.when of each Route by
-// name, for the Routers, or ctx's error.
+// forwarders and mirrors are left out. It returns the compiled match.when of
+// each Route by name, for the Routers, or ctx's error.
 func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, error) {
 	routes := b.b.Routes()
 	whens := make(map[string]expr.Program, len(routes))
@@ -198,8 +198,9 @@ func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, err
 				}
 			}
 			out.Forward, out.Decoder, out.Transcoder, out.Upgrade, out.Calls = sv.forward, sv.decoder, sv.transcoder, sv.upgrade, sv.calls
+			out.Mutates = sv.mutates
 			gate = sv.gatesRequest()
-			if rt.Spec.Composition == nil && protocol != v1alpha1.UpstreamProtocolGraphQL {
+			if len(rt.Spec.Upstreams) > 0 {
 				out.Mirrors = b.mirrorsOf(rt, inFlight)
 			}
 		}

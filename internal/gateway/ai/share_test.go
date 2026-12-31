@@ -4,17 +4,23 @@
 package ai
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
+	"testing/iotest"
+	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
 	"github.com/ravindu-rev/ruralz/internal/ai/estimate"
 	"github.com/ravindu-rev/ruralz/internal/ai/modelcall"
 	"github.com/ravindu-rev/ruralz/internal/ai/price"
+	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -107,7 +113,11 @@ func TestSharesOfSteps(t *testing.T) {
 				if err := in.Unread(int64(tt.rest)); err != nil {
 					t.Fatal(err)
 				}
-				want[name] = modelcall.Share{Input: in.Tokens() + int64(1500*tt.media), Output: of.output}
+				tokens, err := in.Tokens()
+				if err != nil {
+					t.Fatal(err)
+				}
+				want[name] = modelcall.Share{Input: tokens + int64(1500*tt.media), Output: of.output}
 			}
 			tokens := int64(0)
 			for name, w := range want {
@@ -227,6 +237,130 @@ func TestSharesOfOperations(t *testing.T) {
 	}
 }
 
+// seeing returns the messages of a chat with a text and a picture that the body only names.
+func seeing(text string) string {
+	return `"messages":[{"role":"user","content":[{"type":"text","text":"` + text + `"},{"type":"image_url","image_url":{"url":"https://images.example.com/bee.png"}}]}]`
+}
+
+// TestSharesOfUnknownSize: nobody knows the size of a part by reference, so with one in the
+// body of the client a step may use the largest limits.maxInputTokens among the models of its
+// Upstream, and what the texts make of the body where that is more or none has a limit. An
+// operation that reads no such part has only text.
+func TestSharesOfUnknownSize(t *testing.T) {
+	const chatPath, vectors = "/v1/chat/completions", "/v1/embeddings"
+	picture, long := "{"+seeing("Which bee is it?")+"}", "{"+seeing(strings.Repeat("Which bee is it?", 50))+"}"
+	g := newRig(t)
+	g.provider("acme", v1alpha1.AIDialectOpenAI)
+	for _, tt := range []struct {
+		name string
+		// limits are limits.maxInputTokens of the models, 0 for one without.
+		limits     []int64
+		path, body string
+		// want is E, and 0 for what the texts of the body make.
+		want int64
+	}{
+		{"one limit", []int64{5000}, chatPath, picture, 5000},
+		{"two limits", []int64{5000, 9000, 700}, chatPath, picture, 9000},
+		{"a limit between models without one", []int64{0, 5000, 0}, chatPath, picture, 5000},
+		{"no limit", []int64{0, 0}, chatPath, picture, 0},
+		{"a limit below what the texts make", []int64{100}, chatPath, long, 0},
+		{"no part by reference", []int64{5000}, chatPath, chat(""), 0},
+		{"an operation that reads none", []int64{5000}, vectors, picture, 0},
+		{"any operation", []int64{5000}, "", picture, 5000},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			share := func(limited bool) int64 {
+				up := &modelcall.Upstream{Name: "llm", Surface: v1alpha1.AISurfaceOpenAI, Dialect: v1alpha1.AIDialectOpenAI}
+				for i, n := range tt.limits {
+					l := v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(40))}
+					if n != 0 && limited {
+						l.MaxInputTokens = &n
+					}
+					up.Models = append(up.Models, g.model(fmt.Sprintf("m%d", i), limits(l), "acme"))
+				}
+				s := NewSteps(&g.env, Options{Budgeted: true})
+				s.Add(Step{Name: "ask", Upstream: &Upstream{Upstream: up}, Path: tt.path})
+				return inputOf(t, s, tt.body)
+			}
+			want := tt.want
+			if want == 0 {
+				want = share(false)
+			}
+			if got := share(true); got != want || got == 0 {
+				t.Errorf("the step may use %d tokens of input, want %d", got, want)
+			}
+		})
+	}
+}
+
+// TestStepsWithReferences: beside a Token Budget a step with a part by reference asks its
+// model where that has a limit which is reserved for the step. It is refused for a model
+// without one, and where only a Policy has put the part there, in the first attempt or a
+// later one, since nobody knew of it when the budget was asked.
+func TestStepsWithReferences(t *testing.T) {
+	asks := func(model, messages string) string { return `{"model":"` + model + `",` + messages + `}` }
+	const none = `"messages":[{"role":"user","content":"Which bee is it?"}]`
+	// adding is a Policy that puts the picture in at the attempt n.
+	adding := func(n int) *hooks {
+		return &hooks{request: func(leg *filter.Leg) *filter.Response {
+			if leg.Attempt == n {
+				swap(leg.Request, asks("chat", seeing("Which bee is it?")))
+			}
+			return nil
+		}}
+	}
+	for _, tt := range []struct {
+		name    string
+		options Options
+		body    string
+		hooks   *hooks
+		// failing says that the first candidate fails.
+		failing bool
+		status  int
+		detail  string
+	}{
+		{"a model with a limit", Options{Budgeted: true}, asks("chat", seeing("Which bee is it?")), nil, false, 200, ""},
+		{"for the second candidate too", Options{Budgeted: true}, asks("chat", seeing("Which bee is it?")), nil, true, 200, ""},
+		{"a body that a Policy writes anew", Options{Budgeted: true}, asks("", seeing("Which bee is it?")), adding(1), false, 200, ""},
+		{"a model without one", Options{Budgeted: true}, asks("free", seeing("Which bee is it?")), nil, false, 400, "which the model does not set"},
+		{"a model without one and no Token Budget", Options{}, asks("free", seeing("Which bee is it?")), nil, false, 200, ""},
+		{"a part that a Policy adds", Options{Budgeted: true}, asks("chat", none), adding(1), false, 400, "that a Policy has added"},
+		{"a part that a Policy adds without a Token Budget", Options{}, asks("chat", none), adding(1), false, 200, ""},
+		{"a part that a Policy adds for the second candidate", Options{Budgeted: true}, asks("chat", none), adding(2), true, 400, "that a Policy has added"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := newRig(t)
+			g.provider("acme", v1alpha1.AIDialectOpenAI)
+			g.provider("second", v1alpha1.AIDialectOpenAI)
+			served := "acme"
+			if tt.failing {
+				served = "second"
+				g.enqueue("acme", mockai.Answer{Failure: mockai.Overloaded})
+			}
+			r := g.route(setup{options: tt.options, spec: noRetry(), models: []*modelcall.Model{
+				g.model("chat", limits(v1alpha1.AIModelLimits{MaxInputTokens: ptr(int64(5000)), MaxOutputTokens: ptr(int64(40))}), "acme", "second"),
+				g.model("free", capped(), "acme"),
+			}})
+			s, _ := g.step(r, 1<<20, request{body: tt.body, hooks: tt.hooks})
+			if s.status != tt.status || !strings.Contains(s.detail, tt.detail) {
+				t.Fatalf("answered %d %s, %q (%v), want %d with %q", s.status, s.problem, s.detail, s.err, tt.status, tt.detail)
+			}
+			if tt.status == http.StatusOK {
+				if body := string(g.call(served, 0).Body); !strings.Contains(body, "bee.png") {
+					t.Errorf("the provider has got %s, want the picture in it", body)
+				}
+				return
+			}
+			if s.problem != "RZ-AI-002" || !strings.HasPrefix(s.detail, "messages[0].content[1].image_url.url ") {
+				t.Errorf("the step is refused with %s, %q, want RZ-AI-002 and the part", s.problem, s.detail)
+			}
+			if n := len(g.mocks[served].Calls()); n != 0 {
+				t.Errorf("the provider %s has got %d calls", served, n)
+			}
+		})
+	}
+}
+
 // TestSharesOfStepsWithoutABudget: nothing reads the body of the client where no Token
 // Budget reserves for the steps.
 func TestSharesOfStepsWithoutABudget(t *testing.T) {
@@ -290,6 +424,65 @@ func TestSharesOfStepsAreBounded(t *testing.T) {
 				t.Errorf("%d bytes stay reserved", n)
 			}
 		})
+	}
+}
+
+// slow is a clock of a slow Node: each look at it takes 100 µs, and so does the encoding of
+// each KiB of a text.
+type slow struct{ *clocktest.Fake }
+
+// Now implements clock.Clock.
+func (c slow) Now() time.Time {
+	c.Advance(100 * time.Microsecond)
+	return c.Fake.Now()
+}
+
+// Since implements clock.Clock.
+func (c slow) Since(t time.Time) time.Duration { return c.Now().Sub(t) }
+
+// TestSharesOfLongTexts: the samples of a text that is too long to encode whole reach its end
+// on a slow Node too, for a request and for the share of a step that sends the body of the
+// client. Each request has other samples, and none is let through without random bytes for
+// their places.
+func TestSharesOfLongTexts(t *testing.T) {
+	s := sized(t, askings()[0])
+	estimator, err := estimate.New(slow{clocktest.New(epoch())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.env.Estimator, s.env.Random = estimator, &counting{}
+	// The end of the text has four times as many tokens for a KiB as its beginning.
+	const front, back = 600, 300
+	body := `{"model":"chat","messages":[{"role":"user","content":"` + strings.Repeat(" the", front<<8) + strings.Repeat("1 2 3 4 ", back<<7) + `"}]}`
+	want := int64(front<<8+back<<10) * 3 / 2
+	seen := map[int64]bool{}
+	for range 5 {
+		read, ok := readOf(t, s, "/v1/chat/completions", body)
+		if !ok {
+			t.Fatal("the decoder of the step refuses the body")
+		}
+		seen[read] = true
+		for of, n := range map[string]int64{"request": read, "share": inputOf(t, s, body)} {
+			if n < want*9/10 || n > want*11/10 {
+				t.Errorf("the %s has %d tokens, want about %d", of, n, want)
+			}
+		}
+	}
+	if len(seen) == 1 {
+		t.Error("five requests have the same samples")
+	}
+
+	s.env.Random = iotest.ErrReader(errors.New("no random bytes"))
+	x := sending(body)
+	_, refused := s.Decode(t.Context(), x)
+	if status, _ := answered(refused); status != http.StatusInternalServerError || x.Budget.Reserved != 0 {
+		t.Errorf("without random bytes the composition is refused with %+v, and %d bytes stay reserved", refused, x.Budget.Reserved)
+	}
+	call := modelcall.New(modelcall.Options{Limits: s.env.Limits}).Add("ask", s.steps[0].Upstream.Upstream)
+	d := decoder{env: s.env, up: s.steps[0].Upstream, o: s.o, memory: x}
+	_, err = d.decode(call, dialect.Input{Method: http.MethodPost, Path: "/v1/chat/completions", Body: []byte(body)})
+	if status, _ := answered(refusal(call, err)); err == nil || status != http.StatusInternalServerError || x.Budget.Reserved != 0 {
+		t.Errorf("without random bytes the request is refused with %d (%v), and %d bytes stay reserved", status, err, x.Budget.Reserved)
 	}
 }
 

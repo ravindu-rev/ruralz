@@ -571,7 +571,7 @@ func TestGuardedContent(t *testing.T) {
 }
 
 // TestRecordsNothing: no text is read where no span would show it, and every
-// method of the Recorder that is not there does nothing.
+// method of the Recorder that is not there does nothing. No such call lacks a text.
 func TestRecordsNothing(t *testing.T) {
 	embeddings := generation{dialect: v1alpha1.AIDialectOpenAI, path: "/v1/embeddings", body: `{"model":"m","input":"secret"}`}
 	models, err := dialect.Decode(v1alpha1.AIDialectOpenAI, dialect.Input{Method: "GET", Path: "/v1/models"}, dialect.Options{})
@@ -579,6 +579,10 @@ func TestRecordsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	sampled := newContentSpan()
+	var missed lost
+	quiet := missed.capturing()
+	quiet.capture = false
+	long := chat(user(strings.Repeat("a", maxText)))
 	for _, c := range []struct {
 		name  string
 		m     *Model
@@ -586,11 +590,11 @@ func TestRecordsNothing(t *testing.T) {
 		r     *dialect.Request
 		empty bool
 	}{
-		{"an AIModel that does not ask for it", &Model{}, sampled, chat(user("Hi")).request(t), true},
-		{"a span that takes no text, as that of a request that is not sampled", capturing(), newSpan(), chat(user("Hi")).request(t), true},
-		{"embeddings", capturing(), sampled, embeddings.request(t), true},
-		{"the list of models", capturing(), sampled, models, true},
-		{"a prompt that all of them ask for", capturing(), sampled, chat(user("Hi")).request(t), false},
+		{"an AIModel that does not ask for it", quiet, sampled, long.request(t), true},
+		{"a span that takes no text, as that of a request that is not sampled", missed.capturing(), newSpan(), long.request(t), true},
+		{"embeddings", missed.capturing(), sampled, embeddings.request(t), true},
+		{"the list of models", missed.capturing(), sampled, models, true},
+		{"a prompt that all of them ask for", missed.capturing(), sampled, chat(user("Hi")).request(t), false},
 	} {
 		b := new(budget)
 		rec := c.m.Record(c.s, b, 0, c.r)
@@ -602,7 +606,9 @@ func TestRecordsNothing(t *testing.T) {
 			t.Errorf("%s: the span waits for a text: %v", c.name, sampled.waits)
 		}
 		if c.empty {
-			rec.Follow(sampled)
+			if rec.Follow(sampled) {
+				t.Errorf("%s: another span takes over what is not there", c.name)
+			}
 			rec.Attach()
 		}
 		rec.Drop()
@@ -610,6 +616,123 @@ func TestRecordsNothing(t *testing.T) {
 			t.Errorf("%s: %d bytes are reserved, and the span got %d texts and %d empty ones", c.name, b.held, sampled.sets, sampled.empties)
 		}
 	}
+	if missed != (lost{}) {
+		t.Errorf("%v calls count as ones whose span lacks text", missed)
+	}
+}
+
+// TestLosses: a call whose span lacks text counts once, for a text over the limit of an
+// attribute or, whatever else the span lacks, for a budget without room, which leaves it
+// none. No other call counts, nor an attempt whose text nobody wants in the end.
+func TestLosses(t *testing.T) {
+	tooLong, noRoom := lost{emit.AICaptureSizeLimit: {1}}, lost{emit.AICaptureBufferBudget: {1}}
+	long := strings.Repeat("a", maxText)
+	answer := func(text string) []byte { return []byte(`{"choices":[{"message":{"content":` + quote(text) + `}}]}`) }
+	calling := func(arguments string) generation {
+		return generation{dialect: v1alpha1.AIDialectOllama, path: "/api/chat", body: `{"model":"m","messages":[{"role":"assistant","tool_calls":[{"function":{"name":"f","arguments":` + arguments + `}}]}]}`}
+	}
+	streamed := chat(user("Hi"))
+	streamed.body = strings.TrimSuffix(streamed.body, "}") + `,"stream":true}`
+	for _, c := range []struct {
+		name    string
+		g       generation
+		framing dialect.Framing
+		answer  [][]byte
+		want    lost
+	}{
+		{"texts that fit", chat(user("Hi")), dialect.FramingNone, [][]byte{answer("a")}, lost{}},
+		{"a prompt without a text", chat(""), dialect.FramingNone, nil, lost{}},
+		{"an image, whose bytes no span shows", chat(`{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + long + `"}}]}`), dialect.FramingNone, nil, lost{}},
+		{"a value that shows as its text", calling(strings.Repeat("[", maxLevels+1) + strings.Repeat("]", maxLevels+1)), dialect.FramingNone, nil, lost{}},
+		{"a document that the client has not got whole", chat(user("Hi")), dialect.FramingNone, [][]byte{answer(long)[:maxText], nil}, lost{}},
+		{"a long message", chat(user(long)), dialect.FramingNone, nil, tooLong},
+		{"a long value", calling(`{"a":` + quote(long) + `}`), dialect.FramingNone, nil, tooLong},
+		{"an older message that has no room", chat(user(long) + "," + user("Hi")), dialect.FramingNone, nil, tooLong},
+		{"a long system prompt", generation{dialect: v1alpha1.AIDialectAnthropic, path: "/v1/messages", body: `{"model":"m","max_tokens":1,"system":` + quote(long) + `,"messages":[` + user("Hi") + `]}`}, dialect.FramingNone, nil, tooLong},
+		{"a long answer", chat(user("Hi")), dialect.FramingNone, [][]byte{answer(long)}, tooLong},
+		{"a long stream", streamed, dialect.FramingSSE, slices.Repeat([][]byte{delta(`{"content":` + quote(long[:maxText/8]) + `}`)}, 9), tooLong},
+		{"a long message and a long answer", chat(user(long)), dialect.FramingNone, [][]byte{answer(long)}, tooLong},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got lost
+			s := newContentSpan()
+			rec := got.capturing().Record(s, new(budget), 0, c.g.request(t))
+			for i, piece := range c.answer {
+				rec.Sent(c.framing, piece, len(piece) > 0 && i == len(c.answer)-1)
+			}
+			if got != (lost{}) {
+				t.Errorf("%v calls count before the call is over", got)
+			}
+			rec.Attach()
+			rec.Attach()
+			if got != c.want {
+				t.Errorf("%v calls lack a text, want %v; the span has the prompt %.80s and the answer %.80s", got, c.want, s.content.InputMessages, s.content.OutputMessages)
+			}
+		})
+	}
+
+	t.Run("another attempt takes over a long message", func(t *testing.T) {
+		var got lost
+		rec := got.capturing().Record(newContentSpan(), new(budget), 0, chat(user(long)).request(t))
+		if !rec.Follow(newContentSpan()) {
+			t.Error("the span of the next attempt does not take the text over")
+		}
+		if rec.Attach(); got != tooLong {
+			t.Errorf("%v calls lack a text, want %v", got, tooLong)
+		}
+	})
+	t.Run("nobody wants the text of the attempt", func(t *testing.T) {
+		var got lost
+		for _, b := range []*budget{{}, {full: 1}} {
+			rec := got.capturing().Record(newContentSpan(), b, 0, chat(user(long)).request(t))
+			rec.Drop()
+			rec.Attach()
+		}
+		if got != (lost{}) {
+			t.Errorf("%v calls lack a text", got)
+		}
+	})
+	t.Run("no room for a long message", func(t *testing.T) {
+		for full := 1; ; full++ {
+			var got lost
+			b := &budget{full: full}
+			rec := got.capturing().Record(newContentSpan(), b, 0, chat(user(long)).request(t))
+			if b.calls < full {
+				rec.Drop()
+				break
+			}
+			rec.Sent(dialect.FramingNone, answer("a"), true)
+			rec.Attach()
+			if rec.Attach(); got != noRoom {
+				t.Fatalf("without room for reservation %d, %v calls lack a text, want %v", full, got, noRoom)
+			}
+		}
+	})
+	t.Run("no room for the answer to a long message", func(t *testing.T) {
+		var got lost
+		b, s := new(budget), newContentSpan()
+		rec := got.capturing().Record(s, b, 0, chat(user(long)).request(t))
+		b.full = b.calls + 1
+		rec.Sent(dialect.FramingNone, answer("a"), true)
+		if rec.Attach(); got != noRoom || s.sets != 0 || b.held != 0 {
+			t.Errorf("%v calls lack a text, want %v; the span has got %d texts, and %d bytes are reserved", got, noRoom, s.sets, b.held)
+		}
+	})
+	t.Run("room for the next attempt", func(t *testing.T) {
+		var got lost
+		b, first, second := &budget{full: 1}, newContentSpan(), newContentSpan()
+		m, r := got.capturing(), chat(user("Hi")).request(t)
+		rec := m.Record(first, b, 0, r)
+		if rec.Follow(second) || second.waits {
+			t.Fatal("the next attempt takes over a text that is not there")
+		}
+		rec.Drop()
+		b.full = 0
+		rec = m.Record(second, b, 0, r)
+		if rec.Attach(); got != (lost{}) || second.sets != 1 || first.sets != 0 {
+			t.Errorf("%v calls lack a text, and the spans have got %d and %d texts", got, first.sets, second.sets)
+		}
+	})
 }
 
 // TestCaptureContent: only an AIModel that sets captureContent to true asks for
@@ -621,7 +744,7 @@ func TestCaptureContent(t *testing.T) {
 		set  *bool
 		want bool
 	}{{"not set", nil, false}, {"false", &no, false}, {"true", &yes, true}} {
-		m := NewModel(&v1alpha1.AIModelSpec{CaptureContent: c.set}, nil)
+		m := NewModel(&v1alpha1.AIModelSpec{CaptureContent: c.set}, nil, losses{})
 		if rec := m.Record(newContentSpan(), new(budget), 0, chat(user("Hi")).request(t)); (rec != nil) != c.want {
 			t.Errorf("captureContent %s: recorded %v", c.name, rec != nil)
 		}
@@ -644,7 +767,9 @@ func TestAttach(t *testing.T) {
 		other := newContentSpan()
 		rec.Attach()
 		rec.Sent(dialect.FramingNone, []byte(`{"choices":[{"message":{"content":"b"}}]}`), true)
-		rec.Follow(other)
+		if rec.Follow(other) {
+			t.Error("another span takes over a text that a span has")
+		}
 		rec.Attach()
 		rec.Drop()
 		if s.sets != 1 || s.empties != 0 || other.waits || other.sets+other.empties != 0 || held == 0 || b.held != held {
@@ -660,8 +785,7 @@ func TestAttach(t *testing.T) {
 	t.Run("the span of the next attempt takes it over", func(t *testing.T) {
 		b, s, rec := start()
 		held, next := b.held, newContentSpan()
-		rec.Follow(next)
-		if s.waits || s.sets != 0 || s.empties != 1 || !next.waits || b.held != held {
+		if !rec.Follow(next) || s.waits || s.sets != 0 || s.empties != 1 || !next.waits || b.held != held {
 			t.Errorf("the first span waits: %v, with %d texts, the second one waits: %v, and %d of %d bytes are reserved", s.waits, s.sets, next.waits, b.held, held)
 		}
 		rec.Sent(dialect.FramingNone, []byte(answer), true)
@@ -674,7 +798,9 @@ func TestAttach(t *testing.T) {
 	})
 	t.Run("the span of the next attempt takes no text", func(t *testing.T) {
 		b, s, rec := start()
-		rec.Follow(newSpan())
+		if rec.Follow(newSpan()) {
+			t.Error("a span that takes no text takes it over")
+		}
 		rec.Attach()
 		if b.held != 0 || s.waits || s.sets != 0 {
 			t.Errorf("%d bytes are reserved, and the span before waits: %v, with %d texts", b.held, s.waits, s.sets)
@@ -733,7 +859,7 @@ func TestDocumentInPieces(t *testing.T) {
 }
 
 // TestNoRoom: whichever reservation the budget refuses, the span gets no text at
-// all, and nothing stays reserved.
+// all, nothing stays reserved, and the call counts as one without room.
 func TestNoRoom(t *testing.T) {
 	g := prompts(t)["anthropic-messages"]
 	_, framing, body := asked(t, "anthropic-messages.sse")
@@ -756,20 +882,21 @@ func TestNoRoom(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			for full := 1; ; full++ {
+				var missed lost
 				b, s := &budget{full: full}, newContentSpan()
-				rec := capturing().Record(s, b, 0, g.request(t))
+				rec := missed.capturing().Record(s, b, 0, g.request(t))
 				for i, p := range c.pieces {
 					rec.Sent(c.framing, p, i == len(c.pieces)-1)
 				}
 				rec.Attach()
 				if b.calls < full {
-					if s.sets != 1 || full < c.least {
-						t.Errorf("with room for all %d reservations the span gets %d texts", b.calls, s.sets)
+					if s.sets != 1 || full < c.least || missed[emit.AICaptureBufferBudget].n != 0 {
+						t.Errorf("with room for all %d reservations the span gets %d texts, and %v calls lack one", b.calls, s.sets, missed)
 					}
 					return
 				}
-				if s.sets != 0 || s.waits || b.held != 0 {
-					t.Fatalf("without room for reservation %d the span gets %d texts, waits: %v, and %d bytes stay reserved", full, s.sets, s.waits, b.held)
+				if s.sets != 0 || s.waits || b.held != 0 || missed != (lost{emit.AICaptureBufferBudget: {1}}) {
+					t.Fatalf("without room for reservation %d the span gets %d texts, waits: %v, %d bytes stay reserved, and %v calls lack a text", full, s.sets, s.waits, b.held, missed)
 				}
 			}
 		})

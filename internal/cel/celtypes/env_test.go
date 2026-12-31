@@ -95,7 +95,7 @@ func fullVars() *expr.Vars {
 			Labels: map[string]string{"org": "acme"}, Quotas: []string{"daily-tokens"},
 		},
 		Auth:     &expr.Auth{Method: "jwt", Claims: FromNative(map[string]any{"scope": "orders:read orders:write", "sub": "u1"})},
-		Response: &expr.Response{Status: 503, Header: http.Header{"Retry-After": {"5"}}, Body: FromNative(map[string]any{"total": jsonNum("12.5")})},
+		Response: &expr.Response{Status: 503, Header: http.Header{"Retry-After": {"5"}}, Body: FromNative(map[string]any{"total": jsonNum("12.5")}), Code: "RZ-UP-003"},
 		Error:    &expr.AttemptError{Kind: "reset"},
 		Upstream: &expr.Upstream{Name: "orders-v1", Endpoint: "10.0.0.7:8080"},
 		Attempt:  2,

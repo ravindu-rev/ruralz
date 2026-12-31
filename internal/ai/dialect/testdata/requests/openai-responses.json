@@ -60,7 +60,7 @@
   "max_output_tokens": 4000,
   "max_tool_calls": 3,
   "metadata": {"ticket": "case 4711"},
-  "moderation": {"model": "omni-moderation-latest", "policy": {"input": {"mode": "score"}}},
+  "moderation": {"model": null, "policy": {"input": {"mode": "score"}}},
   "parallel_tool_calls": true,
   "previous_response_id": "resp_1",
   "prompt": {"id": "pmpt_1", "version": "2", "variables": {"customer name": "Ada L.", "photo": {"type": "input_image", "image_url": "https://example.com/ada.png"}, "note": {"type": "input_text", "text": "a note"}}},
@@ -89,7 +89,7 @@
     {"type": "mcp", "server_label": "inside", "tunnel_id": "tun_1"},
     {"type": "shell", "environment": {"type": "container_auto", "file_ids": ["file-doc6"], "skills": [{"type": "skill_reference", "skill_id": "skill_1"}]}},
     {"type": "shell", "environment": {"type": "container_reference", "container_id": "cntr_4"}},
-    {"type": "image_generation", "input_image_mask": {"file_id": "file-mask1"}},
+    {"type": "image_generation", "model": null, "output_format": "svg", "svg": {"model": null, "reasoning": {"effort": "low"}}, "input_image_mask": {"file_id": "file-mask1"}},
     {"type": "namespace", "name": "weather data", "description": "All of it", "tools": [{"type": "function", "name": "more"}]}
   ],
   "top_logprobs": 0,

@@ -301,12 +301,7 @@ func TestTapFirstSubscriptionRefused(t *testing.T) {
 // TestTapFirstSubscriptionUnreachable: a Node that cannot be reached at
 // the first subscription exits 2.
 func TestTapFirstSubscriptionUnreachable(t *testing.T) {
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
+	const addr = "127.0.0.1:1"
 	r := execute(t, testOptions(clocktest.New(epoch())), nil, "dev", "tap", "--admin", "http://"+addr)
 	if r.code != command.ExitNoResult || r.stdout != "" || !strings.HasPrefix(r.stderr, "ruralz dev tap: GET http://"+addr+"/tap?sample=1: ") {
 		t.Errorf("dev tap = exit %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)

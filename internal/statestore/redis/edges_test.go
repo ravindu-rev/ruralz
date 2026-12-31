@@ -108,6 +108,16 @@ func TestMalformedRepliesAreSTS002(t *testing.T) {
 			f.read(l)
 			return l.Err
 		}},
+		{"TIME past every time", &fault{cmd: "TIME", raw: array(bulk(strconv.FormatInt(maxTime/1000, 10)), bulk("0"))}, func(f *fixture) *statestore.Error {
+			l := lookupCall(k, d)
+			f.read(l)
+			return l.Err
+		}},
+		{"TIME with too many microseconds", &fault{cmd: "TIME", raw: array(bulk("1790000000"), bulk("1000000"))}, func(f *fixture) *statestore.Error {
+			l := lookupCall(k, d)
+			f.read(l)
+			return l.Err
+		}},
 		{"write reply out of range", &fault{cmd: "EVALSHA", raw: integer(2)}, func(f *fixture) *statestore.Error {
 			w := &statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: callTO, Invalidate: d}
 			f.write(w)

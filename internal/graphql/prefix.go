@@ -6,6 +6,7 @@ package graphql
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"unicode/utf8"
 
@@ -21,6 +22,11 @@ const PrefixBytes = 64 << 10
 // (target), as no short text of a request does: a budget gives out more than a name has
 // at once, and would hold it for each request.
 const freeName = 256
+
+// ErrNoOperation is the error of SelectQuery for a GET that carries no operation, such
+// as that of a browser that opens a page. It refuses nothing: no match.graphql matches
+// the request, and another Route may.
+var ErrNoOperation = errors.New("graphql: the query string has no part of a GraphQL request")
 
 // Selector is what match.graphql compares with a request: the type and the
 // name of the operation it runs. The name is the operation's own, whether or
@@ -60,11 +66,15 @@ func SelectBody(ctx context.Context, prefix []byte, complete bool, needs Needs, 
 }
 
 // SelectQuery returns the Selector of a GET with the given query string, as
-// SelectBody does of a whole body.
+// SelectBody does of a whole body. Its error is ErrNoOperation, whatever the Routes
+// need, for a query string that has no part of a GraphQL request.
 func SelectQuery(ctx context.Context, rawQuery string, needs Needs, docs Documents, m Memory) (Selector, error) {
 	r, err := DecodeQuery(rawQuery, m)
 	if err != nil {
 		return Selector{}, err
+	}
+	if !r.named {
+		return Selector{}, ErrNoOperation
 	}
 	v := bodyView{request: *r}
 	return v.selector(ctx, needs, docs)

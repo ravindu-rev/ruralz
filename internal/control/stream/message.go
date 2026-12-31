@@ -25,8 +25,14 @@ const (
 	// codeDigest is RZ-CFG-027: a patched Revision or a re-hashed one does
 	// not hash to its digest.
 	codeDigest = "RZ-CFG-027"
-	// codeSignature is RZ-CFG-033: a signature does not verify.
+	// codeSignature is RZ-CFG-033: a signature does not verify, that of a
+	// Plugin included.
 	codeSignature = "RZ-CFG-033"
+	// codePolicyArtifact and codePinned are RZ-CFG-054 and RZ-CFG-063: a
+	// policy artifact, and content pinned by digest, that is unavailable or
+	// refused, for its signature too.
+	codePolicyArtifact = "RZ-CFG-054"
+	codePinned         = "RZ-CFG-063"
 )
 
 // Bounds of what a Node's messages may hold (targets): what a replica keeps
@@ -79,6 +85,9 @@ type nackMsg struct {
 	deterministic bool
 	detail        string
 	digest        controlstore.Digest
+	// signatureFailed is set when code is that of an artifact whose signature
+	// did not pass.
+	signatureFailed bool
 }
 
 // beatMsg is a Heartbeat.
@@ -217,7 +226,7 @@ func readNack(m *controlv1.Nack) (nackMsg, error) {
 	}
 	n := nackMsg{
 		nonce: nonce, code: m.GetCode(), deterministic: m.GetClass() == controlv1.NackClass_NACK_CLASS_DETERMINISTIC,
-		detail: nodeText(m.GetDetail()),
+		detail: nodeText(m.GetDetail()), signatureFailed: m.GetSignatureFailed(),
 	}
 	if n.digest, err = digestOf("digest", m.GetDigest()); err != nil {
 		return nackMsg{}, err

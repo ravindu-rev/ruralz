@@ -4,6 +4,7 @@
 package validate
 
 import (
+	"context"
 	"slices"
 	"strings"
 
@@ -20,7 +21,7 @@ import (
 // ai.semantic-cache Policy and moderate for an ai.guardrail one
 // (RZ-CFG-005), the Routes of an ai.mcp Policy's tools (mcpTools), and the
 // injected offline check of its type.
-func (u *unit) policy() {
+func (u *unit) policy(ctx context.Context) {
 	p, ok := hub.Object[v1alpha1.Policy](u.r)
 	if !ok || p == nil {
 		return
@@ -57,7 +58,7 @@ func (u *unit) policy() {
 		}
 	case *v1alpha1.AIMCPConfig:
 		if cfg != nil {
-			u.mcpTools(cfg)
+			u.mcpTools(ctx, cfg)
 		}
 	default:
 	}

@@ -143,7 +143,7 @@ func (n *node) artifactStore(ctx context.Context, guard *egress.Guard) (*artifac
 			policy = s.TrustPolicy.Plugins
 		}
 		cfg.Registry.Credentials, cfg.Registry.RootCAs = s.RegistryCredentials, n.p.roots
-		cfg.Registry.DialContext = guard.Dialer(egress.DefaultDialTimeout).DialContext
+		cfg.Registry.DialContext = guard.DialFunc(egress.DefaultDialTimeout)
 		if guard.EnvProxy() {
 			cfg.Registry.Proxy = http.ProxyFromEnvironment
 		}

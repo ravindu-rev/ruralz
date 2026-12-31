@@ -16,9 +16,9 @@
 // The surface decoder of a Route calls [Decode] for surface: native, with the
 // dialect that all candidates of its models share, and [DecodeFacade] for
 // surface: openai. The [Request] says which AIModel the client names, whether it
-// asks for a stream, its cap on the output, its tools and the stored state that
-// it names, and has every text in its [Content]. Request.CapOutput makes C of
-// the client's cap and limits.maxOutputTokens.
+// asks for a stream, its cap on the output, its tools, where it wants the model to
+// run and the stored state that it names, and has every text in its [Content].
+// Request.CapOutput makes C of the client's cap and limits.maxOutputTokens.
 //
 // What cannot be decoded is a [Refusal], whose code errcode.CodeOf finds and
 // whose Detail is for the client, or an error that matches jsonval.ErrTooLarge
@@ -28,9 +28,10 @@
 //
 // # Estimator
 //
-// Content.Pieces yields all text that counts as input. The parts beside it have
-// a Kind with a Class: media and references count by rules of their own, and
-// input that came as token IDs has its size in Part.Tokens.
+// Content.Pieces yields all text that counts as input, and Content.Size says how
+// much that is at most. The parts beside it have a Kind with a Class: media and
+// references count by rules of their own, and input that came as token IDs has its
+// size in Part.Tokens.
 //
 // A [Draft] reads a body that is no request yet, that of a client of a composition,
 // of which each step makes a request of its own. Content.Forms yields its text in

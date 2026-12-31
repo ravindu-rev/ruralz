@@ -1,0 +1,207 @@
+{
+  "info": {
+    "name": "edge",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "library-PutCover",
+      "request": {
+        "method": "PUT",
+        "body": {
+          "mode": "file",
+          "file": {
+            "src": null
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/v1/books/:bookId/cover",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "books",
+            ":bookId",
+            "cover"
+          ],
+          "variable": [
+            {
+              "key": "bookId",
+              "value": ""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "library-LendBook",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "content-type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/v1/books/{{bookId}}:lend",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "books",
+            "{{bookId}}:lend"
+          ]
+        }
+      }
+    },
+    {
+      "name": "library-ListBooks",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/v1/shelves/:shelves/books",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "shelves",
+            ":shelves",
+            "books"
+          ],
+          "query": [
+            {
+              "key": "filter.author",
+              "value": "",
+              "disabled": true
+            },
+            {
+              "key": "filter.isbn",
+              "value": "",
+              "disabled": true
+            },
+            {
+              "key": "filter.since",
+              "value": "",
+              "disabled": true
+            },
+            {
+              "key": "genres",
+              "value": "",
+              "disabled": true
+            },
+            {
+              "key": "pageSize",
+              "value": "",
+              "disabled": true
+            }
+          ],
+          "variable": [
+            {
+              "key": "shelves",
+              "value": ""
+            }
+          ]
+        },
+        "description": "At most one of filter.author, filter.isbn may be set."
+      }
+    },
+    {
+      "name": "library-CreateBook",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "content-type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/v1/shelves/:shelves/books",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "shelves",
+            ":shelves",
+            "books"
+          ],
+          "query": [
+            {
+              "key": "validateOnly",
+              "value": "",
+              "disabled": true
+            }
+          ],
+          "variable": [
+            {
+              "key": "shelves",
+              "value": ""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "library-GetBook",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/v1/shelves/:shelves/books/:books",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "shelves",
+            ":shelves",
+            "books",
+            ":books"
+          ],
+          "variable": [
+            {
+              "key": "shelves",
+              "value": ""
+            },
+            {
+              "key": "books",
+              "value": ""
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "https://localhost:8443"
+    },
+    {
+      "key": "bookId",
+      "value": ""
+    }
+  ]
+}

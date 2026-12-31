@@ -289,7 +289,7 @@ func TestFullGuest(t *testing.T) {
 			// log lines redact the value (docs/architecture/
 			// 05-wasm-plugin-system.md "Credentials").
 			c.want(t, map[string]string{
-				"get": "1", "authlen": "8", "missing": "!absent", "set": "", "remove": "", "badname": "!invalid",
+				"get": "1", "authlen": "8", "missing": "!absent", "set": "", "longvalue": "!limit", "remove": "", "badname": "!invalid",
 				"list": "authorization:" + redact.Marker + ",x-case:headers,x-gone:z,x-one:1",
 			})
 			h := c.results[0].RequestHeader

@@ -98,6 +98,47 @@ func TestEntrySumIsTheResources(t *testing.T) {
 	}
 }
 
+func TestNullIsReadAsAuthored(t *testing.T) {
+	// A server-side apply can leave null in a map, in a list with a key and
+	// in the whole spec, which no Bundle holds and which means none. What the
+	// definitions store without a schema keeps its nulls, for the pipeline to
+	// refuse or for a Plugin whose content they are.
+	for _, tc := range []struct {
+		name       string
+		kind       v1alpha1.Kind
+		spec, want string
+	}{
+		{"a list with a key", v1alpha1.KindRoute, `{"redirect":{"path":"/n"},"upstreams":null}`, `{"redirect":{"path":"/n"}}`},
+		{"such lists in an object", v1alpha1.KindAIProvider, `{"pricing":{"currency":"USD","models":null,"serverTools":null}}`, `{"pricing":{"currency":"USD"}}`},
+		{"a map", v1alpha1.KindEnvironment, `{"promotion":{"from":"staging"},"variables":null}`, `{"promotion":{"from":"staging"}}`},
+		{
+			"a map in the entries of a list", v1alpha1.KindRoute,
+			`{"composition":{"steps":[{"name":"a","rename":null},{"name":"b","rename":{"x":"y"}}]}}`, `{"composition":{"steps":[{"name":"a"},{"name":"b","rename":{"x":"y"}}]}}`,
+		},
+		{"the whole spec", v1alpha1.KindEnvironment, `null`, `{}`},
+		{"the config of a Policy", v1alpha1.KindPolicy, `{"config":{"request":{"set":null}},"type":"headers"}`, ""},
+		{"the config of a Plugin's Policy", v1alpha1.KindPolicy, `{"config":{"tenant":null},"plugin":"tenancy","type":"plugin"}`, ""},
+		{"a field beside the config", v1alpha1.KindPolicy, `{"config":{"tenant":null},"type":"plugin","when":null}`, `{"config":{"tenant":null},"type":"plugin"}`},
+		{"the schema of a Plugin", v1alpha1.KindPlugin, `{"configSchema":{"properties":{"tenant":{"const":null}}},"image":"r.example/a:1"}`, ""},
+		{"a field with such a name in another kind", v1alpha1.KindRoute, `{"config":null,"configSchema":{"a":null}}`, `{"configSchema":{}}`},
+		{"an entry of a list", v1alpha1.KindGateway, `{"listeners":[null]}`, ""},
+		{"the word in a text", v1alpha1.KindUpstream, `{"retries":{"retryOn":"error != null"}}`, ""},
+		{"numbers as they are", v1alpha1.KindUpstream, `{"policies":null,"weight":9007199254740993,"x":1.0,"y":1e2}`, `{"weight":9007199254740993,"x":1.0,"y":1e2}`},
+		{"no JSON", v1alpha1.KindRoute, `{"upstreams":null`, ""},
+		{"JSON and something after it", v1alpha1.KindRoute, `{"upstreams":null} {}`, ""},
+		{"no object", v1alpha1.KindRoute, `[{"upstreams":null}]`, ""},
+		{"no spec", v1alpha1.KindRoute, ``, ""},
+	} {
+		want := tc.want
+		if want == "" {
+			want = tc.spec
+		}
+		if got := string(authored(tc.kind, []byte(tc.spec))); got != want {
+			t.Errorf("%s: %s is read as %s, want %s", tc.name, tc.spec, got, want)
+		}
+	}
+}
+
 func TestEntryChangedIsTheNewestChange(t *testing.T) {
 	at := func(s int) time.Time { return testTime().Add(time.Duration(s) * time.Second) }
 	o := kube.Object{Name: "a", Created: at(1), Changes: []kube.Change{{Manager: "x", Time: at(5)}, {Manager: "y", Time: at(3)}}}

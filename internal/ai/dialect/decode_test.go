@@ -195,7 +195,7 @@ func refusals() []refused {
 		ollama    = v1alpha1.AIDialectOllama
 	)
 	deep := strings.Repeat(`{"a":`, 64) + "1" + strings.Repeat("}", 64)
-	return []refused{
+	return append(operators(), []refused{
 		{"no JSON", openai, chatPath, `model=m`, ""},
 		{"no object", openai, chatPath, `[{"model":"m"}]`, ""},
 		{"two documents", openai, chatPath, `{"model":"m"}{}`, ""},
@@ -332,7 +332,7 @@ func refusals() []refused {
 			"a known and an unknown content", bedrock, conversePath,
 			`{"messages":[{"content":[{"text":"x","addedLater":"y"}]}]}`, "messages[0].content[0].addedLater",
 		},
-	}
+	}...)
 }
 
 // TestDecodeRefuses: every request that is invalid or that two parsers may
@@ -460,7 +460,14 @@ func TestDecodeRefusesBeforeTheBody(t *testing.T) {
 		{"beta twice", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "beta=true&beta=true", "", "query.beta"},
 		{"beta beside a key", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "beta=true&key=x", "", "query"},
 		{"beta of another name", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "Beta=true", "", "query"},
-		{"beta of the model list", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "beta=true", "", "query"},
+		{"beta=false at the model list", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "limit=5&beta=false", "", "query.beta"},
+		{"beta without a value at the model list", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "beta", "", "query.beta"},
+		{"beta twice at the model list", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "beta=true&beta=true", "", "query.beta"},
+		{"beta of another name at the model list", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "BETA=true", "", "query"},
+		{"beta of the models of openai", v1alpha1.AIDialectOpenAI, "GET", "/v1/models", "beta=true", "", "query"},
+		{"beta of the models of mistral", v1alpha1.AIDialectMistral, "GET", "/v1/models", "beta=true", "", "query"},
+		{"beta of the models of gemini", v1alpha1.AIDialectGemini, "GET", "/v1beta/models", "beta=true", "", "query"},
+		{"beta of the models of ollama", v1alpha1.AIDialectOllama, "GET", "/api/tags", "beta=true", "", "query"},
 		{"beta of Responses", v1alpha1.AIDialectOpenAI, "POST", responsesPath, "beta=true", "", "query"},
 		{"a page of messages", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "limit=5", "", "query"},
 		{"a page of chats", v1alpha1.AIDialectOpenAI, "POST", chatPath, "limit=5", "", "query"},
@@ -472,7 +479,26 @@ func TestDecodeRefusesBeforeTheBody(t *testing.T) {
 		{"a page of anthropic at gemini", v1alpha1.AIDialectGemini, "GET", "/v1beta/models", "limit=5", "", "query"},
 		{"a page of mistral", v1alpha1.AIDialectMistral, "GET", "/v1/models", "limit=5", "", "query"},
 		{"a page of ollama", v1alpha1.AIDialectOllama, "GET", "/api/tags", "limit=5", "", "query"},
-		{"a filter of the models of anthropic", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "lifecycle[]=active", "", "query"},
+		{"a fourth stage of the models of anthropic", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "lifecycle[]=active&lifecycle[]=deprecated&lifecycle%5B%5D=retired&lifecycle[]=active", "", "query.lifecycle[]"},
+		{"a stage that is too long", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "lifecycle[]=active&lifecycle[]=" + strings.Repeat("a", 257), "", "query.lifecycle[]"},
+		{"stages without brackets", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "lifecycle=active", "", "query"},
+		{"a stage with its number", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "lifecycle[0]=active", "", "query"},
+		{"stages in capitals", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "LIFECYCLE[]=active", "", "query"},
+		{"stages of messages", v1alpha1.AIDialectAnthropic, "POST", messagesPath, "lifecycle[]=active", "", "query"},
+		{"stages of the models of openai", v1alpha1.AIDialectOpenAI, "GET", "/v1/models", "lifecycle[]=active", "", "query"},
+		{"stages of the models of mistral", v1alpha1.AIDialectMistral, "GET", "/v1/models", "lifecycle[]=active", "", "query"},
+		{"stages of the models of gemini", v1alpha1.AIDialectGemini, "GET", "/v1beta/models", "lifecycle[]=active", "", "query"},
+		{"two providers of the models of mistral", v1alpha1.AIDialectMistral, "GET", "/v1/models", "provider=a&provider=b", "", "query.provider"},
+		{"a name of the models of mistral twice", v1alpha1.AIDialectMistral, "GET", "/v1/models", "model=a&provider=b&model=a", "", "query.model"},
+		{"a provider that is too long", v1alpha1.AIDialectMistral, "GET", "/v1/models", "provider=" + strings.Repeat("%61", 257), "", "query.provider"},
+		{"a name that is too long", v1alpha1.AIDialectMistral, "GET", "/v1/models", "provider=a&model=" + strings.Repeat("a", 257), "", "query.model"},
+		{"a space in a name", v1alpha1.AIDialectMistral, "GET", "/v1/models", "model=a b", "", "query"},
+		{"a byte outside ASCII in a name", v1alpha1.AIDialectMistral, "GET", "/v1/models", "model=\xe9", "", "query"},
+		{"a name that is malformed", v1alpha1.AIDialectMistral, "GET", "/v1/models", "model=%zz", "", "query"},
+		{"the name of a chat of mistral", v1alpha1.AIDialectMistral, "POST", chatPath, "model=a", "", "query"},
+		{"a provider of the models of openai", v1alpha1.AIDialectOpenAI, "GET", "/v1/models", "provider=a", "", "query"},
+		{"a name of the models of anthropic", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "model=a", "", "query"},
+		{"a name of the models of ollama", v1alpha1.AIDialectOllama, "GET", "/api/tags", "model=a", "", "query"},
 		{"a key at the model list", v1alpha1.AIDialectGemini, "GET", "/v1beta/models", "pageSize=5&key=x", "", "query"},
 		{"alt=sse at the model list", v1alpha1.AIDialectGemini, "GET", "/v1beta/models", "alt=sse&pageSize=5", "", "query.alt"},
 		{"a space in the query", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "limit=5 HTTP/1.1", "", "query"},
@@ -502,8 +528,10 @@ func TestDecodeFacadeRefuses(t *testing.T) {
 		t.Errorf("the model list is %+v, %v", r, err)
 	}
 	// The Node answers the list itself, and whole.
-	_, err = DecodeFacade(Input{Method: "GET", Path: "/v1/models", Query: "limit=5"}, Options{})
-	checkRefusal(t, err, "query")
+	for _, query := range []string{"limit=5", "beta=true", "lifecycle[]=active", "provider=a", "model=a"} {
+		_, err = DecodeFacade(Input{Method: "GET", Path: "/v1/models", Query: query}, Options{})
+		checkRefusal(t, err, "query")
+	}
 }
 
 // texts returns what the texts of r read as.

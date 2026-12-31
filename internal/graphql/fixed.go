@@ -4,6 +4,7 @@
 package graphql
 
 import (
+	"cmp"
 	"errors"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
@@ -59,6 +60,10 @@ func ParseFixed(document string) (*Fixed, error) {
 // own.
 func (f *Fixed) Operation() *Operation { return f.operation }
 
+// Mutates reports whether the operation is a mutation, which changes something for
+// each request that runs it, whatever the method of that.
+func (f *Fixed) Mutates() bool { return f.operation.Definition.Type == syntax.Mutation }
+
 // Declares reports whether the operation declares the variable name.
 func (f *Fixed) Declares(name string) bool {
 	for i := range f.operation.Definition.Variables {
@@ -80,6 +85,174 @@ func (f *Fixed) Required() []string {
 		}
 	}
 	return names
+}
+
+// Miss is the first segment of a target that names nothing in any result of a
+// fixed operation.
+type Miss struct {
+	// At is the place of the segment in the target.
+	At int
+	// In is the type of the value above the segment, where the two do not fit: a name
+	// in a list, "*" or a number in an object, and either in a value that has nothing
+	// in it. It is nil for a segment that the document alone shows to be wrong, since
+	// it selects no such field there.
+	In *syntax.Type
+	// Keys are the response keys that the document selects in that value, none in a
+	// list and in a value that has nothing in it.
+	Keys []string
+}
+
+// Miss returns the first segment of target that names nothing in any result of the
+// operation, or nil without one. A segment is the response key of a field that the
+// document selects, or "*" or a number for the elements of a list, as in ReadResult.
+//
+// types says which fields are lists, and which have nothing in them. With nil, and
+// where the document does not fit the types, everything passes that the document leaves
+// open: an element of any field, which may be a list, and all that stands in a field
+// without selections, which may be a scalar that holds an object.
+func (f *Fixed) Miss(target jsonval.DotPath, types Types) *Miss {
+	root := selected{fields: f.operation.Definition.Selections}
+	if types != nil {
+		root.on = types.RootType(f.operation.Type())
+	}
+	at := part{sets: []selected{root}}
+	for i, seg := range target {
+		_, number := seg.Index()
+		element := seg.Star || number
+		switch {
+		case at.typ != nil && at.typ.Elem != nil:
+			if !element {
+				return &Miss{At: i, In: at.typ}
+			}
+			at.typ = at.typ.Elem
+		case element && at.typ == nil && i > 0:
+			// It is not known whether this is a list.
+		case at.plain:
+			return &Miss{At: i, In: at.typ}
+		case at.sets == nil:
+			return nil
+		case element:
+			return &Miss{At: i, In: at.typ, Keys: f.keys(at.sets)}
+		default:
+			next, ok := f.under(at.sets, seg.Name, types)
+			if !ok {
+				return &Miss{At: i, Keys: f.keys(at.sets)}
+			}
+			at = next
+		}
+	}
+	return nil
+}
+
+// part is what the first segments of a target name: a value of the result.
+type part struct {
+	// typ is the type of the value, nil where it is not known.
+	typ *syntax.Type
+	// plain is set where typ, without its lists, has nothing in its values.
+	plain bool
+	// sets are what the document selects in the value or, in a list, in what it holds,
+	// and nil for a field without selections.
+	sets []selected
+}
+
+// selected is a selection set on the type called on, which is empty where the type
+// is not known.
+type selected struct {
+	on     string
+	fields []syntax.Selection
+}
+
+// under returns the value at the response key key of an object that sets select in, and
+// false where no field of them has this key. In a valid document all fields with one key
+// are alike: they have as many lists, of objects or of the same scalar or enum. So the
+// type of the first one stands for all, and fields that are not alike have none.
+func (f *Fixed) under(sets []selected, key string, types Types) (p part, found bool) {
+	leaf := false
+	f.fields(sets, func(on string, s *syntax.Selection) {
+		if s.ResponseKey() != key {
+			return
+		}
+		t, plain := fieldType(types, on, s)
+		if !found {
+			p.typ, p.plain = t, plain
+		} else if p.plain != plain || !sameLists(p.typ, t) {
+			p.typ, p.plain = nil, false
+		}
+		in := selected{fields: s.Selections}
+		if t != nil {
+			in.on = t.Named()
+		}
+		p.sets = append(p.sets, in)
+		found, leaf = true, leaf || len(s.Selections) == 0
+	})
+	if leaf {
+		p.sets = nil
+	}
+	return p, found
+}
+
+// fieldType returns the type of s, a field on the type called on, and whether that has
+// nothing in its values, or nil where types does not know the field or the document
+// selects something in such a value.
+func fieldType(types Types, on string, s *syntax.Selection) (t *syntax.Type, plain bool) {
+	if types == nil {
+		return nil, false
+	}
+	if t = types.FieldType(on, s.Name); t == nil {
+		return nil, false
+	}
+	if plain = types.PlainType(t.Named()); plain && len(s.Selections) > 0 {
+		return nil, false
+	}
+	return t, plain
+}
+
+// sameLists reports whether a and b have as many lists, or are both nil.
+func sameLists(a, b *syntax.Type) bool {
+	for a != nil && b != nil {
+		a, b = a.Elem, b.Elem
+	}
+	return a == b
+}
+
+// fields calls visit for each field of the selection sets with the name of the type
+// that it is a field of, those of their fragments included. A fragment that they
+// spread in several places counts once.
+func (f *Fixed) fields(sets []selected, visit func(on string, s *syntax.Selection)) {
+	seen := map[string]bool{}
+	var walk func(on string, ss []syntax.Selection)
+	walk = func(on string, ss []syntax.Selection) {
+		for i := range ss {
+			s := &ss[i]
+			switch {
+			case s.Kind == syntax.Field:
+				visit(on, s)
+			case s.Kind != syntax.Spread:
+				walk(cmp.Or(s.Name, on), s.Selections)
+			case !seen[s.Name]:
+				seen[s.Name] = true
+				fragment := f.operation.Fragment(s.Name)
+				walk(fragment.On, fragment.Selections)
+			default:
+			}
+		}
+	}
+	for _, set := range sets {
+		walk(set.on, set.fields)
+	}
+}
+
+// keys returns the response keys of the fields of the selection sets, each once.
+func (f *Fixed) keys(sets []selected) []string {
+	var keys []string
+	seen := map[string]bool{}
+	f.fields(sets, func(_ string, s *syntax.Selection) {
+		if key := s.ResponseKey(); !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	})
+	return keys
 }
 
 // undeclared returns the offset of the first use of a variable that the
@@ -171,6 +344,12 @@ type Result struct {
 	Partial bool
 }
 
+// The messages for an answer to an operation that is no GraphQL result.
+const (
+	messageResultStrict = "the answer to the operation is not strict JSON"
+	messageNoResult     = "the answer to the operation is no GraphQL result: it has neither data nor errors"
+)
+
 // ReadResult reads the GraphQL result body and returns the value at target
 // in its data, or all of data for a nil target. Its error is an *Error of
 // CodeResult for a body that is no GraphQL result, and for one that holds
@@ -194,10 +373,10 @@ func ReadResult(body []byte, target jsonval.DotPath, m Memory) (Result, error) {
 		if !errors.As(err, &broken) {
 			return Result{}, err
 		}
-		return Result{}, &Error{Code: CodeResult, Message: "the answer to the operation is not strict JSON", Cause: err}
+		return Result{}, &Error{Code: CodeResult, Message: messageResultStrict, Cause: err}
 	}
 	if !data && !failed {
-		return Result{}, &Error{Code: CodeResult, Message: "the answer to the operation is no GraphQL result: it has neither data nor errors"}
+		return Result{}, &Error{Code: CodeResult, Message: messageNoResult}
 	}
 	r := Result{Value: p.value, Partial: failed}
 	if p.listed {

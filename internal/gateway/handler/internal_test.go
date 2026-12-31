@@ -311,8 +311,9 @@ func TestPortOf(t *testing.T) {
 // cross into an internal one (docs/architecture/06-ai-llm-gateway.md "MCP
 // Server"): the credentials the Route it is for reads, as the client sent them
 // although a Policy before took them out of the request, and the client
-// address where a trusted proxy named it. Nothing else crosses, whatever the
-// client sent, and the trace context is the Node's own.
+// address and the client's scheme where a trusted proxy named them, as that
+// proxy sent them too. Nothing else crosses, whatever the client sent, and the
+// trace context is the Node's own.
 func TestInternalRequestFields(t *testing.T) {
 	const apiKey = "X-Api-Key" //nolint:gosec // G101: the name of a field, not a credential.
 	keys := []string{headerAuth, apiKey}
@@ -368,8 +369,28 @@ func TestInternalRequestFields(t *testing.T) {
 			},
 		},
 		{
-			name: "the client a trusted proxy names, alone", trusted: true,
+			name: "the client and the scheme a trusted proxy names, alone", trusted: true,
 			client: http.Header{"X-Forwarded-For": {"198.51.100.7, 203.0.113.9"}, "X-Forwarded-Host": {"admin.example"}, "X-Forwarded-Proto": {"https"}},
+			want:   http.Header{"X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded-Proto": {"https"}},
+		},
+		{
+			name: "the scheme of the first of two proxies", trusted: true,
+			client: http.Header{"X-Forwarded-For": {"203.0.113.9, 192.0.2.77"}, "X-Forwarded-Proto": {"https, http"}},
+			want:   http.Header{"X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded-Proto": {"https"}},
+		},
+		{
+			name: "what a trusted proxy says in Forwarded", trusted: true,
+			client: http.Header{"Forwarded": {"for=203.0.113.9;proto=https;host=admin.example"}},
+			want:   http.Header{"X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded-Proto": {"https"}},
+		},
+		{
+			name: "no scheme that is neither http nor https", trusted: true,
+			client: http.Header{"X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded-Proto": {"gopher"}},
+			want:   http.Header{"X-Forwarded-For": {"203.0.113.9"}},
+		},
+		{
+			name: "no scheme the client's Connection names", trusted: true,
+			client: http.Header{"Connection": {"X-Forwarded-Proto"}, "X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded-Proto": {"https"}},
 			want:   http.Header{"X-Forwarded-For": {"203.0.113.9"}},
 		},
 		{name: "a trusted proxy that names nobody", trusted: true},
@@ -387,7 +408,7 @@ func TestInternalRequestFields(t *testing.T) {
 				return textResp(http.StatusOK, ""), nil
 			})
 			strip := filterFunc(func(_ context.Context, _ phase.Phase, x filter.Exchange) filter.Result {
-				for _, f := range keys {
+				for _, f := range append([]string{headerForwardedProto, "Forwarded"}, keys...) {
 					x.Message().Header().Del(f)
 				}
 				return filter.Next()
@@ -465,16 +486,16 @@ func TestInternalRequestTLS(t *testing.T) {
 }
 
 // TestInternalRequestKeepsNoCredential checks that the credential one client
-// sent never reaches an internal request made for another, whatever request
-// state the Node reuses.
+// sent and the scheme it used never reach an internal request made for another,
+// whatever request state the Node reuses.
 func TestInternalRequestKeepsNoCredential(t *testing.T) {
 	k := newKit(t)
 	var got []string
 	forward := handlertest.ForwardFunc(func(_ context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
-		got = append(got, o.X.Header().Get(headerAuth))
+		got = append(got, o.X.Header().Get(headerAuth)+o.X.Header().Get(headerForwardedProto))
 		return textResp(http.StatusOK, ""), nil
 	})
-	k.publish(handlertest.Spec{Routes: []handlertest.Route{
+	k.publish(handlertest.Spec{TrustedProxies: mustPrefixes(t, "192.0.2.0/24"), Routes: []handlertest.Route{
 		callerRoute(&dispatcher{reqs: []filter.InternalRequest{get("orders", "/orders")}}, anyone("orders")),
 		toolRoute("orders", "/orders", forward),
 	}})
@@ -483,12 +504,14 @@ func TestInternalRequestKeepsNoCredential(t *testing.T) {
 		r := mcpCall(t.Context())
 		if token != "" {
 			r.Header.Set(headerAuth, token)
+			r.Header.Set(headerForwardedProto, "https")
+			token += "https"
 		}
 		k.do(r)
 		want = append(want, token)
 	}
 	if !slices.Equal(got, want) {
-		t.Errorf("credentials of the internal requests = %q, want each client's own %q", got, want)
+		t.Errorf("credentials and schemes of the internal requests = %q, want each client's own %q", got, want)
 	}
 }
 

@@ -14,7 +14,7 @@ import (
 
 // TestRefs checks the static facts a program reports: the variables it
 // reads, the bodies it selects (body gates), the request header fields it
-// names, and the steps it reads.
+// names, and the steps it reads. TestReads has what it reads of the request.
 func TestRefs(t *testing.T) {
 	bodyWhen := expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnRequestBody, GatesBody: true}
 	cases := []struct {
@@ -70,6 +70,14 @@ func TestRefs(t *testing.T) {
 		{
 			"response body", at(expr.PlaceTransformResponseValue), `string(response.body.total)`,
 			expr.Refs{Vars: expr.VarResponse, ResponseBody: true},
+		},
+		{
+			"response code", at(expr.PlaceAccessLogWhen), `response.code != ""`,
+			expr.Refs{Vars: expr.VarResponse},
+		},
+		{
+			"response code in onResponse", at(expr.PlaceHeadersResponseValue), `response.code`,
+			expr.Refs{Vars: expr.VarResponse},
 		},
 		{
 			"a shadowing local is not the variable", at(expr.PlaceAccessLogWhen), `[1, 2].exists(response, response == 1)`,
@@ -130,7 +138,9 @@ func TestRefs(t *testing.T) {
 			if prg == nil {
 				t.Fatalf("Compile(%q) = %+v", tc.src, iss)
 			}
-			if got := prg.Refs(); !reflect.DeepEqual(got, tc.want) {
+			got := prg.Refs()
+			got.Reads = nil
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("Refs(%q) = %+v, want %+v", tc.src, got, tc.want)
 			}
 		})

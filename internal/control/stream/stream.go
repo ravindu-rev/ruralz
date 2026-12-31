@@ -238,10 +238,12 @@ func (s *Service) leading(fn func(*term, context.Context, controlstore.PeerIdent
 // loads their content, wakes them when what they act on changes, and
 // reports them to the leader.
 func (s *Service) Run(ctx context.Context) {
+	began := s.clk.Now()
 	var wg sync.WaitGroup
-	for _, fn := range []func(context.Context){s.contents.run, s.watch, s.pulse, s.report, s.forwardRetirement} {
+	for _, fn := range []func(context.Context){s.contents.run, s.watch, s.pulse, s.forwardRetirement} {
 		wg.Go(func() { fn(ctx) })
 	}
+	wg.Go(func() { s.report(ctx, began) })
 	wg.Wait()
 }
 

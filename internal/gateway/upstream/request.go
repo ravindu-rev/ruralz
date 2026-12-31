@@ -83,12 +83,19 @@ func (m *Manager) putOut(oh *outHeader) {
 //   - the Outbound's Via entry after the Via entries the client sent
 //     (docs/architecture/07-multi-protocol.md "HTTP intermediary
 //     behavior");
+//   - none of the client's preconditions, Range and If-Range for a composition
+//     step that they do not speak of (Outbound.Unconditional), and none of the
+//     validators of a stored response for a leg that has not given it
+//     (conditional);
 //   - Accept-Encoding: identity in place of the client's, and none of its
 //     Accept-Charset, Range, If-Range and A-IM, when the Node reads the
 //     response (Outbound.Readable), as it does that of a transcoded request;
 //   - the client body, opened for this attempt; GetBody only for a gated
 //     body, so net/http can resend it on a fresh connection; and the
 //     client's forwardable trailer fields after the body (withTrailer).
+//
+// The request of an attempt that opens a connection for a subscription has none of
+// what speaks of the content of the POST that it stands for, or of its answer.
 //
 // The request of a call to a grpc Upstream is the one the wire carries, whatever
 // the client's was: a POST without a query, whose GetBody gives the message
@@ -131,6 +138,11 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 			h[headerVia] = oh.via[:1:1]
 		}
 	}
+	if !ls.conditional() {
+		for _, f := range [...]string{"If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", headerIfRange, headerRange} {
+			delete(h, f)
+		}
+	}
 	if ls.o.Readable || ls.o.Transcoded != nil {
 		oh.coding[0] = "identity"
 		h[headerAcceptEncoding] = oh.coding[:1:1]
@@ -141,6 +153,13 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 	}
 	if _, ok := h[headerUserAgent]; !ok {
 		h[headerUserAgent] = oh.agent[:1:1]
+	}
+	if ls.dials() {
+		// These speak of the request that the connection takes the place of, and
+		// of an answer to it.
+		for _, f := range [...]string{"Content-Type", "Content-Length", "Accept", headerAcceptEncoding} {
+			delete(h, f)
+		}
 	}
 	target := &rec.url
 	*target = url.URL{Scheme: u.scheme, Host: n.authority, RawQuery: ls.query}
@@ -155,7 +174,8 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 		Body:          body,
 		ContentLength: cl,
 	}
-	gated := ls.body != nil && ls.body.Buffered() != nil
+	// A handshake has no content.
+	gated := ls.body != nil && ls.ws == nil && ls.body.Buffered() != nil
 	switch {
 	case u.grpc:
 		r.Method, target.RawQuery = http.MethodPost, ""
@@ -172,6 +192,22 @@ func (ls *legState) newRequest(rctx context.Context, rec *attemptRecord, oh *out
 	// request of its own.
 	rec.req = *r.WithContext(rctx)
 	return &rec.req
+}
+
+// conditional reports whether the leg sends the preconditions and the Range of its
+// request. Where they are the validators of a stored response, only the leg that gave
+// it does: a composition step goes by its own name, any other leg by its Upstream's.
+func (ls *legState) conditional() bool {
+	switch o, step := ls.o, ls.t.Step; {
+	case o.Unconditional:
+		return false
+	case !o.Validating:
+		return true
+	case step != "":
+		return step == o.StoredStep
+	default:
+		return ls.u.name == o.StoredUpstream
+	}
 }
 
 // withTrailer declares on r the client trailer fields an attempt that sends

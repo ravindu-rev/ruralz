@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package replay is the Response Cache's filter.Replayer: it sends a saved
-// request through one Upstream's leg, or a composition Route's whole
-// composition, outside any client request, for background revalidation
+// request through one Upstream's leg, or, on a Route that composes its answer
+// (snapshot.Composer), through the whole composition or supergraph, outside any
+// client request, for background revalidation
 // (docs/architecture/03-data-plane.md "Upstream layer";
 // docs/architecture/09-traffic-management-and-resilience.md "Response
 // caching").
@@ -12,9 +13,10 @@
 // registers with the ending protocol, holding all three until the caller
 // closes the response body. It resolves the Route and the Upstream by
 // name in the pinned snapshot: a Route the snapshot no longer holds as the
-// entry knew it (a composition Route for an entry without an Upstream, a
-// Route with upstreams otherwise, a path template that does not match the
-// path of the client), an Upstream it no longer holds, a full
+// entry knew it (one that composes its answer for an entry without an Upstream,
+// one with upstreams otherwise, a path template that does not match the
+// path of the client, a fixed GraphQL operation that is a mutation now), an
+// Upstream it no longer holds, a full
 // in-flight ceiling, no published snapshot, or a snapshot the ending
 // protocol already ended is filter.ErrNotAvailable.
 //
@@ -29,20 +31,22 @@
 // Route, source empty, consumer and auth null. Those Phases do not run again.
 // Where the protocol of the Route has rules of its own for a request, its
 // Decoder checks that the request passes them still (snapshot.Cacheable), and
-// one that does not is an error. On
-// a Route with upstreams it runs one leg to the named Upstream through the
-// snapshot's snapshot.LegRunner, with that Upstream's upstream-leg
-// Policies, breaker, bulkhead and retries; on an AI Route a model call of its
-// Forwarder, which makes the legs to the Upstream itself
-// (snapshot.LegForwarder); on a composition Route it runs the Route's
-// composition, every step under the composition engine's rules. What the last
-// two ask of a model is decoded as for the request of a client, and as no onLog
-// runs, no Token Budget is charged for it. Every leg removes the forwarding
-// fields of the saved request and adds none, and adds no Via entry, since a
-// replay has no client hop (snapshot.Outbound.Replay). The deadline is the call's
-// start plus the Route timeout on the Replayer's clock; the caller's context, the
-// revalidation worker's own bound, still cancels it, and so does the ending
-// protocol.
+// one that does not is an error. What the Decoder makes of the request is there
+// for the Forwarder of the Route, as after Decode. On a Route with upstreams the
+// replay runs one leg to the named Upstream through the snapshot's
+// snapshot.LegRunner, with that Upstream's upstream-leg Policies, breaker, bulkhead
+// and retries; on an AI Route a model call of its Forwarder, which makes the legs to
+// the Upstream itself (snapshot.LegForwarder); on a Route that composes its answer
+// it runs the Route's Forwarder, every leg under the rules of that. Of a
+// composition only the step that gave the entry gets the preconditions of the saved
+// request, which are the validators of the entry (snapshot.Outbound.StoredStep), and
+// the caller learns which step has answered. What an AI Route and one that composes
+// ask of a model is decoded as for the request of a client, and as no onLog runs, no
+// Token Budget is charged for it. Every leg removes the forwarding fields of the
+// saved request and adds none, and adds no Via entry, since a replay has no client
+// hop (snapshot.Outbound.Replay). The deadline is the call's start plus the Route
+// timeout on the Replayer's clock; the caller's context, the revalidation worker's
+// own bound, still cancels it, and so does the ending protocol.
 //
 // The response is what a live leg would give the Response Cache: the messages
 // of a stream pass the onChunk Policies of the leg as the body is read, and

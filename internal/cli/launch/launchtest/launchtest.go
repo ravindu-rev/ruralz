@@ -3,12 +3,6 @@
 
 //go:build unix
 
-// Package launchtest drives the clock of a controllable-clock ruralzd that
-// the CLI launches (docs/engineering/03-testing-and-quality-strategy.md
-// "Hermetic rule scope"): the test holds one end of a stream socket, the
-// child inherits the other as file descriptor 3 (launch.Options.ExtraFiles)
-// and its clock moves only when the test advances it. Only tests import
-// this package.
 package launchtest
 
 import (

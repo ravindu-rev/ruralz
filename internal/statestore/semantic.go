@@ -31,13 +31,6 @@ const (
 	// compute in 32-bit floats, whose error on the largest vectors stays
 	// below a fifth of one step.
 	semanticPrecision = 1e5
-	// SemanticClockSkew is how far apart the clocks of a Node and of the
-	// State Store may be where the entry MAC is in use, 60 s (target), as for
-	// the times of a token. A Node whose clock is further off neither serves
-	// an entry nor stores one, and an entry whose sealed time is further from
-	// the time beside it is a miss
-	// (docs/architecture/08-security-and-identity.md "Secrets" rule 9).
-	SemanticClockSkew = time.Minute
 )
 
 // SemanticIndex names the vectors the Semantic Cache may compare with each
@@ -159,13 +152,14 @@ func validVector(x SemanticIndex, v []float32) bool {
 
 // SemanticLookup asks for the entry of one partition whose vector is
 // nearest to Vector, among the entries stored within MaxAge on the State
-// Store's clock. It is one threaded read command, never a script
+// Store's clock. On a server it is one threaded read command, never a script
 // (docs/architecture/06-ai-llm-gateway.md "Semantic Cache", Look up).
 //
-// With an entry MAC (Deps.MACKey) the State Store only proposes an entry: the
-// Node computes the similarity itself, from the vector that the entry's tag
+// With an entry MAC (Deps.MACKey) a server only proposes an entry: the Node
+// computes the similarity itself, from the vector that the entry's tag
 // covers, and answers a miss when a time that it covers does not bear out the
-// entry's age. Without one the State Store's word stands.
+// entry's age. Without one the server's word stands. The memory driver, whose
+// entries never leave the Node, tags none and computes every similarity.
 type SemanticLookup struct {
 	Key SemanticKey
 	// Vector is the embedding of the request; its length need not be 1, as
@@ -290,7 +284,9 @@ type SemanticObserver interface {
 // script adds it, enforces the caps of its partition and its principal
 // (Limits.SemanticPartitionEntries and the two after it), trims expired
 // entries and refreshes the expiry of the partition's keys. A live entry
-// never makes room for another.
+// never makes room for another there. The memory driver holds the same caps,
+// and bounds what all entries of the Node count for besides: past that bound
+// the least recently used entry goes.
 type SemanticStore struct {
 	Key SemanticKey
 	// Vector is the embedding of the request the entry answers. Its
@@ -316,18 +312,20 @@ func (s *SemanticStore) Valid() bool {
 	return s != nil && validVector(s.Key.Index, s.Vector) && s.Entry.valid() && s.TTL >= time.Millisecond
 }
 
-// Size returns the bytes the entry counts for in the principal's cap and in
-// the memory rules of either engine: 4 for each value of the vector, 4 for
-// every 3 of the completion, which Vector Set attributes hold in base64, and
-// 1 KiB for everything else. With an entry MAC the driver adds what the tag
-// takes, and what a Node needs besides to check the entry by it.
+// Size returns the bytes the entry counts for in the principal's cap, in the
+// memory rules of either engine and in the bound of the memory driver: 4 for
+// each value of the vector, 4 for every 3 of the completion, which Vector Set
+// attributes hold in base64, and 1 KiB for everything else. With an entry MAC
+// the redis driver adds what the tag takes, and what a Node needs besides to
+// check the entry by it.
 func (s *SemanticStore) Size() int {
 	return 4*len(s.Vector) + (len(s.Entry.Completion)+2)/3*4 + semanticOverhead
 }
 
 // SemanticAdmitter is a Store that holds Semantic Cache entries under the
 // memory rules of the Response Cache, on the main connection as on
-// stateStore.cache (the redis driver and the Manager's view of one).
+// stateStore.cache (the redis driver and the Manager's view of one). The
+// memory driver has none, as it makes room for each store.
 type SemanticAdmitter interface {
 	// AdmitSemanticBytes applies the memory rules to a store of n bytes
 	// (SemanticStore.Size), and what the driver adds to them, on the shard
@@ -378,9 +376,8 @@ type SemanticUse struct {
 	TTL time.Duration
 }
 
-// SemanticHolder is a Driver whose server can offer vector search (the redis
-// driver). The memory driver offers none and answers every semantic call
-// with RZ-STS-005.
+// SemanticHolder is a Driver that asks its server for the vector search (the
+// redis driver). The memory driver searches by itself and takes any index.
 type SemanticHolder interface {
 	// SetSemantic hands the driver every index the live snapshots that use
 	// it need, each once. The first opens the connections of the vector

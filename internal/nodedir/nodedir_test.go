@@ -53,9 +53,11 @@ func TestLayoutNames(t *testing.T) {
 	for _, tc := range []struct{ got, want string }{
 		{DefaultRoot, "/var/lib/ruralz"},
 		{HolderFormat, "ruralz.holder.v1"},
+		{AdminFormat, "ruralz.admin.v1"},
 		{d.Root(), root},
 		{d.LockPath(), filepath.Join(root, "lock")},
 		{d.HolderPath(), filepath.Join(root, "holder.json")},
+		{d.AdminPath(), filepath.Join(root, "admin.json")},
 		{d.HandoverSocketPath(), filepath.Join(root, "handover.sock")},
 		{d.NodeIDPath(), filepath.Join(root, "identity", "node-id")},
 		{d.LKGPath(), filepath.Join(root, "lkg")},

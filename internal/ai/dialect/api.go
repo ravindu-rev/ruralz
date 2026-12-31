@@ -307,20 +307,33 @@ func escapeSegment(s string) string {
 	return b.String()
 }
 
+// The filters of a model list: the stages of life of the models of Anthropic, of which
+// there are three, and the provider and the name of those of Mistral.
+const (
+	stagesFilter = "lifecycle[]"
+	maxStages    = 3
+	listFilters  = stagesFilter + " provider model"
+	// maxFilter is the length of the longest value in bytes, that of a model in an
+	// AIModel.
+	maxFilter = 256
+)
+
 // params returns the query parameters that the row of the API allows for the operation
 // on a native Route: the switch of the beta calls of Anthropic, the format of an
-// answer of Gemini, and those that page through the model list of a provider
-// (https://developers.openai.com/api/reference/resources/models/methods/list,
+// answer of Gemini, and those that page through the model list of a provider or filter
+// it (https://developers.openai.com/api/reference/resources/models/methods/list,
 // https://platform.claude.com/docs/en/api/models/list,
-// https://ai.google.dev/api/models#method:-models.list). Those of mistral and ollama
-// have no pages.
+// https://ai.google.dev/api/models#method:-models.list,
+// https://docs.mistral.ai/openapi.yaml). That of ollama has neither.
 func (e Endpoint) params() []string {
 	list := e.Operation == OpModels
 	switch {
 	case e.API == APIChat && list && e.Dialect == v1alpha1.AIDialectOpenAI:
 		return []string{"limit", "order", "after"}
+	case e.API == APIChat && list && e.Dialect == v1alpha1.AIDialectMistral:
+		return []string{"provider", "model"}
 	case e.API == APIMessages && list:
-		return []string{"limit", "before_id", "after_id"}
+		return []string{"beta", "limit", "before_id", "after_id", stagesFilter}
 	case e.API == APIMessages:
 		return []string{"beta"}
 	case e.API == APIGemini && list:
@@ -332,9 +345,9 @@ func (e Endpoint) params() []string {
 	}
 }
 
-// checkQuery refuses a query with a parameter that is none of allowed or is there more
-// than once, a beta that is not true, and an alt that asks for a format which the Node
-// cannot read. It returns the value of alt.
+// checkQuery refuses a query with a parameter that is none of allowed or is there too
+// often, a filter that is too long, a beta that is not true, and an alt that asks for a
+// format which the Node cannot read. It returns the value of alt.
 func (e Endpoint) checkQuery(query string, allowed []string) (alt string, err error) {
 	values, perr := url.ParseQuery(query)
 	// The query goes out as it came, so a space or a byte outside ASCII, which HTTP/2 lets
@@ -351,8 +364,12 @@ func (e Endpoint) checkQuery(query string, allowed []string) (alt string, err er
 		given := values[name]
 		switch {
 		case len(given) == 0:
-		case len(given) > 1:
+		case len(given) > 1 && name != stagesFilter:
 			return "", refuse("query."+name, "is there more than once")
+		case len(given) > maxStages:
+			return "", refuse("query."+name, "is there more than three times")
+		case has(listFilters, name) && slices.ContainsFunc(given, func(v string) bool { return len(v) > maxFilter }):
+			return "", refuse("query."+name, "has more than 256 bytes")
 		case name == "beta" && given[0] != "true":
 			return "", refuse("query.beta", "has another value than true")
 		case name == "alt" && given[0] != "json" && (given[0] != "sse" || !e.Stream):

@@ -270,17 +270,20 @@ func TestNotModified(t *testing.T) {
 }
 
 // TestNotModifiedHeader checks the fields of a 304 the cache answers from
-// a stored response (RFC 9110 section 15.4.5).
+// a stored response (RFC 9110 section 15.4.5), with those that tell a cache in
+// front how long to keep its own copy.
 func TestNotModifiedHeader(t *testing.T) {
 	stored := http.Header{
 		"Cache-Control": {"max-age=60"}, "Content-Location": {"/v1/catalog.json"}, "Date": {date(t0)},
 		"Etag": {`"v1"`}, "Expires": {date(t0.Add(time.Minute))}, "Vary": {"Accept-Encoding"},
 		"Last-Modified": {date(t0.Add(-time.Hour))}, "Content-Type": {"application/json"},
 		"Content-Length": {"42"}, "X-Request-Cost": {"3"},
+		"Surrogate-Control": {"max-age=30"}, "Edge-Control": {"max-age=1h"}, "X-Accel-Expires": {"10"},
 	}
 	want := http.Header{
 		"Cache-Control": {"max-age=60"}, "Content-Location": {"/v1/catalog.json"}, "Date": {date(t0)},
 		"Etag": {`"v1"`}, "Expires": {date(t0.Add(time.Minute))}, "Vary": {"Accept-Encoding"},
+		"Surrogate-Control": {"max-age=30"}, "Edge-Control": {"max-age=1h"}, "X-Accel-Expires": {"10"},
 	}
 	got := NotModifiedHeader(stored)
 	if !equalHeader(got, want) {

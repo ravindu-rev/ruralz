@@ -333,45 +333,33 @@ func TestCommittedPlannedIsCurrent(t *testing.T) {
 
 // TestReleasePlanned pins the served-feature table of the release to the
 // RZ-CFG-040 row of docs/architecture/02-configuration-model.md "Error
-// codes": http3 and http3AdvertisedPort of a Gateway; the graphql of a Route
-// and its match.grpc, match.graphql and match.topic; and an Upstream protocol
-// other than http and ai with httpVersion, grpc, graphql, websocket, messaging
-// and the gRPC health check service. Policy types take theirs from the Policy
-// type registry, so none is a row.
+// codes": http3 and http3AdvertisedPort of a Gateway; the match.topic of a
+// Route; and the protocols kafka, nats and mqtt of an Upstream with httpVersion
+// and messaging. Policy types take theirs from the Policy type registry, so none
+// is a row.
 func TestReleasePlanned(t *testing.T) {
 	rows, err := plannedTable(realInput(t), milestone.Released())
 	if err != nil {
 		t.Fatal(err)
 	}
 	m4 := milestone.Item{Milestone: 4}
-	grpcGraphQL := milestone.Item{Milestone: 3, Track: milestone.GRPCGraphQL}
-	websocketSSE := milestone.Item{Milestone: 3, Track: milestone.WebSocketSSE}
 	http3 := milestone.Item{Milestone: 3, Track: milestone.HTTP3}
 	want := []feature{
 		{kind: "Gateway", path: "spec.listeners[].http3", planned: http3},
 		{kind: "Gateway", path: "spec.listeners[].http3AdvertisedPort", planned: http3},
-		{kind: "Route", path: "spec.graphql", planned: grpcGraphQL},
-		{kind: "Route", path: "spec.match.graphql", planned: grpcGraphQL},
-		{kind: "Route", path: "spec.match.grpc", planned: grpcGraphQL},
 		{kind: "Route", path: "spec.match.topic", planned: m4},
-		{kind: "Upstream", path: "spec.graphql", planned: grpcGraphQL},
-		{kind: "Upstream", path: "spec.grpc", planned: grpcGraphQL},
-		{kind: "Upstream", path: "spec.healthCheck.active.service", planned: grpcGraphQL},
 		{kind: "Upstream", path: "spec.httpVersion", planned: http3},
 		{kind: "Upstream", path: "spec.messaging", planned: m4},
-		{kind: "Upstream", path: "spec.protocol", value: "graphql", planned: grpcGraphQL},
-		{kind: "Upstream", path: "spec.protocol", value: "grpc", planned: grpcGraphQL},
 		{kind: "Upstream", path: "spec.protocol", value: "kafka", planned: m4},
 		{kind: "Upstream", path: "spec.protocol", value: "mqtt", planned: m4},
 		{kind: "Upstream", path: "spec.protocol", value: "nats", planned: m4},
-		{kind: "Upstream", path: "spec.protocol", value: "websocket", planned: websocketSSE},
-		{kind: "Upstream", path: "spec.websocket", planned: websocketSSE},
 	}
 	if !slices.Equal(rows, want) {
 		t.Errorf("served-feature table =\n%+v\nwant\n%+v", rows, want)
 	}
+	served := []string{"http", "ai", "grpc", "graphql", "websocket"}
 	for _, r := range rows {
-		if r.value == "http" || r.value == "ai" || r.path == "spec.discovery.type" {
+		if slices.Contains(served, r.value) || r.path == "spec.discovery.type" {
 			t.Errorf("row %+v marks a served value", r)
 		}
 	}

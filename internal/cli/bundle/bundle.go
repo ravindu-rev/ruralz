@@ -58,7 +58,8 @@
 // Prints the run's diagnostics as its data: one text line per diagnostic,
 // "file:line:column severity code Kind/name path: message", or with
 // --output json one JSON array of diagnostics, [] when clean. It exits 1
-// when a diagnostic is an error and 0 otherwise, warnings included.
+// when a diagnostic is an error and 0 otherwise, warnings included, such as
+// those of what the release does not serve ("Diagnostics and color").
 // --online adds the online stage, which fetches and checks each Plugin
 // artifact, policy artifact and pinned image as ruralz bundle build does.
 //
@@ -195,12 +196,18 @@
 // line with "from: " or "to: " for its side. With --output json, a render
 // or diff that fails on diagnostics also prints them as one array on
 // standard output, each diff entry carrying side, and exits 1 for render
-// and 2 for diff. Human output is colored only when its stream is a
-// terminal that takes ANSI color (TERM is not dumb; on Windows, a console
-// with virtual terminal processing) and NO_COLOR is unset or empty: in the
-// human diff, + lines green, - lines red, ~ and > lines yellow; diagnostic
-// severities error red and warning yellow. JSON, files and pipes are never
-// colored.
+// and 2 for diff.
+//
+// The diagnostics of a source Bundle hold an RZ-CFG-040 warning for each use
+// of what the release of the CLI does not serve, in the words with which a Node
+// of that release refuses the Revision; it changes no exit code. A dump and a
+// Revision, perhaps of another release, get none.
+//
+// Human output is colored only when its stream is a terminal that takes ANSI
+// color (TERM is not dumb; on Windows, a console with virtual terminal
+// processing) and NO_COLOR is unset or empty: in the human diff, + lines
+// green, - lines red, ~ and > lines yellow; diagnostic severities error red
+// and warning yellow. JSON, files and pipes are never colored.
 package bundle
 
 import (
@@ -249,8 +256,9 @@ type Options struct {
 	// stage, for a process that runs many commands: compiling one takes
 	// longer than most runs. Nil compiles one per run, as NewPipeline does.
 	Pipeline *pipeline.Pipeline
-	// Serving is what the build serves, which decides the apiVersions and the
-	// Policy types of a pipeline that a run compiles; nil is milestone.Current().
+	// Serving is what the build serves, which decides the apiVersions of a
+	// pipeline that a run compiles and what it warns of as not served; nil is
+	// milestone.Current().
 	Serving *milestone.Serving
 	// RegistryCAs verify the certificates of the OCI registries that a push,
 	// an online stage and an OCI side of a diff call; nil uses the system
@@ -373,18 +381,28 @@ func dirArg() command.Arg {
 
 // NewPipeline builds the configuration pipeline every binary builds: the
 // offline Policy checks of checks.Table(), the readers of pinned content and
-// the CEL compiler, with GOMAXPROCS workers per stage, as the CLI runs it.
+// the CEL compiler, with GOMAXPROCS workers per stage, as the CLI runs it. In a
+// source Bundle it warns of each use of what the build does not serve.
 func NewPipeline(o Options) (*pipeline.Pipeline, error) {
-	c, err := cel.New()
+	po, err := pipelineOptions(o)
 	if err != nil {
 		return nil, err
 	}
-	return pipeline.New(pipeline.Options{
+	return pipeline.New(po)
+}
+
+// pipelineOptions returns the options of the pipeline of NewPipeline.
+func pipelineOptions(o Options) (pipeline.Options, error) {
+	c, err := cel.New()
+	if err != nil {
+		return pipeline.Options{}, err
+	}
+	return pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), PolicyArtifacts: o.artifacts,
 		PluginArtifacts: o.plugins, Plugins: pluginhost.Checker{Clock: o.timer()}, CEL: c,
-		Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), PinnedImages: o.images, Serving: o.Serving,
-		Workers: runtime.GOMAXPROCS(0), Now: o.timer().Now,
-	})
+		Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), PinnedImages: o.images,
+		Serving: o.Serving, WarnUnserved: true, Workers: runtime.GOMAXPROCS(0), Now: o.timer().Now,
+	}, nil
 }
 
 // invocation is one run of a bundle command: its streams, options and

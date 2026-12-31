@@ -421,10 +421,8 @@ func (u *universe) fits(tb testing.TB, c *routematch.PathCriteria) []bool {
 	return fits
 }
 
-// TestEveryPattern compares every small path criterion with every small
-// template: a level is what the Router and the templates do with the paths.
-func TestEveryPattern(t *testing.T) {
-	u := newUniverse(t)
+// smallCriteria returns every exact path, prefix and template of up to three segments.
+func smallCriteria() []*routematch.PathCriteria {
 	var criteria []*routematch.PathCriteria
 	for _, path := range sequences(3, "", "a", "a:v", ":v") {
 		criteria = append(criteria, exact(path), prefix(path))
@@ -437,6 +435,14 @@ func TestEveryPattern(t *testing.T) {
 		}
 		criteria = append(criteria, template(path), template(path+"/"))
 	}
+	return criteria
+}
+
+// TestEveryPattern compares every small path criterion with every small
+// template: a level is what the Router and the templates do with the paths.
+func TestEveryPattern(t *testing.T) {
+	u := newUniverse(t)
+	criteria := smallCriteria()
 	for _, c := range criteria {
 		route := reach.New(&routematch.Criteria{Path: c})
 		fits := u.fits(t, c)

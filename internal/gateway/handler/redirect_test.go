@@ -254,7 +254,7 @@ func routeMirror(k *kit, route string) *snapshot.Mirror {
 
 // TestMirrorSink checks which requests the Upstream layer offers to
 // mirrors: those of a Route with mirrors on a Node that runs them, no
-// other.
+// other, and none whose Decoder finds a stream.
 func TestMirrorSink(t *testing.T) {
 	prefix := func(p string) *v1alpha1.RouteMatch { return &v1alpha1.RouteMatch{Path: &v1alpha1.PathMatch{Prefix: p}} }
 	k := newKit(t, func(o *kitOptions) { o.mirrors = true })
@@ -264,15 +264,20 @@ func TestMirrorSink(t *testing.T) {
 	k.publish(handlertest.Spec{MirrorLegs: legs, Routes: []handlertest.Route{
 		{Name: "mirrored", Match: prefix("/m"), Forward: offering(&sinks), Mirrors: []*snapshot.Mirror{routeMirror(k, "mirrored")}},
 		{Name: "plain", Match: prefix("/p"), Forward: offering(&sinks)},
+		{
+			Name: "stream", Match: prefix("/s"), Forward: offering(&sinks), Mirrors: []*snapshot.Mirror{routeMirror(k, "stream")},
+			Decoder: handlertest.DecoderFunc(func(context.Context, filter.Exchange) (any, *filter.Response) { return asks(true), nil }),
+		},
 	}})
 	k.get("/m")
 	k.get("/p")
+	k.get("/s")
 	plain := newKit(t)
 	plain.publish(handlertest.Spec{MirrorLegs: legs, Routes: []handlertest.Route{
 		{Name: "mirrored", Forward: offering(&sinks), Mirrors: []*snapshot.Mirror{routeMirror(plain, "mirrored")}},
 	}})
 	plain.get("/m")
-	if !slices.Equal(sinks, []bool{true, false, false}) {
+	if !slices.Equal(sinks, []bool{true, false, false, false}) {
 		t.Errorf("mirror sinks = %v, want the mirrored Route's alone on the Node with mirrors", sinks)
 	}
 }

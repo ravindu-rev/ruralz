@@ -42,11 +42,18 @@
 // A step's method is its own, else the incoming one; a step whose method
 // is the incoming one sends the client body and any other sends none. A step
 // that gates its response asks for one the engine can read, whole and in no
-// content coding (snapshot.Outbound.Readable). Its target is its path or
-// pathExpression result: the first "?" starts the raw query, sent as it is, and
-// without one the client's raw query (after the request Phases) is forwarded. A
-// computed path that is not a hardened path, or a computed query holding a raw
-// control byte, fails the step with RZ-RT-015.
+// content coding (snapshot.Outbound.Readable). The client's preconditions and its
+// Range go to the steps that they speak of: those of a GET or HEAD to a GET or HEAD
+// step that answers the client by itself, and those of any other request to every
+// step that is no GET or HEAD (snapshot.Outbound.Unconditional leaves them out).
+// Where the validators of a stored response have taken their place, only the step
+// that gave this response gets them (snapshot.Outbound.StoredStep). So a response
+// names the step whose own it is (snapshot.UpstreamResponse.Step).
+//
+// A step's target is its path or pathExpression result: the first "?" starts the
+// raw query, sent as it is, and without one the client's raw query (after the
+// request Phases) is forwarded. A computed path that is not a hardened path, or a
+// computed query holding a raw control byte, fails the step with RZ-RT-015.
 //
 // A step fails on a leg without a response (its RZ-UP code, or RZ-RT-007
 // for a step started past the Route deadline), a CEL runtime error, a
@@ -83,6 +90,8 @@
 // and a non-2xx result of a step that merges nothing fails it then. The
 // response is the last executed step's own, streamed unless that step
 // merges; then every executed step that merges merges, in list order.
+// Either has the caching of every step that got a response, since a step
+// may rest on any step before it.
 //
 // conditional runs the first step whose when is true; none true is 404
 // RZ-RT-010, as a sequential composition that ran no step is. The
@@ -111,13 +120,23 @@
 //
 // The merged response has status 200, Content-Type: application/json,
 // Content-Length, ruralz-partial: true when a step was left out, and the
-// most restrictive Cache-Control and Vary of the steps it merges (RFC 9111
-// freshness less each step's current age); no other step field reaches
-// it. The merged body is capped by limits.maxResponseBodyBytes: a larger
-// one fails the request with 502 RZ-RT-015, and one that the buffer budget has
-// no room for with 503 RZ-RT-004, before it is written. The access log's
-// upstream, endpoint and attempts describe the last step in list order whose
-// leg ran (snapshot.UpstreamResponse, Error).
+// most restrictive Cache-Control and Vary (RFC 9111 freshness less each
+// step's current age) of the steps it merges, in a sequential composition of
+// every step that got a response. So it has each field that some caches go by
+// in place of Cache-Control and that one of these steps has: a targeted field
+// such as CDN-Cache-Control, Surrogate-Control, Edge-Control or
+// X-Accel-Expires (SetCaching). No other step field reaches it. The merged
+// body is capped by limits.maxResponseBodyBytes: a larger one fails the
+// request with 502 RZ-RT-015, and one that the buffer budget has no room for
+// with 503 RZ-RT-004, before it is written. The access log's upstream,
+// endpoint and attempts describe the last step in list order whose leg ran
+// (snapshot.UpstreamResponse, Error).
+//
+// The last step of a sequential composition that answers by itself after
+// others keeps its header section except for its caching: all of the fields
+// above get the merged values, and Expires goes. So does the response of a leg
+// Filter that is the last one or that fails the request (run.restrict). The
+// trailer section of that step goes out without any such field.
 //
 // # One leg
 //
@@ -126,8 +145,9 @@
 // (docs/architecture/07-multi-protocol.md "Fixed operations"). The leg runs and
 // fails as a step that merges does, and the response has the header fields of a
 // merged one over what was read, without a decoded copy of the body. To the rest
-// of the Node such a Route is a composition Route: it relays no 103 and mirrors
-// nothing, and the Response Cache runs it whole to revalidate an entry.
+// of the Node such a Route is a composition Route: it relays no 103, and the
+// Response Cache runs it whole to revalidate an entry. But its leg is no step, so
+// the mirrors of the Route get what its first attempt sends.
 //
 // # Bodies and resources
 //

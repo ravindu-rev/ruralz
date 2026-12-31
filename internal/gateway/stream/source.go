@@ -23,8 +23,9 @@ type Source interface {
 	// ToClient side of the stream, valid until h.Done, and io.EOF after the
 	// last. A Source that keeps more than h does reserves it, with h.Hold, with
 	// h.Work what it takes to read the piece, and with h.Keep what it holds after
-	// Sent, for a stream can be silent for minutes with that. An error without an
-	// RZ code is a failure of the Upstream.
+	// Sent, for a stream can be silent for minutes with that. In such a silence it may
+	// return words of its own first (Piece.Idle). An error without an RZ code is a
+	// failure of the Upstream.
 	Next(ctx context.Context, h *Half) (Piece, error)
 	// Sent tells the Source what the client got of the last piece, once it
 	// was forwarded: its bytes, those a Filter put in their place, or none. The
@@ -35,6 +36,26 @@ type Source interface {
 	// no way to say it there: the client then sees the response cut.
 	End(e End) []byte
 }
+
+// Framer is what a Source implements whose messages stand between bytes of the
+// protocol that are no part of them, as the JSON of a GraphQL result does in an
+// event: the subscribers of the stream get the message alone, and may put nothing but
+// another one in its place.
+type Framer interface {
+	// Frame returns what stands before b and behind it, a message on its way to the
+	// client as the subscribers left it, which is not empty. It may change b in place
+	// where the protocol cannot carry it as it is, and its error ends the stream in
+	// the place of a message that the protocol cannot carry at all.
+	Frame(b []byte) (before, behind []byte, err error)
+	// Last returns the words that tell the client that the stream is complete, nil
+	// for none: behind the last message, and behind the one with which a Filter ended
+	// the stream on purpose (ErrEnd).
+	Last() []byte
+}
+
+// Resumer is what a Source implements whose client may connect again when its
+// stream ends early (End.Retry).
+type Resumer interface{ Resumable() }
 
 // End is why a stream ends early.
 type End struct {
@@ -60,13 +81,17 @@ type Interrupter interface{ Interrupt() }
 // response gate (Gated), or the Response Cache's revalidation. Its reads run
 // under ctx, that of the request. A stream that ends before src does, because
 // of a subscriber, a cap or the Upstream, ends in that error and never in
-// io.EOF, so nobody takes it for a whole one. Close closes st and then body,
+// io.EOF, so nobody takes it for a whole one. What a Source says in a silence is
+// left out, since no client waits yet. Close closes st and then body,
 // whose trailer section, if it has one, the reader exposes too.
 func NewReader(ctx context.Context, src Source, st *Stream, body io.Closer) io.ReadCloser {
 	h := st.Half(ToClient)
 	return &reader{st: st, body: body, next: func() ([]byte, error) {
 		h.Done()
 		p, err := src.Next(ctx, h)
+		for err == nil && p.Idle {
+			p, err = src.Next(ctx, h)
+		}
 		if err != nil {
 			return nil, err
 		}

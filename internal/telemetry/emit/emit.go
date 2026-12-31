@@ -154,6 +154,25 @@ const (
 	NumMirrorResults
 )
 
+// Results of an operation on a GraphQL session: completed, refused, failed,
+// canceled (catalog.SessionOperationResults).
+const (
+	OperationCompleted = iota
+	OperationRefused
+	OperationFailed
+	OperationCanceled
+	NumOperationResults
+)
+
+// Types of an operation on a GraphQL session: query, mutation, subscription
+// (catalog.SessionOperationTypes).
+const (
+	OperationQuery = iota
+	OperationMutation
+	OperationSubscription
+	NumOperationTypes
+)
+
 // Rate limit results: allow, deny_local, deny_global, fail_open,
 // fail_closed, allow_local (a local-only entry or a localOnly Policy).
 const (
@@ -358,8 +377,35 @@ type RouteMetrics struct {
 	// response body gate reads whole before the client gets any of them, each
 	// as the gate begins, whatever becomes of it.
 	SSEBuffered Counter
+	// Operations are what the GraphQL sessions of its clients record.
+	Operations SessionOperationMetrics
 	// AI is what the Policies of the Route record about AI requests.
 	AI RouteAIMetrics
+}
+
+// SessionOperationMetrics are the handles of one Route for the operations that
+// clients send on GraphQL sessions
+// (docs/architecture/07-multi-protocol.md "Operations of a session").
+type SessionOperationMetrics struct {
+	// Results counts ruralz_graphql_session_operations_total by the Operation*
+	// result: each operation once.
+	Results [NumOperationResults]Counter
+	// Durations records ruralz_graphql_session_operation_duration_seconds by the
+	// Operation* type.
+	Durations [NumOperationTypes]Histogram
+}
+
+// NoopSessionOperations returns handles of a Route for the operations of sessions
+// that record nothing.
+func NoopSessionOperations() SessionOperationMetrics {
+	var m SessionOperationMetrics
+	for i := range m.Results {
+		m.Results[i] = noopAICounter{}
+	}
+	for i := range m.Durations {
+		m.Durations[i] = noopAIHistogram{}
+	}
+	return m
 }
 
 // MirrorMetrics are one Route mirror's handles: ruralz_upstream_mirrors_total
@@ -485,8 +531,11 @@ type NodeMetrics struct {
 	// Gateway.spec.telemetry.accessLog.when, which the request handler
 	// records; each still writes its entry.
 	AccessLogCELErrors Counter
-	State              StateMetrics
-	Config             ConfigMetrics
+	// AICaptures counts ruralz_ai_incomplete_captures_total by the AICapture*
+	// reason: the model calls whose span lacks text that it should show.
+	AICaptures [NumAICaptureLossReasons]Counter
+	State      StateMetrics
+	Config     ConfigMetrics
 }
 
 // Shape is what admission needs from a compiled Revision.
@@ -507,6 +556,12 @@ type Shape struct {
 	// ruralz_sse_buffered_total label set; every other Route's
 	// RouteMetrics.SSEBuffered is a no-op handle.
 	GatedRoutes []string
+	// SessionRoutes are the names (a subset of Routes) of the Routes whose clients
+	// send GraphQL operations on sessions. Only these get the label sets of
+	// ruralz_graphql_session_operations_total and
+	// ruralz_graphql_session_operation_duration_seconds; every other Route's
+	// RouteMetrics.Operations holds no-op handles.
+	SessionRoutes []string
 	// Mirrors are the Route mirrors, each named by its Route (one of
 	// Routes) and the Upstream it copies requests to: each gets the label
 	// sets of ruralz_upstream_mirrors_total.
@@ -530,10 +585,15 @@ type PolicyShape struct {
 	Phases  phase.Set
 	Codes   []string
 	Gateway bool // attached at Gateway scope: its hot label sets are striped
+	// Fetches is set when the Node fetches the credentials that the Policy gives
+	// an Upstream: a token or keyless AWS credentials.
+	Fetches bool
 	// Calls are the provider calls the Policy makes itself, in config order:
 	// the embedding of an ai.semantic-cache or the moderations of an
 	// ai.guardrail.
 	Calls []AICallShape
+	// Tools name the tools of an ai.mcp Policy, in config order.
+	Tools []string
 }
 
 // Plan is the admission result of one Revision: handles for every
@@ -547,6 +607,10 @@ type Plan interface {
 	Mirror(route, upstream string) *MirrorMetrics
 	// AIModel returns the handles of the AIModel aimodel as route serves it.
 	AIModel(route, aimodel string) *AIModelMetrics
+	// AICredential returns the handles of the token or the keyless credentials
+	// that the Node fetches for the AIProvider provider; those of one with an API
+	// key or static keys record nothing.
+	AICredential(provider string) *AICredentialMetrics
 }
 
 // Binding tracks which label sets a snapshot references.

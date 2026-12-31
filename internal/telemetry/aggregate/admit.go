@@ -27,9 +27,10 @@ type unit struct {
 	// Tier and the currency of a cost.
 	res string
 	// keys are the groups that hold the label sets: one for each Phase of a
-	// per-Phase family, for each Tier of a cost and for each pair of
-	// AIProviders of the Provider Fallbacks of an AIModel, and one of any
-	// other family. A unit without keys counts label sets that folded.
+	// per-Phase family, for each tool of an MCP Server, for each Tier of a cost
+	// and for each pair of AIProviders of the Provider Fallbacks of an AIModel,
+	// and one of any other family. A unit without keys counts label sets that
+	// folded.
 	keys []groupKey
 	// call is the provider call that the label sets of a family perCall
 	// belong to.
@@ -52,9 +53,10 @@ type normShape struct {
 	policies  []emit.PolicyShape
 	// plugins are the Plugins the plugin Policies name, sorted, each once.
 	plugins []string
-	// cached holds the Routes with a cache Policy (Shape.CachedRoutes),
-	// gated those with a response body gate (Shape.GatedRoutes).
-	cached, gated map[string]bool
+	// cached holds the Routes with a cache Policy (Shape.CachedRoutes), gated
+	// those with a response body gate (Shape.GatedRoutes) and sessions those with
+	// GraphQL sessions (Shape.SessionRoutes).
+	cached, gated, sessions map[string]bool
 	// mirrors are the Route mirrors (Shape.Mirrors), sorted by Route, then
 	// Upstream.
 	mirrors []emit.MirrorShape
@@ -63,11 +65,12 @@ type normShape struct {
 
 // normalize sorts every list by name bytes, sorts and deduplicates each
 // Policy's codes, and rejects empty, reserved and duplicate names, a
-// plugin Policy without a Plugin and another one with it, a cached or gated
-// Route that is not a Route and a mirror of a Route that is not a Route, so
-// any permutation of a Shape admits identically. A cached or gated Route
-// may repeat (a Route with cache Policies at two scopes): it is marked
-// once, as Policy codes are deduplicated.
+// plugin Policy without a Plugin and another one with it, a tool of a Policy
+// that is no MCP Server, a marked Route (cached, gated or with sessions) that is
+// not a Route and a mirror of a Route that is not a Route, so any permutation of a
+// Shape admits identically. A marked Route may repeat (a Route with cache Policies
+// at two scopes): it is marked once, as Policy codes are deduplicated. The tools
+// of a Policy keep their order, which their handles have.
 func normalize(s emit.Shape) (normShape, error) {
 	var n normShape
 	var err error
@@ -83,6 +86,9 @@ func normalize(s emit.Shape) (normShape, error) {
 	if n.gated, err = markedRoutes("gated", s.GatedRoutes, n.routes); err != nil {
 		return n, err
 	}
+	if n.sessions, err = markedRoutes("session", s.SessionRoutes, n.routes); err != nil {
+		return n, err
+	}
 	if n.upstreams, err = sortedNames("Upstream", s.Upstreams); err != nil {
 		return n, err
 	}
@@ -93,6 +99,9 @@ func normalize(s emit.Shape) (normShape, error) {
 	names := make([]string, len(s.Policies))
 	for i, p := range s.Policies {
 		p.Codes = slices.Compact(slices.Sorted(slices.Values(p.Codes)))
+		if p.Tools, err = toolLabels(p); err != nil {
+			return n, err
+		}
 		n.policies[i] = p
 		names[i] = p.Name
 		if (p.Type == typePlugin) != (p.Plugin != "") {
@@ -115,6 +124,28 @@ func normalize(s emit.Shape) (normShape, error) {
 	return n, err
 }
 
+// toolLabels returns the label values of the tools of Policy p, in their order.
+// It rejects a tool of a Policy that is no MCP Server, and an empty or duplicate
+// name. A tool may be named like a reserved value: the Policy beside it is not.
+func toolLabels(p emit.PolicyShape) ([]string, error) {
+	if len(p.Tools) > 0 && p.Type != typeMCP {
+		return nil, fmt.Errorf("%w: Policy %q of type %q has tools", ErrShape, p.Name, p.Type)
+	}
+	out := make([]string, len(p.Tools))
+	seen := make(map[string]struct{}, len(p.Tools))
+	for i, name := range p.Tools {
+		out[i] = labelValue(name)
+		if name == "" {
+			return nil, fmt.Errorf("%w: empty tool name of Policy %q", ErrShape, p.Name)
+		}
+		if _, ok := seen[out[i]]; ok {
+			return nil, fmt.Errorf("%w: duplicate tool %q of Policy %q", ErrShape, name, p.Name)
+		}
+		seen[out[i]] = struct{}{}
+	}
+	return out, nil
+}
+
 // markedRoutes returns the set of names, each one of routes (sorted); kind
 // is what they have in common.
 func markedRoutes(kind string, names, routes []string) (map[string]bool, error) {
@@ -131,7 +162,8 @@ func markedRoutes(kind string, names, routes []string) (map[string]bool, error) 
 // records reports whether the Route named name records family f: the
 // Response Cache families only with a cache Policy, those of the Semantic
 // Cache only with an ai.semantic-cache one, the count of buffered event
-// streams only with a response body gate, and every other one always.
+// streams only with a response body gate, those of the operations of GraphQL
+// sessions only with such sessions, and every other one always.
 func (n *normShape) records(f *family, name string) bool {
 	switch f.cat.Name {
 	case catalog.AISemanticCacheRequestsTotal, catalog.AISemanticCacheStoreSkippedTotal:
@@ -140,6 +172,8 @@ func (n *normShape) records(f *family, name string) bool {
 		return n.cached[name]
 	case catalog.SSEBufferedTotal:
 		return n.gated[name]
+	case catalog.GraphQLSessionOperationsTotal, catalog.GraphQLSessionOperationSeconds:
+		return n.sessions[name]
 	default:
 		return true
 	}
@@ -230,7 +264,7 @@ func (r *Registry) decide(n normShape) []unit {
 	units = r.decideResources(b, units, rolePlugin, n.plugins, nil, 0)
 	for _, p := range n.policies {
 		for _, f := range r.fams {
-			if f.role != rolePolicy || !policyApplies(f, p.Type) {
+			if f.role != rolePolicy || !policyApplies(f, p) {
 				continue
 			}
 			u := unit{fam: f, kind: rolePolicy, res: p.Name, keys: policyKeys(f, p)}
@@ -361,13 +395,19 @@ func (b *budget) stripePolicy(f *family, fan int) bool {
 }
 
 // policyKeys returns the keys of the groups that family f has for Policy p:
-// one for each of its Phases that the family has label sets for, or one of a
-// family without a phase label.
+// one for each of its Phases that the family has label sets for, one for each of
+// its tools, or one of a family with neither label.
 func policyKeys(f *family, p emit.PolicyShape) []groupKey {
-	if f.phase == nil {
+	var out []groupKey
+	switch {
+	case f.perTool():
+		for _, tool := range p.Tools {
+			out = append(out, groupKey{res: joinLabels(p.Name, tool), phase: -1})
+		}
+		return out
+	case f.phase == nil:
 		return oneKey(p.Name)
 	}
-	var out []groupKey
 	for i := range f.phase {
 		if p.Phases&(1<<uint(i)) != 0 && phaseApplies(f, i) {
 			out = append(out, groupKey{res: p.Name, phase: int8(i)})
@@ -438,6 +478,7 @@ func (r *Registry) Admit(s emit.Shape) (emit.Plan, error) {
 	}
 	for _, pol := range n.policies {
 		m := noopPolicyMetrics()
+		m.AI.MCP.Tools = emit.NoopAIMCPTools(len(pol.Tools))
 		p.policies[pol.Name] = m
 		if pol.Plugin != "" {
 			p.plugins[pol.Plugin] = append(p.plugins[pol.Plugin], m)
@@ -550,6 +591,10 @@ func (p *Plan) wire(u *unit, k int, hs handleSet) {
 	case roleUpstream:
 		wireUpstream(p.upstreams[u.res], f.cat.Name, hs)
 	case rolePolicy:
+		if f.perTool() {
+			wireTool(&p.policies[u.res].AI.MCP.Tools[k], f.cat.Name, hs)
+			return
+		}
 		wirePolicy(p.policies[u.res], f.cat.Name, u.keys[k].phase, hs)
 	case rolePlugin:
 		for _, m := range p.plugins[u.res] {
@@ -597,6 +642,13 @@ func (p *Plan) Mirror(route, upstream string) *emit.MirrorMetrics {
 // serves it. An AIModel the Shape does not name for the Route has no
 // candidates.
 func (p *Plan) AIModel(route, aimodel string) *emit.AIModelMetrics { return p.ai.model(route, aimodel) }
+
+// AICredential implements emit.Plan: the handles of the credentials that the
+// Node fetches for the AIProvider provider. One the Shape does not name in
+// emit.AIShape.Credentials records nothing.
+func (p *Plan) AICredential(provider string) *emit.AICredentialMetrics {
+	return p.ai.credential(provider)
+}
 
 // Policy implements emit.Plan; an unknown name records nothing.
 func (p *Plan) Policy(name string) *emit.PolicyMetrics {

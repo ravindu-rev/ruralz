@@ -252,6 +252,10 @@ type Operation struct {
 	// Read is set once the request was read for its operation, and None too
 	// when it can carry none, which no match.graphql matches.
 	Read, None bool
+	// Call is set beside None for a gRPC, gRPC-Web or Connect call in JSON. Behind a
+	// Route with match.graphql the next Route that matches it gets it only with
+	// match.grpc, since the header section of any request can say that it is one.
+	Call bool
 	// Known says which members of Selector are known, the others being empty.
 	Known graphql.Needs
 	graphql.Selector
@@ -326,6 +330,11 @@ type Route struct {
 	// nil on a redirect Route, on one an ai.mcp Policy answers and on one
 	// whose every request Upgrade or Calls serves.
 	Forward Forwarder
+	// Mutates says that Forward runs a GraphQL mutation of the Bundle for every
+	// request, so that a GET changes something as a POST does
+	// (docs/architecture/07-multi-protocol.md "Fixed operations"). The Response Cache
+	// answers none of them, and the Node repeats none by itself.
+	Mutates bool
 	// Redirect answers a redirect Route's requests after onRequestHeaders
 	// (docs/architecture/09-traffic-management-and-resilience.md
 	// "Redirects"); nil on a Route that forwards.
@@ -401,11 +410,12 @@ type Mirror struct {
 }
 
 // MirrorSink receives what the first attempt of a plain upstreams leg sends
-// on a Route with mirrors: the handler implements it per request, and the
-// Upstream layer calls MirrorAttempt once per request, on the request's
-// goroutine, after the attempt's onUpstreamRequest Policies and before the
-// attempt is sent. MirrorAttempt may replace r.Body with a reader that
-// copies what the attempt sends; it never blocks on a mirror.
+// on a Route with mirrors: the handler implements it per request, one that an
+// operation of a session makes included, and the Upstream layer calls
+// MirrorAttempt once per request, on the request's goroutine, after the
+// attempt's onUpstreamRequest Policies and before the attempt is sent.
+// MirrorAttempt may replace r.Body with a reader that copies what the attempt
+// sends; it never blocks on a mirror.
 type MirrorSink interface {
 	MirrorAttempt(r *http.Request)
 }
@@ -533,6 +543,12 @@ type Policy struct {
 	Filter            filter.Filter
 	// Consumptive is Filter as filter.Consumptive, or nil.
 	Consumptive filter.Consumptive
+	// ReadsResponse is set for a Policy that reads a response body whole
+	// (BodyNeeds.ResponseGate, BodyNeeds.DocumentGate). It has no part in a
+	// response that is no one body (UpstreamResponse.Live): on a session it runs
+	// for each operation (SessionOperation.Result), and a subscription it cannot
+	// decide on (LegHooks.BeginSubscription, LegRun.Bodiless).
+	ReadsResponse bool
 	// SpanName is "ruralz.filter.<name>".
 	SpanName string
 	Metrics  *emit.PolicyMetrics
@@ -566,6 +582,24 @@ type Forwarder interface {
 	Forward(ctx context.Context, o *Outbound) (*UpstreamResponse, error)
 }
 
+// Composer is a Forwarder that may answer with what the Node itself has made of
+// the responses of its legs: a composition, and a supergraph
+// (docs/architecture/07-multi-protocol.md "Results").
+type Composer interface {
+	Forwarder
+	// Composes reports that it does. No leg of the request then relays a 103 to
+	// the client or asks for the room of an event stream, since its response is
+	// not the one that the client gets, and the Node repeats the whole request to
+	// refresh a stored response.
+	Composes() bool
+}
+
+// Composes reports whether f is a Composer that says so.
+func Composes(f Forwarder) bool {
+	c, ok := f.(Composer)
+	return ok && c.Composes()
+}
+
 // LegRunner runs one leg to a named Upstream of the snapshot, outside any
 // Route's forwarding plan; the Upstream layer implements it per snapshot.
 type LegRunner interface {
@@ -597,6 +631,11 @@ type Outbound struct {
 	// Trace is the request's sampling decision; every leg injects it
 	// (emit.Tracer.Inject).
 	Trace *emit.Decision
+	// Operation has the span of every attempt say which operation of a GraphQL
+	// session its leg is for, since the server span of a session, which has many,
+	// names none (docs/architecture/10-observability.md "Span model"); nil for any
+	// other request.
+	Operation Described
 	// Stripe is the request's metric stripe.
 	Stripe emit.Stripe
 	// Deadline is the Route deadline (request start plus Route timeout).
@@ -634,6 +673,24 @@ type Outbound struct {
 	// 3229) (docs/architecture/02-configuration-model.md "Body buffering and
 	// limits").
 	Readable bool
+	// Unconditional has every leg leave out the client's preconditions and its
+	// Range: If-Match, If-None-Match, If-Modified-Since, If-Unmodified-Since,
+	// If-Range and Range. The composition engine sets it for each step that they
+	// do not speak of (docs/architecture/03-data-plane.md "Composition engine").
+	// A leg leaves them out before a Policy of its Upstream runs, so one that this
+	// Policy writes goes out.
+	Unconditional bool
+	// Validating says that the preconditions of the request are the validators of a
+	// stored response, which the Response Cache has put in the place of the client's.
+	// StoredUpstream names the Upstream that gave that response on a Route with
+	// upstreams, and StoredStep the composition step on one that composes its answer;
+	// both are "" for a response that is nobody's own. Every other leg leaves them out
+	// as an Unconditional one does, since its 304 would speak of another response
+	// (docs/architecture/09-traffic-management-and-resilience.md "Response
+	// caching").
+	Validating     bool
+	StoredUpstream string
+	StoredStep     string
 	// Withheld holds, by the name of a header field in canonical form, how
 	// many of its values, counted from the first, no Upstream may get: the
 	// credentials an internal request carries for the Policies of its Route
@@ -647,8 +704,8 @@ type Outbound struct {
 	// composition step never relays.
 	Hints EarlyHints
 	// Mirror receives the first attempt of a plain upstreams leg on a Route
-	// with mirrors; nil mirrors nothing, and a composition step never
-	// mirrors.
+	// with mirrors; nil mirrors nothing, as for a stream, a subscription and a
+	// session, and a composition step never mirrors.
 	Mirror MirrorSink
 	// Admit is asked about the final response of a plain upstreams leg, by
 	// its status and header section, before an onUpstreamResponseBody Policy
@@ -784,6 +841,21 @@ type LegHooks interface {
 	// other response as it is. The legs of a request may call it at once,
 	// each with its own u.
 	Whole(ctx context.Context, u *UpstreamResponse)
+	// Events opens the stream on which the messages of leg pass its onChunk
+	// Policies and nobody else's, for a Forwarder that makes of each message what
+	// the client gets, as of the events of a GraphQL subscription: the client
+	// chain's Policies then see that. codec is what the messages mean to them. It
+	// is nil for a leg that no Policy waits for. The caller closes the stream before
+	// it ends leg. The error of one that finds no room in the buffer budget has
+	// RZ-RT-004.
+	Events(leg *LegStream, codec stream.Codec) (*stream.Stream, error)
+	// BeginSubscription settles the onResponse Policies that read a response body
+	// whole for a request that opens a GraphQL subscription, whose events are no body
+	// (docs/architecture/07-multi-protocol.md "Subscriptions"): each that would run
+	// cannot decide. It returns the response of a closed one, which refuses the
+	// request, and nil to go on without that Phase of theirs. A Forwarder calls it
+	// once, before the first leg of the request.
+	BeginSubscription(ctx context.Context) *filter.Response
 }
 
 // LegRun is one leg's hooks; its methods are called from the leg's
@@ -791,6 +863,11 @@ type LegHooks interface {
 // attempt or, when Keep says so, after its response's stream; it runs Finish
 // for the leg's Filters and releases the leg view.
 type LegRun interface {
+	// Bodiless is LegHooks.BeginSubscription for the onUpstreamResponseBody Policies of
+	// a leg that opens a subscription: the Upstream layer calls it once, before the
+	// first attempt, which leg is. A non-nil response ends the leg, of which nothing was
+	// sent. That Phase does not run on such a leg, and the others do.
+	Bodiless(ctx context.Context, leg *filter.Leg) *filter.Response
 	// OnUpstreamRequest runs per attempt; a non-nil response ends the leg
 	// without retry.
 	OnUpstreamRequest(ctx context.Context, leg *filter.Leg) *filter.Response
@@ -975,14 +1052,19 @@ type UpstreamResponse struct {
 	Endpoint  string
 	Attempts  int
 	ErrorKind string
-	// Composed is set by a composition for whatever it answers with, the response of
-	// its last step too: what the Response Cache keeps of it comes from a run of the
-	// whole composition and from none of its Upstreams alone.
+	// Composed is set by a Composer for whatever it answers with, the response of the
+	// last step of a composition too: what the Response Cache keeps of it comes from a
+	// run of the whole and from none of its Upstreams alone.
 	Composed bool
-	// Live says that the header section is the Node's own: that of a session whose
-	// handshake the Node answers itself, so that nobody behind it has judged which page
-	// asks for the session (docs/architecture/07-multi-protocol.md "Pages of other
-	// origins").
+	// Step names the composition step whose own response this is; "" for one that the
+	// Node has merged, and on a Route without steps.
+	Step string
+	// Live says that the header section is all there is of the response as a
+	// response, and that it is the Node's own: what follows it are the events of a
+	// GraphQL subscription, or the messages of a session whose handshake the Node
+	// answers itself. The Response Cache and the Policies that read a response body
+	// whole have no part in it (docs/architecture/07-multi-protocol.md
+	// "Subscriptions").
 	Live bool
 }
 

@@ -31,8 +31,10 @@ const (
 	DefaultBatch = 64
 	// DefaultSemanticBatch is the most Semantic Cache stores in one batch.
 	DefaultSemanticBatch = 8
-	// DefaultFlush bounds the flush at Drain.
-	DefaultFlush = 5 * time.Second
+	// DefaultFlush bounds the flush at Drain. It ends before the 2 s that the Drain
+	// gives the State Store, so what is left is dropped and counted in time for the
+	// last telemetry.
+	DefaultFlush = 1900 * time.Millisecond
 	// Turns is the length of the turn schedule.
 	Turns = 15
 )
@@ -379,7 +381,7 @@ func (q *Queue) enqueue(b *Binding, cl statestore.WriteClass, w *statestore.Writ
 	return true
 }
 
-// Close flushes queued writes until none is left, the flush bound (5 s)
+// Close flushes queued writes until none is left, the flush bound (1.9 s)
 // passes or ctx ends, then stops the writers and drops what is still
 // queued. Later Enqueue calls drop. It returns ctx's error when ctx ended
 // the flush; later calls wait for the first and return nil.

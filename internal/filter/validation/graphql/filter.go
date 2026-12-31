@@ -86,5 +86,5 @@ func (f *Filter) Handle(_ context.Context, p phase.Phase, x filter.Exchange) fil
 		return filter.Undecided("", err)
 	}
 	status, h, b := refused.Answer(x.Header()["Accept"])
-	return filter.Reply(&filter.Response{Status: status, Header: h, Body: b, Code: refused.Registered()})
+	return filter.Reply(&filter.Response{Status: status, Header: h, Body: b, Code: refused.Registered(), Words: true})
 }

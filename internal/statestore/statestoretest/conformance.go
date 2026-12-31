@@ -36,6 +36,9 @@ type Harness struct {
 	Exact bool
 	// Now returns the store time of driver d; required when Exact.
 	Now func(d statestore.Driver) time.Time
+	// NodeNow returns the time of the Node clock that driver d reads; nil is
+	// the store's time when Exact, and the real time otherwise.
+	NodeNow func(d statestore.Driver) time.Time
 	// Parallel runs the cases in parallel; set it when Open gives each
 	// case its own clock or a real-time store.
 	Parallel bool
@@ -51,6 +54,10 @@ type Harness struct {
 	// Tamper rewrites the stored entry of one cache variant, as a
 	// compromised State Store could; nil skips the MAC cases.
 	Tamper func(t *testing.T, d statestore.Driver, k statestore.CacheKey, v statestore.Digest, edit func(stored []byte) []byte)
+	// Retime sets the time t:<V> beside the stored entry of one cache variant,
+	// in Unix milliseconds, as whoever can write to the State Store could; nil
+	// skips the cases that need it.
+	Retime func(t *testing.T, d statestore.Driver, k statestore.CacheKey, v statestore.Digest, at int64)
 	// OpenPeer returns a second driver on the store driver d uses, with
 	// its own options and the time d sees, as another Node of the Cell
 	// opens it; nil skips the cases that need two drivers on one store,
@@ -547,6 +554,9 @@ func (s *suite) ttlNear(what string, got, want time.Duration, ref time.Time) {
 	}
 }
 
+// macKey is the entry MAC key of the cases with one.
+func macKey() []byte { return bytes.Repeat([]byte{0x5a}, 32) }
+
 func needExact(h Harness) string {
 	if !h.Exact {
 		return "needs a fake clock"
@@ -582,6 +592,7 @@ func conformanceCases() []conformanceCase {
 	cs = append(cs, consumeCases()...)
 	cs = append(cs, budgetCases()...)
 	cs = append(cs, cacheCases()...)
+	cs = append(cs, cacheTimeCases()...)
 	cs = append(cs, pluginCases()...)
 	cs = append(cs, semanticCases()...)
 	cs = append(cs, clockCases()...)
@@ -1416,7 +1427,6 @@ func cacheCases() []conformanceCase {
 	// revalidation lease.
 	fillLease := time.Second + 10*time.Millisecond
 	const revalidation = 5 * time.Second
-	macKey := bytes.Repeat([]byte{0x5a}, 32)
 	return []conformanceCase{
 		{name: "cache/miss", run: func(s *suite) {
 			f := s.fix("")
@@ -1795,7 +1805,7 @@ func cacheCases() []conformanceCase {
 				}, held
 			})
 		}},
-		{name: "cache/mac-tamper", opts: OpenOptions{MACKey: macKey}, skip: func(h Harness) string {
+		{name: "cache/mac-tamper", opts: OpenOptions{MACKey: macKey()}, skip: func(h Harness) string {
 			if h.Tamper == nil {
 				return "harness cannot tamper with entries"
 			}
@@ -1885,7 +1895,7 @@ func cacheCases() []conformanceCase {
 				}
 			}
 		}},
-		{name: "cache/mac-mixed-nodes", opts: OpenOptions{MACKey: macKey}, skip: func(h Harness) string {
+		{name: "cache/mac-mixed-nodes", opts: OpenOptions{MACKey: macKey()}, skip: func(h Harness) string {
 			if h.OpenPeer == nil {
 				return "harness opens no second driver on one store"
 			}
@@ -1895,7 +1905,7 @@ func cacheCases() []conformanceCase {
 			// serve each other's entries, in either direction, while
 			// Nodes holding the same key share theirs.
 			keyless := s.peer(OpenOptions{})
-			sameKey := s.peer(OpenOptions{MACKey: macKey})
+			sameKey := s.peer(OpenOptions{MACKey: macKey()})
 			f := s.fix("keyed")
 			if ok, _ := s.put("keyed store", f, "n", f.v, 1); !ok {
 				s.t.Fatal("keyed store not applied")

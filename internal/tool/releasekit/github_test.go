@@ -22,14 +22,17 @@ const fakeRepo = "ravindu-rev/ruralz"
 
 // fakeGitHub is an in-memory GitHub REST API serving one repository's
 // releases, in pages of pageSize items with rel="next" links as GitHub
-// does.
+// does, and the runs of its workflows, whatever the query asks for.
 type fakeGitHub struct {
 	mu       sync.Mutex
 	srv      *httptest.Server
 	pageSize int
 	releases []ghRelease
-	// requests counts the requests served.
+	// runs are the runs of each workflow file; GitHub does not know others.
+	runs map[string][]ghRun
+	// requests counts the requests served, and query is that of the last.
 	requests int
+	query    string
 }
 
 func newFakeGitHub(t *testing.T, releases ...ghRelease) *fakeGitHub {
@@ -50,8 +53,14 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests++
+	f.query = r.URL.RawQuery
 	if r.Header.Get("Authorization") != "Bearer test-token" {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"message": "Bad credentials"})
+		return
+	}
+	workflow, _ := strings.CutPrefix(r.URL.Path, "/repos/"+fakeRepo+"/actions/workflows/")
+	if runs, ok := f.runs[strings.TrimSuffix(workflow, "/runs")]; ok && r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": runs})
 		return
 	}
 	if r.Method != http.MethodGet || r.URL.Path != "/repos/"+fakeRepo+"/releases" {

@@ -40,6 +40,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/problem"
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -148,9 +149,10 @@ type rig struct {
 	providers map[string]*modelcall.Provider
 	mocks     map[string]*mockai.Server
 
-	// metrics are what the Node counts of each model, and calls the model calls that it
-	// has made.
+	// metrics are what the Node counts of each model, node of all of them, and calls the
+	// model calls that it has made.
 	metrics map[*modelcall.Model]*handlertest.AIModelHandles
+	node    *handlertest.Node
 	calls   []*modelcall.Calls
 	// textless says that the budget of the Node has no room for the text of a call.
 	textless bool
@@ -182,9 +184,10 @@ func newRig(t *testing.T) *rig {
 			secret.RefOf(secretOf("KEY").SecretRef): secret.NewValue([]byte(providerKey)),
 		},
 		providers: map[string]*modelcall.Provider{}, mocks: map[string]*mockai.Server{}, metrics: map[*modelcall.Model]*handlertest.AIModelHandles{},
+		node: handlertest.NewNode(),
 	}
 	var d net.Dialer
-	g.manager = upstream.NewManager(upstream.Options{Clock: g.clk, Rand: lowSource{}, Dial: d.DialContext, Tracer: g.spans})
+	g.manager = upstream.NewManager(upstream.Options{Clock: g.clk, Resolver: discoverytest.NoNames{}, Rand: lowSource{}, Dial: d.DialContext, Tracer: g.spans})
 	g.routing = routing.New(routing.Options{Clock: g.clk, Rand: lowSource{}}).NewSet()
 	g.factory = credential.Factory{Registry: upstreamcred.NewRegistry(upstreamcred.Options{Clock: g.clk}), Clock: g.clk}
 	g.env = Env{
@@ -361,6 +364,15 @@ func (h *hooks) BeginLeg(context.Context, string, string) snapshot.LegRun {
 
 // Whole implements snapshot.LegHooks.
 func (*hooks) Whole(context.Context, *snapshot.UpstreamResponse) {}
+
+// Events implements snapshot.LegHooks.
+func (*hooks) Events(*snapshot.LegStream, stream.Codec) (*stream.Stream, error) { return nil, nil }
+
+// BeginSubscription implements snapshot.LegHooks. No call of an ai Upstream opens one.
+func (*hooks) BeginSubscription(context.Context) *filter.Response { return nil }
+
+// Bodiless implements snapshot.LegRun.
+func (*hooks) Bodiless(context.Context, *filter.Leg) *filter.Response { return nil }
 
 // OnUpstreamRequest implements snapshot.LegRun.
 func (h *hooks) OnUpstreamRequest(ctx context.Context, leg *filter.Leg) *filter.Response {

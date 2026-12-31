@@ -99,6 +99,8 @@ func saved(t *testing.T, target string, h http.Header) *http.Request {
 type legCall struct {
 	upstream       string
 	replay         bool
+	validating     bool
+	stored         [2]string
 	via            string
 	trace          emit.Decision
 	deadline       time.Time
@@ -126,7 +128,7 @@ type legRunner struct {
 func (l *legRunner) RunLeg(ctx context.Context, name string, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
 	x := o.X
 	c := legCall{
-		upstream: name, replay: o.Replay, via: o.Via, deadline: o.Deadline,
+		upstream: name, replay: o.Replay, validating: o.Validating, stored: [2]string{o.StoredUpstream, o.StoredStep}, via: o.Via, deadline: o.Deadline,
 		method: x.Method(), path: x.Path(), host: x.Host(), scheme: x.Scheme(), query: x.Received().RawQuery,
 		header: x.Header().Clone(), source: x.Source(), hooks: o.Hooks != nil, hinted: o.Hints != nil,
 	}
@@ -193,7 +195,8 @@ func TestNewRequiresDeps(t *testing.T) {
 // TestReplayRunsUpstreamLeg checks a replay on a Route with upstreams: one
 // leg to the named Upstream on a synthetic exchange (the saved request,
 // the named Route, no source, no consumer or auth), marked as a replay
-// without a Via entry or 103 relay, on a new unsampled root trace, with
+// without a Via entry or 103 relay, whose preconditions are the validators of a
+// response of no composition step, on a new unsampled root trace, with
 // the deadline at the call's start plus the Route timeout; the response
 // holds the pin and the in-flight unit until its body closes.
 func TestReplayRunsUpstreamLeg(t *testing.T) {
@@ -206,12 +209,12 @@ func TestReplayRunsUpstreamLeg(t *testing.T) {
 		"Accept":        {"application/json"},
 	}
 	req := saved(t, "https://API.example/v1/./orders/../orders?id=7", h)
-	resp, err := f.p.Replay(t.Context(), "orders", "orders", req)
+	resp, step, err := f.p.Replay(t.Context(), "orders", "orders", "", req)
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
 	}
-	if resp.StatusCode != http.StatusNotModified || resp.Header.Get("Etag") != `"v1"` || resp.ContentLength != -1 || resp.Request != req {
-		t.Errorf("response = %d %v length %d, want the leg's 304", resp.StatusCode, resp.Header, resp.ContentLength)
+	if resp.StatusCode != http.StatusNotModified || resp.Header.Get("Etag") != `"v1"` || resp.ContentLength != -1 || resp.Request != req || step != "" {
+		t.Errorf("response = %d %v length %d of the step %q, want the leg's 304", resp.StatusCode, resp.Header, resp.ContentLength, step)
 	}
 	if pins(snap) != 1 || f.units.InUse() != 1 {
 		t.Errorf("before Close: pins %d, units %d, want 1 and 1", pins(snap), f.units.InUse())
@@ -234,8 +237,8 @@ func TestReplayRunsUpstreamLeg(t *testing.T) {
 		t.Fatalf("legs = %d, want 1", len(calls))
 	}
 	c := calls[0]
-	if c.upstream != "orders" || !c.replay || c.via != "" || c.hinted || !c.hooks {
-		t.Errorf("leg = upstream %q replay %t via %q hints %t hooks %t, want orders, a replay with hooks and nothing else", c.upstream, c.replay, c.via, c.hinted, c.hooks)
+	if c.upstream != "orders" || !c.replay || !c.validating || c.stored != [2]string{"orders", ""} || c.via != "" || c.hinted || !c.hooks {
+		t.Errorf("leg = upstream %q replay %t validating %t for the Upstream and the step %q via %q hints %t hooks %t, want orders, a replay validating its response with hooks and nothing else", c.upstream, c.replay, c.validating, c.stored, c.via, c.hinted, c.hooks)
 	}
 	if c.method != http.MethodGet || c.path != "/v1/orders" || c.host != "api.example" || c.scheme != "https" || c.query != "id=7" || c.route != "orders" {
 		t.Errorf("exchange = %s %s://%s%s?%s on %s, want the saved request on route orders", c.method, c.scheme, c.host, c.path, c.query, c.route)
@@ -295,7 +298,7 @@ func TestReplayNotAvailable(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			resp, err := f.p.Replay(t.Context(), tt.route, tt.upstream, saved(t, "http://api.example/v1", http.Header{}))
+			resp, _, err := f.p.Replay(t.Context(), tt.route, tt.upstream, "", saved(t, "http://api.example/v1", http.Header{}))
 			closeResponse(resp)
 			if !errors.Is(err, filter.ErrNotAvailable) || resp != nil {
 				t.Fatalf("Replay = %v, %v; want filter.ErrNotAvailable", resp, err)
@@ -336,7 +339,7 @@ func TestReplayPath(t *testing.T) {
 			route := plainRoute(0)
 			route.Match = tt.match
 			f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{route}})
-			resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, tt.target, http.Header{}))
+			resp, _, err := f.p.Replay(t.Context(), "orders", "orders", "", saved(t, tt.target, http.Header{}))
 			closeResponse(resp)
 			calls := legs.list()
 			if tt.err != nil {
@@ -367,13 +370,105 @@ var errForbidden = errors.New("forbidden by now")
 func (*strict) Cacheable(*http.Request, jsonval.Budget) bool { return true }
 
 // Recheck implements snapshot.Cacheable.
-func (d *strict) Recheck(_ context.Context, x filter.Exchange) error {
+func (d *strict) Recheck(_ context.Context, x filter.Exchange) (any, error) {
 	q := x.Message().RawQuery()
 	d.asked = append(d.asked, x.Method()+" "+x.Route().Name+" "+q)
 	if q != "query=a" {
-		return errForbidden
+		return nil, errForbidden
 	}
-	return nil
+	return "decoded " + q, nil
+}
+
+// composer is a Forwarder that composes its answer, that of its step last, and keeps
+// what the Decoder of its Route has made of the requests, the steps whose validators
+// they have, and whether they name an Upstream for them.
+type composer struct {
+	got    []any
+	stored []string
+	named  bool
+}
+
+// Composes implements snapshot.Composer.
+func (*composer) Composes() bool { return true }
+
+// Forward implements snapshot.Forwarder.
+func (c *composer) Forward(_ context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+	c.got = append(c.got, o.X.Protocol())
+	if o.Validating {
+		c.stored, c.named = append(c.stored, o.StoredStep), c.named || o.StoredUpstream != ""
+	}
+	return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Body: http.NoBody, Composed: true, Step: "last"}, nil
+}
+
+// TestReplayStep checks a replay on a Route that composes its answer: its Forwarder
+// learns which step gave the stored response, whose validators the request has, and the
+// Replayer says which one has answered, the same or another.
+func TestReplayStep(t *testing.T) {
+	f := newFixture(t, 4)
+	c := &composer{}
+	route := plainRoute(0)
+	route.Forward = c
+	f.publish(handlertest.Spec{Routes: []handlertest.Route{route}})
+	steps := []string{"last", "first", ""}
+	for _, gave := range steps {
+		resp, answered, err := f.p.Replay(t.Context(), "orders", "", gave, saved(t, "http://api.example/v1", http.Header{}))
+		closeResponse(resp)
+		if err != nil || answered != "last" {
+			t.Errorf("Replay for the step %q = %v with the answer of %q, want that of the step last", gave, err, answered)
+		}
+	}
+	if !slices.Equal(c.stored, steps) || c.named {
+		t.Errorf("the Forwarder got the validators of %q, and of an Upstream %t; want %q and of none", c.stored, c.named, steps)
+	}
+}
+
+// TestReplayRunsNoMutation checks the replay for an entry that is older than the mutation
+// which its Route runs now: a worker may have waited with it while the Route changed. The
+// Node changes nothing that no client asks for.
+func TestReplayRunsNoMutation(t *testing.T) {
+	f := newFixture(t, 4)
+	c := &composer{}
+	route := plainRoute(0)
+	route.Forward, route.Mutates = c, true
+	snap := f.publish(handlertest.Spec{Routes: []handlertest.Route{route}})
+	resp, _, err := f.p.Replay(t.Context(), "orders", "", "", saved(t, "http://api.example/v1", http.Header{}))
+	closeResponse(resp)
+	if !errors.Is(err, filter.ErrNotAvailable) || len(c.got) != 0 {
+		t.Errorf("Replay = %v with %d runs, want ErrNotAvailable and none", err, len(c.got))
+	}
+	if f.units.InUse() != 0 || pins(snap) != 0 {
+		t.Errorf("units %d, pins %d in the end, want none", f.units.InUse(), pins(snap))
+	}
+}
+
+// TestReplayRechecksComposed checks a saved request on a Route that composes its
+// answer and whose protocol decodes requests, as a supergraph's does: the Decoder
+// holds the request to its rules, and what it makes of the request reaches the
+// Forwarder, which no leg stands for.
+func TestReplayRechecksComposed(t *testing.T) {
+	f := newFixture(t, 4)
+	d, c := &strict{}, &composer{}
+	route := plainRoute(0)
+	route.Decoder, route.Forward = d, c
+	snap := f.publish(handlertest.Spec{Routes: []handlertest.Route{route}})
+	resp, _, err := f.p.Replay(t.Context(), "orders", "", "", saved(t, "http://api.example/graphql?query=a", http.Header{}))
+	closeResponse(resp)
+	if err != nil || len(c.got) != 1 || c.got[0] != "decoded query=a" {
+		t.Fatalf("Replay = %v, and the Forwarder got %v, want what the Decoder returned", err, c.got)
+	}
+	resp, _, err = f.p.Replay(t.Context(), "orders", "", "", saved(t, "http://api.example/graphql?query=b", http.Header{}))
+	closeResponse(resp)
+	if !errors.Is(err, errForbidden) || len(c.got) != 1 {
+		t.Errorf("Replay = %v with %d runs, want the refusal and no second one", err, len(c.got))
+	}
+	resp, _, err = f.p.Replay(t.Context(), "orders", "orders", "", saved(t, "http://api.example/graphql?query=a", http.Header{}))
+	closeResponse(resp)
+	if !errors.Is(err, filter.ErrNotAvailable) || len(c.got) != 1 {
+		t.Errorf("Replay of one Upstream = %v with %d runs, want ErrNotAvailable: the Route has no leg to it", err, len(c.got))
+	}
+	if f.units.InUse() != 0 || pins(snap) != 0 {
+		t.Errorf("units %d, pins %d in the end, want none", f.units.InUse(), pins(snap))
+	}
 }
 
 // TestReplayRechecks checks that a saved request goes to the Upstream only while the
@@ -384,12 +479,12 @@ func TestReplayRechecks(t *testing.T) {
 	route := plainRoute(0)
 	route.Decoder = d
 	snap := f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{route}})
-	resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/graphql?query=a", http.Header{}))
+	resp, _, err := f.p.Replay(t.Context(), "orders", "orders", "", saved(t, "http://api.example/graphql?query=a", http.Header{}))
 	closeResponse(resp)
 	if err != nil || len(legs.list()) != 1 {
 		t.Fatalf("Replay = %v with %d legs, want one", err, len(legs.list()))
 	}
-	resp, err = f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/graphql?query=b", http.Header{}))
+	resp, _, err = f.p.Replay(t.Context(), "orders", "orders", "", saved(t, "http://api.example/graphql?query=b", http.Header{}))
 	closeResponse(resp)
 	if !errors.Is(err, errForbidden) || resp != nil || len(legs.list()) != 1 {
 		t.Errorf("Replay = %v, %v with %d legs, want the refusal and no second leg", resp, err, len(legs.list()))
@@ -406,7 +501,7 @@ func TestReplayRechecks(t *testing.T) {
 // taking anything.
 func TestReplayNoRequest(t *testing.T) {
 	f := newFixture(t, 4)
-	resp, err := f.p.Replay(t.Context(), "orders", "orders", nil)
+	resp, _, err := f.p.Replay(t.Context(), "orders", "orders", "", nil)
 	closeResponse(resp)
 	if !errors.Is(err, ErrNoRequest) {
 		t.Errorf("Replay(nil) = %v, want ErrNoRequest", err)
@@ -444,7 +539,7 @@ func TestReplayFailures(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t, 4)
 			snap := f.publish(handlertest.Spec{Legs: &legRunner{fn: tt.fn}, Routes: []handlertest.Route{plainRoute(0)}})
-			resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/v1", http.Header{}))
+			resp, _, err := f.p.Replay(t.Context(), "orders", "orders", "", saved(t, "http://api.example/v1", http.Header{}))
 			closeResponse(resp)
 			if err == nil || resp != nil {
 				t.Fatalf("Replay = %v, %v; want an error", resp, err)
@@ -518,7 +613,7 @@ func TestReplaySavedMessage(t *testing.T) {
 			rt := plainRoute(0)
 			rt.Forward, rt.Calls = nil, tt.server
 			f.publish(handlertest.Spec{Legs: legs, Limits: limits, Routes: []handlertest.Route{rt}})
-			resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/shop.v1.Cart/./Get?message=pen", http.Header{}))
+			resp, _, err := f.p.Replay(t.Context(), "orders", "orders", "", saved(t, "http://api.example/shop.v1.Cart/./Get?message=pen", http.Header{}))
 			closeResponse(resp)
 			if !errors.Is(err, tt.err) {
 				t.Fatalf("Replay = %v, want %v", err, tt.err)
@@ -569,7 +664,7 @@ func TestReplayTranscoded(t *testing.T) {
 				return tt.err
 			})
 			f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{rt}})
-			resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/v1/./orders/7?view=full", http.Header{}))
+			resp, _, err := f.p.Replay(t.Context(), "orders", "orders", "", saved(t, "http://api.example/v1/./orders/7?view=full", http.Header{}))
 			closeResponse(resp)
 			if code, _ := errcode.CodeOf(err); (err != nil) != (tt.err != nil) || code != tt.code {
 				t.Fatalf("Replay = %v, want %v", err, tt.err)
@@ -607,7 +702,7 @@ func TestReplayDeadline(t *testing.T) {
 	f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{plainRoute(2 * time.Second)}})
 	done := make(chan error, 1)
 	go func() {
-		resp, err := f.p.Replay(context.Background(), "orders", "orders", saved(t, "http://api.example/v1", http.Header{}))
+		resp, _, err := f.p.Replay(context.Background(), "orders", "orders", "", saved(t, "http://api.example/v1", http.Header{}))
 		closeResponse(resp)
 		done <- err
 	}()
@@ -633,7 +728,7 @@ func TestReplayEndedWhileRunning(t *testing.T) {
 		return nil, errcode.Wrap("RZ-UP-004", cause)
 	}
 	snap := f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{plainRoute(0)}})
-	resp, err := f.p.Replay(t.Context(), "orders", "orders", saved(t, "http://api.example/v1", http.Header{}))
+	resp, _, err := f.p.Replay(t.Context(), "orders", "orders", "", saved(t, "http://api.example/v1", http.Header{}))
 	closeResponse(resp)
 	if err == nil || !errors.Is(cause, errEnded) {
 		t.Errorf("Replay = %v with cause %v, want an end by the ending protocol", err, cause)
@@ -672,7 +767,7 @@ func (l *stepLeg) Leg(_ context.Context, o *snapshot.Outbound, _ upstream.Target
 // TestReplayComposition checks a composition entry's replay: the Route's
 // whole composition runs, every step on the replay's Outbound, and an
 // optional step left out marks the response partial, as a store would see
-// it.
+// it. The merged response is that of no step.
 func TestReplayComposition(t *testing.T) {
 	f := newFixture(t, 8)
 	jsonBody := func(s string) *snapshot.UpstreamResponse {
@@ -701,9 +796,12 @@ func TestReplayComposition(t *testing.T) {
 		t.Fatal(err)
 	}
 	snap := f.publish(handlertest.Spec{Routes: []handlertest.Route{{Name: "composed", Forward: comp}}})
-	resp, err := f.p.Replay(t.Context(), "composed", "", saved(t, "http://api.example/v1/summary", http.Header{}))
+	resp, step, err := f.p.Replay(t.Context(), "composed", "", "", saved(t, "http://api.example/v1/summary", http.Header{}))
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
+	}
+	if step != "" {
+		t.Errorf("the merged response is that of the step %q, want none", step)
 	}
 	b2, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -789,7 +887,7 @@ func TestReplayDecodes(t *testing.T) {
 				rt.Forward = comp
 			}
 			snap := f.publish(handlertest.Spec{Legs: legs, Routes: []handlertest.Route{rt}})
-			resp, err := f.p.Replay(t.Context(), "chat", tt.upstream, saved(t, "http://api.example/v1/models", http.Header{}))
+			resp, _, err := f.p.Replay(t.Context(), "chat", tt.upstream, "", saved(t, "http://api.example/v1/models", http.Header{}))
 			code, _ := errcode.CodeOf(err)
 			if !errors.Is(err, tt.err) || code != tt.code {
 				t.Fatalf("Replay = %v, want %v with the code %q", err, tt.err, tt.code)
@@ -871,7 +969,7 @@ func TestReplayThroughUpstreamLayer(t *testing.T) {
 		"Via":               {"1.1 edge"},
 		"Traceparent":       {"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"},
 	})
-	resp, err := f.p.Replay(t.Context(), "orders", "orders", req)
+	resp, _, err := f.p.Replay(t.Context(), "orders", "orders", "", req)
 	if err != nil {
 		t.Fatalf("Replay: %v", err)
 	}

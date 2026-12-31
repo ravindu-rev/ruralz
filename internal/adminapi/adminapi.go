@@ -90,11 +90,15 @@ type Snapshots struct {
 
 // Rejection is the last load the activation loader rejected: its digest,
 // null when the load failed before one (a parse or schema failure), the
-// code of its first error and its time in RFC 3339 UTC.
+// code and the message of its first error, and its time. RetryAt is when the
+// Node tries the load again, unless its source changes first; null means that
+// the Node does not try it again by itself. Times are RFC 3339 UTC.
 type Rejection struct {
-	Digest *string `json:"digest"`
-	Code   string  `json:"code"`
-	At     string  `json:"at"`
+	Digest  *string `json:"digest"`
+	Code    string  `json:"code"`
+	Message string  `json:"message"`
+	At      string  `json:"at"`
+	RetryAt *string `json:"retryAt"`
 }
 
 // SnapshotInfo describes one live snapshot; times are RFC 3339 UTC.

@@ -14,8 +14,8 @@ import (
 // request sent it to, for one that came from a trusted peer (Result.PeerTrusted) with
 // the header h: what the trusted proxies say about that. client is the address of the
 // client (Result.IP). scheme and host are those with which the Node got the request
-// itself, and stand for what the proxies do not say. The rules are in the package
-// documentation.
+// itself, and stand for what the proxies do not say; a caller that wants to know only
+// what they do say gives "" for both. The rules are in the package documentation.
 func Target(client netip.Addr, h http.Header, scheme, host string) (string, string) {
 	e := elementOf(h[headerForwarded], client)
 	switch strings.ToLower(cmp.Or(param(e, "proto"), leftmost(h[headerXForwardedProto]))) {

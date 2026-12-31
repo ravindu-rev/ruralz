@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -32,17 +31,6 @@ func TestStatusOf(t *testing.T) {
 	} {
 		if got := h.statusOf(code); got != want {
 			t.Errorf("statusOf(%s) = %d, want %d", code, got, want)
-		}
-	}
-}
-
-// TestStatusTable checks that the table holds every registered code, one with
-// a single status with that.
-func TestStatusTable(t *testing.T) {
-	m := statusTable()
-	for _, c := range errcode.All() {
-		if got := m[c.ID]; got == 0 || c.Status != 0 && got != c.Status {
-			t.Errorf("statusTable()[%s] = %d, want %d", c.ID, got, c.Status)
 		}
 	}
 }

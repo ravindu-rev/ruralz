@@ -299,14 +299,15 @@ func TestMintingQuota(t *testing.T) {
 	}
 }
 
-// TestNodeCap: a Cluster at its cap mints no token and admits no Node, whose
-// token stays good for when a place is free and locks nobody out.
+// TestNodeCap: a Cluster at its cap mints no token and admits no Node. The
+// Node is told to ask again: its token locks nobody out and is good once a
+// place is free, or the cap rises.
 func TestNodeCap(t *testing.T) {
 	d := deploy(t, options{})
 	r := d.replicas[0]
 	d.limits.set(1, 100)
-	n, m := d.newcomer(prod), d.newcomer(prod)
-	first, second := d.mint(prod), d.mint(prod)
+	n, m, last := d.newcomer(prod), d.newcomer(prod), d.newcomer(prod)
+	first, second, third := d.mint(prod), d.mint(prod), d.mint(prod)
 	if _, err := r.redeem(n, first); err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +316,7 @@ func TestNodeCap(t *testing.T) {
 	}
 	d.mint(other)
 	for range lockFailures + 1 {
-		if _, err := r.redeem(m, second); code(err) != controlstream.CodeToken || !strings.Contains(err.Error(), "Node cap") {
+		if _, err := r.redeem(m, second); retryAfter(t, err) != capacityAge || !strings.Contains(err.Error(), "as many Nodes as its cap of 1 allows") {
 			t.Fatalf("a Node past the cap: %v", err)
 		}
 	}
@@ -326,11 +327,34 @@ func TestNodeCap(t *testing.T) {
 	if _, err := r.redeem(m, second); err != nil {
 		t.Errorf("after a place was freed: %v", err)
 	}
-	// A place is free again once the certificate expired.
+	if _, err := r.redeem(last, third); retryAfter(t, err) != capacityAge {
+		t.Errorf("a Node past the cap once more: %v", err)
+	}
+	d.limits.set(2, 100)
+	if _, err := r.redeem(last, third); err != nil {
+		t.Errorf("after the cap rose: %v", err)
+	}
+	// A place is free again once a certificate expired.
 	d.clk.Advance(pki.NodeLifetime)
-	third := d.mint(prod)
-	if _, err := r.redeem(d.newcomer(prod), third); err != nil {
-		t.Errorf("after the certificate expired: %v", err)
+	if _, err := r.redeem(d.newcomer(prod), d.mint(prod)); err != nil {
+		t.Errorf("after the certificates expired: %v", err)
+	}
+}
+
+// TestNodeCapOfAnEarlierLeader: a leader of the release before refuses a good
+// token at the Node cap with RZ-CP-001 and says that it was not used. A
+// replica of this release tells the Node to ask again all the same, and
+// counts no failure.
+func TestNodeCapOfAnEarlierLeader(t *testing.T) {
+	d := deploy(t, options{replicas: 2})
+	r := d.replicas[1]
+	const full = "the Cluster is at its Node cap: Cluster " + prod + " holds 1"
+	r.store.leaderSays(kindEnroll, `{"code":"RZ-CP-001","detail":"`+full+`","kept":true}`)
+	n, text := d.newcomer(prod), d.mint(prod)
+	for range lockFailures + 1 {
+		if _, err := r.redeem(n, text); retryAfter(t, err) != capacityAge || !strings.Contains(err.Error(), full) {
+			t.Fatalf("a Node past the cap: %v", err)
+		}
 	}
 }
 

@@ -14,15 +14,19 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/ravindu-rev/ruralz/internal/clientaddr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 )
 
-// headerForwardedFor is the forwarding field an internal request names its
-// client in.
-const headerForwardedFor = "X-Forwarded-For"
+// Forwarding fields in which an internal request names its client, and the scheme
+// with which that sent its request.
+const (
+	headerForwardedFor   = "X-Forwarded-For"
+	headerForwardedProto = "X-Forwarded-Proto"
+)
 
 // internal runs q, a request a Filter of st's Route makes for st's client, as
 // a request of its own, and returns its response (filter.Exchange.Internal;
@@ -122,10 +126,14 @@ func (st *state) elsewhere(res *snapshot.MatchResult) bool {
 		st.snap.Routes[res.Route].Name != st.only
 }
 
-// keep copies the header fields the internal requests of the Route may need,
-// before a Policy of the Route changes one: an auth Policy takes the
-// credential it reads out of the request. The values are copies.
+// keep keeps what the internal requests of the Route may need of the header
+// section, before a Policy of the Route changes it: copies of the named fields,
+// since an auth Policy takes the credential it reads out of the request, and the
+// scheme that a trusted proxy names.
 func (st *state) keep(fields []string) {
+	if st.src.PeerTrusted {
+		st.outerScheme, _ = clientaddr.Target(st.src.IP, st.r.Header, "", "")
+	}
 	if st.kept == nil {
 		st.kept = make(http.Header, len(fields))
 	}
@@ -226,12 +234,12 @@ func portOf(authority string) string {
 }
 
 // internalHeader returns the header section of q: the credentials among fields
-// as the client sent them, the trace context of st's span, the client address
-// where a trusted proxy named it, since the connection's peer is that proxy
-// then, and the fields of the content. No other field of the client's request
+// as the client sent them, the trace context of st's span, the client address and
+// the client's scheme where a trusted proxy named them, since the connection is that
+// proxy's then, and the fields of the content. No other field of the client's request
 // crosses (docs/architecture/06-ai-llm-gateway.md "MCP Server").
 func (st *state) internalHeader(q *filter.InternalRequest, fields []string) http.Header {
-	hdr := make(http.Header, len(fields)+5)
+	hdr := make(http.Header, len(fields)+6)
 	for _, k := range fields {
 		if vs := st.kept[k]; len(vs) > 0 {
 			hdr[k] = slices.Clone(vs)
@@ -240,6 +248,9 @@ func (st *state) internalHeader(q *filter.InternalRequest, fields []string) http
 	st.h.tracer.Inject(st.r.Context(), &st.decision, hdr)
 	if st.src.FromHeader {
 		hdr[headerForwardedFor] = []string{st.src.IP.String()}
+	}
+	if st.outerScheme != "" {
+		hdr[headerForwardedProto] = []string{st.outerScheme}
 	}
 	if q.ContentType != "" {
 		hdr[headerContentType] = []string{q.ContentType}

@@ -458,12 +458,14 @@ func TestWebSocketRefused(t *testing.T) {
 }
 
 // TestWebSocketPhases checks the Phases of a session and their order: those of the
-// request once, at the upgrade, onResponse on the 101, onChunk for each message in
-// either direction, and onLog once the session is over.
+// request once, at the upgrade, with onRequestBody for a transform.request, onResponse
+// on the 101, onChunk for each message in either direction, and onLog once the session
+// is over.
 func TestWebSocketPhases(t *testing.T) {
 	var phases []string
-	c := newChat(t, nil, handlertest.Policy("p", phase.ClassCustom, v1alpha1.PolicyTypePlugin, phaseLog(&phases, "p"),
-		phase.OnRequestHeaders, phase.OnRoute, phase.OnResponse, phase.OnChunk, phase.OnLog))
+	c := newChat(t, nil, handlertest.Policy("t", phase.ClassTransform, v1alpha1.PolicyTypeTransformRequest, phaseLog(&phases, "t"), phase.OnRequestBody),
+		handlertest.Policy("p", phase.ClassCustom, v1alpha1.PolicyTypePlugin, phaseLog(&phases, "p"),
+			phase.OnRequestHeaders, phase.OnRoute, phase.OnResponse, phase.OnChunk, phase.OnLog))
 	client, upstream, over := c.begin()
 	client.Send(wspeer.Text, "in two ")
 	client.Send(wspeer.Fin|wspeer.Continuation, "parts")
@@ -474,7 +476,7 @@ func TestWebSocketPhases(t *testing.T) {
 	client.WantGoodbye(1000, "")
 	upstream.WantGoodbye(1000, "")
 	<-over
-	want := []string{"p onRequestHeaders", "p onRoute", "p onResponse", "p onChunk", "p onChunk", "p onLog"}
+	want := []string{"p onRequestHeaders", "t onRequestBody", "p onRoute", "p onResponse", "p onChunk", "p onChunk", "p onLog"}
 	if !slices.Equal(phases, want) {
 		t.Errorf("Phases ran = %v, want %v", phases, want)
 	}

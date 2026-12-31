@@ -5,9 +5,9 @@
 // through which ruralz, ruralz-control and ruralzd run stages A to M of
 // docs/architecture/02-configuration-model.md (Figure 3) over the stage
 // packages, so a Bundle that passes ruralz bundle validate passes the
-// offline stages of Node activation with identical diagnostics. It also
-// runs stages J and K, which have no package of their own, and the online
-// stage.
+// offline stages of Node activation with identical diagnostics, but for the
+// RZ-CFG-040 warnings that ruralz alone gives. It also runs stages J and K,
+// which have no package of their own, and the online stage.
 //
 // # Wiring
 //
@@ -75,8 +75,9 @@
 // I. The files count toward the source limit and come back in
 // hub.Validated.PinnedFiles, for what travels beside the Revision.
 // FetchPinned does the same for pinned images, at the online stage and at a
-// Node's activation, and then runs stages H and I again. A finding is at the
-// pin's field of every resource that pins the content.
+// Node's activation, and then runs stages H and I again. The images share the
+// source limit with the canonical bytes and the pinned files. A finding is at
+// the pin's field of every resource that pins the content.
 //
 // Parse, ReadEnvironments, Converters and BuildFunc give ruralz bundle
 // render --api-version the facade's own loader, conversion registry and
@@ -91,6 +92,13 @@
 // many diagnostics" when there were more, the same for every worker count.
 // More errors than the cap stop the run; no number of warnings does, and a
 // Bundle without errors has its Revision however many it has.
+//
+// # What the release serves
+//
+// Unserved returns an RZ-CFG-040 error for each use of what the release does
+// not serve. A Node refuses a Revision with one, after the digest, so the code
+// belongs to no stage. ruralz sets Options.WarnUnserved: a run of a source
+// Bundle then warns of the same uses, after stage G.
 //
 // # Stage J
 //
@@ -132,7 +140,7 @@
 //
 // # Stage K
 //
-// Two rules hold the AIModels that a Route whose effective chain holds an
+// Two rules are about the AIModels that a Route whose effective chain holds an
 // ai.token-budget Policy reaches, through the ai.models of an ai Upstream
 // it names. RZ-CFG-034: a model without limits.maxOutputTokens, reported
 // once at its limits, or at the resource, with each such Route as a related
@@ -141,6 +149,19 @@
 // quotas its consumerQuota names, reported once per candidate and currency,
 // at the candidate; stage H raises the code for the prices of strategy
 // cost.
+//
+// RZ-CFG-065 warns at each moderation detector of an ai.guardrail Policy that
+// misses the streamed answers of a Route, with the first such Route as a related
+// location: the Policy has streaming: incremental, and no Policy of the Route's
+// effective chain has the Node hold a stream, as an ai.guardrail with streaming:
+// buffer does and any other that reads the body of the response whole
+// (registry.Registry.GatesResponse).
+//
+// RZ-CFG-066 warns at the mirrors of a match.grpc Route to grpc Upstreams that get
+// only the calls in Connect's unary form: an Upstream in upstreams pins no
+// descriptors, or a set at hand without the service or the method that match.grpc
+// names, so the Node cannot tell which other calls are unary. These Upstreams are
+// the related locations.
 //
 // RZ-CFG-005: the GraphQL documents that a Bundle holds or pins, each of
 // which has to run (docs/architecture/07-multi-protocol.md "Fixed
@@ -151,8 +172,9 @@
 //
 //   - The document of a graphql.operation is one query or mutation that runs
 //     on its Route; its variables have an entry for each that the document
-//     needs, and none for another name. A finding about a place in the
-//     document sits by the rule of stage J.
+//     needs, and none for another name; its target names something that the
+//     document selects and, by the types of the supergraph, that a value there can
+//     have. A finding about a place in the document sits by the rule of stage J.
 //   - Each trusted document of a Policy whose map is at hand runs on one of
 //     the Routes that have the Policy and take the documents of clients, and
 //     passes the limits of them all. A Policy without such a Route is held to
@@ -166,7 +188,8 @@
 // # Online stage
 //
 // Online follows the digest and never changes it. It fetches every pinned
-// image through Options.PinnedImages (FetchPinned), and every Plugin
+// image through Options.PinnedImages (FetchPinned) and runs the checks of a
+// pinned file on it, the warning RZ-CFG-066 included. It fetches every Plugin
 // artifact through Options.PluginArtifacts, and checks it with
 // Options.Plugins as a Node activates it, rz_configure included, and
 // fetches and compiles the policy artifacts of authz.opa and authz.cedar

@@ -12,11 +12,13 @@ tool server "fileSearch" at tools[5].fileSearch
 tool server "mcpServers" at tools[6].mcpServers
 tool server "googleMaps" at tools[7].googleMaps
 tool server "retrieval" at tools[8].retrieval
-tool server "enterpriseWebSearch" at tools[9].enterpriseWebSearch
+tool server "retrieval" at tools[9].retrieval
+tool server "retrieval" at tools[10].retrieval
+tool server "enterpriseWebSearch" at tools[11].enterpriseWebSearch
 stored ID foreign "https://generativelanguage.googleapis.com/v1beta/files/abc-123" at contents[0].parts[2].fileData.fileUri
 stored ID foreign "gs://bucket/map.png" at contents[2].parts[0].functionResponse.parts[1].fileData.fileUri
 stored ID foreign "fileSearchStores/store-1" at tools[5].fileSearch.fileSearchStoreNames[0]
-stored ID foreign "projects/p/locations/l/collections/c/dataStores/d" at tools[8].retrieval.vertexAiSearch.datastore
+stored ID foreign "voice_1" at generationConfig.speechConfig.voiceConfig.voice
 stored ID foreign "cachedContents/abc-123" at cachedContent
 -1.0 system text text at systemInstruction.parts[0].text
 	text "Answer in one sentence."
@@ -108,17 +110,20 @@ stored ID foreign "cachedContents/abc-123" at cachedContent
 	text "object"
 	name "title"
 	text "The newest"
--1.8  reference (by-reference) cachedContent at cachedContent
--1.9  reference (by-reference) continuationToken at continuationToken
--1.10  other text allowedFunctionNames at toolConfig.functionCallingConfig.allowedFunctionNames[0]
+	name "delivery"
+	text "INLINE"
+-1.8  reference (by-reference) voice at generationConfig.speechConfig.voiceConfig.voice
+-1.9  reference (by-reference) cachedContent at cachedContent
+-1.10  reference (by-reference) continuationToken at continuationToken
+-1.11  other text allowedFunctionNames at toolConfig.functionCallingConfig.allowedFunctionNames[0]
 	text "look_up"
--1.11  other text stopSequences at generationConfig.stopSequences
+-1.12  other text stopSequences at generationConfig.stopSequences
 	name "stopSequences"
 	text "END OF"
 	text "fin"
--1.12  other text speaker at generationConfig.speechConfig.multiSpeakerVoiceConfig.speakerVoiceConfigs[0].speaker
+-1.13  other text speaker at generationConfig.speechConfig.multiSpeakerVoiceConfig.speakerVoiceConfigs[0].speaker
 	text "Dr. Ada"
--1.13  other text labels at labels
+-1.14  other text labels at labels
 	name "labels"
 	name "team"
 	text "north or south"

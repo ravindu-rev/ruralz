@@ -95,8 +95,10 @@ type state struct {
 	pathCode     string
 	hints        bool
 	// prefix is the beginning of the request body, read for a Router that
-	// needs the operation in it (readPrefix).
-	prefix *body.Prefix
+	// needs the operation in it (readPrefix), and readsCut is set once the
+	// client took too long to send it (cutReads); rec.Mu guards readsCut.
+	prefix   *body.Prefix
+	readsCut bool
 	// connOpts are the client's Connection field values, read before the
 	// admission strip removes them: they name hop-by-hop fields of the
 	// request's trailer section too.
@@ -127,6 +129,9 @@ type state struct {
 	up, state waitClock
 	// reached records that an attempt reached an Upstream (Outbound.Reached).
 	reached atomic.Bool
+	// opMu guards upstream, endpoint and attempts while the request is a session
+	// whose operations run legs at once (sessionOp.Answered).
+	opMu sync.Mutex
 
 	// call is the snapshot.Call of a request a Server serves and callIO the
 	// client's side of it, nil for any other request. hijacked is the
@@ -152,13 +157,16 @@ type state struct {
 	// caller is the request an internal request is made for, nil for a
 	// client's own, and only the name of the one Route that may answer it.
 	// internalFn is internal, made once, and kept holds the credentials of a
-	// request whose Route makes internal ones, as they arrived. lent holds
-	// those an internal request was given, the very values its header section
-	// had before a Policy ran.
-	caller     *state
-	only       string
-	internalFn func(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error)
-	kept, lent http.Header
+	// request whose Route makes internal ones, as they arrived, and outerScheme
+	// the scheme, http or https, with which its client sent it as a trusted
+	// proxy says, "" where none does. lent holds the credentials an internal
+	// request was given, the very values its header section had before a Policy
+	// ran.
+	caller      *state
+	only        string
+	internalFn  func(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error)
+	kept, lent  http.Header
+	outerScheme string
 
 	buf     []byte
 	scratch []byte
@@ -191,14 +199,14 @@ func (st *state) reset() {
 	st.snap, st.view, st.lis, st.lm, st.x, st.run, st.route = nil, nil, nil, nil, nil, nil, nil
 	st.decision, st.span, st.spanEnded, st.tls, st.src, st.resp = emit.Decision{}, nil, false, filter.ConnTLS{}, filter.Source{}, filter.Response{}
 	st.deadline, st.listenerName, st.scheme, st.path, st.pathCode, st.hints, st.connOpts = time.Time{}, "", "", "", "", false, nil
-	st.prefix = nil
+	st.prefix, st.readsCut = nil, false
 	st.redirect, st.offer = snapshot.RedirectRequest{}, mirror.Offer{}
 	clear(st.locHdr)
 	st.status, st.code, st.generated, st.fromUpstream, st.abort, st.respBytes = 0, "", false, false, false, 0
 	st.upstream, st.endpoint, st.attempts, st.stream, st.sent, st.upTrailer = "", "", 0, nil, nil, nil
 	st.proto, st.callIO, st.hijacked, st.endStatus, st.endSet, st.unary = 0, nil, nil, 0, false, false
 	st.streaming = streaming{}
-	st.caller, st.only = nil, ""
+	st.caller, st.only, st.outerScheme = nil, "", ""
 	clear(st.kept)
 	clear(st.lent)
 	clear(st.trailerKeys)
@@ -258,7 +266,9 @@ func (st *state) begin(w http.ResponseWriter, r *http.Request, conn Conn, start 
 func (st *state) unpublished() {
 	h := st.h
 	h.tracer.Decide(st.r.Header, 0, &st.decision)
-	_ = st.rc.SetWriteDeadline(st.wallStart.Add(AdmissionWindow))
+	until := st.wallStart.Add(AdmissionWindow)
+	_ = st.rc.SetWriteDeadline(until)
+	_ = st.rc.SetReadDeadline(until)
 	h.writeBareProblem(st.w, st.r, codeDrain, &st.decision)
 	h.countBare(st.r, st.conn, codeDrain)
 }
@@ -590,6 +600,37 @@ func (st *state) preRouting(ctx context.Context, code string) {
 	st.beforeRouting(ctx, st.nodeResponse(code))
 }
 
+// bareConn is the client connection of an answer before routing. The limiter gives
+// the client time for the rest of its request. A client whose time was over already
+// gets no more of it: where its reads were cut off, or the ending protocol ended its
+// request, the deadlines stay as they were set then.
+type bareConn struct{ st *state }
+
+// SetReadDeadline implements admission.Conn.
+func (c bareConn) SetReadDeadline(t time.Time) error {
+	st := c.st
+	st.rec.Mu.Lock()
+	defer st.rec.Mu.Unlock()
+	if st.readsCut || st.rec.Ended != snapshot.EndNone {
+		return nil
+	}
+	return st.rc.SetReadDeadline(t)
+}
+
+// SetWriteDeadline implements admission.Conn.
+func (c bareConn) SetWriteDeadline(t time.Time) error {
+	st := c.st
+	st.rec.Mu.Lock()
+	defer st.rec.Mu.Unlock()
+	if st.rec.Ended != snapshot.EndNone {
+		return nil
+	}
+	return st.rc.SetWriteDeadline(t)
+}
+
+// Flush implements admission.Conn.
+func (c bareConn) Flush() error { return c.st.rc.Flush() }
+
 // beforeRouting answers a request that has no Route with gen, which without
 // content is the problem document of its code, and for a call, whatever its content,
 // the code in the words of its protocol. No Filter Chain runs; the response
@@ -607,7 +648,7 @@ func (st *state) beforeRouting(ctx context.Context, gen *filter.Response) {
 	if st.caller != nil {
 		commit()
 	} else {
-		st.h.pre.Do(&st.rc, commit)
+		st.h.pre.Do(bareConn{st}, commit)
 	}
 	st.finish(ctx)
 }
@@ -654,6 +695,7 @@ func (st *state) proxy(ctx context.Context, rt *snapshot.Route) {
 	case unserved(rt):
 		gen = st.nodeResponse(codeFault)
 	case upgrade && rt.Upgrade != nil:
+		x.SetUpgrade()
 		st.serveCall(ctx, rt.Upgrade)
 		return
 	case upgrade:
@@ -876,8 +918,8 @@ func requestCode(err error) string {
 }
 
 // outbound returns the input of the request's legs, without what only an
-// HTTP exchange hands on: the client's trailers, the 103 relay, the
-// admission of an event stream and the mirrors.
+// HTTP exchange hands on: the client's trailers, the 103 relay and the
+// admission of an event stream; and without the mirrors (withMirrors).
 func (st *state) outbound() *snapshot.Outbound {
 	o := st.x.Outbound()
 	o.Trace, o.Deadline, o.Hooks, o.Via = &st.decision, st.deadline, st.run, viaEntry(st.r)
@@ -889,6 +931,14 @@ func (st *state) outbound() *snapshot.Outbound {
 		o.Readable, o.Withheld = true, st.withheld()
 	}
 	return o
+}
+
+// withMirrors has o, the input of a leg, offer the leg's first attempt to the
+// mirrors of the Route through sink, if it has any.
+func (st *state) withMirrors(o *snapshot.Outbound, sink snapshot.MirrorSink) {
+	if len(st.route.Mirrors) > 0 && st.h.mirror != nil {
+		o.Mirror = sink
+	}
 }
 
 // forward runs the Route's Forwarder after the request Phases and makes
@@ -918,18 +968,19 @@ func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.Respo
 		httpfield.StripNamed(st.r.Trailer, st.connOpts)
 		o.Trailer = st.r.Trailer
 	}
-	if _, composed := rt.Forward.(*composition.Composition); !composed {
+	if !snapshot.Composes(rt.Forward) {
 		// Only the one leg of a Route with upstreams relays 103s, asks
 		// whether its event stream is admitted, and tells that it reads that
-		// whole: all are about the response the client gets, a composition
-		// step's is not that.
+		// whole: all are about the response the client gets, that of a
+		// composition step or a subgraph is not.
 		if st.hints {
 			o.Hints = st
 		}
 		o.Admit, o.Gates = st.admitFn, x
 	}
-	if len(rt.Mirrors) > 0 && st.h.mirror != nil {
-		o.Mirror = st
+	if !st.shared {
+		// No mirror gets what the Decoder found to be a stream.
+		st.withMirrors(o, st)
 	}
 	// The Forwarder reads the request as the last request Phase has it, whichever
 	// Policy ran last.
@@ -990,7 +1041,8 @@ func (st *state) failed(err error) executor.ResponseKind {
 // reading its body whole on a Route that gates it, and returns the kind of
 // that response. A stream the Node has no room for, a stream a closed Policy
 // cannot read and a failed gate are answered in u's place; the request of a
-// client that went away meanwhile aborts.
+// client that went away meanwhile aborts. What follows the header section of a
+// subscription or a session is no body to gate (snapshot.UpstreamResponse.Live).
 func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) executor.ResponseKind {
 	x := st.x
 	st.stream, st.sent, st.leg = u.Body, u.Sent, u.Leg
@@ -1014,7 +1066,10 @@ func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) exe
 	}
 	x.SetResponse(u)
 	st.stream, st.upTrailer = u.Body, u.Trailer
-	if !st.gates(streamed) {
+	switch {
+	case u.Live:
+		return executor.ResponseLive
+	case !st.gates(u, streamed):
 		return executor.ResponseUpstream
 	}
 	err := x.GateResponse(ctx)
@@ -1032,13 +1087,24 @@ func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) exe
 	return kindOf(code)
 }
 
-// gates reports whether the response of the request's leg, a stream of messages
+// gates reports whether u, the response of the request's leg, a stream of messages
 // or not, is read whole before the response Phases run: where a Policy of the
-// Route reads it so, for an internal request, whose caller gets it whole, and for a
+// Route reads it so, for an internal request, whose caller gets it whole, for a
 // unary call, whose reply is one message, that of a transcoded request included,
-// which may have no form in the client's protocol.
-func (st *state) gates(streamed bool) bool {
-	return st.caller != nil || st.unary || st.route.Body.ResponseGate || st.route.Transcoder != nil || st.route.Body.DocumentGate && !streamed
+// which may have no form in the client's protocol, and for a client that gets a
+// GraphQL result in an event stream alone (replyEvents). One that is only the
+// beginning of something never is.
+func (st *state) gates(u *snapshot.UpstreamResponse, streamed bool) bool {
+	switch {
+	case u.Live:
+		return false
+	case st.caller != nil, st.unary, st.route.Body.ResponseGate, st.route.Transcoder != nil:
+		return true
+	case streamed:
+		return false
+	default:
+		return st.route.Body.DocumentGate || bodyAllowed(st.r.Method, u.Status) && st.eventsAlone(false)
+	}
 }
 
 // redirectTo returns a redirect Route's answer, the response onResponse

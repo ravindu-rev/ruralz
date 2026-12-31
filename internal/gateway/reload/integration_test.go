@@ -34,6 +34,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -116,7 +117,7 @@ func newNode(t *testing.T, clk *clocktest.Fake, dir *nodedir.Dir, lock *nodedir.
 	}
 	comp, err := compile.New(compile.Deps{
 		Pipeline: p, CEL: c, Filters: filters, Secrets: res, LookupEnv: func(string) (string, bool) { return "", false },
-		StateStores: mgr, Upstreams: upstream.NewManager(upstream.Options{Clock: clk}),
+		StateStores: mgr, Upstreams: upstream.NewManager(upstream.Options{Clock: clk, Resolver: discoverytest.NoNames{}}),
 		Composition: composition.New(composition.Deps{Clock: clk}), Meter: meter, Clock: clk, Workers: 1,
 	})
 	if err != nil {

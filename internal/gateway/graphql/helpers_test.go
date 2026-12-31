@@ -4,9 +4,11 @@
 package graphql
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -20,20 +22,22 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // node is what the tests of this package have of a Node: the exchanges over a
-// buffer budget, with a limits.maxRequestBodyBytes of limit, and the documents
-// that clients registered.
+// buffer budget, with a limits.maxRequestBodyBytes of limit, the documents that
+// clients registered, and its log.
 type node struct {
 	tb     testing.TB
 	budget *body.Budget
 	pool   *exchange.Pool
 	cache  *gql.Cache
 	limit  int64
+	log    *bytes.Buffer
 }
 
 // newNode returns a node whose requests may hold total bytes.
@@ -41,9 +45,19 @@ func newNode(tb testing.TB, total int64) *node {
 	tb.Helper()
 	budget := body.NewBudget(total, nil)
 	return &node{
-		tb: tb, budget: budget, cache: gql.NewCache(gql.CacheBytes), limit: 1 << 20,
+		tb: tb, budget: budget, cache: gql.NewCache(gql.CacheBytes), limit: 1 << 20, log: &bytes.Buffer{},
 		pool: exchange.NewPool(exchange.Deps{Budget: budget, Decoder: celtest.Compiler(tb)}),
 	}
+}
+
+// logger returns the Logger that writes the log of n, without the time of its lines.
+func (n *node) logger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(n.log, &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return a
+	}}))
 }
 
 // begin returns the exchange of r at the end of its onRequestHeaders Phase, with
@@ -73,22 +87,26 @@ func (n *node) read(r *http.Request) (*exchange.Request, error) {
 	return x, x.PrepareBody(n.tb.Context())
 }
 
-// sent is the request that a leg got.
+// sent is the request that a leg got, and whether the Node has to read the answer.
 type sent struct {
 	method, query, body string
 	header              http.Header
+	readable            bool
 }
 
-// legs is the snapshot.Forwarder behind a PassThrough: it keeps what a leg would
-// send, and answers 200.
+// legs is the Sender behind a PassThrough: it keeps what a leg would send, and answers
+// 200.
 type legs struct {
 	tb  testing.TB
 	got *sent
 }
 
-// Forward implements snapshot.Forwarder.
-func (l *legs) Forward(_ context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+// ForwardTo implements Sender.
+func (l *legs) ForwardTo(_ context.Context, o *snapshot.Outbound, to upstream.Target) (*snapshot.UpstreamResponse, error) {
 	l.tb.Helper()
+	if to != (upstream.Target{}) {
+		l.tb.Errorf("the request goes to %+v, want the leg of any other", to)
+	}
 	rc, err := o.Body.Open()
 	if err != nil {
 		l.tb.Fatalf("Open: %v", err)
@@ -97,7 +115,7 @@ func (l *legs) Forward(_ context.Context, o *snapshot.Outbound) (*snapshot.Upstr
 	if err != nil {
 		l.tb.Fatalf("reading the body: %v", err)
 	}
-	l.got = &sent{method: o.X.Method(), query: o.X.Message().RawQuery(), body: string(b), header: o.X.Header().Clone()}
+	l.got = &sent{method: o.X.Method(), query: o.X.Message().RawQuery(), body: string(b), header: o.X.Header().Clone(), readable: o.Readable}
 	return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
 }
 
@@ -120,8 +138,8 @@ func (n *node) run(p *PassThrough, l *legs, r *http.Request, phases ...func(x fi
 	x := n.begin(r)
 	x.Enter(nil, phase.OnRequestBody, nil)
 	v, refused := p.Decode(n.tb.Context(), x.Exchange())
-	if (v == nil) == (refused == nil) {
-		n.tb.Fatalf("Decode = %v and %v, want exactly one of the two", v, refused)
+	if _, ok := v.(*request); ok == (refused != nil) {
+		n.tb.Fatalf("Decode = %v and %v, want a request or a refusal", v, refused)
 	}
 	if refused != nil {
 		return nil, refused

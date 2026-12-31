@@ -5,6 +5,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/protocol"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
@@ -55,17 +57,25 @@ func (st *state) match(ctx context.Context, router snapshot.Router) (res snapsho
 // readOperation adds to op the members needs of the operation that the request
 // carries (docs/architecture/07-multi-protocol.md "Route selection by
 // operation"), or returns the answer to a request that has none that runs, or
-// whose operation does not show in time or in the beginning of its body. An
-// upgrade, whose session has operations of its own, and a request in neither form
-// of a GraphQL request carry none, and no match.graphql matches them.
+// whose operation does not show in time or in the beginning of its body. No
+// match.graphql matches a request that carries none: an upgrade, whose session has
+// operations of its own, a request in neither form of a GraphQL request, a GET that
+// names no part of one and has no body, and a call in JSON, which is not read.
 func (st *state) readOperation(ctx context.Context, op *snapshot.Operation, needs gql.Needs) *filter.Response {
-	if !op.Read && !carriesOperation(st.r) {
-		op.Read, op.None = true, true
-		return nil
+	if !op.Read {
+		carries := carriesOperation(st.r)
+		op.Call = carries && callInJSON(st.r)
+		if op.None = op.Call || !carries; op.None {
+			op.Read = true
+			return nil
+		}
 	}
 	needs = gql.Needs{Type: needs.Type || op.Known.Type, Name: needs.Name || op.Known.Name}
 	seen, refused, err := st.selector(ctx, needs)
 	switch {
+	case errors.Is(err, gql.ErrNoOperation):
+		op.Read, op.None = true, true
+		return nil
 	case err != nil:
 		return graphql.Refusal(st.r.Header["Accept"], err)
 	case refused != nil || st.abort:
@@ -90,8 +100,17 @@ func carriesOperation(r *http.Request) bool {
 	}
 }
 
+// callInJSON reports whether r is a gRPC, gRPC-Web or Connect call whose messages are
+// JSON. A unary Connect call has to say so in Connect-Protocol-Version: without it, it
+// is JSON like any other. What a GET is shows in its query string.
+func callInJSON(r *http.Request) bool {
+	c, ok := protocol.Sure(r)
+	return ok && !c.Get && c.Codec == protocol.JSON
+}
+
 // selector returns the operation of the request as far as needs asks. An error is
-// the refusal of the request itself, and refused another answer.
+// the refusal of the request itself, or gql.ErrNoOperation for a GET that carries none,
+// and refused another answer.
 func (st *state) selector(ctx context.Context, needs gql.Needs) (seen gql.Selector, refused *filter.Response, err error) {
 	r, docs, m := st.r, st.snap.Documents, st.x.Exchange()
 	post := r.Method == http.MethodPost
@@ -193,6 +212,7 @@ func (st *state) cutReads() {
 	st.rec.Mu.Lock()
 	defer st.rec.Mu.Unlock()
 	if st.rec.RC != nil && st.rec.Ended == snapshot.EndNone {
+		st.readsCut = true
 		_ = st.rec.RC.SetReadDeadline(time.Unix(1, 0))
 	}
 }

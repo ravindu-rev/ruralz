@@ -236,20 +236,20 @@ func (g *gateway) openEvents(ctx context.Context, t testing.TB, p proto, target 
 // is in, whose content the test reads as it arrives.
 func (g *gateway) openStream(ctx context.Context, t testing.TB, p proto, req request) *eventStream {
 	t.Helper()
+	s := g.startStream(ctx, t, p, req)
+	s.begun(ctx)
+	return s
+}
+
+// startStream sends req over p, for a test that has something to do for the response.
+func (g *gateway) startStream(ctx context.Context, t testing.TB, p proto, req request) *eventStream {
+	t.Helper()
 	s := &eventStream{t: t, g: g, p: p, method: req.method(), target: req.Target}
 	switch {
 	case p.isH1():
 		s.h1 = g.dialH1(t, p) //nolint:contextcheck // the connection is dialed on the test's context.
+		t.Cleanup(s.h1.close)
 		s.h1.write(req.h1Bytes(g.addr(p)))
-		resp, err := s.h1.readOne(ctx, req.method())
-		if err != nil {
-			s.h1.close()
-			t.Fatalf("%v: no response: %v", s, err)
-		}
-		// Closing the body reads on to its end, so the connection goes first.
-		t.Cleanup(func() { s.h1.close(); _ = resp.Body.Close() })
-		s.status, s.header, s.body = resp.StatusCode, resp.Header, resp.Body
-		return s
 	case p.isH2():
 		s.h2 = g.dialH2(t, p) //nolint:contextcheck // the connection is dialed on the test's context.
 		s.on = s.h2.newStream()
@@ -261,13 +261,28 @@ func (g *gateway) openStream(ctx context.Context, t testing.TB, p proto, req req
 		s.str = s.h3.mustOpen(ctx)
 		s.str.send(req)
 	}
+	return s
+}
+
+// begun waits until the header section of the response is in.
+func (s *eventStream) begun(ctx context.Context) {
+	s.t.Helper()
+	if s.h1 != nil {
+		resp, err := s.h1.readOne(ctx, s.method)
+		if err != nil {
+			s.t.Fatalf("%v: no response: %v", s, err)
+		}
+		// Closing the body reads on to its end, so the connection goes first.
+		s.t.Cleanup(func() { s.h1.close(); _ = resp.Body.Close() })
+		s.status, s.header, s.body = resp.StatusCode, resp.Header, resp.Body
+		return
+	}
 	for s.status == 0 && s.end == nil {
 		s.read(ctx)
 	}
 	if s.end != nil {
-		t.Fatalf("%v: no response: %v", s, s.end)
+		s.t.Fatalf("%v: no response: %v", s, s.end)
 	}
-	return s
 }
 
 // String names the stream for a failure.
@@ -699,6 +714,23 @@ func (g *gateway) metrics(ctx context.Context, t testing.TB) promtext.Set {
 		t.Fatalf("parse %s: %v", admin.PathMetrics, err)
 	}
 	return set
+}
+
+// waitMetric waits until the metric name with labels has the value want, and returns
+// what the Node measured then.
+func (g *gateway) waitMetric(ctx context.Context, t testing.TB, name string, labels promtext.Labels, want float64) promtext.Set {
+	t.Helper()
+	for {
+		m := g.metrics(ctx, t)
+		if m.Sum(name, labels) == want {
+			return m
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%s%v = %v, want %v", name, labels, m.Sum(name, labels), want)
+		case <-time.After(topology.PollInterval):
+		}
+	}
 }
 
 // TestEventStreamTimeout checks that the Route timeout bounds an event stream

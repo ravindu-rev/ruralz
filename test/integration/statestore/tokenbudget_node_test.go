@@ -15,11 +15,9 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/ai"
 	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -305,15 +303,7 @@ func TestTokenBudgetNodeDrain(t *testing.T) {
 	for i, m := range models {
 		streams[i] = e.open(n, "budgeted", chatPath, chat(m.name, streamed), "Hello", "X-Case", m.name)
 	}
-	if err := n.Signal(t.Context(), syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	e.waitFor("the Drain", func() bool {
-		doc, status, err := n.Readyz(t.Context())
-		return err == nil && status == http.StatusServiceUnavailable && slices.ContainsFunc(doc.Reasons, func(r adminapi.ReadyReason) bool {
-			return r.Reason == adminapi.ReasonDraining
-		})
-	})
+	e.drain(n)
 	gates[0].Open()
 	if got, err := streams[0].rest(); err != nil || !strings.HasSuffix(got, "data: [DONE]\n\n") {
 		t.Errorf("the stream that ends in time ends with %v: %s", err, got)

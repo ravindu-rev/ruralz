@@ -241,19 +241,12 @@ func TestStreamEndsBeforeItsHello(t *testing.T) {
 // be reached, or is another one, from one that ended the stream.
 func TestOpenFailsWithItsConnection(t *testing.T) {
 	s := serve(t, handlerFuncs{stream: refuseStream})
-	listen := func() net.Listener {
-		t.Helper()
-		ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ln
-	}
-	closed := listen()
-	_ = closed.Close()
 	// An address that takes connections and drops them, as a load balancer
 	// without a replica behind it does.
-	dropping := listen()
+	dropping, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -268,7 +261,7 @@ func TestOpenFailsWithItsConnection(t *testing.T) {
 	t.Cleanup(func() { _ = dropping.Close(); <-done })
 	stranger := newAuthority(t, "another CA")
 	for name, o := range map[string]ClientOptions{
-		"nobody listens":         {Address: closed.Addr().String(), ServerCAs: func() []string { return []string{s.serverCA.pin()} }},
+		"nobody listens":         {Address: "127.0.0.1:1", ServerCAs: func() []string { return []string{s.serverCA.pin()} }},
 		"connections are closed": {Address: dropping.Addr().String(), ServerCAs: func() []string { return []string{s.serverCA.pin()} }},
 		"another server CA":      {Address: s.addr, ServerCAs: func() []string { return []string{stranger.pin()} }},
 	} {
@@ -465,6 +458,60 @@ func TestCloseSendSaysGoodbye(t *testing.T) {
 	}
 	if !<-got {
 		t.Error("the message sent before CloseSend did not arrive")
+	}
+}
+
+// TestCloseIsNoGoodbye: Ruralz Control reads a stream that the Node closes as
+// a canceled one and never as one that CloseSend ended, whether it answered the
+// Node before or not, and also when the transport hears of the end of the
+// request alone, before it learns that the call is canceled.
+func TestCloseIsNoGoodbye(t *testing.T) {
+	for _, answered := range []bool{false, true} {
+		for name, end := range map[string]func(*clientStream){
+			"closed": (*clientStream).Close,
+			"the end of the request comes first": func(s *clientStream) {
+				s.once.Do(func() {
+					s.cancel()
+					_ = s.bidi.CloseRequest()
+				})
+			},
+		} {
+			t.Run(fmt.Sprintf("%s, answered %t", name, answered), func(t *testing.T) {
+				open, got := make(chan struct{}), make(chan error, 1)
+				s := serve(t, handlerFuncs{stream: func(_ context.Context, _ Peer, ss ServerStream) error {
+					_, err := ss.Receive()
+					if err == nil && answered {
+						err = ss.Send(&controlv1.StreamResponse{})
+					}
+					close(open)
+					if err == nil {
+						_, err = ss.Receive()
+					}
+					got <- err
+					return err
+				}})
+				st, err := s.client(t, s.nodeCertificate(t)).Open(t.Context(), &controlv1.Hello{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				cs, ok := st.(*clientStream)
+				if !ok {
+					t.Fatalf("the stream is a %T", st)
+				}
+				// The connection stays when the test ends the request alone.
+				defer cs.t.CloseIdleConnections()
+				<-open
+				if answered {
+					if _, err := st.Receive(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				end(cs)
+				if err := <-got; StatusOf(err) != "CANCELLED" { //nolint:misspell // gRPC spells it with two letters l.
+					t.Errorf("Ruralz Control reads %v, want a canceled stream", err)
+				}
+			})
+		}
 	}
 }
 

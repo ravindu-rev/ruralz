@@ -79,7 +79,8 @@ func encodeReference(sm []metricdata.ScopeMetrics) string {
 // goldenRegistry records a fixed workload: two listeners, three Routes of
 // which one folds by the retiring ceiling, two Upstreams, the five Gateway
 // Policies of the configuration model worked example, an AI Route with a
-// Semantic Cache, a Token Budget and a guardrail, and Node-wide families.
+// Semantic Cache, a Token Budget and a guardrail, an MCP Server, and Node-wide
+// families.
 func goldenRegistry(t testing.TB) *Registry {
 	r, clk := newTestRegistry(t, func(o *Options) {
 		o.Limits = Limits{Retiring: 20}
@@ -96,10 +97,14 @@ func goldenRegistry(t testing.TB) *Registry {
 		}, emit.PolicyShape{
 			Name: "guardrail-support", Type: typeGuardrail, Phases: phases(phase.OnRequestBody),
 			Calls: []emit.AICallShape{call("openai-prod", "omni-moderation-latest", "")},
+		}, emit.PolicyShape{
+			Name: "mcp-orders", Type: typeMCP, Phases: phases(phase.OnRequestHeaders, phase.OnRequestBody), Tools: []string{"list-orders", "get-order"},
 		}),
 		// Every Route is cached, so the golden covers the cache family.
 		CachedRoutes: []string{"orders", "users", "legacy"},
 		GatedRoutes:  []string{"orders"},
+		// A GraphQL Route whose clients have sessions.
+		SessionRoutes: []string{"users"},
 		AI: emit.AIShape{
 			Tiers: []string{"", "gold"},
 			Models: []emit.AIModelShape{{Name: "support-chat", Candidates: []emit.AICallShape{
@@ -143,6 +148,12 @@ func goldenRegistry(t testing.TB) *Registry {
 	})
 	orders.Cache[emit.CacheMiss].Add(0, 1)
 	orders.SSEBuffered.Add(0, 1)
+	operations := &p2.Route("users").Operations
+	operations.Results[emit.OperationCompleted].Add(0, 2)
+	operations.Results[emit.OperationRefused].Add(0, 1)
+	operations.Results[emit.OperationCanceled].Add(1, 1)
+	operations.Durations[emit.OperationQuery].Record(0, 40_000_000)
+	operations.Durations[emit.OperationSubscription].Record(1, 90_000_000_000)
 	p2.Route(Unmatched).Requests.Inc(0, 404)
 	up := p2.Upstream("orders-svc")
 	up.Attempts.Inc(0, 200, emit.ErrNone)
@@ -170,6 +181,11 @@ func goldenRegistry(t testing.TB) *Registry {
 	tenant.GuestEvents.Add(0, "tenant_seen", 3)
 	tenant.GuestLogs[emit.GuestLogWritten].Add(0, 1)
 	tenant.MemoryReserved.Set(33_554_432)
+	mcp := p2.Policy("mcp-orders").AI.MCP
+	mcp.Messages[emit.AIMCPToolsCall][emit.AIMCPVersion2025November].Add(0, 2)
+	mcp.Errors[emit.AIMCPErrorInvalidParams].Add(0, 1)
+	mcp.Tools[1].Duration.Record(0, 14_000_000)
+	mcp.Tools[1].Errors.Add(0, 1)
 	support, answers := p2.AIModel("users", "support-chat"), p2.Route("users")
 	answers.AI.Lookup(0, usage.CacheMiss)
 	answers.AI.StoreSkipped[emit.AISkipTruncated].Add(0, 1)
@@ -179,6 +195,7 @@ func goldenRegistry(t testing.TB) *Registry {
 	support.Candidates[0].Settle(0, 1, &usage.Attempt{Settlement: usage.SettlementFailed, ErrorClass: "server_error"})
 	support.Candidates[0].Duration.Record(0, 1_200_000_000)
 	support.Fallback(0, 0, 1, emit.AIErrorServer)
+	support.Candidates[1].Unfit.Add(0, 2)
 	support.Candidates[1].Settle(0, 1, &usage.Attempt{
 		Settlement: usage.SettlementReported, Usage: ai.Usage{Input: 812, CacheRead: 4096, Output: 230}, Currency: "USD", Cost: mustCost(t, "0.0071148"),
 	})
@@ -190,6 +207,8 @@ func goldenRegistry(t testing.TB) *Registry {
 
 	n := r.Node()
 	n.NodeResponses.Inc(0, "RZ-RT-001")
+	n.AICaptures[emit.AICaptureSizeLimit].Add(0, 3)
+	n.AICaptures[emit.AICaptureBufferBudget].Add(0, 1)
 	n.State.Calls[emit.StateOpGCRA][emit.StateResultOK].Add(0, 1)
 	n.State.CallDuration[emit.StateOpGCRA][emit.StateZoneSame].Record(0, 700_000)
 	n.Config.Activated.Add(0, 2)

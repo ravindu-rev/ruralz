@@ -47,7 +47,7 @@ const (
 
 // restServices returns the services of the transcoding Bundle.
 func restServices() []string {
-	services := []string{sPlain, sGuarded, sEdited, sTwins, sDead, sBroken, sCached, sBrief, sLoop, sSlow}
+	services := []string{sPlain, sGuarded, sEdited, sTwins, sDead, sBroken, sCached, sBrief, sMirrored, sLoop, sSlow}
 	for _, u := range upstreams() {
 		services = append(services, overUp(u))
 	}
@@ -164,6 +164,10 @@ func (g *callNode) restBundle(file string, set []byte, loop string) []byte {
 	} {
 		route(strings.ToLower(r.service), "{path: {prefix: "+apiPath(r.service)+"/}}", r.upstream, r.timeout, r.policies...)
 	}
+	// A mirror needs no descriptors.
+	document("Upstream", "shadow", fmt.Sprintf("  protocol: grpc\n  connectTimeout: %s\n  endpoints: [{address: %q}]\n", originConnectTimeout, g.shop.addr(shopTwin))+once)
+	route(strings.ToLower(sMirrored), "{path: {prefix: "+apiPath(sMirrored)+"/}}", "edited", callTimeout)
+	b.WriteString("  mirrors: [{upstream: shadow}]\n")
 	calls := func(service, upstream string, timeout time.Duration) {
 		route("calls-"+strings.ToLower(service), "{grpc: {service: "+shopPackage+"."+service+"}}", upstream, timeout)
 	}
@@ -171,6 +175,8 @@ func (g *callNode) restBundle(file string, set []byte, loop string) []byte {
 		upstream("api-"+u.String(), "http", once+strings.TrimPrefix(u.spec()+"\n", "\n"), g.origin.addr(u))
 		calls(overUp(u), "api-"+u.String(), callTimeout)
 	}
+	calls(sMirrored, "api-"+upH1.String(), callTimeout)
+	fmt.Fprintf(&b, "  mirrors: [{upstream: api-%s}]\n", upH2)
 	calls(sSlow, "api-"+upH1.String(), briefCall)
 	upstream("api-loop", "http", once, loop)
 	calls(sLoop, "api-loop", callTimeout)
@@ -215,11 +221,13 @@ func TestTranscoding(t *testing.T) {
 		{replyDoc, "Policies on both sides of the transcoder", caseRequestPolicies},
 		{replyDoc, "the Response Cache", caseStoredReplies},
 		{replyDoc, "retries", caseRequestAttempts},
+		{routesDoc + "#mirroring", "mirrors of requests that become calls", caseMirroredRequests},
 		{replyDoc, "a client that leaves", caseRequestAborts},
 		{reverseDoc, "a call becomes a request", caseCallsOfAPI},
 		{reverseDoc, "the status of an API", caseAPIStatuses},
 		{reverseDoc, "a google.api.HttpBody", caseAPIFiles},
 		{reverseDoc, "calls without a request, and responses that are no reply", caseAPIRefusals},
+		{routesDoc + "#mirroring", "mirrors of calls that become requests", caseMirroredCallsOfAPI},
 		{reverseDoc, "the end of one side reaches the other", caseAPIAborts},
 		{reverseDoc, "a call that becomes a request that becomes a call", caseBothDirections},
 	} {

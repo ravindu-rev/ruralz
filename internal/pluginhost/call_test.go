@@ -384,6 +384,52 @@ func TestHeaderWriteRules(t *testing.T) {
 	}
 }
 
+// TestHeaderValueLimit: a guest writes a header value of at most 8 KiB, as a
+// headers Policy does. A longer one is ERR_LIMIT, whatever its bytes, leaves the
+// header as it was and takes no buffer budget; the call continues.
+func TestHeaderValueLimit(t *testing.T) {
+	const most = 8 << 10
+	longest := strings.Repeat("v", most)
+	fns := []struct {
+		name, export string
+		phase        v1alpha1.Phase
+		ph           phase.Phase
+		capability   v1alpha1.Capability
+	}{
+		{"request_header_set", "rz_on_request_headers", v1alpha1.PhaseOnRequestHeaders, phase.OnRequestHeaders, v1alpha1.CapabilityRequestHeadersWrite},
+		{"response_header_set", "rz_on_response", v1alpha1.PhaseOnResponse, phase.OnResponse, v1alpha1.CapabilityResponseHeadersWrite},
+	}
+	values := []struct {
+		name, value string
+		result      int32
+		want        string
+	}{
+		{"as long as the limit", longest, 0, longest},
+		{"one byte over", longest + "v", errLimit, "before"},
+		{"one byte over, with a line break", longest + "\n", errLimit, "before"},
+		{"as long as a body", strings.Repeat("v", 40<<10), errLimit, "before"},
+	}
+	for _, fn := range fns {
+		for _, tt := range values {
+			t.Run(fn.name+"/"+tt.name, func(t *testing.T) {
+				g := ht.NewGuest(fn.name)
+				g.Phase(fn.export, nil, ht.Check(g.Call(fn.name, g.Str("x-value"), g.Str(tt.value)), tt.result), ht.I32Const(resultContinue))
+				f := newHarness(t).one(pluginOpts{bin: g.Encode(), phases: []v1alpha1.Phase{fn.phase}, caps: []v1alpha1.Capability{fn.capability}}, buildOpts{})
+				x := exchange(http.Header{"X-Value": {"before"}})
+				if r := handle(f, fn.ph, x); r.Outcome != filter.Continue {
+					t.Fatalf("Handle = %+v, want Continue after result %d", r, tt.result)
+				}
+				if got := x.Hdr.Get("X-Value"); got != tt.want {
+					t.Errorf("X-Value has %d bytes, want %d", len(got), len(tt.want))
+				}
+				if x.Budget.Peak != 0 {
+					t.Errorf("the value took %d bytes of the buffer budget", x.Budget.Peak)
+				}
+			})
+		}
+	}
+}
+
 // TestRequestInfo pins request_info's fields.
 func TestRequestInfo(t *testing.T) {
 	fields := []struct {

@@ -90,8 +90,9 @@ func memoryHarness(mode harnessMode) statestoretest.Harness {
 		return reg[d]
 	}
 	return statestoretest.Harness{
-		Exact:    mode == fakeClock,
-		Parallel: true,
+		Exact:        mode == fakeClock,
+		Parallel:     true,
+		VectorSearch: true,
 		Open: func(t *testing.T, o statestoretest.OpenOptions) statestore.Driver {
 			hc := &harnessClocks{}
 			base := clock.Real()
@@ -101,7 +102,7 @@ func memoryHarness(mode harnessMode) statestoretest.Harness {
 			}
 			hc.node = &skewClock{base: base}
 			d, err := New(context.Background(), statestore.Config{Driver: statestore.DriverMemory},
-				statestore.Deps{Clock: hc.node, MACKey: o.MACKey, Metrics: newMetrics().handles()},
+				statestore.Deps{Clock: hc.node, MACKey: o.MACKey, Limits: o.Limits, Metrics: newMetrics().handles()},
 				Options{ServerClock: base})
 			if err != nil {
 				t.Fatal(err)
@@ -126,6 +127,7 @@ func memoryHarness(mode harnessMode) statestoretest.Harness {
 			}
 		},
 		Now:        func(d statestore.Driver) time.Time { return get(d).fake.Now() },
+		NodeNow:    func(d statestore.Driver) time.Time { return get(d).node.Now() },
 		DigestSlot: keys.DigestSlot,
 		SkewNode: func(_ *testing.T, d statestore.Driver, off time.Duration) {
 			get(d).node.off.Store(int64(off))
@@ -138,6 +140,12 @@ func memoryHarness(mode harnessMode) statestoretest.Harness {
 			t.Helper()
 			if !tamper(d.(*Driver), k, v, edit) {
 				t.Fatal("no stored variant to tamper with")
+			}
+		},
+		Retime: func(t *testing.T, d statestore.Driver, k statestore.CacheKey, v statestore.Digest, at int64) {
+			t.Helper()
+			if !retime(d.(*Driver), k, v, at) {
+				t.Fatal("no stored variant to give another time")
 			}
 		},
 	}
@@ -216,6 +224,23 @@ func inspect(d *Driver, k statestoretest.Key) (statestoretest.Stored, bool) {
 	}
 }
 
+// retime sets the time beside one variant's entry.
+func retime(d *Driver, k statestore.CacheKey, v statestore.Digest, at int64) bool {
+	s := d.shardOf(int(keys.PartitionSlot(k)))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.part[k]
+	if p == nil {
+		return false
+	}
+	i := p.find(v)
+	if i < 0 {
+		return false
+	}
+	p.variants[i].t = at
+	return true
+}
+
 // tamper rewrites one variant's stored bytes, keeping byte accounting.
 func tamper(d *Driver, k statestore.CacheKey, v statestore.Digest, edit func([]byte) []byte) bool {
 	s := d.shardOf(int(keys.PartitionSlot(k)))
@@ -240,10 +265,12 @@ func tamper(d *Driver, k statestore.CacheKey, v statestore.Digest, edit func([]b
 
 // checkAccounting verifies that the cache byte total equals the bytes the
 // partitions hold, that no dropped variant stays referenced past a
-// partition's length, that no shard exceeds its key bound, and that each
-// shard's next is a lower bound of its keys' expiries.
+// partition's length, that no shard exceeds its key bound, that each
+// shard's next is a lower bound of its keys' expiries, and the accounts of
+// the Semantic Cache.
 func checkAccounting(t *testing.T, d *Driver) {
 	t.Helper()
+	checkSemantic(t, d.semantic)
 	var sum int64
 	for i := range d.shards {
 		s := &d.shards[i]

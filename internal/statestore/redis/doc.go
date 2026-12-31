@@ -173,9 +173,17 @@
 //
 // With an entry MAC key the server only proposes a hit (witness.go): the Node
 // computes the similarity itself, from the hash's own vector on valkey-search
-// and from a sealed copy at 8 bits a value on Vector Sets, and holds the
-// entry's time against a sealed one. The Node's clock and the server's have
-// to agree within statestore.SemanticClockSkew.
+// and from a sealed copy at 8 bits a value on Vector Sets.
+//
+// # Entry MAC
+//
+// With a MAC key the tag of a cache entry covers when its response arrived or
+// its completion ended, and a lookup holds the time beside the entry against
+// it (statestore.Timely), so that nobody without the key makes an old answer
+// look fresh. The Node's clock and the server's have to agree within
+// statestore.ClockSkew: a lookup reads the server's, and until the next one a
+// store goes by that reading (inTime). A Node whose clock is further off
+// serves and stores no entry of either cache.
 //
 // # Scripts
 //
@@ -209,8 +217,9 @@
 // before a shard's first reading, above 70% of maxmemory, while the shard
 // grew over 10% of maxmemory between readings until growth falls under 2%,
 // and beyond min(2% of maxmemory per 10 s / N_c, 4 MiB per second) bytes
-// between readings, N_c being the published Node count at the reading
-// (statestore.Deps.NodeCount), or 1,000 without one. A shard whose
+// between readings, N_c being, at the reading, the published Node count
+// (statestore.Deps.NodeCount), without one stateStore.nodes
+// (statestore.NodeSetter), and without either 1,000. A shard whose
 // maxmemory is 0 admits no store. The readings also give Status its
 // eviction policy. AdmitSemanticBytes holds Semantic Cache stores to the same
 // rules on stateStore.cache as on the main connection, where both caches draw

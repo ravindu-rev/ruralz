@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -504,8 +505,9 @@ func TestConversionWebhook(t *testing.T) {
 
 // TestConversionWebhookOfEveryReplica: every replica converts, the leader and
 // the other one, with a certificate of the server CA that names the webhook's
-// Service alone, which it renews. One without a leader converts on, and the
-// next leader finds the definitions as they are to be.
+// Service alone, which it renews, and counts what it converts in its own
+// /metrics. One without a leader converts on, and the next leader finds the
+// definitions as they are to be.
 func TestConversionWebhookOfEveryReplica(t *testing.T) {
 	h := newGroup(t)
 	h.settings = crdSettings
@@ -516,6 +518,7 @@ func TestConversionWebhookOfEveryReplica(t *testing.T) {
 	k.names(first)
 	roots := first.serverRoots(t)
 	issued := map[*node]time.Time{}
+	counts := regexp.MustCompile(`(?m)^ruralz_control_crd_conversions_total\{result="converted"\} [1-9]`)
 	for _, n := range []*node{first, second} {
 		waitFor(t, "the certificate of the webhook", func() bool {
 			h.walk(raft.ReportInterval)
@@ -529,6 +532,9 @@ func TestConversionWebhookOfEveryReplica(t *testing.T) {
 			t.Errorf("%s: the certificate names %v %v for %v, valid %v", n.address, leaf.DNSNames, leaf.IPAddresses, leaf.ExtKeyUsage, leaf.NotAfter.Sub(pki.IssuedAt(leaf)))
 		}
 		issued[n] = leaf.NotBefore
+		if _, metrics := n.admin(t, "/metrics", true); !counts.MatchString(metrics) {
+			t.Errorf("%s converted a Route, and its /metrics count no conversion", n.address)
+		}
 	}
 
 	h.clk.Advance(pki.LeafLifetime * 2 / 3)

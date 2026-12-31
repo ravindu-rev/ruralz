@@ -27,18 +27,16 @@ Pack name: **M3** AI gateway + gRPC/GraphQL/WS/SSE + HTTP/3. M3 delivers differe
 
 | Area | Planned (M3) items |
 |---|---|
-| Protocols | gRPC ingress and gRPC proxying: `match.grpc` or `path` match to a `grpc` Upstream, gRPC-Web and Connect; HTTP/JSON transcoding; GraphQL query and mutation, GraphQL subscription, `match.graphql`, `validation.graphql`, other requests to a `graphql` Upstream, REST to one fixed operation, federation; `Upgrade: websocket`, direct and multiplexer; REST and plain HTTP over HTTP/3 (HTTP/3 downstream, client UDP 8443), losing QUIC connections on upgrade (OQ-system-overview-18); h2c and HTTP/3 toward `http` and `graphql` Upstreams; content pinned by digest; the Route fixed by header match for every protocol; GraphQL module, limits and transport in `ruralzd`, `ruralz-control` and `ruralz`; TypeScript PDK in `sdk/` |
-| Operations | QUIC handshakes in `ruralz_listener_tls_handshake_duration_seconds`; Kubernetes Node Service with UDP 8443; `ruralz/v1beta1`, and `ruralz-crds.yaml` changes serving `ruralz.io/v1beta1` with its conversion webhook on port 8093 of `ruralz-control`; traceparent injection into gRPC legs |
-| Quality | h2spec and h3spec in the protocol suite; `ruralz test run` cases for gRPC and WebSocket |
+| Protocols | REST and plain HTTP over HTTP/3 (HTTP/3 downstream, client UDP 8443), losing QUIC connections on upgrade (OQ-system-overview-18); h2c and HTTP/3 toward `http` and `graphql` Upstreams; TypeScript PDK in `sdk/` |
+| Operations | QUIC handshakes in `ruralz_listener_tls_handshake_duration_seconds`; Kubernetes Node Service with UDP 8443; `ruralz/v1beta1`, and `ruralz-crds.yaml` changes serving `ruralz.io/v1beta1` with its conversion webhook on port 8093 of `ruralz-control` |
+| Quality | h2spec and h3spec in the protocol suite |
 
 ### M3 exit criteria
 
-M3 exits per track, and three are left: gRPC and GraphQL; WebSocket and SSE; HTTP/3. A track exits once its own criteria and the shared criteria hold for its features. M3 exits with its last track, which also carries the M3 items outside the four tracks, such as the TypeScript PDK and `ruralz/v1beta1`. The items tagged with a track are served from the track's exit on ([Release milestone and tracks](../engineering/02-repository-layout-and-conventions.md#release-milestone-and-tracks)).
+M3 exits per track, and HTTP/3 is left. A track exits once its own criteria and the shared criteria hold for its features. M3 exits with its last track, which also carries the M3 items outside the four tracks, such as the TypeScript PDK and `ruralz/v1beta1`. The items tagged with a track are served from the track's exit on ([Release milestone and tracks](../engineering/02-repository-layout-and-conventions.md#release-milestone-and-tracks)).
 
 | Track | Criteria |
 |---|---|
-| gRPC and GraphQL | Protocol conformance passes 100% of cases (target) for gRPC and GraphQL |
-| WebSocket and SSE | Protocol conformance passes 100% of cases (target) for WebSocket and SSE |
 | HTTP/3 | Protocol conformance passes 100% of cases (target) for HTTP/3 |
 
 Shared criteria, for the features of the track that exits:
@@ -116,7 +114,6 @@ gantt
 | ID | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|---|
 | R-1 | M3 bundles AI, four protocols and HTTP/3, and slips whole | High | High | The gRPC and GraphQL study, whose measurements [ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md) and [Multi-protocol](../architecture/07-multi-protocol.md) state; M3 exits per track |
-| R-2 | gRPC waits for M3, so earlier evaluations needing it exclude Ruralz | High | Medium | As R-1 |
 | R-3 | Go garbage collection breaks the 1 ms p99 of SLO-GW-2 (target) | Medium | High | `GOMEMLIMIT` guidance ([Capacity planning](../operations/03-capacity-planning.md)); SLO-GW-2's burn-rate alerts ([Observability](../architecture/10-observability.md#slo-definitions)) |
 | R-6 | wazero has no fuel metering ([source](https://github.com/wazero/wazero/issues/422)); deadline interruption (`WithCloseOnContextDone`) costs 10 to 20x on loop-heavy guests ([source](https://github.com/wazero/wazero/issues/2466)), threatening the 50 µs pooled Phase call (target) of the [WASM plugin system](../architecture/05-wasm-plugin-system.md) | Medium | High | Per-call deadlines and host-side Host Function call budgets ([WASM plugin system](../architecture/05-wasm-plugin-system.md#wazero-on-every-node)); revisit per [ADR-0004](../adr/0004-wasm-runtime-wazero.md) |
 | R-7 | Non-OpenAI token estimates miss SM-10 | Medium | Medium | Provider-reported usage stays authoritative; `ruralz ai calibrate` measures the `tokenEstimate` ratio of each provider and model |

@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -25,16 +24,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockgrpc"
 )
 
-// closedAddr returns an address on which nothing listens.
-func closedAddr(tb testing.TB) string {
-	tb.Helper()
-	ln, err := (&net.ListenConfig{}).Listen(tb.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		tb.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	return ln.Addr().String()
-}
+// closedAddr is an address nothing listens on.
+const closedAddr = "127.0.0.1:1"
 
 // raws starts a server that speaks HTTP/2 as h does, until the test ends.
 func raws(tb testing.TB, h http.HandlerFunc) string {
@@ -212,7 +203,7 @@ func TestStatusMapping(t *testing.T) {
 			unary: outcome{"RZ-UP-008", connect.CodeUnavailable, 503},
 		},
 		{
-			name: "connect failed", address: closedAddr(t), upstream: once,
+			name: "connect failed", address: closedAddr, upstream: once,
 			unary: outcome{"RZ-UP-001", connect.CodeUnavailable, 503},
 		},
 		{
@@ -224,7 +215,7 @@ func TestStatusMapping(t *testing.T) {
 			unary: outcome{"RZ-UP-004", connect.CodeUnavailable, 503},
 		},
 		{
-			name: "retries exhausted", address: closedAddr(t), upstream: "  retries: {attempts: 2}\n",
+			name: "retries exhausted", address: closedAddr, upstream: "  retries: {attempts: 2}\n",
 			unary: outcome{"RZ-UP-007", connect.CodeUnavailable, 503},
 		},
 		{

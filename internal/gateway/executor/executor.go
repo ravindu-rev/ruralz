@@ -23,6 +23,16 @@
 // Run.Release. Generated responses carry an RZ code and no body; the handler
 // writes their problem documents.
 //
+// An operation that a session carries has a Run of its own over the chain of the
+// session's Route: Run.Admit in place of onRequestHeaders, then onRequestBody, its
+// legs and its stream, and Run.Settle in place of Run.Log
+// (docs/architecture/07-multi-protocol.md "Subscriptions"). The Policies that read a
+// response body whole have no part in the 101 of the session (ResponseLive), and they
+// alone run on the one result of a query or a mutation (ResponseResult). The events of
+// a subscription are no such body, so there these Policies cannot decide:
+// Run.BeginSubscription settles those of onResponse and LegRun.Bodiless those of
+// onUpstreamResponseBody, before a leg sends anything.
+//
 // The executor records the ruralz_filter_* metrics on the request's stripe
 // and starts one ruralz.filter.<name> span per Policy Phase call of a
 // sampled request, one per Policy and stream in onChunk and none in onLog;

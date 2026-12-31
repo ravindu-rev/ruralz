@@ -41,7 +41,7 @@
 //	0 s         readiness fails (/readyz 503 draining); STOPPING=1 and
 //	            STATUS=draining; the source stops, so nothing more
 //	            activates and a pending Revision is dropped; the
-//	            data-directory lock and holder.json are released
+//	            data-directory lock, holder.json and admin.json are released
 //	0 to 5 s    accept window, while balancers observe /readyz
 //	5 s         stop accepting: each client listener's dispatching
 //	            listener closes
@@ -51,22 +51,29 @@
 //	            HTTP/1.1 ones close and its busy ones get Connection: close;
 //	            over the same window the long-lived streams and sessions are
 //	            asked to end, each at one uniformly random time
-//	25 s        Drain deadline: every shard left shuts down, the remaining
-//	            work ends with RZ-RT-016 through the ending protocol
-//	            (retire.Holder.EndAll), the retirer closes and the
-//	            listeners close every connection left; the deadline's
-//	            record counts the connections left and the requests ended
-//	25 to 30 s  the shutdown steps in order: the admin server, the
-//	            Node-wide Components, the post-commit queue and the
-//	            telemetry flush; then Run returns the exit code
+//	25 s        Drain deadline: every shard left shuts down, and the
+//	            remaining work ends with RZ-RT-016 through the ending
+//	            protocol (retire.Holder.EndAll); the deadline's record
+//	            counts the connections left and the requests ended
+//	25 to 27 s  the retirer closes once the last request is over, then the
+//	            listeners, then the parts of [Config].Stops: the Node-wide
+//	            Components and the admin server. The connections still open
+//	            1.5 s after the deadline close under their requests
+//	25 to 29 s  once that is over, at 27 s at the latest, the steps of
+//	            [Config].Steps in order: first the last writes to the State
+//	            Store, those of the post-commit queue, for 2 s at most
+//	25 to 30 s  then the telemetry flush, at 29 s at the latest whatever
+//	            the State Store does; then Run returns the exit code
 //
 // A handover's Drain starts at the linger's end, where the listeners
 // already stopped accepting: its waves run from its start and its
 // deadline follows 20 s later. A stop-signal or failure Drain of a Node
 // that never answered /readyz with 200 and has no client listener bound
 // goes straight to the deadline and exits after the flush. Everything
-// after the deadline shares one bound, the deadline plus 5 s; after a jump
-// the deadline is the jump. Each Drain sends its start notification
+// after the deadline shares one bound, the deadline plus 5 s, of which the
+// remaining work may take 2 s and the State Store 2 s from there: the next
+// step then begins whatever still runs, so telemetry has 1 s at least. After
+// a jump the deadline is the jump. Each Drain sends its start notification
 // within the planned exit bound, so a service manager that stops reading
 // never stalls the Drain.
 //

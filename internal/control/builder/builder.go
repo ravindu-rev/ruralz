@@ -46,13 +46,12 @@ import (
 
 // Codes the builder raises beside the pipeline's.
 const (
-	// codeLimit is RZ-CFG-001: a Revision too large to record.
+	// codeLimit is RZ-CFG-001: a Revision too large to record, or more
+	// content than the source limit takes.
 	codeLimit = "RZ-CFG-001"
 	// CodeMismatch is RZ-CFG-027: a pushed Bundle that renders to another
 	// digest than the push named.
 	CodeMismatch = "RZ-CFG-027"
-	// codeSignature is RZ-CFG-033: an artifact whose signature failed.
-	codeSignature = "RZ-CFG-033"
 	// CodeKey is RZ-CP-014: no usable online key, or one that did not sign.
 	CodeKey = "RZ-CP-014"
 	// CodeGate is RZ-CP-005: a push to an Environment that requires

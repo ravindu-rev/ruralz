@@ -14,7 +14,8 @@
 // # Serve check (step 7)
 //
 // Every resource of the Revision, whether or not a Route reaches it, is
-// checked for features this release does not serve (RZ-CFG-040): the
+// checked for features this release does not serve (RZ-CFG-040,
+// pipeline.Pipeline.Unserved, whose findings are warnings in ruralz): the
 // kinds, fields and enum values of the served-feature table
 // (registry.Registry.CheckFeatures, generated from the +ruralz:planned
 // markers) present with a value other than their default, and the Policy
@@ -51,7 +52,8 @@
 // what some Route reaches: a Policy that some Route's effective Filter
 // Chain runs, built once per attachment, its (Policy, scope, Phase set),
 // never per Route; an Upstream that some Route names in upstreams, a
-// composition step or a mirror. The Filters come from the injected Filter tables
+// composition step, graphql.subgraphs or a mirror. The Filters come from the
+// injected Filter tables
 // (filter.Registry), each with the attachment's filter.BuildEnv: its
 // CEL sites (pipeline.Pipeline.PolicySite, the sites stage J checked),
 // the resolved secrets, the State Store handles, its metric handles and
@@ -69,10 +71,10 @@
 // it has HTTP criteria and grpc Upstreams, or match.grpc and http Upstreams, the
 // google.api.http rules within its reach (validate.Reach), compiled from the
 // descriptors that the Upstreams pin, once for every Route that uses a set; the
-// mirrors of a Route with upstreams of any protocol but graphql, in Upstream name
-// order, each with the in-flight counter of the previous snapshot's mirror of the
-// same Route and Upstream, so maxInFlight bounds the Node across Hot Reloads, and
-// its ruralz_upstream_mirrors_total handles; its Route timeout (15 s); the
+// mirrors of a Route with upstreams, in Upstream name order, each with the
+// in-flight counter of the previous snapshot's mirror of the same Route and
+// Upstream, so maxInFlight bounds the Node across Hot Reloads, and its
+// ruralz_upstream_mirrors_total handles; its Route timeout (15 s); the
 // largest stateStoreTimeout of its State Store Policies; and its body
 // needs: the request body is gated when a client Policy gates it (an
 // onRequestBody Policy, a transform.request whose config needs the body),
@@ -128,12 +130,21 @@
 // match.graphql looks for the document of a hash there and in the trusted
 // documents of every attached validation.graphql Policy (Snapshot.Documents).
 //
+// One with graphql.supergraph runs them itself: a graphql.Federated is its Decoder
+// and its Forwarder, over a graphql.Supergraph that has the leg of the Upstream of
+// each subgraph. What it runs on is the value that the hook of the Pipeline made of
+// the pinned text, one for all Routes that pin the same, and the plans are the Node's
+// (Deps.GraphQL), so a Hot Reload that leaves the text alone keeps both.
+//
 // One with graphql.operation is a REST Route to its clients: a composition of one
-// leg (graphql.NewFixed) sends the operation of the Bundle over the same forwarder,
-// with a program per variable. It has no Decoder, so its body needs are those of an
-// http Route, and a variable that reads request.body gates the body. Its
-// validation.graphql Policies have held the operation to their limits when the
-// Bundle was validated, so they gate nothing.
+// leg (graphql.NewFixed) sends the operation of the Bundle over the forwarder of its
+// upstreams, or runs it on its supergraph, with a program per variable. It has no
+// Decoder, so its body needs are those of an http Route, and a variable that reads
+// request.body gates the body. Its validation.graphql Policies have held the operation
+// to their limits when the Bundle was validated, so they gate nothing. On a supergraph
+// they also bound what it costs with the values of a request. Where the operation is a
+// mutation, the Route says that each of its requests changes something
+// (snapshot.Route.Mutates), for the Response Cache and its background revalidations.
 //
 // # Invalidating Routes
 //
@@ -156,20 +167,24 @@
 // these are for, by name, those alone that a Forwarder answers over HTTP, each
 // with the header fields a client's credentials for it are in: Authorization
 // and the config.header of every auth.api-key Policy of its effective chain
-// (docs/architecture/03-data-plane.md "Internal requests").
+// (docs/architecture/03-data-plane.md "Internal requests"). A Filter learns which
+// gRPC call each request of a Route is from the google.api.http rules that the Route
+// itself goes by (filter.BuildEnv.Transcoding), and where the variables of a fixed
+// GraphQL operation have their values from by the expressions that validation read them
+// in (filter.BuildEnv.Operation).
 //
 // # Results
 //
 // A compile that succeeds returns a Compiled: the snapshot, its secret
 // table (which the listener Set prepares with), its Upstream set, the
-// activation warnings (a Revision that attaches cache and a limit Policy
-// type without stateStore.cache; the balancer budget's fallbacks) and the
-// summed circuitBreaker.maxConnections of its Upstreams. Activate, at the
-// snapshot swap, switches the Node's Upstream runtimes and secret
-// resolver to it; Discard releases one that is never published. A
-// rejected compile, a canceled one and one that panics close every
-// Filter, Upstream set, Credential, routing.Set and State Store handle they
-// opened, keeping every Filter the active snapshot shares.
+// activation warnings (a Revision that attaches cache or ai.semantic-cache and
+// a limit Policy type on a redis State Store without stateStore.cache; the
+// balancer budget's fallbacks) and the summed circuitBreaker.maxConnections of
+// its Upstreams. Activate, at the snapshot swap, switches the Node's Upstream
+// runtimes and secret resolver to it; Discard releases one that is never
+// published. A rejected compile, a canceled one and one that panics close every
+// Filter, Upstream set, Credential, routing.Set, supergraph and State Store
+// handle they opened, keeping every Filter the active snapshot shares.
 //
 // A finding's error carries a registered RZ-CFG code; an error without
 // one, or a panic, is a fault of the release, which the caller rejects

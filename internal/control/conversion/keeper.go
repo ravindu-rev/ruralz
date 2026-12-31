@@ -22,10 +22,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
-// FieldManager is the field manager of the spec.conversion that the leader
-// writes.
-const FieldManager = "ruralz-control-webhook"
-
 // Timing of the leader's looks at the definitions, every one a target
 // (docs/architecture/04-control-plane-and-gitops.md "Conversion webhook").
 const (
@@ -478,7 +474,7 @@ func (l *look) keep(ctx context.Context, res kube.Resource, def *kube.Definition
 // write names webhook in def, or none, and returns the status and the message
 // of a definition that says so, or those of one that could not be written.
 func (l *look) write(ctx context.Context, def *kube.Definition, webhook *kube.ConversionWebhook, status Status, message string) (Status, string) {
-	next, err := l.api.Convert(ctx, FieldManager, *def, webhook)
+	next, err := l.api.Convert(ctx, kube.ConversionManager, *def, webhook)
 	if err != nil {
 		l.pending = true
 		if status = Unnamed; def.Webhook != nil {
@@ -661,7 +657,7 @@ func bundled(version string) string {
 // owns reports a webhook that this deployment serves, whatever else a
 // definition says of it.
 func (k *Keeper) owns(w *kube.ConversionWebhook) bool {
-	return w != nil && w.URL == "" && k.o.Service == Service{Namespace: w.Namespace, Name: w.Service}
+	return w.LeadsTo(k.o.Service.Namespace, k.o.Service.Name)
 }
 
 // deployment reports a webhook that a deployment of the Helm chart serves.

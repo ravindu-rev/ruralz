@@ -52,15 +52,11 @@ func TestReverseCache(t *testing.T) {
 		t.Helper()
 		return w.get(t, getPath(storeGet, codec, msg), fields)
 	}
-	// stored asks for the item until the Response Cache has the answer, and returns that.
+	// stored asks for the item, and returns the answer that the Response Cache has then.
 	stored := func(codec, msg string) *answer {
 		t.Helper()
-		var a *answer
-		n.eventually("the answer to be stored", func() bool {
-			a = get(codec, msg, nil)
-			return a.cached()
-		})
-		return a
+		get(codec, msg, nil)
+		return w.stored(t, getPath(storeGet, codec, msg))
 	}
 	pen := item("pen", 0)
 

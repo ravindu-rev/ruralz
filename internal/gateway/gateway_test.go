@@ -31,10 +31,12 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/builtintest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
+	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/statestore/postcommit"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
@@ -176,6 +178,9 @@ func TestOptionsProcess(t *testing.T) {
 	if p.signals == nil || !p.libraryErrors || p.pid != os.Getpid() || p.hosts != nil {
 		t.Errorf("the process of the zero Options: signals %v, library errors %v, pid %d, hosts %v; want true, true, %d and none", p.signals != nil, p.libraryErrors, p.pid, p.hosts, os.Getpid())
 	}
+	if p.files == nil || p.setMemoryLimit == nil {
+		t.Errorf("the process of the zero Options reads its cgroups %v and sets the Go memory limit %v, want both", p.files != nil, p.setMemoryLimit != nil)
+	}
 	t.Setenv("RURALZ_TEST_OPTIONS", "the process's")
 	if v, ok := p.lookupEnv("RURALZ_TEST_OPTIONS"); !ok || v != "the process's" {
 		t.Errorf("lookupEnv of the zero Options = %q, %v; want the process environment's value", v, ok)
@@ -193,8 +198,8 @@ func TestOptionsProcess(t *testing.T) {
 	if clk, err := p.clock(); err != nil || clk != clock.Clock(fake) {
 		t.Errorf("clock = %v, %v; want the one of Options", clk, err)
 	}
-	if p.signals != nil || p.libraryErrors {
-		t.Errorf("an embedded Node registers signals %v and library errors %v, want neither", p.signals != nil, p.libraryErrors)
+	if p.signals != nil || p.libraryErrors || p.setMemoryLimit != nil {
+		t.Errorf("an embedded Node registers signals %v and library errors %v and sets the Go memory limit %v, want none of them", p.signals != nil, p.libraryErrors, p.setMemoryLimit != nil)
 	}
 	if !slices.Equal(p.hosts, []string{"127.0.0.7"}) {
 		t.Errorf("hosts = %v, want 127.0.0.7", p.hosts)
@@ -319,6 +324,19 @@ func TestReportSettings(t *testing.T) {
 	reportSettings(&b, errors.New("RURALZ_ZONE: bad"))
 	if got := b.String(); got != "ruralzd: RURALZ_ZONE: bad\n" {
 		t.Errorf("reportSettings() wrote %q without a usage error, want one line", got)
+	}
+}
+
+// TestLastWritesEndWithinTheirShare: what the post-commit queue cannot write at a Drain is
+// dropped and counted before the time of the State Store is over, so the last telemetry of
+// the Node tells of it (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md "Drain
+// timeline defaults").
+func TestLastWritesEndWithinTheirShare(t *testing.T) {
+	if flush := postcommit.DefaultLimits().Flush; flush != 1900*time.Millisecond || flush >= drain.StoreBound {
+		t.Errorf("the queue flushes for %v of the %v of the State Store, want 1.9 s", flush, drain.StoreBound)
+	}
+	if left := drain.FlushBound - drain.EndBound - drain.StoreBound; left != time.Second {
+		t.Errorf("telemetry has %v of its own, want 1 s", left)
 	}
 }
 
@@ -458,6 +476,7 @@ func (c compiled) Snapshot() *snapshot.Snapshot { return c.snap }
 func (compiled) Secrets() secret.Store          { return nil }
 func (compiled) Warnings() []compile.Warning    { return nil }
 func (compiled) UpstreamConnections() int       { return 0 }
+func (compiled) Artifacts() compile.Artifacts   { return compile.Artifacts{} }
 func (compiled) Activate()                      {}
 func (compiled) Discard()                       {}
 

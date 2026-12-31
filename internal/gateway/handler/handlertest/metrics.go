@@ -175,6 +175,10 @@ type RouteHandles struct {
 	Cache    [emit.NumCacheResults]*Counter
 	// Buffered is RouteMetrics.SSEBuffered.
 	Buffered *Counter
+	// Operations are RouteMetrics.Operations.Results, by the emit.Operation* result, and
+	// Lasted its Durations, by the emit.Operation* type.
+	Operations [emit.NumOperationResults]*Counter
+	Lasted     [emit.NumOperationTypes]*Histogram
 }
 
 // NewRoute returns readable Route handles.
@@ -188,6 +192,14 @@ func NewRoute() *RouteHandles {
 	for i := range r.M.Revalidations {
 		r.M.Revalidations[i] = &Counter{}
 	}
+	for i := range r.Operations {
+		r.Operations[i] = &Counter{}
+		r.M.Operations.Results[i] = r.Operations[i]
+	}
+	for i := range r.Lasted {
+		r.Lasted[i] = &Histogram{}
+		r.M.Operations.Durations[i] = r.Lasted[i]
+	}
 	return r
 }
 
@@ -197,6 +209,8 @@ type Node struct {
 	Responses *CodeCounter
 	Skipped   *Counter
 	CELErrors *Counter
+	// Captures are indexed by the emit.AICapture* reason.
+	Captures [emit.NumAICaptureLossReasons]*Counter
 }
 
 // NewNode returns readable Node handles.
@@ -205,6 +219,10 @@ func NewNode() *Node {
 	n.M = &emit.NodeMetrics{
 		NodeResponses: n.Responses, GatewayDurationSkipped: n.Skipped, BufferedBytes: &Gauge{},
 		TapEventsDropped: &Counter{}, AccessLogCELErrors: n.CELErrors,
+	}
+	for i := range n.Captures {
+		n.Captures[i] = &Counter{}
+		n.M.AICaptures[i] = n.Captures[i]
 	}
 	return n
 }
@@ -281,18 +299,18 @@ type AICallHandles struct {
 	Cost                                                [maxTiers]*Money
 	Failed                                              [emit.NumAIAttemptErrorClasses]*Counter
 	UsageMissing                                        [emit.NumAIUsageMissingReasons]*Counter
-	Unpriced, MarkersDropped, Settled, Abandoned        *Counter
+	Unpriced, MarkersDropped, Unfit, Settled, Abandoned *Counter
 	Duration, FirstToken, PerOutputChunk, EstimateError *Histogram
 }
 
 // newAICall returns readable handles of a candidate.
 func newAICall() *AICallHandles {
 	h := &AICallHandles{
-		Unpriced: &Counter{}, MarkersDropped: &Counter{}, Settled: &Counter{}, Abandoned: &Counter{},
+		Unpriced: &Counter{}, MarkersDropped: &Counter{}, Unfit: &Counter{}, Settled: &Counter{}, Abandoned: &Counter{},
 		Duration: &Histogram{}, FirstToken: &Histogram{}, PerOutputChunk: &Histogram{}, EstimateError: &Histogram{},
 	}
 	h.M = &emit.AICallMetrics{Cost: make([]emit.MoneyCounter, maxTiers), AIModelCallMetrics: &emit.AIModelCallMetrics{
-		Unpriced: h.Unpriced, Duration: h.Duration, FirstToken: h.FirstToken, PerOutputChunk: h.PerOutputChunk, MarkersDropped: h.MarkersDropped,
+		Unpriced: h.Unpriced, Duration: h.Duration, FirstToken: h.FirstToken, PerOutputChunk: h.PerOutputChunk, MarkersDropped: h.MarkersDropped, Unfit: h.Unfit,
 		AIProviderMetrics: &emit.AIProviderMetrics{Settled: h.Settled, Abandoned: h.Abandoned, EstimateError: h.EstimateError},
 	}}
 	for i := range h.Tokens {
@@ -416,6 +434,9 @@ func (p *Plan) UpstreamHandles(name string) *UpstreamHandles {
 
 // Policy implements emit.Plan; no handle is readable.
 func (*Plan) Policy(string) *emit.PolicyMetrics { return nil }
+
+// AICredential implements emit.Plan; no handle is readable.
+func (*Plan) AICredential(string) *emit.AICredentialMetrics { return emit.NoopAICredential() }
 
 // AIModel implements emit.Plan.
 func (p *Plan) AIModel(route, aimodel string) *emit.AIModelMetrics {

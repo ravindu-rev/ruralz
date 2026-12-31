@@ -14,8 +14,8 @@
 // memory of the text. A Graph depends on nothing else, so one serves the
 // checks of a Bundle and every Route that pins the text. Those checks know it
 // as a graphql.Federation: Graph.Mapping compares its subgraphs with those that
-// a Route maps, and Graph.Check says whether an operation of the Bundle can
-// run.
+// a Route maps, Graph.Check says whether an operation of the Bundle can run, and
+// Graph.Types has the types of what one answers.
 //
 // The engine reads nothing that a client or an operator wrote. The schemas
 // and the operations it gets are those that package supergraph writes, so how
@@ -105,9 +105,10 @@
 //
 // So a Leg neither bounds nor reserves an answer. One that opens subscriptions
 // holds each event while next has it. The Budget of the request, which
-// Planner.Plan has, holds the texts of the requests and the plan itself, for the
-// Cache can let go of that while it runs. In no Budget is what the engine has of
-// its own for a result however large that is, less than 16 KiB (target).
+// Planner.Plan has, holds the texts of the requests. The plan is in the Memory of
+// the Cache while any request runs it, once for all of them: the Cache can let go
+// of a plan that is in use. In neither is what the engine has of its own for a
+// result however large that is, less than 16 KiB (target).
 //
 // # Errors
 //

@@ -220,7 +220,7 @@ func TestBudgetOfModelSteps(t *testing.T) {
 			answers: map[string]mockai.Answer{"one": used(11, 3)}, status: 200, attempts: []string{"first: one reported"}, used: spending{11 + 3, 11 + 3*4},
 		},
 		{
-			name: "an image by reference", second: second("deep", ""),
+			name: "a picture by reference for models without a limit", second: second("deep", ""),
 			body: `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://images.example.com/bee.png"}}]}]}`, status: 400, code: "RZ-AI-002",
 		},
 	} {
@@ -287,6 +287,97 @@ func TestBudgetOfModelSteps(t *testing.T) {
 			}
 			if got := store.trips.Load(); got != 1 {
 				t.Errorf("%d round trips, want one for both steps", got)
+			}
+		})
+	}
+}
+
+// TestBudgetOfPictures: nobody knows the size of a picture that the body only names, so an
+// ai.token-budget reserves limits.maxInputTokens of its model for each step that sends one,
+// and is settled at what the steps have used. A budget that does not cover the limits denies
+// the request, and a model without a limit is not asked.
+func TestBudgetOfPictures(t *testing.T) {
+	const (
+		path    = "/v1/chat/completions"
+		picture = `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://images.example.com/bee.png"}}]}]}`
+	)
+	// seeing and looking are what the models with a limit reserve at the prices of comparing,
+	// and blind what deep does, which has none: all bytes of the body count as a third of a
+	// token, at the ratio of 2.
+	seeing, looking := spending{2000 + 30, 2000*2 + 30*8}, spending{5000 + 40, 5000*3 + 40*15}
+	unlimited := int64(2*len(picture)+2) / 3
+	blind := spending{unlimited + 40, unlimited*3 + 40*15}
+	for _, tt := range []struct {
+		name string
+		// second is the Upstream of the second step, and tokens the limit of the budget.
+		second, tokens string
+		// asked are the providers that get a call.
+		asked  []string
+		status int
+		code   string
+		// held is what the budget holds while they answer, and used what it is charged.
+		held, used spending
+	}{
+		{
+			"two models with a limit", "looking", "7070",
+			[]string{"one", "two"},
+			200, "",
+			spending{seeing.tokens + looking.tokens, seeing.micros + looking.micros},
+			spending{900 + 3 + 800 + 5, 900 + 3*4 + 800*3 + 5*15},
+		},
+		{"a budget that does not cover both limits", "looking", "7069", nil, 429, "RZ-AI-006", spending{}, spending{}},
+		{
+			"an optional step whose model has no limit", "deep", "10000",
+			[]string{"one"},
+			200, "",
+			spending{seeing.tokens + blind.tokens, seeing.micros + blind.micros},
+			spending{900 + 3, 900 + 3*4},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n, store := newBudgetedModelNode(t, "")
+			docs, gate := comparing(n), mockai.NewGate()
+			defer gate.Open()
+			for name, u := range map[string]ai.Usage{"one": {Input: 900, Output: 3}, "two": {Input: 800, Output: 5}} {
+				if err := n.mocks[name].SetAnswer(mockai.Generate, mockai.Answer{Usage: &u, Holds: []mockai.Hold{{At: mockai.BeforeHeaders(), Gate: gate}}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for name, spec := range map[string][]string{"seeing": {"2000, maxOutputTokens: 30", "one", "spare"}, "looking": {"5000, maxOutputTokens: 40", "two"}} {
+				docs = append(docs, aiModel(name, "limits: {maxInputTokens: "+spec[0]+"}", spec[1:]...), choosing("ask-"+name, name),
+					aiUpstreamNamed(name, v1alpha1.AISurfaceOpenAI, "retries: {attempts: 0}, policies: [{name: ask-"+name+"}]", name))
+			}
+			n.serve(append(docs, budgetPolicy("budget", tt.tokens, "1"), stepRoute("POST", "aggregate", "policies: [{name: budget}]",
+				modelStep("first", "seeing", path, "group: first"), modelStep("second", tt.second, path, "group: second, optional: true")))...)
+			var wait sync.WaitGroup
+			if len(tt.asked) != 0 {
+				wait.Go(func() {
+					defer gate.Open()
+					if err := gate.Wait(t.Context(), len(tt.asked)); err != nil {
+						t.Error(err)
+					}
+					if got := store.spent(t, "budget"); got != tt.held {
+						t.Errorf("the budget holds %+v while the providers answer, want %+v", got, tt.held)
+					}
+				})
+			}
+			res := n.do(n.chatRequest(picture))
+			wait.Wait()
+			if tt.code != "" {
+				wantProblem(t, res, tt.status, tt.code)
+			} else {
+				if res.Code != tt.status {
+					t.Errorf("%d %s, want %d", res.Code, res.Body, tt.status)
+				}
+				store.settle(t, 1)
+			}
+			if got := store.spent(t, "budget"); got != tt.used {
+				t.Errorf("the request is charged %+v, want %+v", got, tt.used)
+			}
+			for _, name := range []string{"one", "spare", "two"} {
+				if calls := n.mocks[name].Calls(); (len(calls) == 1) != slices.Contains(tt.asked, name) || len(calls) == 1 && !strings.Contains(string(calls[0].Body), "bee.png") {
+					t.Errorf("the provider %s has got %+v, want the picture where it is one of %q", name, calls, tt.asked)
+				}
 			}
 		})
 	}

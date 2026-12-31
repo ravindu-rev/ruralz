@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -301,6 +302,20 @@ func TestSessionCloseDeadline(t *testing.T) {
 	}
 }
 
+// TestSessionHastyEnd checks an End that leaves the peers no time: each gets its close
+// frame, and the end of the connection right behind it, without an answer.
+func TestSessionHastyEnd(t *testing.T) {
+	r := newRig(t)
+	e := Both(4504, "")
+	e.Hasty = true
+	r.session.End(e)
+	for _, p := range []peer{r.client, r.upstream} {
+		p.WantClose(4504, "")
+		p.WantEnd()
+	}
+	r.wantEnd(4504, "")
+}
+
 // TestSessionStalledForGood checks a peer that takes nothing of a write past the
 // write bound and never comes back: the other learns at once, and both
 // connections end after the close-frame deadline, with the write still blocked.
@@ -554,6 +569,94 @@ func TestSessionHopFault(t *testing.T) {
 				t.Errorf("the session panics with %+v, want the fault of the relay", f)
 			}
 		})
+	}
+}
+
+// TestSessionGoesAwayBehindItsAnswers checks a session whose messages the Node itself
+// answers, asked to go away with an answer on its way: the client gets the answer, no
+// other one begins, and only then the session says goodbye.
+func TestSessionGoesAwayBehindItsAnswers(t *testing.T) {
+	e, o := NewEngine(clocktest.New(epoch())), &owner{away: make(chan string, 1)}
+	client, far := clientHop(t, e, pipeSettings())
+	s := e.NewSession(client, nil, o)
+	begun, answer, refused := make(chan struct{}), make(chan struct{}), make(chan bool, 1)
+	done := make(chan End, 1)
+	go func() {
+		done <- s.Run(t.Context(), func(ctx context.Context) End {
+			if !s.Enter() {
+				t.Error("a session takes no answer in hand")
+			}
+			close(begun)
+			<-answer
+			refused <- s.Enter()
+			if err := client.Write(ctx, true, []byte("the answer")); err != nil {
+				t.Errorf("Write = %v", err)
+			}
+			s.Leave()
+			<-ctx.Done()
+			return End{}
+		})
+	}()
+	await(t, begun, "answer in hand")
+	o.away <- "RZ-RT-016"
+	waitFor(t, "shut gate", func() bool {
+		s.gate.mu.Lock()
+		defer s.gate.mu.Unlock()
+		return s.gate.shut
+	})
+	close(answer)
+	far.Want(fin|text, "the answer")
+	far.wantGoodbye(Close{Code: CodeGoingAway})
+	if end := await(t, done, "end of the session"); end.Status != CodeGoingAway || end.Code != "" {
+		t.Errorf("the session ended with %+v, want 1001", end)
+	}
+	if await(t, refused, "answer to another Enter") {
+		t.Error("a session that goes away has taken another answer in hand")
+	}
+}
+
+// arming is a clock that calls armed before it arms a timer of CloseTimeout.
+type arming struct {
+	clock.Clock
+	armed func()
+}
+
+// NewTimer implements clock.Clock.
+func (c arming) NewTimer(d time.Duration) clock.Timer {
+	if d == CloseTimeout {
+		c.armed()
+	}
+	return c.Clock.NewTimer(d)
+}
+
+// TestSessionBeginsNothingInItsLastTime checks a session asked to go away: from the
+// moment on in which its last CloseTimeout runs, it takes nothing in hand any more.
+func TestSessionBeginsNothingInItsLastTime(t *testing.T) {
+	var s *Session
+	began := make(chan bool, 1)
+	e := NewEngine(arming{Clock: clocktest.New(epoch()), armed: func() {
+		taken := s.Enter()
+		if taken {
+			s.Leave()
+		}
+		began <- taken
+	}})
+	client, far := clientHop(t, e, pipeSettings())
+	o, done := &owner{away: make(chan string, 1)}, make(chan End, 1)
+	s = e.NewSession(client, nil, o)
+	go func() {
+		done <- s.Run(t.Context(), func(ctx context.Context) End {
+			<-ctx.Done()
+			return End{}
+		})
+	}()
+	o.away <- "RZ-RT-014"
+	if await(t, began, "last time of the session") {
+		t.Error("a session whose last time runs has taken a message in hand")
+	}
+	far.wantGoodbye(Close{Code: CodeGoingAway})
+	if end := await(t, done, "end of the session"); end.Status != CodeGoingAway || end.Code != "" {
+		t.Errorf("the session ended with %+v, want 1001", end)
 	}
 }
 

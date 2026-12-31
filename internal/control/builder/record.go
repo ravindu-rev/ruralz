@@ -33,7 +33,7 @@ import (
 )
 
 // maxSignatureEntries bounds the signature.failed audit entries of one
-// build, one per artifact.
+// build, one for each resource that names an unsigned artifact.
 const maxSignatureEntries = 16
 
 // Change is the source files of a Bundle and the change they came from.
@@ -444,11 +444,16 @@ func (b *Builder) revision(ctx context.Context, r *Rendered, source fleet.Source
 	if err != nil {
 		return controlstore.Proposal{}, err
 	}
+	sizes := map[string]int64{}
+	maps.Copy(sizes, r.state.ImageBytes)
+	for _, f := range r.state.PinnedFiles {
+		sizes[f.Digest.String()] = int64(len(f.Data))
+	}
 	content := r.state.Revision.Content
 	meta, err := json.Marshal(fleet.RevisionMeta{
 		Source: source, Levels: unsigned(map[string]int{v1alpha1.APIVersion: r.state.Level}), Impacts: delta.Summary.Impact.Strings(),
 		GrantsCapability: slices.ContainsFunc(delta.Resources, func(c diff.Resource) bool { return c.Flags&diff.FlagCapabilityGrant != 0 }),
-		Bytes:            int64(len(content)), Artifacts: refs, Signatures: b.signatures(refs),
+		Bytes:            int64(len(content)), Artifacts: refs, Signatures: b.signatures(refs), PinnedBytes: sizes,
 	})
 	if err != nil {
 		return controlstore.Proposal{}, fmt.Errorf("builder: %w", err)
@@ -552,8 +557,8 @@ func (b *Builder) reject(ctx context.Context, r *Rendered, c Change) (fleet.Buil
 }
 
 // rejection returns the audit entries of a change that records no Revision:
-// that it was rejected with a code and, once per artifact, each signature
-// that failed.
+// that it was rejected with a code and, for each resource that names an
+// artifact whose signature did not pass, that it failed.
 func (b *Builder) rejection(r *Rendered, c Change, code string) ([][]byte, error) {
 	by, source := c.by(), c.Source.Describe()
 	e := audit.Entry{
@@ -569,7 +574,7 @@ func (b *Builder) rejection(r *Rendered, c Change, code string) ([][]byte, error
 	}
 	out := [][]byte{first}
 	for _, d := range r.Findings {
-		if d.Code != codeSignature || len(out) > maxSignatureEntries {
+		if !d.SignatureFailed || len(out) > maxSignatureEntries {
 			continue
 		}
 		of := "an artifact"

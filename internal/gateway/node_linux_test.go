@@ -9,7 +9,10 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,13 +21,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
+	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockidp"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
@@ -84,6 +91,16 @@ func (f fixture) lastKnownGood(ctx context.Context) string {
 	return v.LastKnownGood
 }
 
+// adminAt returns where the Node's admin.json says that its admin API listens,
+// "" when it says nothing.
+func (f fixture) adminAt() string {
+	rec, err := nodedir.ReadAdminAt(f.data)
+	if err != nil {
+		return ""
+	}
+	return rec.Addresses[0].String()
+}
+
 // env returns the settings of a Node on f.
 func (f fixture) env(extra map[string]string) map[string]string {
 	env := map[string]string{
@@ -102,28 +119,42 @@ type testNode struct {
 	clk    *clocktest.Fake
 	logs   *syncBuffer
 	stderr *syncBuffer
-	cancel context.CancelFunc
+	end    context.CancelFunc
 	exited chan struct{}
 	code   int
 	once   sync.Once
+	// signaled is what the clock said at the stop signal, nil before it.
+	signaled atomic.Pointer[time.Time]
 }
 
 // startNode runs a Node with env, its process as adjust leaves it, in the
 // background; the test's cleanup stops it.
 func startNode(t *testing.T, env map[string]string, adjust ...func(*process)) *testNode {
 	t.Helper()
-	n := &testNode{t: t, clk: clocktest.New(epoch()), logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
-	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
-	n.cancel = cancel
-	p := testProcess(n.clk, env)
+	clk := clocktest.New(epoch())
+	p := testProcess(clk, env)
 	for _, f := range adjust {
 		f(&p)
 	}
+	return launch(t.Context(), t, clk, func(ctx context.Context, n *testNode) int { return run(ctx, nil, n.logs, n.stderr, p) })
+}
+
+// launch runs the Node that serve is on clk, in the background; the test's cleanup
+// stops it, and shows its log when the test failed.
+func launch(ctx context.Context, t *testing.T, clk *clocktest.Fake, serve func(ctx context.Context, n *testNode) int) *testNode {
+	t.Helper()
+	n := &testNode{t: t, clk: clk, logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
+	ctx, n.end = context.WithCancel(context.WithoutCancel(ctx))
 	go func() {
 		defer close(n.exited)
-		n.code = run(ctx, nil, n.logs, n.stderr, p)
+		n.code = serve(ctx, n)
 	}()
-	t.Cleanup(func() { n.stop() })
+	t.Cleanup(func() {
+		n.stop()
+		if t.Failed() {
+			t.Logf("the Node's log:\n%s", n.logs.String())
+		}
+	})
 	return n
 }
 
@@ -161,14 +192,31 @@ func (n *testNode) poll(what string, step time.Duration, cond func() bool) {
 	}
 }
 
-// wait moves the process clock until Run returns, and returns its code.
+// boundFrom checks where n took the port of its admin API from. It waits for the
+// record of that, which the process log's worker writes after the Node logged it.
+func (n *testNode) boundFrom(from string) {
+	n.t.Helper()
+	waitLog(n.t, n, "admin port bound")
+	if recs := records(n.logs.String(), "admin port bound"); len(recs) != 1 || recs[0]["from"] != from {
+		n.t.Errorf("the admin port was bound as %v, want once from %s\n%s", recs, from, n.logs.String())
+	}
+}
+
+// wait moves the process clock until Run returns, and returns its code. The clock runs
+// far ahead of real time, but not from the deadline of a Drain on: what the Node does
+// then, such as writing the rest of its process log, has a bound on that clock and
+// takes real time.
 func (n *testNode) wait() int {
 	deadline := time.Now().Add(realBound)
 	for {
+		pause := 5 * time.Millisecond
+		if n.ending() {
+			pause = 100 * time.Millisecond
+		}
 		select {
 		case <-n.exited:
 			return n.code
-		case <-time.After(5 * time.Millisecond):
+		case <-time.After(pause):
 		}
 		if time.Now().After(deadline) {
 			n.t.Errorf("the Node did not exit within %v\nlogs:\n%s", realBound, n.logs.String())
@@ -176,6 +224,22 @@ func (n *testNode) wait() int {
 		}
 		n.clk.Advance(250 * time.Millisecond)
 	}
+}
+
+// ending reports whether the Drain of n reached its deadline: by the clock after a stop
+// signal, by the log after anything else that started it.
+func (n *testNode) ending() bool {
+	if at := n.signaled.Load(); at != nil && !n.clk.Now().Before(at.Add(drain.AcceptWindow+drain.Deadline)) {
+		return true
+	}
+	return strings.Contains(n.logs.String(), `"msg":"drain deadline reached"`)
+}
+
+// cancel ends Run's context, a stop signal.
+func (n *testNode) cancel() {
+	now := n.clk.Now()
+	n.signaled.CompareAndSwap(nil, &now)
+	n.end()
 }
 
 // stop ends Run's context, a stop signal, moves the clock through the
@@ -451,16 +515,11 @@ func TestRunWithRootCAs(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			env := f.env(map[string]string{setting.EnvDataDir: filepath.Join(t.TempDir(), "data")})
-			n := &testNode{t: t, clk: clk, logs: &syncBuffer{}, stderr: &syncBuffer{}, exited: make(chan struct{})}
-			nctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-			n.cancel = cancel
-			go func() {
-				defer close(n.exited)
-				n.code = RunWith(nctx, nil, n.logs, n.stderr, Options{
+			n := launch(ctx, t, clk, func(ctx context.Context, n *testNode) int {
+				return RunWith(ctx, nil, n.logs, n.stderr, Options{
 					Clock: clk, LookupEnv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }, Hosts: []string{tt.host}, RootCAs: tt.roots, Embedded: true,
 				})
-			}()
-			t.Cleanup(func() { n.stop() })
+			})
 			ask := func(token string) int {
 				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(tt.host, strconv.Itoa(f.webPort))+"/a", nil)
 				if err != nil {
@@ -503,9 +562,7 @@ func TestRunServesReloadsAndDrains(t *testing.T) {
 
 	n.eventually("/readyz ready", func() bool { code, _, _ := get(ctx, adminURL+admin.PathReadyz, false); return code == http.StatusOK })
 	n.eventually("READY=1", func() bool { return ns.has("READY=1") })
-	if !strings.Contains(n.logs.String(), `"msg":"admin port bound"`) || !strings.Contains(n.logs.String(), `"from":"source"`) {
-		t.Errorf("the admin port was not bound from the source:\n%s", n.logs.String())
-	}
+	n.boundFrom(portFromSource)
 
 	// The admin server: /healthz is open and carries no version; an
 	// authenticated response carries Ruralz-Version; a missing token is
@@ -577,9 +634,7 @@ func TestRunBootsLastKnownGood(t *testing.T) {
 		code, _, _ := get(ctx, adminURL+admin.PathReadyz, false)
 		return code == http.StatusOK
 	})
-	if !strings.Contains(second.logs.String(), `"from":"last_known_good"`) {
-		t.Errorf("the admin port was not bound from Last-Known-Good:\n%s", second.logs.String())
-	}
+	second.boundFrom(portFromLKG)
 	if code, _, body := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.webPort)+"/c", false); code != http.StatusOK || body != "orders:/c" {
 		t.Errorf("GET /c = %d %q on Last-Known-Good", code, body)
 	}
@@ -604,6 +659,95 @@ func TestRunAdminPortBusyExitsRuntime(t *testing.T) {
 	}
 	if !strings.Contains(n.logs.String(), `"msg":"admin port cannot be bound"`) {
 		t.Errorf("no error record for the admin port:\n%s", n.logs.String())
+	}
+}
+
+// TestRunRecordsTheAdminAddress: admin.json says where the admin API listens,
+// from the boot on and after a Hot Reload that moves admin.port, and says nothing
+// once the Drain started, while the port still answers /readyz.
+func TestRunRecordsTheAdminAddress(t *testing.T) {
+	up := upstreamServer(t)
+	f := newFixture(t, up.Listener.Addr().String())
+	n := startNode(t, f.env(nil))
+	at := func() string { return "127.0.0.1:" + strconv.Itoa(f.adminPort) }
+	readyz := func() (int, string) {
+		code, _, body := get(t.Context(), "http://"+at()+admin.PathReadyz, false)
+		return code, body
+	}
+	n.eventually("/readyz ready", func() bool { code, _ := readyz(); return code == http.StatusOK })
+	if got := f.adminAt(); got != at() {
+		t.Fatalf("admin.json says %q, want %s", got, at())
+	}
+	rec, err := nodedir.ReadAdminAt(f.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Since.Before(epoch()) || rec.Since.After(n.clk.Now()) {
+		t.Errorf("since is %v, want a time of the Node's clock from %v to %v", rec.Since, epoch(), n.clk.Now())
+	}
+	for _, a := range rec.Addresses {
+		if code, _, body := get(t.Context(), "http://"+a.String()+admin.PathHealthz, false); code != http.StatusOK {
+			t.Errorf("admin.json names %v, which answers %d %s", a, code, body)
+		}
+	}
+
+	left := at()
+	f.adminPort = proc.FreePort(t)
+	f.write(t, "/")
+	n.eventually("admin.json with the new port", func() bool { return f.adminAt() == at() })
+	n.eventually("the former port closed", func() bool {
+		code, _, _ := get(t.Context(), "http://"+left+admin.PathHealthz, false)
+		return code == 0
+	})
+	if code, body := readyz(); code != http.StatusOK {
+		t.Errorf("/readyz at the new port = %d %s", code, body)
+	}
+
+	// The clock stands still, so the Drain stays at its start.
+	n.cancel()
+	n.still("no admin.json", func() bool { return f.adminAt() == "" })
+	if _, err := os.Lstat(filepath.Join(f.data, nodedir.AdminFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("admin.json in the Drain: %v, want none", err)
+	}
+	if code, body := readyz(); code != http.StatusServiceUnavailable || !strings.Contains(body, adminapi.ReasonDraining) {
+		t.Errorf("/readyz in the Drain = %d %s, want 503 with %s", code, body, adminapi.ReasonDraining)
+	}
+	if code := n.stop(); code != ExitOK {
+		t.Errorf("Run() = %d, want %d", code, ExitOK)
+	}
+}
+
+// TestRunWithoutAnAdminRecord: a Node that cannot write where its admin port moved
+// logs that and serves there, and admin.json does not name the former port.
+func TestRunWithoutAnAdminRecord(t *testing.T) {
+	up := upstreamServer(t)
+	f := newFixture(t, up.Listener.Addr().String())
+	n := startNode(t, f.env(nil))
+	ready := func() bool {
+		code, _, _ := get(t.Context(), "http://127.0.0.1:"+strconv.Itoa(f.adminPort)+admin.PathReadyz, false)
+		return code == http.StatusOK
+	}
+	n.eventually("/readyz ready", ready)
+	// A directory that holds something can be neither replaced nor removed.
+	path := filepath.Join(f.data, nodedir.AdminFile)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "busy"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.adminPort = proc.FreePort(t)
+	f.write(t, "/")
+	n.eventually("/readyz ready at the new port", ready)
+	waitLog(t, n, "admin.json does not say where the admin API listens")
+	if got := f.adminAt(); got != "" {
+		t.Errorf("admin.json says %s", got)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if code := n.stop(); code != ExitOK {
+		t.Errorf("Run() = %d, want %d", code, ExitOK)
 	}
 }
 
@@ -649,11 +793,72 @@ func TestRunHandsOverToSuccessor(t *testing.T) {
 	succ := startNode(t, f.env(nil))
 	handOver(t, holder, succ)
 	succ.eventually("the successor ready", ready)
+	// The holder removed its admin.json before it released the lock.
+	succ.eventually("the successor's admin.json", func() bool { return f.adminAt() == "127.0.0.1:"+strconv.Itoa(f.adminPort) })
 	if code, _, body := get(ctx, "http://127.0.0.1:"+strconv.Itoa(f.webPort)+"/d", false); code != http.StatusOK || body != "orders:/d" {
 		t.Errorf("GET /d = %d %q on the successor", code, body)
 	}
 	if code := succ.stop(); code != ExitOK {
 		t.Errorf("the successor's Run() = %d, want %d", code, ExitOK)
+	}
+}
+
+// memoryLimits is the memory limit of a Go runtime, and what it was set to in turn.
+type memoryLimits struct {
+	mu  sync.Mutex
+	now int64
+	set []int64
+}
+
+// limit is debug.SetMemoryLimit.
+func (m *memoryLimits) limit(n int64) int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	before := m.now
+	if n >= 0 {
+		m.now = n
+		m.set = append(m.set, n)
+	}
+	return before
+}
+
+// all returns what the limit was set to, in order.
+func (m *memoryLimits) all() []int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]int64(nil), m.set...)
+}
+
+// TestRunKeepsToTheMemoryLimitOfTheCgroup checks the memory limit that a Node gives
+// the Go runtime where its cgroup has one: 90% of that from the start, as the process
+// log says, less the holder's resident set while it takes over from another process,
+// and 90% again once that process is gone.
+func TestRunKeepsToTheMemoryLimitOfTheCgroup(t *testing.T) {
+	const share = 61847529062 // 90% of 64 GiB
+	up := upstreamServer(t)
+	f := newFixture(t, up.Listener.Addr().String())
+	holder := startHolderNode(t, f, nil)
+	limits := &memoryLimits{now: math.MaxInt64}
+	succ := startNode(t, f.env(nil), func(p *process) {
+		p.files, p.setMemoryLimit = cgroupFiles("68719476736"), limits.limit
+	})
+	waitLog(t, succ, "Go memory limit set from the cgroup")
+	if set := records(succ.logs.String(), "Go memory limit set from the cgroup"); len(set) != 1 || set[0]["bytes"] != float64(share) || set[0]["cgroup_bytes"] != float64(64<<30) {
+		t.Errorf("the records of the memory limit are %v, want one with 90%% of 64 GiB, %d", set, share)
+	}
+	handOver(t, holder, succ)
+	succ.eventually("the memory limit without the holder", func() bool {
+		all := limits.all()
+		return len(all) > 2 && all[len(all)-1] == share
+	})
+	all := limits.all()
+	if all[0] != share {
+		t.Errorf("the Node started with the memory limit %d, want %d", all[0], share)
+	}
+	for _, beside := range all[1 : len(all)-1] {
+		if beside <= 0 || beside >= share {
+			t.Errorf("beside the holder the memory limit was %d, want less than %d", beside, share)
+		}
 	}
 }
 

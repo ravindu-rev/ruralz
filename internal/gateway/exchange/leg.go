@@ -1004,6 +1004,9 @@ func (*legView) Charge(filter.Counter) (*filter.Charge, bool) { return nil, true
 // SetCacheResult implements filter.Exchange: nothing on a leg.
 func (*legView) SetCacheResult(string) {}
 
+// SetValidators implements filter.Exchange: nothing on a leg.
+func (*legView) SetValidators(string, string) {}
+
 // AddUsage implements filter.Exchange: a model call of the leg's request.
 func (v *legView) AddUsage(r usage.Record) {
 	if x := v.parent(); x != nil {

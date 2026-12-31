@@ -4,11 +4,16 @@
 package compile
 
 import (
+	"context"
+	"net/http"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -113,6 +118,79 @@ func TestAIShape(t *testing.T) {
 	}
 }
 
+// awsProviderDoc returns the AIProvider name of dialect bedrock with the fields
+// sigv4 of its credentials.
+func awsProviderDoc(name, sigv4 string) string {
+	return doc("AIProvider", name, "  dialect: bedrock\n  baseUrl: https://bedrock-runtime.eu-central-1.amazonaws.com\n"+
+		"  credentials:\n    sigv4: {region: eu-central-1, "+sigv4+"}\n")
+}
+
+// TestAIShapeCredentials covers which AIProviders get the label sets of the
+// credentials that the Node fetches: those with an access token or keyless AWS
+// credentials that a candidate or a Policy of a Route calls, each once, and none with
+// a key of the Revision or that nothing calls.
+func TestAIShapeCredentials(t *testing.T) {
+	h := aiHarness(t)
+	h.env.set("RURALZ_SECRET_AWS", "k3")
+	const role = "roleArn: \"arn:aws:iam::123456789012:role/gateway\""
+	h.mustCompile(h.validate(
+		gateway(""),
+		tokenProviderDoc("token"), tokenProviderDoc("moderation"), tokenProviderDoc("uncalled"),
+		aiProviderDoc("anthropic", "anthropic", ""),
+		awsProviderDoc("web", "source: web-identity, "+role), awsProviderDoc("instance", "source: instance-metadata"),
+		awsProviderDoc("static", "source: static, accessKeyId: AKIAEXAMPLE, secretAccessKey: {secretRef: {provider: env, name: RURALZ_SECRET_AWS}}"),
+		aiModelDoc("chat", "  limits: {maxOutputTokens: 256}\n", "name: a, provider: token, model: gpt-4.1-mini", "name: b, provider: anthropic, model: claude-sonnet-4-5",
+			"name: c, provider: web, model: amazon.nova-pro-v1:0", "name: d, provider: static, model: amazon.nova-pro-v1:0", "name: e, provider: token, model: gpt-4.1-nano"),
+		aiModelDoc("other", "", "name: a, provider: instance, model: amazon.nova-pro-v1:0"),
+		aiModelDoc("idle", "", "name: a, provider: uncalled, model: gpt-4.1-mini"),
+		aiUpstreamDoc("llm", "chat", "other"), routeDoc("a", "/a", "llm", attach("moderate")),
+		policyDoc("moderate", "ai.guardrail", `{"detectors":[{"name":"a","moderation":{"provider":"moderation","model":"omni-moderation-latest"}}]}`, ""),
+	), nil)
+	if got, want := h.meter.lastShape(t).AI.Credentials, []string{"instance", "moderation", "token", "web"}; !slices.Equal(got, want) {
+		t.Errorf("the Node fetches the credentials of %q, want %q", got, want)
+	}
+}
+
+// TestCredentialMetrics: what the Node fetches for an AIProvider records in the label
+// sets of that AIProvider.
+func TestCredentialMetrics(t *testing.T) {
+	h := aiHarness(t)
+	c := h.mustCompile(h.validate(
+		gateway(""),
+		awsProviderDoc("aws", "source: web-identity, roleArn: \"arn:aws:iam::123456789012:role/gateway\", webIdentityTokenFile: "+filepath.ToSlash(filepath.Join(t.TempDir(), "absent"))),
+		aiModelDoc("chat", "", "name: only, provider: aws, model: amazon.nova-pro-v1:0"),
+		aiUpstreamDoc("llm", "chat"), routeDoc("a", "/a", "llm", ""),
+	), nil)
+	bind := h.meter.Bind(c.Snapshot.Metrics)
+	t.Cleanup(bind.Release)
+	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- h.tokens.Run(ctx) }()
+	var creds []*credential.Credential
+	for _, held := range c.opened.models {
+		if cred, ok := held.(*credential.Credential); ok {
+			creds = append(creds, cred)
+		}
+	}
+	if len(creds) != 1 {
+		t.Fatalf("the snapshot holds %d credentials, want that of aws", len(creds))
+	}
+	r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://bedrock-runtime.eu-central-1.amazonaws.com/model/m/converse", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := creds[0].Attach(t.Context(), emit.NoopExcluder(), r); err == nil {
+		t.Error("Attach got credentials without a token file")
+	}
+	stop()
+	if err := <-done; err != nil {
+		t.Errorf("Run = %v", err)
+	}
+	h.counted(1, catalog.AIProviderRefreshFailuresTotal, "aws", "secret")
+	h.counted(0, catalog.AIProviderRefreshFailuresTotal, "aws", "connect")
+	h.counted(0, catalog.AIProviderTokenAgeSeconds, "aws")
+}
+
 // TestAIShapeEmpty covers a Revision without an AI Route, which has nothing
 // of the AI gateway in its shape, its Tiers included.
 func TestAIShapeEmpty(t *testing.T) {
@@ -122,5 +200,35 @@ func TestAIShapeEmpty(t *testing.T) {
 	), nil)
 	if s := h.meter.lastShape(t); !reflect.DeepEqual(s.AI, emit.AIShape{}) {
 		t.Errorf("AI shape %+v, want an empty one", s.AI)
+	}
+}
+
+// TestMCPShape: metric admission gets the tools of an ai.mcp Policy by their names,
+// in the order of its config, and the handles that the Factory gets stand in the same
+// order. No other Policy has tools.
+func TestMCPShape(t *testing.T) {
+	h := newHarness(t)
+	tool := func(name string) string {
+		return `{"name":"` + name + `","route":"orders","method":"GET","description":"An order.",` +
+			`"inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}`
+	}
+	h.mustCompile(h.validate(
+		gateway(""), upstreamDoc("orders", "127.0.0.1:9001", ""),
+		doc("Route", "mcp", "  match:\n    hosts: [mcp.example]\n    path:\n      exact: /mcp\n"+attach("tools", "gw-hdr")),
+		doc("Route", "orders", "  match:\n    hosts: [api.example]\n    path:\n      template: /orders/{id}\n  upstreams:\n    - name: orders\n"),
+		policyDoc("gw-hdr", "headers", headersConfig, ""),
+		policyDoc("tools", "ai.mcp", `{"serverName":"shop","tools":[`+tool("get_order")+`,`+tool("cancel_order")+`,`+tool("a_third")+`]}`, ""),
+	), nil)
+	tools := map[string][]string{}
+	for _, p := range h.meter.lastShape(t).Policies {
+		tools[p.Name] = p.Tools
+	}
+	want := []string{"get_order", "cancel_order", "a_third"}
+	if len(tools) != 2 || !slices.Equal(tools["tools"], want) || tools["gw-hdr"] != nil {
+		t.Errorf("the Policies have the tools %q, want tools with %q alone", tools, want)
+	}
+	envs := h.buildsOf("tools")
+	if len(envs) != 1 || len(envs[0].Metrics.AI.MCP.Tools) != len(want) {
+		t.Fatalf("%d builds of the Policy, want one with the handles of %d tools", len(envs), len(want))
 	}
 }

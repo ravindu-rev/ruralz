@@ -23,7 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
-// The candidates of support-chat in supportShape, and Tiers.
+// The candidates of support-chat in supportShape, Tiers, and the tools of shop.
 const (
 	primary = iota
 	backup
@@ -31,6 +31,9 @@ const (
 
 	noTier   = 0
 	goldTier = 1
+
+	listOrders = 0
+	getOrder   = 1
 )
 
 // call is a provider call of an AIModel or a Policy.
@@ -41,8 +44,9 @@ func call(provider, model, currency string) emit.AICallShape {
 // supportShape is a Revision with two AI Routes. chat serves support-chat,
 // which falls back from OpenAI to Anthropic and from there to another model
 // of OpenAI, and has a Token Budget, a guardrail that moderates and a
-// Semantic Cache. embed serves embedder, whose one model has no price. web is
-// no AI Route, and nothing attaches the guardrail idle.
+// Semantic Cache. embed serves embedder, whose one model has no price. The Node
+// fetches the credentials of OpenAI and of Anthropic. web is no AI Route but has
+// the MCP Server shop, and nothing attaches the guardrail idle.
 func supportShape() emit.Shape {
 	body := phases(phase.OnRequestBody, phase.OnChunk, phase.OnResponse)
 	return emit.Shape{
@@ -54,6 +58,10 @@ func supportShape() emit.Shape {
 			{
 				Name: "answers", Type: "ai.semantic-cache", Phases: phases(phase.OnRequestBody, phase.OnResponse),
 				Calls: []emit.AICallShape{call("openai-prod", "text-embedding-3-small", "USD")},
+			},
+			{
+				Name: "shop", Type: typeMCP, Phases: phases(phase.OnRequestHeaders, phase.OnRequestBody),
+				Tools: []string{listOrders: "list-orders", getOrder: "get-order"},
 			},
 		},
 		AI: emit.AIShape{
@@ -70,6 +78,7 @@ func supportShape() emit.Shape {
 				{Route: "embed", Models: []string{"embedder"}},
 				{Route: "chat", Models: []string{"support-chat"}, Policies: []string{"moderate", "answers"}, SemanticCache: true},
 			},
+			Credentials: []string{"openai-prod", "anthropic-prod"},
 		},
 	}
 }
@@ -133,8 +142,11 @@ func TestAIFamiliesPrecreated(t *testing.T) {
 		catalog.AITimePerOutputChunkSeconds:      {4, 1},
 		catalog.AICacheMarkersDroppedTotal:       {4, 1},
 		catalog.AIFallbacksTotal:                 {3 * 9, 9}, // two AIProviders both ways, and OpenAI to itself
+		catalog.AIUnfitCandidatesTotal:           {4, 1},
 		catalog.AIFailedAttemptsTotal:            {6 * 10, 10},
 		catalog.AIAbandonedAttemptsTotal:         {6, 1},
+		catalog.AIProviderTokenAgeSeconds:        {2, 1}, // one for an AIProvider, whatever its models
+		catalog.AIProviderRefreshFailuresTotal:   {2 * 6, 6},
 		catalog.AISettlementsTotal:               {6, 1},
 		catalog.AIUsageMissingTotal:              {6 * 5, 5},
 		catalog.AIEstimateErrorRatio:             {4, 1},
@@ -142,6 +154,11 @@ func TestAIFamiliesPrecreated(t *testing.T) {
 		catalog.AIGuardrailDecisionsTotal:        {4 * 4, 3 * 4}, // moderate in three Phases, idle in one
 		catalog.AISemanticCacheRequestsTotal:     {3, 3},
 		catalog.AISemanticCacheStoreSkippedTotal: {8, 8},
+		catalog.AIIncompleteCapturesTotal:        {2, 0}, // of the Node, so it never folds
+		catalog.AIMCPMessagesTotal:               {8 * 4, 8 * 4},
+		catalog.AIMCPRPCErrorsTotal:              {6, 6},
+		catalog.AIMCPToolDurationSeconds:         {2, 1}, // the tools of shop
+		catalog.AIMCPToolErrorsTotal:             {2, 1},
 	}
 	if names := aiFamilyNames(r); len(names) != len(want) {
 		t.Errorf("%d AI families, the test expects %d: %v", len(names), len(want), names)
@@ -171,6 +188,11 @@ func TestAIFamiliesPrecreated(t *testing.T) {
 		`ruralz_ai_failed_attempts_total{error_class="credential",model="nomic-embed-text",provider="ollama-local"}`,
 		`ruralz_ai_failed_attempts_total{error_class="credential",model="omni-moderation-latest",provider="openai-prod"}`,
 		`ruralz_ai_guardrail_decisions_total{action="flag",phase="onChunk",policy="moderate"}`,
+		`ruralz_ai_mcp_messages_total{method="tools/call",policy="shop",version="2025-06-18"}`,
+		`ruralz_ai_mcp_tool_duration_seconds{policy="shop",tool="get-order"}`,
+		`ruralz_ai_mcp_tool_errors_total{policy="_overflow",tool="_overflow"}`,
+		`ruralz_ai_provider_token_age_seconds{provider="openai-prod"}`,
+		`ruralz_ai_provider_refresh_failures_total{provider="anthropic-prod",reason="denied"}`,
 	} {
 		mustGet(t, pts, k)
 	}
@@ -280,6 +302,8 @@ func TestAIRecords(t *testing.T) {
 	}, map[string]float64{`ruralz_ai_time_per_output_chunk_seconds{aimodel="support-chat",` + mini + `}`: 2})
 	add("lost cache markers", func(pl *Plan) { chat(pl).Candidates[backup].MarkersDropped.Add(0, 3) },
 		map[string]float64{`ruralz_ai_cache_markers_dropped_total{aimodel="support-chat",` + claude + `}`: 3})
+	add("a candidate that cannot express the request", func(pl *Plan) { chat(pl).Candidates[backup].Unfit.Add(0, 1) },
+		map[string]float64{`ruralz_ai_unfit_candidates_total{aimodel="support-chat",` + claude + `}`: 1})
 	add("an estimate", func(pl *Plan) { chat(pl).Candidates[primary].Estimated(0, 110, 100) },
 		map[string]float64{`ruralz_ai_estimate_error_ratio{` + mini + `}`: 1})
 
@@ -292,6 +316,19 @@ func TestAIRecords(t *testing.T) {
 	add("a Provider Fallback within an AIProvider", func(pl *Plan) { chat(pl).Fallback(0, primary, cheap, emit.AIErrorContextWindow) },
 		map[string]float64{`ruralz_ai_fallbacks_total{aimodel="support-chat",error_class="context_window",from="openai-prod",to="openai-prod"}`: 1})
 	add("another try at the same candidate", func(pl *Plan) { chat(pl).Fallback(0, primary, primary, emit.AIErrorConnect) }, nil)
+
+	add("the age of a token", func(pl *Plan) { pl.AICredential("openai-prod").Age.Set(90) },
+		map[string]float64{`ruralz_ai_provider_token_age_seconds{provider="openai-prod"}`: 90})
+	for i, name := range catalog.AIRefreshFailureReasons() {
+		add("a failed fetch of a token: "+name, func(pl *Plan) { pl.AICredential("anthropic-prod").Failures[i].Add(0, 1) },
+			map[string]float64{fmt.Sprintf(`ruralz_ai_provider_refresh_failures_total{provider="anthropic-prod",reason=%q}`, name): 1})
+	}
+	add("the credentials of an AIProvider that the Node fetches none for", func(pl *Plan) {
+		for _, name := range []string{"ollama-local", "other", ""} {
+			pl.AICredential(name).Age.Set(90)
+			pl.AICredential(name).Failures[emit.AIRefreshSecret].Add(0, 1)
+		}
+	}, nil)
 
 	for i, name := range catalog.AIBudgetResults() {
 		add("a Token Budget result "+name, func(pl *Plan) { pl.Policy("budget").AI.Budget[i].Add(0, 1) },
@@ -313,6 +350,28 @@ func TestAIRecords(t *testing.T) {
 		add("a completion not stored: "+name, func(pl *Plan) { pl.Route("chat").AI.StoreSkipped[i].Add(0, 1) },
 			map[string]float64{fmt.Sprintf(`ruralz_ai_semantic_cache_store_skipped_total{reason=%q,route="chat"}`, name): 1})
 	}
+
+	for m, method := range catalog.AIMCPMethods() {
+		for v, version := range catalog.AIMCPVersions() {
+			add("a message "+method+" in "+version, func(pl *Plan) { pl.Policy("shop").AI.MCP.Messages[m][v].Add(0, 1) },
+				map[string]float64{fmt.Sprintf(`ruralz_ai_mcp_messages_total{method=%q,policy="shop",version=%q}`, method, version): 1})
+		}
+	}
+	for i, code := range catalog.AIMCPErrors() {
+		add("the JSON-RPC error "+code, func(pl *Plan) { pl.Policy("shop").AI.MCP.Errors[i].Add(0, 1) },
+			map[string]float64{fmt.Sprintf(`ruralz_ai_mcp_rpc_errors_total{error=%q,policy="shop"}`, code): 1})
+	}
+	add("calls of tools", func(pl *Plan) {
+		tools := pl.Policy("shop").AI.MCP.Tools
+		tools[listOrders].Duration.Record(0, 3_000_000)
+		tools[getOrder].Duration.Record(0, 3_000_000)
+		tools[getOrder].Duration.Record(1, 5_000_000)
+		tools[getOrder].Errors.Add(0, 1)
+	}, map[string]float64{
+		`ruralz_ai_mcp_tool_duration_seconds{policy="shop",tool="list-orders"}`: 1,
+		`ruralz_ai_mcp_tool_duration_seconds{policy="shop",tool="get-order"}`:   2,
+		`ruralz_ai_mcp_tool_errors_total{policy="shop",tool="get-order"}`:       1,
+	})
 
 	ofPolicy := func(pl *Plan, route, policy string) *emit.AICallMetrics {
 		return pl.Route(route).AI.Call(pl.Policy(policy).AI.Calls[0])
@@ -344,6 +403,7 @@ func TestAIRecords(t *testing.T) {
 		c.FirstToken.Record(0, 1)
 		c.PerOutputChunk.Record(0, 1)
 		c.MarkersDropped.Add(0, 1)
+		c.Unfit.Add(0, 1)
 		c.Estimated(0, 1, 1)
 	}, nil)
 
@@ -358,6 +418,7 @@ func TestAIRecords(t *testing.T) {
 	add("what another type of Policy decides", func(pl *Plan) {
 		pl.Policy("answers").AI.Budget[emit.AIBudgetDenied].Add(0, 1)
 		pl.Policy("budget").AI.Decided(0, usage.Guardrail{Phase: phase.OnRequestBody, Action: usage.GuardrailBlock})
+		pl.Policy("budget").AI.MCP.Errors[emit.AIMCPErrorParse].Add(0, 1)
 	}, nil)
 	add("a guardrail in a Phase it does not run in", func(pl *Plan) {
 		pl.Policy("idle").AI.Decided(0, usage.Guardrail{Phase: phase.OnChunk, Action: usage.GuardrailBlock})
@@ -511,6 +572,17 @@ func TestAIFolding(t *testing.T) {
 		pl.AIModel("chat", "support-chat").Fallback(0, primary, backup, emit.AIErrorConnect)
 		pl.AIModel("chat", "support-chat").Fallback(0, backup, cheap, emit.AIErrorConnect)
 		pl.Route("chat").AI.Lookup(0, usage.CacheHit)
+		for _, name := range []string{"anthropic-prod", "openai-prod"} {
+			pl.AICredential(name).Failures[emit.AIRefreshDenied].Add(0, 1)
+			pl.AICredential(name).Age.Set(90)
+		}
+		shop := pl.Policy("shop").AI.MCP
+		shop.Messages[emit.AIMCPToolsCall][emit.AIMCPVersion2026July].Add(0, 1)
+		shop.Errors[emit.AIMCPErrorInvalidParams].Add(0, 1)
+		for _, tool := range shop.Tools {
+			tool.Duration.Record(0, 1)
+			tool.Errors.Add(0, 1)
+		}
 	}
 	const (
 		overModel = `aimodel="_overflow",model="_overflow",provider="_overflow"`
@@ -520,6 +592,18 @@ func TestAIFolding(t *testing.T) {
 	)
 	fallback := func(aimodel, from, to string) string {
 		return fmt.Sprintf(`ruralz_ai_fallbacks_total{aimodel=%q,error_class="connect",from=%q,to=%q}`, aimodel, from, to)
+	}
+	message := func(policy string) string {
+		return fmt.Sprintf(`ruralz_ai_mcp_messages_total{method="tools/call",policy=%q,version="2026-07-28"}`, policy)
+	}
+	rpcError := func(policy string) string {
+		return fmt.Sprintf(`ruralz_ai_mcp_rpc_errors_total{error="-32602",policy=%q}`, policy)
+	}
+	calls := func(policy, tool string) string {
+		return fmt.Sprintf(`ruralz_ai_mcp_tool_duration_seconds{policy=%q,tool=%q}`, policy, tool)
+	}
+	failures := func(policy, tool string) string {
+		return fmt.Sprintf(`ruralz_ai_mcp_tool_errors_total{policy=%q,tool=%q}`, policy, tool)
 	}
 	for _, tt := range []struct {
 		name   string
@@ -531,8 +615,14 @@ func TestAIFolding(t *testing.T) {
 			name:   "one token label set too few",
 			limits: Limits{CounterFamily: 29},
 			// embed's come last, in the order of the Routes.
-			folded: map[string]int{catalog.AITokensTotal: 5, catalog.AIUsageMissingTotal: 5, catalog.AIFailedAttemptsTotal: 40},
+			folded: map[string]int{catalog.AITokensTotal: 5, catalog.AIUsageMissingTotal: 5, catalog.AIFailedAttemptsTotal: 40, catalog.AIMCPMessagesTotal: 32},
 			want: map[string]float64{
+				message(Overflow):               1,
+				rpcError("shop"):                1,
+				calls("shop", "list-orders"):    1,
+				calls("shop", "get-order"):      1,
+				failures("shop", "list-orders"): 1,
+				failures("shop", "get-order"):   1,
 				`ruralz_ai_tokens_total{aimodel="support-chat",` + claude + `,route="chat",type="output"}`:            10,
 				`ruralz_ai_tokens_total{aimodel="support-chat",` + mini + `,route="chat",type="output"}`:              10,
 				`ruralz_ai_tokens_total{aimodel="support-chat",` + nano + `,route="chat",type="output"}`:              10,
@@ -548,6 +638,10 @@ func TestAIFolding(t *testing.T) {
 				`ruralz_ai_request_duration_seconds{aimodel="support-chat",` + mini + `}`:                             1,
 				`ruralz_ai_request_duration_seconds{aimodel="support-chat",` + nano + `}`:                             1,
 				`ruralz_ai_semantic_cache_requests_total{result="hit",route="chat"}`:                                  1,
+				`ruralz_ai_provider_refresh_failures_total{provider="anthropic-prod",reason="denied"}`:                1,
+				`ruralz_ai_provider_refresh_failures_total{provider="openai-prod",reason="denied"}`:                   1,
+				`ruralz_ai_provider_token_age_seconds{provider="anthropic-prod"}`:                                     90,
+				`ruralz_ai_provider_token_age_seconds{provider="openai-prod"}`:                                        90,
 			},
 		},
 		{
@@ -558,20 +652,30 @@ func TestAIFolding(t *testing.T) {
 				catalog.AITimeToFirstTokenSeconds: 3, catalog.AITimePerOutputChunkSeconds: 3, catalog.AIEstimateErrorRatio: 3,
 				catalog.AIFallbacksTotal: 27, catalog.AIUsageMissingTotal: 25, catalog.AIFailedAttemptsTotal: 60,
 				catalog.AIAbandonedAttemptsTotal: 1, catalog.AISettlementsTotal: 1, catalog.AIGuardrailDecisionsTotal: 12,
-				catalog.AISemanticCacheStoreSkippedTotal: 8,
+				catalog.AISemanticCacheStoreSkippedTotal: 8, catalog.AIMCPMessagesTotal: 32, catalog.AIMCPRPCErrorsTotal: 6,
+				catalog.AIMCPToolDurationSeconds: 2, catalog.AIProviderRefreshFailuresTotal: 12,
 			},
 			want: map[string]float64{
+				message(Overflow):  1,
+				rpcError(Overflow): 1,
+				// The tools of an MCP Server fold together.
+				calls(Overflow, Overflow):       2,
+				failures("shop", "list-orders"): 1,
+				failures("shop", "get-order"):   1,
 				// The calls of the Policies come first: one has the token label
 				// sets, and one a price, beside which Anthropic's has room.
 				`ruralz_ai_tokens_total{` + overModel + `,route="_overflow",type="output"}`:                                                          30,
 				`ruralz_ai_cost_total{aimodel="support-chat",currency="EUR",` + claude + `,route="chat",tier="gold"}`:                                0.1,
 				`ruralz_ai_cost_total{aimodel="_overflow",currency="USD",model="_overflow",provider="_overflow",route="_overflow",tier="_overflow"}`: 0.2,
-				fallback(Overflow, Overflow, Overflow):                               2,
-				`ruralz_ai_settlements_total{` + claude + `}`:                        1,
-				`ruralz_ai_settlements_total{` + mini + `}`:                          1,
-				`ruralz_ai_settlements_total{` + nano + `}`:                          1,
-				`ruralz_ai_request_duration_seconds{` + overModel + `}`:              3,
-				`ruralz_ai_semantic_cache_requests_total{result="hit",route="chat"}`: 1,
+				fallback(Overflow, Overflow, Overflow):                                            2,
+				`ruralz_ai_settlements_total{` + claude + `}`:                                     1,
+				`ruralz_ai_settlements_total{` + mini + `}`:                                       1,
+				`ruralz_ai_settlements_total{` + nano + `}`:                                       1,
+				`ruralz_ai_request_duration_seconds{` + overModel + `}`:                           3,
+				`ruralz_ai_semantic_cache_requests_total{result="hit",route="chat"}`:              1,
+				`ruralz_ai_provider_refresh_failures_total{provider="_overflow",reason="denied"}`: 2,
+				`ruralz_ai_provider_token_age_seconds{provider="anthropic-prod"}`:                 90,
+				`ruralz_ai_provider_token_age_seconds{provider="openai-prod"}`:                    90,
 			},
 		},
 		{
@@ -583,16 +687,24 @@ func TestAIFolding(t *testing.T) {
 				catalog.AIFallbacksTotal: 27, catalog.AIUsageMissingTotal: 30, catalog.AIFailedAttemptsTotal: 60,
 				catalog.AIAbandonedAttemptsTotal: 6, catalog.AISettlementsTotal: 6, catalog.AIGuardrailDecisionsTotal: 16,
 				catalog.AIBudgetDecisionsTotal: 5, catalog.AISemanticCacheRequestsTotal: 3, catalog.AISemanticCacheStoreSkippedTotal: 8,
-				catalog.AICacheMarkersDroppedTotal: 4,
+				catalog.AICacheMarkersDroppedTotal: 4, catalog.AIMCPMessagesTotal: 32, catalog.AIMCPRPCErrorsTotal: 6,
+				catalog.AIMCPToolDurationSeconds: 2, catalog.AIMCPToolErrorsTotal: 2, catalog.AIUnfitCandidatesTotal: 4,
+				catalog.AIProviderTokenAgeSeconds: 2, catalog.AIProviderRefreshFailuresTotal: 12,
 			},
 			want: map[string]float64{
+				message(Overflow):            1,
+				rpcError(Overflow):           1,
+				calls(Overflow, Overflow):    2,
+				failures(Overflow, Overflow): 2,
 				`ruralz_ai_tokens_total{` + overModel + `,route="_overflow",type="output"}`:                                                          30,
 				`ruralz_ai_cost_total{aimodel="_overflow",currency="EUR",model="_overflow",provider="_overflow",route="_overflow",tier="_overflow"}`: 0.1,
 				`ruralz_ai_cost_total{aimodel="_overflow",currency="USD",model="_overflow",provider="_overflow",route="_overflow",tier="_overflow"}`: 0.2,
-				fallback(Overflow, Overflow, Overflow):                                    2,
-				`ruralz_ai_settlements_total{model="_overflow",provider="_overflow"}`:     3,
-				`ruralz_ai_request_duration_seconds{` + overModel + `}`:                   3,
-				`ruralz_ai_semantic_cache_requests_total{result="hit",route="_overflow"}`: 1,
+				fallback(Overflow, Overflow, Overflow):                                            2,
+				`ruralz_ai_settlements_total{model="_overflow",provider="_overflow"}`:             3,
+				`ruralz_ai_request_duration_seconds{` + overModel + `}`:                           3,
+				`ruralz_ai_semantic_cache_requests_total{result="hit",route="_overflow"}`:         1,
+				`ruralz_ai_provider_refresh_failures_total{provider="_overflow",reason="denied"}`: 2,
+				`ruralz_ai_provider_token_age_seconds{provider="_overflow"}`:                      90,
 			},
 		},
 	} {
@@ -602,6 +714,9 @@ func TestAIFolding(t *testing.T) {
 			defer bind.Release()
 			pts := collectNow(t, r, clk)
 			for _, name := range aiFamilyNames(r) {
+				if r.byName[name].role == roleNode {
+					continue
+				}
 				if got := pl.Folded(name); got != tt.folded[name] {
 					t.Errorf("%s: %d label sets folded, want %d", name, got, tt.folded[name])
 				}
@@ -748,6 +863,9 @@ func TestAIRetiringFolds(t *testing.T) {
 		m.Fallback(0, primary, backup, emit.AIErrorRateLimit)
 		old.Route("chat").AI.Lookup(0, usage.CacheMiss)
 		old.Policy("moderate").AI.Decided(0, usage.Guardrail{Phase: phase.OnChunk, Action: usage.GuardrailFlag})
+		old.Policy("shop").AI.MCP.Tools[getOrder].Duration.Record(0, 1)
+		old.AICredential("openai-prod").Failures[emit.AIRefreshTimeout].Add(0, 1)
+		old.AICredential("openai-prod").Age.Set(90)
 	}
 	record()
 	collectNow(t, r, clk)
@@ -757,7 +875,7 @@ func TestAIRetiringFolds(t *testing.T) {
 	pts := collectNow(t, r, clk)
 	checkRecorded(t, pts, nil)
 	for k := range pts {
-		if strings.HasPrefix(k, "ruralz_ai_") && !strings.Contains(k, Overflow) {
+		if strings.HasPrefix(k, "ruralz_ai_") && !strings.HasPrefix(k, catalog.AIIncompleteCapturesTotal) && !strings.Contains(k, Overflow) {
 			t.Errorf("%s is still exported", k)
 		}
 	}
@@ -772,6 +890,9 @@ func TestAIRetiringFolds(t *testing.T) {
 		`ruralz_ai_fallbacks_total{aimodel="_overflow",error_class="rate_limit",from="_overflow",to="_overflow"}`:                            1,
 		`ruralz_ai_semantic_cache_requests_total{result="miss",route="_overflow"}`:                                                           1,
 		`ruralz_ai_guardrail_decisions_total{action="flag",phase="onChunk",policy="_overflow"}`:                                              1,
+		`ruralz_ai_mcp_tool_duration_seconds{policy="_overflow",tool="_overflow"}`:                                                           1,
+		`ruralz_ai_provider_refresh_failures_total{provider="_overflow",reason="timeout"}`:                                                   1,
+		`ruralz_ai_provider_token_age_seconds{provider="_overflow"}`:                                                                         90,
 	})
 	first.Release()
 }
@@ -841,6 +962,13 @@ func TestAIShapeErrors(t *testing.T) {
 		"an AI Route of the Policies' AIModel": func(s *emit.Shape) { s.AI.Routes[0].Models = []string{""} },
 		"a Policy that calls nothing":          func(s *emit.Shape) { s.AI.Routes[0].Policies = []string{"budget"} },
 		"a Policy the Revision lacks":          func(s *emit.Shape) { s.AI.Routes[0].Policies = []string{"other"} },
+		"a tool without a name":                func(s *emit.Shape) { s.Policies[4].Tools[getOrder] = "" },
+		"a tool twice":                         func(s *emit.Shape) { s.Policies[4].Tools[getOrder] = "list-orders" },
+		"a tool of another type of Policy":     func(s *emit.Shape) { s.Policies[0].Tools = []string{"get-order"} },
+		"credentials of no AIProvider":         func(s *emit.Shape) { s.AI.Credentials[0] = "" },
+		"credentials of a reserved AIProvider": func(s *emit.Shape) { s.AI.Credentials[0] = Overflow },
+		"credentials of an AIProvider twice":   func(s *emit.Shape) { s.AI.Credentials[0] = s.AI.Credentials[1] },
+		"credentials that nothing uses":        func(s *emit.Shape) { s.AI.Credentials[0] = "mistral-eu" },
 	} {
 		s := supportShape()
 		change(&s)
@@ -851,6 +979,31 @@ func TestAIShapeErrors(t *testing.T) {
 	if _, err := r.Admit(supportShape()); err != nil {
 		t.Errorf("Admit of the shape itself: %v", err)
 	}
+}
+
+// TestMCPToolNames: a tool is named by its author and may read like a reserved
+// label value. Its series stay its own, since the Policy beside it says whose they
+// are, and a name goes on counting when the tools of the next Revision stand in
+// another order.
+func TestMCPToolNames(t *testing.T) {
+	r, clk := newTestRegistry(t, nil)
+	shape := func(tools ...string) emit.Shape {
+		return emit.Shape{Policies: []emit.PolicyShape{{Name: "shop", Type: typeMCP, Phases: phases(phase.OnRequestBody), Tools: tools}}}
+	}
+	pl, first := admitBind(t, r, shape(Overflow, "get.order"))
+	pl.Policy("shop").AI.MCP.Tools[0].Errors.Add(0, 1)
+	pl.Policy("shop").AI.MCP.Tools[1].Errors.Add(0, 2)
+	next, second := admitBind(t, r, shape("get.order", "cancel_order", Overflow))
+	defer second.Release()
+	first.Release()
+	next.Policy("shop").AI.MCP.Tools[0].Errors.Add(0, 4)
+	next.Policy("shop").AI.MCP.Tools[1].Errors.Add(0, 8)
+	next.Policy("shop").AI.MCP.Tools[2].Errors.Add(0, 16)
+	checkRecorded(t, collectNow(t, r, clk), map[string]float64{
+		`ruralz_ai_mcp_tool_errors_total{policy="shop",tool="_overflow"}`:    1 + 16,
+		`ruralz_ai_mcp_tool_errors_total{policy="shop",tool="get.order"}`:    2 + 4,
+		`ruralz_ai_mcp_tool_errors_total{policy="shop",tool="cancel_order"}`: 8,
+	})
 }
 
 // TestAIRepeatedNames: a Route may name a Policy or an AIModel once for each
@@ -867,8 +1020,9 @@ func TestAIRepeatedNames(t *testing.T) {
 }
 
 // TestAIAdmissionOrder: label sets are admitted by the bytes of the kind,
-// then those of the name: AIModels, AIProviders, Policies, Routes, and what
-// the Routes call after what every Route has of its own.
+// then those of the name: AIModels, the models of AIProviders before the
+// credentials that the Node fetches, Policies, Routes, and what the Routes call
+// after what every Route has of its own.
 func TestAIAdmissionOrder(t *testing.T) {
 	r, _ := newTestRegistry(t, nil)
 	s := supportShape()
@@ -882,6 +1036,8 @@ func TestAIAdmissionOrder(t *testing.T) {
 			kind = "call of a Route"
 		case u.fam.perMirror():
 			kind = "mirror"
+		case u.fam.perCredential():
+			kind = "credentials of " + u.res
 		default:
 			kind = map[role]string{
 				roleListener: "listener", roleAIModel: "AIModel", roleAIProvider: "AIProvider", rolePolicy: "Policy", roleRoute: "Route", roleUpstream: "Upstream",
@@ -891,7 +1047,9 @@ func TestAIAdmissionOrder(t *testing.T) {
 			order = append(order, kind)
 		}
 	}
-	want := []string{"listener", "AIModel", "AIProvider", "Policy", "Route", "mirror", "call of a Route", "Upstream"}
+	want := []string{
+		"listener", "AIModel", "AIProvider", "credentials of anthropic-prod", "credentials of openai-prod", "Policy", "Route", "mirror", "call of a Route", "Upstream",
+	}
 	if !slices.Equal(order, want) {
 		t.Errorf("admission order %v, want %v", order, want)
 	}
@@ -1081,7 +1239,7 @@ func TestAIRecordingZeroAllocs(t *testing.T) {
 			pl, bind := admitBind(t, r, supportShape())
 			defer bind.Release()
 			m, route, guard := pl.AIModel("chat", "support-chat"), pl.Route("chat"), pl.Policy("moderate")
-			id := pl.Policy("answers").AI.Calls[0]
+			id, credential := pl.Policy("answers").AI.Calls[0], pl.AICredential("openai-prod")
 			a := usage.Attempt{
 				Settlement: usage.SettlementReported, Usage: ai.Usage{Input: 812, CacheRead: 4096, CacheWrite: 1, Output: 230, Reasoning: 7},
 				Currency: "USD", Cost: mustCost(t, "0.0071148"),
@@ -1094,11 +1252,14 @@ func TestAIRecordingZeroAllocs(t *testing.T) {
 				c.FirstToken.Record(1, 1)
 				c.PerOutputChunk.Record(1, 1)
 				c.MarkersDropped.Add(1, 1)
+				c.Unfit.Add(1, 1)
 				m.Fallback(1, primary, backup, emit.AIErrorCredential)
 				route.AI.Call(id).Settle(1, noTier, &a)
 				route.AI.Lookup(1, usage.CacheMiss)
 				route.AI.StoreSkipped[emit.AISkipMemory].Add(1, 1)
 				guard.AI.Decided(1, usage.Guardrail{Phase: phase.OnChunk, Action: usage.GuardrailBlock})
+				credential.Age.Set(90)
+				credential.Failures[emit.AIRefreshDenied].Add(1, 1)
 			}); n != 0 {
 				t.Errorf("%v allocations per request, want 0", n)
 			}

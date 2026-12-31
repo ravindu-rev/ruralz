@@ -10,6 +10,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/precedence"
 	"github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/graphql/planner"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/grpc/reach"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
@@ -24,13 +25,18 @@ import (
 // without a hook is read and held against its pin, no more.
 //
 // Upstream.spec.grpc.descriptors becomes the *transcode.Shared that
-// [Descriptors] returns. The value of the trustedDocuments of
-// validation.graphql is a *graphql.Trusted, whose documents stage K checks
-// (docs/architecture/07-multi-protocol.md "Depth, complexity and persisted
-// queries").
+// [Descriptors] returns. The value of a graphql.supergraph is a *planner.Graph,
+// which stage H holds graphql.subgraphs against, stage K plans documents with
+// and a Node serves (docs/architecture/07-multi-protocol.md "Supergraph"). That
+// of the trustedDocuments of validation.graphql is a *graphql.Trusted, whose
+// documents stage K checks ("Depth, complexity and persisted queries").
 func Pinned() hub.PinnedHooks {
 	return hub.PinnedHooks{
 		hub.PinnedDescriptors: descriptors,
+		hub.PinnedSupergraph: func(ctx context.Context, data []byte) (any, []hub.PinnedFinding, error) {
+			g, fs := planner.Open(data)
+			return pinnedValue(ctx, g, fs)
+		},
 		hub.PinnedTrustedDocuments: func(ctx context.Context, data []byte) (any, []hub.PinnedFinding, error) {
 			trusted, fs := graphql.ParseTrusted(data)
 			return pinnedValue(ctx, trusted, fs)

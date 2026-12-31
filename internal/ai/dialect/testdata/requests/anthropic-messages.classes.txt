@@ -437,12 +437,12 @@ messages[4].content[4].tool{"added_later":{"items":[...]}}	by-reference	by-refer
 messages[4].content[4].tool{...:true}	by-reference	by-reference
 messages[4].content[4].tool.type	by-reference	by-reference
 messages[4].content[4].tool.server_name	by-reference	by-reference
-billing_policy	other text	other text
+billing_policy	refused	refused
 billing_policy{"added_later":...}	other text	other text
 billing_policy{"added_later":{"items":[...]}}	other text	other text
-billing_policy{...:true}	other text	other text
-billing_policy.type	other text	other text
-billing_policy.bill_to	other text	other text
+billing_policy{...:true}	other text	-
+billing_policy.type	other text	-
+billing_policy.bill_to	refused	refused
 cache_control	other text	other text
 cache_control{"added_later":...}	other text	other text
 cache_control{"added_later":{"items":[...]}}	other text	other text
@@ -532,9 +532,16 @@ mcp_servers[0]{"added_later":...}	server-tools	server-tools
 mcp_servers[0]{"added_later":{"items":[...]}}	server-tools	server-tools
 mcp_servers[0]{...:true}	server-tools	server-tools
 mcp_servers[0].type	server-tools	server-tools
-mcp_servers[0].url	server-tools	server-tools
+mcp_servers[0].url	server-tools, stored ID	server-tools, stored ID
 mcp_servers[0].name	server-tools	server-tools
 mcp_servers[0].authorization_token	server-tools	server-tools
+mcp_servers[1]	server-tools	server-tools
+mcp_servers[1]{"added_later":...}	server-tools	server-tools
+mcp_servers[1]{"added_later":{"items":[...]}}	server-tools	server-tools
+mcp_servers[1]{...:true}	server-tools	server-tools
+mcp_servers[1].type	server-tools	server-tools
+mcp_servers[1].url	server-tools, stored ID	server-tools, stored ID
+mcp_servers[1].name	server-tools	server-tools
 metadata	other text	other text
 metadata{"added_later":...}	other text	other text
 metadata{"added_later":{"items":[...]}}	other text	other text
@@ -685,5 +692,13 @@ tools[4]{"added_later":...}	server-tools	server-tools
 tools[4]{"added_later":{"items":[...]}}	server-tools	server-tools
 tools[4]{...:true}	server-tools	server-tools
 tools[4].type	server-tools	server-tools
-tools[4].mcp_server_name	server-tools	server-tools
+tools[4].name	server-tools	server-tools
+tools[4].model	refused	refused
+tools[4].max_uses	server-tools	server-tools
+tools[5]	refused	refused
+tools[5]{"added_later":...}	server-tools	server-tools
+tools[5]{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[5]{...:true}	server-tools	server-tools
+tools[5].type	server-tools	server-tools
+tools[5].mcp_server_name	server-tools	server-tools
 user_profile_id	by-reference, stored ID	by-reference, stored ID

@@ -302,8 +302,14 @@ func routeOne(router modelcall.Router, x *modelcalltest.Exchange, clk *clocktest
 		a := x.Call.Begin(c, clk.Now())
 		class := classes[(seed+len(asked))%len(classes)]
 		if class == 0 {
+			// Every other answer is committed before its first content.
+			tell := routing.Served
+			if seed%2 == 0 {
+				routing.Served(a)
+				tell = routing.Began
+			}
 			a.FirstContent = clk.Now()
-			routing.Served(a)
+			tell(a)
 			a.End(clk.Now(), modelcall.End{Settlement: usage.SettlementReported})
 			return ""
 		}

@@ -116,6 +116,8 @@ func m1Families() []family {
 		{PluginGuestEventsTotal, Counter, BoundsNone, "{events}", []string{"policy", "name"}, P, false},
 		{PluginGuestLogsTotal, Counter, BoundsNone, "{lines}", []string{"policy", "result=written|truncated|dropped"}, P, false},
 		{SSEBufferedTotal, Counter, BoundsNone, "{responses}", []string{"route"}, R, false},
+		{GraphQLSessionOperationsTotal, Counter, BoundsNone, "{operations}", []string{"route", "result=completed|refused|failed|canceled"}, R, false},
+		{GraphQLSessionOperationSeconds, Histogram, BoundsControl, "s", []string{"route", "type=query|mutation|subscription"}, R, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []string{"revision", "role=active|lkg"}, L, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []string{"result=activated|rejected", "code!"}, L, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []string{"stage=verify|plugin_compile|compile|swap|total", "size_class=le1000|le10000|gt10000"}, L, false},
@@ -270,10 +272,11 @@ func TestLabels(t *testing.T) {
 	// registered RZ codes; names are snake_case.
 	name := regexp.MustCompile(`^[a-z][a-z_]*$`)
 	// name is the event name a Plugin's guest gives. tier and currency are
-	// those of Consumers and AIProviders, and from and to are AIProviders.
+	// those of Consumers and AIProviders, from and to are AIProviders, and tool is
+	// one of an ai.mcp Policy.
 	resource := []string{
 		"route", "upstream", "policy", "plugin", "listener", "revision", "instrument", "name",
-		"aimodel", "provider", "model", "tier", "currency", "from", "to",
+		"aimodel", "provider", "model", "tier", "currency", "from", "to", "tool",
 	}
 	for _, f := range Families() {
 		seen := map[string]bool{}

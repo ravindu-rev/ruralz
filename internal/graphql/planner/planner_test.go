@@ -5,15 +5,18 @@ package planner
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"weak"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/graphql/supergraph"
@@ -83,11 +86,103 @@ type Review @join__type(graph: A) { body: String }`, "a")), nil, nil)
 	}
 }
 
+// TestOperation takes the steps of Plan one by one, as a Route with several Policies
+// does: the plan is that of Plan and in its Cache, and the values are those of the
+// request although its bytes are gone.
+func TestOperation(t *testing.T) {
+	s := mustRead(t, fixture(t, "v2-two"))
+	w := newWorld(t, s)
+	p := mustPlanner(t, s, w, NewCache(CacheBytes, 1, nil))
+	const document, values = `query ($u: String!) { product(upc: $u) { name reviews { body } } topProducts { name } }`, `{"u":"1"}`
+	want := mustCall(t, p, document, values)
+	variables, b := []byte(values), memory()
+	o, err := p.Validate(mustOperation(t, document), variables, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(variables)
+	for _, size := range []int{10, 3} {
+		l := wide()
+		l.DefaultListSize, l.MaxComplexity = size, 0
+		var e *graphql.Error
+		if err := o.Check(l); !errors.As(err, &e) || e.Limit != "maxComplexity" {
+			t.Errorf("Check without a point = %v, want a refusal", err)
+		}
+		l.MaxComplexity = graphql.MaxCount
+		if err := o.Check(l); err != nil {
+			t.Errorf("Check = %v", err)
+		}
+	}
+	c, err := o.Plan(t.Context())
+	if err != nil {
+		t.Fatal(explained(err))
+	}
+	if c.Plan != want.Plan || c.Bytes != want.Bytes || c.Points >= want.Points || c.Points == 0 {
+		t.Errorf("the steps give the plan %p for %d points, want %p, and fewer than %d points", c.Plan, c.Points, want.Plan, want.Points)
+	}
+	mustAnswer(t, newResolver(t), w, c, document, values)
+	if _, err := p.Validate(mustOperation(t, `{ nothing }`), nil, memory()); err == nil {
+		t.Error("Validate of a field that is not there = nil, want an error")
+	}
+	if o, err = p.Validate(mustOperation(t, `{ topProducts { name: upc name } }`), nil, memory()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Plan(t.Context()); err == nil {
+		t.Error("Plan of two fields of one name = nil, want an error")
+	}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	// A place to plan in is free each time.
+	for range 20 {
+		if o, err = p.Validate(mustOperation(t, `{ topProducts { upc } }`), nil, memory()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.Plan(gone); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Plan for a client that is gone = %v, want %v", err, context.Canceled)
+		}
+	}
+}
+
+// TestPlannedGoes checks that nothing of what was read is there once an operation has
+// its plan, or has got none, while its caller and the Call go on: the memory of it has
+// gone back.
+func TestPlannedGoes(t *testing.T) {
+	p := mustPlanner(t, mustRead(t, fixture(t, "v2-two")), nil, NewCache(CacheBytes, 1, nil))
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		name, document string
+		ctx            context.Context
+		err            error
+	}{
+		{"with a plan", `query ($u: String!) { a: product(upc: $u) { name reviews { body } } }`, t.Context(), nil},
+		{"without one", `query ($u: String!) { a: product(upc: $u) { name } }`, gone, context.Canceled},
+	} {
+		of, b := mustOperation(t, tc.document), memory()
+		o, err := p.Validate(of, []byte(`{"u":"1"}`), b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, valid := weak.Make(of), weak.Make(o.valid)
+		c, err := o.Plan(tc.ctx)
+		if !errors.Is(err, tc.err) || (c == nil) != (err != nil) {
+			t.Fatalf("%s: Plan = %v, %v", tc.name, c, explained(err))
+		}
+		runtime.GC()
+		if read.Value() != nil || valid.Value() != nil {
+			t.Errorf("%s: the document is there: %t, and what was found out about it: %t", tc.name, read.Value() != nil, valid.Value() != nil)
+		}
+		runtime.KeepAlive(o)
+		runtime.KeepAlive(c)
+		runtime.KeepAlive(b)
+	}
+}
+
 // TestPlanTakesMemory takes what the requests to the subgraphs have from the
 // budget of the request, whether its plan was there or not.
 func TestPlanTakesMemory(t *testing.T) {
 	s := mustRead(t, fixture(t, "v2-two"))
-	p := mustPlanner(t, s, nil, NewCache(CacheBytes, 1))
+	p := mustPlanner(t, s, nil, NewCache(CacheBytes, 1, nil))
 	const document = `query ($u: String!) { a: product(upc: $u) { name reviews { body } } b: product(upc: $u) { price } }`
 	variables := []byte(`{"u":"` + strings.Repeat("u", 10_000) + `"}`)
 	prepared := memory()

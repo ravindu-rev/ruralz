@@ -206,8 +206,15 @@ func TestSelectQuery(t *testing.T) {
 		{"a known hash", extensions + Hash("query Known{a}") + "%22%7D%7D", both, Selector{Type: syntax.Query, Name: "Known"}, "", ""},
 		{"an unknown hash", extensions + hashA + "%22%7D%7D", both, Selector{}, CodeQueryNotFound, "PersistedQueryNotFound"},
 		{"a mutation", "query=mutation{a}", both, Selector{}, CodeRefused, "a GET runs no mutation"},
-		{"nothing", "", both, Selector{}, CodeRefused, "neither a document nor the hash"},
+		{"a name without a document", "operationName=Q", both, Selector{}, CodeRefused, "neither a document nor the hash"},
+		{"a name and an empty document", "query=&operationName=Q", both, Selector{}, CodeRefused, "neither a document nor the hash"},
+		{"variables alone", "variables=null", both, Selector{}, CodeRefused, "neither a document nor the hash"},
+		{"extensions without a hash", "extensions=%7B%7D", both, Selector{}, CodeRefused, "neither a document nor the hash"},
 		{"a parameter twice", "query={a}&query={a}", both, Selector{}, CodeRefused, "twice"},
+		{"an empty parameter twice", "query=&query=", both, Selector{}, CodeRefused, "twice"},
+		{"a part in another spelling", "Query=", both, Selector{}, CodeRefused, "another spelling"},
+		{"a semicolon", "tenant=1;query={a}", both, Selector{}, CodeRefused, "semicolon"},
+		{"a broken escape", "tenant=%zz", both, Selector{}, CodeRefused, "not valid"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -227,6 +234,25 @@ func TestSelectQuery(t *testing.T) {
 				t.Errorf("SelectQuery = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestSelectQueryWithoutOperation: a GET whose query string has no part of a GraphQL
+// request carries no operation, whatever the Routes compare, and an empty part is none.
+func TestSelectQueryWithoutOperation(t *testing.T) {
+	t.Parallel()
+	for _, query := range []string{"", "tenant=1&page=2", "query", "query=", "query=&operationName=&variables=&extensions=", "&&", "query_id=7&x[query]=a"} {
+		for _, needs := range []Needs{{}, {Type: true}, {Name: true}, both} {
+			l := &allocs.Ledger{Refusal: errNoRoom}
+			got, err := SelectQuery(t.Context(), query, needs, nil, l)
+			if !errors.Is(err, ErrNoOperation) || refusedBy(err) || got != (Selector{}) || l.Reserved != 0 {
+				t.Errorf("SelectQuery(%q) for %+v = %+v, %v with %d bytes reserved, want ErrNoOperation and none", query, needs, got, err, l.Reserved)
+			}
+		}
+	}
+	// One that has a part carries one, also where a Route compares nothing of it.
+	if got, err := SelectQuery(t.Context(), "operationName=Q", Needs{}, nil, nil); err != nil || got.Name != "Q" {
+		t.Errorf("SelectQuery of an operationName = %+v, %v, want the operation Q", got, err)
 	}
 }
 

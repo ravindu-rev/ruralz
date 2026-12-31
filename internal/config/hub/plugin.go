@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -41,6 +42,11 @@ const (
 	// structure limits.
 	CodePluginStructure = "RZ-CFG-048"
 )
+
+// SignatureFailed reports whether err is of an artifact whose signature does
+// not pass the Plugin trust policy. A policy artifact and a pinned image fail
+// with a code of their own, which wraps CodePluginSignature.
+func SignatureFailed(err error) bool { return errcode.Has(err, CodePluginSignature) }
 
 // PluginArtifacts fetches Plugin artifacts for the online stage: by the
 // @sha256 digest of Plugin.spec.image, from the registry the reference

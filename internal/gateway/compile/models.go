@@ -363,7 +363,8 @@ func (b *build) modelOf(name string) (*modelcall.Model, error) {
 		return nil, b.refuse(refusal{res: res, path: specPath(), err: err})
 	}
 	b.ai.models[name] = out
-	b.ai.spans[out] = genai.NewModel(&m.Spec, func(name string) *v1alpha1.AIProviderSpec { return providers[name].Spec })
+	account := func(name string) *v1alpha1.AIProviderSpec { return providers[name].Spec }
+	b.ai.spans[out] = genai.NewModel(&m.Spec, account, b.c.d.Meter.Node().AICaptures)
 	return out, nil
 }
 
@@ -395,7 +396,8 @@ func (b *build) accountOf(name string) (*account, error) {
 	if _, err := netaddr.ParseHostPort(a.address); err != nil {
 		return refuse(specPath("baseUrl"), errcode.Wrap(credential.CodeURL, err))
 	}
-	a.credential, err = b.c.d.Models.Credentials.Build(name, &p.Spec, upstreamcred.Holder{Secrets: b.secrets, Log: b.c.log})
+	m := b.plan.AICredential(name)
+	a.credential, err = b.c.d.Models.Credentials.Build(name, &p.Spec, upstreamcred.Holder{Secrets: b.secrets, Log: b.c.log, Age: m.Age, Reasons: m.Failures})
 	if err != nil {
 		return refuse(specPath("credentials"), err)
 	}

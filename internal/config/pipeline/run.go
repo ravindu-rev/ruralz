@@ -277,6 +277,13 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 		return nil
 	}
 	b := hub.NewBundle(ok)
+	if p.warnsUnserved && !in.isCanonical {
+		uds, err := p.warnUnserved(b, in.files)
+		if err != nil {
+			return err
+		}
+		keep.add(stageServe, 0, uds)
+	}
 
 	// Stage H: the content of pinned files, references, cross-resource
 	// rules, secret destinations and the injected Policy checks.
@@ -291,7 +298,7 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 		return nil
 	}
 	if len(pins.values) > 0 {
-		b = b.WithPinned(pins.values)
+		b = p.pinnedValues.Hold(b, pins.values)
 	}
 	vres, hds, err := p.validator.Run(ctx, b, in.files, p.workers)
 	if err != nil {
@@ -343,7 +350,7 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 
 	// Stage K: effective-chain rules, and the GraphQL documents the Bundle
 	// holds or pins, which the limits of a chain bound.
-	keep.add(stageK, 0, chainRules(b, chains, in.files))
+	keep.add(stageK, 0, p.chainRules(b, chains, in.files))
 	gds, err := p.graphQLRules(ctx, b, chains, in.files, text)
 	if err != nil {
 		return err

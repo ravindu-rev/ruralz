@@ -36,8 +36,10 @@
     {"computerUse": {"environment": "ENVIRONMENT_BROWSER", "excludedPredefinedFunctions": ["drag_and_drop"]}},
     {"fileSearch": {"fileSearchStoreNames": ["own-fileSearchStores/store-1"], "topK": 3, "metadataFilter": "author = \"Ada L.\""}},
     {"mcpServers": [{"name": "mail box", "streamableHttpTransport": {"url": "https://mail.example.com/mcp", "headers": {"X-Token": "token"}}}]},
-    {"googleMaps": {"enableWidget": false}},
-    {"retrieval": {"vertexAiSearch": {"datastore": "own-projects/p/locations/l/collections/c/dataStores/d"}}},
+    {"googleMaps": {"enableWidget": false, "authConfig": {"authType": "API_KEY_AUTH", "apiKeyConfig": {"apiKeyString": "key 1", "apiKeySecret": null}, "googleServiceAccountConfig": null, "httpBasicAuthConfig": {"credentialSecret": null}, "oauthConfig": {"accessToken": "token", "serviceAccount": null}}}},
+    {"retrieval": {"vertexAiSearch": {"datastore": null, "engine": null, "dataStoreSpecs": [{"dataStore": null, "filter": "color: ANY(\"red\")"}], "maxResults": 3}}},
+    {"retrieval": {"vertexRagStore": {"ragCorpora": null, "ragResources": [{"ragCorpus": null, "ragFileIds": null}], "ragRetrievalConfig": {"topK": 3, "ranking": {"rankService": {"modelName": null}, "llmRanker": {"modelName": null}}}}}},
+    {"retrieval": {"externalApi": {"apiSpec": "SIMPLE_SEARCH", "endpoint": "https://search.example.com/find", "apiAuth": {"apiKeyConfig": {"apiKeyString": "key 2", "apiKeySecretVersion": null}}}}},
     {"enterpriseWebSearch": {}}
   ],
   "toolConfig": {
@@ -58,7 +60,7 @@
     "responseSchema": {"type": "OBJECT", "properties": {"files": {"type": "INTEGER", "description": "How many"}}},
     "responseJsonSchema": {"type": "object", "title": "The files"},
     "_responseJsonSchema": {"type": "object", "title": "Of old"},
-    "responseFormat": {"text": {"mimeType": "application/json", "schema": {"type": "object", "title": "The newest"}}},
+    "responseFormat": {"text": {"mimeType": "application/json", "schema": {"type": "object", "title": "The newest"}}, "video": {"delivery": "INLINE", "gcsUri": null}},
     "presencePenalty": 0.1,
     "frequencyPenalty": 0.1,
     "responseLogprobs": true,
@@ -66,16 +68,20 @@
     "enableEnhancedCivicAnswers": false,
     "responseModalities": ["TEXT", "AUDIO"],
     "speechConfig": {
-      "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Kore"}},
+      "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Kore"}, "voice": "own-voice_1"},
       "multiSpeakerVoiceConfig": {"speakerVoiceConfigs": [{"speaker": "Dr. Ada", "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Puck"}}}]},
       "languageCode": "en-US"
     },
     "thinkingConfig": {"includeThoughts": true, "thinkingBudget": 1024, "thinkingLevel": "LOW"},
     "imageConfig": {"aspectRatio": "16:9", "imageSize": "2K", "imageOutputOptions": {"mimeType": "image/jpeg", "compressionQuality": 75}},
     "mediaResolution": "MEDIA_RESOLUTION_LOW",
+    "routingConfig": null,
+    "modelConfig": null,
     "audioTimestamp": false
   },
   "cachedContent": "own-cachedContents/abc-123",
+  "modelArmorConfig": null,
+  "outputConfig": {"outputUriPrefix": null},
   "serviceTier": "standard",
   "store": false,
   "continuationToken": "CgYIARIAGgA=",

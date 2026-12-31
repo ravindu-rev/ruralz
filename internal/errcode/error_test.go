@@ -11,7 +11,8 @@ import (
 )
 
 // Tests that Error carries a code through %w chains, CodeOf finds the
-// outermost one and Status maps registered codes; plus the M1 code rows.
+// outermost one, Has any of them, and Status maps registered codes; plus the
+// M1 code rows.
 
 func TestErrorFormat(t *testing.T) {
 	cause := errors.New("dial tcp 10.0.0.7:8080: connection refused")
@@ -68,6 +69,43 @@ func TestCodeOf(t *testing.T) {
 	}
 }
 
+func TestHas(t *testing.T) {
+	const code = "RZ-CFG-033"
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"plain", errors.New(code), false},
+		{"direct", Wrap(code, nil), true},
+		{"another code", Wrap("RZ-CFG-054", io.EOF), false},
+		{"under another code", Wrap("RZ-CFG-054", fmt.Errorf("pull: %w", Wrap(code, io.EOF))), true},
+		{"over another code", Wrap(code, Wrap("RZ-CFG-054", nil)), true},
+		{"beside another code", errors.Join(Wrap("RZ-CFG-054", nil), fmt.Errorf("%w: %w", io.EOF, Wrap(code, nil))), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Has(tt.err, code); got != tt.want {
+				t.Fatalf("Has(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestIsAllocatesNothing: errors.Is on the errors of a refused request, for a
+// target that is no code, allocates nothing.
+func TestIsAllocatesNothing(t *testing.T) {
+	err := fmt.Errorf("leg: %w", Wrap("RZ-UP-005", fmt.Errorf("gate: %w", io.EOF)))
+	if n := testing.AllocsPerRun(100, func() {
+		if errors.Is(err, io.ErrUnexpectedEOF) || !errors.Is(err, io.EOF) {
+			t.Fatal("errors.Is does not see the cause")
+		}
+	}); n != 0 {
+		t.Errorf("errors.Is allocates %v times", n)
+	}
+}
+
 func TestStatus(t *testing.T) {
 	tests := []struct {
 		code string
@@ -90,6 +128,25 @@ func TestStatus(t *testing.T) {
 	for _, tt := range tests {
 		if got := Status(tt.code); got != tt.want {
 			t.Errorf("Status(%q) = %d, want %d", tt.code, got, tt.want)
+		}
+	}
+}
+
+// TestStatuses checks the status of a response with each registered code: the
+// registered one, the one before commit of a code that has another end after it, and
+// 502 for a code without any, which tells of a response that did not pass.
+func TestStatuses(t *testing.T) {
+	m := Statuses()
+	for _, c := range All() {
+		if got := m[c.ID]; got == 0 || c.Status != 0 && got != c.Status {
+			t.Errorf("Statuses()[%s] = %d, want %d", c.ID, got, c.Status)
+		}
+	}
+	for code, want := range map[string]int{
+		"RZ-RT-014": 503, "RZ-RT-025": 500, "RZ-RT-013": 502, "RZ-RT-033": 400, "RZ-UP-009": 502, "RZ-AI-009": 502, "RZ-RT-" + "999": 0,
+	} {
+		if got := m[code]; got != want {
+			t.Errorf("Statuses()[%s] = %d, want %d", code, got, want)
 		}
 	}
 }

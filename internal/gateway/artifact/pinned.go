@@ -6,26 +6,28 @@ package artifact
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
-	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
-// pinnedKind is an image that a Bundle pins by digest: any OCI image manifest
-// with one layer, whose bytes are the content. Bytes of another digest are
-// RZ-CFG-027, and every other deterministic failure is RZ-CFG-063.
-func pinnedKind() kind {
-	o := signing.PinnedImageOptions(nil)
-	return kind{name: "pinned", layout: o.ArtifactLayout, code: o.Code, digestCode: o.DigestCode, maxBytes: signing.MaxArtifactBytes}
+// pinnedKind is an image that a Bundle pins by digest, of at most limit bytes:
+// any OCI image manifest with one layer, whose bytes are the content. Bytes of
+// another digest are RZ-CFG-027, more than limit RZ-CFG-001, and every other
+// deterministic failure is RZ-CFG-063.
+func pinnedKind(limit int64) kind {
+	o := signing.PinnedImageOptions(nil, limit)
+	return kind{
+		name: "pinned", layout: o.ArtifactLayout, code: o.Code, sizeCode: o.SizeCode, digestCode: o.DigestCode,
+		maxBytes: min(max(limit, 0), signing.MaxArtifactBytes),
+	}
 }
 
 // Pinned returns the Node's side of content pinned by digest on s.
@@ -34,10 +36,9 @@ func (s *Store) Pinned() Pinned { return Pinned{s: s} }
 // Pinned finds the content that Revisions pin by digest
 // (docs/architecture/02-configuration-model.md "Content pinned by digest")
 // for a Node. As hub.PinnedImages it fetches the pinned images of an
-// activation, as pinned.Source it finds the pinned files of a Revision that
-// came without them, one of Ruralz Control, Last-Known-Good or the candidate
-// of a handover, and Keep makes the cache hold both, so that a restart needs
-// no fetch.
+// activation, and as pinned.Source it finds the pinned files of a Revision
+// that came without them, one of Ruralz Control, Last-Known-Good or the
+// candidate of a handover. Store.Keep makes the cache hold both.
 type Pinned struct{ s *Store }
 
 var (
@@ -49,23 +50,15 @@ var (
 // when its entry verifies, else pulled, verified under the Plugin trust
 // policy and cached as policy artifacts are. Another layout, a signature that
 // does not pass, and a registry that the egress guard keeps the Node from
-// asking, are RZ-CFG-063, and bytes of another digest RZ-CFG-027; a registry
-// or relay that does not answer carries no code.
-func (p Pinned) Fetch(ctx context.Context, image string) ([]byte, error) {
-	layers, err := p.s.pull(ctx, image, revision.Digest{}, pinnedKind())
+// asking, are RZ-CFG-063, more than limit bytes RZ-CFG-001, and bytes of
+// another digest RZ-CFG-027; a registry or relay that does not answer carries
+// no code.
+func (p Pinned) Fetch(ctx context.Context, image string, limit int64) ([]byte, error) {
+	layers, err := p.s.pull(ctx, image, revision.Digest{}, pinnedKind(limit))
 	if err != nil {
-		return nil, refused(err)
+		return nil, err
 	}
 	return layers[0].Data, nil
-}
-
-// refused codes a fetch that the egress guard refused: no registry was asked,
-// so asking again finds nothing else.
-func refused(err error) error {
-	if _, coded := errcode.CodeOf(err); !coded && errors.Is(err, egress.ErrDenied) {
-		return errcode.Wrap(hub.CodePinnedContent, err)
-	}
-	return err
 }
 
 // Key names a pinned file by its digest, whatever its path.
@@ -146,30 +139,4 @@ func (s *Store) keep(d revision.Digest, data []byte) error {
 		return err
 	}
 	return s.put(d, data)
-}
-
-// Keep makes the cache hold everything that a Revision pins, so that a
-// restart finds it without a fetch (docs/architecture/03-data-plane.md
-// "Activation"): the files of pins with their content, each unless it is
-// there, and the images, each pulled again when the cache lost a part of it
-// or never took it. It returns the first error.
-func (p Pinned) Keep(ctx context.Context, pins pinned.Pins) error {
-	for _, f := range pins.Files {
-		if _, ok := p.s.blob(f.Digest, int64(len(f.Data))); ok {
-			continue
-		}
-		if revision.Sum(f.Data) != f.Digest {
-			return fmt.Errorf("artifact: keep the pinned file %q: its bytes do not hash to %s", f.Path, f.Digest)
-		}
-		if err := p.s.keep(f.Digest, f.Data); err != nil {
-			return fmt.Errorf("artifact: keep the pinned file %q: %w", f.Path, err)
-		}
-	}
-	for _, image := range pins.Images {
-		_, unwritten, err := p.s.load(ctx, image, revision.Digest{}, pinnedKind())
-		if err := errors.Join(err, unwritten); err != nil {
-			return fmt.Errorf("artifact: keep the pinned image %s: %w", image, err)
-		}
-	}
-	return nil
 }

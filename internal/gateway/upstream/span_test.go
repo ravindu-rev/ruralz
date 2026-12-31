@@ -6,13 +6,18 @@ package upstream
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -122,4 +127,112 @@ func TestLegParkedResponseBodyPhaseUnderItsSpan(t *testing.T) {
 	}
 	cancel()
 	await(t, other)
+}
+
+// named is an operation with this name (snapshot.Described).
+type named string
+
+// Describe implements snapshot.Described.
+func (n named) Describe(s emit.Span) { s.SetAttr("operation", slog.StringValue(string(n))) }
+
+// TestLegSpansOfAnOperation checks that the span of every attempt says which operation of a
+// session its leg is for (docs/architecture/10-observability.md "Span model"): of a request and
+// of what opens a subscription, over either transport, of an attempt that gets no response and
+// of the retry behind it, of a request to a subgraph, and of one that a Policy answers. The
+// span of any other leg says nothing.
+func TestLegSpansOfAnOperation(t *testing.T) {
+	const refused = "127.0.0.1:1"
+	fine, busy := status(http.StatusOK, "{}"), status(http.StatusServiceUnavailable, "busy")
+	opens := switching(func(h http.Header) { h[handshake.FieldProtocol] = []string{handshake.GraphQL} }, nil)
+	// inTurn is busy for the first of every two requests. Two services would answer in the
+	// order of their ports.
+	var requests atomic.Int32
+	inTurn := func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1)%2 == 1 {
+			busy(w, r)
+			return
+		}
+		opens(w, r)
+	}
+	streams := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: complete\ndata:\n\n")
+	}
+	asking := func(t *testing.T, h snapshot.LegHooks) *snapshot.Outbound {
+		t.Helper()
+		o := outbound(exchange(http.MethodPost, "/graphql"), h)
+		o.Body, o.Own = gatedBody(t, `{"query":"{me}"}`), true
+		return o
+	}
+	for _, tt := range []struct {
+		name string
+		// services answer the attempts, nil for one that nobody answers for.
+		services []http.HandlerFunc
+		how      v1alpha1.GraphQLSubscriptions
+		outbound func(*testing.T, snapshot.LegHooks) *snapshot.Outbound
+		to       Target
+		answer   *filter.Response
+		// attempts are how they end: with a status, or with an error.
+		attempts []string
+	}{
+		{name: "a request", services: []http.HandlerFunc{fine}, outbound: asking, attempts: []string{"200"}},
+		{name: "a request to a subgraph", services: []http.HandlerFunc{fine}, outbound: asking, to: Target{Step: "books"}, attempts: []string{"200"}},
+		{name: "a request that is sent again", services: []http.HandlerFunc{nil, fine}, outbound: asking, attempts: []string{"connect", "200"}},
+		{
+			name: "a request that a Policy answers", services: []http.HandlerFunc{fine}, outbound: asking,
+			answer: &filter.Response{Status: http.StatusForbidden}, attempts: []string{"403"},
+		},
+		{name: "a connection for a subscription", services: []http.HandlerFunc{opens}, outbound: subscribing, to: subscription(), attempts: []string{"101"}},
+		{name: "a connection that is opened again", services: []http.HandlerFunc{inTurn}, outbound: subscribing, to: subscription(), attempts: []string{"503", "101"}},
+		{
+			name: "an event stream", services: []http.HandlerFunc{streams}, how: v1alpha1.GraphQLSubscriptionsSSE,
+			outbound: subscribing, to: subscription(), attempts: []string{"200"},
+		},
+		{
+			name: "an event stream that is asked for again", services: []http.HandlerFunc{nil, streams}, how: v1alpha1.GraphQLSubscriptionsSSE,
+			outbound: subscribing, to: subscription(), attempts: []string{"connect", "200"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var addrs []string
+			for _, h := range tt.services {
+				if h == nil {
+					addrs = append(addrs, refused)
+					continue
+				}
+				addrs = append(addrs, newServer(t, h).addr)
+			}
+			u := graphQLUpstream(tt.how, addrs...)
+			u.Spec.Retries = nil
+			for _, of := range []snapshot.Described{named("Mine"), nil} {
+				f := newFixture(t, refused)
+				o := tt.outbound(t, &hooks{onRequest: func(*filter.Leg) *filter.Response { return tt.answer }})
+				var want []string
+				if o.Operation = of; of != nil {
+					want = []string{"operation Mine"}
+				}
+				r, err := f.upstream(f.compile(nil, Config{Upstream: u}), "reviews").Leg(t.Context(), o, tt.to)
+				if err != nil {
+					t.Fatalf("Leg: %v", err)
+				}
+				if r.Body != nil {
+					_ = r.Body.Close()
+				}
+				var attempts []string
+				for _, s := range f.tracer.list() {
+					end := s.errType
+					if end == "" {
+						end = strconv.Itoa(s.status)
+					}
+					attempts = append(attempts, end)
+					if !slices.Equal(s.says, want) || s.attrs.Step != tt.to.Step {
+						t.Errorf("the span of attempt %d for step %q says %q, want %q for step %q", s.attrs.Attempt, s.attrs.Step, s.says, want, tt.to.Step)
+					}
+				}
+				if !slices.Equal(attempts, tt.attempts) {
+					t.Errorf("the attempts ended with %q, want %q", attempts, tt.attempts)
+				}
+			}
+		})
+	}
 }

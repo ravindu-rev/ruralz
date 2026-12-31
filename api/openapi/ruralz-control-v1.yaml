@@ -3814,7 +3814,7 @@ components:
           description: True when that diff grants a Plugin a Capability.
         artifacts:
           type: array
-          description: The Plugin and policy artifacts it names, by digest.
+          description: The Plugin and policy artifacts that it names and the images that it pins, by digest.
           items:
             type: string
         signatures:
@@ -3848,12 +3848,45 @@ components:
       allOf:
         - $ref: "#/components/schemas/Revision"
         - type: object
-          required: [environments]
+          required: [environments, pinned]
           properties:
             environments:
               type: array
               description: The Environments that recorded it, among those the caller's roles cover.
               items:
+                type: string
+            pinned:
+              type: array
+              description: The content that its resources pin by digest, the files by path and then the images.
+              items:
+                $ref: "#/components/schemas/PinnedContent"
+    PinnedContent:
+      type: object
+      description: Content that a Revision pins by digest, a file or an image.
+      required: [digest, resources]
+      properties:
+        file:
+          type: string
+          description: The path of a pinned file below the Bundle root.
+        image:
+          type: string
+          description: The reference of a pinned image, whose one layer is the content.
+        digest:
+          description: The digest of the file, or of the image's manifest.
+          $ref: "#/components/schemas/Digest"
+        bytes:
+          type: integer
+          description: The size of the content, missing for a Revision whose record does not hold it.
+        resources:
+          type: array
+          description: The resources that pin it.
+          items:
+            type: object
+            required: [kind, name]
+            properties:
+              kind:
+                type: string
+              name:
                 type: string
     ResourcePage:
       type: object

@@ -30,6 +30,9 @@ type asking struct {
 	// <json>, or with its JSON text in the string at <text>: in the input or the answer of a
 	// tool, in a schema, or in a member that the API does not know.
 	bodies []string
+	// reference is a request with a part by reference, and "" for an operation that takes
+	// none.
+	reference string
 }
 
 // askings are the operations with a body of every surface.
@@ -38,6 +41,9 @@ func askings() []asking {
 		chatPath = "/v1/chat/completions"
 		hi       = `"messages":[{"role":"user","content":"Hi"}]`
 		tool     = `"tools":[{"type":"function","function":{"name":"f","parameters":<json>}}]`
+		url      = `"https://images.example.com/bee.png"`
+		seen     = `{"model":"chat","messages":[{"role":"user","content":[{"type":"text","text":"Hi"},{"type":"image_url","image_url":{"url":` + url + `}}]}]}`
+		file     = `{"parts":[{"text":"Hi"},{"fileData":{"mimeType":"application/pdf","fileUri":"gs://bees/a.pdf"}}]}`
 	)
 	chats := []string{
 		`{"model":"chat",` + hi + `,` + tool + `}`,
@@ -49,8 +55,8 @@ func askings() []asking {
 	}
 	vectors := []string{`{"model":"chat","input":"Hi","own":<json>}`, `{"model":"chat","input":[<text>,"Hi"]}`}
 	return []asking{
-		{"chat", v1alpha1.AIDialectOpenAI, chatPath, chats},
-		{"embeddings", v1alpha1.AIDialectOpenAI, "/v1/embeddings", vectors},
+		{"chat", v1alpha1.AIDialectOpenAI, chatPath, chats, seen},
+		{"embeddings", v1alpha1.AIDialectOpenAI, "/v1/embeddings", vectors, ""},
 		{"responses", v1alpha1.AIDialectOpenAI, "/v1/responses", []string{
 			`{"model":"chat","input":[{"type":"function_call","call_id":"c","name":"f","arguments":<text>}]}`,
 			`{"model":"chat","input":[{"type":"function_call_output","call_id":"c","output":<text>}]}`,
@@ -58,39 +64,39 @@ func askings() []asking {
 			`{"model":"chat","input":"Hi","tools":[{"type":"function","name":"f","parameters":<json>}]}`,
 			`{"model":"chat","input":"Hi","text":{"format":{"type":"json_schema","name":"n","schema":<json>}}}`,
 			`{"model":"chat","input":"Hi","metadata":<json>}`,
-		}},
+		}, `{"model":"chat","input":"Hi","previous_response_id":"resp_1"}`},
 		{"messages", v1alpha1.AIDialectAnthropic, "/v1/messages", []string{
 			`{"model":"chat","max_tokens":9,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"f","input":<json>}]}]}`,
 			`{"model":"chat","max_tokens":9,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":<text>}]}]}`,
 			`{"model":"chat","max_tokens":9,` + hi + `,"tools":[{"name":"f","input_schema":<json>}]}`,
 			`{"model":"chat","max_tokens":9,` + hi + `,"metadata":<json>}`,
-		}},
+		}, `{"model":"chat","max_tokens":9,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":` + url + `}}]}]}`},
 		{"generateContent", v1alpha1.AIDialectGemini, "/v1beta/models/chat:generateContent", []string{
 			`{"contents":[{"role":"model","parts":[{"functionCall":{"name":"f","args":<json>}}]}]}`,
 			`{"contents":[{"role":"user","parts":[{"functionResponse":{"name":"f","response":<json>}}]}]}`,
 			`{"contents":[{"parts":[{"text":"Hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":<json>}]}]}`,
 			`{"contents":[{"parts":[{"text":"Hi"}]}],"generationConfig":{"responseSchema":<json>}}`,
 			`{"contents":[{"parts":[{"text":"Hi"}]}],"labels":<json>}`,
-		}},
-		{"embedContent", v1alpha1.AIDialectGemini, "/v1beta/models/chat:embedContent", []string{`{"content":{"parts":[{"text":"Hi"}]},"own":<json>}`}},
+		}, `{"contents":[` + file + `]}`},
+		{"embedContent", v1alpha1.AIDialectGemini, "/v1beta/models/chat:embedContent", []string{`{"content":{"parts":[{"text":"Hi"}]},"own":<json>}`}, `{"content":` + file + `}`},
 		{"converse", v1alpha1.AIDialectBedrock, "/model/chat/converse", []string{
 			`{"messages":[{"role":"assistant","content":[{"toolUse":{"toolUseId":"t","name":"f","input":<json>}}]}]}`,
 			`{"messages":[{"role":"user","content":[{"toolResult":{"toolUseId":"t","content":[{"json":<json>}]}}]}]}`,
 			`{"messages":[{"role":"user","content":[{"text":"Hi"}]}],"toolConfig":{"tools":[{"toolSpec":{"name":"f","inputSchema":{"json":<json>}}}]}}`,
 			`{"messages":[{"role":"user","content":[{"text":"Hi"}]}],"requestMetadata":<json>}`,
-		}},
+		}, `{"messages":[{"role":"user","content":[{"document":{"format":"pdf","name":"a","source":{"s3Location":{"uri":"s3://bees/a.pdf"}}}}]}]}`},
 		{"chat of mistral", v1alpha1.AIDialectMistral, chatPath, append(chats,
-			`{"model":"chat","messages":[{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":<json>}}]}]}`)},
-		{"embeddings of mistral", v1alpha1.AIDialectMistral, "/v1/embeddings", vectors},
+			`{"model":"chat","messages":[{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":<json>}}]}]}`), seen},
+		{"embeddings of mistral", v1alpha1.AIDialectMistral, "/v1/embeddings", vectors, ""},
 		{"chat of ollama", v1alpha1.AIDialectOllama, "/api/chat", []string{
 			`{"model":"chat","stream":false,"messages":[{"role":"assistant","tool_calls":[{"function":{"name":"f","arguments":<json>}}]}]}`,
 			`{"model":"chat","stream":false,` + hi + `,` + tool + `}`,
 			`{"model":"chat","stream":false,` + hi + `,"format":<json>}`,
 			`{"model":"chat","stream":false,` + hi + `,"options":{"own":<json>}}`,
-		}},
-		{"embed of ollama", v1alpha1.AIDialectOllama, "/api/embed", vectors},
-		{"chat of the façade", "", chatPath, chats},
-		{"embeddings of the façade", "", "/v1/embeddings", vectors},
+		}, ""},
+		{"embed of ollama", v1alpha1.AIDialectOllama, "/api/embed", vectors, ""},
+		{"chat of the façade", "", chatPath, chats, seen},
+		{"embeddings of the façade", "", "/v1/embeddings", vectors, ""},
 	}
 }
 
@@ -122,6 +128,21 @@ func fill(body, v string) string {
 	return strings.NewReplacer("<json>", v, "<text>", strconv.Quote(v)).Replace(body)
 }
 
+// constant is a source of random bytes that are all the same, so every estimate of a test
+// has its samples at the same places.
+type constant byte
+
+// Read implements io.Reader.
+func (c constant) Read(b []byte) (int, error) {
+	for i := range b {
+		b[i] = byte(c)
+	}
+	return len(b), nil
+}
+
+// inputLimit is limits.maxInputTokens of the model of sized, which none of its texts exceeds.
+const inputLimit = 10_000_000
+
 // sized returns the one step ask of a Route with a Token Budget, which asks for a in the
 // body of its client. The provider of its model, chat, counts one and a half tokens for one
 // of the estimator.
@@ -134,7 +155,7 @@ func sized(tb testing.TB, a asking) *Steps {
 	p := modelcalltest.Provider(tb, "acme", v1alpha1.AIProviderSpec{
 		Dialect: cmp.Or(a.native, v1alpha1.AIDialectAnthropic), TokenEstimate: &v1alpha1.TokenEstimate{Ratio: ptr(v1alpha1.Decimal("1.5"))},
 	})
-	spec := capped()
+	spec := limits(v1alpha1.AIModelLimits{MaxInputTokens: ptr(int64(inputLimit)), MaxOutputTokens: ptr(int64(40))})
 	spec.Candidates = []v1alpha1.AIModelCandidate{{Name: "acme", Provider: "acme", Model: "acme-model"}}
 	up := &modelcall.Upstream{
 		Name: "llm", Surface: v1alpha1.AISurfaceOpenAI, Dialect: v1alpha1.AIDialectOpenAI, Models: []*modelcall.Model{modelcalltest.Model(tb, "chat", spec, []*modelcall.Provider{p})},
@@ -142,7 +163,7 @@ func sized(tb testing.TB, a asking) *Steps {
 	if a.native != "" {
 		up.Surface, up.Dialect = v1alpha1.AISurfaceNative, a.native
 	}
-	s := NewSteps(&Env{Estimator: estimator, Limits: modelcalltest.Limits()}, Options{Budgeted: true})
+	s := NewSteps(&Env{Estimator: estimator, Random: constant(1), Limits: modelcalltest.Limits()}, Options{Budgeted: true})
 	s.Add(Step{Name: "ask", Upstream: &Upstream{Upstream: up}, Path: a.path})
 	return s
 }
@@ -163,13 +184,13 @@ func inputOf(t *testing.T, s *Steps, body string) int64 {
 }
 
 // readOf returns E of a request of the step with the body, as its own decoder and estimator
-// count it, and false where they refuse that.
+// count it, and false where they refuse that, whatever is reserved.
 func readOf(t *testing.T, s *Steps, path, body string) (int64, bool) {
 	t.Helper()
 	x := sending("")
 	d := decoder{env: s.env, up: s.steps[0].Upstream, o: s.o, memory: x, step: true}
 	call := modelcall.New(modelcall.Options{Limits: s.env.Limits, Budgeted: true, Composition: true}).Add("ask", d.up.Upstream)
-	call.Reserve(d.up.Share(0))
+	call.Reserve(d.up.Share(inputLimit))
 	if _, err := d.decode(call, dialect.Input{Method: http.MethodPost, Path: path, Body: []byte(body)}); err != nil {
 		return 0, false
 	}
@@ -231,9 +252,32 @@ func TestSharesHideNothing(t *testing.T) {
 	}
 }
 
+// TestSharesOfReferences: every operation that takes input by reference is refused none that
+// the client has sent: the step may use the limit of its model, which is what its own decoder
+// counts for such a request.
+func TestSharesOfReferences(t *testing.T) {
+	for _, a := range askings() {
+		if a.reference == "" {
+			continue
+		}
+		t.Run(a.name, func(t *testing.T) {
+			s := sized(t, a)
+			if got := inputOf(t, s, a.reference); got != inputLimit {
+				t.Errorf("%d tokens are reserved for %s, want the limit of %d", got, a.reference, inputLimit)
+			}
+			for form, sent := range map[string]string{"as it is": a.reference, "with a model": asSet(t, a, a.reference)} {
+				if read, ok := readOf(t, s, a.path, sent); !ok || read != inputLimit {
+					t.Errorf("%s: the decoder of the step counts %d tokens (%t), want %d", form, read, ok, inputLimit)
+				}
+			}
+		})
+	}
+}
+
 // TestSharesOfBothForms: a Policy that sets one member of the body writes all of it anew,
-// without space between the values, so more of a tool's definition may be encoded, and
-// count, than in the one that the client has sent. The larger count is reserved.
+// without space between the values, so more of a tool's definition may be encoded whole than
+// of the one that the client has sent, and count more than its samples do. The larger count
+// is reserved.
 func TestSharesOfBothForms(t *testing.T) {
 	const encoded, line = 256 << 10, 1000
 	a := askings()[0]
@@ -246,10 +290,11 @@ func TestSharesOfBothForms(t *testing.T) {
 		// more is the form that counts more.
 		more string
 	}{
-		// A line of spaces is a few tokens. Each byte of the description is one, but a third of
-		// one where the lines take the place of what is encoded.
+		// A line of spaces is a few tokens. Of the description each byte is one in the second
+		// half, but none of these counts where the lines take the place of what is encoded whole,
+		// for the sample is one of the first half.
 		"a text behind much space": {
-			tool(strings.Repeat("1,"+strings.Repeat(" ", line), encoded/line), strings.Repeat("1a", encoded/8)), "with a model",
+			tool(strings.Repeat("1,"+strings.Repeat(" ", line), encoded/line), strings.Repeat(" the", 2<<10)+strings.Repeat("1a", 4<<10)), "with a model",
 		},
 		"space that counts": {tool(strings.Repeat("1, ", encoded/8), "f"), "as it is"},
 	} {
@@ -288,7 +333,7 @@ func FuzzShares(f *testing.F) {
 			}
 			f.Add(uint8(i), fill(of, `{ "\u0061" : [ 1 , [ ] , "\/" ] }`))
 		}
-		for _, body := range []string{"", "[]", `"a"`, "bees", "{}", `{"model":{"a":[null]}}`, `{"stream":true,"n":2,"input":["a",[1],2]}`} {
+		for _, body := range []string{a.reference, "", "[]", `"a"`, "bees", "{}", `{"model":{"a":[null]}}`, `{"stream":true,"n":2,"input":["a",[1],2]}`} {
 			f.Add(uint8(i), body)
 		}
 	}

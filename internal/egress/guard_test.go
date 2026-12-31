@@ -346,6 +346,53 @@ func TestDialerDNSRebinding(t *testing.T) {
 	_ = c.Close()
 }
 
+// TestDialFunc covers a name with several addresses: the error is ErrDenied
+// only when the guard refused every one, since an admitted address that does
+// not answer now may answer later.
+func TestDialFunc(t *testing.T) {
+	const host = "registry.test"
+	one, two := netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("127.0.0.2")
+	ln := listen(t)
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	for _, tt := range []struct {
+		name, allow string
+		answers     []netip.Addr
+		connects    bool
+		denied      bool
+	}{
+		{name: "every address refused", answers: []netip.Addr{one, two}, denied: true},
+		{name: "the second address admitted, not listening", allow: "127.0.0.2", answers: []netip.Addr{one, two}},
+		{name: "the first address admitted, not listening", allow: "127.0.0.2", answers: []netip.Addr{two, one}},
+		{name: "the second address admitted and listening", allow: "127.0.0.1", answers: []netip.Addr{two, one}, connects: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g, err := ParseAllow(tt.allow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.resolver = fakeResolver(t, tt.answers...)
+			c, err := g.DialFunc(time.Second)(t.Context(), "tcp", net.JoinHostPort(host, port))
+			if tt.connects {
+				if err != nil {
+					t.Fatalf("dial = %v, want a connection", err)
+				}
+				_ = c.Close()
+				return
+			}
+			if err == nil {
+				_ = c.Close()
+				t.Fatal("dial connected")
+			}
+			if got := errors.Is(err, ErrDenied); got != tt.denied {
+				t.Errorf("dial = %v, ErrDenied %v, want %v", err, got, tt.denied)
+			}
+		})
+	}
+	if _, err := new(Guard).DialFunc(time.Second)(t.Context(), "tcp", net.JoinHostPort(one.String(), port)); !errors.Is(err, ErrDenied) {
+		t.Errorf("dial of a refused address = %v, want ErrDenied", err)
+	}
+}
+
 func TestOrigin(t *testing.T) {
 	tests := map[string]string{
 		"https://IdP.Example.com/jwks":       "https://idp.example.com:443",
@@ -395,9 +442,9 @@ func listen(t *testing.T) net.Listener {
 }
 
 // fakeResolver returns a pure-Go resolver whose DNS server (a UDP socket
-// owned by the test) answers every A query with addr and every other query
+// owned by the test) answers every A query with addrs and every other query
 // with no records.
-func fakeResolver(t *testing.T, addr netip.Addr) *net.Resolver {
+func fakeResolver(t *testing.T, addrs ...netip.Addr) *net.Resolver {
 	t.Helper()
 	pc, err := new(net.ListenConfig).ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
 	if err != nil {
@@ -412,7 +459,7 @@ func fakeResolver(t *testing.T, addr netip.Addr) *net.Resolver {
 			if err != nil {
 				return
 			}
-			if resp := dnsAnswer(buf[:n], addr); resp != nil {
+			if resp := dnsAnswer(buf[:n], addrs); resp != nil {
 				_, _ = pc.WriteTo(resp, from)
 			}
 		}
@@ -432,8 +479,8 @@ func fakeResolver(t *testing.T, addr netip.Addr) *net.Resolver {
 }
 
 // dnsAnswer builds the response to one DNS query: the question copied, one
-// A record for an A query, none otherwise.
-func dnsAnswer(q []byte, addr netip.Addr) []byte {
+// A record per address for an A query, none otherwise.
+func dnsAnswer(q []byte, addrs []netip.Addr) []byte {
 	if len(q) < 12 {
 		return nil
 	}
@@ -446,16 +493,13 @@ func dnsAnswer(q []byte, addr netip.Addr) []byte {
 		return nil
 	}
 	qtype := binary.BigEndian.Uint16(q[end-4 : end-2])
-	resp := make([]byte, 0, end+16)
-	resp = append(resp, q[0], q[1], 0x81, 0x80, 0, 1)
-	if qtype == 1 {
-		resp = append(resp, 0, 1)
-	} else {
-		resp = append(resp, 0, 0)
+	if qtype != 1 {
+		addrs = nil
 	}
-	resp = append(resp, 0, 0, 0, 0)
+	resp := make([]byte, 0, end+16*len(addrs))
+	resp = append(resp, q[0], q[1], 0x81, 0x80, 0, 1, 0, byte(len(addrs)), 0, 0, 0, 0) //nolint:gosec // G115: a few addresses.
 	resp = append(resp, q[12:end]...)
-	if qtype == 1 {
+	for _, addr := range addrs {
 		ip := addr.As4()
 		resp = append(resp, 0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4)
 		resp = append(resp, ip[:]...)

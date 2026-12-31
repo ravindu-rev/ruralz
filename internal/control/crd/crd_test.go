@@ -140,14 +140,17 @@ func TestSetIsTakenAfterTheMaximumDelay(t *testing.T) {
 
 func TestOnlyContentChangesASet(t *testing.T) {
 	// A status write, a finalizer or an apply that changes nothing builds
-	// nothing; a label does.
+	// nothing, and nor does one that the API server stores in another form;
+	// a label does.
 	r := newRig(t, "shop: staging")
 	r.environment("staging")
-	r.api.put(v1alpha1.KindRoute, "shop", "orders", `{}`, "kubectl")
+	r.api.put(v1alpha1.KindRoute, "shop", "orders", `{"redirect":{}}`, "kubectl")
 	r.lead()
 	r.builds(1)
 	r.quiet()
-	r.api.put(v1alpha1.KindRoute, "shop", "orders", `{}`, "argocd")
+	r.api.put(v1alpha1.KindRoute, "shop", "orders", `{"redirect":{}}`, "argocd")
+	r.quiet()
+	r.api.put(v1alpha1.KindRoute, "shop", "orders", `{"redirect":{},"upstreams":null}`, "argocd")
 	r.quiet()
 	r.builds(1)
 	r.api.edit(v1alpha1.KindRoute, "shop", "orders", func(o *kube.Object) { o.Labels = map[string]string{"team": "orders"} })

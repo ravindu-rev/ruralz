@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect"
@@ -17,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/cache/revalidate"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -53,6 +55,10 @@ var _ filter.Finisher = (*Filter)(nil)
 type state struct {
 	// held is what the Policy has reserved from the budget of the request.
 	held int64
+	// ttl is how long the AIModel has an entry live, and only says that the client wants
+	// no answer but one of the cache (only-if-cached).
+	ttl  time.Duration
+	only bool
 	// lookup is what the State Store is asked, call carries it, and calls is the batch
 	// of that one call.
 	lookup statestore.SemanticLookup
@@ -139,6 +145,10 @@ const (
 	// nobody in particular, whose answer would be everybody's.
 	reasonModel     = "model"
 	reasonPrincipal = "principal"
+	// reasonNoStore is a request that the cache is to keep nothing of, and reasonNoCache
+	// one that no answer of the cache will do for.
+	reasonNoStore = "no_store"
+	reasonNoCache = "no_cache"
 	// reasonKey is a config.key with a runtime error, and reasonRequest a body that a
 	// Policy has made into something else than a request.
 	reasonKey     = "key"
@@ -174,8 +184,8 @@ type verdict struct {
 	// err what is behind the reason, if anything is.
 	reason string
 	err    error
-	// failed says that the Policy cannot decide because of err, so its failureMode does,
-	// with code under closed.
+	// failed says that the Policy cannot decide because of err. Its failureMode does then,
+	// with code under closed, unless the client takes an answer of the cache only.
 	failed bool
 	code   string
 }
@@ -207,14 +217,16 @@ func (flt *Filter) request(ctx context.Context, x filter.Exchange, calls *modelc
 	*x.PolicyState() = st
 	v := flt.look(ctx, x, calls, call, st)
 	var hit *modelcall.Hit
+	var status string
 	kept := int64(0)
 	switch v.result {
 	case usage.CacheHit:
 		e := &st.lookup.Entry
 		hit = &modelcall.Hit{Usage: e.Usage, Currency: e.Currency, Cost: price.Micros(e.Cost).Cost(), Charge: flt.charge}
+		status = hitStatus(st.ttl - st.lookup.Age)
 		kept = jsonval.AllocSize(int64(cap(v.body)), false)
 	case usage.CacheMiss:
-		st.entry = newEntry(x, &st.lookup)
+		st.entry = newEntry(x, &st.lookup, st.ttl)
 		kept = vectorSize(len(st.lookup.Vector))
 	default:
 	}
@@ -223,6 +235,10 @@ func (flt *Filter) request(ctx context.Context, x filter.Exchange, calls *modelc
 	st.keep(x, kept)
 	flt.tell(ctx, x, call, v, hit)
 	switch {
+	case hit == nil && st.only && !errors.Is(v.err, filter.ErrTooLarge):
+		// The client takes no other answer, so failureMode has nothing to decide. A body
+		// that is too large for the Node is refused as it is for any client.
+		return filter.Deny(http.StatusGatewayTimeout, CodeOnlyIfCached, nil)
 	case v.failed:
 		return filter.Undecided(v.code, v.err)
 	case hit == nil:
@@ -230,8 +246,16 @@ func (flt *Filter) request(ctx context.Context, x filter.Exchange, calls *modelc
 	}
 	f, _ := call.Format()
 	return filter.Reply(&filter.Response{
-		Status: http.StatusOK, Header: http.Header{"Content-Type": {f.Framing("").String()}}, Body: v.body, Cached: true,
+		Status: http.StatusOK, Header: http.Header{"Content-Type": {f.Framing("").String()}, "Cache-Status": {status}},
+		Body: v.body, Cached: true,
 	})
+}
+
+// hitStatus returns the Cache-Status of an answer that the cache may give for left
+// longer (RFC 9211): the member that a hit of the Response Cache has, with the whole
+// seconds that are left.
+func hitStatus(left time.Duration) string {
+	return "ruralz;hit;ttl=" + strconv.FormatInt(int64(left/time.Second), 10)
 }
 
 // tell records what the cache has made of the request: in the usage record and the
@@ -272,11 +296,20 @@ func (flt *Filter) about(ctx context.Context, reason string, err error, attrs ..
 // the vector for a miss and the entry for a hit.
 func (flt *Filter) look(ctx context.Context, x filter.Exchange, calls *modelcall.Calls, call *modelcall.Call, st *state) verdict {
 	take := func(n int64) error { return st.take(x, n) }
-	question, v := flt.ask(ctx, x, calls, call, &st.lookup, take)
+	question, v := flt.ask(ctx, x, calls, call, st, take)
 	if v.result != "" {
 		return v
 	}
 	l := &st.lookup
+	// A request that takes no entry is embedded all the same, so that the answer of the
+	// model can be stored, unless no model is to be asked.
+	anew := l.MaxAge < time.Millisecond
+	if anew {
+		if st.only {
+			return verdict{result: usage.CacheMiss, reason: reasonNoCache}
+		}
+		l.MaxAge = st.ttl
+	}
 	st.call = statestore.Call{Kind: statestore.OpSemanticGet, Timeout: flt.timeout, Semantic: l, Batch: -1}
 	// Nobody pays for the vector of a question that the State Store cannot search for.
 	if err := statestore.CheckSemantic(ctx, flt.entries, x.StateBudget(), &st.call); err != nil {
@@ -293,6 +326,9 @@ func (flt *Filter) look(ctx context.Context, x filter.Exchange, calls *modelcall
 	st.keep(x, size)
 	if !l.Valid() {
 		return undecided(ctx, CodeEmbedding, errNoDirection)
+	}
+	if anew {
+		return verdict{result: usage.CacheMiss, reason: reasonNoCache}
 	}
 	if take(l.Key.Index.LookupSize()) != nil {
 		return noRoom()
@@ -323,11 +359,13 @@ func (flt *Filter) look(ctx context.Context, x filter.Exchange, calls *modelcall
 	}
 }
 
-// ask finds the question of the request, and fills l with the partition of the cache
-// that may answer it and with what the AIModel asks of an answer. A verdict with a
-// result says that there is none.
-func (flt *Filter) ask(ctx context.Context, x filter.Exchange, calls *modelcall.Calls, call *modelcall.Call, l *statestore.SemanticLookup, take dialect.Memory) (question string, v verdict) {
+// ask finds the question of the request, and fills the lookup of st with the partition of
+// the cache that may answer it and with what the AIModel and the Cache-Control of the
+// request ask of an answer. A verdict with a result says that there is no question.
+func (flt *Filter) ask(ctx context.Context, x filter.Exchange, calls *modelcall.Calls, call *modelcall.Call, st *state, take dialect.Memory) (question string, v verdict) {
 	model, id := call.Model(), x.Identity()
+	wants := revalidate.Parse(x.Header())
+	st.only = wants.OnlyIfCached
 	if model == nil {
 		return "", bypass(reasonModel, nil)
 	}
@@ -337,6 +375,8 @@ func (flt *Filter) ask(ctx context.Context, x filter.Exchange, calls *modelcall.
 		return "", bypass(reasonModel, nil)
 	case id == nil || id.Principal == "":
 		return "", bypass(reasonPrincipal, nil)
+	case wants.NoStore:
+		return "", bypass(reasonNoStore, nil)
 	}
 	p := partition{route: x.Route().Name, surface: call.Upstream().Surface, guards: calls.Guards()}
 	p.output, p.capped = call.Output()
@@ -356,14 +396,35 @@ func (flt *Filter) ask(ctx context.Context, x filter.Exchange, calls *modelcall.
 		return "", unasked(err)
 	}
 	p.rest = q.Rest
+	l := &st.lookup
 	l.Key = statestore.SemanticKey{
 		Index: statestore.SemanticIndex{
 			AIModel: model.Name, Provider: flt.embedding.Provider, Model: flt.embedding.Model, Dimensions: int(flt.embedding.Dimensions),
 		},
 		Principal: statestore.DigestOf(id.Principal), Partition: p.digest(),
 	}
-	l.MinSimilarity, l.MaxAge = similarity, ttl
+	st.ttl = ttl
+	l.MinSimilarity, l.MaxAge = similarity, oldest(ttl, &wants)
 	return q.Text, verdict{}
+}
+
+// oldest returns how old an entry may be that answers a request with the directives d,
+// where entries live for ttl: the rules of the Response Cache
+// (docs/architecture/09-traffic-management-and-resilience.md "Response caching"). It is 0
+// or less where no entry will do. max-stale changes nothing, since no entry is served past
+// its ttl.
+func oldest(ttl time.Duration, d *revalidate.Directives) time.Duration {
+	if d.Revalidates() {
+		return 0
+	}
+	age := ttl
+	if d.MinFresh.Valid {
+		age -= d.MinFresh.Value
+	}
+	if d.MaxAge.Valid {
+		age = min(age, d.MaxAge.Value)
+	}
+	return age
 }
 
 // unread is the verdict of a request that cannot be read because of err. One that an

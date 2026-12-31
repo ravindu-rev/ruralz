@@ -6,6 +6,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/problem"
@@ -255,46 +257,118 @@ func TestRefusedCallNamesHTTP3(t *testing.T) {
 	}
 }
 
-// TestCallOnOperationPath checks the calls that meet a Route with match.graphql
-// (docs/architecture/07-multi-protocol.md "Route selection by operation"). One in
-// JSON or in a query string is held to the forms of a GraphQL request, which another
-// reader could take it for, and its client reads the refusal in the words of its
-// protocol; any other carries no operation and goes past that Route.
+// operationsOf returns the Route operations, whose match.graphql takes any operation on
+// the path of the calls of speaker.call.
+func operationsOf() handlertest.Route {
+	m := exact("/shop.v1.Cart/Get")
+	m.GraphQL = &v1alpha1.GraphQLMatch{}
+	return handlertest.Route{Name: "operations", Protocol: v1alpha1.UpstreamProtocolGraphQL, Match: m, Forward: ok()}
+}
+
+// TestCallOnOperationPath checks what a call gets whose only Route has match.graphql
+// (docs/architecture/07-multi-protocol.md "Route selection by operation"): it carries no
+// operation, whatever its protocol and the form of its messages are, so no Route takes it,
+// and its client reads that in the words of its protocol.
 func TestCallOnOperationPath(t *testing.T) {
-	past := refusal{code: codeNoRoute, status: 404, grpc: 12, text: "RZ-RT-001: No matching Route", connect: "unimplemented", unary: 501}
-	noJSON := refusal{code: "RZ-RT-028", status: 400, grpc: 3, text: "RZ-RT-028: Request body is not strict JSON", connect: "invalid_argument", unary: 400}
-	noOperation := refusal{code: "RZ-RT-033", status: 400, grpc: 3, text: "RZ-RT-033: GraphQL operation refused", connect: "invalid_argument", unary: 400}
-	for name, want := range map[string]refusal{
-		"gRPC": past, "gRPC-Web": past, "unary Connect": past,
-		"Connect": noJSON, "unary Connect in JSON": noJSON,
-		"a Connect GET": noOperation,
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := speakers()[slices.IndexFunc(speakers(), func(s speaker) bool { return s.name == name })]
+	for _, s := range speakers() {
+		t.Run(s.name, func(t *testing.T) {
 			k := newKit(t)
-			k.publish(handlertest.Spec{Routes: []handlertest.Route{{
-				Name: "operations", Protocol: v1alpha1.UpstreamProtocolGraphQL, Forward: ok(),
-				Match: &v1alpha1.RouteMatch{GraphQL: &v1alpha1.GraphQLMatch{OperationType: "query"}},
-			}}})
+			k.publish(handlertest.Spec{Routes: []handlertest.Route{operationsOf()}})
 			res := k.do(s.call(t.Context()))
-			status, code := http.StatusOK, strconv.Itoa(want.grpc)
+			status, code := http.StatusOK, "12"
 			if s.unary {
-				status = want.unary
+				status = http.StatusNotImplemented
 			}
 			if !strings.HasPrefix(s.media, "application/grpc") {
-				code = want.connect
+				code = "unimplemented"
 			}
 			if res.aborted || res.Code != status {
 				t.Fatalf("the answer has the status %d (aborted %t), want %d", res.Code, res.aborted, status)
 			}
-			if got, message := s.read(t, res.Header(), res.Result().Trailer, res.Body.String()); got != code || message != want.text {
-				t.Errorf("the client reads %q %q, want %q %q", got, message, code, want.text)
+			const text = "RZ-RT-001: No matching Route"
+			if got, message := s.read(t, res.Header(), res.Result().Trailer, res.Body.String()); got != code || message != text {
+				t.Errorf("the client reads %q %q, want %q %q", got, message, code, text)
 			}
-			if c := k.node.Responses.Codes(); !slices.Equal(c, []string{want.code}) {
-				t.Errorf("the Node counts the answers %v, want %s", c, want.code)
+			if c := k.node.Responses.Codes(); !slices.Equal(c, []string{codeNoRoute}) {
+				t.Errorf("the Node counts the answers %v, want %s", c, codeNoRoute)
 			}
-			if recs := k.alog.Records(); len(recs) != 1 || recs[0].Status != want.grpc || recs[0].Code != want.code || recs[0].Protocol != protoGRPC {
-				t.Errorf("the access records are %+v, want one with %d, %s and grpc", recs, want.grpc, want.code)
+			if recs := k.alog.Records(); len(recs) != 1 || recs[0].Status != 12 || recs[0].Code != codeNoRoute || recs[0].Protocol != protoGRPC {
+				t.Errorf("the access records are %+v, want one with 12, %s and grpc", recs, codeNoRoute)
+			}
+		})
+	}
+}
+
+// TestCallPastOperations checks which Route a call gets on a path whose first Route has
+// match.graphql, the next neither that nor match.grpc, and the last match.grpc. That is
+// the last where the next does not match the call. Where it does, a call in JSON gets none
+// and any other call gets it. Nothing of its body is read for that. A POST of JSON that
+// does not say that it is a call, or not clearly, stays a GraphQL request.
+func TestCallPastOperations(t *testing.T) {
+	const typed, coded, version, page = "Content-Type", "Content-Encoding", "Connect-Protocol-Version", "X-Page"
+	type got struct{ route, code string }
+	plain, calls, none := got{"plain", ""}, got{"calls", ""}, got{unmatchedRoute, codeNoRoute}
+	noJSON, unclear := got{unmatchedRoute, "RZ-RT-028"}, got{unmatchedRoute, "RZ-RT-033"}
+	for _, tt := range []struct {
+		name   string
+		fields []string
+		// past is what becomes of the request where the Route between does not match
+		// it, and met where it does.
+		past, met got
+	}{
+		{"gRPC in JSON", []string{typed, "application/grpc+json"}, calls, none},
+		{"gRPC-Web in JSON", []string{typed, "application/grpc-web+json"}, calls, none},
+		{"gRPC-Web in JSON as text", []string{typed, "application/grpc-web-text+json"}, calls, none},
+		{"Connect in JSON", []string{typed, "application/connect+json"}, calls, none},
+		{"unary Connect in JSON", []string{typed, "application/json", version, "1"}, calls, none},
+		{"unary Connect in JSON with a charset", []string{typed, "Application/JSON; charset=utf-8", version, "1"}, calls, none},
+		{"unary Connect in JSON, compressed", []string{typed, "application/json", version, "1", coded, "gzip"}, calls, none},
+
+		{"gRPC", []string{typed, "application/grpc"}, calls, plain},
+		{"gRPC-Web", []string{typed, "application/grpc-web+proto"}, calls, plain},
+		{"Connect", []string{typed, "application/connect+proto"}, calls, plain},
+		{"unary Connect", []string{typed, "application/proto", version, "1"}, calls, plain},
+
+		{"JSON alone", []string{typed, "application/json"}, noJSON, noJSON},
+		{"JSON of another name", []string{typed, "application/graphql+json", version, "1"}, noJSON, noJSON},
+		{"JSON on two lines", []string{typed, "application/json", typed, "application/json", version, "1"}, unclear, unclear},
+		{"gRPC-Web in JSON among other types", []string{typed, "application/grpc-web+json, application/json"}, unclear, unclear},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, c := range []struct {
+				fields []string
+				want   got
+			}{{tt.fields, tt.past}, {append(slices.Clip(tt.fields), page, "1"), tt.met}} {
+				sent := &errReader{data: []byte("message"), err: io.EOF}
+				unread := func(route string) {
+					if len(sent.data) != len("message") {
+						t.Errorf("%d bytes of the body were read before Route %s got the call, want none", len("message")-len(sent.data), route)
+					}
+				}
+				between := handlertest.Route{Name: "plain", Match: &v1alpha1.RouteMatch{
+					Path: &v1alpha1.PathMatch{Prefix: "/"}, Headers: []v1alpha1.HeaderMatch{{Name: page, Exact: "1"}},
+				}}
+				between.Forward = handlertest.ForwardFunc(func(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+					unread("plain")
+					return ok().Forward(ctx, o)
+				})
+				last := callRoute(func(ctx context.Context, c snapshot.Call) {
+					unread("calls")
+					c.Refuse(ctx, &filter.Response{Status: http.StatusOK})
+					c.Answer(ctx)
+				})
+				last.Name, last.Match = "calls", &v1alpha1.RouteMatch{GRPC: &v1alpha1.GRPCMatch{Service: "shop.v1.Cart"}}
+				k := newKit(t)
+				k.publish(handlertest.Spec{Routes: []handlertest.Route{operationsOf(), between, last}})
+				r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://api.example/shop.v1.Cart/Get", sent)
+				for i := 0; i < len(c.fields); i += 2 {
+					r.Header.Add(c.fields[i], c.fields[i+1])
+				}
+				res := k.do(r)
+				if rec := k.record(); res.aborted || rec.Route != c.want.route || rec.Code != c.want.code {
+					t.Errorf("with %q: answered %d %s of Route %s with the code %q, want Route %s and %q",
+						c.fields, res.Code, res.Body, rec.Route, rec.Code, c.want.route, c.want.code)
+				}
 			}
 		})
 	}

@@ -5,6 +5,7 @@ package pipeline
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -16,6 +17,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/render"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/config/validate"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
+	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -120,6 +124,102 @@ func TestToolSchemasInCanonicalForm(t *testing.T) {
 	wantClean(t, "rendered Bundle", loaded.Diagnostics)
 	if loaded.Validated == nil || loaded.Validated.Revision.Digest != rev.Digest {
 		t.Error("the rendered Bundle loads as another Revision")
+	}
+}
+
+// TestTranscodingToolSchemasInCanonicalForm: the schema that a tool takes from the
+// descriptors of a grpc Upstream stands in the Revision, as if the tool had written it
+// out, so another version of the API gives another Revision and the content enters again
+// as the same one.
+func TestTranscodingToolSchemasInCanonicalForm(t *testing.T) {
+	carts := func(quantity string) string {
+		return string(descriptortest.Compile(t, descriptortest.Source{Name: "carts.proto", Text: `
+			syntax = "proto3";
+			package shop.v1;
+			import "google/api/annotations.proto";
+			message Line { string sku = 1; ` + quantity + ` quantity = 2; }
+			message PutRequest { string cart = 1; Line line = 2; bool dry_run = 3; }
+			service Carts { rpc Put(PutRequest) returns (Line) { option (google.api.http) = {put: "/carts/{cart}", body: "line"}; } }`}))
+	}
+	const written = `inputSchema: {type: object, additionalProperties: false, required: [cart], properties: {cart: {type: string}, dryRun: {type: boolean}, ` +
+		`line: {type: object, additionalProperties: false, properties: {sku: {type: string}, quantity: {type: boolean}}}}}`
+	p := newPipeline(t, Options{Pinned: hub.PinnedHooks{hub.PinnedDescriptors: func(ctx context.Context, data []byte) (any, []hub.PinnedFinding, error) {
+		set, err := descriptor.Parse(ctx, data, descriptor.DefaultLimits())
+		return transcode.Share(set), nil, err
+	}}})
+	revision := func(set, schema string) *Result {
+		t.Helper()
+		files := toolFiles(ordersSchema, schema)
+		files["pb/carts.pb"] = set
+		files["carts.yaml"] = grpcUpstream("carts", filePin("pb/carts.pb", set))
+		const from = "path: {template: \"/carts/{cart}\"}, methods: [PUT]}\n  upstreams: [{name: shop}]"
+		if !strings.Contains(files["routes.yaml"], from) {
+			t.Fatalf("routes.yaml lacks %s", from)
+		}
+		files["routes.yaml"] = strings.Replace(files["routes.yaml"], from, strings.Replace(from, "name: shop", "name: carts", 1), 1)
+		res := run(t, p, bundle(files), Request{})
+		wantClean(t, "run", res.Diagnostics)
+		return res
+	}
+	set := carts("bool")
+	res, want := revision(set, fromRoute), revision(set, written).Validated.Revision
+	if got := res.Validated.Revision; got.Digest != want.Digest || !bytes.Equal(got.Content, want.Content) {
+		t.Errorf("Revision %s of\n%s\nwant %s of\n%s", got.Digest, got.Content, want.Digest, want.Content)
+	}
+	other := revision(carts("int32"), fromRoute)
+	schemaOf := func(res *Result) string {
+		text, err := json.Marshal(toolConfig(t, res).Tools[1].InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	if got := schemaOf(other); !strings.Contains(got, `"quantity":{"maximum":2147483647,"minimum":-2147483648,"type":"integer"}`) || got == schemaOf(res) {
+		t.Errorf("the schema for another version of the API is %s", got)
+	}
+	again, err := p.FromCanonical(t.Context(), CanonicalRequest{Content: want.Content, Digest: want.Digest, Name: "content.json", Pinned: contentsOf(set)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantClean(t, "re-entry", again.Diagnostics)
+	if again.Validated == nil || again.Validated.Revision.Digest != want.Digest {
+		t.Error("the content enters again as another Revision")
+	}
+}
+
+// TestOperationToolSchemasInCanonicalForm: the schema that a tool takes from the
+// expressions of a fixed GraphQL operation stands in the Revision, as if the tool had
+// written it out, and the content enters again as the same Revision.
+func TestOperationToolSchemasInCanonicalForm(t *testing.T) {
+	const written = `inputSchema: {type: object, additionalProperties: false, required: [cart, dry, sku], properties: {cart: {type: string}, dry: {type: boolean}, sku: {type: [string, integer]}}}`
+	p := newPipeline(t, Options{})
+	revision := func(schema string) *Result {
+		t.Helper()
+		files := toolFiles(ordersSchema, schema)
+		files["products.yaml"] = strings.Replace(upstreamDoc("products"), "protocol: http", "protocol: graphql", 1)
+		files["routes.yaml"] = strings.Replace(files["routes.yaml"], "path: {template: \"/carts/{cart}\"}, methods: [PUT]}\n  upstreams: [{name: shop}]\n",
+			`path: {template: "/carts/{cart}"}, methods: [PUT]}
+  upstreams: [{name: products}]
+  graphql:
+    operation:
+      document: 'mutation ($cart: ID!, $sku: ID!, $dry: Boolean) { put(cart: $cart, sku: $sku, dry: $dry) { id } }'
+      variables: {cart: request.pathParams.cart, sku: request.body.sku, dry: bool(request.query.dry)}
+`, 1)
+		res := run(t, p, bundle(files), Request{})
+		wantClean(t, "run", res.Diagnostics)
+		return res
+	}
+	want := revision(written).Validated.Revision
+	if got := revision(fromRoute).Validated.Revision; got.Digest != want.Digest || !bytes.Equal(got.Content, want.Content) {
+		t.Errorf("Revision %s of\n%s\nwant %s of\n%s", got.Digest, got.Content, want.Digest, want.Content)
+	}
+	again, err := p.FromCanonical(t.Context(), CanonicalRequest{Content: want.Content, Digest: want.Digest, Name: "content.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantClean(t, "re-entry", again.Diagnostics)
+	if again.Validated == nil || again.Validated.Revision.Digest != want.Digest {
+		t.Error("the content enters again as another Revision")
 	}
 }
 

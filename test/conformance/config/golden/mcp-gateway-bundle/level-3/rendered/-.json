@@ -1,0 +1,227 @@
+[
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Gateway",
+    "metadata": {
+      "name": "agents"
+    },
+    "spec": {
+      "listeners": [
+        {
+          "name": "https",
+          "protocol": "https",
+          "port": 8443,
+          "hostnames": [
+            "*.mcp.shop.example"
+          ],
+          "tls": {
+            "certificates": [
+              {
+                "name": "mcp-shop",
+                "certificate": {
+                  "secretRef": {
+                    "provider": "file",
+                    "name": "/etc/ruralz/tls/tls.crt"
+                  }
+                },
+                "privateKey": {
+                  "secretRef": {
+                    "provider": "file",
+                    "name": "/etc/ruralz/tls/tls.key"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "admin": {
+        "port": 9901
+      },
+      "policies": [
+        {
+          "name": "agent-key"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "catalog-mcp"
+    },
+    "spec": {
+      "protocol": "http",
+      "endpoints": [
+        {
+          "address": "catalog-mcp-0.shop.svc:8080"
+        },
+        {
+          "address": "catalog-mcp-1.shop.svc:8080"
+        }
+      ],
+      "loadBalancing": {
+        "algorithm": "ring-hash",
+        "hashKey": "consumer.name"
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "orders-mcp"
+    },
+    "spec": {
+      "protocol": "http",
+      "endpoints": [
+        {
+          "address": "orders-mcp.shop.svc:8080"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "agent-key"
+    },
+    "spec": {
+      "type": "auth.api-key",
+      "config": {
+        "header": "x-api-key"
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "catalog-tool-allowlist"
+    },
+    "spec": {
+      "type": "authz.cel",
+      "config": {
+        "rule": "request.body.all(k, k in [\"jsonrpc\", \"id\", \"method\", \"params\"]) && (request.body.method in [\"initialize\", \"notifications/initialized\", \"notifications/cancelled\", \"ping\", \"tools/list\"] || (request.body.method == \"tools/call\" && request.body.params.all(k, k in [\"name\", \"arguments\", \"_meta\"]) && request.body.params.name == \"search_catalog\"))"
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "mcp-tool-allowlist"
+    },
+    "spec": {
+      "type": "authz.cel",
+      "config": {
+        "rule": "request.body.all(k, k in [\"jsonrpc\", \"id\", \"method\", \"params\"]) && (request.body.method in [\"server/discover\", \"initialize\", \"notifications/initialized\", \"ping\", \"tools/list\"] || (request.body.method == \"tools/call\" && request.body.params.all(k, k in [\"name\", \"arguments\", \"_meta\"]) && request.body.params.name in [\"search_orders\", \"get_order\"]))"
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Consumer",
+    "metadata": {
+      "name": "support-agent"
+    },
+    "spec": {
+      "credentials": {
+        "apiKeys": [
+          {
+            "name": "primary",
+            "hash": "sha256:60f58c931dc4812777dc8c65272e136023183e3bb4debdeb1accb9537c774a5d"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Route",
+    "metadata": {
+      "name": "catalog-mcp"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "catalog.mcp.shop.example"
+        ],
+        "path": {
+          "exact": "/mcp"
+        },
+        "methods": [
+          "POST"
+        ]
+      },
+      "policies": [
+        {
+          "name": "catalog-tool-allowlist"
+        }
+      ],
+      "upstreams": [
+        {
+          "name": "catalog-mcp"
+        }
+      ],
+      "timeout": "60s"
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Route",
+    "metadata": {
+      "name": "catalog-mcp-session"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "catalog.mcp.shop.example"
+        ],
+        "path": {
+          "exact": "/mcp"
+        },
+        "methods": [
+          "GET",
+          "DELETE"
+        ]
+      },
+      "upstreams": [
+        {
+          "name": "catalog-mcp"
+        }
+      ],
+      "timeout": "1h"
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Route",
+    "metadata": {
+      "name": "orders-mcp"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "orders.mcp.shop.example"
+        ],
+        "path": {
+          "exact": "/mcp"
+        }
+      },
+      "policies": [
+        {
+          "name": "mcp-tool-allowlist"
+        }
+      ],
+      "upstreams": [
+        {
+          "name": "orders-mcp"
+        }
+      ],
+      "timeout": "60s"
+    }
+  }
+]

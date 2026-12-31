@@ -326,6 +326,9 @@ type Refs struct {
 	// passed on whole: the program needs the estimate of a model request, which
 	// is made only where something reads it.
 	InputTokens bool
+	// Reads are what the program reads of the parameters, the header fields and the
+	// body of request, each once, in the order of their part, names and use.
+	Reads []Read
 }
 
 // Program is an immutable compiled expression, safe for concurrent
@@ -536,6 +539,10 @@ type Compiler interface {
 	// Residency returns what src, the when of an AIModel candidate, has to
 	// do with data residency; an error when src does not check there.
 	Residency(src string) (Residency, error)
+	// ClientText reports whether src, the body of a transform.request,
+	// writes text of a client as it is and not as a JSON string; an error
+	// when src does not check there.
+	ClientText(src string) (bool, error)
 	// NewBuilder starts a snapshot's program set under the snapshot's
 	// input caps, which decide whether each program needs cost tracking;
 	// prev may be nil, and the zero InputCaps counts every input as
@@ -832,6 +839,10 @@ type Response struct {
 	Header http.Header
 	// Body is the decoded JSON body; nil when not available.
 	Body Value
+	// Code is the RZ code of an answer that the Node has made, for what a Policy
+	// evaluates in onResponse, and the one that the exchange ended with, for
+	// accessLog.when. It is "" without one, and nothing else reads it.
+	Code string
 }
 
 // AttemptError is the error variable: kind is connect, timeout, reset or tls.
@@ -842,8 +853,11 @@ type AttemptError struct{ Kind string }
 type Upstream struct {
 	Name, Endpoint string
 	// Composed is set beside the response of a composition, whose last leg the
-	// two others describe: the response is no one Upstream's. CEL does not read it.
+	// two others describe: the response is no one Upstream's. Step then names the
+	// step whose own response it is, "" for one that the Node has made. CEL reads
+	// neither.
 	Composed bool
+	Step     string
 }
 
 // Step is one completed composition step.

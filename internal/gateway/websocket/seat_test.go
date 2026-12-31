@@ -258,7 +258,7 @@ func TestMultiplexedSessionPasses(t *testing.T) {
 	g.Send(fin|ping, "client")
 	g.Want(fin|pong, "client")
 	g.Send(fin|cont, "tion")
-	u.Want(fin|text, `{"type":"open","session":"01M8RQKQG00000000000000000","route":"chat-route","consumer":null,"claims":{},"path":"/chat"}`)
+	u.Want(fin|text, `{"type":"open","session":"01M8RQKQG00000000000000000","route":"chat-route","consumer":null,"claims":{},"path":"/chat","subprotocol":null}`)
 	u.Want(fin|text, `{"type":"message","session":"01M8RQKQG00000000000000000","data":"a question"}`)
 	g.Send(fin|binry, "\x00\xff\xfe")
 	u.Want(fin|text, `{"type":"message","session":"01M8RQKQG00000000000000000","data":"AP/+","binary":true}`)
@@ -440,9 +440,7 @@ func TestClientThatHasItsMessageIsNotBehind(t *testing.T) {
 	u.say(g, long)
 	g.Want(fin|text, long)
 	u.say(g, long)
-	// The Node dealt with the message once its reader is at the next one.
-	u.Send(fin|ping, "")
-	u.Want(fin|pong, "")
+	l.waitHeard(u)
 	release()
 	g.Want(fin|text, long)
 	u.wantWorks(g)
@@ -455,10 +453,8 @@ func TestQueueReservesWhatItHolds(t *testing.T) {
 	u, g := l.first()
 	msg := strings.Repeat("a", 28*kib)
 	for _, want := range []int64{32, 64, 96, 128} {
-		// The queue has them from the moment the reader is at the next envelope.
 		u.say(g, msg)
-		u.Send(fin|ping, "")
-		u.Want(fin|pong, "")
+		l.waitHeard(u)
 		if got := l.budget.Used(); got != want*kib {
 			t.Errorf("%d KiB are reserved, want %d", got/kib, want)
 		}
@@ -519,6 +515,7 @@ func TestGoingAwayWithMessagesThatWait(t *testing.T) {
 	u.say(g, "one")
 	l.waitWrite(g.down())
 	u.say(g, "two")
+	l.waitHeard(u)
 	l.waitEnvelopes(0, 0)
 	other.Send(fin|text, "in the way")
 	l.waitEnvelopes(1, 0)

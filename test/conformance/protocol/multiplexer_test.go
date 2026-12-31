@@ -64,7 +64,9 @@ type sharedRoute struct {
 //   - marked-ws and marked-wss with the Policy mark, whose Plugin runs on every
 //     message, and open with the same Plugin under failureMode open;
 //   - fields with Policies that set a field of the request and one of the
-//     response, and the subprotocol;
+//     response, and the subprotocol, and spoken-fields with the same ones to an
+//     Upstream for which the Node speaks subprotocols;
+//   - rewritten with the Policy rewrite, which sets the path and the query;
 //   - pages-ws and pages-wss with a cors Policy for the pages of pageOrigin, with
 //     credentials;
 //   - brief with a timeout of briefTimeout.
@@ -81,10 +83,13 @@ func sharedRoutes() []sharedRoute {
 		{name: "known", upstream: "known", policies: "{name: jwt}"},
 		{name: "moved", upstream: "moved"},
 		{name: "nobody", upstream: "nobody"},
+		{name: "spoken", upstream: "spoken"},
 		{name: "marked-ws", upstream: "ws", policies: "{name: mark}"},
 		{name: "marked-wss", upstream: "wss", policies: "{name: mark}"},
 		{name: "open", upstream: "ws", policies: "{name: mark-open}"},
 		{name: "fields", upstream: "ws", policies: "{name: fields}, {name: answer}"},
+		{name: "spoken-fields", upstream: "spoken", policies: "{name: fields}, {name: answer}"},
+		{name: "rewritten", upstream: "ws", policies: "{name: rewrite}"},
 		{name: "pages-ws", upstream: "ws", policies: "{name: pages}"},
 		{name: "pages-wss", upstream: "wss", policies: "{name: pages}"},
 		{name: "brief", upstream: "ws", timeout: briefTimeout},
@@ -110,6 +115,7 @@ type sharedUpstream struct {
 //     of patientWrites;
 //   - known, which is ws and gets claims of a client's token;
 //   - moved, which is ws with a Policy that sets the path of the handshake;
+//   - spoken, which is ws with the subprotocols that the Node speaks for it;
 //   - nobody, where nothing listens.
 func sharedUpstreams(o *origin) []sharedUpstream {
 	return []sharedUpstream{
@@ -121,6 +127,7 @@ func sharedUpstreams(o *origin) []sharedUpstream {
 		{name: "patient", address: o.addr(upH1), websocket: ", writeTimeout: " + patientWrites.String()},
 		{name: "known", address: o.addr(upH1), websocket: ", claims: [sub, team, level, absent]"},
 		{name: "moved", address: o.addr(upH1), policies: ", {name: hub}"},
+		{name: "spoken", address: o.addr(upH1), websocket: ", subprotocols: [chat.v3, chat.v2, chat.v1]"},
 		{name: "nobody", address: "127.0.0.1:1"},
 	}
 }
@@ -587,7 +594,8 @@ func caseSharedCrowd(t *testing.T, g *multiplexer) {
 
 // caseSharedPolicies checks where the Policies run. Those of the Upstream run once,
 // on the handshake of the connection, whose path and fields they set, and no client
-// has anything of that. Those of the Route run for each client, on its answer, and
+// has anything of that. Those of the Route run for each client, on its request, whose
+// path and query the Upstream then learns in the open envelope, and on its answer, and
 // never on that handshake.
 func caseSharedPolicies(t *testing.T, g *multiplexer) {
 	t.Run("of the Upstream", func(t *testing.T) {
@@ -618,17 +626,38 @@ func caseSharedPolicies(t *testing.T, g *multiplexer) {
 			s.works()
 		}
 	})
+	t.Run("a transform.request of the Route", func(t *testing.T) {
+		before := len(g.handshakes("rewritten", 0))
+		l, one := g.connect(t, h1, "rewritten", http.Header{"X-Tenant": {"acme"}})
+		two := l.join(h1TLS, http.Header{"X-Tenant": {"initech"}})
+		if all := g.handshakes("rewritten", before); len(all) != 1 || all[0].RequestURI != "/" || all[0].Header.Get("X-Route-Request") != "" {
+			t.Errorf("the Upstream saw the handshakes %+v, want one that no Policy of the Route changed", all)
+		}
+		for i, s := range []*member{one, two} {
+			if want := "/rooms" + sharedTarget("rewritten") + "&tenant=" + []string{"acme", "initech"}[i]; s.open.Path != want {
+				t.Errorf("a session has the path %q, want %q", s.open.Path, want)
+			}
+			s.works()
+		}
+	})
 }
 
-// caseSharedProtocols checks the subprotocols of a client, which no Upstream hears
-// of: they go unanswered, unless a Policy sets one of them.
+// caseSharedProtocols checks the subprotocols of a client, of which the handshake of the
+// connection has none: the Node selects the first one that the Upstream's list has, unless
+// a Policy sets one of them, and leaves them unanswered without either. The Upstream learns
+// in the open envelope which one the client has, if any.
 func caseSharedProtocols(t *testing.T, g *multiplexer) {
 	const offered = "chat.v1, " + chosenProtocol
 	for _, tt := range []struct{ name, route, offer, want string }{
-		{"no Policy", "ws", offered, ""},
+		{"no list and no Policy", "ws", offered, ""},
 		{"a Policy that sets one of them", "fields", offered, chosenProtocol},
 		{"a Policy that sets another one", "fields", "chat.v1", ""},
 		{"none offered", "fields", "", ""},
+		{"two of a list", "spoken", offered, "chat.v1"},
+		{"the second one is of a list", "spoken", "chat.v9, chat.v3", "chat.v3"},
+		{"none is of a list", "spoken", "chat.v9, CHAT.V1", ""},
+		{"none offered for a list", "spoken", "", ""},
+		{"a Policy beside a list", "spoken-fields", offered, chosenProtocol},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			eachProto(t, h1Protos(), func(t *testing.T, p proto) {
@@ -637,10 +666,11 @@ func caseSharedProtocols(t *testing.T, g *multiplexer) {
 					h["Sec-Websocket-Protocol"] = []string{tt.offer}
 				}
 				before := len(g.handshakes(tt.route, 0))
-				_, s := g.connect(t, p, tt.route, h)
+				l, s := g.connect(t, p, tt.route, h)
 				if got := s.header.Get("Sec-WebSocket-Protocol"); got != tt.want {
 					t.Errorf("a client that offers %q is answered %q, want %q", tt.offer, got, tt.want)
 				}
+				l.WantSubprotocol(s.open, tt.want)
 				for _, up := range g.handshakes(tt.route, before) {
 					if got := up.Header.Get("Sec-WebSocket-Protocol"); got != wspeer.Multiplexed {
 						t.Errorf("the Upstream is offered %q, want %q", got, wspeer.Multiplexed)

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -40,6 +41,8 @@ type WebhookOptions struct {
 	Clock clock.Clock
 	// Logger receives the records of failures; nil discards them.
 	Logger *slog.Logger
+	// Metrics record what becomes of the requests; nil records nothing.
+	Metrics *Metrics
 }
 
 // Webhook is the conversion webhook. It is safe for concurrent use.
@@ -54,6 +57,7 @@ type Webhook struct {
 	text          *budget
 	slots         chan struct{}
 	failed        failures
+	met           *Metrics
 }
 
 // NewWebhook returns the conversion webhook of a release.
@@ -80,6 +84,7 @@ func newWebhook(o WebhookOptions, most limits) *Webhook {
 	h := &Webhook{
 		conv: o.Converters, version: o.Version, clk: o.Clock, served: Versions(o.Converters.Served()), max: most,
 		text: &budget{left: most.text}, slots: make(chan struct{}, most.conversions), failed: failures{clk: o.Clock, log: o.Logger},
+		met: o.Metrics,
 	}
 	for _, res := range resources() {
 		h.kinds = append(h.kinds, res.Kind)
@@ -155,13 +160,15 @@ func (h *Webhook) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		refuse(w, status, message)
 		return
 	}
+	begun := h.clk.Now()
 	held := &hold{b: h.text}
 	defer held.release()
-	answer, err := h.answer(req, held)
+	answer, became, err := h.answer(req, held)
 	if err != nil {
-		h.fail(req.Context(), w, err)
+		h.fail(req.Context(), w, err, begun)
 		return
 	}
+	h.met.answered(became, h.clk.Since(begun))
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", strconv.Itoa(len(answer)))
 	// The API server notices an answer that does not arrive.
@@ -188,31 +195,32 @@ func check(req *http.Request) (int, string) {
 
 // answer returns the text that answers req: a ConversionReview with the
 // objects converted, or with the failure of a request that cannot be served.
-func (h *Webhook) answer(req *http.Request, held *hold) ([]byte, error) {
+// The result says which one it is.
+func (h *Webhook) answer(req *http.Request, held *hold) ([]byte, result, error) {
 	ctx := req.Context()
 	body, err := h.read(req.Body, req.ContentLength, held)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if err := h.turn(ctx); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { <-h.slots }()
 	rv, err := readReview(body, h.max.objects)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	answer, err := h.convert(ctx, rv, held)
 	var no *refusedError
 	if !errors.As(err, &no) {
-		return answer, err
+		return answer, resultConverted, err
 	}
 	h.failed.add(ctx, no.reason, no.object)
 	answer = append(begin(nil, rv.uid), `],"result":{"status":"Failed","message":`...)
 	if answer, err = jsonval.AppendString(answer, clip(no.message, maxMessage)); err != nil {
-		return nil, fmt.Errorf("the message of a failure: %w", err)
+		return nil, 0, fmt.Errorf("the message of a failure: %w", err)
 	}
-	return append(answer, `}}}`...), nil
+	return append(answer, `}}}`...), resultRefused, nil
 }
 
 // read returns the body. Its buffer grows as the bytes arrive: a length that
@@ -361,26 +369,28 @@ func problems(ds diag.List) string {
 	return out.String()
 }
 
-// fail answers a request that the contract has no answer for.
-func (h *Webhook) fail(ctx context.Context, w http.ResponseWriter, err error) {
+// fail answers a request that the contract has no answer for, and that began
+// at begun.
+func (h *Webhook) fail(ctx context.Context, w http.ResponseWriter, err error, begun time.Time) {
 	var long tooLongError
 	var unread *unreadError
-	reason, status := "internal", http.StatusInternalServerError
+	reason, status, became := "internal", http.StatusInternalServerError, resultFailed
 	switch {
 	case ctx.Err() != nil:
 		// Whoever asked is gone.
 		return
 	case errors.Is(err, errBusy):
-		reason, status = "busy", http.StatusServiceUnavailable
+		reason, status, became = "busy", http.StatusServiceUnavailable, resultBusy
 		w.Header().Set("Retry-After", "1")
 	case errors.As(err, &long):
-		reason, status = "a body over the bound", http.StatusRequestEntityTooLarge
+		reason, status, became = "a body over the bound", http.StatusRequestEntityTooLarge, resultRefused
 	case errors.As(err, &unread):
-		reason, status = "a body that did not arrive", http.StatusBadRequest
+		reason, status, became = "a body that did not arrive", http.StatusBadRequest, resultRefused
 	case errors.Is(err, errMalformed):
-		reason, status = "malformed", http.StatusBadRequest
+		reason, status, became = "malformed", http.StatusBadRequest, resultRefused
 	}
 	h.failed.add(ctx, reason, "")
+	h.met.answered(became, h.clk.Since(begun))
 	refuse(w, status, clip(err.Error(), maxMessage))
 }
 

@@ -240,6 +240,7 @@ func (n *dialectNode) bundle() []byte {
 	}
 	doc("Route", "steps", "\n  match:\n    hosts: ["+stepsHost+"]\n    path: {exact: /digest}\n    methods: [POST]\n  composition:\n    mode: aggregate\n    steps:"+steps.String())
 	b.WriteString(stepDocuments())
+	b.WriteString(pictureDocuments(n))
 	return []byte(b.String())
 }
 
@@ -365,6 +366,8 @@ func nativeCalls() []nativeCall {
 		{name: "models of anthropic", dialect: anthropic, op: list, path: "/v1/models"},
 		{name: "a page of the models of anthropic", dialect: anthropic, op: list, path: "/v1/models?limit=5&after_id=claude-of-acme"},
 		{name: "the page before of the models of anthropic", dialect: anthropic, op: list, path: "/v1/models?before_id=claude-of-acme"},
+		{name: "the models of anthropic of a beta call", dialect: anthropic, op: list, path: "/v1/models?beta=true&limit=5"},
+		{name: "the models of anthropic in two stages", dialect: anthropic, op: list, path: "/v1/models?lifecycle[]=active&limit=5&lifecycle[]=retired"},
 		{name: "generateContent", dialect: gemini, op: generate, path: "/v1beta/models/%m:generateContent", body: `{` + contents + `,%c}`, asks: wants, sent: gets},
 		{name: "streamGenerateContent as events", dialect: gemini, op: generate, path: "/v1beta/models/%m:streamGenerateContent?alt=sse", stream: true, body: `{` + contents + `,%c}`, asks: wants, sent: gets},
 		{name: "streamGenerateContent as an array", dialect: gemini, op: generate, path: "/v1/models/%m:streamGenerateContent", stream: true, body: `{` + contents + `%c}`, sent: `,` + gets},
@@ -382,6 +385,7 @@ func nativeCalls() []nativeCall {
 		{name: "chat of mistral, streamed", dialect: mistral, op: generate, path: chat, stream: true, body: `{` + said + `,"stream":true,"model":"%m"%c}`, sent: `,` + nodeTokens},
 		{name: "embeddings of mistral", dialect: mistral, op: embed, path: "/v1/embeddings", body: texts},
 		{name: "models of mistral", dialect: mistral, op: list, path: "/v1/models"},
+		{name: "the models of mistral of one name and provider", dialect: mistral, op: list, path: "/v1/models?provider=acme&model=mistral-of-acme"},
 		{name: "chat of ollama", dialect: ollama, op: generate, path: "/api/chat", body: `{` + said + `,"stream":false, "model":"%m","options":{"num_ctx":4096,%c}}`, asks: `"num_predict":` + clientCap, sent: `"num_predict":` + nodeCap},
 		{name: "chat of ollama, streamed", dialect: ollama, op: generate, path: "/api/chat", stream: true, body: `{` + said + `, "model":"%m"%c}`, sent: `,"options":{"num_predict":` + nodeCap + `}`},
 		{name: "embeddings of ollama", dialect: ollama, op: embed, path: "/api/embed", body: texts},
@@ -496,6 +500,7 @@ func TestDialects(t *testing.T) {
 		{"two models in one Route", severalModelsDoc, caseTwoModels},
 		{"a step in every API", promptTemplatesDoc, caseStepOfEach},
 		{"one budget for a step in every API", severalModelsDoc, caseBudgetOfEach},
+		{"a picture by reference for two models", severalModelsDoc, casePictures},
 		{"a model that chooses the next", severalModelsDoc, caseStepChooses},
 		{"a step that fails beside another", severalModelsDoc, caseStepFails},
 		{"callers on one account", sharedAccountsDoc, caseSharedAccount},
@@ -561,10 +566,12 @@ func caseNativeCalls(t *testing.T, n *dialectNode) {
 		{dialect: v1alpha1.AIDialectAnthropic, op: mockai.Generate, path: "/v1/messages?beta=false"},
 		{dialect: v1alpha1.AIDialectAnthropic, op: mockai.Generate, path: "/v1/messages?beta=true&beta=true"},
 		{dialect: v1alpha1.AIDialectAnthropic, op: mockai.Generate, path: "/v1/messages?beta=true&limit=5"},
-		{dialect: v1alpha1.AIDialectAnthropic, op: mockai.ListModels, path: "/v1/models?beta=true"},
+		{dialect: v1alpha1.AIDialectAnthropic, op: mockai.ListModels, path: "/v1/models?beta=false"},
 		{dialect: v1alpha1.AIDialectAnthropic, op: mockai.ListModels, path: "/v1/models?limit=5&limit=6"},
 		{dialect: v1alpha1.AIDialectOpenAI, op: mockai.ListModels, path: "/v1/models?after_id=gpt-of-acme"},
 		{dialect: v1alpha1.AIDialectMistral, op: mockai.ListModels, path: "/v1/models?limit=5"},
+		{dialect: v1alpha1.AIDialectMistral, op: mockai.ListModels, path: "/v1/models?model=a&model=b"},
+		{dialect: v1alpha1.AIDialectOpenAI, op: mockai.ListModels, path: "/v1/models?lifecycle[]=active"},
 	} {
 		t.Run("refused "+string(c.dialect)+" "+strings.ReplaceAll(c.path, n.secret, "secret"), func(t *testing.T) {
 			before := n.count(c.dialect)
@@ -584,12 +591,33 @@ func caseNativeCalls(t *testing.T, n *dialectNode) {
 	// Nor does a field of the body with which a request goes around the configuration of the
 	// operator. The client learns which one it is.
 	const said, blocks = `"messages":[{"role":"user","content":"Say hello."}]`, `"messages":[{"role":"user","content":[{"text":"Say hello."}]}]`
+	const contents = `"contents":[{"parts":[{"text":"Say hello."}]}]`
 	for field, c := range map[string]nativeCall{
 		"background":        {dialect: v1alpha1.AIDialectOpenAI, path: "/v1/responses", body: `{"model":"%m","input":"Say hello.","background":true}`},
+		"moderation.model":  {dialect: v1alpha1.AIDialectOpenAI, path: "/v1/chat/completions", body: `{"model":"%m",` + said + `,"moderation":{"model":"moderation-of-the-client"}}`},
+		"tools[0].model":    {dialect: v1alpha1.AIDialectOpenAI, path: "/v1/responses", body: `{"model":"%m","input":"Say hello.","tools":[{"type":"image_generation","model":"image-of-the-client"}]}`},
 		"fallbacks":         {dialect: v1alpha1.AIDialectAnthropic, path: "/v1/messages", body: `{"model":"%m","max_tokens":5,` + said + `,"fallbacks":[{"model":"claude-of-the-client"}]}`},
 		"projectIdentifier": {dialect: v1alpha1.AIDialectBedrock, path: "/model/%m/converse", body: `{` + blocks + `,"projectIdentifier":"project-of-the-client"}`},
 		"additionalModelRequestFields.fallbacks": {
 			dialect: v1alpha1.AIDialectBedrock, path: "/model/%m/converse", body: `{` + blocks + `,"additionalModelRequestFields":{"fallbacks":"default"}}`,
+		},
+		"billing_policy.bill_to": {
+			dialect: v1alpha1.AIDialectAnthropic, path: "/v1/messages", body: `{"model":"%m","max_tokens":5,` + said + `,"billing_policy":{"type":"billing_policy","bill_to":"user_profile"}}`,
+		},
+		"guardrailConfig.guardrailIdentifier": {
+			dialect: v1alpha1.AIDialectBedrock, path: "/model/%m/converse",
+			body: `{` + blocks + `,"guardrailConfig":{"guardrailIdentifier":"arn:aws:bedrock:eu-west-1:111122223333:guardrail/abc","guardrailVersion":"1"}}`,
+		},
+		"generationConfig.routingConfig": {
+			dialect: v1alpha1.AIDialectGemini, path: "/v1beta/models/%m:generateContent",
+			body: `{` + contents + `,"generationConfig":{"routingConfig":{"manualMode":{"modelName":"gemini-of-the-client"}}}}`,
+		},
+		"tools[0].retrieval.vertexAiSearch.datastore": {
+			dialect: v1alpha1.AIDialectGemini, path: "/v1beta/models/%m:generateContent",
+			body: `{` + contents + `,"tools":[{"retrieval":{"vertexAiSearch":{"datastore":"projects/p/locations/l/collections/c/dataStores/d"}}}]}`,
+		},
+		"guardrails[0].moderation_llm_v2.model_name": {
+			dialect: v1alpha1.AIDialectMistral, path: "/v1/chat/completions", body: `{"model":"%m",` + said + `,"guardrails":[{"moderation_llm_v2":{"model_name":"moderation-of-the-client"}}]}`,
 		},
 	} {
 		t.Run("refused "+string(c.dialect)+" "+field, func(t *testing.T) {

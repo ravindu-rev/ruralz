@@ -166,7 +166,7 @@ func mustRender(t *testing.T, r *Renderer) *Render {
 // swapped swaps rend in and returns the test render's bytes.
 func swapped(t *testing.T, r *Renderer, ws *Workspace, rend *Render) string {
 	t.Helper()
-	if err := r.Swap(rend); err != nil {
+	if err := r.swap(rend); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(ws.Config())
@@ -197,8 +197,8 @@ func TestRenderUnchanged(t *testing.T) {
 	if !slices.Equal(rend.Listeners, wantListeners) || rend.Admin != (Port{Name: "admin", Port: 9901, TestPort: 9901}) {
 		t.Errorf("listeners %v, admin %v", rend.Listeners, rend.Admin)
 	}
-	if rend.Listeners[0].URL() != "http://127.0.0.1:8080" || rend.Listeners[1].URL() != "https://127.0.0.1:8443" || rend.AdminURL() != "http://127.0.0.1:9901" {
-		t.Errorf("URLs %s, %s, %s", rend.Listeners[0].URL(), rend.Listeners[1].URL(), rend.AdminURL())
+	if rend.Listeners[0].URL() != "http://127.0.0.1:8080" || rend.Listeners[1].URL() != "https://127.0.0.1:8443" || rend.adminURL() != "http://127.0.0.1:9901" {
+		t.Errorf("URLs %s, %s, %s", rend.Listeners[0].URL(), rend.Listeners[1].URL(), rend.adminURL())
 	}
 	text := swapped(t, r, ws, rend)
 	if digestOf(t, ws.Config()) != rend.TestDigest {
@@ -208,7 +208,7 @@ func TestRenderUnchanged(t *testing.T) {
 		t.Errorf("the literal ${ is not escaped in the test render:\n%s", text)
 	}
 	if _, err := os.Stat(ws.staged()); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("Swap left the staged file: %v", err)
+		t.Errorf("the swap left the staged file: %v", err)
 	}
 }
 
@@ -370,11 +370,11 @@ func TestRenderOverrides(t *testing.T) {
 	}
 
 	writeTestFile(t, dir, "local/tls.crt", "rotated-canary")
-	if err := r.RefreshSecrets(mustRender(t, r)); err != nil {
+	if err := r.refreshSecrets(mustRender(t, r)); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(cert); string(got) != "rotated-canary" { //nolint:gosec // G304: a copy in the test's private directory.
-		t.Errorf("RefreshSecrets left %q", got)
+		t.Errorf("refreshSecrets left %q", got)
 	}
 
 	writeTestFile(t, dir, "overrides.yaml", "env:RURALZ_STATE_STORE_URL: local/redis-url\n")

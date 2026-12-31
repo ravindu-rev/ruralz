@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/launch"
 	"github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
@@ -33,6 +34,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
+	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
 // Tests for ruralz dev run with the real ruralzd: the controllable-clock
@@ -49,8 +51,7 @@ const buildTimeout = 10 * time.Minute
 var builtRuralzd binaries.Set
 
 // TestMain builds ruralzd once per test binary as the controllable-clock
-// build that serves the milestone in progress, and removes it when the tests
-// end.
+// build, and removes it when the tests end.
 func TestMain(m *testing.M) { os.Exit(runTests(m)) }
 
 func runTests(m *testing.M) int {
@@ -67,7 +68,7 @@ func runTests(m *testing.M) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
 	defer cancel()
-	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Preview: true, Commands: []string{binaries.Ruralzd}})
+	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Commands: []string{binaries.Ruralzd}})
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "dev: %v\n", err)
 		return 2
@@ -457,8 +458,26 @@ func TestRunPinnedFiles(t *testing.T) {
 	}
 }
 
+// laterUpstream is an Upstream of a protocol that no release serves before
+// milestone M4: the CLI renders it, and ruralzd refuses it for good.
+const laterUpstream = `---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: events
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "127.0.0.1:9092"
+`
+
+// laterMessage is what ruralzd says of laterUpstream.
+const laterMessage = `protocol "kafka" is not served by this release (Planned (M4))`
+
 // TestRunJSONEvents covers --output json: a ready event, then an active
-// event after a reload, each one NDJSON object with every member.
+// event after a reload, each one NDJSON object with every member, and a
+// rejected event after a change that ruralzd refuses, with its cause beside the
+// test render ruralzd still serves.
 func TestRunJSONEvents(t *testing.T) {
 	up := upstream(t)
 	dir := t.TempDir()
@@ -474,7 +493,14 @@ func TestRunJSONEvents(t *testing.T) {
 		`"listeners":\[\{"name":"http","url":"http://127\.0\.0\.1:\d+"\}\],` +
 		`"ports":\[\{"name":"http","port":8080,"testPort":\d+\},\{"name":"admin","port":9901,"testPort":\d+\}\]\}$`)
 	if len(got) != 2 || !member.MatchString(got[0]) || !member.MatchString(got[1]) {
-		t.Errorf("events:\n%s", d.inv.stdout)
+		t.Fatalf("events:\n%s", d.inv.stdout)
+	}
+	writeFile(t, dir, "bundle.yaml", devBundle(up, "three")+laterUpstream)
+	d.drive("the rejected event", func() bool { return strings.Contains(d.inv.stdout.String(), `"event":"rejected"`) })
+	want := strings.TrimSuffix(strings.Replace(got[1], `"event":"active"`, `"event":"rejected"`, 1), "}") +
+		`,"code":"RZ-CFG-040","message":` + strconv.Quote(laterMessage) + "}"
+	if got := lines(d.inv.stdout.String()); len(got) != 3 || got[2] != want {
+		t.Errorf("events:\n%s\nwant the last one to be\n%s", d.inv.stdout, want)
 	}
 	d.signal(syscall.SIGTERM)
 	d.driveNode("the Drain", d.exited)
@@ -483,22 +509,94 @@ func TestRunJSONEvents(t *testing.T) {
 	}
 }
 
-// TestRunRejectedReload: a render ruralzd cannot activate, here one whose
-// env secret is unset, keeps the active Revision: once the ready timeout
-// passes the command prints that it still serves it.
+// TestRunRefusedReload: a change that ruralzd refuses for good, here one with a
+// feature of a later milestone, is printed with its cause at once, though the
+// ready timeout is far away, and the active Revision keeps serving. The change
+// back is active again.
+func TestRunRefusedReload(t *testing.T) {
+	up := upstream(t)
+	dir := t.TempDir()
+	src := writeFile(t, dir, "bundle.yaml", devBundle(up, "one"))
+	d := startDevRun(t, nil, src, "--ephemeral-ports", "--ready-timeout", "10h")
+	r := d.readyBlock()
+	change := func(content, want string) {
+		t.Helper()
+		before := d.inv.stdout.String()
+		added := func() string { return strings.TrimPrefix(d.inv.stdout.String(), before) }
+		writeFile(t, dir, "bundle.yaml", content)
+		d.drive("what became of the change", func() bool { return strings.HasSuffix(added(), "\n") })
+		if got := added(); got != want {
+			t.Errorf("after the change: %q, want %q", got, want)
+		}
+	}
+	change(devBundle(up, "two")+laterUpstream, "rejected, still serving "+r.revision+": RZ-CFG-040 "+laterMessage+"\n")
+	client := &http.Client{Timeout: 10 * time.Second}
+	if code, mark, _ := get(t, client, r.listeners["http"]+"/"); code != http.StatusOK || mark != "one" {
+		t.Errorf("after the refused change: GET = %d, x-dev %q", code, mark)
+	}
+	change(devBundle(up, "one"), "active "+r.revision+"\n")
+	client.CloseIdleConnections()
+	d.signal(os.Interrupt)
+	d.signal(os.Interrupt)
+	d.driveNode("the Drain", d.exited)
+	if code := d.inv.wait(t); code != command.ExitInterrupted {
+		t.Errorf("dev run = exit %d, want 130", code)
+	}
+}
+
+// TestRunRefusedBundle: a first Bundle that ruralzd refuses for good, here one
+// with a feature of a later milestone, ends the command at once, though the
+// ready timeout is far away: exit 2 with the cause, ruralzd stopped and the
+// private directory removed. --output json has one rejected event with the
+// cause, which names no test render.
+func TestRunRefusedBundle(t *testing.T) {
+	src := writeFile(t, t.TempDir(), "bundle.yaml", devBundle("127.0.0.1:9000", "one")+laterUpstream)
+	for name, tc := range map[string]struct {
+		args   []string
+		stdout string
+	}{
+		"text": {},
+		"JSON": {args: []string{"--output", "json"}, stdout: `{"event":"rejected","revision":"","digest":"","testDigest":"","admin":"","adminTokenFile":"",` +
+			`"listeners":[],"ports":[],"code":"RZ-CFG-040","message":` + strconv.Quote(laterMessage) + "}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := startDevRun(t, nil, append([]string{src, "--ephemeral-ports", "--ready-timeout", "10h"}, tc.args...)...)
+			d.awaitLog("the refusal", "revision rejected")
+			d.drive("the command to stop ruralzd", func() bool { return strings.Contains(d.inv.stderr.String(), drainRecord) })
+			d.driveNode("the stop", d.exited)
+			code, stdout, stderr := d.inv.wait(t), d.inv.stdout.String(), d.inv.stderr.String()
+			if code != command.ExitNoResult || stdout != tc.stdout || !strings.HasSuffix(stderr, "\nruralz dev run: ruralzd refused the Bundle: RZ-CFG-040 "+laterMessage+"\n") {
+				t.Errorf("dev run = exit %d, want 2\n--- stdout ---\n%s\n--- stderr ---\n%s", code, stdout, stderr)
+			}
+			if entries, _ := os.ReadDir(d.tmp); len(entries) != 0 {
+				t.Errorf("the private directory stays: %v", entries)
+			}
+		})
+	}
+}
+
+// TestRunRejectedReload: a render ruralzd cannot activate and tries again, here
+// one whose env secret is unset, keeps the active Revision: only once the ready
+// timeout passes the command prints that it still serves it, and why.
 func TestRunRejectedReload(t *testing.T) {
 	up := upstream(t)
 	dir := t.TempDir()
 	src := writeFile(t, dir, "bundle.yaml", devBundle(up, "one"))
-	d := startDevRun(t, nil, src, "--ephemeral-ports", "--ready-timeout", "5s")
+	d := startDevRun(t, nil, src, "--ephemeral-ports", "--ready-timeout", "2m")
 	r := d.readyBlock()
 	broken := strings.Replace(devBundle(up, "one"), "      port: 8080\n",
 		"      port: 8080\n  stateStore:\n    driver: redis\n    url: {secretRef: {provider: env, name: RURALZ_SECRET_UNSET_IN_TEST}}\n", 1)
 	writeFile(t, dir, "bundle.yaml", broken)
 	before := d.inv.stdout.String()
 	d.drive("ruralzd to refuse the render", func() bool { return strings.Contains(d.inv.stderr.String(), "RZ-CFG-026") })
-	d.expire("the rejection", func() bool { return strings.Contains(d.inv.stdout.String(), "rejected, still serving ") })
-	if added := strings.TrimPrefix(d.inv.stdout.String(), before); added != "rejected, still serving "+r.revision+"\n" {
+	polls := d.clk.Now().Add(3 * launch.ReadyInterval)
+	d.drive("a few polls", func() bool { return d.clk.Now().After(polls) })
+	if added := strings.TrimPrefix(d.inv.stdout.String(), before); added != "" {
+		t.Errorf("before the ready timeout: %q, want nothing, since ruralzd tries again", added)
+	}
+	d.expire("the rejection", func() bool { return strings.HasSuffix(strings.TrimPrefix(d.inv.stdout.String(), before), "\n") })
+	want := "rejected, still serving " + r.revision + ": RZ-CFG-026 "
+	if added := strings.TrimPrefix(d.inv.stdout.String(), before); !strings.HasPrefix(added, want) || !strings.Contains(added, "RURALZ_SECRET_UNSET_IN_TEST") || strings.Count(added, "\n") != 1 {
 		t.Errorf("after the broken edit: %q", added)
 	}
 	d.signal(os.Interrupt)
@@ -506,6 +604,167 @@ func TestRunRejectedReload(t *testing.T) {
 	d.driveNode("the Drain", d.exited)
 	if code := d.inv.wait(t); code != command.ExitInterrupted {
 		t.Errorf("dev run = exit %d, want 130", code)
+	}
+}
+
+// TestRunFollowsTheAdminPort: without --ephemeral-ports an edit of admin.port
+// moves ruralzd's admin API, and the command goes with it: it reports the edit
+// active with the new admin URL. While another process has the port, ruralzd
+// refuses the edit and the command stays at the port before; once the port is
+// free, after the ready timeout, ruralzd takes it and the command follows.
+func TestRunFollowsTheAdminPort(t *testing.T) {
+	up := upstream(t)
+	listener, first, second, third := proc.FreePort(t), proc.FreePort(t), proc.FreePort(t), proc.FreePort(t)
+	bundle := func(admin int) string {
+		return strings.Replace(devBundle(up, "one"), "      port: 8080\n", fmt.Sprintf("      port: %d\n  admin: {port: %d}\n", listener, admin), 1)
+	}
+	at := func(port int) string { return "http://127.0.0.1:" + strconv.Itoa(port) }
+	dir := t.TempDir()
+	src := writeFile(t, dir, "bundle.yaml", bundle(first))
+	d := startDevRun(t, nil, src, "--ready-timeout", "2m")
+	r := d.readyBlock()
+	if r.admin != at(first) || r.listeners["http"] != at(listener) || r.mapping != nil {
+		t.Fatalf("readiness block %+v, want the ports of the Bundle and no mapping", r)
+	}
+	// ruralzd goes on serving the connections that it holds on a port that it
+	// left, so each request takes a new one.
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	// answers fails unless ruralzd's admin API answers at port, and nothing at
+	// the ports left.
+	answers := func(port int, left ...int) {
+		t.Helper()
+		if code, _, _ := get(t, client, at(port)+"/readyz"); code != http.StatusOK {
+			t.Errorf("GET %s/readyz = %d", at(port), code)
+		}
+		for _, p := range left {
+			if code, _, _ := get(t, client, at(p)+"/readyz"); code != 0 {
+				t.Errorf("GET %s/readyz = %d, want no answer", at(p), code)
+			}
+		}
+	}
+	before := d.inv.stdout.String()
+	added := func() string { return strings.TrimPrefix(d.inv.stdout.String(), before) }
+	// moved fails unless the command has printed that ruralzd serves an edit
+	// with its admin API at port, and returns the Revision.
+	moved := func(port int) string {
+		t.Helper()
+		form := regexp.MustCompile(`^active (rev-[0-9a-f]{12})\nadmin: ` + regexp.QuoteMeta(at(port)) +
+			`\nruralz dev tap --admin ` + regexp.QuoteMeta(at(port)) + ` --admin-token-file ` + regexp.QuoteMeta(r.tokenFile) + `\n$`)
+		parts := form.FindStringSubmatch(added())
+		if parts == nil {
+			t.Fatalf("after the edit of admin.port to %d: %q", port, added())
+		}
+		before = d.inv.stdout.String()
+		return parts[1]
+	}
+	told := func() bool { return strings.Contains(added(), "ruralz dev tap ") }
+
+	writeFile(t, dir, "bundle.yaml", bundle(second))
+	d.drive("the activation", told)
+	rev := moved(second)
+	answers(second, first)
+
+	busy, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp4", "127.0.0.1:"+strconv.Itoa(third))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = busy.Close() }()
+	writeFile(t, dir, "bundle.yaml", bundle(third))
+	d.drive("ruralzd to refuse the busy port", func() bool { return strings.Contains(d.inv.stderr.String(), "RZ-CFG-039") })
+	polls := d.clk.Now().Add(3 * launch.ReadyInterval)
+	d.drive("a few polls", func() bool { return d.clk.Now().After(polls) })
+	if out := added(); out != "" {
+		t.Errorf("before the ready timeout: %q, want nothing, since ruralzd tries again", out)
+	}
+	d.expire("the ready timeout", func() bool { return strings.HasSuffix(added(), "\n") })
+	if out := added(); !strings.HasPrefix(out, "rejected, still serving "+rev+": RZ-CFG-039 ") || strings.Count(out, "\n") != 1 {
+		t.Errorf("once the ready timeout has passed: %q", out)
+	}
+	answers(second)
+	before = d.inv.stdout.String()
+	_ = busy.Close()
+	d.expire("ruralzd to take the port", told)
+	moved(third)
+	answers(third, second)
+
+	writeFile(t, dir, "bundle.yaml", bundle(first))
+	d.drive("the change back", told)
+	if rev := moved(first); rev != r.revision {
+		t.Errorf("the change back activated %s, want %s", rev, r.revision)
+	}
+	answers(first, third)
+	d.signal(os.Interrupt)
+	d.signal(os.Interrupt)
+	d.driveNode("the Drain", d.exited)
+	if code := d.inv.wait(t); code != command.ExitInterrupted {
+		t.Errorf("dev run = exit %d, want 130\n%s", code, d.inv.stderr)
+	}
+}
+
+// TestRunFollowsTheListenerPort: an edit of only a listener's port is reported
+// active with the URL that serves the listener from then on. With
+// --ephemeral-ports that is the URL before, as the port in ruralzd stays, so
+// ruralzd loads nothing; without them ruralzd moves the listener.
+func TestRunFollowsTheListenerPort(t *testing.T) {
+	up := upstream(t)
+	// ruralzd goes on serving the connections that it holds on a port that it
+	// left, so each request takes a new one.
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	first, second, admin := proc.FreePort(t), proc.FreePort(t), proc.FreePort(t)
+	for _, tc := range []struct {
+		name string
+		args []string
+		// loads is how many Revisions ruralzd activates.
+		loads int
+		// url and mapping are what serves the listener after the edit, of what
+		// served it before.
+		url     func(before string) string
+		mapping func(before []string) string
+	}{
+		{
+			name: "rewritten", args: []string{"--ephemeral-ports"}, loads: 1,
+			url: func(before string) string { return before },
+			mapping: func(before []string) string {
+				return strings.Replace(strings.Join(before, "\n")+"\n", strconv.Itoa(first), strconv.Itoa(second), 1)
+			},
+		},
+		{
+			name: "as in the Bundle", loads: 2,
+			url:     func(string) string { return "http://127.0.0.1:" + strconv.Itoa(second) },
+			mapping: func([]string) string { return "" },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle := func(port int) string {
+				return strings.Replace(devBundle(up, "one"), "      port: 8080\n", fmt.Sprintf("      port: %d\n  admin: {port: %d}\n", port, admin), 1)
+			}
+			dir := t.TempDir()
+			src := writeFile(t, dir, "bundle.yaml", bundle(first))
+			d := startDevRun(t, nil, append([]string{src}, tc.args...)...)
+			r := d.readyBlock()
+			before := d.inv.stdout.String()
+			added := func() string { return strings.TrimPrefix(d.inv.stdout.String(), before) }
+
+			writeFile(t, dir, "bundle.yaml", bundle(second))
+			want := "listener http: " + tc.url(r.listeners["http"]) + "\n" + tc.mapping(r.mapping)
+			d.drive("the activation", func() bool { return strings.HasSuffix(added(), want) })
+			active, _, _ := strings.Cut(added(), "\n")
+			if !regexp.MustCompile(`^active rev-[0-9a-f]{12}$`).MatchString(active) || active == "active "+r.revision || added() != active+"\n"+want {
+				t.Errorf("after the edit: %q, want an active line with another Revision than %s, then %q", added(), r.revision, want)
+			}
+			if code, mark, _ := get(t, client, tc.url(r.listeners["http"])+"/"); code != http.StatusOK || mark != "one" {
+				t.Errorf("GET %s = %d, x-dev %q", tc.url(r.listeners["http"]), code, mark)
+			}
+			d.signal(os.Interrupt)
+			d.signal(os.Interrupt)
+			d.driveNode("the Drain", d.exited)
+			if code := d.inv.wait(t); code != command.ExitInterrupted {
+				t.Errorf("dev run = exit %d, want 130\n%s", code, d.inv.stderr)
+			}
+			if got := strings.Count(d.inv.stderr.String(), "revision activated"); got != tc.loads {
+				t.Errorf("ruralzd activated %d Revisions, want %d\n%s", got, tc.loads, d.inv.stderr)
+			}
+		})
 	}
 }
 

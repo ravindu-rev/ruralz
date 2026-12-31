@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/cache/revalidate"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -57,10 +58,11 @@ func TestStaleWhileRevalidate(t *testing.T) {
 	}
 }
 
-// signalStore signals each applied lease refresh or end-stale write.
+// signalStore hands over the entry of each applied lease refresh, and none for an
+// end-stale write.
 type signalStore struct {
 	*testStore
-	done chan statestore.LeaseMode
+	done chan []byte
 }
 
 // Write implements statestore.Store.
@@ -68,49 +70,59 @@ func (s *signalStore) Write(ctx context.Context, batch []*statestore.Write) {
 	s.testStore.Write(ctx, batch)
 	for _, w := range batch {
 		if w.Lease.Mode == statestore.LeaseRefresh || w.Lease.Mode == statestore.LeaseEndStale {
-			s.done <- w.Lease.Mode
+			s.done <- w.Lease.Entry
 		}
 	}
 }
 
 // replayed is one Replay call.
 type replayed struct {
-	route, upstream, url string
-	header               http.Header
+	route, upstream, step, url string
+	header                     http.Header
 }
 
 // TestBackgroundRevalidation checks the job a stale hit queues, run by the
 // Node's workers over the entry the Filter stored: the replay of the saved
-// request with the stored validators to the entry's Route and Upstream,
-// then a 304 refresh or a full response's replacement under the lease,
-// which the next lookup serves.
+// request with the stored validators to the entry's Route and Upstream, or
+// composition step, then a 304 refresh or a full response's replacement under
+// the lease, which the next lookup serves. The entry then names the step that has
+// answered.
 func TestBackgroundRevalidation(t *testing.T) {
 	tests := []struct {
-		name   string
-		status int
-		hdr    func(now time.Time) http.Header
-		body   string
-		want   string
-		age    string
+		name string
+		// gave is the step that gave the entry, and answers the one that runs in the
+		// replay; "" on a Route with upstreams.
+		gave, answers string
+		status        int
+		hdr           func(now time.Time) http.Header
+		body          string
+		want          string
+		age           string
 	}{
-		{"304 refreshes", http.StatusNotModified, func(now time.Time) http.Header {
+		{"304 refreshes", "", "", http.StatusNotModified, func(now time.Time) http.Header {
 			return http.Header{"Etag": {`"v1"`}, "Cache-Control": {"max-age=120"}, "Date": {date(now)}}
 		}, "", "old", "0"},
-		{"full response replaces", http.StatusOK, func(now time.Time) http.Header {
+		{"full response replaces", "", "", http.StatusOK, func(now time.Time) http.Header {
 			return http.Header{"Etag": {`"v2"`}, "Cache-Control": {"max-age=120"}, "Date": {date(now)}}
+		}, "new", "new", "0"},
+		{"304 of the composition step refreshes", "last", "last", http.StatusNotModified, func(now time.Time) http.Header {
+			return http.Header{"Etag": {`"v1"`}, "Cache-Control": {"max-age=120"}, "Date": {date(now)}}
+		}, "", "old", "0"},
+		{"full response of another composition step replaces", "last", "first", http.StatusOK, func(now time.Time) http.Header {
+			return http.Header{"Etag": {`"v1"`}, "Cache-Control": {"max-age=120"}, "Date": {date(now)}}
 		}, "new", "new", "0"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHarness(t)
-			sig := &signalStore{testStore: h.store, done: make(chan statestore.LeaseMode, 4)}
+			sig := &signalStore{testStore: h.store, done: make(chan []byte, 4)}
 			var mu sync.Mutex
 			var calls []replayed
-			h.replay = filtertest.ReplayFunc(func(_ context.Context, route, upstream string, req *http.Request) (*http.Response, error) {
+			h.replay = filtertest.ReplayFunc(func(_ context.Context, route, upstream, step string, req *http.Request) (*http.Response, string, error) {
 				mu.Lock()
-				calls = append(calls, replayed{route: route, upstream: upstream, url: req.URL.String(), header: req.Header.Clone()})
+				calls = append(calls, replayed{route: route, upstream: upstream, step: step, url: req.URL.String(), header: req.Header.Clone()})
 				mu.Unlock()
-				return &http.Response{StatusCode: tt.status, Header: tt.hdr(h.clk.Now()), Body: io.NopCloser(strings.NewReader(tt.body))}, nil
+				return &http.Response{StatusCode: tt.status, Header: tt.hdr(h.clk.Now()), Body: io.NopCloser(strings.NewReader(tt.body))}, tt.answers, nil
 			})
 			env := h.env()
 			env.CacheStore = sig
@@ -129,20 +141,33 @@ func TestBackgroundRevalidation(t *testing.T) {
 				}
 			})
 
-			h.prime(http.Header{"Accept": {"application/json"}}, header("max-age=60, stale-while-revalidate=30", t0), "old")
+			upstream := testUpstream
+			if tt.gave != "" {
+				upstream = ""
+			}
+			h.do(h.get(http.Header{"Accept": {"application/json"}}), leg{
+				status: http.StatusOK, header: header("max-age=60, stale-while-revalidate=30", t0), body: "old", composed: tt.gave != "", step: tt.gave,
+			})
 			h.clk.Advance(70 * time.Second)
 			if o := h.do(h.get(nil), leg{}); o.x.CacheResult != "stale" {
 				t.Fatalf("result %q, want stale", o.x.CacheResult)
 			}
+			var stored entry
 			select {
-			case <-sig.done:
+			case b := <-sig.done:
+				if err := decodeEntry(&stored, b); err != nil {
+					t.Fatalf("the revalidation wrote % x: %v", b, err)
+				}
 			case <-time.After(waitLimit):
 				t.Fatal("the revalidation wrote nothing")
+			}
+			if stored.upstream != upstream || stored.step != tt.answers {
+				t.Errorf("the entry names the Upstream %q and the step %q, want %q and %q", stored.upstream, stored.step, upstream, tt.answers)
 			}
 			mu.Lock()
 			got := slices.Clone(calls)
 			mu.Unlock()
-			if len(got) != 1 || got[0].route != testRoute || got[0].upstream != testUpstream ||
+			if len(got) != 1 || got[0].route != testRoute || got[0].upstream != upstream || got[0].step != tt.gave ||
 				got[0].url != "https://shop.example/v1/catalog?page=2" || got[0].header.Get("If-None-Match") != `"v1"` ||
 				got[0].header.Get("Accept") != "application/json" {
 				t.Fatalf("replays %+v", got)
@@ -270,6 +295,122 @@ func TestValidationNonSelecting304(t *testing.T) {
 	}
 	if n := len(h.queue.recorded()); n != 1 {
 		t.Errorf("%d writes, want none beyond the store", n)
+	}
+}
+
+// TestValidationByStep checks the request-path validation of an entry of a
+// composition: the legs are told which step gave it, since no other one may get its
+// validators. A 304 of that step refreshes the entry. One of another step speaks of
+// another response, also where its entity tag is the same, and passes through. A
+// full response is stored with the step that gave it.
+func TestValidationByStep(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		// gave is the step that the entry names, and answers the one that runs now.
+		gave, answers string
+		status        int
+		// got is the body that the client gets, and stored says that the answer goes to
+		// the store.
+		got    string
+		stored bool
+	}{
+		{"a 304 of the step that gave the entry", "last", "last", http.StatusNotModified, "old", true},
+		{"a 304 of another step", "last", "first", http.StatusNotModified, "", false},
+		{"a 304 for an entry without a step", "", "last", http.StatusNotModified, "", false},
+		{"a full response of another step", "last", "first", http.StatusOK, "new", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.do(h.get(nil), leg{status: http.StatusOK, header: header("max-age=60, stale-if-error=300", t0), body: "old", composed: true, step: tt.gave})
+			h.clk.Advance(2 * time.Minute)
+			l := leg{status: tt.status, header: fresh60(h.clk.Now()), composed: true, step: tt.answers}
+			if tt.status == http.StatusOK {
+				l.body = "new"
+			}
+			o := h.do(h.get(nil), l)
+			if want := []filtertest.Validators{{Step: tt.gave}}; !slices.Equal(o.x.Validators, want) {
+				t.Errorf("the legs are told of %+v, want %+v", o.x.Validators, want)
+			}
+			if string(o.body) != tt.got || o.cached != (tt.got == "old") {
+				t.Errorf("%d %q, from the cache %v; want %q", o.status, o.body, o.cached, tt.got)
+			}
+			ws := h.queue.recorded()
+			if !tt.stored {
+				if len(ws) != 1 {
+					t.Errorf("%d writes, want none beyond the store", len(ws))
+				}
+				return
+			}
+			if len(ws) != 2 {
+				t.Fatalf("%d writes, want one beyond the store", len(ws))
+			}
+			var e entry
+			if err := decodeEntry(&e, ws[1].w.Cache.Entry); err != nil || e.step != tt.answers || string(e.body) != tt.got {
+				t.Errorf("the store has %q of the step %q (%v), want %q of %q", e.body, e.step, err, tt.got, tt.answers)
+			}
+		})
+	}
+}
+
+// TestValidationByUpstream checks the request-path validation on a Route with
+// upstreams: the legs are told which Upstream gave the entry, since no other one may
+// get its validators. A 304 of that Upstream refreshes the entry. One of another
+// Upstream speaks of another response, also where its entity tag is the same, and
+// passes through. A full response is stored with the Upstream that gave it, and in
+// place of a failure the entry serves, whichever Upstream fails. An entry that names no
+// Upstream, such as one of a composition that the Route had before, is nobody's to
+// validate and serves all the same.
+func TestValidationByUpstream(t *testing.T) {
+	const blue, green = "catalog-blue", "catalog-green"
+	for _, tt := range []struct {
+		name string
+		// gave is the Upstream that the entry names, and answers the one that the
+		// request goes to now.
+		gave, answers string
+		status        int
+		// got is the body that the client gets, and stored says that the answer goes to
+		// the store.
+		got    string
+		stored bool
+	}{
+		{"a 304 of the Upstream that gave the entry", blue, blue, http.StatusNotModified, "old", true},
+		{"a 304 of another Upstream", blue, green, http.StatusNotModified, "", false},
+		{"a 304 for an entry without an Upstream", "", green, http.StatusNotModified, "", false},
+		{"a full response of the Upstream that gave the entry", blue, blue, http.StatusOK, "new", true},
+		{"a full response of another Upstream", blue, green, http.StatusOK, "new", true},
+		{"a full response for an entry without an Upstream", "", green, http.StatusOK, "new", true},
+		{"a failure of another Upstream", blue, green, http.StatusServiceUnavailable, "old", false},
+		{"a failure for an entry without an Upstream", "", green, http.StatusServiceUnavailable, "old", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.do(h.get(nil), leg{status: http.StatusOK, header: header("max-age=60, stale-if-error=300", t0), body: "old", upstream: tt.gave, composed: tt.gave == ""})
+			if hit := h.do(h.get(nil), leg{}); hit.x.CacheResult != "hit" || string(hit.body) != "old" {
+				t.Fatalf("while fresh: %s %q, want a hit", hit.x.CacheResult, hit.body)
+			}
+			h.clk.Advance(2 * time.Minute)
+			l := leg{status: tt.status, header: fresh60(h.clk.Now()), upstream: tt.answers}
+			if tt.status != http.StatusNotModified {
+				l.body = "new"
+			}
+			o := h.do(h.get(nil), l)
+			if want := []filtertest.Validators{{Upstream: tt.gave}}; !slices.Equal(o.x.Validators, want) {
+				t.Errorf("the legs are told of %+v, want %+v", o.x.Validators, want)
+			}
+			if o.cached != (tt.got == "old") || string(o.body) != tt.got {
+				t.Errorf("%d %q, from the cache %v; want %q", o.status, o.body, o.cached, tt.got)
+			}
+			ws := h.queue.recorded()[1:]
+			if len(ws) == 0 && !tt.stored {
+				return
+			}
+			var e entry
+			if len(ws) != 1 || !tt.stored {
+				t.Errorf("%d writes beyond the store of the entry, want one %v", len(ws), tt.stored)
+			} else if err := decodeEntry(&e, ws[0].w.Cache.Entry); err != nil || e.upstream != tt.answers || string(e.body) != tt.got {
+				t.Errorf("the store has %q of the Upstream %q (%v), want %q of %q", e.body, e.upstream, err, tt.got, tt.answers)
+			}
+		})
 	}
 }
 
@@ -438,6 +579,37 @@ func TestOnlyIfCached(t *testing.T) {
 	nostore := http.Header{"Cache-Control": {"only-if-cached, no-store"}}
 	if o := h.do(h.get(nostore), leg{}); o.forwarded || o.status != http.StatusGatewayTimeout || o.x.CacheResult != "bypass" {
 		t.Errorf("bypass under only-if-cached: forwarded %v, status %d, result %q", o.forwarded, o.status, o.x.CacheResult)
+	}
+}
+
+// TestOnlyIfCachedUnderFailure checks that only-if-cached gets 504 RZ-RT-018 also
+// where the lookup fails or ends by its deadline: a decision of the Policy, on which
+// failureMode, open or closed, has no say. It is a bypass like any failed lookup.
+func TestOnlyIfCachedUnderFailure(t *testing.T) {
+	for _, serr := range []*statestore.Error{
+		statestore.ErrTimeout, statestore.ErrFailed, statestore.ErrBreakerOpen, statestore.ErrNotAttempted, statestore.ErrUnsupported,
+	} {
+		t.Run(serr.Code(), func(t *testing.T) {
+			h := newHarness(t)
+			h.prime(nil, fresh60(t0), "stored")
+			before := h.count()
+			h.store.readErr = serr
+			o := h.do(h.get(http.Header{"Cache-Control": {"only-if-cached"}}), leg{status: http.StatusOK, header: fresh60(t0), body: "new"})
+			if o.result.Outcome != filter.Respond || o.forwarded || o.status != http.StatusGatewayTimeout || o.result.Response.Code != CodeOnlyIfCached {
+				t.Fatalf("Result %+v, want 504 %s", o.result, CodeOnlyIfCached)
+			}
+			before[emit.CacheBypass]++
+			if o.x.CacheResult != "bypass" || h.count() != before {
+				t.Errorf("result %q, counts %v; want one more bypass, %v", o.x.CacheResult, h.count(), before)
+			}
+			if got := cacheStatus(o.header); !slices.Equal(got, []string{"ruralz"}) {
+				t.Errorf("Cache-Status %q, want one that names neither a hit nor a forward", got)
+			}
+			h.store.readErr = nil
+			if o := h.do(h.get(http.Header{"Cache-Control": {"only-if-cached"}}), leg{}); string(o.body) != "stored" {
+				t.Errorf("once the State Store answers: %+v, want the stored response", o.result)
+			}
+		})
 	}
 }
 

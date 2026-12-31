@@ -35,9 +35,9 @@ var (
 	// ErrClosed is a miss of an entry whose last Lease closed.
 	ErrClosed = errors.New("credential registry entry closed")
 	// ErrExpired is a credential that expired before its fetch returned.
-	ErrExpired = errors.New("credential expired before its response arrived")
+	ErrExpired = Failure(emit.AIRefreshInvalid, errors.New("credential expired before its response arrived"))
 	// ErrPanic is a fetch whose Source panicked.
-	ErrPanic = errors.New("credential fetch panicked")
+	ErrPanic = Failure(emit.AIRefreshInvalid, errors.New("credential fetch panicked"))
 )
 
 // Key identifies an entry: one per Policy or AIProvider and fetch
@@ -97,7 +97,8 @@ type Source interface {
 	// Registry clock's time of sending, reading any secret it needs from
 	// secrets, the table of the entry's newest Lease. ctx ends at the
 	// Key's timeout, at the end of Run and at the entry's last Close.
-	// Errors carry no secret and no credential.
+	// Errors carry no secret and no credential, and their reason (Failure)
+	// where the request got an answer or was never sent.
 	Fetch(ctx context.Context, secrets secret.Store, start time.Time) (Credential, error)
 	// CloseIdleConnections closes the idle connections of the Source's
 	// clients; the Registry calls it once the entry closed.
@@ -106,13 +107,16 @@ type Source interface {
 
 // Holder is what a Lease lends its entry: the secret table the entry's
 // fetches read while the Lease is its newest, and the telemetry they
-// record into. A nil Age or Failures records nothing; a nil Log uses the
-// Registry's logger.
+// record into. A nil handle records nothing; a nil Log uses the Registry's
+// logger.
 type Holder struct {
-	Secrets  secret.Store
-	Log      *slog.Logger
-	Age      emit.Gauge
+	Secrets secret.Store
+	Log     *slog.Logger
+	Age     emit.Gauge
+	// Failures counts each failed fetch, and Reasons those of each
+	// emit.AIRefresh* reason.
 	Failures emit.Counter
+	Reasons  [emit.NumAIRefreshFailureReasons]emit.Counter
 }
 
 // holder is a Lease's Holder with every handle set.
@@ -121,6 +125,7 @@ type holder struct {
 	log      *slog.Logger
 	age      emit.Gauge
 	failures emit.Counter
+	reasons  [emit.NumAIRefreshFailureReasons]emit.Counter
 }
 
 // setAge records a credential age in whole seconds.
@@ -377,6 +382,7 @@ func (e *entry) finish(ctx context.Context, f *flight, c *Credential, err error,
 		h.setAge(now.Sub(c.Obtained))
 	case !stopping:
 		h.failures.Add(0, 1)
+		h.reasons[reasonOf(err)].Add(0, 1)
 		h.log.LogAttrs(ctx, slog.LevelWarn, MsgFetchFailed, append(e.key.logAttrs(), slog.String(catalog.KeyError, err.Error()))...)
 		if held != nil && now.Before(held.Expires) {
 			h.setAge(now.Sub(held.Obtained))

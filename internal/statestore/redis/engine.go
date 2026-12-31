@@ -280,7 +280,7 @@ func (d *Driver) adminOn(ctx context.Context, c doer, key string, args ...string
 func (d *Driver) identified(ctx context.Context, sh *shard, id identity) {
 	v, now := sh.vec, d.clk.Now()
 	if id.ms > 0 {
-		v.clock.Store(&serverClock{ms: id.ms, at: now})
+		sh.clock.Store(&serverClock{ms: id.ms, at: now})
 	}
 	v.mu.Lock()
 	was := v.engine

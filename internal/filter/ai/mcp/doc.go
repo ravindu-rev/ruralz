@@ -50,10 +50,25 @@
 // what the data plane adds itself. What the arguments make too long stops growing
 // once the Node is sure to refuse it.
 //
+// The other arguments are query parameters of GET, HEAD and DELETE, and the members of
+// a JSON body of any other method. For a Route that makes gRPC calls of its requests the
+// google.api.http rule decides instead, the one that the Route itself finds for the
+// request (filter.BuildEnv.Transcoding): the body holds all of them, or one alone, and the
+// others are in the query, where the members of an object are parameters of their own
+// under names such as filter.text. For a Route with a fixed GraphQL operation an argument
+// whose name the expressions of its variables read from the query is a query parameter
+// beside the body too (filter.BuildEnv.Operation). A body has the arguments as the client
+// wrote them.
+//
 // The input schema judges the arguments first. A call that fails it, or whose
 // arguments have no place in the request, and every response of the Route that is
-// no success, is a result with isError, which the model reads and corrects. A
-// JSON-RPC error is for what the client got wrong.
+// no success, is a result with isError, which the model reads and corrects. The
+// text of a 429 or a 503 names the time of its Retry-After. A JSON-RPC error is
+// for what the client got wrong.
+//
+// The annotations of a tool in tools/list say what a call does, by what its Route calls:
+// the type of a fixed GraphQL operation or the idempotency_level of a gRPC method, and
+// else the HTTP method.
 //
 // # Memory
 //
@@ -65,6 +80,15 @@
 // the answer. A string that is only compared, such as the method or the name of a
 // tool, is read where it stands in the body. Past limits.maxBufferedBytes the
 // request ends with 503 RZ-RT-004.
+//
+// # Telemetry
+//
+// The span and the metrics of the Policy follow the OpenTelemetry conventions for
+// MCP (docs/architecture/10-observability.md "MCP requests"). They tell which
+// message a request was, which error it was answered with, and which tool ran for
+// how long. Every name in them is one of the server's: a method, a version or a
+// tool that only the client named is _OTHER or left out, and no argument, no
+// result and no id of a message is told at all.
 //
 // # Configuration
 //

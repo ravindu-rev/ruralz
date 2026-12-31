@@ -48,6 +48,13 @@ type jwtNode struct {
 // tokens, and waits until the Node is ready.
 func startJWT(t *testing.T, c mockidp.Config, prepare func(*mockidp.Server)) *jwtNode {
 	t.Helper()
+	return startChallengingJWT(t, c, "", prepare)
+}
+
+// startChallengingJWT is startJWT with the fields of config.challenge, a flow
+// mapping, "" for none.
+func startChallengingJWT(t *testing.T, c mockidp.Config, challenge string, prepare func(*mockidp.Server)) *jwtNode {
+	t.Helper()
 	top := newTopology(t, topology.Config{})
 	c.Now = top.Now
 	idp, err := top.StartIDP(c)
@@ -58,10 +65,14 @@ func startJWT(t *testing.T, c mockidp.Config, prepare func(*mockidp.Server)) *jw
 		prepare(idp)
 	}
 	mock := startMock(t, top, mockup.Config{})
+	config := fmt.Sprintf("    issuers:\n      - issuer: %q\n        jwksUrl: %q\n        audiences: [api]\n", idp.Issuer(), idp.JWKSURL())
+	if challenge != "" {
+		config += "    challenge: " + challenge + "\n"
+	}
 	b := bundle(
 		gatewayDoc(webListener),
 		upstreamDoc("backend", mock.Addr(), ""),
-		policyDoc("jwt", "auth.jwt", fmt.Sprintf("    issuers:\n      - issuer: %q\n        jwksUrl: %q\n        audiences: [api]\n", idp.Issuer(), idp.JWKSURL())),
+		policyDoc("jwt", "auth.jwt", config),
 		routeDoc("orders", "/orders", "backend", "jwt"),
 	)
 	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{Bundle: b})
@@ -236,6 +247,44 @@ func TestJWKSFailedPrefetchStillActivates(t *testing.T) {
 	})
 	waitDegraded(t, j.node, "jwks_stale", false)
 	j.wantFetches(t, "after the retry", 2)
+}
+
+func TestJWTChallengeOnEvery401(t *testing.T) {
+	// Every 401 of the Policy names the metadata document and the scopes of
+	// config.challenge: one of the Policy's failureMode, while the issuer has
+	// no keys, and those of the credential.
+	const challenge = `Bearer realm="ruralz", resource_metadata="https://api.shop.example/.well-known/oauth-protected-resource", scope="orders:read orders:write"`
+	j := startChallengingJWT(t, mockidp.Config{CacheControl: maxAge300},
+		`{resourceMetadata: "https://api.shop.example/.well-known/oauth-protected-resource", scopes: ["orders:write", "orders:read"]}`,
+		func(idp *mockidp.Server) {
+			idp.SetJWKSOverride(mockidp.Override{Status: http.StatusInternalServerError})
+		})
+	wantChallenge := func(what string, r reply, code string) {
+		t.Helper()
+		wantCode(t, what, r, http.StatusUnauthorized, code)
+		if v := r.header.Values("WWW-Authenticate"); len(v) != 1 || v[0] != challenge {
+			t.Errorf("%s: WWW-Authenticate %q, want %q", what, v, challenge)
+		}
+	}
+	j.waitFetches(t, 1)
+	k, _ := j.idp.Key(mockidp.RS256)
+	tok := j.token(t, k, nil)
+	wantChallenge("no token", get(t, j.c, j.url), "RZ-AUTH-001")
+	wantChallenge("token without usable keys", j.call(t, tok), "RZ-AUTH-006")
+	j.idp.SetJWKSOverride(mockidp.Override{})
+	advance(t, j.top, refreshInterval)
+	j.waitFetches(t, 2)
+	waitFor(t, "keys after the retry", func() (bool, string) {
+		r := j.call(t, tok)
+		return r.status == http.StatusOK, r.String()
+	})
+	wantChallenge("malformed token", j.call(t, "a.b"), "RZ-AUTH-002")
+	other, err := j.idp.MintWith(k, nil, map[string]any{"aud": "another", "sub": "alice"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantChallenge("token of another audience", j.call(t, other), "RZ-AUTH-003")
+	wantChallenge("unknown kid", j.call(t, j.unknownKid(t, "unknown")), "RZ-AUTH-005")
 }
 
 func TestJWKSRemovedKeyStopsAtHalfLife(t *testing.T) {

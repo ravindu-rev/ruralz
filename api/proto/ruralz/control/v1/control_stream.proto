@@ -339,6 +339,11 @@ message Nack {
 
   // Human-readable detail, truncated to 4 KiB (target).
   string detail = 5;
+
+  // Set when code is that of a Plugin (RZ-CFG-033), a policy artifact
+  // (RZ-CFG-054) or a pinned image (RZ-CFG-063) whose signature does not pass.
+  // It means nothing beside another code.
+  bool signature_failed = 6;
 }
 
 // NackClass classifies a Nack (foundation pack section 8.3).

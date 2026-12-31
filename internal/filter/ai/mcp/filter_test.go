@@ -19,9 +19,9 @@ const serverInfo = `{"name":"orders","version":"` + revision + `"}`
 
 // listed is the tools member of the answer to tools/list of orders.
 const listed = `"tools":[` +
-	`{"name":"get_order","description":"Read one order.","inputSchema":{"properties":{"expand":{},"limit":{"maximum":100,"type":"integer"},"orderId":{}},"required":["orderId"],"type":"object"}},` +
-	`{"name":"create_order","description":"Place an order.","inputSchema":{"properties":{"qty":{"type":"integer"},"sku":{"type":"string"}},"type":"object"}},` +
-	`{"name":"ship_order","description":"Ship an order.","inputSchema":{"type":"object"}}]`
+	`{"name":"get_order","description":"Read one order.","inputSchema":{"properties":{"expand":{},"limit":{"maximum":100,"type":"integer"},"orderId":{}},"required":["orderId"],"type":"object"},"annotations":{"readOnlyHint":true}},` +
+	`{"name":"create_order","description":"Place an order.","inputSchema":{"properties":{"qty":{"type":"integer"},"sku":{"type":"string"}},"type":"object"},"annotations":{"readOnlyHint":false}},` +
+	`{"name":"ship_order","description":"Ship an order.","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":false,"idempotentHint":true}}]`
 
 // TestAdmit: any method but POST is 405 with Allow: POST, since the server has
 // no stream to open and no session to end, and a request of a page whose origin

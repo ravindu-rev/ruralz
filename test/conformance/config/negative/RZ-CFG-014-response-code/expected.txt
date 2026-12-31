@@ -1,0 +1,1 @@
+ruralz.yaml:58:36 error RZ-CFG-014 Policy/name-error spec.config.response.set[name=x-error-code].valueExpression: CEL headers config.response.set[].valueExpression: response.code is not available here (the code is read only in onResponse and in Gateway.spec.telemetry.accessLog.when) (attached at ruralz.yaml:20:7)

@@ -33,6 +33,29 @@ func TestChallenges(t *testing.T) {
 	}
 }
 
+// TestJWTChallenge: each parameter is a quoted-string of its own, one that is
+// not set is left out, and the scopes stand in one parameter with a space
+// between them.
+func TestJWTChallenge(t *testing.T) {
+	const metadata = "https://api.example/.well-known/oauth-protected-resource"
+	tests := []struct {
+		name, metadata string
+		scopes         []string
+		want           string
+	}{
+		{"neither", "", nil, `Bearer realm="ruralz"`},
+		{"metadata", metadata, nil, `Bearer realm="ruralz", resource_metadata="` + metadata + `"`},
+		{"one scope", "", []string{"orders:read"}, `Bearer realm="ruralz", scope="orders:read"`},
+		{"both", metadata, []string{"orders:read", "orders:write"}, `Bearer realm="ruralz", resource_metadata="` + metadata + `", scope="orders:read orders:write"`},
+		{"quoted", `a"b\c`, []string{`d"e`}, `Bearer realm="ruralz", resource_metadata="a\"b\\c", scope="d\"e"`},
+	}
+	for _, tt := range tests {
+		if got := JWTChallenge(tt.metadata, tt.scopes); got != tt.want {
+			t.Errorf("%s: JWTChallenge = %s, want %s", tt.name, got, tt.want)
+		}
+	}
+}
+
 func TestAPIKeyHeader(t *testing.T) {
 	empty, custom := "", "X-Partner-Key"
 	tests := []struct {

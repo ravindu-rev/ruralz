@@ -5,6 +5,8 @@ package exchange
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"net/http"
 	"strings"
@@ -108,6 +110,92 @@ func TestReceivedInternal(t *testing.T) {
 	}
 }
 
+func TestReceivedUpgrade(t *testing.T) {
+	// Received tells the handshake of a WebSocket session that the Route serves from
+	// any other request, on its legs too, and not one more request of the pooled state.
+	f := newFixture(t)
+	x := f.pool.Get()
+	x.Begin(serverRequest(http.MethodGet, "/chat", "", http.Header{"Upgrade": {"websocket"}}), start("/chat"))
+	x.SetRoute(testRoute("chat", snapshot.BodyNeeds{}), nil)
+	if x.Exchange().Received().Upgrade {
+		t.Error("Received().Upgrade = true for a request that nobody serves a session for")
+	}
+	x.SetUpgrade()
+	l := x.Leg("chat", "")
+	if !x.Exchange().Received().Upgrade || !l.Exchange().Received().Upgrade {
+		t.Errorf("Received().Upgrade = %t, on a leg %t, want both", x.Exchange().Received().Upgrade, l.Exchange().Received().Upgrade)
+	}
+	l.Release()
+	f.pool.Put(x)
+	if x.upgrade {
+		t.Error("the pooled state is still that of a handshake")
+	}
+}
+
+func TestReceivedCredentials(t *testing.T) {
+	// Received tells the handshake that came with credentials of a user from one that
+	// came without, on its legs too, whatever a Policy makes of the fields since, and
+	// nothing of any other request, nor of the next one of the pooled state.
+	f := newFixture(t)
+	certificate := &filter.ConnTLS{State: &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{}}}}
+	for _, tt := range []struct {
+		name  string
+		h     http.Header
+		tls   *filter.ConnTLS
+		plain bool
+		want  bool
+	}{
+		{name: "none", h: http.Header{"Sec-Websocket-Protocol": {"chat"}}},
+		{name: "none over TLS", tls: &filter.ConnTLS{State: &tls.ConnectionState{}}},
+		{name: "a cookie", h: http.Header{"Cookie": {"session=1"}}, want: true},
+		{name: "an empty cookie", h: http.Header{"Cookie": {""}}, want: true},
+		{name: "a user", h: http.Header{"Authorization": {"Basic YTpi"}}, want: true},
+		{name: "a certificate", tls: certificate, want: true},
+		{name: "no handshake", h: http.Header{"Cookie": {"session=1"}, "Authorization": {"Basic YTpi"}}, tls: certificate, plain: true},
+	} {
+		x, s := f.pool.Get(), start("/chat")
+		s.TLS = tt.tls
+		x.Begin(serverRequest(http.MethodGet, "/chat", "", tt.h), s)
+		x.SetRoute(testRoute("chat", snapshot.BodyNeeds{}), nil)
+		if !tt.plain {
+			x.SetUpgrade()
+		}
+		h := x.Exchange().Header()
+		h.Del("Cookie")
+		h.Del("Authorization")
+		if !tt.want {
+			h.Set("Cookie", "session=of-the-node")
+			h.Set("Authorization", "Bearer of-the-node")
+		}
+		l := x.Leg("chat", "")
+		if got, onLeg := x.Exchange().Received().Credentials, l.Exchange().Received().Credentials; got != tt.want || onLeg != tt.want {
+			t.Errorf("%s: Received().Credentials = %t, on a leg %t, want %t", tt.name, got, onLeg, tt.want)
+		}
+		l.Release()
+		f.pool.Put(x)
+		if x.credentials {
+			t.Errorf("%s: the pooled state still has credentials", tt.name)
+		}
+	}
+}
+
+func TestReceivedMutates(t *testing.T) {
+	// Received tells the requests of a Route that runs a mutation for each of them, on
+	// their legs too, and those of no other Route.
+	f := newFixture(t)
+	changing, plain := testRoute("changing", snapshot.BodyNeeds{}), testRoute("plain", snapshot.BodyNeeds{})
+	changing.Mutates = true
+	for _, rt := range []*snapshot.Route{changing, plain} {
+		x := f.routed(serverRequest(http.MethodGet, "/", "", nil), rt)
+		l := x.Leg("orders", "")
+		if got, onLeg := x.Exchange().Received().Mutates, l.Exchange().Received().Mutates; got != rt.Mutates || onLeg != rt.Mutates {
+			t.Errorf("Route %s: Received().Mutates = %t, on a leg %t, want %t", rt.Name, got, onLeg, rt.Mutates)
+		}
+		l.Release()
+		f.pool.Put(x)
+	}
+}
+
 // asked is a Decoder that has some requests kept out of the Response Cache.
 type asked struct {
 	snapshot.Decoder
@@ -126,7 +214,7 @@ func (d *asked) Cacheable(r *http.Request, m jsonval.Budget) bool {
 }
 
 // Recheck implements snapshot.Cacheable.
-func (*asked) Recheck(context.Context, filter.Exchange) error { return nil }
+func (*asked) Recheck(context.Context, filter.Exchange) (any, error) { return nil, nil }
 
 func TestReceivedUncached(t *testing.T) {
 	// The Decoder of a Route with a cache Policy says which requests the
@@ -173,17 +261,51 @@ func TestReceivedUncached(t *testing.T) {
 
 func TestUpstreamOfAComposition(t *testing.T) {
 	// The response of a composition is no one Upstream's for the Response Cache,
-	// while CEL has the Upstream of its last step.
+	// but may be one step's, while CEL has the Upstream of its last step.
 	f := newFixture(t)
-	for _, composed := range []bool{true, false} {
+	for _, want := range []expr.Upstream{
+		{Name: "orders", Endpoint: "e:80", Composed: true, Step: "last"},
+		{Name: "orders", Endpoint: "e:80", Composed: true},
+		{Name: "orders", Endpoint: "e:80"},
+	} {
 		x := f.routed(serverRequest(http.MethodGet, "/", "", nil), teeRoute(false))
-		x.SetResponse(&snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Upstream: "orders", Endpoint: "e:80", Composed: composed})
+		x.SetResponse(&snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Upstream: "orders", Endpoint: "e:80", Composed: want.Composed, Step: want.Step})
 		x.Enter(testPolicy("cache", 1, phase.ClassCache, phase.ScopeRoute, 1), phase.OnResponse, nil)
-		if got, want := x.Exchange().Vars().Upstream, (expr.Upstream{Name: "orders", Endpoint: "e:80", Composed: composed}); got == nil || *got != want {
+		if got := x.Exchange().Vars().Upstream; got == nil || *got != want {
 			t.Errorf("Vars().Upstream = %+v, want %+v", got, want)
 		}
 		f.pool.Put(x)
 	}
+}
+
+func TestValidatorsReachTheLegs(t *testing.T) {
+	// The Response Cache says in the client chain whose validators the preconditions of
+	// a request are, which its legs go by. A leg view changes nothing, and the next
+	// request on the pooled state knows nothing of it.
+	f := newFixture(t)
+	x := f.routed(serverRequest(http.MethodGet, "/", "", nil), teeRoute(false))
+	wants := func(when string, validating bool, upstream, step string) {
+		t.Helper()
+		if o := x.Outbound(); o.Validating != validating || o.StoredUpstream != upstream || o.StoredStep != step {
+			t.Errorf("%s: validating %v for the Upstream %q and the step %q, want %v for %q and %q",
+				when, o.Validating, o.StoredUpstream, o.StoredStep, validating, upstream, step)
+		}
+	}
+	wants("before", false, "", "")
+	x.Exchange().SetValidators("", "last")
+	wants("validated for a step", true, "", "last")
+	l := x.Leg("inventory", "first")
+	l.Exchange().SetValidators("inventory", "first")
+	wants("behind a leg", true, "", "last")
+	l.Release()
+	f.pool.Put(x)
+	x = f.routed(serverRequest(http.MethodGet, "/", "", nil), teeRoute(false))
+	wants("the next request", false, "", "")
+	x.Exchange().SetValidators("orders", "")
+	wants("validated for an Upstream", true, "orders", "")
+	x.Exchange().SetValidators("", "")
+	wants("for nobody", true, "", "")
+	f.pool.Put(x)
 }
 
 func TestLegResponseKeptForTheStore(t *testing.T) {

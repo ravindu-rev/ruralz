@@ -1,0 +1,1 @@
+ruralz.yaml:39:7 error RZ-CFG-062 Route/shop-graph spec.graphql.supergraph: the supergraph restricts access with @authenticated, which Ruralz does not enforce at 4:3 (guard the Route with auth and authz Policies, and compose the supergraph without the directive)

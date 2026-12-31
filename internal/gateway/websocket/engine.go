@@ -6,11 +6,14 @@ package websocket
 import (
 	"bufio"
 	"io"
+	"net/http"
 	"runtime"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -37,10 +40,11 @@ type Settings struct {
 	WriteTimeout time.Duration
 	// Compression agrees with a client that offers it on permessage-deflate.
 	Compression bool
-	// Multiplex has the sessions share a connection to each Endpoint, and Claims
-	// are the claims of a client that the Upstream then learns.
-	Multiplex bool
-	Claims    []string
+	// Multiplex has the sessions share a connection to each Endpoint. Claims are the
+	// claims of a client that the Upstream then learns, and Subprotocols those that
+	// the Node then speaks in its place (selected).
+	Multiplex            bool
+	Claims, Subprotocols []string
 }
 
 // SettingsOf returns the settings of an Upstream's websocket object, nil for
@@ -55,9 +59,22 @@ func SettingsOf(ws *v1alpha1.UpstreamWebSocket) Settings {
 	}
 	s.Compression = ws.Compression != nil && *ws.Compression
 	if ws.Mode != nil && *ws.Mode == v1alpha1.WebSocketModeMultiplex {
-		s.Multiplex, s.Claims = true, ws.Claims
+		s.Multiplex, s.Claims, s.Subprotocols = true, ws.Claims, ws.Subprotocols
 	}
 	return s
+}
+
+// selected returns the header section of the Node's own 101 for the handshake r: with
+// the first subprotocol the client offers that is among those of the Upstream, byte for
+// byte, or empty without one (docs/architecture/07-multi-protocol.md "Shared
+// connections").
+func (s Settings) selected(r *http.Request) http.Header {
+	for p := range handshake.Tokens(r.Header, handshake.FieldProtocol) {
+		if slices.Contains(s.Subprotocols, p) {
+			return http.Header{handshake.FieldProtocol: {p}}
+		}
+	}
+	return http.Header{}
 }
 
 // Engine makes the hops and sessions of a Node, and holds what they share:

@@ -92,9 +92,11 @@ type Driver struct {
 	// of the connection's zone map, replaced by SetZones.
 	zone  string
 	zones atomic.Pointer[zoneTable]
-	// nodes returns the published Node count (Deps.Nodes), read at each
-	// memory reading.
-	nodes func() int64
+	// nodes returns the published Node count (Deps.Nodes), and declared is
+	// stateStore.nodes, replaced by SetNodes; both are read at each memory
+	// reading (nodeCount).
+	nodes    func() int64
+	declared atomic.Int64
 
 	reg      registry
 	single   *shard // standalone, sentinel: the primary
@@ -243,6 +245,7 @@ func New(ctx context.Context, cfg statestore.Config, deps statestore.Deps, opts 
 		opts: opts, gate: gate, sha: scriptSHA(), probe: probe, tlsc: tlsc, zone: deps.Zone, nodes: deps.Nodes,
 	}
 	d.zones.Store(newZoneTable(deps.Zone, cfg.Zones))
+	d.declared.Store(cfg.Nodes)
 	d.start(ctx)
 	return d, nil
 }

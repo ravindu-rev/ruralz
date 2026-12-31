@@ -10,6 +10,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/launch"
 	"github.com/ravindu-rev/ruralz/internal/cli/launch/launchtest"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
@@ -135,50 +138,104 @@ func runBundle(t *testing.T, files map[string]string, args ...string) (int, stri
 }
 
 // runCases runs ruralz test run --bundle on the Bundle at dir, with the
-// environment environ and with args, the last of which are the case files. The
-// built ruralzd runs until the command ends. Both clocks stand still until the
-// child serves, then walk with real time until its Drain starts, so the
-// command's ready timeout leaves the child the time it gives it in production;
-// then the child's clock alone runs through the Drain, so the command's exit
-// bound does not end a child still shutting down.
+// environment environ and with args, the last of which are the case files, to
+// its end, and returns its exit code and its output.
 func runCases(t *testing.T, environ []string, dir string, args ...string) (int, string, string) {
+	t.Helper()
+	return startCases(t, nil, environ, dir, args...).end()
+}
+
+// caseRun is one ruralz test run --bundle with the built ruralzd.
+type caseRun struct {
+	t    *testing.T
+	clk  *clocktest.Fake
+	node *launchtest.NodeClock
+	// stop ends the command's context, as a signal does.
+	stop           context.CancelCauseFunc
+	done           chan int
+	stdout, stderr *lockedBuffer
+}
+
+// The records of ruralzd that say how far it has come.
+const (
+	activatedRecord = "revision activated"
+	servingRecord   = "listener serving"
+	drainRecord     = "drain started"
+	jumpRecord      = "drain jumped to its deadline"
+	deadlineRecord  = "drain deadline reached"
+)
+
+// startCases starts what runCases runs; mutate adjusts the options.
+func startCases(t *testing.T, mutate func(*Options), environ []string, dir string, args ...string) *caseRun {
 	t.Helper()
 	if !builtRuralzd.TestClock {
 		t.Skip("the ruralzd under test is not the controllable-clock build")
 	}
 	t.Setenv("TMPDIR", t.TempDir())
-	clk := clocktest.New(epoch())
 	node, child := launchtest.CommandSocket(t)
-	o := Options{Clock: clk, Version: launchtest.BinaryVersion(t, builtRuralzd.Ruralzd), Serves: servesPreview}
+	ctx, stop := context.WithCancelCause(context.Background())
+	r := &caseRun{t: t, clk: clocktest.New(epoch()), node: node, stop: stop, done: make(chan int, 1), stdout: &lockedBuffer{}, stderr: &lockedBuffer{}}
+	o := Options{Clock: r.clk, Version: launchtest.BinaryVersion(t, builtRuralzd.Ruralzd), Serves: servesPreview}
 	o.Launch.ExtraFiles = []*os.File{child}
 	o.Notify = func(chan<- os.Signal, ...os.Signal) {}
 	o.StopNotify = func(chan<- os.Signal) {}
-	stdout, stderr := &lockedBuffer{}, &lockedBuffer{}
-	sio := command.NewIO(stdout, stderr, environ, epoch, "linux")
-	done := make(chan int, 1)
-	all := append([]string{"test", "run", "--bundle", dir, "--ruralzd", builtRuralzd.Ruralzd}, args...)
-	go func() { done <- command.Execute(context.Background(), sio, "ruralz", Specs(o), all) }()
-	deadline := time.Now().Add(90 * time.Second)
-	for {
-		select {
-		case code := <-done:
-			return code, stdout.String(), stderr.String()
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the command did not end\n--- stdout ---\n%s\n--- stderr ---\n%s", stdout, stderr)
-		}
-		pause := 10 * time.Millisecond
-		switch s := stderr.String(); {
-		case strings.Contains(s, "drain started"):
-			node.Advance(t, time.Second)
-		case strings.Contains(s, "revision activated") && strings.Contains(s, "listener serving"):
-			clk.Advance(step)
-			node.Advance(t, step)
-			pause = step
-		}
-		time.Sleep(pause)
+	if mutate != nil {
+		mutate(&o)
 	}
+	sio := command.NewIO(r.stdout, r.stderr, environ, epoch, "linux")
+	all := append([]string{"test", "run", "--bundle", dir, "--ruralzd", builtRuralzd.Ruralzd}, args...)
+	go func() { r.done <- command.Execute(ctx, sio, "ruralz", Specs(o), all) }()
+	return r
+}
+
+// logged reports whether ruralzd has logged record.
+func (r *caseRun) logged(record string) bool { return strings.Contains(r.stderr.String(), record) }
+
+// walk moves the clocks as far as the child has come. Both stand still until it
+// serves, however long that takes, then go on with real time until its Drain
+// starts, so what the command waits for has the time that it has in
+// production. From there on the clock of the child stands still, so only a
+// second SIGTERM takes the Drain to its deadline, and that of the command goes
+// on each time that it waits for its next look at /readyz. Past the deadline
+// the clock of the child alone runs, so the command's exit bound does not end a
+// child still shutting down.
+func (r *caseRun) walk() {
+	pause := 10 * time.Millisecond
+	switch {
+	case r.logged(deadlineRecord):
+		r.node.Advance(r.t, time.Second)
+	case r.logged(drainRecord):
+		now, cancel := context.WithCancel(context.Background())
+		cancel()
+		if r.clk.BlockUntilDue(now, r.clk.Now().Add(launch.DrainInterval)) == nil {
+			r.clk.Advance(launch.DrainInterval)
+		}
+	case r.logged(activatedRecord) && r.logged(servingRecord):
+		r.clk.Advance(step)
+		r.node.Advance(r.t, step)
+		pause = step
+	}
+	time.Sleep(pause)
+}
+
+// until moves the clocks by move until cond holds, under a real-time deadline.
+func (r *caseRun) until(what string, move func(), cond func() bool) {
+	r.t.Helper()
+	for deadline := time.Now().Add(90 * time.Second); !cond(); move() {
+		if time.Now().After(deadline) {
+			r.t.Fatalf("timed out waiting for %s\n--- stdout ---\n%s\n--- stderr ---\n%s", what, r.stdout, r.stderr)
+		}
+	}
+}
+
+// ended reports whether the command has ended.
+func (r *caseRun) ended() bool { return len(r.done) > 0 }
+
+// end walks the clocks until the command has ended.
+func (r *caseRun) end() (int, string, string) {
+	r.t.Helper()
+	r.until("the command to end", r.walk, r.ended)
+	return <-r.done, r.stdout.String(), r.stderr.String()
 }
 
 // TestBundleRun launches ruralzd on the Bundle with every port rewritten,
@@ -204,6 +261,93 @@ func TestBundleRun(t *testing.T) {
 	}
 }
 
+// TestBundleRunStopsAtOnce: once the command is done with the ruralzd that it
+// launched, after the last case or an exit 2, the second SIGTERM takes the Drain
+// to its deadline, though the clock of ruralzd stands still from its start on.
+func TestBundleRunStopsAtOnce(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mutate func(*Options)
+		code   int
+	}{
+		"after the cases": {code: command.ExitNegative},
+		"after a ruralzd of another release": {
+			mutate: func(o *Options) { o.Version = "9.9.9" }, code: command.ExitNoResult,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, "bundle/ruralz.yaml", bundleYAML)
+			code, stdout, stderr := startCases(t, tc.mutate, nil, filepath.Join(dir, "bundle"), write(t, dir, "redirects.yaml", bundleCases)).end()
+			if code != tc.code || !strings.Contains(stderr, jumpRecord) {
+				t.Errorf("exit %d, want %d and the record %q\n--- stdout ---\n%s\n--- stderr ---\n%s", code, tc.code, jumpRecord, stdout, stderr)
+			}
+		})
+	}
+}
+
+// TestBundleRunRefused: a Bundle that ruralzd refuses for good, here one with an
+// Upstream of a protocol that no build serves before milestone M4, ends the
+// command at once, though the ready timeout is far away: no case runs, and it
+// exits 2 with the cause on standard error, in both forms of the output.
+func TestBundleRunRefused(t *testing.T) {
+	const cause = `RZ-CFG-040 protocol "kafka" is not served by this release (Planned (M4))`
+	dir := t.TempDir()
+	write(t, dir, "bundle/ruralz.yaml", bundleYAML+"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: events}\n"+
+		"spec:\n  protocol: kafka\n  endpoints: [{address: \"127.0.0.1:9092\"}]\n")
+	cases := write(t, dir, "redirects.yaml", bundleCases)
+	for _, output := range []string{"text", "json"} {
+		t.Run(output, func(t *testing.T) {
+			r := startCases(t, nil, nil, filepath.Join(dir, "bundle"), "--ready-timeout", "10h", "--output", output, cases)
+			r.until("ruralzd to refuse the Bundle", func() { time.Sleep(10 * time.Millisecond) }, func() bool { return r.logged("revision rejected") })
+			// The clock of ruralzd stands still, so it tries nothing again.
+			r.until("the command to stop ruralzd", func() { r.clk.Advance(step); time.Sleep(step) }, func() bool { return r.logged(drainRecord) })
+			code, stdout, stderr := r.end()
+			if code != command.ExitNoResult || stdout != "" || !strings.HasSuffix(stderr, "\nruralz test run: ruralzd refused the Bundle: "+cause+"\n") {
+				t.Errorf("exit %d, want 2 with the cause\n--- stdout ---\n%s\n--- stderr ---\n%s", code, stdout, stderr)
+			}
+			if entries, _ := os.ReadDir(os.TempDir()); len(entries) != 0 {
+				t.Errorf("the private directory stays: %v", entries)
+			}
+		})
+	}
+}
+
+// TestBundleRunInterrupted: a Ctrl-C while a case waits for its answer sends one
+// SIGTERM, so ruralzd keeps the whole time of its Drain, and exits 130.
+func TestBundleRunInterrupted(t *testing.T) {
+	called := make(chan struct{}, 1)
+	orders := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		called <- struct{}{}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(orders.Close)
+	dir := t.TempDir()
+	write(t, dir, "bundle/ruralz.yaml", bundleYAML+routeTo("orders", "http", strings.TrimPrefix(orders.URL, "http://"), "", "{path: {prefix: /orders}}", ""))
+	r := startCases(t, nil, nil, filepath.Join(dir, "bundle"), write(t, dir, "orders.yaml", `format: ruralz.test.v1
+name: orders
+cases:
+  - name: has no answer
+    request: {method: GET, path: /orders/42}
+    expect: {status: 200}
+`))
+	r.until("the request of the case", r.walk, func() bool { return len(called) > 0 })
+	r.stop(command.Interrupted{Signal: os.Interrupt})
+	r.until("the Drain to start", r.walk, func() bool { return r.logged(drainRecord) })
+	// The command waits for the exit alone: no look at /readyz is due, after
+	// which it would send another SIGTERM.
+	r.clk.Advance(2 * launch.DrainBound)
+	var drained time.Duration
+	r.until("the command to end", func() {
+		if r.node.Advance(t, time.Second) {
+			drained += time.Second
+		}
+		time.Sleep(10 * time.Millisecond)
+	}, r.ended)
+	if code := <-r.done; code != command.ExitInterrupted || drained < 20*time.Second || r.logged(jumpRecord) || !r.logged(deadlineRecord) {
+		t.Errorf("exit %d after %v of the Drain, want 130 after the whole Drain\n--- stdout ---\n%s\n--- stderr ---\n%s", code, drained, r.stdout, r.stderr)
+	}
+}
+
 // TestBundleRunPinnedFiles: ruralzd finds the file that the Bundle pins
 // beside the test render, so it becomes ready and the cases run.
 func TestBundleRunPinnedFiles(t *testing.T) {
@@ -216,6 +360,33 @@ func TestBundleRunPinnedFiles(t *testing.T) {
 	})
 	if code != command.ExitNegative || !strings.Contains(stdout, "1/2 cases passed\n") {
 		t.Errorf("exit %d, want 1 with both cases run\n--- stdout ---\n%s\n--- stderr ---\n%s", code, stdout, stderr)
+	}
+}
+
+// TestBundleRunMemoryStateStore: with --memory-state-store the cases of a
+// Bundle that names a redis State Store run without its URL or server, against
+// a State Store that works: the shared counter of a Rate Limit that refuses
+// requests without one admits two of them and refuses the third.
+func TestBundleRunMemoryStateStore(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "bundle/ruralz.yaml", strings.Replace(bundleYAML, "      port: 8080\n",
+		"      port: 8080\n  stateStore:\n    driver: redis\n    url: {secretRef: {provider: env, name: RURALZ_SECRET_UNSET_IN_TEST}}\n", 1)+
+		"  policies: [{name: two}]\n---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: two}\nspec:\n  type: ratelimit\n"+
+		"  failureMode: closed\n  config: {limits: [{requests: 2, window: 1h}]}\n")
+	cases := write(t, dir, "limit.yaml", `format: ruralz.test.v1
+name: limit
+cases:
+  - name: uses up the Rate Limit
+    repeat: 2
+    request: {method: GET, path: /old/orders}
+    expect: {status: 308}
+  - name: is refused after that
+    request: {method: GET, path: /old/orders}
+    expect: {status: 429}
+`)
+	code, stdout, stderr := runCases(t, nil, filepath.Join(dir, "bundle"), "--memory-state-store", cases)
+	if code != command.ExitOK || !strings.Contains(stdout, "2/2 cases passed\n") {
+		t.Errorf("exit %d, want 0 with both cases passed\n--- stdout ---\n%s\n--- stderr ---\n%s", code, stdout, stderr)
 	}
 }
 

@@ -6,6 +6,7 @@
 package protocol
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,6 +57,8 @@ func callees() []callee {
 	return []callee{
 		{name: "find", method: "GET", path: "find/ok", input: "q: {type: string}, tags: {type: array, items: {type: string}}, limit: {type: integer, x-mcp-header: Limit}", spec: toH1},
 		{name: "add", method: "POST", path: "add/ok", input: "sku: {type: string}, quantity: {type: integer, minimum: 1}", spec: toH1},
+		{name: "replace", method: "PUT", path: "replace/ok", input: "sku: {type: string}", spec: toH1},
+		{name: "remove", method: "DELETE", path: "remove/ok", input: "force: {type: boolean}", spec: toH1},
 		{name: "keyed", method: "GET", path: "keyed/ok", policies: []string{"tool-key"}, spec: toH1},
 		{name: "owned", method: "GET", path: "owned/ok", policies: []string{"jwt"}, spec: "  upstreams: [{name: h2}]\n"},
 		{name: "again", method: "GET", path: "again/" + bFlaky, spec: "  upstreams: [{name: again}]\n"},
@@ -226,7 +229,25 @@ func TestMCPServer(t *testing.T) {
 	t.Parallel()
 	node.NeedServed(t, agentTraffic())
 	t.Logf("rule: %s", mcpServerDoc)
-	top := newTopology(t)
+	g := startTools(t, newTopology(t), "")
+	t.Run("a conversation in each version", func(t *testing.T) { caseConversations(t, g) })
+	t.Run("what the server refuses", func(t *testing.T) { caseServerRefusals(t, g) })
+	t.Run("a call is a request of the Node", func(t *testing.T) { caseToolRequests(t, g) })
+	t.Run("nothing of the client crosses but the arguments", func(t *testing.T) { caseToolFields(t, g) })
+	t.Run("arguments stay in their place", func(t *testing.T) { caseToolArguments(t, g) })
+	t.Run("the refusals of the target", func(t *testing.T) { caseToolRefusals(t, g) })
+	t.Run("the allow list before the server", func(t *testing.T) { caseListedTools(t, g) })
+	t.Run("a client that leaves", func(t *testing.T) { caseToolClientLeaves(t, g) })
+	t.Run("a target that takes too long", func(t *testing.T) { caseToolTimeout(t, g) })
+	// The last two change the Bundle.
+	t.Run("a client behind a proxy", func(t *testing.T) { caseToolBehindProxy(t, g) })
+	t.Run("a Revision with other tools", func(t *testing.T) { caseToolRevision(t, g) })
+}
+
+// startTools starts one Node on toolsBundle, with the lines telemetry in its
+// Gateway, and the origin and the issuer of tokens behind it.
+func startTools(t testing.TB, top *topology.Topology, telemetry string) *gateway {
+	t.Helper()
 	o := startOrigin(t, top)
 	c := &credentials{apiKey: top.Canary()}
 	var err error
@@ -237,24 +258,15 @@ func TestMCPServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const fields = "spec:\n  admin:\n"
+	bundle := bytes.Replace(toolsBundle(o, c), []byte(fields), []byte("spec:\n"+telemetry+"  admin:\n"), 1)
 	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{
-		Bundle: toolsBundle(o, c), Secrets: map[string][]byte{refMainCert: cert, refMainKey: key},
+		Bundle: bundle, Secrets: map[string][]byte{refMainCert: cert, refMainKey: key},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &gateway{top: top, node: nodes[0], origin: o, tls: top.ClientTLS(), creds: c}
-	t.Run("a conversation in each version", func(t *testing.T) { caseConversations(t, g) })
-	t.Run("what the server refuses", func(t *testing.T) { caseServerRefusals(t, g) })
-	t.Run("a call is a request of the Node", func(t *testing.T) { caseToolRequests(t, g) })
-	t.Run("nothing of the client crosses but the arguments", func(t *testing.T) { caseToolFields(t, g) })
-	t.Run("arguments stay in their place", func(t *testing.T) { caseToolArguments(t, g) })
-	t.Run("the refusals of the target", func(t *testing.T) { caseToolRefusals(t, g) })
-	t.Run("the allow list before the server", func(t *testing.T) { caseListedTools(t, g) })
-	t.Run("a client that leaves", func(t *testing.T) { caseToolClientLeaves(t, g) })
-	t.Run("a target that takes too long", func(t *testing.T) { caseToolTimeout(t, g) })
-	// The last one: it changes the Bundle.
-	t.Run("a Revision with other tools", func(t *testing.T) { caseToolRevision(t, g) })
+	return &gateway{top: top, node: nodes[0], origin: o, tls: top.ClientTLS(), creds: c}
 }
 
 // caller returns the header section of the Consumer of the MCP Route.
@@ -310,7 +322,17 @@ func caseConversations(t *testing.T, g *gateway) {
 					want = append(want, cl.name)
 				}
 				if !slices.Equal(got, want) {
-					t.Errorf("tools/list = %q, want %q in this order", got, want)
+					t.Fatalf("tools/list = %q, want %q in this order", got, want)
+				}
+				// What HTTP promises of the method of each tool.
+				hints := map[string]string{
+					"GET": `{"readOnlyHint":true}`, "POST": `{"readOnlyHint":false}`, "PUT": `{"readOnlyHint":false,"idempotentHint":true}`,
+					"DELETE": `{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true}`,
+				}
+				for i, cl := range callees() {
+					if got := string(tools[i].Annotations); got != hints[cl.method] {
+						t.Errorf("the annotations of the %s tool %s are %s, want %s", cl.method, cl.name, got, hints[cl.method])
+					}
 				}
 				id := g.origin.newCase()
 				if r, err := c.Call(ctx, "find", map[string]any{"case": id, "limit": 3}); err != nil || r.IsError || r.Text() != "ok" {
@@ -466,6 +488,8 @@ func caseToolRequests(t *testing.T, g *gateway) {
 			{"find", map[string]any{"q": "a b&c=d/é", "tags": []any{"x", "y"}, "limit": json.Number("10")}, "GET /tools/CASE/find/ok?limit=10&q=a%20b%26c%3Dd%2F%C3%A9&tags=x&tags=y", ""},
 			{"add", map[string]any{"sku": "A-1", "quantity": 2}, "POST /tools/CASE/add/ok", `{"quantity":2,"sku":"A-1"}`},
 			{"add", nil, "POST /tools/CASE/add/ok", "{}"},
+			{"replace", map[string]any{"sku": "A-2"}, "PUT /tools/CASE/replace/ok", `{"sku":"A-2"}`},
+			{"remove", map[string]any{"force": true}, "DELETE /tools/CASE/remove/ok?force=true", ""},
 			{"events", nil, "GET /tools/CASE/events/flaky-events", ""},
 		} {
 			id := g.origin.newCase()
@@ -560,16 +584,88 @@ func (g *gateway) call(ctx context.Context, t testing.TB, c *mcpclient.Client, t
 }
 
 // wantRefusedCall fails t unless r is the error result of a call that the Node
-// refused with status and code: the status line and the problem document of the
-// request to the Route of the tool.
-func wantRefusedCall(t testing.TB, r *mcpclient.CallResult, status int, code string) {
+// refused with status and code: the status line, for a 429 the line of its
+// Retry-After, and the problem document of the request to the Route of the tool.
+// It returns the value of the Retry-After.
+func wantRefusedCall(t testing.TB, r *mcpclient.CallResult, status int, code string) string {
 	t.Helper()
-	line, body, _ := strings.Cut(r.Text(), "\n\n")
+	head, body, _ := strings.Cut(r.Text(), "\n\n")
+	line, field, _ := strings.Cut(head, "\n")
+	after, named := strings.CutPrefix(field, "Retry-After: ")
 	var doc problem
 	if err := json.Unmarshal([]byte(body), &doc); err != nil || !r.IsError || line != fmt.Sprintf("HTTP %d %s", status, http.StatusText(status)) ||
+		named != (status == http.StatusTooManyRequests) || !named && field != "" ||
 		doc.Status != status || doc.Code != code || len(doc.RequestID) != 32 {
-		t.Errorf("the result is %q (error: %t), want a %d problem document with %s", r.Text(), r.IsError, status, code)
+		t.Errorf("the result is %q (error: %t), want a %d problem document with %s, and a Retry-After for a 429 alone", r.Text(), r.IsError, status, code)
 	}
+	return after
+}
+
+// caseToolBehindProxy has the client behind a proxy that the Gateway trusts, which
+// ended its TLS session or began one of its own toward the Node. Of a call the origin
+// learns what it learns of a request of the client's own to the same Route, on every
+// leg: who the client is, and with which scheme it came.
+func caseToolBehindProxy(t *testing.T, g *gateway) {
+	g.reload(t, bytes.Replace(toolsBundle(g.origin, g.creds), []byte("\n  admin:\n"), []byte("\n  trustedProxies: [\"127.0.0.0/8\"]\n  admin:\n"), 1))
+	const client = "203.0.113.9"
+	eachProto(t, protos(), func(t *testing.T, p proto) {
+		ctx := guard(t, exchangeGuard)
+		for _, tc := range []struct {
+			name string
+			// sent is what the proxy sends beside the message of the client.
+			sent [][2]string
+			// scheme is that of the client.
+			scheme string
+		}{
+			{"it ended TLS", [][2]string{{"X-Forwarded-For", client}, {"X-Forwarded-Proto", "https"}}, "https"},
+			{"it began TLS", [][2]string{{"X-Forwarded-For", client}, {"X-Forwarded-Proto", "http"}}, "http"},
+			{"it does not say", [][2]string{{"X-Forwarded-For", client}}, p.scheme()},
+			{"it says it in Forwarded", [][2]string{{"Forwarded", "for=" + client + ";proto=https"}}, "https"},
+		} {
+			header := g.caller()
+			for _, f := range tc.sent {
+				header.Set(f[0], f[1])
+			}
+			c := g.tools(ctx, t, p, mcpclient.Stateless, header)
+			want := http.Header{"X-Forwarded-For": {client + ", 127.0.0.1"}, "X-Forwarded-Host": {toolHost}, "X-Forwarded-Proto": {tc.scheme}}
+			for tool, legs := range map[string]int{"find": 1, "again": 2, "both": 2, "mirrored": 2} {
+				id := g.origin.newCase()
+				if r := g.call(ctx, t, c, tool, map[string]any{"case": id}); r.IsError {
+					t.Errorf("%s: %s = %s, want a result", tc.name, tool, r.Text())
+					continue
+				}
+				got, err := g.origin.waitRequests(ctx, id, legs)
+				if err != nil || len(got) != legs {
+					t.Errorf("%s: %s: %d requests, %v, want %d", tc.name, tool, len(got), err, legs)
+				}
+				for _, s := range got {
+					if f := forwardingFields(s.Header); !maps.EqualFunc(f, want, slices.Equal) {
+						t.Errorf("%s: %s: %v got the forwarding fields %q, want %q", tc.name, tool, s.Upstream, f, want)
+					}
+				}
+			}
+			if tc.sent[0][0] == "Forwarded" {
+				// The proxy's own field goes on with a request of the client's own.
+				continue
+			}
+			id := g.origin.newCase()
+			wantOK(t, g.do(t, p, request{Target: "/tools/" + id + "/find/ok", Host: toolHost, Header: tc.sent}))
+			if f := forwardingFields(g.origin.only(t, id).Header); !maps.EqualFunc(f, want, slices.Equal) {
+				t.Errorf("%s: a request of the client's own had the forwarding fields %q, want %q", tc.name, f, want)
+			}
+		}
+	})
+}
+
+// forwardingFields returns the fields of h that say where a request came from.
+func forwardingFields(h http.Header) http.Header {
+	out := http.Header{}
+	for _, name := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"} {
+		if v, ok := h[name]; ok {
+			out[name] = v
+		}
+	}
+	return out
 }
 
 // caseToolArguments has arguments name another path, Route, host or method than
@@ -691,12 +787,27 @@ func caseToolRefusals(t *testing.T, g *gateway) {
 	if r := g.call(ctx, t, c, "big", map[string]any{"case": g.origin.newCase(), "size": toolBodyLimit}); r.IsError || len(r.Text()) != toolBodyLimit {
 		t.Errorf("an answer of the limit has %d bytes (error: %t), want %d", len(r.Text()), r.IsError, toolBodyLimit)
 	}
-	// The rate limit counts a call as it counts a request of the caller's own.
+	// The rate limit counts a call as it counts a request of the caller's own, and
+	// the model reads how long to wait, as the caller does.
 	if r := g.call(ctx, t, c, "once", map[string]any{"case": g.origin.newCase()}); r.IsError {
 		t.Errorf("the first call in the hour = %q, want a result", r.Text())
 	}
-	wantRefusedCall(t, g.call(ctx, t, c, "once", map[string]any{"case": g.origin.newCase()}), http.StatusTooManyRequests, "RZ-RL-001")
-	wantProblem(t, g.do(t, h2TLS, request{Target: "/tools/direct/once/ok", Host: toolHost}), http.StatusTooManyRequests, "RZ-RL-001")
+	after := wantRefusedCall(t, g.call(ctx, t, c, "once", map[string]any{"case": g.origin.newCase()}), http.StatusTooManyRequests, "RZ-RL-001")
+	own := g.do(t, h2TLS, request{Target: "/tools/direct/once/ok", Host: toolHost})
+	wantProblem(t, own, http.StatusTooManyRequests, "RZ-RL-001")
+	called, err := strconv.Atoi(after)
+	direct, directErr := strconv.Atoi(own.Header.Get("Retry-After"))
+	if err != nil || directErr != nil || direct < 1 || called < direct || called > int(time.Hour/time.Second) {
+		t.Errorf("Retry-After of the call = %q and of the request behind it %q, want the seconds to the end of the hour", after, own.Header.Get("Retry-After"))
+	}
+	// An Upstream says it too, for a 503 and in either form.
+	for _, after := range []string{"120", "Fri, 31 Dec 1999 23:59:59 GMT"} {
+		id := g.origin.newCase()
+		g.origin.answers(id, given{status: http.StatusServiceUnavailable, header: http.Header{"Retry-After": {after}, "Content-Type": {"text/plain"}}, body: "closed"})
+		if r := g.call(ctx, t, c, "find", map[string]any{"case": id}); !r.IsError || r.Text() != "HTTP 503 Service Unavailable\nRetry-After: "+after+"\n\nclosed" {
+			t.Errorf("a 503 with Retry-After %q = %q (error: %t), want its time in the text", after, r.Text(), r.IsError)
+		}
+	}
 }
 
 // caseListedTools puts an allow list of the tool find before the server, as

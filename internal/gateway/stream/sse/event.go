@@ -27,7 +27,7 @@ type Event struct {
 }
 
 // Parse returns the event of a chunk Splitter cut. Its fields point into b,
-// but for the Data of an event with several data lines. As the format says,
+// but for the Data of an event with several data lines (Joined). As the format says,
 // a field other than those of Event is ignored, and so are an id with a NUL
 // byte and a retry that is not a decimal number.
 func Parse(b []byte) Event {
@@ -47,9 +47,11 @@ func Parse(b []byte) Event {
 			switch {
 			case !e.HasData:
 				e.Data, e.HasData = value, true
-			case !joined:
-				e.Data, joined = bytes.Join([][]byte{e.Data, value}, []byte{'\n'}), true
 			default:
+				if !joined {
+					// What comes behind this line has room in the same array.
+					e.Data, joined = append(make([]byte, 0, len(e.Data)+len("\n")+len(value)+len(b)), e.Data...), true
+				}
 				e.Data = append(append(e.Data, '\n'), value...)
 			}
 		case "id":
@@ -63,6 +65,24 @@ func Parse(b []byte) Event {
 		}
 	}
 	return e
+}
+
+// Joined reports whether the event of a chunk Splitter cut has several data
+// lines. Parse copies what they hold then, into an array that is shorter than the chunk.
+func Joined(b []byte) bool {
+	found := false
+	for len(b) > 0 {
+		var line []byte
+		line, b = cutLine(b)
+		if name, _, _ := bytes.Cut(line, []byte{':'}); string(name) != "data" {
+			continue
+		}
+		if found {
+			return true
+		}
+		found = true
+	}
+	return false
 }
 
 // cutLine returns the first line of b without its end, and what follows it.

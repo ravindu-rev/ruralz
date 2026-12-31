@@ -74,7 +74,7 @@ func TestReplaceBeforeInstall(t *testing.T) {
 }
 
 // TestReplaceNothingWaits: a healthy install costs one read of the
-// fingerprints and no write.
+// fingerprints and no write, and the API server sees who asks.
 func TestReplaceNothingWaits(t *testing.T) {
 	s := newInstalled(t)
 	s.replace().ends(ExitOK)
@@ -83,6 +83,11 @@ func TestReplaceNothingWaits(t *testing.T) {
 	}
 	if got := s.writes(); len(got) != 0 {
 		t.Errorf("the writes are %q, want none", got)
+	}
+	for _, r := range s.api.Requests() {
+		if r.UserAgent != "ruralz-control-kube" {
+			t.Errorf("the User-Agent of %s %s is %q", r.Verb, r.Name, r.UserAgent)
+		}
 	}
 }
 

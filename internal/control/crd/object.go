@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"maps"
 	"strings"
 	"time"
 
@@ -106,7 +107,7 @@ func newEntry(k v1alpha1.Kind, o kube.Object) *entry {
 	}
 	res := map[string]any{"apiVersion": v1alpha1.APIVersion, "kind": k, "metadata": meta}
 	if o.Spec != nil {
-		res["spec"] = json.RawMessage(o.Spec)
+		res["spec"] = json.RawMessage(authored(k, o.Spec))
 	}
 	text, err := json.Marshal(res)
 	if err != nil {
@@ -123,6 +124,58 @@ func newEntry(k v1alpha1.Kind, o kube.Object) *entry {
 	}
 	e.sum = sha256.Sum256(canon)
 	return e
+}
+
+// authored returns spec, which the API server holds for an object of kind k,
+// as a Bundle says it. A server-side apply leaves null where it empties the
+// spec, a map or a list with a key, or leaves such a list out
+// (docs/architecture/02-configuration-model.md "Kubernetes mapping"): a field
+// that is null is not there, and a spec that is null is {}.
+//
+// The one field of a kind that the definitions store without a schema keeps
+// its nulls: the pipeline refuses them in the config of a Policy, and in the
+// configSchema of a Plugin they can mean something. A spec that is no JSON
+// stays for the pipeline as well.
+func authored(k v1alpha1.Kind, spec []byte) []byte {
+	if !bytes.Contains(spec, []byte("null")) || !json.Valid(spec) {
+		return spec
+	}
+	var fields map[string]any
+	dec := json.NewDecoder(bytes.NewReader(spec))
+	dec.UseNumber()
+	if err := dec.Decode(&fields); err != nil {
+		return spec
+	}
+	free := map[v1alpha1.Kind]string{v1alpha1.KindPolicy: "config", v1alpha1.KindPlugin: "configSchema"}[k]
+	content, ok := fields[free]
+	delete(fields, free)
+	dropNull(fields)
+	if ok {
+		fields[free] = content
+	}
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return spec
+	}
+	return out
+}
+
+// dropNull removes every member that is null from v and from what v holds.
+func dropNull(v any) {
+	switch v := v.(type) {
+	case map[string]any:
+		maps.DeleteFunc(v, func(_ string, member any) bool { return member == nil })
+		for _, member := range v {
+			dropNull(member)
+		}
+	case []any:
+		for _, e := range v {
+			dropNull(e)
+		}
+	}
 }
 
 // with returns e as the API server holds it now, its content unchanged.

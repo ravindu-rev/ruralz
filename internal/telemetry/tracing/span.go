@@ -37,7 +37,8 @@ const onLogPhase = "onLog"
 // sets. Every attribute is collected in the buffer and handed to the
 // SDK in one call at End, so the SDK allocates the span's attribute
 // slice once; a full buffer is flushed early, as that of an attempt at an
-// AIProvider is, whose gen_ai attributes no other upstream span has.
+// AIProvider is, whose gen_ai attributes no other upstream span has, and that of
+// an MCP Server that refuses a tool call.
 const (
 	serverAttrs   = 20
 	matchAttrs    = 4
@@ -69,6 +70,7 @@ type span struct {
 	method string // server: http.request.method, the first word of the name
 	route  string // server: ruralz.route, the second word of the name
 	rpc    string // rpc.response.status_code of a call, which decides on its error
+	failed bool   // error.type was set as an attribute
 	attrs  []attribute.KeyValue
 
 	// content is the text the span is exported with, or nil, and proc what takes
@@ -149,7 +151,9 @@ var _ emit.Span = (*span)(nil)
 // seconds, such as ruralz.state.duration), and a []string to an array of
 // strings. On the server span,
 // ruralz.route also names the span "<method> <route>" at End, and
-// rpc.response.status_code decides there whether a call failed.
+// rpc.response.status_code decides there whether a call failed. A Filter that
+// sets error.type says that what its span stands for failed, though the Filter
+// itself decided.
 func (s *span) SetAttr(key string, v slog.Value) {
 	kv, ok := attrOf(key, v)
 	if !ok {
@@ -160,6 +164,8 @@ func (s *span) SetAttr(key string, v slog.Value) {
 		s.route = kv.Value.AsString()
 	case key == catalog.AttrRPCStatus:
 		s.rpc = kv.Value.AsString()
+	case key == catalog.AttrErrorType:
+		s.failed = true
 	}
 	s.put(kv)
 }
@@ -186,7 +192,7 @@ func (s *span) End(status int, code, errorType string) {
 	if code != "" {
 		s.put(attribute.String(catalog.AttrCode, code))
 	}
-	failed := errorType != ""
+	failed := errorType != "" || s.failed
 	switch s.kind {
 	case kindServer:
 		// Status Error for 5xx only, and for a call whose status says as much,

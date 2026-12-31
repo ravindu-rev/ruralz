@@ -322,6 +322,9 @@ func (l *lowering) resource(kind, version string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := applySpec(lowered, kind+".spec"); err != nil {
+		return nil, err
+	}
 	object, err := l.inline(meta)
 	if err != nil {
 		return nil, fmt.Errorf("%s.metadata: %w", kind, err)

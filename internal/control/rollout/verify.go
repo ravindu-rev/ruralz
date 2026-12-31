@@ -139,9 +139,9 @@ func (f policyFetch) Fetch(ctx context.Context, ref string) ([]hub.PolicyLayer, 
 type imageFetch struct{ of hub.PinnedImages }
 
 // Fetch implements hub.PinnedImages.
-func (f imageFetch) Fetch(ctx context.Context, image string) ([]byte, error) {
-	b, err := f.of.Fetch(ctx, image)
-	note(ctx, err, hub.CodePinnedDigest, hub.CodePinnedContent)
+func (f imageFetch) Fetch(ctx context.Context, image string, limit int64) ([]byte, error) {
+	b, err := f.of.Fetch(ctx, image, limit)
+	note(ctx, err, hub.CodePinnedLimit, hub.CodePinnedDigest, hub.CodePinnedContent)
 	return b, err
 }
 

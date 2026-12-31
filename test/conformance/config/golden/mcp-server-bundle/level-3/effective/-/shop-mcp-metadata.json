@@ -1,0 +1,12 @@
+[
+  {
+    "phase": "none",
+    "leg": "none",
+    "policy": "caller-token",
+    "type": "auth.jwt",
+    "filterClass": "auth",
+    "slot": "auth",
+    "from": "Gateway",
+    "reason": "excluded by Route"
+  }
+]

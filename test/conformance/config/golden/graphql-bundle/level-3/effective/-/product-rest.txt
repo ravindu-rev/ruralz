@@ -1,0 +1,3 @@
+PHASE             LEG     POLICY      FROM   REASON
+onRequestHeaders  client  shop-cache  Route  slot cache
+onResponse        client  shop-cache  Route  slot cache

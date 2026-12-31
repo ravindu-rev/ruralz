@@ -6,6 +6,7 @@
 package protocol
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"maps"
@@ -309,6 +310,84 @@ func casePolicyEnds(_ *testing.T, open func() *session) {
 	}
 }
 
+// accessLogDoc is the document of which requests a Node logs.
+const accessLogDoc = "docs/architecture/10-observability.md#access-logs"
+
+// TestWebSocketAccessLog checks an accessLog.when that selects failures, on the sessions
+// of one Node. response.status is that of the answer to the handshake, and response.code
+// says how the session ended behind its 101: a session that its Upstream or a Policy fails
+// has an access record, as a handshake has that gets an error, and one that ends with a
+// close frame, or whose client breaks the protocol or vanishes, has none.
+func TestWebSocketAccessLog(t *testing.T) {
+	t.Parallel()
+	t.Logf("rule: %s", accessLogDoc)
+	g := newSessions(t, 0)
+	const limits = "  limits:\n"
+	all := g.bundle
+	g.bundle = func(note string) []byte {
+		when := "  telemetry:\n    accessLog:\n      when: 'response.status >= 400 || response.code != \"\"'\n"
+		return bytes.Replace(all(note), []byte(limits), []byte(when+limits), 1)
+	}
+	g.start(t)
+
+	// logged and silent are the traces of the sessions with a record and of those without.
+	var logged, silent []string
+	for _, p := range h1Protos() {
+		open := func(route string, traces *[]string) *session {
+			s := g.open(t, p, "/"+route+"/"+bSession, nil, nil)
+			*traces = append(*traces, s.trace)
+			return s
+		}
+		for _, route := range []string{"copied/ws", "marked/wss"} {
+			s := open(route, &silent)
+			s.works()
+			s.client.Bye(4001, "done")
+			s.upstream.WantGoodbye(4001, "done")
+			s.client.WantClose(4001, "done")
+			s.client.WantEnd()
+
+			s = open(route, &silent)
+			violations()[0].commit(s.client)
+			s.client.WantGoodbye(1002, "")
+			s.upstream.WantGoodbye(1001, "")
+
+			s = open(route, &silent)
+			s.client.Leave()
+			s.upstream.WantGoodbye(1001, "")
+
+			caseUpstreamVanishes(t, func() *session { return open(route, &logged) })
+		}
+		casePolicyFails(t, func() *session { return open("marked/ws", &logged) })
+
+		s := g.newSession(t)
+		res := s.ask(p, "/copied/nobody/"+bSession, nil)
+		_ = res.Body.Close()
+		if rec := g.record(t, s.trace); res.StatusCode != http.StatusBadGateway || rec["status"] != float64(http.StatusBadGateway) || rec["code"] != "RZ-UP-001" {
+			t.Errorf("a handshake that no Upstream answers gets %d with the access record %v, want 502 RZ-UP-001 for both", res.StatusCode, rec)
+		}
+		logged = append(logged, s.trace)
+	}
+
+	// A Node that has stopped has written every record that it will write.
+	var code int
+	ctx := guard(t, deadlineWait)
+	if err := advancing(ctx, g.top, func() (err error) {
+		code, err = g.node.Stop(ctx)
+		return err
+	}); err != nil || code != 0 {
+		t.Fatalf("the Node exited %d (%v), want 0", code, err)
+	}
+	out, _ := g.node.Process().Output()
+	for _, trace := range silent {
+		if bytes.Contains(out, []byte(`"msg":"access","trace_id":"`+trace+`"`)) {
+			t.Errorf("trace %s of a session without an error code has an access record", trace)
+		}
+	}
+	if n := bytes.Count(out, []byte(`"msg":"access"`)); n != len(logged) {
+		t.Errorf("the Node has written %d access records, want one for each of the %d failures", n, len(logged))
+	}
+}
+
 // TestWebSocketTimeout checks that the Route timeout bounds a session, busy or
 // not (docs/architecture/09-traffic-management-and-resilience.md "Timeouts"):
 // both peers get 1001. It also checks what the Node measures of a session, which
@@ -391,8 +470,8 @@ const (
 	stallWait = 10 * time.Second
 )
 
-// flood is a peer that sends messages of bytes, one after the other, as fast as
-// its connection takes them.
+// flood is a peer that sends one message again and again, as fast as its connection
+// takes it.
 type flood struct {
 	from *wspeer.Peer
 	// sent is how many went out whole.
@@ -400,17 +479,23 @@ type flood struct {
 	quit, done chan struct{}
 }
 
-// startFlood starts a flood of the peer from.
+// startFlood starts a flood of the peer from with messages of bytes, which floodOver ends.
 func startFlood(t testing.TB, from *wspeer.Peer) *flood {
 	t.Helper()
+	return startFloodOf(t, from, from.Encode(wspeer.Fin|wspeer.Binary, strings.Repeat("a", floodMessage)), from.Encode(wspeer.Fin|wspeer.Text, floodOver))
+}
+
+// startFloodOf starts a flood of the peer from with the frame message, which is of about
+// floodMessage bytes, and which the frame last ends.
+func startFloodOf(t testing.TB, from *wspeer.Peer, message, last []byte) *flood {
+	t.Helper()
 	f := &flood{from: from, quit: make(chan struct{}), done: make(chan struct{})}
-	message := from.Encode(wspeer.Fin|wspeer.Binary, strings.Repeat("a", floodMessage))
 	go func() {
 		defer close(f.done)
 		for {
 			select {
 			case <-f.quit:
-				_, _ = from.Conn().Write(from.Encode(wspeer.Fin|wspeer.Text, floodOver))
+				_, _ = from.Conn().Write(last)
 				return
 			default:
 			}
@@ -463,10 +548,10 @@ func (f *flood) drained(t testing.TB, to *wspeer.Peer) (n int, last wspeer.Frame
 	}
 }
 
-// waitEnd moves the Node clock by sessionWrites until the peer from gets a frame,
-// and returns it: nothing tells the test when the write began that waits for the
-// other peer.
-func (g *sessions) waitEnd(ctx context.Context, t testing.TB, from *wspeer.Peer) wspeer.Frame {
+// waitEnd moves the Node clock by writes, the time that a write has, until the peer from
+// gets a frame, and returns it: nothing tells the test when the write began that waits
+// for the other peer.
+func (g *gateway) waitEnd(ctx context.Context, t testing.TB, from *wspeer.Peer, writes time.Duration) wspeer.Frame {
 	t.Helper()
 	got := make(chan wspeer.Frame, 1)
 	go func() {
@@ -475,7 +560,7 @@ func (g *sessions) waitEnd(ctx context.Context, t testing.TB, from *wspeer.Peer)
 		}
 	}()
 	for {
-		if err := g.top.Advance(ctx, sessionWrites); err != nil {
+		if err := g.top.Advance(ctx, writes); err != nil {
 			t.Fatal(err)
 		}
 		select {
@@ -531,7 +616,7 @@ func TestWebSocketStall(t *testing.T) {
 
 				f = startFlood(t, from)
 				f.waitStalled(ctx, t)
-				gone := g.waitEnd(ctx, t, from)
+				gone := g.waitEnd(ctx, t, from, sessionWrites)
 				if got, _ := wspeer.ReadClose(gone.Payload); gone.First != wspeer.Fin|wspeer.Close || got != said[from.Client()] {
 					t.Errorf("%v gets the frame %v, want a close frame with %d", from, gone, said[from.Client()])
 				}

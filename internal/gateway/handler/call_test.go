@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,6 +98,74 @@ func TestCallExchange(t *testing.T) {
 	}
 }
 
+// TestCallMirrors checks which exchanges of a Server go to the mirrors of their Route: a
+// unary call, whose message the mirror gets, and neither a stream nor a session. A Route
+// without mirrors offers nothing, nor does a Node that runs none.
+func TestCallMirrors(t *testing.T) {
+	call := func(t *testing.T, ctx context.Context, c snapshot.Call) {
+		if gen, live := c.GateMessage(ctx, &snapshot.Message{Forms: quotes(false), Body: strings.NewReader("pen"), Length: -1}); gen != nil || !live {
+			t.Errorf("GateMessage = %+v, %t, want the message", gen, live)
+		}
+	}
+	session := func(t *testing.T, _ context.Context, c snapshot.Call) {
+		if err := c.LongLived(snapshot.LongLived{}); err != nil {
+			t.Errorf("LongLived: %v", err)
+		}
+	}
+	for _, tt := range []struct {
+		name string
+		kind func(*testing.T, context.Context, snapshot.Call)
+		// bare is a Route without mirrors, and idle a Node that runs none.
+		bare, idle bool
+		want       []string
+	}{
+		{name: "a unary call", kind: call, want: []string{"pen"}},
+		{name: "a stream or a session", kind: session},
+		{name: "a Route without mirrors", kind: call, bare: true},
+		{name: "a Node that runs none", kind: call, idle: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			k := newKit(t, func(o *kitOptions) { o.mirrors = !tt.idle })
+			legs := newMirrorLegs()
+			close(legs.release)
+			rt := callRoute(func(ctx context.Context, c snapshot.Call) {
+				tt.kind(t, ctx, c)
+				if o := c.Outbound(); o.Mirror != nil {
+					b, err := o.Body.Open()
+					if err != nil {
+						t.Errorf("Open: %v", err)
+						return
+					}
+					o.Mirror.MirrorAttempt(&http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/pkg.Service/Method"}, Header: http.Header{}, Body: b, ContentLength: -1})
+				}
+				c.Respond(ctx, textResp(http.StatusOK, "ok"))
+				c.Answer(ctx)
+			})
+			if !tt.bare {
+				rt.Mirrors = []*snapshot.Mirror{routeMirror(k, "r")}
+			}
+			s := k.publish(handlertest.Spec{MirrorLegs: legs, Routes: []handlertest.Route{rt}})
+			if res := k.do(httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://api.example/pkg.Service/Method", nil)); res.Code != http.StatusOK {
+				t.Errorf("status = %d, want 200", res.Code)
+			}
+			waitUntil(t, "the end of the mirrors", func() bool { return pins(s) == 0 })
+			legs.mu.Lock()
+			defer legs.mu.Unlock()
+			var got []string
+			for _, c := range legs.copies {
+				b, err := io.ReadAll(c.Request.Body)
+				if err != nil {
+					t.Errorf("the copy of the message: %v", err)
+				}
+				got = append(got, string(b))
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("the mirror got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestCallRefuse checks the refusals a Server answers: a Filter's
 // short-circuit, a Problem of its own and a failed leg, each through
 // onResponse, as a problem document with its code and in the record.
@@ -171,9 +240,9 @@ func TestCallRefuse(t *testing.T) {
 // TestCallRespondFirst checks a Server that responds with the Node's own header section
 // before the leg of its session, to know what the Policies make of it. The response
 // Phases run on that, once: whatever the client gets after it has the fields that they
-// left there, beside its own and without the subprotocol where it is an error. Only what
-// an Upstream has sent itself is news to them. In between the exchange is about the
-// request, and the record has the leg that came last.
+// left there beside its own, but the subprotocol of its own alone, which no error has.
+// Only what an Upstream has sent itself is news to them. In between the exchange is about
+// the request, and the record has the leg that came last.
 func TestCallRespondFirst(t *testing.T) {
 	own := func(endpoint string, attempts int, fields ...string) *snapshot.UpstreamResponse {
 		h := http.Header{}
@@ -212,7 +281,15 @@ func TestCallRespondFirst(t *testing.T) {
 			name:   "its session",
 			then:   respond(func() *snapshot.UpstreamResponse { return own("10.0.0.2:80", 1, "X-Place", "2") }),
 			status: http.StatusOK, ran: 1, endpoint: "10.0.0.2:80", attempts: 1,
-			header: http.Header{"X-First": {"1"}, "X-Place": {"2"}, "X-Resp": {"1"}, "Sec-Websocket-Protocol": {"chat"}},
+			header: http.Header{"X-First": {"1"}, "X-Place": {"2"}, "X-Resp": {"1"}},
+		},
+		{
+			name: "its session with a subprotocol of its own",
+			then: respond(func() *snapshot.UpstreamResponse {
+				return own("10.0.0.2:80", 1, "Sec-Websocket-Protocol", "chat.v2")
+			}),
+			status: http.StatusOK, ran: 1, endpoint: "10.0.0.2:80", attempts: 1,
+			header: http.Header{"X-First": {"1"}, "X-Resp": {"1"}, "Sec-Websocket-Protocol": {"chat.v2"}},
 		},
 		{
 			name: "a leg that failed",

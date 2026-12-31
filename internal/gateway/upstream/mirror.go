@@ -13,6 +13,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/transport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
@@ -64,11 +65,12 @@ func (s *Set) Mirror(ctx context.Context, upstream string, c *snapshot.MirrorCop
 // bulkhead, and none of u's Policies and no retry. Its bounds are those of
 // a leg's only attempt: the leg deadline (the Route deadline, or u's
 // timeout from now when sooner) and retries.perTryTimeout within it, to
-// the response headers. It takes a bulkhead slot only when one is free and
+// the response headers, and to the end of the call for a grpc Upstream, whose
+// copies are all unary calls. It takes a bulkhead slot only when one is free and
 // no attempt waits (Bulkhead.TryAcquire), so a mirror never queues or
 // takes the pending room of u's own attempts, and it counts in no retry
-// budget. The response body is read up to resilience.RetryDrainBytes,
-// within ctx, and discarded.
+// budget. The response body, or the reply of the call, is read up to
+// resilience.RetryDrainBytes, within ctx, and discarded.
 //
 // The attempt counts as any attempt of u does: in
 // ruralz_upstream_attempts_total and its duration histogram, through
@@ -79,7 +81,8 @@ func (s *Set) Mirror(ctx context.Context, upstream string, c *snapshot.MirrorCop
 // whose ctx ended without a deadline, a Drain or a snapshot retirement
 // ending it, is no Upstream failure.
 //
-// It returns nil once response headers arrived, whatever their status,
+// It returns nil once response headers arrived, whatever their status, or a
+// call ended with a status of its server or more of a reply than is read;
 // else the gate's error (RZ-UP-008, RZ-UP-005, RZ-UP-006), an expired
 // Route deadline or the attempt's error.
 func (u *Upstream) mirror(ctx context.Context, c *snapshot.MirrorCopy) error {
@@ -143,7 +146,7 @@ func (u *Upstream) mirror(ctx context.Context, c *snapshot.MirrorCopy) error {
 		}
 		conn = tc
 	}}
-	r = r.WithContext(httptrace.WithClientTrace(actx, trace))
+	rctx := httptrace.WithClientTrace(actx, trace)
 	ep.inflight.Add(1)
 	defer ep.inflight.Add(-1)
 	pl := rt.poolFor(ep, u.tls)
@@ -154,6 +157,14 @@ func (u *Upstream) mirror(ctx context.Context, c *snapshot.MirrorCopy) error {
 	if j, ok := view.health(ch.Index); ok {
 		tracked = view.hv.Begin(&ha, j, start)
 	}
+	if u.grpc {
+		rctx = transport.With(rctx, u.mirrorCall(deadline, c.Stripe, func() {
+			if tracked {
+				ha.Headers(m.clk.Now())
+			}
+		}))
+	}
+	r = r.WithContext(rctx)
 	resp, err := pl.send.RoundTrip(r)
 	defer func() {
 		if conn != nil {

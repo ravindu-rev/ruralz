@@ -725,14 +725,17 @@ func TestResponseKinds(t *testing.T) {
 	// On an Upstream failure (RZ-UP) cache still runs (stale-if-error)
 	// while transform.response, auth.jwt-sign and ai.semantic-cache do
 	// not; a generated response runs neither, so it never carries a
-	// signed token; on an Upstream response every Policy runs.
+	// signed token; on an Upstream response every Policy runs. Nothing that is
+	// about a whole body runs on the header section before a GraphQL
+	// subscription's events, whatever its type.
 	tests := []struct {
 		kind ResponseKind
 		want []string
 	}{
-		{ResponseUpstream, []string{"tr.onResponse", "sem.onResponse", "cache.onResponse", "sign.onResponse", "cors.onResponse"}},
+		{ResponseUpstream, []string{"head.onResponse", "tr.onResponse", "sem.onResponse", "cache.onResponse", "sign.onResponse", "cors.onResponse"}},
 		{ResponseUpstreamError, []string{"cache.onResponse", "cors.onResponse"}},
 		{ResponseGenerated, []string{"cors.onResponse"}},
+		{ResponseLive, []string{"head.onResponse", "cors.onResponse"}},
 	}
 	for _, tt := range tests {
 		t.Run(fmt.Sprint(tt.kind), func(t *testing.T) {
@@ -744,6 +747,10 @@ func TestResponseKinds(t *testing.T) {
 				policy(spec{name: "cache", class: phase.ClassCache, typ: v1alpha1.PolicyTypeCache, phases: on, f: h.filter("cache", nil)}),
 				policy(spec{name: "sem", class: phase.ClassCache, typ: v1alpha1.PolicyTypeAISemanticCache, phases: on, f: h.filter("sem", nil)}),
 				policy(spec{name: "tr", class: phase.ClassTransform, typ: v1alpha1.PolicyTypeTransformResponse, phases: on, f: h.filter("tr", nil)}),
+				policy(spec{name: "head", class: phase.ClassTransform, typ: v1alpha1.PolicyTypeTransformResponse, phases: on, f: h.filter("head", nil)}),
+			}
+			for _, p := range ps {
+				p.ReadsResponse = p.Name == "sign" || p.Name == "sem" || p.Name == "tr"
 			}
 			r := h.e.Begin(h.st, chain(ps, nil), nil)
 			defer r.Release()

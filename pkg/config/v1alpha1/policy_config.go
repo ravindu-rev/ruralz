@@ -18,6 +18,22 @@ type AuthJWTConfig struct {
 	// +ruralz:minItems=1
 	// +ruralz:list=map,key=issuer
 	Issuers []JWTIssuer `json:"issuers"`
+	// Challenge is what a 401 of this Policy tells an OAuth 2.0 client that has to get a token first, in the parameters of its WWW-Authenticate field.
+	// +ruralz:since=3
+	Challenge *JWTChallenge `json:"challenge,omitempty"`
+}
+
+// JWTChallenge holds the parameters that an auth.jwt Policy adds to the Bearer
+// challenge of its 401. It sets at least one.
+// +ruralz:minProperties=1
+type JWTChallenge struct {
+	// ResourceMetadata is the https URL of the document that names the authorization servers of this resource (RFC 9728), sent as resource_metadata.
+	// +ruralz:since=3
+	ResourceMetadata *string `json:"resourceMetadata,omitempty"`
+	// Scopes are the scopes that a client asks a token for (RFC 6750), sent as scope.
+	// +ruralz:list=set
+	// +ruralz:since=3
+	Scopes []string `json:"scopes,omitempty"`
 }
 
 // JWTIssuer is one accepted token issuer.
@@ -346,7 +362,7 @@ type ValidationJSONSchemaConfig struct {
 // or without the Policy.
 // +ruralz:policyType=validation.graphql
 type ValidationGraphQLConfig struct {
-	// MaxDepth is the most levels of nested fields an operation may select.
+	// MaxDepth is the most levels of nested fields an operation may select, those below __schema and __type aside.
 	// +ruralz:default=12
 	// +ruralz:minimum=1
 	// +ruralz:since=2
@@ -394,6 +410,10 @@ type ValidationGraphQLConfig struct {
 	// +ruralz:minimum=1
 	// +ruralz:since=2
 	SessionOperationsPerSecond *int32 `json:"sessionOperationsPerSecond,omitempty"`
+	// KeepAlive is how long a GraphQL session or event stream may be silent before the Node sends its client a message without content, so that no proxy between them cuts it; at least 1s (RZ-CFG-005), or 0 to send none.
+	// +ruralz:default=15s
+	// +ruralz:since=3
+	KeepAlive *Duration `json:"keepAlive,omitempty"`
 }
 
 // CORSConfig is the config of a cors Policy. allowCredentials true with "*"
@@ -410,7 +430,7 @@ type CORSConfig struct {
 	// AllowHeaders are the request header names a preflight may ask for, matched ignoring case; "*" allows any. Without them only CORS-safelisted request headers are allowed.
 	// +ruralz:list=set
 	AllowHeaders []string `json:"allowHeaders,omitempty"`
-	// AllowCredentials lets a browser send cookies, HTTP authentication or a client certificate and read the response; absent means false.
+	// AllowCredentials lets a browser send cookies, HTTP authentication or a client certificate and read the response, and lets a page of another origin open a WebSocket session with them; absent means false.
 	AllowCredentials *bool `json:"allowCredentials,omitempty"`
 	// MaxAge is how long a browser may cache a preflight answer, sent in whole seconds; absent sends no Access-Control-Max-Age.
 	MaxAge *Duration `json:"maxAge,omitempty"`
@@ -1089,7 +1109,7 @@ type MCPTool struct {
 	// InputSchema is the JSON Schema (draft 2020-12) of the tool's arguments, its root of type object, whose properties and required name every template capture of the Route's path (RZ-CFG-005).
 	// +ruralz:since=2
 	InputSchema map[string]any `json:"inputSchema,omitempty"`
-	// InputSchemaFrom derives the schema of the arguments instead: openapi takes the Route's path parameters and the body schema of its validation.json-schema Policy.
+	// InputSchemaFrom derives the schema of the arguments instead: openapi takes the Route's path parameters and the body schema of its validation.json-schema Policy, the request message of a Route that makes gRPC calls, or what the variables of a fixed GraphQL operation read.
 	// +ruralz:since=2
 	InputSchemaFrom MCPSchemaSource `json:"inputSchemaFrom,omitempty"`
 	// OutputSchema is the JSON Schema of the tool's result, its root of type object; the Route's response body must conform to it.

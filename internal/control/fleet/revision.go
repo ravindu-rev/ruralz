@@ -205,6 +205,10 @@ type RevisionMeta struct {
 	// Artifacts, in their order; those it checked none of, under a Plugin
 	// trust policy of mode off, are missing.
 	Signatures []ArtifactSignature `json:"signatures,omitempty"`
+	// PinnedBytes is the size of all content that the Revision pins by
+	// digest: of a file by its digest, and of an image by its reference
+	// without the tag (hub.PinnedName).
+	PinnedBytes map[string]int64 `json:"pinnedBytes,omitempty"`
 }
 
 // ArtifactSignature is who signed an artifact, as the online check found

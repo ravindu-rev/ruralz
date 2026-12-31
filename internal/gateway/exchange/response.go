@@ -33,8 +33,10 @@ type response struct {
 	// Cached): no generated response, its literal body the stored one.
 	cached bool
 	// code and detail are a generated error response's RZ code and problem
-	// detail; literal is a generated response's literal body.
+	// detail, words says whose words its body has (filter.Response.Words), and literal
+	// is a generated response's literal body.
 	code, detail string
+	words        bool
 	literal      []byte
 	// stream is the Upstream body; the handler closes it whatever happens.
 	stream io.ReadCloser
@@ -50,12 +52,14 @@ type response struct {
 // response is the leg response Final.LegStatus reports; on a Route that
 // tees its response (BodyNeeds.ResponseTee) its header is also copied
 // before any onResponse Policy edits it, for the Response Cache store
-// (filter.Exchange.LegResponse).
+// (filter.Exchange.LegResponse). One that is only the beginning of something
+// (u.Live) is none for the Response Cache: it neither keeps it nor drops
+// anything because of it.
 func (x *Request) SetResponse(u *snapshot.UpstreamResponse) {
 	if u == nil {
 		return
 	}
-	x.up = expr.Upstream{Name: u.Upstream, Endpoint: u.Endpoint, Composed: u.Composed}
+	x.up = expr.Upstream{Name: u.Upstream, Endpoint: u.Endpoint, Composed: u.Composed, Step: u.Step}
 	x.vars.Upstream = nil
 	if u.Upstream != "" {
 		x.vars.Upstream = &x.up
@@ -71,16 +75,24 @@ func (x *Request) SetResponse(u *snapshot.UpstreamResponse) {
 	if h == nil {
 		h = x.nextHeader()
 	}
-	x.legStatus = u.Status
-	if x.route != nil && x.route.Body.ResponseTee {
-		x.legHdr = h.Clone()
-		if x.legHdr == nil {
-			x.legHdr = http.Header{}
-		}
+	if !u.Live {
+		x.keepLeg(u.Status, h)
 	}
 	x.resp = response{set: true, status: u.Status, header: h, stream: u.Body}
 	x.respV = expr.Response{Status: u.Status, Header: h}
 	x.vars.Response = &x.respV
+}
+
+// keepLeg keeps what the Response Cache store has to know of a leg response with
+// the status and the header h.
+func (x *Request) keepLeg(status int, h http.Header) {
+	x.legStatus = status
+	if x.route == nil || !x.route.Body.ResponseTee {
+		return
+	}
+	if x.legHdr = h.Clone(); x.legHdr == nil {
+		x.legHdr = http.Header{}
+	}
 }
 
 // SetGenerated makes r, a Filter's short-circuit or a Node-generated
@@ -101,8 +113,14 @@ func (x *Request) SetGenerated(r *filter.Response) {
 // reads. CEL upstream stays that of the last leg.
 func (x *Request) SetEnded(r *filter.Response) { x.setGenerated(r) }
 
+// SetSent makes status the CEL response.status of onLog and of accessLog.when, for a
+// response that its client gets with another one than the response Phases saw, as a refusal
+// is that goes out in an event stream.
+func (x *Request) SetSent(status int) { x.respV.Status = status }
+
 // setGenerated replaces the client response with r, keeping the Upstream
-// stream for the handler to close; any gate or Filter body is dropped.
+// stream for the handler to close; any gate or Filter body is dropped. The code
+// of r is CEL response.code from there on, for the Policies that still run.
 func (x *Request) setGenerated(r *filter.Response) {
 	h := x.nextHeader()
 	for k, vs := range r.Header {
@@ -113,13 +131,13 @@ func (x *Request) setGenerated(r *filter.Response) {
 	x.clearResponse()
 	x.resp = response{
 		set: true, status: r.Status, header: h, generated: !r.Cached, cached: r.Cached,
-		code: r.Code, detail: r.Detail, literal: r.Body, stream: stream,
+		code: r.Code, detail: r.Detail, words: r.Words, literal: r.Body, stream: stream,
 	}
 	if r.Cached {
 		x.resp.code, x.resp.detail = "", ""
 		x.presentReply()
 	}
-	x.respV = expr.Response{Status: r.Status, Header: h}
+	x.respV = expr.Response{Status: r.Status, Header: h, Code: x.resp.code}
 	x.vars.Response = &x.respV
 }
 
@@ -196,6 +214,30 @@ func (x *Request) GateResponse(ctx context.Context) error {
 		return err
 	}
 	x.presentReply()
+	return nil
+}
+
+// GateResult makes b the body of the client response, whole: the one result of an
+// operation that a session carries, which its server has read itself
+// (snapshot.SessionOperation). onResponse Policies read and rewrite it as a body that
+// GateResponse has read. b over limits.maxResponseBodyBytes is filter.ErrTooLarge and a
+// refused reservation filter.ErrBudget; body.Code maps them with body.SideResponse. The
+// caller must not change b as long as x has it.
+func (x *Request) GateResult(ctx context.Context, b []byte) error {
+	x.clearResponse()
+	// An empty body reads nothing: it binds the response body to the budget b is
+	// reserved from.
+	if err := x.respBody.Prepare(ctx, nil, 0, false, x.limits.MaxResponseBodyBytes, x.pool.budget, x.stripe); err != nil {
+		return err
+	}
+	if err := body.CheckDeclared(int64(len(b)), x.limits.MaxResponseBodyBytes); err != nil {
+		return err
+	}
+	// Room behind it is not for this body.
+	if err := x.respBody.Replace(slices.Clip(b)); err != nil {
+		return err
+	}
+	x.resp.gated = true
 	return nil
 }
 
@@ -452,7 +494,7 @@ func (x *Request) Reply() snapshot.Reply {
 	r := &x.resp
 	out := snapshot.Reply{
 		Status: r.status, Header: r.header, Generated: r.generated, Cached: r.cached,
-		Code: r.code, Detail: r.detail, Stream: r.stream,
+		Code: r.code, Detail: r.detail, Words: r.words, Stream: r.stream,
 	}
 	switch {
 	case r.gated:

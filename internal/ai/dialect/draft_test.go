@@ -359,6 +359,36 @@ func TestRest(t *testing.T) {
 	}
 }
 
+// TestSize: the size of the text that counts as input is that of its strings in the body, and
+// media, token IDs and settings are no part of it.
+func TestSize(t *testing.T) {
+	for _, c := range []struct {
+		name, path, body string
+		// of are the strings and the numbers that count.
+		of []string
+	}{
+		{"nothing", chatPath, `{"model":"m","temperature":1}`, nil},
+		{
+			"a chat", chatPath,
+			`{"messages":[{"role":"user","content":[{"type":"text","text":"Hi \u0041"},{"type":"image_url","image_url":{"url":"data:,xxxxxxxx"}}]},` +
+				`{"role":"tool","name":"f","tool_call_id":"c","content":"ab"}],"metadata":{"a":[1,"b",null]}}`,
+			[]string{`"Hi \u0041"`, `"f"`, `"ab"`, `"metadata"`, `"a"`, `1`, `"b"`},
+		},
+		{"a tool", chatPath, `{"tools":[{"type":"function","function":{"name":"f","parameters":{"type": "object"}}}]}`, []string{`{"type":"function","function":{"name":"f","parameters":{"type": "object"}}}`}},
+		{"embeddings", embedPath, `{"input":["ab",[15339,1917],"c"]}`, []string{`"ab"`, `"c"`}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r, err := fixture{dialect: v1alpha1.AIDialectOpenAI, path: c.path}.draft(t).Decode([]byte(c.body), Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, want := r.Size(), int64(len(strings.Join(c.of, ""))); got != want {
+				t.Errorf("Size = %d, want %d", got, want)
+			}
+		})
+	}
+}
+
 // TestForms: a value that counts as it is written counts in the form of a transform too,
 // where that is another one.
 func TestForms(t *testing.T) {
@@ -490,6 +520,15 @@ func FuzzDraft(f *testing.F) {
 		if mended, err := fx.decode(set); err == nil {
 			if got, want := counted(forms[len(forms)-1], r), counted(mended.Pieces(), mended); got.String() != want.String() {
 				t.Fatalf("a draft finds\n%s\nand the decoder, with a model,\n%s", got, want)
+			}
+		}
+		for i, pieces := range forms {
+			size := 0
+			for piece := range pieces {
+				size += len(piece)
+			}
+			if int64(size) > r.Size() {
+				t.Fatalf("the form %d has %d bytes, and Size says %d", i, size, r.Size())
 			}
 		}
 	})

@@ -124,7 +124,7 @@ func eachItsOwn(t *testing.T, document string) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				g := &gate{}
-				graph, cache, r := mustGraph(t, mustRead(t, compose(accounts, "a", "b"))), NewCache(CacheBytes, 1), newResolver(t)
+				graph, cache, r := mustGraph(t, mustRead(t, compose(accounts, "a", "b"))), NewCache(CacheBytes, 1, nil), newResolver(t)
 				planners := map[string]*Planner{}
 				var clients [2]client
 				for i := range clients {
@@ -731,6 +731,17 @@ func TestPanics(t *testing.T) {
 			value, _ := run(&got)
 			if err, _ := value.(error); !errors.Is(err, bug) || !strings.Contains(err.Error(), "run_test.go") || len(got.texts) > 0 {
 				t.Errorf("%s with a panic of %s has the result %q and panics with %v, want none and that panic", document, broken, got.texts, value)
+			}
+			// A caller can raise it again as its own, with the stack that it had.
+			f, ok := value.(interface {
+				Fault() (value any, stack []byte)
+			})
+			if !ok {
+				t.Fatalf("%s with a panic of %s panics with a %T, which has no Fault", document, broken, value)
+			}
+			of, stack := f.Fault()
+			if err, _ := of.(error); !errors.Is(err, bug) || !bytes.Contains(stack, []byte("run_test.go")) {
+				t.Errorf("%s with a panic of %s has the fault %v at %s", document, broken, of, stack)
 			}
 		}
 		broken = ""

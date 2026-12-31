@@ -31,7 +31,7 @@ type Route struct {
 	// Index is the Route's position in snapshot.Snapshot.Routes, which
 	// Match returns.
 	Index int32
-	// Name is metadata.name, precedence rank 6.
+	// Name is metadata.name, precedence rank 8.
 	Name string
 	// Match is Route.spec.match; nil matches every request.
 	Match *v1alpha1.RouteMatch
@@ -83,7 +83,7 @@ func Compile(hostnames []string, routes []Route) (*Router, error) {
 		}
 	}
 	// Two Routes in one list share their host entry and path, so the
-	// precedence order restricted to a list is ranks 5 and 6; adding the
+	// precedence order restricted to a list is ranks 5 to 8; adding the
 	// Routes sorted keeps every list in that order.
 	slices.SortStableFunc(compiled, func(a, b *route) int { return routematch.Compare(a.rank, b.rank) })
 	for _, rt := range compiled {
@@ -101,8 +101,8 @@ func (r *Router) MaxParams() int { return r.maxParams }
 
 // Match implements snapshot.Router: q.Path is the normalized path and
 // params is the caller's storage for the winner's captures. The result is
-// the winner, Route -1 when none is left (RZ-RT-001), Route -1 with an
-// RZ-RT-006 error when a match.when failed, or Route -1 and Undecided when a
+// the winner, Route -1 when no Route gets the request (RZ-RT-001), Route -1 with
+// an RZ-RT-006 error when a match.when failed, or Route -1 and Undecided when a
 // match.graphql compares what q.Operation does not say. On return q.Vars holds
 // the winner's captures, or none.
 func (r *Router) Match(q *snapshot.MatchRequest, params []expr.Param) snapshot.MatchResult {

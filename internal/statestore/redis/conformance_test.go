@@ -6,6 +6,7 @@ package redis
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -108,6 +109,13 @@ func fakeHarness(exact bool, id fakeIdentity) statestoretest.Harness {
 			part := string(keys.AppendCachePartition(nil, k))
 			if !get(d).srv.tamper(part, string(keys.AppendField(nil, keys.FieldEntry, v)), edit) {
 				t.Fatal("no stored variant to tamper with")
+			}
+		},
+		Retime: func(t *testing.T, d statestore.Driver, k statestore.CacheKey, v statestore.Digest, at int64) {
+			t.Helper()
+			part := string(keys.AppendCachePartition(nil, k))
+			if !get(d).srv.tamper(part, string(keys.AppendField(nil, keys.FieldTime, v)), func([]byte) []byte { return strconv.AppendInt(nil, at, 10) }) {
+				t.Fatal("no stored variant to give another time")
 			}
 		},
 		VectorSearch: id.vsim || strings.Contains(id.version, "valkey_version") && id.ft,

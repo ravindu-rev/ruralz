@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { urlOf } from "../../api/client";
-import type { RevisionDetail } from "../../api/schema.gen";
+import type { PinnedContent, RevisionDetail } from "../../api/schema.gen";
 import { usePages } from "../../app/pages";
 import { given, oneOf, useQuery } from "../../app/query";
 import { liveEvery, useAPI } from "../../app/resource";
@@ -16,14 +16,14 @@ import { SchemaLevels } from "../../control/SchemaLevels";
 import { sourceFacts } from "../../control/source";
 import { CopyButton } from "../../ui/Copy";
 import { sizeText } from "../../ui/count";
-import { revisionText } from "../../ui/Digest";
+import { Digest, revisionText } from "../../ui/Digest";
 import { Facts } from "../../ui/Facts";
 import { SelectField } from "../../ui/Form";
 import { Json } from "../../ui/Json";
 import { Link } from "../../ui/Link";
 import { Listed, Loaded } from "../../ui/Loaded";
 import { Page, Section } from "../../ui/Page";
-import { Table } from "../../ui/Table";
+import { Table, useMore } from "../../ui/Table";
 import { Time } from "../../ui/Time";
 import { SigningKey, Use } from "./parts";
 
@@ -58,6 +58,7 @@ export function RevisionPage({ digest }: { digest: string }) {
             </Section>
             <Changes revision={revision} />
             {revision.artifacts.length > 0 && <Artifacts revision={revision} />}
+            {revision.pinned.length > 0 && <Pinned pinned={revision.pinned} />}
             <Resources revision={revision} />
           </>
         )}
@@ -163,6 +164,64 @@ function Artifacts({ revision }: { revision: RevisionDetail }) {
         ]}
       />
     </Section>
+  );
+}
+
+/** The files and images that resources pin by digest, which travel beside the Revision's content. */
+function Pinned({ pinned }: { pinned: readonly PinnedContent[] }) {
+  const { shown, more } = useMore(pinned);
+  return (
+    <Section title="Pinned content">
+      <Table
+        caption="Content that the resources pin by digest"
+        rows={shown}
+        rowKey={({ file, image, digest }) => `${file ?? image ?? ""} ${digest}`}
+        empty=""
+        columns={[
+          {
+            name: "Content",
+            names: true,
+            cell: ({ file, image }) => (
+              <>
+                {file === undefined ? "Image" : "File"}{" "}
+                <code className="wraps">{file ?? image}</code>
+              </>
+            ),
+          },
+          {
+            name: "Digest",
+            cell: ({ file, image, digest }) => (
+              <Digest value={digest} what={`the digest of ${file ?? image ?? "the content"}`} />
+            ),
+          },
+          {
+            name: "Size",
+            numeric: true,
+            cell: ({ bytes }) =>
+              bytes === undefined ? <span className="none">Not recorded</span> : sizeText(bytes),
+          },
+          { name: "Pinned by", cell: ({ resources }) => <PinnedBy resources={resources} /> },
+        ]}
+      />
+      {more}
+    </Section>
+  );
+}
+
+/** The resources that pin some content, the first ten until the user asks for more. */
+function PinnedBy({ resources }: Pick<PinnedContent, "resources">) {
+  const { shown, more } = useMore(resources, 10);
+  return (
+    <>
+      <ul className="lines">
+        {shown.map(({ kind, name }) => (
+          <li key={`${kind}/${name}`}>
+            {kind} {name}
+          </li>
+        ))}
+      </ul>
+      {more}
+    </>
   );
 }
 

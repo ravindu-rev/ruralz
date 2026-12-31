@@ -114,14 +114,16 @@ type Composition struct {
 	route string
 	mode  v1alpha1.CompositionMode
 	steps []step
-	// read is set for a Composition of one leg (Single), which has no mode.
-	read func(body []byte, b jsonval.Budget) (Answer, error)
+	// read is set for a Composition of one leg (Single), which has no mode, and
+	// noStore for one whose answers no cache keeps.
+	read    func(body []byte, b jsonval.Budget) (Answer, error)
+	noStore bool
 	// maxResponse is limits.maxResponseBodyBytes, the merged body's cap.
 	maxResponse int64
 	reqGate     bool
 }
 
-var _ snapshot.Forwarder = (*Composition)(nil)
+var _ snapshot.Composer = (*Composition)(nil)
 
 // step is one compiled step.
 type step struct {
@@ -399,6 +401,9 @@ func requestGate(mode v1alpha1.CompositionMode, steps []step, methods []string) 
 func mayReceive(methods []string, m string) bool {
 	return len(methods) == 0 || slices.Contains(methods, m) || m == http.MethodOptions
 }
+
+// Composes implements snapshot.Composer.
+func (*Composition) Composes() bool { return true }
 
 // RequestGate reports whether the Route must gate the client request body
 // (snapshot.BodyNeeds.RequestGate): two or more steps may send it, since a

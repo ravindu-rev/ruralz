@@ -74,7 +74,8 @@ const (
 	// ClassAIModel families fold per AIModel: per model it calls at a
 	// provider, and its fallbacks together.
 	ClassAIModel
-	// ClassAIProvider families fold per model of an AIProvider.
+	// ClassAIProvider families fold per model of an AIProvider, or per
+	// AIProvider.
 	ClassAIProvider
 )
 
@@ -164,6 +165,8 @@ const (
 	PluginGuestEventsTotal              = "ruralz_plugin_guest_events_total"
 	PluginGuestLogsTotal                = "ruralz_plugin_guest_logs_total"
 	SSEBufferedTotal                    = "ruralz_sse_buffered_total"
+	GraphQLSessionOperationsTotal       = "ruralz_graphql_session_operations_total"
+	GraphQLSessionOperationSeconds      = "ruralz_graphql_session_operation_duration_seconds"
 	ConfigRevisionInfo                  = "ruralz_config_revision_info"
 	ConfigActivationsTotal              = "ruralz_config_activations_total"
 	ConfigActivationDurationSeconds     = "ruralz_config_activation_duration_seconds"
@@ -259,6 +262,21 @@ func CacheRevalidationResults() []string { return []string{"refreshed", "ended",
 // no longer active; or was sent and ended without a response
 // (docs/architecture/09-traffic-management-and-resilience.md "Mirroring").
 func MirrorResults() []string { return []string{"sent", "dropped", "failed"} }
+
+// SessionOperationResults returns the result values of
+// ruralz_graphql_session_operations_total in label order: the operation came to
+// its end, the errors of its services included; it was refused before a leg of it
+// began, by a bound, a check or a Policy; it failed from then on; or its client let
+// go of it, or its session ended
+// (docs/architecture/07-multi-protocol.md "End of an operation").
+func SessionOperationResults() []string {
+	return []string{"completed", "refused", "failed", "canceled"}
+}
+
+// SessionOperationTypes returns the type values of
+// ruralz_graphql_session_operation_duration_seconds in label order, which are the
+// types of a GraphQL operation.
+func SessionOperationTypes() []string { return []string{"query", "mutation", "subscription"} }
 
 // PluginInstanceStates returns the state values of
 // ruralz_plugin_pool_instances in label order: an instance waits for a
@@ -369,6 +387,8 @@ func gatewayFamilies() []Family {
 		{PluginGuestEventsTotal, Counter, BoundsNone, "{events}", []Label{pol, {Name: "name"}}, ClassPolicy, false},
 		{PluginGuestLogsTotal, Counter, BoundsNone, "{lines}", []Label{pol, {Name: "result", Values: GuestLogResults()}}, ClassPolicy, false},
 		{SSEBufferedTotal, Counter, BoundsNone, "{responses}", []Label{route}, ClassRoute, false},
+		{GraphQLSessionOperationsTotal, Counter, BoundsNone, "{operations}", []Label{route, {Name: "result", Values: SessionOperationResults()}}, ClassRoute, false},
+		{GraphQLSessionOperationSeconds, Histogram, BoundsControl, "s", []Label{route, {Name: "type", Values: SessionOperationTypes()}}, ClassRoute, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []Label{{Name: "revision"}, {Name: "role", Values: []string{"active", "lkg"}}}, ClassListener, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []Label{{Name: "result", Values: []string{"activated", "rejected"}}, code}, ClassListener, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []Label{{Name: "stage", Values: []string{"verify", "plugin_compile", "compile", "swap", "total"}}, {Name: "size_class", Values: []string{"le1000", "le10000", "gt10000"}}}, ClassListener, false},
@@ -418,6 +438,9 @@ const (
 	ControlRelayCacheBytes           = "ruralz_control_relay_cache_bytes"
 	ControlRevocationEntries         = "ruralz_control_revocation_entries"
 	ControlRevokedKeysServed         = "ruralz_control_revoked_keys_served"
+	// The conversion webhook.
+	ControlCRDConversionsTotal          = "ruralz_control_crd_conversions_total"
+	ControlCRDConversionDurationSeconds = "ruralz_control_crd_conversion_duration_seconds"
 	// GitOps and Rollouts.
 	ControlBuildFailuresTotal     = "ruralz_control_build_failures_total"
 	ControlGitFetchesTotal        = "ruralz_control_git_fetches_total"
@@ -457,6 +480,14 @@ func RelayRequestResults() []string { return []string{"served", "refused", "fail
 func RelayFetchResults() []string {
 	return []string{"fetched", "not_found", "denied", "unavailable", "invalid"}
 }
+
+// CRDConversionResults returns the result values of
+// ruralz_control_crd_conversions_total in label order: the Kubernetes API
+// server got every object of its request converted; it asked for what the
+// release does not convert, or in a way that cannot be read; it was told to
+// come back, since the bounds of all requests left no room for this one; or
+// Ruralz Control failed.
+func CRDConversionResults() []string { return []string{"converted", "refused", "busy", "failed"} }
 
 // RolloutStates returns the state values of
 // ruralz_control_rollout_state_info in label order, the Rollout states of
@@ -570,6 +601,8 @@ func ControlFamilies() []Family {
 		{ControlRelayRequestsTotal, Counter, BoundsNone, "{requests}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayRequestResults()}}, ClassListener, false},
 		{ControlRelayFetchesTotal, Counter, BoundsNone, "{fetches}", []Label{{Name: "kind", Values: RelayKinds()}, {Name: "result", Values: RelayFetchResults()}}, ClassListener, false},
 		{ControlRelayCacheBytes, Gauge, BoundsNone, "By", nil, ClassListener, false},
+		{ControlCRDConversionsTotal, Counter, BoundsNone, "{conversions}", []Label{{Name: "result", Values: CRDConversionResults()}}, ClassListener, false},
+		{ControlCRDConversionDurationSeconds, Histogram, BoundsRequest, "s", nil, ClassListener, false},
 		{ControlBuildFailuresTotal, Counter, BoundsNone, "{failures}", []Label{{Name: "environment"}, code}, ClassNamed, false},
 		{ControlGitFetchesTotal, Counter, BoundsNone, "{fetches}", []Label{{Name: "result", Values: []string{"success", "failure"}}}, ClassListener, false},
 		{ControlGitDivergenceSeconds, Gauge, BoundsNone, "s", []Label{cluster}, ClassNamed, false},
@@ -785,6 +818,16 @@ const (
 
 // RPCSystemGRPC is the value of AttrRPCSystem.
 const RPCSystemGRPC = "grpc"
+
+// Span attribute keys of the OpenTelemetry conventions for GraphQL, on the server
+// span of a request whose operation the Node has read, and for an operation of a session,
+// which has no such span, on those of its requests to Upstreams: its type, query, mutation
+// or subscription, and its name, which an anonymous one has none of. No metric has either
+// as a label.
+const (
+	AttrGraphQLOperationType = "graphql.operation.type"
+	AttrGraphQLOperationName = "graphql.operation.name"
+)
 
 // EventStreamEnded names the event on the span of an onChunk Policy whose
 // closed failure ended the stream; it has ruralz.code.

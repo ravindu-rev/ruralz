@@ -871,7 +871,6 @@ func TestLegLoopRealSockets(t *testing.T) {
 		{"POST connect error retried", http.MethodPost, 1, "RZ-UP-007", 2},
 		{"no retries: RZ-UP-001", http.MethodGet, 0, "RZ-UP-001", 1},
 	}
-	addr := closedAddr(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newLegFixture(fixedSource{0})
@@ -892,7 +891,7 @@ func TestLegLoopRealSockets(t *testing.T) {
 					t.Fatal(err)
 				}
 				var st StageTrace
-				req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, st.ClientTrace()), tt.method, "http://"+addr+"/", http.NoBody)
+				req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, st.ClientTrace()), tt.method, "http://"+closedAddr+"/", http.NoBody)
 				if err != nil {
 					t.Fatal(err)
 				}

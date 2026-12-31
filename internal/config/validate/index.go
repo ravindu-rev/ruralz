@@ -4,6 +4,7 @@
 package validate
 
 import (
+	"context"
 	"slices"
 	"strings"
 
@@ -168,14 +169,21 @@ type bundleIndex struct {
 	// hostGates holds the hostnames of the listeners that have some, for a
 	// Bundle with an MCP Route.
 	hostGates map[string]*hostGate
+	// forwards has an entry for each Route that an ai.mcp tool names, which
+	// the first who asks for the calls of a transcoding one fills.
+	forwards map[string]*forwarding
+	// fixed has an entry for each such Route too, for what the requests of one with a
+	// fixed GraphQL operation hold.
+	fixed map[string]*fixedRequest
 	// schemaStop is the ai.mcp tool from which on no input schema is built.
 	schemaStop *schemaStop
 	// ai is what the residency check of an AIModel reads (indexAI).
 	ai aiIndex
 }
 
-// index builds the bundle index of b; files locates authored settings.
-func (v *Validator) index(b *hub.Bundle, files *tree.FileTable, w *work) *bundleIndex {
+// index builds the bundle index of b; files locates authored settings. Once ctx ends
+// it leaves out what takes long, since Run returns no result then.
+func (v *Validator) index(ctx context.Context, b *hub.Bundle, files *tree.FileTable, w *work) *bundleIndex {
 	ix := &bundleIndex{
 		bundle:      b,
 		resources:   b.Resources(),
@@ -184,6 +192,8 @@ func (v *Validator) index(b *hub.Bundle, files *tree.FileTable, w *work) *bundle
 		quotas:      map[string]map[v1alpha1.QuotaUnit]quotaDecl{},
 		upstreamsOf: map[string][]string{},
 		mcpRoutes:   map[string][]*hub.Resource{},
+		forwards:    map[string]*forwarding{},
+		fixed:       map[string]*fixedRequest{},
 	}
 	ix.badMatch = make([]bool, len(ix.resources))
 	names := map[v1alpha1.Kind][]string{}
@@ -234,6 +244,15 @@ func (v *Validator) index(b *hub.Bundle, files *tree.FileTable, w *work) *bundle
 					quotaNames[q.Unit] = append(quotaNames[q.Unit], q.Name)
 				}
 			}
+		case v1alpha1.KindPolicy:
+			if cfg, ok := r.Config.(*v1alpha1.AIMCPConfig); ok && cfg != nil {
+				for i := range cfg.Tools {
+					w.charge(1)
+					if name := cfg.Tools[i].Route; ix.forwards[name] == nil {
+						ix.forwards[name], ix.fixed[name] = new(forwarding), new(fixedRequest)
+					}
+				}
+			}
 		case v1alpha1.KindRoute:
 			// Every Policy comes before the Routes in canonical order.
 			rt, ok := hub.Object[v1alpha1.Route](r)
@@ -252,7 +271,7 @@ func (v *Validator) index(b *hub.Bundle, files *tree.FileTable, w *work) *bundle
 		}
 	}
 	ix.ai = v.indexAI(ix, w)
-	ix.schemaStop = v.limitSchemas(ix, w)
+	ix.schemaStop = v.limitSchemas(ctx, ix, w)
 	for k, ns := range names {
 		ix.names[k] = newNameSet(ns)
 	}

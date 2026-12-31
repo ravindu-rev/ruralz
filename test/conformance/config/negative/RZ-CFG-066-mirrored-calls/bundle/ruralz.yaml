@@ -1,0 +1,41 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: grpc
+  endpoints:
+    - address: "orders.shop.svc:9090"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders-next
+spec:
+  protocol: grpc
+  endpoints:
+    - address: "orders-next.shop.svc:9090"
+---
+# Nothing says which calls are unary, and a mirror gets no others.
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match:
+    grpc: {service: shop.orders.v1.OrderService}
+  upstreams:
+    - name: orders
+  mirrors:
+    - upstream: orders-next
+      percent: 10

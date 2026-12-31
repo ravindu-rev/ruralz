@@ -305,3 +305,39 @@ func TestAPIHasNoEngineType(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckPlansOnce checks operations of a Bundle again on the Graph of an
+// earlier Revision: neither one with a plan nor one without is planned anew,
+// and each request has the place of its own document. The limits hold every
+// time.
+func TestCheckPlansOnce(t *testing.T) {
+	t.Parallel()
+	const good, bad = `{ rows { text } }`, `{ rows { note } }`
+	g := mustOpen(t, compose(tables, "a", "b"))
+	check := func(document string, l graphql.Limits) error {
+		return g.Check(t.Context(), mustOperation(t, document), l, becomes)
+	}
+	if err := check(good, graphql.DefaultLimits()); err != nil {
+		t.Fatalf("Check = %v", err)
+	}
+	if err := check(bad, graphql.DefaultLimits()); err == nil {
+		t.Fatal("Check of an operation without a plan = nil")
+	}
+	// From here on nothing can be planned.
+	g.engine = &engine{of: g.engine.of}
+	if err := check("query Named "+good, graphql.DefaultLimits()); err != nil {
+		t.Errorf("Check again = %v", err)
+	}
+	var e *graphql.Error
+	if err := check("\n  query Named "+bad, graphql.DefaultLimits()); !errors.As(err, &e) || !strings.HasPrefix(e.Explain(), messageNoPlan) || e.Position != (syntax.Position{Line: 2, Column: 3}) {
+		t.Errorf("Check of the operation without a plan again = %v", err)
+	}
+	low := graphql.DefaultLimits()
+	low.MaxComplexity = 1
+	if err := check(good, low); !errors.As(err, &e) || e.Limit != "maxComplexity" {
+		t.Errorf("Check under lower limits = %v, want a refusal by maxComplexity", err)
+	}
+	if n := g.verdicts.Len(); n != 2 {
+		t.Errorf("%d verdicts are kept, want 2", n)
+	}
+}

@@ -69,11 +69,13 @@ type semanticFixture struct {
 }
 
 // newSemantic starts a driver that uses one index for vectors of dims
-// values.
+// values. The State client opened its own connections before, so that what the
+// fake server gets from then on is of the vector client.
 func newSemantic(t *testing.T, dims int, o fixtureOptions) *semanticFixture {
 	t.Helper()
 	f := newFixture(t, o)
 	f.ready()
+	f.awaitIdle()
 	x := semanticIndex("assistant", dims)
 	f.d.SetSemantic(useOf(x))
 	return &semanticFixture{fixture: f, key: statestore.SemanticKey{
@@ -674,11 +676,11 @@ func FuzzStoredEntry(f *testing.F) {
 		for _, payload := range stored {
 			for _, e := range []engine{engineVectorSets, engineSearch} {
 				l, n := statestore.SemanticLookup{Key: k}, nearest{id: id, cos: 1, at: at, payload: payload, vector: unit}
-				if _, genuine := keyed.open(e, &l, unit, at, &n); genuine {
+				if keyed.open(e, &l, unit, at, &n) {
 					t.Errorf("a Node with a MAC key took %q", payload)
 				}
 				l.Reset()
-				if _, genuine := plain.open(e, &l, unit, at, &n); !genuine {
+				if !plain.open(e, &l, unit, at, &n) {
 					continue
 				}
 				again := statestore.SemanticStore{Key: k, Vector: statestoretest.Embedding("v", 8), Entry: l.Entry, TTL: time.Hour}

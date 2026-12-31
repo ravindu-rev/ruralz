@@ -134,7 +134,9 @@ func (n *noopHandles) init() {
 	for p := range n.listener.Sessions {
 		n.listener.Sessions[p] = hi
 	}
-	n.route = emit.RouteMetrics{Requests: noopStatus{}, Duration: hi, SSEBuffered: c, AI: emit.NoopRouteAI()}
+	n.route = emit.RouteMetrics{
+		Requests: noopStatus{}, Duration: hi, SSEBuffered: c, Operations: emit.NoopSessionOperations(), AI: emit.NoopRouteAI(),
+	}
 	for i := range n.route.Cache {
 		n.route.Cache[i] = c
 	}
@@ -144,6 +146,9 @@ func (n *noopHandles) init() {
 	n.node = emit.NodeMetrics{
 		NodeResponses: noopCodes{}, GatewayDurationSkipped: c, BufferedBytes: g, TapEventsDropped: c,
 		AccessLogCELErrors: c,
+	}
+	for i := range n.node.AICaptures {
+		n.node.AICaptures[i] = c
 	}
 }
 

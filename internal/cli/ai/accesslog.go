@@ -20,8 +20,6 @@ import (
 // Bounds of what the reader of an access log holds, however long the log,
 // one of its lines or one of its records is.
 const (
-	// windowBytes is how much of the log is read at once.
-	windowBytes = 64 << 10
 	// maxMemberBytes is the longest text of a member of a record that is
 	// read. A Node writes at most a few KiB into any of them.
 	maxMemberBytes = usage.MaxListBytes
@@ -87,30 +85,30 @@ type accessLog struct {
 // (docs/reference/01-cli-and-api-surface.md "Plugin, AI and development
 // verbs"): an access record as a Node writes it to standard output, or a
 // batch of log records in OTLP JSON as the Collector's file exporter writes
-// it. Whatever else a line or a batch holds is skipped. The error is that of
-// src, the cause of ctx once it is done, or that src is no text.
+// it. A line of a kubelet's log file is read without its prefix, and one that
+// is in parts as a whole (readLines). Whatever else a line or a batch holds
+// is skipped. A log that is compressed with gzip is unpacked as it is read.
+// The error is that of src, the cause of ctx once it is done, or that src is
+// no text or no whole gzip data.
 func (l *accessLog) read(ctx context.Context, name string, src io.Reader, record func(*accessRecord)) error {
-	r := &logReader{
-		log: l, name: name, record: record, buf: make([]byte, windowBytes),
-		access: newTexts(memberMsg, memberAI, memberConsumer, memberTier, memberRoute, memberTruncated),
-		event:  newTexts(memberEventName, memberBody, memberAttributes),
-	}
-	r.src = readerFunc(func(p []byte) (int, error) {
+	w := &window{buf: make([]byte, windowBytes), src: readerFunc(func(p []byte) (int, error) {
 		if ctx.Err() != nil {
 			return 0, context.Cause(ctx)
 		}
 		return src.Read(p)
-	})
-	if err := r.start(); err != nil {
+	})}
+	if err := w.start(); err != nil {
 		return err
 	}
-	for r.pos < r.end || r.fill() {
-		r.line++
-		r.readLine()
-		r.endLine()
-	}
-	if !errors.Is(r.err, io.EOF) {
-		return r.err
+	readLines(w, func() *lineReader {
+		return &lineReader{
+			log: l, name: name, record: record,
+			access: newTexts(memberMsg, memberAI, memberConsumer, memberTier, memberRoute, memberTruncated),
+			event:  newTexts(memberEventName, memberBody, memberAttributes),
+		}
+	})
+	if !errors.Is(w.err, io.EOF) {
+		return w.err
 	}
 	return nil
 }
@@ -121,23 +119,23 @@ type readerFunc func(p []byte) (int, error)
 // Read calls f.
 func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 
-// logReader reads one log through a window of fixed size. Its methods read
-// JSON text piece by piece, so neither a line nor a batch is ever held
-// whole: only the texts of the members that ruralz ai cost needs are kept,
-// those of one record at a time. They check what tells a damaged text from a
-// whole one, its brackets, separators, strings, numbers and literals, and
-// leave the rest to the strict decoder that the kept texts go through.
-type logReader struct {
+// lineReader reads one line of a log after another. Its methods read JSON
+// text piece by piece, so neither a line nor a batch is ever held whole: only
+// the texts of the members that ruralz ai cost needs are kept, those of one
+// record at a time. They check what tells a damaged text from a whole one,
+// its brackets, separators, strings, numbers and literals, and leave the rest
+// to the strict decoder that the kept texts go through.
+type lineReader struct {
 	log    *accessLog
 	name   string
 	record func(*accessRecord)
 
-	src      io.Reader
-	buf      []byte
-	pos, end int
-	// err is why src gives no more, io.EOF at its end.
-	err error
-	// line is the number of the line being read, from 1.
+	// next returns the next piece of the line, or nil after the last one. buf
+	// is the piece being read, up to pos.
+	next func() []byte
+	buf  []byte
+	pos  int
+	// line is the number of the line, from 1, or of the first of its parts.
 	line int64
 
 	// kept takes what is read from mark on, while it is not nil.
@@ -148,7 +146,7 @@ type logReader struct {
 	// access and event are the members that are read of an access record and
 	// of an OTLP log record.
 	access, event texts
-	// scratch holds a number that the window cut in two.
+	// scratch holds a number that two pieces share.
 	scratch []byte
 }
 
@@ -222,63 +220,27 @@ func (ts texts) of(name string) *text {
 // value returns the member name as a tree, and whether the record has it.
 func (ts texts) value(name string) (any, bool, error) { return ts.of(name).value() }
 
-// start reads the first bytes of the log, leaves out a byte order mark and
-// refuses a log that is no UTF-8 text, whose records the command would
-// otherwise skip as lines of another kind.
-func (r *logReader) start() error {
-	const probe = 8
-	n, err := io.ReadAtLeast(r.src, r.buf, probe)
-	switch {
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		r.err = io.EOF
-	case err != nil:
-		return err
-	}
-	r.end = n
-	head := r.buf[:min(n, probe)]
-	zstd := []byte{0x28, 0xb5, 0x2f, 0xfd}
-	switch {
-	case bytes.HasPrefix(head, []byte{0x1f, 0x8b}):
-		return errors.New("it is compressed with gzip: decompress it first")
-	// The Collector's file exporter puts the length of a compressed batch,
-	// four bytes, before it.
-	case bytes.HasPrefix(head, zstd), len(head) == probe && bytes.HasSuffix(head, zstd):
-		return errors.New("it is compressed with zstd: decompress it first")
-	case bytes.HasPrefix(head, []byte{0xff, 0xfe}), bytes.HasPrefix(head, []byte{0xfe, 0xff}):
-		return errors.New("it is UTF-16 text: convert it to UTF-8 first")
-	case bytes.IndexByte(head, 0) >= 0:
-		return errors.New("it is binary, not lines of JSON")
-	case bytes.HasPrefix(head, []byte("\ufeff")):
-		r.pos = len("\ufeff")
-	}
-	return nil
-}
-
-// fill reads the next part of the log into the window, which is read to its
-// end, and reports whether there is one.
-func (r *logReader) fill() bool {
+// fill goes on to the next piece of the line and reports whether there is
+// one.
+func (r *lineReader) fill() bool {
 	if r.kept != nil {
-		r.kept.add(r.buf[r.mark:r.end])
+		r.kept.add(r.buf[r.mark:])
 	}
-	r.pos, r.end, r.mark = 0, 0, 0
-	for r.err == nil && r.end == 0 {
-		r.end, r.err = r.src.Read(r.buf)
-	}
-	return r.end > 0
+	r.buf, r.pos, r.mark = r.next(), 0, 0
+	return r.buf != nil
 }
 
 // peek returns the next byte of the line, or false at its end.
-func (r *logReader) peek() (byte, bool) {
-	if r.pos == r.end && !r.fill() {
+func (r *lineReader) peek() (byte, bool) {
+	if r.pos == len(r.buf) && !r.fill() {
 		return 0, false
 	}
-	c := r.buf[r.pos]
-	return c, c != '\n'
+	return r.buf[r.pos], true
 }
 
 // space passes over white space and returns the byte that follows it in the
 // line, or false at the line's end.
-func (r *logReader) space() (byte, bool) {
+func (r *lineReader) space() (byte, bool) {
 	for {
 		c, ok := r.peek()
 		if !ok || (c != ' ' && c != '\t' && c != '\r') {
@@ -288,30 +250,19 @@ func (r *logReader) space() (byte, bool) {
 	}
 }
 
-// endLine passes over the rest of the line and its end.
-func (r *logReader) endLine() {
-	for {
-		if i := bytes.IndexByte(r.buf[r.pos:r.end], '\n'); i >= 0 {
-			r.pos += i + 1
-			return
-		}
-		if !r.fill() {
-			return
-		}
-	}
-}
-
 // damage counts a record that cannot be read, or a batch that breaks off,
 // for the reason err.
-func (r *logReader) damage(err error) {
+func (r *lineReader) damage(err error) {
 	r.log.damaged++
 	if r.log.first == nil {
 		r.log.first = fmt.Errorf("%s:%d: %w", r.name, r.line, err)
 	}
 }
 
-// readLine reads one line. An empty one is nothing at all.
-func (r *logReader) readLine() {
+// read reads one line, whose pieces next returns, none of them empty and nil
+// after the last one. An empty line is nothing at all.
+func (r *lineReader) read(next func() []byte) {
+	r.next, r.buf, r.pos = next, nil, 0
 	c, ok := r.space()
 	if !ok {
 		return
@@ -355,7 +306,7 @@ func (r *logReader) readLine() {
 // Node has the event name accesslog.EventName, or none when it passed a
 // Collector that does not know event names; its body tells it then. The
 // error is that the batch breaks off inside the record.
-func (r *logReader) logRecord(n int) error {
+func (r *lineReader) logRecord(n int) error {
 	at := "log record " + strconv.Itoa(n) + ": "
 	r.event.reset()
 	if err := r.members(func(name []byte) error { return r.keepOne(r.event, name) }); err != nil {
@@ -391,7 +342,7 @@ func isAccessEvent(event texts) bool {
 // emit makes an access record of the members that value returns, and hands
 // it on unless it holds no usage record. at names the record in its line,
 // for the reason of one that cannot be read.
-func (r *logReader) emit(value memberFunc, at string) {
+func (r *lineReader) emit(value memberFunc, at string) {
 	a, err := newAccessRecord(value)
 	switch {
 	case err != nil:
@@ -443,7 +394,7 @@ func newAccessRecord(value memberFunc) (*accessRecord, error) {
 
 // keepOne reads the value of the member name and keeps its text when it is
 // one of ts.
-func (r *logReader) keepOne(ts texts, name []byte) error {
+func (r *lineReader) keepOne(ts texts, name []byte) error {
 	t := ts.of(string(name))
 	switch {
 	case t == nil:
@@ -456,7 +407,7 @@ func (r *logReader) keepOne(ts texts, name []byte) error {
 }
 
 // keep runs read and keeps the text that it reads in t.
-func (r *logReader) keep(t *text, read func() error) error {
+func (r *lineReader) keep(t *text, read func() error) error {
 	r.kept, r.mark = t, r.pos
 	err := read()
 	t.add(r.buf[r.mark:r.pos])
@@ -466,7 +417,7 @@ func (r *logReader) keep(t *text, read func() error) error {
 
 // members reads the object that is next: member reads the value of each
 // member, whose name it gets for as long as it reads no other name.
-func (r *logReader) members(member func(name []byte) error) error {
+func (r *lineReader) members(member func(name []byte) error) error {
 	return r.sequence('}', func() error {
 		if c, _ := r.peek(); c != '"' {
 			return errBroken
@@ -498,7 +449,7 @@ func (t *text) unquote() []byte {
 
 // descend returns the reader of an object that calls one for each object in
 // the list which is its member name.
-func (r *logReader) descend(name string, one func() error) func() error {
+func (r *lineReader) descend(name string, one func() error) func() error {
 	return func() error {
 		return r.members(func(n []byte) error {
 			if string(n) != name {
@@ -511,7 +462,7 @@ func (r *logReader) descend(name string, one func() error) func() error {
 
 // objects reads the list that is next and calls one for each object in it.
 // Another value is passed over: null stands for an empty list.
-func (r *logReader) objects(one func() error) error {
+func (r *lineReader) objects(one func() error) error {
 	if c, _ := r.peek(); c != '[' {
 		return r.value(0)
 	}
@@ -525,7 +476,7 @@ func (r *logReader) objects(one func() error) error {
 
 // sequence reads the list or the object that is next up to its closing
 // bracket, each of its entries by one.
-func (r *logReader) sequence(closing byte, one func() error) error {
+func (r *lineReader) sequence(closing byte, one func() error) error {
 	r.pos++
 	if c, _ := r.space(); c == closing {
 		r.pos++
@@ -549,7 +500,7 @@ func (r *logReader) sequence(closing byte, one func() error) error {
 
 // colon reads the colon between a name and its value, and the white space
 // around it.
-func (r *logReader) colon() error {
+func (r *lineReader) colon() error {
 	if c, _ := r.space(); c != ':' {
 		return errBroken
 	}
@@ -560,7 +511,7 @@ func (r *logReader) colon() error {
 
 // value reads the value that is next, which depth lists and objects are
 // around.
-func (r *logReader) value(depth int) error {
+func (r *lineReader) value(depth int) error {
 	c, _ := r.peek()
 	switch {
 	case c == '"':
@@ -588,15 +539,15 @@ func (r *logReader) value(depth int) error {
 }
 
 // str reads the string that is next.
-func (r *logReader) str() error {
+func (r *lineReader) str() error {
 	r.pos++
 	for {
 		i := r.pos
-		for i < r.end && r.buf[i] >= ' ' && r.buf[i] != '"' && r.buf[i] != '\\' {
+		for i < len(r.buf) && r.buf[i] >= ' ' && r.buf[i] != '"' && r.buf[i] != '\\' {
 			i++
 		}
 		r.pos = i
-		if i == r.end {
+		if i == len(r.buf) {
 			if !r.fill() {
 				return errBroken
 			}
@@ -613,18 +564,18 @@ func (r *logReader) str() error {
 			}
 			r.pos++
 		default:
-			// A control character, the end of the line among them.
+			// A control character.
 			return errBroken
 		}
 	}
 }
 
 // scalar reads the number, true, false or null that is next.
-func (r *logReader) scalar() error {
+func (r *lineReader) scalar() error {
 	r.scratch = r.scratch[:0]
 	for {
 		i := r.pos
-		for i < r.end && isScalarByte(r.buf[i]) {
+		for i < len(r.buf) && isScalarByte(r.buf[i]) {
 			i++
 		}
 		part := r.buf[r.pos:i]
@@ -633,7 +584,7 @@ func (r *logReader) scalar() error {
 			return errBroken
 		}
 		r.scratch = append(r.scratch, part...)
-		if i < r.end || !r.fill() {
+		if i < len(r.buf) || !r.fill() {
 			break
 		}
 	}

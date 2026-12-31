@@ -108,11 +108,20 @@ type build struct {
 	byKey     map[attachKey]*attachment
 	upstreams []string
 	uses      map[diag.ResourceID][]hub.CELUse
-	// limitPolicies and cachePolicies report a reached ratelimit, quota
-	// or ai.token-budget Policy and a reached cache Policy.
-	limitPolicies, cachePolicies bool
+	// transcodings holds an entry for each Route that makes gRPC calls of its HTTP
+	// requests, by its name, and operations one for each with a fixed GraphQL operation.
+	transcodings map[string]*transcoding
+	operations   map[string]*operation
+	// limitPolicies reports a reached ratelimit, quota or ai.token-budget
+	// Policy, cachePolicies a reached cache Policy and semanticPolicies a
+	// reached ai.semantic-cache Policy.
+	limitPolicies, cachePolicies, semanticPolicies bool
 	// semantic is the indexes the Routes' Semantic Caches use.
 	semantic []statestore.SemanticUse
+
+	// sharedStore reports that the caches write to the servers that hold limit
+	// keys (stores).
+	sharedStore bool
 
 	stateTimeout time.Duration
 	limits       snapshot.Limits
@@ -152,8 +161,7 @@ type build struct {
 
 // newBuild starts the compile of in, whose Revision must hold its
 // Gateway. The snapshot gets a view of its own: the pinned images change its
-// Bundle, and the bytes of the pinned files stay with the Input, since a
-// snapshot needs only what the hooks made of them.
+// Bundle, and it drops the bytes of the pinned files (fetch).
 func (c *Compiler) newBuild(in Input) (*build, error) {
 	var gwRes *hub.Resource
 	for _, r := range in.Validated.Bundle.Resources() {
@@ -167,7 +175,6 @@ func (c *Compiler) newBuild(in Input) (*build, error) {
 		return nil, fmt.Errorf("%w: the Revision holds no Gateway", ErrInput)
 	}
 	v := *in.Validated
-	v.PinnedFiles = nil
 	b := &build{
 		c: c, in: in, v: &v, b: v.Bundle, gw: gw, gwRes: gwRes,
 		loc: locator{files: in.Files}, opened: resources{log: c.log},
@@ -182,21 +189,34 @@ func (c *Compiler) newBuild(in Input) (*build, error) {
 // collect finds what some Route reaches: the attachment of each Policy an
 // effective chain runs, client and upstream legs alike, the indexes of its
 // Semantic Cache, and the Upstreams the Routes name in upstreams, a
-// composition step or a mirror. It indexes the CEL expressions of the
-// Revision by their resource.
+// composition step, a subgraph of their supergraph or a mirror. It indexes the
+// CEL expressions of the Revision by their resource, the Routes that transcode and those
+// with a fixed GraphQL operation.
 func (b *build) collect() {
 	b.byKey = map[attachKey]*attachment{}
 	b.uses = map[diag.ResourceID][]hub.CELUse{}
+	b.transcodings, b.operations = map[string]*transcoding{}, map[string]*operation{}
 	for _, u := range b.v.CEL {
 		b.uses[u.Resource] = append(b.uses[u.Resource], u)
 	}
 	ups := map[string]bool{}
 	for _, rt := range b.b.Routes() {
+		if b.transcodes(rt) {
+			b.transcodings[rt.Metadata.Name] = new(transcoding)
+		}
+		if g := rt.Spec.GraphQL; g != nil && g.Operation != nil {
+			b.operations[rt.Metadata.Name] = new(operation)
+		}
 		for _, u := range rt.Spec.Upstreams {
 			ups[u.Name] = true
 		}
 		if comp := rt.Spec.Composition; comp != nil {
 			for _, s := range comp.Steps {
+				ups[s.Upstream] = true
+			}
+		}
+		if g := rt.Spec.GraphQL; g != nil {
+			for _, s := range g.Subgraphs {
 				ups[s.Upstream] = true
 			}
 		}
@@ -250,6 +270,8 @@ func (b *build) attach(e hub.Entry) {
 		b.limitPolicies = true
 	case v1alpha1.PolicyTypeCache:
 		b.cachePolicies = true
+	case v1alpha1.PolicyTypeAISemanticCache:
+		b.semanticPolicies = true
 	default:
 	}
 }
@@ -313,8 +335,10 @@ func readsEstimate(r expr.Refs) bool { return r.InputTokens }
 // reaches, each Policy with the scopes and Phases it runs in; a Route
 // whose chain holds a cache Policy gets the Response Cache label sets, one
 // that gates a response body for a Policy the count of buffered event
-// streams, each mirror of a Route with upstreams the mirror label sets, and
-// each AI Route those of what it calls a provider for (aiShape).
+// streams, one with GraphQL sessions those of their operations, each mirror
+// of a Route with upstreams the mirror label sets, each
+// AI Route those of what it calls a provider for (aiShape), and an AIProvider
+// that something calls those of the credentials that the Node fetches for it.
 func (b *build) shape() emit.Shape {
 	s := emit.Shape{Upstreams: slices.Clone(b.upstreams), AI: b.aiShape()}
 	for _, l := range b.gw.Spec.Listeners {
@@ -330,6 +354,9 @@ func (b *build) shape() emit.Shape {
 		if ch != nil && rt.Spec.Redirect == nil && b.gatesResponse(ch) {
 			s.GatedRoutes = append(s.GatedRoutes, rt.Metadata.Name)
 		}
+		if b.hasSessions(rt) {
+			s.SessionRoutes = append(s.SessionRoutes, rt.Metadata.Name)
+		}
 		if len(rt.Spec.Upstreams) > 0 {
 			for _, m := range rt.Spec.Mirrors {
 				s.Mirrors = append(s.Mirrors, emit.MirrorShape{Route: rt.Metadata.Name, Upstream: m.Upstream})
@@ -340,7 +367,10 @@ func (b *build) shape() emit.Shape {
 	for _, a := range b.atts {
 		ps := byName[a.key.policy]
 		if ps == nil {
-			ps = &emit.PolicyShape{Name: a.key.policy, Type: string(a.pol.Spec.Type), Plugin: a.pol.Spec.Plugin, Calls: b.providerCalls(a.res)}
+			ps = &emit.PolicyShape{
+				Name: a.key.policy, Type: string(a.pol.Spec.Type), Plugin: a.pol.Spec.Plugin, Fetches: fetchesCredentials(a.res),
+				Calls: b.providerCalls(a.res), Tools: toolNames(a.res),
+			}
 			byName[a.key.policy] = ps
 		}
 		ps.Scopes |= phase.Scopes(a.key.scope)
@@ -350,7 +380,23 @@ func (b *build) shape() emit.Shape {
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
 		s.Policies = append(s.Policies, *byName[name])
 	}
+	s.AI.Credentials = b.fetchedCredentials(&s)
 	return s
+}
+
+// fetchesCredentials reports, as emit.PolicyShape.Fetches, whether the Node
+// fetches what the Policy res gives an Upstream: always the token of an
+// auth.upstream-oauth2, and the credentials of an auth.upstream-sigv4 unless its
+// config holds static keys.
+func fetchesCredentials(res *hub.Resource) bool {
+	switch c := res.Config.(type) {
+	case *v1alpha1.AuthUpstreamOAuth2Config:
+		return true
+	case *v1alpha1.AuthUpstreamSigV4Config:
+		return c.Credentials != v1alpha1.SigV4CredentialsStatic
+	default:
+		return false
+	}
 }
 
 // gatesResponse reports whether a Policy of chain ch, on its client leg or

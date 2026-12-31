@@ -13,11 +13,11 @@
 // (internal/config/defaults and internal/config/convert) materializes
 // Defaults and decodes spec.config into NewConfig; stage H
 // (internal/config/validate) checks an authored filterClass with
-// CheckFilterClass (RZ-CFG-005); the Node's serve check, which follows the
-// digest, reports unserved types with CheckServed and every other unserved
-// feature with CheckFeatures (RZ-CFG-040); stage I
-// (internal/config/precedence) reads EffectiveSlot,
-// EffectiveClass, Phases (RZ-CFG-020) and CheckFailureMode (RZ-CFG-029).
+// CheckFilterClass (RZ-CFG-005); the serve check (pipeline.Pipeline.Unserved)
+// reports unserved types with CheckServed and every other unserved feature
+// with CheckFeatures (RZ-CFG-040); stage I (internal/config/precedence) reads
+// EffectiveSlot, EffectiveClass, Phases (RZ-CFG-020) and CheckFailureMode
+// (RZ-CFG-029).
 //
 // The serve check reads the served-feature table, planned_gen.go, which
 // schemagen generates from the +ruralz:planned markers of
@@ -52,8 +52,8 @@ import (
 
 // RZ codes this package puts on diagnostics and errors. The stage that
 // raises each one is fixed: stage G or H for CodeFilterClass, stage I
-// for CodeScope and CodeFailureMode, and the ruralzd serve check after
-// stage M for CodeUnserved.
+// for CodeScope and CodeFailureMode, and the serve check for CodeUnserved,
+// which ruralzd runs after stage M and ruralz, for warnings, after stage G.
 const (
 	// CodeFilterClass is RZ-CFG-005 for an authored filterClass the
 	// registry rejects: on a type other than plugin, a value that differs
@@ -66,8 +66,8 @@ const (
 	// CodeFailureMode is RZ-CFG-029: failureMode open on a closed-only
 	// type.
 	CodeFailureMode = "RZ-CFG-029"
-	// CodeUnserved is RZ-CFG-040: a Policy type this release does not
-	// serve.
+	// CodeUnserved is RZ-CFG-040: a kind, a field, an enum value or a
+	// Policy type this release does not serve.
 	CodeUnserved = "RZ-CFG-040"
 )
 
@@ -151,8 +151,8 @@ type Entry struct {
 	// the Policy's filterClass (auth and authz are closed only).
 	ClosedOnly bool
 	// Served is true when the build serves Planned, the item that delivers
-	// the type; a Revision using an unserved type fails validation with
-	// RZ-CFG-040. NewFor sets it.
+	// the type; a Node refuses a Revision that uses an unserved type with
+	// RZ-CFG-040, and ruralz warns of it. NewFor sets it.
 	Served bool
 	// Planned is the milestone that delivers the type, and its track. The
 	// pack's Planned cell names it until it exits.

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package opa is the authz.opa Policy type: it authorizes a request with a
-// prepared Rego query over the Policy's modules and data
+// compiled Rego query over the Policy's modules and data
 // (docs/architecture/08-security-and-identity.md "Authorization" and "OPA
 // and Cedar schemas", docs/adr/0019-expressions-authorization-comprehension-
 // stop.md). It is an authz-class Filter, failureMode closed only, and
@@ -15,19 +15,21 @@
 // The Policy's modules arrive compiled (filter.BuildEnv.Engine): from its
 // inline module at stage J, or from its policy artifact, fetched and
 // verified at the activation, both under the built-in allowlist. Build
-// prepares config.query on that compiler once per engine and query
-// (rego.PrepareForEval), shared by the snapshot's Policies and carried
-// over from the previous snapshot. The data document is the engine's,
-// immutable, behind a lock-free read-only storage.Store, never
-// storage/inmem.
+// compiles config.query on that compiler once per engine and query
+// (check.Program.Query), shared by the snapshot's Policies and carried
+// over from the previous snapshot, and each request evaluates it with
+// OPA's topdown. The data document is the engine's, immutable, behind a
+// lock-free read-only storage.Store, never storage/inmem.
 //
 // # Decision
 //
 // The query runs once per request, on the request goroutine, in
-// onRequestBody when the engine may read input.request.body, which makes
+// onRequestBody when it may read input.request.body, which makes
 // the body a gate, else in onRequestHeaders. Its input is the base
 // variables as JSON (expr.BaseJSON), with request.body only in
-// onRequestBody. Only true allows; false, undefined or a value that is no
+// onRequestBody. A Filter makes and converts only the members that the
+// Rego refers to (check.Program.Reads), which it cannot tell from all of
+// them. Only true allows; false, undefined or a value that is no
 // boolean denies with 403 RZ-AUTH-011. An evaluation error, a built-in's
 // error included (strict built-in errors), or the deadline, the smaller of
 // the time left in the request and Deadline, cannot decide: 403
@@ -50,27 +52,41 @@
 // # Time
 //
 // OPA looks for the deadline between the steps of an evaluation, and not while it converts
-// the input or within the call of a built-in. So a request that could make one of these
-// take long, whatever its size, cannot decide, 403 RZ-AUTH-015: one with a number of more
-// than 4,300 digits (target), those that its exponent stands for included, with exponents
-// that stand for more than 524,288 digits (target) in all, or with more than 64 names and
-// texts (target) that OPA's hash puts next to another one, which only happens on purpose.
-// A module can still call a built-in that takes long for a large body, such as sort.
+// the input. So a request whose values take longer than their size tells cannot decide, 403
+// RZ-AUTH-015: one with a number of more than 4,300 digits (target), those that its
+// exponent stands for included, with exponents that stand for more than 524,288 digits
+// (target) in all, or with more than 64 names and texts (target) that OPA's hash puts next
+// to another one, which only happens on purpose. What the Rego does not read of the request
+// does not count.
+//
+// # Built-ins
+//
+// A built-in goes through the values of its call, however long these are. So an evaluation
+// has 524,288 steps (target) for all that its built-ins do, each of some 10 ns and at most
+// some 32 bytes. Each call counts what it does, either before OPA's own function runs or in
+// a function of this package that gives the same results (budget). It ends the evaluation
+// once the steps are used up or the deadline is over, and where a number that it makes, or
+// reads out of a text, has more digits than one of the request may have. Such an evaluation
+// cannot decide either, 403 RZ-AUTH-015.
+//
+// Build compiles the regular expressions and globs that stand in the Rego as constants. An
+// evaluation counts what it takes to compile another one, and the prepared query keeps those
+// that were used last, some 4 MiB of them (target).
 //
 // # Memory
 //
-// Rego reads values of OPA's own, so the decoded body is there a second time while
-// the query runs, as ast.InterfaceToValue makes it: some 40 bytes for an element of an
-// array and some 350 for an object of one member. A Filter reserves what that takes at
-// most, by the shape of the body, before it converts
+// Rego reads values of OPA's own, so what it reads of the decoded body is there a second
+// time while the query runs, as ast.InterfaceToValue makes it: some 40 bytes for an element
+// of an array and some 350 for an object of one member. A Filter reserves what that takes
+// at most, by the shape of the body, before it converts
 // (docs/architecture/02-configuration-model.md "Body buffering and limits"), and gives
 // it back after the decision; a refused reservation is filter.ErrBudget as above. Of
 // the query's result nothing is made but whether it is true, so a rule whose value is a
 // part of the body does not copy that part.
 //
-// What the evaluation makes beside the input, such as the parts of a string that a
-// module splits, is not reserved. The deadline bounds it, between the steps of an
-// evaluation.
+// What the evaluation makes beside the input is not reserved. The steps of the built-ins
+// bound what these make, such as the parts of a text, to some 16 MiB (target), and the
+// deadline bounds the rest.
 package opa
 
 import (
@@ -78,10 +94,12 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/open-policy-agent/opa/v1/ast"
-	"github.com/open-policy-agent/opa/v1/rego"
+	"github.com/open-policy-agent/opa/v1/metrics"
 	"github.com/open-policy-agent/opa/v1/topdown"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -190,9 +208,6 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	if !ok || prog == nil {
 		return nil, fmt.Errorf("%w: the engine is %T", ErrNoEngine, eng.Value)
 	}
-	if prog.ReadsBody && decide != phase.OnRequestBody {
-		return nil, errcode.Errorf(hub.CodeEngineCompile, "authz.opa: the Rego reads input.request.body, which %s does not provide", decide)
-	}
 	deadline := f.Deadline
 	if deadline <= 0 {
 		deadline = Deadline
@@ -202,7 +217,7 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 		clk = clock.Real()
 	}
 	key := preparedKey{engine: prog.Key, query: cfg.Query}
-	var pq *rego.PreparedEvalQuery
+	var pq *prepared
 	if prev, ok := env.Previous.(*Filter); ok && prev != nil && prev.key == key {
 		pq = prev.query
 	}
@@ -217,7 +232,10 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 		if err != nil {
 			return nil, err
 		}
-		pq = v.(*rego.PreparedEvalQuery)
+		pq = v.(*prepared)
+	}
+	if decide != phase.OnRequestBody && pq.reads.Has("request", "body") {
+		return nil, errcode.Errorf(hub.CodeEngineCompile, "authz.opa: the Rego reads input.request.body, which %s does not provide", decide)
 	}
 	return &Filter{
 		Decider: auth.NewAuthz(env.Metrics), query: pq, key: key, decide: decide,
@@ -225,32 +243,36 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 	}, nil
 }
 
-// prepareQuery prepares query on prog's compiler over its data: RZ-CFG-053
-// when it does not prepare.
-func prepareQuery(ctx context.Context, prog *check.Program, query string) (*rego.PreparedEvalQuery, error) {
-	r := rego.New(
-		rego.Compiler(prog.Compiler),
-		rego.Store(newStore(prog.Data)),
-		rego.Query(query),
-		rego.StrictBuiltinErrors(true),
-		rego.GenerateJSON(isTrue),
-	)
-	pq, err := r.PrepareForEval(ctx)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		return nil, errcode.Errorf(hub.CodeEngineCompile, "authz.opa: config.query %q does not prepare: %v", query, err)
-	}
-	return &pq, nil
+// prepared is a query as a Filter evaluates it.
+type prepared struct {
+	query    *check.Query
+	compiler *ast.Compiler
+	store    *store
+	// functions are those of the Counted built-ins, and patterns what they have compiled.
+	functions map[string]*topdown.Builtin
+	patterns  *patterns
+	// reads is the part of the input that the query can read.
+	reads *expr.Excerpt
 }
 
-// isTrue makes the result of a query from its value: whether that is the boolean
-// true, which is all that a decision reads. The value itself may be as large as the
-// request body.
-func isTrue(t *ast.Term, _ *rego.EvalContext) (any, error) {
-	b, ok := t.Value.(ast.Boolean)
-	return ok && bool(b), nil
+// prepareQuery prepares query on prog's compiler over its data: RZ-CFG-053
+// when it does not prepare.
+func prepareQuery(ctx context.Context, prog *check.Program, query string) (*prepared, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	q, err := prog.Query(query)
+	if err != nil {
+		return nil, errcode.Errorf(hub.CodeEngineCompile, "authz.opa: config.query %q does not prepare: %v", query, err)
+	}
+	rego := []any{q.Body}
+	for _, name := range slices.Sorted(maps.Keys(prog.Compiler.Modules)) {
+		rego = append(rego, prog.Compiler.Modules[name])
+	}
+	return &prepared{
+		query: q, compiler: prog.Compiler, store: newStore(prog.Data), functions: functions(), patterns: newPatterns(rego...),
+		reads: prog.Reads(query),
+	}, nil
 }
 
 // decisionPhase returns the Phase the query decides in: onRequestBody when
@@ -275,7 +297,7 @@ func decisionPhase(env filter.BuildEnv) (phase.Phase, error) {
 // concurrent use: a prepared query evaluates concurrently.
 type Filter struct {
 	*auth.Decider
-	query    *rego.PreparedEvalQuery
+	query    *prepared
 	key      preparedKey
 	decide   phase.Phase
 	body     bool
@@ -301,7 +323,7 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 			return r
 		}
 	}
-	in, err := expr.BaseJSON(x.Vars(), f.body)
+	in, err := f.query.reads.BaseJSON(x.Vars(), f.body)
 	if err != nil {
 		return f.Undecided(x, "", &evalError{kind: errTypeInput, err: err})
 	}
@@ -326,35 +348,46 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	}
 }
 
-// evaluate reports whether the query allows the request whose base variables are in.
-// It keeps nothing of what it makes of them. An error is an *evalError.
+// evaluate reports whether the query allows the request, of which in is what it can read.
+// It keeps nothing of what it makes of that. An error is an *evalError.
 func (f *Filter) evaluate(ctx context.Context, in map[string]any) (bool, error) {
 	v, err := ast.InterfaceToValue(in)
 	if err != nil {
 		return false, &evalError{kind: errTypeInput, err: err}
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	defer f.clk.AfterFunc(f.deadline, cancel).Stop()
-	rs, err := f.query.Eval(ctx, rego.EvalParsedInput(v))
+	if err := ctx.Err(); err != nil {
+		return false, &evalError{kind: errTypeDeadline, err: err}
+	}
+	q, b := f.query, newBudget(f.query.patterns)
+	defer context.AfterFunc(ctx, b.Cancel)()
+	defer f.clk.AfterFunc(f.deadline, b.Cancel).Stop()
+	results, last := 0, false
+	err = topdown.NewQuery(q.query.Body).
+		WithQueryCompiler(q.query.Compiler).
+		WithCompiler(q.compiler).
+		WithStore(q.store).
+		WithTransaction(readTxn{}).
+		WithBuiltins(q.functions).
+		WithStrictBuiltinErrors(true).
+		WithMetrics(metrics.NoOp()).
+		WithInput(ast.NewTerm(v)).
+		WithCancel(b).
+		Iter(ctx, func(r topdown.QueryResult) error {
+			results++
+			last = r[q.query.Value].Value == ast.Boolean(true)
+			return nil
+		})
 	if err != nil {
 		kind := errTypeEval
-		if ctx.Err() != nil {
+		switch {
+		case b.stopped.Load():
 			kind = errTypeDeadline
+		case b.err() != nil:
+			kind = errTypeInput
 		}
 		return false, &evalError{kind: kind, err: redact(err)}
 	}
-	return allowed(rs), nil
-}
-
-// allowed reports whether a query's results allow: exactly one result of
-// one expression, the boolean true (isTrue).
-func allowed(rs rego.ResultSet) bool {
-	if len(rs) != 1 || len(rs[0].Expressions) != 1 {
-		return false
-	}
-	b, ok := rs[0].Expressions[0].Value.(bool)
-	return ok && b
+	return results == 1 && last, nil
 }
 
 // redact keeps of an evaluation error what holds no request data: an OPA

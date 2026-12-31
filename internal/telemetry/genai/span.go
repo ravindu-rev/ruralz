@@ -22,12 +22,18 @@ type Model struct {
 	// capture is captureContent: the span of an attempt holds the text of the
 	// prompt and of the answer.
 	capture bool
+	losses  losses
 }
 
+// losses count the model calls whose span lacks text that it should show, by the
+// emit.AICapture* reason. A nil handle counts nothing.
+type losses [emit.NumAICaptureLossReasons]emit.Counter
+
 // NewModel returns what spans say of the AIModel m. account returns the
-// AIProvider of a name, which a valid Bundle has for every candidate.
-func NewModel(m *v1alpha1.AIModelSpec, account func(name string) *v1alpha1.AIProviderSpec) *Model {
-	out := &Model{candidates: make([]Candidate, len(m.Candidates)), capture: m.CaptureContent != nil && *m.CaptureContent}
+// AIProvider of a name, which a valid Bundle has for every candidate, and
+// incomplete is emit.NodeMetrics.AICaptures.
+func NewModel(m *v1alpha1.AIModelSpec, account func(name string) *v1alpha1.AIProviderSpec, incomplete [emit.NumAICaptureLossReasons]emit.Counter) *Model {
+	out := &Model{candidates: make([]Candidate, len(m.Candidates)), capture: m.CaptureContent != nil && *m.CaptureContent, losses: incomplete}
 	for i, c := range m.Candidates {
 		out.candidates[i] = Candidate{
 			name: c.Name, account: c.Provider, model: c.Model, provider: providerName(account(c.Provider)),

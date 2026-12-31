@@ -6,6 +6,8 @@ package graphql
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -379,6 +381,77 @@ func TestRefusedBeforePolicies(t *testing.T) {
 	}
 }
 
+// shown is a span that keeps its attributes.
+type shown map[string]string
+
+func (s shown) SetAttr(key string, v slog.Value) { s[key] = v.String() }
+func (shown) Event(string, string)               {}
+func (shown) SpanID() [8]byte                    { return [8]byte{} }
+func (shown) End(int, string, string)            {}
+
+// TestDescribed covers what the server span says of a request
+// (docs/architecture/10-observability.md "Span model"): the type of the operation that it
+// has read, and its name as far as an attribute holds one, whether the request is refused
+// after that or not.
+func TestDescribed(t *testing.T) {
+	const known = "query Known{a}"
+	long := strings.Repeat("Long", 65)
+	live := post(`{"query":"subscription News{a}"}`)
+	live.Header.Set("Accept", "text/event-stream")
+	for _, tt := range []struct {
+		name      string
+		r         *http.Request
+		refused   bool
+		typ, says string
+	}{
+		{"a query", post(`{"query":"query Get{a}"}`), false, "query", "Get"},
+		{"an anonymous query", post(`{"query":"{a}"}`), false, "query", ""},
+		{"a mutation", post(`{"query":"mutation Pay{a}"}`), false, "mutation", "Pay"},
+		{"a subscription", live, false, "subscription", "News"},
+		{"one of two operations", post(`{"query":"query Get{a}mutation Pay{a}","operationName":"Pay"}`), false, "mutation", "Pay"},
+		{"a GET", get("query", "query Get{a}"), false, "query", "Get"},
+		{"a document that the Node has", post(`{"extensions":` + persisted(known) + `}`), false, "query", "Known"},
+		{"a long name", post(`{"query":"query ` + long + `{a}"}`), false, "query", long[:256]},
+		{"a subscription for one result", post(`{"query":"subscription News{a}"}`), true, "subscription", "News"},
+		{"an operation past a limit", post(`{"query":"query Deep` + strings.Repeat("{a", 13) + strings.Repeat("}", 13) + `"}`), true, "query", "Deep"},
+		{"a document that does not parse", post(`{"query":"query Get{a"}`), true, "", ""},
+		{"an operation that is not there", post(`{"query":"query Get{a}","operationName":"Pay"}`), true, "", ""},
+		{"a hash that nobody knows", post(`{"operationName":"Get","extensions":` + persisted("{b}") + `}`), true, "", ""},
+		{"no operation", post(`{}`), true, "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newNode(t, 1<<20)
+			if err := n.cache.Register(t.Context(), gql.Hash(known), known); err != nil {
+				t.Fatal(err)
+			}
+			p, _ := n.passThrough()
+			x := n.begin(tt.r)
+			x.Enter(nil, phase.OnRequestBody, nil)
+			v, refused := p.Decode(t.Context(), x.Exchange())
+			if (refused != nil) != tt.refused {
+				t.Fatalf("Decode refuses the request with %+v, want a refusal: %t", refused, tt.refused)
+			}
+			if tt.typ == "" {
+				if v != nil {
+					t.Errorf("Decode = %+v, want nothing", v)
+				}
+				return
+			}
+			d, ok := v.(snapshot.Described)
+			if !ok {
+				t.Fatalf("Decode = %T, which says nothing on a span", v)
+			}
+			got, want := shown{}, shown{"graphql.operation.type": tt.typ}
+			if tt.says != "" {
+				want["graphql.operation.name"] = tt.says
+			}
+			if d.Describe(got); !maps.Equal(got, want) {
+				t.Errorf("the span says %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // TestUnknownDocument checks the answers to a hash that nobody knows, which the
 // Policies give that apply to the request.
 func TestUnknownDocument(t *testing.T) {
@@ -601,7 +674,8 @@ func TestCacheable(t *testing.T) {
 
 // TestRecheck checks that a request the Response Cache kept is held to the rules of
 // every Policy, whatever its when says of a request without a client, or to the
-// defaults without one, and that it leaves nothing reserved.
+// defaults without one, that it leaves nothing reserved, and that the Upstream is asked for
+// JSON again where its client took an event stream alone.
 func TestRecheck(t *testing.T) {
 	const document = "query Q($a:Int){a(b:$a){c}}"
 	never := func(p *snapshot.Policy) *snapshot.Policy {
@@ -633,9 +707,11 @@ func TestRecheck(t *testing.T) {
 			p, _ := n.passThrough(tt.policies...)
 			x := n.begin(tt.r)
 			before := n.budget.Used()
-			err := p.Recheck(t.Context(), x.Exchange())
+			v, err := p.Recheck(t.Context(), x.Exchange())
 			var e *gql.Error
 			switch {
+			case v != nil:
+				t.Errorf("Recheck = %v, want nothing for a leg to know", v)
 			case tt.code == "" && err != nil:
 				t.Errorf("Recheck = %v, want the request to go", err)
 			case tt.code != "" && (!errors.As(err, &e) || e.Code != tt.code || !strings.Contains(e.Message, tt.text)):
@@ -646,9 +722,23 @@ func TestRecheck(t *testing.T) {
 			}
 		})
 	}
+	// The answer that the Node has kept is a result in JSON, whatever its client accepted.
+	for accept, want := range map[string]string{eventsAccept: accepted, "application/json, " + eventsAccept: "application/json, " + eventsAccept, "*/*": "*/*"} {
+		n := newNode(t, 1<<20)
+		p, _ := n.passThrough()
+		r := kept(document)
+		r.Header["Accept"] = []string{accept}
+		x := n.begin(r)
+		if _, err := p.Recheck(t.Context(), x.Exchange()); err != nil {
+			t.Errorf("Recheck = %v", err)
+		}
+		if got := x.Exchange().Header().Get("Accept"); got != want {
+			t.Errorf("the request of a client that accepted %q goes out again with %q, want %q", accept, got, want)
+		}
+	}
 	n := newNode(t, 128<<10)
 	p, _ := n.passThrough()
-	if err := p.Recheck(t.Context(), n.begin(kept(many)).Exchange()); !errors.Is(err, filter.ErrBudget) {
+	if _, err := p.Recheck(t.Context(), n.begin(kept(many)).Exchange()); !errors.Is(err, filter.ErrBudget) {
 		t.Errorf("Recheck = %v without room for the operation, want %v", err, filter.ErrBudget)
 	}
 }
@@ -670,9 +760,8 @@ func TestRequestThatWasNotDecoded(t *testing.T) {
 	n := newNode(t, 1<<20)
 	p, l := n.passThrough()
 	x := n.begin(post(`{"query":"{a}"}`))
-	u, err := p.Forward(t.Context(), x.Outbound())
-	if err != nil || u.Generated == nil || u.Status != http.StatusInternalServerError || u.Generated.Code != codeFault || l.got != nil {
-		t.Errorf("Forward = %+v, %v, want 500 RZ-RT-025", u, err)
+	if u, err := p.Forward(t.Context(), x.Outbound()); u != nil || !errors.Is(err, errNotDecoded) || l.got != nil {
+		t.Errorf("Forward = %+v, %v, want %v", u, err, errNotDecoded)
 	}
 }
 

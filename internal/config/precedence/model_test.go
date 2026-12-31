@@ -41,15 +41,15 @@ type modelItem struct {
 	replaces string
 	// protocol is the one protocol whose requests the type reads, or "".
 	protocol v1alpha1.UpstreamProtocol
-	// gates is whether the item reads whole the body of the request, at
-	// Upstream scope, or of the client response.
-	gates bool
+	// request and response are whether the item reads whole the body of the
+	// request or, below no Upstream, of the client response.
+	request, response bool
 }
 
-// unfitClient reports whether no stream can run the client-leg item: it
-// caches responses or reads a body whole.
+// unfitClient reports whether no stream, neither a session nor a gRPC call,
+// can run the client-leg item: it caches responses or reads a body whole.
 func (it modelItem) unfitClient() bool {
-	return it.typ == v1alpha1.PolicyTypeCache || it.set.Has(phase.OnRequestBody) || it.gates
+	return it.typ == v1alpha1.PolicyTypeCache || it.request || it.response
 }
 
 // unfitLeg reports whether no session or, with grpc set, no gRPC stream can
@@ -59,7 +59,7 @@ func (it modelItem) unfitLeg(grpc bool) bool {
 	if it.set.Has(phase.OnUpstreamResponseBody) {
 		return true
 	}
-	return it.gates && (grpc || it.typ != v1alpha1.PolicyTypeAuthUpstreamSigV4)
+	return it.request && (grpc || it.typ != v1alpha1.PolicyTypeAuthUpstreamSigV4)
 }
 
 // key renders the item the way entryKey renders a hub.Entry.
@@ -305,17 +305,19 @@ func (m *precedenceModel) list(owner *hub.Resource, scope phase.Scope, refs []v1
 		if err != nil {
 			m.t.Fatalf("model: Phases of %s: %v", ref.Name, err)
 		}
-		gates := m.reg.GatesResponse
-		if scope == phase.ScopeUpstream {
-			gates = m.reg.GatesRequest
-		}
-		whole, err := gates(at, set, bodyOracle{})
+		request, err := m.reg.GatesRequest(at, set, bodyOracle{})
 		if err != nil {
-			m.t.Fatalf("model: body need of %s: %v", ref.Name, err)
+			m.t.Fatalf("model: request body need of %s: %v", ref.Name, err)
+		}
+		response := false
+		if scope != phase.ScopeUpstream {
+			if response, err = m.reg.GatesResponse(at, set, bodyOracle{}); err != nil {
+				m.t.Fatalf("model: response body need of %s: %v", ref.Name, err)
+			}
 		}
 		it := modelItem{
 			name: p.Metadata.Name, slot: e.EffectiveSlot(p), typ: p.Spec.Type, class: e.EffectiveClass(p), scope: scope, pos: i,
-			set: set, locked: p.Spec.Overridable != nil && !*p.Spec.Overridable, protocol: e.Protocol, gates: whole,
+			set: set, locked: p.Spec.Overridable != nil && !*p.Spec.Overridable, protocol: e.Protocol, request: request, response: response,
 		}
 		if k := slices.IndexFunc(out, func(o modelItem) bool { return o.slot == it.slot }); k >= 0 {
 			key := findingKey(CodeSlot, string(owner.Kind), owner.Name, specPath(fieldPolicies, ref.Name))

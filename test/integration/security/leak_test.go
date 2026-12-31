@@ -162,6 +162,7 @@ func TestSecretLeaks(t *testing.T) {
 	// A cached answer puts a tagged entry, the echo of the request the
 	// Node sent upstream, in the State Store keyspace the scan reads.
 	waitFor(t, "the cached answer", func() (bool, string) {
+		catchUp(t, top)
 		r := get(t, c, web+"/cached")
 		return r.header.Get("Age") != "", r.String()
 	})

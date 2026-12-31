@@ -44,6 +44,12 @@ func TestSpecConditions(t *testing.T) {
 		schema    = `{"code":"RZ-CFG-021","severity":"error","resource":{"kind":"Plugin","name":"geo"},"path":["spec","configSchema"],"message":"a bad schema"}`
 		warning   = `{"code":"RZ-CFG-013","severity":"warning","resource":{"kind":"Route","name":"orders"},"path":["spec"],"message":"a secret?"}`
 		artifact  = `{"code":"RZ-CFG-028","severity":"error","resource":{"kind":"Plugin","name":"geo"},"path":["spec","image"],"message":"no such image"}`
+		pin       = `{"code":"RZ-CFG-063","severity":"error","resource":{"kind":"Upstream","name":"cart"},"path":["spec","grpc","descriptors"],"message":"no such file"}`
+		other     = `{"code":"RZ-CFG-027","severity":"error","resource":{"kind":"Policy","name":"trusted"},"path":["spec","config","trustedDocuments"],"message":"another digest"}`
+		policy    = `{"code":"RZ-CFG-054","severity":"error","resource":{"kind":"Policy","name":"opa"},"path":["spec","config","policy"],"message":"another digest"}`
+		broken    = `{"code":"RZ-CFG-062","severity":"error","resource":{"kind":"Route","name":"graph"},"path":["spec","graphql","supergraph"],"message":"no supergraph"}`
+		form      = `{"code":"RZ-CFG-027","severity":"error","resource":{"kind":"Route","name":"orders"},"message":"another form"}`
+		renders   = `{"code":"RZ-CFG-027","severity":"error","message":"renders to another digest"}`
 		file      = `{"code":"RZ-CFG-001","severity":"error","message":"not YAML"}`
 	)
 	const unknown = " Unknown ResolvedRefs=NotChecked(not known while the change is not accepted)"
@@ -61,6 +67,12 @@ func TestSpecConditions(t *testing.T) {
 		{"a file", "[" + file + "]", "Accepted=InvalidSpec(RZ-CFG-001: not YAML)" + unknown},
 		{"the first of each", "[" + field + "," + file + "," + reference + "," + digest + "]", "Accepted=InvalidSpec(RZ-CFG-006: unknown field) ResolvedRefs=PluginDigestMissing(RZ-CFG-021: no digest)"},
 		{"an artifact nobody can fetch", "[" + artifact + "]", "Accepted=Accepted ResolvedRefs=RefNotFound(RZ-CFG-028: no such image)"},
+		{"an artifact of another digest", "[" + policy + "]", "Accepted=Accepted ResolvedRefs=RefNotFound(RZ-CFG-054: another digest)"},
+		{"a pinned file that is missing", "[" + pin + "]", "Accepted=Accepted ResolvedRefs=RefNotFound(RZ-CFG-063: no such file)"},
+		{"pinned content of another digest", "[" + other + "]", "Accepted=Accepted ResolvedRefs=RefNotFound(RZ-CFG-027: another digest)"},
+		{"pinned content that breaks the rules of its field", "[" + broken + "]", "Accepted=InvalidSpec(RZ-CFG-062: no supergraph)" + unknown},
+		{"a resource that is not in canonical form", "[" + form + "]", "Accepted=InvalidSpec(RZ-CFG-027: another form)" + unknown},
+		{"a Bundle of another digest", "[" + renders + "]", "Accepted=InvalidSpec(RZ-CFG-027: renders to another digest)" + unknown},
 	} {
 		got, err := SpecConditions(json.RawMessage(tt.diagnostics))
 		if err != nil || describe(got) != tt.want {

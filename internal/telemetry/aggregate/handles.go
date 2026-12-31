@@ -290,7 +290,9 @@ func noopListenerMetrics() *emit.ListenerMetrics {
 
 // noopRouteMetrics returns Route handles that record nothing.
 func noopRouteMetrics() *emit.RouteMetrics {
-	m := &emit.RouteMetrics{Requests: noopStatus{}, Duration: noopHist{}, SSEBuffered: noopCounter{}, AI: emit.NoopRouteAI()}
+	m := &emit.RouteMetrics{
+		Requests: noopStatus{}, Duration: noopHist{}, SSEBuffered: noopCounter{}, Operations: emit.NoopSessionOperations(), AI: emit.NoopRouteAI(),
+	}
 	for i := range m.Cache {
 		m.Cache[i] = noopCounter{}
 	}

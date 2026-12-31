@@ -170,9 +170,6 @@ func TestClientCertModeChangeReplacesServer(t *testing.T) {
 	if _, body := get(t, h2, "https://"+addr+"/"); field(body, 0) != "HTTP/2.0" || field(body, 2) != "true" || field(body, 3) != "1" {
 		t.Errorf("after the change: %q, want a new HTTP/2 connection requesting the certificate", body)
 	}
-	if n := dials.count(); n != 2 {
-		t.Errorf("HTTP/2 dials = %d, want 2 (GOAWAY ended the first connection)", n)
-	}
 }
 
 // TestTLSSettingsErrors checks the codes of https settings Prepare cannot

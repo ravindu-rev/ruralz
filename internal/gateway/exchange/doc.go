@@ -15,7 +15,8 @@
 // The request goroutine takes a Request from a Pool and follows "Anatomy
 // of a request": Begin with the request and what the handler knows before
 // routing; MatchRequest and ParamBuf for the Router; ReadPrefix for a Router
-// that asks for what the body begins with; SetRoute; PrepareBody
+// that asks for what the body begins with; SetRoute, and SetUpgrade for the
+// handshake of a WebSocket session; PrepareBody
 // after onRequestHeaders, which reads the request gate (BodyNeeds.RequestGate)
 // before onRequestBody, or GateBody with the one message of a protocol whose
 // server read the request's framing itself from ClientBody; SetProtocol with the decoded
@@ -32,6 +33,11 @@
 // except formatting RequestID on demand, normalizing a host that is not
 // lower-case, and the body work of gates, tees, rewrites and decodes.
 //
+// BeginOperation takes the place of Begin and SetRoute for an operation that a
+// session carries (docs/architecture/07-multi-protocol.md "Subscriptions"): a
+// request of its own to every Policy, from the client and on the Route of the
+// session, whose record EndOperation adds to the session's.
+//
 // # Filter calls
 //
 // Enter selects the Policy, Phase and span of the next Filter call, so
@@ -42,7 +48,8 @@
 // (request, source, now) and the Node's region from Begin, route from
 // SetRoute, consumer and auth from SetIdentity (Security and identity rule 2:
 // a second binding is filter.ErrSecondBinding), response and upstream from
-// SetResponse, and duration from SetFinal.
+// SetResponse, response with the code of an answer of the Node from
+// SetGenerated, and duration and the response.code of the outcome from SetFinal.
 //
 // Internal hands a request that a Filter makes for its client to
 // Start.Internal, while a request Phase of the client view runs; a leg and a

@@ -4,7 +4,9 @@
 package descriptor
 
 import (
+	"cmp"
 	"iter"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -484,6 +486,17 @@ func (e *Enum) ValueName(n int32) (string, bool) {
 // ValueNumber returns the number of a value's name.
 func (e *Enum) ValueNumber(name []byte) (int32, bool) {
 	return lookup(e.byName, name)
+}
+
+// ValueNames returns the name of each distinct number, the first declared when
+// several values share it, in the order of the declaration.
+func (e *Enum) ValueNames() []string {
+	values := slices.SortedFunc(slices.Values(e.values), func(a, b enumValue) int { return cmp.Compare(a.order, b.order) })
+	names := make([]string, len(values))
+	for i := range values {
+		names[i] = values[i].name
+	}
+	return names
 }
 
 // Numbers returns how many distinct numbers the enum declares.

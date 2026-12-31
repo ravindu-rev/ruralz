@@ -29,7 +29,7 @@
 //     when it has at most four fraction digits within decimal's range and
 //     else a String of its JSON text, an array a Set, an object a Record,
 //     and source.ip an ipaddr. A Filter converts only the members that the
-//     policies name (check.Part), which they cannot tell from all of them.
+//     policies name (expr.Excerpt), which they cannot tell from all of them.
 //
 // The principal and resource entities are added per request over the
 // Policy's entities, merging with a declared entity of the same uid: its

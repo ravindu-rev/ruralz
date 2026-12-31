@@ -363,3 +363,26 @@ func (r *reader) without(dst, raw []byte, drop map[string]struct{}, longest int)
 		dst = append(dst, raw[name.Offset:r.sc.Offset()]...)
 	}
 }
+
+// member returns the text of the value that the JSON object raw has for name, or nil. raw
+// is an object that read accepted, so it has the name once at most.
+func (r *reader) member(raw []byte, name string) ([]byte, error) {
+	r.open(raw, jsonval.ScanOptions{AllowDuplicateNames: true})
+	defer r.close()
+	if _, err := r.sc.Next(); err != nil {
+		return nil, err
+	}
+	for {
+		t, err := r.sc.Next()
+		if err != nil || t.Kind == jsonval.KindObjectEnd {
+			return nil, err
+		}
+		found := string(short(&r.scratch, inner(r.sc.Bytes(t)), len(name))) == name
+		if t, err = r.sc.Next(); err != nil {
+			return nil, err
+		}
+		if v, err := r.value(t); err != nil || found {
+			return v.raw, err
+		}
+	}
+}

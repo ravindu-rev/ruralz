@@ -38,20 +38,31 @@ func jsonOf(t *testing.T, n *tree.Node) string {
 	return string(b)
 }
 
-// TestInputSchema covers how the captures of a path join a body schema: as
-// required properties of type string in the order of the path, counted by the
-// body's own counts, beside every other keyword as it was.
+// captures returns the arguments for the captures of a path with names.
+func captures(names ...string) []argument {
+	var out []argument
+	for _, name := range names {
+		out = append(out, argument{name: name, needed: true})
+	}
+	return out
+}
+
+// TestInputSchema covers how further arguments join a body schema: the captures of a path
+// as required properties of type string in the order of the path, counted by the body's
+// own counts, beside every other keyword as it was; and those of a query with their type,
+// required only where a call needs them.
 func TestInputSchema(t *testing.T) {
+	integer := node(t, `{"type":"integer"}`)
 	for _, tc := range []struct {
 		name, body string
-		captures   []string
+		extra      []argument
 		want       string
 		refused    string
 	}{
 		{"neither a body nor a capture", ``, nil, `{"type":"object"}`, ""},
 		{
 			"captures alone", ``,
-			[]string{"shop", "id"},
+			captures("shop", "id"),
 			`{"properties":{"id":{"type":"string"},"shop":{"type":"string"}},"required":["shop","id"],"type":"object"}`, "",
 		},
 		{
@@ -60,30 +71,40 @@ func TestInputSchema(t *testing.T) {
 		},
 		{
 			"captures beside the properties and before what the body requires", `{"type":"object","properties":{"sku":{"type":"string"},"note":{}},"required":["sku"]}`,
-			[]string{"shop", "id"},
+			captures("shop", "id"),
 			`{"properties":{"id":{"type":"string"},"note":{},"shop":{"type":"string"},"sku":{"type":"string"}},"required":["shop","id","sku"],"type":"object"}`, "",
 		},
 		{
 			"every other keyword stays", `{"$defs":{"a":{"required":["b"]}},"additionalProperties":false,"description":"An order.","type":"object","unevaluatedProperties":false}`,
-			[]string{"id"},
+			captures("id"),
 			`{"$defs":{"a":{"required":["b"]}},"additionalProperties":false,"description":"An order.","properties":{"id":{"type":"string"}},"required":["id"],"type":"object","unevaluatedProperties":false}`, "",
 		},
 		{
 			"counts take the captures in", `{"type":"object","minProperties":0,"maxProperties":2.0}`,
-			[]string{"shop", "id"},
+			captures("shop", "id"),
 			`{"maxProperties":4,"minProperties":2,"properties":{"id":{"type":"string"},"shop":{"type":"string"}},"required":["shop","id"],"type":"object"}`, "",
 		},
 		{
 			"the largest count", `{"type":"object","maxProperties":9007199254740990}`,
-			[]string{"id"},
+			captures("id"),
 			`{"maxProperties":9007199254740991,"properties":{"id":{"type":"string"}},"required":["id"],"type":"object"}`, "",
 		},
-		{"a maxProperties without room for a capture", `{"type":"object","maxProperties":9007199254740991}`, []string{"id"}, ``, "maxProperties"},
-		{"a minProperties past every integer", `{"type":"object","minProperties":1e300}`, []string{"id"}, ``, "minProperties"},
+		{
+			"arguments of the query, one of which a call may leave out", `{"type":"object","additionalProperties":false,"properties":{"sku":{"type":"string"}},"required":["sku"],"minProperties":1,"maxProperties":1}`,
+			append(captures("id"), argument{name: "first", schema: integer, query: true}, argument{name: "page", schema: integer, needed: true, query: true}),
+			`{"additionalProperties":false,"maxProperties":4,"minProperties":3,"properties":{"first":{"type":"integer"},"id":{"type":"string"},"page":{"type":"integer"},"sku":{"type":"string"}},"required":["id","page","sku"],"type":"object"}`, "",
+		},
+		{
+			"arguments that every call may leave out", ``,
+			[]argument{{name: "first", schema: integer, query: true}},
+			`{"properties":{"first":{"type":"integer"}},"type":"object"}`, "",
+		},
+		{"a maxProperties without room for a capture", `{"type":"object","maxProperties":9007199254740991}`, captures("id"), ``, "maxProperties"},
+		{"a minProperties past every integer", `{"type":"object","minProperties":1e300}`, captures("id"), ``, "minProperties"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := node(t, tc.body)
-			got, refused := inputSchema(body, tc.captures)
+			got, refused := inputSchema(body, tc.extra)
 			if refused != tc.refused {
 				t.Fatalf("refused %q, want %q", refused, tc.refused)
 			}
@@ -94,6 +115,9 @@ func TestInputSchema(t *testing.T) {
 				t.Errorf("the body schema became %s", jsonOf(t, body))
 			}
 		})
+	}
+	if got := jsonOf(t, integer); got != `{"type":"integer"}` {
+		t.Errorf("the schema of an argument became %s", got)
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/config/validate"
 	"github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -29,6 +30,9 @@ const relatedLimit = "limit set in"
 // maxQuoted is how many code points of an authored value a message quotes
 // (docs/architecture/02-configuration-model.md "Diagnostics and source map").
 const maxQuoted = 64
+
+// maxListed is how many names a message lists.
+const maxListed = 10
 
 // graphQLStage is stage K for the GraphQL documents of one run. It is
 // immutable once built.
@@ -103,9 +107,9 @@ type trustingRoutes struct {
 // whose effective Filter Chains are chains, each finding RZ-CFG-005
 // (docs/architecture/07-multi-protocol.md "Fixed operations" and "Depth,
 // complexity and persisted queries"): the document of each graphql.operation
-// with its variables, and each trusted document of a validation.graphql Policy
-// that some request brings, at its trustedDocuments, graphql.MaxFindings of a
-// Policy at most.
+// with its variables and its target, and each trusted document of a
+// validation.graphql Policy that some request brings, at its trustedDocuments,
+// graphql.MaxFindings of a Policy at most.
 //
 // A document has to run on its Route: under the limits of the
 // validation.graphql Policies in the Route's chain, else the defaults, and
@@ -177,7 +181,7 @@ func (p *Pipeline) graphQLRules(ctx context.Context, b *hub.Bundle, chains map[s
 func (g *graphQLStage) read(maxRequest int64) {
 	for _, r := range g.b.Resources() {
 		if gw, ok := hub.Object[v1alpha1.Gateway](r); ok && gw != nil && g.gateway == nil {
-			g.gateway, g.attached = r, g.holds(gw.Spec.Policies)
+			g.gateway, g.attached = r, hasPolicies(g.b, gw.Spec.Policies)
 			if l := gw.Spec.Limits; l != nil && l.MaxRequestBodyBytes != nil {
 				maxRequest = int64(*l.MaxRequestBodyBytes)
 			}
@@ -204,19 +208,11 @@ func (g *graphQLStage) read(maxRequest int64) {
 	}
 }
 
-// holds reports whether the Bundle has every Policy that refs name.
-func (g *graphQLStage) holds(refs []v1alpha1.PolicyRef) bool {
-	return !slices.ContainsFunc(refs, func(ref v1alpha1.PolicyRef) bool {
-		_, ok := g.b.Policy(ref.Name)
-		return !ok
-	})
-}
-
 // route adds the Route r, whose spec is spec, and joins it to the maps of
 // trusted documents that its requests use. index has these maps by the name of
 // their Policy: in canonical order every Policy comes before the Routes.
 func (g *graphQLStage) route(r *hub.Resource, spec *v1alpha1.RouteSpec, index map[string]*trustedMap) {
-	rt := &graphQLRoute{r: r, settled: g.holds(spec.Policies) && g.holds(spec.ExcludePolicies)}
+	rt := &graphQLRoute{r: r, settled: hasPolicies(g.b, spec.Policies) && hasPolicies(g.b, spec.ExcludePolicies)}
 	// missing is set when an Upstream that may be a graphql one failed an
 	// earlier stage.
 	missing := false
@@ -346,8 +342,10 @@ func (g *graphQLStage) limitsOf(rt *graphQLRoute) []limitSet {
 }
 
 // fixed checks the graphql.operation of the Route rt: its document, which is
-// one query or mutation that runs on the Route, and its variables, each of
-// which the document declares, with one for each that it needs.
+// one query or mutation that runs on the Route; its variables, each of which the
+// document declares, with one for each that it needs; and its target, which
+// names something that the document selects and, by the types of a supergraph at hand,
+// that a value there can have.
 func (g *graphQLStage) fixed(ctx context.Context, rt *graphQLRoute) (diag.List, error) {
 	at := diag.Path{diag.Field("spec"), diag.Field("graphql"), diag.Field("operation")}
 	document, variables := at.Append(diag.Field("document")), at.Append(diag.Field("variables"))
@@ -372,6 +370,18 @@ func (g *graphQLStage) fixed(ctx context.Context, rt *graphQLRoute) (diag.List, 
 			report(variables, "the operation needs the variable "+quoted(name)+", which has no entry", "its type is non-null, and it has no default")
 		}
 	}
+	// Stage H reports a target that is no dot path, and without one the answer is
+	// all of the data.
+	if target, err := jsonval.ParseDotPath(rt.operation.Target); err == nil {
+		var types graphql.Types
+		if rt.graph != nil {
+			types = rt.graph.Types()
+		}
+		if no := f.Miss(target, types); no != nil {
+			fault, hint := targetFault(rt.operation.Target, target[no.At], no)
+			report(at.Append(diag.Field("target")), "target "+quoted(rt.operation.Target)+" "+fault, hint)
+		}
+	}
 	policy, err := g.run(ctx, rt, g.limitsOf(rt), f.Operation())
 	if err == nil {
 		return ds, nil
@@ -380,21 +390,51 @@ func (g *graphQLStage) fixed(ctx context.Context, rt *graphQLRoute) (diag.List, 
 	return append(ds, no...), err
 }
 
-// declared lists the variables that the operation o declares, the first few of
-// many, for a hint.
+// targetFault returns what is wrong with target, whose segment seg names nothing by no,
+// and the hint about it.
+func targetFault(target string, seg jsonval.DotSegment, no *graphql.Miss) (fault, hint string) {
+	segment := quoted(seg.Name)
+	if seg.Star {
+		segment = `"*"`
+	}
+	if no.In == nil {
+		return "names nothing that the document selects", "in the place of " + segment + " it selects " + listed(no.Keys)
+	}
+	// The segments before it name something, so none of them has a dot of its own.
+	above := strings.Join(strings.Split(target, ".")[:no.At], ".")
+	value := quoted(above) + " has the type " + quoted(no.In.String())
+	switch {
+	case no.In.Elem != nil:
+		return "names a field of a list", value + `: write a number or "*" before ` + segment + " for its elements"
+	case no.Keys != nil:
+		return "names an element of an object", value + ": in the place of " + segment + " the document selects " + listed(no.Keys)
+	default:
+		return "names a part of a plain value", value
+	}
+}
+
+// declared lists the variables that the operation o declares, for a hint.
 func declared(o *graphql.Operation) string {
-	const most = 10
 	vs := o.Definition.Variables
 	if len(vs) == 0 {
 		return "it declares none"
 	}
-	names := make([]string, 0, most)
-	for i := range vs[:min(len(vs), most)] {
-		names = append(names, quoted(vs[i].Name))
+	names := make([]string, len(vs))
+	for i := range vs {
+		names[i] = vs[i].Name
 	}
-	list := "it declares " + strings.Join(names, ", ")
-	if len(vs) > most {
-		list += " and " + strconv.Itoa(len(vs)-most) + " more"
+	return "it declares " + listed(names)
+}
+
+// listed returns names in quotes, the first few of many.
+func listed(names []string) string {
+	quotes := make([]string, 0, maxListed)
+	for _, name := range names[:min(len(names), maxListed)] {
+		quotes = append(quotes, quoted(name))
+	}
+	list := strings.Join(quotes, ", ")
+	if len(names) > maxListed {
+		list += " and " + strconv.Itoa(len(names)-maxListed) + " more"
 	}
 	return list
 }

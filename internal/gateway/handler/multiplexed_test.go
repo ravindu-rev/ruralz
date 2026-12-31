@@ -79,7 +79,7 @@ func TestMultiplexedSessions(t *testing.T) {
 	one, oneOver := c.arrive(w)
 	u := wspeer.Mux{Peer: wspeer.NewServer(t, <-c.upstreams)}
 	open := u.WantOpen()
-	if open.Route != "r" || open.Consumer != nil || len(open.Claims) != 0 || open.Path != "/chat" {
+	if open.Route != "r" || open.Consumer != nil || len(open.Claims) != 0 || open.Path != "/chat" || open.Subprotocol != nil {
 		t.Errorf("the open envelope is %+v, want that of an unknown client of the Route r", open)
 	}
 	two, id, twoOver := c.enter(u)

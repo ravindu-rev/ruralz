@@ -282,9 +282,10 @@ type pinnedImages struct{ c *Client }
 
 // Fetch returns the content of the image that a Bundle pins, as a Node pulls
 // it: a registry outside registries[], another layout and a signature that
-// does not pass are RZ-CFG-063, and bytes of another digest RZ-CFG-027.
-func (p pinnedImages) Fetch(ctx context.Context, image string) ([]byte, error) {
-	pulled, err := p.c.pull(ctx, image, signing.PinnedImageOptions(nil))
+// does not pass are RZ-CFG-063, more than limit bytes RZ-CFG-001, refused
+// before they are fetched, and bytes of another digest RZ-CFG-027.
+func (p pinnedImages) Fetch(ctx context.Context, image string, limit int64) ([]byte, error) {
+	pulled, err := p.c.pull(ctx, image, signing.PinnedImageOptions(nil, limit))
 	if err != nil {
 		return nil, err
 	}

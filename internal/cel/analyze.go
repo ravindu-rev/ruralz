@@ -74,6 +74,7 @@ func analyze(a *ast.AST, se siteEnv) *analysis {
 	w.an.refs.Steps = sortedKeys(w.steps)
 	w.an.refs.StepBodies = sortedKeys(w.stepBodies)
 	w.an.refs.RequestHeaders = sortedKeys(w.headers)
+	w.an.refs.Reads = readsOf(a)
 	if se.composition && w.stepsAt != 0 && se.mode != v1alpha1.CompositionModeSequential {
 		// Only sequential compositions run steps before others; in
 		// aggregate and conditional ones no earlier result exists.
@@ -175,6 +176,10 @@ func (w *walker) selection(e ast.Expr) {
 		w.an.refs.ResponseBody = true
 		if !w.se.respBody {
 			w.add(e.ID(), "response.body is not available here", "the response body is read only by transform.response")
+		}
+	case field == "code" && isObject(opType, celtypes.TypeResponse):
+		if !w.se.respCode {
+			w.add(e.ID(), "response.code is not available here", "the code is read only in onResponse and in "+string(expr.PlaceAccessLogWhen))
 		}
 	case field == "body" && isObject(opType, celtypes.TypeStep):
 		if key, ok := w.constStepKey(op); ok {

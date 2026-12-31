@@ -14,7 +14,10 @@
 #               releases, as for docs, test, ci (Dependabot's ci(deps)
 #               included), other build, chore, refactor and revert
 #               commits, the run ends here, successfully.
-#   2. PR       the PR pipeline, pr.yml, on the pushed commit.
+#   2. PR       the PR pipeline, pr.yml, on the pushed commit. Its tests,
+#               which take most of a release's time, do not run again when
+#               releasekit tested finds that they passed on the same files in
+#               the run of the merged pull request; its ci job always does.
 #   3. Build    release-build.yml: archives, images, the Helm chart, the
 #               OpenSSF Scorecard of the repository, SBOMs, notes,
 #               checksums, keyless Sigstore signatures and attestations, and
@@ -57,6 +60,12 @@ concurrency:
   group: ruralz-release
   cancel-in-progress: false
 
+# The shell that fails a step when any command of a pipe fails; GitHub's own
+# default looks at the last one alone.
+defaults:
+  run:
+    shell: bash
+
 # No workflow-level GOTOOLCHAIN: setup-go reads the go.mod toolchain line only
 # while GOTOOLCHAIN is unset, then sets GOTOOLCHAIN=local itself.
 
@@ -65,9 +74,13 @@ jobs:
     name: Version
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
     outputs:
       version: ${{ steps.next.outputs.version }}
       tag: ${{ steps.next.outputs.tag }}
+      tested: ${{ steps.tested.outputs.tested }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,17 +91,29 @@ jobs:
         with:
           go-version-file: go.mod
       - id: next
+        name: The version due, or none
         env:
           SHA: ${{ github.sha }}
         # The decision also goes to the run summary, so a push that releases
         # nothing says why.
-        run: go run ./internal/tool/releasekit next -to "$SHA" -outputs "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          go run ./internal/tool/releasekit next -to "$SHA" -outputs "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+      - id: tested
+        name: The tests passed on these files already, or run again
+        if: steps.next.outputs.version != ''
+        env:
+          SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          go run ./internal/tool/releasekit tested -to "$SHA" -outputs "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
   pr:
     name: pr
     needs: version
     if: needs.version.outputs.version != ''
     uses: ./.github/workflows/pr.yml
+    with:
+      tested: ${{ needs.version.outputs.tested == 'true' }}
     permissions:
       contents: read
 

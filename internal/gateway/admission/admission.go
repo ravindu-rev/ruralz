@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package admission bounds what a Node admits before any routing work: the
-// in-flight units every request (and every parallel composition step and
-// GraphQL operation on a session) holds, the share of them that streams and
-// sessions may hold, the pre-routing responses written at once, and the
-// client connections open across all client listeners
+// in-flight units every request (and every parallel composition step, request
+// to a GraphQL subgraph and GraphQL operation on a session) holds, the share of
+// them that streams and sessions may hold, the pre-routing responses written at
+// once, and the client connections open across all client listeners
 // (docs/architecture/03-data-plane.md "Bounded resources"). During an
 // in-place handover each ceiling is lowered by the usage the other process
 // reports ("In-place handover" in
@@ -37,15 +37,20 @@ const (
 	// all client listeners.
 	DefaultConnections = 20_000
 	// QUICSlots is how many slots of DefaultConnections one QUIC connection
-	// takes: its worst case is 9.25 MiB, 16 × the 592 KiB of an HTTP/2
-	// connection, so at most 1,250 are open.
-	QUICSlots = 16
+	// takes. Its worst case is about 23 MiB, 40 × the 592 KiB of an HTTP/2
+	// connection: 9.25 MiB of requests, and 14.5 MB of responses that its
+	// client has not acknowledged. So at most 500 are open.
+	QUICSlots = 40
 	// AdminConnections is the admin listener's own connection ceiling; the
 	// admin listener is not counted against DefaultConnections.
 	AdminConnections = 256
 	// PreRoutingWriteTimeout is the write deadline of a pre-routing
 	// response.
 	PreRoutingWriteTimeout = 5 * time.Second
+	// PreRoutingReadTimeout is how long a pre-routing response lets the
+	// client send the rest of its request. It is the shorter of the two, so
+	// that a client too slow for it still gets the response.
+	PreRoutingReadTimeout = 4 * time.Second
 )
 
 // CodeFull is the RZ code of a request rejected because the in-flight
@@ -54,7 +59,8 @@ const (
 const CodeFull = "RZ-RT-005"
 
 // ErrFull reports a full in-flight ceiling; errcode.CodeOf returns CodeFull.
-// Callers that take units for parallel composition steps return it.
+// Callers that take units for parallel composition steps, or for requests to
+// GraphQL subgraphs, return it.
 var ErrFull = errcode.Wrap(CodeFull, errors.New("admission: in-flight ceiling is full"))
 
 // effective returns limit lowered by external, never below zero.

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
 )
 
@@ -289,6 +290,57 @@ func TestEnvelopeBase64(t *testing.T) {
 	}
 }
 
+// TestOpenEnvelopeNamesTheSubprotocol checks the last member of an open envelope, which is
+// always there: the subprotocol that the client got, as the client wrote it, or null. It
+// is settled in the memory that the envelope has by then, whichever it is.
+func TestOpenEnvelopeNamesTheSubprotocol(t *testing.T) {
+	const long = "a.subprotocol.with.a.name.of.many.parts.v12"
+	for _, tt := range []struct {
+		name   string
+		offers []string
+		got    string
+		want   string
+	}{
+		{"no offer", nil, "", `null`},
+		{"none of those that it offers", []string{"chat.v1", long}, "", `null`},
+		{"none, where the offer is shorter than null", []string{"a"}, "", `null`},
+		{"an offer shorter than null", []string{"a"}, "a", `"a"`},
+		{"the first one", []string{"chat.v2", "chat.v1"}, "chat.v2", `"chat.v2"`},
+		{"the longest one", []string{"chat.v2", long, "chat.v1"}, long, `"` + long + `"`},
+		{"one behind the longest", []string{"chat.v2", long, "chat.v1"}, "chat.v1", `"chat.v1"`},
+		{"one that a Policy wrote in another case", []string{long, "chat.v1"}, "Chat.V1", `"chat.v1"`},
+		{"one of two that differ in their case", []string{"CHAT.V1", "chat.v1", "Chat.V1"}, "chat.v1", `"chat.v1"`},
+		{"one that takes escapes", []string{`a"\b`, "chat.v1"}, `a"\b`, `"a\"\\b"`},
+		{"one that is not UTF-8", []string{"caf\xe9", "chat"}, "caf\xe9", `"caf%E9"`},
+	} {
+		b := new(allocs.Ledger)
+		open, err := introduction{route: "r", path: "/", offers: tt.offers}.envelope(sessionID, 1<<20, b)
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		memory := &open.text[0]
+		got := open.settle(tt.got)
+		if want := `{"type":"open","session":"` + sessionID + `","route":"r","consumer":null,"claims":{},"path":"/","subprotocol":` + tt.want + `}`; string(got) != want {
+			t.Errorf("%s: the open envelope is %s, want %s", tt.name, got, want)
+		}
+		if n := int64(sizeOf(got)); &got[0] != memory || n != b.Reserved {
+			t.Errorf("%s: the envelope is in %d bytes of its own, want it in the %d that are reserved", tt.name, n, b.Reserved)
+		}
+	}
+	// The longest one counts, since the client may still get it.
+	o := introduction{route: "r", path: "/", offers: []string{"chat.v1", long}}
+	open, err := o.envelope(sessionID, 1<<20, new(allocs.Ledger))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = o.envelope(sessionID, len(open.text), new(allocs.Ledger)); err != nil {
+		t.Errorf("an envelope at the limit with the longest subprotocol = %v", err)
+	}
+	if _, err = o.envelope(sessionID, len(open.text)-1, new(allocs.Ledger)); !errors.Is(err, jsonval.ErrOutputTooLarge) {
+		t.Errorf("an envelope over the limit with the longest subprotocol = %v, want %v", err, jsonval.ErrOutputTooLarge)
+	}
+}
+
 // TestEnvelopesWritten checks the text of the envelopes the Node writes: every
 // member of the type, in the order of the document, and nothing else.
 func TestEnvelopesWritten(t *testing.T) {
@@ -300,12 +352,12 @@ func TestEnvelopesWritten(t *testing.T) {
 		{
 			"an identity",
 			introduction{route: "chat-ws", consumer: "partner-app", claims: []claim{{"sub", "user-42"}}, path: "/v1/chat/ws?room=7"},
-			`"route":"chat-ws","consumer":"partner-app","claims":{"sub":"user-42"},"path":"/v1/chat/ws?room=7"}`,
+			`"route":"chat-ws","consumer":"partner-app","claims":{"sub":"user-42"},"path":"/v1/chat/ws?room=7"`,
 		},
 		{
 			"nobody",
 			introduction{route: "chat-ws", path: "/"},
-			`"route":"chat-ws","consumer":null,"claims":{},"path":"/"}`,
+			`"route":"chat-ws","consumer":null,"claims":{},"path":"/"`,
 		},
 		{
 			"claims of every kind",
@@ -317,17 +369,20 @@ func TestEnvelopesWritten(t *testing.T) {
 				{"none", nil},
 				{`a "name"`, "a\nb"},
 			}, path: "/"},
-			`"route":"r","consumer":"c","claims":{"roles":["a","b"],"address":{"city":"Zürich","zip":8001},"level":1.50,"admin":false,"none":null,"a \"name\"":"a\nb"},"path":"/"}`,
+			`"route":"r","consumer":"c","claims":{"roles":["a","b"],"address":{"city":"Zürich","zip":8001},"level":1.50,"admin":false,"none":null,"a \"name\"":"a\nb"},"path":"/"`,
 		},
 		{
 			"a path with quotes and a query that is not UTF-8",
 			introduction{route: "r", path: "/a%22?q=\"é\xffb\xc3"},
-			`"route":"r","consumer":null,"claims":{},"path":"/a%22?q=\"é%FFb%C3"}`,
+			`"route":"r","consumer":null,"claims":{},"path":"/a%22?q=\"é%FFb%C3"`,
 		},
 	} {
-		got, err := tt.say.envelope(sessionID, 1<<20, new(allocs.Ledger))
-		if want := `{"type":"open","session":"` + sessionID + `",` + tt.want; err != nil || string(got) != want {
-			t.Errorf("the open envelope of %s = %s, %v, want %s", tt.name, got, err, want)
+		open, err := tt.say.envelope(sessionID, 1<<20, new(allocs.Ledger))
+		if err != nil {
+			t.Fatalf("the open envelope of %s: %v", tt.name, err)
+		}
+		if got, want := open.settle(""), `{"type":"open","session":"`+sessionID+`",`+tt.want+`,"subprotocol":null}`; string(got) != want {
+			t.Errorf("the open envelope of %s = %s, want %s", tt.name, got, want)
 		}
 	}
 	if _, err := (introduction{claims: []claim{{"sub", make(chan int)}}}).envelope(sessionID, 1<<20, new(allocs.Ledger)); err == nil {

@@ -143,8 +143,10 @@
 // the retry attempt runs, and returned unchanged when the retry cannot
 // start. The final response runs onUpstreamResponseBody, its body capped by
 // the Target's MaxBodyBytes (a composition step's maxBodyBytes,
-// filter.Leg.MaxBodyBytes), and keeps its bulkhead slot until its body is
-// closed or read to the end. On a plain upstreams leg snapshot.Outbound.Admit
+// filter.Leg.MaxBodyBytes), unless it answers a subscription, whose events have no
+// such Phase (Target.Subscription), and keeps its bulkhead slot until its body is
+// closed or read to the end. On a plain upstreams leg
+// snapshot.Outbound.Admit
 // is asked before that Phase, so an event stream that the Node has no room
 // for is not read whole first; one it does not admit goes back unread, for
 // the caller to answer in its place. The body's Trailer method gives the
@@ -158,29 +160,53 @@
 // attempt the caller canceled is no Upstream failure. Each attempt is one
 // ruralz.upstream.<name> span and one ruralz_upstream_attempts_total
 // count; retries, refused retries, CEL errors and attempt durations are
-// counted too. On a plain upstreams leg whose Outbound has a mirror sink,
-// the first attempt the leg sends, after its onUpstreamRequest Policies
-// and before its round trip, is offered to the sink once
+// counted too. The span of an attempt for an operation of a GraphQL
+// session has the type and the name of that operation
+// (snapshot.Outbound.Operation). On a plain upstreams leg whose Outbound
+// has a mirror sink, the first attempt the leg sends, after its
+// onUpstreamRequest Policies and before its round trip, is offered to the
+// sink once
 // (docs/architecture/09-traffic-management-and-resilience.md
 // "Mirroring"); a retry, a composition step's attempt and an attempt an
 // onUpstreamRequest Policy answered are not. Set.Mirror sends a mirror
 // leg's copy as one attempt of the mirror Upstream (Upstream.mirror):
 // balancing over Set.MirrorKey's ring-hash key, pools, health, breaker,
 // and the bulkhead only when a slot is free and nothing waits, with no
-// Policy, no retry and no span. Every leg Phase runs under its attempt's span, so
-// upstream-scoped Policies are children of their leg's span
+// Policy, no retry and no span. To a grpc Upstream it is a unary call, which has
+// the attempt's deadline to its end. Every leg Phase runs under its attempt's span,
+// so upstream-scoped Policies are children of their leg's span
 // (docs/architecture/10-observability.md "Span model"): the Phases that run
 // on the leg's context, onUpstreamResponseHeaders of an attempt without a
 // response and onUpstreamResponseBody, get it through
 // emit.Tracer.ContextWithSpan, and the span stays open until such a Phase
 // ends.
 //
+// # Subscriptions
+//
+// A leg that opens a GraphQL subscription (Target.Subscription,
+// docs/architecture/07-multi-protocol.md "Subscriptions") gets the POST that the Node
+// has worded for it. What it sends is up to the Upstream. With sockets, the default,
+// each attempt opens a connection of its own with the GET handshake of
+// graphql-transport-ws over HTTP/1.1, and the 101 that ends the leg has that connection
+// as its Body (snapshot.Switched), for whose first message the body of the POST is left.
+// With graphql.subscriptions: sse each attempt sends the POST, and the leg ends with the
+// event stream that answers it. Retries go by the request that is sent, so the default
+// retryOn repeats a handshake that a service answers with 503, and the POST only where no
+// connection to the service came about.
+//
+// The events are no response body. A Policy of the Upstream that reads one whole cannot
+// decide on them, which the leg asks before the first onUpstreamRequest
+// (snapshot.LegRun.Bodiless): one that fails closed ends the leg, of which nothing was
+// sent then, and one that fails open is left out with that Phase alone.
+//
 // # Shared connections
 //
 // The attempts of a leg to a websocket Upstream in multiplex mode
 // (docs/architecture/07-multi-protocol.md "Multiplexing") pick their Endpoint
-// first, by the request of the session, and then ask snapshot.Outbound.Shares for
-// a place on the connection there. Where there is one, the attempt sends nothing:
+// first, by the request of the session. They then ask snapshot.Outbound.Shares
+// whether the session may have a place on the connection there (snapshot.Sharer.Admit),
+// where a no ends the leg with nothing dialed and nothing retried, and for that
+// place. Where there is one, the attempt sends nothing:
 // it takes no slot, asks no breaker and no retry budget, runs no Policy and counts
 // nowhere but in the Endpoint's load, for as long as the session has its place.
 // Where there is none, one leg gets the dial (snapshot.SharedDial) and the others

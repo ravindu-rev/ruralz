@@ -22,6 +22,8 @@ spec:
       - {name: ai-upstream, route: ai-upstream, description: A tool., inputSchema: {type: object}}
       - {name: template-path, route: template-path, description: A tool., inputSchema: {type: object, properties: {orderId: {type: string}}, required: [orderId]}}
       - {name: composition, route: composition, description: A tool., inputSchema: {type: object}}
+      - {name: operation, route: operation, description: A tool., inputSchema: {type: object, properties: {productId: {type: string}}, required: [productId]}}
+      - {name: supergraph-operation, route: supergraph-operation, description: A tool., inputSchema: {type: object, properties: {sku: {type: string}}, required: [sku]}}
 ---
 apiVersion: ruralz/v1alpha1
 kind: Upstream
@@ -153,3 +155,26 @@ spec:
   composition:
     mode: sequential
     steps: [{name: order, upstream: orders, path: /orders/latest}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: operation}
+spec:
+  match: {hosts: [api.shop.example], path: {template: "/v1/products/{productId}"}, methods: [GET]}
+  upstreams: [{name: products}]
+  graphql:
+    operation:
+      document: 'query ($id: ID!) { product(id: $id) { name } }'
+      variables: {id: request.pathParams.productId}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: supergraph-operation}
+spec:
+  match: {hosts: [api.shop.example], path: {exact: /v1/orders}, methods: [POST]}
+  graphql:
+    supergraph: {file: graphql/shop.graphql, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
+    subgraphs: [{name: products, upstream: products}]
+    operation:
+      document: 'mutation ($sku: ID!) { order(sku: $sku) { id } }'
+      variables: {sku: request.body.sku}

@@ -309,6 +309,7 @@ func opens() []allocs.Work {
 		"a long path":            {route: "chat-ws", path: "/" + strings.Repeat("a", 60_000)},
 		"a query full of quotes": {route: "chat-ws", path: "/?" + strings.Repeat(`"`, 60_000)},
 		"a long claim":           {route: "chat-ws", claims: []claim{{"groups", strings.Repeat("\x01", 20_000)}}, path: "/"},
+		"a long subprotocol":     {route: "chat-ws", path: "/", offers: []string{"chat.v1", strings.Repeat("a", 60_000)}},
 		"a claim with many values": {
 			route: "chat-ws", path: "/", claims: []claim{{"groups", func() (list []any) {
 				for range 10_000 {
@@ -319,8 +320,8 @@ func opens() []allocs.Work {
 		},
 	} {
 		works = append(works, allocs.Work{Name: name, Do: func(b *allocs.Ledger) (any, int64, error) {
-			text, err := o.envelope(sessionID, 1<<20, b)
-			return text, int64(sizeOf(text)), err
+			open, err := o.envelope(sessionID, 1<<20, b)
+			return open.text, int64(sizeOf(open.text)), err
 		}})
 	}
 	return works

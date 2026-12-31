@@ -56,7 +56,7 @@
 // # Identity and precedence
 //
 // [MatchKey] is the identity of a Route's match criteria: equal keys are
-// RZ-CFG-023. [Compare] orders [Rank] values by the six precedence
+// RZ-CFG-023. [Compare] orders [Rank] values by the eight precedence
 // ranks, a total order.
 //
 // [MatchKey] takes [Criteria], a field-for-field mirror of

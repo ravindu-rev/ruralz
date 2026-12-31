@@ -335,6 +335,13 @@ func TestRejectedDelivery(t *testing.T) {
 		{name: "an outage beside a refused config", setup: func(r *rig) {
 			r.comp.script(rev("B").Digest, findings(finding("RZ-CFG-026", 2, "unset"), finding("RZ-CFG-040", 9, "not served")))
 		}, want: source.Outcome{Code: "RZ-CFG-026", Detail: "ruralz.yaml:2:1 error RZ-CFG-026: unset\nruralz.yaml:9:1 error RZ-CFG-040: not served"}},
+		{name: "an artifact's signature beside another finding", setup: func(r *rig) {
+			unsigned := finding("RZ-CFG-054", 9, "no valid signature")
+			unsigned.SignatureFailed = true
+			r.comp.script(rev("B").Digest, findings(finding("RZ-CFG-028", 2, "an artifact of another kind"), unsigned))
+		}, want: source.Outcome{
+			Code: "RZ-CFG-054", Detail: "ruralz.yaml:9:1 error RZ-CFG-054: no valid signature\nruralz.yaml:2:1 error RZ-CFG-028: an artifact of another kind", SignatureFailed: true,
+		}},
 		{name: "a port that cannot be bound", setup: func(r *rig) {
 			r.parts[0].set(func(p *fakePart) { p.prepareErr = bindError("port 8080 is in use") })
 		}, want: source.Outcome{Code: "RZ-CFG-039", Transient: true, Detail: "- error RZ-CFG-039 Gateway/edge: RZ-CFG-039: port 8080 is in use"}},
@@ -360,8 +367,9 @@ func TestRejectedDelivery(t *testing.T) {
 			if r.active() != rev("A").Digest || r.l.Snapshots().Pending != nil {
 				t.Errorf("active %s with a pending Revision, want A kept and no retry", r.active().Short())
 			}
-			if lr := r.l.Snapshots().LastRejected; lr == nil || lr.Code != tc.want.Code || lr.Digest == nil || *lr.Digest != rev("B").Digest.String() {
-				t.Errorf("lastRejected %+v, want the delivery's digest", lr)
+			if lr := r.l.Snapshots().LastRejected; lr == nil || lr.Code != tc.want.Code || lr.Digest == nil || *lr.Digest != rev("B").Digest.String() ||
+				lr.Message == "" || lr.RetryAt != nil {
+				t.Errorf("lastRejected %+v, want the delivery's digest and no retry, which is Ruralz Control's", lr)
 			}
 			if cand, _, _ := r.store.Pointers(); cand != rev("A").Digest {
 				t.Errorf("candidate.json names %s, want A", cand.Short())

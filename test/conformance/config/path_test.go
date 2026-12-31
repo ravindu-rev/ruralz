@@ -82,9 +82,10 @@ func (r run) environmentsFile() (string, error) {
 type outcome struct {
 	text, json []byte
 	// after are the findings of the steps after the digest, those of a Node
-	// or of the online check, one text line each; they never compare with the
-	// CLI's. refused reports that Ruralz Control records no Revision because
-	// of them, so that its answer names no digest.
+	// or of the online check, one text line each; of the CLI's only the
+	// warnings of what the release does not serve compare with them
+	// (outcome.unserved). refused reports that Ruralz Control records no
+	// Revision because of them, so that its answer names no digest.
 	after   []string
 	refused bool
 	// digest is the full sha256 digest, "" without a Revision.
@@ -207,7 +208,9 @@ func (s *suite) runsOf(t testing.TB, p runner, r run) []run {
 }
 
 // agree checks that p reports for r what ruralz does, want: the same
-// diagnostics in both forms, and the same digest. What ruralz reports for
+// diagnostics in both forms, and the same digest. The warnings of what the
+// release does not serve are ruralz's alone, and a Node that comes to the
+// digest refuses it for the same uses in the same words. What ruralz reports for
 // one Environment alone is asked of it when want holds that of every one. A
 // path that has no form for the Bundle says so (unreachable).
 func (s *suite) agree(t testing.TB, p runner, r run, want outcome) {
@@ -231,11 +234,18 @@ func (s *suite) agree(t testing.TB, p runner, r run, want outcome) {
 			t.Logf("%s%s: %v", nameOf(p), what, err)
 			continue
 		}
+		var unserved []string
+		if err == nil && p.binary() != binaryCLI {
+			ref, unserved, err = ref.unserved()
+		}
 		if err == nil {
 			ref, err = ref.like(one, o)
 		}
 		if err != nil {
 			t.Fatalf("%s%s: %v", nameOf(p), what, err)
+		}
+		if got := refusals(o.after); p.binary() == binaryNode && o.digest != "" && !slices.Equal(got, unserved) {
+			t.Errorf("%s refuses the Revision with\n%s\nand ruralz warns of\n%s", nameOf(p), strings.Join(got, "\n"), strings.Join(unserved, "\n"))
 		}
 		if !bytes.Equal(o.text, ref.text) || !bytes.Equal(o.json, ref.json) {
 			t.Errorf("%s reports%s\n%s\nruralz reports\n%s(%s)", nameOf(p), what, o.text, ref.text, firstDiff(string(o.json), string(ref.json)))

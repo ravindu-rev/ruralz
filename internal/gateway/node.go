@@ -34,6 +34,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
+	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handover"
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
@@ -75,6 +76,7 @@ const (
 	componentFilter      = "filter"
 	componentStateStore  = "statestore"
 	componentComposition = "composition"
+	componentGraphQL     = "graphql"
 	componentRetire      = "retire"
 	componentCompile     = "compile"
 	componentHandler     = "handler"
@@ -146,6 +148,7 @@ type node struct {
 	units     *admission.Units
 	conns     *admission.ConnLimiter
 	budget    *body.Budget
+	graphs    *graphql.Engine // what the supergraphs of every Revision share
 	streams   *stream.Registry
 	retirer   *retire.Holder
 	mirrors   *mirror.Runner
@@ -170,6 +173,10 @@ type node struct {
 	// components step, once the last snapshot retired.
 	components *supervisor
 	stopComps  context.CancelFunc
+
+	// recording is held by a recordAdmin, from reading the addresses of the
+	// admin sockets to writing them.
+	recording sync.Mutex
 
 	mu sync.Mutex
 	// holderSrv serves the handover socket while the process holds the
@@ -272,6 +279,7 @@ func (n *node) build(ctx context.Context, stdout io.Writer) *refusal {
 	for _, name := range s.Unused {
 		n.log.WarnContext(ctx, "process setting unused in this mode", "setting", name, "mode", s.Mode.String())
 	}
+	n.limitMemory(ctx)
 	if r := n.buildIdentity(ctx); r != nil {
 		return r
 	}
@@ -498,6 +506,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return refuse("%s: %w", setting.EnvStateStoreMACKeyFile, err)
 	}
+	n.graphs = n.graphEngine(ctx)
 	compiler, err := compile.New(n.compileDeps(celc, engine, replayer, models))
 	if err != nil {
 		return fail("snapshot compiler: %w", err)
@@ -562,7 +571,7 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 		return fail("admin server: %w", err)
 	}
 	n.adminSock, err = reload.NewAdminSocket(reload.AdminSocketConfig{
-		Server: n.adminSrv, Hosts: n.hosts, Steer: !n.successor, Fail: n.failed,
+		Server: n.adminSrv, Hosts: n.hosts, Steer: !n.successor, Listening: n.recordAdmin, Fail: n.failed,
 		Logger: rt.Logger(componentAdmin),
 	})
 	if err != nil {
@@ -588,7 +597,8 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 		boot = reload.BootSuccessor
 	}
 	loader, err = reload.New(reload.Config{ //nolint:contextcheck // the loader reads its pointers here and only logs with its context.
-		Boot: boot, Source: n.watcher, Pipeline: n.pipe, Pinned: n.artifacts.Pinned(), Compiler: reload.CompilerOf(compiler), Holder: n.retirer,
+		Boot: boot, Source: n.watcher, Pipeline: n.pipe, Pinned: n.artifacts.Pinned(), Cache: n.artifacts,
+		Compiler: reload.CompilerOf(compiler), Holder: n.retirer,
 		Readiness: n.tracker, LKG: n.store, Lock: n.lock.Held,
 		Parts: []reload.Part{
 			reload.ListenerPart(n.set), n.adminSock, reload.TelemetryPart(rt), budgetPart{budget: n.budget},
@@ -607,9 +617,12 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 	return nil
 }
 
-// buildDrain builds the Drain and its steps after the deadline: the admin
-// server, the Filter Components, the State Store manager and the
-// telemetry runtime, in that order.
+// buildDrain builds the Drain and what it stops after the deadline, in this
+// order: the Filter Components and the admin server with the open requests,
+// then the State Store manager and the telemetry runtime, which have the last
+// writes of the Node. An admin request may hang, so the admin server comes
+// after the Components, which need a moment to end. The State Store may be slow,
+// so it has a share of its own and cannot take that of telemetry.
 func (n *node) buildDrain(ctx context.Context) *refusal {
 	loopCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	n.loopCtx, n.stop = loopCtx, stop
@@ -617,20 +630,22 @@ func (n *node) buildDrain(ctx context.Context) *refusal {
 	compCtx, stopComps := context.WithCancel(context.WithoutCancel(ctx))
 	n.stopComps = stopComps
 	n.components = newSupervisor(compCtx, n.log, n.failed)
-	steps := []drain.Step{
-		{Name: "admin server", Run: n.stopAdmin},
+	stops := []drain.Step{
 		{Name: "filter components", Run: func(ctx context.Context) error {
 			n.stopComps()
 			return n.components.wait(ctx)
 		}},
-		{Name: "state store", Run: n.stores.Close},
+		{Name: "admin server", Run: n.stopAdmin},
+	}
+	steps := []drain.Step{
+		{Name: "state store", Run: n.stores.Close, Bound: drain.StoreBound},
 		{Name: "telemetry", Run: n.rt.Shutdown},
 	}
 	var err error
 	n.drainer, err = drain.New(drain.Config{
 		Readiness: n.tracker, Listeners: n.set, Retirer: n.retirer, Notifier: n.notifier, Lock: n.lock,
 		StopSource: n.loader.Stop, GoAway: n.streams.Drain,
-		Connections: n.conns.Open, Steps: steps, Clock: n.clk, Rand: n.p.rand,
+		Connections: n.conns.Open, Stops: stops, Steps: steps, Clock: n.clk, Rand: n.p.rand,
 		Logger: n.rt.Logger(componentDrain),
 	})
 	if err != nil {

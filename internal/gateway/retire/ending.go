@@ -73,10 +73,12 @@ func pastDeadline() time.Time { return time.Unix(1, 0) }
 // EndAll runs the ending protocol with reason on every live snapshot, the
 // active one included: the Drain deadline ends all remaining work with
 // RZ-RT-016. It blocks until every started callback has finished and
-// returns how many requests it ended; when ctx ends first it stops
-// starting callbacks and returns ctx's error with the count so far. It
-// takes snapshot.EndDrain only and returns ErrEndReason for any other
-// reason.
+// returns how many requests it ended; when ctx ends first it starts no
+// more callbacks and returns ctx's error with the count so far. A callback
+// that waits for its request then, as for a handler that writes its header
+// section to a client that takes nothing, goes on as a task of the Holder,
+// which Close waits for. It takes snapshot.EndDrain only and returns
+// ErrEndReason for any other reason.
 //
 // The end is sticky: from the first EndAll on, every request that pins
 // (connections stay open until Close) is ended inside Pin with RZ-RT-016,
@@ -111,8 +113,10 @@ func (h *Holder) EndAll(ctx context.Context, reason snapshot.EndReason) (int, er
 
 // endPinned is the ending protocol over one snapshot: it walks the
 // per-stripe request lists and runs each request's callback on its own
-// goroutine, at most MaxEnding at once, and waits for them. It counts
-// grace endings in ruralz_snapshot_retirement_ended_total.
+// goroutine, at most MaxEnding at once, and waits for them until ctx ends.
+// It returns how many requests they have ended by then. A task of the Holder
+// ends the walk with the last callback and counts grace endings in
+// ruralz_snapshot_retirement_ended_total.
 //
 // A record visited here stays pending, tagged with this walk, until its
 // callback claims it; Unpin forgets a pending record and waits for a
@@ -123,7 +127,6 @@ func (h *Holder) EndAll(ctx context.Context, reason snapshot.EndReason) (int, er
 // walk's reason.
 func (h *Holder) endPinned(ctx context.Context, s *snapshot.Snapshot, reason snapshot.EndReason) int {
 	h.walking.Add(1)
-	defer h.walking.Add(-1)
 	walk := h.ws.begin()
 	var wg sync.WaitGroup
 	var ended atomic.Int64
@@ -144,16 +147,28 @@ func (h *Holder) endPinned(ctx context.Context, s *snapshot.Snapshot, reason sna
 			}
 		})
 	})
-	wg.Wait()
-	n := ended.Load()
-	if reason == snapshot.EndGrace && n > 0 {
-		h.endedC.Add(0, uint64(n))
+	over := make(chan struct{})
+	h.mu.Lock()
+	h.startTaskLocked(func() {
+		defer close(over)
+		wg.Wait()
+		// Unpin waits for a callback only while a walk runs.
+		h.walking.Add(-1)
+		n := ended.Load()
+		if reason == snapshot.EndGrace && n > 0 {
+			h.endedC.Add(0, uint64(n))
+		}
+		if n > 0 {
+			h.log.InfoContext(ctx, "snapshot requests ended", catalog.KeyRevision, s.Revision.Digest.Short(),
+				"ended", n, catalog.KeyReason, reasonName(reason))
+		}
+	})
+	h.mu.Unlock()
+	select {
+	case <-over:
+	case <-ctx.Done():
 	}
-	if n > 0 {
-		h.log.InfoContext(ctx, "snapshot requests ended", catalog.KeyRevision, s.Revision.Digest.Short(),
-			"ended", n, catalog.KeyReason, reasonName(reason))
-	}
-	return int(n)
+	return int(ended.Load())
 }
 
 // endOne is one request's ending callback for walk: under rec.Mu it moves

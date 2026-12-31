@@ -79,9 +79,17 @@ func TestRefusedValues(t *testing.T) {
 		{"a number as text", []string{"--set-string", "control.replicas=3"}, "at '/control/replicas': got string, want integer"},
 		{"text as a switch", []string{"--set-string", "control.enabled=true"}, "at '/control/enabled': got string, want boolean"},
 		{"a mapping as the switch of HTTP/3", []string{"--set", "nodes.http3.enabled=true"}, "at '/nodes/http3': got object, want boolean"},
+		{"text as the switch of the clean-up Job", []string{"--set-string", "control.cleanupJob=false"}, "at '/control/cleanupJob': got string, want boolean"},
 		{"a Region in capitals", []string{"--set", "nodes.region=EU"}, "at '/nodes/region': 'EU' does not match pattern"},
 		{"a Region of 64 characters", []string{"--set", "nodes.region=" + strings.Repeat("r", 64)}, "does not match pattern '^[a-z0-9-]{0,63}$'"},
 		{"a number as a Region", []string{"--set", "nodes.region=1"}, "at '/nodes/region': got number, want string"},
+		{"a mapping of sysctls", []string{"--set-json", `nodes.sysctls={"net.ipv4.tcp_fin_timeout":"30"}`}, "at '/nodes/sysctls': got object, want array"},
+		{"a number as the value of a sysctl", []string{"--set-json", `nodes.sysctls=[{"name":"net.ipv4.tcp_fin_timeout","value":30}]`}, "at '/nodes/sysctls/0/value': got number, want string"},
+		{"a sysctl without a value", []string{"--set-json", `nodes.sysctls=[{"name":"net.ipv4.tcp_fin_timeout"}]`}, "at '/nodes/sysctls/0': missing property 'value'"},
+		{"a sysctl without a name", []string{"--set-json", `nodes.sysctls=[{"value":"30"}]`}, "at '/nodes/sysctls/0': missing property 'name'"},
+		{"an unknown field of a sysctl", []string{"--set-json", `nodes.sysctls=[{"name":"net.ipv4.tcp_fin_timeout","value":"30","unsafe":true}]`}, "at '/nodes/sysctls/0': additional properties 'unsafe' not allowed"},
+		{"a sysctl and its value as the name", []string{"--set-json", `nodes.sysctls=[{"name":"net.ipv4.tcp_fin_timeout=30","value":"30"}]`}, "at '/nodes/sysctls/0/name': 'net.ipv4.tcp_fin_timeout=30' does not match pattern"},
+		{"a sysctl with a name of 254 characters", []string{"--set-json", `nodes.sysctls=[{"name":"` + strings.Repeat("n", 254) + `","value":"30"}]`}, "at '/nodes/sysctls/0/name': maxLength: got 254, want 253"},
 		{"a mapping as a list", []string{"--set", "nodes.rbac.discoveryNamespaces.shop=true"}, "at '/nodes/rbac/discoveryNamespaces': got object, want array"},
 		{"no replica", []string{"--set", "control.replicas=0"}, "at '/control/replicas': minimum: got 0, want 1"},
 		{"no Node", []string{"--set", "nodes.autoscaling.minReplicas=0"}, "at '/nodes/autoscaling/minReplicas': minimum: got 0, want 1"},
@@ -113,6 +121,11 @@ func TestRefusedValues(t *testing.T) {
 
 		{"Nodes without a configuration", []string{"--set", "control.enabled=false"}, "nodes.config is required without control.enabled"},
 		{"fewer Nodes at most than at least", []string{"--set", "nodes.autoscaling.minReplicas=9"}, "nodes.autoscaling.maxReplicas 6 is less than minReplicas 9"},
+		{
+			"two sysctls of one name",
+			[]string{"--set-json", `nodes.sysctls=[{"name":"net.ipv4.tcp_wmem","value":"4096 16384 1048576"},{"name":"net.ipv4.tcp_fin_timeout","value":"30"},{"name":"net.ipv4.tcp_fin_timeout","value":"20"}]`},
+			"nodes.sysctls[2] sets net.ipv4.tcp_fin_timeout again: Kubernetes takes one entry for each name",
+		},
 		{"a bootstrap credential of the operator's", []string{"--set", "control.config.bootstrap.adminCredentialFile=/etc/ruralz/files/admin"}, "control.config.bootstrap.adminCredentialFile is the chart's to set"},
 		{"no trust root", []string{"--set", "control.config.trust=null"}, "control.config.trust.rootKeyFile is required"},
 		{
@@ -245,8 +258,9 @@ func TestSchemaClosesEveryMap(t *testing.T) {
 }
 
 // TestSchemaTypesKubernetesMaps holds the schema of the maps the chart
-// passes to the HorizontalPodAutoscaler to the Kubernetes API's own types:
-// the same fields, of the same types, no more and no fewer.
+// passes to the HorizontalPodAutoscaler and to the Nodes' pods to the
+// Kubernetes API's own types: the same fields, of the same types, no more and
+// no fewer.
 func TestSchemaTypesKubernetesMaps(t *testing.T) {
 	var compare func(path string, s schemaNode, typ reflect.Type)
 	compare = func(path string, s schemaNode, typ reflect.Type) {
@@ -300,6 +314,7 @@ func TestSchemaTypesKubernetesMaps(t *testing.T) {
 	autoscaling := schema(t).at("properties", "nodes", "properties", "autoscaling", "properties")
 	compare("metrics", autoscaling.at("metrics"), reflect.TypeFor[[]autoscalingv2.MetricSpec]())
 	compare("behavior", autoscaling.at("behavior"), reflect.TypeFor[autoscalingv2.HorizontalPodAutoscalerBehavior]())
+	compare("sysctls", schema(t).at("properties", "nodes", "properties", "sysctls"), reflect.TypeFor[[]corev1.Sysctl]())
 }
 
 // TestSchemaDescribesEveryDefault holds values.yaml, which an operator
@@ -364,25 +379,33 @@ func TestControlConfig(t *testing.T) {
 	equal(t, "enrollment.mintingQuota", []int{c.MintingQuota("prod-eu-west"), c.MintingQuota("staging")}, []int{50, 50})
 }
 
-// TestDocumentedValues installs what the "Chart values" section of
-// docs/operations/01-deployment-topologies.md shows, the release edge in the
-// namespace ruralz: ruralz-control takes the configuration, and its entry
-// admits the release's own Nodes.
-func TestDocumentedValues(t *testing.T) {
-	doc, err := os.ReadFile("../../../docs/operations/01-deployment-topologies.md")
+// documentedValues returns a values file with the first YAML that a document
+// of docs/operations shows below a heading.
+func documentedValues(t *testing.T, doc, heading string) string {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join("../../../docs/operations", doc)) //nolint:gosec // G304: a document of the repository.
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, section, _ := strings.Cut(string(doc), "\n#### Chart values\n")
+	_, section, _ := strings.Cut(string(text), "\n"+heading+"\n")
 	_, block, _ := strings.Cut(section, "\n```yaml\n")
 	values, _, found := strings.Cut(block, "\n```\n")
 	if !found {
-		t.Fatal("the section shows no values")
+		t.Fatalf("%s shows no values below %q", doc, heading)
 	}
 	file := filepath.Join(t.TempDir(), "values.yaml")
 	if err := os.WriteFile(file, []byte(values+"\n"), 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
 		t.Fatal(err)
 	}
+	return file
+}
+
+// TestDocumentedValues installs what the "Chart values" section of
+// docs/operations/01-deployment-topologies.md shows, the release edge in the
+// namespace ruralz: ruralz-control takes the configuration, and its entry
+// admits the release's own Nodes.
+func TestDocumentedValues(t *testing.T) {
+	file := documentedValues(t, "01-deployment-topologies.md", "#### Chart values")
 	out, errs, err := helm(t, "", "template", "edge", chartDir, "--namespace", "ruralz", "--values", file)
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, errs)

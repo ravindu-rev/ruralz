@@ -259,7 +259,7 @@ func (l Limits) checkDocument(text string, runs []func(*Operation) error) ([]*Er
 	z := newSizer(d)
 	for i := range d.Operations {
 		def := &d.Operations[i]
-		size, err := z.selections(def.Selections)
+		size, err := z.operation(def)
 		if err != nil {
 			return all(err)
 		}

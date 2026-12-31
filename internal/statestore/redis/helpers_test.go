@@ -215,8 +215,10 @@ type fixtureOptions struct {
 	// zone map (Config.Zones).
 	zone  string
 	zones statestore.Zones
-	// nodeCount is the published Node count (Deps.NodeCount).
+	// nodeCount is the published Node count (Deps.NodeCount), declared
+	// stateStore.nodes (Config.Nodes).
 	nodeCount func() int64
+	declared  int64
 	// gate replaces the in-flight ceiling (Deps.InFlight).
 	gate *statestore.InFlight
 }
@@ -301,7 +303,7 @@ func newFixture(t *testing.T, o fixtureOptions) *fixture {
 	}
 	d, err := New(t.Context(), statestore.Config{
 		Role: o.role, Driver: statestore.DriverRedis, Topology: o.topology, URL: url, DefaultTimeout: o.timeout, TLS: o.tls,
-		Zones: o.zones,
+		Zones: o.zones, Nodes: o.declared,
 	}, statestore.Deps{
 		Clock: f.clk, Metrics: f.m.handles(), Logger: slog.New(f.logs), Limits: lim, MACKey: o.mac, InFlight: f.gate,
 		Zone: o.zone, NodeCount: o.nodeCount,

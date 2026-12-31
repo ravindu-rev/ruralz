@@ -1,6 +1,6 @@
 # Ruralz
 
-Ruralz is an open-source API gateway written in Go where every feature, including the control plane and console, is free (Apache-2.0, no feature gating). The `0.3` releases carry milestones M0 to M2 and the first part of milestone M3 ([Status](#status)).
+Ruralz is an open-source API gateway written in Go where every feature, including the control plane and console, is free (Apache-2.0, no feature gating). The `0.4` releases carry milestones M0 to M2 and the first part of milestone M3 ([Status](#status)).
 
 ## What is Ruralz
 
@@ -56,13 +56,13 @@ The four differentiators are (1) **WASM plugin system**, (2) **AI/LLM gateway**,
 | 1 | WASM plugin system | Sandboxed Plugins on Plugin ABI v1 with deny-by-default Capabilities, pulled from OCI by digest and signed, in any Phase | `0.2.0`; `onChunk` with the streaming protocols `0.3.0`; proxy-wasm adapter Planned (M4) | [WASM plugin system](docs/architecture/05-wasm-plugin-system.md) |
 | 2 | AI/LLM gateway | `AIProvider` and `AIModel`, an OpenAI-compatible facade plus native passthrough, Token Budgets and Semantic Cache | `0.3.0` | [AI/LLM gateway](docs/architecture/06-ai-llm-gateway.md) |
 | 3 | built-in control plane + GitOps | Ruralz Control builds and signs Revisions from Git and runs canary Rollouts with automatic rollback; Ruralz Console, RBAC, audit log, Drift detection | `0.2.0`; Ruralz Console SSO and SAML Planned (M5) | [Control plane and GitOps](docs/architecture/04-control-plane-and-gitops.md) |
-| 4 | multi-protocol native | HTTP/1.1 to HTTP/3, gRPC, GraphQL federation, WebSocket, SSE, Kafka, NATS and MQTT | HTTP/1.1 and HTTP/2 `0.1.0`; SSE `0.3.0`; gRPC and GraphQL Planned (M3: gRPC and GraphQL); WebSocket Planned (M3: WebSocket and SSE); HTTP/3 Planned (M3: HTTP/3); Kafka, NATS, MQTT Planned (M4) | [Multi-protocol](docs/architecture/07-multi-protocol.md) |
+| 4 | multi-protocol native | HTTP/1.1 to HTTP/3, gRPC, GraphQL federation, WebSocket, SSE, Kafka, NATS and MQTT | HTTP/1.1 and HTTP/2 `0.1.0`; SSE `0.3.0`; gRPC and GraphQL `0.4.0`; WebSocket `0.4.0`; HTTP/3 Planned (M3: HTTP/3); Kafka, NATS, MQTT Planned (M4) | [Multi-protocol](docs/architecture/07-multi-protocol.md) |
 
 [Vision and positioning](docs/vision/01-vision-and-positioning.md) defines the differentiators and the principles `P1` to `P10`.
 
 ## Status
 
-The `0.3` releases, on the [releases page](https://github.com/ravindu-rev/ruralz/releases), ship the AI gateway track of milestone M3 AI gateway + gRPC/GraphQL/WS/SSE + HTTP/3: the AI/LLM gateway with native passthrough and an OpenAI-compatible façade, Token Budgets, Semantic Cache, guardrails and MCP, and Server-Sent Events. They build on M2 WASM + Control/GitOps, which `0.2.0` shipped: the WASM plugin system with its Go and Rust PDKs, Ruralz Control with Ruralz Console, Kubernetes packaging, and the Bundle tooling commands of the `ruralz` CLI; and on M1 Core gateway, which `0.1.0` shipped: the file-mode Ruralz Gateway with core Policies and Hot Reload. What is left of M3 is gRPC and GraphQL, WebSocket and SSE, and HTTP/3.
+The `0.4` releases, on the [releases page](https://github.com/ravindu-rev/ruralz/releases), ship the tracks gRPC and GraphQL, and WebSocket and SSE, of milestone M3 AI gateway + gRPC/GraphQL/WS/SSE + HTTP/3: gRPC, gRPC-Web and Connect with HTTP/JSON transcoding, and GraphQL with federation and subscriptions; WebSocket sessions, direct and multiplexed. They build on the AI/LLM gateway with native passthrough and an OpenAI-compatible façade, Token Budgets, Semantic Cache, guardrails and MCP, and Server-Sent Events, which `0.3.0` shipped; on M2 WASM + Control/GitOps, which `0.2.0` shipped: the WASM plugin system with its Go and Rust PDKs, Ruralz Control with Ruralz Console, Kubernetes packaging, and the Bundle tooling commands of the `ruralz` CLI; and on M1 Core gateway, which `0.1.0` shipped: the file-mode Ruralz Gateway with core Policies and Hot Reload. What is left of M3 is HTTP/3.
 
 Every merge to `main` releases what its Conventional Commits titles call for ([Release pipeline](docs/engineering/04-release-versioning-and-compatibility.md#release-pipeline)). A capability not yet released carries a `Planned (Mx)` tag naming the milestone that delivers it, even when its design is complete; a released capability carries none. Milestones have an order but no dates.
 

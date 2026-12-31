@@ -17,7 +17,7 @@ export const sections: readonly Screen[] = [
     reads: ["replicas.health"],
     Component: ControlStore,
   },
-  { path: "sources", title: "Git source", reads: ["sources.list"], Component: Sources },
+  { path: "sources", title: "Sources", reads: ["sources.list"], Component: Sources },
   { path: "keys", title: "Keys", reads: ["trust.get"], Component: Keys },
   { path: "backups", title: "Backups", reads: ["backup.list"], Component: Backups },
 ];

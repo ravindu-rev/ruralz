@@ -10,7 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"sync"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -176,8 +176,16 @@ func (c *call) Phase(ctx context.Context, ph phase.Phase) *filter.Response {
 // Problem implements snapshot.Call.
 func (c *call) Problem(code string) *filter.Response { return c.st.nodeResponse(code) }
 
-// Outbound implements snapshot.Call.
-func (c *call) Outbound() *snapshot.Outbound { return c.st.outbound() }
+// Outbound implements snapshot.Call. The mirrors of the Route get a unary call,
+// and nothing of a stream or a session. The operations that a session carries have
+// an Outbound of their own (sessionOp).
+func (c *call) Outbound() *snapshot.Outbound {
+	o := c.st.outbound()
+	if c.st.unary {
+		c.st.withMirrors(o, c.st)
+	}
+	return o
+}
 
 // Respond implements snapshot.Call.
 func (c *call) Respond(ctx context.Context, u *snapshot.UpstreamResponse) (snapshot.Reply, bool) {
@@ -186,9 +194,13 @@ func (c *call) Respond(ctx context.Context, u *snapshot.UpstreamResponse) (snaps
 		// No Policy has seen anything of what an Upstream answers.
 		st.left = nil
 	}
+	first, selected := st.left == nil, slices.Clone(u.Header[handshake.FieldProtocol])
 	st.legOf(u, nil)
 	r, ok := c.reply(ctx, st.answered(ctx, u))
 	if ok && u.Live {
+		if first {
+			st.spoke = !slices.Equal(selected, r.Header[handshake.FieldProtocol])
+		}
 		// What the session does from here on, its leg and its operations, is about the
 		// request.
 		st.left = r.Header
@@ -235,12 +247,17 @@ func (c *call) reply(ctx context.Context, kind executor.ResponseKind) (snapshot.
 
 // carryOver gives the client response the header fields that the response Phases have
 // left of the header section it comes after (streaming.left), unless it has them itself.
-// They have run for this one too. An error gets no subprotocol, which only a session
-// has.
+// They have run for this one too. The subprotocol is that of the Upstream which has the
+// session in the end, unless a Policy decided on it (streaming.spoke), and an error gets
+// none, which only a session has.
 func (st *state) carryOver() {
 	r := st.x.Reply()
+	spoken := st.spoke && !r.Generated
+	if spoken {
+		delete(r.Header, handshake.FieldProtocol)
+	}
 	for name, lines := range st.left {
-		if _, ok := r.Header[name]; ok || r.Generated && name == handshake.FieldProtocol {
+		if _, ok := r.Header[name]; ok || !spoken && name == handshake.FieldProtocol {
 			continue
 		}
 		r.Header[name] = lines
@@ -342,6 +359,9 @@ func (c *call) GoingAway() <-chan string { return c.st.going }
 // Stream implements snapshot.Call.
 func (c *call) Stream(o snapshot.StreamConfig) (*stream.Stream, error) {
 	st := c.st
+	if o.Bare {
+		return st.x.OpenStream(nil, o.Codec)
+	}
 	if o.Early {
 		chain := st.run.EarlyChunks()
 		if chain == nil && !o.Always {
@@ -358,24 +378,6 @@ func (c *call) Stream(o snapshot.StreamConfig) (*stream.Stream, error) {
 		return nil, nil
 	}
 	return st.x.OpenStream(st.run.Chunks(o.Leg, nil), o.Codec)
-}
-
-// Operation implements snapshot.Call.
-func (c *call) Operation(longLived bool) (done func(), err error) {
-	units, limits := c.st.h.units, &c.st.snap.Gateway.Limits
-	if err := units.Acquire(1); err != nil {
-		return nil, err
-	}
-	if longLived && !units.EnterLongLived(limits.MaxLongLivedPercent) {
-		units.Release(1)
-		return nil, admission.ErrFull
-	}
-	return sync.OnceFunc(func() {
-		if longLived {
-			units.LeaveLongLived()
-		}
-		units.Release(1)
-	}), nil
 }
 
 // Messages implements snapshot.Call.

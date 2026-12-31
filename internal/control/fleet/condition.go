@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -101,18 +102,23 @@ const (
 	codePlugin    = "RZ-CFG-021"
 )
 
-// IsReference reports a code for what something names and is not there: a
-// resource, or an artifact that is unavailable, not the one named or not
-// signed by a trusted key.
-func IsReference(code string) bool {
-	return slices.Contains([]string{codeReference, "RZ-CFG-028", "RZ-CFG-033", "RZ-CFG-054"}, code)
+// IsReference reports a finding about what something names and is not there:
+// a resource, content pinned by digest that is unavailable, cannot be
+// verified or does not hash to its pin, or an artifact that is unavailable,
+// not the one named or not signed by a trusted key.
+func IsReference(d diag.Diagnostic) bool {
+	if d.Code == hub.CodePinnedDigest {
+		// At the field of a pin. Elsewhere the code is about a whole Bundle.
+		return d.Resource != nil && len(d.Path) > 0
+	}
+	return slices.Contains([]string{codeReference, hub.CodePinnedContent, "RZ-CFG-028", "RZ-CFG-033", "RZ-CFG-054"}, d.Code)
 }
 
 // Fault returns the condition an error of the checks keeps from holding,
 // and the reason.
 func Fault(d diag.Diagnostic) (condition, reason string) {
 	switch {
-	case IsReference(d.Code):
+	case IsReference(d):
 		return ConditionResolvedRefs, ReasonRefNotFound
 	case d.Code == codePlugin && d.Resource != nil && d.Resource.Kind == string(v1alpha1.KindPlugin) && d.Path.String() == "spec.image":
 		return ConditionResolvedRefs, ReasonPluginDigestMissing

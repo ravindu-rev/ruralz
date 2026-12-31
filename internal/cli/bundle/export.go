@@ -105,11 +105,14 @@ func (c *exportCommand) Run(ctx context.Context, sio command.IO, args []string) 
 			return command.NoResult(err)
 		}
 	} else {
-		ops, skips := export.Operations(res.Validated)
-		for _, s := range skips {
+		api, err := export.Operations(ctx, res.Validated, inv.p.CEL())
+		if err != nil {
+			return command.NoResult(err)
+		}
+		for _, s := range api.Skips {
 			_, _ = sio.Stderr.Write([]byte("warning: Route/" + s.Route + ": " + s.Reason + "\n"))
 		}
-		if data, err = c.exportDocument(format, res.Validated, ops); err != nil {
+		if data, err = c.exportDocument(format, res.Validated, api); err != nil {
 			return err
 		}
 	}
@@ -137,17 +140,17 @@ func (c *exportCommand) exportCheck(format string) error {
 	return c.bundle.One("ruralz bundle export")
 }
 
-// exportDocument returns the OpenAPI document of ops, as YAML or with
-// --output json as JSON, or their Postman collection.
-func (c *exportCommand) exportDocument(format string, v *hub.Validated, ops []export.Operation) ([]byte, error) {
+// exportDocument returns the OpenAPI document of api, as YAML or with
+// --output json as JSON, or its Postman collection.
+func (c *exportCommand) exportDocument(format string, v *hub.Validated, api export.API) ([]byte, error) {
 	if format == exportPostman {
-		data, err := export.Postman(v, ops)
+		data, err := export.Postman(v, api.Operations)
 		if err != nil {
 			return nil, command.NoResult(err)
 		}
 		return data, nil
 	}
-	doc := export.OpenAPI(v, ops)
+	doc := export.OpenAPI(v, api)
 	var buf bytes.Buffer
 	opts := profile.EncodeOptions{Verbatim: true}
 	var err error

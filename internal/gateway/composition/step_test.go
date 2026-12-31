@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"testing"
 
@@ -107,6 +108,82 @@ func TestStepReadable(t *testing.T) {
 				if c.readable {
 					t.Error("the final step, which streams, asks for a readable response")
 				}
+			}
+		})
+	}
+}
+
+// TestStepConditions checks which steps get the client's preconditions and its
+// Range (docs/architecture/03-data-plane.md "Composition engine"). Those of a GET
+// or HEAD speak of an answer that the client has, so they go to the step that
+// answers it by itself and to no other one. Those of another request guard what it
+// changes, so they go to every step that is no GET or HEAD.
+func TestStepConditions(t *testing.T) {
+	const (
+		sequential  = v1alpha1.CompositionModeSequential
+		conditional = v1alpha1.CompositionModeConditional
+		aggregate   = v1alpha1.CompositionModeAggregate
+	)
+	// step returns the step named name to the Upstream of that name.
+	step := func(name string, edits ...func(*v1alpha1.CompositionStep)) v1alpha1.CompositionStep {
+		s := stepTo(name, name, "/"+name)
+		for _, edit := range edits {
+			edit(&s)
+		}
+		return s
+	}
+	with := func(method string) func(*v1alpha1.CompositionStep) {
+		return func(s *v1alpha1.CompositionStep) { s.Method = method }
+	}
+	merges := func(s *v1alpha1.CompositionStep) { s.Group = s.Name }
+	skipped := func(s *v1alpha1.CompositionStep) { s.When = "false" }
+	for _, tt := range []struct {
+		name string
+		// client is the method of the client's request.
+		client string
+		comp   *v1alpha1.Composition
+		// want has the steps that run, and whether they get the fields.
+		want map[string]bool
+	}{
+		{"GET, sequential: the last step, and none before it", http.MethodGet, composition(sequential, step("a"), step("b"), step("c")), map[string]bool{"a": false, "b": false, "c": true}},
+		{"GET, sequential: an only step is the last one", http.MethodGet, composition(sequential, step("a")), map[string]bool{"a": true}},
+		{"GET, sequential: no earlier step, also where no later one runs", http.MethodGet, composition(sequential, step("a"), step("b", skipped)), map[string]bool{"a": false}},
+		{"GET, sequential: the last step after a skipped one", http.MethodGet, composition(sequential, step("a", skipped), step("b")), map[string]bool{"b": true}},
+		{"GET, sequential: no last step that merges", http.MethodGet, composition(sequential, step("a"), step("b", merges)), map[string]bool{"a": false, "b": false}},
+		{"GET, sequential: the last step behind one that merges", http.MethodGet, composition(sequential, step("a", merges), step("b")), map[string]bool{"a": false, "b": true}},
+		{"GET, sequential: no last step of another method", http.MethodGet, composition(sequential, step("a"), step("b", with(http.MethodPost))), map[string]bool{"a": false, "b": false}},
+		{"GET, conditional: the step that runs, the first one", http.MethodGet, composition(conditional, step("a"), step("b")), map[string]bool{"a": true}},
+		{"GET, conditional: the step that runs, the last one", http.MethodGet, composition(conditional, step("a", skipped), step("b")), map[string]bool{"b": true}},
+		{"GET, conditional: no step that merges", http.MethodGet, composition(conditional, step("a", merges), step("b")), map[string]bool{"a": false}},
+		{"GET, conditional: no step of another method", http.MethodGet, composition(conditional, step("a", with(http.MethodPost)), step("b")), map[string]bool{"a": false}},
+		{"GET, aggregate: no step", http.MethodGet, composition(aggregate, step("a"), step("b", with(http.MethodGet)), step("c", with(http.MethodPost))), map[string]bool{"a": false, "b": false, "c": false}},
+		{"GET: a last step sent with HEAD", http.MethodGet, composition(sequential, step("a"), step("b", with(http.MethodHead))), map[string]bool{"a": false, "b": true}},
+		{"HEAD: the last step, sent with GET or HEAD", http.MethodHead, composition(sequential, step("a", with(http.MethodGet)), step("b", with(http.MethodGet))), map[string]bool{"a": false, "b": true}},
+		{"HEAD, conditional: the step that runs", http.MethodHead, composition(conditional, step("a")), map[string]bool{"a": true}},
+		{"HEAD, aggregate: no step", http.MethodHead, composition(aggregate, step("a", with(http.MethodGet))), map[string]bool{"a": false}},
+		{"PUT, sequential: every step that changes something", http.MethodPut, composition(sequential, step("a"), step("b", with(http.MethodPost)), step("c", with(http.MethodDelete))), map[string]bool{"a": true, "b": true, "c": true}},
+		{"PUT, sequential: no GET before the change", http.MethodPut, composition(sequential, step("a", with(http.MethodGet)), step("b")), map[string]bool{"a": false, "b": true}},
+		{"PUT, sequential: no GET or HEAD behind the change, whose answer goes to the client", http.MethodPut, composition(sequential, step("a"), step("b", with(http.MethodHead)), step("c", with(http.MethodGet))), map[string]bool{"a": true, "b": false, "c": false}},
+		{"PUT, sequential: a step that merges", http.MethodPut, composition(sequential, step("a", merges), step("b", merges)), map[string]bool{"a": true, "b": true}},
+		{"PUT, conditional: a step that changes something", http.MethodPut, composition(conditional, step("a")), map[string]bool{"a": true}},
+		{"PUT, conditional: no GET", http.MethodPut, composition(conditional, step("a", with(http.MethodGet))), map[string]bool{"a": false}},
+		{"PUT, aggregate: every step that changes something", http.MethodPut, composition(aggregate, step("a"), step("b", with(http.MethodPost)), step("c", with(http.MethodGet))), map[string]bool{"a": true, "b": true, "c": false}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t, "a", "b", "c")
+			resp, err := f.compile(tt.comp).Forward(t.Context(), f.outbound(exchange(tt.client, "/v1", ""), ""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			read(t, resp)
+			got := map[string]bool{}
+			for name, leg := range f.legs {
+				for _, c := range leg.list() {
+					got[name] = !c.unconditional
+				}
+			}
+			if !maps.Equal(got, tt.want) {
+				t.Errorf("the steps that ran, and whether they get the fields: %v, want %v", got, tt.want)
 			}
 		})
 	}

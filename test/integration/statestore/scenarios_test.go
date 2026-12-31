@@ -13,15 +13,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest/redisserver"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 )
 
 // The required State Store scenarios of
 // docs/engineering/03-testing-and-quality-strategy.md "Integration tests"
-// that M1 serves: the script cache flush, the full post-commit queue and
-// the sentinel failover. Those of the vector search are in
-// semantic_test.go, on the storage of the Semantic Cache.
+// that M1 serves: the script cache flush, the full post-commit queue, the
+// Drain with a State Store that does not answer and the sentinel failover.
+// Those of the vector search are in semantic_test.go, on the storage of the
+// Semantic Cache.
 
 // TestNoScriptAfterFlush checks, on every kind, that after a script cache
 // flush the EVALSHA of the next request meets NOSCRIPT and that request
@@ -101,7 +105,7 @@ func TestFullPostCommitQueue(t *testing.T) {
 			continue
 		}
 		t.Run(string(k), func(t *testing.T) {
-			e := newEnv(t, envOptions{kind: k})
+			e := newEnv(t, envOptions{kind: k, holds: true})
 			// The bumps' stateStoreTimeout outlasts the Node clock's moves
 			// before each metrics scrape, so the held batches never time out.
 			b := bundle{
@@ -119,9 +123,8 @@ func TestFullPostCommitQueue(t *testing.T) {
 			}
 			e.waitFor("the warm-up bumps", func() bool { return answered(m.since(reading{}).log) >= 2 })
 			before := e.metrics()
-			release := m.hold(queueHold)
+			release := m.hold(untilReleased)
 			defer release()
-			start := time.Now()
 			var sent atomic.Int64
 			dropped := 0.0
 			for batch := 0; dropped == 0; batch++ {
@@ -130,9 +133,6 @@ func TestFullPostCommitQueue(t *testing.T) {
 				}
 				postBatch(t, e, &sent, queueBatch)
 				dropped = promtext.Delta(before, e.metrics(), "ruralz_state_writes_dropped_total", promtext.L("kind", "cache_invalidate"))
-			}
-			if since := time.Since(start); since > queueHold-time.Second {
-				t.Fatalf("filling the queue took %v, too long for the held replies: the State client's 10 s keepalive ends held connections", since)
 			}
 			after := e.metrics()
 			for _, kind := range []string{"cache_set", "refund"} {
@@ -152,15 +152,80 @@ func TestFullPostCommitQueue(t *testing.T) {
 	}
 }
 
-// Bounds of the full-queue scenario: the counting proxy holds the
-// writers' replies for queueHold, below the State client's 10 s keepalive,
-// and the test sends unsafe requests queueBatch at a time; the class holds
-// 6,400 items or 1 MiB, about 1,560 bumps, and the eight writers 512 more.
+// Bounds of the full-queue scenario: the test sends unsafe requests
+// queueBatch at a time; the class holds 6,400 items or 1 MiB, about 1,560
+// bumps, and the eight writers 512 more.
 const (
-	queueHold       = 9 * time.Second
 	queueBatch      = 500
 	maxQueueBatches = 12
 )
+
+// TestDrainWithoutStateStore checks the last seconds of a Drain whose State Store no longer
+// answers (docs/operations/02-zero-downtime-upgrades-and-hot-reload.md "Drain timeline
+// defaults"): the counting RESP proxy holds the replies to the generation bumps of unsafe
+// requests, which are more than the writers take at once. The Node goes on in time without
+// the State Store, and drops and counts what is left. Its last telemetry, which tells so,
+// then still reaches the collector, and it exits 0.
+func TestDrainWithoutStateStore(t *testing.T) {
+	e := newEnv(t, envOptions{holds: true})
+	sink, err := e.top.StartOTLPSink(otlpsink.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := bundle{
+		stateStore: redisStore("standalone", urlRef) + "  telemetry:\n    otlp:\n      endpoint: " + strconv.Quote(sink.URL()) + "\n",
+		upstream:   e.up.Addr(),
+		docs: []string{
+			policy("cache", "cache", "config: {}", "stateStoreTimeout: 10m"),
+			route("cached", "/cached", "cache"),
+		},
+	}
+	n := e.start(b.render(), mainURLs())
+	m := e.meter("main")
+	const warm = 2
+	for range warm {
+		expect(t, "a warm-up invalidation", e.do(http.MethodPost, "/cached/warm-up", nil), http.StatusOK, "")
+	}
+	e.waitFor("the warm-up bumps", func() bool { return answered(m.since(reading{}).log) >= warm })
+	release := m.hold(untilReleased)
+	defer release()
+	var sent atomic.Int64
+	postBatch(t, e, &sent, 2*queueBatch)
+	e.drain(n)
+	e.advance(drain.AcceptWindow + drain.Deadline)
+	e.waitFor("the Drain deadline", func() bool { return e.logCount("drain deadline reached") == 1 })
+	const (
+		step   = 100 * time.Millisecond
+		record = "post-commit queue closed with writes left; dropped"
+	)
+	// The clock stands still from the drop on, so that telemetry has the time that the
+	// Drain leaves it on any machine.
+	for took := time.Duration(0); e.logCount(record) == 0; took += step {
+		if took == drain.FlushBound {
+			t.Fatalf("the State Store took all of the %v that the Node has after its Drain deadline", took)
+		}
+		e.advance(step)
+		time.Sleep(step) // The Node acts on each step before the next.
+	}
+	e.waitFor("the exit", func() bool { return n.Process().State() != nil })
+	if code := n.Process().State().ExitCode(); code != 0 {
+		t.Errorf("the Node exited %d after the Drain, want 0", code)
+	}
+	if got := sink.FindLogs(func(l otlpsink.LogRecord) bool { return l.Body() == record }); len(got) != 1 {
+		t.Errorf("the collector has %d records of dropped writes, want 1", len(got))
+	}
+	dropped := int64(0)
+	if last, ok := sink.LastMetric(catalog.StateWritesDroppedTotal); ok {
+		for _, p := range last.Proto.GetSum().GetDataPoints() {
+			if kind, _ := otlpsink.Attr(p.GetAttributes(), "kind"); otlpsink.ValueString(kind) == "cache_invalidate" {
+				dropped += p.GetAsInt() + int64(p.GetAsDouble())
+			}
+		}
+	}
+	if dropped != sent.Load() {
+		t.Errorf("the last telemetry counts %d dropped bumps, want %d", dropped, sent.Load())
+	}
+}
 
 // postBatch sends n unsafe requests to distinct URIs, 32 at a time, and
 // fails the test unless each completes with the mock Upstream's 200.

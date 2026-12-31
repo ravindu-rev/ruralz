@@ -699,13 +699,7 @@ func TestUnavailable(t *testing.T) {
 		t.Errorf("untrusted certificate: %v, want ErrUnavailable", err)
 	}
 	// A registry that is not listening.
-	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	_ = l.Close()
-	gone, err := NewRepository(Reference{Registry: addr, Repository: "acme/config"}, RegistryOptions{})
+	gone, err := NewRepository(Reference{Registry: "127.0.0.1:1", Repository: "acme/config"}, RegistryOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

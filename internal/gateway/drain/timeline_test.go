@@ -12,9 +12,10 @@ import (
 
 // TestTimelineDefaults checks the target values of "Drain timeline
 // defaults": a 5 s accept window, K = 8 waves of 1.25 s across a 10 s
-// jitter window, the deadline 20 s after stop-accepting, a 5 s flush, and
-// exit bounds of 30 s after a stop signal and 25 s after a handover's
-// Drain starts.
+// jitter window, the deadline 20 s after stop-accepting, 5 s after it for the
+// rest, of which the ending of the open requests takes 2 s at most, their
+// connections closed after 1.5 s, and exit bounds of 30 s after a stop signal
+// and 25 s after a handover's Drain starts.
 func TestTimelineDefaults(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
@@ -24,6 +25,8 @@ func TestTimelineDefaults(t *testing.T) {
 		{name: "jitter window", got: JitterWindow, want: 10 * time.Second},
 		{name: "wave", got: wave, want: 1250 * time.Millisecond},
 		{name: "deadline", got: Deadline, want: 20 * time.Second},
+		{name: "end window", got: EndWindow, want: 1500 * time.Millisecond},
+		{name: "end bound", got: EndBound, want: 2 * time.Second},
 		{name: "flush bound", got: FlushBound, want: 5 * time.Second},
 		{name: "exit bound", got: ExitBound, want: 30 * time.Second},
 		{name: "handover exit bound", got: HandoverExitBound, want: 25 * time.Second},

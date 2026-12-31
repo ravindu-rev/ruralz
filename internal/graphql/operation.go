@@ -117,14 +117,14 @@ const (
 	messageGetMutation = "a GET runs no mutation"
 	// messageSubscription refuses an operation that has a result for each
 	// event.
-	messageSubscription = "the operation is a subscription, and this Route answers a request with one result"
+	messageSubscription = "the operation is a subscription, which takes a WebSocket session or a request that accepts text/event-stream"
 )
 
 // newOperation returns the operation def of the document z measures, with
 // the fragments it uses, its size and its canonical text, with memory from that of
 // z. Its error is an *Error, or that of the memory.
 func newOperation(z *sizer, def *syntax.Operation) (*Operation, error) {
-	size, err := z.selections(def.Selections)
+	size, err := z.operation(def)
 	if err != nil {
 		return nil, err
 	}

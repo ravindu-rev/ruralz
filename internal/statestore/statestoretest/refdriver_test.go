@@ -5,6 +5,7 @@ package statestoretest_test
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"math"
 	"slices"
@@ -38,6 +39,9 @@ type refDriver struct {
 
 	semantic *statestoretest.SemanticModel
 	uses     map[statestore.SemanticIndex]bool
+	// told is when the last shard has told that it offers vector search, a
+	// while after the driver answers for the first; zero without an index.
+	told time.Time
 	// off is what the Node clock is ahead of the store's.
 	off time.Duration
 }
@@ -80,6 +84,9 @@ func (r *refDriver) SetSemantic(uses []statestore.SemanticUse) {
 	r.uses = map[statestore.SemanticIndex]bool{}
 	for _, u := range uses {
 		r.uses[u.Index] = true
+	}
+	if r.told.IsZero() {
+		r.told = r.clk.Now().Add(20 * time.Millisecond)
 	}
 }
 
@@ -332,9 +339,10 @@ func (r *refDriver) Read(ctx context.Context, rb *statestore.RequestBudget, call
 			l.Partition, l.Names = true, string(h.f[keys.FieldNames])
 			field := keys.AppendField(nil, keys.FieldEntry, l.Variant)
 			if stored, ok := h.f[string(field)]; ok {
-				l.Entry, l.Found = r.mac.Open(pk, field, stored)
 				at, _ := strconv.ParseInt(string(h.f[string(keys.AppendField(nil, keys.FieldTime, l.Variant))]), 10, 64)
-				l.Resident = time.Duration(max(r.nowMs()-at, 0)) * time.Millisecond
+				if l.Entry, l.Found = r.unseal(pk, field, stored, at); l.Found {
+					l.Resident = time.Duration(max(r.nowMs()-at, 0)) * time.Millisecond
+				}
 			}
 		}
 		c.Done = true
@@ -387,12 +395,53 @@ func (r *refDriver) Write(ctx context.Context, batch []*statestore.Write) {
 		case w.Kind == statestore.OpCacheInvalidate:
 			r.str[string(keys.AppendCacheGeneration(nil, w.Invalidate))] = refValue{string(keys.AppendToken(nil, w.Bump)), r.nowMs() + genTTLMs}
 			w.Applied = true
+		case (w.Lease == nil || w.Lease.Mode == statestore.LeaseRefresh) && !r.inTime():
+			w.Err = statestore.ErrFailed
 		case w.Lease != nil:
 			w.Applied = r.lease(w.Lease)
 		default:
 			w.Applied = r.store(w.Cache)
 		}
 	}
+}
+
+// nodeMs is the Node's time in Unix milliseconds.
+func (r *refDriver) nodeMs() int64 { return r.clk.Now().Add(r.off).UnixMilli() }
+
+// inTime reports a Node clock that a MAC key allows: at most a minute off the
+// store's.
+func (r *refDriver) inTime() bool {
+	return !r.mac.Enabled() || max(r.nodeMs()-r.nowMs(), r.nowMs()-r.nodeMs()) <= 60_000
+}
+
+// seal returns the stored form of an entry whose response arrived delay
+// milliseconds ago. A MAC key puts the byte 2 and the Node's time of that
+// before the entry.
+func (r *refDriver) seal(pk, field, entry []byte, delay int64) []byte {
+	if r.mac.Enabled() {
+		sealed, _ := binary.Append([]byte{2}, binary.BigEndian, r.nodeMs()-delay)
+		entry = append(sealed, entry...)
+	}
+	return r.mac.Seal(nil, pk, field, entry)
+}
+
+// unseal returns the entry that stored holds beside the time at, unless a MAC
+// key tells that it is not that of this place or of about that time.
+func (r *refDriver) unseal(pk, field, stored []byte, at int64) ([]byte, bool) {
+	b, ok := r.mac.Open(pk, field, stored)
+	if !ok || !r.mac.Enabled() {
+		return b, ok
+	}
+	if len(b) < 9 || b[0] != 2 || !r.inTime() {
+		return nil, false
+	}
+	// Times that no float64 holds exactly are far off in any case.
+	sealed := float64(binary.BigEndian.Uint64(b[1:9]))
+	early, late := min(sealed, float64(at)), max(sealed, float64(at))
+	if late-early > 60_000 || late-float64(r.nowMs()) > 60_000 {
+		return nil, false
+	}
+	return b[9:], true
 }
 
 // genTTLMs is the 26 h generation key TTL.
@@ -414,6 +463,7 @@ func (r *refDriver) generation(uri statestore.Digest, tok statestore.Token, crea
 }
 
 func (r *refDriver) store(c *statestore.CacheStore) bool {
+	delay := r.delayMs(c.Received)
 	if !r.generation(c.Key.URI, c.Generation, c.Create, true) {
 		return false
 	}
@@ -436,9 +486,9 @@ func (r *refDriver) store(c *statestore.CacheStore) bool {
 	r.hash[string(pk)] = h
 	vh := string(keys.AppendHex(nil, c.Variant))
 	h.ord = append(slices.DeleteFunc(h.ord, func(s string) bool { return s == vh }), vh)
-	h.f["t:"+vh] = []byte(strconv.FormatInt(r.nowMs()-r.delayMs(c.Received), 10))
+	h.f["t:"+vh] = []byte(strconv.FormatInt(r.nowMs()-delay, 10))
 	field := keys.AppendField(nil, keys.FieldEntry, c.Variant)
-	h.f[string(field)] = r.mac.Seal(nil, pk, field, c.Entry)
+	h.f[string(field)] = r.seal(pk, field, c.Entry, delay)
 	for len(h.ord) > 8 {
 		for _, p := range []string{"t:", "e:"} {
 			delete(h.f, p+h.ord[0])
@@ -480,20 +530,26 @@ func (r *refDriver) lease(l *statestore.CacheLease) bool {
 	if h == nil || h.f["e:"+vh] == nil {
 		return false
 	}
-	field := keys.AppendField(nil, keys.FieldEntry, l.Variant)
-	h.f[string(field)] = r.mac.Seal(nil, pk, field, l.Entry)
-	h.f["t:"+vh] = []byte(strconv.FormatInt(r.nowMs()-r.delayMs(l.Received), 10))
+	field, delay := keys.AppendField(nil, keys.FieldEntry, l.Variant), r.delayMs(l.Received)
+	h.f[string(field)] = r.seal(pk, field, l.Entry, delay)
+	h.f["t:"+vh] = []byte(strconv.FormatInt(r.nowMs()-delay, 10))
 	return true
 }
 
 // delayMs is a write's receipt delay in whole milliseconds.
 func (r *refDriver) delayMs(received time.Time) int64 {
-	return int64(statestore.ReceiptDelay(received, r.clk.Now()) / time.Millisecond)
+	return int64(statestore.ReceiptDelay(received, r.clk.Now().Add(r.off)) / time.Millisecond)
 }
 
 func (r *refDriver) AdmitStoreBytes(statestore.CacheKey, int) bool { return true }
 func (r *refDriver) Supports(c statestore.Capability) bool {
-	return (statestore.CapScripts|statestore.CapVectorSets)&c == c
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	has := statestore.CapScripts
+	if !r.told.IsZero() && !r.clk.Now().Before(r.told) {
+		has |= statestore.CapVectorSets
+	}
+	return has&c == c
 }
 func (r *refDriver) RoundTrips() bool { return true }
 func (r *refDriver) Status() statestore.Status {
@@ -603,6 +659,17 @@ func TestConformanceReferenceDriver(t *testing.T) {
 				t.Fatal("no entry to tamper with")
 			}
 			h.f[field] = edit(h.f[field])
+		},
+		Retime: func(t *testing.T, d statestore.Driver, k statestore.CacheKey, v statestore.Digest, at int64) {
+			r := get(d)
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			h := r.getHash(string(keys.AppendCachePartition(nil, k)))
+			field := string(keys.AppendField(nil, keys.FieldTime, v))
+			if h == nil || h.f[field] == nil {
+				t.Fatal("no entry to give another time")
+			}
+			h.f[field] = []byte(strconv.FormatInt(at, 10))
 		},
 	})
 }

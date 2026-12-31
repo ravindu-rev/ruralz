@@ -140,6 +140,53 @@ func TestAnswer(t *testing.T) {
 	}
 }
 
+// TestErrorAppendWithoutCode checks the one error without extensions: a word of the
+// Node that refuses no operation.
+func TestErrorAppendWithoutCode(t *testing.T) {
+	t.Parallel()
+	if got, want := string((&Error{Message: "no"}).Append([]byte("["))), `[{"message":"no"}`; got != want {
+		t.Errorf("Append = %s, want %s", got, want)
+	}
+}
+
+// TestAcceptsEvents checks which clients take a stream of events, the ones that say so by
+// its own name, and which of them take nothing else.
+func TestAcceptsEvents(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		accept []string
+		// want says that the client takes events, and alone that it takes nothing else.
+		want, alone bool
+	}{
+		{"no Accept", nil, false, false},
+		{"an empty one", []string{""}, false, false},
+		{"anything", []string{"*/*"}, false, false},
+		{"text/*", []string{"text/*"}, false, false},
+		{"a result", []string{"application/graphql-response+json, application/json"}, false, false},
+		{"events", []string{"text/event-stream"}, true, true},
+		{"events with parameters", []string{" Text/Event-Stream ; charset=utf-8;q=0.5 "}, true, true},
+		{"events among empty elements", []string{"", ", text/event-stream,"}, true, true},
+		{"events twice", []string{"text/event-stream", "text/event-stream;q=0.1"}, true, true},
+		{"events and nothing else that is not refused", []string{"text/event-stream, */*;q=0, application/json;q=0.0"}, true, true},
+		{"events before a result", []string{"text/event-stream, application/json;q=0.1"}, true, false},
+		{"events before anything", []string{"text/event-stream", "*/*;q=0.1"}, true, false},
+		{"events among others", []string{"application/json", "text/html, Text/Event-Stream;q=0.5"}, true, false},
+		{"events refused", []string{"application/json, text/event-stream;q=0"}, false, false},
+		{"nothing but events refused", []string{"text/event-stream;q=0"}, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := AcceptsEvents(tt.accept); got != tt.want {
+				t.Errorf("AcceptsEvents(%q) = %t, want %t", tt.accept, got, tt.want)
+			}
+			if got := OnlyEvents(tt.accept); got != tt.alone {
+				t.Errorf("OnlyEvents(%q) = %t, want %t", tt.accept, got, tt.alone)
+			}
+		})
+	}
+}
+
 // TestResultMediaType checks which media type answers which Accept.
 func TestResultMediaType(t *testing.T) {
 	t.Parallel()

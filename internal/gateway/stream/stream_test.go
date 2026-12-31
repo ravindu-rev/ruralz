@@ -1004,6 +1004,35 @@ func TestScratch(t *testing.T) {
 	})
 }
 
+// TestFree: what Grab has reserved goes back piece by piece while the chunk is still
+// in hand, and no more than that: neither what the chunk takes nor what its stream
+// has anyway.
+func TestFree(t *testing.T) {
+	b := body.NewBudget(4096*kib, nil)
+	s := open(t, b, nil)
+	defer s.Close()
+	h := s.Half(stream.ToClient)
+	if _, err := h.Read(t.Context(), bytes.NewReader(message(64*kib)), 64*kib); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if !h.Grab(32 * kib) {
+			t.Fatal("Grab fails with a budget that is free")
+		}
+	}
+	wantUsed(t, b, "with 96 KiB beside a chunk of 64,", 160*kib)
+	h.Free(32 * kib)
+	wantUsed(t, b, "after a third of them went back,", 128*kib)
+	h.Free(1024 * kib)
+	wantUsed(t, b, "after more than all of them went back,", 64*kib)
+	h.Free(1)
+	wantUsed(t, b, "with the chunk alone,", 64*kib)
+	h.Done()
+	wantUsed(t, b, "after Done,", 32*kib)
+	h.Free(1)
+	wantUsed(t, b, "with nothing to give back,", 32*kib)
+}
+
 // TestWorkWaits: the work on a chunk waits for bytes to free up as the chunk does,
 // and Grab does not wait.
 func TestWorkWaits(t *testing.T) {

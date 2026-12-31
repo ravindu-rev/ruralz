@@ -25,6 +25,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
@@ -239,6 +240,8 @@ func (n *node) options() Options {
 		ServiceAccountDir: n.pod, RegistryCAs: n.h.registryCAs,
 		// The race detector makes the hashes of a real count take seconds.
 		PasswordIterations: 1000,
+		// Without cgroups a replica leaves the Go runtime of the tests alone.
+		files: fstest.MapFS{},
 	}
 	if n.h.chart != nil {
 		n.h.chart.options(n, &o)
@@ -429,6 +432,7 @@ func TestFirstServe(t *testing.T) {
 	for _, want := range []string{
 		`ruralz_control_config_info{digest="` + n.r.cfg.Load().Digest + `"} 1`, "ruralz_control_leader_info 1",
 		`ruralz_control_config_reloads_total{result="applied"} 0`, "ruralz_control_raft_commit_duration_seconds_count",
+		`ruralz_control_crd_conversions_total{result="refused"} 0`, "ruralz_control_crd_conversion_duration_seconds_count 0",
 	} {
 		if code != http.StatusOK || !strings.Contains(body, want) {
 			t.Errorf("/metrics = %d, lacks %q", code, want)

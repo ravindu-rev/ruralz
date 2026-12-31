@@ -19,6 +19,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockgrpc"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -173,6 +174,12 @@ func TestConnectionBuffers(t *testing.T) {
 		seatedOn(t, r, err, e.addr, 1)
 		roundTrip(t, c.conn(t))
 	}
+	subscriptions := func(t *testing.T, f *fixture, v version) {
+		e := newEndpoint(t, v, switching(func(h http.Header) { h[handshake.FieldProtocol] = []string{handshake.GraphQL} }, echo), endpointOptions{})
+		up := f.upstream(f.compile(e.secrets(), Config{Upstream: chat(e, graphQLUpstream("", e.addr))}), "reviews")
+		r, err := up.Leg(t.Context(), subscribing(t, nil), subscription())
+		roundTrip(t, switchedOf(t, r, err))
+	}
 	call := func(t *testing.T, f *fixture, v version) {
 		e, cfg := &endpoint{server: &server{}, v: v, ca: newCA(t)}, mockgrpc.Config{}
 		if v.tls {
@@ -213,6 +220,8 @@ func TestConnectionBuffers(t *testing.T) {
 		{"a gRPC call over TLS", call, h2, false},
 		{"a WebSocket session", session, h1, true},
 		{"a WebSocket session over TLS", session, h1s, true},
+		{"a GraphQL session", subscriptions, h1, true},
+		{"a GraphQL session over TLS", subscriptions, h1s, true},
 		{"shared WebSocket connection", shared, h1, false},
 		{"shared WebSocket connection over TLS", shared, h1s, false},
 	} {

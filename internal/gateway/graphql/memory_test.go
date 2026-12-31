@@ -13,10 +13,12 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -28,11 +30,11 @@ import (
 // one is reserved before it is there, and goes back once it is gone
 // (docs/architecture/07-multi-protocol.md "What a request becomes").
 
-// quiet is a snapshot.Forwarder that answers 200 and reads nothing.
+// quiet is a Sender that answers 200 and reads nothing.
 type quiet struct{}
 
-// Forward implements snapshot.Forwarder.
-func (quiet) Forward(context.Context, *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+// ForwardTo implements Sender.
+func (quiet) ForwardTo(context.Context, *snapshot.Outbound, upstream.Target) (*snapshot.UpstreamResponse, error) {
 	return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
 }
 
@@ -97,6 +99,8 @@ func passings() []passing {
 	return []passing{
 		{name: "a common request", r: of("query Q($a: Int) { a(b: $a) { ...F c d } } fragment F on T { e f }", `,"operationName":"Q","variables":{"a": 1}`)},
 		{name: "a long document", r: of(long, "")},
+		{name: "a long document with a name", r: of("query Long"+long, "")},
+		{name: "a long document past a limit", code: gql.CodeRefused, r: of("query Long"+long[:len(long)-1]+strings.Repeat("{a", 12)+strings.Repeat("}", 13), "")},
 		{name: "a long document that a Policy writes anew", r: of(long, ""), written: anew},
 		{name: "a document that a Policy takes the place of", r: of(long, ""), written: func(to *jsonval.Buffer, _ []byte) { to.AppendText(`{"query":"{a}"}`) }},
 		{name: "a document that a Policy breaks", code: gql.CodeRefused, r: of(long, ""), written: func(to *jsonval.Buffer, b []byte) {
@@ -147,10 +151,11 @@ func (p *passing) pass(tb testing.TB, of *PassThrough, x *exchange.Request, look
 	x.Enter(nil, phase.OnRequestBody, nil)
 	look()
 	v, refused := of.Decode(ctx, x.Exchange())
+	// What a refusal leaves of the request is there until its response has gone out.
+	x.SetProtocol(v)
 	if refused != nil {
 		return refused
 	}
-	x.SetProtocol(v)
 	look()
 	if p.query != "" {
 		m.SetRawQuery(p.query)
@@ -173,6 +178,10 @@ func (p *passing) pass(tb testing.TB, of *PassThrough, x *exchange.Request, look
 		look()
 	}
 	u, err := of.Forward(ctx, x.Outbound())
+	if code, ok := errcode.CodeOf(err); ok {
+		// The handler answers.
+		return &filter.Response{Code: code}
+	}
 	if err != nil {
 		tb.Fatalf("Forward: %v", err)
 	}

@@ -96,7 +96,7 @@ The decoder runs before `onRoute` picks an entry of `upstreams`, so an `ai` Upst
 
 **One reading.** The decoder goes through a body once, in time linear in its size, and notes where the model, the cap, `stream`, the tools, the cache markers, the stored IDs and each text, medium and reference stand. It copies no text, so the estimator, the guardrails, the translator and the in-place editor all work on the client's own bytes. A refusal names its field in the `detail` of the problem document as a path, such as `messages[2].content[0].image_url`: names of the API and positions only, with `*` for a member name that is no plain word, and never a value.
 
-**Policies behind the decoder.** Every Policy reads the request in the API of the client, one of the Upstream again for each attempt. A body that a Policy replaces is decoded anew by the same rules and refused with the same codes. The model, its candidates and whether the answer is a stream are settled by then: another `model` in the new body, or another path, changes nothing, and another `stream` is `RZ-AI-002`. The query is settled too, except that a Policy of the Upstream may set and remove parameters of the call: all but `alt`, the format in which the Node reads the answer.
+**Policies behind the decoder.** Every Policy reads the request in the API of the client, one of the Upstream again for each attempt. A body that a Policy replaces is decoded anew by the same rules and refused with the same codes. The model, its candidates and whether the answer is a stream are settled by then: another `model` in the new body, or another path, changes nothing, and another `stream` is `RZ-AI-002`. The query is settled too, except that a Policy of the Upstream may set and remove parameters of the call: all but `alt`, the format in which the Node reads the answer. The rules do not tell who wrote a message: where a `transform.request` writes the body as text, text of a client can add messages to the prompt. `ruralz bundle audit` reports such a Policy as `ai-prompt-raw-text`; one that writes JSON values has no such gap ([Prompt templates](03-data-plane.md#transform-policies)).
 
 ### Several models in one Route
 
@@ -115,10 +115,11 @@ The `onUpstreamRequest` Policies of the step's Upstream run before the decoder, 
 - **As its API reads it:** [the estimator](#authoritative-usage-and-estimates) counts what the decoder of the step's API finds in the body. An inline media part is one only where that API takes media. In the input of a tool, a schema or a member that the API does not know, all is text, whatever its names say.
 - **Without a gap:** every byte that is no input to that API counts as bytes divided by 3 (hypothesis), under the same ratio: its settings and punctuation, the numbers and literals of an unknown member, and a part by reference. A body that is no JSON object counts as one text.
 - **In both forms:** as the client has written the body, and as a `transform.request` writes it, without space between the values. The larger count is E.
+- **Beside a part by reference:** nobody knows the size of a part that the step's API takes for one ([Uninspected input](#uninspected-input)), so with it E is at least the largest `limits.maxInputTokens` of the models that its Upstream lists.
 - **For any operation in question:** where only the run tells what a step calls, because `pathExpression` computes its path, a `transform.request` of its Upstream sets it, or models of several APIs share it, E and C are the largest of all that it may call.
 - **Only where the step sends it:** a step with another method than the client's sends no client body and has an E of 0. Embeddings have a C of 0, and a step that asks for no operation with a body reserves nothing.
 
-So, while the time for encoding lasts, E is never less than what the decoder and the estimator make of a step's request that is the client's body, whole or with members that a transform has set, such as `model`. Text that a transform adds, and a part of the body that it makes another kind of part, belong to the estimate error. On a Route with this reservation, a step whose request holds a part by reference is refused with `RZ-AI-002`, since nothing reserved bounds its size.
+So, for a body whose text is encoded whole, E is never less than what the decoder and the estimator make of a step's request that is the client's body, whole or with members that a transform has set, such as `model`. In a longer text each count draws [samples](#authoritative-usage-and-estimates) of its own, and the two differ by what these miss. Text that a transform adds, and a part of the body that it makes another kind of part, belong to the estimate error. A step whose request holds a part by reference is refused with `RZ-AI-002` where what is reserved for it does not hold the limit of its model: where that model leaves `limits.maxInputTokens` unset, and where only a transform has put the part there.
 
 `onLog` settles once, on the usage of every step's attempts, and a step that sent nothing is charged nothing. In the modes `sequential` and `conditional` a `when` decides, after earlier answers, which steps run, so no one reservation fits them, and a Token Budget there is RZ-CFG-005.
 
@@ -126,7 +127,7 @@ So, while the time for encoding lasts, E is never less than what the decoder and
 
 With `surface: openai`, the Node accepts Chat Completions, streamed or not, embeddings and the model list. It decodes the body into one internal form, encodes it for the candidate's dialect, and translates the response back into OpenAI chunks ending with `data: [DONE]`; a candidate whose dialect cannot express a feature, such as Bedrock `guardrailConfig`, is left out, and the request is `RZ-AI-002` where no candidate can ([Model routing](#model-routing)). A non-streamed response is a gate within `maxResponseBodyBytes`, reserved from `maxBufferedBytes` ([Body buffering and limits](02-configuration-model.md#body-buffering-and-limits)); a larger one gets 502 `RZ-AI-013`.
 
-A candidate of dialect `openai` gets the client's own body with the edits of [Native passthrough](#native-passthrough), and its answer passes as it is. For any other dialect the Node writes a new body in which each field of the client is translated, left out because the answer is the same without it, or refused with its name, so no request is answered as if a setting had been followed that was not.
+A candidate of dialect `openai` gets the client's own body with the edits of [Native passthrough](#native-passthrough), and its answer passes as it is. So a field that is refused there, such as the `model` of a `moderation`, is refused on the façade too, whatever the dialects of the candidates are. For any other dialect the Node writes a new body in which each field of the client is translated, left out because the answer is the same without it, or refused with its name, so no request is answered as if a setting had been followed that was not.
 
 #### Façade requests
 
@@ -201,13 +202,29 @@ With `surface: native`, the client speaks the provider's own API, limited to the
 
 Everything else, including unknown fields, key order and cache markers, passes unchanged; fixtures prove redaction keeps marker positions and `access_token`, `fields` and `key` never reach a provider. All candidates of an `AIModel` behind a native Upstream MUST share one dialect; validation refuses mixed ones with RZ-CFG-055.
 
-Some fields of these APIs go around the configuration of the operator, so usage, cost and residency could not be held to it. A request with one of them is 400 `RZ-AI-002` before any credential is attached, and the detail names the field. This holds wherever a body reaches the provider in that form: on a native Route, in a step of a `composition`, and for a body that a Policy replaces. A field that is `null` counts as not sent, and passes.
+Some fields of these APIs go around the configuration of the operator. They have the provider answer later, call another model, bill another payer or run elsewhere, or they name an account, a project, data or a secret that the operator has not given. A request with one of them is 400 `RZ-AI-002` before any credential is attached, and the detail names the field. This holds wherever a body reaches the provider in that form: on a native Route, on the façade, in a step of a `composition`, and for a body that a Policy replaces. A field that is `null` counts as not sent, and passes.
 
 | Refused | API | Reason |
 |---|---|---|
 | `background: true` | Responses ([source](https://developers.openai.com/api/docs/guides/background)) | The answer comes later, on a request of its own, so nothing settles its usage and its cost. `background: false` passes |
 | `fallbacks` | Anthropic Messages, also in the `additionalModelRequestFields` of Converse ([source](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)) | The provider may answer from another model than the one that the `AIModel` has chosen, at another price and perhaps in another region. The candidates of the `AIModel` are the way to fall back ([Model routing](#model-routing)) |
+| `moderation.model` | Chat Completions and Responses of `openai` ([source](https://developers.openai.com/api/docs/guides/moderation)) | The provider calls a second model, which the `AIModel` does not list. It takes no `moderation` without that field, so moderation is for the operator to set up ([Guardrail hooks](#guardrail-hooks)) |
+| `model` and `svg.model` of a tool that the provider runs, such as `image_generation` | Responses ([source](https://developers.openai.com/api/docs/guides/tools-image-generation)) ([source](https://developers.openai.com/api/docs/guides/image-generation)) | The tool works with a model of the client's choice, at the price of that model. Without the field the provider chooses |
+| `model` of a tool that the provider runs, such as the advisor | Anthropic Messages, also in the `additionalModelRequestFields` of Converse ([source](https://platform.claude.com/docs/en/agents-and-tools/tool-use/advisor-tool)) | As above. The advisor does not work without the field, so no client can have one |
+| `model_name` in an entry of `guardrails` | Chat Completions of `mistral` ([source](https://docs.mistral.ai/openapi.yaml)) | The provider moderates with a model of the client's choice. Without the field it has one of its own |
+| `routingConfig` and `modelConfig` of `generationConfig` | Gemini on Vertex AI ([source](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/Shared.Types/GeminiExample#GenerationConfig)) | The provider may answer from another model than that of the path |
+| `modelName` of a ranking in the tool `retrieval` | Gemini on Vertex AI ([source](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/rag-engine/retrieval-and-ranking)) | A model of the client's choice ranks what the tool finds, at a price of its own |
+| `billing_policy.bill_to`, unless it is `self` | Anthropic Messages, also in the `additionalModelRequestFields` of Converse ([source](https://platform.claude.com/docs/en/manage-claude/oauth-apps/linked-billing)) | A customer of the operator pays for the request |
+| `inference_geo`, for an `AIModel` with `allowedRegions` | Anthropic Messages, also in the `additionalModelRequestFields` of Converse ([source](https://platform.claude.com/docs/en/manage-claude/data-residency)) | The client chooses where the provider runs the model ([Data residency routing](#data-residency-routing)) |
 | `projectIdentifier` | Bedrock Converse ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)) | The request belongs to a project that the operator has not chosen |
+| `guardrailIdentifier` as an ARN | Bedrock Converse ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_GuardrailConfiguration.html)) | An ARN may name the guardrail of another account ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-resource-based-policies.html)). An ID names one of the operator's account and passes, since a guardrail of a request only adds to those that the account enforces ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-enforcements.html)) |
+| `bucketOwner` of an `s3Location` | Bedrock Converse ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_S3Location.html)) | It is the ID of another account, whose bucket the provider reads |
+| `modelArmorConfig` | Gemini on Vertex AI ([source](https://docs.cloud.google.com/model-armor/model-armor-vertex-integration)) | Its templates belong to a project, and they take the place of the floor settings that the operator's project has |
+| `outputConfig.outputUriPrefix`, and `gcsUri` of a format in `responseFormat` | Gemini on Vertex AI ([source](https://github.com/googleapis/python-genai/blob/main/google/genai/types.py)) ([source](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/Shared.Types/GeminiExample#VideoResponseFormat)) | The provider writes the media of the answer to a bucket of the client's choice |
+| `datastore`, `dataStore`, `engine`, `ragCorpora`, `ragCorpus` and `ragFileIds` in the tool `retrieval` | Gemini on Vertex AI ([source](https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/Shared.Types/GeminiExample#Retrieval)) | They name data by its project, which may be another than the operator's, and the provider reads it with the rights of the operator |
+| `apiKeySecret`, `apiKeySecretVersion`, `credentialSecret`, `serviceAccount`, `googleServiceAccountConfig`, and an `authType` that stands for a service account, in the tools `retrieval` and `googleMaps` | Gemini on Vertex AI ([source](https://github.com/googleapis/python-genai/blob/main/google/genai/types.py)) | The provider reads a secret of a project, or acts as a service account, for an endpoint of the client's choice |
+
+What the client holds itself passes, such as the URL and the token of its own MCP server, or the key and the endpoint of its own search. The ID of stored state, such as a `cachedContent`, passes on a Route without an auth-class Policy; [Shared provider accounts](#shared-provider-accounts) says which ones pass on any other. A field that a provider adds after the release was built passes like any other that the Node does not know.
 
 The models of one Upstream may speak several dialects, and then it has the API of each. A request belongs to the model that it names, and the Node reads it in the dialect of that model: `openai` and `mistral` have the paths of Chat Completions and of embeddings in common, but not every field. A model whose dialect has no operation at the path is `RZ-AI-001`, like a name that the Upstream does not list. The model list names no model, so it goes to the first candidate of the first model, in the order of their names, whose dialect has one at the path.
 
@@ -221,7 +238,7 @@ Of the header of a provider's answer the client gets only the fields below, on b
 | `x-request-id` of OpenAI, `request-id` of Anthropic, `x-amzn-requestid` of AWS | Which request this was, for the support of the provider | ([source](https://developers.openai.com/api/reference/overview)) ([source](https://platform.claude.com/docs/en/api/overview)) |
 | `openai-processing-ms`, `openai-version` | How long it took, and which version of the API answered | ([source](https://developers.openai.com/api/reference/overview)) |
 
-Two APIs need rules of their own. A Gemini path has the version `v1` or `v1beta`. A content block, a source and a tool entry of Converse are unions ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ContentBlock.html)), so one with two members is `RZ-AI-002`, and removing a marker never removes content with it. Bedrock adds `additionalModelRequestFields` to what the model gets ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)), so a cap, a choice count, a beta, `fallbacks`, a tool or a cache marker counts there as in its own place.
+Two APIs need rules of their own. A Gemini path has the version `v1` or `v1beta`. A content block, a source and a tool entry of Converse are unions ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ContentBlock.html)), so one with two members is `RZ-AI-002`, and removing a marker never removes content with it. Bedrock adds `additionalModelRequestFields` to what the model gets ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html)), so a cap, a choice count, a beta, a tool, a cache marker, `fallbacks`, `billing_policy` or `inference_geo` counts there as in its own place.
 
 A reason to stop for which the façade fails the attempt, such as Bedrock `malformed_tool_use`, reaches a native client as it is, since its API has a word for it. Only `finish_reason: error`, with which `mistral` reports a failure of its own, fails the attempt there too.
 
@@ -333,17 +350,19 @@ An `AIProvider` is one provider account (`dialect`, `baseUrl`, `credentials`, `a
 
 ### Native APIs, caps and events
 
-Each row allows the listed operations and query parameters, each parameter once, with fixtures for cap, commit event and usage source. The query goes to the provider as it came. A choice count above 1 (`n`, `candidateCount`) is `RZ-AI-002` on every Route.
+Each row allows the listed operations and query parameters, each parameter once unless the row says otherwise, with fixtures for cap, commit event and usage source. The query goes to the provider as it came. A choice count above 1 (`n`, `candidateCount`) is `RZ-AI-002` on every Route.
 
 | API | Operations forwarded | C written to | First content event | Usage source |
 |---|---|---|---|---|
-| Chat Completions (`openai`, `mistral`) | `POST /v1/chat/completions`, `/v1/embeddings`; `GET /v1/models`, of `openai` with the query `limit`, `order` and `after` ([source](https://developers.openai.com/api/reference/resources/models/methods/list)) | `max_completion_tokens` (`openai`) or `max_tokens` (`mistral`), the other removed | First chunk with a `choices` delta | Final chunk |
+| Chat Completions (`openai`, `mistral`) | `POST /v1/chat/completions`, `/v1/embeddings`; `GET /v1/models`, of `openai` with the query `limit`, `order` and `after` ([source](https://developers.openai.com/api/reference/resources/models/methods/list)), of `mistral` with `provider` and `model` ([source](https://docs.mistral.ai/openapi.yaml)) | `max_completion_tokens` (`openai`) or `max_tokens` (`mistral`), the other removed | First chunk with a `choices` delta | Final chunk |
 | Responses (`openai`) | `POST /v1/responses` | `max_output_tokens` | First `response.*.delta` event | `response.usage` in `response.completed` ([source](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/response_completed_event.py)) |
-| Anthropic Messages | `POST /v1/messages`, with the query `beta` as `true` alone; `GET /v1/models`, with the query `limit`, `before_id` and `after_id` ([source](https://platform.claude.com/docs/en/api/models/list)) | `max_tokens`, which also bounds thinking | First `content_block_delta`: text, tool input or thinking | `message_start` plus the last `message_delta.usage` |
+| Anthropic Messages | `POST /v1/messages`; `GET /v1/models`, with the query `limit`, `before_id`, `after_id` and up to three `lifecycle[]` ([source](https://platform.claude.com/docs/en/api/models/list)); each with the query `beta` as `true` alone | `max_tokens`, which also bounds thinking | First `content_block_delta`: text, tool input or thinking | `message_start` plus the last `message_delta.usage` |
 | Gemini | `models/{model}:generateContent`, `:streamGenerateContent`, `:embedContent`; `GET models`, with the query `pageSize` and `pageToken` ([source](https://ai.google.dev/api/models#method:-models.list)); each with the query `alt`, `json` or for a stream `sse` | `generationConfig.maxOutputTokens` | First chunk with `candidates[].content.parts` | Last `usageMetadata` |
 | Bedrock Converse | `POST /model/{modelId}/converse`, `/converse-stream` | `inferenceConfig.maxTokens` | First `contentBlockDelta` | `metadata` event |
 | Bedrock InvokeModel, Planned (M4) | `POST /model/{modelId}/invoke`, `/invoke-with-response-stream`; Claude-family bodies only | As Anthropic Messages | As Anthropic Messages | As Anthropic Messages |
 | Ollama | `POST /api/chat`, `/api/embed`; `GET /api/tags` | `options.num_predict` | First object with `message` content | Final `done: true` object |
+
+`lifecycle[]`, `provider` and `model` filter a list. The Node checks the form alone, as for the parameters that page through one: the names, how often each is there, and that the query is printable ASCII. A value of a filter also has at most 256 bytes (target), the length that the `model` of an `AIModel` may have. What it means is up to the provider.
 
 `beta=true` marks a beta call of the Anthropic SDKs, such as that for Python before 2.3.0 ([source](https://github.com/anthropics/anthropic-sdk-python/blob/main/CHANGELOG.md)). It allows no beta by itself: which ones reach the provider stays a matter of `allowedBetas`.
 
@@ -353,7 +372,7 @@ Model routing runs in `onRoute`. Body-dependent criteria choose only among the `
 
 1. Evaluate each candidate's `when` once (CEL over base variables, `ai` and `region`, the Node's own Region; [ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)). A candidate without one, or whose `when` is true, is eligible; a runtime error skips the candidate and counts in `ruralz_upstream_cel_errors_total` with the field `when`. With `region`, Nodes in several Regions share one `AIModel` and each calls the provider Region nearest to it.
 2. Order the eligible candidates by `strategy` and attempt the first. One whose breaker is open or that is cooling is passed over whenever a candidate is picked, so it can still get its turn later in the same request.
-3. Write the request for the candidate's dialect. A candidate whose dialect cannot express a façade request gets no attempt, and the next one is picked. Where no eligible candidate's dialect can, the client gets 400 `RZ-AI-002` with what the first of them refused.
+3. Write the request for the candidate's dialect. A candidate whose dialect cannot express a façade request gets no attempt and counts in `ruralz_ai_unfit_candidates_total`, and the next one is picked. Where no eligible candidate's dialect can, the client gets 400 `RZ-AI-002` with what the first of them refused.
 
 | `strategy` | Order of attempts | Signal |
 |---|---|---|
@@ -365,6 +384,8 @@ Model routing runs in `onRoute`. Body-dependent criteria choose only among the `
 - **`weighted`.** A candidate without `weight` counts as 1. The first pick follows the weight rule of [Load balancing](09-traffic-management-and-resilience.md#load-balancing): weight 0 is never picked while another candidate that can be asked weighs more, and where all of them weigh 0 each has the same chance. A first pick that gets no attempt is drawn again among the others.
 - **`latency`.** The time to first token runs from sending the request to the first content event, or, where the answer is one document, to the first byte of that document. The blank lines that some providers send while the model works are not part of it ([source](https://api-docs.deepseek.com/quick_start/rate_limit)). A Node averages streams and documents apart, orders a request by the averages of its own kind, and lets each sample lose half its weight every 5 minutes (target). Candidates without a sample come last, in list order. A first pick that explores goes to any candidate but the fastest, each with the same chance.
 - **`cost`.** A candidate is priced when `pricing` holds its model. Without an output cap, C counts as 0. Candidates of equal cost keep their list order.
+
+**Content after an early commit.** A stream that commits after 64 KiB (target) without content ([Streaming](#streaming)) gives its candidate a sample when its first content event comes, with the time until then, and none if no content comes. An example is a stream of Responses whose first two events repeat long `instructions` or `tools` of the request ([source](https://developers.openai.com/api/reference/resources/responses/streaming-events)). The Node reads a stream no faster than its client takes it, so a client that takes longer for these events than the model does to begin adds to that time.
 
 **Candidates that hang.** An attempt may end before commit without any content. One that `perTryTimeout` or a `timeout` has ended counts with the time it took, when that is longer than the average of its candidate. A candidate that hangs thus loses its place under `latency` before its breaker opens. One that another failure, the client or a Drain has ended counts for nothing.
 
@@ -471,10 +492,14 @@ A client cap above `limits.maxOutputTokens` is lowered, never refused, and the c
 `tiktoken-go/tokenizer` embeds OpenAI encodings only ([source](https://pkg.go.dev/github.com/tiktoken-go/tokenizer)); Anthropic publishes no tokenizer ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)). So the text part of E is the `o200k_base` count times the largest `tokenEstimate` ratio among the `AIModel`'s candidates, rounded up. A provider's `models[]` entry wins over its `ratio`, and a ratio nobody set is 1.0. No count endpoint runs on the request path. The estimator reads the text of every part, JSON escapes decoded, and:
 
 - counts incrementally and stops with `RZ-AI-003` once E exceeds `limits.maxInputTokens`;
-- counts as bytes divided by 3 (hypothesis), under the same ratio, any pre-tokenized piece over 1 KiB (target) and, once 256 KiB of the request's text (target) or 10 ms of encoding (target) are spent, the rest of that text;
+- encodes the first 256 KiB of the request's text whole (target), where a pre-tokenized piece over 1 KiB (target) counts as bytes divided by 3 (hypothesis), under the same ratio;
+- encodes of the text after that 1 KiB out of every 16 KiB (target), which counts for all of them;
+- spends at most 10 ms on the encoding (target): once 7.5 ms are gone (target), samples count for the rest of the first 256 KiB too, and where the time is too short for one out of every 16 KiB, they are spread evenly over all the text that is left;
 - adds 1,500 tokens (hypothesis) for each inline media part, which no ratio scales;
 - counts input that a client of the native `openai` embeddings sends as token IDs by their number, which no ratio scales either;
 - sets E to `limits.maxInputTokens` when a part is by reference ([Uninspected input](#uninspected-input) lists them), since the Node cannot see its size; a model that leaves that limit unset refuses such a request with `RZ-AI-002` on a Route with `ai.token-budget`, and on any other its parts by reference count nothing.
+
+**Samples.** Which KiB of each 16 KiB is encoded is drawn by lot anew for each request, from random bytes of the operating system, so no client can foresee it. E of a long request is within about 3% of its count on average (target), as often too high as too low. Two identical requests can differ by 1 to 3% (hypothesis), so one that is close to `limits.maxInputTokens`, or to what a budget has left, may be refused once and served the next time.
 
 **Calibration.** `ruralz ai calibrate` measures the ratios off the request path. For each candidate model it divides the count the provider's own endpoint gives for sample text, sent as one user message, by the `o200k_base` count, and prints the `tokenEstimate` to author, each ratio rounded up to two decimals ([AI verbs in detail](../reference/01-cli-and-api-surface.md#ai-verbs-in-detail)). Prose, code and other languages give different ratios, so `--prompts FILE` measures on the operator's own text instead of the sample the CLI carries; the CLI then sends that text to every provider it measures. Until a Bundle carries measured ratios, budgets over other dialects than `openai` can overshoot: Claude Opus 4.7 and later produce about 30% more tokens for the same text ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)).
 
@@ -541,7 +566,7 @@ sequenceDiagram
 | Final usage reported | Any attempt | That usage | `ruralz_ai_settlements_total` |
 | Attempt reached the provider and ended without its final usage | `perTryTimeout`, reset, stream error, interruption, client disconnect before or after commit, `RZ-AI-013` | R, or the partial usage read when that is larger | `ruralz_ai_usage_missing_total` by reason; `ruralz_ai_abandoned_attempts_total` when Provider Fallback cancelled it |
 | Attempt answered with an error status, or never sent | 4xx or 5xx; connect or TLS failure | Nothing | `ruralz_ai_failed_attempts_total` by error class |
-| No attempt after the reservation | Guardrail block, `RZ-AI-004`, Semantic Cache hit | Nothing; a hit under `chargeHits: true` costs the stored completion's usage or cost ([Semantic Cache](#semantic-cache)) | None |
+| No attempt after the reservation | Guardrail block, `RZ-AI-004`, Semantic Cache hit, `RZ-RT-018` | Nothing; a hit under `chargeHits: true` costs the stored completion's usage or cost ([Semantic Cache](#semantic-cache)) | None |
 
 An attempt is over, and settled, before the first `onLog` Policy runs, whatever has ended it: its last event, a Policy, the client, the Route `timeout` or a Drain. It counts as `abandoned` only where the Node itself has given it up for another one, as at `perTryTimeout`; one that its provider broke off is `interrupted`. A model list costs nothing, so a whole one counts as reported, without usage.
 
@@ -690,7 +715,7 @@ cost = ( inputTokens                   x inputPerMillionTokens
 
 **Versioning.** `pricing.version` is required with `pricing`; a price change is a new Revision whose `ruralz bundle diff` carries impact `ai`. A usage record carries the `AIProvider`, `pricing.version`, currency, provider model and tokens of each attempt, and the access log record around it the Revision, so re-pricing is offline. No Revington service supplies prices.
 
-**Attribution.** Usage records carry `AIModel`, provider, provider model and currency, and the access log record that holds them Consumer, Tier, Route and Revision ([Usage in the access log](10-observability.md#usage-in-the-access-log)); metrics omit Consumer. `ruralz ai cost` adds up the usage records in JSON access logs or in an OpenTelemetry log export, and a Node logs every request with AI usage, whatever `accessLog.when` selects ([Access logs](10-observability.md#access-logs)). Embedding and moderation calls are usage records of their own `AIProvider`, priced like any other and never charged to a Token Budget. Unpriced requests still record usage and increment `ruralz_ai_unpriced_requests_total`.
+**Attribution.** Usage records carry `AIModel`, provider, provider model and currency, and the access log record that holds them Consumer, Tier, Route and Revision ([Usage in the access log](10-observability.md#usage-in-the-access-log)); metrics omit Consumer. `ruralz ai cost` adds up the usage records in JSON access logs, also as a kubelet stores them, or in an OpenTelemetry log export ([AI verbs in detail](../reference/01-cli-and-api-surface.md#ai-verbs-in-detail)), and a Node logs every request with AI usage, whatever `accessLog.when` selects ([Access logs](10-observability.md#access-logs)). Embedding and moderation calls are usage records of their own `AIProvider`, priced like any other and never charged to a Token Budget. Unpriced requests still record usage and increment `ruralz_ai_unpriced_requests_total`.
 
 ## Prompt caching and semantic caching
 
@@ -731,28 +756,45 @@ spec:
 **Question.** The cache compares what the user says last by its meaning, and everything else in the request to the letter. The question is the text of the messages behind the model's last one, or before the words of the model that the answer is to go on from. The system prompt, the turns before, documents and search results split the cache instead ([Partitions](#partitions-of-the-semantic-cache)). The same words ask for something else behind other turns, and a long text that two requests share would make any two questions about it look alike.
 
 1. **Embed** the question as `config.embedding` declares: an `AIProvider`, a `model`, its `dimensions` and a `timeout`, default 2 s (target). The Node asks the provider for vectors of `dimensions` values, at most 4,096 (target), and builds the index with that length, so another length is a failed call. It is a declared remote call (pack 8.7), and under `closed` a failure is `RZ-AI-014`. A provider whose dialect has no embedding operation in [Native APIs, caps and events](#native-apis-caps-and-events), `anthropic` or `bedrock`, is RZ-CFG-005. The Node asks its State client first whether a lookup can follow, so it embeds no question in vain, as behind an open breaker.
-2. **Look up** with one threaded command, never a script: `VSIM` with `COUNT 1`, `WITHATTRIBS`, a bounded `EF` and a timestamp `FILTER` on Redis Vector Sets ([source](https://redis.io/docs/latest/commands/vsim/)), or a nearest-neighbor `FT.SEARCH` returning the completion field on valkey-search ([source](https://github.com/valkey-io/valkey-search)). Per-Node caps bypass the cache when reached: 7 lookups at a time per State Store shard (target), and 128 embedding calls at a time (target), which at 150 ms each serve about 850 requests per second (hypothesis).
+2. **Look up** with one threaded command, never a script: `VSIM` with `COUNT 1`, `WITHATTRIBS`, a bounded `EF` and a timestamp `FILTER` on Redis Vector Sets ([source](https://redis.io/docs/latest/commands/vsim/)), or a nearest-neighbor `FT.SEARCH` returning the completion field on valkey-search ([source](https://github.com/valkey-io/valkey-search)). On the `memory` driver the Node searches itself. Per-Node caps bypass the cache when reached: 7 lookups at a time per State Store shard (target), and 128 embedding calls at a time (target), which at 150 ms each serve about 850 requests per second (hypothesis).
 3. **Hit:** at or above `similarityThreshold`, the Filter replays the completion, as SSE if requested; output guardrails check it whole in `onResponse` before commit. With the entry MAC key ([Security and identity](08-security-and-identity.md#secrets) rule 9) the State Store only proposes an entry, and the Node computes the similarity that decides. A hit is free, so a Token Budget releases all of R; `config.chargeHits: true` charges the stored completion's usage instead, or its cost where the budget is in currency, for operators who resell it, also when a guardrail then blocks the replay. An entry without usage, or without a cost in that currency, as after a change of `pricing.currency`, is then a miss.
 4. **Miss:** the tee copies what the client receives, and stores it through the bounded queue once the client has it whole, with the usage and cost that the provider reported. An answer that no other request should get is [not stored](#answers-that-the-semantic-cache-does-not-keep).
 
-**Replay.** An entry is the answer as one document of the client's API, so it serves a client that wants a stream and one that wants a document, whichever of the two the answer was. It has the `args` of a Gemini call whole, also where Vertex AI has streamed them as [`partialArgs`](#arguments-of-tool-calls), and so does every replay of it. A hit is a 200 with the media type of that API and no header field of the provider. Every Policy of `onResponse` and `onChunk` runs on it as on the answer of a model, so the entry is what those Policies left of the answer, redactions included. Where a `transform.response`, an `auth.jwt-sign` or a Plugin in `onChunk` would change it a second time, the entry is the answer as the model gave it.
+**Replay.** An entry is the answer as one document of the client's API, so it serves a client that wants a stream and one that wants a document, whichever of the two the answer was. It has the `args` of a Gemini call whole, also where Vertex AI has streamed them as [`partialArgs`](#arguments-of-tool-calls), and so does every replay of it. Every Policy of `onResponse` and `onChunk` runs on a hit as on the answer of a model, so the entry is what those Policies left of the answer, redactions included. Where a `transform.response`, an `auth.jwt-sign` or a Plugin in `onChunk` would change it a second time, the entry is the answer as the model gave it.
 
-**Deployment.** Entries live on the Gateway's `stateStore.cache` deployment when it is set, else on the main State Store, through dedicated connections either way. The deployment runs `noeviction`, since evicting one of a partition's keys would falsify its caps. Once full it refuses writes, so one deployment MUST NOT hold both a Semantic Cache and the keys of an `ai.token-budget`, which would fail every reservation: a Cell that uses both sets `stateStore.cache` ([Distributed caches](11-scalability-and-distributed-state.md#distributed-caches)).
+**Header fields.** A hit is a 200 with the media type of the client's API and no header field of the provider. Its `Cache-Status` (RFC 9211) is `ruralz;hit;ttl=<s>`, as on a hit of the [Response Cache](09-traffic-management-and-resilience.md#response-caching), where `ttl` is the whole seconds for which the entry still lives. An answer of a model has no such member.
+
+**Request directives.** The `Cache-Control` of a request says what its client takes from the cache, by the rules of the [Response Cache](09-traffic-management-and-resilience.md#response-caching):
+
+| Directive | Effect |
+|---|---|
+| `no-store` | The request bypasses the cache: nothing of it is embedded, looked up or stored |
+| `no-cache` or `max-age=0` | A model answers, and its answer is stored, in the place of an entry with the same vector |
+| `max-age=<s>` | No entry that is older serves |
+| `min-fresh=<s>` | No entry serves whose `ttl` ends sooner. A value of the `ttl` or more acts as `no-cache` |
+| `only-if-cached` | No model answers. A request without a hit ends with 504 `RZ-RT-018`, also where the embedding provider or the State Store fails or does not answer in time, whatever `failureMode` says |
+
+`max-stale` and `stale-if-error` change nothing, since no entry serves past its `ttl`. Whatever a client asks for, the answer to it is stored for the `ttl` of the `AIModel`.
+
+**Deployment.** Entries live on the Gateway's `stateStore.cache` deployment when it is set, else on the main State Store, through dedicated connections either way. The deployment runs `noeviction`, since evicting one of a partition's keys would falsify its caps. Once full it refuses writes, so one deployment MUST NOT hold both a Semantic Cache and the keys of an `ai.token-budget`, which would fail every reservation: a Cell that uses both sets `stateStore.cache` ([Distributed caches](11-scalability-and-distributed-state.md#distributed-caches)). Each activation of a Revision that attaches `ai.semantic-cache` and a limit Policy type (`ratelimit`, `quota` or `ai.token-budget`) with `driver: redis` and without `stateStore.cache` logs one warning.
 
 **Storage.** A principal's keys share one hash tag, so one store script adds the entry and enforces three fixed caps: 10,000 entries per partition (target), and 20,000 entries and 128 MiB per principal (target). The timestamp, usage, cost and completion, at most 32 KiB (target), sit in Vector Set attributes or a valkey-search hash with a native TTL; a sorted set orders entries for trimming ([Semantic Cache layout](11-scalability-and-distributed-state.md#semantic-cache-layout)). Each store refreshes `PEXPIRE` to `cache.semantic.ttl` on the partition's keys, so idle partitions vanish within one TTL, and trims at most 64 expired entries (target). Lookups SHOULD take 5 ms or less at p99 (target); on valkey-search, which compares every entry of the partition, they do up to about 3,500 entries with 1.2 and 6,000 with 1.3 (hypothesis).
 
-**Bounds.** Stores are skipped and counted for a larger completion, at a cap, and under the memory and store-rate rules 2 and 3 of the [Response Cache](09-traffic-management-and-resilience.md#response-caching), which the Semantic Cache follows on either deployment. No store therefore runs above 70% of `maxmemory` (target), and skips for that reason that last 10 minutes (target) raise a ticket ([Alert rules](10-observability.md#alert-rules)). Memory stays within store rate times TTL times entry size (hypothesis).
+**Bounds.** Stores are skipped and counted for a larger completion, at a cap, and under the memory and store-rate rules 2 and 3 of the [Response Cache](09-traffic-management-and-resilience.md#response-caching), which the Semantic Cache follows on either deployment. Rule 3 shares the bytes among the Nodes that Ruralz Control or `stateStore.nodes` counts, and among 1,000 where neither does: a Node in file mode that says nothing stores no more than about 21 KB in 10 s on a shard of 1 GiB (hypothesis). No store therefore runs above 70% of `maxmemory` (target), and skips for that reason that last 10 minutes (target) raise a ticket ([Alert rules](10-observability.md#alert-rules)). Memory stays within store rate times TTL times entry size (hypothesis).
 
-On valkey-search, each Node issues `FT.CREATE` per `AIModel`, embedding `AIProvider`, embedding model and dimension while it compiles a Revision, before the swap, and a lookup waits for its index within its timeout. Without vector search (Dragonfly), the Policy acts as a State Store failure, and the Node reports `semantic_cache_unsupported` ([Degraded states](10-observability.md#degraded-states)). The cache needs Redis 8.4.6 or newer ([source](https://redis.io/docs/latest/operate/oss_and_stack/stack-with-enterprise/release-notes/redisce/redisos-8.4-release-notes/)), or valkey-search 1.2 on Valkey 9.0.1 or newer ([source](https://github.com/valkey-io/valkey-search/releases)).
+**In the Node.** On the `memory` driver, without `stateStore.cache`, each Node has a cache of its own, which ends with its process. Its partitions, thresholds, `ttl` and three caps are those above, and it may stand beside a Token Budget, since it takes no room from the counters. A lookup compares the question with every entry of the partition, in less than 1 ms for each 1,000 entries of 1,536 values (hypothesis), and has no cap. All entries of a Node count for at most 64 MiB (target), which holds about 6,800 of them with completions of 2 KiB (hypothesis). To make room for a new one, those go that were stored or hit the longest time ago, so rules 2 and 3 do not apply.
+
+On valkey-search, each Node issues `FT.CREATE` per `AIModel`, embedding `AIProvider`, embedding model and dimension while it compiles a Revision, before the swap, and a lookup waits for its index within its timeout. On a server without vector search (Dragonfly), the Policy acts as a State Store failure, and the Node reports `semantic_cache_unsupported` ([Degraded states](10-observability.md#degraded-states)). A server needs Redis 8.4.6 or newer ([source](https://redis.io/docs/latest/operate/oss_and_stack/stack-with-enterprise/release-notes/redisce/redisos-8.4-release-notes/)), or valkey-search 1.2 on Valkey 9.0.1 or newer ([source](https://github.com/valkey-io/valkey-search/releases)).
 
 #### Requests that bypass the Semantic Cache
 
-A request that bypasses the cache goes to a model as if there were none. The span of the Policy names the reason, as does a `debug` line of the process log ([Span model](10-observability.md#span-model)):
+A request that bypasses the cache goes to a model as if there were none, unless it has [`only-if-cached`](#semantic-cache). The span of the Policy names the reason, as does a `debug` line of the process log ([Span model](10-observability.md#span-model)):
 
 | Reason | Request |
 |---|---|
 | `principal` | It has no principal, as on a Route without an auth-class Policy |
 | `model` | Its `AIModel` is never cached |
+| `no_store` | Its `Cache-Control` has `no-store` |
 | `uninspected` | It has media, parts by reference or server tools ([Uninspected input](#uninspected-input)), which the embedding does not see |
 | `tool_result` | It has the result of a tool, which is as good as the moment in which the tool gave it |
 | `no_text` | The user says nothing in it |
@@ -762,10 +804,16 @@ A request that bypasses the cache goes to a model as if there were none. The spa
 | `request` | An earlier Policy has made its body into something that is no request, which the Node refuses once it calls a model |
 | `embeddings`, `lookups` | The Node has as many embedding calls, or lookups on the shard, under way as step 2 allows |
 | `buffer_budget` | `limits.maxBufferedBytes` has no room for the cache beside it. It has all that it needs itself, so it goes on under `closed`, too |
-| `failure` | The embedding provider or the State Store has failed. `failureMode` decides what becomes of it, and under `closed` the client gets the error |
+| `failure` | The embedding provider or the State Store has failed. `failureMode` decides what becomes of it, and under `closed` the client gets the error, unless the request has `only-if-cached` |
 | `canceled` | It has ended before the cache could answer |
 
-A miss has a reason only where the cache found an entry near enough that cannot serve the request: `cost` for one that `chargeHits` cannot charge, and `replay` for one that has no stream in the client's API within `limits.maxChunkBytes`.
+A miss has one of these reasons, or none where the cache found no entry for the question:
+
+| Reason | Request |
+|---|---|
+| `no_cache` | Its `Cache-Control` takes no entry, so the cache looks for none |
+| `cost` | `chargeHits` cannot charge the entry found |
+| `replay` | The entry found has no stream in the client's API within `limits.maxChunkBytes` |
 
 #### Partitions of the Semantic Cache
 
@@ -843,13 +891,13 @@ The provider gets each text as whoever reads it has it: text parts [side by side
 
 **What the client learns.** The `detail` of a blocked request names the first field in which the Node has found something, as in `messages[2].content holds text that a guardrail refuses`, for a match over several parts the one where it starts, or only the body where a provider has reported it. Neither that nor the error that ends an answer names a detector: whoever learns which one has fired learns what to write instead.
 
-**Streamed output.** Under `streaming: incremental` the `pattern` and `denyList` detectors read the text in `onChunk` while it arrives ([Pattern and deny-list detectors](#pattern-and-deny-list-detectors)), so a late violation truncates a stream. No `moderation` detector reads it, and the Policy records that as [`skip`](#guardrail-failures-and-decisions): an operator who wants moderated streams sets `streaming: buffer`. Under `buffer` the Node holds a streamed completion to its last event, within `maxResponseBodyBytes` (`RZ-AI-013` beyond), and every detector checks it whole in `onResponse` before anything is committed. Provider Fallback therefore applies until that last event. `perTryTimeout` still ends at the first content event, and the Route `timeout` bounds the rest. One Policy with `buffer` in the effective chain has the Node hold the stream for all of its guardrails.
+**Streamed output.** Under `streaming: incremental` the `pattern` and `denyList` detectors read the text in `onChunk` while it arrives ([Pattern and deny-list detectors](#pattern-and-deny-list-detectors)), so a late violation truncates a stream. No `moderation` detector reads it, and the Policy records that as [`skip`](#guardrail-failures-and-decisions): an operator who wants moderated streams sets `streaming: buffer`, and validation warns at each detector that misses the streams of a Route (RZ-CFG-065). Under `buffer` the Node holds a streamed completion to its last event, within `maxResponseBodyBytes` (`RZ-AI-013` beyond), and every detector checks it whole in `onResponse` before anything is committed. Provider Fallback therefore applies until that last event. `perTryTimeout` still ends at the first content event, and the Route `timeout` bounds the rest. One Policy with `buffer` in the effective chain has the Node hold the stream for all of its guardrails, and so does a `transform.response` or an `auth.jwt-sign` in that chain that [reads the whole body](02-configuration-model.md#body-buffering-and-limits).
 
 **Beside a redacted text.** The log probabilities of a redacted text are emptied, since they spell it out. A signature that the provider gives beside a text stays as it came.
 
 **Signed reasoning.** Anthropic signs a `thinking` block. It refuses the block when it comes back with another text, and takes it without one ([source](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks)). So `redact` writes no marker there: a `thinking` in which something is found loses all of its text and keeps its signature, in a request, an answer and a stream, and the client can send the turn back as it got it. Of blocks side by side, which are [one text](#pattern-and-deny-list-detectors), every one is emptied that has a part of a match. Bedrock wants a signed reasoning text back as it came ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ReasoningTextBlock.html)), and Gemini ([source](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures)) and Mistral ([source](https://docs.mistral.ai/openapi.yaml)) give a signature beside reasoning as well, but none of them says that it takes an empty text. There a match has its marker as in any text, and a client whose provider refuses that sends the turn back without its reasoning.
 
-A block is a decision (`RZ-AI-010`), never `RZ-STS`; what a guardrail cannot decide follows its `failureMode` ([Guardrail failures and decisions](#guardrail-failures-and-decisions)). Provider-side guardrails such as Bedrock `guardrailConfig` pass through natively; Ruralz hosts no classifier and never executes a model's tool calls.
+A block is a decision (`RZ-AI-010`), never `RZ-STS`; what a guardrail cannot decide follows its `failureMode` ([Guardrail failures and decisions](#guardrail-failures-and-decisions)). Provider-side guardrails, such as Bedrock `guardrailConfig` with the ID of a guardrail, pass through natively, but for what [Native passthrough](#native-passthrough) refuses; Ruralz hosts no classifier and never executes a model's tool calls.
 
 ### Pattern and deny-list detectors
 
@@ -1025,10 +1073,10 @@ An `ai.mcp` Policy turns one Route into an MCP Server whose tools are existing R
 | `tools[].method` | string | HTTP method, one that the target Route's `match.methods` lists, or any where it lists none; default: its only entry |
 | `tools[].description` | string, required | Description the model reads |
 | `tools[].inputSchema` | JSON Schema (draft 2020-12) object | Inline schema whose root is `type: object` and lists every template capture of the target Route in `properties` and in `required`, since the argument of that name fills the capture |
-| `tools[].inputSchemaFrom` | `openapi` | Takes the input schema from the operation that `ruralz bundle export openapi` describes for that Route and method: one required property of type string per template capture, beside the properties of the body schema of an attached `validation.json-schema` Policy. The canonical form holds that schema in the place of this field, so the Revision digest covers it |
+| `tools[].inputSchemaFrom` | `openapi` | Takes the input schema from the operation that `ruralz bundle export openapi` describes for that Route and method: one required property of type string per template capture, beside the properties of the body schema of an attached `validation.json-schema` Policy. The operation of a gRPC method has the fields of the request message (Tools of gRPC methods, below), and that of a fixed GraphQL operation what its variables read (Tools of fixed GraphQL operations, below). The canonical form holds that schema in the place of this field, so the Revision digest covers it |
 | `tools[].outputSchema` | JSON Schema object | Optional, its root `type: object`; listed in `tools/list`. A 2xx body is then also returned as `structuredContent` and MUST conform |
 
-Each tool has exactly one of `inputSchema` and `inputSchemaFrom`, and an `inputSchema` that leaves out a capture is RZ-CFG-005 as well. A target Route qualifies only when a request can match it on headers alone: its `listeners` include every listener of the MCP Route, `match.hosts` has an entry without `*.`, `match.path` is `exact` or `template`, and it sets no `headers`, `when`, `grpc`, `graphql` or `topic`. The first such entry of `match.hosts`, in the byte order of a `set`, is the host of every call, so each of those listeners that sets `hostnames` admits it. The Route uses `http` Upstreams or `composition` and carries no `ai.mcp` Policy, so dispatch never nests. Any other target is RZ-CFG-060.
+Each tool has exactly one of `inputSchema` and `inputSchemaFrom`, and an `inputSchema` that leaves out a capture is RZ-CFG-005 as well. A target Route qualifies only when a request can match it on headers alone: its `listeners` include every listener of the MCP Route, `match.hosts` has an entry without `*.`, `match.path` is `exact` or `template`, and `match` sets no `headers`, `when`, `grpc`, `graphql` or `topic`. The first such entry of `match.hosts`, in the byte order of a `set`, is the host of every call, so each of those listeners that sets `hostnames` admits it. The Route uses `http` Upstreams, a `composition` or `grpc` Upstreams of which it makes [calls](07-multi-protocol.md#httpjson-transcoding-and-reflection) or a [fixed GraphQL operation](07-multi-protocol.md#fixed-operations), and carries no `ai.mcp` Policy, so dispatch never nests. Any other target is RZ-CFG-060.
 
 **Input schema of the Route.** `inputSchemaFrom` adds the captures to the body schema: as properties, first in `required` in path order, and counted by the root's `minProperties` and `maxProperties`. Every other keyword stays, so a call's arguments conform exactly when the body they leave does. A body schema that cannot give this is RZ-CFG-005 at the field, and the tool needs an `inputSchema` of its own:
 
@@ -1038,6 +1086,60 @@ Each tool has exactly one of `inputSchema` and `inputSchemaFrom`, and an `inputS
 - a value inside the object refers to the root, and would need the captures too.
 
 A few bytes of a tool may stand for a large schema, so these schemas count toward the size limit of the canonical form before one is built: the tool that passes it is RZ-CFG-001. In an input schema of either kind, an `x-mcp-header` annotation that breaks the rules of MCP ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)) is RZ-CFG-005 as well, since clients drop such a tool.
+
+**Tools of gRPC methods**. A tool may name a Route with HTTP criteria to `grpc` Upstreams. A call of it is a request of the [HTTP rule](07-multi-protocol.md#http-rules) that the tool's method and the Route's path have, and so a call of the unary method with that rule. The Route is RZ-CFG-060 when no rule takes such a request, when the method streams or is not on every Upstream, and when the body of the request is a message that is no object in JSON, such as a `google.protobuf.Timestamp`.
+
+The rule says where an argument goes that fills no capture:
+
+| Argument | Place in the request |
+|---|---|
+| Any, with `body: "*"` | A member of the JSON body |
+| The one for the field that `body` names | It alone is the body |
+| Any other, and any of a method without a body, such as `GET` and `DELETE` | A parameter of the query. An object becomes one for each of its members, under both names with a point between them |
+
+In a parameter a point separates the names of two fields. So a name in the query that holds a point itself, or that begins with the `[` of an extension, gives `isError` and no request, wherever it stands in the arguments: the call would set another field than the one that the input schema judged. In a JSON body every name is that of one member. A member and a parameter that are no field of the message are refused by the Route, whose 400 `RZ-RT-029` comes back as `isError`.
+
+With `inputSchemaFrom` the arguments are the fields of the request message that the descriptors declare:
+
+| Of the message | In the schema |
+|---|---|
+| A field that the path binds | The capture in its place, required and of the type of the field. A capture that is only a part of its value, or of no field, is a string |
+| Any other field | A property under its JSON name, or under its name in the `.proto` file when the JSON name holds a point or begins with `[`. It has the [JSON form](07-multi-protocol.md#json-form-of-messages) of its type, and an object has no other members than its fields |
+| A `oneof` | The description of the object says which of its members exclude one another |
+| What no request of the rule sets: a map, a list of messages or a `Struct` in the query, another field of a `oneof` that the path binds, and an extension | Nothing |
+
+The [operation](../reference/01-cli-and-api-surface.md#exports-of-grpc-methods) that an export of the Bundle describes for the Route takes the same, in the form of a request: each field of an object for the query is a parameter there, and the members of the body stand apart from the captures.
+
+RZ-CFG-005 at the field means that the descriptors do not say what the arguments are, and the tool needs an `inputSchema` of its own:
+
+- the values of the captures decide which rule a request has;
+- a capture has the name of a field that it does not fill, or the path binds a field more than 16 messages deep;
+- a `transform.request` Policy writes the path of the requests, which says what method they call. The arguments of such a tool go where they go for an `http` Upstream;
+- the body is a `google.api.HttpBody`, which takes any content. The request has the JSON text of the argument as that content;
+- the descriptors are an `image`, since the canonical form is made without asking a registry;
+- the schema is too large for a Node, which compiles at most 256 KiB of one.
+
+The body schema of a `validation.json-schema` Policy is no part of that schema, and the Policy judges the request all the same. An `inputSchema` of the tool's own should have `additionalProperties: false` in each object: a field answers to its name in the `.proto` file as well as to its JSON name, and a schema that lists one of them lets the other pass.
+
+**Tools of fixed GraphQL operations**. A tool may name a Route with a `graphql.operation`, whose parameters are what the expressions of its `variables` read of a request ([Fixed operations](07-multi-protocol.md#fixed-operations)). An argument goes where they read it:
+
+| Argument | Place in the request |
+|---|---|
+| One with the name of a capture | The path |
+| One with the name of a parameter that the expressions read from the query | The query, whatever the method of the tool is |
+| Any other | The query for `GET`, `HEAD` and `DELETE`, else the JSON body |
+
+With `inputSchemaFrom` each parameter and, for a method with a body, each member of the body that the expressions name is a property, of the type and required as they say. The schema has `additionalProperties: false`, since nothing would read another argument. The body schema of a `validation.json-schema` Policy on the Route takes the place of the members, and is then merged as for any Route. RZ-CFG-005 at the field means that the expressions do not say what the arguments are, and the tool needs an `inputSchema` of its own:
+
+- one computes the name of a query parameter, or takes the query as a whole;
+- one does so with the body, or a Policy writes the body before they read it, and no `validation.json-schema` Policy gives its schema;
+- two of a capture, a query parameter and a member of the body have one name, since an argument fills one place.
+
+Some operations never run for a tool, whatever its schema asks for. The Route is RZ-CFG-060 when the variables always need one of these, unless a Policy of type `plugin` on the Route may write it:
+
+- the body of a request, and the tool's method is `GET`, `HEAD` or `DELETE`;
+- a query parameter with the name of a capture, or a member of the body with that of a capture or of a query parameter;
+- a header field that the request of a tool does not have (Dispatch, below) and that no Policy of the Route writes. The client of an MCP Server gives arguments, not header fields.
 
 **Protocol versions.** `ai.mcp` serves MCP 2026-07-28, which has neither a handshake nor sessions ([source](https://modelcontextprotocol.io/specification/2026-07-28/changelog)), and clients of 2025-11-25 and 2025-06-18, which start with `initialize`. It answers `initialize` with the requested version when that is one of those two, else with 2025-11-25. It does not serve 2025-03-26, which needs JSON-RPC batches ([source](https://modelcontextprotocol.io/specification/2025-06-18/changelog)). It never issues an `Mcp-Session-Id`, and ignores one it receives, as it does `Last-Event-ID`.
 
@@ -1064,23 +1166,34 @@ A request that the `when` of the `ai.mcp` Policy skips has nothing to answer it.
 | `server/discover` (2026-07-28) | `supportedVersions`, `capabilities.tools` and `instructions` ([source](https://modelcontextprotocol.io/specification/2026-07-28/server/discover)) |
 | `initialize` (2025 versions) | The version, `capabilities.tools.listChanged: false`, `serverInfo` and `instructions`; -32602 without a string `protocolVersion` |
 | `ping` (2025 versions) | Empty result |
-| `tools/list` | Every tool of the active Revision's compiled table in one page, without `nextCursor`: `name`, `description`, the input schema and any `outputSchema`. A `cursor`, which the server never gave, is -32602 |
+| `tools/list` | Every tool of the active Revision's compiled table in one page, without `nextCursor`: `name`, `description`, the input schema, any `outputSchema` and `annotations`. A `cursor`, which the server never gave, is -32602 |
 | `tools/call` | Dispatch, below |
 | Notifications | 202 with no body. None has an effect. A client cancels a call by closing its request, also on the 2025 versions: an answer without a stream cannot be fetched later, and the `id` in `notifications/cancelled` may be that of another client's call too |
 | Any other method, and one of the other versions | JSON-RPC error -32601, with 404 on 2026-07-28 |
 
+The `annotations` of a tool say what its method promises, by which a client decides, for example, whether to ask its user before a call ([source](https://modelcontextprotocol.io/specification/2026-07-28/schema#toolannotations)). They are hints, and nothing in the Node acts on them:
+
+| Method of the tool | `readOnlyHint` | `destructiveHint` | `idempotentHint` |
+|---|---|---|---|
+| `GET`, `HEAD` | `true` | Left out: it has no meaning for a tool that only reads | Left out, likewise |
+| `DELETE` | `false` | `true` | `true` |
+| `PUT` | `false` | Left out: MCP's default is `true` | `true` |
+| Any other | `false` | Left out, likewise | Left out: MCP's default is `false` |
+
+What a gRPC method promises itself goes before that: `NO_SIDE_EFFECTS` as its `idempotency_level` gives the hints of `GET`, and `IDEMPOTENT` those of `PUT`. A method without one has the hints of its HTTP method, and so has a tool whose captures decide which method a call runs. The type of a fixed GraphQL operation goes before the HTTP method too: a tool that runs a query has `readOnlyHint: true` alone, since the fields of a query have no side effect ([source](https://spec.graphql.org/September2025/#sec-Normal-and-Serial-Execution)), and one that runs a mutation `readOnlyHint: false` alone, since the Route may answer any HTTP method with it, `GET` included.
+
 `serverInfo` is `serverName` with the Revision's `rev-<12 hex>` as version. On 2026-07-28 every result carries `resultType: "complete"` and `serverInfo` in its `_meta`; `server/discover` and `tools/list` also carry the cache hints `ttlMs`, 60,000 (target), and `cacheScope: "private"` ([source](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching)). Every answer with a body carries `Cache-Control: no-store`. Every refusal of `ai.mcp` is `RZ-AI-002`: in `error.data.code` of a JSON-RPC error, one with status 200 included, and as a problem document for 403 and 405. Except for `data.requested`, no error of the server repeats text of the request, which a model might read as an instruction.
 
-**Dispatch.** An unknown tool, a `name` that is no string and `arguments` that are no object are JSON-RPC error -32602. Arguments that fail the tool's schema give a result with `isError: true` that names the keyword, which lets the model correct them ([source](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)). Otherwise `ai.mcp` builds an internal request: the tool's method, the first `match.hosts` entry without `*.` as host, and the Route's path with template captures filled from same-named arguments, percent-encoded. For `GET`, `HEAD` and `DELETE` the remaining arguments become query parameters in OpenAPI's default `form` style, an array as one parameter per element ([source](https://spec.openapis.org/oas/v3.1.1.html#style-values)); a nested object has no such form and gives `isError`. For any other method they become a JSON body.
+**Dispatch.** An unknown tool, a `name` that is no string and `arguments` that are no object are JSON-RPC error -32602. Arguments that fail the tool's schema give a result with `isError: true` that names the keyword, which lets the model correct them ([source](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)). Otherwise `ai.mcp` builds an internal request: the tool's method, the first `match.hosts` entry without `*.` as host, and the Route's path with template captures filled from same-named arguments, percent-encoded. For `GET`, `HEAD` and `DELETE` the remaining arguments become query parameters in OpenAPI's default `form` style, an array as one parameter per element ([source](https://spec.openapis.org/oas/v3.1.1.html#style-values)); a nested object has no such form and gives `isError`. For any other method they become a JSON body, but for those that a fixed GraphQL operation reads from the query. The [HTTP rule](07-multi-protocol.md#http-rules) of a gRPC method decides that in their place.
 
 Arguments are all that a client chooses of that request, and each stays in its place:
 
 - A capture takes a string, a number or a boolean as one segment, a `/` in it included. An empty value, a dot segment, a backslash and a control character are no segment and give `isError`.
-- Query parameters are sorted by name, their names and values percent-encoded; `null` is left out. The body holds the text of the client's own arguments, without the captures.
+- Query parameters are sorted by name, their names and values percent-encoded; `null` is left out. The body holds the text of the client's own arguments, without those that the path or the query has.
 - An argument that the schema does not list travels like any other, unless `additionalProperties` refuses it.
 - A path and query that pass `limits.maxRequestHeaderBytes` give the Node's 431 `RZ-RT-002` as `isError`.
 
-The internal request copies only `Authorization`, the target Route's `auth.api-key` `header`, `traceparent`, the client address and the connection's verified client certificate. The target Route's auth Policies thus authenticate the same caller, and a tool never grants what that Route would refuse them. It crosses no listener or network, takes an in-flight unit of its own, and ends at the earlier of both Routes' `timeout` ([Upstream layer](03-data-plane.md#upstream-layer)).
+The internal request copies only `Authorization`, the target Route's `auth.api-key` `header`, `traceparent`, the client address and the scheme that a trusted proxy names, and the connection's verified client certificate. The target Route's auth Policies thus authenticate the same caller, and a tool never grants what that Route would refuse them. It crosses no listener or network, takes an in-flight unit of its own, and ends at the earlier of both Routes' `timeout` ([Upstream layer](03-data-plane.md#upstream-layer)).
 
 The two copied credentials are for the target Route's own Filter Chain, so that its auth and authz Policies judge the caller by them, and never for an Upstream: MCP forbids a server to pass the token it received from its client through to an upstream API ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations)), where it would stand for more than its audience allows ([source](https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices)). The Node takes both fields, as the client sent them, out of every leg of the internal request, each retry, composition step and mirror included, before a Policy of the Upstream runs.
 
@@ -1088,7 +1201,7 @@ That holds whatever the target Route's Policies are: for `auth.jwt`, which forwa
 
 The Router matches the internal request on headers like any request, so its Route is fixed before `onRequestHeaders` (pack section 4) and the MCP Route never re-routes. A request that would match another Route than the tool's is not run, and the call gives `isError`. The target Route's whole Filter Chain runs: Gateway and Route Policies (auth, authz, Rate Limits, Quotas), Upstream Policies and its own access-log record and child span. A `ratelimit` on both Routes counts one call twice, by design.
 
-The target's response is a gate within `maxResponseBodyBytes`. A 2xx response becomes a result whose `content` is one text part holding the body, plus `structuredContent` when the tool has an `outputSchema`. Any other status, including the target Route's 401, 403 or 429 and its `RZ-*` code, becomes a result with `isError: true` whose text is the status line, an empty line and the body, so the model sees the refusal. A response that cannot be a result is `isError` with 502 and a problem document in the place of the body: `RZ-UP-010` for one that is too large, `RZ-AI-002` for one that has a content coding, is not UTF-8 or does not conform to the `outputSchema`. A client disconnect cancels the internal request.
+The target's response is a gate within `maxResponseBodyBytes`. A 2xx response becomes a result whose `content` is one text part holding the body, plus `structuredContent` when the tool has an `outputSchema`. Any other status, including the target Route's 401, 403 or 429 and its `RZ-*` code, becomes a result with `isError: true` whose text is the status line, an empty line and the body, so the model sees the refusal. For a 429 or a 503 with `Retry-After` the text has the line `Retry-After: <seconds or date>` behind the status line, so the model knows when to call again; a value that is neither is left out. A response that cannot be a result is `isError` with 502 and a problem document in the place of the body: `RZ-UP-010` for one that is too large, `RZ-AI-002` for one that has a content coding, is not UTF-8 or does not conform to the `outputSchema`. A client disconnect cancels the internal request.
 
 Everything a call holds is reserved from the buffer budget before the Node builds it: the arguments and the response, both decoded forms, the path and the query or the body made of the arguments, and the answer. When the budget is spent, the MCP request ends with 503 `RZ-RT-004`; an internal request that ends without a response for another reason ends it with 503 `RZ-AI-014`.
 
@@ -1293,6 +1406,9 @@ spec:
       - issuer: https://auth.shop.example
         jwksUrl: https://auth.shop.example/.well-known/jwks.json
         audiences: ["https://api.shop.example/mcp"]
+    challenge:                          # what a 401 tells a client that has to get a token first
+      resourceMetadata: https://api.shop.example/.well-known/oauth-protected-resource/mcp
+      scopes: ["orders:read", "orders:write"] # those of all tools, as the 403 of a tool is a result
 ```
 
 `examples/mcp-server-bundle/orders.yaml`:
@@ -1390,7 +1506,6 @@ spec:
     hosts: ["api.shop.example"]
     path: {exact: /mcp}
   policies:
-    - name: sign-in
     - name: shop-tools                  # answers every request, so the Route has no upstreams
 ---
 apiVersion: ruralz/v1alpha1
@@ -1418,28 +1533,13 @@ spec:
         inputSchemaFrom: openapi        # the schema of order-body
 ```
 
-An MCP client without a token has to find out where to get one ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/authorization-server-discovery)): from the `resource_metadata` of the 401, which names a document that lists the authorization servers, or from the well-known address of that document. An ordinary Route serves the document, without the token Policy, and a `headers` Policy adds the parameter to the Node's challenge:
+An MCP client without a token has to find out where to get one ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/authorization-server-discovery)): from the `resource_metadata` of the 401, which names a document that lists the authorization servers, or from the well-known address of that document. The `challenge` of `caller-token` puts it into every 401, with the scopes to ask for ([JWT and OIDC](08-security-and-identity.md#jwt-and-oidc)), and an ordinary Route serves the document, without the token Policy:
 
 `examples/mcp-server-bundle/sign-in.yaml`:
 
 ```yaml
-# How a client without a token finds the server that issues one: the 401 names a
-# document (RFC 9728), which any web server can hold.
-apiVersion: ruralz/v1alpha1
-kind: Policy
-metadata: {name: sign-in}
-spec:
-  type: headers
-  when: response.status == 401
-  config:
-    response:                           # the scopes are those of all tools, as the 403 of a tool is a result
-      set:
-        - name: www-authenticate
-          valueExpression: >-
-            response.headers["www-authenticate"]
-            + ', resource_metadata="https://api.shop.example/.well-known/oauth-protected-resource/mcp"'
-            + ', scope="orders:read orders:write"'
----
+# The document that the challenge of caller-token names (RFC 9728). It lists the
+# servers that issue a token, and any web server can hold it.
 apiVersion: ruralz/v1alpha1
 kind: Route
 metadata:
@@ -1566,6 +1666,8 @@ Telemetry is OpenTelemetry-first ([ADR-0018](../adr/0018-telemetry-opentelemetry
 
 Prompts and completions are recorded only for an `AIModel` with `captureContent: true`, on the attempt's span, as the guardrails left them ([Content capture](10-observability.md#content-capture)).
 
+The span and the metrics of an `ai.mcp` Policy follow the conventions for MCP: the method, the protocol version, the tool and the kind of error of each message, never its arguments or its result ([MCP requests](10-observability.md#mcp-requests)).
+
 [Observability](10-observability.md#ai-metrics) owns AI metric names, types, labels and label values; model labels are `aimodel`, `provider` and `model`.
 
 The access log adds Consumer, candidate chain, per-attempt usage and cost, and cache and guardrail results ([Usage in the access log](10-observability.md#usage-in-the-access-log)), never prompt or completion text, whatever `captureContent` says.
@@ -1609,7 +1711,9 @@ An `apiKey` is read from the Revision's secret table at every attempt and trimme
 | `bedrock` | `authorization`, as a bearer token ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html)) |
 | `ollama` | `authorization`, as a bearer token ([source](https://docs.ollama.com/api/authentication)) |
 
-A credential that the Node cannot obtain, under `oauth2` as under `sigv4`, and a key that is empty or holds anything but visible ASCII fail the attempt with `RZ-AUTH-020`, which names no secret. That is a provider credential failure, so the next candidate is tried ([Provider Fallback](#provider-fallback)).
+A credential that the Node cannot obtain, under `oauth2` as under `sigv4`, and a key that is empty or holds anything but visible ASCII fail the attempt with `RZ-AUTH-020`, which names no secret. That is a provider credential failure, so the next candidate is tried ([Provider Fallback](#provider-fallback)). The age of what a Node has fetched and each failed fetch have metrics by `provider` ([AI metrics](10-observability.md#ai-metrics)), and a failed fetch [alerts](10-observability.md#alert-rules) while the Node still holds a valid credential.
+
+**Anthropic.** The key of an `anthropic` provider has to be scoped to one workspace. A key that is scoped to the organization needs the header field `anthropic-workspace-id` on each request ([source](https://platform.claude.com/docs/en/manage-claude/api-keys#select-a-workspace)), which the Node does not send. The provider refuses every request without it as invalid, so the client gets 400 `RZ-AI-011` and no other candidate is tried.
 
 **Bedrock.** A Bedrock API key is a bearer token governed by `bedrock:CallWithBearerToken` ([source](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html)). `credentials.sigv4` instead signs each attempt, its body included, with AWS Signature Version 4 for the service `bedrock`, through the signer and the transport-time hook of `auth.upstream-sigv4` ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). The field sits on the provider rather than on the Upstream, so one `AIModel` can fall back between AWS Regions and accounts.
 
@@ -1631,16 +1735,16 @@ Consumers behind one `AIProvider` share its account, so one caller could reach w
 
 | API | IDs the Node tags | Request fields that take a tagged ID | Request fields refused |
 |---|---|---|---|
-| Responses | The response `id`; each output item's `id`, also as the `item_id` of its events; the `container_id` of a code interpreter or shell call | `previous_response_id`, `prompt_cache_options.comparison_response_id`, `item_reference`, an input item's `id`, `approval_request_id`, `container_id`, a code interpreter `container` given as an ID | `conversation`, a stored `prompt`, `file_id`, `file_ids`, `vector_store_ids`, `tunnel_id`, `skill_id` |
+| Responses | The response `id`; each output item's `id`, also as the `item_id` of its events; the `container_id` of a code interpreter or shell call | `previous_response_id`, `prompt_cache_options.comparison_response_id`, `item_reference`, an input item's `id`, `approval_request_id`, `container_id`, a code interpreter `container` given as an ID | `conversation`, a stored `prompt`, `file_id`, `file_ids`, `vector_store_ids`, `tunnel_id`, `skill_id`, the `routing_key` of `storage_routing`, which names the customer whose storage takes the safety records ([source](https://developers.openai.com/api/docs/guides/private-safety-processing)) |
 | Chat Completions | `audio.id` of the assistant message | `messages[].audio.id` | `file_id`, the ID of a custom voice |
-| Anthropic Messages | The message `id`, `container.id` | `container` as an ID, or its `id`; `previous_message_id` of `diagnostics` and `thread` | A `file` source, `container_upload`, a skill of `type: custom`, `user_profile_id` |
-| Gemini | None | None | `cachedContent`, a `fileData` URI that is not one of the open web, the file search stores, data stores, engines and RAG corpora of a tool |
+| Anthropic Messages | The message `id`, `container.id` | `container` as an ID, or its `id`; `previous_message_id` of `diagnostics` and `thread` | A `file` source, `container_upload`, a skill of `type: custom`, `user_profile_id`, the `url` of an MCP server that is not one of the open web |
+| Gemini | None | None | `cachedContent`, a `fileData` URI that is not one of the open web, the file search stores of a tool, a stored voice, whose ID begins with `voice_` ([source](https://ai.google.dev/gemini-api/docs/speech-generation)) |
 | Bedrock Converse | None | None | An `s3Location` source |
 | Mistral | None | None | A `file` part, `library_ids`, `connector_id` |
 
 An answer also holds what the client, a model or a tool wrote, under the same names. So the Node tags only where the API itself writes an ID it minted, never in tool definitions, arguments, results, metadata or citations, for a tag there would sign another caller's ID. An ID that a response repeats from its request, such as `previous_response_id`, gets its tag back only if that request carried it with a valid one. An ID over 1 KiB (target) gets none and is refused.
 
-URLs that a provider fetches from the open web, encrypted reasoning items and `redacted_thinking` name no stored state and pass. For Gemini, whose Files API has URLs of its own, a URI is one of the open web only if its scheme is `http` or `https`, it names no user, and its host is an IP literal, or ASCII letters, digits, dots and hyphens without `generativelanguage` in them, so no parser can read the host as another one. The façade sends Gemini no other image URL on any Route.
+URLs that a provider fetches from the open web, encrypted reasoning items and `redacted_thinking` name no stored state and pass. The Files API of Gemini has URLs of its own, though, and Anthropic reaches a private MCP server of the operator through a tunnel, under a name below `tunnel.anthropic.com` ([source](https://platform.claude.com/docs/en/agents-and-tools/mcp-tunnels/claude-platform/overview)). So a `fileData` URI or the `url` of an MCP server is one of the open web only if its scheme is `http` or `https`, it names no user, and its host is an IP literal, or ASCII letters, digits, dots and hyphens without `generativelanguage`, or for an MCP server `tunnel.anthropic`, in them. No parser can read such a host as another one. The façade sends Gemini no other image URL on any Route.
 
 Without the MAC key the Node cannot tag: IDs in responses pass as they are, and a request that names stored state is refused. Every Node that may serve one caller needs the same key, and a new key refuses the IDs tagged under the old one. A request without a principal gets a random `prompt_cache_key`, and stored state is refused for it as well. On a Route without an auth-class Policy nothing tells callers apart, so keys and IDs pass both ways.
 
@@ -1656,6 +1760,8 @@ What stays shared is a residual T13 risk: the caches of dialects without `prompt
 | The Node's own Region, its `RURALZ_REGION` | At runtime, in the surface decoder, before anything is reserved, cached or forwarded | A Node with no Region, or one outside the list, answers 403 `RZ-AI-015` |
 
 Names are the operator's own and are compared byte for byte, so a model served by Nodes in `eu-central-1` through a provider marked `eu` lists both. Without `allowedRegions` neither check runs, while an empty list allows no Region at all.
+
+An `AIModel` with `allowedRegions` also leaves its clients no say in where the provider runs it: an `inference_geo` in a request for it is 400 `RZ-AI-002` ([Native passthrough](#native-passthrough)), whatever its value, since the places of the provider are not the Regions of the operator. The operator sets the place in the workspace of the key ([source](https://platform.claude.com/docs/en/manage-claude/data-residency#workspace-level-restrictions)).
 
 The decoder makes the second check for every call of the model, whoever asks: a client, a step of a `composition`, or such a step in the Route of an [`ai.mcp`](#mcp-server) tool, which an internal request runs. On a Node outside the list no provider hears of the call, and the result of the tool holds the 403 `RZ-AI-015`, with `isError: true`.
 
@@ -1984,6 +2090,3 @@ ruralz test run --bundle ./model-comparison-bundle ./tests/model-comparison.yaml
 | OQ-ai-llm-gateway-26 | What becomes of a request whose `partialArgs` have a `jsonPath` that says no single place? | (a) Its entry goes on with the string that is open (current); (b) the request is 400 `RZ-AI-002`, as one that a guardrail may read otherwise than the provider does; (c) as (b), but only on a Route with an `ai.guardrail` | ai-llm-gateway | No |
 | OQ-ai-llm-gateway-28 | Which part of a request does the Semantic Cache compare by its meaning? | (a) The text of the user's last turn, and all the rest to the letter (current); (b) the whole conversation, which finds more, and takes any two questions about one long text for alike; (c) what a field of `config` names | ruralz-core | No |
 | OQ-ai-llm-gateway-29 | Does a Semantic Cache entry end with a Revision that changes the `candidates` of its `AIModel`, so that another model would answer? | (a) No, it lives until its `ttl`, and another constant in `config.key` starts an empty cache (current); (b) a digest of the `candidates` splits the partitions | ruralz-core | No |
-| OQ-ai-llm-gateway-30 | How does a client learn that its answer comes from the Semantic Cache? | (a) Not at all, only the access log says so (current); (b) by a `Cache-Status` member, as from the Response Cache (proposed) | ai-llm-gateway | No |
-| OQ-ai-llm-gateway-32 | Who tells an operator that one State Store deployment holds both a Semantic Cache and the keys of an `ai.token-budget`? | (a) Nobody (current); (b) each activation of a Revision that attaches both without `stateStore.cache` logs one warning, as for `cache` (proposed) | scalability-and-distributed-state | No |
-| OQ-ai-llm-gateway-33 | May a client ask for a new answer where the Semantic Cache has one, or that its answer is not stored? | (a) No, whatever its `Cache-Control` says (current); (b) as with the [Response Cache](09-traffic-management-and-resilience.md#response-caching), `no-cache` or `max-age=0` asks the model and stores what it answers, and `no-store` bypasses the cache (proposed) | ai-llm-gateway | No |

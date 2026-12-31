@@ -17,7 +17,9 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/gateway/artifact"
+	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/signing"
@@ -25,11 +27,13 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/pluginartifact"
 )
 
-// pinnedFile is the path of the pinned file below the Bundle root, and stock
-// names the descriptor set in the pinned image.
+// pinnedFile is the path of the pinned file below the Bundle root, stock names
+// the descriptor set in the pinned image, and codePinned is the code of pinned
+// content that cannot be verified.
 const (
 	pinnedFile = "pb/cart.pb"
 	stock      = "stock"
+	codePinned = "RZ-CFG-063"
 )
 
 // TestPinnedContent takes a Bundle that pins a file and a signed image
@@ -52,9 +56,7 @@ func TestPinnedContent(t *testing.T) {
 	public, private := recipient(t)
 	more := fmt.Sprintf("registries: [{host: %q}]\npluginTrustPolicy: {mode: enforce, keys: %s}\nbackup: {recipientFiles: [%s]}\n%s", reg.Host(), keys, public, escrowed(t))
 	d := s.bringUp(t, "pinned", more, binding{directory: "bundles/pins", environment: "pins"})
-	p := &pinning{c: d.newCluster("pins", ""), dev: d.editor(t), reg: reg, image: reg.hold(t, "stock", []byte(descriptortest.Named(stock)), pluginartifact.Options{
-		ArtifactType: "application/vnd.acme.descriptors", ConfigMediaType: signing.MediaTypeEmpty, LayerMediaType: "application/x-protobuf",
-	})}
+	p := &pinning{c: d.newCluster("pins", ""), dev: d.editor(t), reg: reg, image: reg.pinned(t, stock)}
 	steps := []struct {
 		name string
 		run  func(*testing.T)
@@ -62,6 +64,7 @@ func TestPinnedContent(t *testing.T) {
 		{"from a commit through the relay", p.committed},
 		{"a push", p.pushed},
 		{"a push whose file changed after its pin was written", p.stale},
+		{"an image whose signature is gone", p.unsigned},
 		{"a push of the rendered Bundle", p.rendered},
 		{"to an OCI registry and back", p.published},
 		{"a restart without a replica", p.detached},
@@ -77,6 +80,15 @@ func TestPinnedContent(t *testing.T) {
 			t.Errorf("the registry got %d requests of %q, want requests of replicas and of the ruralz CLI alone", n, agent)
 		}
 	}
+}
+
+// pinned pushes a signed image that holds the descriptor set name, and returns
+// what pins it.
+func (r *registry) pinned(t *testing.T, name string) string {
+	t.Helper()
+	return r.hold(t, name, []byte(descriptortest.Named(name)), pluginartifact.Options{
+		ArtifactType: "application/vnd.acme.descriptors", ConfigMediaType: signing.MediaTypeEmpty, LayerMediaType: "application/x-protobuf",
+	})
 }
 
 // pinning is the Cluster whose Bundle pins content, who pushes that Bundle, and
@@ -226,6 +238,53 @@ func (p *pinning) stale(t *testing.T) {
 		t.Errorf("ruralz bundle push = %d, %q, %q, want exit %d with RZ-CFG-027 at the pin", code, stdout, stderr, command.ExitNegative)
 	}
 	p.runs(t, p.digest, p.cart)
+}
+
+// unsigned: a Node refuses for good a Revision that pins an image whose
+// signature the registry lost once the Revision was built. The leader finds the
+// same, so the Cluster goes back to the Revision before, and the audit log holds
+// that a signature failed, which the code of pinned content does not say.
+func (p *pinning) unsigned(t *testing.T) {
+	d, signed := p.c.d, p.image
+	p.image = p.reg.pinned(t, "unsigned")
+	defer func() { p.image = signed }()
+	mark := d.tap.mark()
+	end := p.reg.loseOn(d, "Upstream")
+	defer end()
+	digest := p.sent(t, p.directory(t, p.cart))
+	if r := p.c.reaches(t, digest, "rolled-back"); r.Code != codePinned || r.Previous != p.digest {
+		t.Errorf("the Rollout reads %+v, want it rolled back to %s for %s", r, p.digest, codePinned)
+	}
+	nacks := d.tap.since(mark, isNack)
+	for _, m := range nacks {
+		if n := m.up.GetNack(); n.GetCode() != codePinned || n.GetClass() != controlv1.NackClass_NACK_CLASS_DETERMINISTIC || !n.GetSignatureFailed() {
+			t.Errorf("a Node answered %s, want a deterministic %s of a failed signature", m, codePinned)
+		}
+	}
+	if len(nacks) == 0 || !serve(p.c.nodes, "r1") {
+		t.Errorf("%d Nodes refused the Revision, want one at least and the Revision before served", len(nacks))
+	}
+	d.clk.until(t, "the audit log to hold the failed signature", 0, func() bool {
+		return slices.ContainsFunc(d.audited(t, audit.ActionSignatureFailed), func(e audit.Entry) bool {
+			return strings.Contains(e.Target, "Cluster "+p.c.name+": ") && strings.Contains(e.Target, codePinned) && slices.Equal(e.Digests, []string{digest})
+		})
+	})
+}
+
+// audited returns the entries of an action in the audit log, newest first.
+func (d *deployment) audited(t *testing.T, action string) []audit.Entry {
+	t.Helper()
+	var v struct {
+		Entries []struct {
+			Entry audit.Entry `json:"entry"`
+		} `json:"entries"`
+	}
+	d.staff.root.call(t, http.MethodGet, "/api/v1/audit?action="+action, nil, &v)
+	out := make([]audit.Entry, len(v.Entries))
+	for i, e := range v.Entries {
+		out[i] = e.Entry
+	}
+	return out
 }
 
 // rendered: what ruralz bundle render makes of the Bundle is one file, which

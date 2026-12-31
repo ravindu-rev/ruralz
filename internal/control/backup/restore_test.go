@@ -100,7 +100,7 @@ func (b *backedUp) write(t *testing.T, name string, data []byte) string {
 func (b *backedUp) prepare(t *testing.T) (string, Preparation) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "restored")
-	p, err := Prepare(t.Context(), PrepareOptions{Backup: b.file, DataDir: dir, Key: b.p256, KEK: b.kek, Clock: b.clk})
+	p, err := Prepare(t.Context(), PrepareOptions{Backup: b.file, DataDir: dir, Key: b.p256, KEK: b.kek, BinaryVersion: "0.2.0", Clock: b.clk})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,9 +182,9 @@ func TestPrepare(t *testing.T) {
 	}
 }
 
-// TestPrepareRefusals writes no key unless the backup verifies and the
-// data directory is empty; a second --prepare never replaces a key the
-// root may have signed.
+// TestPrepareRefusals writes no key unless the backup verifies, the binary
+// can restore it and the data directory is empty; a second --prepare never
+// replaces a key the root may have signed.
 func TestPrepareRefusals(t *testing.T) {
 	b := newBackedUp(t)
 	tampered, err := os.ReadFile(b.file)
@@ -217,9 +217,11 @@ func TestPrepareRefusals(t *testing.T) {
 		{"a key of no recipient", func(o *PrepareOptions) { o.Key = stranger }, "is not encrypted to key " + stranger.KeyID, nil},
 		{"a changed backup", func(o *PrepareOptions) { o.Backup = changed }, "does not open", nil},
 		{"no key-encryption key", func(o *PrepareOptions) { o.KEK = nil }, "no key-encryption key", nil},
+		{"a binary older than the backup", func(o *PrepareOptions) { o.BinaryVersion = "0.1.9" }, b.file + ": the backup's Control Store version 0.2 is above this binary's 0.1: restore it with ruralz 0.2", nil},
+		{"a malformed binary version", func(o *PrepareOptions) { o.BinaryVersion = "devel" }, `this binary's version: controlstore: invalid: version "devel" is not MAJOR.MINOR`, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			o := PrepareOptions{Backup: b.file, DataDir: filepath.Join(t.TempDir(), "restored"), Key: b.x25519, KEK: b.kek, Clock: b.clk}
+			o := PrepareOptions{Backup: b.file, DataDir: filepath.Join(t.TempDir(), "restored"), Key: b.x25519, KEK: b.kek, BinaryVersion: "0.2.0", Clock: b.clk}
 			tt.edit(&o)
 			if _, err := Prepare(t.Context(), o); !refused(err, tt.want) || code(err) != "RZ-CP-015" {
 				t.Errorf("Prepare = %v, want RZ-CP-015 %q", err, tt.want)
@@ -235,9 +237,10 @@ func TestPrepareRefusals(t *testing.T) {
 	if again, err := os.ReadFile(filepath.Join(prepared, PreparedKeyFile)); err != nil || !bytes.Equal(again, first) { //nolint:gosec // G304: a fixed name in the test's directory.
 		t.Errorf("the first prepared key was replaced: %v", err)
 	}
-	// An empty directory that exists is one to fill.
+	// An empty directory that exists is one to fill, and a later binary
+	// restores the backup.
 	empty := t.TempDir()
-	if _, err := Prepare(t.Context(), PrepareOptions{Backup: b.file, DataDir: empty, Key: b.x25519, KEK: b.kek, Clock: b.clk}); err != nil {
+	if _, err := Prepare(t.Context(), PrepareOptions{Backup: b.file, DataDir: empty, Key: b.x25519, KEK: b.kek, BinaryVersion: "0.3.0-rc.1", Clock: b.clk}); err != nil {
 		t.Errorf("Prepare into an empty directory = %v", err)
 	}
 }
@@ -539,8 +542,8 @@ func TestRestoreRefusals(t *testing.T) {
 			o.RetirementRecord = retired(b.root, func(u *signed.UnsignedRetirementRecord) { u.ServerCAFingerprint = digestText(sum(nil)) })
 		}, "--retirement-record names another deployment than the backup's storeEpoch and server CA", key},
 		{"an anchor set for a retirement record", func(o *RestoreOptions) { env := o.AnchorSet; o.RetirementRecord = &env }, "--retirement-record is not a retirement record the backup's newest trust root signed", key},
-		{"a binary older than the backup", func(o *RestoreOptions) { o.BinaryVersion = "0.1.0" }, "the backup's Control Store version 0.2 is above this binary's 0.1", key},
-		{"a malformed binary version", func(o *RestoreOptions) { o.BinaryVersion = "devel" }, `version "devel" is not MAJOR.MINOR`, key},
+		{"a binary older than the backup", func(o *RestoreOptions) { o.BinaryVersion = "0.1.9" }, b.file + ": the backup's Control Store version 0.2 is above this binary's 0.1: restore it with ruralz 0.2", key},
+		{"a malformed binary version", func(o *RestoreOptions) { o.BinaryVersion = "devel" }, `this binary's version: controlstore: invalid: version "devel" is not MAJOR.MINOR`, key},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			o := good
@@ -620,7 +623,7 @@ func TestRestoreUnderAReplacedKeyEncryptionKey(t *testing.T) {
 	b := newBackedUp(t)
 	current := newKEK(t)
 	dir := filepath.Join(t.TempDir(), "restored")
-	p, err := Prepare(t.Context(), PrepareOptions{Backup: b.file, DataDir: dir, Key: b.x25519, KEK: current, Clock: b.clk})
+	p, err := Prepare(t.Context(), PrepareOptions{Backup: b.file, DataDir: dir, Key: b.x25519, KEK: current, BinaryVersion: "0.2.0", Clock: b.clk})
 	if err != nil {
 		t.Fatal(err)
 	}

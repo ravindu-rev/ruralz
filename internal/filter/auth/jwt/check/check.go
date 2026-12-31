@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
@@ -30,8 +31,9 @@ const (
 	// CodeHTTPS is an issuers[].jwksUrl that is not an absolute https URL
 	// with a host.
 	CodeHTTPS = "RZ-CFG-037"
-	// CodeSchema is any other config rule: no issuers, or an issuer that is
-	// empty, named twice or without audiences.
+	// CodeSchema is any other config rule: no issuers, an issuer that is
+	// empty, named twice or without audiences, or a challenge whose parameters
+	// no client can use.
 	CodeSchema = "RZ-CFG-005"
 )
 
@@ -61,23 +63,29 @@ func (f Finding) Err() error {
 	return errcode.Errorf(f.Code, "auth.jwt: %s", f.Message)
 }
 
-// Findings returns every rule cfg breaks beyond the schema, in issuer
-// order and, within an issuer, in rule order: at least one issuer; a
-// non-empty issuer, named once, with at least one audience (CodeSchema);
-// a jwksUrl that is an absolute https URL with a host (CodeHTTPS, TB-10).
+// Findings returns every rule cfg breaks beyond the schema: those of its
+// issuers (issuerFindings), then those of its challenge (challengeFindings).
 // The Factory refuses the first and Check reports them all, so an offline
 // run reports what activation refuses. A nil cfg has no findings.
 func Findings(cfg *v1alpha1.AuthJWTConfig) []Finding {
 	if cfg == nil {
 		return nil
 	}
+	return append(issuerFindings(cfg.Issuers), challengeFindings(cfg.Challenge)...)
+}
+
+// issuerFindings returns the rules that list breaks, in issuer order and,
+// within an issuer, in rule order: at least one issuer; a non-empty issuer,
+// named once, with at least one audience (CodeSchema); a jwksUrl that is an
+// absolute https URL with a host (CodeHTTPS, TB-10).
+func issuerFindings(list []v1alpha1.JWTIssuer) []Finding {
 	issuers := diag.Path{diag.Field("issuers")}
-	if len(cfg.Issuers) == 0 {
+	if len(list) == 0 {
 		return []Finding{{Code: CodeSchema, Path: issuers, Message: "config.issuers is empty"}}
 	}
 	var out []Finding
-	seen := make(map[string]bool, len(cfg.Issuers))
-	for _, is := range cfg.Issuers {
+	seen := make(map[string]bool, len(list))
+	for _, is := range list {
 		entry := issuers.Append(diag.Keyed("issuer", is.Issuer))
 		if is.Issuer == "" {
 			out = append(out, Finding{Code: CodeSchema, Path: entry.Append(diag.Field("issuer")), Message: "config.issuers has an empty issuer"})
@@ -95,11 +103,46 @@ func Findings(cfg *v1alpha1.AuthJWTConfig) []Finding {
 	return out
 }
 
+// challengeFindings returns the rules that the challenge c breaks
+// (CodeSchema): it has at least one parameter; its resourceMetadata is a URL
+// that a client can fetch without a credential (checkMetadataURL), and each
+// of its scopes is a scope-token of RFC 6749 section 3.3. A nil c breaks
+// none.
+func challengeFindings(c *v1alpha1.JWTChallenge) []Finding {
+	if c == nil {
+		return nil
+	}
+	challenge := diag.Path{diag.Field("challenge")}
+	if c.ResourceMetadata == nil && len(c.Scopes) == 0 {
+		return []Finding{{Code: CodeSchema, Path: challenge, Message: "config.challenge sets neither resourceMetadata nor a scope"}}
+	}
+	var out []Finding
+	if c.ResourceMetadata != nil {
+		if err := checkMetadataURL(*c.ResourceMetadata); err != nil {
+			out = append(out, Finding{Code: CodeSchema, Path: challenge.Append(diag.Field("resourceMetadata")), Message: err.Error()})
+		}
+	}
+	for _, s := range c.Scopes {
+		msg := ""
+		switch {
+		case s == "":
+			msg = "config.challenge.scopes has an empty scope"
+		case !isScopeToken(s):
+			msg = "scope " + strconv.Quote(s) + " has a character that no OAuth 2.0 scope has"
+		default:
+			continue
+		}
+		out = append(out, Finding{Code: CodeSchema, Path: challenge.Append(diag.Field("scopes"), diag.Item(s)), Message: msg})
+	}
+	return out
+}
+
 // Check is the offline check of an auth.jwt Policy (a hub.PolicyCheck run
 // at stage H by every binary): every finding the Factory refuses, at its
 // path under spec.config. An issuer that is empty, named twice or without
-// audiences is RZ-CFG-005; a jwksUrl that is not an absolute https URL
-// with a host is RZ-CFG-037 at spec.config.issuers[issuer=<issuer>].jwksUrl.
+// audiences and a challenge that no client can use are RZ-CFG-005; a jwksUrl
+// that is not an absolute https URL with a host is RZ-CFG-037 at
+// spec.config.issuers[issuer=<issuer>].jwksUrl.
 // A resource whose Config is not a decoded AuthJWTConfig yields nothing;
 // the schema reports missing and malformed members. A nil loc places
 // findings at no location.
@@ -141,4 +184,41 @@ func checkJWKSURL(s string) error {
 		return errors.New("jwksUrl has no host")
 	}
 	return nil
+}
+
+// checkMetadataURL returns an error unless s is an absolute https URL with a
+// host, of the characters a URL has (RFC 3986 section 2), without user
+// information and without a fragment: every client that gets a 401 reads it,
+// and fetches the document it names. The error leaves the URL out, whose user
+// information may be a secret.
+func checkMetadataURL(s string) error {
+	u, err := url.Parse(s)
+	switch {
+	case err != nil, u.Scheme != "https", u.Opaque != "", strings.ContainsFunc(s, notInURL):
+		return errors.New("config.challenge.resourceMetadata is not an absolute https URL")
+	case u.User != nil:
+		return errors.New("config.challenge.resourceMetadata holds user information")
+	case u.Hostname() == "":
+		return errors.New("config.challenge.resourceMetadata has no host")
+	case strings.Contains(s, "#"):
+		return errors.New("config.challenge.resourceMetadata has a fragment")
+	}
+	return nil
+}
+
+// notInURL reports whether r is no character of a URL (RFC 3986 section 2).
+func notInURL(r rune) bool {
+	return r <= ' ' || r >= 0x7f || strings.ContainsRune("\"<>\\^`{|}", r)
+}
+
+// isScopeToken reports whether s is a scope-token (RFC 6749 section 3.3): one
+// or more visible ASCII characters other than the double quote and the
+// backslash.
+func isScopeToken(s string) bool {
+	for i := range len(s) {
+		if c := s[i]; c <= ' ' || c >= 0x7f || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return s != ""
 }

@@ -158,6 +158,11 @@ type Upstream struct {
 	name   string
 	scheme string
 	ws     *webSocket
+	// sockets is how a leg that opens a subscription begins (Target.Subscription),
+	// and socketTLS the entry of its pools; nil where it is a request like any
+	// other.
+	sockets   *webSocket
+	socketTLS *tlsEntry
 	// grpc is set for protocol grpc.
 	grpc    bool
 	alg     balance.Algorithm
@@ -203,7 +208,7 @@ func (u *Upstream) endpointCount() int {
 }
 
 // releaseLocked drops u's references to its runtime, balancer and TLS
-// entry; the last reference to the runtime closes it. Manager.mu is held.
+// entries; the last reference to the runtime closes it. Manager.mu is held.
 func (u *Upstream) releaseLocked() {
 	rt := u.rt
 	rt.mu.Lock()
@@ -216,9 +221,11 @@ func (u *Upstream) releaseLocked() {
 		rt.releaseBalancerLocked(u.bal)
 		u.bal = nil
 	}
-	if u.tls != nil {
-		rt.releaseTLSLocked(u.tls)
-		u.tls = nil
+	for _, e := range []**tlsEntry{&u.tls, &u.socketTLS} {
+		if *e != nil {
+			rt.releaseTLSLocked(*e)
+			*e = nil
+		}
 	}
 	if rt.refs--; rt.refs > 0 {
 		if t := rt.target.Load(); t != nil && t.up == u {

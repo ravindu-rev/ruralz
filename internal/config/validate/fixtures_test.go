@@ -61,6 +61,10 @@ func TestFixtures(t *testing.T) {
 		{"005-statestore-zones-memory", "stateStore.zones beside an authored driver memory; cache.zones beside it accepted", []string{CodeSchema}},
 		{"005-statestore-zones-memory-default", "stateStore.zones beside the default driver memory", []string{CodeSchema}},
 		{"005-statestore-zones-accepted", "hostnames, a trailing dot, IPv4, IPv4-mapped and IPv6 literals, zones of 1 and 63 characters", nil},
+		{"005-statestore-nodes-memory", "stateStore.nodes beside an authored driver memory without stateStore.cache, so no server is named", []string{CodeSchema}},
+		{"005-statestore-nodes-memory-default", "stateStore.nodes beside the default driver memory without stateStore.cache", []string{CodeSchema}},
+		{"005-statestore-nodes-accepted", "stateStore.nodes beside driver redis with a cache connection, a Node alone included", nil},
+		{"005-statestore-nodes-cache-accepted", "stateStore.nodes beside the default driver memory and stateStore.cache, whose server the Nodes share", nil},
 		{"005-filter-class", "a cors Policy choosing another Filter class", []string{CodeSchema}},
 		{"005-oauth-clients", "oauthClients without a jwt issuer (internal/identity)", []string{CodeSchema}},
 		{"005-aggregate-when", "when on an aggregate step, never evaluated; on a sequential step accepted", []string{CodeSchema}},
@@ -90,7 +94,7 @@ func TestFixtures(t *testing.T) {
 		{"058-provider-base-url", "baseUrl values that are no https URL, an ollama server's and an authored empty one included, and those with user information, which the message leaves out, a query or a fragment, empty ones included; the default of a dialect, https in any letter case and escapes in the path accepted", []string{CodeProviderURL}},
 		{"059-candidate-regions", "candidates whose AIProvider names no region or one outside allowedRegions, compared byte for byte, and an empty set, which allows none; a model without allowedRegions accepted", []string{CodeRegion}},
 		{"059-policy-regions", "embedding and moderation providers outside allowedRegions, of the Policies of a Route that reaches the model and of the Gateway; on a Route that excludes or replaces the Gateway's, or that reaches no such model, accepted", []string{CodeRegion}},
-		{"060-tool-routes", "ai.mcp tools whose Route a request cannot match on its host, path and method, or that neither http Upstreams nor a composition answer; a template path and a composition accepted", []string{CodeToolRoute}},
+		{"060-tool-routes", "ai.mcp tools whose Route a request cannot match on its host, path and method, or that neither http or grpc Upstreams, nor a composition, nor a fixed GraphQL operation answer; a template path, a composition and a fixed operation to a graphql Upstream and to a supergraph accepted", []string{CodeToolRoute}},
 		{"060-tool-listeners", "ai.mcp tools whose Route is not on every listener of the MCP Route; a Route on every listener, on both, and a Policy that no Route attaches accepted", []string{CodeToolRoute}},
 		{"060-tool-hosts", "ai.mcp tools whose Route names, as its first host without a wildcard, one outside the hostnames of a listener of the MCP Route; a host that a hostname or a wildcard of the listener covers, in any letter case and with a trailing dot, and any host of a listener without hostnames accepted", []string{CodeToolRoute}},
 		{"062-subgraphs", "a subgraph mapped to an http Upstream, a supergraph without subgraphs and subgraphs without a supergraph", []string{CodeSupergraph}},
@@ -99,6 +103,7 @@ func TestFixtures(t *testing.T) {
 		{"005-pinned-file", "pinned files that are absolute, empty, end in a slash or hold a backslash, an empty, a . or a .. segment, of a supergraph, a descriptor set and trusted documents; paths below the root, a segment that starts with two dots and an image accepted", []string{CodeSchema}},
 		{"005-upstream-http-version", "httpVersion on a grpc and a websocket Upstream, h2c beside tls and http3 without it; auto everywhere, h2c in cleartext and http3 with tls accepted", []string{CodeSchema}},
 		{"005-upstream-protocol-fields", "fields of another protocol, claims without mode multiplex, a zero writeTimeout and a path on a grpc check; each field on its own protocol and a default elsewhere accepted", []string{CodeSchema}},
+		{"005-websocket-subprotocols", "subprotocols without mode multiplex, by default and by name, one that is empty or no token, and that of the shared connection; tokens of any other name in mode multiplex and an empty set in mode direct accepted", []string{CodeSchema}},
 		{"005-redirect-status", "redirect statuses 303, 304 and 306, which the schema bound 301 to 308 admits; 308 accepted", []string{CodeSchema}},
 		{"005-redirect-host", "redirect hosts that are no URL authority: port 0, user information, a bare IPv6 address, a path, empty", []string{CodeSchema}},
 		{"005-redirect-path", "redirect paths and prefixes with ? or #, without a leading /, empty, with a dot segment in any spelling or a backslash", []string{CodeSchema}},
@@ -120,6 +125,7 @@ func TestFixtures(t *testing.T) {
 		{"023-normalized", "criteria equal after host and path normalization", []string{CodeDuplicateMatch}},
 		{"023-other-listener", "identical criteria on disjoint listeners are accepted", nil},
 		{"023-shared-listener", "identical criteria sharing one listener", []string{CodeDuplicateMatch}},
+		{"023-particular", "Routes for a service and for one method of it, and on one path for any operation, for a type, for one operation of that type and for one of any type, are accepted", nil},
 		{"041-api-key-to-token-url", "a Consumer API key secret also sent to a tokenUrl", []string{CodeDestination}},
 		{"041-env-key", "an env secret whose ignored key differs", []string{CodeDestination}},
 		{"041-file-member", "a whole file and one of its keys with two destinations", []string{CodeDestination}},
@@ -139,7 +145,7 @@ func TestFixtures(t *testing.T) {
 		{"035-basic-username", "a basic username declared by two Consumers (internal/identity)", []string{"RZ-CFG-035"}},
 		{"036-iterations", "basic iterations below 600,000 (internal/identity)", []string{"RZ-CFG-036"}},
 	}
-	v := newValidator(t, nil)
+	v := newValidator(t, withCEL(t))
 	seen := map[string]bool{}
 	for _, tc := range tests {
 		seen[tc.name] = true

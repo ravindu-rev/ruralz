@@ -97,8 +97,8 @@ func TestTimeoutsOf(t *testing.T) {
 }
 
 // TestServingOfNothing covers the Routes that forward nothing: one without
-// upstreams or a composition, which an ai.mcp Policy answers, one with a
-// supergraph and one of a protocol the release has no case for.
+// upstreams, a composition or a supergraph, which an ai.mcp Policy answers, and
+// one of a protocol the release has no case for.
 func TestServingOfNothing(t *testing.T) {
 	b := &build{}
 	for _, p := range []v1alpha1.UpstreamProtocol{

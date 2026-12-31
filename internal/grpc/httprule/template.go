@@ -47,6 +47,10 @@ type Variable struct {
 // "name"]. The caller does not change it.
 func (v *Variable) Path() []string { return v.path }
 
+// Span returns the segments of the template that the variable binds, from the one
+// with the number first up to end, which is not one of them.
+func (v *Variable) Span() (first, end int) { return v.first, v.last }
+
 // Multi reports whether the variable can match more than one segment: its
 // template has several, or is "**". The slash of such a value stands
 // unescaped in the path, and an escaped one stays escaped in the value.

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -231,6 +232,23 @@ func (v *visit) wantEnd(t testing.TB) {
 	t.Helper()
 	if m, ok, err := v.take(); ok || err != nil {
 		t.Fatalf("%s: the Upstream got %s (%v), want the end of the messages", v.Procedure, brief([]byte(m)), err)
+	}
+}
+
+// wantWhole waits until the client ended its messages and fails the test unless they
+// are msgs. It serves a call that the shop answers itself.
+func (v *visit) wantWhole(ctx context.Context, t testing.TB, msgs []string) {
+	t.Helper()
+	got, whole := v.got()
+	for ; !whole; got, whole = v.got() {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("%s: the server %s got %q and no end of the messages", v.Procedure, v.server, got)
+		case <-time.After(topology.PollInterval):
+		}
+	}
+	if !slices.Equal(got, msgs) {
+		t.Errorf("%s: the server %s got %q, want %q", v.Procedure, v.server, got, msgs)
 	}
 }
 

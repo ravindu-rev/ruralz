@@ -508,7 +508,7 @@ moderation	other text	other text
 moderation{"added_later":...}	other text	other text
 moderation{"added_later":{"items":[...]}}	other text	other text
 moderation{...:true}	other text	-
-moderation.model	other text	-
+moderation.model	refused	refused
 moderation.policy	other text	other text
 moderation.policy{"added_later":...}	other text	other text
 moderation.policy{"added_later":{"items":[...]}}	other text	other text
@@ -573,11 +573,11 @@ reasoning.experimental.persistent{...:true}	other text	-
 reasoning.experimental.persistent.deadline	other text	-
 safety_identifier	other text	other text
 service_tier	other text	-
-storage_routing	other text	other text
+storage_routing	refused	refused
 storage_routing{"added_later":...}	other text	other text
 storage_routing{"added_later":{"items":[...]}}	other text	other text
-storage_routing{...:true}	other text	other text
-storage_routing.routing_key	other text	other text
+storage_routing{...:true}	other text	-
+storage_routing.routing_key	other text, stored ID	stored ID
 store	other text	other text
 stream	refused	refused
 stream_options	other text	other text
@@ -751,6 +751,18 @@ tools[11]{"added_later":...}	server-tools	server-tools
 tools[11]{"added_later":{"items":[...]}}	server-tools	server-tools
 tools[11]{...:true}	server-tools	server-tools
 tools[11].type	server-tools	server-tools
+tools[11].model	refused	refused
+tools[11].output_format	server-tools	server-tools
+tools[11].svg	server-tools	server-tools
+tools[11].svg{"added_later":...}	server-tools	server-tools
+tools[11].svg{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[11].svg{...:true}	server-tools	server-tools
+tools[11].svg.model	refused	refused
+tools[11].svg.reasoning	server-tools	server-tools
+tools[11].svg.reasoning{"added_later":...}	server-tools	server-tools
+tools[11].svg.reasoning{"added_later":{"items":[...]}}	server-tools	server-tools
+tools[11].svg.reasoning{...:true}	server-tools	server-tools
+tools[11].svg.reasoning.effort	server-tools	server-tools
 tools[11].input_image_mask	server-tools	server-tools
 tools[11].input_image_mask{"added_later":...}	server-tools	server-tools
 tools[11].input_image_mask{"added_later":{"items":[...]}}	server-tools	server-tools

@@ -41,7 +41,7 @@
     {"type":"tool_removal","tool":{"type":"mcp_toolset_reference","server_name":"mail box"}}
   ]}
  ],
- "billing_policy":{"type":"fallback","bill_to":"the other one"},
+ "billing_policy":{"type":"billing_policy","bill_to":"self"},
  "cache_control":{"type":"ephemeral"},
  "compaction":{"type":"summarize","instructions":"Keep the numbers."},
  "container":{"id":"container_1","skills":[{"type":"anthropic","skill_id":"xlsx","version":"latest"},{"type":"custom","skill_id":"skill_1","version":"3"}]},
@@ -54,7 +54,7 @@
  "fallback_credit_token":"a token",
  "fallbacks":null,
  "inference_geo":"us",
- "mcp_servers":[{"type":"url","url":"https://mail.example.com/sse","name":"mail","authorization_token":"token"}],
+ "mcp_servers":[{"type":"url","url":"https://mail.example.com/sse","name":"mail","authorization_token":"token"},{"type":"url","url":"https://docs.abc123.tunnel.anthropic.com/mcp","name":"docs"}],
  "metadata":{"user_id":"user 42"},
  "output_config":{"effort":"medium","format":{"type":"json_schema","schema":{"type":"object","properties":{"files":{"type":"integer"}}}},"task_budget":{"type":"tokens","total":50000}},
  "output_format":{"type":"json_schema","schema":{"type":"object"}},
@@ -72,6 +72,7 @@
    {"type":"custom","name":"other","input_schema":{"type":"object"}},
    {"type":"web_search_20260209","name":"web_search","max_uses":3,"allowed_domains":["example.com"],"cache_control":{"type":"ephemeral"}},
    {"type":"bash_20250124","name":"bash"},
+   {"type":"advisor_20260301","name":"advisor","model":null,"max_uses":2},
    {"type":"mcp_toolset","mcp_server_name":"mail"}
  ],
  "user_profile_id":"profile_1"

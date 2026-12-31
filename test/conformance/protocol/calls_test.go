@@ -30,7 +30,9 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockgrpc"
+	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
@@ -39,6 +41,7 @@ const (
 	callsDoc      = "docs/architecture/07-multi-protocol.md#grpc"
 	callTypesDoc  = "docs/architecture/07-multi-protocol.md#method-types-retries-and-balancing"
 	callStatusDoc = "docs/architecture/07-multi-protocol.md#status-mapping"
+	precedenceDoc = "docs/architecture/03-data-plane.md#precedence"
 )
 
 // grpcRoutes returns the item whose release serves gRPC calls.
@@ -83,11 +86,19 @@ const (
 	// sCached keeps the answers of mGet, and sBrief gives a call briefCall.
 	sCached = "Cached"
 	sBrief  = "Brief"
+	// sBeside has a Route for operations on its paths, one behind that for a GET of the
+	// path of mPut and for any request on that of mGet, and one for its calls.
+	sBeside = "Beside"
+	// sNamed has a Route that lets nobody pass, and one for its calls of mPut alone.
+	sNamed = "Named"
+	// sMirrored has two mirrors: one is a server of the shop, and at the other nobody
+	// listens.
+	sMirrored = "Mirrored"
 )
 
 // callServices returns the services whose descriptors the Node has.
 func callServices() []string {
-	return []string{sPlain, sSecure, sGuarded, sDenied, sRated, sStamped, sEdited, sTwins, sDead, sBroken, sCached, sBrief}
+	return []string{sPlain, sSecure, sGuarded, sDenied, sRated, sStamped, sEdited, sTwins, sDead, sBroken, sCached, sBrief, sBeside, sNamed, sMirrored}
 }
 
 // callOptions vary the calls Bundle.
@@ -237,6 +248,8 @@ func (g *callNode) bundle(o callOptions) []byte {
 `, plain, twin)
 	upstream("dead", described+once, g.dead)
 	upstream("broken", described+once, g.broken)
+	// A mirror needs no descriptors.
+	upstream("shadow", once, twin)
 	policy := func(name, typ, config string) {
 		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: %s}\nspec:\n  type: %s\n  config: %s\n", name, typ, config)
 	}
@@ -273,6 +286,20 @@ func (g *callNode) bundle(o callOptions) []byte {
 	route(sBroken, "", "broken", callTimeout)
 	route(sCached, mGet, "plain", callTimeout, "keep")
 	route(sBrief, "", "plain", briefCall)
+	route(sBeside, "", "plain", callTimeout)
+	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: pages}\nspec:\n  protocol: http\n  endpoints: [{address: %q}]\n", g.dead)
+	for _, r := range [][3]string{
+		{"put-operations", mPut, ", graphql: {}"},
+		{"put-pages", mPut, ", methods: [GET]"},
+		{"get-operations", mGet, ", graphql: {}"},
+		{"get-pages", mGet, ""},
+	} {
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: %s}\nspec:\n  match: {path: {exact: /%s.%s/%s}%s}\n  upstreams: [{name: pages}]\n", r[0], shopPackage, sBeside, r[1], r[2])
+	}
+	route(sNamed, "", "plain", callTimeout, "nobody")
+	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: named-put}\nspec:\n  match: {grpc: {service: %s.%s, method: %s}}\n  upstreams: [{name: plain}]\n", shopPackage, sNamed, mPut)
+	route(sMirrored, "", "stamped", callTimeout)
+	b.WriteString("  mirrors: [{upstream: shadow}, {upstream: dead}]\n")
 	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: reflection}\nspec:\n  match: {grpc: {service: %s}}\n  upstreams: [{name: opaque}]\n", grpc_reflection_v1.ServerReflection_ServiceDesc.ServiceName)
 	return []byte(b.String())
 }
@@ -321,13 +348,16 @@ func TestCalls(t *testing.T) {
 		{callsDoc, "metadata", caseCallMetadata},
 		{callStatusDoc, "the status of an Upstream", caseUpstreamStatus},
 		{callStatusDoc, "the outcomes of the Node", caseCallRefusals},
+		{precedenceDoc, "the Route of one method", caseNamedMethod},
 		{callsDoc, "the text form of gRPC-Web", caseTextForm},
 		{callsDoc, "compression", caseCallCompression},
 		{callsDoc, "JSON calls", caseJSONCalls},
+		{graphQLSelect, "JSON calls on the paths of operations", caseCallsBesideOperations},
 		{callsDoc, "Connect GET and the Response Cache", caseConnectGet},
 		{callsDoc, "Policies on messages", caseEditedMessages},
 		{callsDoc, "messages over a limit", caseCallLimits},
 		{callTypesDoc, "balancing and retries", caseCallAttempts},
+		{routesDoc + "#mirroring", "mirrors of the unary calls", caseMirroredCalls},
 		{callsDoc, "the end of one side reaches the other", caseCallAborts},
 		{callsDoc, "the clients of grpc-go and connect-go", caseCallLibraries},
 	} {
@@ -585,6 +615,17 @@ func caseCallRefusals(t *testing.T, g *callNode) {
 	})
 }
 
+// caseNamedMethod checks two Routes of one service: a call of the method that one of them
+// names is that one's, and a call of any other method is the other's.
+func caseNamedMethod(t *testing.T, g *callNode) {
+	eachCall(t, protos(), func(t *testing.T, p proto, by speaker) {
+		c := rpc{by: by, service: sNamed, method: mPut, header: asCase(g.shop.newCase()), msgs: []string{item("pen", 2)}}
+		c.wantReplies(t, g.invoke(t, p, c), replies(mPut, c.msgs))
+		c.method, c.header = mGet, asCase(g.shop.newCase())
+		c.wantRefused(t, g.invoke(t, p, c), codes.PermissionDenied, "RZ-AUTH-010", "")
+	})
+}
+
 // caseTextForm checks the form of gRPC-Web that a browser can read while it comes:
 // base64 around the bytes of the binary form, in pieces that each have the padding
 // that they need. The Upstream gets the messages all the same. An answer has the form
@@ -708,6 +749,37 @@ func caseJSONCalls(t *testing.T, g *callNode) {
 			c.service, c.header, c.msgs = sPlain, asCase(g.shop.newCase()), []string{`{"color":"blue"}`}
 			c.wantRefused(t, g.invoke(t, p, c), codes.InvalidArgument, "RZ-RT-029", "")
 		}
+	})
+}
+
+// caseCallsBesideOperations checks calls in JSON on paths that a Route with match.graphql
+// has: they go past it, and past one that does not match them, to the Route with
+// match.grpc. Where the Route between matches them, no Route takes them: neither that one
+// nor the one behind it. JSON that does not say that it is a call is a GraphQL request
+// there.
+func caseCallsBesideOperations(t *testing.T, g *callNode) {
+	const pen = `{"name":"pen","count":2}`
+	eachCall(t, protos(), func(t *testing.T, p proto, by speaker) {
+		for _, gzip := range []bool{false, true} {
+			id := g.shop.newCase()
+			c := rpc{by: by, service: sBeside, method: mPut, header: asCase(id), msgs: []string{pen}, json: true, gzip: gzip}
+			c.wantReplies(t, g.invoke(t, p, c), []string{`{"name":"pen","count":"2","tags":["` + mPut + `"]}`})
+			if got, _ := g.shop.only(t, id).got(); !slices.Equal(got, []string{item("pen", 2)}) {
+				t.Errorf("%v: the Upstream got %q, want the message in protobuf", c, got)
+			}
+			id = g.shop.newCase()
+			c.method, c.header = mGet, asCase(id)
+			c.wantRefused(t, g.invoke(t, p, c), codes.Unimplemented, "RZ-RT-001", "")
+			if n := len(g.shop.calls(id)); n != 0 {
+				t.Errorf("%v: %d calls reached the Upstream, want none", c, n)
+			}
+		}
+	})
+	eachProto(t, protos(), func(t *testing.T, p proto) {
+		r := g.do(t, p, request{
+			Method: http.MethodPost, Target: "/" + shopPackage + "." + sBeside + "/" + mPut, Header: [][2]string{{"Content-Type", jsonType}}, Body: []byte(pen),
+		})
+		wantOperationError(t, r, http.StatusBadRequest, "RZ-RT-033", jsonType)
 	})
 }
 
@@ -866,6 +938,84 @@ func caseCallAttempts(t *testing.T, g *callNode) {
 		c.wantReplies(t, l.ended(ctx), nil)
 		attempts(id, []string{item("pen", 2)})
 	})
+}
+
+// caseMirroredCalls checks the mirrors of a Route to a gRPC Upstream. A server of the
+// shop gets a call of its own for each unary call, whatever its client speaks, with the
+// message and the metadata that the Policies of the first Upstream left, and none of
+// the calls that stream. The client has its answer while that call goes on, and learns
+// nothing of a mirror at which nobody listens.
+func caseMirroredCalls(t *testing.T, g *callNode) {
+	copies := 0
+	// legs returns the two calls that came of the unary call id.
+	legs := func(ctx context.Context, t *testing.T, id string) (first, mirror *visit) {
+		t.Helper()
+		copies++
+		for n := range 2 {
+			switch v := g.shop.visit(ctx, t, id, n+1); v.server {
+			case shopPlain:
+				first = v
+			case shopTwin:
+				mirror = v
+			}
+		}
+		if first == nil || mirror == nil {
+			t.Fatalf("two calls of %s went to one server, want one to the Upstream and one to the mirror", id)
+		}
+		return first, mirror
+	}
+	eachCall(t, protos(), func(t *testing.T, p proto, by speaker) {
+		ctx := guard(t, exchangeGuard)
+		for _, method := range []string{mGet, mPut, mUpload, mWatch, mChat} {
+			id := g.shop.newCase()
+			c := rpc{by: by, service: sMirrored, method: method, header: asCase(id), msgs: []string{strange(item("pen", 2))}, gzip: true}
+			c = c.with([2]string{"X-Raw-Bin", base64.RawStdEncoding.EncodeToString([]byte(binaryOne))}).within(time.Minute)
+			o := g.invoke(t, p, c)
+			c.wantReplies(t, o, replies(method, c.msgs))
+			if got := o.header.Get(serverName); got != shopPlain {
+				t.Errorf("%v: the client has the answer of %q, want that of the Upstream", c, got)
+			}
+			if !c.unary() {
+				if v := g.shop.only(t, id); v.server != shopPlain {
+					t.Errorf("%v: the call went to %s, want the Upstream", c, v.server)
+				}
+				continue
+			}
+			first, mirror := legs(ctx, t, id)
+			mirror.wantWhole(ctx, t, c.msgs)
+			if mirror.Procedure != first.Procedure || mirror.Timeout <= 0 || mirror.Timeout > time.Minute {
+				t.Errorf("%v: the mirror got %s with %v for it, want %s with the time of the client", c, mirror.Procedure, mirror.Timeout, first.Procedure)
+			}
+			for name, want := range map[string][]string{"x-raw-bin": {binaryOne}, "x-tenant": {"ruralz"}, "content-type": {"application/grpc+proto"}} {
+				if got := mirror.Metadata[name]; !slices.Equal(got, want) || !slices.Equal(first.Metadata[name], want) {
+					t.Errorf("%v: the mirror got %s: %q and the Upstream %q, want %q", c, name, got, first.Metadata[name], want)
+				}
+			}
+		}
+		id := g.shop.newCase()
+		c := rpc{by: by, service: sMirrored, method: mPut, header: asCase(id, doStep)}
+		l := g.openCall(ctx, t, p, c)
+		l.say(item("pen", 2))
+		l.finish()
+		first, mirror := legs(ctx, t, id)
+		first.say(t, item("ink", 1))
+		first.end()
+		c.wantReplies(t, l.ended(ctx), []string{item("ink", 1)})
+		mirror.want(t, item("pen", 2))
+		mirror.wantEnd(t)
+		mirror.say(t, item("cap", 3))
+		mirror.end()
+	})
+	// Each copy counts once, those of the calls that stream would too.
+	ctx := guard(t, exchangeGuard)
+	count := func(upstream, result string) promtext.Labels {
+		return promtext.L("route", strings.ToLower(sMirrored), "upstream", upstream, "result", result)
+	}
+	g.waitMetric(ctx, t, catalog.UpstreamMirrorsTotal, count("shadow", "sent"), float64(copies))
+	m := g.waitMetric(ctx, t, catalog.UpstreamMirrorsTotal, count("dead", "failed"), float64(copies))
+	if all := m.Sum(catalog.UpstreamMirrorsTotal, promtext.L("route", strings.ToLower(sMirrored))); all != float64(2*copies) {
+		t.Errorf("%s is %v for the Route, want %d copies to each of the two mirrors", catalog.UpstreamMirrorsTotal, all, copies)
+	}
 }
 
 // caseCallAborts checks that the end of one side reaches the other: a client that

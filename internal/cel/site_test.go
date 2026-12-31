@@ -82,6 +82,48 @@ func TestResolveRefinesBySite(t *testing.T) {
 	}
 }
 
+// TestResolveResponseCode checks where response.code may be selected: in what a Policy
+// evaluates in onResponse, and in accessLog.when. A response in an upstream leg and that
+// of a chunk are an Upstream's, and every other place is evaluated without a response.
+func TestResolveResponseCode(t *testing.T) {
+	client := []phase.Scope{phase.ScopeGateway, phase.ScopeRoute}
+	every := append(slices.Clone(client), phase.ScopeUpstream)
+	reads := map[expr.PlaceID][]phase.Scope{
+		expr.PlaceHeadersResponseValue:   client,
+		expr.PlaceTransformResponseBody:  client,
+		expr.PlaceTransformResponseValue: client,
+		// The scope says nothing of a type that no Upstream takes, and of no Policy.
+		expr.PlaceJWTSignClaims: every,
+		expr.PlaceAccessLogWhen: every,
+	}
+	for _, p := range expr.Places() {
+		for _, scope := range every {
+			for first := range phase.Count {
+				site := expr.Site{Place: p.ID, Scope: scope, FirstPhase: first}
+				se, ok := resolve(site)
+				if !ok {
+					t.Fatalf("resolve(%+v) failed", site)
+				}
+				want := slices.Contains(reads[p.ID], scope)
+				if p.ID == expr.PlacePolicyWhen {
+					want = first == phase.OnResponse
+				}
+				if se.respCode != want {
+					t.Errorf("%s at %s scope, first in %s, selects response.code: %v, want %v", p.ID, scope, first, se.respCode, want)
+				}
+			}
+		}
+	}
+
+	// The same variables and the same client request, so the code alone tells the
+	// programs apart.
+	a, _ := resolve(expr.Site{Place: expr.PlacePolicyWhen, Scope: phase.ScopeRoute, FirstPhase: phase.OnResponse})
+	b, _ := resolve(expr.Site{Place: expr.PlacePolicyWhen, Scope: phase.ScopeRoute, FirstPhase: phase.OnChunk})
+	if a.key() == b.key() {
+		t.Error("a when that may read response.code shares its key with one that may not")
+	}
+}
+
 // TestResolveKeepsCompositionFields checks that only the composition places
 // carry the mode and earlier steps into the site key.
 func TestResolveKeepsCompositionFields(t *testing.T) {

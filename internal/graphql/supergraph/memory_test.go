@@ -111,7 +111,7 @@ func TestPrepareReservesFirst(t *testing.T) {
 			m := &allocs.Ledger{}
 			m.Heap = allocs.Watch()
 			p, b := prepare(m)
-			m.Heap.Compare(m.Reserved)
+			m.Heap.Measure(m.Reserved)
 			runtime.KeepAlive(p)
 			// The variables are made anew each time, and are the caller's.
 			if over := m.Heap.Over - jsonval.AllocSize(int64(len(tt.variables)), false); over > beside {

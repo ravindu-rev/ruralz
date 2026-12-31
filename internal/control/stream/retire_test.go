@@ -230,8 +230,11 @@ func TestRetirementWithoutALeader(t *testing.T) {
 		t.Fatal("the replica that knows nothing retired")
 	}
 	d.lead(d.replicas[2])
-	d.clk.Advance(retireRetry)
-	waitFor(t, "the record to commit", func() bool { _, ok := d.committed(); return ok })
+	waitFor(t, "the record to commit", func() bool {
+		d.clk.Advance(retireRetry)
+		_, ok := d.committed()
+		return ok
+	})
 	for _, r := range d.replicas {
 		r.stopped()
 	}
@@ -255,8 +258,11 @@ func TestKeptRetirement(t *testing.T) {
 	}})
 	kept := d.replicas[1]
 	kept.stopped()
-	d.clk.Advance(retireRetry)
-	waitFor(t, "the record to commit", func() bool { got, ok := d.committed(); return ok && reflect.DeepEqual(got, record) })
+	waitFor(t, "the record to commit", func() bool {
+		d.clk.Advance(retireRetry)
+		got, ok := d.committed()
+		return ok && reflect.DeepEqual(got, record)
+	})
 	for _, r := range d.replicas {
 		r.stopped()
 	}
@@ -349,7 +355,7 @@ func TestRetiredReplicaStopsReporting(t *testing.T) {
 				ended := make(chan struct{})
 				go func() {
 					defer close(ended)
-					s.report(ctx)
+					s.report(ctx, clk.Now())
 				}()
 				synctest.Wait()
 				before := reports

@@ -269,8 +269,8 @@ func TestTrustChanges(t *testing.T) {
 	}
 	if _, err := s.Fetch(t.Context(), ref); !errors.Is(err, cause) {
 		t.Errorf("a policy artifact's Fetch without a usable policy = %v, want its cause", err)
-	} else if code, _ := errcode.CodeOf(err); code != hub.CodeEngineArtifact {
-		t.Errorf("a policy artifact's Fetch without a usable policy = %v, want RZ-CFG-054", err)
+	} else if code, _ := errcode.CodeOf(err); code != hub.CodeEngineArtifact || !hub.SignatureFailed(err) {
+		t.Errorf("a policy artifact's Fetch without a usable policy = %v, want RZ-CFG-054, as a failed signature", err)
 	}
 	s.SetVerifier(verifier(t, k))
 	if err := src.Trusted(t.Context(), ref, d); err != nil {

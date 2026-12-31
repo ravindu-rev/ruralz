@@ -111,19 +111,19 @@
 // the protocol, and the process gives up as when refused. It passes the
 // holder's nodeCount on ([SuccessorConfig].NodeCount), lowers each
 // Node-wide ceiling by the holder's usage ([Ceilings]) and sets a soft
-// memory limit (debug.SetMemoryLimit) of [MemorySharePercent] of its
-// cgroup's memory.max minus the holder's rssBytes, or without a cgroup
+// memory limit (debug.SetMemoryLimit) of 90% of its cgroup's memory limit
+// (cgroup.GoShare) minus the holder's rssBytes, or without a cgroup
 // limit GOMEMLIMIT minus rssBytes, and none with neither; it listens,
 // still pinned to the holder, and sends listening. On released it takes
 // the lock, retrying while another process holds it, pins its groups,
 // writes holder.json and sends MAINPID= with READY=1 and STATUS=
 // ([Notifier]), in that order, so the ExecReload= helper exits 0 and the
 // service manager follows the new main process: [OutcomeHolder]. Only then
-// does the process start its watchdog (internal/gateway), with its own
-// interval when its environment enables one, else with the holder's, so
-// no ping precedes the lock. A follower goes on applying the old holder's
-// usage reports and restores the ceilings and the process's own memory
-// limit once the old holder is gone.
+// does the process record its admin port in admin.json and start its watchdog
+// (internal/gateway), with its own interval when its environment enables one,
+// else with the holder's, so no ping precedes the lock. A follower goes on
+// applying the old holder's usage reports and restores the ceilings and the
+// process's own memory limit once the old holder is gone.
 //
 // A connection that ends after accepted and before released, as when
 // the holder crashed, makes the new process take the lock, retrying

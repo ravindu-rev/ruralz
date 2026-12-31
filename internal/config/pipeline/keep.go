@@ -19,6 +19,7 @@ const (
 	stageLoad = iota + 1
 	stageF
 	stageG
+	stageServe
 	stageH
 	stageI
 	stageJ

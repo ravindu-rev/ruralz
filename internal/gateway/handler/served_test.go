@@ -6,9 +6,13 @@ package handler
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"strings"
 	"sync"
@@ -25,10 +29,12 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
+	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/replay"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -86,13 +92,14 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 	}
 	n := &served{
 		kit: newKit(t, append(mods, func(o *kitOptions) { o.decode = true })...), tools: tools,
-		ups: &upstreams{t: t, answer: answer, sockets: make(chan *socket, 256)},
+		ups: &upstreams{t: t, answer: answer, sockets: make(chan *socket, 256), feeds: make(chan *flow, 256)},
 	}
 	meter, err := aggregate.New(aggregate.Options{Clock: n.clk, Stripes: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	table, err := builtintest.New(builtin.Options{Clock: n.clk, Rand: lowDraws{}, CEL: tools.cel})
+	// The Response Cache tells its generations apart by what it draws.
+	table, err := builtintest.New(builtin.Options{Clock: n.clk, Rand: rand.NewPCG(1, 2), CEL: tools.cel})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +113,15 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 		factories[typ] = f
 	}
 	n.run(table.Components())
-	secrets, err := resolver.NewResolver(resolver.Config{Root: t.TempDir(), LookupEnv: func(string) (string, bool) { return "", false }, Clock: n.clk})
+	var o kitOptions
+	for _, m := range mods {
+		m(&o)
+	}
+	lookup := func(name string) (string, bool) {
+		v, ok := o.env[name]
+		return v, ok
+	}
+	secrets, err := resolver.NewResolver(resolver.Config{Root: t.TempDir(), LookupEnv: lookup, Clock: n.clk})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,9 +135,10 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 	}
 	n.compiler, err = compile.New(compile.Deps{
 		Pipeline: tools.pipe, CEL: tools.cel, Filters: filter.NewRegistry(factories), Secrets: secrets,
-		LookupEnv: func(string) (string, bool) { return "", false }, StateStores: stores,
-		Upstreams:   upstream.NewManager(upstream.Options{Clock: n.clk, Rand: lowDraws{}, Send: n.ups}),
+		LookupEnv: lookup, StateStores: stores,
+		Upstreams:   upstream.NewManager(upstream.Options{Clock: n.clk, Resolver: discoverytest.NoNames{}, Rand: lowDraws{}, Send: n.ups, Tracer: n.tracer}),
 		Composition: composition.New(composition.Deps{Clock: n.clk, Budget: n.budget, Units: n.units, Decoder: tools.cel}),
+		GraphQL:     graphql.NewEngine(t.Context(), graphql.EngineConfig{Clock: n.clk, Budget: n.budget, Units: n.units, Logger: slog.New(n.logs)}),
 		Meter:       meter, Clock: n.clk, Rand: lowDraws{}, Replayer: replayer,
 	})
 	if err != nil {
@@ -131,10 +147,16 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 	return n
 }
 
-// run runs the Components of the Node's Filters until the test ends.
+// run runs the Components of the Node's Filters, and the retirer of its snapshots,
+// until the test ends.
 func (n *served) run(cs []filter.Component) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var all sync.WaitGroup
+	all.Go(func() {
+		if err := n.holder.Run(ctx); err != nil {
+			n.t.Errorf("the retirer: %v", err)
+		}
+	})
 	for _, c := range cs {
 		all.Go(func() {
 			if err := c.Run(ctx); err != nil {
@@ -161,6 +183,10 @@ func (n *served) apply(files map[string]string, docs ...string) *snapshot.Snapsh
 	res, err := n.tools.pipe.Run(n.t.Context(), pipeline.Request{Source: loader.Source{FS: fs, Path: "."}})
 	if err != nil || res.Validated == nil {
 		n.t.Fatalf("the Bundle does not validate: %v%s", err, findings(res))
+	}
+	// Requests may still run on earlier Revisions.
+	if err := n.holder.WaitActivate(n.t.Context()); err != nil {
+		n.t.Fatalf("WaitActivate: %v", err)
 	}
 	c, ds, err := n.compiler.Compile(n.t.Context(), compile.Input{Validated: res.Validated, Files: res.Files, Previous: n.active})
 	if err != nil || len(ds) > 0 {
@@ -190,6 +216,9 @@ func findings(res *pipeline.Result) string {
 	return b.String()
 }
 
+// firstTrace is the traceparent of the legs of a Node's first request, whose client has none.
+const firstTrace = "00-00000000000000000000000000000001-0000000000000001-00"
+
 // sent is an attempt as the transport of an Upstream gets it.
 type sent struct {
 	// host is the authority of the Endpoint, and uri the path with the query
@@ -199,6 +228,8 @@ type sent struct {
 	// length is the length that the request announces, and body what it holds.
 	length int64
 	body   string
+	// gone is closed once the Node has given the attempt up.
+	gone <-chan struct{}
 }
 
 // reply is the answer of an Upstream.
@@ -225,13 +256,32 @@ type socket struct {
 	asked sent
 }
 
+// flow is the end of an Upstream of an event stream that answers a request, whose
+// part the test plays.
+type flow struct {
+	*io.PipeWriter
+	t *testing.T
+	// asked is the request.
+	asked sent
+}
+
+// sends writes text to the stream.
+func (e *flow) sends(text string) {
+	e.t.Helper()
+	if _, err := e.Write([]byte(text)); err != nil {
+		e.t.Fatalf("the Node reads no more of an event stream: %v", err)
+	}
+}
+
 // upstreams is the transport of every Upstream of a Node. It keeps what they are
 // sent, in order.
 type upstreams struct {
 	t      *testing.T
 	answer func(sent) reply
-	// sockets has the connections of the handshakes that were answered with a 101.
+	// sockets has the connections of the handshakes that were answered with a 101, and
+	// feeds the event streams.
 	sockets chan *socket
+	feeds   chan *flow
 	mu      sync.Mutex
 	got     []sent
 }
@@ -247,9 +297,18 @@ func (u *upstreams) opens(s sent) reply {
 	}}
 }
 
-// RoundTrip implements http.RoundTripper.
+// streams is the answer of an Upstream to the request s with an event stream, which the
+// end of the request cuts off.
+func (u *upstreams) streams(s sent) reply {
+	near, far := io.Pipe()
+	u.feeds <- &flow{far, u.t, s}
+	return reply{status: http.StatusOK, live: near, header: http.Header{"Content-Type": {"text/event-stream"}}}
+}
+
+// RoundTrip implements http.RoundTripper. The Node learns that an attempt has a
+// connection as from net/http, unless the answer is that there is none (a *net.OpError).
 func (u *upstreams) RoundTrip(r *http.Request) (*http.Response, error) {
-	s := sent{host: r.URL.Host, method: r.Method, uri: r.URL.RequestURI(), header: r.Header.Clone(), length: r.ContentLength}
+	s := sent{host: r.URL.Host, method: r.Method, uri: r.URL.RequestURI(), header: r.Header.Clone(), length: r.ContentLength, gone: r.Context().Done()}
 	if r.Body != nil {
 		b, err := io.ReadAll(r.Body)
 		_ = r.Body.Close()
@@ -262,6 +321,10 @@ func (u *upstreams) RoundTrip(r *http.Request) (*http.Response, error) {
 	u.got = append(u.got, s)
 	u.mu.Unlock()
 	a := u.answer(s)
+	var unreached *net.OpError
+	if tr := httptrace.ContextClientTrace(r.Context()); tr != nil && tr.GotConn != nil && !errors.As(a.err, &unreached) {
+		tr.GotConn(httptrace.GotConnInfo{})
+	}
 	if a.err != nil {
 		return nil, a.err
 	}
@@ -269,8 +332,11 @@ func (u *upstreams) RoundTrip(r *http.Request) (*http.Response, error) {
 		a.header = http.Header{}
 	}
 	content, length := a.live, int64(-1)
-	if content == nil {
+	switch {
+	case content == nil:
 		content, length = io.NopCloser(bytes.NewReader([]byte(a.body))), int64(len(a.body))
+	case a.status != http.StatusSwitchingProtocols:
+		context.AfterFunc(r.Context(), func() { _ = content.Close() })
 	}
 	return &http.Response{
 		Status: http.StatusText(a.status), StatusCode: a.status, Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,

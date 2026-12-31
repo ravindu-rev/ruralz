@@ -21,7 +21,9 @@
 // on any invalid one, naming each on standard error; it opens the data
 // directory (identity/ and lkg/ created 0700) and the Node's node.id, and
 // starts the telemetry runtime, whose process logs go to standard output
-// as JSON lines. An admin token file, admin TLS directory or secret root
+// as JSON lines. Where GOMEMLIMIT is unset it then gives the Go runtime 90%
+// of the memory limit of the process's cgroups (internal/cgroup) and logs the
+// value. An admin token file, admin TLS directory or secret root
 // it cannot use refuses start too, exit 2, as does a Control-mode Node that
 // holds no identity and has no Enrollment token file to get one with.
 //
@@ -68,12 +70,13 @@
 // drains at once: SIGTERM and SIGINT go to it (drain.Notify), SIGHUP to the
 // source (source.NotifySIGHUP), until the process ends, and SIGPIPE is
 // ignored. The process then
-// tries the data-directory lock. The lock holder writes holder.json, serves
-// the handover socket, binds the admin port of the Bundle it boots when
-// that Bundle's Gateway parses, else Last-Known-Good's, else 9901
-// (probe-bound, listening and pinned at once, so /healthz and /readyz
-// answer during the boot), boots by the file-mode order (the source, else
-// Last-Known-Good, else not ready), starts its watchdog when its
+// tries the data-directory lock. The lock holder writes holder.json, binds
+// the admin port of the Bundle it boots when that Bundle's Gateway parses,
+// else Last-Known-Good's, else 9901 (probe-bound, listening and pinned at
+// once, so /healthz and /readyz answer during the boot), records in
+// admin.json that it listens there, as each time that a Hot Reload moves the
+// port, serves the handover socket, boots by the file-mode order (the source,
+// else Last-Known-Good, else not ready), starts its watchdog when its
 // environment enables one and sends READY=1 after its first boot attempt,
 // ready or not. In Control mode the source is the first Revision the
 // Control Stream delivers, awaited for session.BootWait at most: the admin
@@ -82,11 +85,11 @@
 // successor (Linux): it binds the admin port of the holder's candidate
 // without listening, boots that candidate with its sockets bound and not
 // listening, then runs the handover gate (internal/gateway/handover). Once
-// it has taken the lock and sent MAINPID=, it starts its watchdog, with its
-// own interval when its environment enables one, else with the interval its
-// holder's accepted message carried, since systemd gives the ExecReload=
-// helper's child none; it then watches the source and serves the handover
-// socket in its turn, passing that interval on. In Control mode the
+// it has taken the lock and sent MAINPID=, it records its admin port and
+// starts its watchdog, with its own interval when its environment enables
+// one, else with the interval its holder's accepted message carried, since
+// systemd gives the ExecReload= helper's child none; it then watches the
+// source and serves the handover socket in its turn, passing that interval on. In Control mode the
 // successor also takes the published Node count from its holder before it
 // listens, and dials Ruralz Control only once it holds the lock, with the
 // identity its holder left. A refused or lost handover ends the process
@@ -111,11 +114,12 @@
 //
 // Run returns the Drain's exit code (internal/gateway/drain): 0 after a
 // stop signal or an accepted handover, 1 after a failed part. The end of
-// Run's context counts as a stop signal. After the Drain deadline its
-// steps shut down, in order, the admin server, the Filter Components (once
-// the last snapshot retired), the State Store manager with its post-commit
-// queue, and the telemetry runtime with its final flush; Run then stops
-// every remaining goroutine before it returns.
+// Run's context counts as a stop signal. After the Drain deadline it stops,
+// in order, the Filter Components (once the last snapshot retired) and the
+// admin server, then the State Store manager with its post-commit queue, and
+// the telemetry runtime with its final flush, which wait 2 s at most for what
+// comes before them; Run then stops every remaining goroutine before it
+// returns.
 //
 // # Several Nodes in one process
 //
@@ -131,8 +135,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand/v2"
 	"os"
+	"runtime/debug"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -195,8 +201,9 @@ type Options struct {
 	RootCAs *x509.CertPool
 	// Embedded marks a Node that shares its process with others: it
 	// registers no process signal, so the end of its context is what stops
-	// it, and leaves the OpenTelemetry SDK's error handler, a library
-	// global, alone.
+	// it, and leaves alone what the whole process has one of: the
+	// OpenTelemetry SDK's error handler and the memory limit of the Go
+	// runtime.
 	Embedded bool
 	// Serving is what the Node serves of the roadmap; nil is what this build
 	// serves. A test passes milestone.Preview() to reach the items of the
@@ -227,7 +234,7 @@ func (o Options) process() process {
 		}
 	}
 	if o.Embedded {
-		p.signals, p.libraryErrors = nil, false
+		p.signals, p.libraryErrors, p.setMemoryLimit = nil, false, nil
 	}
 	p.hosts, p.roots, p.serving = o.Hosts, o.RootCAs, o.Serving
 	return p
@@ -260,6 +267,11 @@ type process struct {
 	hosts []string
 	// fileLimit returns the soft RLIMIT_NOFILE; nil reads the process's.
 	fileLimit func() (uint64, bool)
+	// files is the root directory of the process, which has the files of its
+	// cgroups, and setMemoryLimit sets the memory limit of the Go runtime
+	// (debug.SetMemoryLimit), one for the whole process; nil leaves it alone.
+	files          fs.FS
+	setMemoryLimit func(int64) int64
 	// rand draws the Drain jitter, of the server shards and of the long-lived
 	// streams, the retry hints, the retry backoffs and the sampling of the
 	// Routes' mirrors; it is safe for concurrent use. nil means the
@@ -288,11 +300,13 @@ func osProcess() process {
 		wall:  clock.Real(),
 		// Snapshot the environment, then remove every OTEL_* variable
 		// before any OpenTelemetry constructor runs (ADR-0018).
-		variables:     func() subst.Source { return telemetry.ScrubOTELEnvironment() },
-		lookupEnv:     os.LookupEnv,
-		pid:           os.Getpid(),
-		signals:       forwardSignals,
-		libraryErrors: true,
+		variables:      func() subst.Source { return telemetry.ScrubOTELEnvironment() },
+		lookupEnv:      os.LookupEnv,
+		pid:            os.Getpid(),
+		signals:        forwardSignals,
+		libraryErrors:  true,
+		files:          os.DirFS("/"),
+		setMemoryLimit: debug.SetMemoryLimit,
 	}
 }
 

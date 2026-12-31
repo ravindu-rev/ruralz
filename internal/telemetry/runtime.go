@@ -441,11 +441,12 @@ func (r *Runtime) cancelRetirements() {
 	}
 }
 
-// Shutdown flushes and stops every signal within ctx (5 s at Drain): the
-// stdout worker writes what is queued and hands it to OTLP, the tracer
-// exports its spans, the pipeline makes its final metric export and
-// flushes its logs, and every goroutine ends. Records still queued when
-// ctx ends are dropped and counted. Later calls return nil.
+// Shutdown flushes and stops every signal within ctx, which ends at the
+// exit bound of a Drain: the stdout worker writes what is queued and hands
+// it to OTLP, the tracer exports its spans, the pipeline makes its final
+// metric export and flushes its logs, and every goroutine ends. Records
+// still queued when ctx ends are dropped and counted. Later calls return
+// nil.
 func (r *Runtime) Shutdown(ctx context.Context) error {
 	r.mu.Lock()
 	if r.closed {

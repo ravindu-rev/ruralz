@@ -135,7 +135,8 @@ func TestInternalRequests(t *testing.T) {
 }
 
 // TestServesInternal covers which Routes an internal request may be for: those
-// whose response comes from a Forwarder over HTTP.
+// whose response comes from a Forwarder over HTTP, to http Upstreams, to grpc ones by a
+// Transcoder, or to graphql ones with an operation of the Bundle.
 func TestServesInternal(t *testing.T) {
 	fwd := &snapshot.Route{Protocol: v1alpha1.UpstreamProtocolHTTP, Forward: nopForwarder{}}
 	for _, tc := range []struct {
@@ -147,6 +148,16 @@ func TestServesInternal(t *testing.T) {
 		{"nothing to forward to", func(r *snapshot.Route) { r.Forward = nil }, false},
 		{"an ai Upstream", func(r *snapshot.Route) { r.Protocol = v1alpha1.UpstreamProtocolAI }, false},
 		{"a grpc Upstream", func(r *snapshot.Route) { r.Protocol = v1alpha1.UpstreamProtocolGRPC }, false},
+		{"a grpc Upstream whose calls it makes of requests", func(r *snapshot.Route) {
+			r.Protocol, r.Transcoder = v1alpha1.UpstreamProtocolGRPC, nopTranscoder{}
+		}, true},
+		{"calls that become requests", func(r *snapshot.Route) { r.Calls = nopServer{} }, false},
+		{"a fixed GraphQL operation", func(r *snapshot.Route) { r.Protocol = v1alpha1.UpstreamProtocolGraphQL }, true},
+		{"the GraphQL operations of clients", func(r *snapshot.Route) {
+			r.Protocol, r.Decoder, r.Upgrade = v1alpha1.UpstreamProtocolGraphQL, nopDecoder{}, nopServer{}
+		}, false},
+		{"a composition that asks models", func(r *snapshot.Route) { r.Decoder = nopDecoder{} }, true},
+		{"a websocket Upstream", func(r *snapshot.Route) { r.Protocol, r.Upgrade = v1alpha1.UpstreamProtocolWebSocket, nopServer{} }, false},
 	} {
 		rt := *fwd
 		tc.edit(&rt)
@@ -162,3 +173,12 @@ type nopForwarder struct{}
 func (nopForwarder) Forward(context.Context, *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
 	return nil, nil
 }
+
+// nopTranscoder is a Transcoder that makes no call.
+type nopTranscoder struct{ snapshot.Transcoder }
+
+// nopServer is a Server that nothing comes to.
+type nopServer struct{ snapshot.Server }
+
+// nopDecoder is a Decoder that reads nothing.
+type nopDecoder struct{ snapshot.Decoder }

@@ -1,0 +1,124 @@
+openapi: "3.1.0"
+info:
+  title: edge
+  version: rev-27994efedadb
+paths:
+  "/v1/books/{bookId}/cover":
+    put:
+      operationId: library-PutCover
+      parameters:
+        - name: bookId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          "*/*": {}
+  "/v1/books/{bookId}:lend":
+    post:
+      operationId: library-LendBook
+      parameters:
+        - name: bookId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                reader:
+                  type: string
+                until:
+                  format: date-time
+                  type: string
+              type: object
+  "/v1/shelves/{shelves}/books":
+    get:
+      operationId: library-ListBooks
+      description: "At most one of filter.author, filter.isbn may be set."
+      parameters:
+        - name: shelves
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: filter.author
+          in: query
+          schema:
+            type: string
+        - name: filter.isbn
+          in: query
+          schema:
+            type: string
+        - name: filter.since
+          in: query
+          schema:
+            format: date-time
+            type: string
+        - name: genres
+          in: query
+          schema:
+            items:
+              "$ref": "#/components/schemas/library.v1.Genre"
+            type: array
+        - name: pageSize
+          in: query
+          schema:
+            maximum: 2147483647
+            minimum: -2147483648
+            type: integer
+    post:
+      operationId: library-CreateBook
+      parameters:
+        - name: shelves
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: validateOnly
+          in: query
+          schema:
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/library.v1.Book"
+  "/v1/shelves/{shelves}/books/{books}":
+    get:
+      operationId: library-GetBook
+      parameters:
+        - name: shelves
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: books
+          in: path
+          required: true
+          schema:
+            type: string
+components:
+  schemas:
+    library.v1.Book:
+      additionalProperties: false
+      properties:
+        genre:
+          "$ref": "#/components/schemas/library.v1.Genre"
+        sequels:
+          items:
+            "$ref": "#/components/schemas/library.v1.Book"
+          type: array
+        title:
+          type: string
+      type: object
+    library.v1.Genre:
+      enum:
+        - GENRE_UNSPECIFIED
+        - NOVEL
+        - POEMS
+      type: string

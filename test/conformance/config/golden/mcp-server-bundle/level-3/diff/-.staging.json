@@ -1,0 +1,23 @@
+{
+  "format": "ruralz.diff.v1",
+  "from": {
+    "revision": "rev-262e11dfe5c3",
+    "digest": "sha256:262e11dfe5c339b3f0fd98c9d414d3ddd517df77b2a75e9bae8c341a46e129ad"
+  },
+  "to": {
+    "revision": "rev-262e11dfe5c3",
+    "bundle": "./mcp-server-bundle",
+    "digest": "sha256:262e11dfe5c339b3f0fd98c9d414d3ddd517df77b2a75e9bae8c341a46e129ad"
+  },
+  "environment": "staging",
+  "resources": [],
+  "effective": [],
+  "summary": {
+    "changed": 0,
+    "added": 0,
+    "removed": 0,
+    "modified": 0,
+    "routeChainsChanged": 0,
+    "impact": []
+  }
+}

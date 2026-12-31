@@ -1,0 +1,1 @@
+ruralz.yaml:38:68 error RZ-CFG-005 Route/shop-graph spec.graphql.operation.document: the operation selects a field that its type does not have

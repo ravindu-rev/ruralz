@@ -143,6 +143,7 @@ func TestDefaults(t *testing.T) {
 		"ValidationGraphQLConfig.automaticPersistedQueries":  `true`,
 		"ValidationGraphQLConfig.defaultListSize":            `10`,
 		"ValidationGraphQLConfig.introspection":              `true`,
+		"ValidationGraphQLConfig.keepAlive":                  `"15s"`,
 		"ValidationGraphQLConfig.maxAliases":                 `30`,
 		"ValidationGraphQLConfig.maxComplexity":              `5000`,
 		"ValidationGraphQLConfig.maxDepth":                   `12`,
@@ -422,9 +423,9 @@ func TestSecretFieldsCarrySecurity(t *testing.T) {
 }
 
 // releasedLevels are the fields each released schema level of ruralz/v1alpha1
-// added, as "Definition.property": 0.2.0 shipped level 1. The fields 0.1.0
-// shipped are level 0 and carry no x-ruralz-since. When a release ships a
-// new level, its fields join the table.
+// added, as "Definition.property": 0.2.0 shipped level 1 and 0.3.0 level 2.
+// The fields 0.1.0 shipped are level 0 and carry no x-ruralz-since. When a
+// release ships a new level, its fields join the table.
 func releasedLevels() [][]string {
 	return [][]string{
 		{ // 1
@@ -448,6 +449,50 @@ func releasedLevels() [][]string {
 			"RouteRedirect.locationExpression", "RouteRedirect.path", "RouteRedirect.prefix",
 			"RouteRedirect.query", "RouteRedirect.scheme", "RouteRedirect.status", "RouteSpec.mirrors",
 			"RouteSpec.redirect",
+		},
+		{ // 2
+			"AICredentials.oauth2", "AICredentials.sigv4", "AIGuardrailConfig.action",
+			"AIGuardrailConfig.allow", "AIGuardrailConfig.detectors", "AIGuardrailConfig.streaming",
+			"AIMCPConfig.allowOrigins", "AIMCPConfig.instructions", "AIMCPConfig.serverName",
+			"AIMCPConfig.tools", "AIModelLimits.maxAttempts", "AIModelSpec.allowedRegions",
+			"AIModelSpec.captureContent", "AIModelSpec.contentPolicyFallback",
+			"AIProviderSpec.allowedBetas", "AIProviderSpec.tokenEstimate",
+			"AISemanticCacheConfig.chargeHits", "AISemanticCacheConfig.embedding",
+			"AISigV4.accessKeyId", "AISigV4.region", "AISigV4.roleArn", "AISigV4.secretAccessKey",
+			"AISigV4.sessionToken", "AISigV4.source", "AISigV4.webIdentityTokenFile",
+			"AITokenBudgetConfig.key", "AITokenBudgetConfig.limits", "ActiveHealthCheck.service",
+			"GraphQLOperation.document", "GraphQLOperation.target", "GraphQLOperation.variables",
+			"GuardrailDetector.denyList", "GuardrailDetector.moderation", "GuardrailDetector.name",
+			"GuardrailDetector.pattern", "GuardrailModeration.model", "GuardrailModeration.provider",
+			"GuardrailModeration.timeout", "Limits.maxChunkBytes", "Limits.maxLongLivedPercent",
+			"Listener.http3AdvertisedPort", "LongPromptPrice.aboveTokens",
+			"LongPromptPrice.cacheWriteInputPerMillionTokens",
+			"LongPromptPrice.cachedInputPerMillionTokens",
+			"LongPromptPrice.extendedCacheWriteInputPerMillionTokens",
+			"LongPromptPrice.inputPerMillionTokens", "LongPromptPrice.outputPerMillionTokens",
+			"MCPTool.description", "MCPTool.inputSchema", "MCPTool.inputSchemaFrom", "MCPTool.method",
+			"MCPTool.name", "MCPTool.outputSchema", "MCPTool.route",
+			"ModelPrice.cacheWriteInputPerMillionTokens",
+			"ModelPrice.extendedCacheWriteInputPerMillionTokens", "ModelPrice.longPrompt",
+			"ModelTokenEstimate.model", "ModelTokenEstimate.ratio", "PinnedContent.digest",
+			"PinnedContent.file", "PinnedContent.image", "Pricing.serverTools", "Quota.amount",
+			"Quota.currency", "RouteGraphQL.operation", "RouteGraphQL.subgraphs",
+			"RouteGraphQL.supergraph", "RouteSpec.graphql", "RouteSubgraph.name",
+			"RouteSubgraph.upstream", "SemanticEmbedding.dimensions", "SemanticEmbedding.model",
+			"SemanticEmbedding.provider", "SemanticEmbedding.timeout",
+			"ServerToolPrice.perThousandCalls", "ServerToolPrice.tool", "TokenBudgetLimit.amount",
+			"TokenBudgetLimit.calendar", "TokenBudgetLimit.currency", "TokenBudgetLimit.tokens",
+			"TokenBudgetLimit.window", "TokenEstimate.models", "TokenEstimate.ratio",
+			"UpstreamGRPC.descriptors", "UpstreamGraphQL.subscriptions", "UpstreamSpec.graphql",
+			"UpstreamSpec.grpc", "UpstreamSpec.httpVersion", "UpstreamSpec.websocket",
+			"UpstreamWebSocket.claims", "UpstreamWebSocket.compression", "UpstreamWebSocket.mode",
+			"UpstreamWebSocket.writeTimeout", "ValidationGraphQLConfig.automaticPersistedQueries",
+			"ValidationGraphQLConfig.defaultListSize", "ValidationGraphQLConfig.introspection",
+			"ValidationGraphQLConfig.maxAliases", "ValidationGraphQLConfig.maxComplexity",
+			"ValidationGraphQLConfig.maxDepth", "ValidationGraphQLConfig.maxFields",
+			"ValidationGraphQLConfig.maxSessionOperations",
+			"ValidationGraphQLConfig.sessionOperationsPerSecond",
+			"ValidationGraphQLConfig.trustedDocuments",
 		},
 	}
 }

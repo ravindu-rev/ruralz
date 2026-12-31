@@ -69,6 +69,14 @@ type Target struct {
 	MaxBodyBytes int64
 	// Caller makes the calls of the leg; nil forwards the client's request.
 	Caller Caller
+	// Subscription is set for the POST that opens a GraphQL subscription, whose
+	// answer is a stream of events and passes no onUpstreamResponseBody: a Policy
+	// that would read its body there cannot decide, before the leg sends anything
+	// (snapshot.LegRun.Bodiless). At an Upstream whose graphql.subscriptions is
+	// websocket, each attempt opens a connection for it in the place of that
+	// request, for whose first message the body is left: the answer is the 101 of a
+	// websocket Upstream then.
+	Subscription bool
 	// Attempts is how many attempts earlier legs of the request made, when
 	// its attempts count over several legs: those of an ai Upstream's
 	// candidates.
@@ -127,7 +135,8 @@ const (
 // (ring-hash by hashKey, avoiding the Endpoints this leg tried), runs
 // onUpstreamRequest and the transport-time signing hook
 // (snapshot.LegRun.Sign) and sends the request on the Endpoint's pool: to a
-// websocket Upstream the opening handshake of a connection of its own, whose
+// websocket Upstream, and for a subscription at a graphql one that takes them
+// so, the opening handshake of a connection of its own, whose
 // valid 101 is a response like any other but for its Body
 // (snapshot.Switched), or, in multiplex mode, nothing where another leg opened a
 // connection that has a place for the session (legState.join). After
@@ -136,7 +145,8 @@ const (
 // attempt's error kind) and retryOn (or a Filter's retry) decide on a
 // retry under the replay rule, the attempts, the deadlines, the breaker,
 // Retry-After and the retry budget. The final response runs
-// onUpstreamResponseBody (within t.MaxBodyBytes) and is returned
+// onUpstreamResponseBody (within t.MaxBodyBytes), unless it is that of a
+// subscription, and is returned
 // unchanged; its Body releases the bulkhead slot when closed or read to
 // the end. A leg without a response returns a *LegError with the code of
 // the selection rule (504 RZ-UP-003, 502 RZ-UP-007, RZ-UP-001, RZ-UP-002
@@ -187,10 +197,14 @@ type legState struct {
 	o    *snapshot.Outbound
 	t    Target
 	base *expr.Vars
-	// method, path, query, header and body are what every attempt sends.
+	// method, path, query, header and body are what every attempt sends, ws the
+	// handshake that it begins with, nil for an ordinary request, and tls the entry
+	// of its pools.
 	method, path, query string
 	header              http.Header
 	body                snapshot.RequestBody
+	ws                  *webSocket
+	tls                 *tlsEntry
 	// asked is the method by which retryOn and failureWhen judge the attempts:
 	// the one they send, or the client's when its request is transcoded.
 	asked string
@@ -275,6 +289,7 @@ func (m *Manager) putLeg(ls *legState) {
 	ls.u, ls.o, ls.base, ls.hooks = nil, nil, nil, nil
 	ls.t = Target{}
 	ls.method, ls.asked, ls.path, ls.query, ls.header, ls.body = "", "", "", "", nil, nil
+	ls.ws, ls.tls = nil, nil
 	ls.key, ls.random = 0, false
 	clear(ls.tried)
 	ls.tried = ls.tried[:0]
@@ -295,7 +310,10 @@ func (m *Manager) putLeg(ls *legState) {
 // init starts a leg of u for o. The error is that of a request that cannot be
 // transcoded for u.
 func (ls *legState) init(ctx context.Context, u *Upstream, o *snapshot.Outbound, t Target) error {
-	ls.u, ls.t = u, t
+	ls.u, ls.t, ls.ws, ls.tls = u, t, u.ws, u.tls
+	if t.Subscription && u.sockets != nil {
+		ls.ws, ls.tls = u.sockets, u.socketTLS
+	}
 	if ls.fleg = &ls.own; t.Caller != nil {
 		ls.fleg = new(filter.Leg)
 	}
@@ -319,6 +337,9 @@ func (ls *legState) aim(o *snapshot.Outbound) {
 	if ls.method == "" {
 		ls.method = o.X.Method()
 	}
+	if ls.dials() {
+		ls.method = http.MethodGet
+	}
 	ls.asked = ls.method
 	if ls.t.Path != "" {
 		ls.path, ls.query = ls.t.Path, ls.t.RawQuery
@@ -326,6 +347,10 @@ func (ls *legState) aim(o *snapshot.Outbound) {
 	}
 	ls.path, ls.query = filter.Target(o.X)
 }
+
+// dials reports whether the attempts open a connection in the place of the
+// request that o says, which is the first message there.
+func (ls *legState) dials() bool { return ls.t.Subscription && ls.ws != nil }
 
 // gotConn counts the attempt on the connection the transport gave it
 // (httptrace.ClientTrace.GotConn), and records in Outbound.Reached that
@@ -371,7 +396,7 @@ func (ls *legState) onDeadline() {
 // run is the attempt loop.
 func (ls *legState) run(ctx context.Context) (*snapshot.UpstreamResponse, error) {
 	u := ls.u
-	shares := u.ws.shares()
+	shares := ls.ws.shares()
 	var g resilience.Gate
 	switch {
 	case !shares:
@@ -545,6 +570,9 @@ func (ls *legState) send(ctx context.Context, a *resilience.Attempt, end *attemp
 	number := ls.t.Attempts + a.Number
 	sctx, span := m.tracer.StartUpstream(rec, u.spanName, emit.UpstreamAttrs{Attempt: number, Endpoint: ep.identity, Step: ls.t.Step})
 	end.span = span
+	if op := ls.o.Operation; op != nil {
+		op.Describe(span)
+	}
 	rctx := ls.traced(sctx, rec)
 	var gc *grpcCall
 	if u.grpc {
@@ -559,20 +587,27 @@ func (ls *legState) send(ctx context.Context, a *resilience.Attempt, end *attemp
 		req = ls.newRequest(rctx, rec, end.out, ep, body, cl) //nolint:contextcheck // rctx and rec are contexts derived from ctx by begin.
 	}
 	m.tracer.Inject(sctx, ls.o.Trace, req.Header) //nolint:contextcheck // sctx is a context derived from ctx by begin.
-	ask := u.ws.open()
+	ask := ls.ws.open()
 	if ask != nil {
 		ask.Write(req.Header)
 	}
 	*ls.fleg = filter.Leg{Upstream: u.name, Step: ls.t.Step, Attempt: number, Endpoint: ep.identity, Request: req, Body: ls.ownBody(), MaxBodyBytes: ls.t.MaxBodyBytes}
+	var gen *filter.Response
 	if ls.hooks == nil {
 		if call != nil {
 			ls.hooks = call.Hooks(ctx)
 		} else if ls.o.Hooks != nil {
 			ls.hooks = ls.o.Hooks.BeginLeg(ctx, u.name, ls.t.Step)
+			if ls.t.Subscription {
+				gen = ls.hooks.Bodiless(sctx, ls.fleg) //nolint:contextcheck // sctx is a context derived from ctx by begin.
+			}
 		}
 	}
 	if ls.hooks != nil {
-		if gen := ls.hooks.OnUpstreamRequest(sctx, ls.fleg); gen != nil { //nolint:contextcheck // sctx is a context derived from ctx by begin.
+		if gen == nil {
+			gen = ls.hooks.OnUpstreamRequest(sctx, ls.fleg) //nolint:contextcheck // sctx is a context derived from ctx by begin.
+		}
+		if gen != nil {
 			closeBody(req)
 			end.status = gen.Status
 			end.finish()
@@ -641,7 +676,7 @@ func (ls *legState) send(ctx context.Context, a *resilience.Attempt, end *attemp
 	}
 	end.ep = ep
 	ep.inflight.Add(1)
-	end.pool = rt.poolFor(ep, u.tls)
+	end.pool = rt.poolFor(ep, ls.tls)
 	end.start = m.clk.Now()
 	tracked := false
 	if j, ok := ls.view.health(ch.Index); ok {
@@ -691,7 +726,9 @@ func (ls *legState) roundTrip(ctx context.Context, end *attemptEnd, gc *grpcCall
 // that sees its client leave ends the exchange its own way, net/http with an
 // empty 200, and the transport may still read that while it closes the
 // connection (docs/architecture/09-traffic-management-and-resilience.md
-// "Deadlines"). Nor is a 101 that does not answer ask (switched).
+// "Deadlines"). Nor is a 101 that does not answer ask (switched), or an answer
+// of success to the handshake of a subscription, such as the page that a service
+// shows a browser: the request that it answers was never made.
 func answered(actx context.Context, dl *resilience.Deadline, ask *handshake.Request, req *http.Request, resp *http.Response, err error) (*http.Response, error) {
 	if err != nil {
 		return nil, err
@@ -701,10 +738,15 @@ func answered(actx context.Context, dl *resilience.Deadline, ask *handshake.Requ
 		_ = resp.Body.Close()
 		return nil, fmt.Errorf("upstream: the attempt ended before its response: %w", context.Cause(actx))
 	}
-	if resp.StatusCode == http.StatusSwitchingProtocols {
+	switch {
+	case resp.StatusCode == http.StatusSwitchingProtocols:
 		if err := switched(ask, req, resp); err != nil {
 			return nil, err
 		}
+	case resp.StatusCode/100 == 2 && ask != nil && ask.Protocol == handshake.GraphQL:
+		_ = resp.Body.Close()
+		return nil, errNoSocket
+	default:
 	}
 	return resp, nil
 }
@@ -776,7 +818,7 @@ func (ls *legState) choose() (ch balance.Choice, ep *epState, ok bool) {
 // openBody opens the request body for one attempt; a handshake has none.
 func (ls *legState) openBody() (io.ReadCloser, int64, error) {
 	b := ls.body
-	if b == nil || ls.u.ws != nil {
+	if b == nil || ls.ws != nil {
 		return http.NoBody, 0, nil
 	}
 	rc, err := b.Open()
@@ -795,7 +837,7 @@ func (ls *legState) ownBody() []byte {
 	switch b := ls.o.Body; {
 	case !ls.o.Own:
 		return nil
-	case b == nil || b.Buffered() == nil:
+	case b == nil || ls.ws != nil || b.Buffered() == nil:
 		return []byte{}
 	default:
 		return b.Buffered()
@@ -1061,7 +1103,7 @@ func (ls *legState) answer(ctx context.Context, resp *http.Response, fb *finalBo
 	u, rec := ls.u, fb.end.rec
 	ls.fleg.Response = resp
 	var replace *filter.Response
-	if ls.hooks != nil && ls.admitted(resp) {
+	if ls.hooks != nil && !ls.t.Subscription && ls.admitted(resp) {
 		// The body Phase runs on the leg context, since reading the body to
 		// its end finishes the attempt and cancels the attempt context,
 		// under the attempt's span, which stays open until the Phase ends:

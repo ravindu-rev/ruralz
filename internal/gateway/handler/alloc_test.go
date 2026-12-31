@@ -36,6 +36,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
@@ -268,7 +269,7 @@ func newNode(tb testing.TB, p nodeParts) *Handler {
 		Openers: manager.Openers{Memory: memory.Open},
 	})
 	tb.Cleanup(func() { _ = stores.Close(context.Background()) })
-	ups := upstream.NewManager(upstream.Options{Clock: clk, Status: rt, Tracer: rt.Tracer(), Send: p.upstream})
+	ups := upstream.NewManager(upstream.Options{Clock: clk, Resolver: discoverytest.NoNames{}, Status: rt, Tracer: rt.Tracer(), Send: p.upstream})
 	units := admission.NewUnits(admission.DefaultUnits)
 	budget := p.buffers
 	if budget == nil {

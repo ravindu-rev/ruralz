@@ -25,6 +25,9 @@ import (
 // the connection hooks, MaxConns overflow resets and goroutines returning
 // to baseline after Close, verified against a TCP echo server.
 
+// refused is an address nothing listens on.
+const refused = "127.0.0.1:1"
+
 // echo is a TCP echo server; with upper set it echoes upper case, so tests
 // can tell two upstreams apart.
 type echo struct {
@@ -686,10 +689,8 @@ func TestSetUpstream(t *testing.T) { // Upstream switch (scripted failover)
 // from and goes to.
 func TestSetUpstreams(t *testing.T) {
 	a, b := startEcho(t, false), startEcho(t, true)
-	gone := startEcho(t, false)
-	gone.close()
 	p := start(t, Config{Upstream: a.addr()})
-	p.SetUpstreams(a.addr(), gone.addr(), b.addr())
+	p.SetUpstreams(a.addr(), refused, b.addr())
 	conns := make([]*net.TCPConn, 6)
 	for i, want := range []string{"abc", "ABC", "ABC", "abc", "ABC", "ABC"} {
 		conns[i] = dial(t, p.Addr())
@@ -704,7 +705,7 @@ func TestSetUpstreams(t *testing.T) {
 			t.Errorf("Conns()[%d] = %+v, want %+v", i, infos[i], want)
 		}
 	}
-	p.SetUpstreams(gone.addr(), gone.addr())
+	p.SetUpstreams(refused, refused)
 	expectReset(t, p.Addr(), "no upstream left")
 	mustEcho(t, conns[0], "def", "def") // live connections keep their upstream
 }
@@ -726,13 +727,7 @@ func TestMaxConnsOverflowResets(t *testing.T) { // MaxConns overflow resets
 
 func TestUpstreamFailures(t *testing.T) {
 	// A refused upstream dial resets the client.
-	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dead := ln.Addr().String()
-	_ = ln.Close()
-	p := start(t, Config{Upstream: dead})
+	p := start(t, Config{Upstream: refused})
 	expectReset(t, p.Addr(), "dead upstream")
 	// An upstream reset propagates as a reset to the client.
 	rst, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")

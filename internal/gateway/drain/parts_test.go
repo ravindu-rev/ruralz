@@ -17,6 +17,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -300,5 +302,110 @@ func TestRealPartsDrainInWaves(t *testing.T) {
 	}
 	if set.Bound() {
 		t.Error("a listener socket is still bound after the Drain")
+	}
+}
+
+// TestRealPartsCutOffARequest runs the deadline of a Drain over the listeners
+// and the retirer of a Node with a request that ends only with its connection,
+// as one does that writes to a client that takes nothing: the connection closes
+// EndWindow after the deadline, the request returns, and the steps come after
+// its last write, with the clock where it was.
+func TestRealPartsCutOffARequest(t *testing.T) {
+	clk := clocktest.New(clock.Real().Now())
+	start := clk.Now()
+	ctx := t.Context()
+	var mu sync.Mutex
+	var order []string
+	did := func(what string) {
+		mu.Lock()
+		defer mu.Unlock()
+		order = append(order, what)
+	}
+
+	digest, err := revision.Parse("sha256:162af81f5de482d540e09cf25205ffe39b705fd2dcf5eca88eb42e92b098a85e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := retire.New(retire.Config{Clock: clk})
+	if _, err := holder.Publish(&snapshot.Snapshot{Revision: revision.Revision{Digest: digest}}); err != nil {
+		t.Fatal(err)
+	}
+	begun := make(chan struct{})
+	limiter := admission.NewConnLimiter(admission.DefaultConnections)
+	set, err := listener.New(listener.Options{
+		Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			stripe := holder.ConnStripe()
+			// Neither deadlines nor a cancellation reach it.
+			rec := &snapshot.PinnedRequest{}
+			s := holder.Pin(stripe, rec)
+			defer holder.Unpin(s, stripe, rec)
+			close(begun)
+			<-r.Context().Done()
+			did("the last write of the request")
+		}),
+		Conns: limiter,
+		Clock: clk,
+		Hosts: []string{"127.0.0.1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = set.Close() })
+	plan, err := set.Prepare(ctx, &snapshot.Snapshot{
+		Listeners: []*snapshot.Listener{{Name: "web", Protocol: v1alpha1.ListenerProtocolHTTP}},
+		Gateway:   snapshot.Gateway{AdminPort: 9901},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	logs := &captureHandler{}
+	drainer, err := New(Config{
+		Readiness:   readiness.New(),
+		Listeners:   set,
+		Retirer:     holder,
+		Stops:       []Step{{Name: "admin", Run: func(context.Context) error { did("admin"); return nil }}},
+		Steps:       []Step{{Name: "state store", Run: func(context.Context) error { did("state store"); return nil }}},
+		Connections: limiter.Open,
+		Clock:       clk,
+		Rand:        half,
+		Logger:      slog.New(logs),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := dial(t, set.Addr("web").String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(c, "GET / HTTP/1.1\r\nHost: node\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	recv(t, "the request to begin", begun)
+
+	code := make(chan int, 1)
+	go func() { code <- drainer.Run(context.WithoutCancel(ctx)) }()
+	drainer.Signal()
+	drainer.Signal() // to its deadline
+	due, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	if err := clk.BlockUntilAllDue(due, start.Add(EndBound), 2); err != nil {
+		t.Fatal("the Drain does not reach its deadline")
+	}
+	waitFor(t, "the deadline's record", func() bool { return logs.count("drain deadline reached", "connections=1", "ended=1") == 1 })
+	clk.Set(start.Add(EndWindow))
+	if !c.closedByPeer(t) {
+		t.Error("the connection of the request stayed open")
+	}
+	if got := recv(t, "Run to return", code); got != setting.ExitOK {
+		t.Errorf("exit code = %d, want %d", got, setting.ExitOK)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"the last write of the request", "admin", "state store"}; !slices.Equal(order, want) {
+		t.Errorf("order %q, want %q", order, want)
 	}
 }

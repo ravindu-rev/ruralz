@@ -295,8 +295,8 @@ func TestRulesMatchDocument(t *testing.T) {
 			got = append(got, documentedRule{group: g.name, name: r.name, expr: r.expr, forDur: r.forDur, severity: r.severity})
 		}
 	}
-	if len(want) != 18 {
-		t.Errorf("the document lists %d rules, want 18", len(want))
+	if len(want) != 19 {
+		t.Errorf("the document lists %d rules, want 19", len(want))
 	}
 	for i := range max(len(got), len(want)) {
 		var g, w documentedRule
@@ -478,6 +478,42 @@ func TestDashboardPack(t *testing.T) {
 	}
 }
 
+// TestSessionOperationPanels: Route detail charts the operations of GraphQL
+// sessions per selected Route, by what became of them and by the time that
+// those of each type took.
+func TestSessionOperationPanels(t *testing.T) {
+	quantile := func(of string) string {
+		return "histogram_quantile(" + of + ", sum by (le, route, type) (rate(" + catalog.GraphQLSessionOperationSeconds +
+			`_bucket{route=~"$route"}` + rateWindow + ")))"
+	}
+	for title, want := range map[string]struct{ unit, description, exprs string }{
+		"Operations of GraphQL sessions": {
+			unitOps, strings.Join(catalog.SessionOperationResults(), " "),
+			"sum by (route, result) (rate(" + catalog.GraphQLSessionOperationsTotal + `{route=~"$route"}` + rateWindow + "))",
+		},
+		"Duration of the operations of GraphQL sessions": {unitSeconds, "subscription", quantile("0.5") + "\n" + quantile("0.99")},
+	} {
+		i := slices.IndexFunc(routeDashboard().panels, func(p panelDef) bool { return p.title == title })
+		if i < 0 {
+			t.Errorf("Route detail has no panel %q", title)
+			continue
+		}
+		p := routeDashboard().panels[i]
+		var exprs []string
+		for _, target := range p.targets {
+			exprs = append(exprs, target.expr)
+		}
+		if got := strings.Join(exprs, "\n"); got != want.exprs || p.unit != want.unit {
+			t.Errorf("Route detail panel %q charts\n%s\nin %s, want\n%s\nin %s", title, got, p.unit, want.exprs, want.unit)
+		}
+		for _, word := range strings.Fields(want.description) {
+			if !strings.Contains(p.description, word) {
+				t.Errorf("the description of Route detail panel %q does not name %s", title, word)
+			}
+		}
+	}
+}
+
 // TestCachePanels: Route detail charts the Response Cache's background
 // revalidations per selected Route and result, and the State Store
 // dashboard the Node's dropped revalidations by reason beside the
@@ -642,8 +678,8 @@ func TestAIPanels(t *testing.T) {
 			t.Errorf("no panel charts %s", f.Name)
 		}
 	}
-	if n != 17 {
-		t.Errorf("the catalog has %d AI families, want 17", n)
+	if n != 25 {
+		t.Errorf("the catalog has %d AI families, want 25", n)
 	}
 	vars := map[string]string{"route": "route", "aimodel": "aimodel", "provider": "provider", "from": "provider"}
 	for _, p := range d.panels {
@@ -688,6 +724,8 @@ func TestAIPanels(t *testing.T) {
 		"Share of requests a Token Budget refused": `sum by (policy) (rate(ruralz_ai_budget_decisions_total{result=~"denied|no_quota|fail_closed"}` + w +
 			`)) / sum by (policy) (rate(ruralz_ai_budget_decisions_total` + w + `))`,
 		"Semantic Cache degraded reasons": `max by (instance, reason) (ruralz_node_degraded_info{reason=~"semantic_cache_unsupported|state_store_eviction_policy"}) > 0`,
+		"Share of the calls of MCP tools that failed": `sum by (policy, tool) (rate(ruralz_ai_mcp_tool_errors_total` + w +
+			`)) / sum by (policy, tool) (rate(ruralz_ai_mcp_tool_duration_seconds_count` + w + `))`,
 	}
 	for _, p := range d.panels {
 		if expr, ok := want[p.title]; ok {
@@ -804,6 +842,9 @@ func TestPromtoolFixtureCoverage(t *testing.T) {
 	}
 	for _, c := range catalog.AIAttemptErrorClasses() {
 		want = append(want, `ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="`+c+`"}'`+"\n        values: '0x40'")
+	}
+	for _, r := range catalog.AIRefreshFailureReasons() {
+		want = append(want, `ruralz_ai_provider_refresh_failures_total{instance="n1",provider="openai-prod",reason="`+r+`"}'`+"\n        values: '0x40'")
 	}
 	for _, r := range catalog.AISemanticCacheSkipReasons() {
 		want = append(want, `ruralz_ai_semantic_cache_store_skipped_total{instance="n1",route="support-chat",reason="`+r+`"}'`+"\n        values: '0x40'")

@@ -19,7 +19,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/secret"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // MaxResponseBytes caps a token response body after content decoding at
@@ -52,13 +54,18 @@ const (
 // echoed, since it may carry the token, and a secret is never part of
 // one.
 var (
-	errNoSecret      = errors.New("the credential secret has no resolved value")
-	errMalformed     = errors.New("token response is not a JSON object")
-	errNoAccessToken = errors.New("token response has no access_token")
-	errTokenChars    = errors.New("token response access_token is not visible ASCII")
-	errTokenType     = errors.New("token response token_type is not Bearer")
-	errExpiresIn     = errors.New("token response expires_in is not a positive integer")
+	errNoSecret      = upstreamcred.Failure(emit.AIRefreshSecret, errors.New("the credential secret has no resolved value"))
+	errMalformed     = invalid("token response is not a JSON object")
+	errNoAccessToken = invalid("token response has no access_token")
+	errTokenChars    = invalid("token response access_token is not visible ASCII")
+	errTokenType     = invalid("token response token_type is not Bearer")
+	errExpiresIn     = invalid("token response expires_in is not a positive integer")
 )
+
+// invalid returns the failure of a fetch whose response holds no usable token.
+func invalid(text string) error {
+	return upstreamcred.Failure(emit.AIRefreshInvalid, errors.New(text))
+}
 
 // token is an obtained access or ID token. It never prints its value.
 type token struct {
@@ -94,6 +101,21 @@ func (e *statusError) Error() string {
 	return msg
 }
 
+// Error codes of a server that cannot serve the request now, whatever its
+// status (RFC 6749 section 4.1.2.1).
+const (
+	codeServerError = "server_error"
+	codeUnavailable = "temporarily_unavailable"
+)
+
+// reason returns the reason that the fetch counts as.
+func (e *statusError) reason() int {
+	if e.code == codeServerError || e.code == codeUnavailable {
+		return emit.AIRefreshUnavailable
+	}
+	return upstreamcred.ReasonOfStatus(e.status)
+}
+
 // knownErrorCodes returns the RFC 6749 error codes a fetch failure may
 // name (section 5.2, and server_error and temporarily_unavailable of
 // section 4.1.2.1 that servers also answer); only these are repeated, so
@@ -101,7 +123,7 @@ func (e *statusError) Error() string {
 func knownErrorCodes() []string {
 	return []string{
 		"invalid_request", "invalid_client", "invalid_grant", "unauthorized_client",
-		"unsupported_grant_type", "invalid_scope", "server_error", "temporarily_unavailable",
+		"unsupported_grant_type", "invalid_scope", codeServerError, codeUnavailable,
 	}
 }
 
@@ -170,7 +192,8 @@ func roundTrip(c *http.Client, req *http.Request) ([]byte, error) {
 		return nil, fmt.Errorf("token response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, &statusError{status: resp.StatusCode, code: errorCodeOf(body)}
+		e := &statusError{status: resp.StatusCode, code: errorCodeOf(body)}
+		return nil, upstreamcred.Failure(e.reason(), e)
 	}
 	return body, nil
 }

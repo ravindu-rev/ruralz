@@ -45,6 +45,9 @@ type End struct {
 	// Code is the RZ code of the failure that ended the session, "" when none
 	// did.
 	Code string
+	// Hasty says that the peers get no time to answer their close frames: one that
+	// was waited for long enough does not hold up whoever learns of the end.
+	Hasty bool
 
 	// early is set for the end of a hop whose peer may have said more than
 	// what ended it: a failed write tells nothing of the close frame that
@@ -196,6 +199,15 @@ func (s *Session) End(e End) {
 	}
 }
 
+// Enter takes a message in hand that no peer has sent, such as the answer to one
+// that takes its time: a session that has to go away waits for it until Leave, as
+// long as it does for any other. It reports false once the session is going away,
+// when nothing begins any more. Any goroutine may call it.
+func (s *Session) Enter() bool { return s.gate.enter() }
+
+// Leave lets go of a message that Enter took.
+func (s *Session) Leave() { s.gate.leave() }
+
 // outcome is how a Task ended.
 type outcome struct {
 	end   End
@@ -273,14 +285,14 @@ func perform(ctx context.Context, t Task) (o outcome) {
 }
 
 // farewell closes c with what say says and recovers it: a hop that cannot be
-// closed in peace is cut.
-func farewell(c *Conn, say Close) (fault *snapshot.Fault) {
+// closed in peace is cut. hasty is that of the End.
+func farewell(c *Conn, say Close, hasty bool) (fault *snapshot.Fault) {
 	defer func() {
 		if fault = recovered(recover()); fault != nil {
 			c.cut()
 		}
 	}()
-	c.goodbye(say)
+	c.goodbye(say, hasty)
 	return nil
 }
 
@@ -332,8 +344,9 @@ func (s *Session) wait(ctx context.Context, done <-chan outcome, left int) (End,
 			away = nil
 			gone := Both(CodeGoingAway, "")
 			gone.cause = why
-			settle(gone)
+			// Nothing begins any more once its last time runs.
 			empty = s.gate.close()
+			settle(gone)
 		case <-empty:
 			return last, left
 		case <-limit:
@@ -390,10 +403,10 @@ func (s *Session) close(ctx context.Context, end End) {
 		fault *snapshot.Fault
 	)
 	if c := s.upstream; c != nil {
-		hops.Go(func() { fault = farewell(c, end.Upstream) })
+		hops.Go(func() { fault = farewell(c, end.Upstream, end.Hasty) })
 	}
 	if c := s.client; c != nil {
-		s.blame(farewell(c, end.Client))
+		s.blame(farewell(c, end.Client, end.Hasty))
 	}
 	hops.Wait()
 	s.blame(fault)

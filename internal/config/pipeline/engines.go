@@ -155,7 +155,7 @@ func engineDiagnostics(files *tree.FileTable, r *hub.Resource, fs []hub.EngineFi
 		p := diag.Path{diag.Field("spec"), diag.Field("config")}.Append(f.Path...)
 		ds = append(ds, diag.Diagnostic{
 			Code: f.Code, Severity: diag.SeverityError, Location: locatePath(files, r, p), Resource: r.ResourceID(),
-			Path: p, Message: f.Message, Hint: f.Hint,
+			Path: p, Message: f.Message, Hint: f.Hint, SignatureFailed: f.SignatureFailed,
 		})
 	}
 	return ds
@@ -265,5 +265,5 @@ func fetchFinding(ref string, err error) hub.EngineFinding {
 	if code, ok := errcode.CodeOf(err); !ok || code != hub.CodeEngineArtifact {
 		msg = "policy artifact " + ref + " is unavailable: " + err.Error()
 	}
-	return hub.EngineFinding{Code: hub.CodeEngineArtifact, Path: diag.Path{diag.Field("bundle")}, Message: msg}
+	return hub.EngineFinding{Code: hub.CodeEngineArtifact, Path: diag.Path{diag.Field("bundle")}, Message: msg, SignatureFailed: hub.SignatureFailed(err)}
 }

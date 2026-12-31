@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -15,7 +16,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/mem"
+	"google.golang.org/grpc/metadata"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockgrpc"
@@ -408,25 +412,150 @@ func TestSendLendsMemory(t *testing.T) {
 	up.runs.Wait()
 }
 
-// TestLastMessage checks that the last message of a call that its owner ends in
-// the middle is with the server before it learns of the end, whatever its size,
-// and that the end of the messages follows it.
-func TestLastMessage(t *testing.T) {
-	for name, size := range map[string]int{"empty": 0, "small": 100, "copied otherwise": copied, "large": 1 << 20} {
+// overlapped is an uplink whose server answers while the first message goes out.
+type overlapped struct{ *uplink }
+
+// Start implements Uplink.
+func (u overlapped) Start(s Sender) {
+	if own, ok := s.(*sender); ok {
+		own.c.stream = &overlap{ClientStream: own.c.stream, sending: make(chan struct{}), answered: make(chan struct{})}
+	}
+	u.uplink.Start(s)
+}
+
+// overlap is a stream that takes the server's headers once grpc-go is sending the
+// first message, which goes on once they are in.
+type overlap struct {
+	grpc.ClientStream
+	begun             sync.Once
+	sending, answered chan struct{}
+}
+
+// Header implements grpc.ClientStream.
+func (o *overlap) Header() (metadata.MD, error) {
+	<-o.sending
+	defer close(o.answered)
+	return o.ClientStream.Header()
+}
+
+// SendMsg implements grpc.ClientStream.
+func (o *overlap) SendMsg(m any) error {
+	defer o.begin() // for a message that grpc-go refuses
+	out, ok := m.(*outgoing)
+	if !ok {
+		return fmt.Errorf("no message: %T", m)
+	}
+	return o.ClientStream.SendMsg(&outgoing{data: &watched{Buffer: out.data, o: o}})
+}
+
+// begin tells Header that the first message is on its way.
+func (o *overlap) begin() { o.begun.Do(func() { close(o.sending) }) }
+
+// watched is the memory of a message. grpc-go takes a reference to it as it begins to
+// send, and another one for the connection, which tells that it is sending.
+type watched struct {
+	mem.Buffer
+	o    *overlap
+	refs atomic.Int32
+}
+
+// Ref implements mem.Buffer.
+func (w *watched) Ref() {
+	if w.refs.Add(1) == 2 {
+		w.o.begin()
+		<-w.o.answered
+	}
+	w.Buffer.Ref()
+}
+
+// TestFirstMessageMeetsTheAnswer checks that the messages of a client go on when the
+// headers of the server come while the first of them goes out: Send returns, for a
+// message whose memory it lends too.
+func TestFirstMessageMeetsTheAnswer(t *testing.T) {
+	for name, size := range map[string]int{"copied": 100, "lent": copied + 1} {
 		t.Run(name, func(t *testing.T) {
+			want := []string{strings.Repeat("a", size), strings.Repeat("b", size), "last"}
 			got := make(chan []string, 1)
-			s := raw(t, func(_ http.ResponseWriter, req *http.Request) {
+			s := raw(t, func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("Content-Type", contentType)
+				w.Header().Set("Trailer", "Grpc-Status")
+				_ = http.NewResponseController(w).Flush()
 				msgs, err := messagesOf(req.Body)
 				if err != nil {
 					t.Errorf("the messages of the client ended with %v", err)
 				}
 				got <- msgs
+				w.Header().Set("Grpc-Status", "0")
+			})
+			r := newRig(t, s.Addr(), nil)
+			ctx, cancel := context.WithTimeout(t.Context(), patience)
+			defer cancel()
+			up := &uplink{run: func(s Sender) {
+				for i, m := range want[:2] {
+					if err := s.Send([]byte(m)); err != nil {
+						t.Errorf("Send of message %d = %v", i, err)
+					}
+				}
+				if err := s.Last([]byte(want[2])); err != nil {
+					t.Errorf("Last() = %v", err)
+				}
+			}}
+			resp, err := r.RoundTrip(r.request(ctx, &Call{}, nil, overlapped{up}, -1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if _, err := messagesOf(resp.Body); err != nil {
+				t.Errorf("the call ended with %v", err)
+			}
+			up.runs.Wait()
+			if len(got) == 0 {
+				t.Fatal("the server never got the end of the messages")
+			}
+			if msgs := <-got; !slices.Equal(msgs, want) {
+				t.Errorf("the server got %d messages, want the %d of the client", len(msgs), len(want))
+			}
+		})
+	}
+}
+
+// TestLastMessage checks that the last message of a call that its owner ends in
+// the middle is with the server before it learns of the end, whatever its size and
+// however late the server reads. What follows is the end of the messages, or that of
+// the call alone: grpc-go says the first only once the server has room for more, also
+// when nothing more comes.
+func TestLastMessage(t *testing.T) {
+	const window = 1 << 20 // what net/http's server lets in unread
+	for name, tt := range map[string]struct {
+		size int
+		// late has the server read nothing until the call is over.
+		late bool
+	}{
+		"empty":                  {size: 0},
+		"small":                  {size: 100},
+		"copied otherwise":       {size: copied},
+		"large":                  {size: window},
+		"small, read late":       {size: 100, late: true},
+		"all the room, and late": {size: window - len("first") - 2*prefix, late: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := make(chan []string, 1)
+			s := raw(t, func(_ http.ResponseWriter, req *http.Request) {
+				if tt.late {
+					<-req.Context().Done()
+				}
+				msgs, err := messagesOf(req.Body)
+				if err != nil && !strings.Contains(err.Error(), "CANCEL") {
+					t.Errorf("the messages of the client ended with %v", err)
+				}
+				got <- msgs
+				<-req.Context().Done() // no answer comes before the call is over
 			})
 			r := newRig(t, s.Addr(), nil)
 			enough := errors.New("enough")
 			ctx, cancel := context.WithCancelCause(t.Context())
 			defer cancel(nil)
-			last := strings.Repeat("z", size)
+			last := strings.Repeat("z", tt.size)
 			up := &uplink{run: func(s Sender) {
 				if err := errors.Join(s.Send([]byte("first")), s.Last([]byte(last))); err != nil {
 					t.Errorf("Last() = %v", err)

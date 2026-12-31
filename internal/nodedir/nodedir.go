@@ -6,6 +6,8 @@
 //
 //	lock              empty file; flock(LOCK_EX|LOCK_NB) for the holder's lifetime
 //	holder.json       PID record ruralz.holder.v1, written after taking the lock
+//	admin.json        where the holder's admin API listens (ruralz.admin.v1),
+//	                  while it does
 //	handover.sock     owner-only Unix socket for handover readiness gating
 //	identity/node-id  node.id: 26-character ULID plus "\n", replaced only by
 //	                  a Control-mode re-enrollment
@@ -19,14 +21,14 @@
 //	                  internal/gateway/artifact creates and prunes
 //
 // Directories are created 0700 and files 0600. Only the process holding
-// the lock writes holder.json, identity.json, node-count.json,
+// the lock writes holder.json, admin.json, identity.json, node-count.json,
 // revocations.jsonl and files under lkg/, and replaces node-id; the write
 // methods live on Lock so nothing can write after Release.
 //
-// Paths, holder.json and node.id are platform-neutral. The lock uses the
-// standard library's BSD flock on Linux, macOS and the BSDs, and a stub
-// returning errors.ErrUnsupported elsewhere, so the ruralz CLI still
-// builds for Windows and reads holder.json with ReadHolderAt.
+// Paths, holder.json, admin.json and node.id are platform-neutral. The lock
+// uses the standard library's BSD flock on Linux, macOS and the BSDs, and a
+// stub returning errors.ErrUnsupported elsewhere, so the ruralz CLI still
+// builds for Windows and reads both records with ReadHolderAt and ReadAdminAt.
 package nodedir
 
 import (
@@ -49,6 +51,8 @@ const (
 	LockFile = "lock"
 	// HolderFile is the lock holder's PID record.
 	HolderFile = "holder.json"
+	// AdminFile is the record of where the lock holder's admin API listens.
+	AdminFile = "admin.json"
 	// HandoverSocket is the holder's handover gate socket.
 	HandoverSocket = "handover.sock"
 	// IdentityDir holds node.id and, in Control mode, the Enrollment
@@ -181,6 +185,9 @@ func (d *Dir) LockPath() string { return d.Path(LockFile) }
 // HolderPath returns the path of holder.json.
 func (d *Dir) HolderPath() string { return d.Path(HolderFile) }
 
+// AdminPath returns the path of admin.json.
+func (d *Dir) AdminPath() string { return d.Path(AdminFile) }
+
 // HandoverSocketPath returns the path of handover.sock. A Unix socket
 // path is limited to about 104 bytes (sun_path); the handover package
 // checks the length when it binds.
@@ -291,6 +298,29 @@ func readNodeID(path string) (ulid.ULID, error) {
 		return ulid.ULID{}, fmt.Errorf("%w %s: %w", ErrNodeIDInvalid, path, err)
 	}
 	return id, nil
+}
+
+// readRecord reads the record name under root without opening, creating or
+// locking anything else. The lock holder writes it by rename, so it is a
+// regular file with one link. A missing one matches none and fs.ErrNotExist;
+// one that does not decode matches invalid, and so does, without blocking or
+// reading through it, a symbolic link, a hard link (more than one link), a
+// FIFO or anything else but a regular file (on Unix).
+func readRecord[T any](root, name string, limit int64, decode func([]byte) (T, error), none, invalid error) (T, error) {
+	var zero T
+	path := filepath.Join(root, name)
+	data, err := readLimited(path, limit, true)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return zero, fmt.Errorf("%w in %s: %w", none, root, err)
+	case err != nil:
+		return zero, fmt.Errorf("%w: %w", invalid, err)
+	}
+	v, err := decode(data)
+	if err != nil {
+		return zero, fmt.Errorf("%s: %w", path, err)
+	}
+	return v, nil
 }
 
 // readLimited reads the regular file path, refusing more than limit

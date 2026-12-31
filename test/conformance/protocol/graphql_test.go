@@ -16,6 +16,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,6 +25,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockgraph"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
@@ -36,6 +40,7 @@ const (
 	graphQLSelect = "docs/architecture/07-multi-protocol.md#route-selection-by-operation"
 	graphQLRules  = "docs/architecture/07-multi-protocol.md#depth-complexity-and-persisted-queries"
 	signalsDoc    = "docs/architecture/10-observability.md#observability-principles"
+	spansDoc      = "docs/architecture/10-observability.md#span-model"
 )
 
 // graphQLRoutes returns the item whose release serves GraphQL Routes.
@@ -55,8 +60,10 @@ const (
 	// persistedBytes how much of them the Node keeps.
 	maxPersisted   = 64 << 10
 	persistedBytes = 32 << 20
-	// routeField is the field that names the Route of an answer.
-	routeField = "X-Route"
+	// routeField is the field that names the Route of an answer, and changeField that of a
+	// request that runs a mutation.
+	routeField  = "X-Route"
+	changeField = "X-Change"
 	// nobodyAddress is the Endpoint of an Upstream that nobody answers for.
 	nobodyAddress = "127.0.0.1:1"
 )
@@ -250,13 +257,16 @@ func toUpstream(upstream string) string { return "  upstreams: [{name: " + upstr
 //     Policy that writes tenant into the query string, and /nobody/ to the
 //     Upstream that nobody answers for;
 //   - /plain/ goes to the http Upstream;
-//   - /selected/graphql is that of four Routes on one path, three of which take
+//   - /selected/graphql is that of six Routes on one path, five of which take
 //     operations alone, each naming itself in routeField;
 //   - /strict/graphql has a Policy of its own that allows neither introspection nor
 //     persisted queries, /trusted/graphql one that pins documents, and
 //     /cached/graphql the Response Cache;
 //   - /products/, /partial/, /failed/, /refused/ and /text/ run a fixed operation
-//     each.
+//     each;
+//   - /orders/ is that of two Routes with the Response Cache, one with a fixed query and,
+//     for the requests with changeField, one with a fixed mutation;
+//   - /mirrored/graphql and /mirrored-product/, with a fixed operation, have a mirror.
 func (n *operationNode) bundle() []byte {
 	var b graphQLBundle
 	b.gateway("operations", "  policies: [{name: shallow}]\n"+n.telemetry)
@@ -277,29 +287,45 @@ func (n *operationNode) bundle() []byte {
 	b.route("plain", "path: {prefix: /plain/}", toUpstream("plain"))
 	b.route("nobody", "path: {prefix: /nobody/}", toUpstream("nobody"))
 	for name, match := range map[string]string{
-		"checkout":  "{operationType: mutation, operationName: Checkout}",
-		"mutations": "{operationType: mutation}",
-		"queries":   "{operationType: query}",
-		"rest":      "",
+		"any":      "{}",
+		"by-name":  "{operationName: Checkout}",
+		"changes":  "{operationType: mutation}",
+		"checkout": "{operationType: mutation, operationName: Checkout}",
+		"queries":  "{operationType: query}",
+		"rest":     "",
 	} {
 		b.policy("name-"+name, "headers", fmt.Sprintf("{response: {set: [{name: %s, value: %s}]}}", routeField, name))
 		service, criteria := "graphql-h1", "path: {exact: /selected/graphql}, graphql: "+match
-		if match == "" {
+		switch match {
+		case "":
 			service, criteria = "plain", "path: {exact: /selected/graphql}"
+		case "{}":
+			service = "plain"
 		}
 		b.route(name, criteria, toUpstream(service), "name-"+name)
 	}
 	b.route("strict", "path: {exact: /strict/graphql}", toUpstream("graphql-h1"), "strict")
 	b.route("trusted", "path: {exact: /trusted/graphql}", toUpstream("graphql-h1"), "documents")
 	b.route("cached", "path: {exact: /cached/graphql}", toUpstream("graphql-h1"), "keep")
-	for path, name := range map[string]string{"products": "Get", "partial": partialOperation, "failed": failedOperation, "refused": refusedOperation, "text": textOperation} {
-		b.route("fixed-"+path, `path: {template: "/`+path+`/{id}"}`, toUpstream("graphql-h1")+fmt.Sprintf(`  graphql:
+	runs := func(operation string) string {
+		return fmt.Sprintf(`  graphql:
     operation:
-      document: 'query %s($id: ID!) { product(id: $id) { id name } }'
+      document: '%s($id: ID!) { product(id: $id) { id name } }'
       variables: {id: request.pathParams.id}
       target: product
-`, name))
+`, operation)
 	}
+	fixed := func(path, name, more string) {
+		b.route("fixed-"+path, `path: {template: "/`+path+`/{id}"}`, toUpstream("graphql-h1")+more+runs("query "+name))
+	}
+	for path, name := range map[string]string{"products": "Get", "partial": partialOperation, "failed": failedOperation, "refused": refusedOperation, "text": textOperation} {
+		fixed(path, name, "")
+	}
+	b.route("mirrored", "path: {exact: /mirrored/graphql}", toUpstream("graphql-h1")+mirroredTo("graphql-h2"), "tenant")
+	fixed("mirrored-product", "Get", mirroredTo("graphql-h2"))
+	const orders = `path: {template: "/orders/{id}"}`
+	b.route("orders", orders, toUpstream("graphql-h1")+runs("query Get"), "keep")
+	b.route("changed-orders", orders+", headers: [{name: "+changeField+", present: true}]", toUpstream("graphql-h1")+runs("mutation Change"), "keep")
 	return []byte(b.text.String())
 }
 
@@ -350,6 +376,27 @@ func wantResult(t testing.TB, r *response, o operationSeen) {
 // media type given, with one error of code and no data.
 func wantOperationError(t testing.TB, r *response, status int, code, mediaType string) {
 	t.Helper()
+	if r.Status != status || r.Header.Get("Content-Type") != mediaType || r.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("response %v (%s, %s), want a %d result as %s that no cache keeps", r, r.Header.Get("Content-Type"), r.Header.Get("Cache-Control"), status, mediaType)
+	}
+	wantOneError(t, r, r.Body, code)
+}
+
+// wantErrorEvents is wantOperationError for a client that takes nothing but an event
+// stream: the result is one event of that, with status 200.
+func wantErrorEvents(t testing.TB, r *response, code string) {
+	t.Helper()
+	text, begins := strings.CutPrefix(string(r.Body), "event: next\ndata: ")
+	text, ends := strings.CutSuffix(text, "\n\n"+lastResult)
+	if h := r.Header; !begins || !ends || r.Status != http.StatusOK || h.Get("Content-Type") != eventStreamType || h.Get("Cache-Control") != "no-store" || h.Get("Vary") != "Accept" {
+		t.Fatalf("response %v with %v, want an event stream with one result that no cache keeps", r, r.Header)
+	}
+	wantOneError(t, r, []byte(text), code)
+}
+
+// wantOneError fails t unless text, the result in r, has one error of code and no data.
+func wantOneError(t testing.TB, r *response, text []byte, code string) {
+	t.Helper()
 	var doc struct {
 		Data   json.RawMessage
 		Errors []struct {
@@ -357,10 +404,7 @@ func wantOperationError(t testing.TB, r *response, status int, code, mediaType s
 			Extensions struct{ Code string }
 		}
 	}
-	if r.Status != status || r.Header.Get("Content-Type") != mediaType || r.Header.Get("Cache-Control") != "no-store" {
-		t.Fatalf("response %v (%s, %s), want a %d result as %s that no cache keeps", r, r.Header.Get("Content-Type"), r.Header.Get("Cache-Control"), status, mediaType)
-	}
-	if err := json.Unmarshal(r.Body, &doc); err != nil || len(doc.Errors) != 1 || doc.Errors[0].Extensions.Code != code || doc.Errors[0].Message == "" || doc.Data != nil {
+	if err := json.Unmarshal(text, &doc); err != nil || len(doc.Errors) != 1 || doc.Errors[0].Extensions.Code != code || doc.Errors[0].Message == "" || doc.Data != nil {
 		t.Fatalf("response %v (%v), want a result with one error of %s and no data", r, err, code)
 	}
 }
@@ -376,12 +420,16 @@ func TestOperations(t *testing.T) {
 	}{
 		{"the request that goes on", graphQLText, caseOperationPasses},
 		{"the requests that do not", graphQLForms, caseOperationRefusals},
+		{"the introspection of client tools", graphQLRules, caseIntrospection},
+		{"introspection that goes on from type to type", graphQLRules, caseIntrospectionLists},
 		{"an upgrade on a Route that serves no session", graphQLDoc, caseOperationUpgrade},
 		{"the Policy of the Gateway on another Route", graphQLRules, caseNoOperation},
 		{"the Route that an operation chooses", graphQLSelect, caseOperationRoute},
 		{"a body whose beginning does not come", graphQLSelect, caseSlowOperation},
 		{"fixed operations", graphQLFixed, caseFixedOperation},
 		{"the Response Cache", graphQLDoc, caseCachedOperation},
+		{"fixed mutations beside the Response Cache", graphQLFixed, caseCachedMutation},
+		{"mirrors of operations", routesDoc + "#mirroring", caseMirroredOperations},
 		{"documents that clients leave on the Node", graphQLRules, casePersisted},
 		{"clients that leave them at once", graphQLRules, casePersistedAtOnce},
 		{"more documents than the Node keeps", graphQLRules, casePersistedOverflow},
@@ -476,12 +524,61 @@ func caseOperationRefusals(t *testing.T, n *operationNode) {
 	})
 }
 
-// caseOperationUpgrade checks a WebSocket handshake on a Route whose Upstream takes
-// operations over HTTP alone: 400 RZ-RT-023, and no handshake with the service.
+// caseIntrospection checks the operation that the tools of clients send to read a whole
+// schema. It goes on to the service, though the Policy of the Gateway allows five levels
+// and this one has 15: those below __schema are up to the schema, and count toward none.
+func caseIntrospection(t *testing.T, n *operationNode) {
+	const path = "/graphql/h1/" + bGraphQL
+	document := mockgraph.Introspection(9)
+	// The canonical text has a space between two words alone.
+	text := regexp.MustCompile(`\s*([(){}:])\s*`).ReplaceAllString(document, "$1")
+	want := operationSeen{Query: strings.Join(strings.Fields(text), " "), OperationName: "IntrospectionQuery"}
+	eachProto(t, protos(), func(t *testing.T, p proto) {
+		wantResult(t, n.ask(t, p, path, operationBody(document)), want)
+		wantResult(t, n.do(t, p, request{Target: path + "?" + url.Values{"query": {document}}.Encode()}), want)
+	})
+}
+
+// caseIntrospectionLists checks the limit that no Policy sets: the fields that lead from
+// a type to others nest two deep below __schema and __type. A third one is refused at its
+// place, in a POST as in a GET, and nothing of the operation reaches the service.
+func caseIntrospectionLists(t *testing.T, n *operationNode) {
+	const (
+		path  = "/graphql/h1/" + bGraphQL
+		two   = `{__type(name:"A"){fields{type{interfaces{name}}}}}`
+		three = `{__type(name:"A"){fields{type{interfaces{possibleTypes{name}}}}}}`
+	)
+	post := func(document string) request {
+		return request{Method: http.MethodPost, Target: path, Header: [][2]string{{"Content-Type", jsonType}}, Body: []byte(operationBody(document))}
+	}
+	get := func(document string) request {
+		return request{Target: path + "?" + url.Values{"query": {document}}.Encode()}
+	}
+	place := fmt.Sprintf(`"locations":[{"line":1,"column":%d}]`, strings.Index(three, "possibleTypes")+1)
+	eachProto(t, protos(), func(t *testing.T, p proto) {
+		for how, as := range map[string]func(string) request{"POST": post, "GET": get} {
+			wantResult(t, n.do(t, p, as(two)), operationSeen{Query: "query" + two})
+			id := n.origin.newCase()
+			refused := as(three)
+			refused.Header = withCase(id, refused.Header...)
+			r := n.do(t, p, refused)
+			wantOperationError(t, r, http.StatusBadRequest, "RZ-RT-033", jsonType)
+			if !strings.Contains(string(r.Body), place) {
+				t.Errorf("a %s is refused with %s, want %s in it", how, r.Body, place)
+			}
+			if got := n.origin.requests(id); len(got) != 0 {
+				t.Errorf("the service got %+v of a %s", got, how)
+			}
+		}
+	})
+}
+
+// caseOperationUpgrade checks a WebSocket handshake on a Route with a fixed operation,
+// which has no session for others: 400 RZ-RT-023, and no request to the service.
 func caseOperationUpgrade(t *testing.T, n *operationNode) {
 	eachProto(t, h1Protos(), func(t *testing.T, p proto) {
 		id := n.origin.newCase()
-		r := n.do(t, p, request{Target: "/graphql/h1/" + bGraphQL, Header: withCase(id,
+		r := n.do(t, p, request{Target: "/products/7", Header: withCase(id,
 			[2]string{"Connection", "Upgrade"}, [2]string{"Upgrade", "websocket"}, [2]string{"Sec-WebSocket-Version", "13"},
 			[2]string{"Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="}, [2]string{"Sec-WebSocket-Protocol", "graphql-transport-ws"})})
 		wantProblem(t, r, http.StatusBadRequest, "RZ-RT-023")
@@ -506,10 +603,14 @@ func caseNoOperation(t *testing.T, n *operationNode) {
 	})
 }
 
-// caseOperationRoute checks which of four Routes on one path takes a request, by the
-// type and the name of its operation: found before the match in the first 64 KiB of
-// the body, however long that is, or by the hash of a document that the Node knows.
-// Where neither says it, the request gets no Route.
+// caseOperationRoute checks which of six Routes on one path takes a request, by the
+// type and the name of its operation: the one that has both before the ones that have the
+// name or the type alone, and those before the one for any operation, although by their
+// names "any" and "by-name" come first. The operation is found before the match in the
+// first 64 KiB of the body, however long that is, or by the hash of a document that the
+// Node knows.
+// Where neither says it, the request gets no Route, and one that carries no operation
+// that of any request.
 func caseOperationRoute(t *testing.T, n *operationNode) {
 	const target = "/selected/" + bGraphQL
 	fill := strings.Repeat("x", routedBytes)
@@ -522,21 +623,24 @@ func caseOperationRoute(t *testing.T, n *operationNode) {
 	eachProto(t, protos(), func(t *testing.T, p proto) {
 		for _, c := range []struct{ name, contentType, body, route string }{
 			{"an anonymous query", jsonType, operationBody("{me}"), "queries"},
-			{"a named query", jsonType, operationBody("query Checkout{me}"), "queries"},
-			{"an anonymous mutation", jsonType, operationBody("mutation{pay}"), "mutations"},
+			{"a query of another name", jsonType, operationBody("query Me{me}"), "queries"},
+			{"a query of a Route's name", jsonType, operationBody("query Checkout{me}"), "by-name"},
+			{"an anonymous mutation", jsonType, operationBody("mutation{pay}"), "changes"},
 			{"a mutation of a Route's name", jsonType, operationBody("mutation Checkout{pay}"), "checkout"},
 			{"the one of two that operationName names", jsonType, operationBody("mutation Refund{a}mutation Checkout{pay}", `"operationName":"Checkout"`), "checkout"},
-			{"a subscription", jsonType, operationBody("subscription{s}"), "rest"},
+			{"a subscription", jsonType, operationBody("subscription{s}"), "any"},
 			{"a form", "application/x-www-form-urlencoded", "query=mutation{pay}", "rest"},
 			{"64 KiB of variables behind the document", jsonType, operationBody("mutation Checkout($x:String){pay(x:$x)}", `"variables":{"x":"`+fill+`"}`), "checkout"},
 		} {
 			id := n.origin.newCase()
 			routed(t, c.name, n.post(t, p, target, c.contentType, c.body, [2]string{caseHeader, id}), c.route)
-			if s := n.origin.only(t, id); string(s.Body) != c.body && c.route != "checkout" && c.route != "mutations" && c.route != "queries" {
+			if s := n.origin.only(t, id); string(s.Body) != c.body && (c.route == "any" || c.route == "rest") {
 				t.Errorf("%s: the origin got %d bytes, want the %d of the client", c.name, len(s.Body), len(c.body))
 			}
 		}
 		routed(t, "a query in a GET", n.do(t, p, request{Target: target + "?query={me}"}), "queries")
+		routed(t, "a browser that opens the page", n.do(t, p, request{Target: target, Header: [][2]string{{"Accept", "text/html,*/*;q=0.8"}}}), "rest")
+		routed(t, "a GET with parameters of the page", n.do(t, p, request{Target: target + "?tenant=1&query="}), "rest")
 
 		noRoute := func(what string, r *response, status int, code string) {
 			t.Helper()
@@ -549,6 +653,8 @@ func caseOperationRoute(t *testing.T, n *operationNode) {
 		noRoute("a name behind 64 KiB of variables",
 			n.ask(t, p, target, operationBody("mutation Refund{a}mutation Checkout{pay}", `"variables":{"x":"`+fill+`"}`, `"operationName":"Checkout"`)), http.StatusRequestEntityTooLarge, "RZ-RT-032")
 		noRoute("a document that does not parse", n.ask(t, p, target, operationBody("{me")), http.StatusBadRequest, "RZ-RT-033")
+		noRoute("a POST without an operation", n.ask(t, p, target, `{}`), http.StatusBadRequest, "RZ-RT-033")
+		noRoute("a GET with a name alone", n.do(t, p, request{Target: target + "?operationName=Checkout"}), http.StatusBadRequest, "RZ-RT-033")
 
 		document := "mutation Checkout{pay(by:" + quoted("a client over "+p.String()) + ")}"
 		alone := "{" + persistedBy(hashOf(document)) + "}"
@@ -664,6 +770,48 @@ func caseCachedOperation(t *testing.T, n *operationNode) {
 		wantResult(t, n.ask(t, h1, target, operationBody(document, persistedBy(hashOf(document))), [2]string{caseHeader, id}), want)
 		n.origin.only(t, id)
 	}
+}
+
+// caseCachedMutation checks a Route whose fixed operation is a mutation, beside one with a
+// query at the same address: each request on the former runs the mutation, a GET and one
+// that asks for a stored answer alone too, and a success ends the answer that the latter
+// has in the Response Cache. The answer to a mutation is for no cache in front of the Node.
+func caseCachedMutation(t *testing.T, n *operationNode) {
+	eachProto(t, protos(), func(t *testing.T, p proto) {
+		target := "/orders/" + p.String()
+		// cached reports whether the query is answered from the cache.
+		cached := func() bool {
+			r := n.do(t, p, request{Target: target})
+			if r.Status != http.StatusOK || r.Header.Get("Cache-Status") == "" {
+				t.Fatalf("the query has the response %v with the fields %v, want one by the cache Policy", r, r.Header)
+			}
+			return strings.Contains(r.Header.Get("Cache-Status"), "hit")
+		}
+		ctx := guard(t, exchangeGuard)
+		for !cached() {
+			if ctx.Err() != nil {
+				t.Fatal("the answer to the query is never kept")
+			}
+		}
+		for _, method := range []string{http.MethodGet, http.MethodGet, http.MethodHead} {
+			id := n.origin.newCase()
+			r := n.do(t, p, request{Method: method, Target: target, Header: withCase(id, [2]string{changeField, "1"}, [2]string{"Cache-Control", "only-if-cached"})})
+			if r.Status != http.StatusOK || r.Header["Cache-Status"] != nil {
+				t.Errorf("a %s that runs the mutation has the response %v with Cache-Status %q, want 200 and none", method, r, r.Header["Cache-Status"])
+			}
+			if got := r.Header["Cache-Control"]; !slices.Equal(got, []string{"no-store"}) {
+				t.Errorf("a %s that runs the mutation has Cache-Control %q, want no-store", method, got)
+			}
+			if s := n.origin.only(t, id); !strings.HasPrefix(string(s.Body), `{"query":"mutation Change(`) {
+				t.Errorf("the service got %s, want the mutation", s.Body)
+			}
+		}
+		for cached() {
+			if ctx.Err() != nil {
+				t.Fatal("a mutation that succeeded has left the answer to the query in the cache")
+			}
+		}
+	})
 }
 
 // casePersisted checks the documents that clients leave on the Node: the Node asks
@@ -845,8 +993,61 @@ func caseTrustedOperations(t *testing.T, n *operationNode) {
 	wantOperationError(t, n.ask(t, h1, target, `{"variables":{"id":"7"},`+persistedBy(hashOf(trustedGet))+`}`), http.StatusBadRequest, "RZ-RT-033", jsonType)
 }
 
-// TestOperationText checks that no signal of a Node holds a word of a client's
-// operation: not the text of the document, the names in it, the values of the
+// traced is a request or a session whose trace is sampled. says is what its server span says of
+// an operation, and legs what the span of each of its attempts at an Upstream does: the type
+// and the name with a space in between, "" for nothing.
+type traced struct{ name, trace, says, legs string }
+
+// saidBy returns what s says of an operation.
+func saidBy(s otlpsink.Span) string {
+	return strings.TrimSpace(s.AttrString(catalog.AttrGraphQLOperationType) + " " + s.AttrString(catalog.AttrGraphQLOperationName))
+}
+
+// theirSpan is the span of the client of a traced request.
+const theirSpan = "00f067aa0ba902b7"
+
+// waitTrace waits for the server span of a request, which ends behind every other one of its
+// trace, and returns it and those of the attempts at Upstreams.
+func waitTrace(ctx context.Context, t *testing.T, top *topology.Topology, sink *otlpsink.Sink, r traced) (server otlpsink.Span, attempts []otlpsink.Span) {
+	t.Helper()
+	var spans []otlpsink.Span
+	if err := advancing(ctx, top, func() (err error) {
+		spans, err = sink.WaitSpans(ctx, 1, func(s otlpsink.Span) bool { return s.TraceID() == r.trace && s.ParentSpanID() == theirSpan })
+		return err
+	}); err != nil {
+		t.Fatalf("%s: the server span of trace %s: %v", r.name, r.trace, err)
+	}
+	for _, s := range sink.Trace(r.trace) {
+		if strings.HasPrefix(s.Name(), catalog.SpanUpstreamPrefix) {
+			attempts = append(attempts, s)
+		}
+	}
+	return spans[0], attempts
+}
+
+// wantOnSpans checks what the spans of each of the requests say of an operation.
+func wantOnSpans(t *testing.T, top *topology.Topology, sink *otlpsink.Sink, requests []traced) {
+	t.Helper()
+	ctx := guard(t, spanWait)
+	for _, r := range requests {
+		server, attempts := waitTrace(ctx, t, top, sink, r)
+		if got := saidBy(server); got != r.says {
+			t.Errorf("%s: the server span says %q of the operation, want %q", r.name, got, r.says)
+		}
+		if r.legs != "" && len(attempts) == 0 {
+			t.Errorf("%s: no attempt has a span, want some that say %q", r.name, r.legs)
+		}
+		for _, s := range attempts {
+			if got := saidBy(s); got != r.legs {
+				t.Errorf("%s: the span %s says %q of the operation, want %q", r.name, s.Name(), got, r.legs)
+			}
+		}
+	}
+}
+
+// TestOperationText checks that no signal of a Node holds a word of a client's operation
+// but its type and its name, which the server span of the request alone has once the Node
+// has read the operation: not the text of the document, any other name in it, the values of the
 // variables or the query string, whether the request goes on or not. All of these are
 // canaries here, for which the harness searches the output of the Node, its spans and
 // the answers of its admin listener at the end of the test
@@ -855,7 +1056,7 @@ func caseTrustedOperations(t *testing.T, n *operationNode) {
 func TestOperationText(t *testing.T) {
 	t.Parallel()
 	node.NeedServed(t, graphQLRoutes())
-	t.Logf("rule: %s", signalsDoc)
+	t.Logf("rules: %s, %s", signalsDoc, spansDoc)
 	n := &operationNode{pins: pinned{}}
 	n.trust(t, trustedAll)
 	top := newTopology(t, n.pins)
@@ -867,58 +1068,63 @@ func TestOperationText(t *testing.T) {
 	n.start(t, top, n.bundle, "RURALZ_LOG_LEVEL=debug")
 
 	const (
-		target  = "/graphql/h1/" + bGraphQL
-		nobody  = "/nobody/" + bGraphQL
-		theirs  = "00f067aa0ba902b7" // The span of the client.
-		sampled = "-" + theirs + "-01"
+		target = "/graphql/h1/" + bGraphQL
+		nobody = "/nobody/" + bGraphQL
+		// shown is what the span of a request says that has the operation Shown.
+		shown = "query Shown"
 	)
 	value := top.Canary()
 	name := strings.ReplaceAll(value, "-", "_")
 	top.Secret("a name in the operation", name)
-	document := "query " + name + "($" + name + ":String){me(by:" + quoted(value) + ",x:$" + name + "){" + name + ":id}}#" + value
-	broken := "{" + name + "(by:" + quoted(value) + "]"
+	document := shown + "($" + name + ":String){me(by:" + quoted(value) + ",x:$" + name + "){" + name + ":id}}#" + value
+	broken := "query " + name + "{" + name + "(by:" + quoted(value) + "]"
 	variables := `{` + quoted(name) + `:` + quoted(value) + `}`
-	members := []string{`"operationName":` + quoted(name), `"variables":` + variables}
+	members := []string{`"operationName":"Shown"`, `"variables":` + variables}
+	another := []string{`"operationName":` + quoted(name), members[1]}
 	whole := operationBody(document, members...)
 	persisted := func(hash string) string { return operationBody(document, append(members, persistedBy(hash))...) }
 	get := func(target string) request {
-		return request{Target: target + "?" + url.Values{"query": {document}, "operationName": {name}, "variables": {variables}, name: {value}}.Encode()}
+		return request{Target: target + "?" + url.Values{"query": {document}, "operationName": {"Shown"}, "variables": {variables}, name: {value}}.Encode()}
 	}
 	post := func(target, body string, header ...[2]string) request {
 		return request{Method: http.MethodPost, Target: target, Header: append([][2]string{{"Content-Type", jsonType}}, header...), Body: []byte(body)}
 	}
-	var traces []string
+	var requests []traced
 	for _, c := range []struct {
 		name   string
 		r      request
 		status int
+		// says is what the server span says of the operation.
+		says string
 		// repeats says that the service answers, which repeats what it read.
 		repeats bool
 	}{
-		{"a POST that goes on", post(target, whole), http.StatusOK, true},
-		{"a GET that goes on", get(target), http.StatusOK, true},
-		{"a request that its operation brings to a Route", post("/selected/"+bGraphQL, whole), http.StatusOK, true},
-		{"a document that the Node keeps", post(target, persisted(hashOf(document))), http.StatusOK, true},
-		{"a POST to a service that nobody answers for", post(nobody, whole), http.StatusBadGateway, false},
-		{"a GET to one", get(nobody), http.StatusBadGateway, false},
-		{"an operation past a limit", post(target, operationBody("{"+name+"{a{a{a{a{a(by:"+quoted(value)+")}}}}}}")), http.StatusBadRequest, false},
-		{"a document that does not parse", post(target, operationBody(broken)), http.StatusBadRequest, false},
-		{"one that does not parse before the match", post("/selected/"+bGraphQL, operationBody(broken)), http.StatusBadRequest, false},
-		{"an operation that is not there", post(target, operationBody("query A{a}query B{b}", members...)), http.StatusBadRequest, false},
-		{"a body that is no strict JSON", post(target, `{`+quoted(value)+`:1,`+quoted(value)+`:2}`), http.StatusBadRequest, false},
-		{"variables that are none", post(target, operationBody("{me}", `"variables":`+quoted(value))), http.StatusBadRequest, false},
-		{"a part of the request in the query string of a POST", post(target+"?query="+value, whole), http.StatusBadRequest, false},
-		{"a hash that nobody knows", post(target, "{"+strings.Join(append(members, persistedBy(hashOf(value))), ",")+"}"), http.StatusOK, false},
-		{"a hash that is none", post(target, persisted(value)), http.StatusBadRequest, false},
-		{"the hash of another document", post(target, persisted(hashOf(value))), http.StatusBadRequest, false},
-		{"a document that the Route does not trust", post("/trusted/"+bGraphQL, whole), http.StatusBadRequest, false},
-		{"a charset", request{Method: http.MethodPost, Target: target, Header: [][2]string{{"Content-Type", jsonType + ";charset=" + value}}, Body: []byte(whole)}, http.StatusBadRequest, false},
-		{"a content coding", post(target, whole, [2]string{"Content-Encoding", value}), http.StatusBadRequest, false},
-		{"a fixed operation", request{Target: "/products/7?" + name + "=" + value}, http.StatusOK, false},
-		{"a fixed operation that fails", request{Target: "/failed/7?" + name + "=" + value}, http.StatusBadGateway, false},
+		{"a POST that goes on", post(target, whole), http.StatusOK, shown, true},
+		{"a GET that goes on", get(target), http.StatusOK, shown, true},
+		{"a request that its operation brings to a Route", post("/selected/"+bGraphQL, whole), http.StatusOK, shown, true},
+		{"a document that the Node keeps", post(target, persisted(hashOf(document))), http.StatusOK, shown, true},
+		{"its hash alone", post(target, "{"+strings.Join(append(members, persistedBy(hashOf(document))), ",")+"}"), http.StatusOK, shown, true},
+		{"a mutation", post(target, operationBody("mutation Pay{pay(by:"+quoted(value)+")}")), http.StatusOK, "mutation Pay", true},
+		{"a POST to a service that nobody answers for", post(nobody, whole), http.StatusBadGateway, shown, false},
+		{"a GET to one", get(nobody), http.StatusBadGateway, shown, false},
+		{"an operation past a limit", post(target, operationBody("{"+name+"{a{a{a{a{a(by:"+quoted(value)+")}}}}}}")), http.StatusBadRequest, "query", false},
+		{"a document that does not parse", post(target, operationBody(broken)), http.StatusBadRequest, "", false},
+		{"one that does not parse before the match", post("/selected/"+bGraphQL, operationBody(broken)), http.StatusBadRequest, "", false},
+		{"an operation that is not there", post(target, operationBody("query A{a}query B{b}", another...)), http.StatusBadRequest, "", false},
+		{"a body that is no strict JSON", post(target, `{`+quoted(value)+`:1,`+quoted(value)+`:2}`), http.StatusBadRequest, "", false},
+		{"variables that are none", post(target, operationBody("{me}", `"variables":`+quoted(value))), http.StatusBadRequest, "", false},
+		{"a part of the request in the query string of a POST", post(target+"?query="+value, whole), http.StatusBadRequest, "", false},
+		{"a hash that nobody knows", post(target, "{"+strings.Join(append(another, persistedBy(hashOf(value))), ",")+"}"), http.StatusOK, "", false},
+		{"a hash that is none", post(target, persisted(value)), http.StatusBadRequest, "", false},
+		{"the hash of another document", post(target, persisted(hashOf(value))), http.StatusBadRequest, "", false},
+		{"a document that the Route does not trust", post("/trusted/"+bGraphQL, whole), http.StatusBadRequest, shown, false},
+		{"a charset", request{Method: http.MethodPost, Target: target, Header: [][2]string{{"Content-Type", jsonType + ";charset=" + value}}, Body: []byte(whole)}, http.StatusBadRequest, "", false},
+		{"a content coding", post(target, whole, [2]string{"Content-Encoding", value}), http.StatusBadRequest, "", false},
+		{"a fixed operation", request{Target: "/products/7?" + name + "=" + value}, http.StatusOK, "", false},
+		{"a fixed operation that fails", request{Target: "/failed/7?" + name + "=" + value}, http.StatusBadGateway, "", false},
 	} {
 		trace := newTraceID(t)
-		c.r.Header = withCase(n.origin.newCase(), append(c.r.Header, [2]string{"Traceparent", "00-" + trace + sampled})...)
+		c.r.Header = withCase(n.origin.newCase(), append(c.r.Header, [2]string{"Traceparent", "00-" + trace + "-" + theirSpan + "-01"})...)
 		conn := n.dialH1(t, h1)
 		r := conn.exchange(guard(t, exchangeGuard), c.r.method(), c.r.h1Bytes(n.addr(h1)))
 		conn.close()
@@ -933,15 +1139,7 @@ func TestOperationText(t *testing.T) {
 		}
 		n.capture(r)
 		n.record(t, trace)
-		traces = append(traces, trace)
+		requests = append(requests, traced{name: c.name, trace: trace, says: c.says})
 	}
-	ctx := guard(t, spanWait)
-	for _, trace := range traces {
-		if err := advancing(ctx, top, func() error {
-			_, err := sink.WaitSpans(ctx, 1, func(s otlpsink.Span) bool { return s.TraceID() == trace && s.ParentSpanID() == theirs })
-			return err
-		}); err != nil {
-			t.Fatalf("the server span of trace %s: %v", trace, err)
-		}
-	}
+	wantOnSpans(t, top, sink, requests)
 }

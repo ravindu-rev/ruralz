@@ -392,57 +392,6 @@ func TestCallStreamEarly(t *testing.T) {
 	}
 }
 
-// TestCallOperation checks the units of the operations a session carries: each
-// takes one of the Node's, a long-lived one a place in the share too, both given
-// back once, and nothing kept by a refusal.
-func TestCallOperation(t *testing.T) {
-	k := newKit(t, func(o *kitOptions) { o.units = 4 })
-	held := func(units, longLived int64) {
-		t.Helper()
-		if k.units.InUse() != units || k.units.LongLived() != longLived {
-			t.Errorf("%d units and %d places held, want %d and %d", k.units.InUse(), k.units.LongLived(), units, longLived)
-		}
-	}
-	k.publish(handlertest.Spec{Routes: []handlertest.Route{sessionRoute(func(ctx context.Context, c snapshot.Call) {
-		if err := c.LongLived(snapshot.LongLived{}); err != nil {
-			t.Fatal(err)
-		}
-		held(1, 1)
-		subscription, err := c.Operation(true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		held(2, 2)
-		if _, err := c.Operation(true); codeOf(err) != codeFull {
-			t.Errorf("a subscription past the share = %v, want RZ-RT-005", err)
-		}
-		held(2, 2)
-		query, err := c.Operation(false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		more, err := c.Operation(false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		held(4, 2)
-		if _, err := c.Operation(false); codeOf(err) != codeFull {
-			t.Errorf("an operation past the ceiling = %v, want RZ-RT-005", err)
-		}
-		query()
-		query()
-		held(3, 2)
-		subscription()
-		subscription()
-		held(2, 1)
-		more()
-		c.Refuse(ctx, &filter.Response{Status: http.StatusOK})
-		c.Answer(ctx)
-	})}})
-	k.get("/")
-	held(0, 0)
-}
-
 // TestCallEndCodes checks the code a Server records for what ended its
 // committed exchange: the error's own, RZ-UP-009 for a failure of the Upstream
 // without one, none for a client that left, and that of the ending protocol

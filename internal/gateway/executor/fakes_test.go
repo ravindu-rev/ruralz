@@ -133,7 +133,10 @@ func (s *fakeState) Enter(p *snapshot.Policy, ph phase.Phase, span emit.Span) {
 	if s.cur != nil {
 		s.slots[s.cur.Index] = s.x.State
 	}
-	s.x.State = s.slots[p.Index]
+	s.x.State = nil
+	if p != nil {
+		s.x.State = s.slots[p.Index]
+	}
 	s.cur, s.ph, s.span = p, ph, span
 	s.enters++
 }

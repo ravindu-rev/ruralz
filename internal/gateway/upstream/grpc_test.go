@@ -84,9 +84,19 @@ func unaryCall(t *testing.T, m string, h snapshot.LegHooks) *snapshot.Outbound {
 	x := exchange(http.MethodPost, procedure)
 	x.Hdr = http.Header{"Content-Type": {"application/grpc"}}
 	o := outbound(x, h)
-	o.Body = gatedBody(t, m)
+	o.Body = messageBody(t, m)
 	o.Messages.MaxBytes = 1 << 20
 	return o
+}
+
+// messageBody returns the body of a unary call whose message is m.
+func messageBody(t *testing.T, m string) *body.Request {
+	t.Helper()
+	q := &body.Request{}
+	if err := q.PrepareMessage(t.Context(), strings.NewReader(m), int64(len(m)), 1<<20, body.NewBudget(1<<20, &gauge{}), 0); err != nil {
+		t.Fatal(err)
+	}
+	return q
 }
 
 // answer returns a handler that answers every unary call with m.

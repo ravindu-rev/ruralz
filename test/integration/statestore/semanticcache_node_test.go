@@ -222,6 +222,19 @@ func (e *cacheEnv) eventually(q question) {
 	})
 }
 
+// learns asks q in the same way until the cache answers it, whatever keeps the entries.
+func (e *cacheEnv) learns(q question) {
+	e.t.Helper()
+	e.waitFor("the cache to answer "+q.text, func() bool {
+		before := e.written()
+		if r := e.tries(e.node, q); r.status == http.StatusOK && e.written() == before {
+			return true
+		}
+		e.advance(time.Second)
+		return false
+	})
+}
+
 // remembers asks q in the same way until dep keeps an answer more: on its own clock the
 // Node learns also how much memory is left on a server, and stores nothing before that.
 func (e *cacheEnv) remembers(q question, dep *redisserver.Deployment) {
@@ -289,10 +302,11 @@ func (e *cacheEnv) runsLow(dep *redisserver.Deployment, route, text string) {
 }
 
 // TestSemanticCacheNodeOnEveryKind checks what clients get on each kind of State Store.
-// One with vector search gives a question that is asked again the answer that it had, as
-// a document and as a stream, whichever of the two it was before, and to nobody but the
-// Consumer who asked. One without is a State Store that fails: failureMode decides, no
-// question is embedded for nothing, and the Node reports semantic_cache_unsupported.
+// One with vector search, and the memory driver, which searches in the Node, give a
+// question that is asked again the answer that it had, as a document and as a stream,
+// whichever of the two it was before, and to nobody but the Consumer who asked. One
+// without is a State Store that fails: failureMode decides, no question is embedded for
+// nothing, and the Node reports semantic_cache_unsupported.
 func TestSemanticCacheNodeOnEveryKind(t *testing.T) {
 	for _, k := range allKinds() {
 		t.Run(string(k), func(t *testing.T) {
@@ -307,34 +321,41 @@ func TestSemanticCacheNodeOnEveryKind(t *testing.T) {
 				e.unsupported()
 				return
 			}
-			q := question{route: "strict", who: "acme", text: "Where is my order?"}
-			e.says("It is on its way")
-			e.remembers(q, dep)
-			e.says("I have asked again")
-			before := e.written()
-			hits, misses, _ := e.lookups("strict")
-			for _, stream := range []bool{false, true} {
-				q.stream = stream
-				e.gets(fmt.Sprintf("a hit, stream %t", stream), e.node, q, "It is on its way")
-			}
-			if got := e.written() - before; got != 0 {
-				t.Errorf("two hits have cost %d calls of the provider, want none", got)
-			}
-			e.gets("another Consumer", e.node, question{route: q.route, who: "globex", text: q.text}, "I have asked again")
-			e.gets("another question", e.node, question{route: q.route, who: q.who, text: "What does it cost?"}, "I have asked again")
-			if h, m, _ := e.lookups("strict"); h-hits != 2 || m-misses != 2 {
-				t.Errorf("the Node counts %v hits and %v misses of the four questions, want 2 of each", h-hits, m-misses)
-			}
-			if e.degraded(unsupportedReason) {
-				t.Errorf("%s on a server with vector search", unsupportedReason)
-			}
+			e.supported(func(q question) { e.remembers(q, dep) })
 		})
 	}
 	t.Run("memory", func(t *testing.T) {
 		e := newCacheEnv(t, envOptions{noStore: true})
 		e.startNodes(1, bundle{upstream: e.up.Addr(), docs: e.docs("1h", "embed")}.render(), nil, func(o *topology.NodeOptions) { o.Secrets = e.secrets })
-		e.unsupported()
+		e.supported(e.learns)
 	})
+}
+
+// supported checks the Routes of a Node whose State Store offers vector search, once
+// remember has had it keep the answer to a question.
+func (e *cacheEnv) supported(remember func(q question)) {
+	e.t.Helper()
+	q := question{route: "strict", who: "acme", text: "Where is my order?"}
+	e.says("It is on its way")
+	remember(q)
+	e.says("I have asked again")
+	before := e.written()
+	hits, misses, _ := e.lookups("strict")
+	for _, stream := range []bool{false, true} {
+		q.stream = stream
+		e.gets(fmt.Sprintf("a hit, stream %t", stream), e.node, q, "It is on its way")
+	}
+	if got := e.written() - before; got != 0 {
+		e.t.Errorf("two hits have cost %d calls of the provider, want none", got)
+	}
+	e.gets("another Consumer", e.node, question{route: q.route, who: "globex", text: q.text}, "I have asked again")
+	e.gets("another question", e.node, question{route: q.route, who: q.who, text: "What does it cost?"}, "I have asked again")
+	if h, m, _ := e.lookups("strict"); h-hits != 2 || m-misses != 2 {
+		e.t.Errorf("the Node counts %v hits and %v misses of the four questions, want 2 of each", h-hits, m-misses)
+	}
+	if e.degraded(unsupportedReason) {
+		e.t.Errorf("%s on a State Store with vector search", unsupportedReason)
+	}
 }
 
 // unsupported checks the Routes of a Node whose State Store offers no vector search.
@@ -387,7 +408,7 @@ func TestSemanticCacheNodeFaults(t *testing.T) {
 			// The search is under way when the State Store timeout of the Policy ends, and the
 			// connection of the search waits on for the reply.
 			search := searchCommand(k)
-			if err := proxy.SetReplyDelays(respproxy.ReplyDelay{Command: search, Delay: queueHold}); err != nil {
+			if err := proxy.SetReplyDelays(respproxy.ReplyDelay{Command: search, Delay: slowReply}); err != nil {
 				t.Fatal(err)
 			}
 			before := proxy.Snapshot().Count(search)

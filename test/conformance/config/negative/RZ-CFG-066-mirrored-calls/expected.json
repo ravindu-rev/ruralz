@@ -1,0 +1,27 @@
+[
+  {
+    "code": "RZ-CFG-066",
+    "severity": "warning",
+    "file": "ruralz.yaml",
+    "line": 40,
+    "column": 5,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "mirrors"
+    ],
+    "message": "mirrors get only the calls in Connect's unary form, since the Node cannot tell which others are unary: Upstream \"orders\" has no grpc.descriptors of service \"shop.orders.v1.OrderService\"",
+    "hint": "pin a FileDescriptorSet that declares it as spec.grpc.descriptors of each Upstream in upstreams",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 10,
+        "column": 1,
+        "message": "declared in"
+      }
+    ]
+  }
+]

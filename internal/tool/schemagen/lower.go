@@ -273,9 +273,10 @@ func (l *lowering) object(n, out map[string]any, at string, count uint64) error 
 	return nil
 }
 
-// array lowers a list and how it merges: map and orderedMap lists merge by
-// their key in a server-side apply, as overlays do, which leaves the
-// order as applied.
+// array lowers a list and how it merges in a server-side apply, as it does in
+// an overlay: a map or an orderedMap list by its key, in the order applied,
+// and any other list whole. A set does not become the list type set, which
+// merges by value and loses the field when an apply empties it.
 func (l *lowering) array(n, out map[string]any, at string, count uint64) error {
 	items, ok := n["items"].(map[string]any)
 	if !ok {
@@ -303,10 +304,9 @@ func (l *lowering) array(n, out map[string]any, at string, count uint64) error {
 		out["x-kubernetes-list-type"] = "map"
 		out["x-kubernetes-list-map-keys"] = []any{key}
 	case "set":
-		if !scalar(item) {
-			return errors.New("a set holds only scalars")
-		}
-		out["x-kubernetes-list-type"] = "set"
+		l.checks.add("No value stands in the list twice", at,
+			"The API server looks for a repeated value only in a list it merges by value, and this one is replaced whole")
+		out["x-kubernetes-list-type"] = "atomic"
 	default:
 		out["x-kubernetes-list-type"] = "atomic"
 	}

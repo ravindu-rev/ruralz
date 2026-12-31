@@ -68,6 +68,7 @@ func validCases() []configCase {
 	return []configCase{
 		{typ: v1alpha1.PolicyTypeAuthJWT, name: "one issuer", config: `{"issuers":[{"issuer":"https://idp.example","jwksUrl":"` + jwksURL + `","audiences":["shop-api"]}]}`},
 		{typ: v1alpha1.PolicyTypeAuthJWT, name: "two issuers", config: `{"issuers":[{"issuer":"https://a.example","jwksUrl":"` + jwksURL + `","audiences":["a","b"]},{"issuer":"tenant b","jwksUrl":"HTTPS://127.0.0.1:2/keys","audiences":["b"]}]}`},
+		{typ: v1alpha1.PolicyTypeAuthJWT, name: "a challenge", config: `{"issuers":[{"issuer":"i","jwksUrl":"` + jwksURL + `","audiences":["a"]}],"challenge":{"resourceMetadata":"https://api.example/m","scopes":["read"]}}`},
 		{typ: v1alpha1.PolicyTypeAuthAPIKey, name: "default header", config: `{}`},
 		{typ: v1alpha1.PolicyTypeAuthAPIKey, name: "own header", config: `{"header":"x-shop-key"}`},
 		{typ: v1alpha1.PolicyTypeAuthAPIKey, name: "empty header reads as the default", config: `{"header":""}`},
@@ -157,6 +158,7 @@ func refusedCases() []configCase {
 		{v1alpha1.PolicyTypeAuthJWT, "http jwksUrl", `{"issuers":[{"issuer":"i","jwksUrl":"http://idp.example/jwks","audiences":["a"]}]}`, codeHTTPS},
 		{v1alpha1.PolicyTypeAuthJWT, "jwksUrl without host", `{"issuers":[{"issuer":"i","jwksUrl":"https:///jwks","audiences":["a"]}]}`, codeHTTPS},
 		{v1alpha1.PolicyTypeAuthJWT, "jwksUrl not a URL", `{"issuers":[{"issuer":"i","jwksUrl":"https://[::1","audiences":["a"]}]}`, codeHTTPS},
+		{v1alpha1.PolicyTypeAuthJWT, "a challenge in cleartext", `{"issuers":[{"issuer":"i","jwksUrl":"` + jwksURL + `","audiences":["a"]}],"challenge":{"resourceMetadata":"http://api.example/m"}}`, codeCFG5},
 		{v1alpha1.PolicyTypeAuthAPIKey, "managed header", `{"header":"host"}`, codeCFG5},
 		{v1alpha1.PolicyTypeAuthAPIKey, "not a token", `{"header":"x api key"}`, codeCFG5},
 		{v1alpha1.PolicyTypeAuthAPIKey, "header too long", `{"header":"` + long + `"}`, codeCFG5},

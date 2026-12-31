@@ -4,8 +4,9 @@
 // Package adminclient is the ruralz CLI's client of a Node's admin API on
 // Gateway.spec.admin.port, default 9901, shared by every command that
 // calls it: ruralz node dump and the admin sides of ruralz bundle diff
-// read /config/dump, ruralz dev tap streams /tap, and the local ruralzd
-// launcher polls /readyz (docs/reference/01-cli-and-api-surface.md
+// read /config/dump, ruralz dev tap streams /tap, the local ruralzd
+// launcher polls /readyz, and ruralz dev run reads the last rejected load
+// from /debug/snapshots (docs/reference/01-cli-and-api-surface.md
 // "Admin API conventions" and "Admin API"; the endpoints are
 // docs/architecture/03-data-plane.md "Admin endpoints").
 //
@@ -50,10 +51,10 @@
 //
 // # Bounds
 //
-// At most 256 MiB of /config/dump, 64 KiB of a problem document or a
-// /readyz body, and 1 MiB per /tap line, the Node's per-subscriber buffer,
-// which a line enters whole with its newline; a larger body or line exits
-// 2.
+// At most 256 MiB of /config/dump, 1 MiB of /debug/snapshots, 64 KiB of a
+// problem document or a /readyz body, and 1 MiB per /tap line, the Node's
+// per-subscriber buffer, which a line enters whole with its newline; a
+// larger body or line exits 2.
 //
 // # Identity
 //
@@ -101,6 +102,8 @@ import (
 const (
 	// PathReadyz is the readiness endpoint, open on every Node.
 	PathReadyz = "/readyz"
+	// PathSnapshots is the Node's snapshots and its last rejected load.
+	PathSnapshots = "/debug/snapshots"
 	// PathConfigDump is the active Revision in ruralz.canonical.v1 form.
 	PathConfigDump = "/config/dump"
 	// PathTap streams sampled request and response metadata.
@@ -136,6 +139,8 @@ const (
 const (
 	// MaxConfigDumpBytes bounds a /config/dump body.
 	MaxConfigDumpBytes = 256 << 20
+	// MaxSnapshotsBytes bounds a /debug/snapshots body.
+	MaxSnapshotsBytes = 1 << 20
 	// MaxProblemBytes bounds a problem document.
 	MaxProblemBytes = 64 << 10
 	// MaxReadyzBytes bounds a /readyz body.
@@ -210,6 +215,9 @@ type Options struct {
 	// Version is the CLI's build version, sent in User-Agent and compared
 	// with a Node's ruralz-version; empty is buildinfo.Get().Version.
 	Version string
+	// Dial opens the TCP connection of a call; nil is net.Dialer's
+	// DialContext.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // Client calls the admin API of one Node. It is safe for concurrent use.
@@ -225,8 +233,7 @@ type Client struct {
 	version   string
 	stderr    io.Writer
 	limits    limits
-	// dial opens the TCP connection of a call; tests replace it before
-	// the first call.
+	// dial is Options.Dial; tests replace it before the first call.
 	dial func(ctx context.Context, network, addr string) (net.Conn, error)
 
 	randMu sync.Mutex
@@ -237,11 +244,13 @@ type Client struct {
 
 // limits are the body bounds of a Client; tests lower them.
 type limits struct {
-	dump, problem, readyz, tapLine int64
+	dump, snapshots, problem, readyz, tapLine int64
 }
 
 func defaultLimits() limits {
-	return limits{dump: MaxConfigDumpBytes, problem: MaxProblemBytes, readyz: MaxReadyzBytes, tapLine: MaxTapLineBytes}
+	return limits{
+		dump: MaxConfigDumpBytes, snapshots: MaxSnapshotsBytes, problem: MaxProblemBytes, readyz: MaxReadyzBytes, tapLine: MaxTapLineBytes,
+	}
 }
 
 // New checks cfg and returns a client of its Node; nothing is sent yet.
@@ -273,8 +282,11 @@ func New(cfg Config, opts Options) (*Client, error) {
 		version:   opts.Version,
 		stderr:    opts.Stderr,
 		limits:    defaultLimits(),
-		dial:      (&net.Dialer{}).DialContext,
+		dial:      opts.Dial,
 		rand:      opts.Rand,
+	}
+	if c.dial == nil {
+		c.dial = (&net.Dialer{}).DialContext
 	}
 	if c.clock == nil {
 		c.clock = clock.Real()

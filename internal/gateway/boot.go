@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
@@ -179,6 +180,24 @@ func (n *node) bootAdminPort(ctx context.Context) (int, string) {
 	return admin.DefaultPort, portFromDefault
 }
 
+// recordAdmin writes where the admin API listens now into admin.json, while the
+// process holds the data-directory lock. The admin sockets call it whenever they
+// came to listen elsewhere, before the former ones close, and a handover
+// successor does once it holds the lock. A record that cannot be written leaves
+// none (nodedir.Lock.WriteAdmin), and the Node serves on.
+func (n *node) recordAdmin(ctx context.Context) {
+	n.recording.Lock()
+	defer n.recording.Unlock()
+	nl := n.lock.Held()
+	if nl == nil {
+		return
+	}
+	rec := nodedir.Admin{Addresses: tcpAddrs(n.adminSock.Addrs()), Since: n.clk.Now()}
+	if err := nl.WriteAdmin(rec); err != nil && !errors.Is(err, nodedir.ErrReleased) {
+		n.log.WarnContext(ctx, "admin.json does not say where the admin API listens", catalog.KeyError, err.Error())
+	}
+}
+
 // startHolder serves the handover socket of the process holding the
 // data-directory lock, so a new process on the same data directory can
 // take over; its accepted message carries watchdog, the interval the
@@ -206,10 +225,10 @@ func (n *node) startHolder(ctx context.Context, watchdog time.Duration) {
 }
 
 // handover runs a successor's handover gate once its boot ended: taking
-// the lock makes it the holder, which starts its watchdog, watches the
-// source and serves the handover socket in its turn; a refused or lost
-// handover fails the Node, exit 1; a Drain that started first decides the
-// exit.
+// the lock makes it the holder, which records its admin port, starts its
+// watchdog, watches the source and serves the handover socket in its turn; a
+// refused or lost handover fails the Node, exit 1; a Drain that started first
+// decides the exit.
 func (n *node) handover(ctx context.Context) {
 	rec, err := nodedir.NewHolder(n.id(), n.version)
 	if err != nil {
@@ -224,7 +243,11 @@ func (n *node) handover(ctx context.Context) {
 		Active: n.loader.Active, Reload: n.loader.Reload, Bound: n.loader.Bound(),
 		Pinners: []handover.Pinner{n.set, n.adminSock}, Record: rec, Notifier: n.notifier,
 		Clock: n.clk, Logger: n.rt.Logger(componentHandover),
-		Ceilings: handover.Ceilings{Conns: n.conns, Units: n.units, Budget: n.budget, PluginMemory: n.plugins}, NodeCount: adopt,
+		Ceilings: handover.Ceilings{
+			Conns: n.conns, Units: n.units, Budget: n.budget, PluginMemory: n.plugins,
+			SetMemoryLimit: n.p.setMemoryLimit, MemoryMax: n.cgroupMemory,
+		},
+		NodeCount: adopt,
 	})
 	if err != nil {
 		n.failed(fmt.Errorf("handover: %w", err))
@@ -236,6 +259,7 @@ func (n *node) handover(ctx context.Context) {
 	out, err := succ.Run(ctx)
 	switch out {
 	case handover.OutcomeHolder:
+		n.recordAdmin(ctx)
 		n.loader.TookLock()
 		// Run returns once MAINPID=, READY=1 and STATUS= were sent, so the
 		// watchdog's first ping follows them.
@@ -326,6 +350,18 @@ func (n *node) bounded(parent context.Context, d time.Duration) (context.Context
 		t.Stop()
 		cancel()
 	}
+}
+
+// tcpAddrs returns the addresses of TCP sockets, IPv4 ones in their own form.
+func tcpAddrs(as []net.Addr) []netip.AddrPort {
+	out := make([]netip.AddrPort, 0, len(as))
+	for _, a := range as {
+		if t, ok := a.(*net.TCPAddr); ok {
+			at := t.AddrPort()
+			out = append(out, netip.AddrPortFrom(at.Addr().Unmap(), at.Port()))
+		}
+	}
+	return out
 }
 
 // addrList returns the addresses as strings, for a log record.

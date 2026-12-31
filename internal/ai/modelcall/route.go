@@ -54,7 +54,7 @@ type Query struct {
 //			// The attempt runs. It is committed, or it ends with a Failure.
 //			if a.Failure == nil {
 //				routing.Served(a)
-//				return
+//				return // and Began(a) from the stream, if its first content is still to come
 //			}
 //			verdict := routing.Failed(a)
 //			if verdict == Fail {
@@ -84,6 +84,10 @@ type Routing interface {
 	// Served takes the attempt whose answer is about to be committed. Its time to
 	// first token is the time from Started to FirstContent.
 	Served(a *Attempt)
+	// Began takes the attempt of a stream that was committed without any content, once
+	// its FirstContent is there: Served knew no time to first token of it. Whoever reads
+	// the stream asks, at most once, and never where no content comes.
+	Began(a *Attempt)
 	// Cooldown returns how long it takes until the first of the candidates that could
 	// have taken the request is back, once the call has ended without an answer. It is
 	// false unless a rate limit or a spend cap is what keeps every one of them from the

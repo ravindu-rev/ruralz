@@ -35,15 +35,75 @@ func workflowStep(t *testing.T, file, name string) string {
 	return b.String()
 }
 
-// runStep runs a step's script as a workflow does, bash -e in dir, with env
-// besides the machine's PATH, and returns its output and success.
-func runStep(t *testing.T, dir, script string, env ...string) (output string, ok bool) {
+// runStep runs a step's script in dir as the workflow file does, with env
+// besides the machine's PATH, and returns its output and success. GitHub
+// starts bash -e, and with pipefail too where the workflow names bash.
+func runStep(t *testing.T, file, dir, script string, env ...string) (output string, ok bool) {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), "bash", "-e", "-c", script) //nolint:gosec // G204: a step of the repository's own workflow.
+	options := []string{"-e", "-c", script}
+	if strings.Contains(readRepo(t, file), workflowShell) {
+		options = append([]string{"--noprofile", "--norc", "-o", "pipefail"}, options...)
+	}
+	cmd := exec.CommandContext(t.Context(), "bash", options...) //nolint:gosec // G204: a step of the repository's own workflow.
 	cmd.Dir = dir
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "GIT_CONFIG_NOSYSTEM=1"}, env...)
 	out, err := cmd.CombinedOutput()
 	return string(out), err == nil
+}
+
+// standIn puts a program named name before the others of PATH for the rest of
+// the test: a bash script.
+func standIn(t *testing.T, name, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	file := filepath.Join(dir, name)
+	writeFile(t, file, "#!/usr/bin/env bash\n"+script)
+	if err := os.Chmod(file, 0o700); err != nil { //nolint:gosec // The stand-in must be executable.
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// TestVersionStep: the version job writes its decision to the run summary
+// and passes, also when nothing is released, and it fails when releasekit
+// refuses the version, so no release is left out unnoticed.
+func TestVersionStep(t *testing.T) {
+	script := workflowStep(t, releaseWorkflow, "The version due, or none")
+	standIn(t, "go", `echo "$*" >>"$RUNNER_TEMP/log"
+echo "releasekit: a decision"
+exit "$CODE"
+`)
+	for code, passes := range map[string]bool{"0": true, "1": false, "2": false} {
+		temp := t.TempDir()
+		summary := filepath.Join(temp, "summary")
+		writeFile(t, summary, "")
+		out, ok := runStep(t, releaseWorkflow, temp, script, "SHA=abc", "CODE="+code, "RUNNER_TEMP="+temp, "GITHUB_OUTPUT="+filepath.Join(temp, "output"), "GITHUB_STEP_SUMMARY="+summary)
+		if ok != passes {
+			t.Errorf("releasekit exits %s: the step passes: %v, want %v:\n%s", code, ok, passes, out)
+		}
+		if got := string(readBack(t, summary)); got != "releasekit: a decision\n" {
+			t.Errorf("releasekit exits %s: the summary says %q", code, got)
+		}
+		if got, want := string(readBack(t, filepath.Join(temp, "log"))), "run ./internal/tool/releasekit next -to abc -outputs "+filepath.Join(temp, "output")+"\n"; got != want {
+			t.Errorf("go ran %q, want %q", got, want)
+		}
+	}
+}
+
+// TestRequiredCheckStep: the one required check passes only when every job
+// before it passed.
+func TestRequiredCheckStep(t *testing.T) {
+	script := workflowStep(t, prWorkflow, "ci, unit, console and integration passed")
+	for results, passes := range map[string]bool{
+		"success success success success": true,
+		"success success success failure": false,
+		"failure skipped skipped skipped": false,
+		"success skipped skipped skipped": false,
+	} {
+		if out, ok := runStep(t, prWorkflow, t.TempDir(), script, "RESULTS="+results); ok != passes {
+			t.Errorf("after %q the check passes: %v, want %v:\n%s", results, ok, passes, out)
+		}
+	}
 }
 
 // TestTagStep: the tag job pushes the annotated tags of the product and of
@@ -77,7 +137,7 @@ func TestTagStep(t *testing.T) {
 			gitIn(t, clone, "add", "f")
 			gitIn(t, clone, "commit", "--quiet", "-m", "feat: x")
 			sha := strings.TrimSpace(gitIn(t, clone, "rev-parse", "HEAD"))
-			out, ok := runStep(t, clone, script, "SHA="+sha, "VERSION=0.2.0", "TAG=v0.2.0", "NOW="+c.now, "TAGGED="+c.tagged, "GO_PDK_TAG="+c.goTag, "GH_TOKEN=secret")
+			out, ok := runStep(t, releaseWorkflow, clone, script, "SHA="+sha, "VERSION=0.2.0", "TAG=v0.2.0", "NOW="+c.now, "TAGGED="+c.tagged, "GO_PDK_TAG="+c.goTag, "GH_TOKEN=secret")
 			if ok != c.ok || !strings.Contains(out, c.says) {
 				t.Errorf("succeeds %v, want %v with %q:\n%s", ok, c.ok, c.says, out)
 			}
@@ -109,7 +169,7 @@ func TestArtifactsStep(t *testing.T) {
 	dir, output := t.TempDir(), filepath.Join(t.TempDir(), "output")
 	writeFile(t, filepath.Join(dir, "dist", "release", manifestName), string(readBack(t, filepath.Join(fx.out, manifestName))))
 	writeFile(t, output, "")
-	if out, ok := runStep(t, dir, workflowStep(t, releaseBuildWorkflow, "The archives, the images and the chart to attest"), "GITHUB_OUTPUT="+output); !ok {
+	if out, ok := runStep(t, releaseBuildWorkflow, dir, workflowStep(t, releaseBuildWorkflow, "The archives, the images and the chart to attest"), "GITHUB_OUTPUT="+output); !ok {
 		t.Fatalf("the step fails:\n%s", out)
 	}
 	type subject struct {
@@ -178,25 +238,19 @@ func TestDraftStep(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			temp, bin := t.TempDir(), t.TempDir()
+			temp := t.TempDir()
 			writeFile(t, filepath.Join(temp, "release", "release-manifest.json"), manifest("sha256:a", "sha256:b", "sha256:d"))
 			writeFile(t, filepath.Join(temp, "release", "NOTES.md"), "notes\n")
-			gh := filepath.Join(bin, "gh")
-			writeFile(t, gh, `#!/usr/bin/env bash
-line=${*//$RUNNER_TEMP\/release/RELEASE}
+			standIn(t, "gh", `line=${*//$RUNNER_TEMP\/release/RELEASE}
 echo "${line//$RUNNER_TEMP\/published/PUBLISHED}" >>"$RUNNER_TEMP/log"
 case "$2" in
 view) [[ -n "$STATE" ]] && echo "$STATE" ;;
 download) mkdir -p "${*: -1}" && printf '%s' "$PUBLISHED_MANIFEST" >"${*: -1}/release-manifest.json" ;;
 esac
 `)
-			if err := os.Chmod(gh, 0o700); err != nil { //nolint:gosec // The stand-in must be executable.
-				t.Fatal(err)
-			}
 			env := filepath.Join(temp, "env")
 			writeFile(t, env, "")
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			out, ok := runStep(t, temp, script, "TAG=v0.2.0", "VERSION=0.2.0", "RUNNER_TEMP="+temp, "GITHUB_ENV="+env, "STATE="+c.state, "PUBLISHED_MANIFEST="+c.published)
+			out, ok := runStep(t, releaseWorkflow, temp, script, "TAG=v0.2.0", "VERSION=0.2.0", "RUNNER_TEMP="+temp, "GITHUB_ENV="+env, "STATE="+c.state, "PUBLISHED_MANIFEST="+c.published)
 			if ok != c.ok || !strings.Contains(out, c.says) {
 				t.Errorf("succeeds %v, want %v with %q:\n%s", ok, c.ok, c.says, out)
 			}

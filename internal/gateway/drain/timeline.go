@@ -24,9 +24,21 @@ const (
 	// Deadline is the Drain deadline after stop-accepting: the remaining
 	// work ends with RZ-RT-016.
 	Deadline = 20 * time.Second
-	// FlushBound bounds everything after the deadline: ending the
-	// remaining work, closing the listeners and the shutdown steps, the
-	// post-commit queue and telemetry flushes included.
+	// EndWindow is how long after the deadline the remaining requests have to
+	// end by themselves; the connections still open then are closed.
+	EndWindow = 1500 * time.Millisecond
+	// EndBound bounds the ending of what still runs at the deadline: the
+	// requests, those whose connection EndWindow closed included, and the
+	// parts of Config.Stops. Whatever a request does, the steps then have the
+	// rest of FlushBound, 3 s.
+	EndBound = 2 * time.Second
+	// StoreBound bounds the State Store's step, which writes what the post-commit
+	// queue holds and closes the connections. Whatever the State Store does,
+	// telemetry then has the rest of FlushBound, 1 s at least.
+	StoreBound = 2 * time.Second
+	// FlushBound bounds everything after the deadline: the ending of the
+	// remaining work, then the shutdown steps, which are the flushes of the
+	// post-commit queue and of telemetry.
 	FlushBound = 5 * time.Second
 	// ExitBound is the exit bound after a stop signal, 30 s.
 	ExitBound = AcceptWindow + Deadline + FlushBound

@@ -27,16 +27,22 @@ func (l *Loader) Snapshots() adminapi.Snapshots {
 	var rej *adminapi.Rejection
 	if r := l.lastRejected; r != nil {
 		c := *r
-		if r.Digest != nil {
-			d := *r.Digest
-			c.Digest = &d
-		}
+		c.Digest, c.RetryAt = cloned(r.Digest), cloned(r.RetryAt)
 		rej = &c
 	}
 	l.mu.Unlock()
 	v := l.cfg.Holder.View(pending, lastKnownGood)
 	v.LastRejected = rej
 	return v
+}
+
+// cloned returns a copy of what p points to, nil for nil.
+func cloned(p *string) *string {
+	if p == nil {
+		return nil
+	}
+	s := *p
+	return &s
 }
 
 // ConfigDump returns the /config/dump handler (admin.Config.ConfigDump):

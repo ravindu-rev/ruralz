@@ -383,9 +383,10 @@ func TestSemanticCacheOnEveryKind(t *testing.T) {
 					t.Errorf("%s sees the entry: %+v", what, l)
 				}
 			}
-			if !n.store.Supports(statestore.CapVectorSets) && !n.store.Supports(statestore.CapValkeySearch) {
-				t.Error("the driver names no vector search of a server that offers it")
-			}
+			// Each shard's server tells for itself, some after the answers above.
+			n.until("vector search on every shard", func() bool {
+				return n.store.Supports(statestore.CapVectorSets) || n.store.Supports(statestore.CapValkeySearch)
+			})
 			n.clk.Advance(manager.DefaultStatusInterval)
 			if n.raised(catalog.ReasonSemanticCacheUnsupported) {
 				t.Error("semantic_cache_unsupported on a server with vector search")
@@ -816,7 +817,7 @@ func TestSemanticCacheStuckSearch(t *testing.T) {
 
 			search := searchCommand(k)
 			before := p.Snapshot().Count(search)
-			if err := p.SetReplyDelays(respproxy.ReplyDelay{Command: search, Delay: queueHold}); err != nil {
+			if err := p.SetReplyDelays(respproxy.ReplyDelay{Command: search, Delay: slowReply}); err != nil {
 				t.Fatal(err)
 			}
 			held := make([]*statestore.Call, lim.DedicatedPerShard-1)

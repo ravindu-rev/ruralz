@@ -52,7 +52,7 @@ func TestObjectTypes(t *testing.T) {
 		{TypeRoute, []field{{"name", str}, {"labels", smap}}},
 		{TypeConsumer, []field{{"name", str}, {"tier", str}, {"tags", slst}, {"labels", smap}, {"quotas", slst}}},
 		{TypeAuth, []field{{"method", str}, {"claims", dyn}}},
-		{TypeResponse, []field{{"status", i64}, {"headers", smap}, {"body", dyn}}},
+		{TypeResponse, []field{{"status", i64}, {"headers", smap}, {"body", dyn}, {"code", str}}},
 		{TypeError, []field{{"kind", str}}},
 		{TypeUpstream, []field{{"name", str}, {"endpoint", str}}},
 		{TypeStep, []field{{"status", i64}, {"headers", smap}, {"body", dyn}}},

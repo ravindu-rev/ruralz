@@ -41,6 +41,31 @@ type Supergraph struct {
 // field, argument and enum value but those that are @inaccessible.
 func (s *Supergraph) API() string { return s.schema.sdl() }
 
+var _ graphql.Types = (*Supergraph)(nil)
+
+// RootType returns the name of the type whose fields a client's operation of the
+// type t selects, and "" where clients have no such operation.
+func (s *Supergraph) RootType(t syntax.OperationType) string { return s.schema.roots[t] }
+
+// FieldType returns the type of the field called name on the type called on, as
+// clients see them, and nil where on has no such field. Nobody changes it.
+func (s *Supergraph) FieldType(on, name string) *syntax.Type {
+	if t := s.schema.types[on]; t == nil || !t.composite() {
+		return nil
+	}
+	if f := s.schema.field(on, name); f != nil {
+		return f.Type
+	}
+	return nil
+}
+
+// PlainType reports whether no value of the type called name has anything in it: a
+// scalar of GraphQL itself, or an enum. Any other scalar may hold any JSON value.
+func (s *Supergraph) PlainType(name string) bool {
+	t := s.schema.types[name]
+	return t != nil && (t.def.Kind == syntax.EnumDefinition || builtin(name))
+}
+
 // Subgraph is one subgraph, as the planner needs it. Its lists hold no
 // pointer to the SDL.
 type Subgraph struct {

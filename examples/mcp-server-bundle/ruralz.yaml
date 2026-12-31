@@ -28,3 +28,6 @@ spec:
       - issuer: https://auth.shop.example
         jwksUrl: https://auth.shop.example/.well-known/jwks.json
         audiences: ["https://api.shop.example/mcp"]
+    challenge:                          # what a 401 tells a client that has to get a token first
+      resourceMetadata: https://api.shop.example/.well-known/oauth-protected-resource/mcp
+      scopes: ["orders:read", "orders:write"] # those of all tools, as the 403 of a tool is a result

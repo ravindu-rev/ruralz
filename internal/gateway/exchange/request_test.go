@@ -356,7 +356,8 @@ func TestOutboundCarriesRequest(t *testing.T) {
 }
 
 // TestFinalRecordsOutcome checks that Final reports the outcome SetFinal
-// recorded, and that SetFinal sets CEL duration (accessLog.when, onLog).
+// recorded, and that SetFinal sets CEL duration and response.code
+// (accessLog.when, onLog), the latter for this request alone.
 func TestFinalRecordsOutcome(t *testing.T) {
 	f := newFixture(t)
 	x := f.begin(serverRequest(http.MethodGet, "/", "", nil))
@@ -369,5 +370,15 @@ func TestFinalRecordsOutcome(t *testing.T) {
 	}
 	if d := x.Exchange().Vars().Duration; d != 3*time.Millisecond {
 		t.Errorf("duration = %v", d)
+	}
+	for _, code := range []string{"RZ-RT-012", ""} {
+		x.SetResponse(&snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}})
+		if got := x.Exchange().Vars().Response.Code; got != "" {
+			t.Errorf("response.code = %q before the end of the request, want none", got)
+		}
+		x.SetFinal(filter.Final{Status: http.StatusOK, Code: code, Committed: true}, 0)
+		if got := x.Exchange().Vars().Response.Code; got != code {
+			t.Errorf("response.code = %q, want %q", got, code)
+		}
 	}
 }

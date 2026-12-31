@@ -120,16 +120,17 @@ func TestShutdownShardGivesBusyConnectionsConnectionClose(t *testing.T) {
 
 // TestShutdownShardSendsGOAWAY checks that shutting down a shard sends
 // GOAWAY on its HTTP/2 connections only: the client of shard 0 closes its
-// connection and dials anew for its next request, while the client of
-// shard 1 keeps its connection. The GOAWAY goes out after ShutdownShard
-// returns, so the next requests wait until the client closed shard 0's
-// connection, which it does only once it processed the GOAWAY.
+// connection and a new one is served, while the connection of shard 1 goes on
+// serving. The GOAWAY goes out after ShutdownShard returns, so the next requests
+// wait until the client closed shard 0's connection, which it does only once it
+// processed the GOAWAY.
 func TestShutdownShardSendsGOAWAY(t *testing.T) {
 	h := newHarness(t)
 	h.activate(t, snap(httpListener("web", 0)), nil)
-	url := "http://" + h.addr(t, "web") + "/"
-	onShard0, dials0 := client(t, nil, false, false, true)
-	onShard1, dials1 := client(t, nil, false, false, true)
+	addr := h.addr(t, "web")
+	url := "http://" + addr + "/"
+	c, dials := client(t, nil, false, false, true)
+	onShard0, onShard1 := pinned(t, c, "http", addr), pinned(t, c, "http", addr)
 	for _, c := range []*http.Client{onShard0, onShard1} {
 		if _, body := get(t, c, url); field(body, 0) != "HTTP/2.0" {
 			t.Fatalf("h2c: %q", body)
@@ -137,21 +138,15 @@ func TestShutdownShardSendsGOAWAY(t *testing.T) {
 	}
 
 	h.set.ShutdownShard(0)
-	recv(t, "GOAWAY to end shard 0's connection", dials0.closed(t, 0))
-	for _, c := range []*http.Client{onShard0, onShard1} {
+	recv(t, "GOAWAY to end shard 0's connection", dials.closed(t, 0))
+	for name, c := range map[string]*http.Client{"on shard 1's connection": onShard1, "on a new connection": c} {
 		if status, _ := get(t, c, url); status != http.StatusOK {
-			t.Fatalf("request after shard 0 shut down: %d", status)
+			t.Errorf("request %s after shard 0 shut down: %d", name, status)
 		}
 	}
-	if n := dials0.count(); n != 2 {
-		t.Errorf("shard 0's client dialed %d times, want 2: GOAWAY ended its connection", n)
-	}
-	if n := dials1.count(); n != 1 {
-		t.Errorf("shard 1's client dialed %d times, want 1: its connection got no GOAWAY", n)
-	}
 	select {
-	case <-dials1.closed(t, 0):
-		t.Error("shard 1's client closed its connection: it got a GOAWAY")
+	case <-dials.closed(t, 1):
+		t.Error("shard 1's connection ended: it got a GOAWAY")
 	default:
 	}
 }

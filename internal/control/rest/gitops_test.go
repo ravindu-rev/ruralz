@@ -11,6 +11,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
@@ -40,6 +42,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/sourcetree"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
+	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -118,7 +121,7 @@ func newGitRig(t *testing.T) *gitRig {
 		t.Fatal(err)
 	}
 	if r.builder, err = builder.New(builder.Options{
-		Store: r.store, Clock: clk, Workers: 1, PluginArtifacts: noRegistry{},
+		Store: r.store, Clock: clk, Workers: 1, PluginArtifacts: noRegistry{}, PinnedImages: sameLayer{},
 		Signer: func() (signed.Signer, error) { return signed.KeySigner{Key: key}, nil },
 		Failed: func(string, string) {},
 	}); err != nil {
@@ -164,6 +167,13 @@ type noRegistry struct{}
 
 func (noRegistry) Fetch(context.Context, string) ([]byte, error) {
 	return nil, errors.New("the registry does not answer")
+}
+
+// sameLayer answers the content of every pinned image with one layer.
+type sameLayer struct{}
+
+func (sameLayer) Fetch(context.Context, string, int64) ([]byte, error) {
+	return []byte(descriptortest.Named("stock")), nil
 }
 
 // lead starts the Git source's leader term, which ends with the test.
@@ -358,7 +368,11 @@ func (r *gitRig) audits(t *testing.T) []string {
 func fileList(files map[string]string) []any {
 	out := []any{}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		out = append(out, map[string]any{"path": name, "text": files[name]})
+		file := map[string]any{"path": name, "text": files[name]}
+		if !utf8.ValidString(files[name]) {
+			file = map[string]any{"path": name, "base64": base64.StdEncoding.EncodeToString([]byte(files[name]))}
+		}
+		out = append(out, file)
 	}
 	return out
 }

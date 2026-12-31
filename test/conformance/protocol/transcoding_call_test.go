@@ -205,6 +205,36 @@ func caseAPIRefusals(t *testing.T, g *callNode) {
 	})
 }
 
+// caseMirroredCallsOfAPI checks the mirror of a Route whose calls become requests: the
+// request that the API gets goes there over the transport of the mirror's Upstream, and
+// the client has the reply of the API.
+func caseMirroredCallsOfAPI(t *testing.T, g *callNode) {
+	eachCall(t, protos(), func(t *testing.T, p proto, by speaker) {
+		ctx, id := guard(t, exchangeGuard), g.origin.newCase()
+		g.origin.answers(id, jsonAnswer(http.StatusOK, `{"count":3}`))
+		c := rpc{by: by, service: sMirrored, method: mPut, header: asCase(id), msgs: []string{item("pen", 2)}}
+		o := g.invoke(t, p, c)
+		c.wantReplies(t, o, []string{counted(3)})
+		if got := o.header.Get(originHeader); got != upH1.String() {
+			t.Errorf("%v: the client has the reply of %q, want that of the API over %s", c, got, upH1)
+		}
+		rs, err := g.origin.waitRequests(ctx, id, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var over []upstream
+		for _, s := range rs {
+			if s.Method != http.MethodPut || s.RequestURI != apiPath(sMirrored)+"/items/pen" || string(s.Body) != `{"count":"2"}` || s.Header.Get("Content-Type") != "application/json" {
+				t.Errorf("%v: the request over %s is %s %s with %q", c, s.Upstream, s.Method, s.RequestURI, s.Body)
+			}
+			over = append(over, s.Upstream)
+		}
+		if slices.Sort(over); !slices.Equal(over, []upstream{upH1, upH2}) {
+			t.Errorf("%v: the requests came over %v, want one of the API and one of the mirror", c, over)
+		}
+	})
+}
+
 // caseAPIAborts checks that the end of one side reaches the other: a client that leaves
 // ends the request that its call became, and an API that breaks its response off ends the
 // call with UNAVAILABLE.

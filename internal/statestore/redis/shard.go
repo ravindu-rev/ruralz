@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/statestore/breaker"
 	"github.com/ravindu-rev/ruralz/internal/statestore/keys"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -50,6 +51,10 @@ type shard struct {
 
 	mem memory
 
+	// clock is the last reading of the server's clock: by the vector client,
+	// and with a MAC key by every Response Cache lookup.
+	clock atomic.Pointer[serverClock]
+
 	// vec is what a vector client knows of the server, nil on the State
 	// client.
 	vec *vectors
@@ -65,6 +70,17 @@ type shard struct {
 
 	connLog, scriptLog, reconnectLog, indexLog rateLog
 }
+
+// serverClock is one reading of a server's clock: its time in Unix
+// milliseconds, and when the Node had it.
+type serverClock struct {
+	ms int64
+	at time.Time
+}
+
+// now returns the server's time, late by what the reading took to arrive and
+// so never ahead of the server.
+func (c *serverClock) now(clk clock.Clock) int64 { return c.ms + clk.Since(c.at).Milliseconds() }
 
 // shardID returns ss- and the first 8 hex digits of the SHA-256 of addr.
 func shardID(addr string) string {

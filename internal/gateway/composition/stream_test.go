@@ -32,6 +32,12 @@ type streamHooks struct {
 
 func (*streamHooks) BeginLeg(context.Context, string, string) snapshot.LegRun { return nil }
 
+func (*streamHooks) Events(*snapshot.LegStream, stream.Codec) (*stream.Stream, error) {
+	return nil, nil
+}
+
+func (*streamHooks) BeginSubscription(context.Context) *filter.Response { return nil }
+
 func (h *streamHooks) Whole(_ context.Context, u *snapshot.UpstreamResponse) {
 	h.mu.Lock()
 	h.seen = append(h.seen, u.Upstream)

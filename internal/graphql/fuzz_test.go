@@ -4,6 +4,8 @@
 package graphql
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,11 +33,13 @@ func expand(o *Operation, ss []syntax.Selection, most *int) ([]syntax.Selection,
 	return out, true
 }
 
-// sizeOf counts the fields of selections that spread no fragment, one by one.
-func sizeOf(ss []syntax.Selection, level int) Size {
-	var size Size
+// sizeOf counts the fields of selections that spread no fragment, one by one. lists
+// is how many lists of a type they lie in below __schema or __type, or -1 for those
+// that lie elsewhere, and third the offset of the first list that lies in two, or -1.
+func sizeOf(ss []syntax.Selection, level, lists int) (size Size, third int) {
+	third = -1
 	for i := range ss {
-		s, below := &ss[i], level
+		s, below, in, reads := &ss[i], level, lists, false
 		if s.Kind == syntax.Field {
 			below++
 			size.Depth = max(size.Depth, below)
@@ -43,21 +47,39 @@ func sizeOf(ss []syntax.Selection, level int) Size {
 			if s.Alias != "" {
 				size.Aliases++
 			}
-			size.Introspection = size.Introspection || s.Name == "__schema" || s.Name == "__type"
+			reads = s.Name == "__schema" || s.Name == "__type"
+			size.Introspection = size.Introspection || reads
+			switch {
+			case reads:
+				in = max(lists, 0)
+			case lists >= 0 && slices.Contains([]string{"fields", "inputFields", "interfaces", "possibleTypes"}, s.Name):
+				in++
+				size.Lists = max(size.Lists, in)
+				if in == 3 && third < 0 {
+					third = s.Offset
+				}
+			}
 		}
-		of := sizeOf(s.Selections, below)
-		size.Depth = max(size.Depth, of.Depth)
+		of, at := sizeOf(s.Selections, below, in)
+		if !reads {
+			size.Depth = max(size.Depth, of.Depth)
+		}
+		size.Lists = max(size.Lists, of.Lists)
 		size.Fields += of.Fields
 		size.Aliases += of.Aliases
 		size.Introspection = size.Introspection || of.Introspection
+		if third < 0 {
+			third = at
+		}
 	}
-	return size
+	return size, third
 }
 
 // FuzzOperationSize: the size of an operation, which is worked out without
 // expanding it, is that of the operation with every fragment in its places, so
 // the limits hold after fragment expansion; and each limit lets through what
-// is just as large and nothing larger.
+// is just as large and nothing larger. The lists of a type nest two deep at the
+// most below __schema and __type, whatever these limits are.
 func FuzzOperationSize(f *testing.F) {
 	for _, document := range []string{
 		"{ a }",
@@ -67,6 +89,11 @@ func FuzzOperationSize(f *testing.F) {
 		"{ ...F ...G } fragment F on T { a { ...G } } fragment G on T { b { x: c } }",
 		`query Q { ...F } mutation M { b } fragment F on Query { t: __type(name: "A") { name } }`,
 		"{ __type: a { __schema } }",
+		"{ a { __schema { types { name } } } b { c { d } } }",
+		`{ a: __type(name: "A") { ...F } b { ...F } } fragment F on T { c { d: c { __typename } } }`,
+		"{ __schema { types { fields { type { interfaces { name } } } inputFields { type { possibleTypes { name } } } } } }",
+		`{ __type(name: "A") { x: fields { type { ...F } } } fields { ...F } } fragment F on T { fields { a { ...G } } } fragment G on T { interfaces { name } }`,
+		"{ ...Q ...Q } fragment Q on Query { __schema { ...S } __type { ...S } } fragment S on T { possibleTypes { inputFields { __type { fields { a } } } } }",
 		"{ ...A } fragment A on T { ...B ...B } fragment B on T { ...C ...C } fragment C on T { ...D ...D } fragment D on T { x: a }",
 		strings.Repeat("{a", 13) + strings.Repeat("}", 13),
 	} {
@@ -88,7 +115,7 @@ func FuzzOperationSize(f *testing.F) {
 			if !ok {
 				continue
 			}
-			size := sizeOf(all, 0)
+			size, third := sizeOf(all, 0, -1)
 			if o.Size != size {
 				t.Fatalf("the size of %q is %+v, want %+v", o.Text(), o.Size, size)
 			}
@@ -102,6 +129,13 @@ func FuzzOperationSize(f *testing.F) {
 					return err
 				}
 				return l.CheckFields(o)
+			}
+			if third >= 0 {
+				var e *Error
+				if err := check(limits); !errors.As(err, &e) || e.Limit != "" || e.Position != syntax.PositionOf(document, third) {
+					t.Fatalf("Check(%q) = %v, want a refusal of the list at byte %d", document, err, third)
+				}
+				continue
 			}
 			if err := check(limits); err != nil {
 				t.Fatalf("%q is refused at its own size %+v: %v", o.Text(), size, err)

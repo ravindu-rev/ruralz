@@ -84,7 +84,7 @@ func TestCheckMatchesMatchesOracle(t *testing.T) {
 		}
 		b := hub.NewBundle(rs)
 		w := &work{}
-		ix := v.index(b, nil, w)
+		ix := v.index(t.Context(), b, nil, w)
 		k := newKeeper(1 << 20)
 		v.checkMatches(ix, locator{}, w, &sink{k: k})
 		got := make([]int, n)

@@ -13,15 +13,15 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/cors"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 )
 
 // RetireTimeout is how long the shared connections of a Route have to end once its
 // snapshot is over (target; docs/architecture/07-multi-protocol.md "Multiplexing").
-// The last snapshot of a Node is over at the deadline of its Drain, which leaves 5 s
-// for this and for what the Node still has to write, so an Upstream that takes nothing
-// gets a part of them.
+// The last snapshot of a Node is over at the deadline of its Drain, which leaves 2 s for
+// all that still runs, so an Upstream that takes nothing gets a part of them.
 const RetireTimeout = time.Second
 
 // share has the shared connections of one Route on one snapshot, one for each
@@ -74,11 +74,11 @@ type joiner struct {
 // a connection: the response Phases run on the 101 that the page would get, which then
 // stands for that of the place.
 func (j joiner) Admit(ctx context.Context, upstream string, ep snapshot.SharedEndpoint) error {
-	if !foreign(j.call, j.asks) {
+	if !cors.Foreign(j.call.Exchange(), j.asks.Header) {
 		return nil
 	}
 	_, err := offer(ctx, j.call, j.asks, &snapshot.UpstreamResponse{
-		Status: http.StatusSwitchingProtocols, Header: http.Header{}, Upstream: upstream, Endpoint: ep.Identity(), Live: true,
+		Status: http.StatusSwitchingProtocols, Header: j.upstreams[upstream].selected(j.asks), Upstream: upstream, Endpoint: ep.Identity(), Live: true,
 	})
 	return err
 }

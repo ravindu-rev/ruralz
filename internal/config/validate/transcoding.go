@@ -18,6 +18,18 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
+// Descriptors returns the descriptor set that the Upstream up of b pins, the value that
+// the hook of hub.PinnedDescriptors gave, or nil for an Upstream without one and while its
+// content is not at hand (hub.Bundle.PinnedValue).
+func Descriptors(b *hub.Bundle, up *v1alpha1.Upstream) *transcode.Shared {
+	if up.Spec.GRPC == nil {
+		return nil
+	}
+	v, _ := b.PinnedValue(hub.PinnedDescriptors, up.Spec.GRPC.Descriptors)
+	shared, _ := v.(*transcode.Shared)
+	return shared
+}
+
 // Reach returns what the criteria of the Route rt, in the Bundle b with the Gateway
 // gw, say about the requests that the google.api.http rules of its Upstreams read
 // (docs/architecture/07-multi-protocol.md "What a Route reaches"). A path or grpc
@@ -25,32 +37,44 @@ import (
 // first. Validation and the snapshot compiler of a Node both go by it.
 func Reach(b *hub.Bundle, reg *registry.Registry, gw *v1alpha1.Gateway, rt *v1alpha1.Route) *reach.Route {
 	c := routematch.CriteriaOf(&rt.Spec.Match)
-	if (c.Path != nil || c.GRPC != nil) && rewritesPath(b, reg, gw, &rt.Spec) {
+	if (c.Path != nil || c.GRPC != nil) && RewritesPath(b, reg, gw, rt) {
 		c.Path, c.GRPC = nil, nil
 	}
 	return reach.New(&c)
 }
 
-// rewritesPath reports whether a Policy of the client leg of a Route is a
-// transform.request that writes the path: one of the Route's own, or one of the
-// Gateway's that the Route neither excludes nor replaces in its slot
-// (docs/architecture/02-configuration-model.md "Attachment and precedence").
-func rewritesPath(b *hub.Bundle, reg *registry.Registry, gw *v1alpha1.Gateway, sp *v1alpha1.RouteSpec) bool {
-	writes := func(ref v1alpha1.PolicyRef) bool {
-		r, _ := b.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: ref.Name})
-		if r == nil {
-			return false
-		}
+// RewritesPath reports whether a Policy of the client leg of the Route rt, in the Bundle
+// b with the Gateway gw, is a transform.request that writes the path.
+func RewritesPath(b *hub.Bundle, reg *registry.Registry, gw *v1alpha1.Gateway, rt *v1alpha1.Route) bool {
+	return len(clientPolicies(b, reg, gw, rt, func(r *hub.Resource) bool {
 		c, ok := r.Config.(*v1alpha1.TransformRequestConfig)
 		return ok && c != nil && slices.ContainsFunc(c.Set, func(s v1alpha1.TransformRequestSet) bool {
 			return s.Target == v1alpha1.TransformRequestTargetPath
 		})
+	})) > 0
+}
+
+// clientPolicies returns the Policies among those of the client leg of the Route rt, in the
+// Bundle b with the Gateway gw, that keep accepts, or all of them for a nil keep: the
+// Route's own, then those of the Gateway that the Route neither excludes nor replaces in
+// their slot
+// (docs/architecture/02-configuration-model.md "Attachment and precedence").
+func clientPolicies(b *hub.Bundle, reg *registry.Registry, gw *v1alpha1.Gateway, rt *v1alpha1.Route, keep func(r *hub.Resource) bool) []*hub.Resource {
+	sp := &rt.Spec
+	var out []*hub.Resource
+	kept := func(name string) *hub.Resource {
+		if r, _ := b.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: name}); r != nil && (keep == nil || keep(r)) {
+			return r
+		}
+		return nil
 	}
-	if slices.ContainsFunc(sp.Policies, writes) {
-		return true
+	for _, ref := range sp.Policies {
+		if r := kept(ref.Name); r != nil {
+			out = append(out, r)
+		}
 	}
 	if gw == nil {
-		return false
+		return out
 	}
 	slot := func(name string) string {
 		p, ok := b.Policy(name)
@@ -63,13 +87,16 @@ func rewritesPath(b *hub.Bundle, reg *registry.Registry, gw *v1alpha1.Gateway, s
 		}
 		return e.EffectiveSlot(p)
 	}
-	return slices.ContainsFunc(gw.Spec.Policies, func(g v1alpha1.PolicyRef) bool {
-		if !writes(g) || slices.ContainsFunc(sp.ExcludePolicies, func(x v1alpha1.PolicyRef) bool { return x.Name == g.Name }) {
-			return false
+	for _, g := range gw.Spec.Policies {
+		r := kept(g.Name)
+		if r == nil || slices.ContainsFunc(sp.ExcludePolicies, func(x v1alpha1.PolicyRef) bool { return x.Name == g.Name }) {
+			continue
 		}
-		s := slot(g.Name)
-		return !slices.ContainsFunc(sp.Policies, func(own v1alpha1.PolicyRef) bool { return slot(own.Name) == s })
-	})
+		if s := slot(g.Name); !slices.ContainsFunc(sp.Policies, func(own v1alpha1.PolicyRef) bool { return slot(own.Name) == s }) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // transcoding checks that the descriptors of its Upstreams serve a Route that
@@ -108,28 +135,24 @@ func (u *unit) transcoding(ctx context.Context, rt *v1alpha1.Route, t *routeTarg
 		pinned := []diag.Related{{
 			Location: u.l.newFinder(r, u.w).path(specPath(diag.Field("grpc"), diag.Field("descriptors"))), Message: "descriptors pinned in",
 		}}
-		v, _ := u.ix.bundle.PinnedValue(hub.PinnedDescriptors, up.Spec.GRPC.Descriptors)
-		shared, ok := v.(*transcode.Shared)
-		if !ok {
-			continue
-		}
-		by, err := shared.Transcoder(ctx)
+		by, err := u.ix.transcoder(ctx, up)
 		if err != nil {
 			u.unusable(entry, err, pinned)
-			continue
 		}
-		ts, pins = append(ts, by), append(pins, pinned)
+		if by != nil {
+			ts, pins = append(ts, by), append(pins, pinned)
+		}
 	}
 	if len(ts) < len(rt.Spec.Upstreams) || u.ix.badMatch[u.idx] {
 		return
 	}
-	by := Reach(u.ix.bundle, u.v.reg, u.ix.gw, rt)
 	if !calls {
-		if _, err := transcode.NewForward(by, ts...); err != nil {
+		if _, err := u.v.forward(u.ix, u.r.Name, rt, ts); err != nil {
 			u.unusable(at, err, pins[0])
 		}
 		return
 	}
+	by := Reach(u.ix.bundle, u.v.reg, u.ix.gw, rt)
 	if _, err := transcode.NewReverse(by, ts...); err != nil {
 		// Each Upstream gets requests by its own rules, so the finding may be about
 		// those of another than the first.

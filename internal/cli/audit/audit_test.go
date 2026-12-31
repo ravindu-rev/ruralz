@@ -266,8 +266,8 @@ func TestRules(t *testing.T) {
 	if want := []string{RulePluginEnforcingOpen, RulePluginPoolSmall}; !slices.Equal(errorsOnly, want) {
 		t.Errorf("error rules = %q, want %q", errorsOnly, want)
 	}
-	if len(seen) != 14 {
-		t.Errorf("%d rules, want 14", len(seen))
+	if len(seen) != 15 {
+		t.Errorf("%d rules, want 15", len(seen))
 	}
 	if got := severityOf("no-such-rule"); got != diag.SeverityError {
 		t.Errorf("severityOf an unknown rule = %v, want error", got)

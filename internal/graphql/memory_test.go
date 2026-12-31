@@ -396,6 +396,64 @@ func TestAddedQueryReservesFirst(t *testing.T) {
 	allocs.CheckRefusals(t, works...)
 }
 
+// TestMessagesReserveFirst: the names that reading a message or a result of a session has in
+// mind, and the id of a message, are reserved before they are there. That of the id stays so
+// for whoever has the message, and nothing else does.
+func TestMessagesReserveFirst(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	const long = 1 << 20
+	members := numbered(20_000, func(i string) string { return `,"a` + i + `":1` })
+	for _, tt := range []struct {
+		name, text string
+		// id is that of a message, and result set for a text that is read as a result.
+		id     string
+		result bool
+	}{
+		{name: "a message", text: `{"id":"12","type":"subscribe","payload":{"query":"{a}"}}`, id: "12"},
+		{name: "a message with a long id", text: `{"type":"complete","id":"` + strings.Repeat("i", long) + `"}`, id: strings.Repeat("i", long)},
+		{name: "a message with a long id of escapes", text: `{"type":"complete","id":"` + strings.Repeat(`\u0069`, long/8) + `"}`, id: strings.Repeat("i", long/8)},
+		{name: "a message of many members", text: `{"type":"ping"` + members + `}`},
+		{name: "a message with a payload of many members", text: `{"type":"next","id":"1","payload":{"data":{"b":1` + members + `}}}`, id: "1"},
+		{name: "a result", text: `{"data":{"a":1},"errors":[{"message":"no"}]}`, result: true},
+		{name: "a result of many members", text: `{"data":{"b":1` + members + `}}`, result: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			text := []byte(tt.text)
+			read := func(m Memory) (string, error) {
+				if tt.result {
+					_, err := ReadOutcome(text, m)
+					return "", err
+				}
+				got, err := ReadMessage(text, m)
+				return got.ID, err
+			}
+			l := &allocs.Ledger{Refusal: errNoRoom}
+			l.Heap = allocs.Watch()
+			id, err := read(l)
+			if err != nil || id != tt.id {
+				t.Fatalf("the id has %d bytes, %v, want %d", len(id), err, len(tt.id))
+			}
+			l.Heap.Compare(l.Reserved)
+			if over := l.Heap.Over; over > 2<<10 {
+				t.Errorf("the heap was %d bytes above what was reserved", over)
+			}
+			if want := jsonval.StringSize(int64(len(id))); l.Reserved != want {
+				t.Errorf("%d bytes stay reserved, want the %d of the id", l.Reserved, want)
+			}
+			without := []*allocs.Ledger{{Limit: 1, Refusal: errNoRoom}}
+			for after := 1; after < l.Calls; after++ {
+				without = append(without, &allocs.Ledger{After: after, Refusal: errNoRoom})
+			}
+			for _, m := range without {
+				if id, err := read(m); err != errNoRoom || id != "" || m.Reserved != 0 { //nolint:errorlint // the error of the memory itself, not one that wraps it
+					t.Errorf("with room for %d of %d reservations: %v, %d reserved", m.After, l.Calls, err, m.Reserved)
+				}
+			}
+			runtime.KeepAlive(id)
+		})
+	}
+}
+
 // TestHashOfNoCopy: the hash of a document, which may be as long as a body, is worked
 // out without a copy of it.
 func TestHashOfNoCopy(t *testing.T) {

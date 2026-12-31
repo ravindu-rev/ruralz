@@ -79,17 +79,23 @@ type replayNode struct {
 	writers map[v1alpha1.AIDialect]*mockai.Server
 }
 
-// startReplay starts a replayNode in front of a State Store with vector search.
-func startReplay(t *testing.T) *replayNode {
+// startReplay starts a replayNode whose State Store has the driver.
+func startReplay(t *testing.T, driver v1alpha1.StateStoreDriver) *replayNode {
 	t.Helper()
 	node.NeedServed(t, agentTraffic())
 	needsTestClock(t)
 	top := newTopology(t)
-	store := top.StartStateStore("main", topology.StateStoreOptions{Kind: redisserver.Redis8})
-	// A server without a maxmemory is given nothing to keep.
-	for _, srv := range store.Deployment().Nodes() {
-		if _, err := srv.Do(t.Context(), "CONFIG", "SET", "maxmemory", "16gb"); err != nil {
-			t.Fatal(err)
+	const storeURL = "/etc/ruralz/state-store-url"
+	stateStore, urls := "driver: memory", map[string]string(nil)
+	if driver == v1alpha1.StateStoreDriverRedis {
+		stateStore = "driver: redis, topology: standalone, url: {secretRef: {provider: file, name: " + storeURL + "}}"
+		urls = map[string]string{"file:" + storeURL: "main"}
+		store := top.StartStateStore("main", topology.StateStoreOptions{Kind: redisserver.Redis8})
+		// A server without a maxmemory is given nothing to keep.
+		for _, srv := range store.Deployment().Nodes() {
+			if _, err := srv.Do(t.Context(), "CONFIG", "SET", "maxmemory", "16gb"); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	sink, err := top.StartOTLPSink(otlpsink.Config{})
@@ -102,7 +108,6 @@ func startReplay(t *testing.T) *replayNode {
 	}
 	n := &replayNode{gateway: &gateway{top: top}, apiKey: top.Canary(), sink: sink, writers: map[v1alpha1.AIDialect]*mockai.Server{}}
 
-	const storeURL = "/etc/ruralz/state-store-url"
 	secrets := listenerSecrets(t, top)
 	var b strings.Builder
 	doc := func(kind, name, spec string) {
@@ -123,10 +128,7 @@ func startReplay(t *testing.T) *replayNode {
           - name: main
             certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/main.crt}}
             privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/main.key}}
-  stateStore:
-    driver: redis
-    topology: standalone
-    url: {secretRef: {provider: file, name: `+storeURL+`}}
+  stateStore: {`+stateStore+`}
   telemetry:
     otlp: {endpoint: "`+sink.URL()+`"}`)
 	// One account embeds the questions, and one of each dialect answers them.
@@ -183,7 +185,7 @@ func startReplay(t *testing.T) *replayNode {
     - name: answers`)
 	}
 	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{
-		Bundle: []byte(b.String()), Secrets: secrets, StateStoreURLs: map[string]string{"file:" + storeURL: "main"},
+		Bundle: []byte(b.String()), Secrets: secrets, StateStoreURLs: urls,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -217,23 +219,36 @@ func (n *replayNode) asks(t testing.TB, p proto, a replayedAPI, body, question s
 	})
 }
 
-// remembers asks the question, for a stream or not, until the cache answers it: a second
-// of the Node clock further each time, since on that clock the Node learns what its State
-// Store offers and how much memory is left there.
+// asked returns how many requests the provider behind a has got.
+func (n *replayNode) asked(a replayedAPI) int { return n.writers[a.dialect].Stats().Received }
+
+// remembers asks the question, for a stream or not, until the cache answers it.
 func (n *replayNode) remembers(t testing.TB, a replayedAPI, question string, stream bool) {
 	t.Helper()
-	ctx, writer := guard(t, holdWait), n.writers[a.dialect]
+	n.until(t, fmt.Sprintf("%s: an answer of the cache to %q", a.name, question), func() bool {
+		before := n.asked(a)
+		if r := n.asks(t, h1, a, a.body, question, stream); r.Status != http.StatusOK {
+			t.Fatalf("%s: %q gets %v, want 200", a.name, question, r)
+		}
+		return n.asked(a) == before
+	})
+}
+
+// until tries until it has got what it waits for: a second of the Node clock further each
+// time, since on that clock the Node learns what a server offers and how much memory is
+// left there.
+func (n *replayNode) until(t testing.TB, what string, try func() bool) {
+	t.Helper()
+	ctx := guard(t, holdWait)
 	for {
-		before := writer.Stats().Received
+		got := false
 		if err := advancing(ctx, n.top, func() error {
-			if r := n.asks(t, h1, a, a.body, question, stream); r.Status != http.StatusOK { //nolint:contextcheck // the connection is the test's.
-				t.Fatalf("%s: %q gets %v, want 200", a.name, question, r)
-			}
+			got = try()
 			return ctx.Err()
 		}); err != nil {
-			t.Fatalf("%s: the cache has no answer to %q: %v", a.name, question, err)
+			t.Fatalf("no %s: %v", what, err)
 		}
-		if writer.Stats().Received == before {
+		if got {
 			return
 		}
 		if err := n.top.Advance(ctx, time.Second); err != nil {
@@ -242,9 +257,27 @@ func (n *replayNode) remembers(t testing.TB, a replayedAPI, question string, str
 	}
 }
 
+// secondsLeft returns the ttl that the Cache-Status of a hit gives, and false where r has
+// no such field or another one.
+func secondsLeft(r *response) (int, bool) {
+	left, hit := strings.CutPrefix(strings.Join(r.Header.Values("Cache-Status"), ", "), "ruralz;hit;ttl=")
+	n, err := strconv.Atoi(left)
+	return n, hit && err == nil
+}
+
+// wantWritten checks that r is an answer with the word in it that the provider has written
+// for this client, so it says nothing of the cache.
+func wantWritten(t testing.TB, r *response, word string) {
+	t.Helper()
+	if r.Status != http.StatusOK || !strings.Contains(string(r.Body), word) || r.Header.Values("Cache-Status") != nil {
+		t.Errorf("%v with the Cache-Status %q, want the answer %q of the provider", r, r.Header.Values("Cache-Status"), word)
+	}
+}
+
 // wantReplay checks that r is an answer with the word in it, whole and framed as the API
-// has it, a stream or a document, with the length that the Node knows of either, and that
-// nothing in its header section is of the provider.
+// has it, a stream or a document, with the length that the Node knows of either, that its
+// Cache-Status says for how long the cache has it still, and that nothing in its header
+// section is of the provider.
 func (a replayedAPI) wantReplay(t testing.TB, p proto, r *response, stream bool, word string) {
 	t.Helper()
 	what, media, end := "a document", "application/json", ""
@@ -262,6 +295,9 @@ func (a replayedAPI) wantReplay(t testing.TB, p proto, r *response, stream bool,
 	case media == "application/json" && !json.Valid(r.Body):
 		t.Errorf("%s: the client gets %q, want JSON", what, r.Body)
 	}
+	if n, hit := secondsLeft(r); !hit || n < 1 || n > 3600 {
+		t.Errorf("%s: Cache-Status %q, want a hit with what is left of an hour", what, r.Header.Values("Cache-Status"))
+	}
 	for _, name := range []string{"Request-Id", "X-Request-Id", "X-Amzn-Requestid"} {
 		if v := r.Header.Get(name); v != "" {
 			t.Errorf("%s: the client gets %s %q of a request that somebody made before", what, name, v)
@@ -272,10 +308,21 @@ func (a replayedAPI) wantReplay(t testing.TB, p proto, r *response, stream bool,
 // TestSemanticCache checks what a client reads of an answer that the Semantic Cache gives,
 // in every API and on every client protocol: a document and a stream, whichever of the two
 // the answer was when the provider wrote it. It checks also what the spans and the access
-// records say of a hit, a miss and a request that goes by the cache.
+// records say of a hit, a miss and a request that goes by the cache. All of it is the same
+// whether the Node keeps the answers itself or in a State Store.
 func TestSemanticCache(t *testing.T) {
 	t.Parallel()
-	n := startReplay(t)
+	for _, driver := range []v1alpha1.StateStoreDriver{v1alpha1.StateStoreDriverMemory, v1alpha1.StateStoreDriverRedis} {
+		t.Run(string(driver), func(t *testing.T) {
+			t.Parallel()
+			checkReplay(t, startReplay(t, driver))
+		})
+	}
+}
+
+// checkReplay runs the cases of TestSemanticCache on n.
+func checkReplay(t *testing.T, n *replayNode) {
+	t.Helper()
 	const question = "Where is my order?"
 	for _, a := range replayedAPIs() {
 		for _, streamed := range []bool{false, true} {
@@ -285,36 +332,47 @@ func TestSemanticCache(t *testing.T) {
 				n.says(t, a, "apricot")
 				n.remembers(t, a, asked, streamed)
 				n.says(t, a, "blackcurrant")
-				before := n.writers[a.dialect].Stats().Received
+				before := n.asked(a)
 				for _, p := range servedProtos() {
 					for _, stream := range []bool{false, true} {
 						a.wantReplay(t, p, n.asks(t, p, a, a.body, asked, stream), stream, "apricot")
 					}
 				}
-				if got := n.writers[a.dialect].Stats().Received - before; got != 0 {
+				if got := n.asked(a) - before; got != 0 {
 					t.Errorf("the hits have cost %d calls of the provider, want none", got)
 				}
 			})
 		}
 	}
+	checkRequestDirectives(t, n)
 	facade := replayedAPIs()[0]
 	n.says(t, facade, "apricot")
 	n.remembers(t, facade, question, false)
-	for _, c := range []struct{ name, body, question, result, reason string }{
-		{"a hit", facade.body, question, "hit", ""},
-		{"a miss", facade.body, "What does it cost?", "miss", ""},
+	for _, c := range []struct{ name, body, question, control, result, reason string }{
+		{"a hit", facade.body, question, "max-age=3600", "hit", ""},
+		{"a miss", facade.body, "What does it cost?", "", "miss", ""},
 		{
 			"a tool result", `{"model":"facade","messages":[{"role":"user","content":TEXT},` +
 				`{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"find","arguments":"{}"}}]},` +
 				`{"role":"tool","tool_call_id":"call_1","content":"It has arrived."}]}`,
-			question, "bypass", "tool_result",
+			question, "", "bypass", "tool_result",
 		},
+		{"a new answer", facade.body, question, "no-cache", "miss", "no_cache"},
+		{"nothing stored", facade.body, question, "no-store", "bypass", "no_store"},
 	} {
 		t.Run("telemetry of "+c.name, func(t *testing.T) {
 			t.Logf("rule: %s, what the signals say", semanticCacheDoc)
 			trace := newTraceID(t)
-			if r := n.asks(t, h1, facade, c.body, c.question, false, [2]string{"Traceparent", "00-" + trace + "-00f067aa0ba902b7-01"}); r.Status != http.StatusOK {
+			more := [][2]string{{"Traceparent", "00-" + trace + "-00f067aa0ba902b7-01"}}
+			if c.control != "" {
+				more = append(more, [2]string{"Cache-Control", c.control})
+			}
+			r := n.asks(t, h1, facade, c.body, c.question, false, more...)
+			if r.Status != http.StatusOK {
 				t.Fatalf("%v, want 200", r)
+			}
+			if said := r.Header.Values("Cache-Status"); (len(said) > 0) != (c.result == "hit") {
+				t.Errorf("%s has the Cache-Status %q, want one on a hit alone", c.name, said)
 			}
 			rec := n.record(t, trace)
 			if rec["cache"] != c.result {
@@ -342,6 +400,92 @@ func TestSemanticCache(t *testing.T) {
 			result, reason := spans[0].AttrString(catalog.AttrSemanticCacheResult), spans[0].AttrString(catalog.AttrSemanticCacheReason)
 			if result != c.result || reason != c.reason {
 				t.Errorf("the span says %q for %q, want %q for %q", result, reason, c.result, c.reason)
+			}
+		})
+	}
+}
+
+// checkRequestDirectives runs the cases of TestSemanticCache in which the Cache-Control of
+// a request says what the client takes from the cache.
+func checkRequestDirectives(t *testing.T, n *replayNode) {
+	t.Helper()
+	control := func(line string) [2]string { return [2]string{"Cache-Control", line} }
+	facade := replayedAPIs()[0]
+	t.Run("a new answer", func(t *testing.T) {
+		t.Logf("rule: %s, no-cache", semanticCacheDoc)
+		const question = "What is new?"
+		n.says(t, facade, "apricot")
+		n.remembers(t, facade, question, false)
+		for i, p := range servedProtos() {
+			for j, line := range []string{"no-cache", "max-age=0"} {
+				word := fmt.Sprintf("blackcurrant-%d-%d", i, j)
+				n.says(t, facade, word)
+				n.until(t, "hit with the new answer", func() bool {
+					before := n.asked(facade)
+					wantWritten(t, n.asks(t, p, facade, facade.body, question, j == 1, control(line)), word)
+					if got := n.asked(facade) - before; got != 1 {
+						t.Errorf("%s: the provider gets %d requests, want 1", line, got)
+					}
+					// The entry of the question takes the new answer, and has the old one until then.
+					r := n.asks(t, p, facade, facade.body, question, false)
+					if _, hit := secondsLeft(r); !hit {
+						t.Errorf("the next client gets %v, want a hit", r)
+					}
+					return strings.Contains(string(r.Body), word)
+				})
+			}
+		}
+	})
+	t.Run("nothing stored", func(t *testing.T) {
+		t.Logf("rule: %s, no-store", semanticCacheDoc)
+		const known, unknown = "What is public?", "What is secret?"
+		n.says(t, facade, "apricot")
+		n.remembers(t, facade, known, false)
+		n.says(t, facade, "blackcurrant")
+		for _, p := range servedProtos() {
+			for _, question := range []string{known, unknown} {
+				before := n.asked(facade)
+				wantWritten(t, n.asks(t, p, facade, facade.body, question, false, control("no-store")), "blackcurrant")
+				if got := n.asked(facade) - before; got != 1 {
+					t.Errorf("%s: the provider gets %d requests, want 1", question, got)
+				}
+			}
+		}
+		// Whatever the cache was to store before it has this answer it has stored by then.
+		n.remembers(t, facade, "What comes last?", false)
+		facade.wantReplay(t, h1, n.asks(t, h1, facade, facade.body, known, false), false, "apricot")
+		before := n.asked(facade)
+		wantWritten(t, n.asks(t, h1, facade, facade.body, unknown, false), "blackcurrant")
+		if got := n.asked(facade) - before; got != 1 {
+			t.Errorf("the next client: the provider gets %d requests, want 1", got)
+		}
+	})
+	for _, a := range replayedAPIs() {
+		t.Run("only the cache, "+a.name, func(t *testing.T) {
+			t.Logf("rule: %s, only-if-cached", semanticCacheDoc)
+			const known = "What is in store?"
+			n.says(t, a, "apricot")
+			n.remembers(t, a, known, false)
+			api := string(a.dialect)
+			switch {
+			case a.surface == v1alpha1.AISurfaceOpenAI:
+				api = string(v1alpha1.AIDialectOpenAI)
+			case a.name == responsesAPI:
+				api = responsesAPI
+			}
+			before := n.asked(a)
+			for _, p := range servedProtos() {
+				for _, stream := range []bool{false, true} {
+					a.wantReplay(t, p, n.asks(t, p, a, a.body, known, stream, control("only-if-cached")), stream, "apricot")
+					for _, line := range []string{"only-if-cached", "only-if-cached, no-store"} {
+						r := n.asks(t, p, a, a.body, "What is it that nobody has asked?", stream, control(line))
+						wantProblem(t, r, http.StatusGatewayTimeout, "RZ-RT-018")
+						wantAPIError(t, api, r.Body, http.StatusGatewayTimeout, "RZ-RT-018", "")
+					}
+				}
+			}
+			if got := n.asked(a) - before; got != 0 {
+				t.Errorf("the provider gets %d requests, want none", got)
 			}
 		})
 	}

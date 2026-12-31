@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	clientbody "github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/field"
@@ -82,6 +83,19 @@ func (r *replyRoom) Reserve(_, n int64) error { return r.Account.Reserve(n) }
 
 // Await implements transport.Memory.
 func (r *replyRoom) Await(_ context.Context, _, n int64) error { return r.Account.Reserve(n) }
+
+// mirrorCall returns the call of a mirror leg to u, which is over by deadline. Of
+// the reply, which nobody gets, it takes as much as of any discarded response body.
+// headers runs once the response headers came.
+func (u *Upstream) mirrorCall(deadline time.Time, stripe emit.Stripe, headers func()) *transport.Call {
+	c := &transport.Call{Deadline: deadline, MaxMessage: resilience.RetryDrainBytes, Headers: headers}
+	if b := u.rt.m.bodies; b != nil {
+		room := new(replyRoom)
+		room.Bind(b, clientbody.Gate, stripe)
+		c.Memory = room
+	}
+	return c
+}
 
 // framed returns the client's message as the call carries it: the GetBody of a
 // call.

@@ -61,13 +61,15 @@ type result struct {
 	method             string
 	// sent and received bound the leg, for the response's current age.
 	sent, received time.Time
-	// The response: status and header, with the trailer and the unread
-	// body of an Upstream response, or the leg Filter's response.
-	status  int
-	header  http.Header
-	trailer http.Header
-	stream  io.ReadCloser
-	gen     *filter.Response
+	// answered is set once the leg gave a response: status and header, with the
+	// trailer and the unread body of an Upstream response, or the leg Filter's
+	// response.
+	answered bool
+	status   int
+	header   http.Header
+	trailer  http.Header
+	stream   io.ReadCloser
+	gen      *filter.Response
 	// source and leg go with stream when it is one of messages
 	// (snapshot.UpstreamResponse).
 	source stream.Source
@@ -262,7 +264,8 @@ func (r *run) decide() int {
 // false. A step that got a response joins steps whatever its status; when
 // a later step runs, the earlier one is non-final (settle). The response
 // is the last executed step's own, unless that step merges: then every
-// executed step that merges merges.
+// executed step that merges merges. Either goes by the caching of every step that
+// got a response (counted).
 func (r *run) sequential(ctx context.Context) (*snapshot.UpstreamResponse, error) {
 	last := -1
 	for i := range r.c.steps {
@@ -399,7 +402,7 @@ func (r *run) failure(i int) (*snapshot.UpstreamResponse, error) {
 	res := &r.res[i]
 	upstream, endpoint, attempts := r.last()
 	if g := res.failGen; g != nil {
-		return &snapshot.UpstreamResponse{Status: g.Status, Generated: g, Upstream: upstream, Endpoint: endpoint, Attempts: attempts}, nil
+		return &snapshot.UpstreamResponse{Status: g.Status, Generated: r.generated(g, false), Upstream: upstream, Endpoint: endpoint, Attempts: attempts}, nil
 	}
 	return nil, &Error{Step: r.c.steps[i].name, Upstream: upstream, Endpoint: endpoint, Attempts: attempts, Err: res.err}
 }

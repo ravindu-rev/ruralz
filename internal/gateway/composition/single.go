@@ -28,6 +28,10 @@ type Single struct {
 	// Content-Type, and reserves what it takes beside that in b first. The error of b
 	// fails the request with RZ-RT-004, and any other with RZ-RT-015.
 	Read func(body []byte, b jsonval.Budget) (Answer, error)
+	// NoStore is set for an answer that must not be given to another request, as that
+	// of a mutation: it goes out with Cache-Control: no-store and no other field on
+	// caching, whatever the response to the leg says.
+	NoStore bool
 	// Limits are the snapshot's effective limits.
 	Limits snapshot.Limits
 }
@@ -47,7 +51,7 @@ type Answer struct {
 func (e *Engine) Single(s Single) *Composition {
 	limit := s.Limits.MaxResponseBodyBytes
 	return &Composition{
-		e: e, route: s.Route, read: s.Read, maxResponse: limit,
+		e: e, route: s.Route, read: s.Read, noStore: s.NoStore, maxResponse: limit,
 		steps: []step{{leg: s.Leg, method: s.Method, path: s.Path, hasQuery: true, maxBody: limit, merges: true}},
 	}
 }
@@ -71,5 +75,9 @@ func (r *run) single(ctx context.Context) (*snapshot.UpstreamResponse, error) {
 		held.buf, res.buf, res.data = res.buf, nil, nil
 	}
 	r.partial = res.answer.Partial
-	return r.response([]int{0}, held), nil
+	steps := []int{0}
+	if r.c.noStore {
+		steps = nil // a response that is made of no step is no-store (SetCaching)
+	}
+	return r.response(steps, held), nil
 }

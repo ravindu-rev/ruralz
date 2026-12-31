@@ -99,10 +99,10 @@ func (m *meteredNode) logged() string {
 	return string(usage.Append(nil, m.record().AI))
 }
 
-// traced returns the server spans and those of the attempts in the order in which they
-// began, each as its kind, that of the span it began in and its attributes of the gen_ai
-// conventions and of ruralz.ai, by their keys behind that, with its text where it has one.
-// No other span may have such an attribute, or a text.
+// traced returns the server spans, those of the attempts and those of the tools that ran, in
+// the order in which they began, each as its kind, that of the span it began in and its
+// attributes of the gen_ai conventions and of ruralz.ai, by their keys behind that, with its
+// text where it has one. No other span may have such an attribute, or a text.
 func (m *meteredNode) traced() []string {
 	m.t.Helper()
 	var out []string
@@ -124,7 +124,7 @@ func (m *meteredNode) traced() []string {
 		if system+input+output != "" {
 			said = append(said, fmt.Sprintf("asks %q", spokenIn(m.t, input)), fmt.Sprintf("says %q", spokenIn(m.t, output)))
 		}
-		if s.Kind == "server" || s.Kind == "upstream" {
+		if s.Kind == "server" || s.Kind == "upstream" || attrs["gen_ai.operation.name"] == "execute_tool" {
 			out = append(out, strings.TrimSuffix(line+": "+strings.Join(said, " "), ": "))
 		} else if len(said) > 0 {
 			m.t.Errorf("a span of the kind %s says %q of a model call", s.Kind, said)
@@ -565,6 +565,38 @@ func TestEndsOfModelCalls(t *testing.T) {
 			spans: []string{"server: candidates=[chat/acme chat/spare] request.model=chat", strings.TrimSuffix(acme, " "), spare + asks},
 		},
 		{
+			name:       "a candidate that cannot express the request",
+			candidates: []string{"spare", "acme"},
+			more:       `"seed":7`,
+			answers: func([2]*mockai.Gate) (acme, spare mockai.Answer) {
+				acme.Text = []string{"Hello."}
+				return acme, spare
+			},
+			status: http.StatusOK,
+			usage:  `[{"aimodel":"chat","attempts":[` + attempted("acme", "reported", `"input":2,"output":1`, "0.000012") + `]}]`,
+			moved: `
+				cost_total chat/chat/acme/acme-model//USD 1.2e-05
+				request_duration_seconds chat/acme/acme-model 1x 0
+				settlements_total acme/acme-model 1
+				tokens_total chat/chat/acme/acme-model/input 2
+				tokens_total chat/chat/acme/acme-model/output 1
+				unfit_candidates_total chat/spare/spare-model 1`,
+			spans: []string{
+				"server: candidates=[chat/acme] request.model=chat",
+				"upstream in server",
+				acme + `response.finish_reasons=[stop] usage.input_tokens=2 usage.output_tokens=1 asks "Say hello." says "Hello."`,
+			},
+		},
+		{
+			name:       "no candidate that can express the request",
+			candidates: []string{"spare"},
+			more:       `"seed":7`,
+			status:     http.StatusBadRequest, code: "RZ-AI-002",
+			usage: `[{"aimodel":"chat"}]`,
+			moved: `unfit_candidates_total chat/spare/spare-model 1`,
+			spans: []string{"server: request.model=chat", "upstream in server"},
+		},
+		{
 			name: "a request that the provider refuses",
 			answers: func([2]*mockai.Gate) (acme, spare mockai.Answer) {
 				acme.Failure = mockai.Invalid
@@ -952,6 +984,42 @@ func TestTextBehindGuardrails(t *testing.T) {
 	}
 }
 
+// TestIncompleteCaptures: under captureContent the Node counts each model call whose span
+// lacks text, by the reason: a text that is longer than an attribute may be, or no room for
+// it in the budget (docs/architecture/10-observability.md "Content capture").
+func TestIncompleteCaptures(t *testing.T) {
+	const capture = "captureContent: true, "
+	long := strings.Repeat("Say it all. ", 4<<10)
+	for _, tt := range []struct {
+		name, model, prompt string
+		// full says that other spans hold all the text that the budget has room for.
+		full bool
+		want []string
+	}{
+		{"a text that fits", capture, "Say hello.", false, nil},
+		{"a long text", capture, long, false, []string{"incomplete_captures_total size_limit 1"}},
+		{"no room", capture, long, true, []string{"incomplete_captures_total buffer_budget 1"}},
+		{"no room for a text that nobody wants", "", long, true, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newMeteredNode(t, "")
+			n.accounts()
+			n.serve(aiModel("chat", tt.model+"limits: {maxOutputTokens: 40}", "acme"), aiUpstream(v1alpha1.AISurfaceOpenAI, "", "chat"), aiRoute(""))
+			if share := n.budget.Effective() / 16; tt.full {
+				if err := n.budget.ReserveCapture(share, 0); err != nil {
+					t.Fatal(err)
+				}
+				defer n.budget.ReleaseCapture(share, 0)
+			}
+			if res := n.do(n.chatRequest(fmt.Sprintf(`{"model":"chat","messages":[{"role":"user","content":%q}]}`, tt.prompt))); res.Code != http.StatusOK {
+				t.Fatalf("%d %s", res.Code, res.Body)
+			}
+			got := slices.DeleteFunc(n.moved(), func(line string) bool { return !strings.HasPrefix(line, "incomplete_captures_total") })
+			wantLines(t, "the calls whose span lacks text", got, tt.want)
+		})
+	}
+}
+
 // TestTapOfModelCalls: the /tap event of a request that called a model provider has, beside
 // the sizes of its bodies, the input tokens that the providers reported for it, those of the
 // Prompt Cache included, and the output tokens, reasoning included. The event of any other
@@ -1026,6 +1094,11 @@ func TestTapOfModelCalls(t *testing.T) {
 // residency routing" and "MCP Server"). Its usage is in the access record of its own, and
 // its spans are in one of its own, which is a child of that of the call.
 func TestToolThatAsksAModel(t *testing.T) {
+	const (
+		ran    = "mcp_messages_total tools/tools/call/2025-06-18 1\n mcp_tool_duration_seconds tools/ask 1x 0\n"
+		failed = ran + "mcp_tool_errors_total tools/ask 1"
+		tool   = "filter in server: operation.name=execute_tool tool.name=ask"
+	)
 	for _, tt := range []struct {
 		name, region string
 		// text is in the result of the tool.
@@ -1036,20 +1109,20 @@ func TestToolThatAsksAModel(t *testing.T) {
 		{
 			name: "a Region of the list", region: "eu-west-1", text: "Hello from the mock",
 			usage: `[{"step":"ask","aimodel":"bound","attempts":[` + attempted("acme", "reported", `"input":2,"output":4`, "0.000036") + `]}]`,
-			moved: `
+			moved: ran + `
 				cost_total digest/bound/acme/acme-model//USD 3.6e-05
 				request_duration_seconds bound/acme/acme-model 1x 0
 				settlements_total acme/acme-model 1
 				tokens_total digest/bound/acme/acme-model/input 2
 				tokens_total digest/bound/acme/acme-model/output 4`,
 			spans: []string{
-				"server", "server in filter: candidates=[bound/acme] request.model=bound",
+				"server", tool, "server in filter: candidates=[bound/acme] request.model=bound",
 				"upstream in server: candidate=acme operation.name=chat provider.name=openai provider=acme request.model=acme-model " +
 					`response.finish_reasons=[stop] usage.input_tokens=2 usage.output_tokens=4 asks "Say hello." says "Hello from the mock"`,
 			},
 		},
-		{name: "another Region", region: "us-east-1", text: "HTTP 403 Forbidden\n\n{", code: "RZ-AI-015", usage: "[]", spans: []string{"server", "server in filter"}},
-		{name: "no Region", text: "HTTP 403 Forbidden\n\n{", code: "RZ-AI-015", usage: "[]", spans: []string{"server", "server in filter"}},
+		{name: "another Region", region: "us-east-1", text: "HTTP 403 Forbidden\n\n{", code: "RZ-AI-015", usage: "[]", moved: failed, spans: []string{"server", tool, "server in filter"}},
+		{name: "no Region", text: "HTTP 403 Forbidden\n\n{", code: "RZ-AI-015", usage: "[]", moved: failed, spans: []string{"server", tool, "server in filter"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newMeteredNode(t, tt.region)
@@ -1349,7 +1422,7 @@ func TestTelemetryOfRevalidation(t *testing.T) {
 			if tt.upstream != "" {
 				request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/models", http.NoBody)
 			}
-			resp, err := p.Replay(t.Context(), tt.route, tt.upstream, request)
+			resp, _, err := p.Replay(t.Context(), tt.route, tt.upstream, "", request)
 			if tt.fails != (err != nil) {
 				t.Fatalf("Replay = %v, want an error %t", err, tt.fails)
 			}

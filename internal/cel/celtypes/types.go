@@ -220,6 +220,7 @@ const (
 	respStatus = iota
 	respHeaders
 	respBody
+	respCode
 )
 
 const errKind = 0
@@ -288,6 +289,7 @@ func objectFields(k objKind) []fieldSpec {
 			respStatus:  {"status", ftInt},
 			respHeaders: {"headers", ftStringMap},
 			respBody:    {"body", ftDyn},
+			respCode:    {"code", ftString},
 		}
 	case kindError:
 		return []fieldSpec{

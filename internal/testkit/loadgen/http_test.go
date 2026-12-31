@@ -191,12 +191,6 @@ func hijack(raw string, rst bool) http.HandlerFunc {
 }
 
 func TestHTTPFailuresAreClassified(t *testing.T) {
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closedAddr := ln.Addr().String()
-	_ = ln.Close()
 	reset := serve(t, hijack("", true))
 	short := serve(t, hijack("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc", false))
 	untrusted := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
@@ -209,7 +203,7 @@ func TestHTTPFailuresAreClassified(t *testing.T) {
 		want   Outcome
 		status int
 	}{
-		{"refused", "http://" + closedAddr, Refused, 0},
+		{"refused", "http://127.0.0.1:1", Refused, 0},
 		{"reset", reset.url, Reset, 0},
 		{"closed mid-body", short.url, Closed, 200},
 		{"untrusted certificate", untrusted.URL, TLSError, 0},

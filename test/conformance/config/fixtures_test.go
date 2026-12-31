@@ -286,6 +286,7 @@ func celVariableRules() map[string]string {
 		"upstream by scope":            "RZ-CFG-014-upstream-scope",
 		"request.body where readable":  "RZ-CFG-014-request-body",
 		"response.body where readable": "RZ-CFG-014-response-body",
+		"response.code where readable": "RZ-CFG-014-response-code",
 		"steps where readable":         "RZ-CFG-014-steps",
 		"the sites of an unrun Policy": "RZ-CFG-014-unattached-policy",
 	}

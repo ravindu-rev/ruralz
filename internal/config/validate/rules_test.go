@@ -229,7 +229,7 @@ func TestSessionTokenDestination(t *testing.T) {
 	b := hub.NewBundle([]*hub.Resource{
 		upstream("s3-reports", "sign"), upstream("s3-assets", "sign", "sign"), upstream("queue", "other"),
 	})
-	ix := v.index(b, nil, &work{})
+	ix := v.index(t.Context(), b, nil, &work{})
 	for policy, want := range map[string]string{
 		"sign":       "upstream:s3-assets,s3-reports",
 		"other":      "upstream:queue",

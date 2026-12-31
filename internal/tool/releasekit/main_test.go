@@ -25,10 +25,11 @@ func TestRunUsage(t *testing.T) {
 		args []string
 		want string
 	}{
-		{nil, "usage: releasekit next|image|chart|push-chart|scorecard|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate|publish-npm [flags]"},
+		{nil, "usage: releasekit next|tested|image|chart|push-chart|scorecard|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate|publish-npm [flags]"},
 		{[]string{"publish"}, `unknown command "publish"`},
 		{[]string{"next", "extra"}, "unexpected arguments"},
 		{[]string{"next", "-bogus"}, "flag provided but not defined: -bogus"},
+		{[]string{"tested", "-bogus"}, "flag provided but not defined: -bogus"},
 		{[]string{"image"}, "releasekit image: -dir is required"},
 		{[]string{"chart"}, "releasekit chart: -version is required"},
 		{[]string{"chart", "-version", "0.1.0", "-commit", fixtureCommit}, "releasekit chart: -out is required"},

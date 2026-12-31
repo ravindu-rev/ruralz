@@ -18,6 +18,7 @@ Flags:
   --env NAME                Render with this Environment's overlay and variables, read from --environments, else from --control (with --bundle)
   --environments FILE       Local Environment resources (with --bundle)
   --help                    Print this help
+  --memory-state-store      Replace the Gateway's stateStore with driver memory (with --bundle)
   --output text|json        Output format (text or json, default text)
   --ready-timeout DURATION  How long to wait for /readyz after the launch (with --bundle) (default 30s)
   --ruralzd PATH            The ruralzd to launch (default: beside ruralz, else on PATH)

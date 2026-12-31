@@ -32,9 +32,10 @@
 // # State
 //
 // A State holds what a Node learns of the candidates from its own traffic: until
-// when each one cools, and how long it takes to its first token. An attempt that ends
-// at its deadline without one counts with the time it took, where that is longer than
-// the average, so a candidate that hangs loses its place. No other Node hears of it.
+// when each one cools, and how long it takes to its first token. A stream that was
+// committed without one counts once it comes. An attempt that ends at its deadline
+// without one counts with the time it took, where that is longer than the average, so a
+// candidate that hangs loses its place. No other Node hears of it.
 //
 // The State is kept for a candidate by its AIModel, its name, its provider account and
 // its model, whatever Upstreams serve the AIModel, so a Revision that changes something
@@ -46,6 +47,7 @@
 // # Goroutines
 //
 // The package starts none. A State, and the Routers of its Sets, serve any number
-// of requests at once; a modelcall.Routing belongs to the goroutine of its request.
-// No lock is held while a condition, a breaker or a Report is asked.
+// of requests at once; a modelcall.Routing belongs to the goroutine of its request,
+// and then to that of the stream. No lock is held while a condition, a breaker or a
+// Report is asked.
 package routing

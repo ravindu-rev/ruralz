@@ -59,9 +59,13 @@
 // admin.port to free loopback ports, launches ruralzd on that test render as
 // ruralz dev run does, awaits its readiness within --ready-timeout and sends
 // the cases to its first http listener and those with tls to its first https
-// one, then stops it; a Bundle without a listener that its cases need exits 2.
-// A gRPC case without descriptors of its own then takes those that the
-// Bundle's Upstreams pin.
+// one, then stops it at once, cutting its Drain short, since nobody else uses
+// it; Ctrl-C lets it drain, as under ruralz dev run. A Bundle that ruralzd
+// refuses and does not try again exits 2 at once with the first error of the
+// load, and one without a listener that its cases need exits 2 too. A gRPC case
+// without descriptors of its own takes those that the Bundle's Upstreams pin.
+// With --memory-state-store the test render holds the driver memory in place of
+// the Gateway's stateStore, so the cases need no server of a State Store.
 //
 // # Output
 //
@@ -199,6 +203,7 @@ type runCommand struct {
 	// render says how --bundle is rendered.
 	render       envflags.Flags
 	overrides    string
+	memory       bool
 	ruralzd      string
 	output       string
 	readyTimeout time.Duration
@@ -216,6 +221,7 @@ func (c *runCommand) Flags(f *command.Flags) {
 	c.render.Bind(f, envflags.Options{Note: " (with --bundle)"})
 	f.String(&c.overrides, "secret-overrides", "FILE", "",
 		"Local files replacing secretRefs: provider:name keys, file path values (with --bundle)", command.CompleteFile)
+	f.Bool(&c.memory, "memory-state-store", "Replace the Gateway's stateStore with driver memory (with --bundle)")
 	f.Duration(&c.readyTimeout, "ready-timeout", launch.DefaultReadyTimeout,
 		"How long to wait for /readyz after the launch (with --bundle)")
 	f.String(&c.ruralzd, "ruralzd", "PATH", "", "The ruralzd to launch (default: beside ruralz, else on PATH)", command.CompleteFile)
@@ -286,7 +292,7 @@ func (c *runCommand) check(sio command.IO) error {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
 			return command.Usagef("--target %q is not an http or https URL without query or fragment", c.target)
 		}
-		for _, name := range []string{"env", "environments", "control", "token-file", "ca-file", "secret-overrides", "ready-timeout", "ruralzd"} {
+		for _, name := range []string{"env", "environments", "control", "token-file", "ca-file", "secret-overrides", "memory-state-store", "ready-timeout", "ruralzd"} {
 			if c.flags.IsSet(name) {
 				return command.Usagef("--%s needs --bundle", name)
 			}

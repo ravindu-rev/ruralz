@@ -138,6 +138,27 @@ func TestAttach(t *testing.T) {
 	}
 }
 
+// TestFetched covers which credentials the Node fetches, whose age and failures it
+// measures: an access token and the keyless AWS credentials, and no secret of the
+// Revision.
+func TestFetched(t *testing.T) {
+	for name, tt := range map[string]struct {
+		creds *v1alpha1.AICredentials
+		want  bool
+	}{
+		"none":              {nil, false},
+		"an API key":        {keyed(), false},
+		"static AWS keys":   {signed(false), false},
+		"a token":           {&v1alpha1.AICredentials{OAuth2: &v1alpha1.AuthUpstreamOAuth2Config{}}, true},
+		"web identity":      {&v1alpha1.AICredentials{SigV4: &v1alpha1.AISigV4{Source: v1alpha1.SigV4CredentialsWebIdentity}}, true},
+		"instance metadata": {&v1alpha1.AICredentials{SigV4: &v1alpha1.AISigV4{Source: v1alpha1.SigV4CredentialsInstanceMetadata}}, true},
+	} {
+		if got := Fetched(&v1alpha1.AIProviderSpec{Credentials: tt.creds}); got != tt.want {
+			t.Errorf("%s: Fetched = %t, want %t", name, got, tt.want)
+		}
+	}
+}
+
 // TestAttachReadsRotatedSecrets: a secret that rotates in the Revision's
 // table goes out from the next attempt on, without another Build: an API
 // key, and a secret access key under the same access key ID.

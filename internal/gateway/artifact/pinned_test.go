@@ -15,7 +15,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
-	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/signing"
@@ -65,21 +64,21 @@ func TestPinnedImage(t *testing.T) {
 	k := signingtest.NewKey(t)
 	ref, _ := g.pushPlugin(t, []byte("descriptors"), k, imageOptions())
 	dir := t.TempDir()
-	if got, err := newStore(t, dir, verifier(t, k), g).Pinned().Fetch(t.Context(), ref); err != nil || string(got) != "descriptors" {
+	if got, err := newStore(t, dir, verifier(t, k), g).Pinned().Fetch(t.Context(), ref, noLimit); err != nil || string(got) != "descriptors" {
 		t.Fatalf("Fetch = %q, %v", got, err)
 	}
 	g.down.Store(true)
 	restarted := newStore(t, dir, verifier(t, k), g).Pinned()
-	if got, err := restarted.Fetch(t.Context(), ref); err != nil || string(got) != "descriptors" {
+	if got, err := restarted.Fetch(t.Context(), ref, noLimit); err != nil || string(got) != "descriptors" {
 		t.Errorf("Fetch of a restarted Node while the registry is down = %q, %v, want the cached content", got, err)
 	}
 	layer := revision.Sum([]byte("descriptors"))
 	damage(t, dir, layer, "descriptorz")
-	if got, err := restarted.Fetch(t.Context(), ref); !codeIs(err, "") {
+	if got, err := restarted.Fetch(t.Context(), ref, noLimit); !codeIs(err, "") {
 		t.Errorf("Fetch of a changed cache file while the registry is down = %q, %v, want an error without a code", got, err)
 	}
 	g.down.Store(false)
-	if got, err := restarted.Fetch(t.Context(), ref); err != nil || string(got) != "descriptors" {
+	if got, err := restarted.Fetch(t.Context(), ref, noLimit); err != nil || string(got) != "descriptors" {
 		t.Errorf("Fetch of a changed cache file = %q, %v, want the content of the registry", got, err)
 	}
 	if got, err := os.ReadFile(blobPath(dir, layer)); err != nil || string(got) != "descriptors" {
@@ -90,7 +89,7 @@ func TestPinnedImage(t *testing.T) {
 // TestPinnedImageRefusals covers the images a Node does not take, each with
 // its code: those are lasting, and only a registry that does not answer
 // carries none (docs/architecture/02-configuration-model.md "Content pinned
-// by digest").
+// by digest"). Those whose signature does not pass say so under their code.
 func TestPinnedImageRefusals(t *testing.T) {
 	g := newRegistry(t)
 	k := signingtest.NewKey(t)
@@ -103,37 +102,22 @@ func TestPinnedImageRefusals(t *testing.T) {
 	g.s.Tamper(od.String(), []byte(`{"schemaVersion":2}`))
 	for _, tt := range []struct {
 		name, ref, code string
-		edit            func(*Config)
-		down            bool
+		down, signature bool
 	}{
 		{name: "two layers", ref: g.push(t, "application/vnd.acme", k, rego("a", "1"), rego("b", "2")), code: hub.CodePinnedContent},
-		{name: "unsigned", ref: unsigned, code: hub.CodePinnedContent},
-		{name: "signed by another key", ref: foreign, code: hub.CodePinnedContent},
+		{name: "unsigned", ref: unsigned, code: hub.CodePinnedContent, signature: true},
+		{name: "signed by another key", ref: foreign, code: hub.CodePinnedContent, signature: true},
 		{name: "a layer of other bytes", ref: changed, code: hub.CodePinnedDigest},
 		{name: "a manifest of other bytes", ref: other, code: hub.CodePinnedDigest},
 		{name: "not pinned", ref: g.s.Host() + "/acme/policies:1", code: hub.CodePinnedContent},
-		{name: "a registry the egress guard refuses", ref: signed, code: hub.CodePinnedContent, edit: func(c *Config) {
-			guard, err := egress.ParseAllow("")
-			if err != nil {
-				t.Fatal(err)
-			}
-			c.Registry.DialContext = guard.Dialer(egress.DefaultDialTimeout).DialContext
-		}},
 		{name: "a registry that does not answer", ref: signed, down: true},
 		{name: "an image the registry does not hold", ref: g.s.Host() + "/acme/other@" + d.String()},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g.down.Store(tt.down)
-			cfg := Config{DataDir: t.TempDir(), Verifier: verifier(t, k), Registry: g.options()}
-			if tt.edit != nil {
-				tt.edit(&cfg)
-			}
-			s, err := New(cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got, err := s.Pinned().Fetch(t.Context(), tt.ref); !codeIs(err, tt.code) {
-				t.Errorf("Fetch = %q, %v, want code %q", got, err, tt.code)
+			s := newStore(t, t.TempDir(), verifier(t, k), g)
+			if got, err := s.Pinned().Fetch(t.Context(), tt.ref, noLimit); !codeIs(err, tt.code) || hub.SignatureFailed(err) != tt.signature {
+				t.Errorf("Fetch = %q, %v, want code %q and a failed signature %v", got, err, tt.code, tt.signature)
 			}
 		})
 	}
@@ -141,11 +125,37 @@ func TestPinnedImageRefusals(t *testing.T) {
 	cause := errors.New("pluginTrustPolicy holds an unknown member")
 	s := newStore(t, t.TempDir(), verifier(t, k), g)
 	s.Distrust(cause)
-	if _, err := s.Pinned().Fetch(t.Context(), signed); !codeIs(err, hub.CodePinnedContent) || !errors.Is(err, cause) {
-		t.Errorf("Fetch without a usable trust policy = %v, want RZ-CFG-063 with its cause", err)
+	if _, err := s.Pinned().Fetch(t.Context(), signed, noLimit); !codeIs(err, hub.CodePinnedContent) || !errors.Is(err, cause) || !hub.SignatureFailed(err) {
+		t.Errorf("Fetch without a usable trust policy = %v, want RZ-CFG-063 with its cause, as a failed signature", err)
 	}
-	if got, err := newStore(t, t.TempDir(), nil, g).Pinned().Fetch(t.Context(), unsigned); err != nil || string(got) != "unsigned" {
+	if got, err := newStore(t, t.TempDir(), nil, g).Pinned().Fetch(t.Context(), unsigned, noLimit); err != nil || string(got) != "unsigned" {
 		t.Errorf("Fetch under a trust policy of mode off = %q, %v", got, err)
+	}
+}
+
+// TestPinnedImageLimit covers an image of more bytes than the source limit
+// leaves: RZ-CFG-001, from the registry and from the cache, which knows the size
+// without asking a registry. One that fits is served from either place, with
+// nothing left empty content too.
+func TestPinnedImageLimit(t *testing.T) {
+	g := newRegistry(t)
+	k := signingtest.NewKey(t)
+	full, _ := g.pushPlugin(t, []byte("descriptors"), k, imageOptions())
+	empty, _ := g.pushPlugin(t, nil, k, imageOptions())
+	src := newStore(t, t.TempDir(), verifier(t, k), g).Pinned()
+	for _, from := range []string{"the registry", "the cache"} {
+		for _, limit := range []int64{10, 0, -1} {
+			if got, err := src.Fetch(t.Context(), full, limit); !codeIs(err, hub.CodePinnedLimit) {
+				t.Errorf("Fetch of 11 bytes from %s with %d left = %q, %v, want RZ-CFG-001", from, limit, got, err)
+			}
+		}
+		if got, err := src.Fetch(t.Context(), full, 11); err != nil || string(got) != "descriptors" {
+			t.Errorf("Fetch of 11 bytes from %s with 11 left = %q, %v", from, got, err)
+		}
+		if got, err := src.Fetch(t.Context(), empty, 0); err != nil || len(got) != 0 {
+			t.Errorf("Fetch of empty content from %s with 0 left = %q, %v", from, got, err)
+		}
+		g.down.Store(true)
 	}
 }
 
@@ -321,53 +331,78 @@ func TestPinnedKey(t *testing.T) {
 	}
 }
 
-// TestKeep covers what step 6 of an activation asks of the cache: it holds
-// everything the Revision pins, so a restart needs no fetch. A file, or a part
-// of an image, that is not there or changed is put there again, and a cache
-// that cannot take one says so.
+// TestKeep covers what an activation needs before lkg/ names its Revision:
+// everything a restart needs, so that it needs no fetch: the pinned files and
+// images, the Plugin and policy artifacts. A file, or a part of an artifact,
+// that is not there or changed is put there again, and a cache that cannot take
+// one says so.
 func TestKeep(t *testing.T) {
 	g := newRegistry(t)
 	k := signingtest.NewKey(t)
-	image, d := g.pushPlugin(t, []byte("descriptors"), k, imageOptions())
 	file := hub.PinnedFile{Digest: revision.Sum([]byte("type Query")), Path: "shop.graphql", Data: []byte("type Query")}
+	image, id := g.pushPlugin(t, []byte("descriptors"), k, imageOptions())
+	plugin, pd := g.pushPlugin(t, []byte("guest"), k, pluginartifact.Options{})
+	policy := g.push(t, hub.ArtifactTypePolicy, k, rego("a.rego", "package a"), rego("b.rego", "package b"))
+	ref, err := signing.ParseReference(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
 	pins := pinned.Pins{Files: []hub.PinnedFile{file}, Images: []string{image}}
 	dir := t.TempDir()
-	s := newStore(t, dir, verifier(t, k), g).Pinned()
-	layer := revision.Sum([]byte("descriptors"))
-	// held reads both as a restart during an outage does.
+	s := newStore(t, dir, verifier(t, k), g)
+	// held reads everything as a restart during an outage does.
 	held := func(t *testing.T) {
 		t.Helper()
 		g.down.Store(true)
 		defer g.down.Store(false)
-		restarted := newStore(t, dir, verifier(t, k), g).Pinned()
-		if got, err := restarted.Read(t.Context(), file.Path, file.Digest, noLimit); err != nil || string(got) != "type Query" {
+		restarted := newStore(t, dir, verifier(t, k), g)
+		if got, err := restarted.Pinned().Read(t.Context(), file.Path, file.Digest, noLimit); err != nil || string(got) != "type Query" {
 			t.Errorf("the pinned file after a restart = %q, %v", got, err)
 		}
-		if got, err := restarted.Fetch(t.Context(), image); err != nil || string(got) != "descriptors" {
+		if got, err := restarted.Pinned().Fetch(t.Context(), image, noLimit); err != nil || string(got) != "descriptors" {
 			t.Errorf("the pinned image after a restart = %q, %v", got, err)
 		}
+		if got, err := restarted.Plugins().Fetch(t.Context(), plugin, pd); err != nil || string(got) != "guest" {
+			t.Errorf("the Plugin artifact after a restart = %q, %v", got, err)
+		}
+		if got, err := restarted.Fetch(t.Context(), policy); err != nil || len(got) != 2 || string(got[1].Data) != "package b" {
+			t.Errorf("the policy artifact after a restart = %+v, %v", got, err)
+		}
 	}
-	for _, tt := range []struct {
+	type loss struct {
 		name string
 		lose func(t *testing.T)
-	}{
+	}
+	losses := []loss{
 		{name: "nothing is there", lose: func(*testing.T) {}},
 		{name: "the file changed", lose: func(t *testing.T) { damage(t, dir, file.Digest, "type Quarz") }},
-		{name: "the layer changed", lose: func(t *testing.T) { damage(t, dir, layer, "DESCRIPTORS") }},
-		{name: "the manifest is gone", lose: func(t *testing.T) {
-			if err := os.Remove(blobPath(dir, d)); err != nil {
-				t.Fatal(err)
-			}
-		}},
-		{name: "the signatures are gone", lose: func(t *testing.T) {
-			if err := os.Remove(blobPath(dir, d) + signaturesSuffix); err != nil {
-				t.Fatal(err)
-			}
-		}},
+	}
+	for what, parts := range map[string]struct {
+		manifest revision.Digest
+		layer    string
+	}{
+		"image": {id, "descriptors"}, "Plugin artifact": {pd, "guest"}, "policy artifact": {ref.Digest, "package b"},
 	} {
+		losses = append(losses,
+			loss{name: "a layer of the " + what + " changed", lose: func(t *testing.T) {
+				damage(t, dir, revision.Sum([]byte(parts.layer)), strings.ToUpper(parts.layer))
+			}},
+			loss{name: "the manifest of the " + what + " is gone", lose: func(t *testing.T) {
+				if err := os.Remove(blobPath(dir, parts.manifest)); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			loss{name: "the signatures of the " + what + " are gone", lose: func(t *testing.T) {
+				if err := os.Remove(blobPath(dir, parts.manifest) + signaturesSuffix); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		)
+	}
+	for _, tt := range losses {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.lose(t)
-			if err := s.Keep(t.Context(), pins); err != nil {
+			if err := s.Keep(t.Context(), pins, []string{plugin}, []string{policy}); err != nil {
 				t.Fatalf("Keep = %v", err)
 			}
 			held(t)
@@ -375,18 +410,14 @@ func TestKeep(t *testing.T) {
 	}
 
 	g.down.Store(true)
-	if err := s.Keep(t.Context(), pins); err != nil {
+	if err := s.Keep(t.Context(), pins, []string{plugin}, []string{policy}); err != nil {
 		t.Errorf("Keep of what is there while the registry is down = %v", err)
-	}
-	damage(t, dir, layer, "DESCRIPTORS")
-	if err := s.Keep(t.Context(), pinned.Pins{Images: []string{image}}); err == nil || !strings.Contains(err.Error(), image) {
-		t.Errorf("Keep of an image that is lost while the registry is down = %v, want an error that names it", err)
 	}
 	g.down.Store(false)
 
 	broken := hub.PinnedFile{Digest: file.Digest, Path: "shop.graphql", Data: []byte("type Quarz")}
 	fresh := t.TempDir()
-	if err := newStore(t, fresh, nil, g).Pinned().Keep(t.Context(), pinned.Pins{Files: []hub.PinnedFile{broken}}); err == nil {
+	if err := newStore(t, fresh, nil, g).Keep(t.Context(), pinned.Pins{Files: []hub.PinnedFile{broken}}, nil, nil); err == nil {
 		t.Error("Keep wrote bytes that do not hash to their digest")
 	}
 	if _, err := os.Stat(blobPath(fresh, file.Digest)); !errors.Is(err, os.ErrNotExist) {
@@ -397,14 +428,38 @@ func TestKeep(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(full, "cache"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	unwritable := newStore(t, full, verifier(t, k), g).Pinned()
-	for name, pins := range map[string]pinned.Pins{"file": {Files: []hub.PinnedFile{file}}, "image": {Images: []string{image}}} {
-		if err := unwritable.Keep(t.Context(), pins); err == nil {
-			t.Errorf("Keep of a pinned %s in a cache that takes nothing = nil", name)
+	unwritable := newStore(t, full, verifier(t, k), g)
+	for _, tt := range []struct {
+		name, ref         string
+		pins              pinned.Pins
+		plugins, policies []string
+	}{
+		{name: "pinned file", ref: file.Path, pins: pinned.Pins{Files: []hub.PinnedFile{file}}},
+		{name: "pinned image", ref: image, pins: pinned.Pins{Images: []string{image}}},
+		{name: "Plugin artifact", ref: plugin, plugins: []string{plugin}},
+		{name: "policy artifact", ref: policy, policies: []string{policy}},
+	} {
+		if err := unwritable.Keep(t.Context(), tt.pins, tt.plugins, tt.policies); err == nil || !strings.Contains(err.Error(), "keep the "+tt.name) || !strings.Contains(err.Error(), tt.ref) {
+			t.Errorf("Keep of a %s in a cache that takes nothing = %v, want an error that names it", tt.name, err)
 		}
+		if tt.name == "pinned file" {
+			continue
+		}
+		g.down.Store(true)
+		if err := newStore(t, t.TempDir(), verifier(t, k), g).Keep(t.Context(), tt.pins, tt.plugins, tt.policies); !codeIs(err, "") || !strings.Contains(err.Error(), tt.ref) {
+			t.Errorf("Keep of a lost %s while the registry is down = %v, want an error that names it, without a code", tt.name, err)
+		}
+		g.down.Store(false)
 	}
-	if got, err := unwritable.Fetch(t.Context(), image); err != nil || string(got) != "descriptors" {
-		t.Errorf("Fetch with a cache that takes nothing = %q, %v, want the content", got, err)
+	// What the cache does not take serves all the same.
+	if got, err := unwritable.Pinned().Fetch(t.Context(), image, noLimit); err != nil || string(got) != "descriptors" {
+		t.Errorf("Fetch of an image with a cache that takes nothing = %q, %v, want the content", got, err)
+	}
+	if got, err := unwritable.Plugins().Fetch(t.Context(), plugin, pd); err != nil || string(got) != "guest" {
+		t.Errorf("Fetch of a Plugin with a cache that takes nothing = %q, %v, want the guest", got, err)
+	}
+	if got, err := unwritable.Fetch(t.Context(), policy); err != nil || len(got) != 2 {
+		t.Errorf("Fetch of a policy artifact with a cache that takes nothing = %+v, %v, want its layers", got, err)
 	}
 }
 
@@ -428,7 +483,7 @@ func TestRetainPinned(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := s.Pinned()
-	if err := src.Keep(t.Context(), pinned.Pins{Files: []hub.PinnedFile{active, kept, old}, Images: []string{image, oldImage}}); err != nil {
+	if err := s.Keep(t.Context(), pinned.Pins{Files: []hub.PinnedFile{active, kept, old}, Images: []string{image, oldImage}}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	s.Retain(context.Background(), []string{active.Digest.String(), image})
@@ -442,7 +497,7 @@ func TestRetainPinned(t *testing.T) {
 		}
 	}
 	for ref, held := range map[string]bool{image: true, oldImage: false} {
-		if _, err := src.Fetch(t.Context(), ref); (err == nil) != held {
+		if _, err := src.Fetch(t.Context(), ref, noLimit); (err == nil) != held {
 			t.Errorf("image %s after Retain: %v, want it held: %v", ref, err, held)
 		}
 	}

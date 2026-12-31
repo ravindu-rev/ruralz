@@ -8,6 +8,7 @@ package control_test
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -70,10 +71,12 @@ type registry struct {
 	signer *signingtest.Key
 
 	mu sync.Mutex
-	// status answers every request when it is not 0, and agents counts the
-	// requests of each User-Agent.
-	status int
-	agents map[string]int
+	// status answers every request when it is not 0, unsigned is set while the
+	// registry has lost its signatures, and agents counts the requests of each
+	// User-Agent.
+	status   int
+	unsigned bool
+	agents   map[string]int
 }
 
 // newRegistry starts an empty registry.
@@ -115,15 +118,21 @@ func (r *registry) hold(t *testing.T, name string, data []byte, o pluginartifact
 	return r.Host() + "/" + repository + ":1.0.0@" + pluginartifact.Push(t.Context(), t, repo, data, o).Digest.String()
 }
 
-// intercept notes who asks, and answers when the registry is to fail.
+// intercept notes who asks, and answers when the registry is to fail or has
+// lost its signatures.
 func (r *registry) intercept(w http.ResponseWriter, req *http.Request) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.agents[req.UserAgent()]++
-	if r.status == 0 {
+	switch {
+	case r.status != 0:
+		w.WriteHeader(r.status)
+	case r.unsigned && strings.Contains(req.URL.Path, "/referrers/"):
+		w.Header().Set("Content-Type", "application/vnd.oci.image.index.v1+json")
+		_, _ = io.WriteString(w, `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`)
+	default:
 		return false
 	}
-	w.WriteHeader(r.status)
 	return true
 }
 
@@ -133,6 +142,13 @@ func (r *registry) answer(status int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.status = status
+}
+
+// lose has the registry answer that no artifact has a signature, or no longer.
+func (r *registry) lose(signatures bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.unsigned = signatures
 }
 
 // callers returns how many requests each User-Agent sent.
@@ -219,25 +235,37 @@ func relayed(t *testing.T, d *deployment, reg *registry) {
 	c.stop(t)
 }
 
-// withPlugin picks the messages that add a Plugin to what a Node runs.
-func withPlugin(m message) bool {
-	return slices.ContainsFunc(m.down.GetDelta().GetOps(), func(op *controlv1.DeltaOp) bool { return op.GetKind() == "Plugin" && len(op.GetReplace()) > 0 })
+// once calls do when the first message that adds or changes a resource of a kind
+// goes to a Node, before the Node has it, until inject(nil).
+func (x *tap) once(kind string, do func()) {
+	first := sync.Once{}
+	x.inject(func(m message) ([]proto.Message, bool) {
+		if slices.ContainsFunc(m.down.GetDelta().GetOps(), func(op *controlv1.DeltaOp) bool { return op.GetKind() == kind && len(op.GetReplace()) > 0 }) {
+			first.Do(do)
+		}
+		return nil, false
+	})
 }
 
 // failOn has the registry answer with a status from the moment the first
 // message with a Plugin goes to a Node, once the Revision was built, and
 // returns what ends that.
 func (r *registry) failOn(d *deployment, status int) (end func()) {
-	once := sync.Once{}
-	d.tap.inject(func(m message) ([]proto.Message, bool) {
-		if withPlugin(m) {
-			once.Do(func() { r.answer(status) })
-		}
-		return nil, false
-	})
+	d.tap.once("Plugin", func() { r.answer(status) })
 	return func() {
 		d.tap.inject(nil)
 		r.answer(0)
+	}
+}
+
+// loseOn has the registry lose its signatures from the moment the first
+// message with a resource of a kind goes to a Node, once the Revision was
+// built, and returns what ends that.
+func (r *registry) loseOn(d *deployment, kind string) (end func()) {
+	d.tap.once(kind, func() { r.lose(true) })
+	return func() {
+		d.tap.inject(nil)
+		r.lose(false)
 	}
 }
 

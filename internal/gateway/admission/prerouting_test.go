@@ -21,18 +21,25 @@ import (
 // epoch is the fake clock's start.
 func epoch() time.Time { return time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC) }
 
-// deadlineRecorder is a ResponseWriter whose write deadline
+// deadlineRecorder is a ResponseWriter whose deadlines
 // http.ResponseController can set.
 type deadlineRecorder struct {
 	*httptest.ResponseRecorder
-	mu       sync.Mutex
-	deadline time.Time
+	mu          sync.Mutex
+	write, read time.Time
 }
 
 func (d *deadlineRecorder) SetWriteDeadline(t time.Time) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.deadline = t
+	d.write = t
+	return nil
+}
+
+func (d *deadlineRecorder) SetReadDeadline(t time.Time) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.read = t
 	return nil
 }
 
@@ -76,7 +83,7 @@ func TestPreRoutingLimit(t *testing.T) {
 	if !errors.Is(err, http.ErrAbortHandler) {
 		t.Fatalf("the 2,001st write panicked with %v, want http.ErrAbortHandler", v)
 	}
-	if wrote || rec.Body.Len() != 0 || !rec.deadline.IsZero() {
+	if wrote || rec.Body.Len() != 0 || !rec.write.IsZero() || !rec.read.IsZero() {
 		t.Fatal("the aborted response was written or got a deadline")
 	}
 	if p.InUse() != DefaultPreRouting {
@@ -158,19 +165,19 @@ func TestPreRoutingHoldsSlotWhileFlushing(t *testing.T) {
 	}
 }
 
-// TestPreRoutingWriteDeadline sets the write deadline to now + 5 s
-// from the injected clock before writing.
-func TestPreRoutingWriteDeadline(t *testing.T) {
+// TestPreRoutingDeadlines sets the write deadline to now + 5 s and the read
+// deadline to now + 4 s, from the injected clock, before writing.
+func TestPreRoutingDeadlines(t *testing.T) {
 	clk := clocktest.New(epoch())
 	p := NewPreRouting(1, clk)
 	rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
-	var seen time.Time
+	var write, read time.Time
 	p.Do(http.NewResponseController(rec), func() {
-		seen = rec.deadline
+		write, read = rec.write, rec.read
 		rec.WriteHeader(http.StatusNotFound)
 	})
-	if want := epoch().Add(PreRoutingWriteTimeout); !seen.Equal(want) || PreRoutingWriteTimeout != 5*time.Second {
-		t.Fatalf("deadline during write = %v, want %v", seen, want)
+	if !write.Equal(epoch().Add(5*time.Second)) || !read.Equal(epoch().Add(4*time.Second)) {
+		t.Fatalf("write deadline %v, read deadline %v, want 5 s and 4 s from %v", write, read, epoch())
 	}
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status %d", rec.Code)

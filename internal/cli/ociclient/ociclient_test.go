@@ -225,9 +225,9 @@ func TestFetchPlugin(t *testing.T) {
 // TestFetchPinned covers the online stage's fetch of a pinned image: the one
 // layer of a signed image whatever its types say; RZ-CFG-063 for an unsigned
 // one, another number of layers, a reference not pinned by digest and one
-// that does not parse; RZ-CFG-027 for bytes of another digest; no signature
-// asked for without a verifier (mode off); and no code for a registry that
-// does not answer.
+// that does not parse; RZ-CFG-027 for bytes of another digest; RZ-CFG-001 for
+// more bytes than the source limit leaves; no signature asked for without a
+// verifier (mode off); and no code for a registry that does not answer.
 func TestFetchPinned(t *testing.T) {
 	s := ociregistry.Start(t, ociregistry.Options{})
 	ctx := t.Context()
@@ -247,7 +247,8 @@ func TestFetchPinned(t *testing.T) {
 		}).Digest.String()
 	}
 	signed, unsigned := push("type Query", k), push("type Mutation", nil)
-	if got, err := f.Fetch(ctx, signed); err != nil || string(got) != "type Query" {
+	const limit = int64(len("type Mutation"))
+	if got, err := f.Fetch(ctx, signed, limit); err != nil || string(got) != "type Query" {
 		t.Fatalf("Fetch = %q, %v", got, err)
 	}
 	two, err := signing.ArtifactManifest("application/vnd.example.schema.v1", Blob{MediaType: signing.MediaTypeEmpty, Content: []byte(signing.EmptyConfig)}.descriptor(),
@@ -267,16 +268,17 @@ func TestFetchPinned(t *testing.T) {
 		"not pinned":                {s.Host() + "/acme/schemas:latest", hub.CodePinnedContent},
 		"malformed":                 {"no registry", hub.CodePinnedContent},
 		"bytes of another digest":   {tampered, hub.CodePinnedDigest},
+		"one byte past the limit":   {push("type Mutations", k), hub.CodePinnedLimit},
 		"an image it does not hold": {s.Host() + "/acme/none@sha256:" + strings.Repeat("a", 64), ""},
 	} {
-		if _, err := f.Fetch(ctx, tt.ref); err == nil {
+		if _, err := f.Fetch(ctx, tt.ref, limit); err == nil {
 			t.Errorf("%s: the image served", name)
 		} else if code, _ := errcode.CodeOf(err); code != tt.code {
 			t.Errorf("%s: Fetch = %v, want code %q", name, err, tt.code)
 		}
 	}
 	f.f.verifier = nil
-	if got, err := f.Fetch(ctx, unsigned); err != nil || string(got) != "type Mutation" {
+	if got, err := f.Fetch(ctx, unsigned, limit); err != nil || string(got) != "type Mutation" {
 		t.Errorf("an unsigned image without a verifier = %q, %v", got, err)
 	}
 }

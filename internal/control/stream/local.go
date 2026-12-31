@@ -76,6 +76,9 @@ type event struct {
 	Deterministic bool   `json:"deterministic,omitempty"`
 	Digest        string `json:"digest,omitempty"`
 	Detail        string `json:"detail,omitempty"`
+	// SignatureFailed is set for a NACK whose Code is that of an artifact whose
+	// signature did not pass on the Node, as the Node says (signatureFailed).
+	SignatureFailed bool `json:"signatureFailed,omitempty"`
 }
 
 // held is what a replica knows of a Node whose stream it holds, or held

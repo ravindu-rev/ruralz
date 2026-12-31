@@ -13,8 +13,10 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -35,6 +37,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	testpki "github.com/ravindu-rev/ruralz/internal/testkit/pki"
@@ -62,11 +65,17 @@ type deployment struct {
 	answer http.HandlerFunc
 }
 
-// newDeployment starts a deployment.
+// newDeployment starts a deployment of this binary's release.
 func newDeployment(t *testing.T) *deployment {
 	t.Helper()
+	return newDeploymentOf(t, buildinfo.Get().Version)
+}
+
+// newDeploymentOf starts a deployment of a release.
+func newDeploymentOf(t *testing.T, version string) *deployment {
+	t.Helper()
 	d := &deployment{clk: clocktest.New(time.Date(2027, 1, 4, 0, 0, 0, 0, time.UTC)), files: t.TempDir()}
-	store := d.openStore(t)
+	store := d.openStore(t, version)
 
 	kekBytes := make([]byte, keys.KEKSize)
 	if _, err := rand.Read(kekBytes); err != nil {
@@ -145,9 +154,9 @@ func newDeployment(t *testing.T) *deployment {
 	return d
 }
 
-// openStore opens the deployment's Raft Control Store and waits until it
-// leads.
-func (d *deployment) openStore(t *testing.T) *raft.Store {
+// openStore opens the deployment's Raft Control Store with a binary of a
+// release and waits until it leads.
+func (d *deployment) openStore(t *testing.T, version string) *raft.Store {
 	t.Helper()
 	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -168,7 +177,7 @@ func (d *deployment) openStore(t *testing.T) *raft.Store {
 	}
 	store, err := raft.Open(raft.Config{
 		DataDir: filepath.Join(t.TempDir(), "replica"), ServerID: replicaID, Address: ln.Addr().String(), Listener: ln, TLS: raft.StaticTLS{Cert: cert, Pool: ca.Pool()},
-		Bootstrap: true, BinaryVersion: buildinfo.Get().Version, Clock: d.clk, Logger: slog.New(slog.DiscardHandler),
+		Bootstrap: true, BinaryVersion: version, Clock: d.clk, Logger: slog.New(slog.DiscardHandler),
 		HeartbeatTimeout: 100 * time.Millisecond, ElectionTimeout: 100 * time.Millisecond, LeaderLeaseTimeout: 100 * time.Millisecond, CommitTimeout: 5 * time.Millisecond,
 	})
 	if err != nil {
@@ -596,6 +605,30 @@ func TestRestore(t *testing.T) {
 		t.Fatalf("restore without the optional files = %d, %q, %q", code, out, errOut)
 	}
 	restored(dir, "10.0.0.10:8092")
+}
+
+// TestPrepareRefusesALaterRelease exits 2 for a backup whose Control Store
+// version is above that of ruralz, before the root signs anything: it prints
+// nothing to sign and makes no data directory.
+func TestPrepareRefusesALaterRelease(t *testing.T) {
+	own, err := controlstore.ParseVersion(buildinfo.Get().Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := controlstore.Version{Major: own.Major, Minor: own.Minor + 1}
+	d := newDeploymentOf(t, later.String()+".0")
+	file, dir := filepath.Join(t.TempDir(), "control.bak"), filepath.Join(t.TempDir(), "restored")
+	if code, _, errOut := d.backup(t, "--output-file", file); code != command.ExitOK {
+		t.Fatalf("backup = %d, %q", code, errOut)
+	}
+	code, out, errOut := d.run(t, "control", "restore", file, "--prepare", "--data-dir", dir, "--backup-key-file", d.path("backup.key"))
+	want := fmt.Sprintf("RZ-CP-015: %s: the backup's Control Store version %s is above this binary's %s: restore it with ruralz %s\n", file, later, own, later)
+	if code != command.ExitNoResult || out != "" || !strings.HasSuffix(errOut, want) {
+		t.Errorf("restore --prepare = %d, %q, %q, want 2 and %q", code, out, errOut, want)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("restore --prepare left %s: %v", dir, err)
+	}
 }
 
 // TestRestoreRefuses exits 2 for a command line, file or backup it cannot

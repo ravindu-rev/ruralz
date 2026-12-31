@@ -41,7 +41,8 @@ type ClientStream interface {
 	// which Ruralz Control still reads; it then ends the stream, and
 	// Receive returns io.EOF. Nothing is sent after it.
 	CloseSend() error
-	// Close ends the stream and its connection.
+	// Close cancels the stream and ends its connection. Ruralz Control never
+	// reads that as the end that CloseSend says.
 	Close()
 }
 
@@ -110,8 +111,39 @@ func (c *Client) Transport() *http.Transport {
 func (c *Client) rpc() (controlv1connect.ControlStreamClient, *http.Transport) {
 	t := c.Transport()
 	t.DisableKeepAlives = true
-	return controlv1connect.NewControlStreamClient(&http.Client{Transport: t}, "https://"+c.o.Address,
+	return controlv1connect.NewControlStreamClient(&http.Client{Transport: canceling{t}}, "https://"+c.o.Address,
 		connect.WithGRPC(), connect.WithReadMaxBytes(MaxMessageBytes), connect.WithSendMaxBytes(MaxMessageBytes)), t
+}
+
+// canceling is a transport that resets a canceled call, whatever it hears of
+// first. net/http reads the body of a request without a look at its context,
+// so the end of the body, which wakes it, would else pass for the end of the
+// Node's messages.
+type canceling struct{ next http.RoundTripper }
+
+// RoundTrip sends r with a body that fails once r is canceled.
+func (t canceling) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil && r.Body != http.NoBody {
+		body := r.Body
+		r = r.WithContext(r.Context())
+		r.Body = cancelable{ReadCloser: body, ctx: r.Context()}
+	}
+	return t.next.RoundTrip(r)
+}
+
+// cancelable is the body of a request in ctx.
+type cancelable struct {
+	io.ReadCloser
+	ctx context.Context
+}
+
+// Read reads on. The end of the body of a canceled request is an error.
+func (b cancelable) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) && b.ctx.Err() != nil {
+		err = b.ctx.Err()
+	}
+	return n, err
 }
 
 // Enroll redeems a token.
@@ -218,7 +250,8 @@ func (s *clientStream) CloseSend() error {
 	return nil
 }
 
-// Close cancels the call and closes the connection.
+// Close cancels the call and closes the connection. The end of the request
+// wakes the transport, which then resets the call.
 func (s *clientStream) Close() {
 	s.once.Do(func() {
 		s.cancel()

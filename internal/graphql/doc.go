@@ -51,6 +51,9 @@
 // stack of the goroutine that walks through a document, up to 1 MiB where 15,000
 // tokens lie in each other, which the collector takes back.
 //
+// Whoever reads a message or a result of a session gives a Memory too: for the names of
+// the members, which have to differ, and for the id of a message, which is a copy.
+//
 // What this package writes for a request is in proportion to it: the
 // normalized request that Policies read is at most twice as long as a body,
 // and six times as long as a query string. In federation mode a request can

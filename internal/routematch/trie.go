@@ -7,7 +7,7 @@ package routematch
 // entry of a Router. An edge is a literal segment or the one parameter
 // edge; a trailing slash is a final empty literal segment, so "/v1/" and
 // "/v1" end at different nodes. Values ending at one node keep insertion
-// order: insert them sorted by [Compare] so ranks 5 and 6 hold.
+// order: insert them sorted by [Compare] so ranks 5 to 8 hold.
 //
 // The zero value is empty and ready to use. Build it single-threaded; once
 // built, [Trie.Lookup] is safe for concurrent use.

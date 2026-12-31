@@ -17,13 +17,15 @@ const geminiModels = "models/"
 // The fields of the Gemini API under their camelCase names
 // (https://github.com/googleapis/googleapis/tree/master/google/ai/generativelanguage/v1beta,
 // https://ai.google.dev/api/generate-content,
-// https://ai.google.dev/api/embeddings).
+// https://ai.google.dev/api/embeddings,
+// https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/Shared.Types/GeminiExample).
 const (
 	geminiFields = "model contents systemInstruction tools toolConfig safetySettings generationConfig " +
-		"cachedContent serviceTier continuationToken"
+		"cachedContent serviceTier continuationToken modelArmorConfig outputConfig"
 	geminiEmbedFields  = "model content taskType title"
 	geminiConfigFields = "candidateCount maxOutputTokens responseSchema responseJsonSchema _responseJsonSchema " +
-		"responseFormat responseMimeType responseModalities mediaResolution speechConfig thinkingConfig imageConfig"
+		"responseFormat responseMimeType responseModalities mediaResolution speechConfig thinkingConfig imageConfig " +
+		"routingConfig modelConfig"
 	geminiContentFields = "parts role"
 	geminiPartData      = "text inlineData functionCall functionResponse fileData executableCode " +
 		"codeExecutionResult toolCall toolResponse"
@@ -33,8 +35,8 @@ const (
 	geminiResponseFields = "id name response parts scheduling"
 	geminiBlobFields     = "mimeType data displayName"
 	geminiFileFields     = "mimeType fileUri displayName"
-	geminiFormatFields   = "text image audio"
-	geminiTypeFields     = "mimeType schema"
+	geminiFormatFields   = "text image audio video"
+	geminiTypeFields     = "mimeType schema gcsUri"
 	geminiFunctionFields = "name description behavior parameters parametersJsonSchema response responseJsonSchema"
 	geminiToolFields     = "functionDeclarations googleSearch googleSearchRetrieval codeExecution " +
 		"computerUse urlContext fileSearch mcpServers googleMaps retrieval enterpriseWebSearch"
@@ -43,16 +45,13 @@ const (
 	// settings. What is left there are names of speakers.
 	geminiConfigNames = "voiceConfig prebuiltVoiceConfig multiSpeakerVoiceConfig speakerVoiceConfigs speaker " +
 		"imageOutputOptions"
-	geminiConfigWords = "voiceName languageCode thinkingLevel aspectRatio imageSize mimeType"
+	geminiConfigWords = geminiVoiceNames + " languageCode thinkingLevel aspectRatio imageSize mimeType"
+	geminiVoiceNames  = "voice voiceName"
 )
 
-// geminiState names the fields of server tools that hold IDs of documents
-// kept in the account: the stores of File Search, and for Vertex AI those
-// of its search and of its RAG engine
-// (https://ai.google.dev/gemini-api/docs/file-search,
-// https://docs.cloud.google.com/vertex-ai/generative-ai/docs/reference/rest/v1/Tool).
-const geminiState = "fileSearchStoreNames file_search_store_names datastore dataStore data_store engine " +
-	"ragCorpus rag_corpus ragFileIds rag_file_ids"
+// geminiState names the fields of fileSearch that hold IDs of stores of the
+// account (https://ai.google.dev/gemini-api/docs/file-search).
+const geminiState = "fileSearchStoreNames file_search_store_names ragStoreName rag_store_name"
 
 // protoFields yields the members of the object at p with their values. The
 // API is defined in protobuf, whose JSON parsers take a field under its
@@ -88,7 +87,7 @@ func (d *decoder) protoName(k jsonval.Pos, known string) (string, uint64) {
 			d.mark(k)
 			return n, bit
 		}
-		folds = folds || spells(word, n, false, true) || spells(word, n, true, true)
+		folds = folds || protoFolds(n, word)
 		bit <<= 1
 	}
 	if folds {
@@ -101,6 +100,17 @@ func (d *decoder) protoName(k jsonval.Pos, known string) (string, uint64) {
 // snake_case one.
 func protoField(word []byte, n string) bool {
 	return spells(word, n, false, false) || spells(word, n, true, false)
+}
+
+// protoFolds reports whether word is one of fields, camelCase names separated by
+// spaces, or its snake_case one, in any case.
+func protoFolds(fields string, word []byte) bool {
+	for n := range strings.SplitSeq(fields, " ") {
+		if spells(word, n, false, true) || spells(word, n, true, true) {
+			return true
+		}
+	}
+	return false
 }
 
 // protoEach yields the objects of a repeated field. Google's parsers also
@@ -172,6 +182,16 @@ func (d *decoder) gemini() {
 			// stores nothing
 			// (https://ai.google.dev/gemini-api/docs/long-decode).
 			d.uninspected(KindReference, name, v)
+		case "modelArmorConfig":
+			d.forbid(v, "chooses the checks of Model Armor, which is up to the operator")
+		case "outputConfig":
+			if d.object(v) {
+				for name, uri := range d.protoFields(v, "outputUriPrefix") {
+					if name != "" {
+						d.forbid(uri, otherStore)
+					}
+				}
+			}
 		default:
 		}
 	}
@@ -232,19 +252,46 @@ func (d *decoder) geminiConfig(p jsonval.Pos) {
 		case "responseSchema", "responseJsonSchema", "_responseJsonSchema":
 			d.schema(name, v)
 		case "responseFormat":
-			for _, f := range d.protoFields(v, geminiFormatFields) {
-				for name, w := range d.protoFields(f, geminiTypeFields) {
-					if name == "mimeType" {
-						d.setting(w)
-					}
-				}
-			}
+			d.geminiFormats(v)
 			d.schema(name, v)
 		case "responseMimeType", "responseModalities", "mediaResolution":
 			d.setting(v)
-		case "speechConfig", "thinkingConfig", "imageConfig":
+		case "speechConfig":
+			d.geminiVoices(v)
 			d.shape(v, geminiConfigNames, geminiConfigWords)
+		case "thinkingConfig", "imageConfig":
+			d.shape(v, geminiConfigNames, geminiConfigWords)
+		case "routingConfig", "modelConfig":
+			d.forbid(v, otherModel)
 		default:
+		}
+	}
+}
+
+// geminiFormats reads responseFormat, a list for Vertex AI and one object for the Gemini
+// API. A video may go to a bucket.
+func (d *decoder) geminiFormats(v jsonval.Pos) {
+	for _, format := range d.protoEach(v) {
+		for _, f := range d.protoFields(format, geminiFormatFields) {
+			for name, w := range d.protoFields(f, geminiTypeFields) {
+				switch name {
+				case "mimeType":
+					d.setting(w)
+				case "gcsUri":
+					d.forbid(w, otherStore)
+				default:
+				}
+			}
+		}
+	}
+}
+
+// geminiVoices reads the voices in speechConfig that the project has stored, whose IDs
+// begin with voice_ (https://ai.google.dev/gemini-api/docs/speech-generation).
+func (d *decoder) geminiVoices(p jsonval.Pos) {
+	for k := range d.all(p) {
+		if d.x.Kind(k) == jsonval.KindName && d.names(geminiVoiceNames, d.word(k)) && d.starts(k+1, "voice_") {
+			d.stored("voice", k+1, k+1, false)
 		}
 	}
 }
@@ -380,7 +427,7 @@ func (d *decoder) geminiFile(p jsonval.Pos) {
 		switch name {
 		case "fileUri":
 			d.uninspected(KindReference, "fileData", v)
-			if d.string(v) && !openWeb(d.inside(v)) {
+			if d.string(v) && !openWeb(d.inside(v), geminiHost) {
 				d.storedID(v, false)
 			}
 		case "mimeType":
@@ -390,17 +437,25 @@ func (d *decoder) geminiFile(p jsonval.Pos) {
 	}
 }
 
+// Words in the names of the hosts behind which an account has what is its own: the files
+// of the Gemini API, and the private MCP servers of Anthropic.
+const (
+	geminiHost = "generativelanguage"
+	tunnelHost = "tunnel.anthropic"
+)
+
 // openWeb reports whether raw, the text of a JSON string, is a URI of http or
-// https that anybody may fetch, so that it names neither a file of the Gemini
-// API nor an object of the account's storage
+// https that anybody may fetch. It is not where the name of the host has own in
+// it, a word of the hosts that need the credential of the account, nor for an
+// object of the account's storage
 // (docs/architecture/06-ai-llm-gateway.md "Shared provider accounts").
 //
-// Google reads the URI with a parser of its own, which may drop a user in front
+// A provider reads the URI with a parser of its own, which may drop a user in front
 // of the host, leave out a line break, or map full-width letters and ideographic
 // dots to the name of its API. So the host has to be one that every parser reads
 // alike, an IP literal or ASCII letters, digits, dots and hyphens, with no user
 // and at most a port beside it, and there is no control character in the URI.
-func openWeb(raw []byte) bool {
+func openWeb(raw []byte, own string) bool {
 	var buf [urlHead]byte
 	n := cutRaw(raw, min(len(raw), len(buf)))
 	head := bytes.TrimLeft(jsonval.AppendUnescaped(buf[:0], raw[:n]), " \t\r\n")
@@ -428,7 +483,7 @@ func openWeb(raw []byte) bool {
 	}
 	lower(host)
 	return len(host) > 0 && len(bytes.Trim(host, letters)) == 0 &&
-		!bytes.Contains(host, []byte("generativelanguage")) && oneLine(raw)
+		!bytes.Contains(host, []byte(own)) && oneLine(raw)
 }
 
 // urlHead is how much of a URL is looked at for its host. A name in the DNS has
@@ -680,8 +735,35 @@ func (d *decoder) geminiTool(p jsonval.Pos) {
 				name = d.label(v - 1)
 			}
 			d.mark(v - 1)
+			if name == "retrieval" || name == "googleMaps" {
+				d.vertexTool(v)
+			}
 			d.state(v, jsonval.NoPos, "", geminiState)
 			d.serverTool(v, name)
+		}
+	}
+}
+
+// vertexTool refuses what a tool of Vertex AI names, at any depth, that is the operator's.
+// The API names every field in there
+// (https://docs.cloud.google.com/gemini-enterprise-agent-platform/reference/rest/Shared.Types/GeminiExample#Retrieval,
+// https://github.com/googleapis/python-genai/blob/main/google/genai/types.py).
+func (d *decoder) vertexTool(v jsonval.Pos) {
+	const ownWays = "AUTH_TYPE_UNSPECIFIED NO_AUTH API_KEY_AUTH HTTP_BASIC_AUTH OAUTH OIDC_AUTH"
+	for k := range d.all(v) {
+		if d.x.Kind(k) != jsonval.KindName {
+			continue
+		}
+		switch name := d.word(k); {
+		case protoFolds("datastore dataStore engine ragCorpora ragCorpus ragFileIds", name):
+			d.forbid(k+1, "names data of a project, which is up to the operator")
+		case protoFolds("modelName", name):
+			d.forbid(k+1, otherModel)
+		case protoFolds("apiKeySecret apiKeySecretVersion credentialSecret", name):
+			d.forbid(k+1, "names a secret of a project, which is up to the operator")
+		case protoFolds("googleServiceAccountConfig serviceAccount", name),
+			protoFolds("authType", name) && !has(ownWays, d.word(k+1)):
+			d.forbid(k+1, "has the provider act as a service account, which is up to the operator")
 		}
 	}
 }

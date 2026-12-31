@@ -432,9 +432,14 @@ func TestNothingOfTheClientReachesAProvider(t *testing.T) {
 		{v1alpha1.AIDialectAnthropic, message, "beta=false"},
 		{v1alpha1.AIDialectAnthropic, message, "beta=true&beta=true"},
 		{v1alpha1.AIDialectAnthropic, message, "beta=true&key=" + clientKey},
-		{v1alpha1.AIDialectAnthropic, list, "beta=true"},
+		{v1alpha1.AIDialectAnthropic, list, "beta=false"},
+		{v1alpha1.AIDialectAnthropic, list, "beta=true&key=" + clientKey},
 		{v1alpha1.AIDialectAnthropic, list, "limit=5&limit=6"},
 		{v1alpha1.AIDialectAnthropic, list, "limit=5&key=" + clientKey},
+		{v1alpha1.AIDialectAnthropic, list, "lifecycle[]=active&lifecycle[]=active&lifecycle[]=active&lifecycle[]=active"},
+		{v1alpha1.AIDialectMistral, list, "model=a&model=b"},
+		{v1alpha1.AIDialectMistral, list, "provider=a&key=" + clientKey},
+		{v1alpha1.AIDialectOpenAI, list, "provider=a"},
 	} {
 		t.Run("the query "+tc.query+" of "+tc.q.path, func(t *testing.T) {
 			g := newRig(t)
@@ -518,7 +523,7 @@ func TestModelList(t *testing.T) {
 	for _, tc := range []struct {
 		dialect v1alpha1.AIDialect
 		path    string
-		// page is the query that asks for a page of the list, and goes to the provider.
+		// page is the query that asks for a part of the list, and goes to the provider.
 		page string
 	}{
 		{v1alpha1.AIDialectOpenAI, "/v1/models", ""},
@@ -526,9 +531,12 @@ func TestModelList(t *testing.T) {
 		{v1alpha1.AIDialectAnthropic, "/v1/models", ""},
 		{v1alpha1.AIDialectAnthropic, "/v1/models", "limit=5&after_id=a%2Fb"},
 		{v1alpha1.AIDialectAnthropic, "/v1/models", "before_id=a%2Fb"},
+		{v1alpha1.AIDialectAnthropic, "/v1/models", "beta=true&limit=5"},
+		{v1alpha1.AIDialectAnthropic, "/v1/models", "lifecycle[]=active&limit=5&lifecycle%5B%5D=retired"},
 		{v1alpha1.AIDialectGemini, "/v1beta/models", ""},
 		{v1alpha1.AIDialectGemini, "/v1beta/models", "pageToken=a%2Fb%3D&pageSize=5"},
 		{v1alpha1.AIDialectMistral, "/v1/models", ""},
+		{v1alpha1.AIDialectMistral, "/v1/models", "provider=acme&model=a%2Fb"},
 		{v1alpha1.AIDialectOllama, "/api/tags", ""},
 	} {
 		t.Run("native "+string(tc.dialect)+" "+tc.page, func(t *testing.T) {
@@ -543,7 +551,7 @@ func TestModelList(t *testing.T) {
 			want := g.ask("first", http.MethodGet, tc.path, q.header, "")
 			s := g.send(r, q)
 			if s.status() != http.StatusOK || !bytes.Equal(s.got.Bytes(), want) {
-				t.Errorf("answered %d %s, want %s", s.status(), s.got.String(), want)
+				t.Fatalf("answered %d %s, want %s", s.status(), s.got.String(), want)
 			}
 			if got := s.attempts(); !slices.Equal(got, []string{"first reported"}) || s.records[0].Attempts[0].Usage != (ai.Usage{}) {
 				t.Errorf("the record holds %v with %+v, want one attempt that costs nothing", got, s.records[0].Attempts)

@@ -270,7 +270,8 @@ type state struct {
 	slotIDs map[string]int
 	// streams is set when some request the Bundle serves may be a stream:
 	// it has a websocket Upstream or a Route with match.grpc. Only then
-	// does selectOne ask which body a Policy reads whole (fit.gates).
+	// does selectOne ask which body a Policy reads whole (fit.request and
+	// fit.response).
 	streams bool
 
 	gateway list
@@ -461,11 +462,11 @@ func (s *state) selectOne(w *worker, k attachKey, res *hub.Resource) selection {
 	}
 	f := fit{protocol: e.Protocol}
 	if s.streams {
-		gates := s.r.reg.GatesResponse
-		if k.scope == phase.ScopeUpstream {
-			gates = s.r.reg.GatesRequest
+		f.request, err = s.r.reg.GatesRequest(at, set, s.r.refs)
+		if err == nil && k.scope != phase.ScopeUpstream {
+			f.response, err = s.r.reg.GatesResponse(at, set, s.r.refs)
 		}
-		if f.gates, err = gates(at, set, s.r.refs); err != nil {
+		if err != nil {
 			return selection{err: fmt.Errorf("precedence: Policy %q at %s scope: %w", k.policy, k.scope, err)}
 		}
 	}

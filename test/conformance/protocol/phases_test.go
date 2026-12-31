@@ -41,9 +41,9 @@ func phasesGuest() []byte {
 // the Plugin of image, to an Upstream that answers 503 to a case's first
 // attempt and 200 to the retry, and OTLP trace export to sink. A Node that
 // serves WebSocket sessions gets a second Route, /sessions/, to a websocket
-// Upstream with the same Policies, but for the two that read a body, which
-// validation refuses there, and one that serves GraphQL a Route /operations/ to
-// a graphql Upstream with all of them. The Route timeouts and the connectTimeouts
+// Upstream with the same Policies, but for the one that reads the body of a
+// response, which validation refuses there, and one that serves GraphQL a Route
+// /operations/ to a graphql Upstream with all of them. The Route timeouts and the connectTimeouts
 // run on the Node clock, which the test moves while the request runs, so they are
 // set well beyond it.
 func phasesBundle(o *origin, sink *otlpsink.Sink, apiKey, image string) []byte {
@@ -250,6 +250,7 @@ spec:
     - name: ph-auth
     - name: ph-quota
     - name: ph-route-headers
+    - name: ph-body
     - name: ph-route
   upstreams:
     - name: sessions
@@ -284,11 +285,14 @@ type phaseColumn struct {
 	// given, which the origin answers with 503 at first, sees it through to its
 	// end and returns its case and its trace.
 	exchange func(t *testing.T, g *gateway, apiKey string) (id, trace string)
-	// noBody says that the column lacks the Phases that read a body.
-	noBody bool
-	// in and out are how many messages the exchange has in each direction, each
-	// of which passes onChunk behind onResponse.
+	// calls are the ruralz.filter spans of the exchange in the order in which they
+	// begin, and attempts the numbers of its ruralz.upstream spans.
+	calls    []phaseCall
+	attempts []int
+	// in and out are how many messages the exchange has in each direction, and
+	// chunks how many of them each onChunk span covers.
 	in, out int
+	chunks  []int
 }
 
 // phaseRequest returns the exchange of a GET of target, whose response is whole
@@ -317,18 +321,66 @@ func phaseSession(t *testing.T, g *gateway, apiKey string) (id, trace string) {
 	return s.id, s.trace
 }
 
-// TestPhaseMapping checks the HTTP, GraphQL query, WebSocket and SSE columns of
-// docs/architecture/07-multi-protocol.md "Filter Chain applicability per
-// protocol", each read from the Phase and order of the ruralz.filter spans of
-// one sampled request whose first attempt is retried: onRequestHeaders,
-// onRequestBody and onRoute once, the last through a Plugin,
+// phaseOperations is the exchange of a GraphQL session with two operations, one behind the
+// other: a subscription with two events, whose service refuses the first attempt to open a
+// connection, and a query.
+func phaseOperations(t *testing.T, g *gateway, apiKey string) (id, trace string) {
+	t.Helper()
+	n := &operationNode{gateway: g}
+	c := n.meet(t, h1, modernProtocol, "/operations/"+bFlakyGraphQL, http.Header{"X-Api-Key": {apiKey}})
+	c.begins("a", asksNews(newsText, "tea"))
+	news := c.services.take(way{over: upH1})
+	for _, title := range []string{"one", "two"} {
+		news.gives(newsOf(title))
+		c.gets("a", newsOf(title))
+	}
+	news.completes()
+	c.completes("a")
+	c.begins("b", operationBody("{ me }"))
+	c.gets("b", operationSeen{Query: "query{me}"}.result())
+	c.completes("b")
+	c.leaves()
+	return c.id, c.trace
+}
+
+// phaseSubscription is the exchange of a GraphQL subscription over Server-Sent Events with
+// two events, whose service refuses the first attempt to open a connection.
+func phaseSubscription(t *testing.T, g *gateway, apiKey string) (id, trace string) {
+	t.Helper()
+	n := &operationNode{gateway: g}
+	c := n.follow(t, h1, posted("/operations/"+bFlakyGraphQL, asksNews(newsText, "tea"), [2]string{"X-Api-Key", apiKey}))
+	news := c.services.take(way{over: upH1})
+	c.opens()
+	for _, title := range []string{"one", "two"} {
+		news.gives(newsOf(title))
+		c.gets(newsOf(title))
+	}
+	news.completes()
+	c.completes(2)
+	return c.id, c.trace
+}
+
+// TestPhaseMapping checks the HTTP, GraphQL query, GraphQL subscription, WebSocket
+// and SSE columns of docs/architecture/07-multi-protocol.md "Filter Chain
+// applicability per protocol", each read from the Phase and order of the
+// ruralz.filter spans of one sampled request whose first attempt is retried:
+// onRequestHeaders, onRequestBody and onRoute once, the last through a Plugin,
 // onUpstreamRequest and onUpstreamResponseHeaders per attempt, under each
 // attempt's ruralz.upstream span, onUpstreamResponseBody once, for the
 // final response, and onResponse once, in the fixed Phase order with
 // Policies in Filter class order. A WebSocket session, whose attempts are its
-// dials, has neither Phase that reads a body. The Plugin subscribes onChunk too,
-// which never runs on the HTTP response and runs for each event of the event
-// stream and each message of the session, one span covering its calls
+// dials, has no onUpstreamResponseBody, and onRequestBody for the
+// transform.request, which reads no body.
+//
+// A GraphQL subscription, whose attempts are the connections to its service, has no
+// onUpstreamResponseBody. Over Server-Sent Events the rest is as for a query. A GraphQL
+// session has the Phases of its upgrade, onResponse for the 101 included, before its
+// operations have theirs: the Quota again, onRequestBody, those of their attempts and
+// onChunk, and a query onUpstreamResponseBody as well.
+//
+// The Plugin subscribes onChunk too, which never runs on the HTTP response and runs
+// for each event of the event stream, each message of the session and each result of
+// an operation, one span covering its calls
 // (docs/architecture/10-observability.md "Span model"). onLog, which creates no
 // span, runs once: the request's one access record, which the Node writes in
 // onLog, for an event stream and a session at its end, with the messages in each
@@ -348,11 +400,44 @@ func TestPhaseMapping(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := &gateway{top: top, node: nodes[0], origin: o, tls: top.ClientTLS()}
+	var (
+		headers = []phaseCall{{"ph-auth", "onRequestHeaders", 0}, {"ph-quota", "onRequestHeaders", 0}, {"ph-route-headers", "onRequestHeaders", 0}}
+		quota   = headers[1:2]
+		body    = []phaseCall{{"ph-body", "onRequestBody", 0}}
+		route   = []phaseCall{{"ph-route", "onRoute", 0}}
+		first   = []phaseCall{{"ph-up-headers", "onUpstreamRequest", 1}, {"ph-up-headers", "onUpstreamResponseHeaders", 1}}
+		retried = append(slices.Clip(first), phaseCall{"ph-up-headers", "onUpstreamRequest", 2}, phaseCall{"ph-up-headers", "onUpstreamResponseHeaders", 2})
+		// whole reads the body of the response to an attempt.
+		whole    = func(attempt int) []phaseCall { return []phaseCall{{"ph-up-body", "onUpstreamResponseBody", attempt}} }
+		response = []phaseCall{{"ph-route-headers", "onResponse", 0}}
+		messages = []phaseCall{{"ph-route", "onChunk", 0}}
+		request  = slices.Concat(headers, body, route, retried, whole(2), response)
+	)
 	for _, c := range []phaseColumn{
-		{name: "HTTP", exchange: phaseRequest("/phases/" + bFlaky)},
-		{name: "GraphQL query", needs: graphQLRoutes(), exchange: phaseRequest("/operations/" + bFlaky + "?query={me}")},
-		{name: "WebSocket", needs: webSockets(), exchange: phaseSession, noBody: true, in: 2, out: 3},
-		{name: "SSE", needs: eventStreams(), exchange: phaseRequest("/phases/" + bFlakyEvents), out: 2},
+		{name: "HTTP", exchange: phaseRequest("/phases/" + bFlaky), calls: request, attempts: []int{1, 2}},
+		{
+			name: "GraphQL query", needs: graphQLRoutes(), exchange: phaseRequest("/operations/" + bFlaky + "?query={me}"),
+			calls: request, attempts: []int{1, 2},
+		},
+		{
+			name: "GraphQL subscription on a session", needs: graphQLRoutes(), exchange: phaseOperations,
+			calls: slices.Concat(headers, route, response,
+				quota, body, retried, messages,
+				quota, body, first, whole(1), messages),
+			attempts: []int{1, 2, 1}, in: 3, out: 6, chunks: []int{2, 1},
+		},
+		{
+			name: "GraphQL subscription over Server-Sent Events", needs: graphQLRoutes(), exchange: phaseSubscription,
+			calls: slices.Concat(headers, body, route, retried, response, messages), attempts: []int{1, 2}, out: 2, chunks: []int{2},
+		},
+		{
+			name: "WebSocket", needs: webSockets(), exchange: phaseSession,
+			calls: slices.Concat(headers, body, route, retried, response, messages), attempts: []int{1, 2}, in: 2, out: 3, chunks: []int{5},
+		},
+		{
+			name: "SSE", needs: eventStreams(), exchange: phaseRequest("/phases/" + bFlakyEvents),
+			calls: slices.Concat(request, messages), attempts: []int{1, 2}, out: 2, chunks: []int{2},
+		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			node.NeedServed(t, c.needs)
@@ -372,53 +457,38 @@ func casePhases(t *testing.T, g *gateway, sink *otlpsink.Sink, apiKey string, c 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(g.origin.requests(id)); n != 2 {
-		t.Fatalf("the origin saw %d attempts, want the 503 and its retry", n)
-	}
-	want := []phaseCall{
-		{"ph-auth", "onRequestHeaders", 0},
-		{"ph-quota", "onRequestHeaders", 0},
-		{"ph-route-headers", "onRequestHeaders", 0},
-		{"ph-body", "onRequestBody", 0},
-		{"ph-route", "onRoute", 0},
-		{"ph-up-headers", "onUpstreamRequest", 1},
-		{"ph-up-headers", "onUpstreamResponseHeaders", 1},
-		{"ph-up-headers", "onUpstreamRequest", 2},
-		{"ph-up-headers", "onUpstreamResponseHeaders", 2},
-		{"ph-up-body", "onUpstreamResponseBody", 2},
-		{"ph-route-headers", "onResponse", 0},
-	}
-	if c.noBody {
-		want = slices.DeleteFunc(want, func(c phaseCall) bool { return strings.HasSuffix(c.phase, "Body") })
-	}
-	messages := c.in + c.out
-	if messages > 0 {
-		want = append(want, phaseCall{"ph-route", "onChunk", 0})
+	if n := len(g.origin.requests(id)); n != len(c.attempts) {
+		t.Fatalf("the origin saw %d attempts, want %d: a 503, its retry and those of further operations", n, len(c.attempts))
 	}
 	// The Node exports the trace's spans in batches on its own clock: beside
 	// the ruralz.filter spans the server span and a ruralz.upstream span per
 	// attempt.
 	if err := advancing(ctx, g.top, func() error {
-		_, err := sink.WaitSpans(ctx, len(want)+3, func(s otlpsink.Span) bool { return s.TraceID() == trace })
+		_, err := sink.WaitSpans(ctx, len(c.calls)+1+len(c.attempts), func(s otlpsink.Span) bool { return s.TraceID() == trace })
 		return err
 	}); err != nil {
 		t.Fatalf("spans of trace %s: %v\n%s", trace, err, sink.FormatTree(trace))
 	}
 	spans := sink.Trace(trace)
 	calls, attempts := phaseCalls(t, spans)
-	if !slices.Equal(calls, want) {
-		t.Errorf("ruralz.filter spans in order:\n  %v\nwant\n  %v\ntrace:\n%s", calls, want, sink.FormatTree(trace))
+	if !slices.Equal(calls, c.calls) {
+		t.Errorf("ruralz.filter spans in order:\n  %v\nwant\n  %v\ntrace:\n%s", calls, c.calls, sink.FormatTree(trace))
 	}
-	if !slices.Equal(attempts, []int{1, 2}) {
-		t.Errorf("ruralz.upstream attempts %v, want 1 and its retry 2", attempts)
+	if !slices.Equal(attempts, c.attempts) {
+		t.Errorf("ruralz.upstream attempts %v, want %v", attempts, c.attempts)
 	}
+	var chunks []int
 	for _, s := range spans {
-		if s.AttrString(catalog.AttrPhase) != "onChunk" {
-			continue
+		if s.AttrString(catalog.AttrPhase) == "onChunk" {
+			n, err := strconv.Atoi(s.AttrString(catalog.AttrChunkCount))
+			if err != nil {
+				t.Errorf("the onChunk span covers %q calls, want a number", s.AttrString(catalog.AttrChunkCount))
+			}
+			chunks = append(chunks, n)
 		}
-		if n := s.AttrString(catalog.AttrChunkCount); n != strconv.Itoa(messages) {
-			t.Errorf("the onChunk span covers %q calls, want one for each of the %d messages", n, messages)
-		}
+	}
+	if !slices.Equal(chunks, c.chunks) {
+		t.Errorf("the onChunk spans cover %v calls, want %v, one for each message", chunks, c.chunks)
 	}
 	re := regexp.MustCompile(`"msg":"access","trace_id":"` + trace + `".*`)
 	if _, err := g.node.Process().WaitOutput(guard(t, spanWait), re); err != nil {
@@ -430,7 +500,7 @@ func casePhases(t *testing.T, g *gateway, sink *otlpsink.Sink, apiKey string, c 
 		t.Fatalf("%d access records of trace %s, want one: onLog runs once", len(records), trace)
 	}
 	rec := g.record(t, trace)
-	if messages > 0 {
+	if len(c.chunks) > 0 {
 		wantMessages(t, rec, c.in, c.out)
 		return
 	}

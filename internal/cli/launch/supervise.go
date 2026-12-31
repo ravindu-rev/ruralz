@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 )
@@ -33,11 +35,13 @@ var ErrExited = errors.New("ruralzd exited")
 // (docs/reference/01-cli-and-api-surface.md "Local ruralzd launched by
 // the CLI", rows Readiness and Stopping): it awaits the child's
 // readiness and stops it, SIGTERM first, a second SIGTERM on a second
-// signal, SIGKILL after the exit bound.
+// signal, or without one when no client uses the child, SIGKILL after the
+// exit bound.
 type Supervisor struct {
-	// Child and Admin are the launched child and its admin client; nil
-	// before the launch.
+	// Child is the launched child, nil before the launch.
 	Child *Child
+	// Admin is the client of the child's admin API, which knows the test renders
+	// that Swap and Refresh gave the child.
 	Admin *Admin
 
 	clock clock.Clock
@@ -55,7 +59,30 @@ type Supervisor struct {
 // ws, receiving the CLI's signals on sigs; warn reports a SIGTERM that
 // could not be sent.
 func NewSupervisor(ws *Workspace, bin string, lo Options, sigs <-chan os.Signal, warn func(error)) *Supervisor {
-	return &Supervisor{clock: lo.timer(), ws: ws, bin: bin, lo: lo, sigs: sigs, warn: warn}
+	return &Supervisor{Admin: &Admin{ws: ws, o: lo}, clock: lo.timer(), ws: ws, bin: bin, lo: lo, sigs: sigs, warn: warn}
+}
+
+// Swap makes rend, which r staged, the test render that the child loads: the
+// first one before the launch, a later one with a Hot Reload. rend then lets go
+// of its content: its Bundle, its diagnostics and what the child reads from
+// files.
+func (s *Supervisor) Swap(r *Renderer, rend *Render) error {
+	if err := r.swap(rend); err != nil {
+		return err
+	}
+	s.Admin.follow(rend)
+	return nil
+}
+
+// Refresh is Swap for a rend with the test digest of the newest test render.
+// The child has that file already, so only the secret files are copied again,
+// which the child rotates without a new Revision.
+func (s *Supervisor) Refresh(r *Renderer, rend *Render) error {
+	if err := r.refreshSecrets(rend); err != nil {
+		return err
+	}
+	s.Admin.follow(rend)
+	return nil
 }
 
 // Wait waits for t, the child's exit or a stop request.
@@ -89,10 +116,12 @@ func (s *Supervisor) Signal(sig os.Signal) {
 }
 
 // AwaitReady polls the child's /readyz every ReadyInterval until it
-// answers 200, and checks its holder.json version once it appears. When
-// timeout, counted from the call, passes first, it returns the last
-// answer's reasons, exit 2; a child that exits first is exit 2 at once,
-// and a stop request stops the child (Stop).
+// answers 200, and checks its holder.json version once it appears. A child
+// that refused the Bundle and does not try it again is exit 2 at once, with a
+// RefusedError. When timeout, counted from the call, passes first, AwaitReady
+// returns the last answer's reasons, exit 2, with the cause of a load that the
+// child still tries again; a child that exits first is exit 2 at once, and a
+// stop request stops the child (Stop).
 func (s *Supervisor) AwaitReady(ctx context.Context, timeout time.Duration) error {
 	deadline := s.clock.Now().Add(timeout)
 	held := false
@@ -127,6 +156,16 @@ func (s *Supervisor) AwaitReady(ctx context.Context, timeout time.Duration) erro
 			return nil
 		case err == nil:
 			last = Reasons(ans)
+			rej := s.rejected(ctx, held)
+			if rej == nil {
+				break
+			}
+			if rej.RetryAt == nil {
+				return command.NoResult(&RefusedError{Rejection: *rej})
+			}
+			if !slices.ContainsFunc(ans.Reasons, func(r adminapi.ReadyReason) bool { return r.Code == rej.Code }) {
+				last += "; " + Cause(*rej)
+			}
 		default:
 			last = err.Error()
 		}
@@ -134,6 +173,21 @@ func (s *Supervisor) AwaitReady(ctx context.Context, timeout time.Duration) erro
 			return command.NoResultf("ruralzd is not ready after %s: %s", command.FormatDuration(timeout), last)
 		}
 	}
+}
+
+// rejected returns the load of the Bundle that the child, which is not ready,
+// rejected last; nil for none, and while the child does not tell. It asks no
+// child whose version is not checked yet (held): of one of another release the
+// user must learn that first.
+func (s *Supervisor) rejected(ctx context.Context, held bool) *adminapi.Rejection {
+	if !held {
+		return nil
+	}
+	rej, err := s.Admin.LastRejected(ctx)
+	if err != nil || rej == nil || !s.Admin.newest().RejectedBy(*rej) {
+		return nil
+	}
+	return rej
 }
 
 // Stop ends the run on a stop request: it sends the child SIGTERM, a
@@ -174,6 +228,47 @@ func (s *Supervisor) Shutdown() {
 	}
 }
 
+// ShutdownAtOnce stops a child that no client uses any more: it sends
+// SIGTERM, then the second one that jumps the Drain to its deadline, since
+// nothing is left to drain, and awaits the exit; SIGKILL after the exit bound.
+// A signal that the CLI receives meanwhile changes nothing.
+func (s *Supervisor) ShutdownAtOnce(ctx context.Context) {
+	if s.Child == nil || s.Child.Exited() {
+		return
+	}
+	s.Terminate()
+	// What ended ctx, such as Ctrl-C, does not end the child's stop.
+	s.awaitDrain(context.WithoutCancel(ctx))
+	s.Terminate()
+	<-s.Child.Done()
+}
+
+// awaitDrain waits until /readyz shows that the child has taken its first
+// SIGTERM: while that one is pending, a second is lost, as the system keeps
+// one pending signal of a kind. It ends early when the child exits, and after
+// DrainBound, within which a call that hangs ends too.
+func (s *Supervisor) awaitDrain(ctx context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	bound := s.clock.AfterFunc(DrainBound, cancel)
+	defer bound.Stop()
+	for {
+		if s.Admin.Draining(ctx) {
+			return
+		}
+		t := s.clock.NewTimer(DrainInterval)
+		select {
+		case <-t.C():
+		case <-s.Child.Done():
+			t.Stop()
+			return
+		case <-ctx.Done():
+			t.Stop()
+			return
+		}
+	}
+}
+
 // Terminate sends the child its next SIGTERM, reporting a failure.
 func (s *Supervisor) Terminate() {
 	if _, err := s.Child.Terminate(); err != nil && s.warn != nil {
@@ -192,13 +287,6 @@ func (s *Supervisor) Interruption(ctx context.Context) error {
 		return cause
 	}
 	return context.Canceled
-}
-
-// Close closes the admin client.
-func (s *Supervisor) Close() {
-	if s.Admin != nil {
-		s.Admin.Close()
-	}
 }
 
 // ExitedError is the exit 2 of a child that exited on its own, naming

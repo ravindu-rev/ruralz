@@ -26,6 +26,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/graphql/restparam"
+	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -78,6 +80,11 @@ type Response struct {
 	// as on an Upstream response, and Message.Generated reports false
 	// (docs/architecture/03-data-plane.md "Short-circuit"). Code is "".
 	Cached bool
+	// Words says that Body is an answer of the protocol that the request speaks, such as
+	// the GraphQL result that refuses an operation, and no word of a Policy: a client that
+	// reads such answers in one form alone gets it in that
+	// (docs/architecture/07-multi-protocol.md "Clients of events alone").
+	Words bool
 }
 
 // Target returns the path and the raw query that the legs of x's request ask their
@@ -100,7 +107,8 @@ func Target(x Exchange) (path, rawQuery string) {
 
 // Received describes the client request as it arrived, before any Policy
 // changed it: what the Response Cache keys its URI with, checks for a body and
-// decides by which part of a stored response it may answer.
+// decides by which part of a stored response it may answer, and what a cors
+// Policy judges the page behind it by.
 type Received struct {
 	// Authority is the host and optional port the request named (HTTP/1.1
 	// Host, HTTP/2 :authority), as sent.
@@ -119,6 +127,11 @@ type Received struct {
 	// Response Cache, for its lookups as for its stores. It is set on a Route with
 	// a cache Policy only.
 	Uncached bool
+	// Mutates marks a request that changes something whatever its method says, since
+	// its Route answers each one with a GraphQL mutation of its Bundle
+	// (docs/architecture/07-multi-protocol.md "Fixed operations"). To the Response
+	// Cache it is a POST.
+	Mutates bool
 	// Authorized reports that the request carried Authorization, whatever a
 	// Policy has made of the field since. A shared cache may keep the answer
 	// to such a request only under public, s-maxage or must-revalidate (RFC
@@ -130,6 +143,15 @@ type Received struct {
 	// (docs/architecture/02-configuration-model.md "Body buffering and
 	// limits").
 	Whole bool
+	// Upgrade marks the opening handshake of a WebSocket session that the Route
+	// serves. A browser sends one for the page of any origin and lets that page read
+	// the session, so a cors Policy refuses those that it does not allow
+	// (docs/architecture/07-multi-protocol.md "Pages of other origins").
+	Upgrade bool
+	// Credentials reports, with Upgrade, that the handshake has what a browser sends
+	// for its user whatever page asks: a Cookie or an Authorization field, whatever a
+	// Policy has made of it since, or a client certificate of its connection.
+	Credentials bool
 }
 
 // Result is a Filter's answer for one Phase.
@@ -495,8 +517,10 @@ type Final struct {
 	// a plain upstreams leg's response or a merged composition response,
 	// as the Forwarder returned it, before any onResponse Policy changed
 	// it, also when the client went away before commit; 0 when no leg
-	// delivered one (a short-circuit, or a Node-generated failure of the
-	// leg). The Response Cache invalidates on a 2xx or 3xx here.
+	// delivered one (a short-circuit, a Node-generated failure of the leg, or
+	// the events of a GraphQL subscription), and for an operation of a session,
+	// in which the Response Cache has no part. That invalidates on a 2xx or 3xx
+	// here.
 	LegStatus int
 	// Code is the final RZ code, if any.
 	Code string
@@ -628,8 +652,8 @@ type InternalResponse struct {
 // SetIdentity returns ErrNotAvailable, TeeResponse returns nil,
 // LegResponse and Final return the zero value (a leg ends before the
 // request does), Received describes the client request, Charge keeps no
-// record, ReplaceResponse, AddRateLimitField and SetCacheResult do nothing,
-// and Internal returns ErrNotAvailable.
+// record, ReplaceResponse, AddRateLimitField, SetCacheResult and SetValidators
+// do nothing, and Internal returns ErrNotAvailable.
 type Exchange interface {
 	// RequestID returns the 32-hex trace ID.
 	RequestID() string
@@ -731,6 +755,13 @@ type Exchange interface {
 	// ruralz_ai_semantic_cache_requests_total (hit, miss or bypass), a
 	// constant; a later call replaces an earlier one.
 	SetCacheResult(result string)
+	// SetValidators says that the preconditions in Header are the validators of a
+	// stored response, which the Response Cache has put in the place of the
+	// client's. upstream names the Upstream that gave that response on a Route with
+	// upstreams (expr.Upstream.Name), and step the composition step on one that
+	// composes its answer (expr.Upstream.Step). No other leg of the request sends
+	// them, and none at all when both are "".
+	SetValidators(upstream, step string)
 	// AddUsage records one model call of the request for the member ai of its
 	// access record (docs/architecture/10-observability.md "Usage in the
 	// access log"), with its attempts settled. No Filter has to: behind
@@ -848,7 +879,8 @@ type Finisher interface {
 
 // Invalidator is implemented by Filters that act after every request on
 // their Route, whatever spec.when decided: the Response Cache bumps the
-// URI's generation after a 2xx or 3xx to an unsafe method
+// URI's generation after a 2xx or 3xx to an unsafe method, or to a request that
+// ran a mutation (Received.Mutates)
 // (docs/architecture/09-traffic-management-and-resilience.md "Response
 // caching", Invalidation row), which applies even when the client left
 // before commit. The executor calls Invalidate for every client-scope
@@ -966,12 +998,14 @@ type Component interface {
 // Response Cache revalidation. The implementation (internal/gateway/replay)
 // pins the currently published snapshot for the whole call and resolves
 // route and upstream by name in it; either being gone is ErrNotAvailable. An
-// empty upstream asks for the Route's whole composition. The URL of req has the
+// empty upstream asks for the Route's whole composition, of which only the step
+// named step gets the preconditions of req, and answered names the step whose own
+// response came, both "" for none (expr.Upstream.Step). The URL of req has the
 // path that the leg sends, and as its Fragment, decoded, the path that the client
 // asked for where the two differ, which request.pathParams are read from.
 // The caller closes the response body.
 type Replayer interface {
-	Replay(ctx context.Context, route, upstream string, req *http.Request) (*http.Response, error)
+	Replay(ctx context.Context, route, upstream, step string, req *http.Request) (resp *http.Response, answered string, err error)
 }
 
 // Limits are the effective Node limits a Filter may need.
@@ -1029,6 +1063,17 @@ type BuildEnv struct {
 	Shared            Shared
 	// Replayer revalidates Response Cache entries (cache type only).
 	Replayer Replayer
+	// Transcoding says which gRPC call each request of the Route with a name is, for
+	// a Filter that makes requests for other Routes ([Dispatcher]). ok is false for a
+	// Route that makes no calls of its requests. rules is nil beside true where a
+	// Policy writes the path before the rules read it, so that the path of a request
+	// says nothing. A nil function stands for a build without such Routes.
+	Transcoding func(ctx context.Context, route string) (rules *transcode.Forward, ok bool)
+	// Operation says what the requests of the Route with a name hold for its fixed
+	// GraphQL operation, for such a Filter too. It is nil for a Route without one. The
+	// error is that of a document or an expression that does not compile. A nil function
+	// stands for a build without such Routes.
+	Operation func(route string) (*restparam.Request, error)
 	// Previous is the Filter built for the same Policy identity and
 	// canonical config in the previous snapshot, for carry-over; nil if none.
 	Previous Filter

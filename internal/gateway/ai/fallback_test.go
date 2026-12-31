@@ -4,6 +4,7 @@
 package ai
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -830,6 +831,19 @@ func (f tokenless) Attach(ctx context.Context, _ emit.Excluder, _ *http.Request)
 	return context.Cause(ctx)
 }
 
+// knowing returns the forward of a request that tells the Node before the first attempt
+// how long the candidates of m take to the first content of an answer of its kind.
+func (g *rig) knowing(r *Route, m *modelcall.Model, times ...time.Duration) func(*filtertest.Exchange) {
+	return func(x *filtertest.Exchange) {
+		calls, _ := x.ProtocolV.(*modelcall.Calls)
+		now := g.clk.Now()
+		for i, d := range times {
+			of := r.up.Routers[m].Route(modelcall.Query{Call: calls.One(), Vars: x.VarsV})
+			of.Served(&modelcall.Attempt{Candidate: m.Candidates[i], Started: now, FirstContent: now.Add(d)})
+		}
+	}
+}
+
 // TestHangingCandidate: under the strategy latency an attempt that its deadline has ended
 // before the first content counts with the time it took, so the next request goes to
 // another candidate first, long before a breaker opens. One that anything else has ended
@@ -893,14 +907,7 @@ func TestHangingCandidate(t *testing.T) {
 			}
 			r := g.route(o)
 			// The Node knows acme as the faster one.
-			known := func(x *filtertest.Exchange) {
-				calls, _ := x.ProtocolV.(*modelcall.Calls)
-				now := g.clk.Now()
-				for i, d := range []time.Duration{100 * time.Millisecond, 300 * time.Millisecond} {
-					of := r.up.Routers[m].Route(modelcall.Query{Call: calls.One(), Vars: x.VarsV})
-					of.Served(&modelcall.Attempt{Candidate: m.Candidates[i], Started: now, FirstContent: now.Add(d)})
-				}
-			}
+			known := g.knowing(r, m, 100*time.Millisecond, 300*time.Millisecond)
 			started, wait := make(chan *session, 1), func() {}
 			reads, start := 0, make(chan struct{})
 			tap(r, func() {
@@ -945,6 +952,160 @@ func TestHangingCandidate(t *testing.T) {
 				t.Fatalf("the attempts are %v, want the first one at acme, the faster candidate", got)
 			}
 			if got, want := g.send(r, request{body: chat(tc.more)}).attempts(), []string{tc.next + " reported"}; !slices.Equal(got, want) {
+				t.Errorf("the attempts of the next request are %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// TestLateContent: a stream that the Node has committed after 64 KiB without any content
+// gives its candidate a sample for the strategy latency as soon as its first content comes,
+// with the time until then, and none where no content comes
+// (docs/architecture/06-ai-llm-gateway.md "Model routing").
+func TestLateContent(t *testing.T) {
+	// The Node knows acme at 100 ms and second at 300 ms. A sample of less than 500 ms
+	// leaves acme the faster one, unless it counts twice, and a longer one does not.
+	const short, long, never = 460 * time.Millisecond, 540 * time.Millisecond, 10 * time.Second
+	known := []time.Duration{100 * time.Millisecond, 300 * time.Millisecond}
+	named := func(name string) operation {
+		all := streams()
+		return all[slices.IndexFunc(all, func(o operation) bool { return o.name == name })]
+	}
+	messages, responses, completion := named("messages, streamed"), named("responses, streamed"), named("chat, streamed")
+	pings := func(text ...string) mockai.Answer { return mockai.Answer{Text: text, Preamble: 3000} }
+	// written is a stream of what comes before the content, the content and the end.
+	written := func(writes ...string) mockai.Answer {
+		a := raw(writes[0], "Content-Type", "text/event-stream")
+		for _, w := range writes[1:] {
+			a.Raw.Writes = append(a.Raw.Writes, []byte(w))
+		}
+		return a
+	}
+	state := func(event string, n int, more string) string {
+		return fmt.Sprintf(`data: {"type":"response.%s","sequence_number":%d,"response":{"id":"resp_1","object":"response","model":"acme-model","output":[],%s}}`+"\n\n", event, n, more)
+	}
+	begun := `"status":"in_progress","instructions":"` + strings.Repeat("Be kind. ", 4500) + `"`
+	for _, tc := range []struct {
+		name string
+		operation
+		facade bool
+		answer mockai.Answer
+		// at is where the provider starts to think, behind all that it sends without
+		// content, and after is how long it does. The content comes then, or what then does.
+		at    mockai.Position
+		after time.Duration
+		then  func(*session)
+		// says is the content, and "" where none comes.
+		says string
+		// next is the candidate that the next request goes to.
+		next string
+	}{
+		{name: "content in good time", operation: messages, answer: pings("Hi"), at: mockai.BeforeContent(), after: short, says: "Hi", next: "acme"},
+		{name: "content that takes longer", operation: messages, answer: pings("Hi"), at: mockai.BeforeContent(), after: long, says: "Hi", next: "second"},
+		{
+			name: "long instructions that Responses repeats", operation: responses, at: mockai.AfterPiece(1), after: long, says: "Hi", next: "second",
+			answer: written(
+				state("created", 0, begun)+state("in_progress", 1, begun),
+				`data: {"type":"response.output_text.delta","sequence_number":2,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"Hi"}`+"\n\n",
+				state("completed", 3, `"status":"completed","usage":{"input_tokens":9000,"output_tokens":1,"total_tokens":9001}`),
+			),
+		},
+		{
+			name: "comments behind the façade", operation: completion, facade: true, at: mockai.AfterPiece(1), after: long, says: "Hi", next: "second",
+			answer: written(
+				strings.Repeat(": the model is at work\n\n", 3000),
+				`data: {"id":"c-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"Hi"},"finish_reason":null}]}`+"\n\n",
+				`data: {"id":"c-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n",
+			),
+		},
+		{name: "an answer without content", operation: messages, answer: pings(), at: mockai.BeforeUsage(), after: never, next: "acme"},
+		{
+			name: "a provider that breaks off", operation: messages, at: mockai.BeforeContent(), after: never, next: "acme",
+			answer: mockai.Answer{Text: []string{"Hi"}, Preamble: 3000, Fault: &mockai.Fault{At: mockai.BeforeContent(), Kind: mockai.Cut}},
+		},
+		{name: "a client that leaves", operation: messages, answer: pings("Hi"), at: mockai.BeforeContent(), after: never, then: (*session).leave, next: "acme"},
+		{name: "content over the output cap", operation: messages, answer: pings(strings.Join(words(50), "")), at: mockai.BeforeContent(), after: never, next: "acme"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t)
+			g.provider("acme", tc.dialect)
+			g.provider("second", tc.dialect)
+			spec := capped()
+			spec.Strategy = v1alpha1.AIModelStrategyLatency
+			m := g.model("chat", spec, "acme", "second")
+			o := setup{native: tc.dialect, models: []*modelcall.Model{m}}
+			if tc.facade {
+				o.native = ""
+			}
+			r := g.route(o)
+			thinks, ends := mockai.NewGate(), mockai.NewGate()
+			t.Cleanup(thinks.Open)
+			t.Cleanup(ends.Open)
+			w := tc.answer
+			if w.Holds = []mockai.Hold{{At: tc.at, Gate: thinks}}; tc.says != "" {
+				w.Holds = append(w.Holds, mockai.Hold{At: mockai.BeforeEnd(), Gate: ends})
+			}
+			g.enqueue("acme", w)
+			first := tc.q
+			first.forward = g.knowing(r, m, known...)
+			s := g.open(r, first)
+			a := s.calls.One().Attempts()[0]
+			if s.u == nil || a.Candidate.Name != "acme" || !a.FirstContent.IsZero() || a.Settlement != "" {
+				t.Fatalf("the response is %+v (%v) after %+v, want one of acme without content", s.u, s.err, a)
+			}
+			g.clk.Advance(tc.after)
+			if tc.then != nil {
+				tc.then(s)
+			} else {
+				thinks.Open()
+			}
+			for sent, ok := "", true; ok && (tc.says == "" || !strings.Contains(sent, tc.says)); {
+				sent, ok = s.next()
+			}
+			switch {
+			case tc.says == "" && !a.FirstContent.IsZero(), tc.says != "" && a.FirstContent.Sub(a.Started) != tc.after:
+				t.Errorf("the first content came at %v, and the attempt began at %v", a.FirstContent, a.Started)
+			case (tc.says == "") != (a.Settlement != ""):
+				t.Errorf("the attempt is settled as %q", a.Settlement)
+			}
+			// A stream with content is still open.
+			if got, want := g.send(r, tc.q).attempts(), []string{tc.next + " reported"}; !slices.Equal(got, want) {
+				t.Errorf("the attempts of the next request are %v, want %v", got, want)
+			}
+			ends.Open()
+			s.rest()
+		})
+	}
+	for after, next := range map[time.Duration]string{short: "acme", long: "second"} {
+		t.Run(fmt.Sprintf("a stream that a Policy reads whole, with content after %v", after), func(t *testing.T) {
+			// It commits at its end, and its first content counts once all the same.
+			g := newRig(t)
+			g.provider("acme", messages.dialect)
+			g.provider("second", messages.dialect)
+			spec := capped()
+			spec.Strategy = v1alpha1.AIModelStrategyLatency
+			m := g.model("chat", spec, "acme", "second")
+			r := g.route(setup{native: messages.dialect, options: Options{HoldStreams: true}, models: []*modelcall.Model{m}})
+			thinks := mockai.NewGate()
+			w := pings("Hi")
+			w.Holds = []mockai.Hold{{At: mockai.BeforeContent(), Gate: thinks}}
+			g.enqueue("acme", w)
+			first := messages.q
+			first.forward = g.knowing(r, m, known...)
+			wait := g.beside(func(ctx context.Context) error {
+				defer thinks.Open()
+				if err := thinks.Wait(ctx, 1); err != nil {
+					return err
+				}
+				g.clk.Advance(after)
+				return nil
+			})
+			s := g.send(r, first)
+			wait()
+			if got := s.attempts(); s.code() != "" || !slices.Equal(got, []string{"acme reported"}) {
+				t.Fatalf("ended with %q after %v, want an answer of acme", s.code(), got)
+			}
+			if got, want := g.send(r, messages.q).attempts(), []string{next + " reported"}; !slices.Equal(got, want) {
 				t.Errorf("the attempts of the next request are %v, want %v", got, want)
 			}
 		})
@@ -1043,6 +1204,11 @@ func (h *heard) Skipped(_ *modelcall.Call, c *modelcall.Candidate, _ error) {
 	h.say("skipped %s", c.Name)
 }
 
+// Unfit implements modelcall.Report.
+func (h *heard) Unfit(_ *modelcall.Call, c *modelcall.Candidate, _ error) {
+	h.say("unfit %s", c.Name)
+}
+
 // Failed implements modelcall.Report.
 func (h *heard) Failed(a *modelcall.Attempt) {
 	h.say("failed %d %s %s", a.Number, a.Candidate.Name, a.Settlement)
@@ -1053,9 +1219,10 @@ func (h *heard) Fallback(from, to *modelcall.Attempt) {
 	h.say("fallback %d %s to %d %s", from.Number, from.Candidate.Name, to.Number, to.Candidate.Name)
 }
 
-// TestReports: a Node learns of each attempt that fails, once it is settled, and of each
-// candidate that is asked behind another one, before that is asked. An answer that the
-// client gets has not failed, whatever becomes of it then.
+// TestReports: a Node learns of each attempt that fails, once it is settled, of each
+// candidate that is asked behind another one, before that is asked, and of each one whose
+// API cannot express the request. An answer that the client gets has not failed, whatever
+// becomes of it then.
 func TestReports(t *testing.T) {
 	broken := mockai.Answer{Failure: mockai.Broken}
 	for _, tc := range []struct {
@@ -1063,12 +1230,23 @@ func TestReports(t *testing.T) {
 		more string
 		// acme and second are what the two candidates answer, one call after the other.
 		acme, second []mockai.Answer
-		native       bool
-		fallback     bool
-		want         []string
+		// speaks is the dialect of acme, openai where it is "".
+		speaks   v1alpha1.AIDialect
+		native   bool
+		fallback bool
+		want     []string
 	}{
 		{
 			name: "an answer",
+		},
+		{
+			name: "a candidate that cannot express the request", more: `"seed":7`, speaks: v1alpha1.AIDialectAnthropic,
+			want: []string{"unfit acme"},
+		},
+		{
+			name: "a candidate that cannot express the request, and one that fails", more: `"seed":7`, speaks: v1alpha1.AIDialectAnthropic,
+			second: []mockai.Answer{broken, broken},
+			want:   []string{"unfit acme", "failed 1 second failed", "failed 2 second failed"},
 		},
 		{
 			name: "a stream", more: `"stream":true`,
@@ -1108,7 +1286,7 @@ func TestReports(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t)
-			g.provider("acme", v1alpha1.AIDialectOpenAI)
+			g.provider("acme", cmp.Or(tc.speaks, v1alpha1.AIDialectOpenAI))
 			g.provider("second", v1alpha1.AIDialectOpenAI)
 			g.enqueue("acme", tc.acme...)
 			g.enqueue("second", tc.second...)

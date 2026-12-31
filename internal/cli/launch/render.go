@@ -117,7 +117,8 @@ func (l Listener) URL() string {
 	return scheme + "://127.0.0.1:" + strconv.Itoa(l.TestPort)
 }
 
-// Render is one test render, staged in the Workspace until Swap.
+// Render is one test render, staged in the Workspace until Supervisor.Swap or
+// Supervisor.Refresh, which take its content.
 type Render struct {
 	// Revision is the digest of the unmodified rendered Bundle.
 	Revision revision.Digest
@@ -141,8 +142,7 @@ type Render struct {
 
 	bytes   []byte
 	secrets []secretCopy
-	// pinned are the files that the test render pins, until Swap has copied
-	// them.
+	// pinned are the files that the test render pins.
 	pinned []hub.PinnedFile
 }
 
@@ -159,8 +159,9 @@ func (r *Render) Ports() []Port {
 	return append(out, r.Admin)
 }
 
-// AdminURL returns the loopback URL of ruralzd's admin port.
-func (r *Render) AdminURL() string { return "http://127.0.0.1:" + strconv.Itoa(r.Admin.TestPort) }
+// adminURL returns the loopback URL of the admin port, where ruralzd answers
+// while it serves r: Admin.URL is where it answers now.
+func (r *Render) adminURL() string { return "http://127.0.0.1:" + strconv.Itoa(r.Admin.TestPort) }
 
 // Mapping returns the port mapping lines: "<listener>: <port> -> <port>"
 // per listener, then "admin: <port> -> <port>"; none without a rewrite.
@@ -265,7 +266,7 @@ func (r *Renderer) Render(ctx context.Context) (*Render, error) {
 // testDigest runs the staged test render through the pipeline, as ruralzd
 // loads it: one file, no Environment and no variable, since a rendered
 // Bundle holds no ${VAR} left to substitute. files are the pinned files that
-// the render read, which Swap has yet to copy.
+// the render read, which swap has yet to copy.
 func (r *Renderer) testDigest(ctx context.Context, files []hub.PinnedFile) (revision.Digest, error) {
 	res, err := r.p.Run(ctx, pipeline.Request{Source: loader.Source{Path: r.ws.staged(), Pinned: pinned.NewContents(files, pinnedMissing)}})
 	if err != nil {
@@ -444,11 +445,11 @@ func (r *Renderer) freePort(ctx context.Context) (int, error) {
 	return freeLoopbackPort(ctx, taken)
 }
 
-// Swap renames the staged test render of rend over the file ruralzd
+// swap renames the staged test render of rend over the file ruralzd
 // watches, after copying its secret files into the private secret root and
 // its pinned files beside that file, so ruralzd finds them when it loads the
-// render. rend then lets go of the pinned files.
-func (r *Renderer) Swap(rend *Render) error {
+// render.
+func (r *Renderer) swap(rend *Render) error {
 	if err := copySecrets(rend.secrets); err != nil {
 		return err
 	}
@@ -458,15 +459,14 @@ func (r *Renderer) Swap(rend *Render) error {
 	if err := writeAtomic(r.ws.Config(), rend.bytes); err != nil {
 		return noResult("swap the test render", err)
 	}
-	rend.pinned = nil
 	_ = os.Remove(r.ws.staged())
 	return nil
 }
 
-// RefreshSecrets copies the secret files of rend again, for a render that
-// changed no byte of the test render but whose secret files changed:
+// refreshSecrets copies the secret files of rend again, for a render that
+// changed nothing in the test render but whose secret files may have changed:
 // ruralzd's file watch then rotates the secrets without a new Revision.
-func (r *Renderer) RefreshSecrets(rend *Render) error { return copySecrets(rend.secrets) }
+func (r *Renderer) refreshSecrets(rend *Render) error { return copySecrets(rend.secrets) }
 
 // sourceError maps an error of a pipeline run over the source: a source
 // the loader cannot read exits 2 naming it; ctx's errors and faults of

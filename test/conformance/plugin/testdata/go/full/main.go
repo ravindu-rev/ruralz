@@ -106,6 +106,7 @@ func onRequestHeaders() int32 {
 		}
 		report("list", value([]byte(strings.Join(parts, ",")), err))
 		report("set", value(nil, pdk.SetRequestHeader("x-set", "yes")))
+		report("longvalue", value(nil, pdk.SetRequestHeader("x-set", strings.Repeat("v", 8<<10+1))))
 		report("remove", value(nil, pdk.RemoveRequestHeader("x-gone")))
 		report("badname", value(nil, pdk.SetRequestHeader("bad name", "v")))
 	case "consumer":

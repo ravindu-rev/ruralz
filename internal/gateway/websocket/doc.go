@@ -31,13 +31,15 @@
 // # Pages of other origins
 //
 // A browser opens a WebSocket for any page, and sends the credentials of its user with
-// the handshake. In direct mode the Upstream gets the Origin of that and judges the
-// page. Where the 101 is the Node's own (snapshot.UpstreamResponse.Live), as on a shared
-// connection and for a protocol that the Node speaks itself, nobody behind the Node
-// learns of it, so the Node judges: a page of another origin gets a session only where a
-// browser would let it read the 101, as the response Phases leave that, as the answer to
-// any other request (offer; docs/architecture/07-multi-protocol.md "Pages of other
-// origins"). There is one function for that, so no Server has a rule of its own.
+// the handshake. A cors Policy of the Route refuses the pages of the origins that it does
+// not allow in onRequestHeaders, whatever the mode (package internal/filter/cors). Of
+// those that pass, in direct mode the Upstream gets the Origin and judges the page. Where
+// the 101 is the Node's own (snapshot.UpstreamResponse.Live), as on a shared connection
+// and for a protocol that the Node speaks itself, nobody behind the Node learns of it, so
+// the Node judges: a page of another origin gets a session only where a browser would let
+// it read the 101, as the response Phases leave that, as the answer to any other request
+// (offer; docs/architecture/07-multi-protocol.md "Pages of other origins"). There is one
+// function for that, so no Server has a rule of its own.
 //
 // # Sessions that share a connection
 //
@@ -50,7 +52,11 @@
 // response Phases run before the leg goes on for a page of another origin, and stand for
 // those of the place. The first session to an Endpoint gets the dial instead, whose
 // handshake is no client's, and those that come meanwhile wait for how that goes. A place
-// is a seat, the Body of the 101 of its leg, and gives itself back when it is closed.
+// is a seat, the Body of the 101 of its leg, and gives itself back when it is closed. The
+// Endpoint hears nothing of the subprotocols that a client offers, so the Node selects one
+// of those in the Upstream's list (Settings.Subprotocols). The open envelope of the session
+// names the one that the client has once the response Phases ran. All that may go wrong with
+// the envelope does so before them, with room for whatever they leave (draft).
 //
 // The connection is a shared. Its loop is a Session of its own without a client,
 // which goes away when the share closes, and has two Tasks. The one that reads
@@ -151,26 +157,31 @@
 // When the snapshot of a session is retired or its Node drains, Owner.GoingAway
 // says so. No message begins from then on; those in hand, of which a byte was
 // read, go where they go; and then both peers get 1001. Messages that do not end
-// within CloseTimeout are cut by the close frame.
+// within CloseTimeout are cut by the close frame. A message that no peer has sent, such
+// as the answer to one that takes its time, is in hand from Session.Enter to Leave.
 //
 // # Another protocol on the loop
 //
-// A protocol whose sessions are none of Server, such as that of GraphQL
-// subscriptions, takes these steps on the request's goroutine:
+// A protocol whose sessions are none of Server, such as those of package graphql, takes
+// these steps on the request's goroutine:
 //
-//	r, ok := Admit(ctx, c, timeout)                     // Check, the request Phases, Call.LongLived
-//	// what it needs of an Upstream; Fail(ctx, c, err) without
+//	r, ok := Admit(ctx, c, timeout, phases...)          // Check, the request Phases, Call.LongLived
+//	messages, err := c.Stream(config)                   // room for the messages; Fail(ctx, c, err) without
 //	client, ok := e.Welcome(ctx, c, r, res, settings)   // the response Phases, the page, Accept
 //	s := e.NewSession(client, nil, c)
-//	end := s.Run(ctx, read, write)                      // Tasks of its own
+//	end := s.Run(ctx, read, reap)                       // Tasks of its own
 //	c.End(int(end.Status), end.Code)
 //
-// Where ok is false the client has its answer. res is a 101 with the subprotocol, and
-// Live where the Node itself speaks the protocol, by which Welcome judges the page.
-// Either hop may be missing, as on both sides of a shared connection. A read Task
-// calls Conn.Next and then Message.Hold, which reads the message whole into a
-// stream.Half; a write Task takes what waits for the client from a bounded queue and
-// calls Conn.Write, under the same write bound. A protocol with close codes of its
-// own returns an End that has them, and one that records another RZ code for an end
-// of the loop's own replaces it in what Run returns.
+// Where ok is false the client has its answer. res is a 101 with the subprotocol, and Live
+// where the Node itself speaks the protocol, by which Welcome judges the page. Either hop
+// may be missing, as on both sides of a shared connection: a service that the Node is a
+// client of gets a Session of its own, whose hop is the Conn of Dial.
+//
+// A read Task calls Conn.Next and then Message.Hold, which reads the message whole into a
+// stream.Half. Any goroutine calls Conn.Write or, for a message whose parts lie apart,
+// WriteParts, under the write bound. Whatever begins goroutines of its own has a Task that
+// waits for them, since Run returns once its Tasks have. A protocol with close codes of its
+// own returns an End that has them, one whose peer was waited for long enough a Hasty one,
+// and one that records another RZ code for an end of the loop's own replaces it in what Run
+// returns.
 package websocket

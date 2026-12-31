@@ -16,8 +16,9 @@ import (
 const sec = time.Second
 
 // TestNewRequiresParts checks that New refuses a Config without
-// readiness, listeners or retirer, or with a step lacking a name or a
-// function, and accepts the required parts alone.
+// readiness, listeners or retirer, with a stop or a step lacking a name
+// or a function, or with steps whose bounds leave no time before the exit,
+// and accepts the required parts alone.
 func TestNewRequiresParts(t *testing.T) {
 	r := newRig(t)
 	ok := Config{Readiness: r.ready, Listeners: r.lis, Retirer: &fakeRetirer{ev: r.ev}}
@@ -25,12 +26,27 @@ func TestNewRequiresParts(t *testing.T) {
 		t.Fatalf("New with the required parts only: %v", err)
 	}
 	noop := func(context.Context) error { return nil }
+	steps := func(bounds ...time.Duration) Config {
+		cfg := ok
+		for _, b := range bounds {
+			cfg.Steps = append(cfg.Steps, Step{Name: "flush", Run: noop, Bound: b})
+		}
+		return cfg
+	}
+	if _, err := New(steps(StoreBound, 0, sec-1)); err != nil {
+		t.Errorf("New with steps that leave time before the exit: %v", err)
+	}
 	for name, cfg := range map[string]Config{
 		"no readiness":          {Listeners: ok.Listeners, Retirer: ok.Retirer},
 		"no listeners":          {Readiness: ok.Readiness, Retirer: ok.Retirer},
 		"no retirer":            {Readiness: ok.Readiness, Listeners: ok.Listeners},
+		"unnamed stop":          {Readiness: ok.Readiness, Listeners: ok.Listeners, Retirer: ok.Retirer, Stops: []Step{{Run: noop}}},
+		"stop without function": {Readiness: ok.Readiness, Listeners: ok.Listeners, Retirer: ok.Retirer, Stops: []Step{{Name: "admin"}}},
 		"unnamed step":          {Readiness: ok.Readiness, Listeners: ok.Listeners, Retirer: ok.Retirer, Steps: []Step{{Run: noop}}},
 		"step without function": {Readiness: ok.Readiness, Listeners: ok.Listeners, Retirer: ok.Retirer, Steps: []Step{{Name: "flush"}}},
+		"a bound too long":      steps(3 * sec),
+		"bounds too long":       steps(StoreBound, sec),
+		"a negative bound":      steps(-sec),
 	} {
 		if _, err := New(cfg); !errors.Is(err, ErrConfig) {
 			t.Errorf("%s: New = %v, want ErrConfig", name, err)
@@ -453,9 +469,7 @@ func TestNeverReadyGoesToDeadline(t *testing.T) {
 		t.Errorf("the steps' context ended at %v, want 5s", at.Sub(r.ev.start))
 	}
 	r.finished(t)
-	want := eventsAt(0, "readiness", "stopping", "source", "lock")
-	want = append(want, eventsAt(0, "stop", "shard0", "shard1", "shard2", "shard3", "shard4", "shard5", "shard6", "shard7", "endall", "retirer", "shutdown", "close", "step:telemetry")...)
-	r.wantEvents(t, want)
+	r.wantEvents(t, append(eventsAt(0, "readiness", "stopping", "source", "lock"), deadlineEvents(0)...))
 	if n := r.logs.count("drain goes to its deadline"); n != 1 {
 		t.Errorf("%d skip records, want 1", n)
 	}
@@ -511,12 +525,14 @@ func TestRunReturnsWhenContextEndsFirst(t *testing.T) {
 }
 
 // TestRunContextEndingCutsWaits checks that Run's context ending during a
-// Drain ends every wait at once and runs the deadline phase with a context
-// that ends with it.
+// Drain ends every wait at once and runs the deadline phase in its order,
+// requests that never end included, with a context that ends with it.
 func TestRunContextEndingCutsWaits(t *testing.T) {
 	stepErr := make(chan error, 1)
-	r := newRig(t, func(_ *rig, c *Config) {
+	r := newRig(t, func(r *rig, c *Config) {
+		slowed(lingers("retirer"))(r, c)
 		c.Steps = []Step{{Name: "telemetry", Run: func(ctx context.Context) error {
+			r.ev.add("step:telemetry")
 			<-ctx.Done()
 			stepErr <- ctx.Err()
 			return nil
@@ -531,9 +547,9 @@ func TestRunContextEndingCutsWaits(t *testing.T) {
 		t.Errorf("step context error = %v, want context.Canceled", err)
 	}
 	r.finished(t)
-	if r.ev.has("stop@5s") {
-		t.Error("the accept window ran after the context ended")
-	}
+	want := eventsAt(0, "readiness", "stopping", "source", "lock", "stop", "shard0", "shard1", "shard2", "shard3", "shard4", "shard5", "shard6", "shard7",
+		"endall", "retirer", "shutdown", "close", "retirer", "step:admin", "step:telemetry")
+	r.wantEvents(t, want)
 }
 
 // TestSignalBeforeRun checks that a Drain triggered before Run starts is
@@ -588,8 +604,12 @@ func TestStartedClosesAtStart(t *testing.T) {
 func TestPartFailuresDoNotStopTheDrain(t *testing.T) {
 	r := newRig(t, func(r *rig, c *Config) {
 		r.lock.err = errors.New("holder.json: read-only file system")
-		c.Steps = []Step{
+		c.Stops = []Step{
 			{Name: "admin", Run: func(context.Context) error { panic("admin shutdown broke") }},
+			{Name: "components", Run: func(context.Context) error { r.ev.add("step:components"); return nil }},
+		}
+		c.Steps = []Step{
+			{Name: "state store", Run: func(context.Context) error { panic("the flush broke") }},
 			{Name: "telemetry", Run: func(context.Context) error { r.ev.add("step:telemetry"); return nil }},
 		}
 	})
@@ -599,14 +619,18 @@ func TestPartFailuresDoNotStopTheDrain(t *testing.T) {
 	if code := r.finished(t); code != setting.ExitRuntime {
 		t.Errorf("exit code = %d, want %d after a panicking step", code, setting.ExitRuntime)
 	}
-	if !r.ev.has("step:telemetry@") {
-		t.Error("the step after the panicking one did not run")
+	for _, next := range []string{"step:components@", "step:telemetry@"} {
+		if !r.ev.has(next) {
+			t.Errorf("%s after a panicking one did not run", next)
+		}
 	}
 	if n := r.logs.count("WARN drain step failed", "step=lock", "read-only file system"); n != 1 {
 		t.Errorf("%d lock failure records, want 1", n)
 	}
-	if n := r.logs.count("ERROR drain step panicked", "step=admin", "admin shutdown broke"); n != 1 {
-		t.Errorf("%d panic records, want 1", n)
+	for step, value := range map[string]string{"admin": "admin shutdown broke", "state store": "the flush broke"} {
+		if n := r.logs.count("ERROR drain step panicked", "step="+step, value); n != 1 {
+			t.Errorf("%d panic records of the step %s, want 1", n, step)
+		}
 	}
 
 	ok := newRig(t, func(r *rig, _ *Config) { r.lock.err = errors.New("busy") })
@@ -668,10 +692,11 @@ func TestGoAwayPanicDoesNotStopTheDrain(t *testing.T) {
 }
 
 // TestOptionalPartsMayBeMissing checks a Drainer without Notifier, lock,
-// source, long-lived streams or steps, as in a process that holds no lock.
+// source, long-lived streams, parts to stop or steps, as in a process that
+// holds no lock.
 func TestOptionalPartsMayBeMissing(t *testing.T) {
 	r := newRig(t, func(_ *rig, c *Config) {
-		c.Notifier, c.Lock, c.StopSource, c.GoAway, c.Steps = nil, nil, nil, nil, nil
+		c.Notifier, c.Lock, c.StopSource, c.GoAway, c.Stops, c.Steps = nil, nil, nil, nil, nil, nil
 	})
 	r.run(t.Context())
 	r.d.Handover()

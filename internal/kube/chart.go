@@ -19,13 +19,9 @@ import (
 	"k8s.io/client-go/rest"
 )
 
-const (
-	// chartUserAgent names the Helm chart's helper to the API server.
-	chartUserAgent = "ruralz-control-kube"
-	// podPage is how many pods one list request asks for, which keeps each
-	// answer within MaxBodyBytes.
-	podPage = 50
-)
+// podPage is how many pods one list request asks for, which keeps each answer
+// within MaxBodyBytes.
+const podPage = 50
 
 // ErrConflict is a ConfigMap or Secret that changed since it was read, or
 // that another writer created first: read it again.
@@ -102,7 +98,6 @@ type Chart struct {
 // object they create.
 func (c *Client) Chart(labels map[string]string) (*Chart, error) {
 	cfg := rest.CopyConfig(c.cfg)
-	cfg.UserAgent = chartUserAgent
 	// The helper sends a few small objects, which gain nothing from
 	// protobuf.
 	cfg.ContentType = runtime.ContentTypeJSON

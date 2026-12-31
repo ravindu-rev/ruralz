@@ -49,7 +49,14 @@
 // # Content
 //
 // [DropContent] removes the fields that describe the bytes of a message's content,
-// for one that gets another content.
+// for one that gets another content, and [WeakenETag] keeps the entity-tags of a
+// response whose content the Node rewrites, as weak ones.
+//
+// # Lifetimes
+//
+// [ParseLifetime] reads a max-age of Surrogate-Control or Edge-Control, which can be a sum
+// and have a unit. The merged caching of a composition goes by it, and a hit of the Response
+// Cache sends what its age has left of it ([Lifetime.Less]).
 //
 // # Media types
 //

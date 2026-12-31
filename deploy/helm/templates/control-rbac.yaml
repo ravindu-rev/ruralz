@@ -80,17 +80,7 @@ rules:
   # These ten by name, and no other definition of the cluster.
   - apiGroups: ["apiextensions.k8s.io"]
     resources: [customresourcedefinitions]
-    resourceNames:
-      - gateways.ruralz.io
-      - routes.ruralz.io
-      - upstreams.ruralz.io
-      - policies.ruralz.io
-      - plugins.ruralz.io
-      - consumers.ruralz.io
-      - aiproviders.ruralz.io
-      - aimodels.ruralz.io
-      - environments.ruralz.io
-      - clusters.ruralz.io
+    resourceNames: [{{ include "ruralz.definitions" . }}]
     verbs: [get, patch]
   {{- end }}
 ---

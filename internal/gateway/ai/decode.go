@@ -83,7 +83,7 @@ func (d *decoder) read(call *modelcall.Call, in dialect.Input) (r *dialect.Reque
 // resolve finds the model and the candidates of r, checks what the Route allows,
 // and computes C and, where something reads it, E.
 func (d *decoder) resolve(call *modelcall.Call, in dialect.Input, r *dialect.Request) (modelcall.Decoded, error) {
-	out := modelcall.Decoded{In: in, Request: r, Check: d.check()}
+	out := modelcall.Decoded{In: in, Request: r}
 	if r.Operation == dialect.OpModels {
 		if r.Facade {
 			// The Node knows the only names that a client can use, so it answers.
@@ -100,6 +100,7 @@ func (d *decoder) resolve(call *modelcall.Call, in dialect.Input, r *dialect.Req
 	} else if !r.Facade && out.Model.Dialect() != r.Dialect {
 		return out, unknownModel(r, "names a model of this Route that has another API")
 	}
+	out.Check = d.check(call, out.Model)
 	if allowed := out.Model.Spec.AllowedRegions; allowed != nil && !inRegion(allowed, d.env.Region) {
 		return out, wrongRegion()
 	}
@@ -168,8 +169,12 @@ func ofProvider(candidates []*modelcall.Candidate, provider string) []*modelcall
 	return out
 }
 
-// check returns what refuses a request that the API allows and the Route does not.
-func (d *decoder) check() func(*dialect.Request) error {
+// errUnbounded refuses input by reference for a model without limits.maxInputTokens.
+const errUnbounded = "is input by reference, for whose size a Token Budget can only reserve limits.maxInputTokens, which the model does not set"
+
+// check returns what refuses a request of call for the model m that the API allows and the
+// Route does not.
+func (d *decoder) check(call *modelcall.Call, m *modelcall.Model) func(*dialect.Request) error {
 	return func(r *dialect.Request) error {
 		if d.step && r.Stream {
 			field := "stream"
@@ -177,6 +182,9 @@ func (d *decoder) check() func(*dialect.Request) error {
 				field = "path"
 			}
 			return dialect.Refuse(field, "asks for a stream, which no step of a composition can merge")
+		}
+		if m.Spec.AllowedRegions != nil && r.InferenceGeo.End > 0 {
+			return dialect.Refuse(r.Field(r.InferenceGeo), "chooses where the provider runs the model, which is up to the operator for a model with allowedRegions")
 		}
 		if !d.o.Budgeted {
 			return nil
@@ -186,9 +194,14 @@ func (d *decoder) check() func(*dialect.Request) error {
 				return dialect.Refuse(r.Field(t.Value), "is a tool that the provider runs, for whose calls no Token Budget can reserve")
 			}
 		}
-		if d.step {
-			if p, ok := byReference(r); ok {
-				return dialect.Refuse(r.Field(p.Value), "is input by reference, for whose size the Token Budget of the Route has nothing reserved")
+		if p, ok := byReference(r); ok && d.step {
+			// The Token Budget has reserved the limit of the model for the step, unless the body
+			// of the client has no such part.
+			switch limit := m.MaxInputTokens(); {
+			case limit == 0:
+				return dialect.Refuse(r.Field(p.Value), errUnbounded)
+			case call.Share().Input < limit:
+				return dialect.Refuse(r.Field(p.Value), "is input by reference that a Policy has added, for whose size the Token Budget of the Route has nothing reserved")
 			}
 		}
 		return nil
@@ -217,18 +230,24 @@ func (d *decoder) estimate(r *dialect.Request, m *modelcall.Model) (int64, error
 		return 0, err
 	}
 	defer d.memory.Release(estimate.MaxBytes)
-	in := d.env.Estimator.Input(estimate.InputOptions{Ratio: m.Ratio, MaxTokens: m.MaxInputTokens(), Budgeted: d.o.Budgeted})
-	switch err := count(in, r.Pieces(), r.Parts); {
-	case err == nil:
-		return in.Tokens(), nil
+	in := d.env.Estimator.Input(estimate.InputOptions{
+		Ratio: m.Ratio, MaxTokens: m.MaxInputTokens(), Budgeted: d.o.Budgeted, Size: r.Size(), Random: d.env.Random,
+	})
+	n, err := int64(0), count(in, r.Pieces(), r.Parts)
+	if err == nil {
+		n, err = in.Tokens()
+	}
+	switch {
 	case errors.Is(err, estimate.ErrReference):
 		p, _ := byReference(r)
-		return 0, dialect.Refuse(r.Field(p.Value), "is input by reference, for whose size a Token Budget can only reserve limits.maxInputTokens, which the model does not set")
-	default:
+		return 0, dialect.Refuse(r.Field(p.Value), errUnbounded)
+	case errors.Is(err, estimate.ErrInput):
 		return 0, &modelcall.StatusError{
 			Status: http.StatusBadRequest, Err: errcode.Wrap(codeInput, err),
 			Detail: fmt.Sprintf("the input is estimated at more than the %d tokens that the model accepts", m.MaxInputTokens()),
 		}
+	default:
+		return n, err
 	}
 }
 

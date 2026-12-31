@@ -273,6 +273,9 @@ func TestRunUsage(t *testing.T) {
 		"bootstrap of no replica":    {args: append(bootstrap[:len(bootstrap)-1:len(bootstrap)-1], "0"), stderr: "--replicas must be at least 1"},
 		"replace without the peers":  {args: replace[:len(replace)-2], stderr: "--peers needs a value"},
 		"a malformed label":          {args: append(replace[:len(replace):len(replace)], "--labels", "a=b,c"), stderr: `"c" is not KEY=VALUE`},
+		"cleanup without a flag":     {args: []string{"cleanup", "--service", "edge/webhook"}, stderr: "--definitions needs a value"},
+		"cleanup of no Service":      {args: []string{"cleanup", "--service", "webhook", "--definitions", "d"}, stderr: `--service: "webhook" is not NAMESPACE/NAME`},
+		"cleanup without a Service":  {args: []string{"cleanup", "--service", "edge/", "--definitions", "d"}, stderr: `--service: "edge/" is not NAMESPACE/NAME`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var stdout, stderr output

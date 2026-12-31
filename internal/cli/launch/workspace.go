@@ -99,6 +99,10 @@ func (w *Workspace) staged() string { return filepath.Join(w.root, stagedConfig)
 // Holder reads ruralzd's holder.json in the data directory.
 func (w *Workspace) Holder() (nodedir.Holder, error) { return nodedir.ReadHolderAt(w.DataDir()) }
 
+// Admin reads ruralzd's admin.json in the data directory: where its admin API
+// listens.
+func (w *Workspace) Admin() (nodedir.Admin, error) { return nodedir.ReadAdminAt(w.DataDir()) }
+
 // Remove deletes the private directory and everything in it; call it
 // once the child has exited.
 func (w *Workspace) Remove() error {

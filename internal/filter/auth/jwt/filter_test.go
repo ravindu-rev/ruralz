@@ -10,6 +10,8 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"errors"
+	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/jwt/jwks"
+	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/revocation"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockidp"
@@ -648,6 +651,51 @@ func TestSecondAuthentication(t *testing.T) {
 	r := fx.f.Handle(t.Context(), phase.OnRequestHeaders, x)
 	if r.Outcome != filter.Respond || r.Response.Code != auth.CodeInvalid || x.Ident.Method != filter.MethodAPIKey {
 		t.Fatalf("second authentication = %+v", r)
+	}
+}
+
+// TestConfiguredChallenge: every 401 the Filter answers itself carries the
+// parameters of config.challenge, whatever its code, and Challenge gives the
+// executor the same value for the 401 of an undecided Policy and of a skipped
+// one. A parameter that is not set is left out.
+func TestConfiguredChallenge(t *testing.T) {
+	metadata := "https://api.example/.well-known/oauth-protected-resource"
+	const both = `Bearer realm="ruralz", resource_metadata="https://api.example/.well-known/oauth-protected-resource", scope="orders:read orders:write"`
+	fx := newFixture(t, options{issB: true, challenge: &v1alpha1.JWTChallenge{ResourceMetadata: &metadata, Scopes: []string{"orders:read", "orders:write"}}})
+	fx.revoker.jtis["leaked"] = true
+	second := bearer(mint(t, fx.keys.es, nil, nil))
+	second.Ident = &filter.Identity{Method: filter.MethodAPIKey, Policy: "keys"}
+	for _, tt := range []struct {
+		name, code string
+		x          *filtertest.Exchange
+	}{
+		{"no credential", auth.CodeMissing, exchange()},
+		{"malformed token", auth.CodeInvalid, bearer("a.b")},
+		{"second authentication", auth.CodeInvalid, second},
+		{"expired", auth.CodeClaims, bearer(mint(t, fx.keys.es, nil, map[string]any{"exp": t0.Add(-time.Hour).Unix()}))},
+		{"revoked", auth.CodeRevoked, bearer(mint(t, fx.keys.es, nil, map[string]any{"jti": "leaked"}))},
+		{"unknown kid", auth.CodeUnknownKID, bearer(mint(t, fx.keys.ed, map[string]any{"kid": "rotated-away"}, nil))},
+	} {
+		r := fx.f.Handle(t.Context(), phase.OnRequestHeaders, tt.x)
+		if r.Outcome != filter.Respond || r.Response.Status != http.StatusUnauthorized || r.Response.Code != tt.code ||
+			!slices.Equal(r.Response.Header.Values("WWW-Authenticate"), []string{both}) {
+			t.Errorf("%s: %+v (response %+v), want 401 %s with %s", tt.name, r, r.Response, tt.code, both)
+		}
+	}
+	x := bearer(mint(t, fx.keys.ed, nil, map[string]any{"iss": issB}))
+	if r := fx.f.Handle(t.Context(), phase.OnRequestHeaders, x); r.Outcome != filter.CannotDecide || fx.f.Challenge() != both {
+		t.Errorf("an issuer without keys: %+v and the challenge %s, want CannotDecide and %s", r, fx.f.Challenge(), both)
+	}
+	for _, tt := range []struct {
+		challenge v1alpha1.JWTChallenge
+		want      string
+	}{
+		{v1alpha1.JWTChallenge{ResourceMetadata: &metadata}, `Bearer realm="ruralz", resource_metadata="https://api.example/.well-known/oauth-protected-resource"`},
+		{v1alpha1.JWTChallenge{Scopes: []string{"orders:read"}}, `Bearer realm="ruralz", scope="orders:read"`},
+	} {
+		if got := newFixture(t, options{challenge: &tt.challenge}).f.Challenge(); got != tt.want {
+			t.Errorf("Challenge() = %s, want %s", got, tt.want)
+		}
 	}
 }
 

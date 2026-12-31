@@ -44,6 +44,36 @@ func TestParse(t *testing.T) {
 	}
 }
 
+// TestJoined: only the data of an event with several data lines is a copy, so whoever
+// reads it knows of the memory before.
+func TestJoined(t *testing.T) {
+	for in, want := range map[string]bool{
+		"data: a\n\n":                         false,
+		"data: a\ndata: b\n\n":                true,
+		"data\r\nevent: next\r\ndata\r\n\r\n": true,
+		"event: next\ndata: a\nid: 7\n\n":     false,
+		"data: a\ndatum: b\n: data\n\n":       false,
+		": nothing\n\n":                       false,
+	} {
+		if got := Joined([]byte(in)); got != want {
+			t.Errorf("Joined(%q) = %t, want %t", in, got, want)
+		}
+	}
+}
+
+// TestParseCopiesOnce: the data lines of an event come together in one array, which is
+// shorter than the chunk, however many there are.
+func TestParseCopiesOnce(t *testing.T) {
+	in := []byte("event: next\n" + strings.Repeat("data: {}\n", 1000) + "data\n\n")
+	var e Event
+	if n := testing.AllocsPerRun(10, func() { e = Parse(in) }); n != 1 || cap(e.Data) >= len(in) {
+		t.Errorf("Parse of a chunk of %d bytes makes %v allocations, with an array of %d bytes at the end; want 1, and fewer bytes", len(in), n, cap(e.Data))
+	}
+	if want := strings.Repeat("{}\n", 1000); string(e.Data) != want {
+		t.Errorf("Parse has the data %q, want %q", e.Data, want)
+	}
+}
+
 // TestAppend: a written event has one data field a line and its blank line.
 func TestAppend(t *testing.T) {
 	tests := []struct {

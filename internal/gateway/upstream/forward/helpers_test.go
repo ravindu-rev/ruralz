@@ -26,7 +26,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -182,8 +184,14 @@ func (h *hooks) list() []string {
 
 func (*hooks) Whole(context.Context, *snapshot.UpstreamResponse) {}
 
+func (*hooks) Events(*snapshot.LegStream, stream.Codec) (*stream.Stream, error) { return nil, nil }
+
+func (*hooks) BeginSubscription(context.Context) *filter.Response { return nil }
+
 // legRun runs no Filter.
 type legRun struct{}
+
+func (legRun) Bodiless(context.Context, *filter.Leg) *filter.Response { return nil }
 
 func (legRun) OnUpstreamRequest(context.Context, *filter.Leg) *filter.Response { return nil }
 
@@ -242,7 +250,7 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	clk := clocktest.New(epoch())
-	return &fixture{t: t, clk: clk, m: upstream.NewManager(upstream.Options{Clock: clk, Rand: lowSource{}, Dial: dial})}
+	return &fixture{t: t, clk: clk, m: upstream.NewManager(upstream.Options{Clock: clk, Resolver: discoverytest.NoNames{}, Rand: lowSource{}, Dial: dial})}
 }
 
 // compile compiles the Upstreams into a Set that closes at cleanup; it is

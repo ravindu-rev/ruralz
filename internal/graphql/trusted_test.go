@@ -248,6 +248,7 @@ func TestTrustedCheckOfSeveralRoutes(t *testing.T) {
 		{"no schema to refuse it", "{other}", []func(*Operation) error{shop, nil}, "", "", nil},
 		{"fields where there is no schema", "{both both both}", []func(*Operation) error{shop, nil}, "the operation has 3 fields, over the limit of 2 (at 1:1 of its text)", "config.maxFields of a validation.graphql Policy sets the limit", []int{1}},
 		{"a limit everywhere", "query A{other}query B" + nested(13), []func(*Operation) error{shop, nil, blog}, "the operation nests its fields 13 levels deep, over the limit of 12 (at 1:47 of its text)", "config.maxDepth of a validation.graphql Policy sets the limit", []int{0, 1, 2}},
+		{"a limit that no Policy sets", `{__type(name:"A"){interfaces{interfaces{interfaces{name}}}}}`, []func(*Operation) error{shop, nil, blog}, "the operation nests fields, inputFields, interfaces and possibleTypes below __schema or __type 3 deep, over the limit of 2 (at 1:41 of its text)", "", []int{0, 1, 2}},
 		{"no GraphQL", "{", []func(*Operation) error{shop, nil}, "expected a selection, found the end of the document (at 1:2 of its text)", "", []int{0, 1}},
 		{"on no Route", "{other other other}", nil, "", "", nil},
 		{"past a limit on no Route", nested(13), nil, "the operation nests its fields 13 levels deep, over the limit of 12 (at 1:26 of its text)", "config.maxDepth of a validation.graphql Policy sets the limit", nil},

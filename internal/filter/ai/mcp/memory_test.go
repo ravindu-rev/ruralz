@@ -13,8 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
+	"github.com/ravindu-rev/ruralz/internal/graphql/restparam"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
@@ -61,14 +63,53 @@ func memoryCases() []struct{ name, params, method, answer string } {
 		{"many members", `{` + members("x", "1") + `}`, methodPing, ""},
 		{"a result with a schema", callOf("checked", ""), methodCall, `{` + members("", "1") + `}`},
 		{"a result of small objects", callOf("checked", ""), methodCall, `{"a":[` + strings.TrimSuffix(strings.Repeat(`{"a":1},`, large/8), ",") + `]}`},
+		{"many parameters of an object", callOf("read", `"id":"1","a":{`+members("", "1")+`}`), methodCall, "ok"},
+		{"many objects of parameters", callOf("read", `"id":"1",`+members("", `{"a":1}`)), methodCall, "ok"},
+		{"many objects of nothing", callOf("read", `"id":"1",`+members("", `{}`)), methodCall, "ok"},
+		{"objects inside one another", callOf("read", `"id":"1",`+nested(50, strings.Repeat("n", large/50), members("", "1"))), methodCall, "ok"},
+		{"one argument as the body", callOf("store", `"id":"1","item":{`+members("", "1")+`}`), methodCall, "ok"},
+		{"parameters beside the body", callOf("store", `"id":"1","item":{},`+members("", "1")), methodCall, "ok"},
+		{"a body of the other arguments", callOf("send", `"id":"1",`+members("", "1")), methodCall, "ok"},
+		{"many parameters that an operation reads", callOf("run", `"id":"1",`+members("", "1")), methodCall, "ok"},
+		{"a body beside the parameters of an operation", callOf("run", `"id":"1","0":"a",`+members("x", "1")), methodCall, "ok"},
 	}
 }
 
-// checked is orders with a tool that has an output schema.
-func checked(t testing.TB) *Filter {
+// nested returns the text of objects inside one another, n of them, each the only member of
+// the one around it, under name, and inside the members of the last one.
+func nested(n int, name, inside string) string {
+	return strings.Repeat(`"`+name+`":{`, n) + inside + strings.Repeat("}", n)
+}
+
+// measured is orders with a tool that has an output schema, with three whose Route makes
+// gRPC calls of its requests, and with one whose Route has a fixed GraphQL operation that
+// reads a query parameter for every member of members("", "").
+func measured(t testing.TB) *Filter {
 	t.Helper()
-	return server(t, strings.Replace(orders, `"tools": [`, `"tools": [{"name":"checked","route":"orders","method":"PATCH","description":"d",
-		"inputSchema":{"type":"object"},"outputSchema":{"type":"object"}},`, 1))
+	r := newShopRoute(t, `
+		rpc Read(In) returns (Out) { option (google.api.http) = {get: "/v1/things/{id}"}; }
+		rpc Store(In) returns (Out) { option (google.api.http) = {put: "/v1/things/{id}" body: "item"}; }
+		rpc Send(In) returns (Out) { option (google.api.http) = {post: "/v1/things/{id}" body: "*"}; }`,
+		`{"hosts":["a.example"],"path":{"template":"/v1/things/{id}"}}`)
+	env := envOf(t, strings.Replace(orders, `"tools": [`, `"tools": [
+		{"name":"read","route":"r","method":"GET","description":"d","inputSchema":{"type":"object"}},
+		{"name":"store","route":"r","method":"PUT","description":"d","inputSchema":{"type":"object"}},
+		{"name":"send","route":"r","method":"POST","description":"d","inputSchema":{"type":"object"}},
+		{"name":"run","route":"g","method":"POST","description":"d","inputSchema":{"type":"object"}},
+		{"name":"checked","route":"orders","method":"PATCH","description":"d","inputSchema":{"type":"object"},"outputSchema":{"type":"object"}},`, 1))
+	env.Bundle = hub.NewBundle(append(env.Bundle.Resources(), r.route, route(t, "g", `{"hosts":["a.example"],"path":{"template":"/v1/graph/{id}"}}`)))
+	env.Transcoding = r.transcoding
+	env.Operation = func(route string) (*restparam.Request, error) {
+		if route != "g" {
+			return nil, nil
+		}
+		o := &restparam.Request{Mutation: true}
+		for i := range large / 8 {
+			o.Query = append(o.Query, restparam.Parameter{Name: strconv.Itoa(i)})
+		}
+		return o, nil
+	}
+	return build(t, env)
 }
 
 // TestHoldsWhatItReserves: at no time does a message make the Filter hold more of
@@ -80,7 +121,7 @@ func TestHoldsWhatItReserves(t *testing.T) {
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	const noise = 8 << 10
-	f := checked(t)
+	f := measured(t)
 	for _, tc := range memoryCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			x := reply(earlier(tc.method, tc.params), http.StatusOK, tc.answer)
@@ -102,7 +143,8 @@ func TestHoldsWhatItReserves(t *testing.T) {
 			held := taken(r.Response.Body)
 			for _, q := range x.Internals {
 				held += taken([]byte(q.Path)) + taken([]byte(q.RawQuery))
-				if q.Path != "/v1/orders" {
+				if q.Route == "ship-order" || q.Route == "g" || q.Route == "r" && q.Method == http.MethodPost {
+					// Any other body is part of the request.
 					held += taken(q.Body[:cap(q.Body)])
 				}
 			}
@@ -116,7 +158,7 @@ func TestHoldsWhatItReserves(t *testing.T) {
 // TestSmallBudgets: whatever the budget has room for, a message gets an answer or ends
 // with filter.ErrBudget, and never reserves more than that.
 func TestSmallBudgets(t *testing.T) {
-	f := checked(t)
+	f := measured(t)
 	for _, tc := range memoryCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			free := reply(earlier(tc.method, tc.params), http.StatusOK, tc.answer)
@@ -155,11 +197,16 @@ func TestTargetMemory(t *testing.T) {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	const limit = 32 << 10
 	list := make([]any, 100_000)
-	names := map[string]any{"orderId": "1", "carrier": "c"}
+	names, read := map[string]any{"orderId": "1", "carrier": "c"}, map[string]any{"id": "1"}
 	for i := range 20_000 {
 		names[strconv.Itoa(i)] = json.Number("1")
+		read[strconv.Itoa(i)] = json.Number("1")
 	}
-	f := server(t, orders)
+	deep := map[string]any{"a": names}
+	for range 50 {
+		deep = map[string]any{strings.Repeat("n", 100): deep}
+	}
+	f := measured(t)
 	for _, tc := range []struct {
 		name, tool string
 		args       map[string]any
@@ -175,45 +222,53 @@ func TestTargetMemory(t *testing.T) {
 		{"many names", "get_order", names, int64(len(names)+1) * nameBytes},
 		{"no place for one", "get_order", map[string]any{"orderId": "1", "a": strings.Repeat("a", 10<<10), "b": map[string]any{}}, 0},
 		{"a dot segment", "get_order", map[string]any{"orderId": ".."}, 0},
+		{"an object", "read", map[string]any{"id": "1", "a": map[string]any{"b": strings.Repeat("%", 1000), "c": true}}, 0},
+		{"many names in many objects", "read", map[string]any{"id": "1", "a": deep}, int64(len(names)+60) * nameBytes},
+		{"a name past the limit", "read", map[string]any{"id": "1", strings.Repeat("%", 1<<20): map[string]any{"b": "c", "d": "e"}}, 0},
+		{"no place for one in an object", "read", map[string]any{"id": "1", "a": map[string]any{"b": []any{map[string]any{}}}}, 0},
+		{"parameters beside a body", "store", map[string]any{"id": "1", "item": names, "a": "b"}, 0},
+		{"parameters of an operation", "run", map[string]any{"id": "1", "0": "a", "1": strings.Repeat("%", 1000), "a": names}, 0},
+		{"many parameters of an operation", "run", read, int64(len(read)) * nameBytes},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var (
-				path, query, refusal string
-				err                  error
+				to      target
+				refusal string
+				err     error
 			)
 			l := &allocs.Ledger{}
 			took := allocs.Least(3, func() {
 				*l = allocs.Ledger{}
-				path, query, refusal, err = f.tools[tc.tool].target(l, tc.args, limit)
+				to, refusal, err = f.tools[tc.tool].target(l, tc.args, limit)
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			// Each segment is a string of its own for a moment, one at a time.
 			reserved := l.Peak + 256
-			for seg := range strings.SplitSeq(path, "/") {
+			for seg := range strings.SplitSeq(to.path, "/") {
 				reserved += taken([]byte("/" + seg))
 			}
 			if int64(took) > reserved { //nolint:gosec // G115: some kilobytes.
-				t.Errorf("a target of %d bytes takes %d, %d are reserved", len(path)+len(query), took, l.Peak)
+				t.Errorf("a target of %d bytes takes %d, %d are reserved", len(to.path)+len(to.query), took, l.Peak)
 			}
 			if most := jsonval.AllocSize(3*(3*(limit+1)+100), false) + jsonval.AllocSize(tc.beside, true); l.Peak > most {
 				t.Errorf("%d bytes reserved, want at most %d", l.Peak, most)
 			}
 			kept := int64(0)
 			if tc.tool != "create_order" && refusal == "" {
-				kept = taken([]byte(path)) + taken([]byte(query))
+				kept = taken([]byte(to.path)) + taken([]byte(to.query))
 			}
 			if l.Reserved != kept {
-				t.Errorf("%d bytes stay reserved, want %d for %d of the path and %d of the query", l.Reserved, kept, len(path), len(query))
+				t.Errorf("%d bytes stay reserved, want %d for %d of the path and %d of the query", l.Reserved, kept, len(to.path), len(to.query))
 			}
 			// With any less, nothing is built and nothing stays reserved.
 			if l.Peak == 0 {
 				return
 			}
 			short := &allocs.Ledger{Limit: l.Peak - 1, Refusal: filter.ErrBudget}
-			if path, query, refusal, err := f.tools[tc.tool].target(short, tc.args, limit); path+query+refusal != "" || !errors.Is(err, filter.ErrBudget) || short.Reserved != 0 {
-				t.Errorf("target with one byte less = %q, %q, %q, %v with %d bytes reserved", path, query, refusal, err, short.Reserved)
+			if to, refusal, err := f.tools[tc.tool].target(short, tc.args, limit); to != (target{}) || refusal != "" || !errors.Is(err, filter.ErrBudget) || short.Reserved != 0 {
+				t.Errorf("target with one byte less = %+v, %q, %v with %d bytes reserved", to, refusal, err, short.Reserved)
 			}
 		})
 	}

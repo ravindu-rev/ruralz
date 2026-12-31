@@ -1,0 +1,1 @@
+ruralz.yaml:42:7 error RZ-CFG-062 Route/shop-graph spec.graphql.subgraphs: the subgraph "reviews" of the supergraph has no entry in graphql.subgraphs (map it to the graphql Upstream that serves it)

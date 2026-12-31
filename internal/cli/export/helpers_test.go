@@ -26,17 +26,41 @@ var update = flag.Bool("update", false, "rewrite testdata golden files")
 // examplesDir is the repository's examples/ directory, read in place.
 const examplesDir = "../../../examples"
 
-// sharedPipeline is the pipeline of every test: every binary's checks and
-// CEL compiler on a fake clock. Compiling the embedded schema views takes
-// a while, so the tests share it.
+// sharedPipeline is the pipeline of every test: every binary's checks, hooks
+// for pinned content and CEL compiler on a fake clock. Compiling the embedded
+// schema views takes a while, so the tests share it.
 var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 	c, err := cel.New()
 	if err != nil {
 		return nil, err
 	}
 	clk := clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC))
-	return pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: 2, Now: clk.Now})
+	return pipeline.New(pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(),
+		Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: c, Workers: 2, Now: clk.Now,
+	})
 })
+
+// apiOf is Operations with the CEL compiler of the shared pipeline.
+func apiOf(t *testing.T, v *hub.Validated) API {
+	t.Helper()
+	p, err := sharedPipeline()
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := Operations(t.Context(), v, p.CEL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return api
+}
+
+// operationsOf returns the operations and the Skips of apiOf.
+func operationsOf(t *testing.T, v *hub.Validated) ([]Operation, []Skip) {
+	t.Helper()
+	api := apiOf(t, v)
+	return api.Operations, api.Skips
+}
 
 // validatedDir runs the shared pipeline on the Bundle at path, rendered
 // without an Environment over no variables, and returns its validated

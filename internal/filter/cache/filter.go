@@ -64,11 +64,11 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 
 // request decides a GET or HEAD in onRequestHeaders: bypass, serve a
 // stored response, revalidate it on the request path, or forward a miss,
-// alone or within a coalesced flight. Every other method continues: the
-// Policy only invalidates for it.
+// alone or within a coalesced flight. Every other method continues, and so does a
+// request that runs a mutation: the Policy only invalidates for it.
 func (f *Filter) request(ctx context.Context, x filter.Exchange) filter.Result {
-	method := x.Method()
-	if method != http.MethodGet && method != http.MethodHead {
+	method, rcv := x.Method(), x.Received()
+	if method != http.MethodGet && method != http.MethodHead || rcv.Mutates {
 		return filter.Next()
 	}
 	st := f.f.state()
@@ -79,7 +79,6 @@ func (f *Filter) request(ctx context.Context, x filter.Exchange) filter.Result {
 	if r := x.Route(); r != nil {
 		st.route = r.Name
 	}
-	rcv := x.Received()
 	st.whole = rcv.Whole
 	if rcv.ContentLength != 0 || rcv.Uncached || st.req.NoStore {
 		return f.bypass(x, st)
@@ -95,6 +94,13 @@ func (f *Filter) request(ctx context.Context, x filter.Exchange) filter.Result {
 	st.variant = Variant(h, st.names)
 	lk, serr := f.lookup(ctx, x, st, now)
 	if serr != nil {
+		if st.req.OnlyIfCached {
+			// The client takes no answer but a stored one, so failureMode has
+			// nothing to decide.
+			f.log.DebugContext(ctx, "cache lookup failed; the request takes only a stored response",
+				catalog.KeyPolicy, f.policy, catalog.KeyError, serr.Error())
+			return f.bypass(x, st)
+		}
 		// Under open the executor skips the Policy for the rest of the
 		// request, under closed it answers 503 with the RZ-STS code;
 		// either way the request is a bypass, counted in Finish.
@@ -262,7 +268,7 @@ func (f *Filter) revalidateLater(x filter.Exchange, st *state, b []byte) {
 	}
 	f.f.rv.Enqueue(revalidate.Job{
 		Key: st.key, Variant: st.variant, Store: f.store, Timeout: f.timeout, Replayer: f.replayer,
-		Route: st.route, Upstream: e.upstream, Entry: &jobEntry{e: e}, Metrics: x.RouteMetrics(),
+		Route: st.route, Upstream: e.upstream, Step: e.step, Entry: &jobEntry{e: e}, Metrics: x.RouteMetrics(),
 		StoreSkipped: f.skipped,
 	})
 }
@@ -270,7 +276,9 @@ func (f *Filter) revalidateLater(x filter.Exchange, st *state, b []byte) {
 // validate forwards the request with the stored response's validators in
 // place of the client's own preconditions and Range, which st keeps for
 // the response the cache may serve in its place (Substitute); with
-// only-if-cached it answers 504 instead.
+// only-if-cached it answers 504 instead. Only the Upstream that gave the stored
+// response gets them, or of a composition the step that did, so nobody does where
+// the entry names neither.
 func (f *Filter) validate(x filter.Exchange, st *state) filter.Result {
 	st.result = emit.CacheMiss
 	if st.req.OnlyIfCached {
@@ -280,6 +288,7 @@ func (f *Filter) validate(x filter.Exchange, st *state) filter.Result {
 	st.reqHeader = h.Clone()
 	st.cond = conditions(h)
 	revalidate.Conditional(h, st.e.header)
+	x.SetValidators(st.e.upstream, st.e.step)
 	st.validating, st.forward = true, true
 	st.requested = f.clk.Now()
 	f.setResult(x, st)
@@ -406,9 +415,10 @@ func (f *Filter) response(x filter.Exchange) {
 // storable under the same Vary names with TTL left, or, under
 // stale-if-error, the stored response in place of a 500, 502, 503 or 504,
 // from the Upstream or Node-generated for a failed leg. A 304 that selects
-// no stored response passes through. The served response applies the
-// client's own preconditions and Range; an unsatisfiable range gets the
-// whole response.
+// no stored response passes through, as does that of another Upstream or
+// composition step than the one that gave the stored response. The served
+// response applies the client's own preconditions and Range; an unsatisfiable
+// range gets the whole response.
 func (f *Filter) Substitute(_ context.Context, x filter.Exchange) *filter.Response {
 	st := stateOf(x)
 	if st == nil || st.e == nil || !st.validating || st.served {
@@ -420,6 +430,9 @@ func (f *Filter) Substitute(_ context.Context, x filter.Exchange) *filter.Respon
 	}
 	status := x.Message().Status()
 	if legStatus, legHdr := x.LegResponse(); legStatus == http.StatusNotModified && status == http.StatusNotModified {
+		if upstream, step := source(x); upstream != st.e.upstream || step != st.e.step {
+			return nil
+		}
 		if legHdr == nil {
 			legHdr = x.Message().Header()
 		}
@@ -479,7 +492,8 @@ func (f *Filter) staleIfError(x filter.Exchange, st *state, status int, now time
 
 // Invalidate bumps the URI's generation key to a fresh token after a 2xx
 // or 3xx leg response to an unsafe method, any method other than GET,
-// HEAD, OPTIONS and TRACE (filter.Invalidator; RFC 9111 section 4.4), so
+// HEAD, OPTIONS and TRACE, or to a request that ran a mutation, whatever its
+// method (filter.Invalidator; RFC 9111 section 4.4), so
 // no entry written under an earlier token hits again. It runs whatever
 // spec.when decided, also when the client left before commit; the bump
 // goes to the invalidation class of the post-commit queue, and this
@@ -487,7 +501,9 @@ func (f *Filter) staleIfError(x filter.Exchange, st *state, status int, now time
 func (f *Filter) Invalidate(ctx context.Context, x filter.Exchange) {
 	switch x.Method() {
 	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
-		return
+		if !x.Received().Mutates {
+			return
+		}
 	}
 	if s := x.Final().LegStatus; s < http.StatusOK || s >= http.StatusBadRequest {
 		return

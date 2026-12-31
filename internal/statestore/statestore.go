@@ -82,7 +82,13 @@ type Config struct {
 	// nil without entries. It is not part of a driver's identity: a Hot
 	// Reload that changes only the zone map keeps the driver
 	// (ZoneSetter).
-	Zones          Zones
+	Zones Zones
+	// Nodes is Gateway spec.stateStore.nodes, how many Nodes share the State
+	// Store and that of cache; 0 without it, for the fallback URL and for
+	// the memory driver, also where the cache connection beside it has the
+	// number. Like the zone map it is not part of a driver's identity
+	// (NodeSetter).
+	Nodes          int64
 	DefaultTimeout time.Duration
 	Source         Source
 }
@@ -129,6 +135,21 @@ type ZoneSetter interface {
 	// SetZones replaces the zone map later calls are labeled by. It is
 	// safe for concurrent use with calls.
 	SetZones(z Zones)
+}
+
+// NodeSetter is a Driver whose shards every Node of a Cluster writes to (the
+// redis driver), so each Node takes only its part of the bytes the caches
+// may write: it divides them by the published Node count (Deps.NodeCount)
+// and, without one, by Config.Nodes. A Hot Reload that changes only
+// stateStore.nodes keeps the driver, and the Manager hands it the newer
+// number when it hands it the zone map (ZoneSetter). A memory store has one
+// writer, its own Node, so the memory driver does not implement it: beside it
+// stateStore.nodes counts for the cache connection alone, and is RZ-CFG-005
+// without one.
+type NodeSetter interface {
+	// SetNodes replaces Config.Nodes, 0 for none. It is safe for
+	// concurrent use with calls.
+	SetNodes(n int64)
 }
 
 // TLS is the client TLS setting of one redis connection, Gateway
@@ -454,8 +475,9 @@ type CacheLookup struct {
 	// Vary.
 	Partition bool
 	Names     string
-	// Found reports the variant's entry. Entry is opaque and MAC-verified;
-	// valid until the Call is reused.
+	// Found reports the variant's entry. Entry is opaque and MAC-verified,
+	// with a key its time t:<V> too (Deps.MACKey); valid until the Call is
+	// reused.
 	Found bool
 	Entry []byte
 	// Resident is how long the variant has been stored, on the State
@@ -553,7 +575,8 @@ type CacheStore struct {
 	Entry  []byte
 	// Received is when the response arrived, on the Node clock: the
 	// partition step records t:<V> as its script's TIME minus the time the
-	// write waited since then, which the driver passes.
+	// write waited since then, which the driver passes. With a MAC key the
+	// entry's tag covers Received itself.
 	Received time.Time
 	// Token is the fill lease holder's value.
 	Token uint64
@@ -699,7 +722,9 @@ type Store interface {
 	Write(ctx context.Context, batch []*Write)
 	// AdmitStoreBytes applies the Response Cache memory rules to key's shard.
 	AdmitStoreBytes(key CacheKey, n int) bool
-	// Supports reports whether the deployment offers c.
+	// Supports reports whether the deployment offers c. Scripts count as
+	// offered until a shard refuses them, and vector search only once every
+	// shard was found to offer it, which may be later than the first answers.
 	Supports(c Capability) bool
 	// RoundTrips is false for memory: its time stays gateway-added.
 	RoundTrips() bool
@@ -732,8 +757,8 @@ type Status struct {
 	// Cache layout"): Yes when every shard was found to, No when any shard
 	// was found not to, and Unknown otherwise; semantic_cache_unsupported is
 	// raised while a snapshot uses the Semantic Cache of a store reporting
-	// No. The memory driver reports No. A driver that SetSemantic gave no
-	// index has not looked and reports Unknown.
+	// No. The memory driver, which searches by itself, reports Yes. A driver
+	// that SetSemantic gave no index has not looked and reports Unknown.
 	SemanticSearch  Tristate
 	Cleartext       bool
 	Unauthenticated bool
@@ -947,7 +972,10 @@ type Deps struct {
 	// MACKey is the optional entry MAC key read from
 	// RURALZ_STATE_STORE_MAC_KEY_FILE (at least 32 bytes); nil stores and
 	// accepts only entries marked untagged. A wrong or missing tag, and
-	// an entry marked for the other key setting, is a miss.
+	// an entry marked for the other key setting, is a miss. With a key the
+	// tag also covers an entry's time: one beside another time (Timely) is a
+	// miss, and a Node whose clock is off the State Store's (ClocksAgree)
+	// serves and stores no entry.
 	MACKey []byte
 	// Logger is from internal/telemetry; shards appear as ss-<8 hex>, never
 	// as the URL.
@@ -961,8 +989,9 @@ type Deps struct {
 	Zone string
 	// NodeCount returns the Node count Ruralz Control publishes for the
 	// Node's Cluster, 0 without one; nil is file mode, which has none. The
-	// Response Cache memory rules divide each shard's store bytes by it,
-	// and the Manager's memory driver reasons follow it.
+	// memory rules of the caches divide each shard's store bytes by it, or
+	// by Config.Nodes while it is 0, and the Manager's memory driver reasons
+	// follow it alone.
 	NodeCount func() int64
 }
 

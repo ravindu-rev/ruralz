@@ -182,6 +182,16 @@ func advance(t *testing.T, top *topology.Topology, d time.Duration) {
 	}
 }
 
+// catchUp moves the topology's clock to the real time, on which a State Store
+// runs, once it is 10 s behind: a Node with a MAC key serves and stores no
+// cache entry while the two are more than 60 s apart.
+func catchUp(t *testing.T, top *topology.Topology) {
+	t.Helper()
+	if behind := time.Since(top.Now()); behind > 10*time.Second {
+		advance(t, top, behind)
+	}
+}
+
 // waitFor polls cond until it holds, failing t after waitTimeout of real
 // time; cond returns whether it holds and the state to report.
 func waitFor(t *testing.T, what string, cond func() (bool, string)) {

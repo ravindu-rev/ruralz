@@ -5,8 +5,11 @@ Cost attribution from provider-reported usage.
 Adds up the usage that AI providers reported for each request, and what it
 cost, from the access logs of Nodes. Each line of a FILE is one access log
 record as a Node writes it to standard output, or a batch of OTLP JSON as the
-Collector's file exporter writes it. Without a FILE, standard input is read.
-Both logs hold every request of a Node, so read only one of them.
+Collector's file exporter writes it. Both logs hold every request of a Node, so
+read only one of them. The log file that a kubelet keeps of a Node is read too:
+each of its lines starts with a time and a stream, and a long record takes
+several lines. A log may be compressed with gzip, whatever its name is. Without
+a FILE, and for -, standard input is read.
 
 Prints one table per currency, whose amounts are exact and never converted, and
 last the usage of models that have no price. A row counts requests, and the
@@ -19,7 +22,7 @@ Standard error says how many lines and records of another kind were skipped, and
 which access records could not be read. Exits 2 when a FILE cannot be read.
 
 Arguments:
-  FILE  Access log, as JSON lines or OTLP JSON (default standard input)
+  FILE  Access log, as JSON lines or OTLP JSON, or - for standard input (default -)
 
 Flags:
   --group-by consumer|tier|route|aimodel|provider  What a row stands for, in place of a whole currency (consumer, tier, route, aimodel or provider)

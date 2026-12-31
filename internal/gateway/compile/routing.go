@@ -70,9 +70,14 @@ type modelReport struct {
 var _ modelcall.Report = (*modelReport)(nil)
 
 // Skipped implements modelcall.Report. A Report has no request whose stripe it could
-// add to, and both counters move only when something has failed.
+// add to, and its counters move only for a candidate that a request leaves behind.
 func (r *modelReport) Skipped(call *modelcall.Call, _ *modelcall.Candidate, _ error) {
 	r.conditions[call.Upstream().Name].Add(0, 1)
+}
+
+// Unfit implements modelcall.Report.
+func (r *modelReport) Unfit(_ *modelcall.Call, c *modelcall.Candidate, _ error) {
+	r.models[c].Candidates[c.Index].Unfit.Add(0, 1)
 }
 
 // Failed implements modelcall.Report. A failed attempt is counted from its usage

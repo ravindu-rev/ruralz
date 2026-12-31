@@ -136,7 +136,7 @@ flowchart TB
 
 | Part | Responsibility | Hot-path rule |
 |---|---|---|
-| Listeners | HTTP/1.1, HTTP/2, SSE; gRPC via `connectrpc.com/connect` Planned (M3: gRPC and GraphQL); WebSocket Planned (M3: WebSocket and SSE); HTTP/3 (`quic-go`, off in FIPS builds) Planned (M3: HTTP/3) | Reads only the snapshot pointer |
+| Listeners | HTTP/1.1, HTTP/2, SSE, gRPC via `connectrpc.com/connect`, WebSocket; HTTP/3 (`quic-go`, off in FIPS builds) Planned (M3: HTTP/3) | Reads only the snapshot pointer |
 | Router | Matches a request to a Route | Prebuilt per Revision; span `ruralz.route.match` |
 | Filter Chain executor | Runs the Route's pre-resolved Filters and Plugins | Built at compile time; span `ruralz.filter.<name>` |
 | Plugin host | wazero, `ruralz.plugin.v1`, Capabilities, instance pools | Never compiles or instantiates; an exhausted pool rejects with `RZ-PLG-<NNN>` after a brief wait |
@@ -151,7 +151,7 @@ flowchart TB
 | (1) WASM plugin system | [WASM plugin system](05-wasm-plugin-system.md) | proxy-wasm adapter Planned (M4) |
 | (2) AI/LLM gateway | [AI/LLM gateway](06-ai-llm-gateway.md) | M3: AI gateway |
 | (3) built-in control plane + GitOps | [Control plane and GitOps](04-control-plane-and-gitops.md) | |
-| (4) multi-protocol native | [Multi-protocol](07-multi-protocol.md) | SSE M3; gRPC, GraphQL Planned (M3: gRPC and GraphQL); WebSocket Planned (M3: WebSocket and SSE); HTTP/3 Planned (M3: HTTP/3); Kafka, NATS, MQTT Planned (M4) |
+| (4) multi-protocol native | [Multi-protocol](07-multi-protocol.md) | SSE, gRPC, GraphQL, WebSocket M3; HTTP/3 Planned (M3: HTTP/3); Kafka, NATS, MQTT Planned (M4) |
 
 ## Request lifecycle
 
@@ -231,7 +231,7 @@ sequenceDiagram
 
 Three invariants:
 
-- **Fixed Route.** The header match fixes the Route; body-dependent criteria choose only among its Upstream legs or `AIModel` candidates. `match.graphql` (Planned (M3: gRPC and GraphQL)) alone reads a bounded body prefix before the match ([Route selection by operation](07-multi-protocol.md#route-selection-by-operation)).
+- **Fixed Route.** The header match fixes the Route; body-dependent criteria choose only among its Upstream legs or `AIModel` candidates. `match.graphql` alone reads a bounded body prefix before the match ([Route selection by operation](07-multi-protocol.md#route-selection-by-operation)).
 - **Replay rule.** A leg MAY be retried or fall back only if its request body is empty or buffered within the `onRequestBody` cap, and only before the first response byte is committed. A mid-stream Upstream failure ends the stream with an `RZ-UP-<NNN>` or `RZ-AI-<NNN>` error event that `onLog` records.
 - **Pinned snapshot.** Each request stays on its starting snapshot through any Hot Reload.
 
@@ -479,7 +479,7 @@ flowchart LR
 | TB-5 | Node to Ruralz Control (8091) | mTLS with a per-Node enrollment certificate for every RPC but `Enroll`, which redeems a one-time token over server-authenticated TLS with the server CA the token pins; Revisions signed by Ruralz Control, always verified against Enrollment trust anchors ([ADR-0017](../adr/0017-artifact-signing.md)) | NACK; keep active Revision |
 | TB-6 | Operators to Ruralz Control (8090) | Sessions or tokens, RBAC, audit log; Ruralz Console SSO/SAML Planned (M5) | Deny by default |
 | TB-7 | Ruralz Control to Git and the Kubernetes API, Git webhooks to Ruralz Control and, Planned (M3), CRD conversion requests of the Kubernetes API server to 8093 | Repository credentials from Ruralz Control's process configuration, never a Bundle, over verified TLS or SSH to a known host key; HMAC-signed webhooks; a service account for the CRD watch, over verified TLS; the API server verifies the conversion webhook against the server CA the CRDs name and presents no credential of its own | Invalid content never becomes a Revision |
-| TB-8 | Nodes and Ruralz Control to OCI registry | Digest-only pulls, registry credentials sent only to their host; Sigstore signatures on Revisions, Plugins, OCI policy artifacts and, Planned (M3: gRPC and GraphQL), images pinned by digest, verified offline before activation, `enforce` by default | Mismatch or bad signature rejected |
+| TB-8 | Nodes and Ruralz Control to OCI registry | Digest-only pulls, registry credentials sent only to their host; Sigstore signatures on Revisions, Plugins, OCI policy artifacts and images pinned by digest, verified offline before activation, `enforce` by default | Mismatch or bad signature rejected |
 | TB-9 | Operators to admin ports 9901 and 9902 | 9901 and 9902 bind all interfaces for kubelet probes, 9901 binding loopback only under `RURALZ_BIND_LOOPBACK`; only `/healthz` and `/readyz` MAY be unauthenticated, and the rest MUST require a token or mTLS on every interface, loopback included ([Admin ports](08-security-and-identity.md#admin-ports)); `/tap` redacts credentials; `/config/dump` omits resolved secrets | Deny by default |
 | TB-10 | Node to IdP and JWKS | TLS with server verification; pinned issuer | Cached keys until expiry, then fail closed |
 | TB-11 | Ruralz Control to Control Store | mTLS between Raft replicas on 8092, Node certificates rejected; a replica without a peer certificate redeems a one-time `admin` join token in `Join` over server-authenticated TLS with the peer CA the token pins; TLS for `postgres` | Quorum loss stops writes only |

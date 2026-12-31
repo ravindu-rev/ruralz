@@ -43,11 +43,15 @@
 // Revision digest; with nothing rewritten the two are equal. A render that
 // fails returns its diagnostics.
 //
-// A test render pins what its source pins. Swap copies the pinned files that
-// the render verified beside it, and removes those it no longer pins, before
-// it replaces the test render, so ruralzd finds them when it loads it. A pin
-// whose file would lie at the test render's own path fails the render,
-// RZ-CFG-063.
+// A test render pins what its source pins. A Supervisor's Swap copies the
+// pinned files that the render verified beside it, and removes those it no
+// longer pins, before it replaces the test render, so ruralzd finds them when
+// it loads it. A pin whose file would lie at the test render's own path fails
+// the render, RZ-CFG-063.
+//
+// Two Revisions can have the same test render, as when only a port that is
+// rewritten differs. The child has nothing to load then: a Supervisor's Refresh
+// takes the newer one and only copies its secret files again.
 //
 // # Child
 //
@@ -63,22 +67,35 @@
 // RURALZ_ADMIN_TLS_DIR and RURALZ_ADMIN_METRICS_TOKEN_FILE removed, so its
 // admin port serves plain HTTP on loopback, where the generated token works.
 //
-// A Supervisor's AwaitReady polls the admin port's /readyz every 0.5 s (target) until it
+// A Supervisor's AwaitReady polls /readyz every 0.5 s (target) until it
 // answers 200, within the ready timeout counted from the launch; when the
 // timeout passes first it returns the last answer's reasons, and a child
-// that exits first ends the wait at once. AwaitActive polls /readyz after a
-// swap until its revision names the new test render, within the ready
-// timeout; when it passes first the child still serves its earlier
-// Revision, the cause being in its log.
+// that exits first ends the wait at once. So does one that refused the Bundle
+// and does not try it again, as lastRejected of /debug/snapshots tells: the
+// error is then a RefusedError. One that tries it again keeps its wait.
+//
+// The child's admin API moves: it listens on the admin port of the test render
+// that the child serves, and says where in the admin.json of its data
+// directory, for as long as it listens there. A Supervisor's Admin goes by
+// that, for the readiness wait, for what ruralz dev run asks after a swap
+// (Served, LastRejected) and for the URL that it prints. Another process may
+// have such a port before the child or after it, so an Admin that has connected
+// reads admin.json again and sends nothing unless it says the same. The
+// operator token therefore goes to the child alone.
 //
 // Terminate sends the child SIGTERM, which starts a Drain; a second call
 // sends a second SIGTERM, which jumps the Drain to its deadline; the child
 // gets SIGKILL once it outlives the 30 s exit bound (target) counted from
-// the first SIGTERM.
+// the first SIGTERM. A Supervisor's ShutdownAtOnce sends both to a child that
+// no client uses any more. Two SIGTERMs sent together can arrive as one, so
+// it polls /readyz every 50 ms (target) and sends the second once the answer
+// shows the Drain, or after 5 s (target) without that answer.
 package launch
 
 import (
+	"context"
 	"io"
+	"net"
 	"os"
 	"time"
 
@@ -102,6 +119,12 @@ const (
 	// ExitBound is how long the child may run after the first SIGTERM
 	// before it gets SIGKILL.
 	ExitBound = 30 * time.Second
+	// DrainInterval is how often ShutdownAtOnce polls /readyz for the
+	// Drain that the first SIGTERM starts.
+	DrainInterval = 50 * time.Millisecond
+	// DrainBound is how long ShutdownAtOnce waits for that answer before it
+	// sends the second SIGTERM without it.
+	DrainBound = 5 * time.Second
 )
 
 // Names in the private directory.
@@ -144,6 +167,10 @@ type Options struct {
 	// its own copies, so the child's exit ends their peers' streams. The
 	// CLI passes none.
 	ExtraFiles []*os.File
+	// Dial opens the connections to the child's admin API; nil is the
+	// system's network, which the CLI uses. Tests give the child a loopback
+	// of their own (launchtest.Loopback).
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // timer returns the configured clock, or the real one.

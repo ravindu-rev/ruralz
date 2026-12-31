@@ -26,15 +26,15 @@ import (
 // guestMemory is the linear memory of a test guest, the longest argument there is.
 const guestMemory = 2 * pageBytes
 
-// keepingGuest returns a Plugin that runs calls in onRequestBody with every Host
-// Function whose argument the Node keeps. Its pool has one instance, so that none is
-// made while a test measures a call.
+// keepingGuest returns a Plugin that runs calls in onRequestBody with the Host
+// Functions that keep a body. Its pool has one instance, so that none is made while
+// a test measures a call.
 func keepingGuest(calls func(g *ht.Guest) [][]byte) pluginOpts {
-	g := ht.NewGuest("request_body_replace", "response_send", "request_header_set")
+	g := ht.NewGuest("request_body_replace", "response_send")
 	g.Phase("rz_on_request_body", nil, calls(g)...)
 	return pluginOpts{
 		bin: g.Encode(), phases: []v1alpha1.Phase{v1alpha1.PhaseOnRequestBody},
-		caps:     []v1alpha1.Capability{v1alpha1.CapabilityRequestBodyWrite, v1alpha1.CapabilityResponseSend, v1alpha1.CapabilityRequestHeadersWrite},
+		caps:     []v1alpha1.Capability{v1alpha1.CapabilityRequestBodyWrite, v1alpha1.CapabilityResponseSend},
 		memBytes: guestMemory, capBytes: guestMemory * 100 / poolShare,
 	}
 }
@@ -58,7 +58,6 @@ func TestHostReservesFirst(t *testing.T) {
 	replace := func(g *ht.Guest, want int32) []byte {
 		return ht.Check(g.Call("request_body_replace", ht.I32Const(0), ht.I32Const(guestMemory)), want)
 	}
-	long := strings.Repeat("a", 40<<10)
 	tests := []struct {
 		name string
 		// after refuses every reservation but the first ones, 0 for none.
@@ -88,21 +87,12 @@ func TestHostReservesFirst(t *testing.T) {
 		{name: "a response of a guest that traps", calls: func(g *ht.Guest) [][]byte {
 			return [][]byte{send(g, guestMemory, 0), ht.Op(ht.OpUnreachable)}
 		}, peak: guestMemory, outcome: filter.CannotDecide},
-		{name: "a header value as long as a body", calls: func(g *ht.Guest) [][]byte {
-			return [][]byte{ht.Check(g.Call("request_header_set", g.Str("x-long"), g.Str(long)), 0), ht.I32Const(resultContinue)}
-		}, kept: 40 << 10, peak: 40 << 10},
 		{name: "no room for the body", after: 1, calls: func(g *ht.Guest) [][]byte {
 			return [][]byte{send(g, half, 0), replace(g, errLimit), ht.I32Const(resultContinue)}
 		}, peak: half},
 		{name: "no room for the second response", after: 1, calls: func(g *ht.Guest) [][]byte {
 			return [][]byte{send(g, half, 0), send(g, guestMemory, errLimit), ht.I32Const(resultRespond)}
 		}, kept: half, peak: half, outcome: filter.Respond, sent: half},
-		{name: "no room for the header value", after: 1, calls: func(g *ht.Guest) [][]byte {
-			return [][]byte{
-				send(g, half, 0), ht.Check(g.Call("request_header_set", g.Str("x-long"), g.Str(long)), errLimit),
-				ht.I32Const(resultContinue),
-			}
-		}, peak: half},
 	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	for _, tt := range tests {
@@ -133,9 +123,6 @@ func TestHostReservesFirst(t *testing.T) {
 			}
 			if len(msg.Raw) != tt.body {
 				t.Errorf("the body has %d bytes, want %d", len(msg.Raw), tt.body)
-			}
-			if got := len(x.Hdr.Get("X-Long")); (got != 0) != (tt.kept == 40<<10) {
-				t.Errorf("X-Long has %d bytes", got)
 			}
 			if x.Budget.Reserved != tt.kept || x.Budget.Peak != tt.peak {
 				t.Errorf("%d bytes stay reserved, at most %d were; want %d and %d", x.Budget.Reserved, x.Budget.Peak, tt.kept, tt.peak)
@@ -206,6 +193,9 @@ func TestHostCopiesNoArgument(t *testing.T) {
 		{"request_header_set", v1alpha1.CapabilityRequestHeadersWrite, func(g *ht.Guest, long []byte) [][]byte {
 			return [][]byte{long, g.Str("v")}
 		}, errInvalid},
+		{"request_header_set", v1alpha1.CapabilityRequestHeadersWrite, func(g *ht.Guest, long []byte) [][]byte {
+			return [][]byte{g.Str("x-long"), long}
+		}, errLimit},
 		{"request_header_remove", v1alpha1.CapabilityRequestHeadersWrite, func(_ *ht.Guest, long []byte) [][]byte {
 			return [][]byte{long}
 		}, errInvalid},

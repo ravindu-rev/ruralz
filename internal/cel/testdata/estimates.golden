@@ -10,3 +10,6 @@ ai.semantic-cache config.key	consumer.name	cost 2..2	tracked false	capped false
 headers config.request.set[].valueExpression	consumer == null ? "anonymous" : consumer.name	cost 2..3	tracked false	capped false
 AIModel.spec.candidates[].when	ai.estimatedInputTokens < 50000	cost 3..3	tracked false	capped false
 quota config.key	consumer.name	cost 2..2	tracked false	capped false
+Gateway.spec.telemetry.accessLog.when	response.status >= 400 || response.code != "" || duration > duration("1s")	cost 3..9	tracked false	capped false
+Policy.spec.when	response.code != ""	cost 3..3	tracked false	capped false
+headers config.response.set[].valueExpression	response.code	cost 2..2	tracked false	capped false

@@ -695,7 +695,7 @@ func TestBudgetLostReply(t *testing.T) {
 			}
 			holds("the first reservation", "100", 1)
 
-			if err := d.proxy.SetReplyDelays(respproxy.ReplyDelay{Command: "EVALSHA", Delay: queueHold}); err != nil {
+			if err := d.proxy.SetReplyDelays(respproxy.ReplyDelay{Command: "EVALSHA", Delay: slowReply}); err != nil {
 				t.Fatal(err)
 			}
 			limit.Amount = 300

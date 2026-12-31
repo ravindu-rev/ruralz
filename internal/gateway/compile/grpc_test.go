@@ -4,6 +4,7 @@
 package compile
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -71,25 +73,26 @@ func grpcRoute(name, extra string, ups ...string) string {
 	return doc("Route", name, "  match:\n    grpc: {service: shop.v1.Cart}\n  upstreams: ["+strings.Join(ups, ", ")+"]\n"+extra)
 }
 
-// TestGRPCUnserved: the mirrors of a Route whose requests are calls, or become calls or
-// come from them, are refused with RZ-CFG-040 at the field that asks for them.
-func TestGRPCUnserved(t *testing.T) {
+// TestMirrorsOfCalls: a Route whose requests are calls, become calls or are made of
+// calls has the mirrors that it names, and the Upstream of a mirror needs no
+// descriptors.
+func TestMirrorsOfCalls(t *testing.T) {
 	h := newGRPCHarness(t)
 	set := cartSet(t)
-	ups := []string{
-		gateway(""), upstreamDoc("web", "127.0.0.1:9000", ""), grpcUpstream("copy"),
-		describedUpstream("cart", "grpc", set), describedUpstream("items", "http", set),
-	}
-	const mirrorsNoCalls = "RZ-CFG-040 Route/r spec.mirrors: this release mirrors no gRPC calls"
-	for _, tc := range []struct{ name, route string }{
-		{"a mirror of calls", grpcRoute("r", "  mirrors:\n    - upstream: copy\n", "{name: cart}")},
-		{"a mirror of requests that become calls", routeDoc("r", "/v1", "cart", "  mirrors:\n    - upstream: copy\n")},
-		{"a mirror of calls that become requests", grpcRoute("r", "  mirrors:\n    - upstream: web\n", "{name: items}")},
+	const mirrors = "  mirrors:\n    - {upstream: copy, percent: 30, maxInFlight: 5}\n"
+	for _, tc := range []struct{ name, protocol, mirror, route string }{
+		{"calls", "grpc", grpcUpstream("copy"), grpcRoute("r", mirrors, "{name: cart}")},
+		{"requests that become calls", "grpc", grpcUpstream("copy"), routeDoc("r", "/v1", "cart", mirrors)},
+		{"calls that become requests", "http", upstreamDoc("copy", "127.0.0.1:9000", ""), grpcRoute("r", mirrors, "{name: cart}")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := h.rejects(runPinning(t, h.tc.pipe, map[string]string{"cart.pb": set}, append(slices.Clone(ups), tc.route)...))
-			if len(got) != 1 || !strings.HasSuffix(got[0], mirrorsNoCalls) {
-				t.Errorf("findings\n%s\nwant one that ends in\n%s", strings.Join(got, "\n"), mirrorsNoCalls)
+			c := h.mustCompile(runPinning(t, h.tc.pipe, map[string]string{"cart.pb": set},
+				gateway(""), tc.mirror, describedUpstream("cart", tc.protocol, set), tc.route), nil)
+			if got, want := mirrorsOfRoute(routeOf(t, c.Snapshot, "r")), []string{"copy 30 5"}; !slices.Equal(got, want) {
+				t.Errorf("mirrors = %q, want %q", got, want)
+			}
+			if _, ok := c.Upstreams.Upstream("copy"); !ok {
+				t.Error("the Upstream of the mirror is not compiled")
 			}
 		})
 	}
@@ -129,6 +132,59 @@ func TestTranscodedServing(t *testing.T) {
 	}
 	if rt.Protocol != v1alpha1.UpstreamProtocolGRPC || rt.Timeout != 15*time.Second {
 		t.Errorf("the Route has protocol %s and the timeout %v, want grpc and 15s", rt.Protocol, rt.Timeout)
+	}
+}
+
+// TestInternalRequestsThatTranscode: a Filter may make requests for a Route that makes
+// gRPC calls of them, and is told by which rules. It learns the same rules of a Route each
+// time it asks, no rules where a Policy writes the path before they read it, and nothing of
+// a Route that makes no calls of its requests, or that is not there.
+func TestInternalRequestsThatTranscode(t *testing.T) {
+	set := cartSet(t)
+	var envs []filter.BuildEnv
+	h := newHarnessOf(t, grpcToolchain, func(d *Deps) {
+		d.Descriptors = checks.Descriptors
+		d.Filters = filter.NewRegistry(map[v1alpha1.PolicyType]filter.Factory{
+			v1alpha1.PolicyTypeAIMCP: toolFactory{envs: &envs}, v1alpha1.PolicyTypeTransformRequest: plainFactory{},
+		})
+	})
+	const schema = `"description":"One.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}`
+	path := func(template string) string {
+		return "  match:\n    hosts: [api.example]\n    path:\n      template: " + template + "\n"
+	}
+	c := h.mustCompile(runPinning(t, h.tc.pipe, map[string]string{"cart.pb": set},
+		gateway(""), describedUpstream("cart", "grpc", set), upstreamDoc("web", "127.0.0.1:9000", ""),
+		doc("Route", "mcp", "  match:\n    hosts: [mcp.example]\n    path: {exact: /mcp}\n"+attach("tools")),
+		doc("Route", "items", path("/v1/items/{name}")+"  upstreams: [{name: cart}]\n"),
+		doc("Route", "written", path("/old/{name}")+"  upstreams: [{name: cart}]\n"+attach("write-path")),
+		doc("Route", "pages", path("/pages/{name}")+"  upstreams: [{name: web}]\n"),
+		policyDoc("write-path", "transform.request", `{"set":[{"target":"path","valueExpression":"'/v1/items/all'"}]}`, ""),
+		policyDoc("tools", "ai.mcp", `{"serverName":"shop","tools":[`+
+			`{"name":"item","route":"items","method":"GET",`+schema+`},`+
+			`{"name":"old","route":"written","method":"GET",`+schema+`},`+
+			`{"name":"page","route":"pages","method":"GET",`+schema+`}]}`, ""),
+	), nil)
+	want := map[string][]string{"items": {"Authorization"}, "written": {"Authorization"}, "pages": {"Authorization"}}
+	if in := routeOf(t, c.Snapshot, "mcp").Internal; in == nil || !maps.EqualFunc(in.Targets, want, slices.Equal) {
+		t.Errorf("the internal requests of the Route are %+v, want those for %v", in, want)
+	}
+	if len(envs) != 1 {
+		t.Fatalf("%d Filters were built, want 1", len(envs))
+	}
+	rules, ok := envs[0].Transcoding(t.Context(), "items")
+	if !ok || rules == nil {
+		t.Fatalf("Transcoding of the Route items = %v, %t, want its rules", rules, ok)
+	}
+	if b, err := rules.Find("GET", "/v1/items/pen"); err != nil || b.Method().FullName() != "shop.v1.Cart.Get" {
+		t.Errorf("the rules find %v, %v for GET /v1/items/pen, want that of shop.v1.Cart.Get", b, err)
+	}
+	if again, _ := envs[0].Transcoding(t.Context(), "items"); again != rules {
+		t.Error("the Filter gets other rules of the Route the second time")
+	}
+	for name, transcodes := range map[string]bool{"written": true, "pages": false, "mcp": false, "nobody": false} {
+		if rules, ok := envs[0].Transcoding(t.Context(), name); rules != nil || ok != transcodes {
+			t.Errorf("Transcoding of the Route %s = %v, %t, want no rules and %t", name, rules, ok, transcodes)
+		}
 	}
 }
 

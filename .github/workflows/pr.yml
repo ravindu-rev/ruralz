@@ -4,8 +4,11 @@
 # pr: the one pipeline of every pull request to main
 # (docs/engineering/02-repository-layout-and-conventions.md, "CI stages").
 # release.yml runs it again on the main commit it releases, through
-# workflow_call. Its jobs run in order, each after the one before passed,
-# with console beside the two of unit:
+# workflow_call; when the tests passed on the same files in the run of the
+# pull request, only ci works, whose checks for known vulnerabilities depend
+# on the day, and the jobs after it pass without a step. Its jobs run in
+# order, each after the one before passed, with console beside the two of
+# unit:
 #   ci           make lint (golangci-lint with .golangci.yml, gofumpt and
 #                goimports, on the module, the Go PDK and the Go example
 #                Plugins, cargo fmt and clippy on the Rust workspaces and
@@ -49,6 +52,11 @@ on:
   pull_request:
     branches: [main]
   workflow_call:
+    inputs:
+      tested:
+        description: The tests passed on the same files in the run of their pull request, so only ci works
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -59,6 +67,12 @@ concurrency:
   # never waits for or cancels another run.
   group: pr-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
+
+# The shell that fails a step when any command of a pipe fails; GitHub's own
+# default looks at the last one alone.
+defaults:
+  run:
+    shell: bash
 
 # No workflow-level GOTOOLCHAIN: setup-go reads the go.mod toolchain line only
 # while GOTOOLCHAIN is unset, then sets GOTOOLCHAIN=local itself.
@@ -114,6 +128,11 @@ jobs:
 
   unit:
     name: unit (${{ matrix.tests }})
+    # A release that takes over the tests leaves out every step of unit,
+    # console and integration, and never a job. GitHub also skips the jobs far
+    # behind a skipped one, which would be the release itself
+    # (docs/engineering/04-release-versioning-and-compatibility.md, "Release
+    # pipeline").
     needs: ci
     strategy:
       # Each half says what it finds, whatever the other one does.
@@ -124,15 +143,19 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !inputs.tested }}
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: ${{ !inputs.tested }}
         with:
           go-version-file: go.mod
       - name: Install the pinned Rust toolchain
+        if: ${{ !inputs.tested }}
         working-directory: sdk/rust
         run: rustup toolchain install
       - run: make test-${{ matrix.tests }}
+        if: ${{ !inputs.tested }}
 
   console:
     name: console
@@ -141,12 +164,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !inputs.tested }}
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: ${{ !inputs.tested }}
         with:
           go-version-file: go.mod
       - run: make console
+        if: ${{ !inputs.tested }}
 
   integration:
     name: integration
@@ -167,14 +193,17 @@ jobs:
       RURALZ_TEST_PDK_TOOLCHAINS: required
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !inputs.tested }}
         with:
           # make released reads the release tags and the files of the newest.
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: ${{ !inputs.tested }}
         with:
           go-version-file: go.mod
       - name: Install redis-server
+        if: ${{ !inputs.tested }}
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends redis-server
@@ -183,9 +212,11 @@ jobs:
           echo "RURALZ_TEST_REDIS_SERVER=$(command -v redis-server)" >>"$GITHUB_ENV"
           redis-server --version
       - name: Install the pinned Rust toolchain
+        if: ${{ !inputs.tested }}
         working-directory: sdk/rust
         run: rustup toolchain install
       - name: Allow unprivileged user namespaces
+        if: ${{ !inputs.tested }}
         # The security suite gives an admin client a non-loopback address
         # inside a user and network namespace, and the chart and topology
         # suites run their pods and hosts in some; Ubuntu's AppArmor
@@ -195,6 +226,7 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - run: make integration
+        if: ${{ !inputs.tested }}
 
   pr:
     name: pr

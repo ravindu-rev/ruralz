@@ -42,5 +42,6 @@
 // that counts the usage reads what the provider sent, which the guardrails have
 // not seen. All of its memory is reserved before it is used, from the budget
 // that limits.maxBufferedBytes sets: without room for it the request goes on
-// and its span has no text.
+// and its span has no text. Attach counts such a call, and one whose text is
+// longer than an attribute may be, in ruralz_ai_incomplete_captures_total.
 package genai

@@ -46,7 +46,7 @@ File-mode Nodes reload on a directory replacement, a settled change, SIGHUP or a
 
 ### Validation gate
 
-The Node re-runs the [Configuration model](../architecture/02-configuration-model.md#validation-and-diff-semantics) checks with CI's library, then Node-only checks; the first failing step rejects the Revision with every finding it makes, sorted as diagnostics ([Activation](../architecture/03-data-plane.md#activation)): a `Nack` in Control mode with its first error's code, transient when not reproducible, or, in file mode, one rejected `ruralz_config_activations_total` count per rejected load with the code of its first error, parse and schema failures (RZ-CFG-001 to RZ-CFG-013) included. A file-mode load whose every failure is transient in the last column is retried with full-jitter backoff from 1 s to 60 s (target) until it activates or the source changes, a booting Node serving Last-Known-Good meanwhile ([Data plane](../architecture/03-data-plane.md#sources-last-known-good-and-drain)). Steps 2 and 3 skip an unsigned watched directory.
+The Node re-runs the [Configuration model](../architecture/02-configuration-model.md#validation-and-diff-semantics) checks with CI's library, then Node-only checks; the first failing step rejects the Revision with every finding it makes, sorted as diagnostics but with a failed signature first ([Activation](../architecture/03-data-plane.md#activation)): a `Nack` in Control mode with its first error's code, transient when not reproducible, or, in file mode, one rejected `ruralz_config_activations_total` count per rejected load with the code of its first error, parse and schema failures (RZ-CFG-001 to RZ-CFG-013) included. A file-mode load whose every failure is transient in the last column is retried with full-jitter backoff from 1 s to 60 s (target) until it activates or the source changes, a booting Node serving Last-Known-Good meanwhile ([Data plane](../architecture/03-data-plane.md#sources-last-known-good-and-drain)). Steps 2 and 3 skip an unsigned watched directory.
 
 | Step | Check | Code on failure | Class in Control mode |
 |---|---|---|---|
@@ -57,9 +57,9 @@ The Node re-runs the [Configuration model](../architecture/02-configuration-mode
 | 5 | Every apiVersion served, every field at or below the Node's schema level | RZ-CFG-007, RZ-CFG-024 | Deterministic |
 | 6 | Re-validation from reference resolution onward | Any Configuration model code from that stage | Deterministic |
 | 7 | Every resource uses only features this release serves and, on a Node in FIPS 140-3 mode, none uses HTTP/3 ([RZ-CFG-040](../architecture/02-configuration-model.md#error-codes)) | RZ-CFG-040 | Deterministic |
-| 8 | Plugin artifacts fetched by digest and signed; ABI and exported Phases equal `spec.abi` and `spec.phases`, requested Capabilities a subset of `spec.capabilities`, ABI level at or below the Node's ([ADR-0005](../adr/0005-plugin-abi-v1.md)) | RZ-CFG-028, RZ-CFG-033 | Deterministic for a spec mismatch; transient for a fetch failure or a level above the Node's, not reproducible ([rule 2](../engineering/04-release-versioning-and-compatibility.md#plugin-abi-versioning)) |
+| 8 | Plugin artifacts fetched by digest and signed; ABI and exported Phases equal `spec.abi` and `spec.phases`, requested Capabilities a subset of `spec.capabilities`, ABI level at or below the Node's ([ADR-0005](../adr/0005-plugin-abi-v1.md)) | RZ-CFG-028, RZ-CFG-033 | Deterministic for a spec mismatch or a registry the egress guard refuses; transient for any other fetch failure or a level above the Node's, not reproducible ([rule 2](../engineering/04-release-versioning-and-compatibility.md#plugin-abi-versioning)) |
 | 8 | The policy artifacts of `authz.opa` and `authz.cedar` fetched by digest and signed, their layers a policy artifact of their engine, compiled within the engine caps and the Revision-wide ceiling ([OPA and Cedar schemas](../architecture/08-security-and-identity.md#opa-and-cedar-schemas)) | RZ-CFG-054, RZ-CFG-053, RZ-CFG-046 | Transient for a registry that does not answer, not reproducible; deterministic otherwise |
-| 8 | Planned (M3: gRPC and GraphQL): [content pinned by digest](../architecture/02-configuration-model.md#content-pinned-by-digest) read from the artifact cache or fetched, a pinned `image` signed, all matching their pins and passing the rules of their fields and of the Routes that need them | RZ-CFG-063, RZ-CFG-027, RZ-CFG-005, RZ-CFG-061, RZ-CFG-062, RZ-CFG-064 | Transient for RZ-CFG-063 while a registry or the relay does not answer, not reproducible; deterministic otherwise |
+| 8 | [content pinned by digest](../architecture/02-configuration-model.md#content-pinned-by-digest) read from the artifact cache or fetched, a pinned `image` signed, all within the source size limit, matching their pins and passing the rules of their fields and of the Routes that need them | RZ-CFG-063, RZ-CFG-001, RZ-CFG-027, RZ-CFG-005, RZ-CFG-061, RZ-CFG-062, RZ-CFG-064 | Transient for RZ-CFG-063 while a registry or the relay does not answer, not reproducible; deterministic otherwise |
 | 9 | Every `secretRef` resolves on this Node, and each resolved State Store URL passes the transport rules | RZ-CFG-026, RZ-CFG-042 | Transient, not reproducible: both depend on values only this Node resolves |
 | 10 | Compile Routers, Filter Chains, CEL and Plugins once per digest | The failing check's code | Deterministic; transient for a Plugin that compiles or configures past its timeout (RZ-CFG-047, RZ-CFG-051) or finds no room beside the compiled code of older snapshots (RZ-CFG-049) |
 | 11 | Bind added or changed listeners; a reused port's CBPF program steers to the new socket before the old one closes | RZ-CFG-039 | Transient |
@@ -86,7 +86,7 @@ A Node never activates part of a Revision:
 | Where | What happens | What the operator sees |
 |---|---|---|
 | One Node, before the swap | Rejected; the active Revision keeps serving | The `Nack` code in `ruralz rollout status` |
-| One Node, after the swap | The candidate write fails, as on a full disk | Drift of kind Last-Known-Good |
+| One Node, after the swap | The write of the candidate, or of an artifact it needs, fails, as on a full disk | Drift of kind Last-Known-Good |
 | Some Nodes, Control mode | Deterministic NACKs fail the gate; transient ones retry, then quarantine; over max(1, 5% of a batch) lagging fails it (target) | `rolled-back` with `autoRollback: true`, else `paused` |
 | Some Nodes, file mode | Rejecting Nodes keep the old Revision | `ruralz_config_revision_info{role="active"}` differs |
 
@@ -173,7 +173,7 @@ A stop signal during a handover ends it in order. A new process that does not ho
 
 Local token buckets and the rate-limit key table stay behind: both processes keep full buckets within the one-extra-ceiling bound (OQ-traffic-management-and-resilience-22). In Control mode, `accepted` carries the Node count the holder uses, so the new process derives the same per-Node ceilings before it listens. Without one, until its first `HeartbeatReply`, derived ceilings take the full limit under the clamp max(1, `requests` / 100) (target), reason `node_count_unknown`.
 
-Node-wide ceilings are shared: the new process admits each ceiling minus the holder's reported `usage`, under a soft memory limit it sets with `debug.SetMemoryLimit` on each usage report ([source](https://pkg.go.dev/runtime/debug#SetMemoryLimit)): 90% of its cgroup's `memory.max` minus the holder's `rssBytes` (target), or, without a cgroup limit, `GOMEMLIMIT` minus `rssBytes`, and none with neither. It restores its own setting once the holder is gone. Hosts MUST fit two processes ([Capacity planning](03-capacity-planning.md#headroom-and-failure-capacity)), and State Store client limits MUST cover both:
+Node-wide ceilings are shared: the new process admits each ceiling minus the holder's reported `usage`, under a soft memory limit it sets with `debug.SetMemoryLimit` on each usage report ([source](https://pkg.go.dev/runtime/debug#SetMemoryLimit)): 90% of its cgroup's memory limit minus the holder's `rssBytes` (target), or, without a cgroup limit, `GOMEMLIMIT` minus `rssBytes`, and none with neither. It restores its own setting once the holder is gone. Hosts MUST fit two processes ([Capacity planning](03-capacity-planning.md#headroom-and-failure-capacity)), and State Store client limits MUST cover both:
 
 ```text
 Two processes   host ≥ 2 × container                                              (hypothesis)
@@ -232,7 +232,7 @@ Before, Kubernetes    preStop sleep hook: 5 s                                   
 0 s                   readiness failure at once: /readyz returns 503 draining;
                       STOPPING=1 after a stop signal; in Control mode the last
                       Heartbeat sets draining and the Control Stream closes,
-                      within 1 s; lock and holder.json released                         (target)
+                      within 1 s; lock, holder.json and admin.json released             (target)
 0 to 5 s              accept window while balancers observe /readyz: 5 s                (target)
 5 s                   stop accepting: each client listener's dispatching listener
                       closes, so its server shards take no new connection; Planned
@@ -251,8 +251,13 @@ Before, Kubernetes    preStop sleep hook: 5 s                                   
                       connections, spread uniformly                                     (target)
 25 s                  Drain deadline, 20 s after stop-accepting: remaining work ends
                       with RZ-RT-016 through the Data plane ending protocol             (target)
-25 to 30 s            flush the post-commit queue and telemetry, 5 s at most, then exit
-                      0; exit bound 30 s after SIGTERM                                  (target)
+25 to 27 s            the last requests end and the admin server stops, 2 s at most;
+                      the connections still open 1.5 s after the deadline close         (target)
+25 to 29 s            once that is over, at 27 s at the latest: the last writes to the
+                      State Store, those of the post-commit queue, 2 s at most          (target)
+25 to 30 s            once those are over, at 29 s at the latest whatever the State
+                      Store does: the last telemetry, 1 s at least, then exit 0; exit
+                      bound 30 s after SIGTERM                                          (target)
 Kubernetes            terminationGracePeriodSeconds 45 s                                (target)
 systemd               TimeoutStopSec 40 s                                               (target)
 ```
@@ -260,6 +265,10 @@ systemd               TimeoutStopSec 40 s                                       
 The Drain sends one GOAWAY per HTTP/2 connection, not the RFC 9113 pair ([source](https://www.rfc-editor.org/rfc/rfc9113.html)), and one per HTTP/3 connection, Planned (M3: HTTP/3): a request that crosses it on the way is refused with `H3_REQUEST_REJECTED`, so its client may send it again on a new connection ([source](https://www.rfc-editor.org/rfc/rfc9114.html#section-5.2)). `Server.Shutdown` closes a server's listeners and idle connections and sends every one of its GOAWAYs at once, and ignores hijacked connections such as WebSockets ([source](https://pkg.go.dev/net/http#Server.Shutdown)). So each client listener serves through K = 8 `http.Server` shards (target) that share the handler: a dispatching listener accepts every connection and hands it round-robin to the shards' channel-fed listeners, in one turn order every client listener of the Node shares, so shard i of every listener together holds an eighth of the Node's connections, and the Drain shuts the shards down one at a time across the window. A listener with `http3: true`, Planned (M3: HTTP/3), has K HTTP/3 shards beside them, which its QUIC connections join in the same turn order. Clients thus reconnect in K waves, without a per-connection GOAWAY API or the banned `golang.org/x/net/http2` Server.
 
 The Node keeps a registry of its long-lived streams and sessions, hijacked connections included, since a GOAWAY ends none of them. At stop-accepting the Drain gives each a uniformly random time within the jitter window, and one that opens later a time within what is left of it. A stream told to go away ends behind the chunk in hand, in the words of its protocol. A model's completion and a gRPC call end by themselves and are not told, and a Drain that a second signal sends to its deadline tells none.
+
+What still runs at the deadline cannot take the time of the Node's last writes, such as Quota settlements, access records and spans. After 1.5 s (target) the Node closes the client connections still open, so a request whose client takes nothing ends there and still leaves its own records. After 2 s (target) the last writes begin whatever still runs, such as an admin request that hangs.
+
+A State Store that is slow or does not answer cannot take the time of the last telemetry. The post-commit queue has 1.9 s (target) for its writes, then the Node drops what is left and counts it in `ruralz_state_writes_dropped_total`. At 2 s (target) telemetry begins whatever the State Store still does, so it also reports these drops.
 
 Kubernetes runs preStop before SIGTERM inside the grace period ([source](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/)), 30 s by default ([source](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/)), too short here:
 `terminationGracePeriodSeconds` MUST exceed the preStop wait plus the exit bound (Drain deadline plus flush), 45 s against 5 s plus 30 s (target), as `TimeoutStopSec` exceeds 30 s (target).
@@ -289,19 +298,21 @@ gantt
     WebSocket 1001 and SSE end, jittered      :s1, 10, 10s
     section In-flight work
     Requests finish before the deadline       :w1, 10, 20s
-    Flush post-commit queue and telemetry     :w2, 30, 5s
+    What still runs ends, 2 s at most         :w2, 30, 2s
+    Last State Store writes, 2 s at most      :w3, 32, 2s
+    Last telemetry, 1 s at least              :w4, 34, 1s
     section Margin
     Exited, margin before SIGKILL             :m1, 35, 10s
 ```
 
 ### Long-lived WebSocket and SSE connections
 
-Long-lived connections never migrate, so they end early with a jittered reconnect signal ([Termination per protocol](../architecture/07-multi-protocol.md#termination-per-protocol)). gRPC and GraphQL subscriptions are Planned (M3: gRPC and GraphQL), WebSocket Planned (M3: WebSocket and SSE) and the MQTT broker Planned (M4); close 1012 is OQ-zero-downtime-upgrades-and-hot-reload-8.
+Long-lived connections never migrate, so they end early with a jittered reconnect signal ([Termination per protocol](../architecture/07-multi-protocol.md#termination-per-protocol)). The MQTT broker is Planned (M4); close 1012 is OQ-zero-downtime-upgrades-and-hot-reload-8.
 
 | Traffic | At stop-accepting | Within the 10 s jitter window (target) | At the drain deadline |
 |---|---|---|---|
-| WebSocket sessions | Keep flowing | Close 1001 Going Away to client and Upstream ([source](https://www.iana.org/assignments/websocket/websocket.xhtml)), in a [`close` envelope](../architecture/07-multi-protocol.md#end-of-a-multiplexed-session) with `RZ-RT-016` where clients share the connection | Closed. A [shared connection](../architecture/07-multi-protocol.md#end-of-a-shared-connection) gets its close 1001 here, and is cut 1 s (target) later |
-| SSE subscriptions on non-`ai` Upstreams | Keep flowing | End with a `retry` jittered from 1 to 10 s (target); clients resume with `Last-Event-ID` ([source](https://html.spec.whatwg.org/multipage/server-sent-events.html)) | Ended |
+| WebSocket sessions | Keep flowing | Close 1001 Going Away to client and Upstream ([source](https://www.iana.org/assignments/websocket/websocket.xhtml)), in a [`close` envelope](../architecture/07-multi-protocol.md#end-of-a-multiplexed-session) with `RZ-RT-016` where clients share the connection. The service of a GraphQL subscription, on a session or not, hears that nobody waits for it any more ([End of an operation](../architecture/07-multi-protocol.md#end-of-an-operation)) | Closed. A [shared connection](../architecture/07-multi-protocol.md#end-of-a-shared-connection) gets its close 1001 here, and is cut 1 s (target) later |
+| SSE subscriptions on non-`ai` Upstreams | Keep flowing | End with a `retry` jittered from 1 to 10 s (target); clients resume with `Last-Event-ID` ([source](https://html.spec.whatwg.org/multipage/server-sent-events.html)), and those of a GraphQL subscription, which has no such ID, subscribe again | Ended |
 | AI completions over SSE from `ai` Upstreams | Keep flowing: a cut without usage charges the full reservation (pack 8.9) | Keep flowing | Ended; charged per pack 8.9 |
 | gRPC streams | GOAWAY; new calls go elsewhere | Keep flowing | Trailers with `UNAVAILABLE` |
 | MQTT embedded broker sessions | Keep flowing | MQTT 5 DISCONNECT 0x8B; 3.1.1 connection closed | Closed |
@@ -359,6 +370,8 @@ stateDiagram-v2
 
 Nodes follow the [skew policy](../engineering/04-release-versioning-and-compatibility.md#control-plane-and-data-plane-version-skew); Rollouts with fields newer than the oldest Node serves are refused (RZ-CFG-024). Rollback to N-1 works only while the active Revision and Last-Known-Good lack N-only fields; otherwise the N-1 process NACKs with RZ-CFG-024, stays not ready and is refused a handover ([Binary rollback limit](../engineering/04-release-versioning-and-compatibility.md#binary-rollback-limit)). Operators SHOULD soak N before adopting a new field and SHOULD NOT upgrade Nodes during a Rollout to their Cluster.
 
+File-mode Nodes that read an OCI reference are upgraded, all of them, before the first Revision with a [pinned file](../architecture/02-configuration-model.md#content-pinned-by-digest) is pushed there. The file is a layer of its own in the artifact, and an older release refuses an artifact with one: RZ-CFG-027 for its layout, or RZ-CFG-040 for the field. Such a Node keeps the Revision it runs and does not pull the artifact again, so it serves another Revision than the upgraded Nodes ([Partial failure](#partial-failure)). Before a return to the older release, push a Revision without pinned files.
+
 ## Control plane upgrades
 
 Upgrades follow [Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades) for the `raft` Control Store ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)). N is the newest binary minor; until finalize the Control Store version stays N-1, and replicas write N-1 formats at N-1 schema levels. One minor at a time:
@@ -367,7 +380,7 @@ Upgrades follow [Ruralz Control upgrades](../engineering/04-release-versioning-a
 2. **One replica at a time.** Move leadership off (`POST /api/v1/replicas/{serverId}/transfer`), replace the binary with N, and await `/readyz` on 9902, Raft catch-up and a recovered `ruralz_control_connected_nodes`; three voters keep a quorum of two. A failing replica returns to N-1 and the upgrade stops. On T4 lowering `control.partition` by one replaces the next replica, from the highest ordinal down ([Operating a release](01-deployment-topologies.md#operating-a-release)).
 3. **Regional Ruralz Control relays**, Planned (M4), one at a time; their Nodes stay on N-1.
 4. **Finalize.** Once `GET /api/v1/control-store` shows every replica and relay at N and a 24-hour soak (target), an `admin` calls `POST /api/v1/control-store/finalize` or its `ruralz control` verb (step-up; else `RZ-CP-021`), or a configured timed soak finalizes once its healthy time passes ([Finalizing an upgrade](../architecture/04-control-plane-and-gitops.md#finalizing-an-upgrade)); migrations run as log entries and replicas snapshot.
-5. **After finalize.** Apply `ruralz-crds.yaml` if it adds a served version ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)), Planned (M3), and check in `GET /api/v1/sources` that every CRD is `named` ([Conversion webhook](../architecture/04-control-plane-and-gitops.md#conversion-webhook)). Pin the CI CLI to N, resume pushes, then upgrade Nodes one Cluster at a time.
+5. **After finalize.** Apply `ruralz-crds.yaml` if it adds a served version ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)), Planned (M3), and check in `GET /api/v1/sources` that every CRD is `named`, or under Settings, Sources in Ruralz Console that it is Working ([Conversion webhook](../architecture/04-control-plane-and-gitops.md#conversion-webhook)). Pin the CI CLI to N, resume pushes, then upgrade Nodes one Cluster at a time.
 
 Replicas over one minor above the Control Store version, or meeting unknown entries, stop before serving. With `postgres`, Planned (M4), finalize and migrations are transactions.
 
@@ -400,7 +413,7 @@ Rate Limit      L × a key's admitted rate extra; up to requests for a key
 Token Budget    overspend up to L × reserved tokens per second per key           (hypothesis)
 ```
 
-`noeviction` MUST stay set where limit, Quota or Token Budget keys live, persistence SHOULD stay on for windows over one day, and TLS MUST stay on. `ai.semantic-cache` needs vector commands; without them it bypasses under its default `open`, else fails with `RZ-STS-005` (pack 7). Every Node of a Cluster MUST resolve the same State Store ([Cells](../architecture/11-scalability-and-distributed-state.md#cells-and-blast-radius)), so a new `stateStore` value follows the new-Cell row. A rotated `stateStore.url` value of a `file`, `kubernetes` or `vault` secret takes effect at once: the Node opens a new client to the URL it names and moves its calls there ([State client](../architecture/11-scalability-and-distributed-state.md#state-client-and-rz-sts-error-codes)). A value naming another deployment starts on that deployment's empty counters, one extra limit per open window per key (target), and while the Cell's Nodes resolve different deployments each key's limit applies once per deployment, so rotate every Node of the Cell together, as the [State Store rebuild](04-high-availability-and-disaster-recovery.md#state-store-rebuild) runbook does; an `env` value changes only with a Drain and restart.
+`noeviction` MUST stay set where limit, Quota or Token Budget keys live, persistence SHOULD stay on for windows over one day, and TLS MUST stay on. `ai.semantic-cache` needs vector commands of a server; without them it bypasses under its default `open`, else fails with `RZ-STS-005` (pack 7). Every Node of a Cluster MUST resolve the same State Store ([Cells](../architecture/11-scalability-and-distributed-state.md#cells-and-blast-radius)), so a new `stateStore` value follows the new-Cell row. A rotated `stateStore.url` value of a `file`, `kubernetes` or `vault` secret takes effect at once: the Node opens a new client to the URL it names and moves its calls there ([State client](../architecture/11-scalability-and-distributed-state.md#state-client-and-rz-sts-error-codes)). A value naming another deployment starts on that deployment's empty counters, one extra limit per open window per key (target), and while the Cell's Nodes resolve different deployments each key's limit applies once per deployment, so rotate every Node of the Cell together, as the [State Store rebuild](04-high-availability-and-disaster-recovery.md#state-store-rebuild) runbook does; an `env` value changes only with a Drain and restart.
 
 ## apiVersion migrations
 

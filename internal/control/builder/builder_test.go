@@ -477,7 +477,7 @@ func TestBuildSourceFindings(t *testing.T) {
 
 // TestBuildOnline checks the Plugin and policy artifacts a Bundle names: a
 // registry that does not answer fails the build until it does, and a
-// signature that does not verify is audited.
+// signature that does not verify is audited, whatever the code of its kind.
 func TestBuildOnline(t *testing.T) {
 	r := newRig(t)
 	files := shop(map[string]string{"plugins.yaml": pluginDocs, "routes.yaml": strings.Replace(routeDoc, "upstreams:", "policies: [{name: deny-all}], upstreams:", 1)})
@@ -509,10 +509,21 @@ func TestBuildOnline(t *testing.T) {
 		t.Errorf("once the registry answers: %+v", b)
 	}
 	// Policy artifacts are fetched the same way.
+	a = r.audits(t)
 	files["rules.yaml"], r.artifacts.policies = engineDoc, errors.New("timeout")
 	files["routes.yaml"] = strings.Replace(files["routes.yaml"], "[{name: deny-all}]", "[{name: rules}]", 1)
 	if b := build(); b.Code != "RZ-CFG-054" || !b.Retry || !slices.Contains(r.artifacts.fetched, policyImage) {
 		t.Errorf("without the policy artifact: %+v, fetched %q", b, r.artifacts.fetched)
+	}
+	if again := r.audits(t); len(again) != len(a)+1 || strings.Contains(again[len(a)], "signature.failed") {
+		t.Errorf("without the policy artifact the audit log is %q", again)
+	}
+	r.artifacts.policies = errcode.Wrap("RZ-CFG-054", errcode.Errorf("RZ-CFG-033", "no signature of the trust policy's keys"))
+	if b := build(); b.Code != "RZ-CFG-054" || !b.Retry {
+		t.Errorf("with a bad signature of the policy artifact: %+v, want RZ-CFG-054", b)
+	}
+	if again := r.audits(t); len(again) != len(a)+3 || again[len(a)+2] != "git|https://git.example/shop|||signature.failed|failure|Policy rules of Environment prod at commit c1" {
+		t.Errorf("with a bad signature of the policy artifact the audit log is %q", again)
 	}
 }
 

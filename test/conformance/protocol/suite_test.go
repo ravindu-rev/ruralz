@@ -35,6 +35,16 @@
 // http Upstream over HTTP/1.1, HTTP/1.1 over TLS, h2c, HTTP/2 over TLS and
 // HTTP/3.
 //
+// Compositions: docs/architecture/03-data-plane.md "Merge rules", what the
+// answer of a sequential composition says of its caching, in its header and
+// trailer sections, on every client protocol, and what the Response Cache
+// keeps of such answers.
+//
+// Rego: what a client gets of a Route whose authz.opa Policy decides
+// (docs/architecture/08-security-and-identity.md "OPA and Cedar schemas"), also with
+// values that would take the engine too long, which count only where the Rego reads them,
+// and with ones for which a built-in of the Rego has too much to do.
+//
 // Event streams: docs/architecture/07-multi-protocol.md "Server-Sent Events"
 // and the HTTP and SSE column of "Termination per protocol", one step at a
 // time: the origin sends a piece only once the client got what came of the
@@ -51,23 +61,24 @@
 // "Termination per protocol", in gRPC, both forms of gRPC-Web and Connect, which the
 // suite writes and reads itself, on every client protocol that carries them, and with
 // the clients of grpc-go and connect-go. The Upstreams are servers of
-// internal/testkit/mockgrpc behind Routes with descriptors and without. The time of a
-// call, the share of the in-flight units, a Drain, Hot Reloads and health checks have
-// a Node each.
+// internal/testkit/mockgrpc behind Routes with descriptors and without, and one of them
+// is the mirror of a Route. The time of a call, the share of the in-flight units, a
+// Drain, Hot Reloads and health checks have a Node each.
 //
 // Transcoding: docs/architecture/07-multi-protocol.md "HTTP/JSON transcoding and
 // reflection" in both directions, on every client protocol, with the servers of the
 // gRPC calls and the origin as Upstreams: a request as the call that reaches the server,
 // a call as the request that reaches the origin, the answers and statuses of both, what
 // no rule takes, what does not fit and what is over a limit, files, Policies, the
-// Response Cache, retries and the end of one side; and a call that becomes a request
-// that becomes a call, which ends as one that the server gets at once. The time of a
-// call and Hot Reloads to other descriptors have a Node each.
+// Response Cache, retries, mirrors and the end of one side; and a call that becomes a
+// request that becomes a call, which ends as one that the server gets at once. The time
+// of a call and Hot Reloads to other descriptors have a Node each.
 //
 // Agent traffic: docs/architecture/06-ai-llm-gateway.md "MCP and A2A stance"
-// and "MCP Server", on the example Bundles those sections show and on one of the
-// suite's own, with internal/testkit/mcpclient as the MCP client and with
-// servers and agents of the suite behind the Node.
+// and "MCP Server", on the example Bundles those sections show and on some of the
+// suite's own, whose tools ask HTTP services, make gRPC calls or run GraphQL
+// operations, with internal/testkit/mcpclient as the MCP client and with servers and
+// agents of the suite behind the Node.
 //
 // Model routing: docs/architecture/06-ai-llm-gateway.md "Model routing" and
 // "Provider Fallback", with internal/testkit/mockai as accounts of two dialects:
@@ -101,10 +112,11 @@
 // document. The test plays both peers, frame by frame (internal/testkit/wspeer).
 //
 // Multiplexed sessions: docs/architecture/07-multi-protocol.md "Multiplexing", on
-// the same hops: the connection that the sessions of many clients share, the
-// envelopes on it, and one case for every row of "End of a multiplexed session" and
-// of "End of a shared connection", which TestMultiplexerEndsCovered holds to the
-// document. The test plays the Upstream envelope by envelope (wspeer.Mux).
+// the same hops: the connection that the sessions of many clients share, the pages
+// that may open one, the envelopes on it, and one case for every row of "End of a
+// multiplexed session" and of "End of a shared connection", which
+// TestMultiplexerEndsCovered holds to the document. The test plays the Upstream
+// envelope by envelope (wspeer.Mux).
 //
 // Autobahn: every case of the Autobahn test suite against each hop of a
 // session, with and without compression. The suite is a container, so its cases
@@ -115,14 +127,32 @@
 // GraphQL operations: docs/architecture/07-multi-protocol.md "GraphQL" for Routes to
 // one graphql Upstream: the request that a service gets of what a client sent, on
 // every client protocol and to every transport, the requests that are refused, the
-// choice among Routes by the operation, fixed operations, trusted documents, and the
-// documents that clients leave on the Node, at once and more than it keeps. The
-// service of the origin reads a request with the standard library alone, so its
-// result says what somebody else understands.
+// choice among Routes by the operation, fixed operations, the mirror of a Route, trusted
+// documents, and the documents that clients leave on the Node, at once and more than it
+// keeps. The service of the origin reads a request with the standard library alone, so
+// its result says what somebody else understands.
 //
-// Phase mapping: the HTTP, SSE, WebSocket, gRPC and GraphQL query columns of
-// docs/architecture/07-multi-protocol.md "Filter Chain applicability per
-// protocol", on Routes that transcode as well, read from the ruralz.filter spans an
+// GraphQL federation: the same section for Routes with a supergraph, of either version
+// of federation, whose subgraphs are the services of internal/testkit/mockgraph: what
+// each of them gets, on every client protocol and to every transport, the result that
+// comes of their answers, and what is left of it when one fails in any way; clients at
+// once, one that leaves, and Hot Reloads to another supergraph meanwhile; and what the
+// spans, metrics and access records tell of the requests to subgraphs.
+//
+// GraphQL subscriptions: docs/architecture/07-multi-protocol.md "Subscriptions" and
+// "Messages of a session", on Routes of both kinds. A client has a session in either of
+// its protocols, whose messages the test writes one by one (internal/testkit/wspeer), or
+// an event stream; a service has a connection or an event stream for each subscription,
+// and the test plays that too. The operations of a session side by side and the ones that
+// are refused, the bounds of a session, the pages that may open one, the Policies on each
+// result, what the mirror of a Route gets of a session, and one case for every row of "End
+// of an operation" and "End of a session of operations", which TestSubscriptionEndsCovered
+// holds to the document.
+//
+// Phase mapping: the HTTP, SSE, WebSocket and gRPC columns and those of GraphQL, the query
+// for an attempt and for a request to a subgraph and the subscription on a session and in
+// an event stream, of docs/architecture/07-multi-protocol.md "Filter Chain applicability
+// per protocol", on Routes that transcode as well, read from the ruralz.filter spans an
 // OTLP sink receives and the access record onLog writes.
 //
 // Crowds: docs/architecture/02-configuration-model.md "Body buffering and limits" for
@@ -130,7 +160,8 @@
 // transcoded calls and in requests to models: many of them at once, to a Node that has
 // room for few. Its live heap stays within limits.maxBufferedBytes and a stated amount for
 // each request, every request gets its answer or the refusal of its protocol, and the Node
-// serves on afterwards.
+// serves on afterwards. Clients who run one large GraphQL operation on a supergraph share
+// its plan, so the Node has room for all of them.
 //
 // HTTP/2 frames: Ruralz-written cases on the golang.org/x/net/http2
 // Framer for the HTTP/2 rows of docs/architecture/03-data-plane.md
@@ -155,9 +186,10 @@
 //
 // Semantic Cache: docs/architecture/06-ai-llm-gateway.md "Semantic Cache", what a
 // client reads of an answer that the cache gives, in every API, on every client
-// protocol, as a document and as a stream, and what the telemetry says of it. Its
-// State Store has vector search and is a container, so the cases run with the
-// container flavor of RURALZ_TEST_STATESTORE. Which answers it gives is a matter of
+// protocol, as a document and as a stream, and what the telemetry says of it. The
+// cases run on a Node that keeps the answers itself (driver: memory), and on a server
+// with vector search, a container, with the container flavor of
+// RURALZ_TEST_STATESTORE. Which answers it gives is a matter of
 // test/integration/statestore.
 //
 // External suites: h2spec and h3spec, the clients that make tools installs,

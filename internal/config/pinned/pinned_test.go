@@ -259,6 +259,25 @@ func TestInContent(t *testing.T) {
 	}
 }
 
+// TestHolders names the resources that pin content, in their order in the
+// canonical content, each with its own pin though others name the same content.
+func TestHolders(t *testing.T) {
+	img := `{"image":"` + image + `"}`
+	got, err := Holders(content(
+		gatewayJSON, upstreamJSON("a", fileJSON("a.pb", "pb")), upstreamJSON("b", fileJSON("copy.pb", "pb")), upstreamJSON("c", "null"),
+		policyJSON("docs", "validation.graphql", img), policyJSON("other", "plugin", img), routeJSON("shop", img),
+	))
+	want := []Holder{
+		{v1alpha1.KindUpstream, "a", v1alpha1.PinnedContent{File: "a.pb", Digest: sum("pb").String()}},
+		{v1alpha1.KindUpstream, "b", v1alpha1.PinnedContent{File: "copy.pb", Digest: sum("pb").String()}},
+		{v1alpha1.KindPolicy, "docs", v1alpha1.PinnedContent{Image: image}},
+		{v1alpha1.KindRoute, "shop", v1alpha1.PinnedContent{Image: image}},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Holders = %+v, %v, want %+v", got, err, want)
+	}
+}
+
 // TestOf covers the pins of a Bundle, which are those of its canonical
 // content.
 func TestOf(t *testing.T) {

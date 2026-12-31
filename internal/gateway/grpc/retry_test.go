@@ -32,7 +32,7 @@ func TestRetryBeforeTheFirstMessage(t *testing.T) {
 
 	t.Run("an Endpoint that is down", func(t *testing.T) {
 		b := cart(t, "")
-		b.docs[0] = upstreamDoc("shop", described(shopSet(t))+inTurn+"  retries: {attempts: 2}\n", closedAddr(t), live.Addr())
+		b.docs[0] = upstreamDoc("shop", described(shopSet(t))+inTurn+"  retries: {attempts: 2}\n", closedAddr, live.Addr())
 		for _, p := range every() {
 			for _, m := range []struct {
 				name, path string

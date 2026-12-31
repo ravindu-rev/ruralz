@@ -24,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
@@ -49,6 +50,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor/descriptortest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -300,6 +303,8 @@ type node struct {
 	hooks   *hooks
 	logs    *logs
 	ca      *pki.CA
+	// said is what the validation of the bundle that the Node serves reports.
+	said diag.List
 	// ports are those of the listeners plain and secure.
 	ports [2]int
 }
@@ -396,7 +401,7 @@ func newNode(t testing.TB, b bundle) *node {
 	})
 	t.Cleanup(func() { _ = stores.Close(context.Background()) })
 	n.budget = body.NewBudget(body.DefaultMaxBufferedBytes, nil)
-	ups := upstream.NewManager(upstream.Options{Clock: clk, Status: n.rt, Tracer: n.tracer, Rand: least{}, Guard: guard, Bodies: n.budget})
+	ups := upstream.NewManager(upstream.Options{Clock: clk, Resolver: discoverytest.NoNames{}, Status: n.rt, Tracer: n.tracer, Rand: least{}, Guard: guard, Bodies: n.budget})
 	running.Go(func() { _ = ups.Run(ctx) })
 	n.units = admission.NewUnits(admission.DefaultUnits)
 	exchanges := exchange.NewPool(exchange.Deps{Budget: n.budget, Decoder: tc.cel})
@@ -419,9 +424,14 @@ func newNode(t testing.TB, b bundle) *node {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mirrors, err := mirror.New(mirror.Deps{Snapshots: n.holder, Budget: n.budget, Clock: clk, Logger: n.rt.Logger("mirror")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	running.Go(func() { _ = mirrors.Run(ctx) })
 	h, err := handler.New(handler.Deps{
 		Snapshots: n.holder, Units: n.units, PreRouting: admission.NewPreRouting(admission.DefaultPreRouting, clock.Real()),
-		Exchanges: exchanges, Executor: exec, Tracer: n.tracer, AccessLog: n.access, Node: meter.Node(), Streams: n.streams,
+		Exchanges: exchanges, Executor: exec, Tracer: n.tracer, AccessLog: n.access, Node: meter.Node(), Mirrors: mirrors, Streams: n.streams,
 		Clock: clk, Wall: clock.Real(), Logger: n.rt.Logger("handler"),
 	})
 	if err != nil {
@@ -521,6 +531,7 @@ func (n *node) tryLoad(b bundle) error {
 		return err
 	}
 	c.Activate()
+	n.said = pr.Diagnostics
 	return plan.Commit()
 }
 

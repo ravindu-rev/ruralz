@@ -368,6 +368,7 @@ func TestCall(t *testing.T) {
 		"Content-Type": {"application/json"}, "Accept": {"text/event-stream"}, "Anthropic-Version": {"2026-10-21"},
 		"Anthropic-Beta": {"one,three"},
 	}
+	longest := strings.Repeat("a", 256)
 	for _, c := range []struct {
 		name                           string
 		dialect                        v1alpha1.AIDialect
@@ -384,6 +385,16 @@ func TestCall(t *testing.T) {
 		{"models of anthropic", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "", "GET", "/v1/models", ""},
 		{"a page of the models of anthropic", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "limit=1000&after_id=claude-a", "GET", "/v1/models", "limit=1000&after_id=claude-a"},
 		{"the page before of the models of anthropic", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "before_id=claude-a", "GET", "/v1/models", "before_id=claude-a"},
+		{"the models of anthropic of a beta call", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "beta=true", "GET", "/v1/models", "beta=true"},
+		{"a page of the models of anthropic of a beta call", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "beta=true&limit=20&after_id=claude-a", "GET", "/v1/models", "beta=true&limit=20&after_id=claude-a"},
+		{"the models of anthropic in one stage", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "lifecycle[]=" + longest, "GET", "/v1/models", "lifecycle[]=" + longest},
+		{
+			"a page of the models of anthropic in every stage", v1alpha1.AIDialectAnthropic, "GET", "/v1/models", "lifecycle%5B%5D=retired&limit=5&lifecycle[]=active&lifecycle%5b%5d=deprecated",
+			"GET", "/v1/models", "lifecycle%5B%5D=retired&limit=5&lifecycle[]=active&lifecycle%5b%5d=deprecated",
+		},
+		{"models of mistral", v1alpha1.AIDialectMistral, "GET", "/v1/models", "", "GET", "/v1/models", ""},
+		{"the models of mistral of one name", v1alpha1.AIDialectMistral, "GET", "/v1/models", "model=" + longest, "GET", "/v1/models", "model=" + longest},
+		{"the models of mistral of one name and provider", v1alpha1.AIDialectMistral, "GET", "/v1/models", "provider=a%2Fb&model=", "GET", "/v1/models", "provider=a%2Fb&model="},
 		{"generateContent", v1alpha1.AIDialectGemini, "POST", "/v1/models/m:generateContent", "alt=json", "POST", "/v1/models/vendor%2Fmodel%201:generateContent", "alt=json"},
 		{"streamGenerateContent", v1alpha1.AIDialectGemini, "POST", "/v1beta/models/m%3AstreamGenerateContent", "alt=sse", "POST", "/v1beta/models/vendor%2Fmodel%201:streamGenerateContent", "alt=sse"},
 		{"embedContent", v1alpha1.AIDialectGemini, "POST", "/v1beta/models/m:embedContent", "", "POST", "/v1beta/models/vendor%2Fmodel%201:embedContent", ""},

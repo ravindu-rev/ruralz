@@ -14,20 +14,23 @@
 // hash slot of each key's tag, so every limit of one call and every call
 // of one merged script (script_multi) runs under one lock, atomically.
 // Maps are keyed by comparable structs, so no key string is built. Bounds:
-// 1,048,576 counter, reservation, lease and cache keys and 64 MiB of cache
-// entry bytes; a full shard refuses new keys with RZ-STS-002, like a
-// noeviction server refusing writes. One sweeper goroutine, stopped by
-// Close, reclaims expired keys within 10 s of expiry.
+// 1,048,576 counter, reservation, lease and cache keys, of which Response
+// Cache keys take at most half of a shard, so counters find room beside them
+// (cacheRoom), and 64 MiB of cache entry bytes; a full shard refuses new keys
+// with RZ-STS-002, like a noeviction server refusing writes. One sweeper
+// goroutine, stopped by Close, reclaims expired keys within 10 s of expiry.
+//
+// Semantic Cache entries live beside the shards, behind a lock of their own
+// (semanticCache): a lookup compares its vector with every entry of its
+// partition, so it finds the nearest one for certain. They take at most
+// 64 MiB, past which the least recently used one goes. They carry no entry
+// MAC, since nobody but the Node reaches its memory.
 //
 // memory never reports breaker, in-flight or timeout failures and its time
 // stays gateway-added (RoundTrips is false): calls count in
 // ruralz_state_calls_total and ruralz_state_ops_total on the request's
 // stripe, never in ruralz_state_call_duration_seconds. A single-limit GCRA
 // call makes no heap allocation.
-//
-// memory has no vector commands: a Semantic Cache lookup or store is
-// RZ-STS-005 without being attempted, and Status reports that it offers no
-// vector search.
 package memory
 
 import (
@@ -56,6 +59,9 @@ const (
 	// DefaultMaxCacheBytes bounds cache entry bytes; it is also the
 	// memory reading's maxmemory (policy noeviction).
 	DefaultMaxCacheBytes = 64 << 20
+	// DefaultMaxSemanticBytes bounds what all Semantic Cache entries count
+	// for (docs/architecture/06-ai-llm-gateway.md "Semantic Cache", Bounds).
+	DefaultMaxSemanticBytes = 64 << 20
 	// DefaultSweepInterval reclaims expired keys within 10 s of expiry.
 	DefaultSweepInterval = 5 * time.Second
 )
@@ -69,10 +75,13 @@ type Options struct {
 	// Shards is the number of shards (DefaultShards).
 	Shards int
 	// MaxEntries bounds keys of every kind, split evenly over the shards
-	// (DefaultMaxEntries).
+	// (DefaultMaxEntries); Response Cache keys take at most half of each.
 	MaxEntries int
 	// MaxCacheBytes bounds cache entry bytes (DefaultMaxCacheBytes).
 	MaxCacheBytes int64
+	// MaxSemanticBytes bounds what Semantic Cache entries count for
+	// (DefaultMaxSemanticBytes).
+	MaxSemanticBytes int64
 	// SweepInterval is the sweeper period (DefaultSweepInterval).
 	SweepInterval time.Duration
 	// ServerClock plays the server's TIME: GCRA, Quota and Token Budget
@@ -86,7 +95,7 @@ type Options struct {
 func DefaultOptions() Options {
 	return Options{
 		Shards: DefaultShards, MaxEntries: DefaultMaxEntries,
-		MaxCacheBytes: DefaultMaxCacheBytes, SweepInterval: DefaultSweepInterval,
+		MaxCacheBytes: DefaultMaxCacheBytes, MaxSemanticBytes: DefaultMaxSemanticBytes, SweepInterval: DefaultSweepInterval,
 	}
 }
 
@@ -104,6 +113,8 @@ type Driver struct {
 	maxBytes int64
 	bytes    atomic.Int64 // cache entry bytes held
 	admit    admission
+
+	semantic *semanticCache
 
 	skewLog, macLog rateLog
 
@@ -146,6 +157,9 @@ func New(ctx context.Context, cfg statestore.Config, deps statestore.Deps, opts 
 	if opts.MaxCacheBytes <= 0 {
 		opts.MaxCacheBytes = def.MaxCacheBytes
 	}
+	if opts.MaxSemanticBytes <= 0 {
+		opts.MaxSemanticBytes = def.MaxSemanticBytes
+	}
 	if opts.SweepInterval <= 0 {
 		opts.SweepInterval = def.SweepInterval
 	}
@@ -164,7 +178,7 @@ func New(ctx context.Context, cfg statestore.Config, deps statestore.Deps, opts 
 	d := &Driver{
 		node: node, server: server, split: opts.ServerClock != nil, metrics: deps.Metrics, logger: logger, mac: mac,
 		shards: make([]shard, opts.Shards), perShard: max(opts.MaxEntries/opts.Shards, 1),
-		maxBytes: opts.MaxCacheBytes, done: make(chan struct{}),
+		maxBytes: opts.MaxCacheBytes, semantic: newSemanticCache(opts.MaxSemanticBytes, deps.Limits), done: make(chan struct{}),
 	}
 	for i := range d.shards {
 		d.shards[i].init()
@@ -190,17 +204,19 @@ func (d *Driver) Close(ctx context.Context) error {
 }
 
 // Status reports a noeviction store without breakers, TLS or credentials
-// concerns; noeviction suits Response Cache entries too. It offers no
-// vector search.
+// concerns, which offers vector search; noeviction suits Response Cache
+// entries too.
 func (d *Driver) Status() statestore.Status {
 	return statestore.Status{
-		EvictionPolicy: statestore.Yes, CacheEvictionPolicy: statestore.Yes, SemanticSearch: statestore.No,
+		EvictionPolicy: statestore.Yes, CacheEvictionPolicy: statestore.Yes, SemanticSearch: statestore.Yes,
 	}
 }
 
-// Supports reports the script command set alone: memory has no vector
-// commands.
-func (d *Driver) Supports(c statestore.Capability) bool { return c&^statestore.CapScripts == 0 }
+// Supports reports scripts and Vector Sets, for which the driver's own search
+// stands.
+func (d *Driver) Supports(c statestore.Capability) bool {
+	return c&^(statestore.CapScripts|statestore.CapVectorSets) == 0
+}
 
 // RoundTrips is false: memory time stays gateway-added.
 func (d *Driver) RoundTrips() bool { return false }
@@ -374,8 +390,8 @@ func (d *Driver) script(sh *shard, group []*statestore.Call, now instant, nodeMs
 // batch: per lookup the generation token (unless SkipToken), the
 // partition's names, and the variant's MAC-verified entry with its
 // resident time on the server clock; per Plugin read the key's value. A
-// Semantic Cache lookup is not attempted (RZ-STS-005), and every other kind
-// is an error reply.
+// Semantic Cache lookup among them is a call of its own (readSemantic), and
+// every other kind is an error reply.
 func (d *Driver) Read(ctx context.Context, rb *statestore.RequestBudget, calls []*statestore.Call) {
 	stripe := stripeOf(rb)
 	timeout := time.Duration(math.MaxInt64)
@@ -383,11 +399,7 @@ func (d *Driver) Read(ctx context.Context, rb *statestore.RequestBudget, calls [
 	for i, c := range calls {
 		c.Done, c.Err, c.Elapsed, c.Batch, c.Trip = false, nil, 0, -1, statestore.TripPipeline
 		if c.Kind == statestore.OpSemanticGet {
-			if c.Semantic != nil {
-				c.Semantic.Reset()
-			}
-			c.Err, c.Trip = statestore.ErrUnsupported, statestore.TripSingle
-			d.count(stripe, emit.StateOpSemanticGet, statestore.ResultSkipped)
+			d.readSemantic(ctx, rb, c)
 			continue
 		}
 		if attempted++; attempted == 1 {
@@ -400,14 +412,14 @@ func (d *Driver) Read(ctx context.Context, rb *statestore.RequestBudget, calls [
 	}
 	if attempted > 1 {
 		for _, c := range calls {
-			if c.Err == nil {
+			if c.Kind != statestore.OpSemanticGet {
 				c.Batch = first
 			}
 		}
 	}
 	if err := d.precheck(ctx, rb, timeout); err != nil {
 		for _, c := range calls {
-			if c.Err == nil {
+			if c.Kind != statestore.OpSemanticGet {
 				c.Err = err
 				d.count(stripe, c.Kind.Label(), err.Result())
 			}
@@ -417,10 +429,9 @@ func (d *Driver) Read(ctx context.Context, rb *statestore.RequestBudget, calls [
 	now := instantOf(d.server.Now())
 	res := statestore.ResultOK
 	for _, c := range calls {
-		if c.Err != nil {
-			continue
-		}
 		switch c.Kind {
+		case statestore.OpSemanticGet:
+			// Answered above.
 		case statestore.OpCacheGet:
 			d.lookup(ctx, &c.Lookup, now)
 			c.Done = true
@@ -436,15 +447,6 @@ func (d *Driver) Read(ctx context.Context, rb *statestore.RequestBudget, calls [
 	d.count(stripe, emit.StateOpPipeline, res)
 }
 
-var _ statestore.SemanticChecker = (*Driver)(nil)
-
-// CheckSemantic returns RZ-STS-005 and counts the lookup as skipped, as Read
-// does (statestore.SemanticChecker).
-func (d *Driver) CheckSemantic(_ context.Context, rb *statestore.RequestBudget, _ *statestore.Call) *statestore.Error {
-	d.count(stripeOf(rb), emit.StateOpSemanticGet, statestore.ResultSkipped)
-	return statestore.ErrUnsupported
-}
-
 // lookupReads returns the key reads of one lookup in
 // ruralz_state_ops_total{kind="cache_get"}: the partition's HMGET, and the
 // generation key's GET unless the hot-entry layer holds its token.
@@ -456,25 +458,19 @@ func lookupReads(l *statestore.CacheLookup) uint64 {
 }
 
 // Write applies one post-commit batch: refunds, Token Budget settlements,
-// cache stores, leases (take, refresh, end-stale), invalidations and
-// Plugin onLog increments. A write whose timeout is 0 or whose context
-// ended is not attempted (RZ-STS-004), and neither is a Semantic Cache
-// store (RZ-STS-005); the per-request deadline does not apply. The
-// attempted writes are one round trip, labeled pipeline when there are
-// several.
+// cache stores, leases (take, refresh, end-stale), invalidations, Plugin
+// onLog increments and Semantic Cache stores. A write whose timeout is 0 or
+// whose context ended is not attempted (RZ-STS-004); the per-request
+// deadline does not apply. The attempted writes are one round trip, labeled
+// pipeline when there are several.
 func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
 	now := instantOf(d.server.Now())
 	attempted, label := 0, -1
 	res := statestore.ResultOK
 	for _, w := range batch {
 		w.Err, w.Applied = nil, false
-		if w.Kind == statestore.OpSemanticSet {
-			if w.Semantic != nil {
-				w.Semantic.Outcome = 0
-			}
-			w.Err = statestore.ErrUnsupported
-			d.count(0, emit.StateOpSemanticSet, statestore.ResultSkipped)
-			continue
+		if w.Semantic != nil {
+			w.Semantic.Outcome = 0
 		}
 		if err := d.precheckWrite(ctx, w.Timeout); err != nil {
 			w.Err = err
@@ -491,9 +487,9 @@ func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
 			w.Applied, ok = d.settle(w.Settle, now)
 		case statestore.OpCacheSet:
 			if w.Lease != nil {
-				w.Applied, ok = d.lease(w.Lease, now)
+				w.Applied, ok = d.lease(ctx, w.Lease, now)
 			} else if w.Cache != nil {
-				w.Applied, ok = d.store(w.Cache, now)
+				w.Applied, ok = d.store(ctx, w.Cache, now)
 			}
 		case statestore.OpCacheInvalidate:
 			w.Applied, ok = d.invalidate(w.Invalidate, w.Bump, now)
@@ -503,6 +499,12 @@ func (d *Driver) Write(ctx context.Context, batch []*statestore.Write) {
 			ok = d.pluginIncr(sh, &w.Plugin, now)
 			sh.mu.Unlock()
 			w.Applied = ok
+		case statestore.OpSemanticSet:
+			if st := w.Semantic; st.Valid() {
+				delay, _ := d.receipt(st.Received)
+				ok = d.semantic.store(st, now.ms, delay)
+				w.Applied = st.Outcome == statestore.SemanticStored
+			}
 		default:
 			ok = false
 		}
@@ -551,8 +553,10 @@ func (d *Driver) sweepLoop(ctx context.Context, every time.Duration) {
 	}
 }
 
-// sweep reclaims every expired key, one shard lock at a time.
+// sweep reclaims every expired key and Semantic Cache entry, one lock at a
+// time.
 func (d *Driver) sweep(nowMs int64) {
+	d.semantic.sweep(nowMs)
 	for i := range d.shards {
 		sh := &d.shards[i]
 		sh.mu.Lock()
@@ -597,12 +601,13 @@ const (
 	maxStoreRate  = 4 << 20
 	// storeNodes is N_c. A memory store has one writer, its own Node, so
 	// memory alone takes N_c = 1 instead of the Node count: at the default
-	// 64 MiB that admits 134,217 bytes per second. redis keeps
-	// N_c = N_published, or 1,000 without one.
+	// 64 MiB that admits 134,217 bytes per second. redis takes the Node count
+	// of Ruralz Control, else stateStore.nodes, else 1,000.
 	storeNodes = 1
 )
 
-// AdmitStoreBytes applies the Response Cache memory rules: skip above 70%
+// AdmitStoreBytes applies the Response Cache memory rules (the Semantic Cache
+// has a bound of its own, which makes room instead): skip above 70%
 // of maxmemory, skip while the store grew by more than 10% of maxmemory
 // between readings until growth falls under 2%, and otherwise allow at
 // most min(2% of maxmemory per 10 s / N_c, 4 MiB per second) bytes between

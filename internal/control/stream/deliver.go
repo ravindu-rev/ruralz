@@ -586,7 +586,9 @@ func (x *session) nacked(m nackMsg, now time.Time) {
 		// delivery replaces the Node's whole configuration.
 		m.deterministic, c.redo = false, true
 	}
-	x.record(event{Kind: eventNack, Code: m.code, Deterministic: m.deterministic, Digest: msg.a.Digest.String(), Detail: m.detail})
+	x.record(event{
+		Kind: eventNack, Code: m.code, Deterministic: m.deterministic, Digest: msg.a.Digest.String(), Detail: m.detail, SignatureFailed: m.signatureFailed,
+	})
 	if refOf(c.want) != msg.a.ref {
 		x.update(true, func(st *fleet.NodeStatus) { st.LastSeen = now })
 		return

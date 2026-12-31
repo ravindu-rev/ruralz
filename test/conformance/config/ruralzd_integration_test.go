@@ -153,14 +153,9 @@ func TestBuiltRuralzdRunner(t *testing.T) {
 	if e := entryNamed(s, corpus.NegativeDir+"/RZ-CFG-003-alias-expansion"); bytes.Count(e.ExpectedText, []byte("\n")) <= maxRecordFindings {
 		t.Errorf("RZ-CFG-003-alias-expansion holds %d diagnostics, want more than one rejection record holds", bytes.Count(e.ExpectedText, []byte("\n")))
 	}
-	// Every stage of the pipeline takes an Upstream that speaks Kafka, which is
-	// Planned (M4).
 	dir := t.TempDir()
-	writeFiles(t, dir, map[string]string{bundleRoot: "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  listeners:\n" +
-		"    - name: http\n      protocol: http\n      port: 8080\n---\n" +
-		"apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: kafka\n" +
-		"  endpoints:\n    - address: \"127.0.0.1:9092\"\n  messaging:\n    topic: orders\n"})
-	r := run{bundle: dir}
+	writeFiles(t, dir, unservedBundle(""))
+	r := run{bundle: filepath.Join(dir, corpus.BundleDir)}
 	want, err := nodePath{s}.validate(t.Context(), r)
 	if err != nil {
 		t.Fatal(err)

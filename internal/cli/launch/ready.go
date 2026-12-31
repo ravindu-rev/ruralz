@@ -4,43 +4,14 @@
 package launch
 
 import (
-	"context"
 	"errors"
 	"io/fs"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/cli/adminclient"
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 )
-
-// Admin is the CLI's admin client of its child: plain HTTP to the
-// loopback admin port, with the generated operator token.
-type Admin struct {
-	client *adminclient.Client
-}
-
-// NewAdmin returns the admin client of the child whose admin port url
-// names, authenticating with ws's operator token.
-func NewAdmin(sio command.IO, url string, ws *Workspace, o Options) (*Admin, error) {
-	c, err := adminclient.New(adminclient.Config{
-		URL: url, TokenFile: ws.TokenFile(), Timeout: adminclient.DefaultTimeout,
-	}, adminclient.Options{Stderr: sio.Stderr, Clock: o.timer(), Rand: o.Rand, Version: o.version()})
-	if err != nil {
-		return nil, err
-	}
-	return &Admin{client: c}, nil
-}
-
-// URL returns the child's admin base URL.
-func (a *Admin) URL() string { return a.client.URL() }
-
-// Readyz returns one /readyz answer of the child.
-func (a *Admin) Readyz(ctx context.Context) (adminclient.Readiness, error) {
-	return a.client.Readyz(ctx)
-}
-
-// Close closes what the client's calls left open.
-func (a *Admin) Close() { a.client.Close() }
 
 // Reasons returns the reasons of a /readyz answer on one line: each
 // "<reason>[ <code>][: <detail>]", joined by "; ".
@@ -63,6 +34,28 @@ func Reasons(r adminclient.Readiness) string {
 		parts = append(parts, s)
 	}
 	return strings.Join(parts, "; ")
+}
+
+// RefusedError is the end of a wait for the child's readiness: the child
+// refused the Bundle and does not try it again.
+type RefusedError struct {
+	// Rejection is what the child says of that load.
+	Rejection adminapi.Rejection
+}
+
+// Error names the code and the message of the load.
+func (e *RefusedError) Error() string { return "ruralzd refused the Bundle: " + Cause(e.Rejection) }
+
+// Cause returns the code and the message of a load that the child rejected,
+// "<code> <message>", on one printable line.
+func Cause(rej adminapi.Rejection) string {
+	return command.Printable(strings.TrimSpace(rej.Code + " " + rej.Message))
+}
+
+// RejectedBy reports whether rej tells of a load of r: it names its digest, or
+// none, as the load failed before it had one.
+func (r *Render) RejectedBy(rej adminapi.Rejection) bool {
+	return rej.Digest == nil || *rej.Digest == r.TestDigest.String()
 }
 
 // CheckHolder reads the holder.json the child writes in its data

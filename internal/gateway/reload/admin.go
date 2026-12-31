@@ -37,6 +37,11 @@ type AdminSocketConfig struct {
 	// admin port is probe-bound, listens at once and is pinned (ADR-0015).
 	// A handover successor leaves it unset until Pin.
 	Steer bool
+	// Listening is called each time the admin API came to listen at other
+	// addresses (Addrs) and before the sockets that it leaves close, so that
+	// what it records never names an address that is another process's by then.
+	// Nil calls nothing.
+	Listening func(ctx context.Context)
 	// Fail receives a Serve that fails outside shutdown, a fatal part of
 	// the Node: the supervisor Drains on the failure timeline
 	// (drain.Drainer.Fail). Nil only logs it.
@@ -114,34 +119,51 @@ func (a *AdminSocket) Bind(ctx context.Context, port int) error {
 	}
 	old := a.cur
 	a.cur, a.port, a.serving = np, port, false
+	var came bool
 	var lerr error
 	if steer {
-		lerr = a.listenLocked()
+		came, lerr = a.listenLocked()
 	}
 	a.mu.Unlock()
+	if came {
+		a.tell(ctx)
+	}
 	stopAll(old)
 	return lerr
 }
 
 // Listen makes the current sockets listen and serves them, unless they
 // already are: a handover successor's, once its handover is accepted.
-func (a *AdminSocket) Listen(context.Context) error {
+func (a *AdminSocket) Listen(ctx context.Context) error {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.listenLocked()
+	came, err := a.listenLocked()
+	a.mu.Unlock()
+	if came {
+		a.tell(ctx)
+	}
+	return err
 }
 
-// listenLocked listens on and serves every current socket.
-func (a *AdminSocket) listenLocked() error {
+// tell calls AdminSocketConfig.Listening, which may ask for Addrs: its callers
+// do not hold mu.
+func (a *AdminSocket) tell(ctx context.Context) {
+	if a.cfg.Listening != nil {
+		a.cfg.Listening(ctx)
+	}
+}
+
+// listenLocked listens on and serves every current socket, and reports whether
+// they came to listen by that.
+func (a *AdminSocket) listenLocked() (bool, error) {
 	if len(a.cur) == 0 || a.serving || a.stopped {
-		return nil
+		return false, nil
 	}
 	lns, err := listenAll(a.cur)
 	if err != nil {
-		return errcode.Wrap(codeBind, fmt.Errorf("admin port %d: %w", a.port, err))
+		return false, errcode.Wrap(codeBind, fmt.Errorf("admin port %d: %w", a.port, err))
 	}
 	a.serveLocked(lns)
-	return nil
+	return true, nil
 }
 
 // listenAll makes every socket of ps listen and returns their listeners;
@@ -222,6 +244,7 @@ func (s *adminSwitch) Commit(ctx context.Context) error {
 	a.cur, a.port = s.np, s.port
 	a.serveLocked(lns)
 	a.mu.Unlock()
+	a.tell(ctx)
 	stopAll(old)
 	a.log.InfoContext(ctx, "admin port moved", "from", strconv.Itoa(oldPort), "to", strconv.Itoa(s.port))
 	return nil

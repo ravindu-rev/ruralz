@@ -15,7 +15,7 @@ import (
 )
 
 // Tests for At over keyed, indexed and set-item paths of every diag.Item
-// form, Clone independence, JSONValue of every kind and FileTable.Location.
+// form, Clone independence, JSONValue of every kind and back, and FileTable.Location.
 
 func str(s string) *Node         { return &Node{Kind: KindString, Text: s} }
 func num(k Kind, s string) *Node { return &Node{Kind: k, Text: s} }
@@ -233,6 +233,26 @@ func TestJSONValue(t *testing.T) {
 	b, err := json.Marshal(obj("n", num(KindFloat, "1.50e3")).JSONValue())
 	if err != nil || string(b) != `{"n":1.50e3}` {
 		t.Fatalf("encoded %s, %v", b, err)
+	}
+}
+
+// TestFromJSON makes a tree of a decoded document that has the same value, the members of
+// a map by name and each number as it is written.
+func TestFromJSON(t *testing.T) {
+	doc := map[string]any{
+		"z": []any{json.Number("1"), json.Number("-7"), json.Number("1.50"), json.Number("2e3"), json.Number("2E3"), nil, true},
+		"a": map[string]any{"b": "x", "a": "12"},
+	}
+	got := FromJSON(doc)
+	want := obj(
+		"a", obj("a", str("12"), "b", str("x")),
+		"z", list(num(KindInt, "1"), num(KindInt, "-7"), num(KindFloat, "1.50"), num(KindFloat, "2e3"), num(KindFloat, "2E3"), &Node{Kind: KindNull}, boolean(true)),
+	)
+	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(got.JSONValue(), any(doc)) {
+		t.Errorf("FromJSON() = %+v, want %+v", got, want)
+	}
+	if n := FromJSON(map[string]any{"m": map[string]any{}, "l": []any{}}); !reflect.DeepEqual(n.JSONValue(), any(map[string]any{"m": map[string]any{}, "l": []any{}})) {
+		t.Errorf("FromJSON() of an empty map and list = %+v", n)
 	}
 }
 

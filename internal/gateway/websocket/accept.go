@@ -19,6 +19,7 @@ import (
 	coder "github.com/coder/websocket"
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/cors"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -46,14 +47,16 @@ const guardMargin = CloseTimeout + time.Second
 
 // Admit admits the session that the request of c asks for, whatever its protocol
 // does with the messages: the request is an opening handshake (Check), the request
-// Phases let it pass, and it counts among the long-lived operations from then on.
+// Phases of phases let it pass, in that order, and it counts among the long-lived
+// operations from then on. A protocol whose messages are requests of their own runs
+// onRequestBody on those, so it is not among the Phases of the handshake then.
 // writeTimeout is the longest write bound that the session may have. r is the
 // request as the client sent it, for Welcome. ok is false when no session follows:
 // the client then has its answer.
-func Admit(ctx context.Context, c snapshot.Call, writeTimeout time.Duration) (r *http.Request, ok bool) {
+func Admit(ctx context.Context, c snapshot.Call, writeTimeout time.Duration, phases ...phase.Phase) (r *http.Request, ok bool) {
 	r = c.Request(ctx)
 	refused := Check(c, r)
-	for _, ph := range []phase.Phase{phase.OnRequestHeaders, phase.OnRoute} {
+	for _, ph := range phases {
 		if refused == nil {
 			refused = c.Phase(ctx, ph)
 		}
@@ -120,7 +123,7 @@ func offer(ctx context.Context, c snapshot.Call, r *http.Request, res *snapshot.
 		return snapshot.Reply{}, errGone
 	case reply.Generated || reply.Status != http.StatusSwitchingProtocols:
 		return snapshot.Reply{}, errAnswered
-	case res.Live && foreign(c, r) && !readable(c, r, reply.Header):
+	case res.Live && cors.Foreign(c.Exchange(), r.Header) && !readable(c, r, reply.Header):
 		return snapshot.Reply{}, errOrigin
 	}
 	return reply, nil
@@ -170,10 +173,12 @@ func (e *Engine) Accept(c snapshot.Call, r *http.Request, reply snapshot.Reply, 
 	for _, f := range []string{handshake.FieldExtensions, "Content-Length", "Transfer-Encoding", "Trailer"} {
 		delete(h, f)
 	}
-	if p := chosen(h); p == "" || !handshake.Has(r.Header, handshake.FieldProtocol, p) {
+	conn = e.newConn(s)
+	if p := chosen(h); p != "" && handshake.Has(r.Header, handshake.FieldProtocol, p) {
+		conn.subprotocol = p
+	} else {
 		delete(h, handshake.FieldProtocol)
 	}
-	conn = e.newConn(s)
 	conn.in.client = true
 	if s.Compression {
 		var answer string

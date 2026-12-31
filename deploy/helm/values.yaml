@@ -30,6 +30,12 @@ control:
   # Only ordinals from this number on take a new version: to upgrade, set it
   # to the number of replicas and lower it one at a time.
   partition: 0
+  # The Job that helm uninstall runs last. The CustomResourceDefinitions of
+  # ruralz.io stay, and the Job takes the release's conversion webhook out of
+  # them, so that every object stays readable. Only a release that has the
+  # webhook and control.config.crd.bindings runs it. With false, do it by
+  # hand: kubectl replace -f ruralz-crds.yaml.
+  cleanupJob: true
   # The process configuration of ruralz-control, as in
   # docs/architecture/04-control-plane-and-gitops.md, "Process
   # configuration". Every file it names is a key of the Secret
@@ -58,6 +64,12 @@ nodes:
   # listener with http3: true. The Service then needs a load balancer that
   # serves TCP and UDP at one address.
   http3: false
+  # securityContext.sysctls of the pods, each a name and a value, both text:
+  # kernel settings that hold for the pod alone, such as net.ipv4.tcp_wmem,
+  # which bounds what the kernel holds for a client that went silent.
+  # Kubernetes starts a pod only with settings that it calls safe or that the
+  # kubelet allows.
+  sysctls: []
   image:
     # Tag of ghcr.io/ravindu-rev/ruralzd, as control.image.tag. An upgrade
     # moves Ruralz Control first: pin the running version here until then.

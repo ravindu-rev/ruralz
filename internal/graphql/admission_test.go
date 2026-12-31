@@ -5,12 +5,16 @@ package graphql
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/testkit/allocs"
@@ -22,7 +26,7 @@ func TestRulesOf(t *testing.T) {
 	t.Parallel()
 	yes, no, depth := true, false, int32(3)
 	trusted := trustedOf(t, "{a}")
-	limits := DefaultLimits()
+	limits, session := DefaultLimits(), Session{Operations: 20, PerSecond: 10, KeepAlive: 15 * time.Second}
 	limits.MaxDepth = 3
 	for _, tt := range []struct {
 		name    string
@@ -30,11 +34,15 @@ func TestRulesOf(t *testing.T) {
 		trusted *Trusted
 		want    Rules
 	}{
-		{"none", nil, nil, Rules{Limits: DefaultLimits(), Automatic: true}},
-		{"empty", &v1alpha1.ValidationGraphQLConfig{}, nil, Rules{Limits: DefaultLimits(), Automatic: true}},
-		{"automatic", &v1alpha1.ValidationGraphQLConfig{AutomaticPersistedQueries: &yes}, nil, Rules{Limits: DefaultLimits(), Automatic: true}},
-		{"a limit, automatic off", &v1alpha1.ValidationGraphQLConfig{MaxDepth: &depth, AutomaticPersistedQueries: &no}, nil, Rules{Limits: limits}},
-		{"trusted", &v1alpha1.ValidationGraphQLConfig{}, trusted, Rules{Limits: DefaultLimits(), Automatic: true, Trusted: trusted}},
+		{"none", nil, nil, Rules{Limits: DefaultLimits(), Automatic: true, Session: session}},
+		{"empty", &v1alpha1.ValidationGraphQLConfig{}, nil, Rules{Limits: DefaultLimits(), Automatic: true, Session: session}},
+		{"automatic", &v1alpha1.ValidationGraphQLConfig{AutomaticPersistedQueries: &yes}, nil, Rules{Limits: DefaultLimits(), Automatic: true, Session: session}},
+		{"a limit, automatic off", &v1alpha1.ValidationGraphQLConfig{MaxDepth: &depth, AutomaticPersistedQueries: &no}, nil, Rules{Limits: limits, Session: session}},
+		{"trusted", &v1alpha1.ValidationGraphQLConfig{}, trusted, Rules{Limits: DefaultLimits(), Automatic: true, Trusted: trusted, Session: session}},
+		{
+			"a bound of a session", &v1alpha1.ValidationGraphQLConfig{MaxSessionOperations: &depth}, nil,
+			Rules{Limits: DefaultLimits(), Automatic: true, Session: Session{Operations: 3, PerSecond: 10, KeepAlive: 15 * time.Second}},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -424,6 +432,132 @@ func TestReread(t *testing.T) {
 				t.Errorf("Reread gives %s, %v, want %s", got, err, tt.want)
 			}
 		})
+	}
+}
+
+// byVariables is a Schema that knows the field a alone, and prices an operation by
+// the variable n of its request.
+type byVariables struct {
+	// asked are the operations and the limits that it was asked about.
+	asked []string
+}
+
+// Check implements Schema.
+func (s *byVariables) Check(o *Operation, l Limits) error {
+	s.asked = append(s.asked, fmt.Sprintf("%s %s of %d", o.Text(), o.Variables(), l.MaxComplexity))
+	if !strings.HasSuffix(o.Text(), "{a}") {
+		return refuse("no such field")
+	}
+	var values struct{ N int }
+	if o.Variables() != nil {
+		if err := json.Unmarshal(o.Variables(), &values); err != nil {
+			return err
+		}
+	}
+	return l.CheckComplexity(o, values.N)
+}
+
+// TestSchema checks that a Route with a schema holds an operation to it for each
+// Policy, after what needs none, and once more when a Policy has changed the
+// variables alone, since these can change what it costs.
+func TestSchema(t *testing.T) {
+	t.Parallel()
+	points := func(n int) Rules {
+		rs := DefaultRules()
+		rs.Limits.MaxComplexity, rs.Limits.MaxFields = n, 0
+		return rs
+	}
+	trusts := points(9)
+	trusts.Trusted = trustedOf(t, "{a}")
+	flat := points(9)
+	flat.Limits.MaxDepth = 0
+	const cheap, dear = `{"n":3}`, `{"n":6}`
+	for _, tt := range []struct {
+		name      string
+		document  string
+		variables string
+		rules     []Rules
+		// reread is the body that the Policies leave, empty for the client's.
+		reread string
+		// asked is what the schema was asked, and text is in the refusal, empty
+		// for none.
+		asked []string
+		text  string
+	}{
+		{"one Policy", "{a}", cheap, []Rules{points(3)}, "", []string{"query{a} " + cheap + " of 3"}, ""},
+		{"no Policy", "{a}", cheap, nil, "", []string{"query{a} " + cheap + " of 5000"}, ""},
+		{"two Policies", "{a}", cheap, []Rules{points(5), points(4)}, "", []string{"query{a} " + cheap + " of 5", "query{a} " + cheap + " of 4"}, ""},
+		{"past the second", "{a}", cheap, []Rules{points(5), points(2)}, "", []string{"query{a} " + cheap + " of 5", "query{a} " + cheap + " of 2"}, "over the limit of 2"},
+		{"no such field", "{b}", "", []Rules{points(5)}, "", []string{"query{b}  of 5"}, "no such field"},
+		{"no such field in a document that is not trusted", "{b}", "", []Rules{trusts}, "", nil, "none of the trusted documents"},
+		{"no such field past a limit that needs no schema", "{b}", "", []Rules{flat}, "", nil, "over the limit of 0"},
+		{"other variables", "{a}", cheap, []Rules{trusts, points(6)}, `{"query":"query{a}","variables":` + dear + `}`, []string{
+			"query{a} " + cheap + " of 9", "query{a} " + cheap + " of 6", "query{a} " + dear + " of 9", "query{a} " + dear + " of 6",
+		}, ""},
+		{"other variables past a limit", "{a}", cheap, []Rules{points(5)}, `{"query":"query{a}","variables":` + dear + `}`, []string{
+			"query{a} " + cheap + " of 5", "query{a} " + dear + " of 5",
+		}, "over the limit of 5"},
+		{"another operation", "{a}", cheap, []Rules{points(5)}, `{"query":"mutation{a}"}`, []string{"query{a} " + cheap + " of 5", "mutation{a}  of 5"}, ""},
+		{"another operation that has no such field", "{a}", cheap, []Rules{points(5)}, `{"query":"{b}"}`, []string{"query{a} " + cheap + " of 5", "query{b}  of 5"}, "no such field"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := &Request{Query: tt.document}
+			if tt.variables != "" {
+				r.Variables = []byte(tt.variables)
+			}
+			a, err := Admit(t.Context(), r, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &byVariables{}
+			a.By(s)
+			for i := 0; err == nil && i < len(tt.rules); i++ {
+				err = a.Check(tt.rules[i])
+			}
+			if err == nil {
+				err = a.Settle(t.Context(), nil)
+			}
+			if err == nil && tt.reread != "" {
+				_, err = a.Reread([]byte(tt.reread), nil)
+			}
+			switch {
+			case tt.text != "" && err == nil:
+				t.Errorf("the operation runs, want a refusal with %q", tt.text)
+			case tt.text != "":
+				wantRefusal(t, err, CodeRefused, tt.text)
+			case err != nil:
+				t.Errorf("the operation is refused: %v", err)
+			default:
+			}
+			if !slices.Equal(s.asked, tt.asked) {
+				t.Errorf("the schema was asked about %q, want %q", s.asked, tt.asked)
+			}
+		})
+	}
+}
+
+// TestSettleInHalves checks that a caller which has more to ask of an operation
+// than its rules do registers the document after that alone.
+func TestSettleInHalves(t *testing.T) {
+	t.Parallel()
+	store := cacheOf(t)
+	a, err := Admit(t.Context(), &Request{Query: "{a}", Hash: Hash("{a}")}, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.CheckDefaults(); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.rules) != 1 || a.CheckDefaults() != nil || len(a.rules) != 1 {
+		t.Errorf("the defaults were checked %d times, want once", len(a.rules))
+	}
+	if store.Bytes() != 0 || a.Operation() == nil {
+		t.Errorf("the store has %d bytes, and the operation is %v, before Register", store.Bytes(), a.Operation())
+	}
+	a.Register(t.Context(), store)
+	if d, ok, _ := store.Document(t.Context(), Hash("{a}")); !ok || d != "{a}" || a.Operation() != nil {
+		t.Errorf("Register leaves the document %q and the operation %v", d, a.Operation())
 	}
 }
 

@@ -39,7 +39,8 @@
 //     the transform.request places, the authz.cel rule, and the when of a
 //     Policy that gates the request body at its attachment), or
 //     response.body outside the transform.response places and the when of a
-//     transform.response Policy;
+//     transform.response Policy, or response.code outside accessLog.when and
+//     what a Policy evaluates in onResponse;
 //   - constructs a Ruralz object type, such as ruralz.Request{};
 //   - passes a time zone that is not the literal "UTC" or a literal UTC
 //     offset such as "+02:00" to a timestamp accessor, because a named zone
@@ -56,9 +57,15 @@
 //
 // References reports what a source reads at a site without planning a
 // program, for decisions taken before Filters are built, such as whether
-// a transform's CEL field reads the body it acts on. Residency tells the
-// residency terms of an AIModel candidate's when, and what they read
-// besides Consumer tags, Tier and route, for ruralz bundle audit.
+// a transform's CEL field reads the body it acts on. expr.Refs.Reads names
+// what it reads of the parameters, the header fields and the body of the
+// request, what it does with each and whether it always reads it: the
+// parameters of a REST request, for a Route with a fixed GraphQL operation
+// (docs/architecture/07-multi-protocol.md "Fixed operations"). Residency
+// tells the residency terms of an AIModel candidate's when, and what they
+// read besides Consumer tags, Tier and route, and ClientText whether the
+// body of a transform.request writes text of a client as it is, both for
+// ruralz bundle audit.
 //
 // # Cost
 //

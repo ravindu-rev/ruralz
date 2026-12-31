@@ -1,0 +1,52 @@
+[
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "shop-pages",
+    "type": "cors",
+    "filterClass": "cors",
+    "slot": "cors",
+    "from": "Route",
+    "reason": "slot cors"
+  },
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "shop-cache",
+    "type": "cache",
+    "filterClass": "cache",
+    "slot": "cache",
+    "from": "Route",
+    "reason": "slot cache"
+  },
+  {
+    "phase": "onRequestBody",
+    "leg": "client",
+    "policy": "page-documents",
+    "type": "validation.graphql",
+    "filterClass": "validation",
+    "slot": "graphql",
+    "from": "Route",
+    "reason": "slot graphql"
+  },
+  {
+    "phase": "onResponse",
+    "leg": "client",
+    "policy": "shop-cache",
+    "type": "cache",
+    "filterClass": "cache",
+    "slot": "cache",
+    "from": "Route",
+    "reason": "slot cache"
+  },
+  {
+    "phase": "onResponse",
+    "leg": "client",
+    "policy": "shop-pages",
+    "type": "cors",
+    "filterClass": "cors",
+    "slot": "cors",
+    "from": "Route",
+    "reason": "slot cors"
+  }
+]

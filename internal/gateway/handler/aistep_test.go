@@ -530,7 +530,7 @@ func (n *modelNode) replay(route, upstream string, r *http.Request) result {
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	resp, err := p.Replay(n.t.Context(), route, upstream, r)
+	resp, _, err := p.Replay(n.t.Context(), route, upstream, "", r)
 	if err != nil {
 		n.t.Fatalf("Replay of the Route %s = %v", route, err)
 	}

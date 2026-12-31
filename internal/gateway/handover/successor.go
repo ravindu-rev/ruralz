@@ -652,11 +652,12 @@ func (s *Successor) follow(ctx context.Context, p *peer) {
 	}()
 }
 
-// apply lowers the ceilings by u, logging an unreadable memory.max once.
+// apply lowers the ceilings by u, logging once a memory limit of the cgroup
+// that does not read.
 func (s *Successor) apply(ctx context.Context, u Usage) {
 	if err := s.ceil.apply(u); err != nil {
 		s.usageWarn.Do(func() {
-			s.log.WarnContext(ctx, "handover: memory.max unreadable", catalog.KeyError, err.Error())
+			s.log.WarnContext(ctx, "handover: the memory limit of the cgroup does not read", catalog.KeyError, err.Error())
 		})
 	}
 }

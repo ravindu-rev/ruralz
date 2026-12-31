@@ -580,8 +580,9 @@ func (tr *trip) hit(tb testing.TB) *filter.Response {
 	if tr.result.Outcome != filter.Respond || r == nil {
 		tb.Fatalf("the Policy says %s, want a hit", tr.verdict())
 	}
-	if want := (http.Header{"Content-Type": r.Header["Content-Type"]}); r.Status != http.StatusOK || !r.Cached || r.Code != "" || !maps.EqualFunc(r.Header, want, slices.Equal) {
-		tb.Errorf("the response is %+v, want 200, cached, with a Content-Type alone", r)
+	want := http.Header{"Content-Type": r.Header["Content-Type"], "Cache-Status": r.Header["Cache-Status"]}
+	if r.Status != http.StatusOK || !r.Cached || r.Code != "" || !maps.EqualFunc(r.Header, want, slices.Equal) || len(want["Cache-Status"]) != 1 {
+		tb.Errorf("the response is %+v, want 200, cached, with a Content-Type and a Cache-Status alone", r)
 	}
 	return r
 }

@@ -11,26 +11,29 @@
 //
 // SpecOf resolves Gateway spec.stateStore into driver configurations:
 // driver memory (the default) or redis; for redis, topology standalone
-// (the default), cluster or sentinel, the resolved url, the TLS block and
-// the zone map; timeout, 50 ms by default, where 0 attempts no call; and
-// the optional cache connection, a second redis connection only the
-// Response Cache and the Semantic Cache use, with its own TLS block and
-// zone map and the main timeout. Without stateStore the Node uses RURALZ_STATE_STORE_URL, when
-// it resolved, as a standalone redis URL without a zone map, else the
-// memory driver.
+// (the default), cluster or sentinel, the resolved url, the TLS block,
+// the zone map and the number of Nodes; timeout, 50 ms by default, where 0
+// attempts no call; and, beside either driver, the optional cache connection,
+// a second redis connection only the Response Cache and the Semantic Cache use,
+// with its own TLS block and zone map and with the timeout and the number of
+// Nodes of stateStore. Without stateStore the Node uses RURALZ_STATE_STORE_URL,
+// when it resolved, as a standalone redis URL without a zone map or a number of
+// Nodes, else the memory driver.
 //
-// # Zones
+// # Zones and the number of Nodes
 //
 // Each redis connection labels its calls' durations same, cross or
 // unknown by comparing the zone of the server a call went to, from its
 // zone map (stateStore.zones, stateStore.cache.zones, keyed by
 // netaddr.CanonicalHost), with the Node's RURALZ_ZONE, which the ruralzd
-// wiring passes in Config.Deps.Zone from internal/gateway/setting. The
-// zone map is not part of a driver's key: a Hot Reload that changes only
-// it keeps the driver, and the newer snapshot's handle gives the driver
-// its map at the snapshot's first call, after the swap (Handle.Store), so
-// the changed map labels calls from the swap on and a snapshot that is
-// never published changes nothing.
+// wiring passes in Config.Deps.Zone from internal/gateway/setting. Each
+// also divides what the caches may write by stateStore.nodes while Ruralz
+// Control publishes no Node count (statestore.NodeSetter). Neither setting is
+// part of a driver's key: a Hot Reload that changes only them keeps the
+// driver, and the newer snapshot's handle gives the driver its own at the
+// snapshot's first call, after the swap (Handle.Store), so the changed ones
+// apply from the swap on and a snapshot that is never published changes
+// nothing.
 //
 // # Drivers and handles
 //
@@ -39,10 +42,12 @@
 // shared by key: the role, the driver and, for redis, the topology, URL
 // and TLS block references. A Hot Reload that keeps the State Store
 // configuration therefore keeps its driver, with its connections, breakers
-// and loaded scripts, and the memory driver with its counters. A new
-// timeout, source or zone map keeps the driver too: each call carries its
-// Policy's stateStoreTimeout, Config.DefaultTimeout stays the value the
-// driver opened with, and the zone map moves as Zones says. A changed
+// and loaded scripts, and the memory driver with its counters and cache
+// entries. A new
+// timeout, source, zone map or number of Nodes keeps the driver too: each
+// call carries its Policy's stateStoreTimeout, Config.DefaultTimeout stays
+// the value the driver opened with, and the last two move as the section
+// above says. A changed
 // driver, topology, URL or TLS block reference opens a new driver through
 // the injected opener before the swap; the old driver closes once the last
 // snapshot holding it is freed and the post-commit queue has written or
@@ -86,7 +91,7 @@
 //
 // The Manager owns the Node's postcommit.Queue, and each connection's
 // Enqueuer queues writes for the driver serving it. Close flushes the
-// queue for up to 5 s at Drain, then closes every driver.
+// queue for up to 1.9 s at Drain, then closes every driver.
 //
 // # Degraded states and warnings
 //
@@ -105,11 +110,11 @@
 // noeviction or a store a cache Policy uses, the dedicated cache connection
 // or the shared main one, reports neither noeviction nor volatile-ttl,
 // state_store_unauthenticated, and semantic_cache_unsupported while a store
-// that a Semantic Cache uses reports that it offers no vector search, as the
-// memory driver always does. Drivers report through Status and leave
+// that a Semantic Cache uses reports that it offers no vector search.
+// Drivers report through Status and leave
 // these to the Manager. It logs a warning when the memory fallback starts,
 // since memory multiplies every Rate Limit and Quota by the Node count,
 // when the memory driver starts serving a Cluster of several Nodes, and
-// when the Response Cache starts sharing the State Store that holds limit
+// when the Response Cache starts sharing the redis deployment that holds limit
 // keys.
 package manager

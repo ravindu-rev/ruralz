@@ -65,17 +65,6 @@ func (l *lane) ended() bool {
 	}
 }
 
-// serverClock is one reading of a server's clock: its time in Unix
-// milliseconds, and when the Node had it.
-type serverClock struct {
-	ms int64
-	at time.Time
-}
-
-// now returns the server's time, late by what the reading took to arrive and
-// so never ahead of the server.
-func (c *serverClock) now(clk clock.Clock) int64 { return c.ms + clk.Since(c.at).Milliseconds() }
-
 // indexState is where one index is on one shard. The zero value is an index
 // that is not there yet, or no longer.
 type indexState struct {
@@ -92,7 +81,6 @@ type vectors struct {
 	free chan *lane
 	// running counts the lookups that have a place, at most cap(free).
 	running atomic.Int32
-	clock   atomic.Pointer[serverClock]
 	// passes counts what asked for an upkeep pass since the one that runs
 	// began, what started that one included; 0 while none runs.
 	passes atomic.Int32

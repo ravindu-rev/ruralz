@@ -395,6 +395,9 @@ func (r *Registry) buildNode() error {
 	n.BufferedBytes = gauge(catalog.NodeBufferedBytes)
 	n.TapEventsDropped = counter(catalog.TapEventsDroppedTotal, 0)
 	n.AccessLogCELErrors = counter(catalog.TelemetryAccessLogCELErrorsTotal, 0)
+	for reason := range emit.NumAICaptureLossReasons {
+		n.AICaptures[reason] = counter(catalog.AIIncompleteCapturesTotal, reason)
+	}
 	for op := range emit.NumStateOps {
 		for zone := range emit.NumStateZones {
 			n.State.CallDuration[op][zone] = hist(catalog.StateCallDurationSeconds, op*emit.NumStateZones+zone)
@@ -443,7 +446,7 @@ func (r *Registry) buildNode() error {
 func gatewayNodeFamilies() []string {
 	return []string{
 		catalog.HTTPNodeResponsesTotal, catalog.HTTPGatewayDurationSkippedTotal, catalog.NodeBufferedBytes, catalog.TapEventsDroppedTotal,
-		catalog.TelemetryAccessLogCELErrorsTotal, catalog.StateCallDurationSeconds, catalog.StateOpsTotal, catalog.StateCallsTotal,
+		catalog.TelemetryAccessLogCELErrorsTotal, catalog.AIIncompleteCapturesTotal, catalog.StateCallDurationSeconds, catalog.StateOpsTotal, catalog.StateCallsTotal,
 		catalog.StateWritesDroppedTotal, catalog.StateWriteQueueItems, catalog.StateInflightCalls, catalog.ConfigActivationsTotal,
 		catalog.ConfigRetiredSnapshots, catalog.ConfigEngineMemoryBytes, catalog.ConfigEngineEntities, catalog.SnapshotRetirementEndedTotal,
 		catalog.ConfigActivationDurationSeconds, catalog.ConfigSecretRotationFailuresTotal,

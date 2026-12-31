@@ -20,15 +20,25 @@
 // never seen, however near it is.
 //
 // A request goes by, a bypass, where nothing can or should be compared: without a
-// principal, for an AIModel without both parameters of cache.semantic, with media,
-// tool results or parameters off the grid, with a question over MaxText, where config.key
-// has a runtime error, and where the Node has as many embedding calls or lookups under way
-// as it may, or no memory for one more.
+// principal, for an AIModel without both parameters of cache.semantic, with no-store, with
+// media, tool results or parameters off the grid, with a question over MaxText, where
+// config.key has a runtime error, and where the Node has as many embedding calls or lookups
+// under way as it may, or no memory for one more.
+//
+// # What a client may ask
+//
+// The Cache-Control of a request counts by the rules of the Response Cache
+// (docs/architecture/09-traffic-management-and-resilience.md "Response caching"). max-age
+// and min-fresh bound the age of the entry that the State Store is asked for. Where no
+// entry would do, as with no-cache, the question is embedded without a lookup, so that the
+// answer of the model can be stored. With only-if-cached no model is asked: a miss, a
+// bypass and a failure end the request with RZ-RT-018, whatever failureMode says.
 //
 // # Hits
 //
 // The entry is the answer as the document of the API that the client speaks, and a client
-// that asks for a stream gets the events of one (dialect.Format.Replay). It goes out as
+// that asks for a stream gets the events of one (dialect.Format.Replay). Its Cache-Status
+// says that it is a hit, and for how long the entry still lives. It goes out as
 // filter.Response.Cached, so every Policy of onResponse and onChunk runs on it as on the
 // answer of a model. It is free, since no attempt was made, but under config.chargeHits,
 // where a Token Budget is charged what the completion cost when it was made: an entry
@@ -49,7 +59,8 @@
 // code: a State Store without vector search is one of these. The State Store is asked
 // first whether it can look at all, so nobody pays for a vector that nothing is compared
 // with. limits.maxBufferedBytes without room for the cache is no failure of either, and
-// the request goes by under both modes.
+// the request goes by under both modes. Under only-if-cached neither mode has a say, since
+// the client takes no answer of a model.
 //
 // # Memory
 //

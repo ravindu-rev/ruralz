@@ -7,6 +7,7 @@
 // release.yml, release-build.yml, `make release-dry-run` and `make release`:
 //
 //	releasekit next          [-C DIR] [-to REF] [-outputs FILE]
+//	releasekit tested        [-C DIR] [-to REF] [-outputs FILE] [-api URL] [-repo OWNER/NAME]
 //	releasekit image         -dir DIR [-metadata FILE]
 //	releasekit chart         [-C DIR] -version V -commit C -out DIR
 //	releasekit push-chart    -chart DIR [-registry URL]
@@ -40,6 +41,13 @@
 // to standard output without it; version is empty when nothing is
 // released. A release tag of the version due on another commit is a
 // finding.
+//
+// tested decides whether the release of the commit -to runs the tests of the
+// PR pipeline again. It writes tested=true to -outputs, or to standard output
+// without it, when the commit merges a pull request whose head already
+// contained main and has the same files, and GitHub lists a run of pr.yml that
+// passed for a pull request with that head. In every other case, a GitHub API
+// that does not answer included, it writes tested=false and prints why.
 //
 // image checks the OCI image layout one image's build wrote (one image
 // index holding one image manifest per platform of the image plan, every
@@ -228,7 +236,7 @@ func (e environ) github(api, repo string) (*github, error) {
 	return newGitHub(api, repo, e.token(), e.client)
 }
 
-const usage = "usage: releasekit next|image|chart|push-chart|scorecard|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate|publish-npm [flags]"
+const usage = "usage: releasekit next|tested|image|chart|push-chart|scorecard|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pdk-package|publish-crate|publish-npm [flags]"
 
 // run dispatches a subcommand and returns the exit status.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, env environ) int {
@@ -241,6 +249,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	fs.SetOutput(stderr)
 	root := "."
 	var xo nextOptions
+	var tdo testedOptions
 	var po packageOptions
 	var no notesOptions
 	var vo verifyOptions
@@ -275,6 +284,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 		fs.StringVar(&root, "C", ".", "repository root: a clone with its whole history and tags")
 		fs.StringVar(&xo.to, "to", "HEAD", "the commit a push to main brings")
 		fs.StringVar(&xo.outputs, "outputs", "", "append version, tag, previous and tagged to this file ($GITHUB_OUTPUT); empty prints them")
+	case "tested":
+		fs.StringVar(&root, "C", ".", "repository root: a clone with its whole history")
+		fs.StringVar(&tdo.to, "to", "HEAD", "the commit to release")
+		fs.StringVar(&tdo.outputs, "outputs", "", "append tested to this file ($GITHUB_OUTPUT); empty prints it")
+		apiFlags()
 	case "image":
 		need(flagRef{"dir", "OCI image layout of the image build", &imo.dir})
 		fs.StringVar(&imo.metadata, "metadata", "", "docker buildx --metadata-file of the push; its index digest must be the layout's")
@@ -381,6 +395,19 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 			}
 		}
 		asFindings()
+	case "tested":
+		tdo.root = root
+		var g *github
+		var r testedResult
+		if g, err = env.github(api, repo); err == nil {
+			r, err = runTested(ctx, tdo, runGit, g)
+		}
+		if err == nil {
+			_, _ = fmt.Fprintf(stdout, "releasekit: %s\n", r.Reason)
+			if tdo.outputs == "" {
+				err = r.writeOutputs(stdout)
+			}
+		}
 	case "image":
 		var digest string
 		if digest, err = runImage(imo); err == nil {

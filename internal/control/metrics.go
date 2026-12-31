@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"github.com/ravindu-rev/ruralz/internal/control/conversion"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -20,6 +21,8 @@ type metrics struct {
 	applied emit.Counter
 	refused emit.Counter
 	commit  emit.Histogram
+	// conversions are those of the conversion webhook.
+	conversions *conversion.Metrics
 }
 
 // newMetrics resolves the handles.
@@ -33,6 +36,9 @@ func newMetrics(reg *aggregate.Registry) (metrics, error) {
 		return metrics{}, fmt.Errorf("control: %w", err)
 	}
 	if m.commit, err = reg.Histogram(catalog.ControlRaftCommitDurationSeconds); err != nil {
+		return metrics{}, fmt.Errorf("control: %w", err)
+	}
+	if m.conversions, err = conversion.NewMetrics(reg); err != nil {
 		return metrics{}, fmt.Errorf("control: %w", err)
 	}
 	return m, nil

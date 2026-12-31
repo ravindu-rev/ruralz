@@ -408,6 +408,29 @@ func (c *Content) Pieces() iter.Seq2[[]byte, bool] {
 	return c.pieces(isInline, false, nil)
 }
 
+// Size returns how many bytes Pieces yields at most, and any of the Forms: as many as its
+// texts take in the body, where an escape sequence is longer than what it stands for.
+func (c *Content) Size() int64 {
+	size, texts := 0, c.Texts
+	for i := range c.Parts {
+		p, n := &c.Parts[i], 0
+		for n < len(texts) && int(texts[n].Part) == i {
+			n++
+		}
+		switch {
+		case p.Repeat || !isInline(p.Kind):
+		case p.Kind == KindOther:
+			for _, t := range texts[:n] {
+				size += t.End - t.Start
+			}
+		default:
+			size += p.Name.End - p.Name.Start + p.Value.End - p.Value.Start
+		}
+		texts = texts[n:]
+	}
+	return int64(size)
+}
+
 // isInline reports whether the Texts of a part of the kind hold all of it.
 func isInline(k Kind) bool { return k.Class() == "" }
 

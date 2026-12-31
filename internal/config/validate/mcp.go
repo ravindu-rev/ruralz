@@ -4,6 +4,7 @@
 package validate
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +13,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
+	"github.com/ravindu-rev/ruralz/internal/graphql/restparam"
+	"github.com/ravindu-rev/ruralz/internal/grpc/httprule"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -21,15 +24,19 @@ import (
 // (docs/architecture/06-ai-llm-gateway.md "MCP Server"): one that a request
 // matches on its headers alone and that can serve a tool (RZ-CFG-060), a
 // method the Route allows, and a schema that asks for the captures of its path:
-// an inputSchema that names them, or a body schema that inputSchemaFrom can merge
-// with them (each RZ-CFG-005). It records the schema that inputSchemaFrom stands
-// for (Result.ToolSchemas). Whatever else the tool schemas of the Policy break is
-// a finding of the injected check.
-func (u *unit) mcpTools(cfg *v1alpha1.AIMCPConfig) {
+// an inputSchema that names them, or, for inputSchemaFrom, a body schema that merges
+// with them, a request message whose fields a schema can describe, or a fixed GraphQL
+// operation whose variables say what they read (each RZ-CFG-005). It records the schema
+// that inputSchemaFrom stands for (Result.ToolSchemas). Whatever else the tool schemas of
+// the Policy break is a finding of the injected check.
+func (u *unit) mcpTools(ctx context.Context, cfg *v1alpha1.AIMCPConfig) {
 	c := toolCheck{u: u, bodies: map[string]*bodySchema{}}
 	c.listeners = u.servedOn(u.ix.mcpRoutes[u.r.Name])
 	stop := u.ix.schemaStop
 	for i := range cfg.Tools {
+		if ctx.Err() != nil {
+			return
+		}
 		u.w.charge(1)
 		t := &cfg.Tools[i]
 		r, ok := u.ix.lookup(v1alpha1.KindRoute, t.Route)
@@ -42,7 +49,19 @@ func (u *unit) mcpTools(cfg *v1alpha1.AIMCPConfig) {
 		}
 		at := specPath(diag.Field("config"), diag.Field("tools"), diag.Keyed("name", t.Name))
 		c.route(at.Append(diag.Field("route")), r, &rt.Spec)
-		c.method(at.Append(diag.Field("method")), t, r, &rt.Spec)
+		method := c.method(at.Append(diag.Field("method")), t, r, &rt.Spec)
+		var (
+			rule *httprule.Binding
+			why  error
+		)
+		transcodes, fixed := u.ix.transcodes(&rt.Spec, u.w), fixedOperation(&rt.Spec) != nil
+		var request *restparam.Request
+		switch {
+		case transcodes:
+			rule, why = c.rule(ctx, at.Append(diag.Field("route")), r, rt, method)
+		case fixed:
+			request = c.operation(at.Append(diag.Field("route")), r, rt, method)
+		}
 		if t.InputSchemaFrom != v1alpha1.MCPSchemaSourceOpenAPI {
 			c.captures(at.Append(diag.Field("inputSchema")), t, r, &rt.Spec)
 			continue
@@ -55,7 +74,16 @@ func (u *unit) mcpTools(cfg *v1alpha1.AIMCPConfig) {
 		} else if past {
 			continue
 		}
-		if s := c.schema(from, r, &rt.Spec); s != nil {
+		var s *tree.Node
+		switch {
+		case transcodes:
+			s = c.messageSchema(from, r, rt, method, rule, why)
+		case !fixed:
+			s = c.routeSchema(from, r, &rt.Spec)
+		case request != nil && method != "":
+			s = c.operationSchema(from, r, &rt.Spec, method, request)
+		}
+		if s != nil {
 			u.schemas = append(u.schemas, ToolSchema{Policy: u.r.Name, Tool: t.Name, Schema: s})
 		}
 	}
@@ -196,10 +224,11 @@ func (c *toolCheck) route(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec)
 	c.answer(refuse, sp)
 }
 
-// answer refuses a target Route whose requests neither http Upstreams nor a
-// composition answer. A Route that nothing answers has a finding of its own.
+// answer refuses a target Route whose requests neither http or grpc Upstreams, nor a
+// composition, nor a fixed GraphQL operation answer. A Route that nothing answers has a
+// finding of its own.
 func (c *toolCheck) answer(refuse func(why, hint string, field ...diag.PathElem), sp *v1alpha1.RouteSpec) {
-	const goes = "a tool runs http Upstreams or a composition"
+	const goes = "a tool runs http or grpc Upstreams, a composition or a fixed GraphQL operation"
 	if mcp, _ := c.u.mcpPolicy(sp.Policies); mcp != "" {
 		refuse("its ai.mcp Policy "+quote(mcp)+" makes it an MCP Server, whose tools call none", "", diag.Field("policies"), diag.Keyed("name", mcp))
 		return
@@ -207,11 +236,12 @@ func (c *toolCheck) answer(refuse func(why, hint string, field ...diag.PathElem)
 	switch {
 	case sp.Redirect != nil:
 		refuse("it answers with a redirect, and "+goes, "", diag.Field("redirect"))
+	case fixedOperation(sp) != nil:
 	case sp.GraphQL != nil && sp.GraphQL.Supergraph != nil:
 		refuse("graphql.supergraph answers its requests, and "+goes, "", diag.Field("graphql"), diag.Field("supergraph"))
 	default:
 		for _, e := range sp.Upstreams {
-			if p, _, ok := c.u.protocolOf(e.Name); ok && p != v1alpha1.UpstreamProtocolHTTP {
+			if p, _, ok := c.u.protocolOf(e.Name); ok && p != v1alpha1.UpstreamProtocolHTTP && p != v1alpha1.UpstreamProtocolGRPC {
 				refuse("its Upstream "+quote(e.Name)+" has protocol "+string(p)+", and "+goes, "", diag.Field("upstreams"), diag.Keyed("name", e.Name))
 				return
 			}
@@ -220,14 +250,15 @@ func (c *toolCheck) answer(refuse func(why, hint string, field ...diag.PathElem)
 }
 
 // method checks the HTTP method of a tool: one that the Route allows, its
-// only one when the tool names none.
-func (c *toolCheck) method(at diag.Path, t *v1alpha1.MCPTool, r *hub.Resource, sp *v1alpha1.RouteSpec) {
+// only one when the tool names none. It returns the method, "" for one that it
+// refuses.
+func (c *toolCheck) method(at diag.Path, t *v1alpha1.MCPTool, r *hub.Resource, sp *v1alpha1.RouteSpec) string {
 	methods := sp.Match.Methods
 	related := []diag.Related{{Location: c.u.in(r, specPath(diag.Field("match"), diag.Field("methods"))), Message: "declared in"}}
 	switch {
 	case t.Method == "" && c.u.f.node(at) == nil:
 		if len(methods) == 1 {
-			return
+			return methods[0]
 		}
 		lists := "no method"
 		if len(methods) > 1 {
@@ -240,7 +271,9 @@ func (c *toolCheck) method(at diag.Path, t *v1alpha1.MCPTool, r *hub.Resource, s
 	case !routematch.MethodMatch(methods, t.Method):
 		c.u.report(CodeSchema, at, "Route "+quote(r.Name)+" does not list method "+quote(t.Method)+" in match.methods", "", related)
 	default:
+		return t.Method
 	}
+	return ""
 }
 
 // bodySchema is the schema of a Route's request body, from its
@@ -308,20 +341,34 @@ func (c *toolCheck) read(r *hub.Resource, n *tree.Node) *bodySchema {
 // schemaPath is the path of the schema of a validation.json-schema Policy.
 func schemaPath() diag.Path { return specPath(diag.Field("config"), diag.Field("schema")) }
 
-// schema returns the schema that inputSchemaFrom, at the path at, builds for a
+// routeSchema returns the schema that inputSchemaFrom, at the path at, builds for a
 // tool from its Route r: one required property per capture of the path beside
-// the properties of the Route's body schema. It returns nil for a body schema
-// that it cannot merge with them, which it reports: one whose root is not of type
-// object, that would judge a capture as a member of the body, that no Node
-// compiles with the captures, or whose x-mcp-header annotations no client takes.
-func (c *toolCheck) schema(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec) *tree.Node {
-	captures := captureNames(sp.Match.Path, c.u.w)
-	b := c.bodyOf(sp.Policies)
-	if b == nil {
-		s, _ := inputSchema(nil, captures)
-		return s
+// the properties of the Route's body schema, as schema does.
+func (c *toolCheck) routeSchema(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec) *tree.Node {
+	extra := captured(sp.Match.Path, c.u.w)
+	if b := c.bodyOf(sp.Policies); b != nil {
+		return c.schema(at, r, b, extra)
 	}
+	s, _ := inputSchema(nil, extra)
+	return s
+}
+
+// schema returns the schema of the arguments extra beside the properties of b, the body
+// schema of the Route r. It returns nil for a body schema that it cannot merge with
+// them, which it reports at the path at: one whose root is not of type
+// object, that would judge one of extra as a member of the body, that no Node
+// compiles with them, or whose x-mcp-header annotations no client takes.
+func (c *toolCheck) schema(at diag.Path, r *hub.Resource, b *bodySchema, extra []argument) *tree.Node {
 	u, refused := c.u, false
+	// These are the captures of a path, unless the variables of a GraphQL operation read
+	// the query too.
+	names, all := make([]string, len(extra)), "the captures of match.path"
+	for i, a := range extra {
+		names[i] = a.name
+		if a.query {
+			all = "the captures of match.path and the query parameters of the operation"
+		}
+	}
 	what := "the body schema of Route " + quote(r.Name) + " (Policy " + quote(b.policy.Name) + ") "
 	refuse := func(why, pointer string) {
 		refused = true
@@ -333,14 +380,17 @@ func (c *toolCheck) schema(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec
 		return nil
 	}
 	if properties, ok := b.node.Get("properties"); ok {
-		captured := make(map[string]bool, len(captures))
-		for _, name := range captures {
-			captured[name] = true
+		like := make(map[string]string, len(extra))
+		for _, a := range extra {
+			like[a.name] = "a capture of match.path"
+			if a.query {
+				like[a.name] = "a query parameter of the operation"
+			}
 		}
 		for i := range properties.Members {
 			u.w.charge(1)
-			if name := properties.Members[i].Key; captured[name] {
-				refuse("has a property "+quote(name)+" named like a capture of match.path", "/properties/"+name)
+			if name := properties.Members[i].Key; like[name] != "" {
+				refuse("has a property "+quote(name)+" named like "+like[name], "/properties/"+name)
 			}
 		}
 	}
@@ -350,21 +400,21 @@ func (c *toolCheck) schema(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec
 	if refused || b.broken {
 		return nil
 	}
-	if b.compiled != nil && len(captures) > 0 {
-		if pointer, found := b.compiled.Obstacle(captures); found {
-			refuse("cannot take the captures of match.path as further properties, because of its keyword "+clip(pointer), pointer)
+	if b.compiled != nil && len(extra) > 0 {
+		if pointer, found := b.compiled.Obstacle(names); found {
+			refuse("cannot take "+all+" as further properties, because of its keyword "+clip(pointer), pointer)
 			return nil
 		}
 	}
-	s, count := inputSchema(b.node, captures)
+	s, count := inputSchema(b.node, extra)
 	if count != "" {
-		refuse("has a "+count+" too large to count the captures of match.path", "/"+count)
+		refuse("has a "+count+" too large to count "+all, "/"+count)
 		return nil
 	}
-	if doc, ok := s.JSONValue().(map[string]any); ok && u.v.schemas != nil && len(captures) > 0 {
-		// The captures may take a schema past a limit.
+	if doc, ok := s.JSONValue().(map[string]any); ok && u.v.schemas != nil && len(extra) > 0 {
+		// They may take a schema past a limit.
 		if _, issues := u.v.schemas.Compile(doc); len(issues) > 0 {
-			refuse("does not compile with the captures of match.path: "+issues[0].Message, "")
+			refuse("does not compile with "+all+": "+issues[0].Message, "")
 			return nil
 		}
 	}

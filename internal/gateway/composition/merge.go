@@ -13,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Merge rule failures (docs/architecture/03-data-plane.md "Merge rules");
@@ -197,21 +198,21 @@ func (r *run) merged() (*snapshot.UpstreamResponse, error) {
 		return nil, r.composite(err)
 	}
 	b.data = data
+	if len(merged) > 0 && r.c.mode == v1alpha1.CompositionModeSequential {
+		// What merges may rest on a step that merges nothing.
+		merged = r.counted()
+	}
 	return r.response(merged, b), nil
 }
 
-// response returns the merged response over the body b, whose header fields come
-// from the steps merged.
-func (r *run) response(merged []int, b *heldBody) *snapshot.UpstreamResponse {
-	cacheControl, vary := r.cacheFields(merged, r.c.e.clk.Now())
+// response returns the merged response over the body b, whose caching is that of
+// these steps.
+func (r *run) response(steps []int, b *heldBody) *snapshot.UpstreamResponse {
 	h := http.Header{
 		"Content-Type":   {"application/json"},
 		"Content-Length": {strconv.Itoa(len(b.data))},
-		"Cache-Control":  {cacheControl},
 	}
-	if vary != "" {
-		h["Vary"] = []string{vary}
-	}
+	SetCaching(h, r.o.X, r.parts(steps), r.c.e.clk.Now())
 	if r.partial {
 		h[headerPartial] = []string{"true"}
 	}

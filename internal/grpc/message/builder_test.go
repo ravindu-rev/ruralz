@@ -275,6 +275,34 @@ func TestRequestThatDoesNotFit(t *testing.T) {
 }
 
 // TestHTTPBodyOfARequest puts the bytes of a body into a google.api.HttpBody.
+// TestOneField: a path of names that OneField takes is read as those names, each on its
+// own. A name with a point is read as several, and one that begins with a bracket together
+// with the names up to the bracket that closes it.
+func TestOneField(t *testing.T) {
+	taken := []string{"name", "first_name", "other-name", "\u00e9", "a b", "a[b", "a]", "]", ""}
+	for _, a := range taken {
+		if !message.OneField(a) {
+			t.Errorf("OneField(%q) = false, want true", a)
+		}
+		for _, b := range taken {
+			path := a + "." + b
+			if name, rest, more := message.CutName([]byte(path)); string(name) != a || string(rest) != b || !more {
+				t.Errorf("the path %q is read as %q and %q, %t, want %q and %q", path, name, rest, more, a, b)
+			}
+		}
+	}
+	for _, a := range []string{".", "a.b", "a.", ".a", "[", "[a", "[a]", "[t.two.note]"} {
+		if message.OneField(a) {
+			t.Errorf("OneField(%q) = true, want false", a)
+		}
+	}
+	for path, want := range map[string]string{"a.b.c": "a", "[a.b]": "[a.b]", "[a.b].c": "[a.b]"} {
+		if name, _, _ := message.CutName([]byte(path)); string(name) != want {
+			t.Errorf("the first name of the path %q is %q, want %q", path, name, want)
+		}
+	}
+}
+
 func TestHTTPBodyOfARequest(t *testing.T) {
 	s := newSchema(t)
 	const binary = "\x00\xff{"

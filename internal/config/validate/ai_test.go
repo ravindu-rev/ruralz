@@ -168,6 +168,7 @@ func TestRegionListBounded(t *testing.T) {
 // a bounded number of times, so their work grows with the Bundle and not
 // with its square.
 func TestAIRulesScale(t *testing.T) {
+	sets := services(t)
 	units := func(n int) int {
 		files := readDirs(t, baseDir)
 		var b strings.Builder
@@ -218,11 +219,19 @@ spec:
   match: {hosts: ["orders-%05[1]d.shop.example"], methods: [PUT], path: {template: "/orders/{orderId}"}}
   policies: [{name: order-body}]
   upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata: {name: cart-%05[1]d}
+spec:
+  match: {hosts: ["carts-%05[1]d.shop.example"], methods: [GET], path: {template: "/v1/carts/{id}"}}
+  upstreams: [{name: carts}]
 `, i)
 		}
 		b.WriteString("---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: tools}\nspec:\n  type: ai.mcp\n  config:\n    serverName: shop\n    tools:\n")
 		for i := range n {
 			fmt.Fprintf(&b, "      - {name: tool-%05[1]d, description: Reads an order, route: order-%05[1]d, inputSchemaFrom: openapi}\n", i)
+			fmt.Fprintf(&b, "      - {name: cart-%05[1]d, description: Reads a cart, route: cart-%05[1]d, inputSchemaFrom: openapi}\n", i)
 		}
 		b.WriteString(`---
 apiVersion: ruralz/v1alpha1
@@ -238,10 +247,11 @@ spec:
   policies: [{name: tools}]
 `)
 		files["scale.yaml"] = b.String()
+		files["carts.yaml"] = strings.TrimPrefix(pinning("carts", "grpc", "carts"), "---\n")
 		bundle, table := loadFiles(t, files)
 		v := newValidator(t, nil)
 		w := &work{}
-		ix := v.index(bundle, table, w)
+		ix := v.index(t.Context(), bundle.WithPinned(pinnedSets(bundle, sets)), table, w)
 		keep := newKeeper(10)
 		l := locator{files: table}
 		for i, r := range ix.resources {

@@ -9,9 +9,11 @@ import { global } from "../../test/data";
 import { factsOf, openConsole, rowsOf, tableOf, textOf } from "../../test/render";
 import { FakeServer, refuse } from "../../test/server";
 import { sourceOf } from "../../test/fleet";
+import { localText } from "../../ui/timeText";
 
 type Branch = Sources["git"][number];
 type Definitions = Sources["definitions"][number];
+type CustomResource = NonNullable<Sources["customResourceDefinitions"]>[number];
 
 const url = "https://git.shop.example/bundle.git";
 const commit = "0123456789abcdef0123456789abcdef01234567";
@@ -36,6 +38,22 @@ function definitionsOf(change: Partial<Definitions> = {}): Definitions {
     inForce: commit,
     ...change,
   };
+}
+
+/** One that names the webhook of this deployment. */
+const routes: CustomResource = {
+  name: "routes.ruralz.io",
+  versions: ["v1alpha1", "v1beta1"],
+  storage: "v1alpha1",
+  webhook: "gateways/ruralz-control-webhook",
+  status: "named",
+};
+
+/** The notices of the page, each with what it means and what it says. */
+function notices(): string[] {
+  return [...document.querySelectorAll(".notice")].map(
+    (notice) => `${notice.className.replace("notice ", "")}: ${textOf(notice)}`,
+  );
 }
 
 function sources(answer: Partial<Sources>) {
@@ -207,6 +225,122 @@ describe("the definitions", () => {
       Authors: "field manager kubectl Not verified",
       "Newest one in force whole": "None yet",
     });
+  });
+});
+
+describe("the CustomResourceDefinitions", () => {
+  test("show their versions, the stored one, the webhook and whether it converts", async () => {
+    sources({
+      customResourceDefinitions: [
+        routes,
+        {
+          ...routes,
+          name: "policies.ruralz.io",
+          storage: "v1beta1",
+          webhook: "edge/edge-control-webhook",
+          status: "other",
+        },
+        {
+          name: "plugins.ruralz.io",
+          versions: ["v1alpha1"],
+          storage: "v1alpha1",
+          status: "single",
+        },
+      ],
+    });
+    expect(rowsOf(await tableOf("CustomResourceDefinitions"))).toEqual([
+      [
+        "routes.ruralz.io",
+        "v1alpha1, v1beta1",
+        "v1alpha1",
+        "gateways/ruralz-control-webhook",
+        "Working",
+      ],
+      [
+        "policies.ruralz.io",
+        "v1alpha1, v1beta1",
+        "v1beta1",
+        "edge/edge-control-webhook",
+        "By another deployment",
+      ],
+      ["plugins.ruralz.io", "v1alpha1", "v1alpha1", "None", "Not needed"],
+    ]);
+    expect(notices()).toEqual([]);
+    screen.getByRole("link", { name: "Sources", current: "page" });
+  });
+
+  test("whose webhook fails say why once, with the time on the browser's clock", async () => {
+    const failing: CustomResource = {
+      ...routes,
+      status: "failing",
+      message: `the API server does not read objects through the webhook of this deployment, which is named again after ${inMinutes(40)}`,
+    };
+    sources({ customResourceDefinitions: [failing, { ...failing, name: "policies.ruralz.io" }] });
+    expect(rowsOf(await tableOf("CustomResourceDefinitions")).map((row) => row.at(-1))).toEqual([
+      "Failing",
+      "Failing",
+    ]);
+    expect(notices()).toEqual([
+      `bad: Each definition: The API server does not read objects through the webhook of this deployment, which is named again after ${localText(Date.parse(inMinutes(40)))}.`,
+    ]);
+  });
+
+  test("tell what there is to know or to do of those that it is about", async () => {
+    const early: CustomResource = {
+      name: "routes.ruralz.io",
+      versions: ["v1alpha1", "v1beta1"],
+      storage: "v1alpha1",
+      status: "early",
+      message: "it has the version v1beta1, which Ruralz Control serves after a finalize",
+    };
+    sources({
+      customResourceDefinitions: [
+        early,
+        { ...early, status: "unnamed", name: "policies.ruralz.io", message: "no replica answers" },
+        { ...early, name: "plugins.ruralz.io" },
+        {
+          ...routes,
+          name: "upstreams.ruralz.io",
+          webhook: "https://convert.shop.example",
+          status: "foreign",
+          message: "it names a webhook that is not of Ruralz Control",
+        },
+        {
+          name: "consumers.ruralz.io",
+          versions: [],
+          status: "missing",
+          message: "it is not installed",
+        },
+        {
+          name: "clusters.ruralz.io",
+          versions: [],
+          status: "unread",
+          message: "the API server answered 500 Internal Server Error",
+        },
+      ],
+    });
+    const rows = rowsOf(await tableOf("CustomResourceDefinitions"));
+    expect(rows.map((row) => row.slice(-2))).toEqual([
+      ["None", "Not served yet"],
+      ["None", "No webhook"],
+      ["None", "Not served yet"],
+      ["https://convert.shop.example", "Not of Ruralz"],
+      ["", "Not installed"],
+      ["", "Not read"],
+    ]);
+    expect(notices()).toEqual([
+      "warn: routes.ruralz.io, plugins.ruralz.io: It has the version v1beta1, which Ruralz Control serves after a finalize.",
+      "warn: policies.ruralz.io: No replica answers.",
+      "info: upstreams.ruralz.io: It names a webhook that is not of Ruralz Control.",
+      "bad: consumers.ruralz.io: It is not installed.",
+      "warn: clusters.ruralz.io: The API server answered 500 Internal Server Error.",
+    ]);
+  });
+
+  test("are left out where Ruralz Control looks at none", async () => {
+    sources({});
+    await tableOf("Tracked branches");
+    expect(screen.queryByRole("heading", { name: "CustomResourceDefinitions" })).toBeNull();
   });
 });
 

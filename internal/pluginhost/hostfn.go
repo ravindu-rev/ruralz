@@ -216,22 +216,20 @@ func writeName(m api.Memory, p, n uint32) (string, bool) {
 
 // setHeader is request_header_set and response_header_set: it replaces every line
 // of the name in h, under any case, with the value, which has no control bytes but
-// HTAB. A value that is longer than httpfield.MaxValueBytes, the most that any
-// other Policy writes, can be a whole body, so it holds the buffer budget until the
-// request ends: ERR_LIMIT when that has no room for it.
-func (c *call) setHeader(h http.Header, m api.Memory, stack []uint64) int32 {
+// HTAB. A value over httpfield.MaxValueBytes, the most that any Policy writes, is
+// ERR_LIMIT and changes nothing.
+func setHeader(h http.Header, m api.Memory, stack []uint64) int32 {
 	name, ok := writeName(m, u32(stack, 0), u32(stack, 1))
 	value := view(m, u32(stack, 2), u32(stack, 3))
-	if !ok || !httpfield.ValidValue(value) {
+	switch {
+	case !ok:
 		return errInvalid
-	}
-	if h == nil {
+	case len(value) > httpfield.MaxValueBytes:
+		return errLimit
+	case !httpfield.ValidValue(value):
+		return errInvalid
+	case h == nil:
 		return errAbsent
-	}
-	if len(value) > httpfield.MaxValueBytes {
-		if err := c.x.Reserve(jsonval.StringSize(int64(len(value)))); err != nil {
-			return errLimit
-		}
 	}
 	removeHeader(h, name)
 	h[textproto.CanonicalMIMEHeaderKey(name)] = []string{string(value)}
@@ -249,7 +247,7 @@ func removeHeader(h http.Header, name string) {
 
 // hostRequestHeaderSet is request_header_set(name, value).
 func hostRequestHeaderSet(c *call, m api.Memory, stack []uint64) int32 {
-	return c.setHeader(c.requestHeader(), m, stack)
+	return setHeader(c.requestHeader(), m, stack)
 }
 
 // hostRequestHeaderRemove is request_header_remove(name).
@@ -268,7 +266,7 @@ func hostRequestHeaderRemove(c *call, m api.Memory, stack []uint64) int32 {
 
 // hostResponseHeaderSet is response_header_set(name, value).
 func hostResponseHeaderSet(c *call, m api.Memory, stack []uint64) int32 {
-	return c.setHeader(c.responseHeader(), m, stack)
+	return setHeader(c.responseHeader(), m, stack)
 }
 
 // readBody is request_body_read and response_body_read: the body bytes

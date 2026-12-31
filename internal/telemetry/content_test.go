@@ -68,7 +68,7 @@ func chatCall(t *testing.T, r *Runtime, b genai.Budget, ratio float64) [8]byte {
 			Dialect: v1alpha1.AIDialectOpenAI, BaseURL: "https://llm.example.com/" + account + "/v1",
 			Credentials: &v1alpha1.AICredentials{APIKey: &v1alpha1.SecretValue{SecretRef: v1alpha1.SecretRef{Provider: "env", Name: keyWord}}},
 		}
-	})
+	}, r.Meter().Node().AICaptures)
 	req, err := dialect.Decode(v1alpha1.AIDialectOpenAI, dialect.Input{Method: http.MethodPost, Path: "/v1/chat/completions", Body: []byte(
 		`{"model":"support-chat","stream":true,"messages":[{"role":"system","content":"` + systemWord + `"},` +
 			`{"role":"user","content":[{"type":"text","text":"` + promptWord + `"},{"type":"file","file":{"file_id":"file-` + account + `"}}]}]}`)}, dialect.Options{})

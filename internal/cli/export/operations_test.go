@@ -26,15 +26,19 @@ type opKey struct {
 func keysOf(ops []Operation) []opKey {
 	out := make([]opKey, 0, len(ops))
 	for _, op := range ops {
-		out = append(out, opKey{op.Route, op.Method, op.Path, strings.Join(op.Params, ","), op.OperationID, op.Body != nil})
+		names := make([]string, 0, len(op.Params))
+		for _, p := range op.Params {
+			names = append(names, p.Name)
+		}
+		out = append(out, opKey{op.Route, op.Method, op.Path, strings.Join(names, ","), op.OperationID, op.Body != nil})
 	}
 	return out
 }
 
 // TestOperationsQualify: a Route whose match sets no grpc, graphql or
 // topic, whose path is exact or template, which no ai.mcp Policy answers and
-// whose Upstreams all speak http exports its path; every other Route is a Skip
-// naming why.
+// which has Upstreams that speak http, a redirect or a composition exports its
+// path; every other Route is a Skip naming why.
 func TestOperationsQualify(t *testing.T) {
 	get := "    methods: [GET]\n"
 	tests := []struct {
@@ -62,6 +66,11 @@ func TestOperationsQualify(t *testing.T) {
       - {name: stock, upstream: stock, path: /stock, group: stock}
 `)},
 			want: []opKey{{"summary", "GET", "/v1/orders/{id}", "id", "summary", false}},
+		},
+		{
+			name: "a redirect exports its path",
+			docs: []string{routeYAML("old", "    path: {exact: /old}\n"+get, "  redirect: {path: /new}\n")},
+			want: []opKey{{"old", "GET", "/old", "", "old", false}},
 		},
 		{
 			name: "match.grpc has no operation",
@@ -104,14 +113,24 @@ func TestOperationsQualify(t *testing.T) {
 			skip: `feed: Upstream "feed" speaks websocket, not http`,
 		},
 		{
-			name: "a composition step to an Upstream of another protocol",
-			docs: []string{upstreamYAML("orders", "http"), aiUpstreamYAML("writer"), routeYAML("summary", "    path: {exact: /summary}\n", `  composition:
+			name: "what its Upstream speaks before what its path lacks",
+			docs: []string{upstreamYAML("feed", "websocket"), routeYAML("feed", "    path: {prefix: /feeds}\n", toUpstream("feed"))},
+			skip: `feed: Upstream "feed" speaks websocket, not http`,
+		},
+		{
+			name: "an ai Upstream, whose paths and bodies are those of an API of models",
+			docs: []string{aiUpstreamYAML("writer"), routeYAML("chat", "    path: {exact: /v1/chat/completions}\n    methods: [POST]\n", toUpstream("writer"))},
+			skip: `chat: Upstream "writer" speaks ai, not http`,
+		},
+		{
+			name: "a composition with a step to an ai Upstream exports its path",
+			docs: []string{upstreamYAML("orders", "http"), aiUpstreamYAML("writer"), routeYAML("summary", "    path: {template: \"/v1/orders/{id}/summary\"}\n"+get, `  composition:
     mode: sequential
     steps:
       - {name: order, upstream: orders, path: /orders}
       - {name: text, upstream: writer, path: /v1/chat/completions, method: POST}
 `)},
-			skip: `summary: Upstream "writer" speaks ai, not http`,
+			want: []opKey{{"summary", "GET", "/v1/orders/{id}/summary", "id", "summary", false}},
 		},
 		{
 			name: "an MCP Server has no operation, its tool's Route has",
@@ -131,7 +150,7 @@ func TestOperationsQualify(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			v := validated(t, bundleOf(gatewayYAML(""), tc.docs...))
-			ops, skips := Operations(v)
+			ops, skips := operationsOf(t, v)
 			if got := keysOf(ops); !slices.Equal(got, tc.want) {
 				t.Errorf("Operations() = %+v, want %+v", got, tc.want)
 			}
@@ -194,7 +213,7 @@ func TestOperationsMethods(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			v := validated(t, bundleOf(gatewayYAML(""), upstreamYAML("api", "http"),
 				routeYAML("api", "    path: {exact: /api}\n"+tc.methods, toUpstream("api"))))
-			ops, skips := Operations(v)
+			ops, skips := operationsOf(t, v)
 			if got := keysOf(ops); !slices.Equal(got, tc.want) {
 				t.Errorf("Operations() = %+v, want %+v", got, tc.want)
 			}
@@ -219,7 +238,7 @@ func TestOperationsCollisions(t *testing.T) {
 		routeYAML("b-orders", "    hosts: [b.example]\n    path: {template: \"/v1/orders/{orderId}\"}\n    methods: [GET, POST]\n", toUpstream("api")),
 		routeYAML("c-orders", "    hosts: [c.example]\n    path: {template: \"/v1/orders/{orderId}\"}\n    methods: [POST]\n", toUpstream("api")),
 	))
-	ops, skips := Operations(v)
+	ops, skips := operationsOf(t, v)
 	want := []opKey{
 		{"a-orders", "GET", "/v1/orders/{id}", "id", "a-orders", false},
 		{"b-orders", "POST", "/v1/orders/{id}", "id", "b-orders", false},
@@ -249,7 +268,7 @@ func TestOperationIDs(t *testing.T) {
 		routeYAML("a-get", "    path: {exact: /b}\n    methods: [GET]\n", toUpstream("api")),
 		routeYAML("c", "    path: {exact: /c}\n    methods: [GET, PURGE]\n", toUpstream("api")),
 	))
-	ops, _ := Operations(v)
+	ops, _ := operationsOf(t, v)
 	var ids []string
 	for _, op := range ops {
 		ids = append(ids, op.OperationID)
@@ -333,7 +352,7 @@ func TestOperationsBody(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			v := validated(t, bodyBundle(tc.attach))
-			ops, skips := Operations(v)
+			ops, skips := operationsOf(t, v)
 			if len(ops) != 1 || len(skips) != 0 {
 				t.Fatalf("Operations() = %+v, %+v; want one operation", ops, skips)
 			}
@@ -353,7 +372,7 @@ func TestOperationsBody(t *testing.T) {
 // gRPC Route and the Route to the ai Upstream are skipped.
 func TestOperationsShopBundle(t *testing.T) {
 	v := validatedDir(t, examplesDir+"/shop-bundle")
-	ops, skips := Operations(v)
+	ops, skips := operationsOf(t, v)
 	want := []opKey{{"orders-summary", "GET", "/v1/orders/{orderId}/summary", "orderId", "orders-summary", false}}
 	if got := keysOf(ops); !slices.Equal(got, want) {
 		t.Errorf("Operations() = %+v, want %+v", got, want)
@@ -373,7 +392,7 @@ func TestOperationsShopBundle(t *testing.T) {
 // path parameters and the members of its body schema.
 func TestOperationsOfTools(t *testing.T) {
 	v := validatedDir(t, examplesDir+"/mcp-server-bundle")
-	ops, _ := Operations(v)
+	ops, _ := operationsOf(t, v)
 	r, ok := v.Bundle.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: "shop-tools"})
 	if !ok {
 		t.Fatal("the example Bundle has no Policy shop-tools")
@@ -401,8 +420,8 @@ func TestOperationsOfTools(t *testing.T) {
 			for _, p := range op.Params {
 				property := &tree.Node{Kind: tree.KindMap}
 				property.Set("type", tree.Pos{}, &tree.Node{Kind: tree.KindString, Text: "string"})
-				properties.Set(p, tree.Pos{}, property)
-				required.Items = append(required.Items, &tree.Node{Kind: tree.KindString, Text: p})
+				properties.Set(p.Name, tree.Pos{}, property)
+				required.Items = append(required.Items, &tree.Node{Kind: tree.KindString, Text: p.Name})
 			}
 			want.Set("properties", tree.Pos{}, &properties)
 			want.Set("required", tree.Pos{}, &required)
@@ -417,11 +436,24 @@ func TestOperationsOfTools(t *testing.T) {
 	}
 }
 
+// TestOperationsOfAGraph: a Route with a supergraph sends to the Upstreams of its
+// subgraphs, which speak graphql, so it has no operation, whatever its match says,
+// unless it has a fixed GraphQL operation, whose clients speak HTTP.
+func TestOperationsOfAGraph(t *testing.T) {
+	ops, skips := operationsOf(t, validatedDir(t, examplesDir+"/graphql-bundle"))
+	if want := []opKey{{"product-rest", "GET", "/v1/products/{productId}", "productId", "product-rest", false}}; !slices.Equal(keysOf(ops), want) {
+		t.Errorf("Operations() = %+v, want %+v", keysOf(ops), want)
+	}
+	if want := []Skip{{Route: "shop-graph", Reason: `Upstream "products" speaks graphql, not http`}}; !slices.Equal(skips, want) {
+		t.Errorf("skips = %+v, want %+v", skips, want)
+	}
+}
+
 // TestOperationsNoBundle: a call without a validated Bundle has no
 // operation and no Skip.
 func TestOperationsNoBundle(t *testing.T) {
-	if ops, skips := Operations(nil); ops != nil || skips != nil {
-		t.Errorf("Operations(nil) = %v, %v; want nil, nil", ops, skips)
+	if api, err := Operations(t.Context(), nil, nil); err != nil || api.Operations != nil || api.Skips != nil {
+		t.Errorf("Operations() of no Bundle = %+v, %v; want nothing", api, err)
 	}
 }
 
@@ -432,8 +464,14 @@ func TestHelpers(t *testing.T) {
 	if got := shapeOf("/v1/{a}/x/{b}/"); got != "/v1/{}/x/{}/" {
 		t.Errorf("shapeOf = %q", got)
 	}
+	if got := shapeOf("/v1/{a}/{b}:cancel"); got != "/v1/{}/{}:cancel" {
+		t.Errorf("shapeOf of a path with a verb = %q", got)
+	}
 	if got := captures("/v1/{a}/x/{b}"); !slices.Equal(got, []string{"a", "b"}) {
 		t.Errorf("captures = %q", got)
+	}
+	if got := captures("/v1/x:cancel/{a}/{b}:cancel"); !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("captures of a path with a verb = %q", got)
 	}
 	if got := captures("/v1/{}/x"); got != nil {
 		t.Errorf("captures of an empty brace pair = %q, want none", got)
@@ -446,8 +484,8 @@ func TestHelpers(t *testing.T) {
 			t.Errorf("quoteMethod(%q) = %s, want %s", in, got, want)
 		}
 	}
-	ids := map[string]bool{}
-	if got := []string{unique(ids, "x"), unique(ids, "x"), unique(ids, "x")}; !slices.Equal(got, []string{"x", "x-2", "x-3"}) {
+	ids := map[string]int{}
+	if got := []string{unique(ids, "x"), unique(ids, "x-3"), unique(ids, "x"), unique(ids, "x"), unique(ids, "x-2")}; !slices.Equal(got, []string{"x", "x-3", "x-2", "x-4", "x-2-2"}) {
 		t.Errorf("unique = %q", got)
 	}
 }

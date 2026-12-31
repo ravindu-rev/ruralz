@@ -1,0 +1,33 @@
+[
+  {
+    "code": "RZ-CFG-014",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 58,
+    "column": 36,
+    "resource": {
+      "kind": "Policy",
+      "name": "name-error"
+    },
+    "path": [
+      "spec",
+      "config",
+      "response",
+      "set",
+      {
+        "name": "x-error-code"
+      },
+      "valueExpression"
+    ],
+    "message": "CEL headers config.response.set[].valueExpression: response.code is not available here",
+    "hint": "the code is read only in onResponse and in Gateway.spec.telemetry.accessLog.when",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 20,
+        "column": 7,
+        "message": "attached at"
+      }
+    ]
+  }
+]

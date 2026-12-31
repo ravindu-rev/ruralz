@@ -37,11 +37,13 @@ func epoch() time.Time { return time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC) }
 // call is one leg call a fakeLeg saw.
 type call struct {
 	target upstream.Target
-	// sendsBody is set when the step's Outbound carried the client body, and
-	// readable when it asked for a response the Node can read.
-	sendsBody bool
-	body      string
-	readable  bool
+	// sendsBody is set when the step's Outbound carried the client body,
+	// readable when it asked for a response the Node can read, and unconditional
+	// when it left out the client's preconditions and Range.
+	sendsBody     bool
+	body          string
+	readable      bool
+	unconditional bool
 }
 
 // fakeLeg is a scripted Leg recording its calls. fn answers a call; nil
@@ -55,7 +57,7 @@ type fakeLeg struct {
 
 // Leg implements Leg.
 func (l *fakeLeg) Leg(ctx context.Context, o *snapshot.Outbound, t upstream.Target) (*snapshot.UpstreamResponse, error) {
-	c := call{target: t, sendsBody: o.Body != nil, readable: o.Readable}
+	c := call{target: t, sendsBody: o.Body != nil, readable: o.Readable, unconditional: o.Unconditional}
 	if o.Body != nil {
 		rc, err := o.Body.Open()
 		if err == nil {

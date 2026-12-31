@@ -30,7 +30,7 @@ import (
 
 // TestHTTP3Serves serves HTTP/3 on the UDP port of an https listener, through
 // the handler and with the connection record of the TCP connections, and
-// counts the connection under http3 with its 16 slots until it ends.
+// counts the connection under http3 with its 40 slots until it ends.
 func TestHTTP3Serves(t *testing.T) {
 	p := newTestPKI(t)
 	h := newHarness(t, func(o *Options) { o.ConnStripe = func() emit.Stripe { return 5 } })
@@ -105,7 +105,7 @@ func TestHTTP3Handshake(t *testing.T) {
 	}
 }
 
-// TestHTTP3Slots takes 16 of the Node's connection slots per QUIC connection:
+// TestHTTP3Slots takes 40 of the Node's connection slots per QUIC connection:
 // one that finds fewer free is refused at once, which counts under http3, and
 // TCP connections share the same slots.
 func TestHTTP3Slots(t *testing.T) {

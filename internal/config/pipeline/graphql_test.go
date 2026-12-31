@@ -52,9 +52,10 @@ func deep(n int) string { return strings.Repeat("{ a ", n) + strings.Repeat("}",
 // TestFixedOperations covers the rules of a graphql.operation that goes to a
 // graphql Upstream, each RZ-CFG-005: one query or mutation that uses no
 // variable it does not declare; entries for the variables it declares alone,
-// and for all it needs; and the limits of the Route's validation.graphql
-// Policies, or the defaults. The finding sits at its character of a plain or
-// quoted scalar, and else at the field with the place in the message.
+// and for all it needs; a target that names something it selects; and the limits
+// of the Route's validation.graphql Policies, or the defaults. The finding sits at
+// its character of a plain or quoted scalar, and else at the field with the place
+// in the message.
 func TestFixedOperations(t *testing.T) {
 	const attach, gatewayAttach = "policies: [{name: limits}]", "  policies: [{name: limits}]\n"
 	tests := []struct {
@@ -99,6 +100,30 @@ func TestFixedOperations(t *testing.T) {
 		{"no variables where one is needed", "", []string{fixedRoute([]string{`document: "query Q($id: ID!) { a(id: $id) }"`})}, []string{
 			`r.yaml:12:7 error RZ-CFG-005 Route/fixed spec.graphql.operation.variables: the operation needs the variable "id", which has no entry (its type is non-null, and it has no default)`,
 		}},
+		{"a target by an alias and through a list", "", []string{fixedRoute([]string{`document: "{ item: product { reviews { ...R } } } fragment R on Review { body }"`, `target: item.reviews.*.body`})}, nil},
+		{"a target by an index, and below a scalar", "", []string{fixedRoute([]string{`document: "{ products { data } }"`, `target: products.0.data.color`})}, nil},
+		{"a target by the name behind an alias", "", []string{fixedRoute([]string{`document: "{ item: product { name } }"`, `target: product.name`})}, []string{
+			`r.yaml:13:15 error RZ-CFG-005 Route/fixed spec.graphql.operation.target: target "product.name" names nothing that the document selects (in the place of "product" it selects "item")`,
+		}},
+		{"a target that a list has none of", "", []string{fixedRoute([]string{`document: "{ product { reviews { body author { id } } } }"`, `target: "product.reviews.*.title"`})}, []string{
+			`r.yaml:13:15 error RZ-CFG-005 Route/fixed spec.graphql.operation.target: target "product.reviews.*.title" names nothing that the document selects (in the place of "title" it selects "body", "author")`,
+		}},
+		{"a target that takes the data for a list", "", []string{fixedRoute([]string{`document: "{ product { name } }"`, `target: "*.name"`})}, []string{
+			`r.yaml:13:15 error RZ-CFG-005 Route/fixed spec.graphql.operation.target: target "*.name" names nothing that the document selects (in the place of "*" it selects "product")`,
+		}},
+		{"a target beside more fields than a hint lists", "", []string{fixedRoute([]string{`document: "{ a b c d e f g h i j k l }"`, `target: m`})}, []string{
+			`r.yaml:13:15 error RZ-CFG-005 Route/fixed spec.graphql.operation.target: target "m" names nothing that the document selects (in the place of "m" it selects "a", "b", "c", "d", "e", "f", "g", "h", "i", "j" and 2 more)`,
+		}},
+		{"a target that is no dot path, which stage H reports", "", []string{fixedRoute([]string{`document: "{ product { name } }"`, `target: products..name`})}, []string{
+			`r.yaml:13:15 error RZ-CFG-005 Route/fixed spec.graphql.operation.target: target "products..name" is not a valid dot path (empty segment) ("." separates segments; "\." writes a literal dot, "\*" a literal star and "\\" a backslash)`,
+		}},
+		{"a target in a document that is no GraphQL", "", []string{fixedRoute([]string{`document: "{ product { name }"`, `target: other`})}, []string{
+			`r.yaml:12:36 error RZ-CFG-005 Route/fixed spec.graphql.operation.document: expected a selection, found the end of the document`,
+		}},
+		{"a target and a variable, both wrong", "", []string{fixedRoute([]string{`document: "query Q($id: ID!) { product(id: $id) { name } }"`, `target: item`})}, []string{
+			`r.yaml:12:7 error RZ-CFG-005 Route/fixed spec.graphql.operation.variables: the operation needs the variable "id", which has no entry (its type is non-null, and it has no default)`,
+			`r.yaml:13:15 error RZ-CFG-005 Route/fixed spec.graphql.operation.target: target "item" names nothing that the document selects (in the place of "item" it selects "product")`,
+		}},
 		{"as deep as the default", "", []string{fixedRoute([]string{`document: "` + deep(12) + `"`})}, nil},
 		{"the limits of a Route Policy", "", []string{fixedRoute([]string{`document: "{ a b c }"`}, attach), limitsPolicy("limits", "{maxDepth: 1, maxFields: 2}")}, []string{
 			`r.yaml:12:18 error RZ-CFG-005 Route/fixed spec.graphql.operation.document: the operation has 3 fields, over the limit of 2 (config.maxFields of a validation.graphql Policy sets the limit) (limit set in r.yaml:21:36)`,
@@ -106,6 +131,9 @@ func TestFixedOperations(t *testing.T) {
 		{"as many fields as a Route Policy allows", "", []string{fixedRoute([]string{`document: "{ a b }"`}, attach), limitsPolicy("limits", "{maxDepth: 1, maxFields: 2}")}, nil},
 		{"the default of a field that the Policy leaves out", "", []string{fixedRoute([]string{`document: "` + deep(13) + `"`}, attach), limitsPolicy("limits", "{maxFields: 20}")}, []string{
 			`r.yaml:12:68 error RZ-CFG-005 Route/fixed spec.graphql.operation.document: the operation nests its fields 13 levels deep, over the limit of 12 (config.maxDepth of a validation.graphql Policy sets the limit)`,
+		}},
+		{"introspection that no Policy lets in", "", []string{fixedRoute([]string{`document: "{ __schema { types { interfaces { interfaces { interfaces { name } } } } } }"`}, attach), limitsPolicy("limits", "{maxDepth: 100}")}, []string{
+			`r.yaml:12:65 error RZ-CFG-005 Route/fixed spec.graphql.operation.document: the operation nests fields, inputFields, interfaces and possibleTypes below __schema or __type 3 deep, over the limit of 2`,
 		}},
 		{"the limits of a Gateway Policy", gatewayAttach, []string{fixedRoute([]string{`document: "{ b: a }"`}), limitsPolicy("limits", "{maxAliases: 0}")}, []string{
 			`r.yaml:12:18 error RZ-CFG-005 Route/fixed spec.graphql.operation.document: the operation has 1 alias, over the limit of 0 (config.maxAliases of a validation.graphql Policy sets the limit) (limit set in r.yaml:20:24)`,
@@ -168,9 +196,15 @@ func openGraph(t testing.TB, name string) *planner.Graph {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, fs := planner.Open(sdl)
+	return graphOf(t, string(sdl))
+}
+
+// graphOf returns the supergraph sdl, which has no fault.
+func graphOf(t testing.TB, sdl string) *planner.Graph {
+	t.Helper()
+	g, fs := planner.Open([]byte(sdl))
 	if fs != nil {
-		t.Fatalf("Open(%s): %v", name, fs)
+		t.Fatalf("Open: %v", fs)
 	}
 	return g
 }
@@ -215,6 +249,25 @@ func TestFixedOperationsOfASupergraph(t *testing.T) {
 		{"more points by the default size of a list", []string{`document: "{ latestReviews { body } }"`}, "{maxComplexity: 5, defaultListSize: 5}", graph, []string{
 			`r.yaml:10:18 error RZ-CFG-005 Route/shop spec.graphql.operation.document: the operation costs 6 points, over the limit of 5 (config.maxComplexity of a validation.graphql Policy sets the limit) (limit set in r.yaml:19:27)`,
 		}},
+		{"a target in the fields of two subgraphs", []string{`document: ` + both, `target: "topProducts.*.reviews.0.body"`}, "{}", graph, nil},
+		{"a target that the document does not select", []string{`document: ` + both, `target: topProducts.0.price`}, "{}", graph, []string{
+			`r.yaml:11:15 error RZ-CFG-005 Route/shop spec.graphql.operation.target: target "topProducts.0.price" names nothing that the document selects (in the place of "price" it selects "name", "reviews")`,
+		}},
+		{"a target that it does not select, and content that is not at hand", []string{`document: ` + both, `target: products`}, "{}", nil, []string{
+			`r.yaml:11:15 error RZ-CFG-005 Route/shop spec.graphql.operation.target: target "products" names nothing that the document selects (in the place of "products" it selects "topProducts")`,
+		}},
+		{"a target that does not fit the types, and a field that no type has", []string{`document: "{ topProducts { name stock } }"`, `target: topProducts.name`}, "{}", graph, []string{
+			`r.yaml:10:39 error RZ-CFG-005 Route/shop spec.graphql.operation.document: the operation selects a field that its type does not have`,
+			`r.yaml:11:15 error RZ-CFG-005 Route/shop spec.graphql.operation.target: target "topProducts.name" names a field of a list ("topProducts" has the type "[Product]": write a number or "*" before "name" for its elements)`,
+		}},
+		{"a target that does not fit the types, and too deep", []string{`document: ` + both, `target: topProducts.0.name.0`}, "{maxDepth: 2}", graph, []string{
+			`r.yaml:10:69 error RZ-CFG-005 Route/shop spec.graphql.operation.document: the operation nests its fields 3 levels deep, over the limit of 2 (config.maxDepth of a validation.graphql Policy sets the limit) (limit set in r.yaml:20:22)`,
+			`r.yaml:11:15 error RZ-CFG-005 Route/shop spec.graphql.operation.target: target "topProducts.0.name.0" names a part of a plain value ("topProducts.0.name" has the type "String")`,
+		}},
+		{"a target in a field that no type has", []string{`document: "{ topProducts { stock { count } } }"`, `target: topProducts.0.stock.0.count.of`}, "{}", graph, []string{
+			`r.yaml:10:34 error RZ-CFG-005 Route/shop spec.graphql.operation.document: the operation selects a field that its type does not have`,
+		}},
+		{"a target that does not fit the types, and content that is not at hand", []string{`document: ` + both, `target: topProducts.name`}, "{}", nil, nil},
 		{"content that is not at hand", []string{`document: "{ topProducts { stock } }"`}, "{maxComplexity: 1, maxFields: 1}", nil, nil},
 		{"content that is not at hand, too deep", []string{`document: "{ topProducts { stock } }"`}, "{maxDepth: 1}", nil, []string{
 			`r.yaml:10:34 error RZ-CFG-005 Route/shop spec.graphql.operation.document: the operation nests its fields 2 levels deep, over the limit of 1 (config.maxDepth of a validation.graphql Policy sets the limit) (limit set in r.yaml:19:22)`,
@@ -231,6 +284,107 @@ func TestFixedOperationsOfASupergraph(t *testing.T) {
 				t.Fatalf("graphQLRules: %v", err)
 			}
 			wantTexts(t, tc.name, ds, tc.want...)
+		})
+	}
+}
+
+// targetGraph is a supergraph whose fields have types of every kind.
+const targetGraph = `schema @link(url: "https://specs.apollo.dev/link/v1.0") @link(url: "https://specs.apollo.dev/join/v0.5", for: EXECUTION) { query: Query mutation: Mutation }
+enum join__Graph { PRODUCTS @join__graph(name: "products", url: "http://products.shop.svc:4000/graphql") }
+type Query @join__type(graph: PRODUCTS) { me: User users: [User!]! seats: [[Seat!]!]! search: [Found!] node: Node settings: JSON }
+type Mutation @join__type(graph: PRODUCTS) { rename(name: String): User }
+interface Node @join__type(graph: PRODUCTS) { tags: [String] }
+type User implements Node @join__type(graph: PRODUCTS) @join__implements(graph: PRODUCTS, interface: "Node") { tags: [String] name: String! role: Role friends: [User] }
+type Film implements Node @join__type(graph: PRODUCTS) @join__implements(graph: PRODUCTS, interface: "Node") { tags: [String] cast: [User] }
+union Found @join__type(graph: PRODUCTS) @join__unionMember(graph: PRODUCTS, member: "User") @join__unionMember(graph: PRODUCTS, member: "Film") = User | Film
+type Seat @join__type(graph: PRODUCTS) { row: Int }
+enum Role @join__type(graph: PRODUCTS) { ADMIN @join__enumValue(graph: PRODUCTS) }
+scalar JSON @join__type(graph: PRODUCTS)
+`
+
+// TestTargetsOnASupergraph covers a target against the types of the supergraph that the
+// operation goes to, RZ-CFG-005 at target: a name in a list, which has elements alone, an
+// element of an object, and anything in a plain value, which is a scalar of GraphQL
+// itself or an enum. The finding has the text of the target above the fault with its
+// type. Aliases, fragments, interfaces, unions and lists of lists have the types of
+// their fields, and a scalar of the supergraph may hold anything.
+func TestTargetsOnASupergraph(t *testing.T) {
+	graph := map[string]any{"shop.graphql": graphOf(t, targetGraph)}
+	for _, tc := range []struct{ name, document, target, want string }{
+		{"a list", "{ users { name } }", "users", ""},
+		{"an element of a list", "{ users { name } }", "users.0.name", ""},
+		{"a field of a list", "{ users { name } }", "users.name", `"users.name" names a field of a list ("users" has the type "[User!]!": write a number or "*" before "name" for its elements)`},
+		{"a field of a list in an object", "{ me { friends { name } } }", "me.friends.name", `"me.friends.name" names a field of a list ("me.friends" has the type "[User]": write a number or "*" before "name" for its elements)`},
+		{"a field of each list in a list", "{ seats { row } }", "seats.*.*.row", ""},
+		{"a field of a list in a list", "{ seats { row } }", "seats.*.row", `"seats.*.row" names a field of a list ("seats.*" has the type "[Seat!]!": write a number or "*" before "row" for its elements)`},
+		{"an element of an object in lists", "{ seats { row } }", "seats.0.1.2.row", `"seats.0.1.2.row" names an element of an object ("seats.0.1" has the type "Seat!": in the place of "2" the document selects "row")`},
+		{"an element of an object", "{ me { name role } }", "me.0.name", `"me.0.name" names an element of an object ("me" has the type "User": in the place of "0" the document selects "name", "role")`},
+		{"every element of an object", "{ me { name role } }", "me.*", `"me.*" names an element of an object ("me" has the type "User": in the place of "*" the document selects "name", "role")`},
+		{"a field of a text", "{ me { name } }", "me.name.first", `"me.name.first" names a part of a plain value ("me.name" has the type "String!")`},
+		{"an element of a number", "{ seats { row } }", "seats.0.0.row.0", `"seats.0.0.row.0" names a part of a plain value ("seats.0.0.row" has the type "Int")`},
+		{"a field of an enum", "{ me { role } }", "me.role.ADMIN", `"me.role.ADMIN" names a part of a plain value ("me.role" has the type "Role")`},
+		{"anything in a scalar of the supergraph", "{ settings }", "settings.colors.0.*.name", ""},
+		{"a field of a list behind an alias", "{ people: users { label: name } }", "people.label", `"people.label" names a field of a list ("people" has the type "[User!]!": write a number or "*" before "label" for its elements)`},
+		{"a field of a list in a fragment", "{ me { ...Known } } fragment Known on User { friends { name } }", "me.friends.name", `"me.friends.name" names a field of a list ("me.friends" has the type "[User]": write a number or "*" before "name" for its elements)`},
+		{"the elements of a union", "{ search { ... on User { name } ... on Film { cast { name } } } }", "search.*.cast.*.name", ""},
+		{"a field of a union", "{ search { ... on User { name } ... on Film { cast { name } } } }", "search.0.cast.name", `"search.0.cast.name" names a field of a list ("search.0.cast" has the type "[User]": write a number or "*" before "name" for its elements)`},
+		{"an element of a union", "{ search { __typename ... on User { name } } }", "search.0.0", `"search.0.0" names an element of an object ("search.0" has the type "Found!": in the place of "0" the document selects "__typename", "name")`},
+		{"the elements of an interface", "{ node { tags ... on Film { cast { name } } } }", "node.cast.0.name", ""},
+		{"a field of an interface", "{ node { tags ... on Film { cast { name } } } }", "node.tags.first", `"node.tags.first" names a field of a list ("node.tags" has the type "[String]": write a number or "*" before "first" for its elements)`},
+		{"a field of the result of a mutation", "mutation { rename { name } }", "rename.name.0", `"rename.name.0" names a part of a plain value ("rename.name" has the type "String!")`},
+		{"a field of the schema", "{ __schema { types { name } } }", "__schema.types.name", `"__schema.types.name" names a field of a list ("__schema.types" has the type "[__Type!]!": write a number or "*" before "name" for its elements)`},
+		{"an element of the data", "{ me { name } }", "0.me", `"0.me" names nothing that the document selects (in the place of "0" it selects "me")`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ds, err := graphQLOf(t, newPipeline(t, Options{}), map[string]string{
+				"ruralz.yaml": gatewayDoc, "u.yaml": graphUpstream(),
+				"r.yaml": federatedRoute("shop", "shop.graphql", 1, []string{"operation:", `  document: "` + tc.document + `"`, `  target: "` + tc.target + `"`}),
+			}, graph)
+			if err != nil {
+				t.Fatalf("graphQLRules: %v", err)
+			}
+			var want []string
+			if tc.want != "" {
+				want = append(want, `r.yaml:11:15 error RZ-CFG-005 Route/shop spec.graphql.operation.target: target `+tc.want)
+			}
+			wantTexts(t, tc.name, ds, want...)
+		})
+	}
+}
+
+// TestTargetOnAPinnedSupergraph covers when a target is held to the types: at once for a
+// supergraph in a file, and at the online stage for one in an image, which leaves the
+// Revision as it is.
+func TestTargetOnAPinnedSupergraph(t *testing.T) {
+	ref := imageOf("graph")
+	const want = `r.yaml:12:15 error RZ-CFG-005 Route/shop spec.graphql.operation.target: target "users.name" names a field of a list ("users" has the type "[User!]!": write a number or "*" before "name" for its elements)`
+	hooks := hub.PinnedHooks{hub.PinnedSupergraph: func(_ context.Context, data []byte) (any, []hub.PinnedFinding, error) {
+		g, fs := planner.Open(data)
+		if fs != nil {
+			return nil, nil, fmt.Errorf("Open: %v", fs)
+		}
+		return g, nil, nil
+	}}
+	for _, tc := range []struct {
+		name, pin     string
+		online, valid bool
+		want          []string
+	}{
+		{"a file", filePin("shop.graphql", targetGraph), false, false, []string{want}},
+		{"an image offline", imagePin(ref), false, true, nil},
+		{"an image online", imagePin(ref), true, true, []string{want}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPipeline(t, Options{Pinned: hooks, PinnedImages: &fakeImages{data: map[string]string{ref: targetGraph}}})
+			res := run(t, p, bundle(map[string]string{
+				"ruralz.yaml": gatewayDoc, "u.yaml": graphUpstream(), "shop.graphql": targetGraph,
+				"r.yaml": "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: shop}\nspec:\n  match: {path: {exact: /shop}}\n  graphql:\n    supergraph: " + tc.pin +
+					"\n    subgraphs:\n      - {name: products, upstream: products}\n" + members(4, "operation:", `  document: "{ users { name } }"`, "  target: users.name"),
+			}), Request{Online: tc.online})
+			wantTexts(t, tc.name, res.Diagnostics, tc.want...)
+			if valid := res.Validated != nil; valid != tc.valid {
+				t.Errorf("the run gives a Revision: %t, want %t", valid, tc.valid)
+			}
 		})
 	}
 }

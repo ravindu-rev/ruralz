@@ -32,10 +32,9 @@ const (
 // the pool with its entry: the records of a request with a few model calls.
 const keptUsageBytes = 4 << 10
 
-// field indexes the string fields of a record, in encoding order; the
-// order is also the order of the names in truncated and the order in
-// which fields draw on the MaxRecordBytes budget. fieldFailureModes has
-// no span of its own.
+// field indexes the string fields of a record, in encoding order, which is
+// also the order of the names in truncated. fieldFailureModes has no span of
+// its own.
 type field uint8
 
 const (
@@ -218,7 +217,9 @@ func stripQuery(p string) string {
 }
 
 // fill copies r into e: fixed fields by value, strings truncated into the
-// arena in field order, and the usage records encoded. e must be reset.
+// arena, and the usage records encoded. The consumer and its tier draw on the
+// MaxRecordBytes budget first, so that a record with long fields still says
+// whose usage it holds; the others follow in field order. e must be reset.
 func (e *entry) fill(r *emit.AccessRecord) {
 	e.budget = MaxRecordBytes
 	e.start = r.Start
@@ -236,6 +237,8 @@ func (e *entry) fill(r *emit.AccessRecord) {
 	e.messages, e.messagesIn, e.messagesOut = r.Messages, r.MessagesIn, r.MessagesOut
 	e.attempts = r.Attempts
 
+	e.put(fieldConsumer, r.Consumer, MaxRecordBytes)
+	e.put(fieldTier, r.Tier, MaxRecordBytes)
 	e.put(fieldRevision, r.Revision, MaxRecordBytes)
 	e.put(fieldListener, r.Listener, MaxRecordBytes)
 	e.put(fieldProtocol, r.Protocol, MaxRecordBytes)
@@ -247,8 +250,6 @@ func (e *entry) fill(r *emit.AccessRecord) {
 	e.put(fieldClientAddress, r.ClientAddress, MaxRecordBytes)
 	e.put(fieldUserAgent, r.UserAgent, MaxUserAgentBytes)
 	e.put(fieldTLSVersion, r.TLSVersion, MaxRecordBytes)
-	e.put(fieldConsumer, r.Consumer, MaxRecordBytes)
-	e.put(fieldTier, r.Tier, MaxRecordBytes)
 	e.put(fieldAuthMethod, r.AuthMethod, MaxRecordBytes)
 	e.put(fieldUpstream, r.Upstream, MaxRecordBytes)
 	e.put(fieldEndpoint, r.Endpoint, MaxRecordBytes)

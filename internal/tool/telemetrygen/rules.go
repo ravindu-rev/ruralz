@@ -290,6 +290,13 @@ func gatewayRules() []alertRule {
 			summary: "Node {{ $labels.instance }} has no working credential for AIProvider {{ $labels.provider }}: attempts at its model {{ $labels.model }} fail",
 		},
 		{
+			// The held credentials serve until they expire, so this one warns
+			// before attempts fail.
+			name: "RuralzAIProviderRefresh", severity: severityTicket, dashboard: dashAI,
+			expr:    fmt.Sprintf("increase(%[1]s[15m]) > 0 or (%[1]s > 0 unless %[1]s offset 15m)", catalog.AIProviderRefreshFailuresTotal),
+			summary: "Node {{ $labels.instance }} could not fetch the token or credentials of AIProvider {{ $labels.provider }}: {{ $labels.reason }}",
+		},
+		{
 			// Skips that go on: a burst over the store rate, or one read above
 			// the watermark, passes by itself.
 			name: "RuralzAISemanticCacheMemory", severity: severityTicket, forDur: "10m", dashboard: dashAI,

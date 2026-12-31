@@ -13,7 +13,8 @@
 // # Keys
 //
 // A GET or HEAD is looked up in onRequestHeaders, after auth, authz and
-// admission. [URIDigest] gives U from the request as it arrived, its
+// admission, unless it runs a mutation of its Route (filter.Received.Mutates): like
+// a POST, that one goes on and only invalidates. [URIDigest] gives U from the request as it arrived, its
 // query's escapes normalized; [PartitionDigest] gives P from the Route
 // name and the partition value: config.key's result, else the principal
 // of an authenticated request, else "". Requests the Node makes for a
@@ -38,25 +39,29 @@
 // hit; stale inside stale-while-revalidate or the request's max-stale at
 // once, queuing a background revalidation (revalidate.Revalidator); or
 // after a request-path validation, which forwards the stored validators in
-// place of the client's own preconditions and Range. A credentialed entry
-// is never revalidated in the background: it validates on the request
-// path. A served response is filter.Response Cached, so onResponse runs
-// every Policy on it: a 304 when the client's own preconditions validate
+// place of the client's own preconditions and Range, to the Upstream that gave
+// the response, on a composition Route to the step that did, and to no other one
+// (filter.Exchange.SetValidators). A credentialed entry is never
+// revalidated in the background: it validates on the request path. A
+// served response is filter.Response Cached, so onResponse runs every
+// Policy on it: a 304 when the client's own preconditions validate
 // its copy, a 206 for one satisfiable byte range, else the stored
-// response, each with Age; an unsatisfiable range is 416 RZ-RT-026. Where a
-// Policy of the Route reads the body of the response (filter.Received.Whole)
-// no Range applies, since the stored body has not passed that Policy and a
-// part of it never would. After a validation, Substitute serves the stored
-// response a selecting 304 freshened, whose refresh Finish queues, or, under
-// stale-if-error, the stored response in place of a 500, 502, 503 or 504. A
-// request with only-if-cached that no stored response serves gets 504
-// RZ-RT-018 and is never forwarded.
+// response, each with Age. What such a response says to caches that need not
+// know Age, such as in Surrogate-Control, is shorter by it (revalidate.SetAge).
+// An unsatisfiable range is 416 RZ-RT-026. Where a Policy of the Route reads
+// the body of the response (filter.Received.Whole) no Range applies, since the
+// stored body has not passed that Policy and a part of it never would. After a
+// validation, Substitute serves the stored response a selecting 304 freshened,
+// whose refresh Finish queues, or, under stale-if-error, the stored response in
+// place of a 500, 502, 503 or 504. A request with only-if-cached that no stored
+// response serves gets 504 RZ-RT-018 and is never forwarded.
 //
 // A request with a body, no-store, a config.key that fails to evaluate, an
 // authenticated request without a principal or a request that the protocol of its
 // Route keeps out of the cache (filter.Received.Uncached) bypasses it. A
 // failed lookup is the State Store's RZ-STS failure under the Policy's
-// failureMode, recorded as a bypass.
+// failureMode, recorded as a bypass; with only-if-cached it is the 504
+// RZ-RT-018 of every other bypass, under either failureMode.
 //
 // # Misses and stores
 //
@@ -74,7 +79,8 @@
 // its bytes (else memory). The saved request is what the leg sent, its path
 // and its query string as the request Phases left them, with the path that the
 // client asked for beside it where the two differ; the response of a
-// composition names no Upstream, so a replay runs the whole Route
+// composition names no Upstream but the step whose own it is, if any, so a
+// replay runs the whole Route and only that step gets the stored validators
 // (filter.Replayer). It keeps no credentials: a request that carried
 // Authorization, Proxy-Authorization, Cookie or an auth.api-key field, or that
 // auth.api-key or auth.basic authenticated, stores a credentialed entry.
@@ -96,9 +102,10 @@
 // # Invalidation
 //
 // Invalidate bumps the URI's generation key to a fresh token after a 2xx
-// or 3xx leg response to an unsafe method, whatever spec.when decided, so
-// no entry written under an earlier token hits again; hot-entry layers of
-// other Nodes may serve the old generation for up to HotHold.
+// or 3xx leg response to an unsafe method, or to a request that ran a mutation,
+// whatever spec.when decided, so no entry written under an earlier token hits
+// again; hot-entry layers of other Nodes may serve the old generation for up to
+// HotHold.
 //
 // # Telemetry
 //

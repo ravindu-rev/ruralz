@@ -41,7 +41,7 @@
 // declaration are RZ-CFG-053, since they would read an absent attribute.
 //
 // The same analysis says which members of the context the policies name, so that a Node
-// converts no others: a body costs what the policies read of it (Part).
+// converts no others: a body costs what the policies read of it (expr.Excerpt).
 //
 // The error of a text that is no address or no decimal quotes that text, whatever its
 // length. So that a Node can reserve memory for it, the analysis lists where in the
@@ -71,6 +71,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -109,7 +110,7 @@ type Program struct {
 	// as parents; read only.
 	Entities types.EntityMap
 	// Context is the part of the context that the policies read; read only.
-	Context *Part
+	Context *expr.Excerpt
 	// ReadsBody reports whether a policy reads context.request.body.
 	ReadsBody bool
 	// Parsed lists the members of the request body, each as its path below
@@ -121,65 +122,6 @@ type Program struct {
 	Asked []Question
 	// Key is the engine key, as hub.EngineUsage.Key.
 	Key string
-}
-
-// Part is what policies read of a JSON value: the members that they name, each with the
-// part of it that they read, or all of it. The zero value is nothing but its type.
-type Part struct {
-	whole   bool
-	members map[string]*Part
-}
-
-// add adds the member at path, with all that is in it where whole is set.
-func (p *Part) add(path []string, whole bool) {
-	for _, name := range path {
-		m := p.members[name]
-		if m == nil {
-			m = &Part{}
-			if p.members == nil {
-				p.members = map[string]*Part{}
-			}
-			p.members[name] = m
-		}
-		p = m
-	}
-	p.whole = p.whole || whole
-}
-
-// readsBody reports whether the part of the context holds the request body, or something
-// in it.
-func (p *Part) readsBody() bool {
-	for _, name := range []string{"request", "body"} {
-		if p.whole {
-			return true
-		}
-		if p = p.members[name]; p == nil {
-			return false
-		}
-	}
-	return true
-}
-
-// Of returns the part of the value v, which the policies cannot tell from v: a value
-// whose members they name is an object of these, and an array, which has none, is empty.
-func (p *Part) Of(v any) any {
-	if p.whole {
-		return v
-	}
-	switch x := v.(type) {
-	case map[string]any:
-		m := make(map[string]any, len(p.members))
-		for name, part := range p.members {
-			if e, ok := x[name]; ok {
-				m[name] = part.Of(e)
-			}
-		}
-		return m
-	case []any:
-		return []any{}
-	default:
-		return v
-	}
 }
 
 // Question is an operator of a policy that looks for values in a set: contains,
@@ -233,9 +175,9 @@ func (Engine) ReadsRequestBody(cfg any) (bool, error) {
 	if err != nil {
 		return false, nil //nolint:nilerr // text that does not parse reads no body; stage J reports it
 	}
-	reads := &Part{}
-	reads.read(list)
-	return reads.readsBody(), nil
+	reads := &expr.Excerpt{}
+	read(reads, list)
+	return reads.Has("request", "body"), nil
 }
 
 // Inline compiles cfg's inline policies and entities (package
@@ -328,7 +270,7 @@ func compile(ctx context.Context, files []file, entities types.EntityMap, polici
 	set, together := cedar.NewPolicySet(), cedar.NewPolicySet()
 	runs := []*cedar.PolicySet{together}
 	n := 0
-	reads := &Part{}
+	reads := &expr.Excerpt{}
 	var parsed [][]string
 	var asked []Question
 	var fs []hub.EngineFinding
@@ -355,7 +297,7 @@ func compile(ctx context.Context, files []file, entities types.EntityMap, polici
 			asked = append(asked, questions(p)...)
 		}
 		n += len(list)
-		reads.read(list)
+		read(reads, list)
 	}
 	if len(fs) > 0 {
 		return nil, fs, nil
@@ -388,7 +330,7 @@ func compile(ctx context.Context, files []file, entities types.EntityMap, polici
 	return &hub.CompiledEngine{
 		Usage: hub.EngineUsage{Key: key, MemoryBytes: size * hub.EngineMemoryFactor, Entities: len(entities)},
 		Value: &Program{
-			Policies: set, Runs: runs, Entities: closed, Context: reads, ReadsBody: reads.readsBody(),
+			Policies: set, Runs: runs, Entities: closed, Context: reads, ReadsBody: reads.Has("request", "body"),
 			Parsed: distinct(parsed), Asked: asked, Key: key,
 		},
 	}, nil, nil
@@ -509,13 +451,13 @@ func compareUID(a, b types.EntityUID) int {
 	return strings.Compare(string(a.ID), string(b.ID))
 }
 
-// read adds to the part of the context what the policies of list read of it. One that
+// read adds to p, the part of the context, what the policies of list read of it. One that
 // asks whether a member is there reads nothing of its value.
-func (p *Part) read(list cedar.PolicyList) {
+func read(p *expr.Excerpt, list cedar.PolicyList) {
 	add := func(n xast.IsNode, has ...string) bool {
 		root, path, ok := chain(n)
 		if ok && root == "context" {
-			p.add(append(path, has...), len(has) == 0)
+			p.Add(append(path, has...), len(has) == 0)
 		}
 		return ok
 	}

@@ -37,8 +37,8 @@ const recorderBytes = 1 << 10
 // user at a time. A nil Recorder is that of a call whose text no span shows, and
 // its methods do nothing.
 //
-// It takes no memory that it has not reserved before. Once a reservation is
-// refused it gives back all it has, and the span holds no text of the call.
+// It takes no memory for a text that it has not reserved before. Once a reservation
+// is refused it gives back all it has, and the span holds no text of the call.
 type Recorder struct {
 	// span is the one that waits, and nil once nothing more is recorded for it.
 	span    emit.ContentSpan
@@ -54,6 +54,10 @@ type Recorder struct {
 	out    box
 	// ended is set once no more of the answer is recorded.
 	ended bool
+	// missing says that a reservation was refused, and cut that the prompt did not
+	// fit. Attach counts a call with either in losses.
+	missing, cut bool
+	losses       *losses
 }
 
 // Record starts to record an attempt at an AIModel that sets captureContent, and
@@ -64,59 +68,65 @@ type Recorder struct {
 //
 // It returns nil where no span shows a text: for a model without
 // captureContent, for a request that is not sampled, on a Node that exports no
-// spans, for an operation that generates nothing, and where b has no room.
+// spans, and for an operation that generates nothing. Where b has no room, the
+// Recorder has no text either, and only counts that.
 func (m *Model) Record(s emit.Span, b Budget, stripe emit.Stripe, r *dialect.Request) *Recorder {
 	to, ok := s.(emit.ContentSpan)
 	if !ok || !m.capture || r.Operation != dialect.OpGenerate {
 		return nil
 	}
-	rec := &Recorder{span: to, purse: purse{budget: b, stripe: stripe}, format: r.Format()}
+	rec := &Recorder{span: to, purse: purse{budget: b, stripe: stripe}, format: r.Format(), losses: &m.losses}
 	rec.purse.take(recorderBytes)
-	rec.content.SystemInstructions = systemOf(&rec.purse, r)
+	system, whole := systemOf(&rec.purse, r)
+	rec.content.SystemInstructions, rec.cut = system, !whole
 	rec.settle()
-	rec.content.InputMessages = inputOf(&rec.purse, r)
+	input, whole := inputOf(&rec.purse, r)
+	rec.content.InputMessages, rec.cut = input, rec.cut || !whole
 	rec.settle()
 	if rec.purse.spent {
-		return nil
+		rec.miss()
+		return rec
 	}
 	to.Await()
 	return rec
 }
 
-// Follow has the text go on s, the span of another attempt with the same request.
-// The one before has given the client nothing, so its span waits no more and shows
-// no text.
-func (r *Recorder) Follow(s emit.Span) {
+// Follow has the text go on s, the span of another attempt with the same request,
+// and reports whether it does. The one before has given the client nothing, so its
+// span waits no more and shows no text. Where there is no text, which may be for want
+// of memory that is free again, the caller starts anew with Record.
+func (r *Recorder) Follow(s emit.Span) bool {
 	if r == nil || r.span == nil {
-		return
+		return false
 	}
 	to, ok := s.(emit.ContentSpan)
 	if !ok {
 		// The Node has stopped to export spans since.
 		r.Drop()
-		return
+		return false
 	}
 	r.span.SetContent(emit.Content{})
 	r.span = to
 	to.Await()
+	return true
 }
 
 // systemOf returns the parts of the system prompt that the API of r keeps apart
-// from the messages.
-func systemOf(p *purse, r *dialect.Request) []byte {
+// from the messages, and whether they fit.
+func systemOf(p *purse, r *dialect.Request) (text []byte, whole bool) {
 	x := newBox(p, r.Dialect, 0)
 	for i := range r.Parts {
 		if r.Parts[i].Message < 0 && r.Parts[i].Role == dialect.RoleSystem && !x.add(&r.Content, i) {
 			break
 		}
 	}
-	return x.parts()
+	return x.parts(), !x.cut
 }
 
-// inputOf returns the messages of r. The newest one has all the room that it
-// needs, in which its oldest parts are the first to go. Those before it come
-// whole or, with all that are older, not at all.
-func inputOf(p *purse, r *dialect.Request) []byte {
+// inputOf returns the messages of r, and whether they fit. The newest one has all the
+// room that it needs, in which its oldest parts are the first to go. Those before it
+// come whole or, with all that are older, not at all.
+func inputOf(p *purse, r *dialect.Request) (text []byte, whole bool) {
 	x := newBox(p, r.Dialect, 0)
 	for end := len(r.Parts); end > 0 && !x.cut; x.whole = true {
 		before := len(x.pieces)
@@ -125,7 +135,7 @@ func inputOf(p *purse, r *dialect.Request) []byte {
 		}
 	}
 	slices.Reverse(x.pieces)
-	return x.messages()
+	return x.messages(), !x.cut
 }
 
 // Sent records b, what the client got of the answer, after all Filters. f is how
@@ -144,7 +154,7 @@ func (r *Recorder) Sent(f dialect.Framing, b []byte, last bool) {
 	}
 	switch {
 	case r.purse.spent:
-		r.Drop()
+		r.miss()
 		return
 	case len(b) == 0, f == dialect.FramingNone && !last:
 		return
@@ -170,7 +180,7 @@ func (r *Recorder) Sent(f dialect.Framing, b []byte, last bool) {
 	page := int64(cap(r.page))
 	r.page = nil
 	if r.purse.give(page); r.purse.spent {
-		r.Drop()
+		r.miss()
 	}
 }
 
@@ -221,16 +231,27 @@ func (r *Recorder) frame(b []byte) bool {
 // where none did, of the last one. It comes once the client gets nothing more. The
 // Recorder has nothing left then, and the reservation goes with the span until that
 // is exported or dropped.
+//
+// A call whose text is missing or cut is counted here, once and for one reason.
 func (r *Recorder) Attach() {
-	if r == nil || r.span == nil {
+	if r == nil || r.span == nil && !r.missing {
 		return
 	}
 	if r.reader != nil {
 		r.content.OutputMessages = r.out.answer()
+		r.cut = r.cut || r.out.cut
 	}
 	r.reader, r.out, r.page = nil, box{}, nil
-	r.settle()
-	if r.purse.spent || r.content.Empty() {
+	if r.settle(); r.purse.spent {
+		r.miss()
+	}
+	switch {
+	case r.missing:
+		r.lose(emit.AICaptureBufferBudget)
+	case r.cut:
+		r.lose(emit.AICaptureSizeLimit)
+	}
+	if r.content.Empty() {
 		r.Drop()
 		return
 	}
@@ -251,6 +272,21 @@ func (r *Recorder) Drop() {
 	*r = Recorder{ended: true}
 	if p.give(p.held); to != nil {
 		to.SetContent(emit.Content{})
+	}
+}
+
+// miss gives back all that was recorded, since the budget had no room for the rest,
+// and keeps that in mind for Attach.
+func (r *Recorder) miss() {
+	of, stripe := r.losses, r.purse.stripe
+	r.Drop()
+	r.missing, r.losses, r.purse.stripe = true, of, stripe
+}
+
+// lose counts a call whose span lacks text, for the emit.AICapture* reason.
+func (r *Recorder) lose(reason int) {
+	if c := r.losses[reason]; c != nil {
+		c.Add(r.purse.stripe, 1)
 	}
 }
 

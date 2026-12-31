@@ -24,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/api/openapi"
 	"github.com/ravindu-rev/ruralz/internal/adminauth"
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
+	"github.com/ravindu-rev/ruralz/internal/cgroup"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
@@ -200,6 +201,8 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		return nil, refuse("telemetry: %w", err)
 	}
 	r.log = r.rt.Logger(componentControl)
+	files, setMemoryLimit := o.memory()
+	cgroup.SetGoLimit(ctx, r.log, files, o.getenv(), setMemoryLimit)
 	watchdog := r.openNotifier(ctx)
 	if err := r.applyTelemetry(ctx, cfg); err != nil {
 		return nil, err

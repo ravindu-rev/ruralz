@@ -21,9 +21,9 @@ import (
 
 // Services of the gRPC columns of the Phase mapping. The Route of the first goes
 // through a Policy of every Phase and lets only mPut pass, which its descriptors prove
-// unary, and that of the second through those that a stream may have. The two others
-// have the Policies of the first: a Route that makes calls of the requests of an HTTP
-// API, and one that makes such requests of the calls.
+// unary. The three others have the same Policies: a Route whose calls stream, but for the
+// one of its Upstream that reads the body of a response, a Route that makes calls of the
+// requests of an HTTP API, and one that makes such requests of the calls.
 const (
 	sWhole    = "Whole"
 	sStream   = "Stream"
@@ -37,15 +37,14 @@ const (
 // not. pins are the descriptors of the services.
 func callPhasesBundle(base []byte, pins pinned, shop, api string) []byte {
 	const (
-		whole    = "[{name: ph-auth}, {name: ph-quota}, {name: ph-route-headers}, {name: ph-body}, {name: ph-route}]"
 		upstream = "[{name: ph-up-headers}, {name: ph-up-body}]"
 		service  = "{grpc: {service: " + shopPackage + "."
 	)
-	for _, r := range []struct{ service, match, protocol, address, file, policies, upstream string }{
-		{sWhole, service + sWhole + ", method: " + mPut + "}}", "grpc", shop, shopFile, whole, upstream},
-		{sStream, service + sStream + "}}", "grpc", shop, shopFile, "[{name: ph-auth}, {name: ph-quota}, {name: ph-route-headers}, {name: ph-route}]", "[{name: ph-up-headers}]"},
-		{sRequests, "{path: {prefix: " + apiPath(sRequests) + "/}}", "grpc", shop, nextFile, whole, upstream},
-		{sAPI, service + sAPI + "}}", "http", api, nextFile, whole, upstream},
+	for _, r := range []struct{ service, match, protocol, address, file, upstream string }{
+		{sWhole, service + sWhole + ", method: " + mPut + "}}", "grpc", shop, shopFile, upstream},
+		{sStream, service + sStream + "}}", "grpc", shop, shopFile, "[{name: ph-up-headers}]"},
+		{sRequests, "{path: {prefix: " + apiPath(sRequests) + "/}}", "grpc", shop, nextFile, upstream},
+		{sAPI, service + sAPI + "}}", "http", api, nextFile, upstream},
 	} {
 		base = fmt.Appendf(base, `---
 apiVersion: ruralz/v1alpha1
@@ -66,9 +65,9 @@ metadata: {name: %[1]s}
 spec:
   match: %[7]s
   timeout: %[8]s
-  policies: %[9]s
+  policies: [{name: ph-auth}, {name: ph-quota}, {name: ph-route-headers}, {name: ph-body}, {name: ph-route}]
   upstreams: [{name: %[1]s}]
-`, strings.ToLower(r.service), r.protocol, originConnectTimeout, r.address, describedBy(r.file, pins[r.file]), r.upstream, r.match, callTimeout, r.policies)
+`, strings.ToLower(r.service), r.protocol, originConnectTimeout, r.address, describedBy(r.file, pins[r.file]), r.upstream, r.match, callTimeout)
 	}
 	return base
 }
@@ -79,9 +78,10 @@ spec:
 // retried. A unary call runs the Phases that an HTTP exchange does, those of the bodies
 // among them, and never onChunk, which the Plugin subscribes, and so do a request that
 // becomes a call and a call that becomes a request. A stream runs those of the header
-// sections, the request ones before its client sent a message, and onChunk for each
-// message of either side, under one span. The Node writes one access record of each,
-// that of a stream with the number of its messages.
+// sections, onRequestBody for the transform.request, which reads no body, and onChunk for
+// each message of either side, under one span; the request ones are over before its client
+// sent a message. The Node writes one access record of each, that of a stream with the
+// number of its messages.
 func TestCallPhases(t *testing.T) {
 	t.Parallel()
 	node.NeedServed(t, grpcRoutes())
@@ -171,6 +171,7 @@ func TestCallPhases(t *testing.T) {
 				{"ph-auth", "onRequestHeaders", 0},
 				{"ph-quota", "onRequestHeaders", 0},
 				{"ph-route-headers", "onRequestHeaders", 0},
+				{"ph-body", "onRequestBody", 0},
 				{"ph-route", "onRoute", 0},
 				{"ph-up-headers", "onUpstreamRequest", 1},
 				{"ph-up-headers", "onUpstreamResponseHeaders", 1},

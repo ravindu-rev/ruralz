@@ -120,6 +120,14 @@ type Factory struct {
 	Clock clock.Clock
 }
 
+// Fetched reports whether what authenticates the Node to p has an age: an OAuth2
+// token or keyless AWS credentials, which the Node fetches and refreshes. An API key
+// and static AWS keys are secrets of the Revision.
+func Fetched(p *v1alpha1.AIProviderSpec) bool {
+	c := p.Credentials
+	return c != nil && (c.OAuth2 != nil || c.SigV4 != nil && c.SigV4.Source != v1alpha1.SigV4CredentialsStatic)
+}
+
 // Build returns the Credential of p, the AIProvider named name, whose
 // secrets h.Secrets holds and whose token fetches record into the rest of
 // h. It fetches nothing: the first Attach does. Two snapshots of one

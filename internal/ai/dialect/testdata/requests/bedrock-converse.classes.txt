@@ -9,6 +9,12 @@ additionalModelRequestFields{...:true}	other text	-
 additionalModelRequestFields.anthropic_beta	beta	beta
 additionalModelRequestFields.anthropic_beta[0]	beta	beta
 additionalModelRequestFields.anthropic_beta[1]	beta	beta
+additionalModelRequestFields.billing_policy	refused	refused
+additionalModelRequestFields.billing_policy{"added_later":...}	other text	other text
+additionalModelRequestFields.billing_policy{"added_later":{"items":[...]}}	other text	other text
+additionalModelRequestFields.billing_policy{...:true}	other text	-
+additionalModelRequestFields.billing_policy.type	other text	-
+additionalModelRequestFields.billing_policy.bill_to	refused	refused
 additionalModelRequestFields.cache_control	other text	other text
 additionalModelRequestFields.cache_control{"added_later":...}	other text	other text
 additionalModelRequestFields.cache_control{"added_later":{"items":[...]}}	other text	other text
@@ -30,6 +36,7 @@ additionalModelRequestFields.inferenceConfig{...:true}	other text	-
 additionalModelRequestFields.inferenceConfig.max_new_tokens	refused	refused
 additionalModelRequestFields.inferenceConfig.topK	other text	other text
 additionalModelRequestFields.inferenceConfig.note	other text	other text
+additionalModelRequestFields.inference_geo	other text	-
 additionalModelRequestFields.max_tokens	refused	refused
 additionalModelRequestFields.reasoning_config	other text	other text
 additionalModelRequestFields.reasoning_config{"added_later":...}	other text	other text
@@ -74,7 +81,7 @@ guardrailConfig	other text	other text
 guardrailConfig{"added_later":...}	other text	other text
 guardrailConfig{"added_later":{"items":[...]}}	other text	other text
 guardrailConfig{...:true}	other text	-
-guardrailConfig.guardrailIdentifier	other text	-
+guardrailConfig.guardrailIdentifier	refused	-
 guardrailConfig.guardrailVersion	other text	-
 guardrailConfig.trace	other text	-
 guardrailConfig.streamProcessingMode	other text	-
@@ -131,7 +138,7 @@ messages[0].content[2].image.source.s3Location{"added_later":...}	by-reference	b
 messages[0].content[2].image.source.s3Location{"added_later":{"items":[...]}}	by-reference	by-reference
 messages[0].content[2].image.source.s3Location{...:true}	by-reference	by-reference
 messages[0].content[2].image.source.s3Location.uri	by-reference, stored ID	by-reference, stored ID
-messages[0].content[2].image.source.s3Location.bucketOwner	by-reference	by-reference
+messages[0].content[2].image.source.s3Location.bucketOwner	refused	refused
 messages[0].content[3]	refused	refused
 messages[0].content[3]{"added_later":...}	refused	refused
 messages[0].content[3]{"added_later":{"items":[...]}}	refused	refused

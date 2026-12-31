@@ -1,0 +1,1 @@
+ruralz.yaml:21:12 error RZ-CFG-005 Gateway/edge spec.stateStore.nodes: stateStore.nodes counts the Nodes that share a server, and this State Store names none: it has no cache and uses the default driver memory (remove nodes, use driver redis or set stateStore.cache)

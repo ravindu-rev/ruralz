@@ -658,7 +658,8 @@ func TestCleartextHopsAndCredentials(t *testing.T) {
 // TestSharedCacheWarning checks the startup warning when a Revision's
 // Response Cache shares the State Store holding its limit keys: no cache
 // connection, or one to the main URL, warns; a cache connection to
-// another deployment, or a Revision without both Policy kinds, does not.
+// another deployment, the memory driver, declared or the fallback, or a
+// Revision without both Policy kinds, does not.
 func TestSharedCacheWarning(t *testing.T) {
 	withCache := func(url string) Spec {
 		s := redisSpec("redis://127.0.0.1:6379")
@@ -676,6 +677,12 @@ func TestSharedCacheWarning(t *testing.T) {
 		{"cache connection elsewhere", withCache("redis://127.0.0.1:6380"), true, true, false},
 		{"no limit Policy", redisSpec("redis://127.0.0.1:6379"), false, true, false},
 		{"no cache Policy", redisSpec("redis://127.0.0.1:6379"), true, false, false},
+		{"the memory driver", memorySpec(statestore.SourceGateway), true, true, false},
+		{"the memory fallback", memorySpec(statestore.SourceFallback), true, true, false},
+		{"memory and a redis cache connection", Spec{
+			Main:  memorySpec(statestore.SourceGateway).Main,
+			Cache: cacheConfig("redis://127.0.0.1:6380"),
+		}, true, true, false},
 		{"memory and a memory cache store", Spec{
 			Main:  memorySpec(statestore.SourceGateway).Main,
 			Cache: &statestore.Config{Driver: statestore.DriverMemory},

@@ -9,13 +9,13 @@ import (
 )
 
 // Units is the Node's in-flight unit ceiling: one unit per request, taken
-// in ServeHTTP before anything else, plus one per parallel composition step
-// and per GraphQL operation on a session. A full ceiling rejects at once with
-// 503 RZ-RT-005 (CodeFull); nothing waits. The units of long-lived operations
-// count in the ceiling like any other and, besides, in a share of it, so open
-// streams and sessions never take the units ordinary requests need. Units is
-// safe for concurrent use; the request path costs one atomic add and one
-// load.
+// in ServeHTTP before anything else, plus one per parallel composition step,
+// per request to a GraphQL subgraph and per GraphQL operation on a session. A
+// full ceiling rejects at once with 503 RZ-RT-005 (CodeFull); nothing waits. The
+// units of long-lived operations count in the ceiling like any other and,
+// besides, in a share of it, so open streams and sessions never take the units
+// ordinary requests need. Units is safe for concurrent use; the request path
+// costs one atomic add and one load.
 type Units struct {
 	n       atomic.Int64
 	ceiling atomic.Int64
@@ -52,7 +52,7 @@ func (u *Units) TryAcquire(k int64) bool {
 }
 
 // Acquire is TryAcquire returning ErrFull (RZ-RT-005) on rejection, for the
-// composition engine's parallel steps.
+// composition engine's parallel steps and the requests to GraphQL subgraphs.
 func (u *Units) Acquire(k int64) error {
 	if u.TryAcquire(k) {
 		return nil

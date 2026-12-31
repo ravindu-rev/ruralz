@@ -14,9 +14,10 @@
 // submitted record, which returns to the pool, keeps no caller slice. A
 // record's string values take at most 4 KiB once JSON-escaped, host and
 // user_agent at most 256 bytes and path 1,024; cut fields are named in
-// truncated. The member ai is written as internal/ai/usage encodes the usage
-// records of the request, one of at most 1 KiB per model call, which do not
-// count toward the 4 KiB.
+// truncated. consumer and tier get their room of the 4 KiB before the others.
+// The member ai is written as internal/ai/usage encodes the usage records of
+// the request, one of at most 1 KiB per model call, which do not count toward
+// the 4 KiB.
 //
 // The stdout queue is bounded twice: 8,192 records, and a 4 MiB byte budget
 // from which each record reserves its actual size (the bytes copied into its

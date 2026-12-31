@@ -4,11 +4,13 @@
 package compile
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/provider"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/gateway/ai/credential"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -107,14 +109,40 @@ func (b *build) aiModel(name string) (*v1alpha1.AIModel, bool) {
 	return m, ok && m != nil
 }
 
+// aiProvider returns the AIProvider name of the Revision.
+func (b *build) aiProvider(name string) (*v1alpha1.AIProvider, bool) {
+	r, _ := b.b.Get(hub.ID{Kind: v1alpha1.KindAIProvider, Name: name})
+	p, ok := hub.Object[v1alpha1.AIProvider](r)
+	return p, ok && p != nil
+}
+
 // callShape returns the labels of a call to a model of the AIProvider name.
 func (b *build) callShape(name, model string) emit.AICallShape {
 	c := emit.AICallShape{Provider: name, Model: model}
-	r, _ := b.b.Get(hub.ID{Kind: v1alpha1.KindAIProvider, Name: name})
-	if p, ok := hub.Object[v1alpha1.AIProvider](r); ok && p != nil && provider.Price(&p.Spec, model) != nil {
+	if p, ok := b.aiProvider(name); ok && provider.Price(&p.Spec, model) != nil {
 		c.Currency = p.Spec.Pricing.Currency
 	}
 	return c
+}
+
+// fetchedCredentials returns the AIProviders that something in s calls and that the
+// Node fetches a token or credentials for, sorted.
+func (b *build) fetchedCredentials(s *emit.Shape) []string {
+	fetched := map[string]bool{}
+	add := func(calls []emit.AICallShape) {
+		for _, c := range calls {
+			if p, ok := b.aiProvider(c.Provider); ok && credential.Fetched(&p.Spec) {
+				fetched[c.Provider] = true
+			}
+		}
+	}
+	for i := range s.AI.Models {
+		add(s.AI.Models[i].Candidates)
+	}
+	for i := range s.Policies {
+		add(s.Policies[i].Calls)
+	}
+	return slices.Sorted(maps.Keys(fetched))
 }
 
 // callingPolicies returns the Policies on the client leg of ch that call a
@@ -127,6 +155,20 @@ func (b *build) callingPolicies(ch *hub.Chain) []string {
 				out = append(out, e.Policy)
 			}
 		}
+	}
+	return out
+}
+
+// toolNames returns the names of the tools of the Policy res, an MCP Server, as
+// emit.PolicyShape.Tools: in the order of its config.
+func toolNames(res *hub.Resource) []string {
+	c, ok := res.Config.(*v1alpha1.AIMCPConfig)
+	if !ok {
+		return nil
+	}
+	out := make([]string, len(c.Tools))
+	for i := range c.Tools {
+		out[i] = c.Tools[i].Name
 	}
 	return out
 }

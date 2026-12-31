@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/open-policy-agent/opa/v1/ast"
-	"github.com/open-policy-agent/opa/v1/rego"
 	"github.com/open-policy-agent/opa/v1/storage"
 	"github.com/open-policy-agent/opa/v1/topdown"
 
@@ -100,13 +99,16 @@ func env(tb testing.TB, module string, data map[string]any, phases phase.Set, re
 	return e
 }
 
+// standing returns a clock that stands still.
+func standing() *clocktest.Fake { return clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)) }
+
 // build builds the Filter of env, or stops the test. A Factory without a
 // clock gets one that stands still, so that no evaluation passes its
 // deadline on a busy machine.
 func build(tb testing.TB, f Factory, e filter.BuildEnv) *Filter {
 	tb.Helper()
 	if f.Clock == nil {
-		f.Clock = clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC))
+		f.Clock = standing()
 	}
 	flt, err := f.Build(context.Background(), e)
 	if err != nil {
@@ -322,13 +324,24 @@ func TestEvaluationErrorCannotDecide(t *testing.T) {
 	}
 }
 
+// endlessModule is Rego whose evaluation goes on for days, and calls no built-in after the
+// first one.
+const endlessModule = `package ruralz
+allow if {
+	all := numbers.range(1, 10000)
+	x := all[_]
+	y := all[_]
+	z := all[_]
+	[x, y, z] = [0, 0, 0]
+}`
+
 // TestDeadlineFollowsTheClock checks that the deadline is one of the
 // Node's clock: while it stands still, an evaluation decides however long
 // the machine takes for it, and once 5 ms of it passed, one that never ends
 // cannot decide.
 func TestDeadlineFollowsTheClock(t *testing.T) {
-	clk := clocktest.New(time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC))
-	slow := build(t, Factory{Clock: clk}, env(t, "package ruralz\nallow if count(numbers.range(1, 200000)) == 200000", nil, headersOnly, &decisions{}))
+	clk := standing()
+	slow := build(t, Factory{Clock: clk}, env(t, "package ruralz\nallow if count(numbers.range(1, 20000)) == 20000", nil, headersOnly, &decisions{}))
 	if res := slow.Handle(t.Context(), phase.OnRequestHeaders, exchange(vars(t), nil)); res.Outcome != filter.Continue {
 		t.Errorf("a slow evaluation = %+v, want its decision", res)
 	}
@@ -336,7 +349,7 @@ func TestDeadlineFollowsTheClock(t *testing.T) {
 		t.Errorf("%d timers left after the decision", n)
 	}
 
-	endless := build(t, Factory{Clock: clk}, env(t, "package ruralz\nallow if {\n\tsome x in numbers.range(1, 100000)\n\tsome y in numbers.range(1, 100000)\n\tx + y < 0\n}", nil, headersOnly, &decisions{}))
+	endless := build(t, Factory{Clock: clk}, env(t, endlessModule, nil, headersOnly, &decisions{}))
 	done := make(chan filter.Result, 1)
 	go func() { done <- endless.Handle(t.Context(), phase.OnRequestHeaders, exchange(vars(t), nil)) }()
 	for clk.Pending() == 0 {
@@ -354,14 +367,8 @@ func TestDeadlineFollowsTheClock(t *testing.T) {
 // a query that would run for a very long time returns a deadline error,
 // never a decision, once its context ends.
 func TestCancelledEvaluationStops(t *testing.T) {
-	module := `package ruralz
-allow if {
-	some x in numbers.range(1, 100000)
-	some y in numbers.range(1, 100000)
-	x + y < 0
-}`
 	rec := &decisions{}
-	f := build(t, Factory{Deadline: time.Hour}, env(t, module, nil, headersOnly, rec))
+	f := build(t, Factory{Deadline: time.Hour}, env(t, endlessModule, nil, headersOnly, rec))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	res := f.Handle(ctx, phase.OnRequestHeaders, exchange(vars(t), nil))
@@ -501,5 +508,4 @@ func TestRedact(t *testing.T) {
 	if !errors.Is(redact(plain), plain) {
 		t.Error("redact changed a plain error")
 	}
-	_ = rego.ResultSet{}
 }

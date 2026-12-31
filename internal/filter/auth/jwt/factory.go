@@ -115,7 +115,7 @@ func newFilter(env filter.BuildEnv, cfg *v1alpha1.AuthJWTConfig, ix *identity.In
 	revoker identity.Revoker, c *codec,
 ) *Filter {
 	flt := &Filter{
-		Decider: auth.NewAuth(env.Metrics, auth.ChallengeJWT),
+		Decider: auth.NewAuth(env.Metrics, challenge(cfg.Challenge)),
 		issuers: make(map[string]*issuer, len(cfg.Issuers)),
 		index:   ix,
 		revoker: revoker,
@@ -135,10 +135,24 @@ func newFilter(env filter.BuildEnv, cfg *v1alpha1.AuthJWTConfig, ix *identity.In
 	return flt
 }
 
+// challenge returns the WWW-Authenticate value of the Policy's 401s: those
+// it answers itself, those of its failureMode and that of Security rule 1.
+func challenge(c *v1alpha1.JWTChallenge) string {
+	if c == nil {
+		return auth.ChallengeJWT
+	}
+	metadata := ""
+	if c.ResourceMetadata != nil {
+		metadata = *c.ResourceMetadata
+	}
+	return auth.JWTChallenge(metadata, c.Scopes)
+}
+
 // validate checks what the schema leaves to the Factory: at least one
 // issuer, each with a non-empty issuer named once, at least one audience
-// and an https jwksUrl. It refuses the first of the findings package
-// check reports offline, so both apply one rule set.
+// and an https jwksUrl, and a challenge whose parameters a client can use.
+// It refuses the first of the findings package check reports offline, so
+// both apply one rule set.
 func validate(cfg *v1alpha1.AuthJWTConfig) error {
 	if fs := check.Findings(cfg); len(fs) > 0 {
 		return fs[0].Err()

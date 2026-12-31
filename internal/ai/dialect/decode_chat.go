@@ -13,7 +13,7 @@ import (
 // https://docs.mistral.ai/openapi.yaml).
 const (
 	chatFields = "model messages stream stream_options max_tokens max_completion_tokens n tools functions " +
-		"tool_choice function_call response_format web_search_options prediction audio moderation " +
+		"tool_choice function_call response_format web_search_options prediction audio moderation guardrails " +
 		"prompt_cache_key prompt_cache_options cache_control " + chatSettings
 	chatSettings = "reasoning_effort verbosity service_tier modalities prompt_cache_retention prompt_mode"
 
@@ -109,7 +109,9 @@ func (d *decoder) chat() {
 				d.stored("voice", id, id, false)
 			}
 		case "moderation":
-			d.shape(v, "policy input output", "model mode")
+			d.moderation(v)
+		case "guardrails":
+			d.chatGuardrails(v)
 		case "prompt_cache_key":
 			d.promptCacheKey(v)
 		case "prompt_cache_options":
@@ -127,6 +129,25 @@ func (d *decoder) chat() {
 			}
 		}
 	}
+}
+
+// moderation reads the moderation that openai runs beside the model, by a model of its own.
+func (d *decoder) moderation(v jsonval.Pos) {
+	d.fields(v, "model policy")
+	d.forbid(d.get(v, "model"), otherModel)
+	d.shape(v, "policy input output", "mode")
+}
+
+// chatGuardrails reads the guardrails of mistral. Each entry has them by the version of the
+// model that moderates, and may name another one.
+func (d *decoder) chatGuardrails(v jsonval.Pos) {
+	for _, g := range d.elements(v) {
+		for _, m := range d.members(g) {
+			d.fields(m, "model_name")
+			d.forbid(d.get(m, "model_name"), otherModel)
+		}
+	}
+	d.shape(v, "moderation_llm_v1 moderation_llm_v2 custom_category_thresholds", "action")
 }
 
 // promptCacheKey reads the client's own prompt_cache_key.

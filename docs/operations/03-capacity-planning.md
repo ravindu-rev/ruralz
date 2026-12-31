@@ -28,7 +28,7 @@ Collect one row per Route class: Routes sharing protocol, Filter Chain (`ruralz 
 | Merged body; AI prompt size (KiB) | β_r; e_r | Access-log `response_bytes`, `request_bytes` by `route` |
 | Plugin Phase calls per request | p_r | `Plugin.spec.phases` of attached `plugin` Policies |
 | Mean duration with Upstream; session lifetime | W_r; L | `ruralz_http_request_duration_seconds` (unary); access-log `duration` |
-| Client connections, a QUIC connection, Planned (M3: HTTP/3), counted as the 16 connection slots it takes; new TLS and QUIC connections per second | C; λ_hs | `ruralz_listener_open_connections`, its `protocol="http3"` series times 16; `ruralz_listener_connections_total` |
+| Client connections, a QUIC connection, Planned (M3: HTTP/3), counted as the 40 connection slots it takes; new TLS and QUIC connections per second | C; λ_hs | `ruralz_listener_open_connections`, its `protocol="http3"` series times 40; `ruralz_listener_connections_total` |
 | Stream opens per second; streams; subscribed streams | λ_open; S; S_sub | `ruralz_http_requests_total` of streaming Routes; S = λ_open × L; S_sub on chains with `onChunk`, and multiplexed WebSocket sessions |
 | Chunks or messages per stream per second | r_chunk | `ruralz_ai_time_per_output_chunk_seconds` or message rate |
 | State Store calls: blocking, post-commit, per open | s_r; w_r; s_open | [State Store sizing](#state-store-sizing); `ruralz_state_calls_total` by `op` checks them |
@@ -36,7 +36,7 @@ Collect one row per Route class: Routes sharing protocol, Filter Chain (`ruralz 
 | Keys; cache entries and mean size | K_rl, K_q; E_c, b_c | Cardinality of `config.key`, Consumers and Quotas; K_q counts the requests under way that hold a Token Budget too |
 | Upstream attempts per second; duration; pooled connections | λ_u; W_u; C_up | Σ λ_r × legs; `ruralz_upstream_attempt_duration_seconds`; `ruralz_upstream_pool_connections` |
 | Routes; snapshot size | R; s_snap | `ruralz bundle build`; K-18 |
-| L4 connection cap per Node, a UDP flow counted as 16; client reconnect window | C_cap; W_rc | Balancer setting; client jitter, a (hypothesis) for the client owner |
+| L4 connection cap per Node, a UDP flow counted as 40; client reconnect window | C_cap; W_rc | Balancer setting; client jitter, a (hypothesis) for the client owner |
 | Zones; Regions | Z; R_g | Topology |
 | Nodes planned, at maxReplicas, serving; largest Rollout batch | N; N_max; N_serving; n_batch | This model; autoscaler; `ruralz_control_cluster_nodes`; [Rollout plan](../architecture/04-control-plane-and-gitops.md#rollout-plan-batches-and-gates): N under `all-at-once`, half the non-canary Nodes under `canary` (target) |
 | Nodes of one Ruralz Control deployment | N_all | Σ `ruralz_control_connected_nodes` over replicas and Clusters |
@@ -204,7 +204,7 @@ Ruralz Control deployment
              each digest once, and s_pin: the Plugin pull relay cache under
              ${RURALZ_DATA_DIR}
   s_pin    = the files retained Revisions pin by digest, each digest once, in the
-             content store; Planned (M3: gRPC and GraphQL)
+             content store
   s_git    = 256 MiB per tracked Git branch, twice that while one is fetched:
              ${RURALZ_DATA_DIR}/git, on every replica that led                         (target)
   days kept = audit.retentionDays, 365 by default (target); a segment past it is pruned
@@ -213,17 +213,19 @@ Ruralz Control deployment
   volume   ≥ (D_store + s_git) / 0.7                                                    (target)
 ```
 
-b_r counts each body that the Node reads whole and what it builds from it, each in whole 32 KiB (target) increments: a typical JSON body takes 5.6 to 7.4 times its length (target) while a Policy reads it, and more for a Policy that rewrites it or has OPA or Cedar decide on it ([Body buffering and limits](../architecture/02-configuration-model.md#body-buffering-and-limits)). `maxBufferedBytes` bounds what is live. The garbage of bodies comes on top of it, up to as much again before the collector runs, unless `GOMEMLIMIT` makes it run earlier; M_node has no room for garbage of its own, so set `GOMEMLIMIT` on every Node that reads bodies whole.
+b_r counts each body that the Node reads whole and what it builds from it, each in whole 32 KiB (target) increments: a typical JSON body takes 5.6 to 7.4 times its length (target) while a Policy reads it, and more for a Policy that rewrites it or has OPA or Cedar decide on it ([Body buffering and limits](../architecture/02-configuration-model.md#body-buffering-and-limits)). `maxBufferedBytes` bounds what is live. The garbage of bodies comes on top of it, up to as much again before the collector runs, unless `GOMEMLIMIT` makes it run earlier; M_node has no room for garbage of its own, so every Node that reads bodies whole needs this limit.
+
+Where `GOMEMLIMIT` is unset or empty, `ruralzd` sets the limit, and so does `ruralz-control`. At start each reads the memory limit of its cgroup and of those above it, of cgroup version 1 or 2, gives the Go runtime 90% of the lowest (target) and logs the value. A container with a memory limit thus needs no `GOMEMLIMIT`. Set it where no cgroup limits the process, and for a Node on a VM with in-place upgrades, where a cgroup limit has room for two processes ([Headroom and failure capacity](#headroom-and-failure-capacity)). `GOMEMLIMIT=off` leaves the runtime without a limit. A cgroup limit that changes while the process runs takes effect when it starts again.
 
 Every `https` listener negotiates HTTP/2 by ALPN and every `http` listener accepts h2c ([Listeners](../architecture/03-data-plane.md#listeners-and-protocols)), so 80 connections can hold all 20,000 units (target): an L4 connection cap alone does not bound memory, and M_flood charges I_max × m_u, 6,250 MiB (hypothesis), on every Node until OQ-capacity-planning-5 closes. `ruralz_http_active_requests` counts requests and sessions, not parallel steps or the GraphQL operations of a session, undercounting units by (1 + q_r) on composition Routes and by u_s on such sessions.
 
-A call to a `grpc` Upstream, Planned (M3: gRPC and GraphQL), takes up to 64 KiB more than m_unit and m_u say, for what comes of its messages before the Node asks for it and for what waits to go out (hypothesis) ([Memory of messages](../architecture/07-multi-protocol.md#memory-of-messages)). M_flood grows by 1,250 MiB where every unit is such a call (hypothesis).
+A call to a `grpc` Upstream takes up to 64 KiB more than m_unit and m_u say, for what comes of its messages before the Node asks for it and for what waits to go out (hypothesis) ([Memory of messages](../architecture/07-multi-protocol.md#memory-of-messages)). M_flood grows by 1,250 MiB where every unit is such a call (hypothesis).
 
 A response over HTTP/2 or HTTP/3 whose client does not take it holds up to 256 KiB more than m_unit and m_u say, and an HTTP/2 connection to an Upstream up to 64 KiB more than m_up for the frames that it reads (target) ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)). M_flood grows by 5,000 MiB where every unit is such a response, and by 1,250 MiB more where each has a connection of its own (hypothesis).
 
-A Node whose Routes serve GraphQL, Planned (M3: gRPC and GraphQL), adds up to 32 MiB to M_fix for the documents that its clients register, and with a supergraph as much again for its plans (target) ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)).
+A Node whose Routes serve GraphQL adds up to 32 MiB to M_fix for the documents that its clients register, and with a supergraph as much again for its plans (target) ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)).
 
-A QUIC connection, Planned (M3: HTTP/3), is 16 connections of this model: it takes 16 slots of C_max, and its worst case before a handler runs is 16 × m_c (hypothesis). M_flood leaves out what quic-go takes for a connection beside that ([Bounded resources](../architecture/03-data-plane.md#bounded-resources), OQ-data-plane-20). For planned traffic M_node holds: the 16 × m_tls it charges per QUIC connection, 1.5 MiB, leaves room for it (hypothesis).
+A QUIC connection, Planned (M3: HTTP/3), is 40 connections of this model: it takes 40 slots of C_max, and its worst case is 40 × m_c, what its client has not acknowledged of the responses included (hypothesis). M_flood leaves out what request data takes beside its window ([Bounded resources](../architecture/03-data-plane.md#bounded-resources), OQ-data-plane-20). For planned traffic M_node holds: the 40 × m_tls it charges per QUIC connection, 3.75 MiB, leaves room for it (hypothesis).
 
 ### Kernel memory
 
@@ -243,7 +245,16 @@ Two settings hold the kernel's own bounds, each a minimum, a default and a maxim
 - The maximum of `net.ipv4.tcp_wmem` bounds what the kernel holds of what a Node sent on one connection. A lower one also slows a large response to a client far away.
 - The maximum of `net.ipv4.tcp_rmem` bounds what the kernel holds of what came on a connection for which the Node sets no bound of its own, such as one to an HTTP/2 Upstream or to the State Store. The Node reads those at once, so little waits there. It is 6 MiB by default before Linux 6.18 and 32 MiB since (hypothesis). A lower one also slows large responses from an HTTP/2 Upstream far away.
 
-Both belong to the network namespace, so a Pod sets them for itself in `securityContext.sysctls`. From Kubernetes 1.32 on, with Linux 4.15 or newer, it needs no allowance of the kubelet for them; older versions need `--allowed-unsafe-sysctls`, and a Pod with host networking cannot set them ([source](https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/)). On a VM they belong in a file under `/etc/sysctl.d/`.
+Both belong to the network namespace, so a Pod sets them for itself in `securityContext.sysctls`, which the Helm chart takes for the Nodes from `nodes.sysctls` ([Chart values](01-deployment-topologies.md#chart-values)). From Kubernetes 1.32 on, with Linux 4.15 or newer, it needs no allowance of the kubelet for them; older versions need `--allowed-unsafe-sysctls`, and a Pod with host networking cannot set them ([source](https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/)). On a VM they belong in a file under `/etc/sysctl.d/`.
+
+These chart values bound what the kernel holds of what a Node sent on one connection to 1 MiB (target), with the minimum and the default that Linux has:
+
+```yaml
+nodes:
+  sysctls:
+    - name: net.ipv4.tcp_wmem
+      value: "4096 16384 1048576"
+```
 
 ## Worked examples
 
@@ -341,7 +352,7 @@ The Token Budget binds, not CPU: each Consumer's Quota MUST cover its concurrent
 
 ### Example 3: 200k WebSocket connections (target)
 
-A notification service holds 200,000 (target) WebSocket sessions over TLS, with `auth.jwt` and a `ratelimit` on the upgrade and no `onChunk` Policy, so no stream share. Planned (M3: WebSocket and SSE).
+A notification service holds 200,000 (target) WebSocket sessions over TLS, with `auth.jwt` and a `ratelimit` on the upgrade and no `onChunk` Policy, so no stream share.
 
 | Input | Value |
 |---|---|
@@ -476,7 +487,7 @@ Sizing rules:
 - Memory stays under 70% of `maxmemory` (target) with `noeviction` wherever limit, Quota or Token Budget keys live. `maxclients` MUST exceed 10 × N_serving above 900 Nodes and SHOULD exceed 10 × N_max (target).
 - Two of three zones reach a zonal primary at a 2 ms p99 (hypothesis); `stateStoreTimeout` stays at 5 to 10 ms (target).
 - Persistence SHOULD be on where Quota or Token Budget windows exceed one day (OQ-scalability-and-distributed-state-13); cache entries never share a deployment with Token Budget keys: beside them, `cache` and `ai.semantic-cache` run only on a `stateStore.cache` deployment ([Distributed caches](../architecture/11-scalability-and-distributed-state.md#distributed-caches)).
-- A Semantic Cache holds store rate × TTL × entry size bytes, up to 128 MiB per principal (target), and stores nothing above 70% of `maxmemory` (target). An entry takes about 1 KiB, 4 bytes per dimension and 4/3 of its completion, with valkey-search 1.2 almost twice that, and with the entry MAC key on Vector Sets 4/3 bytes more per dimension (hypothesis): 10 KB at 1,536 dimensions and a completion of 2 KiB ([Semantic Cache layout](../architecture/11-scalability-and-distributed-state.md#semantic-cache-layout)). Without a published Node count each Node stores at most 21 KB per 10 s for each GiB of `maxmemory` (hypothesis), so a small file-mode Cluster fills its cache slowly.
+- A Semantic Cache holds store rate × TTL × entry size bytes, up to 128 MiB per principal (target), and stores nothing above 70% of `maxmemory` (target). An entry takes about 1 KiB, 4 bytes per dimension and 4/3 of its completion, with valkey-search 1.2 almost twice that, and with the entry MAC key on Vector Sets 4/3 bytes more per dimension (hypothesis): 10 KB at 1,536 dimensions and a completion of 2 KiB ([Semantic Cache layout](../architecture/11-scalability-and-distributed-state.md#semantic-cache-layout)). Without a published Node count each Node stores at most 21 KB per 10 s for each GiB of `maxmemory` (hypothesis), so a small file-mode Cluster fills its cache slowly. On the `memory` driver it takes up to 64 MiB of each Node (target), which K-5 leaves out.
 - A layout change adds no calls (pack 8.7). Only Quota counters on the switch-boundary path may admit up to twice the Consumer quota for one window per Node lacking the signal (hypothesis); GCRA and Token Budget counters admit nothing extra ([Layout changes](../engineering/04-release-versioning-and-compatibility.md#state-store-layout-changes)).
 - Limits are exact only inside one Cell ([bounds](../architecture/11-scalability-and-distributed-state.md#consistency-and-accuracy-bounds)), so a Consumer reaching C_cells Cells gets up to C_cells × each limit (target), so a split pins each Consumer to one Cell by hostname or tenant, or divides limits with one Environment per Cell ([Divided](../architecture/11-scalability-and-distributed-state.md#regional-versus-global-quotas)).
 
@@ -493,7 +504,7 @@ Ruralz Control is off the request path, so its size follows Node count, Revision
 | Control Store content, n_keep = 50 (target), n_ref = 3 | 159 Revisions × 17.6 MiB ≈ 2.7 GiB (target) [H] |
 | Audit, Raft log, two Raft snapshots | 3.6 + 1 + 0.2 GiB (target) [H] |
 | Plugin pull relay cache s_relay | The Plugin artifacts retained Revisions reference, each digest once; add it to D_store when Revisions carry Plugins (target) |
-| Pinned files s_pin, Planned (M3: gRPC and GraphQL) | The files retained Revisions [pin by digest](../architecture/02-configuration-model.md#content-pinned-by-digest), each digest once; it counts in D_store and again in s_relay when Revisions pin files (target) |
+| Pinned files s_pin | The files retained Revisions [pin by digest](../architecture/02-configuration-model.md#content-pinned-by-digest), each digest once; it counts in D_store and again in s_relay when Revisions pin files (target) |
 | Tracked Git branches s_git | 0.5 GiB for one branch while it is fetched (target) |
 | Volume per replica | (D_store 7.5 GiB + s_git) / 0.7, so 20 GiB (target) [H] |
 | Audit at the 365-day default retention (target) | Bounded at the 3.6 GiB above; while backups fail, pruning stops and 10 MiB per day fills 70% of the volume after about 614 days (target) [H] |
@@ -530,7 +541,7 @@ Each trigger is measured or a checkable event, and reruns the model for its Cell
 | Traffic growth | `ruralz_http_requests_total` peak | Above 1.15 × planned λ (target) | Recompute N and n_shard |
 | CPU above plan | Container CPU at peak | Above u_z on three days in seven (target) | Recompute c_r, then N |
 | Gateway-added latency | `ruralz_http_gateway_duration_seconds` p99 | Above the 1 ms of SLO-GW-2 for 5 minutes (target) | Profile, then re-plan |
-| Ceilings | `ruralz_listener_open_connections`, its `protocol="http3"` series, Planned (M3: HTTP/3), times 16; `ruralz_http_active_requests` × units per request; `ruralz_node_buffered_bytes` | Above the autoscaling thresholds at peak (target) | Recompute N_conn, N_unit, N_buf |
+| Ceilings | `ruralz_listener_open_connections`, its `protocol="http3"` series, Planned (M3: HTTP/3), times 40; `ruralz_http_active_requests` × units per request; `ruralz_node_buffered_bytes` | Above the autoscaling thresholds at peak (target) | Recompute N_conn, N_unit, N_buf |
 | Overload | `RZ-RT-005` or `RZ-UP-006` in `ruralz_http_node_responses_total` | Any outside a declared incident (target) | Add Nodes or raise `maxConnections`, then re-plan |
 | Memory | `ruralz_runtime_heap_bytes` | Above 70% of `GOMEMLIMIT` at peak (target) | Resize containers |
 | Shard CPU | Script CPU; `ruralz_state_call_duration_seconds{op="gcra"}` by `zone` | Above 50% of a shard, or p99 above 1 ms for `zone="same"` or 2 ms for `zone="cross"` (hypothesis) | Add a shard or split the hot key |

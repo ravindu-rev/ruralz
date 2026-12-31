@@ -60,7 +60,9 @@ func (v *served) stream(ctx context.Context) {
 		v.fail(ctx, err)
 		return
 	}
-	if !v.begin(ctx) || !v.phase(ctx, phase.OnRoute) {
+	// What a stream has in onRequestBody reads no body, only the metadata
+	// (docs/architecture/07-multi-protocol.md "Policies on calls").
+	if !v.begin(ctx) || !v.phase(ctx, phase.OnRequestBody) || !v.phase(ctx, phase.OnRoute) {
 		return
 	}
 	chunks, err := v.c.Stream(snapshot.StreamConfig{Always: true, Early: true})

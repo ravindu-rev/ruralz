@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"maps"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -637,12 +638,15 @@ type fakeImages struct {
 	fetches []string
 }
 
-func (f *fakeImages) Fetch(ctx context.Context, image string) ([]byte, error) {
+func (f *fakeImages) Fetch(ctx context.Context, image string, limit int64) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.fetches = append(f.fetches, image)
 	if err := f.errs[image]; err != nil {
 		return nil, err
+	}
+	if n := len(f.data[image]); int64(n) > limit {
+		return nil, errcode.Errorf(hub.CodePinnedLimit, "the layer holds %d bytes", n)
 	}
 	return []byte(f.data[image]), ctx.Err()
 }
@@ -700,12 +704,12 @@ func TestPinnedValueReachesStageI(t *testing.T) {
 }
 
 // TestPinnedImages covers the online stage's half for pinned images: each is
-// fetched once, whatever its tag and however many resources pin it, and
-// reaches the hook of each field; a failure is reported at every pin, with
-// its own code or as a registry that did not answer.
+// fetched once, whatever its tag and however many resources pin it, reaches
+// the hook of each field and leaves its size; a failure is reported at every
+// pin, with its own code or as a registry that did not answer.
 func TestPinnedImages(t *testing.T) {
 	api := imageOf("api")
-	untagged := strings.Replace(api, ":1@", "@", 1)
+	untagged, graph := strings.Replace(api, ":1@", "@", 1), strings.Replace(imageOf("graph"), ":1@", "@", 1)
 	retagged := strings.Replace(api, ":1@", ":2@", 1)
 	files := map[string]string{
 		"ruralz.yaml": gatewayDoc,
@@ -771,6 +775,9 @@ func TestPinnedImages(t *testing.T) {
 			if tt.images != nil && len(tt.images.fetches) != 2 {
 				t.Errorf("fetches %q, want each image once", tt.images.fetches)
 			}
+			if want := map[string]int64{untagged: int64(len(apiPB)), graph: int64(len(shopSDL))}; tt.want == nil && !maps.Equal(res.Validated.ImageBytes, want) {
+				t.Errorf("the sizes of the images are %v, want %v", res.Validated.ImageBytes, want)
+			}
 			values := valuesOf(res.Validated)
 			if tt.want == nil && (values["Upstream/b"] != "grpc.descriptors="+apiPB || values["Policy/docs"] != "trustedDocuments="+apiPB || values["Route/shop"] != "graphql.supergraph="+shopSDL || len(log.calls()) != 3) {
 				t.Errorf("values %q, the hooks saw %q", values, log.calls())
@@ -787,6 +794,74 @@ func TestPinnedImages(t *testing.T) {
 	cancel()
 	if _, _, err := newPipeline(t, Options{}).FetchPinned(ctx, v, &fakeImages{}, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("FetchPinned(canceled) = %v", err)
+	}
+}
+
+// TestPinnedImagesLimit covers the source limit, which the canonical bytes, the
+// pinned files and the pinned images of a Revision share: the image that passes
+// it is RZ-CFG-001 at each of its pins, the same one whatever the order in which
+// they arrive, and asking again finds no other answer. The Bundle then has the
+// value of no image, and nothing is said of what the others hold.
+func TestPinnedImagesLimit(t *testing.T) {
+	const size = 4000
+	file := strings.Repeat("f", size)
+	files := map[string]string{"ruralz.yaml": gatewayDoc, "f.yaml": grpcUpstream("a-file", filePin("f.pb", file)), "f.pb": file}
+	data := map[string]string{}
+	for i := range 6 {
+		name := fmt.Sprintf("u%d", i)
+		files[name+".yaml"] = docs(grpcUpstream(name, imagePin(imageOf(name))), grpcUpstream(name+"-b", imagePin(imageOf(name))))
+		data[imageOf(name)] = strings.Repeat(fmt.Sprint(i), size)
+	}
+	data[imageOf("u1")] = "bad" + data[imageOf("u1")][3:]
+	used := int64(len(run(t, newPipeline(t, Options{}), bundle(files), Request{}).Validated.Revision.Content)) + size
+	outage, refused := errors.New("connection refused"), errcode.Errorf(hub.CodePinnedContent, "no valid signature of a trusted key")
+	for _, tt := range []struct {
+		name string
+		// left is what the content and the file leave of the limit.
+		left int64
+		errs map[string]error
+		want []string
+	}{
+		{name: "at the limit", left: 6 * size, want: []string{"u1 RZ-CFG-062", "u1-b RZ-CFG-062"}},
+		{name: "one byte past it", left: 6*size - 1, want: []string{"u5 RZ-CFG-001", "u5-b RZ-CFG-001"}},
+		{name: "before the last image", left: 3*size - 1, errs: map[string]error{imageOf("u4"): refused}, want: []string{"u2 RZ-CFG-001", "u2-b RZ-CFG-001"}},
+		{name: "nothing left", want: []string{"u0 RZ-CFG-001", "u0-b RZ-CFG-001"}},
+		{
+			name: "beside a registry that does not answer", left: 3*size - 1, errs: map[string]error{imageOf("u0"): outage},
+			want: []string{"u0 RZ-CFG-063", "u0-b RZ-CFG-063", "u3 RZ-CFG-001", "u3-b RZ-CFG-001"},
+		},
+	} {
+		for _, workers := range []int{1, 4} {
+			t.Run(fmt.Sprintf("%s, %d workers", tt.name, workers), func(t *testing.T) {
+				hooks := hub.PinnedHooks{hub.PinnedDescriptors: func(_ context.Context, data []byte) (any, []hub.PinnedFinding, error) {
+					if strings.HasPrefix(string(data), "bad") {
+						return nil, []hub.PinnedFinding{{Code: "RZ-CFG-062", Message: "the content breaks a rule"}}, nil
+					}
+					return len(data), nil, nil
+				}}
+				limit := used + tt.left
+				p := newPipeline(t, Options{
+					Workers: workers, Pinned: hooks, PinnedImages: &fakeImages{data: data, errs: tt.errs}, Limits: loader.Limits{MaxSourceBytes: limit},
+				})
+				res := run(t, p, bundle(files), Request{Online: true})
+				var got []string
+				for _, d := range res.Diagnostics {
+					got = append(got, d.Resource.Name+" "+d.Code)
+					if d.Code == CodeLimit && !strings.HasSuffix(d.Message, fmt.Sprintf(" takes the content of the Revision past the limit of %d bytes", limit)) {
+						t.Errorf("%s: %s", d.Resource.Name, d.Message)
+					}
+				}
+				if !slices.Equal(got, tt.want) || res.Unanswered || res.Validated == nil {
+					t.Fatalf("diagnostics %q, Unanswered %t; want %q\n%s", got, res.Unanswered, tt.want, strings.Join(texts(res.Diagnostics), "\n"))
+				}
+				limited := slices.Contains(codes(res.Diagnostics), CodeLimit)
+				for name, value := range valuesOf(res.Validated) {
+					if held := value != "-"; held != (name == "Upstream/a-file" || (!limited && !strings.HasPrefix(name, "Upstream/u1"))) {
+						t.Errorf("%s has the value %q", name, value)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -822,4 +897,76 @@ func TestPinnedRunEach(t *testing.T) {
 	if ds := res.Runs[1].Diagnostics; len(ds) != 1 || ds[0].Code != hub.CodePinnedContent || ds[0].Environment != "prod" || !strings.Contains(ds[0].Message, `"prod.pb"`) {
 		t.Errorf("prod: %q, want RZ-CFG-063 for the prod.pb of the overlay", texts(ds))
 	}
+}
+
+// TestPinnedContentIsReadOnceWhileInUse: a run whose Bundle pins the content of
+// a Bundle in use gets what the hook made of it then, for a file and for an
+// image, and calls the hook for new content alone. Once no Bundle has it, and
+// for content with findings, the hook is called again.
+func TestPinnedContentIsReadOnceWhileInUse(t *testing.T) {
+	const sdl, next = "type Query { shop: String }", "type Query { shop: Int }"
+	var log hookLog
+	hooks := hub.PinnedHooks{hub.PinnedSupergraph: func(ctx context.Context, data []byte) (any, []hub.PinnedFinding, error) {
+		if _, fs, err := log.hooks()[hub.PinnedSupergraph](ctx, data); fs != nil || err != nil {
+			return nil, fs, err
+		}
+		return &data, nil, nil
+	}}
+	images := &fakeImages{data: map[string]string{imageOf("graph"): sdl}}
+	p := newPipeline(t, Options{Pinned: hooks, PinnedImages: images})
+	load := func(pin, content, extra string) *hub.Validated {
+		t.Helper()
+		files := map[string]string{"ruralz.yaml": gatewayDoc, "u.yaml": subgraphUpstream, "r.yaml": graphqlRoute("shop", pin) + extra, "shop.graphql": content}
+		return run(t, p, bundle(files), Request{Online: true}).Validated
+	}
+	value := func(v *hub.Validated) any {
+		t.Helper()
+		pin := v.Bundle.Pins()[0]
+		got, ok := v.Bundle.PinnedValue(pin.Field, pin.Content)
+		if !ok {
+			t.Fatal("a Bundle has no value for its supergraph")
+		}
+		return got
+	}
+	saw := func(when string, want int) {
+		t.Helper()
+		if got := log.calls(); len(got) != want {
+			t.Errorf("%s: the hook saw %q, want %d contents", when, got, want)
+		}
+	}
+	file, image := filePin("shop.graphql", sdl), imagePin(imageOf("graph"))
+	first := load(file, sdl, "")
+	saw("the first run", 1)
+	if load(filePin("shop.graphql", "bad SDL"), "bad SDL", "") != nil {
+		t.Error("a supergraph with findings made a Revision")
+	}
+	saw("a run with findings", 2)
+	load(filePin("shop.graphql", "bad SDL"), "bad SDL", "")
+	saw("another run with them", 3)
+	second := load(file, sdl, "  timeout: 7s\n")
+	saw("another field", 3)
+	if first.Revision.Digest == second.Revision.Digest || value(first) != value(second) {
+		t.Errorf("Revisions %s and %s have the values %p and %p, want one value", first.Revision.Digest, second.Revision.Digest, value(first), value(second))
+	}
+	third := load(filePin("shop.graphql", next), next, "")
+	saw("other content", 4)
+	if value(third) == value(second) {
+		t.Error("other content has the old value")
+	}
+	runtime.KeepAlive(first)
+	runtime.KeepAlive(second)
+
+	online := load(image, "", "")
+	saw("an image", 5)
+	again := load(image, "", "  timeout: 7s\n")
+	saw("the image again", 5)
+	if value(online) != value(again) || len(images.fetches) != 2 {
+		t.Errorf("the image was fetched %d times, and the values are one: %t", len(images.fetches), value(online) == value(again))
+	}
+	runtime.KeepAlive(online)
+	runtime.KeepAlive(again)
+
+	runtime.GC()
+	load(file, sdl, "")
+	saw("once no Bundle has it", 6)
 }

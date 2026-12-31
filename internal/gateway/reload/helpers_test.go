@@ -206,6 +206,7 @@ type fakeCompiled struct {
 	snap      *snapshot.Snapshot
 	warnings  []compile.Warning
 	conns     int
+	artifacts compile.Artifacts
 	ev        *events
 	activated atomic.Int32
 	discarded atomic.Int32
@@ -215,6 +216,7 @@ func (c *fakeCompiled) Snapshot() *snapshot.Snapshot { return c.snap }
 func (c *fakeCompiled) Secrets() secret.Store        { return nil }
 func (c *fakeCompiled) Warnings() []compile.Warning  { return c.warnings }
 func (c *fakeCompiled) UpstreamConnections() int     { return c.conns }
+func (c *fakeCompiled) Artifacts() compile.Artifacts { return c.artifacts }
 
 func (c *fakeCompiled) Activate() {
 	c.activated.Add(1)
@@ -240,6 +242,8 @@ type fakeCompiler struct {
 	compiled []*fakeCompiled
 	warnings []compile.Warning
 	conns    int
+	// artifacts holds the artifacts that the snapshot of a Revision runs.
+	artifacts map[revision.Digest]compile.Artifacts
 }
 
 func (f *fakeCompiler) script(d revision.Digest, fns ...compileFn) {
@@ -276,7 +280,7 @@ func (f *fakeCompiler) make(in compile.Input) *fakeCompiled {
 	defer f.mu.Unlock()
 	c := &fakeCompiled{
 		snap: &snapshot.Snapshot{Revision: in.Validated.Revision, Validated: in.Validated, Gateway: snapshot.Gateway{AdminPort: 9901}},
-		ev:   f.ev, warnings: f.warnings, conns: f.conns,
+		ev:   f.ev, warnings: f.warnings, conns: f.conns, artifacts: f.artifacts[in.Validated.Revision.Digest],
 	}
 	f.compiled = append(f.compiled, c)
 	return c

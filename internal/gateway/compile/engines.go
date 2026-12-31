@@ -127,7 +127,9 @@ func (b *build) policyEngines(ctx context.Context) (diag.List, error) {
 				} else {
 					deterministic++
 				}
-				fs = []hub.EngineFinding{{Code: hub.CodeEngineArtifact, Path: diag.Path{diag.Field("bundle")}, Message: msg}}
+				fs = []hub.EngineFinding{{
+					Code: hub.CodeEngineArtifact, Path: diag.Path{diag.Field("bundle")}, Message: msg, SignatureFailed: hub.SignatureFailed(f.err),
+				}}
 			default:
 				var err error
 				if ce, fs, err = e.Artifact(ctx, r.Config, f.layers); err != nil {
@@ -166,7 +168,7 @@ func (b *build) engineFindings(r *hub.Resource, fs []hub.EngineFinding) diag.Lis
 		p := diag.Path{diag.Field("spec"), diag.Field("config")}.Append(f.Path...)
 		ds = append(ds, diag.Diagnostic{
 			Code: f.Code, Severity: diag.SeverityError, Location: b.loc.at(r, p), Resource: r.ResourceID(),
-			Path: p, Message: f.Message, Hint: f.Hint,
+			Path: p, Message: f.Message, Hint: f.Hint, SignatureFailed: f.SignatureFailed,
 		})
 	}
 	return ds

@@ -31,17 +31,17 @@ func TestOpen(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	// Memory reports noeviction, which suits limit keys and Response Cache
-	// entries alike, no vector search, and no degraded concern.
+	// entries alike, vector search, and no degraded concern.
 	if st := d.Status(); st != (statestore.Status{
-		EvictionPolicy: statestore.Yes, CacheEvictionPolicy: statestore.Yes, SemanticSearch: statestore.No,
+		EvictionPolicy: statestore.Yes, CacheEvictionPolicy: statestore.Yes, SemanticSearch: statestore.Yes,
 	}) {
 		t.Fatalf("Status = %+v", st)
 	}
 	if d.RoundTrips() {
 		t.Fatal("memory reports round trips; its time must stay gateway-added")
 	}
-	if !d.Supports(statestore.CapScripts) || d.Supports(statestore.CapVectorSets) || d.Supports(statestore.CapValkeySearch) {
-		t.Fatal("memory supports scripts only")
+	if !d.Supports(statestore.CapScripts|statestore.CapVectorSets) || d.Supports(statestore.CapValkeySearch) {
+		t.Fatal("memory supports scripts and the search of Vector Sets")
 	}
 	if err := d.Close(ctx); err != nil {
 		t.Fatal(err)
@@ -214,6 +214,82 @@ func TestEntryBound(t *testing.T) {
 	if again.Err != nil {
 		t.Fatalf("after expiry: %v", again.Err)
 	}
+}
+
+func TestCacheKeysLeaveRoomForCounters(t *testing.T) {
+	// Response Cache keys of every kind take at most half of a shard, so
+	// counters of every kind still find room in one that the cache has
+	// filled, and may take all that the cache leaves. Expired cache keys make
+	// room for the next ones.
+	limit := statestore.GCRALimit{Requests: 1, Window: time.Hour, Burst: 1}
+	digest := statestore.DigestOf
+	key := func(name string) statestore.CacheKey { return statestore.CacheKey{URI: digest(name)} }
+	f := newFixture(t, Options{Shards: 1, MaxEntries: 12, SweepInterval: time.Hour}, nil)
+	invalidate := func(name string) *statestore.Write {
+		w := &statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: time.Second, Invalidate: digest(name)}
+		f.write(w)
+		return w
+	}
+	take := func(name string) *statestore.Write {
+		w := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{Key: key(name), Mode: statestore.LeaseTake, Token: 1}}
+		f.write(w)
+		return w
+	}
+	applied := func(what string, w *statestore.Write) {
+		t.Helper()
+		if w.Err != nil || !w.Applied {
+			t.Fatalf("%s: applied %v, Err %v", what, w.Applied, w.Err)
+		}
+	}
+	refused := func(what string, w *statestore.Write) {
+		t.Helper()
+		if w.Applied || w.Err != statestore.ErrFailed {
+			t.Fatalf("%s: applied %v, Err %v; want RZ-STS-002", what, w.Applied, w.Err)
+		}
+	}
+	// A store takes a generation, a partition and a lease.
+	applied("the first store", f.store(key("u"), "n", digest("u"), []byte("entry"), 1))
+	applied("an invalidation", invalidate("v"))
+	applied("a lease", take("v"))
+	// The sixth key is the last of the cache, so the next store has no
+	// partition.
+	refused("a store past the share of the cache", f.store(key("w"), "n", digest("w"), []byte("entry"), 1))
+	if f.lookup(key("w"), digest("w")).Lookup.Found {
+		t.Fatal("a refused store wrote its entry")
+	}
+	refused("an invalidation past the share of the cache", invalidate("x"))
+	refused("a lease past the share of the cache", take("x"))
+	applied("an invalidation of an address that has a generation", invalidate("u"))
+	if f.keys() != 6 {
+		t.Fatalf("the cache holds %d of 12 keys, want 6", f.keys())
+	}
+	for i, c := range []*statestore.Call{
+		gcraCall("p", digest("a"), limit), gcraCall("p", digest("b"), limit),
+		quotaCall(time.Hour, 5, digest("a")), quotaCall(time.Hour, 5, digest("b")),
+		budgetCall(1, time.Hour, 5, digest("a")), // a counter and a record
+	} {
+		if f.consume(c); c.Err != nil {
+			t.Fatalf("counter %d beside a full cache: %v", i+1, c.Err)
+		}
+	}
+	over := gcraCall("p", digest("c"), limit)
+	if f.consume(over); over.Err != statestore.ErrFailed || f.keys() != 12 {
+		t.Fatalf("a counter on a full shard of %d keys: %v, want RZ-STS-002", f.keys(), over.Err)
+	}
+	// Both leases end within 5 s, and their places stay the cache's.
+	f.clk.Advance(6 * time.Second)
+	applied("an invalidation after the leases ended", invalidate("x"))
+	applied("a lease after the leases ended", take("x"))
+
+	// Without cache keys the counters take the whole shard.
+	f = newFixture(t, Options{Shards: 1, MaxEntries: 4, SweepInterval: time.Hour}, nil)
+	for i := range 4 {
+		c := gcraCall("p", digest(strconv.Itoa(i)), limit)
+		if f.consume(c); c.Err != nil {
+			t.Fatalf("counter %d: %v", i+1, c.Err)
+		}
+	}
+	refused("an invalidation on a shard full of counters", invalidate("u"))
 }
 
 func TestFullShardScansOnlyAfterAnExpiry(t *testing.T) {
@@ -596,87 +672,6 @@ func TestWrongKinds(t *testing.T) {
 	}
 }
 
-func TestSemanticUnsupported(t *testing.T) {
-	// Without vector commands every Semantic Cache call is RZ-STS-005,
-	// counts as skipped under its own kind and leaves the calls and writes
-	// beside it alone.
-	f := newFixture(t, Options{}, nil)
-	if s := f.d.Status(); s.SemanticSearch != statestore.No {
-		t.Fatalf("Status().SemanticSearch = %v, want No", s.SemanticSearch)
-	}
-	if f.d.Supports(statestore.CapVectorSets) || f.d.Supports(statestore.CapValkeySearch) {
-		t.Fatal("memory reports vector commands")
-	}
-	key := statestore.SemanticKey{
-		Index:     statestore.SemanticIndex{AIModel: "chat", Provider: "p", Model: "m", Dimensions: 2},
-		Principal: statestore.DigestOf("a"), Partition: statestore.DigestOf("b"),
-	}
-	vector := []float32{1, 0}
-	stale := &statestore.SemanticLookup{
-		Key: key, Vector: vector, MinSimilarity: 0.9, MaxAge: time.Hour,
-		Found: true, Similarity: 1, Entry: statestore.SemanticEntry{Completion: []byte("earlier")}, Capped: true,
-	}
-	get := &statestore.Call{Kind: statestore.OpSemanticGet, Timeout: time.Second, Semantic: stale, Done: true}
-	without := &statestore.Call{Kind: statestore.OpSemanticGet, Timeout: time.Second}
-	d := statestore.DigestOf("k")
-	lookup := lookupCall(statestore.CacheKey{URI: d}, d)
-	f.d.Read(context.Background(), budget(3), []*statestore.Call{get, lookup, without})
-	for _, c := range []*statestore.Call{get, without} {
-		if c.Err != statestore.ErrUnsupported || c.Done || c.Trip != statestore.TripSingle || c.Batch != -1 {
-			t.Errorf("lookup: Err %v Done %v Trip %v Batch %d, want RZ-STS-005 as a call of its own", c.Err, c.Done, c.Trip, c.Batch)
-		}
-	}
-	if stale.Found || stale.Similarity != 0 || len(stale.Entry.Completion) != 0 || stale.Capped {
-		t.Errorf("the lookup keeps an earlier answer: %+v", *stale)
-	}
-	if lookup.Err != nil || !lookup.Done {
-		t.Errorf("the Response Cache lookup beside it: Err %v Done %v", lookup.Err, lookup.Done)
-	}
-
-	// Whoever is about to pay for an embedding learns it before.
-	if err := statestore.CheckSemantic(t.Context(), f.d, budget(3), get); err != statestore.ErrUnsupported {
-		t.Errorf("CheckSemantic = %v, want RZ-STS-005", err)
-	}
-
-	// Alone it is no round trip at all, whatever the deadline.
-	spent := budget(3)
-	spent.Spend(time.Hour)
-	alone := &statestore.Call{Kind: statestore.OpSemanticGet, Semantic: &statestore.SemanticLookup{Key: key, Vector: vector, MaxAge: time.Hour}}
-	f.d.Read(context.Background(), spent, []*statestore.Call{alone})
-	if alone.Err != statestore.ErrUnsupported {
-		t.Errorf("without time left: %v, want RZ-STS-005", alone.Err)
-	}
-
-	st := &statestore.SemanticStore{Key: key, Vector: vector, TTL: time.Hour, Outcome: statestore.SemanticStored}
-	set := &statestore.Write{Kind: statestore.OpSemanticSet, Timeout: time.Second, Semantic: st, Applied: true}
-	empty := &statestore.Write{Kind: statestore.OpSemanticSet, Timeout: time.Second}
-	inv := &statestore.Write{Kind: statestore.OpCacheInvalidate, Timeout: time.Second, Invalidate: d}
-	f.write(set, inv, empty)
-	if set.Err != statestore.ErrUnsupported || set.Applied || st.Outcome != 0 || empty.Err != statestore.ErrUnsupported {
-		t.Errorf("stores: Err %v Applied %v Outcome %v, without a store %v", set.Err, set.Applied, st.Outcome, empty.Err)
-	}
-	if inv.Err != nil || !inv.Applied {
-		t.Errorf("the invalidation beside them: %+v", *inv)
-	}
-
-	calls := func(op, r int) uint64 { return f.m.calls[op][r].total() }
-	for _, c := range []struct {
-		name string
-		got  uint64
-		want uint64
-	}{
-		{"semantic_get skipped", f.m.calls[emit.StateOpSemanticGet][emit.StateResultSkipped].n[3].Load(), 4},
-		{"semantic_set skipped", calls(emit.StateOpSemanticSet, emit.StateResultSkipped), 2},
-		{"pipeline ok of the lookup beside", calls(emit.StateOpPipeline, emit.StateResultOK), 1},
-		{"cache_invalidate ok of the write beside", calls(emit.StateOpCacheInvalidate, emit.StateResultOK), 1},
-		{"semantic ops", f.m.ops[emit.StateOpSemanticGet].total() + f.m.ops[emit.StateOpSemanticSet].total(), 0},
-	} {
-		if c.got != c.want {
-			t.Errorf("%s = %d, want %d", c.name, c.got, c.want)
-		}
-	}
-}
-
 func TestReserveWindows(t *testing.T) {
 	// Quota reservation against the model: the Node's candidates A and B,
 	// the server's window, skew beyond half a window, TTL ws + 2W.
@@ -760,8 +755,8 @@ func TestMACAtDriver(t *testing.T) {
 	if !c.Lookup.Found || !bytes.Equal(c.Lookup.Entry, entry) {
 		t.Fatalf("tagged entry: %+v", c.Lookup)
 	}
-	if got := f.d.bytes.Load(); got != int64(1+len(entry)+keys.TagSize) {
-		t.Fatalf("stored %d bytes, want the mark, the entry and the tag", got)
+	if got := f.d.bytes.Load(); got != int64(1+9+len(entry)+keys.TagSize) {
+		t.Fatalf("stored %d bytes, want the mark, the head, the entry and the tag", got)
 	}
 	// The same state read under another key (a rotation) misses.
 	other, err := keys.NewMAC(bytes.Repeat([]byte{2}, 32))
@@ -782,6 +777,72 @@ func TestMACAtDriver(t *testing.T) {
 	f.lookup(ck, v)
 	if n := len(f.logs.records()); n != 2 {
 		t.Fatalf("%d MAC warnings after 11 s, want 2", n)
+	}
+}
+
+// TestEntryTimeAtDriver: with a MAC key the time beside an entry has to be the
+// one its tag covers, and a Node whose clock is off the server's serves,
+// stores and refreshes nothing. The log tells either once in 10 s, and nothing
+// of an entry without a sealed time, a miss too.
+func TestEntryTimeAtDriver(t *testing.T) {
+	key := bytes.Repeat([]byte{1}, 32)
+	ck := statestore.CacheKey{URI: statestore.DigestOf("u"), Partition: statestore.DigestOf("p")}
+	v := statestore.DigestOf("v")
+	failed := (*keys.MAC)(nil).Refusal(nil)
+	misses := func(t *testing.T, f *fixture, warning string, want int) {
+		t.Helper()
+		for range 3 {
+			if c := f.lookup(ck, v); c.Err != nil || c.Lookup.Found || len(c.Lookup.Entry) != 0 || c.Lookup.Resident != 0 {
+				t.Fatalf("lookup %+v, %v; want a miss that shows nothing", c.Lookup, c.Err)
+			}
+		}
+		recs := f.logs.records()
+		if len(recs) != want || want > 0 && recs[len(recs)-1].Message != warning {
+			t.Fatalf("%d warnings, want %d of %q", len(recs), want, warning)
+		}
+	}
+	t.Run("another time", func(t *testing.T) {
+		f := newFixture(t, Options{}, key)
+		f.store(ck, "n", v, []byte("response"), 1)
+		retime(f.d, ck, v, f.clk.Now().Add(statestore.ClockSkew+time.Millisecond).UnixMilli())
+		misses(t, f, failed, 1)
+		f.clk.Advance(10 * time.Second)
+		misses(t, f, failed, 2)
+	})
+	t.Run("no sealed time", func(t *testing.T) {
+		f := newFixture(t, Options{}, key)
+		f.store(ck, "n", v, []byte("response"), 1)
+		tamper(f.d, ck, v, func([]byte) []byte {
+			return f.d.mac.Seal(nil, keys.AppendCachePartition(nil, ck), keys.AppendField(nil, keys.FieldEntry, v), []byte("response"))
+		})
+		misses(t, f, "", 0)
+	})
+	for name, off := range map[string]time.Duration{"a server ahead": statestore.ClockSkew + time.Millisecond, "a server behind": -statestore.ClockSkew - time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, Options{ServerClock: clocktest.New(start().Add(off))}, key)
+			tok := genToken(ck.URI)
+			store := f.store(ck, "n", v, []byte("response"), 1)
+			take := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{Key: ck, Mode: statestore.LeaseTake, Token: 2}}
+			refresh := &statestore.Write{Kind: statestore.OpCacheSet, Timeout: time.Second, Lease: &statestore.CacheLease{
+				Key: ck, Variant: v, Mode: statestore.LeaseRefresh, Token: 2, Generation: tok, Entry: []byte("fresh"), TTL: time.Hour,
+			}}
+			f.write(take, refresh)
+			for what, w := range map[string]*statestore.Write{"store": store, "refresh": refresh} {
+				if w.Err != statestore.ErrFailed || w.Applied {
+					t.Errorf("%s: Err %v Applied %v, want RZ-STS-002", what, w.Err, w.Applied)
+				}
+			}
+			if take.Err != nil || !take.Applied {
+				t.Errorf("take: Err %v Applied %v, want the lease", take.Err, take.Applied)
+			}
+			if l := f.lookup(ck, v).Lookup; l.HasToken || l.Partition {
+				t.Errorf("a write went out: %+v", l)
+			}
+			recs := f.logs.records()
+			if len(recs) != 1 || recs[0].Message != keys.ClockWarning {
+				t.Errorf("%d warnings, want one of %q", len(recs), keys.ClockWarning)
+			}
+		})
 	}
 }
 

@@ -203,18 +203,57 @@ func deniedModules() []string {
 	}
 }
 
-// TestTableLinksOnlyCLIModules: the table links into all three binaries,
-// so the packages it links, on every platform the CLI ships for, link no
+// plannerModule plans the GraphQL operations that a Bundle holds or pins, for
+// Pinned, and plannerModules are those of deniedModules that it brings into
+// every binary, cmd/ruralz included, with its gRPC data source and its
+// subscription client, which nothing calls: no other package that the tables
+// link imports one of them
+// (docs/engineering/01-tech-stack-and-libraries.md "Dependency graph").
+const plannerModule = "github.com/wundergraph/graphql-go-tools/v2"
+
+func plannerModules() []string {
+	return []string{"google.golang.org/grpc", "connectrpc.com/connect", "github.com/coder/websocket", "golang.org/x/sys"}
+}
+
+// listed is a package as the go command lists it.
+type listed struct {
+	ImportPath string
+	Imports    []string
+	Module     *struct {
+		Path string
+		Main bool
+	}
+}
+
+// apart returns the packages of pkgs that root links other than through
+// plannerModule.
+func apart(pkgs map[string]listed, root string) map[string]bool {
+	out := map[string]bool{}
+	for todo := []string{root}; len(todo) > 0; {
+		p := pkgs[todo[len(todo)-1]]
+		todo = todo[:len(todo)-1]
+		if out[p.ImportPath] || p.Module != nil && p.Module.Path == plannerModule {
+			continue
+		}
+		out[p.ImportPath] = true
+		todo = append(todo, p.Imports...)
+	}
+	return out
+}
+
+// TestTableLinksOnlyCLIModules: the tables link into all three binaries,
+// so the packages they link, on every platform the CLI ships for, link no
 // module that cmd/ruralz must not link; jwx above all, which the auth.jwt
 // Filter links and its check package does not (docs/engineering/
-// 02-repository-layout-and-conventions.md "Package layers").
+// 02-repository-layout-and-conventions.md "Package layers"). What the planner
+// of GraphQL operations links is the CLI's too, plannerModules.
 func TestTableLinksOnlyCLIModules(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skipf("no go command to list the linked packages: %v", err)
 	}
 	for _, goos := range []string{"linux", "darwin", "windows"} {
 		t.Run(goos, func(t *testing.T) {
-			cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-test=false", "-json=ImportPath,Module", ".")
+			cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-test=false", "-json=ImportPath,Imports,Module", ".")
 			cmd.Env = append(os.Environ(), "GOOS="+goos, "GOARCH=amd64", "CGO_ENABLED=0")
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
@@ -223,33 +262,30 @@ func TestTableLinksOnlyCLIModules(t *testing.T) {
 				t.Fatalf("go list: %v: %s", err, stderr.String())
 			}
 			dec := json.NewDecoder(bytes.NewReader(out))
-			n := 0
-			denied := map[string]string{} // module path: the first package linked from it
+			pkgs := map[string]listed{}
+			var root string // go list lists a package after those it imports
 			for dec.More() {
-				var p struct {
-					ImportPath string
-					Module     *struct {
-						Path string
-						Main bool
-					}
-				}
+				var p listed
 				if err := dec.Decode(&p); err != nil {
 					t.Fatal(err)
 				}
-				n++
-				if p.Module == nil || p.Module.Main {
+				pkgs[p.ImportPath], root = p, p.ImportPath
+			}
+			if root == "" {
+				t.Fatal("go list listed no package")
+			}
+			own := apart(pkgs, root)
+			denied := map[string]string{} // module path: the first package linked from it
+			for _, path := range slices.Sorted(maps.Keys(pkgs)) {
+				m := pkgs[path].Module
+				if m == nil || m.Main || denied[m.Path] != "" {
 					continue
 				}
-				for _, d := range deniedModules() {
-					if strings.HasPrefix(p.Module.Path, d) || p.Module.Path == strings.TrimSuffix(d, "/") {
-						if _, seen := denied[p.Module.Path]; !seen {
-							denied[p.Module.Path] = p.ImportPath
-						}
-					}
+				if slices.ContainsFunc(deniedModules(), func(d string) bool {
+					return (strings.HasPrefix(m.Path, d) || m.Path == strings.TrimSuffix(d, "/")) && (own[path] || !slices.Contains(plannerModules(), d))
+				}) {
+					denied[m.Path] = path
 				}
-			}
-			if n == 0 {
-				t.Fatal("go list listed no package")
 			}
 			for _, m := range slices.Sorted(maps.Keys(denied)) {
 				t.Errorf("links module %s (package %s), which cmd/ruralz must not link", m, denied[m])

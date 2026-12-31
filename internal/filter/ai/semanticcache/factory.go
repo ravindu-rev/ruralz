@@ -33,6 +33,9 @@ const (
 	// failureMode closed (503). One that the State Store fails has the RZ-STS code of
 	// that failure.
 	CodeEmbedding = "RZ-AI-014"
+	// CodeOnlyIfCached is a request with only-if-cached that the cache does not
+	// answer (504).
+	CodeOnlyIfCached = "RZ-RT-018"
 	// CodeConfig is a config that the Policy cannot use.
 	CodeConfig = check.CodeConfig
 	// CodeCEL is a config.key with a syntax, type or unavailable-variable

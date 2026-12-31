@@ -69,6 +69,7 @@ const (
 	componentControl     = "control"
 	componentBootstrap   = "control-bootstrap"
 	componentReplacement = "control-replacement"
+	componentCleanup     = "control-cleanup"
 	componentNodes       = "nodes"
 	componentMonitoring  = "monitoring"
 )
@@ -234,12 +235,15 @@ func get[T object](t testing.TB, m manifest, name string) T {
 // job returns the bootstrap Job, whose name holds a hash.
 func job(t testing.TB, m manifest) *batchv1.Job {
 	t.Helper()
-	jobs := all[*batchv1.Job](m)
+	jobs := slices.DeleteFunc(all[*batchv1.Job](m), func(j *batchv1.Job) bool { return component(j) != componentBootstrap })
 	if len(jobs) != 1 {
-		t.Fatalf("the chart renders %d Jobs, want the bootstrap Job", len(jobs))
+		t.Fatalf("the chart renders %d bootstrap Jobs, want one", len(jobs))
 	}
 	return jobs[0]
 }
+
+// component returns the component that an object is labeled with.
+func component(o object) string { return o.GetLabels()["app.kubernetes.io/component"] }
 
 // pod is a pod template and the object that holds it.
 type pod struct {
@@ -341,12 +345,15 @@ func matches(selector, labels map[string]string) bool {
 	return len(selector) > 0
 }
 
-// eachValues runs f over the render of every values file.
+// eachValues runs f over the render of every values file, and over that of the
+// chart with the conversion webhook for a release that reads objects, which
+// has the clean-up Job.
 func eachValues(t *testing.T, f func(t *testing.T, name string, m manifest)) {
 	t.Helper()
 	for _, name := range valuesFiles(t) {
 		t.Run(name, func(t *testing.T) { f(t, name, render(t, name)) })
 	}
+	t.Run("crd, with the conversion webhook", func(t *testing.T) { f(t, "crd", renderChart(t, webhookChart(t, true), "", "crd")) })
 }
 
 // keys returns the sorted keys of a map.

@@ -269,7 +269,7 @@ func TestConformanceSplitClocks(t *testing.T) {
 		}
 		t.Run(map[bool]string{true: "fake", false: "real"}[exact], func(t *testing.T) {
 			statestoretest.RunConformance(t, statestoretest.Harness{
-				Exact: exact, Parallel: true, DigestSlot: keys.DigestSlot,
+				Exact: exact, Parallel: true, DigestSlot: keys.DigestSlot, VectorSearch: true,
 				Open: func(t *testing.T, o statestoretest.OpenOptions) statestore.Driver {
 					p := pair{node: &skewed{}}
 					base := clock.Real()
@@ -278,7 +278,7 @@ func TestConformanceSplitClocks(t *testing.T) {
 						base = p.server
 					}
 					p.node.Clock = base
-					mem, err := memory.New(context.Background(), statestore.Config{}, statestore.Deps{Clock: p.node, MACKey: o.MACKey}, memory.Options{ServerClock: base})
+					mem, err := memory.New(context.Background(), statestore.Config{}, statestore.Deps{Clock: p.node, MACKey: o.MACKey, Limits: o.Limits}, memory.Options{ServerClock: base})
 					if err != nil {
 						t.Fatal(err)
 					}

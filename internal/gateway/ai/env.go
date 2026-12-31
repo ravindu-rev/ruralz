@@ -36,8 +36,9 @@ type Env struct {
 	Keeper *isolation.Keeper
 	// Budget is limits.maxBufferedBytes.
 	Budget *body.Budget
-	// Random makes the IDs of answers whose provider gives none, and the cache
-	// keys of requests without a principal.
+	// Random makes the IDs of answers whose provider gives none and the cache keys of
+	// requests without a principal, and draws the samples by which a long request is
+	// estimated.
 	Random io.Reader
 	// Limits are those of the Gateway.
 	Limits modelcall.Limits

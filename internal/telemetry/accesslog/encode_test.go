@@ -196,7 +196,7 @@ func TestAccessTruncationUTF8(t *testing.T) {
 func TestAccessRecordCap(t *testing.T) {
 	long := strings.Repeat("r", 1500)
 	r := &emit.AccessRecord{
-		Listener: long, Route: long, Method: long, Consumer: "c", Upstream: "u",
+		Listener: long, Route: long, Method: long, AuthMethod: "jwt", Upstream: "u",
 		ShortCircuitPolicy: "sc", ShortCircuitPhase: phase.OnRoute,
 	}
 	e := &entry{}
@@ -208,10 +208,10 @@ func TestAccessRecordCap(t *testing.T) {
 	if got := len(m["method"].(string)); got != MaxRecordBytes-3000 {
 		t.Errorf("method length %d", got)
 	}
-	if m["consumer"] != "" || m["upstream"] != "" {
-		t.Errorf("fields past the cap must be present and empty: %v %v", m["consumer"], m["upstream"])
+	if m["auth_method"] != "" || m["upstream"] != "" {
+		t.Errorf("fields past the cap must be present and empty: %v %v", m["auth_method"], m["upstream"])
 	}
-	if got := fmt.Sprint(m["truncated"]); got != "[method consumer upstream short_circuit]" {
+	if got := fmt.Sprint(m["truncated"]); got != "[method auth_method upstream short_circuit]" {
 		t.Errorf("truncated = %s", got)
 	}
 
@@ -220,6 +220,44 @@ func TestAccessRecordCap(t *testing.T) {
 	m = object(t, encode(esc))
 	if got := len(m["route"].(string)); got != MaxRecordBytes/6 {
 		t.Errorf("escaped route kept %d bytes, want %d", got, MaxRecordBytes/6)
+	}
+}
+
+// TestAccessConsumerAndTierFirst: a record over 4 KiB keeps its consumer and
+// tier whole, since they get their room before the others, and has its members
+// where they always are. Only what the two do not leave each other is cut.
+func TestAccessConsumerAndTierFirst(t *testing.T) {
+	r := &emit.AccessRecord{}
+	fullRecord(r)
+	order := keys(t, encode(r))
+	r.Listener, r.Method = strings.Repeat("l", MaxRecordBytes), strings.Repeat("m", MaxRecordBytes)
+	r.Consumer, r.Tier = "acme-\"mobile\"", "gold\n"
+	line := encode(r)
+	m := object(t, line)
+	if m["consumer"] != r.Consumer || m["tier"] != r.Tier {
+		t.Errorf("consumer %q and tier %q, want %q and %q", m["consumer"], m["tier"], r.Consumer, r.Tier)
+	}
+	// Three of their characters are escaped with a second byte.
+	room := MaxRecordBytes - len(r.Consumer) - len(r.Tier) - 3 - len(r.Revision)
+	if got := len(m["listener"].(string)); got != room {
+		t.Errorf("listener has %d bytes, want the %d that are left", got, room)
+	}
+	const cut = "[listener protocol route method host path code client_address user_agent tls_version auth_method upstream endpoint short_circuit failure_modes cache]"
+	if got := fmt.Sprint(m["truncated"]); got != cut {
+		t.Errorf("truncated = %s\nwant        %s", got, cut)
+	}
+	got := slices.DeleteFunc(keys(t, line), func(name string) bool { return name == "truncated" })
+	if !slices.Equal(got, order) {
+		t.Errorf("members %v\nwant    %v", got, order)
+	}
+
+	r.Tier = strings.Repeat("t", MaxRecordBytes)
+	m = object(t, encode(r))
+	if room = MaxRecordBytes - len(r.Consumer) - 2; m["consumer"] != r.Consumer || m["tier"] != r.Tier[:room] {
+		t.Errorf("consumer %q and a tier of %d bytes, want %q and %d", m["consumer"], len(m["tier"].(string)), r.Consumer, room)
+	}
+	if got := fmt.Sprint(m["truncated"]); !strings.Contains(got, " tier ") || strings.Contains(got, "consumer") {
+		t.Errorf("truncated = %s, want tier in it and no consumer", got)
 	}
 }
 

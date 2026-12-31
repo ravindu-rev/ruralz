@@ -192,7 +192,7 @@ func (f *form) geminiLink(w *writer, p jsonval.Pos) {
 	link := f.inside(p)
 	if f.scheme(p) != "https" {
 		f.refuse(p, "is no URL of https, and dialect gemini takes no other")
-	} else if !openWeb(link) {
+	} else if !openWeb(link, geminiHost) {
 		f.refuse(p, "names no host of the open web")
 	}
 	w.field("fileData").object(func() {

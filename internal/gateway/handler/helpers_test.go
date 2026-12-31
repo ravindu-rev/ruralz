@@ -79,6 +79,8 @@ type kitOptions struct {
 	mirrors bool
 	// wall, when set, is the handler's wall clock, apart from its clock.
 	wall *clocktest.Fake
+	// env is the environment of a Node that serves a Bundle (newServed).
+	env map[string]string
 }
 
 // newKit returns a kit whose connection comes from 192.0.2.10:40000 on the
@@ -280,15 +282,19 @@ func (l *logCapture) Handle(_ context.Context, r slog.Record) error {
 func (l *logCapture) WithAttrs([]slog.Attr) slog.Handler { return l }
 func (l *logCapture) WithGroup(string) slog.Handler      { return l }
 
-func (l *logCapture) has(part string) bool {
+func (l *logCapture) has(part string) bool { return len(l.with(part)) > 0 }
+
+// with returns the records that have part in them.
+func (l *logCapture) with(part string) []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	var recs []string
 	for _, r := range l.recs {
 		if strings.Contains(r, part) {
-			return true
+			recs = append(recs, r)
 		}
 	}
-	return false
+	return recs
 }
 
 // filterFunc builds a Filter from a function.

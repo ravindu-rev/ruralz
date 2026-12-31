@@ -359,8 +359,8 @@ func TestPolicies(t *testing.T) {
 // remembers who signed it, and codes every lasting failure RZ-CFG-063: a
 // registry outside registries[], an image not pinned by digest, one with
 // another number of layers and one whose signature does not pass. A layer of
-// another digest is RZ-CFG-027, and a registry that does not answer carries
-// no code.
+// another digest is RZ-CFG-027, one of more bytes than the source limit leaves
+// RZ-CFG-001, and a registry that does not answer carries no code.
 func TestPinned(t *testing.T) {
 	s := ociregistry.Start(t, ociregistry.Options{})
 	ctx := t.Context()
@@ -371,8 +371,10 @@ func TestPinned(t *testing.T) {
 	image := func(sign *signingtest.Key, layers ...string) string {
 		return pushImage(ctx, t, s, "acme/descriptors", sign, "application/x-descriptors", "application/x-protobuf", layers...)
 	}
-	signed := image(k, "\x0a\x01descriptors")
-	if got, err := c.Pinned().Fetch(ctx, signed); err != nil || string(got) != "\x0a\x01descriptors" {
+	const content = "\x0a\x01descriptors"
+	const limit = int64(len(content))
+	signed := image(k, content)
+	if got, err := c.Pinned().Fetch(ctx, signed, limit); err != nil || string(got) != content {
 		t.Fatalf("Fetch = %q, %v", got, err)
 	}
 	if got, ok := c.Signatures(signed); !ok || len(got.Signers) != 1 {
@@ -392,20 +394,21 @@ func TestPinned(t *testing.T) {
 		"no trust policy":             {nil, signed, hub.CodePinnedContent},
 		"an unusable trust policy":    {json.RawMessage(`{"keys":["x"]}`), signed, hub.CodePinnedContent},
 		"a repository it cannot open": {trusted, s.Host() + "/acme/none" + digest, ""},
+		"one byte past the limit":     {trusted, image(k, content+"s"), hub.CodePinnedLimit},
 	} {
 		set.policy = tt.policy
-		_, err := c.Pinned().Fetch(ctx, tt.ref)
+		_, err := c.Pinned().Fetch(ctx, tt.ref, limit)
 		if code, _ := errcode.CodeOf(err); err == nil || code != tt.code {
 			t.Errorf("%s: Fetch = %v, want code %q", name, err, tt.code)
 		}
 	}
 	set.policy = json.RawMessage(`{"mode":"off"}`)
-	if got, err := c.Pinned().Fetch(ctx, unsigned); err != nil || string(got) != "u" {
+	if got, err := c.Pinned().Fetch(ctx, unsigned, limit); err != nil || string(got) != "u" {
 		t.Errorf("an unsigned image under mode off = %q, %v", got, err)
 	}
 	tampered := image(k, "written")
 	s.Tamper(revision.Sum([]byte("written")).String(), []byte("altered"))
-	if _, err := c.Pinned().Fetch(ctx, tampered); err == nil || !strings.Contains(err.Error(), hub.CodePinnedDigest) {
+	if _, err := c.Pinned().Fetch(ctx, tampered, limit); err == nil || !strings.Contains(err.Error(), hub.CodePinnedDigest) {
 		t.Errorf("a layer of other bytes: Fetch = %v, want RZ-CFG-027", err)
 	}
 }

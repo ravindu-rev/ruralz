@@ -29,6 +29,7 @@ import (
 
 	"github.com/quic-go/quic-go/http3"
 
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockgraph"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 	"github.com/ravindu-rev/ruralz/internal/testkit/wspeer"
 )
@@ -149,7 +150,8 @@ const (
 	originHeader = "X-Conformance-Origin"
 )
 
-// Origin behaviors, chosen by the last path segment.
+// Origin behaviors, chosen by the last path segment. That of a service of the library
+// has the name of the service (origin.subgraph).
 const (
 	// bOK answers 200 with "ok" after reading the whole request.
 	bOK = "ok"
@@ -185,8 +187,8 @@ const (
 	// bFlaky answers 503 to the first attempt of a case and 200 to the
 	// next.
 	bFlaky = "flaky"
-	// bHold records the request head without reading its body and waits
-	// until the case is released or the request ends.
+	// bHold records the request head and waits until the case is released or
+	// the request ends.
 	bHold = "hold"
 	// bBig answers 200 with a body of ?size= bytes, written in 32 KiB
 	// pieces.
@@ -210,8 +212,12 @@ const (
 	bAltSvc = "alt-svc"
 	// bJSON answers with a JSON object that names the transport as origin.
 	bJSON = "json"
-	// bGraphQL answers as a GraphQL service (graphQLService).
+	// bGraphQL answers as a GraphQL service (graphQLService), and has a subscription
+	// where the test plays one (origin.subscription).
 	bGraphQL = "graphql"
+	// bFlakyGraphQL answers 503 to the first attempt of a case and then as
+	// bGraphQL.
+	bFlakyGraphQL = "flaky-graphql"
 	// bSession begins a WebSocket session, whose server the test plays, where
 	// it expects one (origin.expectSessions).
 	bSession = "session"
@@ -283,6 +289,9 @@ type origin struct {
 	held map[string]int
 	peak map[string]int
 
+	// library are the services behind the supergraphs of the federation cases.
+	library mockgraph.Library
+
 	ids atomic.Int64
 }
 
@@ -298,7 +307,7 @@ func startOrigin(t testing.TB, top *topology.Topology) *origin {
 	o := &origin{
 		t: t, seen: map[string][]seen{}, changed: make(chan struct{}),
 		release: map[string]chan struct{}{}, feeds: map[string]chan piece{}, expects: map[string]*expectation{},
-		given: map[string]given{}, held: map[string]int{}, peak: map[string]int{},
+		given: map[string]given{}, held: map[string]int{}, peak: map[string]int{}, library: mockgraph.NewLibrary(),
 	}
 	for _, u := range upstreams() {
 		var tlsConfig *tls.Config
@@ -601,7 +610,7 @@ func (o *origin) session(w http.ResponseWriter, r *http.Request, id string) bool
 }
 
 // given is an answer that a test gives the requests of a case, whatever path they
-// have.
+// have, or those for one path.
 type given struct {
 	status  int
 	header  http.Header
@@ -611,20 +620,30 @@ type given struct {
 	// the response off behind the body, and flaky that the first request of the case
 	// gets a 503.
 	held, cut, flaky bool
+	// conditional says that the origin goes by the preconditions and the Range of a
+	// request, against the ETag in header, so another status can take the place of 200.
+	conditional bool
 }
 
-// answers has the origin answer every request of case id with a.
+// answers has the origin answer every request of case id with a, but those for a path
+// that has an answer of its own.
 func (o *origin) answers(id string, a given) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.given[id] = a
 }
 
+// answersAt has the origin answer every request of case id for path with a.
+func (o *origin) answersAt(id, path string, a given) { o.answers(id+" "+path, a) }
+
 // give writes the answer that a test gave case id for the request number attempt of it,
 // and reports whether there is one.
 func (o *origin) give(w http.ResponseWriter, r *http.Request, id string, attempt int) bool {
 	o.mu.Lock()
-	a, ok := o.given[id]
+	a, ok := o.given[id+" "+r.URL.Path]
+	if !ok {
+		a, ok = o.given[id]
+	}
 	o.mu.Unlock()
 	if !ok {
 		return false
@@ -641,6 +660,10 @@ func (o *origin) give(w http.ResponseWriter, r *http.Request, id string, attempt
 		}
 	}
 	maps.Copy(w.Header(), a.header)
+	if a.conditional {
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(a.body))
+		return true
+	}
 	w.WriteHeader(a.status)
 	_, _ = io.WriteString(w, a.body)
 	if a.cut || len(a.trailer) > 0 {
@@ -855,8 +878,16 @@ func (o *origin) handler(u upstream) http.Handler {
 			o.pieces(w, r, id, "application/json")
 			return
 		}
-		if behavior == bGraphQL {
-			graphQLService(w, r, body)
+		subgraph := o.library[behavior] != nil
+		if behavior == bGraphQL || behavior == bFlakyGraphQL && attempt > 1 || subgraph {
+			switch {
+			case s.subscribes():
+				o.subscription(w, r, id)
+			case subgraph:
+				o.subgraph(w, r, id, behavior, body)
+			default:
+				graphQLService(w, r, body)
+			}
 			return
 		}
 		// The handshake of a connection that sessions share has the path of none.
@@ -870,6 +901,27 @@ func (o *origin) handler(u upstream) http.Handler {
 
 // eventStreamType is the media type of an event stream.
 const eventStreamType = "text/event-stream"
+
+// subscribes reports whether a Node asked for a subscription with s: over a connection
+// of graphql-transport-ws, or for an event stream, with the document first in the body and
+// the word that says so first in that. A client may ask for the result of a query in an
+// event stream too.
+func (s seen) subscribes() bool {
+	return s.Header.Get("Sec-WebSocket-Protocol") == modernProtocol ||
+		s.Header.Get("Accept") == eventStreamType && bytes.HasPrefix(s.Body, []byte(`{"query":"subscription`))
+}
+
+// subscription answers the request of case id for a subscription, whose service the test
+// plays: on the connection of a session that it expects, or with an event stream.
+func (o *origin) subscription(w http.ResponseWriter, r *http.Request, id string) {
+	if r.Method == http.MethodPost {
+		o.pieces(w, r, id, eventStreamType)
+		return
+	}
+	if !o.session(w, r, id) {
+		http.Error(w, "nobody plays the service of this subscription", http.StatusNotImplemented)
+	}
+}
 
 // pieces answers with the content of media that the test sends case id, which
 // holds the request until a piece ends it or the request ends.
@@ -895,9 +947,11 @@ func (o *origin) pieces(w http.ResponseWriter, r *http.Request, id, media string
 }
 
 // hold records the request head, then waits for the case's release or the
-// request's end before answering 200.
+// request's end before answering 200. It passes over the body first: a server of
+// HTTP/1.1 hears only behind that when the request ends.
 func (o *origin) hold(w http.ResponseWriter, r *http.Request, id string, s seen) {
 	o.record(id, s)
+	_, _ = io.Copy(io.Discard, r.Body)
 	select {
 	case <-o.holdChan(id):
 		w.Header().Set("Content-Type", "text/plain")
@@ -976,7 +1030,7 @@ func (o *origin) respond(w http.ResponseWriter, r *http.Request, u upstream, beh
 		h.Set("Proxy-Connection", "keep-alive")
 		h.Set("X-Origin-Public", "public")
 		_, _ = io.WriteString(w, "ok")
-	case bFlakySession:
+	case bFlakySession, bFlakyGraphQL:
 		w.WriteHeader(http.StatusServiceUnavailable)
 	case bFlaky:
 		if attempt == 1 {

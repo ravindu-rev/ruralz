@@ -1,0 +1,9 @@
+extra.yaml:18:9 error RZ-CFG-005 Upstream/shared-with-others spec.websocket.subprotocols[item=""]: subprotocol "" is no token, so no client can offer it
+extra.yaml:19:9 error RZ-CFG-005 Upstream/shared-with-others spec.websocket.subprotocols[item="chat v1"]: subprotocol "chat v1" is no token, so no client can offer it
+extra.yaml:20:9 error RZ-CFG-005 Upstream/shared-with-others spec.websocket.subprotocols[item="chat.v1,chat.v2"]: subprotocol "chat.v1,chat.v2" is no token, so no client can offer it
+extra.yaml:21:9 error RZ-CFG-005 Upstream/shared-with-others spec.websocket.subprotocols[item="chât"]: subprotocol "chât" is no token, so no client can offer it
+extra.yaml:22:9 error RZ-CFG-005 Upstream/shared-with-others spec.websocket.subprotocols[item=Bearer:abc]: subprotocol "Bearer:abc" is no token, so no client can offer it
+extra.yaml:23:9 error RZ-CFG-005 Upstream/shared-with-others spec.websocket.subprotocols[item=ruralz.mux.v1]: subprotocol "ruralz.mux.v1" is that of the connection which the sessions share, and no client speaks it
+extra.yaml:32:29 error RZ-CFG-005 Upstream/direct spec.websocket.subprotocols: the Node selects from websocket.subprotocols in mode multiplex only; in mode direct the Upstream selects (remove subprotocols or use mode multiplex)
+extra.yaml:40:43 error RZ-CFG-005 Upstream/direct-by-name spec.websocket.subprotocols: the Node selects from websocket.subprotocols in mode multiplex only; in mode direct the Upstream selects (remove subprotocols or use mode multiplex)
+extra.yaml:40:44 error RZ-CFG-005 Upstream/direct-by-name spec.websocket.subprotocols[item=ruralz.mux.v1]: subprotocol "ruralz.mux.v1" is that of the connection which the sessions share, and no client speaks it

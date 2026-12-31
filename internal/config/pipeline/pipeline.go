@@ -92,6 +92,11 @@ type Options struct {
 	// the apiVersions, the Policy types and the features of a Pipeline that
 	// is given no Converters or no Registry; nil means milestone.Current().
 	Serving *milestone.Serving
+	// WarnUnserved adds to each run of a source Bundle an RZ-CFG-040 warning
+	// for each use of what the build does not serve (Unserved): only the
+	// commands of ruralz set it. Canonical content comes from a Node or from
+	// Ruralz Control, perhaps of another release, and gets none.
+	WarnUnserved bool
 	// Schemas indexes the rendered schema of every served apiVersion; nil
 	// indexes those that api/schema embeds of the apiVersions Converters
 	// serves.
@@ -123,8 +128,10 @@ type Options struct {
 
 // Pipeline is the configuration pipeline facade: stages A to M of
 // docs/architecture/02-configuration-model.md (Figure 3) over the stage
-// packages, and the online stage. It is immutable and safe for
-// concurrent use.
+// packages, and the online stage. It is safe for concurrent use, and no run
+// changes what another one finds: all that a run leaves behind is what the
+// hooks made of the content that its Bundle pins, while that Bundle is in use
+// (hub.PinnedValues).
 type Pipeline struct {
 	// maxRequest is the default of the Gateway's limits.maxRequestBodyBytes.
 	maxRequest int64
@@ -138,9 +145,12 @@ type Pipeline struct {
 	artifacts  hub.PolicyArtifacts
 	pluginArts hub.PluginArtifacts
 	plugins    hub.PluginChecker
-	// pinnedHooks and pinnedImages are Options.Pinned and PinnedImages.
+	// pinnedHooks and pinnedImages are Options.Pinned and PinnedImages, and
+	// pinnedValues finds what the hooks made of content that a Bundle of an
+	// earlier run still pins.
 	pinnedHooks  hub.PinnedHooks
 	pinnedImages hub.PinnedImages
+	pinnedValues hub.PinnedValues
 	body         phaseOracle
 	loader       *loader.Loader
 	defaults     *defaults.Stage
@@ -152,6 +162,8 @@ type Pipeline struct {
 	workers      int
 	now          func() time.Time
 	yieldAfter   time.Duration
+	// warnsUnserved is Options.WarnUnserved.
+	warnsUnserved bool
 }
 
 // New returns a Pipeline. It compiles the embedded schemas when o leaves
@@ -179,6 +191,7 @@ func New(o Options) (*Pipeline, error) {
 		pinnedHooks: o.Pinned, pinnedImages: o.PinnedImages,
 		body:    phaseOracle{cel: o.CEL, engines: o.Engines},
 		workers: o.Workers, now: o.Now, yieldAfter: cmp.Or(o.YieldAfter, loader.DefaultYieldAfter),
+		warnsUnserved: o.WarnUnserved,
 	}
 	if p.workers == 0 {
 		p.workers = max(1, runtime.GOMAXPROCS(0)/2)
@@ -223,7 +236,7 @@ func New(o Options) (*Pipeline, error) {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
 	}
 	if p.validator, err = validate.New(validate.Options{
-		Schemas: p.schemas, Registry: p.reg, Checks: o.Checks, ConfigSchemas: o.ConfigSchemas,
+		Schemas: p.schemas, Registry: p.reg, Checks: o.Checks, ConfigSchemas: o.ConfigSchemas, CEL: o.CEL,
 		MaxDiagnostics: maxDiags, MaxContentBytes: p.limits.MaxSourceBytes, Now: o.Now, YieldAfter: p.yieldAfter,
 	}); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrOptions, err)
@@ -255,7 +268,8 @@ func (p *Pipeline) Schemas() *schemaidx.Set { return p.schemas }
 func (p *Pipeline) HubIndex() *schemaidx.Index { return p.hub }
 
 // CEL returns the CEL compiler the stages share, which ruralz bundle audit
-// asks for the residency terms of a candidate (expr.Compiler.Residency).
+// asks for the residency terms of a candidate (expr.Compiler.Residency) and
+// for the text of a client in a body (expr.Compiler.ClientText).
 func (p *Pipeline) CEL() expr.Compiler { return p.cel }
 
 // Registry returns the Policy type registry the stages share.

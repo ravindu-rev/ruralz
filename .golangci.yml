@@ -162,15 +162,15 @@ linters:
             - pkg: connectrpc.com/connect
               desc: connect serves the Control Stream in internal/controlstream, beside the generated internal/gen/proto (ADR-0007), and the clients of gRPC Routes in internal/gateway/grpc
         graphql:
-          files: ["$all", "!**/internal/graphql/**", "!**/internal/gateway/graphql/**", "!**/test/study/graphql/**"]
+          files: ["$all", "!**/internal/graphql/**", "!**/test/study/graphql/**"]
           deny:
             - pkg: github.com/wundergraph
-              desc: graphql-go-tools and its astjson are wrapped by internal/graphql, which every binary links, and by the engine of internal/gateway/graphql (ADR-0012)
+              desc: graphql-go-tools and its astjson are wrapped by internal/graphql, which every binary links (ADR-0012)
         websocket:
-          files: ["$all", "!**/internal/gateway/websocket/**", "!**/internal/gateway/graphql/**", "!**/internal/cli/testrun/**", "!**/internal/testkit/**", "!**/test/conformance/protocol/**", "!**/test/study/graphql/**"]
+          files: ["$all", "!**/internal/gateway/websocket/**", "!**/internal/cli/testrun/**", "!**/internal/testkit/**", "!**/test/conformance/protocol/**", "!**/test/study/graphql/**"]
           deny:
             - pkg: github.com/coder/websocket
-              desc: WebSocket framing is confined to the sessions of internal/gateway/websocket, the subscriptions of internal/gateway/graphql and the cases of internal/cli/testrun
+              desc: WebSocket framing is confined to the sessions of internal/gateway/websocket and the cases of internal/cli/testrun
         quic:
           files: ["$all", "!**/internal/gateway/listener/**", "!**/internal/gateway/upstream/**", "!**/internal/testkit/**", "!**/test/conformance/protocol/**", "!**/test/integration/**"]
           deny:

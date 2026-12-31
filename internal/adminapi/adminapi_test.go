@@ -84,14 +84,15 @@ func TestGoldens(t *testing.T) {
 			LastKnownGood: ptr("sha256:68f782530463d5c1f0e2b9a7c4d8e6f1a3b5c7d9e0f2a4b6c8d0e2f4a6b8c0d2"),
 			LastRejected: &Rejection{
 				Digest: ptr("sha256:9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d5e4f30211203f4e5d6c7b8a9"),
-				Code:   "RZ-CFG-026", At: "2026-09-26T12:05:00Z",
+				Code:   "RZ-CFG-026", Message: "env:RURALZ_SECRET_REDIS_URL: environment variable is not set",
+				At: "2026-09-26T12:05:00Z", RetryAt: ptr("2026-09-26T12:05:01.5Z"),
 			},
 		}},
 		{"snapshots-no-pending.json", Snapshots{Snapshots: []SnapshotInfo{}}},
 		// A load that failed before it had a digest, such as a parse
 		// failure: lastRejected.digest is null.
 		{"snapshots-rejected-parse.json", Snapshots{Snapshots: []SnapshotInfo{}, LastRejected: &Rejection{
-			Code: "RZ-CFG-001", At: "2026-09-26T12:05:00.25Z",
+			Code: "RZ-CFG-001", Message: "the document is not valid YAML", At: "2026-09-26T12:05:00.25Z",
 		}}},
 	}
 	for _, tt := range tests {
@@ -176,13 +177,14 @@ func TestSnapshotsPendingNull(t *testing.T) {
 }
 
 func TestRejectionMembers(t *testing.T) {
-	// lastRejected is {"digest","code","at"}, in that order; the digest is
-	// always present, null when the load failed before one.
-	b, err := json.Marshal(Rejection{Code: "RZ-CFG-005", At: "2026-09-26T12:00:00Z"})
+	// lastRejected is {"digest","code","message","at","retryAt"}, in that
+	// order, every member always present: the digest is null when the load
+	// failed before one, and retryAt when the Node does not try it again.
+	b, err := json.Marshal(Rejection{Code: "RZ-CFG-005", Message: "not one of the values", At: "2026-09-26T12:00:00Z"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"digest":null,"code":"RZ-CFG-005","at":"2026-09-26T12:00:00Z"}`; string(b) != want {
+	if want := `{"digest":null,"code":"RZ-CFG-005","message":"not one of the values","at":"2026-09-26T12:00:00Z","retryAt":null}`; string(b) != want {
 		t.Fatalf("json.Marshal(Rejection) = %s, want %s", b, want)
 	}
 }

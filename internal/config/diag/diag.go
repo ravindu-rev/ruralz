@@ -22,12 +22,13 @@ import (
 	"sync"
 )
 
-// Severity is error or warning. Warnings (RZ-CFG-013, RZ-CFG-025) never
-// change a command's exit code, whatever their number (List.Cut). Every
-// Severity other than SeverityWarning,
-// including the zero value, is an error: String prints it as "error" and
-// HasErrors and FirstErrorCode count it, so a Diagnostic built without a
-// Severity blocks a Revision rather than printing as an error and passing.
+// Severity is error or warning. Warnings, such as RZ-CFG-013 and RZ-CFG-025,
+// never change a command's exit code, whatever their number (List.Cut).
+// RZ-CFG-040 is an error on a Node and a warning in ruralz. Every Severity
+// other than SeverityWarning, including the zero value, is an error: String
+// prints it as "error" and HasErrors and FirstErrorCode count it, so a
+// Diagnostic built without a Severity blocks a Revision rather than printing
+// as an error and passing.
 type Severity uint8
 
 // Severities.
@@ -338,6 +339,10 @@ type Diagnostic struct {
 	Related []Related
 	// Environment names the Environment of a multi-Environment run.
 	Environment string
+	// SignatureFailed is set when the signature of an artifact does not pass,
+	// which the audit log records and Code does not say of every artifact.
+	// Neither the text nor the JSON form shows it.
+	SignatureFailed bool
 }
 
 // List is an ordered set of diagnostics.

@@ -148,7 +148,8 @@ spec:
 		want                  int
 	}{
 		{"no descriptors", cart, call("shop.Cart", "{name: schema}"), nil, 1},
-		{"a header value alone", cart, call("shop.Cart", "{name: head}"), nil, 1},
+		{"value reads the body", cart, call("shop.Cart", "{name: body}"), nil, 1},
+		{"value reads a header", cart, call("shop.Cart", "{name: head}"), nil, 0},
 		{"descriptors nobody read", cart + pin, call("shop.Cart", "{name: schema}"), nil, 0},
 		{"unary by the descriptors", cart + pin, call("shop.Cart", "{name: schema}, {name: body}"), methodsOf{"cart.binpb", "shop.Cart"}, 0},
 		{"a stream by the descriptors", cart + pin, call("shop.Feed", "{name: schema}, {name: body}"), methodsOf{"cart.binpb", "shop.Cart"}, 2},

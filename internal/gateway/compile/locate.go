@@ -74,7 +74,7 @@ func (l locator) at(r *hub.Resource, path diag.Path) diag.Location {
 func (l locator) finding(code string, r *hub.Resource, path diag.Path, err error) diag.Diagnostic {
 	return diag.Diagnostic{
 		Code: code, Severity: diag.SeverityError, Location: l.at(r, path),
-		Resource: r.ResourceID(), Path: path, Message: causeText(err),
+		Resource: r.ResourceID(), Path: path, Message: causeText(err), SignatureFailed: hub.SignatureFailed(err),
 	}
 }
 

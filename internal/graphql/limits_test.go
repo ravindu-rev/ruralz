@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockgraph"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -85,6 +86,14 @@ func TestLimitsAtTheirEdge(t *testing.T) {
 		{"fields past the limit", few, "{a b c d e f}", "6 fields, over the limit of 5"},
 		{"fields past the limit through a fragment", few, "{...F a{...F}} fragment F on T{a b c}", "7 fields"},
 		{"introspection where it is on", limits, "{__schema{types{name}}}", ""},
+		{"levels below __schema", limits, "{__schema" + nested(50) + "}", ""},
+		{"levels below __type through a fragment", limits, `{__type(name:"A"){...F}} fragment F on __Type ` + nested(50), ""},
+		{"__schema at the depth limit", limits, strings.Repeat("{a", 11) + "{__schema{a{b}}}" + strings.Repeat("}", 11), ""},
+		{"__schema past the depth limit", limits, strings.Repeat("{a", 12) + "{__schema{a{b}}}" + strings.Repeat("}", 12), "13 levels deep, over the limit of 12"},
+		{"depth past the limit beside __schema", limits, "{__schema" + nested(50) + " ...F} fragment F on Query " + nested(13), "13 levels deep"},
+		{"aliases past the limit below __schema", limits, "{__schema{x:a y:a z:a w:a}}", "4 aliases, over the limit of 3"},
+		{"fields at the limit below __schema", few, "{__schema{a b c d}}", ""},
+		{"fields past the limit below __schema", few, "{__schema{a b c d e}}", "6 fields, over the limit of 5"},
 		{"__schema where it is off", closed, "{__schema{types{name}}}", "introspection is off"},
 		{"__type where it is off", closed, `{t:__type(name:"A"){name}}`, "introspection is off"},
 		{"__typename where it is off", closed, "{__typename}", ""},
@@ -107,6 +116,93 @@ func TestLimitsAtTheirEdge(t *testing.T) {
 				t.Fatalf("%s is not refused", tt.document)
 			}
 			wantRefusal(t, err, CodeRefused, tt.refused)
+		})
+	}
+}
+
+// TestIntrospectionOfClients checks the operation that the tools of clients send to
+// read a schema, in its older and its newer form: it passes the default limits,
+// though it nests its fields deeper than another operation may.
+func TestIntrospectionOfClients(t *testing.T) {
+	t.Parallel()
+	for wrappers, levels := range map[int]string{7: "13 levels deep", 9: "15 levels deep"} {
+		check := func(document string) error {
+			o := operationOf(t, document, "")
+			if err := DefaultLimits().Check(o); err != nil {
+				return err
+			}
+			return DefaultLimits().CheckFields(o)
+		}
+		document := mockgraph.Introspection(wrappers)
+		if err := check(document); err != nil {
+			t.Errorf("the introspection of %d wrappers is refused: %v", wrappers, err)
+		}
+		wantRefusal(t, check(strings.Replace(document, "__schema", "schema", 1)), CodeRefused, levels)
+	}
+}
+
+// TestIntrospectionLists checks how deep the fields nest below __schema and __type that
+// lead from a type to others: two deep, whatever the limits of the Route are, and as
+// deep as they like elsewhere, where they are fields of the client's own schema.
+func TestIntrospectionLists(t *testing.T) {
+	t.Parallel()
+	open := Limits{MaxDepth: MaxCount, MaxAliases: MaxCount, MaxFields: MaxCount, Introspection: true}
+	// column is where the field stands that lies in two others, or 0 without one.
+	check := func(t *testing.T, document string, column int) {
+		t.Helper()
+		for _, l := range []Limits{open, DefaultLimits()} {
+			err := l.Check(operationOf(t, document, ""))
+			if column == 0 {
+				if err != nil {
+					t.Errorf("%s is refused: %v", document, err)
+				}
+				continue
+			}
+			var e *Error
+			if !errors.As(err, &e) {
+				t.Errorf("%s is not refused", document)
+				continue
+			}
+			wantRefusal(t, err, CodeRefused, "the operation nests fields, inputFields, interfaces and possibleTypes below __schema or __type 3 deep, over the limit of 2")
+			if at := (syntax.Position{Line: 1, Column: column}); e.Position != at || e.Limit != "" || e.Hint() != "" {
+				t.Errorf("the refusal of %s is about %v and the limit %q, want %v and none", document, e.Position, e.Limit, at)
+			}
+		}
+	}
+	t.Run("each in each", func(t *testing.T) {
+		t.Parallel()
+		ways := [][2]string{{"fields{type{", "}}"}, {"inputFields{type{", "}}"}, {"interfaces{", "}"}, {"possibleTypes{", "}"}}
+		for _, a := range ways {
+			for _, b := range ways {
+				start, end := `{__type(name:"A"){`+a[0]+b[0], b[1]+a[1]+"}}"
+				check(t, start+"name"+end, 0)
+				for _, c := range ways {
+					check(t, start+c[0]+"name"+c[1]+end, len(start)+1)
+				}
+			}
+		}
+	})
+	for _, tt := range []struct {
+		name     string
+		document string // with @ before the field that is refused
+	}{
+		{"beside each other", "{__schema{types{fields{type{fields{name}interfaces{name}possibleTypes{name}}}inputFields{name}interfaces{interfaces{name}}}}}"},
+		{"the fields between them", "{__schema{directives{args{type{ofType{fields{args{type{enumValues{name}inputFields{type{ofType{name}}}}}}}}}}}}"},
+		{"in two fields that read the schema", `{a:__type(name:"A"){fields{type{fields{name}}}}b:__type(name:"B"){interfaces{interfaces{name}}}}`},
+		{"in the second of these", `{a:__type(name:"A"){fields{name}}b:__type(name:"B"){interfaces{interfaces{@interfaces{name}}}}}`},
+		{"by a fragment in a fragment", "{__schema{types{...A}}}fragment A on __Type{fields{type{...B}}}fragment B on __Type{fields{type{...C}}}fragment C on __Type{@interfaces{name}}"},
+		{"by a fragment that is not too deep elsewhere", `{...Q __type(name:"A"){fields{type{...F}}}}fragment Q on Query{__schema{types{...F}}}fragment F on __Type{fields{type{@interfaces{name}}}}`},
+		{"by inline fragments", "{...on Query{__schema{types{...on __Type{fields{type{...{fields{type{...{@fields{name}}}}}}}}}}}}"},
+		{"under other names", "{a:__schema{b:types{c:fields{d:type{e:fields{f:type{@g:fields{h:name}}}}}}}}"},
+		{"other fields under these names", `{__type(name:"A"){fields:ofType{interfaces:ofType{possibleTypes:ofType{name}}}}}`},
+		{"__schema below __type", `{__type(name:"A"){fields{type{fields{type{__schema{types{@fields{name}}}}}}}}}`},
+		{"fields of another schema", "{fields{inputFields{interfaces{possibleTypes{fields{name}}}}}}"},
+		{"a fragment there and below __type", `{fields{fields{...F}}__type(name:"A"){...F}}fragment F on T{fields{fields{name}}}`},
+		{"a fragment there and too deep below __type", `{a{...F}__type(name:"A"){...F}}fragment F on T{fields{fields{@fields{name}}}}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			check(t, strings.Replace(tt.document, "@", "", 1), strings.Index(tt.document, "@")+1)
 		})
 	}
 }
@@ -183,6 +279,25 @@ func TestLimitPositions(t *testing.T) {
 	}
 }
 
+// TestDepthBesideIntrospection checks that a refusal for the depth is about a field
+// that has too many levels, and never about one below __schema or __type, which has
+// none.
+func TestDepthBesideIntrospection(t *testing.T) {
+	t.Parallel()
+	limits := DefaultLimits()
+	limits.MaxDepth = 2
+	for document, at := range map[string]syntax.Position{
+		"{ __schema { a { b { c } } }\n  a { b { c } } }":                                       {Line: 2, Column: 11},
+		"{ ...F }\nfragment F on Query { __type(name: \"A\") { a { b { c } } } a { b { c } } }": {Line: 2, Column: 67},
+		"{ a { b {\n __schema { c } } } }":                                                      {Line: 2, Column: 2},
+	} {
+		var e *Error
+		if err := limits.Check(operationOf(t, document, "")); !errors.As(err, &e) || e.Limit != "maxDepth" || e.Position != at {
+			t.Errorf("Check(%s) = %v, want a refusal by maxDepth about %v", document, err, at)
+		}
+	}
+}
+
 // explosive returns a document of n fragments, each spread twice by the one
 // before it and so 2^n times in all.
 func explosive(n int) string {
@@ -214,6 +329,8 @@ func TestExplosiveDocuments(t *testing.T) {
 		{"fragments that double 600 times, however deep", explosive(600), deep, "at least 2147483647 aliases"},
 		{"fragments that double 30 times", explosive(31), deep, "2147483646 aliases"},
 		{"a fragment spread 3,000 times in one of 3,000", "{" + many(3000, "...F ") + "}fragment F on T{" + many(3000, "...G ") + "}fragment G on T{a b c d}", limits, "36000000 fields"},
+		{"lists below __schema that double 600 times", strings.NewReplacer("{...F0}", "{__schema{...F0}}", ":a{", ":fields{").Replace(explosive(600)), limits, "599 deep, over the limit of 2"},
+		{"a third list beside fragments that double", strings.Replace(explosive(600), "{...F0}", "{__schema{...F0 ...G}}fragment G on T{fields{fields{fields{a}}}}", 1), limits, "3 deep, over the limit of 2"},
 		{"as many aliases as the token limit takes", "{" + many(4999, "x:a ") + "}", limits, "4999 aliases"},
 		{"as many fields as the token limit takes", "{" + many(14998, "a ") + "}", limits, "14998 fields"},
 		{"199 levels", nested(199), limits, "199 levels deep"},

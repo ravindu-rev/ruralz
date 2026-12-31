@@ -25,7 +25,9 @@
 // package beside it, such as internal/filter/ai/tokenbudget/check
 // (docs/engineering/02-repository-layout-and-conventions.md "Package
 // layers"). Engines() is the table of the policy engines' offline sides
-// beside it (pipeline.Options.Engines).
+// beside it (pipeline.Options.Engines), and Pinned() that of the hooks for
+// content pinned by digest (pipeline.Options.Pinned), which brings the
+// planner of GraphQL operations, with the modules it links, into each binary.
 package checks
 
 import (
@@ -58,8 +60,8 @@ import (
 // whose config rules the configuration model registers beyond the schema,
 // served or not, in foundation pack section 10 row order:
 //
-//   - auth.jwt: issuers and their audiences (RZ-CFG-005), an https jwksUrl
-//     (RZ-CFG-037);
+//   - auth.jwt: issuers and their audiences, and a challenge that clients can
+//     use (RZ-CFG-005), an https jwksUrl (RZ-CFG-037);
 //   - auth.api-key: a config.header that can carry keys (RZ-CFG-005);
 //   - auth.jwt-sign: dot paths and target, target only beside claims
 //     (RZ-CFG-005);

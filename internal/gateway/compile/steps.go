@@ -33,16 +33,16 @@ func Serve(pl *pipeline.Pipeline, v *hub.Validated, files *tree.FileTable) (diag
 	if pl == nil || v == nil || v.Bundle == nil {
 		return nil, fmt.Errorf("%w: Serve needs a pipeline and a validated Revision", ErrInput)
 	}
-	return serve(pl, v, locator{files: files})
+	return pl.Unserved(v.Bundle, files)
 }
 
 // serve is the serve check, step 7 of the validation gate: every resource
-// of v, whether a Route reaches it or not, against the served-feature
-// table (registry.Registry.CheckFeatures) and, for a Policy, the Policy
-// type registry (CheckServed), and on a Node in FIPS 140-3 mode against
-// what that mode excludes. It returns every RZ-CFG-040 finding, sorted.
+// of v, whether a Route reaches it or not, against what the release serves
+// (pipeline.Pipeline.Unserved, which ruralz warns from) and, on a Node in
+// FIPS 140-3 mode, against what that mode excludes. It returns every
+// RZ-CFG-040 finding, sorted.
 func (c *Compiler) serve(v *hub.Validated, loc locator) (diag.List, error) {
-	out, err := serve(c.d.Pipeline, v, loc)
+	out, err := c.d.Pipeline.Unserved(v.Bundle, loc.files)
 	if err != nil || !c.d.FIPS {
 		return out, err
 	}
@@ -84,30 +84,6 @@ func http3Fields(r *hub.Resource) []diag.Path {
 		}
 	}
 	return out
-}
-
-// serve is the serve check with pl's hub index and registry.
-func serve(pl *pipeline.Pipeline, v *hub.Validated, loc locator) (diag.List, error) {
-	idx, reg := pl.HubIndex(), pl.Registry()
-	var out diag.List
-	for _, r := range v.Bundle.Resources() {
-		if r.Tree != nil {
-			at := func(p tree.Pos) diag.Location { return loc.pos(r, p) }
-			ds, err := reg.CheckFeatures(idx, r.Kind, r.Name, r.Tree, at)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, ds...)
-		}
-		if p, ok := hub.Object[v1alpha1.Policy](r); ok && p != nil {
-			if d, bad := reg.CheckServed(p); bad {
-				d.Location = loc.at(r, d.Path)
-				out = append(out, d)
-			}
-		}
-	}
-	out.Sort()
-	return out, nil
 }
 
 // resolve resolves every secretRef of the Revision, step 9 of the
@@ -168,6 +144,8 @@ func (b *build) stores(ctx context.Context) (diag.List, error) {
 		return nil, fmt.Errorf("compile: stateStore: %w", err)
 	}
 	spec.Limits, spec.Caches, spec.Semantic = b.limitPolicies, b.cachePolicies, b.semantic
+	// A Node that is its own State Store keeps room for the counters.
+	b.sharedStore = spec.Main.Driver == statestore.DriverRedis && spec.Cache == nil
 	hs, err := b.c.d.StateStores.Acquire(ctx, spec)
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil {

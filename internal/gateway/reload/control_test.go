@@ -264,8 +264,8 @@ func TestSnapshotsView(t *testing.T) {
 		t.Fatalf("lastRejected %+v", v.LastRejected)
 	}
 	// The view is a copy.
-	*v.LastRejected.Digest = "changed"
-	if *r.l.Snapshots().LastRejected.Digest == "changed" {
+	*v.LastRejected.Digest, *v.LastRejected.RetryAt = "changed", "changed"
+	if lr := r.l.Snapshots().LastRejected; *lr.Digest == "changed" || *lr.RetryAt == "changed" {
 		t.Fatal("Snapshots shares lastRejected")
 	}
 	b, err := json.Marshal(r.l.Snapshots())

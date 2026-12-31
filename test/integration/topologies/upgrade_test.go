@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
+	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -32,6 +34,8 @@ type programs struct {
 	version string // X.Y.Z
 	// level is the schema level of ruralz/v1alpha1 that they serve.
 	level int
+	// apiVersion is the newest one that they serve.
+	apiVersion string
 }
 
 // programsIn asks the ruralz of a directory which release it is.
@@ -48,7 +52,10 @@ func programsIn(t *testing.T, dir string) programs {
 	if err := json.Unmarshal(out, &v); err != nil {
 		t.Fatal(err)
 	}
-	return programs{dir: dir, version: v.Version, level: v.SchemaLevels[v1alpha1.APIVersion]}
+	return programs{
+		dir: dir, version: v.Version,
+		level: v.SchemaLevels[v1alpha1.APIVersion], apiVersion: versions.All().At(v.SchemaLevels).Newest(),
+	}
 }
 
 // line is the release line X.Y of the programs, which is also the Control
@@ -170,7 +177,8 @@ func TestUpgradeFromRelease(t *testing.T) {
 	if !ok {
 		return
 	}
-	t.Logf("from %s with schema level %d to %s with level %d", older.version, older.level, newer.version, newer.level)
+	t.Logf("from %s with %s and schema level %d to %s with %s and level %d",
+		older.version, older.apiVersion, older.level, newer.version, newer.apiVersion, newer.level)
 	r := newRig(t, set, 60*time.Hour)
 	cell := r.network(t, "cell")
 	up := r.upstream(t, cell, "shop")
@@ -179,24 +187,37 @@ func TestUpgradeFromRelease(t *testing.T) {
 	repo := f.repository(d, "shop.git", "main")
 	key := r.Canary()
 	version := 0
+	// writes is the apiVersion of what the repository holds: one that both
+	// releases read, until the upgrade is finalized.
+	writes := older.apiVersion
 	bundle := func() (text, v string) {
 		version++
 		v = fmt.Sprint(version)
-		return release{upstream: up.Addr(), key: key, version: v}.bundle(), v
+		return versions.In(writes, release{upstream: up.Addr(), key: key, version: v}.bundle()), v
+	}
+	// definitions are the files of the Environment and of its Cluster.
+	definitions := func() map[string]string {
+		return map[string]string{
+			"control/environments.yaml": versions.In(writes, environment(prod, "{}")),
+			"control/clusters.yaml":     versions.In(writes, cluster(euWest, prod, atOnce)),
+		}
 	}
 	var nodes []*topology.Node
 
-	// rolls commits the next release of the shop and waits until every Node
-	// serves it.
-	rolls := func(t *testing.T) (digest string) {
+	// rollsWith commits the next release of the shop and other files with it,
+	// and waits until every Node serves it.
+	rollsWith := func(t *testing.T, others map[string]string) (digest string) {
 		t.Helper()
 		text, v := bundle()
-		digest = d.revision(t, prod, repo.push(t, "Release "+v, map[string]string{"bundle/ruralz.yaml": text}))
+		files := map[string]string{"bundle/ruralz.yaml": text}
+		maps.Copy(files, others)
+		digest = d.revision(t, prod, repo.push(t, "Release "+v, files))
 		d.reaches(t, brisk, euWest, digest, complete)
 		r.serves(t, brisk, digest, nodes...)
 		r.answers(t, key, v, nodes...)
 		return digest
 	}
+	rolls := func(t *testing.T) (digest string) { t.Helper(); return rollsWith(t, nil) }
 	// agree waits until each replica answers the same Rollouts and builds.
 	agree := func(t *testing.T) {
 		t.Helper()
@@ -278,6 +299,14 @@ func TestUpgradeFromRelease(t *testing.T) {
 			t.Skipf("%s knows every field of this commit", older.version)
 		}
 	}
+	// speaks skips a step about an apiVersion that the newer release is the
+	// first to serve, when there is none.
+	speaks := func(t *testing.T) {
+		t.Helper()
+		if newer.apiVersion == older.apiVersion {
+			t.Skipf("%s serves every apiVersion of this commit", older.version)
+		}
+	}
 
 	step(t, "a deployment of the previous release", func(t *testing.T) {
 		r.StartStateStore("cell", topology.StateStoreOptions{})
@@ -286,11 +315,9 @@ func TestUpgradeFromRelease(t *testing.T) {
 			on[c] = older
 		}
 		text, v := bundle()
-		digest := d.revision(t, prod, repo.push(t, "The shop", map[string]string{
-			"bundle/ruralz.yaml":        text,
-			"control/environments.yaml": environment(prod, "{}"),
-			"control/clusters.yaml":     cluster(euWest, prod, atOnce),
-		}))
+		files := definitions()
+		files["bundle/ruralz.yaml"] = text
+		digest := d.revision(t, prod, repo.push(t, "The shop", files))
 		for range 3 {
 			nodes = append(nodes, d.node(t, place{cluster: euWest, net: cell, store: "cell"}))
 		}
@@ -334,6 +361,20 @@ func TestUpgradeFromRelease(t *testing.T) {
 			b := d.build(t, prod, repo.push(t, "A field too new", map[string]string{"bundle/ruralz.yaml": withField(t, newer.level, text)}))
 			if b.Code != by.code {
 				t.Errorf("led by %s, a field of %s builds with %+v, want %s", by.leader.version, newer.version, b, by.code)
+			}
+		}
+		rolls(t)
+	})
+
+	step(t, "an apiVersion of the new release before the finalize", func(t *testing.T) {
+		speaks(t)
+		// The previous release cannot read it, and the new one says the same of it.
+		for _, leader := range []programs{newer, older} {
+			led(t, leader)
+			text, _ := bundle()
+			b := d.build(t, prod, repo.push(t, "An apiVersion too new", map[string]string{"bundle/ruralz.yaml": versions.In(newer.apiVersion, text)}))
+			if b.Code != "RZ-CFG-007" {
+				t.Errorf("led by %s, a Bundle in %s builds with %+v, want RZ-CFG-007", leader.version, newer.apiVersion, b)
 			}
 		}
 		rolls(t)
@@ -390,6 +431,14 @@ func TestUpgradeFromRelease(t *testing.T) {
 		l = r.startLoad(t, key, nodes...)
 		r.attached(t, brisk, nodes...)
 		rolls(t)
+	})
+
+	step(t, "an apiVersion of the new release while the Nodes run the previous one", func(t *testing.T) {
+		speaks(t)
+		// A Revision does not depend on the apiVersion of its source.
+		writes = newer.apiVersion
+		rollsWith(t, definitions())
+		agree(t)
 	})
 
 	step(t, "a replica of the previous release after the finalize", func(t *testing.T) {

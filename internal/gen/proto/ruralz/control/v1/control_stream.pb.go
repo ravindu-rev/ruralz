@@ -1339,9 +1339,13 @@ type Nack struct {
 	// Whether the rejection reproduces from the Revision.
 	Class NackClass `protobuf:"varint,4,opt,name=class,proto3,enum=ruralz.control.v1.NackClass" json:"class,omitempty"`
 	// Human-readable detail, truncated to 4 KiB (target).
-	Detail        string `protobuf:"bytes,5,opt,name=detail,proto3" json:"detail,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Detail string `protobuf:"bytes,5,opt,name=detail,proto3" json:"detail,omitempty"`
+	// Set when code is that of a Plugin (RZ-CFG-033), a policy artifact
+	// (RZ-CFG-054) or a pinned image (RZ-CFG-063) whose signature does not pass.
+	// It means nothing beside another code.
+	SignatureFailed bool `protobuf:"varint,6,opt,name=signature_failed,json=signatureFailed,proto3" json:"signature_failed,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *Nack) Reset() {
@@ -1407,6 +1411,13 @@ func (x *Nack) GetDetail() string {
 		return x.Detail
 	}
 	return ""
+}
+
+func (x *Nack) GetSignatureFailed() bool {
+	if x != nil {
+		return x.SignatureFailed
+	}
+	return false
 }
 
 // Heartbeat reports the Node's state every heartbeat interval, 15 s
@@ -2146,13 +2157,14 @@ const file_ruralz_control_v1_control_stream_proto_rawDesc = "" +
 	"\vstore_epoch\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"storeEpoch\x12%\n" +
 	"\x0eassignment_seq\x18\x04 \x01(\x04R\rassignmentSeq\x127\n" +
-	"\tsignature\x18\x05 \x01(\v2\x19.ruralz.control.v1.SignedR\tsignature\"\x94\x01\n" +
+	"\tsignature\x18\x05 \x01(\v2\x19.ruralz.control.v1.SignedR\tsignature\"\xbf\x01\n" +
 	"\x04Nack\x12\x14\n" +
 	"\x05nonce\x18\x01 \x01(\fR\x05nonce\x12\x16\n" +
 	"\x06digest\x18\x02 \x01(\tR\x06digest\x12\x12\n" +
 	"\x04code\x18\x03 \x01(\tR\x04code\x122\n" +
 	"\x05class\x18\x04 \x01(\x0e2\x1c.ruralz.control.v1.NackClassR\x05class\x12\x16\n" +
-	"\x06detail\x18\x05 \x01(\tR\x06detail\"\xb2\x05\n" +
+	"\x06detail\x18\x05 \x01(\tR\x06detail\x12)\n" +
+	"\x10signature_failed\x18\x06 \x01(\bR\x0fsignatureFailed\"\xb2\x05\n" +
 	"\tHeartbeat\x12#\n" +
 	"\ractive_digest\x18\x01 \x01(\tR\factiveDigest\x12\x1d\n" +
 	"\n" +

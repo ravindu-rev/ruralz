@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/pinned"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/signing/signingtest"
@@ -228,8 +230,9 @@ func TestStatedSizes(t *testing.T) {
 	if err := s.put(restated, raw); err != nil {
 		t.Fatal(err)
 	}
-	if n := allocs.Bytes(func() { _, ok = s.read(nil, restated, policyKind()) }); ok || n >= uint64(len(large)) {
-		t.Errorf("read = %v with %d bytes allocated, want a miss that does not read the layer of %d bytes", ok, n, len(large))
+	var err error
+	if n := allocs.Bytes(func() { _, err = s.read(nil, restated, policyKind()) }); !errors.Is(err, signing.ErrTooLarge) || n >= uint64(len(large)) {
+		t.Errorf("read = %v with %d bytes allocated, want ErrTooLarge before it reads the layer of %d bytes", err, n, len(large))
 	}
 }
 
@@ -237,8 +240,9 @@ func TestStatedSizes(t *testing.T) {
 func digestOf(data []byte) string { return revision.Sum(data).String() }
 
 // TestFetchRefusals covers the refusals: an unsigned artifact, another
-// artifact type and a reference not pinned by digest are RZ-CFG-054; a
-// registry that does not answer carries no code.
+// artifact type and a reference not pinned by digest are RZ-CFG-054, and the
+// first alone says that a signature failed; a registry that does not answer
+// carries no code.
 func TestFetchRefusals(t *testing.T) {
 	g := newRegistry(t)
 	k := signingtest.NewKey(t)
@@ -256,6 +260,9 @@ func TestFetchRefusals(t *testing.T) {
 		if code, _ := errcode.CodeOf(err); code != hub.CodeEngineArtifact {
 			t.Errorf("%s: Fetch = %v, want RZ-CFG-054", name, err)
 		}
+		if got := hub.SignatureFailed(err); got != (name == "unsigned") {
+			t.Errorf("%s: SignatureFailed(%v) = %v", name, err, got)
+		}
 	}
 	signed := g.push(t, hub.ArtifactTypePolicy, k, rego("b.rego", "package b"))
 	g.down.Store(true)
@@ -270,6 +277,94 @@ func TestFetchRefusals(t *testing.T) {
 	g.down.Store(false)
 	if _, err := newStore(t, t.TempDir(), nil, g).Fetch(t.Context(), unsigned); err != nil {
 		t.Errorf("Fetch without verification: %v", err)
+	}
+}
+
+// TestFetchRefusedByTheEgressGuard covers a registry that the egress guard
+// keeps the Node from asking, and a blob store it keeps the Node from following
+// the registry to: a lasting failure of every kind of artifact, with the kind's
+// code, while a registry that the guard admits and that does not answer carries
+// none (docs/architecture/05-wasm-plugin-system.md "OCI artifact").
+func TestFetchRefusedByTheEgressGuard(t *testing.T) {
+	g := newRegistry(t)
+	k := signingtest.NewKey(t)
+	policy := g.push(t, hub.ArtifactTypePolicy, k, rego("a.rego", "package a"))
+	plugin, d := g.pushPlugin(t, []byte("guest"), k, pluginartifact.Options{})
+	image, _ := g.pushPlugin(t, []byte("descriptors"), k, imageOptions())
+	kinds := []struct {
+		name, code string
+		fetch      func(ctx context.Context, s *Store) error
+	}{
+		{"a policy artifact", hub.CodeEngineArtifact, func(ctx context.Context, s *Store) error {
+			_, err := s.Fetch(ctx, policy)
+			return err
+		}},
+		{"a Plugin", hub.CodePluginArtifact, func(ctx context.Context, s *Store) error {
+			_, err := s.Plugins().Fetch(ctx, plugin, d)
+			return err
+		}},
+		{"a loaded Plugin under another trust policy", hub.CodePluginArtifact, func(ctx context.Context, s *Store) error {
+			return s.Plugins().Trusted(ctx, plugin, d)
+		}},
+		{"a pinned image", hub.CodePinnedContent, func(ctx context.Context, s *Store) error {
+			_, err := s.Pinned().Fetch(ctx, image, noLimit)
+			return err
+		}},
+		{"a pinned image to keep", hub.CodePinnedContent, func(ctx context.Context, s *Store) error {
+			return s.Keep(ctx, pinned.Pins{Images: []string{image}}, nil, nil)
+		}},
+		{"a Plugin to keep", hub.CodePluginArtifact, func(ctx context.Context, s *Store) error {
+			return s.Keep(ctx, pinned.Pins{}, []string{plugin}, nil)
+		}},
+		{"a policy artifact to keep", hub.CodeEngineArtifact, func(ctx context.Context, s *Store) error {
+			return s.Keep(ctx, pinned.Pins{}, nil, []string{policy})
+		}},
+	}
+	for _, tt := range []struct {
+		name, allow string
+		answer      func(w http.ResponseWriter, r *http.Request) bool
+		refused     bool
+	}{
+		{name: "the registry refused", allow: "", refused: true},
+		{name: "its blob store refused", allow: "127.0.0.1", refused: true, answer: func(w http.ResponseWriter, r *http.Request) bool {
+			http.Redirect(w, r, "https://127.0.0.2/store"+r.URL.Path, http.StatusTemporaryRedirect) //nolint:gosec // G710: the test registry redirects to an address that is refused.
+			return true
+		}},
+		{name: "the registry admitted and down", allow: "127.0.0.1", answer: func(w http.ResponseWriter, _ *http.Request) bool {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		}},
+	} {
+		for _, kind := range kinds {
+			t.Run(tt.name+"/"+kind.name, func(t *testing.T) {
+				var asked atomic.Int32
+				g.s.Intercept(func(w http.ResponseWriter, r *http.Request) bool {
+					asked.Add(1)
+					return tt.answer != nil && tt.answer(w, r)
+				})
+				guard, err := egress.ParseAllow(tt.allow)
+				if err != nil {
+					t.Fatal(err)
+				}
+				o := g.options()
+				o.DialContext = guard.DialFunc(egress.DefaultDialTimeout)
+				s, err := New(Config{DataDir: t.TempDir(), Verifier: verifier(t, k), Registry: o})
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = kind.fetch(t.Context(), s)
+				want := ""
+				if tt.refused {
+					want = kind.code
+				}
+				if !codeIs(err, want) || errors.Is(err, egress.ErrDenied) != tt.refused {
+					t.Errorf("fetch = %v, want code %q", err, want)
+				}
+				if none := tt.allow == ""; none != (asked.Load() == 0) {
+					t.Errorf("the registry was asked %d times", asked.Load())
+				}
+			})
+		}
 	}
 }
 
@@ -378,8 +473,8 @@ func TestPluginFetch(t *testing.T) {
 			dd = r.Digest
 		}
 		_, err := src.Fetch(t.Context(), tt.ref, dd)
-		if code, _ := errcode.CodeOf(err); code != tt.code {
-			t.Errorf("%s: Fetch = %v, want %s", name, err, tt.code)
+		if code, _ := errcode.CodeOf(err); code != tt.code || hub.SignatureFailed(err) != (name == "unsigned") {
+			t.Errorf("%s: Fetch = %v, want %s, and a failed signature of the unsigned one alone", name, err, tt.code)
 		}
 	}
 	warnDir := t.TempDir()

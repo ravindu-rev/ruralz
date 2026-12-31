@@ -34,6 +34,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret/resolver"
@@ -155,7 +156,7 @@ func newHarnessOf(t *testing.T, toolchain func() (*toolchain, error), edit ...fu
 	})
 	t.Cleanup(func() { _ = h.mgr.Close(context.Background()) })
 	h.stores = &recordingStores{inner: h.mgr}
-	h.ups = upstream.NewManager(upstream.Options{Clock: h.clk, Rand: fixedSource{}, Dial: noDial})
+	h.ups = upstream.NewManager(upstream.Options{Clock: h.clk, Resolver: discoverytest.NoNames{}, Rand: fixedSource{}, Dial: noDial})
 	meter, err := aggregate.New(aggregate.Options{Clock: h.clk, Stripes: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -770,8 +771,8 @@ type nopStatus struct{ emit.NodeStatus }
 // nopReplayer is a filter.Replayer that replays nothing.
 type nopReplayer struct{}
 
-func (nopReplayer) Replay(context.Context, string, string, *http.Request) (*http.Response, error) {
-	return nil, filter.ErrNotAvailable
+func (nopReplayer) Replay(context.Context, string, string, string, *http.Request) (resp *http.Response, answered string, err error) {
+	return nil, "", filter.ErrNotAvailable
 }
 
 // logRecorder is a slog.Handler that keeps every record's message.

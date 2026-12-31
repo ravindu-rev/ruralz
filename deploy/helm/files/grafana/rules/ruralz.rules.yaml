@@ -65,6 +65,13 @@ groups:
         annotations:
           dashboard: AI gateway
           summary: 'Node {{ $labels.instance }} has no working credential for AIProvider {{ $labels.provider }}: attempts at its model {{ $labels.model }} fail'
+      - alert: RuralzAIProviderRefresh
+        expr: increase(ruralz_ai_provider_refresh_failures_total[15m]) > 0 or (ruralz_ai_provider_refresh_failures_total > 0 unless ruralz_ai_provider_refresh_failures_total offset 15m)
+        labels:
+          severity: ticket
+        annotations:
+          dashboard: AI gateway
+          summary: 'Node {{ $labels.instance }} could not fetch the token or credentials of AIProvider {{ $labels.provider }}: {{ $labels.reason }}'
       - alert: RuralzAISemanticCacheMemory
         expr: rate(ruralz_ai_semantic_cache_store_skipped_total{reason="memory"}[5m]) > 0
         for: 10m

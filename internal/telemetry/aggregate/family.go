@@ -29,8 +29,8 @@ const (
 	roleUpstream
 	rolePolicy
 	rolePlugin
-	// roleAIModel and roleAIProvider families are keyed by an AIModel or by
-	// a model of an AIProvider and fold like those.
+	// roleAIModel and roleAIProvider families are keyed by an AIModel, or by
+	// an AIProvider or a model of one, and fold like those.
 	roleAIModel
 	roleAIProvider
 )
@@ -104,6 +104,7 @@ const (
 	labelTier     = "tier"
 	labelFrom     = "from"
 	labelTo       = "to"
+	labelTool     = "tool"
 )
 
 // labelSep separates the values of the labels in a key; no label value
@@ -127,13 +128,13 @@ const (
 	typeAuthzPrefix    = "authz."
 	typeUpstreamPrefix = "auth.upstream-"
 	typeAuthJWT        = "auth.jwt"
-	typeUpstreamOAuth2 = "auth.upstream-oauth2"
 	typeRateLimit      = "ratelimit"
 	typeQuota          = "quota"
 	typeCache          = "cache"
 	typePlugin         = "plugin"
 	typeTokenBudget    = "ai.token-budget"
 	typeGuardrail      = "ai.guardrail"
+	typeMCP            = "ai.mcp"
 )
 
 // Phase indexes the aggregates need (phase.Phase values; checked by a test).
@@ -234,6 +235,19 @@ func (f *family) perCall() bool {
 	return f.role == roleRoute && len(f.labels) > 1 && f.labels[1] == labelAIModel
 }
 
+// perTool reports whether the label sets of a Policy family belong to its tools,
+// one per emit.PolicyShape.Tools.
+func (f *family) perTool() bool {
+	return f.role == rolePolicy && len(f.labels) > 1 && f.labels[1] == labelTool
+}
+
+// perCredential reports whether the label sets of an AIProvider family belong
+// to the token or the credentials that the Node fetches for the AIProvider,
+// not to one of its models.
+func (f *family) perCredential() bool {
+	return f.role == roleAIProvider && len(f.labels) == 1
+}
+
 // overflowKey returns the key of the _overflow group that the label sets of
 // key fold into. Every label they have in common reads _overflow, except the
 // currency of an amount of money: two currencies have no sum.
@@ -324,13 +338,13 @@ func keyLabels(r role) [][]string {
 	case roleUpstream:
 		return [][]string{{labelUpstream}}
 	case rolePolicy:
-		return [][]string{{labelPolicy}}
+		return [][]string{{labelPolicy, labelTool}, {labelPolicy}}
 	case rolePlugin:
 		return [][]string{{labelPlugin}}
 	case roleAIModel:
 		return [][]string{{labelAIModel, labelProvider, labelModel}, {labelAIModel, labelFrom, labelTo}}
 	case roleAIProvider:
-		return [][]string{{labelProvider, labelModel}}
+		return [][]string{{labelProvider, labelModel}, {labelProvider}}
 	case roleNode:
 	}
 	return nil
@@ -514,8 +528,9 @@ func (f *family) index(values []string) (int, bool) {
 	return i, true
 }
 
-// policyApplies reports whether a Policy of type typ records family f.
-func policyApplies(f *family, typ string) bool {
+// policyApplies reports whether the Policy p records family f.
+func policyApplies(f *family, p emit.PolicyShape) bool {
+	typ := p.Type
 	switch f.cat.Name {
 	case catalog.FilterDurationSeconds, catalog.FilterShortCircuitsTotal, catalog.FilterFailuresTotal:
 		return true
@@ -527,7 +542,7 @@ func policyApplies(f *family, typ string) bool {
 	case catalog.AuthJWKSAgeSeconds:
 		return typ == typeAuthJWT
 	case catalog.AuthUpstreamTokenAgeSeconds, catalog.AuthUpstreamRefreshFailuresTotal:
-		return typ == typeUpstreamOAuth2
+		return p.Fetches
 	case catalog.RateLimitDecisionsTotal, catalog.RateLimitBucketEvictionsTotal:
 		return typ == typeRateLimit
 	case catalog.QuotaDecisionsTotal:
@@ -538,6 +553,8 @@ func policyApplies(f *family, typ string) bool {
 		return typ == typeTokenBudget
 	case catalog.AIGuardrailDecisionsTotal:
 		return typ == typeGuardrail
+	case catalog.AIMCPMessagesTotal, catalog.AIMCPRPCErrorsTotal, catalog.AIMCPToolDurationSeconds, catalog.AIMCPToolErrorsTotal:
+		return typ == typeMCP
 	case catalog.PluginCallDurationSeconds, catalog.PluginCallOverheadSeconds, catalog.PluginPoolWaitSeconds,
 		catalog.PluginFailuresTotal, catalog.PluginPoolInstances, catalog.PluginGuestEventsTotal, catalog.PluginGuestLogsTotal:
 		return typ == typePlugin
@@ -563,19 +580,9 @@ func (f *family) overflowPhases() []int8 {
 
 // hasUnmatched reports whether the family records requests no Route
 // matched (route="_unmatched"): the Route request counter and duration
-// histogram, never the cache families.
+// histogram, never what only some Routes record.
 func (f *family) hasUnmatched() bool {
-	if f.role != roleRoute {
-		return false
-	}
-	switch f.layout {
-	case layoutStatus:
-		return true
-	case layoutValues:
-		return f.hist
-	case layoutListenerRequests, layoutAttempts, layoutResultCode, layoutCode, layoutEvents, layoutRevisionInfo, layoutInfo, layoutComputed, layoutNamed, layoutMoney:
-	}
-	return false
+	return f.cat.Name == catalog.HTTPRequestsTotal || f.cat.Name == catalog.HTTPRequestDurationSeconds
 }
 
 // hotSets is the number of label sets in a group's striped block: the

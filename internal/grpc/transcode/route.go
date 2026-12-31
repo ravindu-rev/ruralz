@@ -6,11 +6,14 @@ package transcode
 import (
 	"errors"
 	"fmt"
+	"iter"
+	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/grpc/descriptor"
 	"github.com/ravindu-rev/ruralz/internal/grpc/httprule"
 	"github.com/ravindu-rev/ruralz/internal/grpc/reach"
+	"github.com/ravindu-rev/ruralz/internal/routematch"
 )
 
 // The errors of a request that is no call, beside [ErrStreams]. A client reads
@@ -26,12 +29,17 @@ var (
 	ErrNotShared = errors.New("not every Upstream of the Route has the method as a unary one")
 )
 
+// ErrVaries is the error of [Forward.FindAll] for a path that no one rule stands for.
+var ErrVaries = errors.New("the rule depends on the path of the request")
+
 // Forward says which call a request of one Route makes: a Route that matches
 // requests of an HTTP API and sends them to grpc Upstreams. It does not change
 // after [NewForward] and is safe for concurrent use.
 type Forward struct {
 	t     *Transcoder
 	table *httprule.Table
+	// reached holds the rules within reach, or all of them.
+	reached []*httprule.Binding
 	// shared holds the methods with a rule within reach that every Upstream has as a
 	// unary one.
 	shared map[*descriptor.Method]struct{}
@@ -49,10 +57,11 @@ type Forward struct {
 func NewForward(r *reach.Route, ts ...*Transcoder) (*Forward, error) {
 	first := ts[0]
 	reached, level := r.Bindings(first.bindings)
-	f := &Forward{t: first.With(setsOf(ts)...), shared: map[*descriptor.Method]struct{}{}}
+	f := &Forward{t: first.With(setsOf(ts)...), reached: reached, shared: map[*descriptor.Method]struct{}{}}
 	var err error
 	if level == reach.All {
 		// Many Routes tell hosts apart and not paths. They share one table.
+		f.reached = first.bindings
 		f.table, err = first.whole()
 	} else {
 		f.table, err = httprule.NewTable(reached)
@@ -81,8 +90,9 @@ func (f *Forward) Transcoder() *Transcoder { return f.t }
 
 // Find returns the rule of a request with an HTTP method and a normalized path. The
 // error is [ErrNoPath], [ErrNoMethod], [ErrStreams] or [ErrNotShared] for one that is
-// no call. The rules of the methods that stream are looked at with the others, so a
-// request that is one of theirs is not that of a rule behind it.
+// no call, and with the last two comes the rule as well, for who names its method. The
+// rules of the methods that stream are looked at with the others, so a request that is
+// one of theirs is not that of a rule behind it.
 func (f *Forward) Find(method, path string) (*httprule.Binding, error) {
 	b, answer := f.table.Find(method, path)
 	switch answer {
@@ -92,13 +102,90 @@ func (f *Forward) Find(method, path string) (*httprule.Binding, error) {
 		return nil, ErrNoMethod
 	case httprule.Found:
 	}
-	if !b.Method().Unary() {
-		return nil, ErrStreams
+	return b, f.callable(b.Method())
+}
+
+// Rules yields the rules within reach whose method can be called, in the order of
+// [httprule.CompileAll]. The requests of one may all have another rule, which goes before
+// it: [Forward.Find] says which rule a request has.
+func (f *Forward) Rules() iter.Seq[*httprule.Binding] {
+	return func(yield func(*httprule.Binding) bool) {
+		for _, b := range f.reached {
+			if f.callable(b.Method()) == nil && !yield(b) {
+				return
+			}
+		}
 	}
-	if _, ok := f.shared[b.Method()]; !ok {
-		return nil, ErrNotShared
+}
+
+// callable returns why no request is a call of m, or nil.
+func (f *Forward) callable(m *descriptor.Method) error {
+	if !m.Unary() {
+		return ErrStreams
 	}
-	return b, nil
+	if _, ok := f.shared[m]; !ok {
+		return ErrNotShared
+	}
+	return nil
+}
+
+// FindAll returns the rule of the requests with an HTTP method that the criterion p
+// lets through, an exact path or a template, whatever text stands for the parameters of
+// the template, its colons escaped. Only a value that another rule spells out leads a
+// request to that one.
+//
+// The error is [ErrVaries] when the value of a parameter says which rule a request
+// has, if any, and for a criterion that is neither or not valid. Any other error is that
+// of [Forward.Find] for every one of the requests.
+func (f *Forward) FindAll(method string, p *routematch.PathCriteria) (*httprule.Binding, error) {
+	switch *p {
+	case routematch.PathCriteria{Exact: p.Exact}:
+		path, err := routematch.NormalizePath(p.Exact)
+		if err != nil || p.Exact == "" {
+			return nil, ErrVaries
+		}
+		return f.Find(method, path)
+	case routematch.PathCriteria{Template: p.Template}:
+	default:
+		return nil, ErrVaries
+	}
+	t, err := routematch.ParseTemplate(p.Template)
+	if err != nil {
+		return nil, ErrVaries
+	}
+	b, err := f.Find(method, stand(&t, nil))
+	if err == nil || t.Params() == 0 {
+		return b, err
+	}
+	for other := range f.Rules() {
+		// Of all paths of the template this one leads to other first.
+		if found, _ := f.table.Find(method, stand(&t, other.Template().Segments())); found == other {
+			return nil, ErrVaries
+		}
+	}
+	return b, err
+}
+
+// stand returns a path of t. In the place of a parameter it has the literal that a rule
+// with the segments rule wants there, or an asterisk, which only a wildcard matches: no
+// literal of a rule holds one.
+func stand(t *routematch.Template, rule []httprule.Segment) string {
+	var b strings.Builder
+	for i, s := range t.Segments {
+		b.WriteByte('/')
+		switch {
+		case s.Param == "":
+			b.WriteString(s.Literal)
+		case i < len(rule) && rule[i].Kind == httprule.Literal:
+			b.WriteString(rule[i].Text)
+		default:
+			b.WriteByte('*')
+		}
+	}
+	if t.TrailingSlash || len(t.Segments) == 0 {
+		b.WriteByte('/')
+	}
+	return b.String()
 }
 
 // unreached returns the error of a Route with HTTP criteria that reaches the

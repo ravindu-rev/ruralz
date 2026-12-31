@@ -240,6 +240,56 @@ func TestLatency(t *testing.T) {
 	}
 }
 
+// TestLatencyOfALateFirstToken: a stream that was committed without any content counts
+// when its first content comes, with the time until then and for streams alone, and one
+// that never gets any does not (docs/architecture/06-ai-llm-gateway.md "Model routing").
+func TestLatencyOfALateFirstToken(t *testing.T) {
+	const ms = time.Millisecond
+	early := func(w answer) answer {
+		w.after, w.pace, w.early = 100*ms, 500*ms, true
+		return w
+	}
+	cut := events(chatOpens, chatOpens)
+	cut.cut = true
+	for _, c := range []struct {
+		name string
+		end  answer
+		// want is the average of a afterwards, which had one stream of 200 ms, and order
+		// that of the candidates, where b takes 300 ms.
+		want  time.Duration
+		order string
+	}{
+		{"content", early(events(chatOpens, chatContent, chatStops, chatUsage, chatDone)), 400 * ms, "b a"},
+		{"content in the first event", early(events(chatContent, chatStops, chatUsage, chatDone)), 150 * ms, "a b"},
+		{"content behind two events", early(events(chatOpens, chatOpens, chatContent, chatStops, chatUsage, chatDone)), 650 * ms, "b a"},
+		{"content, and then a failure", early(events(chatOpens, chatContent, chatBreaks)), 400 * ms, "b a"},
+		{"an answer without content", early(events(chatOpens, chatStops, chatUsage, chatDone)), 200 * ms, "a b"},
+		{"a failure in the place of content", early(events(chatOpens, chatBreaks)), 200 * ms, "a b"},
+		{"a connection that breaks off before any", early(cut), 200 * ms, "a b"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			n := newNode(aimodel(t, v1alpha1.AIModelSpec{Strategy: latency}, named("a", "b")...))
+			n.state.rand = lowest
+			for i, name := range []string{"a", "b"} {
+				w := events(chatContent, chatStops, chatUsage, chatDone)
+				w.after = time.Duration(2+i) * 100 * ms
+				n.only(t, name, w)
+			}
+			n.only(t, "a", c.end)
+			a := n.router.(*router).entries[0]
+			// The first stream has lost a little of its weight by then.
+			if got, known := a.firstToken(true); !known || (got-c.want).Abs() > ms {
+				t.Errorf("the time to first token is %v, %v, want %v", got, known, c.want)
+			}
+			if got, known := a.firstToken(false); known {
+				t.Errorf("the time to first token of a document is %v, want none", got)
+			}
+			n.down("a", "b")
+			n.ask(t, chatStream).check(t, c.order, "502 RZ-AI-005")
+		})
+	}
+}
+
 // TestLatencyOfAHangingCandidate: an attempt that its deadline has ended without a first
 // token counts with the time it took, where that is longer than the average of its
 // candidate, and for requests of its own kind (docs/architecture/06-ai-llm-gateway.md

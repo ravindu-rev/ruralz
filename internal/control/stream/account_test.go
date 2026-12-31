@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
+	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/satoken"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
@@ -234,7 +235,7 @@ func TestEnrollServiceAccountRefusals(t *testing.T) {
 	}
 
 	undefined := a.jwt("prod-9", "shop/ruralzd", "")
-	if _, err := r.s.Enroll(t.Context(), sourceB, d.newcomer(prod).request(undefined)); code(err) != controlstream.CodeToken || !strings.Contains(err.Error(), "prod-9") {
+	if _, err := r.s.Enroll(t.Context(), sourceB, d.newcomer(prod).request(undefined)); code(err) != controlstream.CodeNoLeader || !strings.Contains(err.Error(), "prod-9") {
 		t.Errorf("an entry of an undefined Cluster: %v", err)
 	}
 	if _, err := r.s.Enroll(t.Context(), sourceB, d.newcomer(prod).request("a.token.of-no-entry")); code(err) != controlstream.CodeToken {
@@ -243,6 +244,49 @@ func TestEnrollServiceAccountRefusals(t *testing.T) {
 	const refused = 3*lockFailures + 3
 	d.pass(1)
 	d.leader.counts(refused, catalog.ControlEnrollmentsTotal, resultRejected)
+}
+
+// TestEnrollBeforeTheClusterIsDefined: the Nodes of a Helm release start before
+// the operator uploads an anchor set and defines their Cluster. They are told to
+// ask again, not that their token is refused, which they would not offer again
+// for 10 minutes and more, and lock nobody out however often they ask. Once the
+// deployment has both, the same token admits them. An Enrollment token of a
+// Cluster that was removed since stays good the same way.
+func TestEnrollBeforeTheClusterIsDefined(t *testing.T) {
+	a := &accounts{}
+	d := deploy(t, options{replicas: 2, accounts: a, bare: true})
+	r := d.replicas[1]
+	waits := func(when, token, why string) {
+		t.Helper()
+		for range 2 * lockFailures {
+			if _, err := r.redeem(d.newcomer(prod), token); code(err) != controlstream.CodeNoLeader || !strings.Contains(err.Error(), why) {
+				t.Fatalf("%s: %v, want %s: %s", when, err, controlstream.CodeNoLeader, why)
+			}
+		}
+		d.clk.Advance(time.Minute)
+	}
+	admits := func(when, token string) {
+		t.Helper()
+		if _, err := r.redeem(d.newcomer(prod), token); err != nil {
+			t.Errorf("%s: %v", when, err)
+		}
+	}
+	const undefined, unanchored = "Cluster " + prod + " is not defined", "no anchor set is accepted yet"
+	account := a.jwt(prod, "shop/ruralzd", "ruralzd-0")
+	waits("a new deployment", account, undefined)
+	d.define(prod)
+	waits("without an anchor set", account, unanchored)
+	if err := d.leader.keys.PinRoot(t.Context(), &d.root.PublicKey, nil); err != nil {
+		t.Fatal(err)
+	}
+	d.anchor(d.root, testStart(), testStart())
+	admits("a deployment that is set up", account)
+
+	minted := d.mint(prod)
+	d.remove(fleet.BucketClusters, prod)
+	waits("an Enrollment token of a Cluster that was removed", minted, undefined)
+	d.define(prod)
+	admits("an Enrollment token of a Cluster that is defined again", minted)
 }
 
 // TestVerificationsAreBounded: a replica verifies a bounded number of

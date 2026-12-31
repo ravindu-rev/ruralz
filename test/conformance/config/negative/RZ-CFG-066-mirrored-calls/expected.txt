@@ -1,0 +1,1 @@
+ruralz.yaml:40:5 warning RZ-CFG-066 Route/orders spec.mirrors: mirrors get only the calls in Connect's unary form, since the Node cannot tell which others are unary: Upstream "orders" has no grpc.descriptors of service "shop.orders.v1.OrderService" (pin a FileDescriptorSet that declares it as spec.grpc.descriptors of each Upstream in upstreams) (declared in ruralz.yaml:10:1)

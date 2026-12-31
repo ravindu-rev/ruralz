@@ -44,9 +44,16 @@
 // long the logs are. The rows are tables, or with --output csv or json one
 // CSV document or JSON array.
 //
+// The log file that a kubelet keeps of a container has a prefix before each
+// line, and a long line in parts. Both are taken off as the log is read, for
+// each stream of the container apart, so a record in parts takes no more
+// memory than a whole one. A log that is compressed with gzip is unpacked as
+// it is read. The content of a log tells what it is, never its name.
+//
 // What a log holds besides access records is skipped. A damaged record is
 // left out with a warning, and the command still exits 0. A log that cannot
-// be read exits 2 without any row.
+// be read exits 2 without any row, and so does gzip data that breaks off, is
+// damaged or unpacks to far more than a log does.
 //
 // # ruralz ai models
 //
@@ -88,7 +95,8 @@ type Options struct {
 	// Serving is what the build serves, which decides the apiVersions and the
 	// Policy types of a pipeline that a run compiles; nil is milestone.Current().
 	Serving *milestone.Serving
-	// Stdin is what ruralz ai cost reads without a FILE; nil is os.Stdin.
+	// Stdin is what ruralz ai cost reads without a FILE and for "-"; nil is
+	// os.Stdin.
 	Stdin io.Reader
 	// TLS is the client configuration of the calls of ruralz ai calibrate, to
 	// providers and to the token endpoints of credentials.oauth2; nil is

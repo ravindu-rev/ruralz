@@ -119,9 +119,8 @@ type Handle struct {
 	m *Manager
 	e *entry
 	// view is the snapshot's view of a connection whose driver can change
-	// under it (a rotated url secret) or whose calls carry the zone label
-	// (statestore.ZoneSetter); nil for any other, such as the memory
-	// driver.
+	// under it (a rotated url secret) or takes the settings of a newer
+	// snapshot (settings); nil for any other, such as the memory driver.
 	view *view
 	// fallback, limits, caches and shared record what this snapshot's
 	// Revision uses (degraded reasons and warnings): limits a ratelimit or
@@ -133,10 +132,10 @@ type Handle struct {
 }
 
 // Store returns the connection's driver, or, for a connection whose
-// driver a rotated url secret can replace or whose calls carry the zone
-// label, the snapshot's view of it: each call goes to the driver serving
-// the connection then, and the first call hands the driver the snapshot's
-// zone map (view). One handle always returns the same value.
+// driver a rotated url secret can replace or which takes the settings of a
+// newer snapshot, the snapshot's view of it: each call goes to the driver
+// serving the connection then, and the first call hands the driver the
+// snapshot's settings (view). One handle always returns the same value.
 func (h *Handle) Store() statestore.Store {
 	if h.view != nil {
 		return h.view
@@ -213,6 +212,40 @@ type urlSource struct {
 // set reports a reference the Manager can watch.
 func (s urlSource) set() bool { return s.secrets != nil && s.ref != (secret.Ref{}) }
 
+// settings are what a connection's driver takes from a newer snapshot while
+// it serves, since a Hot Reload that changes only them keeps the driver: the
+// connection's zone map (statestore.ZoneSetter) and stateStore.nodes
+// (statestore.NodeSetter).
+type settings struct {
+	zones statestore.Zones
+	nodes int64
+}
+
+// settingsOf returns the settings of cfg.
+func settingsOf(cfg statestore.Config) settings {
+	return settings{zones: cfg.Zones, nodes: cfg.Nodes}
+}
+
+// taken reports whether d takes settings while it serves.
+func taken(d statestore.Driver) bool {
+	switch d.(type) {
+	case statestore.ZoneSetter, statestore.NodeSetter:
+		return true
+	default:
+		return false
+	}
+}
+
+// hand gives d the settings that it takes.
+func (s settings) hand(d statestore.Driver) {
+	if zs, ok := d.(statestore.ZoneSetter); ok {
+		zs.SetZones(s.zones)
+	}
+	if ns, ok := d.(statestore.NodeSetter); ok {
+		ns.SetNodes(s.nodes)
+	}
+}
+
 // entry is one connection: the role, driver and, for redis, topology, URL
 // and TLS block references that snapshots share, and the driver serving it
 // now (gen). refs counts live handles; at zero the entry retires: it leaves
@@ -223,11 +256,10 @@ type entry struct {
 	m   *Manager
 	enq *enqueuer
 	url urlSource
-	// labels reports drivers whose calls carry the zone label
-	// (statestore.ZoneSetter).
-	labels bool
-	gen    atomic.Pointer[generation]
-	refs   atomic.Int64
+	// takes reports a driver that takes settings while it serves.
+	takes bool
+	gen   atomic.Pointer[generation]
+	refs  atomic.Int64
 	// key, cfg (the configuration a rotation reopens with, its URL the one
 	// in use), limits, caches, semantic, uses, retired and stopWatch are
 	// guarded by m.mu. limits counts live handles whose Revision has a
@@ -241,14 +273,14 @@ type entry struct {
 	uses           []statestore.SemanticUse
 	retired        bool
 	stopWatch      func()
-	// zones is the zone map the current driver holds, and zoneSeq the
-	// Acquire sequence number of the snapshot that handed it: the snapshot
+	// held is the settings the current driver holds, and heldSeq the
+	// Acquire sequence number of the snapshot that handed them: the snapshot
 	// that opened the connection, or the newest whose view handed the
-	// driver its map since. zoneMu orders the handovers and the rotations,
-	// which open the new driver with zones.
-	zoneMu  sync.Mutex
-	zones   statestore.Zones
-	zoneSeq atomic.Uint64
+	// driver its own since. heldMu orders the handovers and the rotations,
+	// which open the new driver with held.
+	heldMu  sync.Mutex
+	held    settings
+	heldSeq atomic.Uint64
 }
 
 // Hold takes a handle reference while one is held, so a retired entry is
@@ -372,14 +404,14 @@ func (q *enqueuer) Enqueue(class statestore.WriteClass, w *statestore.Write) boo
 	return g.bind.Enqueue(class, w)
 }
 
-// viewFor returns the view of e for the snapshot acquired as seq with zone
-// map zones, or nil when e's driver never changes and labels no zones (the
-// memory driver).
-func (e *entry) viewFor(seq uint64, zones statestore.Zones) *view {
-	if !e.labels && !e.url.set() {
+// viewFor returns the view of e for the snapshot acquired as seq with the
+// settings set, or nil when e's driver never changes and takes no settings
+// (the memory driver).
+func (e *entry) viewFor(seq uint64, set settings) *view {
+	if !e.takes && !e.url.set() {
 		return nil
 	}
-	return &view{e: e, seq: seq, zones: zones}
+	return &view{e: e, seq: seq, set: set}
 }
 
 // view is one snapshot's view of a connection. Each call goes to the
@@ -389,19 +421,18 @@ func (e *entry) viewFor(seq uint64, zones statestore.Zones) *view {
 // (docs/architecture/11-scalability-and-distributed-state.md "State client
 // and RZ-STS error codes").
 //
-// For drivers whose calls carry the zone label, a Hot Reload keeps the
-// driver when only the zone map changes, and the changed map labels calls
-// from the swap on. The first call through the view hands the driver the
-// snapshot's zone map, unless the snapshot that opened the connection or a
-// newer one already handed it its own: a snapshot's Filters and
-// revalidation workers call the State Store only once it serves, so the
-// map changes at the first call after the swap, a snapshot that is never
-// published never changes it, and the calls of older snapshots still
-// running after the swap keep the newer map.
+// A driver that takes settings while it serves is kept by a Hot Reload that
+// changes only those, and uses the changed ones from the swap on. The first
+// call through the view hands the driver the snapshot's settings, unless the
+// snapshot that opened the connection or a newer one already handed it its
+// own: a snapshot's Filters and revalidation workers call the State Store
+// only once it serves, so the settings change at the first call after the
+// swap, a snapshot that is never published never changes them, and the calls
+// of older snapshots still running after the swap keep the newer ones.
 type view struct {
-	e     *entry
-	seq   uint64
-	zones statestore.Zones
+	e   *entry
+	seq uint64
+	set settings
 }
 
 var (
@@ -410,7 +441,7 @@ var (
 	_ statestore.SemanticChecker  = (*view)(nil)
 )
 
-// Consume adopts the snapshot's zone map, then runs the serving driver's
+// Consume adopts the snapshot's settings, then runs the serving driver's
 // Consume.
 func (v *view) Consume(ctx context.Context, rb *statestore.RequestBudget, calls []*statestore.Call) int {
 	v.adopt()
@@ -421,8 +452,7 @@ func (v *view) Consume(ctx context.Context, rb *statestore.RequestBudget, calls 
 	return g.driver.Consume(ctx, rb, calls)
 }
 
-// Read adopts the snapshot's zone map, then runs the serving driver's
-// Read.
+// Read adopts the snapshot's settings, then runs the serving driver's Read.
 func (v *view) Read(ctx context.Context, rb *statestore.RequestBudget, calls []*statestore.Call) {
 	v.adopt()
 	g, held := v.e.hold()
@@ -432,7 +462,7 @@ func (v *view) Read(ctx context.Context, rb *statestore.RequestBudget, calls []*
 	g.driver.Read(ctx, rb, calls)
 }
 
-// Write adopts the snapshot's zone map, then runs the serving driver's
+// Write adopts the snapshot's settings, then runs the serving driver's
 // Write.
 func (v *view) Write(ctx context.Context, batch []*statestore.Write) {
 	v.adopt()
@@ -471,24 +501,22 @@ func (v *view) Supports(c statestore.Capability) bool { return v.e.gen.Load().dr
 // RoundTrips runs the serving driver's RoundTrips.
 func (v *view) RoundTrips() bool { return v.e.gen.Load().driver.RoundTrips() }
 
-// adopt hands the serving driver the snapshot's zone map unless the
-// connection holds the map of this snapshot or of a newer one: one atomic
-// load once the handover is done, a lock only for the handover itself.
+// adopt hands the serving driver the snapshot's settings unless the
+// connection holds those of this snapshot or of a newer one: one atomic load
+// once the handover is done, a lock only for the handover itself.
 func (v *view) adopt() {
 	e := v.e
-	if !e.labels || e.zoneSeq.Load() >= v.seq {
+	if !e.takes || e.heldSeq.Load() >= v.seq {
 		return
 	}
-	e.zoneMu.Lock()
-	defer e.zoneMu.Unlock()
-	if e.zoneSeq.Load() >= v.seq {
+	e.heldMu.Lock()
+	defer e.heldMu.Unlock()
+	if e.heldSeq.Load() >= v.seq {
 		return
 	}
-	if zs, ok := e.gen.Load().driver.(statestore.ZoneSetter); ok {
-		zs.SetZones(v.zones)
-	}
-	e.zones = v.zones
-	e.zoneSeq.Store(v.seq)
+	v.set.hand(e.gen.Load().driver)
+	e.held = v.set
+	e.heldSeq.Store(v.seq)
 }
 
 // status is the State Store status the Manager last applied: memory is a
@@ -616,11 +644,11 @@ func (m *Manager) Acquire(ctx context.Context, spec Spec) (Handles, error) {
 		return Handles{}, err
 	}
 	ce := me
-	var cacheZones statestore.Zones
+	var cacheSet settings
 	if spec.Cache != nil {
 		cacheCfg := *spec.Cache
 		cacheCfg.Role = statestore.RoleCache
-		cacheZones = cacheCfg.Zones
+		cacheSet = settingsOf(cacheCfg)
 		if ce, err = m.entryLocked(ctx, cacheCfg, sourceOf(spec.CacheURL, spec.Secrets), seq); err != nil {
 			m.mu.Unlock()
 			me.drop() //nolint:contextcheck // A last reference starts the driver's close on a goroutine the Manager owns, which no call's context bounds.
@@ -629,7 +657,7 @@ func (m *Manager) Acquire(ctx context.Context, spec Spec) (Handles, error) {
 		}
 	}
 	main := &Handle{
-		m: m, e: me, view: me.viewFor(seq, mainCfg.Zones),
+		m: m, e: me, view: me.viewFor(seq, settingsOf(mainCfg)),
 		fallback: mainCfg.Source == statestore.SourceFallback,
 		limits:   spec.Limits,
 		caches:   spec.Caches && ce == me,
@@ -637,7 +665,7 @@ func (m *Manager) Acquire(ctx context.Context, spec Spec) (Handles, error) {
 	}
 	hs := Handles{Main: main, Cache: main}
 	if ce != me {
-		hs.Cache = &Handle{m: m, e: ce, view: ce.viewFor(seq, cacheZones), caches: spec.Caches}
+		hs.Cache = &Handle{m: m, e: ce, view: ce.viewFor(seq, cacheSet), caches: spec.Caches}
 	}
 	hs.Cache.semantic = slices.Clone(spec.Semantic)
 	m.countLocked(main, 1)
@@ -658,14 +686,12 @@ func sourceOf(ref *secret.Ref, secrets secret.Store) urlSource {
 }
 
 // sameDeployment reports whether the Response Cache's connection writes to
-// the deployment holding limit keys: one connection, or two redis
-// connections to one URL. m.mu is held.
+// the deployment holding limit keys: one redis connection, or two to one URL.
+// The memory driver keeps room for the counters beside its cache entries, so
+// there it does not. m.mu is held.
 func sameDeployment(main, cache *entry) bool {
-	if main == cache {
-		return true
-	}
 	a, b := main.key, cache.key
-	return a.driver != statestore.DriverMemory && a.driver == b.driver && a.topology == b.topology && a.url == b.url
+	return a.driver == statestore.DriverRedis && b.driver == statestore.DriverRedis && a.topology == b.topology && a.url == b.url
 }
 
 // countLocked adds d, 1 for an acquired handle and -1 for a released one, to
@@ -698,8 +724,8 @@ func (m *Manager) countLocked(h *Handle, d int) {
 }
 
 // entryLocked returns cfg's open connection with a new reference, or opens
-// one for the snapshot acquired as seq, whose zone map (cfg.Zones) the new
-// driver opens with. A connection whose URL came from a secret (src)
+// one for the snapshot acquired as seq, whose settings the new driver opens
+// with (settingsOf). A connection whose URL came from a secret (src)
 // watches it: the watch is registered before the URL's latest value is
 // read, so a rotation since SpecOf read it opens the connection on the
 // rotated value, and none is lost before the watch.
@@ -739,10 +765,10 @@ func (m *Manager) entryLocked(ctx context.Context, cfg statestore.Config, src ur
 		}
 		return nil, err
 	}
-	_, e.labels = d.(statestore.ZoneSetter)
+	e.takes = taken(d)
 	e.enq = &enqueuer{e: e}
-	e.key, e.cfg, e.zones = k, cfg, cfg.Zones
-	e.zoneSeq.Store(seq)
+	e.key, e.cfg, e.held = k, cfg, settingsOf(cfg)
+	e.heldSeq.Store(seq)
 	e.refs.Store(1)
 	e.gen.Store(m.newGenLocked(cfg, d))
 	m.entries[k] = e
@@ -801,9 +827,9 @@ func (m *Manager) rotate(e *entry, v secret.Value) error {
 	}
 	// The watch has no caller context; the opener reads values only.
 	ctx := context.Background()
-	e.zoneMu.Lock()
+	e.heldMu.Lock()
 	cfg := e.cfg
-	cfg.URL, cfg.Zones = u, e.zones
+	cfg.URL, cfg.Zones, cfg.Nodes = u, e.held.zones, e.held.nodes
 	d, err := open(ctx, cfg, m.deps)
 	if err == nil && d == nil {
 		err = fmt.Errorf("manager: the %s opener returned no driver", driverName(cfg.Driver))
@@ -814,7 +840,7 @@ func (m *Manager) rotate(e *entry, v secret.Value) error {
 		// The resolver logs the refusal, counts it in
 		// ruralz_config_secret_rotation_failures_total and raises
 		// secret_rotation_failed until a value opens.
-		e.zoneMu.Unlock()
+		e.heldMu.Unlock()
 		m.mu.Unlock()
 		return err
 	}
@@ -823,7 +849,7 @@ func (m *Manager) rotate(e *entry, v secret.Value) error {
 		setSemantic(d, e.uses) // before a call reaches it
 	}
 	e.gen.Store(g)
-	e.zoneMu.Unlock()
+	e.heldMu.Unlock()
 	e.cfg.URL = u
 	if m.entries[e.key] == e {
 		delete(m.entries, e.key)
@@ -934,7 +960,7 @@ func (m *Manager) cancelCloses() {
 	}
 }
 
-// Close flushes the post-commit queue (up to 5 s, or until ctx ends),
+// Close flushes the post-commit queue (up to 1.9 s, or until ctx ends),
 // stops the status poll and the URL watches, closes every driver, held
 // handles' drivers and rotated-out ones included, and clears the State
 // Store degraded reasons. When ctx ends first, driver closes are cut

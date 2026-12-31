@@ -1283,7 +1283,7 @@ export interface Revision {
   impacts: readonly ImpactClass[];
   /** True when that diff grants a Plugin a Capability. */
   grantsCapability: boolean;
-  /** The Plugin and policy artifacts it names, by digest. */
+  /** The Plugin and policy artifacts that it names and the images that it pins, by digest. */
   artifacts: readonly string[];
   /** Who signed those artifacts, as the online check found. */
   signatures: readonly {
@@ -1303,7 +1303,26 @@ export interface Revision {
 export type RevisionDetail = Revision & {
   /** The Environments that recorded it, among those the caller's roles cover. */
   environments: readonly string[];
+  /** The content that its resources pin by digest, the files by path and then the images. */
+  pinned: readonly PinnedContent[];
 };
+
+/** Content that a Revision pins by digest, a file or an image. */
+export interface PinnedContent {
+  /** The path of a pinned file below the Bundle root. */
+  file?: string;
+  /** The reference of a pinned image, whose one layer is the content. */
+  image?: string;
+  /** The digest of the file, or of the image's manifest. */
+  digest: Digest;
+  /** The size of the content, missing for a Revision whose record does not hold it. */
+  bytes?: number;
+  /** The resources that pin it. */
+  resources: readonly {
+    kind: string;
+    name: string;
+  }[];
+}
 
 export interface ResourcePage {
   resources: readonly Resource[];

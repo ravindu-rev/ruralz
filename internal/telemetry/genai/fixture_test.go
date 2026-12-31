@@ -70,6 +70,23 @@ func (b *budget) ReleaseCapture(n int64, _ emit.Stripe) { b.held -= n }
 // capturing is an AIModel that sets captureContent.
 func capturing() *Model { return &Model{capture: true} }
 
+// lost are the calls whose span lacks text, by the emit.AICapture* reason.
+type lost [emit.NumAICaptureLossReasons]counter
+
+// counter is an emit.Counter that a test compares.
+type counter struct{ n uint64 }
+
+func (c *counter) Add(_ emit.Stripe, n uint64) { c.n += n }
+
+// capturing is an AIModel that sets captureContent, whose calls l counts.
+func (l *lost) capturing() *Model {
+	m := capturing()
+	for i := range l {
+		m.losses[i] = &l[i]
+	}
+	return m
+}
+
 // generation is one kind of request for an answer.
 type generation struct {
 	dialect v1alpha1.AIDialect

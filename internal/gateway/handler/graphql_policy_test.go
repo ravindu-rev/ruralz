@@ -14,6 +14,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/testkit/mockgraph"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -26,6 +27,16 @@ import (
 // config and the spec lines extra.
 func operationRules(name, config, extra string) string {
 	return policy(name, v1alpha1.PolicyTypeValidationGraphQL, config, extra)
+}
+
+// gqlText returns the operation of document in the text that a Node sends on.
+func gqlText(t *testing.T, document string) string {
+	t.Helper()
+	o, err := (&gql.Request{Query: document}).Operation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o.Text()
 }
 
 // nested returns a query of n levels, in normalized form.
@@ -43,12 +54,21 @@ func aliased(n int) string {
 // wide returns a query of n fields, in normalized form.
 func wide(n int) string { return "query{" + strings.Repeat("a ", n-1) + "a}" }
 
+// typesOfTypes returns a query for the types of a schema that goes on from a type to
+// those of its fields n times, in normalized form.
+func typesOfTypes(n int) string {
+	return "query{__schema{types" + strings.Repeat("{fields{type", n) + "{name}" + strings.Repeat("}}", n) + "}}"
+}
+
 // TestOperationLimits covers the limits of a Route's operations: the defaults
 // without a Policy, those of a Policy on the Route or on the Gateway, and of both.
 // An operation at a limit goes on, one past it is refused with RZ-RT-033, in a
 // POST as in a GET.
 func TestOperationLimits(t *testing.T) {
 	const introspection = "query{__schema{types{name}}}"
+	// What the tools of clients read a schema with, in normalized form and without the
+	// name that they give it.
+	ofTools := gqlText(t, strings.Replace(mockgraph.Introspection(9), "query IntrospectionQuery", "query", 1))
 	for _, tt := range []struct {
 		name string
 		// gateway and route are the configs of a Policy there, "" for none, and
@@ -61,6 +81,12 @@ func TestOperationLimits(t *testing.T) {
 		{name: "the aliases by default", at: aliased(30), over: aliased(31), text: "31 aliases, over the limit of 30"},
 		{name: "the fields by default", at: wide(1000), over: wide(1001), text: "1001 fields, over the limit of 1000"},
 		{name: "introspection by default", at: introspection},
+		{name: "what client tools read a schema with", at: ofTools},
+		{name: "the levels beside introspection", route: `{maxDepth: 1}`, at: introspection, over: "query{__schema{types{name}}a{b}}", text: "2 levels deep, over the limit of 1"},
+		{name: "the aliases of introspection", route: `{maxAliases: 1}`, at: "query{__schema{t:types{name}}}", over: "query{__schema{t:types{n:name}}}", text: "2 aliases, over the limit of 1"},
+		{name: "the fields of introspection", route: `{maxFields: 3}`, at: introspection, over: "query{__schema{types{name kind}}}", text: "4 fields, over the limit of 3"},
+		{name: "the lists of introspection by default", at: typesOfTypes(2), over: typesOfTypes(3), text: "3 deep, over the limit of 2"},
+		{name: "the lists of introspection, which no Policy lets in", route: `{maxDepth: 100, maxFields: 5000}`, at: typesOfTypes(2), over: typesOfTypes(3), text: "3 deep, over the limit of 2"},
 		{name: "maxDepth of the Route", route: `{maxDepth: 3}`, at: nested(3), over: nested(4), text: "4 levels deep, over the limit of 3"},
 		{name: "maxDepth past the default", route: `{maxDepth: 20}`, at: nested(20), over: nested(21), text: "21 levels deep, over the limit of 20"},
 		{name: "maxAliases of the Route", route: `{maxAliases: 0}`, at: aliased(0), over: aliased(1), text: "1 alias, over the limit of 0"},
@@ -77,7 +103,7 @@ func TestOperationLimits(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newServed(t, nil, answered)
 			gateway, route := "", ""
-			docs := []string{shopUpstream("")}
+			docs := []string{graphUpstream("shop", "")}
 			if tt.gateway != "" {
 				gateway = attached("of-gateway")
 				docs = append(docs, operationRules("of-gateway", tt.gateway, ""))
@@ -124,7 +150,7 @@ func TestOperationLimits(t *testing.T) {
 func TestOperationPolicyOfTheGateway(t *testing.T) {
 	n := newServed(t, nil, func(sent) reply { return jsonReply(`{"data":{"product":{"name":"Tea"}}}`) })
 	n.apply(nil, edge(attached("strict")), operationRules("strict", `{maxDepth: 2, introspection: false, automaticPersistedQueries: false}`, ""),
-		shopUpstream(""), webUpstream(), graphRoute("graphql", ""), fixedRoute(byID(), "", ""),
+		graphUpstream("shop", ""), webUpstream(), graphRoute("graphql", ""), fixedRoute(byID(), "", ""),
 		resource("Route", "web", "  match:\n    path:\n      exact: /web\n  upstreams:\n    - name: web\n"))
 	deep := `{"query": "{ a { b { c } } }"}`
 	n.wantRefused(n.ask("/graphql", deep), http.StatusBadRequest, "RZ-RT-033")
@@ -169,7 +195,7 @@ func TestOperationPolicyWhen(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newServed(t, nil, answered)
-			n.apply(nil, edge(""), shopUpstream(""), operationRules("rules", tt.config, applies), graphRoute("graphql", attached("rules")))
+			n.apply(nil, edge(""), graphUpstream("shop", ""), operationRules("rules", tt.config, applies), graphRoute("graphql", attached("rules")))
 			res := n.ask("/graphql", tt.body, tt.with, "1")
 			if tt.code == "" {
 				if got := n.ups.take(); res.Code != tt.status || len(got) != 1 {
@@ -192,7 +218,7 @@ func TestOperationPolicyWhen(t *testing.T) {
 func TestOperationRefusalOrder(t *testing.T) {
 	const deep = `{"query":"{a{b}}","variables":{}}`
 	docs := []string{
-		edge(attached("origins")), shopUpstream(""),
+		edge(attached("origins")), graphUpstream("shop", ""),
 		policy("origins", v1alpha1.PolicyTypeCORS, `{allowOrigins: ["https://shop.example"], allowMethods: [POST]}`, ""),
 		policy("keys", v1alpha1.PolicyTypeAuthAPIKey, `{header: x-api-key}`, ""),
 		policy("partners", v1alpha1.PolicyTypeAuthzCEL, `{rule: "'x-partner' in request.headers"}`, ""),
@@ -245,7 +271,7 @@ func TestOperationRefusalOrder(t *testing.T) {
 // its client: a token of the Rate Limit, as any other request.
 func TestRefusedOperationsCount(t *testing.T) {
 	n := newServed(t, nil, answered)
-	n.apply(nil, edge(""), shopUpstream(""), graphRoute("graphql", attached("rate")),
+	n.apply(nil, edge(""), graphUpstream("shop", ""), graphRoute("graphql", attached("rate")),
 		policy("rate", v1alpha1.PolicyTypeRateLimit, `{limits: [{requests: 2, window: 1h, burst: 2}], localOnly: true}`, ""))
 	n.wantRefused(n.ask("/graphql", operation(nested(13), "")), http.StatusBadRequest, "RZ-RT-033")
 	if res := n.ask("/graphql", operation("{a}", "")); res.Code != http.StatusOK {
@@ -280,7 +306,7 @@ func TestTrustedDocuments(t *testing.T) {
 	serve := func(documents ...string) {
 		t.Helper()
 		files, config := pinnedDocuments(t, documents...)
-		n.apply(files, edge(""), shopUpstream(""), operationRules("pinned", config, ""),
+		n.apply(files, edge(""), graphUpstream("shop", ""), operationRules("pinned", config, ""),
 			policy("rename", v1alpha1.PolicyTypeTransformRequest, `{set: [{target: body, name: query, valueExpression: "\"{secrets}\""}]}`, "  when: \"'x-rename' in request.headers\"\n"),
 			graphRoute("graphql", attached("pinned", "rename")), graphRoute("open", ""))
 	}
@@ -340,7 +366,7 @@ func TestPersistedQueries(t *testing.T) {
 	hashOnly, whole := `{`+persisted(document)+`}`, operation(document, `,`+persisted(document))
 	n := newServed(t, nil, answered)
 	serve := func() {
-		n.apply(nil, edge(""), shopUpstream(""),
+		n.apply(nil, edge(""), graphUpstream("shop", ""),
 			policy("partners", v1alpha1.PolicyTypeAuthzCEL, `{rule: "'x-partner' in request.headers"}`, ""),
 			policy("late", v1alpha1.PolicyTypeValidationJSONSchema, `{schema: {required: [operationName]}}`, ""),
 			operationRules("off", `{automaticPersistedQueries: false}`, ""), operationRules("flat", `{maxDepth: 1}`, ""),
@@ -409,7 +435,7 @@ func TestPersistedQueries(t *testing.T) {
 // document of 64 KiB registers, and one of a byte more runs without.
 func TestLongPersistedQuery(t *testing.T) {
 	n := newServed(t, nil, answered)
-	n.apply(nil, edge(""), shopUpstream(""), graphRoute("graphql", ""))
+	n.apply(nil, edge(""), graphUpstream("shop", ""), graphRoute("graphql", ""))
 	for _, over := range []int{0, 1} {
 		document := "{ a }#"
 		document += strings.Repeat("x", gql.MaxRegisteredBytes+over-len(document))
