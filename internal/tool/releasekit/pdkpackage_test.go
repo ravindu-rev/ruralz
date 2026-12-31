@@ -119,7 +119,7 @@ const pdkNPMManifest = `{
     "test": "node --test"
   },
   "devDependencies": {
-    "typescript": "6.0.3"
+    "typescript": "7.1.2"
   }
 }
 `

@@ -75,7 +75,7 @@ const (
 	// esbuildVersion and typescriptVersion are the releases the PDK is
 	// tested with, which a TypeScript scaffold pins.
 	esbuildVersion    = "0.28.2"
-	typescriptVersion = "6.0.3"
+	typescriptVersion = "7.1.2"
 )
 
 // scaffolds holds init's templates, by language, each file name ending in
