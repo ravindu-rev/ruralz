@@ -138,6 +138,15 @@ func TestCacheAfterAPanic(t *testing.T) {
 	}
 }
 
+// raise sets most to n where that is higher. Others may do so at the same time.
+func raise(most *atomic.Int32, n int32) {
+	for {
+		if m := most.Load(); n <= m || most.CompareAndSwap(m, n) {
+			return
+		}
+	}
+}
+
 // TestCacheSlots plans no more operations at a time than there are workers,
 // however many wait.
 func TestCacheSlots(t *testing.T) {
@@ -148,7 +157,7 @@ func TestCacheSlots(t *testing.T) {
 		var now, most atomic.Int32
 		on := make(chan struct{})
 		plan := func() (*outcome, error) {
-			most.Store(max(most.Load(), now.Add(1)))
+			raise(&most, now.Add(1))
 			defer now.Add(-1)
 			<-on
 			return &outcome{}, nil

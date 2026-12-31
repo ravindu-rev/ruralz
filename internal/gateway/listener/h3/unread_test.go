@@ -75,6 +75,15 @@ func (w *world) lostToServer(lost func(simnet.Packet) bool) {
 	w.router.drop.Store(&drop)
 }
 
+// raise sets most to n where that is higher. Others may do so at the same time.
+func raise(most *atomic.Int64, n int) {
+	for {
+		if m := most.Load(); int64(n) <= m || most.CompareAndSwap(m, int64(n)) {
+			return
+		}
+	}
+}
+
 // came returns the event of a packet with frames in it.
 func came(frames ...any) qlog.PacketReceived {
 	ev := qlog.PacketReceived{}
@@ -301,8 +310,8 @@ func TestLossyPath(t *testing.T) {
 			var sent, waited, most atomic.Int64
 			w.lostToServer(func(p simnet.Packet) bool {
 				memory, pieces, _ := counts(u)
-				waited.Store(max(waited.Load(), int64(pieces)))
-				most.Store(max(most.Load(), int64(memory)))
+				raise(&waited, pieces)
+				raise(&most, memory)
 				return len(p.Data) > 1000 && sent.Add(1)%10 == 0
 			})
 			if res := c.do(c.request(http.MethodPost, "/", strings.NewReader(content), nil)); res.content != content {

@@ -13,7 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -149,12 +149,24 @@ func TestSetMirrorCallResults(t *testing.T) {
 // highest is a gauge that remembers the most it held.
 type highest struct {
 	gauge
-	top atomic.Int64
+	mu  sync.Mutex
+	top int64
 }
 
+// Add changes the sum and the most that it was together, so that neither misses
+// what another goroutine adds at the same time.
 func (h *highest) Add(s emit.Stripe, d int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.gauge.Add(s, d)
-	h.top.Store(max(h.top.Load(), h.get()))
+	h.top = max(h.top, h.get())
+}
+
+// most returns the most that h held.
+func (h *highest) most() int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.top
 }
 
 // TestSetMirrorCallMemory checks that the reply to a mirror, which nobody gets, takes
@@ -205,7 +217,7 @@ func TestSetMirrorCallMemory(t *testing.T) {
 			if a := met.attempts.list(); !slices.Equal(a, []string{"200"}) {
 				t.Errorf("attempts = %v, want [200]", a)
 			}
-			if top := held.top.Load(); top != tc.room*body.Increment || bodies.Used() != 0 {
+			if top := held.most(); top != tc.room*body.Increment || bodies.Used() != 0 {
 				t.Errorf("the reply took %d bytes and left %d, want %d increments and none", top, bodies.Used(), tc.room)
 			}
 		})
