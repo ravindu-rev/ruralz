@@ -11,6 +11,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/transport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 )
 
@@ -23,13 +24,19 @@ type attempt struct {
 	mu   sync.Mutex
 	got  []string
 	fail error
+	// bye is what Last returns, and late what it was given.
+	bye  *transport.Goodbye
+	late func()
 }
 
 // Send implements transport.Sender.
 func (a *attempt) Send(m []byte) error { return a.keep(string(m)) }
 
 // Last implements transport.Sender.
-func (a *attempt) Last(m []byte) error { return a.keep(string(m) + " and no more") }
+func (a *attempt) Last(m []byte, late func()) (*transport.Goodbye, error) {
+	a.late = late
+	return a.bye, a.keep(string(m) + " and no more")
+}
 
 // CloseSend implements transport.Sender.
 func (a *attempt) CloseSend() error { return a.keep("end") }
@@ -75,10 +82,12 @@ func waits(t *testing.T, f func()) (over func() bool) {
 }
 
 // TestUplinkWaitsForAnAttempt: no message passes its Policies before an attempt can
-// take it, and none after its response headers until the response was committed.
+// take it, and none after its response headers until the response was committed. The
+// last one goes out with what ends the call if it comes too late, and leaves the
+// goodbye of the Upstream.
 func TestUplinkWaitsForAnAttempt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		u, a := newUplink(), &attempt{}
+		u, a := newUplink(), &attempt{bye: &transport.Goodbye{}}
 		in := false
 		over := waits(t, func() { in = u.enter() })
 		u.Start(a)
@@ -96,8 +105,12 @@ func TestUplinkWaitsForAnAttempt(t *testing.T) {
 			t.Fatal("a message still waits once the response was committed")
 		}
 		u.leave()
-		if err := u.last([]byte("two")); err != nil {
-			t.Fatal(err)
+		late := false
+		if bye, err := u.last([]byte("two"), func() { late = true }); err != nil || bye != a.bye {
+			t.Fatalf("last() = %v, %v, want what the attempt returned", bye, err)
+		}
+		if a.late(); !late {
+			t.Error("the attempt cannot say that the last message comes too late")
 		}
 		a.has(t, "one", "two and no more")
 	})
@@ -189,7 +202,7 @@ func TestUplinkFinish(t *testing.T) {
 // Upstream any more.
 func TestUplinkStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		u, a := newUplink(), &attempt{}
+		u, a := newUplink(), &attempt{bye: &transport.Goodbye{}}
 		in := true
 		entered := waits(t, func() { in = u.enter() })
 		var err error
@@ -202,8 +215,8 @@ func TestUplinkStop(t *testing.T) {
 			t.Errorf("send() of a call that is over = %v, want errOver", err)
 		}
 		u.Start(a)
-		if err := u.last([]byte("two")); !errors.Is(err, errOver) || u.enter() {
-			t.Errorf("last() of a call that is over = %v, want errOver", err)
+		if bye, err := u.last([]byte("two"), func() {}); bye != nil || !errors.Is(err, errOver) || u.enter() {
+			t.Errorf("last() of a call that is over = %v, %v, want errOver", bye, err)
 		}
 		// Nothing is with the Policies, so nobody keeps an attempt from its end.
 		u.Hold()

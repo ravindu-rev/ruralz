@@ -28,8 +28,9 @@ var errAway = errors.New("handler: the stream has to go away")
 // go to its client, or the session its Server serves.
 type streaming struct {
 	// shared is set while the request's in-flight unit is in the share of
-	// long-lived operations, and full once the share refused it.
-	shared, full bool
+	// long-lived operations, and full once the share refused it. unitKept is set once
+	// the unit is with the goodbye of an Upstream, its place in the share included.
+	shared, full, unitKept bool
 	// session is set for a request whose time is measured as a session's: an
 	// event stream, or what a Server declared long-lived. unmeasured is set
 	// for the latter, which has no gateway-added time.

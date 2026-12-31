@@ -152,6 +152,19 @@ func (c *client) say(t *testing.T) {
 	}
 }
 
+// last sends the message "last", behind which the call ends.
+func (c *client) last(t *testing.T) *transport.Goodbye {
+	t.Helper()
+	c.said.Store(true)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	bye, err := c.sender.Last([]byte("last"), func() { t.Error("the message is late") })
+	if err != nil {
+		t.Fatalf("the last message: %v", err)
+	}
+	return bye
+}
+
 // done half-closes it.
 func (c *client) done(t *testing.T) {
 	t.Helper()
@@ -764,6 +777,121 @@ func TestGRPCStreamEndsWithItsServer(t *testing.T) {
 			_ = r.Body.Close()
 			if n := up.rt.res.Bulkhead().InFlight(); n != 0 {
 				t.Errorf("%d attempts in flight after the stream, want 0", n)
+			}
+		})
+	}
+}
+
+// TestGRPCGoodbye checks what stays of a call that its owner has ended behind the last
+// message, until the Upstream has read that and ended the call too, or its time for it is
+// up: the bulkhead slot, the Endpoint's in-flight count, the connection count, and the
+// connection itself although the Revision was replaced meanwhile. The attempt is over all
+// the same: its duration is recorded and its span has ended
+// (docs/architecture/07-multi-protocol.md "The leg to a grpc Upstream").
+func TestGRPCGoodbye(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// headers has the Upstream send response headers before the end, and ends has it
+		// read the message and end the call.
+		headers, ends bool
+	}{
+		{"before the response headers, and the Upstream ends it", false, true},
+		{"before the response headers, and its time is up", false, false},
+		{"behind the response headers, and the Upstream ends it", true, true},
+		{"behind the response headers, and its time is up", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read, got := make(chan struct{}), make(chan string, 1)
+			srv := grpcServer(t, mockgrpc.Config{}, func(c *mockgrpc.Call) error {
+				if tc.headers {
+					if err := c.Send([]byte("hello")); err != nil {
+						return err
+					}
+				}
+				if !tc.ends {
+					<-c.Context().Done()
+					got <- "nothing"
+					return nil
+				}
+				<-read
+				m, err := c.Recv()
+				if err == nil {
+					_, err = c.Recv()
+				}
+				got <- string(m)
+				if !errors.Is(err, io.EOF) {
+					t.Errorf("behind the last message came %v", err)
+				}
+				return nil
+			})
+			f := newFixture(t)
+			met := newMetrics()
+			compile := func(connect time.Duration) *Set {
+				u := grpcUpstream(srv.Addr())
+				u.Spec.ConnectTimeout = dur(connect)
+				return f.compile(nil, Config{Upstream: u, Metrics: met.m})
+			}
+			set := compile(time.Second)
+			up := f.upstream(set, "orders")
+			st, _ := up.rt.lookup(srv.Addr())
+			c := newClient()
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			ch := goLeg(ctx, up, streamCall(c, nil))
+			c.opened(t)
+			var res legResult
+			if tc.headers {
+				if res = await(t, ch); res.err != nil {
+					t.Fatalf("Leg: %v", res.err)
+				}
+			}
+			bye := c.last(t)
+			end()
+			if tc.headers {
+				_ = res.r.Body.Close()
+			} else if res = await(t, ch); res.err == nil {
+				t.Fatal("the leg has a response")
+			}
+
+			held := func(want int64) {
+				t.Helper()
+				active, _ := met.connections()
+				if slots, n := up.rt.res.Bulkhead().InFlight(), st.inflight.Load(); int64(slots) != want || n != want || active != want {
+					t.Errorf("%d slots, %d calls in flight and %d connections in use, want %d of each", slots, n, active, want)
+				}
+			}
+			held(1)
+			if spans := f.tracer.list(); met.duration.n.Load() != 1 || len(spans) != 1 {
+				t.Errorf("%d durations and %d spans of the attempt that ended, want one each", met.duration.n.Load(), len(spans))
+			}
+			compile(3 * time.Second)
+			if err := set.Close(); err != nil {
+				t.Fatal(err)
+			}
+			held(1)
+			// A server runs no handler for a call that is reset before it gets to that.
+			waitFor(t, "the Upstream to have the call", func() bool { return srv.Calls() == 1 })
+			if _, open := srv.Connections(); open != 1 {
+				t.Errorf("%d connections of the old Revision are open during the goodbye, want 1", open)
+			}
+
+			want := "nothing"
+			if tc.ends {
+				want = "last"
+				close(read)
+			} else {
+				f.clk.Advance(transport.GoodbyeTimeout - 1)
+				held(1)
+				f.clk.Advance(1)
+			}
+			signaled(t, "the end of the goodbye", bye.Done())
+			if m := <-got; m != want {
+				t.Errorf("the Upstream got %q, want %q", m, want)
+			}
+			held(0)
+			waitFor(t, "the connection of the old Revision to close", func() bool { _, open := srv.Connections(); return open == 0 })
+			if n := met.duration.n.Load(); n != 1 {
+				t.Errorf("the attempt has %d durations, want one", n)
 			}
 		})
 	}

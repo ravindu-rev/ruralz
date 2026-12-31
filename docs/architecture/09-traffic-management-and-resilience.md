@@ -213,7 +213,7 @@ At 10% independent failures, a 20-leg window reaches 50% with probability about 
 
 An Endpoint holds at most max(8, min(2 × its weighted share, 50%) of `maxConnections`) in-flight attempts; once stalled attempts hold 50%, selection skips every Endpoint holding one (target). As detection takes about `healthCheck.stallTimeout`, `maxConnections` SHOULD exceed the attempts per Node in one `stallTimeout`, the attempts per second at its 1 s default (target), or a multi-Endpoint zone can fill the slots first.
 
-Streaming and WebSocket legs hold a slot for life, up to the Route `timeout`, so the default allows 1,024 streams per Upstream and Node (target); stream Routes SHOULD get their own Upstream. A [shared WebSocket connection](07-multi-protocol.md#shared-connections) holds one for all its sessions, until it closes. [Observability](10-observability.md) defines `ruralz_upstream_breaker_state_info`; post-close ramp, locality and slow start are OQ-traffic-management-and-resilience-8.
+Streaming and WebSocket legs hold a slot for life, up to the Route `timeout`, so the default allows 1,024 streams per Upstream and Node (target); stream Routes SHOULD get their own Upstream. A [shared WebSocket connection](07-multi-protocol.md#shared-connections) holds one for all its sessions, until it closes, and a stream to a `grpc` Upstream may hold its own through the [goodbye](07-multi-protocol.md#the-leg-to-a-grpc-upstream) of that, 5 s past its end (target). [Observability](10-observability.md) defines `ruralz_upstream_breaker_state_info`; post-close ramp, locality and slow start are OQ-traffic-management-and-resilience-8.
 
 ## Rate limiting
 

@@ -59,7 +59,6 @@ func (st *state) internal(ctx context.Context, q *filter.InternalRequest) (*filt
 		h.countBare(r, st.conn, codeFull)
 		return w.response(codeFull)
 	}
-	defer h.units.Release(1)
 	in, _ := h.states.Get().(*state)
 	defer h.putState(in)
 	in.caller, in.only = st, q.Route

@@ -1118,7 +1118,10 @@ type PinnedRequest struct {
 // Pins counts and lists the requests pinned to one snapshot, in
 // cache-line-padded stripes (S = min(GOMAXPROCS at start, 8)). Zero pins
 // proves no request runs on the snapshot.
-type Pins struct{ stripes []pinStripe }
+type Pins struct {
+	stripes []pinStripe
+	ending  atomic.Bool
+}
 
 type pinStripe struct {
 	n    atomic.Int64
@@ -1159,6 +1162,13 @@ func (p *Pins) Remove(s int, r *PinnedRequest) {
 	st.mu.Unlock()
 	st.n.Add(-1)
 }
+
+// End notes that the ending protocol is about to end what is pinned, so whatever pins
+// from then on may be missed.
+func (p *Pins) End() { p.ending.Store(true) }
+
+// Ending reports whether End was called.
+func (p *Pins) Ending() bool { return p.ending.Load() }
 
 // Count returns the number of pinned requests.
 func (p *Pins) Count() int64 {

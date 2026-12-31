@@ -498,7 +498,6 @@ func (s *socket) Write(b []byte) (int, error) {
 // message without its memory, however the writes cut the frames, and they go out between
 // two frames.
 func TestHeldFrames(t *testing.T) {
-	windows := func(stream, size uint32) []byte { return appendWindowUpdate(nil, stream, size) }
 	of := func(kind byte, stream uint32, payload []byte) []byte {
 		b := encode(kind, payload)
 		binary.BigEndian.PutUint32(b[5:], stream)
@@ -508,15 +507,15 @@ func TestHeldFrames(t *testing.T) {
 	parts := [][]byte{
 		[]byte(preface),
 		encode(typeSettings, setting(4, streamWindow)),
-		windows(0, 1<<20),
+		newWindowUpdate(0, 1<<20),
 		of(1, 1, []byte("headers")),
-		windows(1, streamWindow+1), // held back
+		newWindowUpdate(1, streamWindow+1), // held back
 		long,
-		windows(3, streamWindow),
-		windows(3, streamWindow+2), // there is memory for it
-		windows(5, 1<<20),          // nobody's
+		newWindowUpdate(3, streamWindow),
+		newWindowUpdate(3, streamWindow+2), // there is memory for it
+		newWindowUpdate(5, 1<<20),          // nobody's
 		of(0, 1, nil),
-		windows(1, 1000),
+		newWindowUpdate(1, 1000),
 		of(3, 1, []byte("rst!")),
 	}
 	all := slices.Concat(parts...)

@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/field"
 	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/protocol"
+	"github.com/ravindu-rev/ruralz/internal/gateway/grpc/transport"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/grpc/transcode"
@@ -45,6 +46,9 @@ type streamed struct {
 	// and half tells that the call is one.
 	first []byte
 	half  bool
+	// bye is the time that the Upstream has for the last message of a stream that a
+	// Policy ended behind it, nil in every other case. The pump sets it.
+	bye *transport.Goodbye
 }
 
 // stream serves a call whose messages stream.
@@ -101,7 +105,7 @@ func (s *streamed) run(ctx, life context.Context) {
 
 // close ends what the call still does once its client has an answer or is gone:
 // the leg, the reads that done waits for, and the pump, which pumped tells the end
-// of, nil for one that never began.
+// of, nil for one that never began. What the Upstream still has to read outlasts it.
 func (s *streamed) close(done func(), pumped <-chan struct{}) {
 	s.stop(errOver)
 	s.up.stop()
@@ -112,6 +116,9 @@ func (s *streamed) close(done func(), pumped <-chan struct{}) {
 	s.in.release()
 	s.c.Messages(s.chunks.Half(stream.ToUpstream).Count(), s.chunks.Half(stream.ToClient).Count())
 	s.chunks.Close()
+	if s.bye != nil {
+		s.c.Outlast(s.bye)
+	}
 }
 
 // why returns what ended life, or err while that goes on.
@@ -218,7 +225,9 @@ func (s *streamed) pump(ctx, life context.Context) {
 		out, end := s.judge(ctx, h, msg)
 		if end != nil {
 			if out != nil {
-				_ = s.up.last(out)
+				// The Upstream has a little time for the message, in which it first has to
+				// find its way there. The client waits for no more than that.
+				s.bye, _ = s.up.last(out, func() { s.stop(end) })
 			}
 			s.stop(end)
 			return

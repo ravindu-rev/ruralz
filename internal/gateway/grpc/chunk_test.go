@@ -80,9 +80,9 @@ func TestChunkPolicies(t *testing.T) {
 
 // TestChunkPolicyEndsStream: a Policy ends a stream after the message in hand, in
 // either direction, as if it were complete or with an RZ code, which the client
-// gets as a status. The message goes on before that, and the Upstream learns that
-// the call is over (docs/architecture/07-multi-protocol.md "Termination per
-// protocol").
+// gets as a status. The message goes on before that, and the Upstream has it and
+// every one before it when it learns that the call is over
+// (docs/architecture/07-multi-protocol.md "Termination per protocol").
 func TestChunkPolicyEndsStream(t *testing.T) {
 	var got notes
 	over := make(chan struct{}, 64)
@@ -90,17 +90,14 @@ func TestChunkPolicyEndsStream(t *testing.T) {
 		for {
 			m, err := c.Recv()
 			if errors.Is(err, io.EOF) {
-				<-c.Context().Done()
-				err = c.Context().Err()
+				over <- struct{}{}
+				return nil
 			}
 			if err != nil {
 				over <- struct{}{}
 				return err
 			}
 			got.add(string(m))
-			if string(m) == "quiet" {
-				continue
-			}
 			if err := c.Send(append([]byte("re "), m...)); err != nil {
 				over <- struct{}{}
 				return err
@@ -187,9 +184,7 @@ func TestChunkPolicyEndsStream(t *testing.T) {
 				case <-within(t).Done():
 					t.Error("the Upstream never learns that the call is over")
 				}
-				// The last message went out ahead of the reset that ends the call, but
-				// the library of the Upstream drops what it did not read by then.
-				if g := got.take(); len(g) < len(tc.sent)-1 || !slices.Equal(g, tc.sent[:min(len(g), len(tc.sent))]) {
+				if g := got.take(); !slices.Equal(g, tc.sent) {
 					t.Errorf("the Upstream got %q, want %q", g, tc.sent)
 				}
 				if last := n.lastRecord(); last.Status != int(tc.code) {

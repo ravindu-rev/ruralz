@@ -178,6 +178,12 @@ Only the end of a unary call tells how it went, so an attempt has the whole of i
 
 An Upstream that ends a call before its first message has answered it. The response has the HTTP status of its gRPC status, by the [table of both](#transcoded-responses-and-statuses), for `retryOn`, `failureWhen`, passive ejection, metrics and Policies alike, so by default `UNAVAILABLE` and `DEADLINE_EXCEEDED` count as failures. A stream whose response headers came is a 200, whatever status ends it; the access record and the spans have that one ([Span model](10-observability.md#span-model)).
 
+Where a stream ends before its Upstream has ended the call, the Node resets that, and a server may drop what it has not read by then ([source](https://github.com/grpc/grpc-go/blob/v1.86.0/internal/transport/transport.go)). So an Upstream has a goodbye where a Policy ends the stream [behind a message of the client](#policies-on-calls):
+
+- The message goes out with the end of the client's messages. The Upstream has 5 s (target) from then on to read both and to end the call by itself, as a GraphQL service has for [its goodbye](#end-of-an-operation), and gets the reset after that. What it still sends is thrown away.
+- The client does not wait for it: its answer and the records of the request say how the stream ended at once. Only a message that has no room in the window of the stream holds the answer up, until it has or the 5 s are over.
+- Until the goodbye is over the call keeps its place on the connection and among the [in-flight attempts](09-traffic-management-and-resilience.md#circuit-breakers), and the request its [in-flight unit](03-data-plane.md#bounded-resources) and a pin of its snapshot. The end of the [grace period](03-data-plane.md#why-no-in-flight-request-is-dropped) and the Drain deadline leave no time for a goodbye and reset the call.
+
 A reply over `limits.maxResponseBodyBytes` is 502 `RZ-UP-010`, and a message of a stream over `limits.maxChunkBytes` ends it with `RZ-RT-013`; the client gets `RESOURCE_EXHAUSTED` for both. A message has to have its [memory](#memory-of-messages) before the Upstream sends all of it.
 
 Policies of the Upstream see an attempt as a request: a POST on `/<service>/<method>` with the metadata as header fields. `auth.upstream-sigv4` signs what goes out: the metadata in the form that a call gives it, the content type of gRPC, and as the body the message behind the five bytes that gRPC puts before one.
@@ -233,7 +239,7 @@ The JSON form is made when something first reads it, with [memory](#memory-of-me
 
 A stream has no body, so in `onRequestBody` it runs only a `transform.request` that needs none, before the Node reads the first message of the client. On every call such a Policy sets and removes metadata as header fields and may set the path, which names the method that the Upstream gets. The Node goes on treating the call as one to the method that its client named. No Upstream gets the query string of a call, so what a Policy sets there is only for the CEL fields that run after it.
 
-A Policy on `onChunk` gets each message of a stream as Protobuf bytes, for a JSON client too. The messages of both directions pass the Policies one at a time, those of the client only while an attempt waits for them, so none passes twice when the first attempt fails. A Policy that ends the stream behind a message of the client lets the Upstream have that message, and the client gets `OK`.
+A Policy on `onChunk` gets each message of a stream as Protobuf bytes, for a JSON client too. The messages of both directions pass the Policies one at a time, those of the client only while an attempt waits for them, so none passes twice when the first attempt fails. A Policy that ends the stream behind a message of the client lets the Upstream have that message and the end of the client's messages, for which it has a [goodbye](#the-leg-to-a-grpc-upstream). The client gets `OK`, or the code that the Policy gives.
 
 The `cache` Policy serves and stores the calls that come as a Connect GET, since any other is a POST ([Response caching](09-traffic-management-and-resilience.md#response-caching)). The codec, the compression and the message stand in the URI, so each has an entry of its own. An entry holds the reply as a message and no trailing metadata.
 

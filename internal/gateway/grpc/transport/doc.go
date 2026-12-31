@@ -49,6 +49,14 @@
 // that arrives compressed is decompressed into memory that is reserved piece by piece.
 // All of it goes back as the body of the response is read.
 //
+// # Goodbyes
+//
+// grpc-go resets a call when its owner lets go of it, and a server may drop what it has
+// not read by then. So an owner that ends a call behind a message of the client gives the
+// server a [Goodbye] with that message ([Sender.Last]): the connection holds the reset
+// back until the server has ended the call, for a few seconds at most, and the call keeps
+// its place on the connection until then.
+//
 // # Connections
 //
 // grpc-go would resolve names, balance, retry, back off and dial as it sees

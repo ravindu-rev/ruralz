@@ -496,7 +496,7 @@ func TestFirstMessageMeetsTheAnswer(t *testing.T) {
 						t.Errorf("Send of message %d = %v", i, err)
 					}
 				}
-				if err := s.Last([]byte(want[2])); err != nil {
+				if _, err := s.Last([]byte(want[2]), func() {}); err != nil {
 					t.Errorf("Last() = %v", err)
 				}
 			}}
@@ -519,16 +519,15 @@ func TestFirstMessageMeetsTheAnswer(t *testing.T) {
 	}
 }
 
-// TestLastMessage checks that the last message of a call that its owner ends in
-// the middle is with the server before it learns of the end, whatever its size and
-// however late the server reads. What follows is the end of the messages, or that of
-// the call alone: grpc-go says the first only once the server has room for more, also
-// when nothing more comes.
+// TestLastMessage checks that the server has the last message of a call that its owner
+// ends in the middle, whatever its size and however late the server reads, and then the
+// end of the messages, which grpc-go says only once the server has room for more, also
+// when nothing more comes. The server learns nothing else of the end.
 func TestLastMessage(t *testing.T) {
 	const window = 1 << 20 // what net/http's server lets in unread
 	for name, tt := range map[string]struct {
 		size int
-		// late has the server read nothing until the call is over.
+		// late has the server read nothing until its client is gone.
 		late bool
 	}{
 		"empty":                  {size: 0},
@@ -539,58 +538,48 @@ func TestLastMessage(t *testing.T) {
 		"all the room, and late": {size: window - len("first") - 2*prefix, late: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := make(chan []string, 1)
+			got, gone := make(chan []string, 1), make(chan struct{})
 			s := raw(t, func(_ http.ResponseWriter, req *http.Request) {
 				if tt.late {
-					<-req.Context().Done()
+					<-gone
 				}
 				msgs, err := messagesOf(req.Body)
-				if err != nil && !strings.Contains(err.Error(), "CANCEL") {
+				if err != nil {
 					t.Errorf("the messages of the client ended with %v", err)
 				}
 				got <- msgs
-				<-req.Context().Done() // no answer comes before the call is over
-			})
-			r := newRig(t, s.Addr(), nil)
-			enough := errors.New("enough")
-			ctx, cancel := context.WithCancelCause(t.Context())
-			defer cancel(nil)
-			last := strings.Repeat("z", tt.size)
-			up := &uplink{run: func(s Sender) {
-				if err := errors.Join(s.Send([]byte("first")), s.Last([]byte(last))); err != nil {
-					t.Errorf("Last() = %v", err)
+				<-gone // no answer comes before the call is over
+				if err := req.Context().Err(); err != nil {
+					t.Errorf("the server hears that its client is gone: %v", err)
 				}
-				cancel(enough)
-			}}
-			resp, err := r.stream(ctx, &Call{}, up)
-			if err == nil {
-				_ = resp.Body.Close()
-			}
-			if !errors.Is(err, enough) {
-				t.Errorf("the call ended with %v, want the cause of its owner", err)
-			}
+			})
+			last := strings.Repeat("z", tt.size)
+			p := newRig(t, s.Addr(), nil).part(t.Context(), t, "first", last)
+			p.over(t)
+			close(gone)
 			if msgs := <-got; !slices.Equal(msgs, []string{"first", last}) {
 				t.Errorf("the server got %d messages, want both", len(msgs))
 			}
-			up.runs.Wait()
+			p.parted(t)
 		})
 	}
 }
 
-// TestLastAfterTheEnd checks that the last message of a call that is over fails.
+// TestLastAfterTheEnd checks that the last message of a call that is over fails, and
+// that the server gets no goodbye for it.
 func TestLastAfterTheEnd(t *testing.T) {
 	s := server(t, mockgrpc.Config{Handler: func(*mockgrpc.Call) error { return nil }})
 	r := newRig(t, s.Addr(), nil)
 	var last Sender
-	up := &uplink{run: func(s Sender) { last = s }}
-	resp, err := r.stream(t.Context(), &Call{}, up)
+	up, spec := &uplink{run: func(s Sender) { last = s }}, &Call{}
+	resp, err := r.stream(t.Context(), spec, up)
 	if err != nil {
 		t.Fatal(err)
 	}
 	up.runs.Wait()
 	_ = resp.Body.Close()
-	if err := last.Last([]byte("m")); err == nil {
-		t.Error("Last succeeded after the end of the call")
+	if bye, err := last.Last([]byte("m"), func() {}); err == nil || bye != nil || spec.Goodbye() != nil {
+		t.Errorf("Last() after the end of the call = %v, %v", bye, err)
 	}
 }
 

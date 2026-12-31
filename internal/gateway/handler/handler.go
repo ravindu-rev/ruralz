@@ -225,16 +225,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.overload(w, r, conn)
 		return
 	}
-	defer h.units.Release(1)
 	st, _ := h.states.Get().(*state)
 	defer h.putState(st)
 	st.serve(w, r, conn, start)
 }
 
-// putState resets st and returns it to the pool.
+// putState resets st, returns it to the pool and gives back the in-flight unit of its
+// request, unless that stays with a goodbye (state.outlast).
 func (h *Handler) putState(st *state) {
+	kept := st.unitKept
 	st.reset()
 	h.states.Put(st)
+	if !kept {
+		h.units.Release(1)
+	}
 }
 
 // overload answers a request the full in-flight ceiling refused: 503

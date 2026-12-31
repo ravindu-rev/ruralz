@@ -42,8 +42,9 @@
 //     (Pinner.PinLeg), so the snapshot, its Upstream layer and its metric
 //     handles outlive the request for as long as the leg runs, a Hot
 //     Reload that retired the snapshot meanwhile included, and the ending
-//     protocol ends the leg with the request's other work; past the Drain
-//     deadline nothing pins, and the copy is dropped.
+//     protocol ends the leg with the request's other work; past the grace
+//     period of the snapshot and past the Drain deadline nothing pins, and
+//     the copy is dropped.
 //
 // Every offer copies the attempt's method, path, query, header fields
 // (forwarding and trace context fields included, as the attempt sends
@@ -69,10 +70,10 @@
 // sent when the leg got response headers, whatever their status, which it has
 // of a unary call once that is over; dropped
 // when the Node never handed it to the mirror's Upstream (past
-// maxInFlight, a body copy that could not complete, the Drain deadline
-// passed, the leg ended before its copy completed); failed when the
-// mirror's Upstream got no response (no Endpoint, an open breaker, a full
-// bulkhead, a connect failure, a timeout, a reset, the leg ended by the
-// ending protocol or the Node's shutdown), a recovered panic included,
-// which is logged with its stack at error.
+// maxInFlight, a body copy that could not complete, the grace period or
+// the Drain deadline passed, the leg ended before its copy completed);
+// failed when the mirror's Upstream got no response (no Endpoint, an open
+// breaker, a full bulkhead, a connect failure, a timeout, a reset, the leg
+// ended by the ending protocol or the Node's shutdown), a recovered panic
+// included, which is logged with its stack at error.
 package mirror

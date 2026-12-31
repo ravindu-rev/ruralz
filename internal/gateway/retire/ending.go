@@ -126,6 +126,9 @@ func (h *Holder) EndAll(ctx context.Context, reason snapshot.EndReason) (int, er
 // in between, so a stale callback never ends the new request with this
 // walk's reason.
 func (h *Holder) endPinned(ctx context.Context, s *snapshot.Snapshot, reason snapshot.EndReason) int {
+	// Set before the walk: PinLeg either sees it, or has added its record to a stripe
+	// that the walk has still to lock.
+	s.Pins.End()
 	h.walking.Add(1)
 	walk := h.ws.begin()
 	var wg sync.WaitGroup

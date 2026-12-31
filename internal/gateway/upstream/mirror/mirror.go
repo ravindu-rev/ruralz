@@ -50,8 +50,8 @@ var errEnded = errors.New("mirror: leg ended by the ending protocol or the Node'
 // it.
 type Pinner interface {
 	// PinLeg pins s once more for rec on stripe, for a leg of a request
-	// that pins s, unless the Drain deadline has passed, and reports
-	// whether it did.
+	// that pins s, unless the grace period of s or the Drain deadline has
+	// passed, and reports whether it did.
 	PinLeg(s *snapshot.Snapshot, stripe emit.Stripe, rec *snapshot.PinnedRequest) bool
 	// Unpin releases a pin PinLeg took.
 	Unpin(s *snapshot.Snapshot, stripe emit.Stripe, rec *snapshot.PinnedRequest)

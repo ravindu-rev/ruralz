@@ -577,6 +577,7 @@ func (ls *legState) send(ctx context.Context, a *resilience.Attempt, end *attemp
 	var gc *grpcCall
 	if u.grpc {
 		gc = ls.newCall(rec, a, body)
+		end.gc = gc
 		rctx = transport.With(rctx, &gc.Call)
 	}
 	var req *http.Request
@@ -1417,6 +1418,9 @@ type attemptEnd struct {
 	// header strip: they name hop-by-hop fields of its trailer section
 	// too, which net/http completes only as the body ends.
 	connOpts []string
+	// gc is the call of an attempt to a grpc Upstream, whose goodbye takes over what
+	// loads the Upstream (part).
+	gc *grpcCall
 }
 
 // release returns the bulkhead slot and the Endpoint's in-flight count:
@@ -1451,9 +1455,28 @@ func (e *attemptEnd) finish() {
 	}
 }
 
+// part leaves the bulkhead slot, the Endpoint's in-flight count, the connection count
+// and the pool to the goodbye of a grpc Upstream, if there is one. The transport is done
+// with the call by now, so there will be none later.
+func (e *attemptEnd) part() {
+	if e.gc == nil {
+		return
+	}
+	bye := e.gc.Goodbye()
+	e.gc = nil
+	if bye == nil {
+		return
+	}
+	held := &attemptEnd{rt: e.rt, ep: e.ep, pool: e.pool, conn: e.conn, slot: e.slot, shared: e.shared}
+	e.ep, e.pool, e.conn, e.slot, e.shared = nil, nil, nil, false, false
+	bye.After(held.leave)
+}
+
 // leave ends all of the attempt but its span: release, the connection's count,
-// the attempt duration (connect to last byte) and the attempt context.
+// the attempt duration (connect to last byte) and the attempt context. The goodbye of
+// the Upstream keeps what loads that (part).
 func (e *attemptEnd) leave() {
+	e.part()
 	e.release()
 	if e.conn != nil {
 		e.conn.end()
