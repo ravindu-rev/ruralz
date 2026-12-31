@@ -255,8 +255,8 @@ func TestCheckActivation(t *testing.T) {
 		timeout  = launch.DefaultReadyTimeout
 		rejected = "rejected, still serving <active>"
 	)
-	unserved := refusal(ofTheSwap, "t2", "RZ-CFG-040", `field "topic" is not served by this release (Planned (M4))`, false)
-	const unservedText = `: RZ-CFG-040 field "topic" is not served by this release (Planned (M4))`
+	unserved := refusal(ofTheSwap, "t2", "RZ-CFG-040", `field "topic" is not served by this release (Planned (M4: Event ingress))`, false)
+	const unservedText = `: RZ-CFG-040 field "topic" is not served by this release (Planned (M4: Event ingress))`
 	for _, tc := range []struct {
 		name string
 		// before is lastRejected at the swap, and hidden says that ruralzd did

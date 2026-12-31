@@ -164,7 +164,10 @@
 // credentials; the origin of the base URL, authored or the dialect's
 // (internal/ai/provider), for an AIProvider's apiKey and sigv4
 // sessionToken; the Upstreams that attach its Policy for an
-// auth.upstream-sigv4 sessionToken; hub.DestinationStateStore for
+// auth.upstream-sigv4 sessionToken; the brokers of its Upstream for the
+// password, the token and the sigv4 sessionToken of messaging.credentials, and
+// the origin of the tokenUrl for the secrets of its oauth2;
+// hub.DestinationStateStore for
 // stateStore.url and stateStore.cache.url; hub.DestinationLocal for
 // everything else.
 //

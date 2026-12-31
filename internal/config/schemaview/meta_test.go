@@ -198,6 +198,12 @@ func TestMetaVocabularyAssertsShapes(t *testing.T) {
 		{`"x-ruralz-since": 0`, false, "level 0 omits the keyword"},
 		{`"x-ruralz-since": -1`, false, "negative"},
 		{`"x-ruralz-since": "1"`, false, "not an integer"},
+		{`"enum": ["a", "b"], "x-ruralz-since-values": {"b": 2}`, true, ""},
+		{`"x-ruralz-since-values": {"b": 2}`, false, "no enum beside it"},
+		{`"enum": ["a", "b"], "x-ruralz-since-values": {}`, false, "no value"},
+		{`"enum": ["a", "b"], "x-ruralz-since-values": {"b": 0}`, false, "level 0 omits the value"},
+		{`"enum": ["a", "b"], "x-ruralz-since-values": {"b": "2"}`, false, "not an integer"},
+		{`"enum": ["a", "b"], "x-ruralz-since-values": ["b"]`, false, "not an object"},
 		{`"x-ruralz-validations": [{"rule": "self.a > 0", "message": "m"}]`, true, ""},
 		{`"x-ruralz-validations": [{"message": "m"}]`, false, "no rule"},
 		{`"x-ruralz-validations": {"rule": "x"}`, false, "not an array"},
@@ -329,6 +335,13 @@ func fromRaw(raw map[string]any) keywords {
 		n, _ := strconv.Atoi(string(v))
 		k.since = n
 	}
+	if v, ok := raw["x-ruralz-since-values"].(map[string]any); ok {
+		k.sinceValues = make(map[string]int, len(v))
+		for value, l := range v {
+			n, _ := l.(json.Number)
+			k.sinceValues[value], _ = strconv.Atoi(string(n))
+		}
+	}
 	if v, ok := raw["x-ruralz-validations"].([]any); ok {
 		for _, e := range v {
 			r, _ := e.(map[string]any)
@@ -340,12 +353,12 @@ func fromRaw(raw map[string]any) keywords {
 	return k
 }
 
-// sameKeywords reports whether two parses agree on all seven keywords.
+// sameKeywords reports whether two parses agree on all eight keywords.
 func sameKeywords(a, b keywords) bool {
 	return a.ref == b.ref && a.secret == b.secret &&
 		a.celResult == b.celResult && slices.Equal(a.celVariables, b.celVariables) &&
 		a.listType == b.listType && a.listKey == b.listKey &&
-		slices.Equal(a.impact, b.impact) && a.since == b.since &&
+		slices.Equal(a.impact, b.impact) && a.since == b.since && maps.Equal(a.sinceValues, b.sinceValues) &&
 		slices.Equal(a.validations, b.validations)
 }
 

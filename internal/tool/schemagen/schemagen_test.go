@@ -187,6 +187,8 @@ func TestKeywords(t *testing.T) {
 		{[]string{"$defs", "LoadBalancing", "allOf"}, `[{"if":{"properties":{"algorithm":{"const":"ring-hash"}},"required":["algorithm"]},"then":{"required":["hashKey"]}}]`},
 		// A step's maxBodyBytes is at least 1 byte, as an integer or a quantity.
 		{[]string{"$defs", "CompositionStep", "properties", "maxBodyBytes", "minimum"}, `1`},
+		// An enum value of a later schema level says which.
+		{[]string{"$defs", "PolicyType", "x-ruralz-since-values"}, `{"ai.mcp":2,"auth.jwt-sign":1,"validation.graphql":2}`},
 	}
 	for _, c := range cases {
 		got, err := json.Marshal(dig(t, s, c.path...))
@@ -226,6 +228,32 @@ func TestKeywords(t *testing.T) {
 	}
 	if n != 26 || requiredIf != 1 {
 		t.Errorf("PolicySpec dispatches %d types and has %d requiredIf rules, want 26 and 1", n, requiredIf)
+	}
+}
+
+// TestSinceOfEnumValues checks +ruralz:since on the constants of an enum: the
+// values of a later level stand in x-ruralz-since-values, an enum without one
+// has no such keyword, and a level below 1 is refused.
+func TestSinceOfEnumValues(t *testing.T) {
+	def := func(markers string) (schema, error) {
+		src := "// PlannedProto is an enum.\ntype PlannedProto string\n\nconst (\n\t// PA is a value.\n\tPA PlannedProto = \"a\"\n\t// PB is a value.\n" + markers + "\tPB PlannedProto = \"b\"\n)\n"
+		g := &generator{in: fixtureInput(parseTemp(t, src)), defs: map[string]schema{}, building: map[string]bool{}}
+		_, err := g.stringDef(reflect.TypeFor[PlannedProto]())
+		return g.defs["PlannedProto"], err
+	}
+	s, err := def("")
+	if _, ok := s["x-ruralz-since-values"]; err != nil || ok {
+		t.Errorf("no level: definition %v, %v", s, err)
+	}
+	s, err = def("\t// +ruralz:since=3\n\t// +ruralz:planned=M4\n")
+	got, _ := json.Marshal(s)
+	if want := `{"description":"PlannedProto is an enum.","enum":["a","b"],"type":"string","x-ruralz-since-values":{"b":3}}`; err != nil || string(got) != want {
+		t.Errorf("a level: definition %s, %v, want %s", got, err, want)
+	}
+	for _, bad := range []string{"0", "-1", "x", "1.5"} {
+		if _, err := def("\t// +ruralz:since=" + bad + "\n"); err == nil || !strings.Contains(err.Error(), `type PlannedProto: the constant "b": +ruralz:since=`+bad+": want a level of 1 or more") {
+			t.Errorf("level %s: err = %v", bad, err)
+		}
 	}
 }
 

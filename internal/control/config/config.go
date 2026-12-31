@@ -151,7 +151,7 @@ type ControlStore struct {
 	FinalizeAfter Duration `json:"finalizeAfter"`
 }
 
-// Postgres is the postgres driver's settings, Planned (M4).
+// Postgres is the postgres driver's settings, Planned (M4: Multi-region).
 type Postgres struct {
 	URLFile string `json:"urlFile"`
 }
@@ -348,7 +348,7 @@ func (c *Config) validate() error {
 	switch c.ControlStore.Driver {
 	case "", "raft":
 	case "postgres":
-		return errors.New("controlStore.driver postgres is Planned (M4)")
+		return errors.New("controlStore.driver postgres is Planned (M4: Multi-region)")
 	default:
 		return fmt.Errorf("controlStore.driver %q is not raft", c.ControlStore.Driver)
 	}

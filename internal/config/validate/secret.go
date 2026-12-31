@@ -6,6 +6,7 @@ package validate
 import (
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/provider"
@@ -43,6 +44,12 @@ const (
 	// destProviderTokenURL is an AIProvider credentials.oauth2 clientSecret
 	// or subjectToken, sent only to the origin of its tokenUrl.
 	destProviderTokenURL
+	// destBrokers is a password, token or sigv4.sessionToken of
+	// messaging.credentials, sent only to the brokers of its Upstream.
+	destBrokers
+	// destBrokersTokenURL is a messaging.credentials.oauth2 clientSecret or
+	// subjectToken, sent only to the origin of its tokenUrl.
+	destBrokersTokenURL
 )
 
 // secretClass is what one x-ruralz-secret field holds and where it goes.
@@ -88,15 +95,27 @@ func classify(key string) (secretClass, bool) {
 	case "AIProvider||spec.credentials.oauth2.clientSecret",
 		"AIProvider||spec.credentials.oauth2.subjectToken":
 		return secretClass{kind: secret.KindOpaque, dest: destProviderTokenURL}, true
+	case "Upstream||spec.messaging.credentials.basic.password",
+		"Upstream||spec.messaging.credentials.token",
+		"Upstream||spec.messaging.credentials.sigv4.sessionToken":
+		return secretClass{kind: secret.KindOpaque, dest: destBrokers}, true
+	case "Upstream||spec.messaging.credentials.oauth2.clientSecret",
+		"Upstream||spec.messaging.credentials.oauth2.subjectToken":
+		return secretClass{kind: secret.KindOpaque, dest: destBrokersTokenURL}, true
 	case "Policy|auth.jwt-sign|spec.config.signingKey",
 		"Policy|auth.upstream-sigv4|spec.config.secretAccessKey",
-		"AIProvider||spec.credentials.sigv4.secretAccessKey":
-		// A signing key signs on the Node and never leaves it.
+		"AIProvider||spec.credentials.sigv4.secretAccessKey",
+		"Upstream||spec.messaging.credentials.sigv4.secretAccessKey",
+		"Upstream||spec.messaging.credentials.nkey",
+		"Upstream||spec.messaging.credentials.jwt":
+		// A signing key, such as the seed that answers a NATS server's
+		// challenge, signs on the Node and never leaves it.
 		return secretClass{kind: secret.KindOpaque, dest: destLocal}, true
 	case "Policy|auth.upstream-sigv4|spec.config.sessionToken":
 		return secretClass{kind: secret.KindOpaque, dest: destUpstream}, true
 	case "Policy|auth.upstream-oauth2|spec.config.serviceAccountKey",
-		"AIProvider||spec.credentials.oauth2.serviceAccountKey":
+		"AIProvider||spec.credentials.oauth2.serviceAccountKey",
+		"Upstream||spec.messaging.credentials.oauth2.serviceAccountKey":
 		// The key signs jwt-bearer assertions on the Node; the assertion,
 		// never the key, goes to the tokenUrl.
 		return secretClass{kind: secret.KindServiceAccountKey, dest: destLocal}, true
@@ -168,8 +187,9 @@ func text(n *tree.Node, name string) string {
 
 // destination returns the destination of a secret of class cls in the
 // unit's resource: hub.DestinationLocal, hub.DestinationStateStore, the
-// Upstreams its Policy signs for, or the origin ("https://host:port",
-// egress.Origin) of a tokenUrl or of a provider's base URL.
+// Upstreams its Policy signs for, the brokers of its Upstream, or the origin
+// ("https://host:port", egress.Origin) of a tokenUrl or of a provider's base
+// URL.
 func (u *unit) destination(cls secretClass) string {
 	switch cls.dest {
 	case destStateStore:
@@ -183,6 +203,18 @@ func (u *unit) destination(cls secretClass) string {
 			return urlOrigin(provider.BaseURL(&p.Spec))
 		case p.Spec.Credentials != nil && p.Spec.Credentials.OAuth2 != nil && p.Spec.Credentials.OAuth2.TokenURL != nil:
 			return urlOrigin(*p.Spec.Credentials.OAuth2.TokenURL)
+		default:
+			return ""
+		}
+	case destBrokers, destBrokersTokenURL:
+		p, ok := hub.Object[v1alpha1.Upstream](u.r)
+		switch {
+		case !ok || p == nil || p.Spec.Messaging == nil || p.Spec.Messaging.Credentials == nil:
+			return ""
+		case cls.dest == destBrokers:
+			return brokers(p.Spec.Endpoints)
+		case p.Spec.Messaging.Credentials.OAuth2 != nil && p.Spec.Messaging.Credentials.OAuth2.TokenURL != nil:
+			return urlOrigin(*p.Spec.Messaging.Credentials.OAuth2.TokenURL)
 		default:
 			return ""
 		}
@@ -206,6 +238,17 @@ func (u *unit) destination(cls secretClass) string {
 	default:
 		return hub.DestinationLocal
 	}
+}
+
+// brokers returns the destination of what is sent to the brokers at endpoints:
+// their addresses, in whichever order the Upstream has them.
+func brokers(endpoints []v1alpha1.Endpoint) string {
+	at := make([]string, len(endpoints))
+	for i := range endpoints {
+		at[i] = strings.ToLower(endpoints[i].Address)
+	}
+	slices.Sort(at)
+	return hub.DestinationBrokersPrefix + strings.Join(slices.Compact(at), ",")
 }
 
 // urlOrigin returns the origin of a tokenUrl or a baseUrl in the form the

@@ -1,0 +1,32 @@
+[
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "caller-token",
+    "type": "auth.jwt",
+    "filterClass": "auth",
+    "slot": "auth",
+    "from": "Gateway",
+    "reason": "slot auth, inherited"
+  },
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "shop-tools",
+    "type": "ai.mcp",
+    "filterClass": "transform",
+    "slot": "mcp",
+    "from": "Route",
+    "reason": "slot mcp"
+  },
+  {
+    "phase": "onRequestBody",
+    "leg": "client",
+    "policy": "shop-tools",
+    "type": "ai.mcp",
+    "filterClass": "transform",
+    "slot": "mcp",
+    "from": "Route",
+    "reason": "slot mcp"
+  }
+]

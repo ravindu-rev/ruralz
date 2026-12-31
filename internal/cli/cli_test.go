@@ -584,16 +584,19 @@ func TestPlatformGates(t *testing.T) {
 }
 
 // servedLevel returns the schema level of ruralz/v1alpha1 the embedded
-// schema serves, its maximum x-ruralz-since.
-func servedLevel(t *testing.T) int {
+// schema serves, and servedLevelOf that of any apiVersion: the highest level
+// of a field and of an enum value.
+func servedLevel(t *testing.T) int { return servedLevelOf(t, "ruralz/v1alpha1") }
+
+func servedLevelOf(t *testing.T, apiVersion string) int {
 	t.Helper()
 	set, err := schemaidx.Embedded()
 	if err != nil {
 		t.Fatal(err)
 	}
-	idx, ok := set.Index("ruralz/v1alpha1")
+	idx, ok := set.Index(apiVersion)
 	if !ok {
-		t.Fatal("the embedded schemas serve no ruralz/v1alpha1")
+		t.Fatalf("the embedded schemas serve no %s", apiVersion)
 	}
 	return idx.Level()
 }
@@ -608,13 +611,13 @@ type build struct {
 
 // builds are a release build before milestone M3 exits, which serves
 // ruralz/v1alpha1 alone, and one that serves the whole milestone, ruralz/v1beta1
-// with it, whose schema is at level 0.
+// with it.
 func builds(t *testing.T) []build {
 	t.Helper()
 	level := servedLevel(t)
 	return []build{
 		{"a release before M3 exits", milestone.Serving{Release: 2}, map[string]int{"ruralz/v1alpha1": level}},
-		{"the preview build", milestone.Preview(), map[string]int{"ruralz/v1alpha1": level, "ruralz/v1beta1": 0}},
+		{"the preview build", milestone.Preview(), map[string]int{"ruralz/v1alpha1": level, "ruralz/v1beta1": servedLevelOf(t, "ruralz/v1beta1")}},
 	}
 }
 

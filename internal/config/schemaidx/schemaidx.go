@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -313,6 +314,9 @@ type Keywords struct {
 	Impact Impact
 	// Since is x-ruralz-since; 0 when absent (schema level 0).
 	Since int
+	// SinceValues is x-ruralz-since-values: the schema level of each enum
+	// value a later level added; nil when absent.
+	SinceValues map[string]int
 	// Validations are the x-ruralz-validations rules.
 	Validations []Validation
 }
@@ -324,6 +328,7 @@ func (k Keywords) clone() Keywords {
 		k.CEL = &c
 	}
 	k.Validations = slices.Clone(k.Validations)
+	k.SinceValues = maps.Clone(k.SinceValues)
 	return k
 }
 
@@ -366,6 +371,9 @@ func load(apiVersion string, rendered []byte, limit int) (*Index, error) {
 	}
 	for _, r := range c.all {
 		x.level = max(x.level, r.kw.Since)
+		for _, l := range r.kw.SinceValues {
+			x.level = max(x.level, l)
+		}
 	}
 	b := &builder{idx: x, shared: x.memo, precompute: true, limit: limit}
 	x.root = b.node([]*raw{c.root}, nil)
@@ -401,8 +409,8 @@ func load(apiVersion string, rendered []byte, limit int) (*Index, error) {
 // APIVersion returns the apiVersion the index serves.
 func (x *Index) APIVersion() string { return x.apiVersion }
 
-// Level returns the schema level: the maximum x-ruralz-since in the schema,
-// 0 when no field carries one.
+// Level returns the schema level: the maximum of x-ruralz-since and
+// x-ruralz-since-values in the schema, 0 when it holds neither.
 func (x *Index) Level() int { return x.level }
 
 // Kinds returns the resource kinds the root dispatches, in schema order.

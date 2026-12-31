@@ -73,7 +73,8 @@ type AICredentials struct {
 }
 
 // AISigV4 is the AWS credential source that signs the attempts of a bedrock
-// AIProvider. Each source takes only its own fields and has the ones it
+// AIProvider, or the sign-in of a Node to Amazon MSK. Each source takes only
+// its own fields and has the ones it
 // requires, as config.credentials of auth.upstream-sigv4 does; any other
 // combination is RZ-CFG-005.
 // +ruralz:requiredIf=accessKeyId,source=static

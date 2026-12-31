@@ -52,6 +52,14 @@ const (
 	HTTP3        Track = "http3"
 )
 
+// The tracks of M4.
+const (
+	EventPublishing Track = "event-publishing"
+	TrafficPlugins  Track = "traffic-plugins"
+	EventIngress    Track = "event-ingress"
+	MultiRegion     Track = "multi-region"
+)
+
 // track is one row of the track table.
 type track struct {
 	slug      Track
@@ -66,6 +74,10 @@ func tracks() []track {
 		{GRPCGraphQL, 3, "gRPC and GraphQL"},
 		{WebSocketSSE, 3, "WebSocket and SSE"},
 		{HTTP3, 3, "HTTP/3"},
+		{EventPublishing, 4, "Event publishing"},
+		{TrafficPlugins, 4, "Traffic and Plugins"},
+		{EventIngress, 4, "Event ingress"},
+		{MultiRegion, 4, "Multi-region"},
 	}
 }
 

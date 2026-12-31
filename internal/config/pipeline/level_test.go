@@ -58,8 +58,8 @@ func TestLevels(t *testing.T) {
 	}
 }
 
-// leveled is a schema whose newer fields lie below a keyed list, a map of
-// typed values and a Policy's config, which its type selects.
+// leveled is a schema whose newer fields and enum values lie below a keyed
+// list and a map of typed values.
 const leveled = `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
@@ -67,7 +67,9 @@ const leveled = `{
   "allOf": [{"if": {"properties": {"kind": {"const": "Route"}}, "required": ["kind"]}, "then": {"$ref": "#/$defs/Route"}}],
   "$defs": {
     "Leg": {"type": "object", "additionalProperties": false, "properties": {
-      "name": {"type": "string"}, "extra": {"type": "integer", "default": 1, "x-ruralz-since": 1}, "newest": {"type": "string", "x-ruralz-since": 2}}},
+      "name": {"type": "string"}, "extra": {"type": "integer", "default": 1, "x-ruralz-since": 1}, "newest": {"type": "string", "x-ruralz-since": 2},
+      "wire": {"$ref": "#/$defs/Wire"}, "wires": {"type": "array", "items": {"$ref": "#/$defs/Wire"}, "x-ruralz-list": {"type": "set"}}}},
+    "Wire": {"type": "string", "enum": ["a", "b", "c"], "x-ruralz-since-values": {"b": 1, "c": 2}},
     "Route": {"type": "object", "additionalProperties": false, "properties": {
       "apiVersion": {"const": "test/v1"}, "kind": {"const": "Route"}, "metadata": {"type": "object"},
       "spec": {"type": "object", "additionalProperties": false, "properties": {
@@ -81,21 +83,7 @@ const leveled = `{
 // key-aware paths, a value at its default included, and none in open
 // content or below a field it already reports.
 func TestLevelsNested(t *testing.T) {
-	idx, err := schemaidx.Load("test/v1", []byte(leveled))
-	if err != nil {
-		t.Fatal(err)
-	}
-	route, ok := idx.Resource("Route")
-	if !ok {
-		t.Fatal("no schema of Route")
-	}
-	src := "kind: Route\nspec:\n  legs:\n    - {name: a, extra: 1}\n    - {name: b, newest: x}\n  byName:\n    c: {extra: 2}\n  open: {extra: 1, newest: x}\n"
-	files := &tree.FileTable{}
-	docs, ds, err := profile.Parse(t.Context(), []byte(src), files.Add(tree.File{Path: "r.yaml"}), "r.yaml", profile.FormatYAML, profile.Options{})
-	if err != nil || len(docs) != 1 || len(ds) > 0 {
-		t.Fatalf("Parse: %d documents, %v, %v", len(docs), ds, err)
-	}
-	r := &tree.Resource{ID: tree.ID{Kind: v1alpha1.KindRoute, Name: "r"}, Root: docs[0].Root}
+	r, files, route := leveledRoute(t, "kind: Route\nspec:\n  legs:\n    - {name: a, extra: 1}\n    - {name: b, newest: x}\n  byName:\n    c: {extra: 2}\n  open: {extra: 1, newest: x}\n")
 	for _, tt := range []struct {
 		level, max int
 		want       []string
@@ -113,6 +101,52 @@ func TestLevelsNested(t *testing.T) {
 		w.value(r.Root, route)
 		wantTexts(t, fmt.Sprintf("level %d, at most %d", tt.level, tt.max), w.ds, tt.want...)
 	}
+}
+
+// TestLevelsOfValues finds enum values above the level at their own position,
+// in a member and in a list, and none of a level the run renders at.
+func TestLevelsOfValues(t *testing.T) {
+	r, files, route := leveledRoute(t, "kind: Route\nspec:\n  legs:\n    - {name: a, wire: c}\n  byName:\n    c: {wire: b, wires: [a, b, c]}\n  open: {wire: c}\n")
+	for _, tt := range []struct {
+		level int
+		want  []string
+	}{
+		{0, []string{
+			"r.yaml:4:23 error RZ-CFG-024 Route/r spec.legs[name=a].wire: value is at schema level 2, and this Bundle is rendered at level 0",
+			"r.yaml:6:15 error RZ-CFG-024 Route/r spec.byName.c.wire: value is at schema level 1, and this Bundle is rendered at level 0",
+			"r.yaml:6:29 error RZ-CFG-024 Route/r spec.byName.c.wires[item=b]: value is at schema level 1, and this Bundle is rendered at level 0",
+			"r.yaml:6:32 error RZ-CFG-024 Route/r spec.byName.c.wires[item=c]: value is at schema level 2, and this Bundle is rendered at level 0",
+		}},
+		{1, []string{
+			"r.yaml:4:23 error RZ-CFG-024 Route/r spec.legs[name=a].wire: value is at schema level 2, and this Bundle is rendered at level 1",
+			"r.yaml:6:32 error RZ-CFG-024 Route/r spec.byName.c.wires[item=c]: value is at schema level 2, and this Bundle is rendered at level 1",
+		}},
+		{2, nil},
+	} {
+		w := newerWalk{r: r, files: files, level: tt.level, max: 10}
+		w.value(r.Root, route)
+		wantTexts(t, fmt.Sprintf("level %d", tt.level), w.ds, tt.want...)
+	}
+}
+
+// leveledRoute returns the resource src holds, a Route in the leveled schema,
+// with its file and its schema.
+func leveledRoute(t *testing.T, src string) (*tree.Resource, *tree.FileTable, *schemaidx.Node) {
+	t.Helper()
+	idx, err := schemaidx.Load("test/v1", []byte(leveled))
+	if err != nil {
+		t.Fatal(err)
+	}
+	route, ok := idx.Resource("Route")
+	if !ok {
+		t.Fatal("no schema of Route")
+	}
+	files := &tree.FileTable{}
+	docs, ds, err := profile.Parse(t.Context(), []byte(src), files.Add(tree.File{Path: "r.yaml"}), "r.yaml", profile.FormatYAML, profile.Options{})
+	if err != nil || len(docs) != 1 || len(ds) > 0 {
+		t.Fatalf("Parse: %d documents, %v, %v", len(docs), ds, err)
+	}
+	return &tree.Resource{ID: tree.ID{Kind: v1alpha1.KindRoute, Name: "r"}, Root: docs[0].Root}, files, route
 }
 
 // TestEncodingLimit refuses a Bundle whose canonical encoding passes the

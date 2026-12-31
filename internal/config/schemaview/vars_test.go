@@ -149,7 +149,7 @@ func TestSubstitutedVariablesNamed(t *testing.T) {
 		{
 			"enum", rendered, listener(`, "port": 80, "protocol": "${PROTO}"`),
 			map[string]string{"PROTO": "htp"},
-			[]finding{{CodeSchema, "spec.listeners[name=http].protocol", `must be one of "http", "https"; variable "PROTO" was substituted into the value`, `did you mean "http"?`}},
+			[]finding{{CodeSchema, "spec.listeners[name=http].protocol", `must be one of "http", "https", "mqtt", "mqtts"; variable "PROTO" was substituted into the value`, `did you mean "http"?`}},
 		},
 		{
 			"const", synthetic, thing(`{"level": "${LEVEL}"}`),

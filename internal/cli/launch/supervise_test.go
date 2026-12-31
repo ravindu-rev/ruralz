@@ -115,7 +115,7 @@ func TestAwaitReadyRefused(t *testing.T) {
 	const timeout = 5 * time.Second
 	const all = int(timeout / ReadyInterval)
 	first, other := given("first", 0).TestDigest.String(), given("other", 0).TestDigest.String()
-	const kafka = `protocol "kafka" is not served by this release (Planned (M4))`
+	const kafka = `protocol "kafka" is not served by this release (Planned (M4: Event publishing))`
 	refused := rejection(first, "RZ-CFG-040", kafka, false)
 	for _, tc := range []struct {
 		name string

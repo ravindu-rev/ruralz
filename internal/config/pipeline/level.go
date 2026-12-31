@@ -11,8 +11,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 )
 
-// CodeNewer is RZ-CFG-024: a field above the schema level a run renders
-// at.
+// CodeNewer is RZ-CFG-024: a field or an enum value above the schema level
+// a run renders at.
 const CodeNewer = "RZ-CFG-024"
 
 // Levels returns the schema level of every apiVersion this binary serves:
@@ -36,9 +36,10 @@ func levelOf(levels map[string]int, idx *schemaidx.Index) int {
 	return idx.Level()
 }
 
-// newerFields reports, as RZ-CFG-024, every field r sets that is above the
-// level the run renders its apiVersion at: a release of that level does not
-// know the field, whatever its value. A Revision has the levels of the hub
+// newerFields reports, as RZ-CFG-024, every field r sets, and every enum
+// value it sets a field to, that is above the level the run renders its
+// apiVersion at: a release of that level does not know the field, whatever
+// its value, or the value. A Revision has the levels of the hub
 // (docs/architecture/02-configuration-model.md "Version skew"), so a field
 // of a resource in another apiVersion is held against the hub's too, at the
 // level it has there.
@@ -101,9 +102,12 @@ func (w *newerWalk) value(n *tree.Node, s *schemaidx.Node) {
 				}
 			}
 			w.path = append(w.path, diag.Field(m.Key))
-			if c.Since() > w.level {
-				w.report(m, c.Since())
-			} else {
+			switch {
+			case c.Since() > w.level:
+				w.report("field", m.KeyPos, c.Since())
+			case w.newer(m.Value, c):
+				w.report("value", m.Value.Pos, c.ValueSince(m.Value.Text))
+			default:
 				w.value(m.Value, c)
 			}
 			w.path = w.path[:len(w.path)-1]
@@ -115,15 +119,26 @@ func (w *newerWalk) value(n *tree.Node, s *schemaidx.Node) {
 		}
 		for i, item := range n.Items {
 			w.path = append(w.path, schemaidx.ItemElem(s, item, i))
-			w.value(item, c)
+			if w.newer(item, c) {
+				w.report("value", item.Pos, c.ValueSince(item.Text))
+			} else {
+				w.value(item, c)
+			}
 			w.path = w.path[:len(w.path)-1]
 		}
 	default:
 	}
 }
 
-// report records member m, a field of schema level since.
-func (w *newerWalk) report(m *tree.Member, since int) {
+// newer reports whether n, a value of schema s, is an enum value above the
+// level.
+func (w *newerWalk) newer(n *tree.Node, s *schemaidx.Node) bool {
+	return n != nil && n.Kind == tree.KindString && s.ValueSince(n.Text) > w.level
+}
+
+// report records what stands at pos, a field or a value of schema level
+// since.
+func (w *newerWalk) report(what string, pos tree.Pos, since int) {
 	if len(w.ds) >= w.max {
 		return
 	}
@@ -132,8 +147,8 @@ func (w *newerWalk) report(m *tree.Member, since int) {
 		at, of = at+" of "+w.form+", the form of every Revision", " of it"
 	}
 	w.ds = append(w.ds, diag.Diagnostic{
-		Code: CodeNewer, Severity: diag.SeverityError, Location: w.files.Location(m.KeyPos),
+		Code: CodeNewer, Severity: diag.SeverityError, Location: w.files.Location(pos),
 		Resource: w.r.ID.ResourceID(), Path: append(diag.Path(nil), w.path...),
-		Message: "field is at schema level " + at + ", and this Bundle is rendered at level " + strconv.Itoa(w.level) + of,
+		Message: what + " is at schema level " + at + ", and this Bundle is rendered at level " + strconv.Itoa(w.level) + of,
 	})
 }

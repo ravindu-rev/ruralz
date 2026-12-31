@@ -70,14 +70,15 @@ func TestFieldSyntax(t *testing.T) {
 // meta-schema rejects first.
 func TestKeywordParse(t *testing.T) {
 	ok := map[string]any{
-		"x-ruralz-ref":         "Upstream",
-		"x-ruralz-secret":      true,
-		"x-ruralz-cel":         map[string]any{"variables": []any{"request"}, "result": "bool"},
-		"x-ruralz-list":        map[string]any{"type": "map", "key": "name"},
-		"x-ruralz-impact":      []any{"security"},
-		"x-ruralz-since":       json.Number("1"),
-		"x-ruralz-validations": []any{map[string]any{"rule": "true"}, map[string]any{"rule": "self.a > 0", "message": "a must be positive"}},
-		"type":                 "object",
+		"x-ruralz-ref":          "Upstream",
+		"x-ruralz-secret":       true,
+		"x-ruralz-cel":          map[string]any{"variables": []any{"request"}, "result": "bool"},
+		"x-ruralz-list":         map[string]any{"type": "map", "key": "name"},
+		"x-ruralz-impact":       []any{"security"},
+		"x-ruralz-since":        json.Number("1"),
+		"x-ruralz-since-values": map[string]any{"b": json.Number("1"), "c": json.Number("2")},
+		"x-ruralz-validations":  []any{map[string]any{"rule": "true"}, map[string]any{"rule": "self.a > 0", "message": "a must be positive"}},
+		"type":                  "object",
 	}
 	ext, err := compileKeywords(nil, ok)
 	if err != nil {
@@ -86,12 +87,10 @@ func TestKeywordParse(t *testing.T) {
 	k, _ := ext.(*keywords)
 	want := keywords{
 		ref: "Upstream", secret: true, celVariables: []string{"request"}, celResult: "bool",
-		listType: "map", listKey: "name", impact: []string{"security"}, since: 1,
+		listType: "map", listKey: "name", impact: []string{"security"}, since: 1, sinceValues: map[string]int{"b": 1, "c": 2},
 		validations: []validation{{rule: "true"}, {rule: "self.a > 0", message: "a must be positive"}},
 	}
-	if k == nil || k.ref != want.ref || !k.secret || k.celResult != "bool" || k.listKey != "name" || k.since != 1 ||
-		!slices.Equal(k.validations, want.validations) ||
-		!slices.Equal(k.impact, want.impact) || !slices.Equal(k.celVariables, want.celVariables) {
+	if k == nil || !sameKeywords(*k, want) {
 		t.Errorf("compileKeywords() = %+v, want %+v", k, want)
 	}
 	k.Validate(nil, nil)
@@ -111,6 +110,11 @@ func TestKeywordParse(t *testing.T) {
 		{"x-ruralz-since": json.Number("-1")},
 		{"x-ruralz-since": json.Number("0")},
 		{"x-ruralz-since": json.Number("1.5")},
+		{"x-ruralz-since-values": json.Number("1")},
+		{"x-ruralz-since-values": map[string]any{}},
+		{"x-ruralz-since-values": map[string]any{"b": "1"}},
+		{"x-ruralz-since-values": map[string]any{"b": json.Number("0")}},
+		{"x-ruralz-since-values": map[string]any{"b": json.Number("1.5")}},
 		{"x-ruralz-validations": map[string]any{}},
 		{"x-ruralz-validations": []any{"self.a > 0"}},
 		{"x-ruralz-validations": []any{map[string]any{"message": "m"}}},

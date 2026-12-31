@@ -93,6 +93,10 @@ func TestDefaults(t *testing.T) {
 		"CompositionStep.collection":                         `false`,
 		"CompositionStep.optional":                           `false`,
 		"Endpoint.weight":                                    `1`,
+		"EventSource.attempts":                               `5`,
+		"EventSource.maxFetchBytes":                          `16777216`,
+		"EventSource.maxInFlight":                            `1`,
+		"EventSource.start":                                  `"latest"`,
 		"GuardrailModeration.timeout":                        `"2s"`,
 		"HealthCheck.pingTimeout":                            `"5s"`,
 		"HealthCheck.stallTimeout":                           `"1s"`,
@@ -105,8 +109,16 @@ func TestDefaults(t *testing.T) {
 		"Limits.maxRequestHeaderBytes":                       `65536`,
 		"Limits.maxResponseBodyBytes":                        `10485760`,
 		"Listener.proxyProtocol":                             `false`,
+		"ListenerMQTT.maxConnections":                        `10000`,
+		"ListenerMQTT.maxKeepAlive":                          `"30m0s"`,
+		"ListenerMQTT.receiveMaximum":                        `16`,
 		"ListenerTLS.minVersion":                             `"1.3"`,
 		"LoadBalancing.algorithm":                            `"least-request"`,
+		"Messaging.acks":                                     `"all"`,
+		"Messaging.compression":                              `"none"`,
+		"Messaging.maxValueBytes":                            `1048576`,
+		"Messaging.partitioner":                              `"key-hash"`,
+		"Messaging.retain":                                   `false`,
 		"PassiveHealthCheck.consecutiveErrors":               `5`,
 		"PassiveHealthCheck.ejectionTime":                    `"30s"`,
 		"PluginLimits.memoryBytes":                           `16777216`,
@@ -119,6 +131,10 @@ func TestDefaults(t *testing.T) {
 		"RateLimitConfig.localOnly":                          `false`,
 		"RateLimitConfig.responseHeaders":                    `"ietf"`,
 		"Retries.attempts":                                   `1`,
+		"RetryBackoff.base":                                  `"25ms"`,
+		"RetryBackoff.max":                                   `"250ms"`,
+		"RetryBudget.min":                                    `3`,
+		"RetryBudget.percent":                                `20`,
 		"RouteMirror.maxInFlight":                            `1000`,
 		"RouteMirror.percent":                                `100`,
 		"RouteRedirect.query":                                `"keep"`,
@@ -301,8 +317,6 @@ func TestImpactClasses(t *testing.T) {
 		"AISigV4.source":                                    "security",
 		"APIKey.secretRef":                                  "security",
 		"AuthJWTSignConfig.signingKey":                      "security",
-		"AuthzCedarConfig.bundle":                           "security",
-		"AuthzOPAConfig.bundle":                             "security",
 		"AuthMTLSConfig.caCertificate":                      "security",
 		"AuthMTLSConfig.crl":                                "security",
 		"AuthUpstreamOAuth2Config.clientSecret":             "security",
@@ -316,20 +330,49 @@ func TestImpactClasses(t *testing.T) {
 		"AuthUpstreamSigV4Config.roleArn":                   "security",
 		"AuthUpstreamSigV4Config.secretAccessKey":           "security",
 		"AuthUpstreamSigV4Config.sessionToken":              "security",
+		"AuthzCedarConfig.bundle":                           "security",
+		"AuthzOPAConfig.bundle":                             "security",
 		"Certificate.certificate":                           "security",
 		"Certificate.privateKey":                            "security",
 		"ConsumerSpec.credentials":                          "security",
 		"ConsumerSpec.quotas":                               "traffic",
 		"ConsumerSpec.tags":                                 "metadata",
 		"ConsumerSpec.tier":                                 "traffic",
+		"EventPoison.action":                                "routing",
+		"EventPoison.upstream":                              "routing",
+		"EventSource.attempts":                              "traffic",
+		"EventSource.maxFetchBytes":                         "traffic",
+		"EventSource.maxInFlight":                           "traffic",
+		"EventSource.onPoison":                              "routing",
 		"GatewaySpec.admin":                                 "security",
+		"GatewaySpec.eventSources":                          "routing",
 		"GatewaySpec.limits":                                "traffic",
 		"GatewaySpec.listeners":                             "routing",
 		"GatewaySpec.stateStore":                            "traffic",
 		"GatewaySpec.telemetry":                             "metadata",
 		"GatewaySpec.trustedProxies":                        "security",
+		"Listener.mqtt":                                     "security,traffic",
 		"Listener.proxyProtocol":                            "security",
 		"Listener.tls":                                      "security",
+		"ListenerMQTT.authentication":                       "security",
+		"ListenerMQTT.maxConnections":                       "traffic",
+		"ListenerMQTT.maxKeepAlive":                         "traffic",
+		"ListenerMQTT.receiveMaximum":                       "traffic",
+		"Messaging.acks":                                    "traffic",
+		"Messaging.compression":                             "traffic",
+		"Messaging.credentials":                             "security",
+		"Messaging.maxValueBytes":                           "traffic",
+		"Messaging.partitioner":                             "traffic",
+		"Messaging.stream":                                  "routing",
+		"Messaging.topicExpression":                         "routing",
+		"MessagingBasicCredentials.mechanism":               "security",
+		"MessagingBasicCredentials.password":                "security",
+		"MessagingCredentials.basic":                        "security",
+		"MessagingCredentials.jwt":                          "security",
+		"MessagingCredentials.nkey":                         "security",
+		"MessagingCredentials.oauth2":                       "security",
+		"MessagingCredentials.sigv4":                        "security",
+		"MessagingCredentials.token":                        "security",
 		"OTLP.tls":                                          "security",
 		"OTLPTLS.caCertificate":                             "security",
 		"OTLPTLS.clientCertificate":                         "security",
@@ -341,6 +384,7 @@ func TestImpactClasses(t *testing.T) {
 		"PluginSpec.image":                                  "plugin,security",
 		"PolicySpec.overridable":                            "security",
 		"RouteSpec.composition":                             "routing",
+		"RouteSpec.eventSources":                            "routing",
 		"RouteSpec.graphql":                                 "routing",
 		"RouteSpec.match":                                   "routing",
 		"RouteSpec.mirrors":                                 "routing,traffic",
@@ -422,10 +466,11 @@ func TestSecretFieldsCarrySecurity(t *testing.T) {
 	}
 }
 
-// releasedLevels are the fields each released schema level of ruralz/v1alpha1
-// added, as "Definition.property": 0.2.0 shipped level 1 and 0.3.0 level 2.
-// The fields 0.1.0 shipped are level 0 and carry no x-ruralz-since. When a
-// release ships a new level, its fields join the table.
+// releasedLevels are what each released schema level of ruralz/v1alpha1
+// added: fields as "Definition.property", enum values as
+// "Definition=value". 0.2.0 shipped level 1, 0.3.0 level 2 and 0.4.0 level 3.
+// What 0.1.0 shipped is level 0 and carries no level. When a release ships a
+// new level, what it adds joins the table.
 func releasedLevels() [][]string {
 	return [][]string{
 		{ // 1
@@ -449,6 +494,7 @@ func releasedLevels() [][]string {
 			"RouteRedirect.locationExpression", "RouteRedirect.path", "RouteRedirect.prefix",
 			"RouteRedirect.query", "RouteRedirect.scheme", "RouteRedirect.status", "RouteSpec.mirrors",
 			"RouteSpec.redirect",
+			"PolicyType=auth.jwt-sign",
 		},
 		{ // 2
 			"AICredentials.oauth2", "AICredentials.sigv4", "AIGuardrailConfig.action",
@@ -493,65 +539,84 @@ func releasedLevels() [][]string {
 			"ValidationGraphQLConfig.maxSessionOperations",
 			"ValidationGraphQLConfig.sessionOperationsPerSecond",
 			"ValidationGraphQLConfig.trustedDocuments",
+			"PolicyType=ai.mcp", "PolicyType=validation.graphql", "QuotaUnit=currency",
+		},
+		{ // 3
+			"AuthJWTConfig.challenge", "JWTChallenge.resourceMetadata", "JWTChallenge.scopes",
+			"StateStore.nodes", "UpstreamWebSocket.subprotocols", "ValidationGraphQLConfig.keepAlive",
 		},
 	}
 }
 
-// TestUnshippedVersionIsLevelZero checks the schema levels of
-// ruralz/v1beta1, which no release has shipped: the fields of the first
-// release that serves an apiVersion are level 0, so no field carries
-// x-ruralz-since (docs/architecture/02-configuration-model.md "Version
-// skew").
-func TestUnshippedVersionIsLevelZero(t *testing.T) {
-	for _, v := range []view{authoring, rendered} {
-		out, err := generate(versionInput(t, v1beta1Version()), v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := propertyKeyword(t, decode(t, out), "x-ruralz-since"); len(got) != 0 {
-			t.Errorf("%s view: %d fields of ruralz/v1beta1 carry x-ruralz-since, such as %s; remove their +ruralz:since", v, len(got), slices.Sorted(maps.Keys(got))[0])
+// schemaLevels returns the schema level of every field and enum value of a
+// view that carries one, named as in releasedLevels.
+func schemaLevels(t *testing.T, doc map[string]any) map[string]any {
+	t.Helper()
+	out := propertyKeyword(t, doc, "x-ruralz-since")
+	for name, d := range definitions(t, doc) {
+		values, _ := d.(map[string]any)["x-ruralz-since-values"].(map[string]any)
+		for value, level := range values {
+			out[name+"="+value] = level
 		}
 	}
+	return out
 }
 
-// TestSchemaLevels checks the schema levels of ruralz/v1alpha1
+// TestSchemaLevels checks the schema levels of both apiVersions
 // (docs/architecture/02-configuration-model.md "Schema keywords that drive
-// tooling"): a field a release shipped keeps the level it shipped at, level
-// 0 being no keyword at all; every field added since carries the level
-// after the released ones, which the next release ships, so the served
-// level, the maximum x-ruralz-since, is that level; and no field is
-// deprecated, the lifecycle table being empty.
+// tooling" and "Version skew"): a field or an enum value a release shipped
+// keeps the level it shipped at, level 0 being no keyword at all; every one
+// added since carries the level after the released ones, which the next
+// release ships, so the served level, the highest one, is that level; both
+// versions give a level to the same additions; and no field is deprecated,
+// the lifecycle table being empty. ruralz/v1beta1 shipped with 0.5.0, whose
+// fields are its level 0.
 func TestSchemaLevels(t *testing.T) {
-	want := map[string]int{}
-	levels := releasedLevels()
-	for i, fields := range levels {
-		for _, f := range fields {
-			want[f] = i + 1
-		}
-	}
-	next := len(levels) + 1
-	for _, v := range []view{authoring, rendered} {
-		out, err := generate(realInput(t), v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := propertyKeyword(t, decode(t, out), "x-ruralz-since")
-		for _, field := range slices.Sorted(maps.Keys(got)) {
-			level, released := want[field]
-			if !released {
-				level = next
-			}
-			if n, ok := got[field].(float64); !ok || int(n) != level {
-				t.Errorf("%s view: %s has x-ruralz-since %v, want %d (released: %t)", v, field, got[field], level, released)
+	added := map[string][]string{}
+	for _, c := range []struct {
+		version  version
+		released [][]string
+	}{
+		{v1alpha1Version(), releasedLevels()},
+		{v1beta1Version(), nil},
+	} {
+		want := map[string]int{}
+		for i, names := range c.released {
+			for _, n := range names {
+				want[n] = i + 1
 			}
 		}
-		for _, field := range slices.Sorted(maps.Keys(want)) {
-			if _, ok := got[field]; !ok {
-				t.Errorf("%s view: the released field %s of level %d carries no x-ruralz-since", v, field, want[field])
+		next := len(c.released) + 1
+		for _, v := range []view{authoring, rendered} {
+			out, err := generate(versionInput(t, c.version), v)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		if strings.Contains(string(out), `"deprecated"`) {
-			t.Errorf("%s view marks a deprecated field; the lifecycle table is empty", v)
+			got := schemaLevels(t, decode(t, out))
+			var since []string
+			for _, name := range slices.Sorted(maps.Keys(got)) {
+				level, released := want[name]
+				if !released {
+					level = next
+					since = append(since, name)
+				}
+				if n, ok := got[name].(float64); !ok || int(n) != level {
+					t.Errorf("%s, %s view: %s has the schema level %v, want %d (released: %t)", c.version.name, v, name, got[name], level, released)
+				}
+			}
+			for _, name := range slices.Sorted(maps.Keys(want)) {
+				if _, ok := got[name]; !ok {
+					t.Errorf("%s, %s view: %s, released at level %d, carries no level", c.version.name, v, name, want[name])
+				}
+			}
+			if strings.Contains(string(out), `"deprecated"`) {
+				t.Errorf("%s, %s view marks a deprecated field; the lifecycle table is empty", c.version.name, v)
+			}
+			if first, ok := added[v.String()]; !ok {
+				added[v.String()] = since
+			} else if !slices.Equal(first, since) {
+				t.Errorf("%s view: ruralz/v1alpha1 added %q since its last released level, and %s %q", v, first, c.version.apiVersion, since)
+			}
 		}
 	}
 }

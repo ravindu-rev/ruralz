@@ -1,0 +1,3 @@
+ruralz bundle diff: rev-bc9eb02b2a4c -> rev-bc9eb02b2a4c (environment: staging -> prod)
+
+0 resources changed: 0 added, 0 removed, 0 modified; 0 Route chains changed; impact: none

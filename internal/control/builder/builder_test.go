@@ -735,6 +735,9 @@ func TestLevelsOf(t *testing.T) {
 		{Major: 0, Minor: 1}: 0,
 		{Major: 0, Minor: 2}: 1,
 		{Major: 0, Minor: 3}: 2,
+		{Major: 0, Minor: 4}: 3,
+		{Major: 0, Minor: 5}: 3,
+		{Major: 0, Minor: 6}: 4,
 	} {
 		if got := levelsOf(releases(), v, own); got[v1alpha1.APIVersion] != want {
 			t.Errorf("levelsOf(%s) = %v, want level %d", v, got, want)

@@ -16,6 +16,12 @@ type RouteSpec struct {
 	// +ruralz:required
 	// +ruralz:impact=routing
 	Match RouteMatch `json:"match"`
+	// EventSources names the event sources of the Gateway whose messages the Route takes, by the topic in match; beside match.topic only. A match.topic Route without it takes the messages of mqtt and mqtts listeners. Planned (M4: Event ingress).
+	// +ruralz:list=set
+	// +ruralz:impact=routing
+	// +ruralz:since=1
+	// +ruralz:planned=M4:event-ingress
+	EventSources []string `json:"eventSources,omitempty"`
 	// Policies attaches Route-scoped Policies in authored order.
 	// +ruralz:list=orderedMap,key=name
 	Policies []PolicyRef `json:"policies,omitempty"`
@@ -182,8 +188,8 @@ type RouteMatch struct {
 	GRPC *GRPCMatch `json:"grpc,omitempty"`
 	// GraphQL matches a GraphQL operation.
 	GraphQL *GraphQLMatch `json:"graphql,omitempty"`
-	// Topic matches an event topic. Planned (M4); its ingress declaration is OQ-configuration-model-11.
-	// +ruralz:planned=M4
+	// Topic matches the topic or subject of a message, level by level: a level is a text or {name}, which takes any one level, and the last may be {name...}, which takes the rest. Captures reach CEL as request.pathParams. Planned (M4: Event ingress).
+	// +ruralz:planned=M4:event-ingress
 	Topic string `json:"topic,omitempty"`
 	// When is a CEL condition over the request without its body.
 	// +ruralz:cel=request,source,now:bool

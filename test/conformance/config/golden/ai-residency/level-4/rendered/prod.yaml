@@ -1,0 +1,174 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: https
+      protocol: https
+      port: 8443
+      tls:
+        certificates:
+          - name: api
+            certificate:
+              secretRef:
+                provider: file
+                name: /etc/ruralz/tls/tls.crt
+            privateKey:
+              secretRef:
+                provider: file
+                name: /etc/ruralz/tls/tls.key
+  telemetry:
+    otlp:
+      endpoint: "https://otel-collector.observability:4317"
+  policies:
+    - name: caller-key
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: support-chat
+spec:
+  protocol: ai
+  ai:
+    models:
+      - name: support-chat
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: support-chat-eu
+spec:
+  protocol: ai
+  ai:
+    models:
+      - name: support-chat-eu
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: answers
+spec:
+  type: ai.semantic-cache
+  config:
+    embedding:
+      provider: embeddings-eu
+      model: nomic-embed-text
+      dimensions: 768
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: caller-key
+spec:
+  type: auth.api-key
+  config: {}
+---
+apiVersion: ruralz/v1alpha1
+kind: Consumer
+metadata:
+  name: acme-eu
+spec:
+  tags:
+    - eu
+  credentials:
+    apiKeys:
+      - name: primary
+        hash: "sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6"
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: bedrock-eu
+spec:
+  dialect: bedrock
+  baseUrl: "https://bedrock-runtime.eu-central-1.amazonaws.com"
+  credentials:
+    apiKey:
+      secretRef:
+        provider: file
+        name: /etc/ruralz/ai/bedrock-eu-key
+  region: eu
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: embeddings-eu
+spec:
+  dialect: ollama
+  baseUrl: "https://embeddings.ai.svc:11434"
+  region: eu
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: openai-prod
+spec:
+  dialect: openai
+  credentials:
+    apiKey:
+      secretRef:
+        provider: file
+        name: /etc/ruralz/ai/openai-key
+  region: us
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: support-chat
+spec:
+  strategy: fallback
+  candidates:
+    - name: eu-primary
+      provider: bedrock-eu
+      model: example.claude-model-id
+      when: "consumer != null && \"eu\" in consumer.tags"
+    - name: us-primary
+      provider: openai-prod
+      model: gpt-4.1-mini
+      when: "consumer != null && !(\"eu\" in consumer.tags) && ai.estimatedInputTokens < 100000"
+---
+apiVersion: ruralz/v1alpha1
+kind: AIModel
+metadata:
+  name: support-chat-eu
+spec:
+  strategy: fallback
+  candidates:
+    - name: primary
+      provider: bedrock-eu
+      model: example.claude-model-id
+  allowedRegions:
+    - eu
+    - eu-central-1
+  captureContent: true
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: support-chat
+spec:
+  match:
+    path:
+      exact: /support/v1/chat/completions
+    methods:
+      - POST
+  upstreams:
+    - name: support-chat
+  policies:
+    - name: answers
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: support-chat-eu
+spec:
+  match:
+    path:
+      exact: /support-eu/v1/chat/completions
+    methods:
+      - POST
+  policies:
+    - name: answers
+  upstreams:
+    - name: support-chat-eu

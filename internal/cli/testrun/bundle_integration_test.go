@@ -289,7 +289,7 @@ func TestBundleRunStopsAtOnce(t *testing.T) {
 // command at once, though the ready timeout is far away: no case runs, and it
 // exits 2 with the cause on standard error, in both forms of the output.
 func TestBundleRunRefused(t *testing.T) {
-	const cause = `RZ-CFG-040 protocol "kafka" is not served by this release (Planned (M4))`
+	const cause = `RZ-CFG-040 protocol "kafka" is not served by this release (Planned (M4: Event publishing))`
 	dir := t.TempDir()
 	write(t, dir, "bundle/ruralz.yaml", bundleYAML+"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: events}\n"+
 		"spec:\n  protocol: kafka\n  endpoints: [{address: \"127.0.0.1:9092\"}]\n")

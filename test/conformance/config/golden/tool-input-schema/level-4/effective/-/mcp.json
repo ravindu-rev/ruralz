@@ -1,0 +1,22 @@
+[
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "shop-tools",
+    "type": "ai.mcp",
+    "filterClass": "transform",
+    "slot": "mcp",
+    "from": "Route",
+    "reason": "slot mcp"
+  },
+  {
+    "phase": "onRequestBody",
+    "leg": "client",
+    "policy": "shop-tools",
+    "type": "ai.mcp",
+    "filterClass": "transform",
+    "slot": "mcp",
+    "from": "Route",
+    "reason": "slot mcp"
+  }
+]

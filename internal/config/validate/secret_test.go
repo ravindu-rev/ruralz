@@ -53,6 +53,16 @@ func TestEverySecretFieldClassified(t *testing.T) {
 		"AIProvider||spec.credentials.oauth2.clientSecret":          {kind: secret.KindOpaque, dest: destProviderTokenURL},
 		"AIProvider||spec.credentials.oauth2.subjectToken":          {kind: secret.KindOpaque, dest: destProviderTokenURL},
 		"AIProvider||spec.credentials.oauth2.serviceAccountKey":     {kind: secret.KindServiceAccountKey},
+
+		"Upstream||spec.messaging.credentials.basic.password":           {kind: secret.KindOpaque, dest: destBrokers},
+		"Upstream||spec.messaging.credentials.token":                    {kind: secret.KindOpaque, dest: destBrokers},
+		"Upstream||spec.messaging.credentials.nkey":                     {kind: secret.KindOpaque},
+		"Upstream||spec.messaging.credentials.jwt":                      {kind: secret.KindOpaque},
+		"Upstream||spec.messaging.credentials.sigv4.secretAccessKey":    {kind: secret.KindOpaque},
+		"Upstream||spec.messaging.credentials.sigv4.sessionToken":       {kind: secret.KindOpaque, dest: destBrokers},
+		"Upstream||spec.messaging.credentials.oauth2.clientSecret":      {kind: secret.KindOpaque, dest: destBrokersTokenURL},
+		"Upstream||spec.messaging.credentials.oauth2.subjectToken":      {kind: secret.KindOpaque, dest: destBrokersTokenURL},
+		"Upstream||spec.messaging.credentials.oauth2.serviceAccountKey": {kind: secret.KindServiceAccountKey},
 	}
 	idx, ok := pipeline(t).idx.Index(convert.HubAPIVersion)
 	if !ok {

@@ -43,8 +43,8 @@ type PlaceID string
 // for target body. The place states the union, dyn, and each occurrence's
 // site names its target's result (Site.Result).
 //
-// PlaceOperationVariables covers every value of a map, which its ID writes
-// "{}" as it writes a list element "[]".
+// PlaceOperationVariables and PlaceMessagingHeaders cover every value of a
+// map, which their IDs write "{}" as they write a list element "[]".
 const (
 	PlaceRouteMatchWhen         PlaceID = "Route.spec.match.when"
 	PlaceRedirectLocation       PlaceID = "Route.spec.redirect.locationExpression"
@@ -73,7 +73,10 @@ const (
 	PlaceSemanticCacheKey       PlaceID = "ai.semantic-cache config.key"
 	PlaceTokenBudgetKey         PlaceID = "ai.token-budget config.key"
 	PlaceCandidateWhen          PlaceID = "AIModel.spec.candidates[].when"
-	PlaceMessagingKey           PlaceID = "Upstream.spec.messaging.key" // validation only until M4
+	PlaceMessagingKey           PlaceID = "Upstream.spec.messaging.key"
+	PlaceMessagingTopic         PlaceID = "Upstream.spec.messaging.topicExpression"
+	PlaceMessagingHeaders       PlaceID = "Upstream.spec.messaging.headers{}"
+	PlaceMessagingID            PlaceID = "Upstream.spec.messaging.messageId"
 	// PlaceValidationRule is the rule of an x-ruralz-validations entry in a
 	// Plugin configSchema: CEL inside a schema the Bundle authors, so the
 	// one place that is no field of the Ruralz schema.
@@ -207,6 +210,9 @@ func Places() []Place {
 		{PlaceTokenBudgetKey, ResultString, base | VarAI, RuleFailureMode, "M3"},
 		{PlaceCandidateWhen, ResultBool, base | VarAI | VarRegion, RuleSkipCandidate, "M3"},
 		{PlaceMessagingKey, ResultString, base, RuleBadGateway, "M4"},
+		{PlaceMessagingTopic, ResultString, base, RuleBadGateway, "M4"},
+		{PlaceMessagingHeaders, ResultString, base, RuleBadGateway, "M4"},
+		{PlaceMessagingID, ResultString, base, RuleBadGateway, "M4"},
 		{PlaceValidationRule, ResultBool, VarSelf, RuleValidationFails, "M2"},
 	}
 	slices.SortFunc(out, func(a, b Place) int { return strings.Compare(string(a.ID), string(b.ID)) })

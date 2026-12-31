@@ -22,25 +22,28 @@ var ErrRemoteReference = errors.New("schemaview: remote references are not allow
 // AssertVocabs activates the vocabulary for every schema.
 const vocabularyURL = "urn:ruralz:vocabulary:x-ruralz"
 
-// vocabularyMeta is the meta-schema of the seven x-ruralz-* keywords
+// vocabularyMeta is the meta-schema of the eight x-ruralz-* keywords
 // (docs/architecture/02-configuration-model.md "Schema keywords that drive
 // tooling"). With AssertVocabs every schema object of a compiled document
 // is validated against it, so a malformed keyword fails compilation, and
-// the vocabulary is closed: an eighth x-ruralz-* keyword is rejected. The
+// the vocabulary is closed: a ninth x-ruralz-* keyword is rejected. The
 // shapes are the documented ones, which the generator's markers produce:
 // x-ruralz-ref names one of the ten kinds (foundation pack section 3),
-// x-ruralz-secret is true, x-ruralz-impact lists distinct classes and
-// x-ruralz-since is at least 1 (omitted for level 0). They are stricter
-// than what internal/config/schemaidx accepts, never looser.
+// x-ruralz-secret is true, x-ruralz-impact lists distinct classes,
+// x-ruralz-since is at least 1 (omitted for level 0) and
+// x-ruralz-since-values stands beside an enum. They are stricter than what
+// internal/config/schemaidx accepts, never looser.
 const vocabularyMeta = `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "propertyNames": {
     "anyOf": [
       {"not": {"pattern": "^x-ruralz-"}},
       {"enum": ["x-ruralz-ref", "x-ruralz-secret", "x-ruralz-cel", "x-ruralz-list",
-                "x-ruralz-impact", "x-ruralz-since", "x-ruralz-validations"]}
+                "x-ruralz-impact", "x-ruralz-since", "x-ruralz-since-values",
+                "x-ruralz-validations"]}
     ]
   },
+  "dependentRequired": {"x-ruralz-since-values": ["enum"]},
   "properties": {
     "x-ruralz-ref": {"enum": ["Gateway", "Route", "Upstream", "Policy", "Plugin", "Consumer",
                               "AIProvider", "AIModel", "Environment", "Cluster"]},
@@ -73,6 +76,11 @@ const vocabularyMeta = `{
       "items": {"enum": ["ai", "metadata", "plugin", "routing", "security", "traffic"]}
     },
     "x-ruralz-since": {"type": "integer", "minimum": 1},
+    "x-ruralz-since-values": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {"type": "integer", "minimum": 1}
+    },
     "x-ruralz-validations": {
       "type": "array",
       "items": {
@@ -118,6 +126,8 @@ type keywords struct {
 	impact []string
 	// since is x-ruralz-since.
 	since int
+	// sinceValues is x-ruralz-since-values.
+	sinceValues map[string]int
 	// validations are the x-ruralz-validations rules (not evaluated in M1).
 	validations []validation
 }
@@ -203,15 +213,24 @@ func (k *keywords) parse(name string, v any) error {
 		}
 		k.impact = l
 	case "x-ruralz-since":
-		n, ok := v.(json.Number)
+		n, ok := level(v)
 		if !ok {
 			return bad
 		}
-		i, err := n.Int64()
-		if err != nil || i < 1 || i > 1<<20 {
+		k.since = n
+	case "x-ruralz-since-values":
+		m, ok := v.(map[string]any)
+		if !ok || len(m) == 0 {
 			return bad
 		}
-		k.since = int(i)
+		k.sinceValues = make(map[string]int, len(m))
+		for value, v := range m {
+			n, ok := level(v)
+			if !ok {
+				return bad
+			}
+			k.sinceValues[value] = n
+		}
 	case "x-ruralz-validations":
 		l, ok := v.([]any)
 		if !ok {
@@ -230,6 +249,16 @@ func (k *keywords) parse(name string, v any) error {
 		return fmt.Errorf("schemaview: unknown keyword %s", name)
 	}
 	return nil
+}
+
+// level converts a schema level, a JSON integer of 1 or more.
+func level(v any) (int, bool) {
+	n, ok := v.(json.Number)
+	if !ok {
+		return 0, false
+	}
+	i, err := n.Int64()
+	return int(i), err == nil && i >= 1 && i <= 1<<20
 }
 
 // stringArray converts a JSON array of strings.

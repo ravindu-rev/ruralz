@@ -6,6 +6,7 @@ package schemaidx
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,6 +42,7 @@ const synthetic = `{
       "later": {"type": "string", "x-ruralz-since": 1,
         "x-ruralz-validations": [{"rule": "self != ''", "message": "empty"}, {"rule": "size(self) < 9"}]},
       "mode": {"type": "string", "enum": ["a", "b"]},
+      "wire": {"$ref": "#/$defs/Wire", "x-ruralz-impact": ["traffic"]},
       "opts": {"type": "object"},
       "size": {"$ref": "#/$defs/ByteSize", "default": 1024},
       "ratio": {"type": "number", "default": 0.5},
@@ -84,6 +86,7 @@ const synthetic = `{
     "Tree": {"type": "object", "additionalProperties": false, "properties": {
       "value": {"type": "string"},
       "children": {"type": "array", "items": {"$ref": "#/$defs/Tree"}, "x-ruralz-list": {"type": "atomic"}}}},
+    "Wire": {"type": "string", "enum": ["a", "b", "c"], "x-ruralz-since-values": {"b": 1, "c": 2}},
     "Duration": {"type": "string", "pattern": "^.+$"},
     "Decimal": {"type": "string"},
     "IntOrString": {"anyOf": [{"type": "integer"}, {"type": "string"}]},
@@ -118,8 +121,39 @@ func TestSinceAndLevel(t *testing.T) {
 	if d, ok := added.Default(); !ok || d != json.Number("3") {
 		t.Errorf("added default = %v %v", d, ok)
 	}
-	if got := mustLoad(t, strings.Replace(synthetic, `"x-ruralz-since": 2`, `"x-ruralz-since": 0`, 1)).Level(); got != 1 {
-		t.Errorf("Level() without the level-2 field = %d, want 1", got)
+	fields := strings.Replace(synthetic, `, "x-ruralz-since-values": {"b": 1, "c": 2}`, "", 1)
+	if got := mustLoad(t, strings.Replace(fields, `"x-ruralz-since": 2`, `"x-ruralz-since": 0`, 1)).Level(); got != 1 {
+		t.Errorf("Level() without the level-2 field and value = %d, want 1", got)
+	}
+}
+
+func TestSinceOfValues(t *testing.T) {
+	// An enum value a later level added reports it, also through a $ref,
+	// and raises the level of the schema like a field; Keywords returns a
+	// copy of the map.
+	x := mustLoad(t, strings.Replace(synthetic, `"c": 2}`, `"c": 5}`, 1))
+	if x.Level() != 5 {
+		t.Errorf("Level() = %d, want that of the newest value, 5", x.Level())
+	}
+	wire, _ := thingSpec(t, x).Property("wire")
+	for v, want := range map[string]int{"a": 0, "b": 1, "c": 5, "other": 0} {
+		if got := wire.ValueSince(v); got != want {
+			t.Errorf("ValueSince(%s) = %d, want %d", v, got, want)
+		}
+	}
+	wire.Keywords().SinceValues["b"] = 9
+	if got := wire.Keywords().SinceValues; !maps.Equal(got, map[string]int{"b": 1, "c": 5}) {
+		t.Errorf("SinceValues = %v", got)
+	}
+	// An enum in a branch, as in the authoring view, restricts no position,
+	// so its levels raise that of the schema alone.
+	branch := mustLoad(t, strings.Replace(synthetic, `"wire": {"$ref": "#/$defs/Wire", "x-ruralz-impact": ["traffic"]}`, `"wire": {"anyOf": [{"$ref": "#/$defs/Wire"}, {"type": "string"}]}`, 1))
+	if wire, _ := thingSpec(t, branch).Property("wire"); branch.Level() != 2 || wire.Enum() != nil || wire.ValueSince("c") != 0 {
+		t.Errorf("an enum in a branch: level %d, Enum() %q, ValueSince(c) %d", branch.Level(), wire.Enum(), wire.ValueSince("c"))
+	}
+	mode, _ := thingSpec(t, x).Property("mode")
+	if mode.ValueSince("a") != 0 || mode.Keywords().SinceValues != nil || (*Node)(nil).ValueSince("a") != 0 {
+		t.Error("a schema without levels of values reports one")
 	}
 }
 
@@ -514,6 +548,9 @@ func TestLoadErrors(t *testing.T) {
 		{"since negative", obj(`{"x-ruralz-since":-1}`), "non-negative integer"},
 		{"since fraction", obj(`{"x-ruralz-since":1.5}`), "non-negative integer"},
 		{"since string", obj(`{"x-ruralz-since":"1"}`), "non-negative integer"},
+		{"since-values shape", obj(`{"x-ruralz-since-values":["a"]}`), "x-ruralz-since-values must be an object"},
+		{"since-values level", obj(`{"x-ruralz-since-values":{"a":"1"}}`), `the level of "a" must be a non-negative integer`},
+		{"since-values negative", obj(`{"x-ruralz-since-values":{"a":-1}}`), `the level of "a" must be a non-negative integer`},
 		{"validations shape", obj(`{"x-ruralz-validations":{}}`), "must be an array"},
 		{"validation entry", obj(`{"x-ruralz-validations":[1]}`), "a validation is"},
 		{"validation rule", obj(`{"x-ruralz-validations":[{"message":"m"}]}`), "a validation is"},

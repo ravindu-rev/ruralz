@@ -29,16 +29,19 @@ import (
 // ruralz/v1beta1 with it (docs/architecture/02-configuration-model.md
 // "Configuration versioning").
 
-// hubLevel returns the schema level of ruralz/v1alpha1 this source holds.
-func hubLevel(t *testing.T) uint32 {
+// hubLevel returns the schema level of ruralz/v1alpha1 this source holds, and
+// levelOf that of any apiVersion.
+func hubLevel(t *testing.T) uint32 { return levelOf(t, v1alpha1.APIVersion) }
+
+func levelOf(t *testing.T, apiVersion string) uint32 {
 	t.Helper()
 	set, err := schemaidx.Embedded()
 	if err != nil {
 		t.Fatal(err)
 	}
-	idx, ok := set.Index(v1alpha1.APIVersion)
+	idx, ok := set.Index(apiVersion)
 	if !ok {
-		t.Fatal("no schema of ruralz/v1alpha1")
+		t.Fatalf("no schema of %s", apiVersion)
 	}
 	return uint32(idx.Level()) //nolint:gosec // G115: a small count
 }
@@ -56,7 +59,7 @@ func versionReleases(t *testing.T) map[string]struct {
 		levels  map[string]uint32
 	}{
 		"a release of M2": {milestone.Serving{Release: 2}, map[string]uint32{v1alpha1.APIVersion: level}},
-		"a release of M3": {milestone.Serving{Release: 3}, map[string]uint32{v1alpha1.APIVersion: level, v1beta1.APIVersion: 0}},
+		"a release of M3": {milestone.Serving{Release: 3}, map[string]uint32{v1alpha1.APIVersion: level, v1beta1.APIVersion: levelOf(t, v1beta1.APIVersion)}},
 	}
 }
 

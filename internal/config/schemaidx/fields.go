@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"fmt"
 	"iter"
+	"maps"
 	"slices"
 )
 
@@ -190,7 +191,8 @@ func (e *enumerator) variant(n *Node, mask []byte, where []Dispatch, tested []Co
 // Validations lengths mean equal lists.
 func sameKeywords(a, b Keywords) bool {
 	return a.List == b.List && a.ListKey == b.ListKey && a.Ref == b.Ref && a.Secret == b.Secret &&
-		a.CEL == b.CEL && a.Impact == b.Impact && a.Since == b.Since && len(a.Validations) == len(b.Validations)
+		a.CEL == b.CEL && a.Impact == b.Impact && a.Since == b.Since && maps.Equal(a.SinceValues, b.SinceValues) &&
+		len(a.Validations) == len(b.Validations)
 }
 
 // children visits the members, elements and values of n; with base set it

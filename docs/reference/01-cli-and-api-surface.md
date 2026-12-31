@@ -112,7 +112,7 @@ Every command from pack 9 and other documents, plus `ruralz rollout reject`; Fig
 | `ruralz rollout rollback` | Re-deliver the previous Revision | `ROLLOUT_ID` | |
 | `ruralz rollout approve` | Approve a queued promotion or held revert | `--env NAME` or `--rollout ROLLOUT_ID`, `--digest sha256:DIGEST` | |
 | `ruralz rollout reject` | Discard a queued promotion or held revert | `--env NAME` or `--rollout ROLLOUT_ID`, `--digest sha256:DIGEST`, `--reason TEXT` | |
-| `ruralz plugin init` | Scaffold a Plugin with tests (plugin generator) | `NAME`, `--language rust`, `go`, `typescript` or `csharp` | C# Planned (M4) |
+| `ruralz plugin init` | Scaffold a Plugin with tests (plugin generator) | `NAME`, `--language rust`, `go`, `typescript` or `csharp` | C# Planned (M4: Traffic and Plugins) |
 | `ruralz plugin build` | Compile to WASM, derive Capabilities, generate shims | `[DIR]` | |
 | `ruralz plugin test` | Test on `ruralzd`'s wazero host | `[DIR]` | |
 | `ruralz plugin push` | Publish to OCI and sign | `REFERENCE`, `[DIR]`, `--key PATH` (else keyless), `--signing-config PATH`, `--trust-policy-file PATH` | |
@@ -564,7 +564,7 @@ The lines below `spec` go into the resource of that name, or the whole output in
 
 ### Plugin verbs in detail
 
-A Plugin project is a directory holding `plugin.yaml`, format `ruralz.plugin-project.v1`: `name`, the Plugin's name, an RFC 1123 label that also names the module and crate; `language`, `go`, `rust` or `typescript`, the PDK the project builds with (`csharp` is Planned (M4)); and the Plugin's spec without its image, `abi` (`ruralz.plugin.v1`), `phases`, `capabilities`, `configSchema` and `limits`, checked as the configuration pipeline checks a Plugin's, the configSchema vocabulary and compile included. Unknown fields are refused, and every problem prints as `<file>:<line>:<column>: <message>` and exits 2.
+A Plugin project is a directory holding `plugin.yaml`, format `ruralz.plugin-project.v1`: `name`, the Plugin's name, an RFC 1123 label that also names the module and crate; `language`, `go`, `rust` or `typescript`, the PDK the project builds with (`csharp` is Planned (M4: Traffic and Plugins)); and the Plugin's spec without its image, `abi` (`ruralz.plugin.v1`), `phases`, `capabilities`, `configSchema` and `limits`, checked as the configuration pipeline checks a Plugin's, the configSchema vocabulary and compile included. Unknown fields are refused, and every problem prints as `<file>:<line>:<column>: <message>` and exits 2.
 
 `ruralz plugin init NAME --language rust|go` writes `NAME/` from the language's scaffold, refusing a directory that exists and is not empty: `plugin.yaml`, the PDK project pinning exactly the PDK version this CLI ships with (Go: `go.mod` requiring `github.com/ravindu-rev/ruralz/sdk/go` at its tag, `go.sum` with that module's checksums, and `main.go`; Rust: `Cargo.toml` requiring `ruralz-pdk` at `=X.Y.Z`, `rust-toolchain.toml` and `src/lib.rs`, whose first build writes `Cargo.lock`; TypeScript: `package.json` with exact versions of `@ruralz/pdk`, `esbuild` and `typescript`, `tsconfig.json` and `src/plugin.ts`, whose first build writes the lockfile), `.gitignore`, and `tests/plugin.yaml`, a case the scaffold passes unchanged. The scaffold continues every request.
 
@@ -901,11 +901,11 @@ Nodes dial 8091 and speak `ruralz.control.v1.ControlStream`, a snapshot plus del
 | `Enroll` | Unary | `EnrollRequest` (token, `nodeId`, CSR, version, schema levels) to `EnrollResponse` (certificate chain, server CA, trust root, anchor set, Cluster, Environment) | One-time token over TLS with a pinned server CA |
 | `Stream` | Bidirectional | Down: `Snapshot`, `Delta`, `HeartbeatReply`, `TrustUpdate`, `RevocationUpdate`, `Reconnect`, `RenewResponse`. Up: `Hello`, `Ack`, `Nack`, `Heartbeat`, `RenewRequest` (forwarded to the leader) | Node certificate (mTLS) |
 
-Semantics are in [Control Stream](../architecture/04-control-plane-and-gitops.md#control-stream); a regional relay serves the same service, Planned (M4).
+Semantics are in [Control Stream](../architecture/04-control-plane-and-gitops.md#control-stream); a regional relay serves the same service, Planned (M4: Multi-region).
 
 ### Peer layer on 8092
 
-8092 is not public: it admits only replicas, relays (Planned (M4)) and the token `Join` of `ruralz control join` ([API authentication](#api-authentication)), authorizing by certificate role and rejecting Node certificates. The `postgres` Control Store, Planned (M4), leaves it unused.
+8092 is not public: it admits only replicas, relays (Planned (M4: Multi-region)) and the token `Join` of `ruralz control join` ([API authentication](#api-authentication)), authorizing by certificate role and rejecting Node certificates. The `postgres` Control Store, Planned (M4: Multi-region), leaves it unused.
 
 ### Conversion webhook on 8093
 
@@ -924,7 +924,7 @@ Every surface denies by default; only `/healthz`, `/readyz` and the conversion w
 | Forge webhook | 8090 `/api/v1/hooks/git` | Per-source HMAC | Triggers an authenticated fetch only | `RZ-CP-018` | |
 | Control Stream `Enroll` | 8091 | One-time token, or in Kubernetes a projected service account token whose issuer, audience and subject an `enrollment.serviceAccounts[]` entry of Ruralz Control's process configuration admits, over TLS with a pinned server CA (TB-5) | One Cluster: the token's, or the entry's `cluster`; a one-time token is consumed | `RZ-CP-001` (token rejected), `RZ-CP-002` (`node.id` already enrolled), `RZ-CP-004` (no leader, or no anchor set or Cluster yet; retry), `RZ-CP-010` (a Cluster at its Node cap, or a service account token whose issuer's keys cannot be read now; retry); lockout per source address and the token's Cluster ([Enrollment and mTLS](../architecture/04-control-plane-and-gitops.md#enrollment-and-mtls)) | |
 | Control Stream `Stream` (including renewal) | 8091 | Per-Node certificate (mTLS), the only source of `node.id` | That Node and its Cluster | `RZ-CP-002`, `RZ-CP-003` | |
-| Peer layer | 8092 | Peer or relay certificate (mTLS); one-time `admin` token for `Join` over the peer CA the token pins (TB-11; OQ-control-plane-and-gitops-15) | Class by certificate role | Connection refused | Relay Planned (M4) |
+| Peer layer | 8092 | Peer or relay certificate (mTLS); one-time `admin` token for `Join` over the peer CA the token pins (TB-11; OQ-control-plane-and-gitops-15) | Class by certificate role | Connection refused | Relay Planned (M4: Multi-region) |
 | Conversion webhook | 8093 | None, since the Kubernetes API server presents none by default; TLS 1.3 with a certificate of the server CA, which the CRDs name (TB-7) | Converts the objects of a request, and reads, keeps and writes none | A `ConversionReview` that says `Failed`, or an HTTP error for a request that is none | |
 
 ### Admin API
@@ -976,7 +976,7 @@ Data goes to standard output; progress, warnings and prompts to standard error. 
 | `ruralz node dump` | The `/config/dump` document exactly as received | Not applicable |
 | `ruralz version` | Text | `version`, `commit`, `flavor`, `apiVersions`, `schemaLevels`, `pluginAbi`, `controlStream` |
 
-`pluginAbi` and `controlStream` name the Plugin ABI and the Control Stream protocol that the binaries of its release serve, `ruralz.plugin.v1` and `ruralz.control.v1`; `apiVersions` lists the configuration apiVersions the binary serves, and `schemaLevels` maps each to the highest schema level the binary serves, such as `{"ruralz/v1alpha1": 2, "ruralz/v1beta1": 0}`, which the text form prints as `ruralz/v1alpha1=2, ruralz/v1beta1=0`.
+`pluginAbi` and `controlStream` name the Plugin ABI and the Control Stream protocol that the binaries of its release serve, `ruralz.plugin.v1` and `ruralz.control.v1`; `apiVersions` lists the configuration apiVersions the binary serves, and `schemaLevels` maps each to the highest schema level the binary serves, such as `{"ruralz/v1alpha1": 4, "ruralz/v1beta1": 1}`, which the text form prints as `ruralz/v1alpha1=4, ruralz/v1beta1=1`.
 
 `ruralz bundle validate` prints its diagnostics as its data. `ruralz bundle render`, `build`, `push` and `diff`, and `ruralz ai models` and `ruralz ai calibrate`, print theirs, errors and warnings alike, as text lines on standard error in every mode, `diff` prefixing each line with `from:` or `to:` for its side. With `--output json`, a `render` or `diff` that fails on diagnostics also prints them as one array on standard output, each `diff` entry carrying `side` (`from` or `to`), and exits as an invalid Bundle does: 1 for `render`, 2 for `diff`; the objects of `build` and `push` carry them in `diagnostics`.
 

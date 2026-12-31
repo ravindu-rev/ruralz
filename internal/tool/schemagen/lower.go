@@ -27,6 +27,13 @@ type lowering struct {
 	inside []string
 	// spent is the estimated cost of the rules written so far.
 	spent uint64
+	// levels is the apiVersion whose schema levels go to checks, "" for
+	// none: a Revision has those of the hub, whichever version its objects
+	// were written in.
+	levels string
+	// level is the highest schema level of the field being lowered and of
+	// those around it: what stands in it needs no level below that.
+	level int
 	// checks collects what the API server cannot check.
 	checks *checks
 }
@@ -91,9 +98,8 @@ func (l *lowering) value(n map[string]any, at string, count uint64) (map[string]
 		case "x-ruralz-cel":
 			l.checks.add("The CEL expression compiles to its result type", at,
 				"It reads variables only Ruralz has, such as `request` and `consumer`")
-		case "x-ruralz-since":
-			l.checks.add(fmt.Sprintf("Every Node of a target Cluster serves schema level %v, which added the field", v), at,
-				"The API server does not know the schema level of the Nodes")
+		case "x-ruralz-since", "x-ruralz-since-values":
+			// Below, the level of the field before those of its values.
 		case "x-ruralz-validations":
 			rules, _ = v.([]any)
 		case "properties", "items", "additionalProperties", "allOf", "anyOf", "x-ruralz-list":
@@ -101,6 +107,11 @@ func (l *lowering) value(n map[string]any, at string, count uint64) (map[string]
 		default:
 			return nil, fmt.Errorf("%s: the keyword %s has no form in a CustomResourceDefinition", at, k)
 		}
+	}
+	around := l.level
+	defer func() { l.level = around }()
+	if err := l.since(n, at); err != nil {
+		return nil, fmt.Errorf("%s: %w", at, err)
 	}
 	if d, ok := n["default"]; ok {
 		out["description"] = describeDefault(out["description"], d)
@@ -141,6 +152,36 @@ func (l *lowering) value(n map[string]any, at string, count uint64) (map[string]
 		}
 	}
 	return out, nil
+}
+
+// since adds the schema levels of the field n and of its enum values to the
+// checks, each only where it is above the level of what stands around it.
+func (l *lowering) since(n map[string]any, at string) error {
+	need := func(v any, what string) (int, error) {
+		level, err := strconv.Atoi(fmt.Sprint(v))
+		if err != nil {
+			return 0, fmt.Errorf("the schema level %v is no number", v)
+		}
+		if level > l.level && l.levels != "" {
+			l.checks.add(fmt.Sprintf("Every Node of a target Cluster serves schema level %d of `%s`, which added the %s", level, l.levels, what), at,
+				"The API server does not know the schema level of the Nodes")
+		}
+		return level, nil
+	}
+	if v, ok := n["x-ruralz-since"]; ok {
+		level, err := need(v, "field")
+		if err != nil {
+			return err
+		}
+		l.level = max(l.level, level)
+	}
+	values, _ := n["x-ruralz-since-values"].(map[string]any)
+	for _, value := range sortedKeys(values) {
+		if _, err := need(values[value], "value `"+value+"`"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // inline replaces the $ref of n by the definition it names. A keyword

@@ -70,8 +70,8 @@ func newWarner(t testing.TB, s milestone.Serving) *Pipeline {
 // Bundle its Revision, the one it has without the warnings.
 func TestWarnUnserved(t *testing.T) {
 	m2, m3 := milestone.Serving{Release: 2}, milestone.Serving{Release: 3}
-	kafka := warning("events.yaml:6:13 warning RZ-CFG-040 Upstream/events spec.protocol", `protocol "kafka"`, "Planned (M4)")
-	messaging := warning("events.yaml:9:5 warning RZ-CFG-040 Upstream/events spec.messaging", `field "messaging"`, "Planned (M4)")
+	kafka := warning("events.yaml:6:13 warning RZ-CFG-040 Upstream/events spec.protocol", `protocol "kafka"`, "Planned (M4: Event publishing)")
+	messaging := warning("events.yaml:9:5 warning RZ-CFG-040 Upstream/events spec.messaging", `field "messaging"`, "Planned (M4: Event publishing)")
 	guard := warning("p.yaml:6:9 warning RZ-CFG-040 Policy/guard spec.type", `Policy type "ai.guardrail"`, "Planned (M3: AI gateway)")
 	orders := docs(upstreamDoc("orders"), routeDoc("a", "orders", ""))
 	for _, tt := range []struct {
@@ -92,8 +92,8 @@ func TestWarnUnserved(t *testing.T) {
 			"the same use in two Upstreams", m3,
 			map[string]string{"stock.yaml": docs(stockDoc, strings.Replace(stockDoc, "name: stock", "name: spare", 1))},
 			[]string{
-				warning("stock.yaml:6:13 warning RZ-CFG-040 Upstream/stock spec.protocol", `protocol "nats"`, "Planned (M4)"),
-				warning("stock.yaml:14:13 warning RZ-CFG-040 Upstream/spare spec.protocol", `protocol "nats"`, "Planned (M4)"),
+				warning("stock.yaml:6:13 warning RZ-CFG-040 Upstream/stock spec.protocol", `protocol "nats"`, "Planned (M4: Event publishing)"),
+				warning("stock.yaml:14:13 warning RZ-CFG-040 Upstream/spare spec.protocol", `protocol "nats"`, "Planned (M4: Event publishing)"),
 			},
 			true,
 		},
@@ -164,7 +164,7 @@ func TestWarnUnservedPerEnvironment(t *testing.T) {
 	}
 	wantClean(t, "shared", res.Shared)
 	wantClean(t, "staging", res.Runs[0].Diagnostics)
-	const planned = "is not served by this release (Planned (M4)) [environment=prod]"
+	const planned = "is not served by this release (Planned (M4: Event publishing)) [environment=prod]"
 	wantTexts(t, "prod", res.Runs[1].Diagnostics,
 		`overlays/prod/events.yaml:6:13 warning RZ-CFG-040 Upstream/events spec.protocol: protocol "kafka" `+planned,
 		`overlays/prod/events.yaml:9:5 warning RZ-CFG-040 Upstream/events spec.messaging: field "messaging" `+planned,

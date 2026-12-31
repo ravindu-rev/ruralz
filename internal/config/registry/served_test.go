@@ -108,7 +108,7 @@ spec:
   match:
     topic: orders
   upstreams: [{name: up}]
-`, []string{`gw.yaml:6:12 error RZ-CFG-040 Route/r spec.match.topic: field "topic" is not served by this release (Planned (M4))`}},
+`, []string{`gw.yaml:6:12 error RZ-CFG-040 Route/r spec.match.topic: field "topic" is not served by this release (Planned (M4: Event ingress))`}},
 		{"served grpc match", `apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: r}
@@ -156,8 +156,8 @@ spec:
   discovery: {type: kubernetes, service: orders, port: broker}
   messaging: {topic: orders}
 `, []string{
-			`gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "kafka" is not served by this release (Planned (M4))`,
-			`gw.yaml:7:14 error RZ-CFG-040 Upstream/up spec.messaging: field "messaging" is not served by this release (Planned (M4))`,
+			`gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "kafka" is not served by this release (Planned (M4: Event publishing))`,
+			`gw.yaml:7:14 error RZ-CFG-040 Upstream/up spec.messaging: field "messaging" is not served by this release (Planned (M4: Event publishing))`,
 		}},
 		{"served kubernetes discovery", `apiVersion: ruralz/v1beta1
 kind: Upstream
@@ -312,8 +312,9 @@ func TestFeatures(t *testing.T) {
 }
 
 // TestDocumentedFeatures: the RZ-CFG-040 row of
-// docs/architecture/02-configuration-model.md "Error codes" names each Policy type,
-// field and Upstream protocol that the release does not serve, and nothing else.
+// docs/architecture/02-configuration-model.md "Error codes" names each Policy type
+// and field that the release does not serve, for an enum with unserved values the
+// values it serves, and nothing else.
 func TestDocumentedFeatures(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "architecture", "02-configuration-model.md"))
 	if err != nil {
@@ -327,7 +328,8 @@ func TestDocumentedFeatures(t *testing.T) {
 	}
 	// Each part of the list is about one kind, and names what it means in code format.
 	about := map[string]v1alpha1.Kind{
-		"Policy type": v1alpha1.KindPolicy, "Upstream": v1alpha1.KindUpstream, "listener": v1alpha1.KindGateway, "Route": v1alpha1.KindRoute,
+		"Policy type": v1alpha1.KindPolicy, "Upstream": v1alpha1.KindUpstream, "Plugin": v1alpha1.KindPlugin,
+		"listener": v1alpha1.KindGateway, "Route": v1alpha1.KindRoute,
 	}
 	quoted := regexp.MustCompile("`([^`]+)`")
 	got := map[v1alpha1.Kind][]string{}
@@ -348,21 +350,28 @@ func TestDocumentedFeatures(t *testing.T) {
 			want[v1alpha1.KindPolicy] = append(want[v1alpha1.KindPolicy], string(typ))
 		}
 	}
-	// The row has the protocols that are served, for they are fewer.
-	protocols := []string{"http", "grpc", "graphql", "websocket", "kafka", "nats", "mqtt", "ai"}
-	all := len(protocols)
+	// The row has the values that are served, for they are fewer.
+	type field struct {
+		kind v1alpha1.Kind
+		path string
+	}
+	served := map[field][]string{}
+	for _, f := range hubIndex(t).Fields() {
+		served[field{v1alpha1.Kind(f.Kind), f.Path}] = f.Node.Enum()
+	}
+	unserved := map[field]bool{}
+	name := func(path string) string { return strings.TrimPrefix(strings.TrimPrefix(path, "spec."), "listeners[].") }
 	for _, f := range Features() {
+		at := field{f.Kind, f.Path}
 		if f.Value == "" {
-			want[f.Kind] = append(want[f.Kind], strings.TrimPrefix(strings.TrimPrefix(f.Path, "spec."), "listeners[]."))
+			want[f.Kind] = append(want[f.Kind], name(f.Path))
 			continue
 		}
-		if f.Kind != v1alpha1.KindUpstream || f.Path != "spec.protocol" {
-			t.Fatalf("this test does not know the values of %s %s", f.Kind, f.Path)
-		}
-		protocols = slices.DeleteFunc(protocols, func(p string) bool { return p == f.Value })
+		unserved[at] = true
+		served[at] = slices.DeleteFunc(served[at], func(v string) bool { return v == f.Value })
 	}
-	if len(protocols) < all {
-		want[v1alpha1.KindUpstream] = append(append(want[v1alpha1.KindUpstream], "protocol"), protocols...)
+	for at := range unserved {
+		want[at.kind] = append(append(want[at.kind], name(at.path)), served[at]...)
 	}
 	for _, kind := range about {
 		slices.Sort(got[kind])

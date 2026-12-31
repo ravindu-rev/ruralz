@@ -69,6 +69,86 @@ spec:
                       type: integer
                   type: object
                   x-kubernetes-map-type: atomic
+                eventSources:
+                  description: "EventSources are the topics whose messages start requests, on the Routes that name the source. Planned (M4: Event ingress)."
+                  items:
+                    description: "EventSource reads topics of a kafka, nats or mqtt Upstream, whose addresses, TLS and credentials it uses. Each message becomes a request POST /<topic> on the Route that names the source and matches the topic, and is confirmed to the broker once that request has succeeded. The Nodes of a Cluster share the messages. A field that the protocol has no use for is RZ-CFG-005."
+                    properties:
+                      attempts:
+                        description: "Attempts is how often a message is tried before it is poison. Default: 5."
+                        minimum: 1
+                        type: integer
+                      group:
+                        description: "Group is what the Nodes share the messages by: a consumer group of Kafka, a durable consumer of JetStream or a shared subscription of MQTT 5."
+                        maxLength: 255
+                        minLength: 1
+                        type: string
+                      maxFetchBytes:
+                        anyOf:
+                          - type: integer
+                          - type: string
+                        description: "MaxFetchBytes bounds the records that a Node has fetched and not yet worked on; kafka only. Default: 16777216."
+                        minimum: 0
+                        pattern: "^[0-9]+(\\.[0-9]+)?(k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)$|^[0-9]+$"
+                        x-kubernetes-int-or-string: true
+                      maxInFlight:
+                        description: "MaxInFlight is how many messages each Node works on at a time; nats and mqtt only. Of Kafka a Node works on one message of each partition. Default: 1."
+                        maximum: 1000
+                        minimum: 1
+                        type: integer
+                      name:
+                        description: "Name identifies the source; Routes name it in eventSources."
+                        minLength: 1
+                        type: string
+                      onPoison:
+                        description: "OnPoison says what becomes of a message that can never succeed; default the action pause."
+                        properties:
+                          action:
+                            description: "Action is pause, dead-letter or skip."
+                            enum:
+                              - pause
+                              - dead-letter
+                              - skip
+                            type: string
+                          upstream:
+                            description: "Upstream is the metadata.name of the kafka, nats or mqtt Upstream that takes dead letters, with the reason in their headers; with action dead-letter only, and required there."
+                            type: string
+                        required:
+                          - action
+                        type: object
+                        x-kubernetes-validations:
+                          - message: "upstream is required when action is dead-letter"
+                            rule: "!(has(self.action) && self.action == 'dead-letter') || has(self.upstream)"
+                      start:
+                        description: "Start is where a group without a position begins: earliest or latest; kafka and nats only. Default: \"latest\"."
+                        enum:
+                          - earliest
+                          - latest
+                        type: string
+                      stream:
+                        description: "Stream is the JetStream stream that holds the subjects; nats only, and required there."
+                        type: string
+                      topics:
+                        description: "Topics are the topics of Kafka, the subjects of NATS, * and > included, or the topic filters of MQTT, + and # included."
+                        items:
+                          type: string
+                        minItems: 1
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      upstream:
+                        description: "Upstream is the metadata.name of a kafka, nats or mqtt Upstream."
+                        type: string
+                    required:
+                      - name
+                      - upstream
+                      - topics
+                      - group
+                    type: object
+                  nullable: true
+                  type: array
+                  x-kubernetes-list-map-keys:
+                    - name
+                  x-kubernetes-list-type: map
                 limits:
                   description: "Limits are Node-wide limits."
                   properties:
@@ -137,7 +217,7 @@ spec:
                     description: "Listener is one client listener."
                     properties:
                       hostnames:
-                        description: "Hostnames limits the listener to these host names."
+                        description: "Hostnames limits the listener to these host names; http and https only."
                         items:
                           type: string
                         type: array
@@ -150,6 +230,28 @@ spec:
                         maximum: 65535
                         minimum: 1
                         type: integer
+                      mqtt:
+                        description: "MQTT configures an mqtt or mqtts listener, and is required there. Planned (M4: Event ingress)."
+                        properties:
+                          authentication:
+                            description: "Authentication names the Policy that decides on a connection: auth.jwt and auth.api-key read their credential from its password, auth.basic reads user name and password, and auth.mtls the client certificate of an mqtts listener. The requests of the connection have the Consumer it finds."
+                            type: string
+                          maxConnections:
+                            description: "MaxConnections bounds the connections of the listener on each Node; one past it is closed. Default: 10000."
+                            minimum: 1
+                            type: integer
+                          maxKeepAlive:
+                            description: "MaxKeepAlive is the longest keep alive of a client, at most 65,535 s: one that asks for more, or for none, is held to it. A connection is closed once it was silent for one and a half times its keep alive. Default: \"30m0s\"."
+                            pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                            type: string
+                          receiveMaximum:
+                            description: "ReceiveMaximum is how many messages of QoS 1 a connection may have waiting for their acknowledgment. Default: 16."
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                        required:
+                          - authentication
+                        type: object
                       name:
                         description: "Name identifies the listener; Routes select listeners by name."
                         type: string
@@ -159,16 +261,18 @@ spec:
                         minimum: 1
                         type: integer
                       protocol:
-                        description: "Protocol is http or https."
+                        description: "Protocol is http, https, mqtt or mqtts."
                         enum:
                           - http
                           - https
+                          - mqtt
+                          - mqtts
                         type: string
                       proxyProtocol:
                         description: "ProxyProtocol, when true, requires PROXY protocol v2 on this listener; not beside http3: true. Default: false."
                         type: boolean
                       tls:
-                        description: "TLS configures TLS termination; required for https."
+                        description: "TLS configures TLS termination; required for https and mqtts."
                         properties:
                           certificates:
                             description: "Certificates are the served certificates; required for https."
@@ -266,6 +370,11 @@ spec:
                       - protocol
                       - port
                     type: object
+                    x-kubernetes-validations:
+                      - message: "mqtt is required when protocol is mqtt"
+                        rule: "!(has(self.protocol) && self.protocol == 'mqtt') || has(self.mqtt)"
+                      - message: "mqtt is required when protocol is mqtts"
+                        rule: "!(has(self.protocol) && self.protocol == 'mqtts') || has(self.mqtt)"
                   minItems: 1
                   type: array
                   x-kubernetes-list-map-keys:
@@ -885,6 +994,86 @@ spec:
                       type: integer
                   type: object
                   x-kubernetes-map-type: atomic
+                eventSources:
+                  description: "EventSources are the topics whose messages start requests, on the Routes that name the source. Planned (M4: Event ingress)."
+                  items:
+                    description: "EventSource reads topics of a kafka, nats or mqtt Upstream, whose addresses, TLS and credentials it uses. Each message becomes a request POST /<topic> on the Route that names the source and matches the topic, and is confirmed to the broker once that request has succeeded. The Nodes of a Cluster share the messages. A field that the protocol has no use for is RZ-CFG-005."
+                    properties:
+                      attempts:
+                        description: "Attempts is how often a message is tried before it is poison. Default: 5."
+                        minimum: 1
+                        type: integer
+                      group:
+                        description: "Group is what the Nodes share the messages by: a consumer group of Kafka, a durable consumer of JetStream or a shared subscription of MQTT 5."
+                        maxLength: 255
+                        minLength: 1
+                        type: string
+                      maxFetchBytes:
+                        anyOf:
+                          - type: integer
+                          - type: string
+                        description: "MaxFetchBytes bounds the records that a Node has fetched and not yet worked on; kafka only. Default: 16777216."
+                        minimum: 0
+                        pattern: "^[0-9]+(\\.[0-9]+)?(k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)$|^[0-9]+$"
+                        x-kubernetes-int-or-string: true
+                      maxInFlight:
+                        description: "MaxInFlight is how many messages each Node works on at a time; nats and mqtt only. Of Kafka a Node works on one message of each partition. Default: 1."
+                        maximum: 1000
+                        minimum: 1
+                        type: integer
+                      name:
+                        description: "Name identifies the source; Routes name it in eventSources."
+                        minLength: 1
+                        type: string
+                      onPoison:
+                        description: "OnPoison says what becomes of a message that can never succeed; default the action pause."
+                        properties:
+                          action:
+                            description: "Action is pause, dead-letter or skip."
+                            enum:
+                              - pause
+                              - dead-letter
+                              - skip
+                            type: string
+                          upstream:
+                            description: "Upstream is the metadata.name of the kafka, nats or mqtt Upstream that takes dead letters, with the reason in their headers; with action dead-letter only, and required there."
+                            type: string
+                        required:
+                          - action
+                        type: object
+                        x-kubernetes-validations:
+                          - message: "upstream is required when action is dead-letter"
+                            rule: "!(has(self.action) && self.action == 'dead-letter') || has(self.upstream)"
+                      start:
+                        description: "Start is where a group without a position begins: earliest or latest; kafka and nats only. Default: \"latest\"."
+                        enum:
+                          - earliest
+                          - latest
+                        type: string
+                      stream:
+                        description: "Stream is the JetStream stream that holds the subjects; nats only, and required there."
+                        type: string
+                      topics:
+                        description: "Topics are the topics of Kafka, the subjects of NATS, * and > included, or the topic filters of MQTT, + and # included."
+                        items:
+                          type: string
+                        minItems: 1
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      upstream:
+                        description: "Upstream is the metadata.name of a kafka, nats or mqtt Upstream."
+                        type: string
+                    required:
+                      - name
+                      - upstream
+                      - topics
+                      - group
+                    type: object
+                  nullable: true
+                  type: array
+                  x-kubernetes-list-map-keys:
+                    - name
+                  x-kubernetes-list-type: map
                 limits:
                   description: "Limits are Node-wide limits."
                   properties:
@@ -953,7 +1142,7 @@ spec:
                     description: "Listener is one client listener."
                     properties:
                       hostnames:
-                        description: "Hostnames limits the listener to these host names."
+                        description: "Hostnames limits the listener to these host names; http and https only."
                         items:
                           type: string
                         type: array
@@ -966,6 +1155,28 @@ spec:
                         maximum: 65535
                         minimum: 1
                         type: integer
+                      mqtt:
+                        description: "MQTT configures an mqtt or mqtts listener, and is required there. Planned (M4: Event ingress)."
+                        properties:
+                          authentication:
+                            description: "Authentication names the Policy that decides on a connection: auth.jwt and auth.api-key read their credential from its password, auth.basic reads user name and password, and auth.mtls the client certificate of an mqtts listener. The requests of the connection have the Consumer it finds."
+                            type: string
+                          maxConnections:
+                            description: "MaxConnections bounds the connections of the listener on each Node; one past it is closed. Default: 10000."
+                            minimum: 1
+                            type: integer
+                          maxKeepAlive:
+                            description: "MaxKeepAlive is the longest keep alive of a client, at most 65,535 s: one that asks for more, or for none, is held to it. A connection is closed once it was silent for one and a half times its keep alive. Default: \"30m0s\"."
+                            pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                            type: string
+                          receiveMaximum:
+                            description: "ReceiveMaximum is how many messages of QoS 1 a connection may have waiting for their acknowledgment. Default: 16."
+                            maximum: 65535
+                            minimum: 1
+                            type: integer
+                        required:
+                          - authentication
+                        type: object
                       name:
                         description: "Name identifies the listener; Routes select listeners by name."
                         type: string
@@ -975,16 +1186,18 @@ spec:
                         minimum: 1
                         type: integer
                       protocol:
-                        description: "Protocol is http or https."
+                        description: "Protocol is http, https, mqtt or mqtts."
                         enum:
                           - http
                           - https
+                          - mqtt
+                          - mqtts
                         type: string
                       proxyProtocol:
                         description: "ProxyProtocol, when true, requires PROXY protocol v2 on this listener; not beside http3: true. Default: false."
                         type: boolean
                       tls:
-                        description: "TLS configures TLS termination; required for https."
+                        description: "TLS configures TLS termination; required for https and mqtts."
                         properties:
                           certificates:
                             description: "Certificates are the served certificates; required for https."
@@ -1082,6 +1295,11 @@ spec:
                       - protocol
                       - port
                     type: object
+                    x-kubernetes-validations:
+                      - message: "mqtt is required when protocol is mqtt"
+                        rule: "!(has(self.protocol) && self.protocol == 'mqtt') || has(self.mqtt)"
+                      - message: "mqtt is required when protocol is mqtts"
+                        rule: "!(has(self.protocol) && self.protocol == 'mqtts') || has(self.mqtt)"
                   minItems: 1
                   type: array
                   x-kubernetes-list-map-keys:
@@ -1928,17 +2146,479 @@ spec:
                     - message: "hashKey is required when algorithm is ring-hash"
                       rule: "!(has(self.algorithm) && self.algorithm == 'ring-hash') || has(self.hashKey)"
                 messaging:
-                  description: "Messaging applies to kafka, nats and mqtt only. Planned (M4)."
+                  description: "Messaging says what a request becomes as a message of a kafka, nats or mqtt Upstream, and how a Node signs in to its brokers. Planned (M4: Event publishing)."
                   properties:
+                    acks:
+                      description: "Acks is what a broker confirms before the client gets its answer: all, leader or none. Default: \"all\"."
+                      enum:
+                        - all
+                        - leader
+                        - none
+                      type: string
+                    compression:
+                      description: "Compression is the codec of record batches: none, gzip, snappy, lz4 or zstd; kafka only. Default: \"none\"."
+                      enum:
+                        - none
+                        - gzip
+                        - snappy
+                        - lz4
+                        - zstd
+                      type: string
+                    credentials:
+                      description: "Credentials sign a Node in to the brokers; without them a Node has no more than the client certificate of tls."
+                      properties:
+                        basic:
+                          description: "Basic signs in with a user name and a password: SASL of Kafka, a user of NATS or the CONNECT packet of MQTT."
+                          properties:
+                            mechanism:
+                              description: "Mechanism is the SASL mechanism of the brokers: plain, scram-sha-256 or scram-sha-512; kafka only, and required there."
+                              enum:
+                                - plain
+                                - scram-sha-256
+                                - scram-sha-512
+                              type: string
+                            password:
+                              description: "Password is the password."
+                              properties:
+                                secretRef:
+                                  description: "SecretRef points to the secret."
+                                  properties:
+                                    key:
+                                      description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                      type: string
+                                    name:
+                                      description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                      minLength: 1
+                                      type: string
+                                    provider:
+                                      description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                      enum:
+                                        - env
+                                        - file
+                                        - kubernetes
+                                        - vault
+                                      type: string
+                                  required:
+                                    - provider
+                                    - name
+                                  type: object
+                                  x-kubernetes-validations:
+                                    - message: "key is required when provider is kubernetes"
+                                      rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                    - message: "key is required when provider is vault"
+                                      rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                              required:
+                                - secretRef
+                              type: object
+                            username:
+                              description: "Username is the user name."
+                              minLength: 1
+                              type: string
+                          required:
+                            - username
+                            - password
+                          type: object
+                        jwt:
+                          description: "JWT is a NATS credentials file: the JWT of a user with the seed of its NKey, which never leaves the Node; nats only."
+                          properties:
+                            secretRef:
+                              description: "SecretRef points to the secret."
+                              properties:
+                                key:
+                                  description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                  type: string
+                                name:
+                                  description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                  minLength: 1
+                                  type: string
+                                provider:
+                                  description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                  enum:
+                                    - env
+                                    - file
+                                    - kubernetes
+                                    - vault
+                                  type: string
+                              required:
+                                - provider
+                                - name
+                              type: object
+                              x-kubernetes-validations:
+                                - message: "key is required when provider is kubernetes"
+                                  rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                - message: "key is required when provider is vault"
+                                  rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                          required:
+                            - secretRef
+                          type: object
+                        nkey:
+                          description: "NKey is the seed of a NATS NKey, which signs the server's challenge and never leaves the Node; nats only."
+                          properties:
+                            secretRef:
+                              description: "SecretRef points to the secret."
+                              properties:
+                                key:
+                                  description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                  type: string
+                                name:
+                                  description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                  minLength: 1
+                                  type: string
+                                provider:
+                                  description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                  enum:
+                                    - env
+                                    - file
+                                    - kubernetes
+                                    - vault
+                                  type: string
+                              required:
+                                - provider
+                                - name
+                              type: object
+                              x-kubernetes-validations:
+                                - message: "key is required when provider is kubernetes"
+                                  rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                - message: "key is required when provider is vault"
+                                  rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                          required:
+                            - secretRef
+                          type: object
+                        oauth2:
+                          description: "OAuth2 signs in with an access token by SASL OAUTHBEARER, obtained under the config fields and rules of auth.upstream-oauth2; kafka only."
+                          properties:
+                            audience:
+                              description: "Audience requests an ID token for this audience instead of an access token for scopes; jwt-bearer, metadata-server, and token-exchange with serviceAccount."
+                              type: string
+                            clientId:
+                              description: "ClientID is the OAuth2 client identifier; client-credentials only, and required there."
+                              type: string
+                            clientSecret:
+                              description: "ClientSecret is the OAuth2 client secret; client-credentials only, and required there."
+                              properties:
+                                secretRef:
+                                  description: "SecretRef points to the secret."
+                                  properties:
+                                    key:
+                                      description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                      type: string
+                                    name:
+                                      description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                      minLength: 1
+                                      type: string
+                                    provider:
+                                      description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                      enum:
+                                        - env
+                                        - file
+                                        - kubernetes
+                                        - vault
+                                      type: string
+                                  required:
+                                    - provider
+                                    - name
+                                  type: object
+                                  x-kubernetes-validations:
+                                    - message: "key is required when provider is kubernetes"
+                                      rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                    - message: "key is required when provider is vault"
+                                      rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                              required:
+                                - secretRef
+                              type: object
+                            grantType:
+                              description: "GrantType is how the token is obtained: client-credentials, jwt-bearer, metadata-server or token-exchange. Default: \"client-credentials\"."
+                              enum:
+                                - client-credentials
+                                - jwt-bearer
+                                - metadata-server
+                                - token-exchange
+                              type: string
+                            scopes:
+                              description: "Scopes are the requested scopes of an access token; not with audience."
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            serviceAccount:
+                              description: "ServiceAccount is the email of the service account token-exchange impersonates for its access token, or for an ID token; token-exchange only."
+                              type: string
+                            serviceAccountKey:
+                              description: "ServiceAccountKey is a service-account JSON key, which signs the jwt-bearer assertion and never leaves the Node; jwt-bearer only, and required there."
+                              properties:
+                                secretRef:
+                                  description: "SecretRef points to the secret."
+                                  properties:
+                                    key:
+                                      description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                      type: string
+                                    name:
+                                      description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                      minLength: 1
+                                      type: string
+                                    provider:
+                                      description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                      enum:
+                                        - env
+                                        - file
+                                        - kubernetes
+                                        - vault
+                                      type: string
+                                  required:
+                                    - provider
+                                    - name
+                                  type: object
+                                  x-kubernetes-validations:
+                                    - message: "key is required when provider is kubernetes"
+                                      rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                    - message: "key is required when provider is vault"
+                                      rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                              required:
+                                - secretRef
+                              type: object
+                            subjectToken:
+                              description: "SubjectToken is the token token-exchange exchanges, such as a projected Kubernetes service account token, sent only to the origin of tokenUrl; token-exchange only, and required there."
+                              properties:
+                                secretRef:
+                                  description: "SecretRef points to the secret."
+                                  properties:
+                                    key:
+                                      description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                      type: string
+                                    name:
+                                      description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                      minLength: 1
+                                      type: string
+                                    provider:
+                                      description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                      enum:
+                                        - env
+                                        - file
+                                        - kubernetes
+                                        - vault
+                                      type: string
+                                  required:
+                                    - provider
+                                    - name
+                                  type: object
+                                  x-kubernetes-validations:
+                                    - message: "key is required when provider is kubernetes"
+                                      rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                    - message: "key is required when provider is vault"
+                                      rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                              required:
+                                - secretRef
+                              type: object
+                            subjectTokenType:
+                              description: "SubjectTokenType is the RFC 8693 type of subjectToken; token-exchange only. Default: \"urn:ietf:params:oauth:token-type:jwt\"."
+                              type: string
+                            timeout:
+                              description: "Timeout bounds a token fetch. Default: \"2s\"."
+                              pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                              type: string
+                            tokenUrl:
+                              description: "TokenURL is the token endpoint and the only destination of clientSecret and subjectToken; it MUST be https (RZ-CFG-037). Required by every grantType but metadata-server, which takes none."
+                              type: string
+                            workloadIdentityProvider:
+                              description: "WorkloadIdentityProvider is the full resource name of the workload identity provider, sent as the exchange's audience; token-exchange only, and required there."
+                              type: string
+                          type: object
+                          x-kubernetes-validations:
+                            - message: "tokenUrl is required when grantType is jwt-bearer"
+                              rule: "!(has(self.grantType) && self.grantType == 'jwt-bearer') || has(self.tokenUrl)"
+                            - message: "serviceAccountKey is required when grantType is jwt-bearer"
+                              rule: "!(has(self.grantType) && self.grantType == 'jwt-bearer') || has(self.serviceAccountKey)"
+                            - message: "tokenUrl is required when grantType is token-exchange"
+                              rule: "!(has(self.grantType) && self.grantType == 'token-exchange') || has(self.tokenUrl)"
+                            - message: "subjectToken is required when grantType is token-exchange"
+                              rule: "!(has(self.grantType) && self.grantType == 'token-exchange') || has(self.subjectToken)"
+                            - message: "workloadIdentityProvider is required when grantType is token-exchange"
+                              rule: "!(has(self.grantType) && self.grantType == 'token-exchange') || has(self.workloadIdentityProvider)"
+                        sigv4:
+                          description: "SigV4 signs in to Amazon MSK by SASL AWS_MSK_IAM; kafka only."
+                          properties:
+                            accessKeyId:
+                              description: "AccessKeyID is the access key ID of static keys; with static only, and required there."
+                              minLength: 1
+                              type: string
+                            region:
+                              description: "Region is the AWS Region the Node signs for."
+                              type: string
+                            roleArn:
+                              description: "RoleARN is the role web-identity assumes at AWS STS; with web-identity only, and required there."
+                              minLength: 1
+                              type: string
+                            secretAccessKey:
+                              description: "SecretAccessKey is the secret access key of static keys, which never leaves the Node; with static only, and required there."
+                              properties:
+                                secretRef:
+                                  description: "SecretRef points to the secret."
+                                  properties:
+                                    key:
+                                      description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                      type: string
+                                    name:
+                                      description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                      minLength: 1
+                                      type: string
+                                    provider:
+                                      description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                      enum:
+                                        - env
+                                        - file
+                                        - kubernetes
+                                        - vault
+                                      type: string
+                                  required:
+                                    - provider
+                                    - name
+                                  type: object
+                                  x-kubernetes-validations:
+                                    - message: "key is required when provider is kubernetes"
+                                      rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                    - message: "key is required when provider is vault"
+                                      rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                              required:
+                                - secretRef
+                              type: object
+                            sessionToken:
+                              description: "SessionToken is the session token of temporary static keys, sent only to the provider; optional, with static only."
+                              properties:
+                                secretRef:
+                                  description: "SecretRef points to the secret."
+                                  properties:
+                                    key:
+                                      description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                      type: string
+                                    name:
+                                      description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                      minLength: 1
+                                      type: string
+                                    provider:
+                                      description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                      enum:
+                                        - env
+                                        - file
+                                        - kubernetes
+                                        - vault
+                                      type: string
+                                  required:
+                                    - provider
+                                    - name
+                                  type: object
+                                  x-kubernetes-validations:
+                                    - message: "key is required when provider is kubernetes"
+                                      rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                    - message: "key is required when provider is vault"
+                                      rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                              required:
+                                - secretRef
+                              type: object
+                            source:
+                              description: "Source is the source of the credentials the Node signs with: static keys, web-identity at AWS STS or the instance's credentials from IMDSv2, which works only where RURALZ_FETCH_ALLOW holds its link-local address."
+                              enum:
+                                - static
+                                - web-identity
+                                - instance-metadata
+                              type: string
+                            webIdentityTokenFile:
+                              description: "WebIdentityTokenFile is the projected token web-identity reads before each exchange; absent, the EKS path /var/run/secrets/eks.amazonaws.com/serviceaccount/token. With web-identity only."
+                              minLength: 1
+                              type: string
+                          required:
+                            - region
+                            - source
+                          type: object
+                          x-kubernetes-validations:
+                            - message: "accessKeyId is required when source is static"
+                              rule: "!(has(self.source) && self.source == 'static') || has(self.accessKeyId)"
+                            - message: "secretAccessKey is required when source is static"
+                              rule: "!(has(self.source) && self.source == 'static') || has(self.secretAccessKey)"
+                            - message: "roleArn is required when source is web-identity"
+                              rule: "!(has(self.source) && self.source == 'web-identity') || has(self.roleArn)"
+                        token:
+                          description: "Token is the token of a NATS server; nats only."
+                          properties:
+                            secretRef:
+                              description: "SecretRef points to the secret."
+                              properties:
+                                key:
+                                  description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                  type: string
+                                name:
+                                  description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                  minLength: 1
+                                  type: string
+                                provider:
+                                  description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                  enum:
+                                    - env
+                                    - file
+                                    - kubernetes
+                                    - vault
+                                  type: string
+                              required:
+                                - provider
+                                - name
+                              type: object
+                              x-kubernetes-validations:
+                                - message: "key is required when provider is kubernetes"
+                                  rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                - message: "key is required when provider is vault"
+                                  rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                          required:
+                            - secretRef
+                          type: object
+                      type: object
+                      x-kubernetes-validations:
+                        - message: "exactly one of basic, oauth2, sigv4, token, nkey, jwt is required"
+                          rule: "(has(self.basic) ? 1 : 0) + (has(self.oauth2) ? 1 : 0) + (has(self.sigv4) ? 1 : 0) + (has(self.token) ? 1 : 0) + (has(self.nkey) ? 1 : 0) + (has(self.jwt) ? 1 : 0) == 1"
+                    headers:
+                      additionalProperties:
+                        minLength: 1
+                        type: string
+                      description: "Headers maps the name of a message header to the CEL expression that computes its value, at most 64: record headers of Kafka, message headers of NATS and user properties of MQTT 5, beside the trace context, which the Node writes."
+                      type: object
                     key:
-                      description: "Key computes the message key."
+                      description: "Key computes the record key; kafka only."
                       minLength: 1
                       type: string
+                    maxValueBytes:
+                      anyOf:
+                        - type: integer
+                        - type: string
+                      description: "MaxValueBytes bounds the value of a message; a larger request body is 413 RZ-RT-003. The broker has a limit of its own. Default: 1048576."
+                      minimum: 0
+                      pattern: "^[0-9]+(\\.[0-9]+)?(k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)$|^[0-9]+$"
+                      x-kubernetes-int-or-string: true
+                    messageId:
+                      description: "MessageID computes the ID by which a consumer knows a message that came twice; default the ID of the request. Every attempt of one request has the same: the header Nats-Msg-Id of NATS, by which a stream drops the second one itself, the header ruralz-message-id of Kafka and the user property ruralz-message-id of MQTT 5."
+                      minLength: 1
+                      type: string
+                    partitioner:
+                      description: "Partitioner spreads records over the partitions of a topic: key-hash or round-robin; kafka only. Default: \"key-hash\"."
+                      enum:
+                        - key-hash
+                        - round-robin
+                      type: string
+                    retain:
+                      description: "Retain asks the broker to keep the message for clients that subscribe later; mqtt only. Default: false."
+                      type: boolean
+                    stream:
+                      description: "Stream is the JetStream stream that takes the subject: a publish that another stream would store, or none, is refused; nats only."
+                      type: string
                     topic:
-                      description: "Topic is the topic or subject."
+                      description: "Topic is the topic of Kafka or MQTT, or the subject of NATS, that every message goes to."
+                      type: string
+                    topicExpression:
+                      description: "TopicExpression computes the topic or subject of each message instead. A result that is empty or holds a wildcard, or a character that the protocol does not allow, answers 502."
+                      minLength: 1
                       type: string
                   type: object
                   x-kubernetes-map-type: atomic
+                  x-kubernetes-validations:
+                    - message: "at most one of topic, topicExpression is allowed"
+                      rule: "!(has(self.topic) && has(self.topicExpression))"
                 policies:
                   description: "Policies attaches upstream-leg Policies in authored order."
                   items:
@@ -1974,6 +2654,35 @@ spec:
                       description: "Attempts counts retries after the first attempt. Default: 1."
                       minimum: 0
                       type: integer
+                    backoff:
+                      description: "Backoff bounds the wait before each retry, a random time up to its bound. Planned (M4: Traffic and Plugins)."
+                      properties:
+                        base:
+                          description: "Base is the bound of the wait before the first retry. Default: \"25ms\"."
+                          pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                          type: string
+                        max:
+                          description: "Max is the bound that no wait passes. Default: \"250ms\"."
+                          pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                          type: string
+                      type: object
+                    budget:
+                      description: "Budget bounds the retries and hedges in flight to the Upstream on each Node. Planned (M4: Traffic and Plugins)."
+                      properties:
+                        min:
+                          description: "Min is how many are always allowed, whatever the share. Default: 3."
+                          minimum: 0
+                          type: integer
+                        percent:
+                          description: "Percent is their share of the first attempts in flight. Default: 20."
+                          maximum: 100
+                          minimum: 0
+                          type: integer
+                      type: object
+                    hedgeDelay:
+                      description: "HedgeDelay is how long the first attempt may go without response headers before the Node sends the request to another Endpoint too and takes the answer that comes first; unset, it never does. Only for requests that may be sent twice: http, queries of graphql and the grpc methods whose descriptors call them idempotent. Planned (M4: Traffic and Plugins)."
+                      pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                      type: string
                     perTryTimeout:
                       description: "PerTryTimeout is the deadline of each attempt; default the leg time left divided by the retries left plus one."
                       pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
@@ -2441,17 +3150,479 @@ spec:
                     - message: "hashKey is required when algorithm is ring-hash"
                       rule: "!(has(self.algorithm) && self.algorithm == 'ring-hash') || has(self.hashKey)"
                 messaging:
-                  description: "Messaging applies to kafka, nats and mqtt only. Planned (M4)."
+                  description: "Messaging says what a request becomes as a message of a kafka, nats or mqtt Upstream, and how a Node signs in to its brokers. Planned (M4: Event publishing)."
                   properties:
+                    acks:
+                      description: "Acks is what a broker confirms before the client gets its answer: all, leader or none. Default: \"all\"."
+                      enum:
+                        - all
+                        - leader
+                        - none
+                      type: string
+                    compression:
+                      description: "Compression is the codec of record batches: none, gzip, snappy, lz4 or zstd; kafka only. Default: \"none\"."
+                      enum:
+                        - none
+                        - gzip
+                        - snappy
+                        - lz4
+                        - zstd
+                      type: string
+                    credentials:
+                      description: "Credentials sign a Node in to the brokers; without them a Node has no more than the client certificate of tls."
+                      properties:
+                        basic:
+                          description: "Basic signs in with a user name and a password: SASL of Kafka, a user of NATS or the CONNECT packet of MQTT."
+                          properties:
+                            mechanism:
+                              description: "Mechanism is the SASL mechanism of the brokers: plain, scram-sha-256 or scram-sha-512; kafka only, and required there."
+                              enum:
+                                - plain
+                                - scram-sha-256
+                                - scram-sha-512
+                              type: string
+                            password:
+                              description: "Password is the password."
+                              properties:
+                                secretRef:
+                                  description: "SecretRef points to the secret."
+                                  properties:
+                                    key:
+                                      description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                      type: string
+                                    name:
+                                      description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                      minLength: 1
+                                      type: string
+                                    provider:
+                                      description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                      enum:
+                                        - env
+                                        - file
+                                        - kubernetes
+                                        - vault
+                                      type: string
+                                  required:
+                                    - provider
+                                    - name
+                                  type: object
+                                  x-kubernetes-validations:
+                                    - message: "key is required when provider is kubernetes"
+                                      rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                    - message: "key is required when provider is vault"
+                                      rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                              required:
+                                - secretRef
+                              type: object
+                            username:
+                              description: "Username is the user name."
+                              minLength: 1
+                              type: string
+                          required:
+                            - username
+                            - password
+                          type: object
+                        jwt:
+                          description: "JWT is a NATS credentials file: the JWT of a user with the seed of its NKey, which never leaves the Node; nats only."
+                          properties:
+                            secretRef:
+                              description: "SecretRef points to the secret."
+                              properties:
+                                key:
+                                  description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                  type: string
+                                name:
+                                  description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                  minLength: 1
+                                  type: string
+                                provider:
+                                  description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                  enum:
+                                    - env
+                                    - file
+                                    - kubernetes
+                                    - vault
+                                  type: string
+                              required:
+                                - provider
+                                - name
+                              type: object
+                              x-kubernetes-validations:
+                                - message: "key is required when provider is kubernetes"
+                                  rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                - message: "key is required when provider is vault"
+                                  rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                          required:
+                            - secretRef
+                          type: object
+                        nkey:
+                          description: "NKey is the seed of a NATS NKey, which signs the server's challenge and never leaves the Node; nats only."
+                          properties:
+                            secretRef:
+                              description: "SecretRef points to the secret."
+                              properties:
+                                key:
+                                  description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                  type: string
+                                name:
+                                  description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                  minLength: 1
+                                  type: string
+                                provider:
+                                  description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                  enum:
+                                    - env
+                                    - file
+                                    - kubernetes
+                                    - vault
+                                  type: string
+                              required:
+                                - provider
+                                - name
+                              type: object
+                              x-kubernetes-validations:
+                                - message: "key is required when provider is kubernetes"
+                                  rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                - message: "key is required when provider is vault"
+                                  rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                          required:
+                            - secretRef
+                          type: object
+                        oauth2:
+                          description: "OAuth2 signs in with an access token by SASL OAUTHBEARER, obtained under the config fields and rules of auth.upstream-oauth2; kafka only."
+                          properties:
+                            audience:
+                              description: "Audience requests an ID token for this audience instead of an access token for scopes; jwt-bearer, metadata-server, and token-exchange with serviceAccount."
+                              type: string
+                            clientId:
+                              description: "ClientID is the OAuth2 client identifier; client-credentials only, and required there."
+                              type: string
+                            clientSecret:
+                              description: "ClientSecret is the OAuth2 client secret; client-credentials only, and required there."
+                              properties:
+                                secretRef:
+                                  description: "SecretRef points to the secret."
+                                  properties:
+                                    key:
+                                      description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                      type: string
+                                    name:
+                                      description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                      minLength: 1
+                                      type: string
+                                    provider:
+                                      description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                      enum:
+                                        - env
+                                        - file
+                                        - kubernetes
+                                        - vault
+                                      type: string
+                                  required:
+                                    - provider
+                                    - name
+                                  type: object
+                                  x-kubernetes-validations:
+                                    - message: "key is required when provider is kubernetes"
+                                      rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                    - message: "key is required when provider is vault"
+                                      rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                              required:
+                                - secretRef
+                              type: object
+                            grantType:
+                              description: "GrantType is how the token is obtained: client-credentials, jwt-bearer, metadata-server or token-exchange. Default: \"client-credentials\"."
+                              enum:
+                                - client-credentials
+                                - jwt-bearer
+                                - metadata-server
+                                - token-exchange
+                              type: string
+                            scopes:
+                              description: "Scopes are the requested scopes of an access token; not with audience."
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            serviceAccount:
+                              description: "ServiceAccount is the email of the service account token-exchange impersonates for its access token, or for an ID token; token-exchange only."
+                              type: string
+                            serviceAccountKey:
+                              description: "ServiceAccountKey is a service-account JSON key, which signs the jwt-bearer assertion and never leaves the Node; jwt-bearer only, and required there."
+                              properties:
+                                secretRef:
+                                  description: "SecretRef points to the secret."
+                                  properties:
+                                    key:
+                                      description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                      type: string
+                                    name:
+                                      description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                      minLength: 1
+                                      type: string
+                                    provider:
+                                      description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                      enum:
+                                        - env
+                                        - file
+                                        - kubernetes
+                                        - vault
+                                      type: string
+                                  required:
+                                    - provider
+                                    - name
+                                  type: object
+                                  x-kubernetes-validations:
+                                    - message: "key is required when provider is kubernetes"
+                                      rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                    - message: "key is required when provider is vault"
+                                      rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                              required:
+                                - secretRef
+                              type: object
+                            subjectToken:
+                              description: "SubjectToken is the token token-exchange exchanges, such as a projected Kubernetes service account token, sent only to the origin of tokenUrl; token-exchange only, and required there."
+                              properties:
+                                secretRef:
+                                  description: "SecretRef points to the secret."
+                                  properties:
+                                    key:
+                                      description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                      type: string
+                                    name:
+                                      description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                      minLength: 1
+                                      type: string
+                                    provider:
+                                      description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                      enum:
+                                        - env
+                                        - file
+                                        - kubernetes
+                                        - vault
+                                      type: string
+                                  required:
+                                    - provider
+                                    - name
+                                  type: object
+                                  x-kubernetes-validations:
+                                    - message: "key is required when provider is kubernetes"
+                                      rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                    - message: "key is required when provider is vault"
+                                      rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                              required:
+                                - secretRef
+                              type: object
+                            subjectTokenType:
+                              description: "SubjectTokenType is the RFC 8693 type of subjectToken; token-exchange only. Default: \"urn:ietf:params:oauth:token-type:jwt\"."
+                              type: string
+                            timeout:
+                              description: "Timeout bounds a token fetch. Default: \"2s\"."
+                              pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                              type: string
+                            tokenUrl:
+                              description: "TokenURL is the token endpoint and the only destination of clientSecret and subjectToken; it MUST be https (RZ-CFG-037). Required by every grantType but metadata-server, which takes none."
+                              type: string
+                            workloadIdentityProvider:
+                              description: "WorkloadIdentityProvider is the full resource name of the workload identity provider, sent as the exchange's audience; token-exchange only, and required there."
+                              type: string
+                          type: object
+                          x-kubernetes-validations:
+                            - message: "tokenUrl is required when grantType is jwt-bearer"
+                              rule: "!(has(self.grantType) && self.grantType == 'jwt-bearer') || has(self.tokenUrl)"
+                            - message: "serviceAccountKey is required when grantType is jwt-bearer"
+                              rule: "!(has(self.grantType) && self.grantType == 'jwt-bearer') || has(self.serviceAccountKey)"
+                            - message: "tokenUrl is required when grantType is token-exchange"
+                              rule: "!(has(self.grantType) && self.grantType == 'token-exchange') || has(self.tokenUrl)"
+                            - message: "subjectToken is required when grantType is token-exchange"
+                              rule: "!(has(self.grantType) && self.grantType == 'token-exchange') || has(self.subjectToken)"
+                            - message: "workloadIdentityProvider is required when grantType is token-exchange"
+                              rule: "!(has(self.grantType) && self.grantType == 'token-exchange') || has(self.workloadIdentityProvider)"
+                        sigv4:
+                          description: "SigV4 signs in to Amazon MSK by SASL AWS_MSK_IAM; kafka only."
+                          properties:
+                            accessKeyId:
+                              description: "AccessKeyID is the access key ID of static keys; with static only, and required there."
+                              minLength: 1
+                              type: string
+                            region:
+                              description: "Region is the AWS Region the Node signs for."
+                              type: string
+                            roleArn:
+                              description: "RoleARN is the role web-identity assumes at AWS STS; with web-identity only, and required there."
+                              minLength: 1
+                              type: string
+                            secretAccessKey:
+                              description: "SecretAccessKey is the secret access key of static keys, which never leaves the Node; with static only, and required there."
+                              properties:
+                                secretRef:
+                                  description: "SecretRef points to the secret."
+                                  properties:
+                                    key:
+                                      description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                      type: string
+                                    name:
+                                      description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                      minLength: 1
+                                      type: string
+                                    provider:
+                                      description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                      enum:
+                                        - env
+                                        - file
+                                        - kubernetes
+                                        - vault
+                                      type: string
+                                  required:
+                                    - provider
+                                    - name
+                                  type: object
+                                  x-kubernetes-validations:
+                                    - message: "key is required when provider is kubernetes"
+                                      rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                    - message: "key is required when provider is vault"
+                                      rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                              required:
+                                - secretRef
+                              type: object
+                            sessionToken:
+                              description: "SessionToken is the session token of temporary static keys, sent only to the provider; optional, with static only."
+                              properties:
+                                secretRef:
+                                  description: "SecretRef points to the secret."
+                                  properties:
+                                    key:
+                                      description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                      type: string
+                                    name:
+                                      description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                      minLength: 1
+                                      type: string
+                                    provider:
+                                      description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                      enum:
+                                        - env
+                                        - file
+                                        - kubernetes
+                                        - vault
+                                      type: string
+                                  required:
+                                    - provider
+                                    - name
+                                  type: object
+                                  x-kubernetes-validations:
+                                    - message: "key is required when provider is kubernetes"
+                                      rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                    - message: "key is required when provider is vault"
+                                      rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                              required:
+                                - secretRef
+                              type: object
+                            source:
+                              description: "Source is the source of the credentials the Node signs with: static keys, web-identity at AWS STS or the instance's credentials from IMDSv2, which works only where RURALZ_FETCH_ALLOW holds its link-local address."
+                              enum:
+                                - static
+                                - web-identity
+                                - instance-metadata
+                              type: string
+                            webIdentityTokenFile:
+                              description: "WebIdentityTokenFile is the projected token web-identity reads before each exchange; absent, the EKS path /var/run/secrets/eks.amazonaws.com/serviceaccount/token. With web-identity only."
+                              minLength: 1
+                              type: string
+                          required:
+                            - region
+                            - source
+                          type: object
+                          x-kubernetes-validations:
+                            - message: "accessKeyId is required when source is static"
+                              rule: "!(has(self.source) && self.source == 'static') || has(self.accessKeyId)"
+                            - message: "secretAccessKey is required when source is static"
+                              rule: "!(has(self.source) && self.source == 'static') || has(self.secretAccessKey)"
+                            - message: "roleArn is required when source is web-identity"
+                              rule: "!(has(self.source) && self.source == 'web-identity') || has(self.roleArn)"
+                        token:
+                          description: "Token is the token of a NATS server; nats only."
+                          properties:
+                            secretRef:
+                              description: "SecretRef points to the secret."
+                              properties:
+                                key:
+                                  description: "Key selects a JSON member of a file, and is required for kubernetes, the Secret's data key, and vault, the string field; unused for env."
+                                  type: string
+                                name:
+                                  description: "Name is the variable, absolute file path, Kubernetes Secret name or Vault API path after /v1/, such as secret/data/app."
+                                  minLength: 1
+                                  type: string
+                                provider:
+                                  description: "Provider resolves the secret: env, file, kubernetes (a Secret in the Node's namespace) or vault."
+                                  enum:
+                                    - env
+                                    - file
+                                    - kubernetes
+                                    - vault
+                                  type: string
+                              required:
+                                - provider
+                                - name
+                              type: object
+                              x-kubernetes-validations:
+                                - message: "key is required when provider is kubernetes"
+                                  rule: "!(has(self.provider) && self.provider == 'kubernetes') || has(self.key)"
+                                - message: "key is required when provider is vault"
+                                  rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
+                          required:
+                            - secretRef
+                          type: object
+                      type: object
+                      x-kubernetes-validations:
+                        - message: "exactly one of basic, oauth2, sigv4, token, nkey, jwt is required"
+                          rule: "(has(self.basic) ? 1 : 0) + (has(self.oauth2) ? 1 : 0) + (has(self.sigv4) ? 1 : 0) + (has(self.token) ? 1 : 0) + (has(self.nkey) ? 1 : 0) + (has(self.jwt) ? 1 : 0) == 1"
+                    headers:
+                      additionalProperties:
+                        minLength: 1
+                        type: string
+                      description: "Headers maps the name of a message header to the CEL expression that computes its value, at most 64: record headers of Kafka, message headers of NATS and user properties of MQTT 5, beside the trace context, which the Node writes."
+                      type: object
                     key:
-                      description: "Key computes the message key."
+                      description: "Key computes the record key; kafka only."
                       minLength: 1
                       type: string
+                    maxValueBytes:
+                      anyOf:
+                        - type: integer
+                        - type: string
+                      description: "MaxValueBytes bounds the value of a message; a larger request body is 413 RZ-RT-003. The broker has a limit of its own. Default: 1048576."
+                      minimum: 0
+                      pattern: "^[0-9]+(\\.[0-9]+)?(k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)$|^[0-9]+$"
+                      x-kubernetes-int-or-string: true
+                    messageId:
+                      description: "MessageID computes the ID by which a consumer knows a message that came twice; default the ID of the request. Every attempt of one request has the same: the header Nats-Msg-Id of NATS, by which a stream drops the second one itself, the header ruralz-message-id of Kafka and the user property ruralz-message-id of MQTT 5."
+                      minLength: 1
+                      type: string
+                    partitioner:
+                      description: "Partitioner spreads records over the partitions of a topic: key-hash or round-robin; kafka only. Default: \"key-hash\"."
+                      enum:
+                        - key-hash
+                        - round-robin
+                      type: string
+                    retain:
+                      description: "Retain asks the broker to keep the message for clients that subscribe later; mqtt only. Default: false."
+                      type: boolean
+                    stream:
+                      description: "Stream is the JetStream stream that takes the subject: a publish that another stream would store, or none, is refused; nats only."
+                      type: string
                     topic:
-                      description: "Topic is the topic or subject."
+                      description: "Topic is the topic of Kafka or MQTT, or the subject of NATS, that every message goes to."
+                      type: string
+                    topicExpression:
+                      description: "TopicExpression computes the topic or subject of each message instead. A result that is empty or holds a wildcard, or a character that the protocol does not allow, answers 502."
+                      minLength: 1
                       type: string
                   type: object
                   x-kubernetes-map-type: atomic
+                  x-kubernetes-validations:
+                    - message: "at most one of topic, topicExpression is allowed"
+                      rule: "!(has(self.topic) && has(self.topicExpression))"
                 policies:
                   description: "Policies attaches upstream-leg Policies in authored order."
                   items:
@@ -2487,6 +3658,35 @@ spec:
                       description: "Attempts counts retries after the first attempt. Default: 1."
                       minimum: 0
                       type: integer
+                    backoff:
+                      description: "Backoff bounds the wait before each retry, a random time up to its bound. Planned (M4: Traffic and Plugins)."
+                      properties:
+                        base:
+                          description: "Base is the bound of the wait before the first retry. Default: \"25ms\"."
+                          pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                          type: string
+                        max:
+                          description: "Max is the bound that no wait passes. Default: \"250ms\"."
+                          pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                          type: string
+                      type: object
+                    budget:
+                      description: "Budget bounds the retries and hedges in flight to the Upstream on each Node. Planned (M4: Traffic and Plugins)."
+                      properties:
+                        min:
+                          description: "Min is how many are always allowed, whatever the share. Default: 3."
+                          minimum: 0
+                          type: integer
+                        percent:
+                          description: "Percent is their share of the first attempts in flight. Default: 20."
+                          maximum: 100
+                          minimum: 0
+                          type: integer
+                      type: object
+                    hedgeDelay:
+                      description: "HedgeDelay is how long the first attempt may go without response headers before the Node sends the request to another Endpoint too and takes the answer that comes first; unset, it never does. Only for requests that may be sent twice: http, queries of graphql and the grpc methods whose descriptors call them idempotent. Planned (M4: Traffic and Plugins)."
+                      pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
+                      type: string
                     perTryTimeout:
                       description: "PerTryTimeout is the deadline of each attempt; default the leg time left divided by the retries left plus one."
                       pattern: "^(0|(([0-9]+(\\.[0-9]*)?|\\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$"
@@ -2764,6 +3964,7 @@ spec:
                   description: "ABI is the Plugin ABI the artifact implements."
                   enum:
                     - ruralz.plugin.v1
+                    - proxy-wasm
                   type: string
                 capabilities:
                   description: "Capabilities are the granted Capabilities; nothing else is granted."
@@ -2939,6 +4140,7 @@ spec:
                   description: "ABI is the Plugin ABI the artifact implements."
                   enum:
                     - ruralz.plugin.v1
+                    - proxy-wasm
                   type: string
                 capabilities:
                   description: "Capabilities are the granted Capabilities; nothing else is granted."
@@ -5820,6 +7022,12 @@ spec:
                     - mode
                     - steps
                   type: object
+                eventSources:
+                  description: "EventSources names the event sources of the Gateway whose messages the Route takes, by the topic in match; beside match.topic only. A match.topic Route without it takes the messages of mqtt and mqtts listeners. Planned (M4: Event ingress)."
+                  items:
+                    type: string
+                  type: array
+                  x-kubernetes-list-type: atomic
                 excludePolicies:
                   description: "ExcludePolicies removes inherited Gateway Policies."
                   items:
@@ -5998,7 +7206,7 @@ spec:
                         - message: "exactly one of exact, prefix, template, regex is required"
                           rule: "(has(self.exact) ? 1 : 0) + (has(self.prefix) ? 1 : 0) + (has(self.template) ? 1 : 0) + (has(self.regex) ? 1 : 0) == 1"
                     topic:
-                      description: "Topic matches an event topic. Planned (M4); its ingress declaration is OQ-configuration-model-11."
+                      description: "Topic matches the topic or subject of a message, level by level: a level is a text or {name}, which takes any one level, and the last may be {name...}, which takes the rest. Captures reach CEL as request.pathParams. Planned (M4: Event ingress)."
                       type: string
                     when:
                       description: "When is a CEL condition over the request without its body."
@@ -6301,6 +7509,12 @@ spec:
                     - mode
                     - steps
                   type: object
+                eventSources:
+                  description: "EventSources names the event sources of the Gateway whose messages the Route takes, by the topic in match; beside match.topic only. A match.topic Route without it takes the messages of mqtt and mqtts listeners. Planned (M4: Event ingress)."
+                  items:
+                    type: string
+                  type: array
+                  x-kubernetes-list-type: atomic
                 excludePolicies:
                   description: "ExcludePolicies removes inherited Gateway Policies."
                   items:
@@ -6479,7 +7693,7 @@ spec:
                         - message: "exactly one of exact, prefix, template, regex is required"
                           rule: "(has(self.exact) ? 1 : 0) + (has(self.prefix) ? 1 : 0) + (has(self.template) ? 1 : 0) + (has(self.regex) ? 1 : 0) == 1"
                     topic:
-                      description: "Topic matches an event topic. Planned (M4); its ingress declaration is OQ-configuration-model-11."
+                      description: "Topic matches the topic or subject of a message, level by level: a level is a text or {name}, which takes any one level, and the last may be {name...}, which takes the rest. Captures reach CEL as request.pathParams. Planned (M4: Event ingress)."
                       type: string
                     when:
                       description: "When is a CEL condition over the request without its body."

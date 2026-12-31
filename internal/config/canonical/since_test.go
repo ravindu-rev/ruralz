@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,9 +117,48 @@ func TestSinceAboveLevel(t *testing.T) {
 	}
 }
 
-// TestEncodeLevel: the content needs the highest level of the fields it
-// writes, fields left out at their defaults not counted, renders alike at
-// every level that serves them, and is refused at a lower one.
+// TestValueAboveLevel: an enum value above the served level, in a member and
+// in a list, is content from a newer producer; one outside the enum is left to
+// schema validation.
+func TestValueAboveLevel(t *testing.T) {
+	idx := syntheticIndex(t)
+	content := synthEncode(t, `{"kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"wire": "c", "wires": ["a", "c", "b", "d"]}}`)
+	dec := NewDecoder(idx, DecoderOptions{})
+	if _, err := dec.Decode(context.Background(), content, Source{}); err != nil {
+		t.Fatalf("level-2 decoder: %v", err)
+	}
+	for _, tt := range []struct {
+		level int
+		want  []string
+	}{
+		{1, []string{
+			"spec.wire: value is at schema level 2, above this release's level 1",
+			"spec.wires[item=c]: value is at schema level 2, above this release's level 1",
+		}},
+		{0, []string{
+			"spec.wire: value is at schema level 2, above this release's level 0",
+			"spec.wires[item=c]: value is at schema level 2, above this release's level 0",
+			"spec.wires[item=b]: value is at schema level 1, above this release's level 0",
+		}},
+	} {
+		dec.level = tt.level
+		_, err := dec.Decode(context.Background(), content, Source{})
+		var got []string
+		for _, d := range DiagnosticsOf(err) {
+			if d.Code != CodeNewer || d.Column == 0 {
+				t.Errorf("level-%d decoder: %+v, want %s with a position", tt.level, d, CodeNewer)
+			}
+			got = append(got, d.Path.String()+": "+d.Message)
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("level-%d decoder:\n%q\nwant\n%q", tt.level, got, tt.want)
+		}
+	}
+}
+
+// TestEncodeLevel: the content needs the highest level of the fields and enum
+// values it writes, fields left out at their defaults not counted, renders
+// alike at every level that serves them, and is refused at a lower one.
 func TestEncodeLevel(t *testing.T) {
 	enc := NewEncoder(syntheticIndex(t))
 	for _, tt := range []struct {
@@ -130,6 +170,9 @@ func TestEncodeLevel(t *testing.T) {
 		{"a level-0 field", `{"kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"port": 81}}`, 0},
 		{"a level-1 field", `{"kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"mode": "slow"}}`, 1},
 		{"a level-2 field", `{"kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"mode": "slow", "future": "x"}}`, 2},
+		{"a level-0 value", `{"kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"wire": "a", "wires": ["a"]}}`, 0},
+		{"a level-1 value", `{"kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"wire": "b"}}`, 1},
+		{"a level-2 value in a list", `{"kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"wire": "a", "wires": ["b", "c", "a"]}}`, 2},
 	} {
 		// A second resource makes the encode split its work.
 		b := bundleOf(t, tt.doc, `{"kind": "Route", "metadata": {"name": "r"}, "spec": {}}`)

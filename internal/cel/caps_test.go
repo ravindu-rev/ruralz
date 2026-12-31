@@ -224,6 +224,9 @@ func TestClientRequestSites(t *testing.T) {
 		{at(expr.PlaceRetryOn), false},
 		{at(expr.PlaceFailureWhen), false},
 		{at(expr.PlaceMessagingKey), false},
+		{at(expr.PlaceMessagingTopic), false},
+		{at(expr.PlaceMessagingHeaders), false},
+		{at(expr.PlaceMessagingID), false},
 	}
 	for _, tt := range tests {
 		se, ok := resolve(tt.site)

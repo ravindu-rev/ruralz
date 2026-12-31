@@ -102,8 +102,8 @@ func (e *Encoder) Encode(ctx context.Context, b *hub.Bundle, opt Options) (revis
 }
 
 // EncodeLevel is Encode that also returns the lowest schema level that
-// serves the content: the highest x-ruralz-since of a field it writes, 0
-// when it writes none.
+// serves the content: the highest x-ruralz-since of a field and
+// x-ruralz-since-values of an enum value it writes, 0 when it writes none.
 func (e *Encoder) EncodeLevel(ctx context.Context, b *hub.Bundle, opt Options) (revision.Revision, int, error) {
 	if b == nil {
 		return revision.Revision{}, 0, fmt.Errorf("%w: no Bundle", ErrEncode)
@@ -240,7 +240,7 @@ func (e *Encoder) encode(ctx context.Context, items []item, opt Options, y *yiel
 		needs = max(needs, ws[wk].needs)
 	}
 	if needs > opt.Level {
-		return revision.Revision{}, 0, fmt.Errorf("%w: a field of schema level %d is set in a Bundle rendered at level %d", ErrEncode, needs, opt.Level)
+		return revision.Revision{}, 0, fmt.Errorf("%w: a field or an enum value of schema level %d is set in a Bundle rendered at level %d", ErrEncode, needs, opt.Level)
 	}
 	var content []byte
 	if chunks == 1 {
@@ -368,8 +368,8 @@ func encodeError(id string, err error) error {
 // one goroutine; order is the stack of member sort scratch, y the
 // goroutine's yield timer (nil for none), defaults the canonical bytes of
 // the default of each since position met, encoded once per writer (schema
-// nodes are immutable), and needs the highest x-ruralz-since of a member
-// it wrote.
+// nodes are immutable), and needs the highest schema level of a member and
+// of an enum value it wrote.
 type writer struct {
 	order    []int
 	y        *yielder
@@ -488,6 +488,7 @@ func (w *writer) value(dst []byte, n *tree.Node, s *schemaidx.Node, depth int) (
 		if err != nil {
 			return dst, &nodeError{msg: "string is not valid UTF-8", err: err}
 		}
+		w.needs = max(w.needs, s.ValueSince(n.Text))
 		return out, nil
 	case tree.KindList:
 		return w.list(dst, n, s, depth)

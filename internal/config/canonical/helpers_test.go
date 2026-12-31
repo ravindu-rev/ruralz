@@ -86,10 +86,13 @@ const synthetic = `{
       "mode": {"type": "string", "default": "fast", "x-ruralz-since": 1},
       "extra": {"type": "string", "x-ruralz-since": 1},
       "future": {"type": "string", "x-ruralz-since": 2},
+      "wire": {"$ref": "#/$defs/Wire"},
+      "wires": {"type": "array", "items": {"$ref": "#/$defs/Wire"}, "x-ruralz-list": {"type": "set"}},
       "tuning": {"$ref": "#/$defs/Tuning"},
       "items": {"type": "array", "items": {"$ref": "#/$defs/Tuning"}, "x-ruralz-list": {"type": "atomic"}},
       "byName": {"type": "object", "additionalProperties": {"$ref": "#/$defs/Tuning"}},
       "open": {"type": "object"}}},
+    "Wire": {"type": "string", "enum": ["a", "b", "c"], "x-ruralz-since-values": {"b": 1, "c": 2}},
     "Tuning": {"type": "object", "additionalProperties": false, "properties": {
       "name": {"type": "string"},
       "depth": {"type": "integer", "default": 3, "x-ruralz-since": 1},

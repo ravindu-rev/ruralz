@@ -239,7 +239,7 @@ func TestPlannedMilestones(t *testing.T) {
 // TestPlannedMarkerPlaces checks where +ruralz:planned may stand: not on a
 // struct type that is no kind's spec type, not on a Kind or PolicyType
 // constant, not on a named string type, and a constant takes no other
-// marker.
+// marker than it and +ruralz:since.
 func TestPlannedMarkerPlaces(t *testing.T) {
 	cases := []struct {
 		name, src, want string
@@ -334,21 +334,33 @@ func TestCommittedPlannedIsCurrent(t *testing.T) {
 
 // TestReleasePlanned pins the served-feature table of the release to the
 // RZ-CFG-040 row of docs/architecture/02-configuration-model.md "Error
-// codes": the match.topic of a Route, and the protocols kafka, nats and mqtt of
-// an Upstream with messaging. Policy types take theirs from the Policy type
-// registry, so none is a row.
+// codes": publishing to brokers with the event-publishing track; hedging, the
+// budget and backoff of retries and proxy-wasm with traffic-plugins; event
+// sources, match.topic and MQTT listeners with event-ingress. Policy types take
+// theirs from the Policy type registry, so none is a row.
 func TestReleasePlanned(t *testing.T) {
 	rows, err := plannedTable(realInput(t), milestone.Released())
 	if err != nil {
 		t.Fatal(err)
 	}
-	m4 := milestone.Item{Milestone: 4}
+	publishing := milestone.Item{Milestone: 4, Track: milestone.EventPublishing}
+	plugins := milestone.Item{Milestone: 4, Track: milestone.TrafficPlugins}
+	ingress := milestone.Item{Milestone: 4, Track: milestone.EventIngress}
 	want := []feature{
-		{kind: "Route", path: "spec.match.topic", planned: m4},
-		{kind: "Upstream", path: "spec.messaging", planned: m4},
-		{kind: "Upstream", path: "spec.protocol", value: "kafka", planned: m4},
-		{kind: "Upstream", path: "spec.protocol", value: "mqtt", planned: m4},
-		{kind: "Upstream", path: "spec.protocol", value: "nats", planned: m4},
+		{kind: "Gateway", path: "spec.eventSources", planned: ingress},
+		{kind: "Gateway", path: "spec.listeners[].mqtt", planned: ingress},
+		{kind: "Gateway", path: "spec.listeners[].protocol", value: "mqtt", planned: ingress},
+		{kind: "Gateway", path: "spec.listeners[].protocol", value: "mqtts", planned: ingress},
+		{kind: "Plugin", path: "spec.abi", value: "proxy-wasm", planned: plugins},
+		{kind: "Route", path: "spec.eventSources", planned: ingress},
+		{kind: "Route", path: "spec.match.topic", planned: ingress},
+		{kind: "Upstream", path: "spec.messaging", planned: publishing},
+		{kind: "Upstream", path: "spec.protocol", value: "kafka", planned: publishing},
+		{kind: "Upstream", path: "spec.protocol", value: "mqtt", planned: publishing},
+		{kind: "Upstream", path: "spec.protocol", value: "nats", planned: publishing},
+		{kind: "Upstream", path: "spec.retries.backoff", planned: plugins},
+		{kind: "Upstream", path: "spec.retries.budget", planned: plugins},
+		{kind: "Upstream", path: "spec.retries.hedgeDelay", planned: plugins},
 	}
 	if !slices.Equal(rows, want) {
 		t.Errorf("served-feature table =\n%+v\nwant\n%+v", rows, want)

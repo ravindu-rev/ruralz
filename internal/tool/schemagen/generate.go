@@ -387,10 +387,23 @@ func (g *generator) stringDef(t reflect.Type) (schema, error) {
 	}
 	if len(info.enum) > 0 {
 		values := make([]any, len(info.enum))
+		levels := schema{}
 		for i, v := range info.enum {
 			values[i] = v
+			m, ok := info.consts[v].get("since")
+			if !ok {
+				continue
+			}
+			n, err := sinceLevel(m)
+			if err != nil {
+				return nil, fmt.Errorf("type %s: the constant %q: %w", name, v, err)
+			}
+			levels[v] = n
 		}
 		s["enum"] = values
+		if len(levels) > 0 {
+			s["x-ruralz-since-values"] = levels
+		}
 	}
 	if err := applyValueMarkers(s, info.doc, "type "+name); err != nil {
 		return nil, err
@@ -402,6 +415,15 @@ func (g *generator) stringDef(t reflect.Type) (schema, error) {
 	}
 	g.defs[name] = s
 	return ref(name), nil
+}
+
+// sinceLevel returns the schema level of the +ruralz:since marker m.
+func sinceLevel(m marker) (int, error) {
+	n, err := strconv.Atoi(m.value)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("+ruralz:since=%s: want a level of 1 or more", m.value)
+	}
+	return n, nil
 }
 
 // structDef registers a struct definition.
@@ -660,9 +682,9 @@ func (g *generator) fieldSchema(parent reflect.Type, f reflect.StructField, d do
 			impact = classes
 			annotations["x-ruralz-impact"] = toAny(classes)
 		case "since":
-			n, err := strconv.Atoi(m.value)
-			if err != nil || n < 1 {
-				return nil, false, fmt.Errorf("+ruralz:since=%s: want a level of 1 or more", m.value)
+			n, err := sinceLevel(m)
+			if err != nil {
+				return nil, false, err
 			}
 			annotations["x-ruralz-since"] = n
 		case "validation":

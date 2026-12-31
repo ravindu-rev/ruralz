@@ -202,12 +202,16 @@ func rawKeywords(t *testing.T, ptr string, m map[string]any) (Keywords, any, boo
 func TestEveryMarkerFound(t *testing.T) {
 	// Keyed-list keys and defaults are found for every marker the generator
 	// emitted: defaults (table-free), list keywords, since, impact, and the
-	// ref, secret and cel positions.
+	// ref, secret and cel positions. The levels of enum values stand beside
+	// the enum, in a definition that fields refer to.
 	x := v1(t)
-	byFirstPart := map[string][]Field{}
+	byFirstPart, byPart := map[string][]Field{}, map[string][]Field{}
 	for _, f := range x.Fields() {
 		p := f.Node.parts[0].ptr
 		byFirstPart[p] = append(byFirstPart[p], f)
+		for _, p := range f.Node.parts {
+			byPart[p.ptr] = append(byPart[p.ptr], f)
+		}
 	}
 	markers := 0
 	rawSchemas(rawDoc(t), func(ptr string, m map[string]any) {
@@ -215,6 +219,26 @@ func TestEveryMarkerFound(t *testing.T) {
 			return
 		}
 		markers++
+		if _, ok := m["x-ruralz-since-values"]; ok {
+			levels := map[string]int{}
+			for value, l := range m["x-ruralz-since-values"].(map[string]any) {
+				n, _ := l.(json.Number).Int64()
+				levels[value] = int(n)
+			}
+			if len(byPart[ptr]) == 0 {
+				t.Errorf("levels of values at %s: no field refers to them", ptr)
+			}
+			for _, f := range byPart[ptr] {
+				if got := f.Node.Keywords().SinceValues; !maps.Equal(got, levels) {
+					t.Errorf("%s %s: levels of values %v, want %v (from %s)", f.Kind, f.Path, got, levels, ptr)
+				}
+			}
+			m = maps.Clone(m)
+			delete(m, "x-ruralz-since-values")
+			if !slices.ContainsFunc(slices.Collect(maps.Keys(m)), isMarker) {
+				return
+			}
+		}
 		want, wantDefault, hasDefault := rawKeywords(t, ptr, m)
 		fields := byFirstPart[ptr]
 		if len(fields) == 0 {
@@ -322,12 +346,20 @@ func TestDefaultsIterator(t *testing.T) {
 }
 
 func TestLevelIsMaxSince(t *testing.T) {
-	// The served level is the maximum x-ruralz-since.
+	// The served level is the maximum x-ruralz-since and
+	// x-ruralz-since-values.
 	want := 0
-	rawSchemas(rawDoc(t), func(_ string, m map[string]any) {
-		if n, ok := m["x-ruralz-since"].(json.Number); ok {
+	raise := func(v any) {
+		if n, ok := v.(json.Number); ok {
 			i, _ := n.Int64()
 			want = max(want, int(i))
+		}
+	}
+	rawSchemas(rawDoc(t), func(_ string, m map[string]any) {
+		raise(m["x-ruralz-since"])
+		values, _ := m["x-ruralz-since-values"].(map[string]any)
+		for _, v := range values {
+			raise(v)
 		}
 	})
 	if got := v1(t).Level(); got != want {

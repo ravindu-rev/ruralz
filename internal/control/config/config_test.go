@@ -106,7 +106,7 @@ func TestParseRefuses(t *testing.T) {
 		"a value of another type":        {in: "keyEncryptionKeyFile: /k\naudit:\n  retentionDays: soon\n", want: "retentionDays"},
 		"a relative path":                {in: "keyEncryptionKeyFile: kek\n", want: `keyEncryptionKeyFile "kek" is not an absolute path`},
 		"no key-encryption key":          {in: "audit:\n  retentionDays: 3\n", want: "keyEncryptionKeyFile is required"},
-		"postgres":                       {in: "keyEncryptionKeyFile: /k\ncontrolStore:\n  driver: postgres\n", want: "Planned (M4)"},
+		"postgres":                       {in: "keyEncryptionKeyFile: /k\ncontrolStore:\n  driver: postgres\n", want: "Planned (M4: Multi-region)"},
 		"a negative soak":                {in: "keyEncryptionKeyFile: /k\ncontrolStore:\n  finalizeAfter: -1h\n", want: "negative"},
 		"half the API TLS pair":          {in: "keyEncryptionKeyFile: /k\napi:\n  tlsCertFile: /c\n", want: "go together"},
 		"no retention":                   {in: "keyEncryptionKeyFile: /k\naudit:\n  retentionDays: 0\n", want: "positive"},

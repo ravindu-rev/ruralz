@@ -59,6 +59,10 @@ func TestForms(t *testing.T) {
 		{Item{3, GRPCGraphQL}, "M3:grpc-graphql", "M3: gRPC and GraphQL", "Planned (M3: gRPC and GraphQL)"},
 		{Item{3, WebSocketSSE}, "M3:websocket-sse", "M3: WebSocket and SSE", "Planned (M3: WebSocket and SSE)"},
 		{Item{3, HTTP3}, "M3:http3", "M3: HTTP/3", "Planned (M3: HTTP/3)"},
+		{Item{4, EventPublishing}, "M4:event-publishing", "M4: Event publishing", "Planned (M4: Event publishing)"},
+		{Item{4, TrafficPlugins}, "M4:traffic-plugins", "M4: Traffic and Plugins", "Planned (M4: Traffic and Plugins)"},
+		{Item{4, EventIngress}, "M4:event-ingress", "M4: Event ingress", "Planned (M4: Event ingress)"},
+		{Item{4, MultiRegion}, "M4:multi-region", "M4: Multi-region", "Planned (M4: Multi-region)"},
 	}
 	for _, tc := range tests {
 		if tc.item.String() != tc.marker || tc.item.Label() != tc.label || tc.item.Tag() != tc.tag {
@@ -83,22 +87,23 @@ func TestForms(t *testing.T) {
 // track of another milestone is an error.
 func TestFormsRefused(t *testing.T) {
 	for in, want := range map[string]string{
-		"":        `"" is no milestone from M0 to M5`,
-		"M":       `"M" is no milestone`,
-		"3":       `"3" is no milestone`,
-		"m3":      `"m3" is no milestone`,
-		"M6":      `"M6" is no milestone`,
-		"M-1":     `"M-1" is no milestone`,
-		"M03":     `"M03" is no milestone`,
-		"M33":     `"M33" is no milestone`,
-		"M3x":     `"M3x" is no milestone`,
-		"M3:":     `"" names no track`,
-		"M3:sse":  `"sse" names no track`,
-		"M3: ai":  `" ai" names no track`,
-		"M3:AI":   `"AI" names no track`,
-		"M4:ai":   `"ai" is a track of M3, not of M4`,
-		"M2:ai":   `"ai" is a track of M3, not of M2`,
-		"M3:ai:x": `"ai:x" names no track`,
+		"":                 `"" is no milestone from M0 to M5`,
+		"M":                `"M" is no milestone`,
+		"3":                `"3" is no milestone`,
+		"m3":               `"m3" is no milestone`,
+		"M6":               `"M6" is no milestone`,
+		"M-1":              `"M-1" is no milestone`,
+		"M03":              `"M03" is no milestone`,
+		"M33":              `"M33" is no milestone`,
+		"M3x":              `"M3x" is no milestone`,
+		"M3:":              `"" names no track`,
+		"M3:sse":           `"sse" names no track`,
+		"M3: ai":           `" ai" names no track`,
+		"M3:AI":            `"AI" names no track`,
+		"M4:ai":            `"ai" is a track of M3, not of M4`,
+		"M2:ai":            `"ai" is a track of M3, not of M2`,
+		"M3:ai:x":          `"ai:x" names no track`,
+		"M3:event-ingress": `"event-ingress" is a track of M4, not of M3`,
 	} {
 		if got, err := Parse(in); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("Parse(%q) = %#v, %v; want an error with %q", in, got, err, want)
@@ -117,6 +122,7 @@ func TestFormsRefused(t *testing.T) {
 		"Planned (M3: AI gateway, SSE)":  `"AI gateway, SSE" names no track of M3`,
 		"Planned (M2); C# Planned (M3)":  `is no milestone`,
 		"Planned (M3: AI gateway); more": "is no Planned tag",
+		"Planned (M3: Multi-region)":     `"Multi-region" names no track of M3`,
 	} {
 		if got, err := ParseTag(in); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("ParseTag(%q) = %#v, %v; want an error with %q", in, got, err, want)
@@ -168,7 +174,13 @@ func TestServes(t *testing.T) {
 			"the milestone in progress in preview",
 			Serving{Release: 2, InProgress: true},
 			[]Item{m(2), m(3), m(3, AI), m(3, HTTP3)},
-			[]Item{m(4), m(5)},
+			[]Item{m(4), m(4, EventPublishing), m(5)},
+		},
+		{
+			"two tracks of M4 exited",
+			Serving{Release: 3, Exited: []Track{EventPublishing, TrafficPlugins}},
+			[]Item{m(3, HTTP3), m(4, EventPublishing), m(4, TrafficPlugins)},
+			[]Item{m(4), m(4, EventIngress), m(4, MultiRegion), m(5)},
 		},
 	}
 	for _, tc := range tests {
@@ -187,7 +199,7 @@ func TestServes(t *testing.T) {
 
 // TestCompare orders items as they are served.
 func TestCompare(t *testing.T) {
-	want := []Item{{Milestone: 1}, {Milestone: 2}, {3, AI}, {3, GRPCGraphQL}, {3, WebSocketSSE}, {3, HTTP3}, {Milestone: 3}, {Milestone: 4}}
+	want := []Item{{Milestone: 1}, {Milestone: 2}, {3, AI}, {3, GRPCGraphQL}, {3, WebSocketSSE}, {3, HTTP3}, {Milestone: 3}, {4, EventPublishing}, {4, TrafficPlugins}, {4, EventIngress}, {4, MultiRegion}, {Milestone: 4}}
 	got := slices.Clone(want)
 	slices.Reverse(got)
 	slices.SortFunc(got, Compare)

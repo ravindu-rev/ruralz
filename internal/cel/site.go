@@ -149,7 +149,8 @@ func clientRequest(site expr.Site) bool {
 		return false
 	}
 	switch site.Place {
-	case expr.PlaceHashKey, expr.PlaceRetryOn, expr.PlaceFailureWhen, expr.PlaceMessagingKey:
+	case expr.PlaceHashKey, expr.PlaceRetryOn, expr.PlaceFailureWhen,
+		expr.PlaceMessagingKey, expr.PlaceMessagingTopic, expr.PlaceMessagingHeaders, expr.PlaceMessagingID:
 		return false
 	default:
 		return true

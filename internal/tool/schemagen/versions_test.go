@@ -179,7 +179,7 @@ func compareVersions(a, b sourcePackage) []string {
 				d.pos, what, in.name, in.name, file, level, regenerate))
 		}
 	}
-	missing(b, a, "but without +ruralz:since as long as no release has shipped ruralz/"+b.name)
+	missing(b, a, "but with the +ruralz:since level that the next release ships of ruralz/"+b.name)
 	missing(a, b, "but with the +ruralz:since level that the next release ships of ruralz/"+a.name)
 	for name, da := range a.declarations {
 		db, ok := b.declarations[name]
@@ -285,9 +285,10 @@ func TestCompareVersions(t *testing.T) {
 		{"nothing", same, ""},
 		{"another level", replace("+ruralz:since=2", "+ruralz:since=1"), ""},
 		{"no level", replace("\t// +ruralz:since=2\n", ""), ""},
+		{"the level of a value", replace("\t// ModeB is another.\n", "\t// ModeB is another.\n\t// +ruralz:since=2\n"), ""},
 		{
 			"a field missing", replace("\t// Two is a field.\n\t// +ruralz:impact=routing\n\tTwo *int32 `json:\"two,omitempty\"`\n", ""),
-			"pkg/config/old/x.go:24: field Spec.Two is missing in pkg/config/new: add it to pkg/config/new/x.go as it stands here, but without +ruralz:since as long as no release has shipped ruralz/new" + regenerate,
+			"pkg/config/old/x.go:24: field Spec.Two is missing in pkg/config/new: add it to pkg/config/new/x.go as it stands here, but with the +ruralz:since level that the next release ships of ruralz/new" + regenerate,
 		},
 		{
 			"a field added", replace("\t// Two is a field.\n", "\t// Three is new.\n\t// +ruralz:since=1\n\tThree string `json:\"three,omitempty\"`\n\t// Two is a field.\n"),
@@ -396,7 +397,8 @@ func TestVersionsAreSiblings(t *testing.T) {
 // they differ in the apiVersion, the source package their description names
 // and the schema levels, and in nothing else.
 func TestViewsOfVersionsAgree(t *testing.T) {
-	since := regexp.MustCompile(`,\n *"x-ruralz-since": [0-9]+|"x-ruralz-since": [0-9]+,?\n *`)
+	const level = `"x-ruralz-since(?:": [0-9]+|-values": \{[^}]*\})`
+	since := regexp.MustCompile(`,\n *` + level + `|` + level + `,?\n *`)
 	common := func(v version, w view) string {
 		out, err := generate(versionInput(t, v), w)
 		if err != nil {

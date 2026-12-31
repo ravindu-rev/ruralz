@@ -44,7 +44,7 @@ type Role string
 const (
 	// RoleReplica is a Ruralz Control replica, voter or non-voter.
 	RoleReplica Role = "replica"
-	// RoleRelay is a read-only regional relay, Planned (M4): no class
+	// RoleRelay is a read-only regional relay, Planned (M4: Multi-region): no class
 	// admits it.
 	RoleRelay Role = "relay"
 )
@@ -105,7 +105,7 @@ func PeerIdentityOf(cert *x509.Certificate) (PeerIdentity, error) {
 type Class string
 
 // The connection classes. The relay feed and content fetch, the relay
-// classes, are Planned (M4).
+// classes, are Planned (M4: Multi-region).
 const (
 	// ClassRaft carries hashicorp/raft RPCs between Raft members.
 	ClassRaft Class = "ruralz-raft"

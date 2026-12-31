@@ -48,7 +48,7 @@ spec:
 `
 
 // eventsLine is the warning of eventsDoc in events.yaml.
-const eventsLine = `events.yaml:6:13 warning RZ-CFG-040 Upstream/events spec.protocol: protocol "kafka" is not served by this release (Planned (M4))`
+const eventsLine = `events.yaml:6:13 warning RZ-CFG-040 Upstream/events spec.protocol: protocol "kafka" is not served by this release (Planned (M4: Event publishing))`
 
 // eventsBundle is simpleBundle with eventsDoc.
 func eventsBundle() map[string]string {
@@ -129,7 +129,7 @@ func TestUnservedJSON(t *testing.T) {
 		Rule, Code, Severity, File, Message string
 		Line, Column                        int
 	}
-	const message = `protocol "kafka" is not served by this release (Planned (M4))`
+	const message = `protocol "kafka" is not served by this release (Planned (M4: Event publishing))`
 	dir := writeBundle(t, eventsBundle())
 	o := optionsWith(warningPipeline)
 	decode := func(verb string, to any) {

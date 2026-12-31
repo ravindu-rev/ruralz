@@ -19,6 +19,7 @@ const (
 	// PolicyTypeAuthMTLS authenticates client certificates.
 	PolicyTypeAuthMTLS PolicyType = "auth.mtls"
 	// PolicyTypeAuthJWTSign signs JWTs into the buffered Upstream response with a key the Node holds.
+	// +ruralz:since=1
 	PolicyTypeAuthJWTSign PolicyType = "auth.jwt-sign"
 	// PolicyTypeAuthzCEL authorizes with a CEL rule.
 	PolicyTypeAuthzCEL PolicyType = "authz.cel"
@@ -37,6 +38,7 @@ const (
 	// PolicyTypeValidationJSONSchema validates request bodies.
 	PolicyTypeValidationJSONSchema PolicyType = "validation.json-schema"
 	// PolicyTypeValidationGraphQL limits GraphQL operations.
+	// +ruralz:since=2
 	PolicyTypeValidationGraphQL PolicyType = "validation.graphql"
 	// PolicyTypeCORS handles CORS.
 	PolicyTypeCORS PolicyType = "cors"
@@ -59,6 +61,7 @@ const (
 	// PolicyTypeAIGuardrail runs guardrail hooks.
 	PolicyTypeAIGuardrail PolicyType = "ai.guardrail"
 	// PolicyTypeAIMCP serves existing Routes as the tools of an MCP Server.
+	// +ruralz:since=2
 	PolicyTypeAIMCP PolicyType = "ai.mcp"
 	// PolicyTypePlugin runs a WASM Plugin.
 	PolicyTypePlugin PolicyType = "plugin"

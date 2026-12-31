@@ -472,7 +472,7 @@ spec:
 `
 
 // laterMessage is what ruralzd says of laterUpstream.
-const laterMessage = `protocol "kafka" is not served by this release (Planned (M4))`
+const laterMessage = `protocol "kafka" is not served by this release (Planned (M4: Event publishing))`
 
 // TestRunJSONEvents covers --output json: a ready event, then an active
 // event after a reload, each one NDJSON object with every member, and a

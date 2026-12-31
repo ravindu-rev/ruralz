@@ -116,6 +116,7 @@ const (
 	// QuotaUnitTokens counts LLM input plus output tokens.
 	QuotaUnitTokens QuotaUnit = "tokens"
 	// QuotaUnitCurrency counts the cost of LLM usage in one currency.
+	// +ruralz:since=2
 	QuotaUnitCurrency QuotaUnit = "currency"
 )
 

@@ -50,7 +50,7 @@ func languages() []language {
 		{name: LanguageRust},
 		{name: LanguageGo},
 		{name: LanguageTypeScript, planned: milestone.Item{Milestone: 3}},
-		{name: "csharp", planned: milestone.Item{Milestone: 4}},
+		{name: "csharp", planned: milestone.Item{Milestone: 4, Track: milestone.TrafficPlugins}},
 	}
 }
 

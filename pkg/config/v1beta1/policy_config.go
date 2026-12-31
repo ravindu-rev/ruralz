@@ -679,7 +679,7 @@ const (
 )
 
 // AuthUpstreamOAuth2Config is the config of an auth.upstream-oauth2 Policy
-// and the oauth2 credentials of an AIProvider.
+// and the oauth2 credentials of an AIProvider and of a kafka Upstream.
 // The fields each grantType takes, which the type's check holds it to
 // (RZ-CFG-005), are those its field descriptions name.
 // +ruralz:policyType=auth.upstream-oauth2

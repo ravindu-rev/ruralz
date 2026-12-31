@@ -47,7 +47,7 @@ type typeInfo struct {
 	// enum lists the string constants of the type in source order.
 	enum []string
 	// consts maps each value of enum to the doc of its constant, whose
-	// only marker can be +ruralz:planned.
+	// only markers can be +ruralz:planned and +ruralz:since.
 	consts map[string]docInfo
 }
 
@@ -153,7 +153,7 @@ func addConsts(info sourceInfo, gd *ast.GenDecl) error {
 			return fmt.Errorf("constant %s: %w", vs.Names[0].Name, err)
 		}
 		for _, m := range d.markers {
-			if m.name != "planned" {
+			if m.name != "planned" && m.name != "since" {
 				return fmt.Errorf("constant %s: marker %s is not allowed on a constant", vs.Names[0].Name, m.name)
 			}
 		}

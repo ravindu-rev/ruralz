@@ -7,7 +7,7 @@
 // writes and reads through, and the deterministic Machine both drivers
 // apply. The raft driver, the default, lives in
 // internal/controlstore/raft, the only importer of hashicorp/raft;
-// postgres is Planned (M4). Process configuration (controlStore.driver)
+// postgres is Planned (M4: Multi-region). Process configuration (controlStore.driver)
 // picks one, with no feature difference (P1).
 //
 // # Data

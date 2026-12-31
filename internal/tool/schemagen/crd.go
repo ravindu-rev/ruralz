@@ -87,6 +87,9 @@ type definedVersion struct {
 	view []byte
 	// storage is set for the one version the API server stores objects in.
 	storage bool
+	// hub is set for the hub's version, whose schema levels a Revision has
+	// (docs/architecture/02-configuration-model.md "Version skew").
+	hub bool
 	// notice announces the version's removal; nil while it is not
 	// deprecated.
 	notice *convert.Notice
@@ -116,7 +119,7 @@ func definedVersions(src string, release milestone.Serving) ([]definedVersion, e
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", v.apiVersion, err)
 		}
-		d := definedVersion{view: view, storage: v.hub}
+		d := definedVersion{view: view, storage: v.hub, hub: v.hub}
 		if n, ok := convert.Deprecated(v.apiVersion); ok {
 			d.notice = &n
 		}
@@ -199,6 +202,9 @@ func crds(served []definedVersion) (manifests, list []byte, err error) {
 			// The API server bounds the cost of the rules per version, so each
 			// starts from none.
 			l := &lowering{defs: v.defs, checks: found}
+			if served[i].hub { //nolint:gosec // G602: views has one of each of served.
+				l.levels = bundleGroup + "/" + v.version
+			}
 			schema, err := l.resource(kind, v.version)
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s/%s: %w", bundleGroup, v.version, err)

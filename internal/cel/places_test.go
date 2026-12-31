@@ -46,6 +46,9 @@ func schemaPlace() map[string]expr.PlaceID {
 		"AITokenBudgetConfig.key":              expr.PlaceTokenBudgetKey,
 		"AIModelCandidate.when":                expr.PlaceCandidateWhen,
 		"Messaging.key":                        expr.PlaceMessagingKey,
+		"Messaging.topicExpression":            expr.PlaceMessagingTopic,
+		"Messaging.headers{}":                  expr.PlaceMessagingHeaders,
+		"Messaging.messageId":                  expr.PlaceMessagingID,
 	}
 }
 

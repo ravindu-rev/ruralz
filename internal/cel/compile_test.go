@@ -329,6 +329,9 @@ func TestCheckAccepts(t *testing.T) {
 		{at(expr.PlaceCandidateWhen), `region.startsWith("eu-") && !ai.stream`},
 		{at(expr.PlaceOperationVariables), `{"id": request.pathParams.id, "first": request.body.first}`},
 		{at(expr.PlaceMessagingKey), `consumer.name`},
+		{at(expr.PlaceMessagingTopic), `"devices." + request.pathParams.id`},
+		{at(expr.PlaceMessagingHeaders), `string(auth.claims.sub)`},
+		{at(expr.PlaceMessagingID), `request.headers["idempotency-key"]`},
 	}
 	c := newCompiler(t)
 	for _, tc := range cases {

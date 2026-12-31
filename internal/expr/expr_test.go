@@ -57,7 +57,11 @@ func TestPlacesTable(t *testing.T) {
 		PlaceTokenBudgetKey:         {PlaceTokenBudgetKey, ResultString, base | VarAI, RuleFailureMode, "M3"},
 		PlaceCandidateWhen:          {PlaceCandidateWhen, ResultBool, base | VarAI | VarRegion, RuleSkipCandidate, "M3"},
 		PlaceMessagingKey:           {PlaceMessagingKey, ResultString, base, RuleBadGateway, "M4"},
-		PlaceValidationRule:         {PlaceValidationRule, ResultBool, VarSelf, RuleValidationFails, "M2"},
+		PlaceMessagingTopic:         {PlaceMessagingTopic, ResultString, base, RuleBadGateway, "M4"},
+		// The headers of a message are the values of a map.
+		PlaceMessagingHeaders: {PlaceMessagingHeaders, ResultString, base, RuleBadGateway, "M4"},
+		PlaceMessagingID:      {PlaceMessagingID, ResultString, base, RuleBadGateway, "M4"},
+		PlaceValidationRule:   {PlaceValidationRule, ResultBool, VarSelf, RuleValidationFails, "M2"},
 	}
 	places := Places()
 	if len(places) != len(want) {

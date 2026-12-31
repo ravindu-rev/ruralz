@@ -143,7 +143,7 @@ func (u *unit) redirect(r *v1alpha1.RouteRedirect, m *v1alpha1.RouteMatch) {
 // "*." form, a path form whose value is valid for it, header criteria
 // with a token name and one valid form, and a gRPC service. protocolMatch
 // checks that the gRPC and GraphQL criteria fit what the Route serves; topic
-// matching is Planned (M4).
+// matching is Planned (M4: Event ingress).
 func (u *unit) match(m *v1alpha1.RouteMatch) {
 	base := specPath(diag.Field("match"))
 	for _, h := range m.Hosts {

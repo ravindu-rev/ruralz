@@ -179,7 +179,7 @@ func TestInitRefuses(t *testing.T) {
 		{name: "an unknown language", o: serving(2), args: []string{"geo", "--language", "java"}, want: "--language must be rust or go\n"},
 		{name: "an unknown language, M3 served", o: serving(3), args: []string{"geo", "--language", "java"}, want: "--language must be rust, go or typescript\n"},
 		{name: "typescript", o: serving(2), args: []string{"geo", "--language", "typescript"}, want: "--language typescript is Planned (M3) and not in this build\n"},
-		{name: "csharp", o: serving(3), args: []string{"geo", "--language", "csharp"}, want: "--language csharp is Planned (M4) and not in this build\n"},
+		{name: "csharp", o: serving(3), args: []string{"geo", "--language", "csharp"}, want: "--language csharp is Planned (M4: Traffic and Plugins) and not in this build\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := execute(t, tc.o, nil, append([]string{"plugin", "init"}, tc.args...)...)
@@ -193,8 +193,8 @@ func TestInitRefuses(t *testing.T) {
 		o     Options
 		usage string
 	}{
-		{"the help of M2", serving(2), "The PDK language: rust or go (typescript Planned (M3), csharp Planned (M4))\n"},
-		{"the help of M3", serving(3), "The PDK language: rust, go or typescript (csharp Planned (M4))\n"},
+		{"the help of M2", serving(2), "The PDK language: rust or go (typescript Planned (M3), csharp Planned (M4: Traffic and Plugins))\n"},
+		{"the help of M3", serving(3), "The PDK language: rust, go or typescript (csharp Planned (M4: Traffic and Plugins))\n"},
 		{"the help of M4", serving(4), "The PDK language: rust, go, typescript or csharp\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -319,7 +319,7 @@ func TestProjectProblems(t *testing.T) {
 		{name: "another abi", body: strings.Replace(project("[onRequestHeaders]", "[]"), "ruralz.plugin.v1", "proxy-wasm", 1), want: "abi must be ruralz.plugin.v1"},
 		{name: "an unknown Phase", body: project("[onEverything]", "[]"), want: `"onEverything" is no Phase`},
 		{name: "a Capability listed twice", body: project("[onRequestHeaders]", "[log.write, log.write]"), want: "Capability log.write is listed twice"},
-		{name: "a language of a later release", body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: csharp", 1), want: "3:11: language csharp is Planned (M4)"},
+		{name: "a language of a later release", body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: csharp", 1), want: "3:11: language csharp is Planned (M4: Traffic and Plugins)"},
 		{name: "an unknown language", body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: java", 1), want: "3:11: language must be rust, go or typescript\n"},
 		{name: "an unknown language, M2 served", release: 2, body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: java", 1), want: "3:11: language must be rust or go\n"},
 		{name: "a misplaced marker", body: project("[onRequestHeaders]", "[]") + "configSchema:\n  allOf:\n    - x-ruralz-secret: true\n", want: "configSchema:"},

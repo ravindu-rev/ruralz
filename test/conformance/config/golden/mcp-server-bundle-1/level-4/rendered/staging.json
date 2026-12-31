@@ -1,0 +1,347 @@
+[
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Gateway",
+    "metadata": {
+      "name": "edge"
+    },
+    "spec": {
+      "listeners": [
+        {
+          "name": "https",
+          "protocol": "https",
+          "port": 8443,
+          "hostnames": [
+            "api.shop.example"
+          ],
+          "tls": {
+            "certificates": [
+              {
+                "name": "api-shop",
+                "certificate": {
+                  "secretRef": {
+                    "provider": "file",
+                    "name": "/etc/ruralz/tls/tls.crt"
+                  }
+                },
+                "privateKey": {
+                  "secretRef": {
+                    "provider": "file",
+                    "name": "/etc/ruralz/tls/tls.key"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "admin": {
+        "port": 9901
+      },
+      "policies": [
+        {
+          "name": "caller-token"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "orders"
+    },
+    "spec": {
+      "protocol": "http",
+      "endpoints": [
+        {
+          "address": "orders.shop.svc:8080"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "static-files"
+    },
+    "spec": {
+      "protocol": "http",
+      "endpoints": [
+        {
+          "address": "static.shop.svc:8080"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "caller-name"
+    },
+    "spec": {
+      "type": "headers",
+      "config": {
+        "request": {
+          "set": [
+            {
+              "name": "x-caller",
+              "valueExpression": "auth.claims.sub"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "caller-token"
+    },
+    "spec": {
+      "type": "auth.jwt",
+      "config": {
+        "issuers": [
+          {
+            "issuer": "https://auth.shop.example",
+            "jwksUrl": "https://auth.shop.example/.well-known/jwks.json",
+            "audiences": [
+              "https://api.shop.example/mcp"
+            ]
+          }
+        ],
+        "challenge": {
+          "resourceMetadata": "https://api.shop.example/.well-known/oauth-protected-resource/mcp",
+          "scopes": [
+            "orders:read",
+            "orders:write"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "order-body"
+    },
+    "spec": {
+      "type": "validation.json-schema",
+      "config": {
+        "schema": {
+          "type": "object",
+          "required": [
+            "sku",
+            "quantity"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "sku": {
+              "type": "string",
+              "description": "Article number"
+            },
+            "quantity": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "orders-read"
+    },
+    "spec": {
+      "type": "authz.cel",
+      "config": {
+        "rule": "auth.claims.scope.split(\" \").exists(s, s == \"orders:read\")"
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "orders-write"
+    },
+    "spec": {
+      "type": "authz.cel",
+      "config": {
+        "rule": "auth.claims.scope.split(\" \").exists(s, s == \"orders:write\")"
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "shop-tools"
+    },
+    "spec": {
+      "type": "ai.mcp",
+      "config": {
+        "serverName": "shop",
+        "instructions": "Read an order before you answer a question about it.",
+        "tools": [
+          {
+            "name": "get_order",
+            "route": "order-by-id",
+            "description": "Return an order by its ID.",
+            "inputSchemaFrom": "openapi",
+            "outputSchema": {
+              "type": "object",
+              "required": [
+                "id",
+                "status"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          {
+            "name": "create_order",
+            "route": "new-order",
+            "description": "Place an order for one article.",
+            "inputSchemaFrom": "openapi"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Route",
+    "metadata": {
+      "name": "new-order"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "api.shop.example"
+        ],
+        "path": {
+          "exact": "/v1/orders"
+        },
+        "methods": [
+          "POST"
+        ]
+      },
+      "policies": [
+        {
+          "name": "caller-name"
+        },
+        {
+          "name": "orders-write"
+        },
+        {
+          "name": "order-body"
+        }
+      ],
+      "upstreams": [
+        {
+          "name": "orders"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Route",
+    "metadata": {
+      "name": "order-by-id"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "api.shop.example"
+        ],
+        "path": {
+          "template": "/v1/orders/{orderId}"
+        },
+        "methods": [
+          "GET"
+        ]
+      },
+      "policies": [
+        {
+          "name": "caller-name"
+        },
+        {
+          "name": "orders-read"
+        }
+      ],
+      "upstreams": [
+        {
+          "name": "orders"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Route",
+    "metadata": {
+      "name": "shop-mcp"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "api.shop.example"
+        ],
+        "path": {
+          "exact": "/mcp"
+        }
+      },
+      "policies": [
+        {
+          "name": "shop-tools"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1alpha1",
+    "kind": "Route",
+    "metadata": {
+      "name": "shop-mcp-metadata"
+    },
+    "spec": {
+      "match": {
+        "hosts": [
+          "api.shop.example"
+        ],
+        "path": {
+          "exact": "/.well-known/oauth-protected-resource/mcp"
+        },
+        "methods": [
+          "GET"
+        ]
+      },
+      "excludePolicies": [
+        {
+          "name": "caller-token"
+        }
+      ],
+      "upstreams": [
+        {
+          "name": "static-files"
+        }
+      ]
+    }
+  }
+]

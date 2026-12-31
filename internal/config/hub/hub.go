@@ -330,9 +330,11 @@ type SecretUse struct {
 	// else the remote origin "https://host:port" (an OAuth2 clientSecret
 	// or subjectToken: its tokenUrl; an AIProvider's apiKey or sigv4
 	// sessionToken: its base URL), DestinationUpstreamPrefix and the
-	// Upstreams an auth.upstream-sigv4 sessionToken is sent to, or
-	// "state-store" (stateStore.url, self-describing). One Ref used with
-	// two destinations is RZ-CFG-041 at stage H.
+	// Upstreams an auth.upstream-sigv4 sessionToken is sent to,
+	// DestinationBrokersPrefix and the brokers a password or a token of
+	// messaging.credentials is sent to, or "state-store" (stateStore.url,
+	// self-describing). One Ref used with two destinations is RZ-CFG-041
+	// at stage H.
 	Destination string
 }
 
@@ -343,6 +345,12 @@ const DestinationLocal = "local"
 // auth.upstream-sigv4 sessionToken: "upstream:" and the names of the
 // Upstreams the Policy signs for, sorted and joined by commas.
 const DestinationUpstreamPrefix = "upstream:"
+
+// DestinationBrokersPrefix starts the destination of what signs a Node in to
+// brokers, a password or a token of messaging.credentials: "brokers:" and the
+// addresses of the Endpoints of its Upstream, sorted and joined by commas, so
+// that the Upstreams of one broker cluster can share a secret.
+const DestinationBrokersPrefix = "brokers:"
 
 // DestinationStateStore is the destination of stateStore.url and
 // stateStore.cache.url: the State Store the URL itself names, which the
