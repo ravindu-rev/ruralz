@@ -231,8 +231,8 @@ func cryptoExceptions() map[string]string {
 		// built-in outside the authz.opa allowlist (ADR-0019).
 		"github.com/open-policy-agent/opa": "accepted outside FIPS builds",
 		// go-git's SSH transport and its commit signatures link these into
-		// ruralz-control alone, which verifies OpenPGP commit signatures
-		// with go-crypto itself.
+		// ruralz-control. It checks OpenPGP signatures with go-crypto itself,
+		// which ruralz links too, with the store code of ruralz control restore.
 		"github.com/go-git/go-git/v5":     "accepted outside FIPS builds",
 		"github.com/ProtonMail/go-crypto": "accepted outside FIPS builds",
 		"github.com/cloudflare/circl":     "accepted outside FIPS builds",
