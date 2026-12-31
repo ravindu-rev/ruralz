@@ -6,7 +6,7 @@
 # (docs/engineering/04-release-versioning-and-compatibility.md, "Release
 # artifacts" and "Packaging and audit"), one final stage each: released
 # linux binaries on an empty base, with only the CA bundle taken from a
-# digest-pinned golang:1.27.4-bookworm stage
+# digest-pinned golang:1.27.5-bookworm stage
 # (docs/engineering/01-tech-stack-and-libraries.md, "Static builds" and
 # "CI tooling"), whose literal FROM line Dependabot's docker updates move.
 # `make release-dry-run` builds both from the repository root once it has
