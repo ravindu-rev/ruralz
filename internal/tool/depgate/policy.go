@@ -223,9 +223,10 @@ func cryptoExceptions() map[string]string {
 		"github.com/quic-go/quic-go": "accepted outside FIPS builds",
 		// sigstore-go's verification links these (ADR-0017).
 		"github.com/sigstore/sigstore":                      "accepted outside FIPS builds",
+		"github.com/sigstore/sigstore-go":                   "accepted outside FIPS builds",
+		"github.com/sigstore/rekor-tiles/v2":                "accepted outside FIPS builds",
 		"github.com/secure-systems-lab/go-securesystemslib": "accepted outside FIPS builds",
 		"github.com/youmark/pkcs8":                          "accepted outside FIPS builds",
-		"github.com/google/certificate-transparency-go":     "accepted outside FIPS builds",
 		// The SigV4a key derivation of OPA's providers.aws.sign_req, a
 		// built-in outside the authz.opa allowlist (ADR-0019).
 		"github.com/open-policy-agent/opa": "accepted outside FIPS builds",
