@@ -75,7 +75,7 @@ func one(int) string { return "1" }
 // largeRoute returns a Route whose spec has n unknown members.
 func largeRoute(n int) string {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x"}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x"}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]`)
 	members(&b, n, "u", true, one)
 	b.WriteString(`}}`)
 	return b.String()
@@ -85,7 +85,7 @@ func largeRoute(n int) string {
 // values, each a typed-map type error.
 func largeLabels(n int) string {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x", "labels": {`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x", "labels": {`)
 	members(&b, n, "k", false, strconv.Itoa)
 	b.WriteString(`}}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`)
 	return b.String()
@@ -96,7 +96,7 @@ func largeLabels(n int) string {
 // error's location passes the keyed entry.
 func largeListener(n int) string {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "g"}, "spec": {"listeners": [{`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "g"}, "spec": {"listeners": [{`)
 	members(&b, n, "u", false, one)
 	b.WriteString(`, "port": 8080, "protocol": "http", "hostnames": `)
 	ints(&b, n)
@@ -109,7 +109,7 @@ func largeListener(n int) string {
 // location passes the dispatch of spec by type.
 func largePolicy(n int) string {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {`)
 	members(&b, n, "u", false, one)
 	b.WriteString(`, "type": "authz.ip", "config": {"allow": `)
 	ints(&b, n)
@@ -122,7 +122,7 @@ func largePolicy(n int) string {
 // unknown members: every RZ-CFG-006 path repeats the element.
 func largeSetElement(n int) string {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "auth.mtls", "config": {"caCertificate": {"secretRef": {"provider": "env", "name": "CA"}}, "subjects": [{"subject": "CN=a"`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "auth.mtls", "config": {"caCertificate": {"secretRef": {"provider": "env", "name": "CA"}}, "subjects": [{"subject": "CN=a"`)
 	members(&b, n, "u", true, one)
 	b.WriteString(`}]}}}`)
 	return b.String()
@@ -133,7 +133,7 @@ func largeSetElement(n int) string {
 // repeats the key.
 func largeKeyedEntry(n int) string {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "g"}, "spec": {"listeners": [{"name": "` + strings.Repeat("a", largeKey) + `", "port": 8080, "protocol": "http", "hostnames": `)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "g"}, "spec": {"listeners": [{"name": "` + strings.Repeat("a", largeKey) + `", "port": 8080, "protocol": "http", "hostnames": `)
 	ints(&b, n)
 	b.WriteString(`}]}}`)
 	return b.String()
@@ -283,7 +283,7 @@ func ascending(i, _ int) string { return strconv.Itoa(1000 + i) }
 // segments.
 func siblingListeners(k, keyLen, n int, quoted bool, end suffix) string {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "g"}, "spec": {"listeners": [`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "g"}, "spec": {"listeners": [`)
 	for i := range k {
 		if i > 0 {
 			b.WriteString(", ")
@@ -303,7 +303,7 @@ func siblingListeners(k, keyLen, n int, quoted bool, end suffix) string {
 // k long set-element segments.
 func siblingSubjects(k, keyLen, n int, end suffix) string {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "auth.mtls", "config": {"caCertificate": {"secretRef": {"provider": "env", "name": "CA"}}, "subjects": [`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "auth.mtls", "config": {"caCertificate": {"secretRef": {"provider": "env", "name": "CA"}}, "subjects": [`)
 	for i := range k {
 		if i > 0 {
 			b.WriteString(", ")
@@ -325,7 +325,7 @@ func siblingSubjects(k, keyLen, n int, end suffix) string {
 // field segments whose errors arrive out of order.
 func siblingFields(k, keyLen int, quoted bool) string {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x"}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x"}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]`)
 	prefix := sharedPrefix(keyLen, quoted)
 	for i := range k {
 		b.WriteString(`, "` + prefix + permuted(i, k) + `": 1`)
@@ -341,7 +341,7 @@ func siblingFields(k, keyLen int, quoted bool) string {
 // siblings across the whole map.
 func siblingLabels(k, keyLen int, quoted bool) string {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x", "labels": {`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x", "labels": {`)
 	prefix := sharedPrefix(keyLen, quoted)
 	for i := range k {
 		if i > 0 {
@@ -366,7 +366,7 @@ func descending(i, k int) string { return strconv.Itoa(10_000_000 + k - i) }
 // comparePaths like the validator's errors.
 func siblingHostnames(k, keyLen int, quoted bool) string {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "g"}, "spec": {"listeners": [{"name": "l", "port": 8080, "protocol": "http", "hostnames": [`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "g"}, "spec": {"listeners": [{"name": "l", "port": 8080, "protocol": "http", "hostnames": [`)
 	prefix := sharedPrefix(keyLen, quoted)
 	for i := range 2 * k {
 		if i > 0 {
@@ -384,7 +384,7 @@ func siblingHostnames(k, keyLen int, quoted bool) string {
 // without the "." separator.
 func siblingRootFields(k, keyLen int, quoted bool) string {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x"}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x"}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}`)
 	prefix := sharedPrefix(keyLen, quoted)
 	for i := range k {
 		b.WriteString(`, "` + prefix + permuted(i, k) + `": 1`)
@@ -622,7 +622,7 @@ func sameDiagnostic(a, b diag.Diagnostic) bool {
 func TestTruncationDeterministic(t *testing.T) {
 	v := testView(t)
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x", "labels": {`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x", "labels": {`)
 	for i := range 300 {
 		if i > 0 {
 			b.WriteString(", ")

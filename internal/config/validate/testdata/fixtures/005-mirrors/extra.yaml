@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: mirrored-composition
@@ -14,7 +14,7 @@ spec:
   mirrors:
     - upstream: inventory
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: mirrored-redirect
@@ -25,7 +25,7 @@ spec:
   mirrors:
     - upstream: inventory
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: mirrored-upstreams
@@ -38,42 +38,42 @@ spec:
     - {upstream: inventory, percent: 0, maxInFlight: 1}
     - {upstream: orders}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: cart}
 spec: {protocol: grpc, endpoints: [{address: "cart.shop.svc:9090"}], grpc: {descriptors: {image: "registry.shop.example/protos/cart:3@sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: cart-copy}
 spec: {protocol: grpc, endpoints: [{address: "cart-copy.shop.svc:9090"}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: llm}
 spec: {protocol: ai}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: products}
 spec: {protocol: graphql, endpoints: [{address: "products.shop.svc:8080"}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: products-copy}
 spec: {protocol: graphql, endpoints: [{address: "products-copy.shop.svc:8080"}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: stock}
 spec: {protocol: http, endpoints: [{address: "stock.shop.svc:8080"}], grpc: {descriptors: {image: "registry.shop.example/protos/cart:3@sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: updates}
 spec: {protocol: websocket, endpoints: [{address: "updates.shop.svc:8080"}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mirrored-calls}
 spec:
@@ -81,7 +81,7 @@ spec:
   upstreams: [{name: cart}]
   mirrors: [{upstream: cart-copy}, {upstream: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mirrored-calls-to-http}
 spec:
@@ -89,7 +89,7 @@ spec:
   upstreams: [{name: stock}]
   mirrors: [{upstream: orders}, {upstream: cart-copy}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mirrored-http-to-calls}
 spec:
@@ -97,7 +97,7 @@ spec:
   upstreams: [{name: cart}]
   mirrors: [{upstream: cart-copy}, {upstream: inventory}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mirrored-model-requests}
 spec:
@@ -105,7 +105,7 @@ spec:
   upstreams: [{name: llm}]
   mirrors: [{upstream: orders}, {upstream: llm}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mirrored-operations}
 spec:
@@ -113,7 +113,7 @@ spec:
   upstreams: [{name: products}]
   mirrors: [{upstream: orders}, {upstream: products-copy}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mirrored-requests}
 spec:
@@ -121,7 +121,7 @@ spec:
   upstreams: [{name: orders}]
   mirrors: [{upstream: cart}, {upstream: inventory}, {upstream: llm}, {upstream: products}, {upstream: updates}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mirrored-sessions}
 spec:
@@ -129,7 +129,7 @@ spec:
   upstreams: [{name: updates}]
   mirrors: [{upstream: updates}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mirrored-to-nothing-known}
 spec:

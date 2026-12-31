@@ -65,10 +65,10 @@ var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 // with one Route per path.
 func bundleYAML(port int, paths ...string) string {
 	var b bytes.Buffer
-	b.WriteString("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  listeners:\n    - name: web\n      protocol: http\n      port: " + strconv.Itoa(port) + "\n")
-	b.WriteString("---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \"127.0.0.1:9\"\n")
+	b.WriteString("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  listeners:\n    - name: web\n      protocol: http\n      port: " + strconv.Itoa(port) + "\n")
+	b.WriteString("---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \"127.0.0.1:9\"\n")
 	for i, p := range paths {
-		b.WriteString("---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: r" + strconv.Itoa(i) + "\nspec:\n  match:\n    path:\n      prefix: " + p + "\n  upstreams:\n    - name: orders\n")
+		b.WriteString("---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: r" + strconv.Itoa(i) + "\nspec:\n  match:\n    path:\n      prefix: " + p + "\n  upstreams:\n    - name: orders\n")
 	}
 	return b.String()
 }
@@ -253,7 +253,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	// A broken change is rejected and changes nothing.
-	write("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: [unclosed\n")
+	write("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: [unclosed\n")
 	n.reload()
 	waitFor(t, "the rejection", func() bool { return n.loader.Snapshots().LastRejected != nil })
 	if lr := n.loader.Snapshots().LastRejected; lr.Digest != nil || lr.Code != "RZ-CFG-001" {

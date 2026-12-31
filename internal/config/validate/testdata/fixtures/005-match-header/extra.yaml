@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: header-name
@@ -8,7 +8,7 @@ spec:
   upstreams:
     - name: orders
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: header-regex
@@ -18,7 +18,7 @@ spec:
   upstreams:
     - name: orders
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: header-empty

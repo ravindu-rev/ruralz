@@ -90,7 +90,7 @@ func TestOutputLimitHostile(t *testing.T) {
 func TestOutputLimitBoundary(t *testing.T) {
 	route := func(text string) *tree.Resource { return docs(t, &tree.FileTable{}, "r.yaml", prefixRoute(text))[0] }
 	cel := func(text string) *tree.Resource {
-		return docs(t, &tree.FileTable{}, "r.yaml", `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":`+quote(text)+`}}}`)[0]
+		return docs(t, &tree.FileTable{}, "r.yaml", `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":`+quote(text)+`}}}`)[0]
 	}
 	vars := Map{"A": "aaaa", "E": ""}
 	labels := func(vs ...string) *tree.Resource {

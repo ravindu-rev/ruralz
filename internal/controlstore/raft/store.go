@@ -140,7 +140,7 @@ type Store struct {
 	logs    *commitLog
 	snaps   *hraft.FileSnapshotStore
 	trans   *transport
-	nt      *hraft.NetworkTransport
+	nt      *raftTransport
 	r       *hraft.Raft
 	ready   chan struct{}
 	started time.Time
@@ -310,7 +310,7 @@ func (s *Store) open() error {
 	if s.cfg.Dial != nil {
 		s.trans.connect = s.cfg.Dial
 	}
-	s.nt = hraft.NewNetworkTransportWithConfig(&hraft.NetworkTransportConfig{Stream: newStreamLayer(s.trans), MaxPool: 3, MaxRPCsInFlight: maxRPCsInFlight, Timeout: ioTimeout, Logger: rlog})
+	s.nt = newRaftTransport(s.trans, rc.ElectionTimeout, rlog)
 	existing, err := hraft.HasExistingState(s.logs, s.logs, s.snaps)
 	if err != nil {
 		return fmt.Errorf("controlstore: read raft state: %w", err)
@@ -607,7 +607,7 @@ func (s *Store) Shutdown(ctx context.Context) error {
 	}
 	s.closed = true
 	s.mu.Unlock()
-	if s.r.State() == hraft.Leader && s.otherVoters() > 0 {
+	if s.r.State() == hraft.Leader && len(s.otherVoters()) > 0 {
 		tctx, cancel := context.WithCancel(ctx)
 		t := s.clk.AfterFunc(controlstore.TransferWait, cancel)
 		err := s.transferLeadership(tctx)

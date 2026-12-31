@@ -18,7 +18,7 @@ import (
 // quadratic).
 func largeResource(n int) string {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Plugin", "metadata": {"name": "big", "labels": {`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Plugin", "metadata": {"name": "big", "labels": {`)
 	for i := range n {
 		if i > 0 {
 			b.WriteString(", ")

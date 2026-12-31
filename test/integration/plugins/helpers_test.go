@@ -112,25 +112,25 @@ func bundle(resources ...string) []byte {
 // gatewayDoc is the Gateway edge with a cleartext listener web and the
 // extra spec lines.
 func gatewayDoc(extra string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  listeners:\n    - name: web\n      protocol: http\n      port: 8080\n" + extra
+	return "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  listeners:\n    - name: web\n      protocol: http\n      port: 8080\n" + extra
 }
 
 // upstreamDoc is the Upstream backend to addr.
 func upstreamDoc(addr string) string {
-	return fmt.Sprintf("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: backend\nspec:\n  protocol: http\n  endpoints:\n    - address: %q\n", addr)
+	return fmt.Sprintf("apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: backend\nspec:\n  protocol: http\n  endpoints:\n    - address: %q\n", addr)
 }
 
 // pluginPolicyDoc is a plugin Policy of plugin with the config lines
 // indented by four spaces under config.
 func pluginPolicyDoc(name, plugin, config string) string {
-	return fmt.Sprintf("apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: %s\nspec:\n  type: plugin\n  plugin: %s\n  failureMode: closed\n  config:\n%s", name, plugin, config)
+	return fmt.Sprintf("apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: %s\nspec:\n  type: plugin\n  plugin: %s\n  failureMode: closed\n  config:\n%s", name, plugin, config)
 }
 
 // routeDoc is the Route name for the path prefix to backend, with the
 // Policies attached in order.
 func routeDoc(name, prefix string, policies ...string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: %s\nspec:\n  match:\n    path:\n      prefix: %q\n", name, prefix)
+	fmt.Fprintf(&b, "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: %s\nspec:\n  match:\n    path:\n      prefix: %q\n", name, prefix)
 	if len(policies) > 0 {
 		b.WriteString("  policies:\n")
 		for _, p := range policies {

@@ -1,5 +1,5 @@
 {
-  "apiVersion": "ruralz/v1alpha1",
+  "apiVersion": "ruralz/v1beta1",
   "kind": "Upstream",
   "metadata": {
     "name": "inventory",

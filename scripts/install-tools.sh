@@ -49,6 +49,12 @@
 #                  of the packaged chart
 #   h2spec, h3spec make integration: the external HTTP/2 cases, and those of
 #                  QUIC and HTTP/3, that the protocol suite runs
+#   kubernetes     make kubernetes, and make integration where
+#                  RURALZ_TEST_KUBERNETES is set: the kube-apiserver, etcd and
+#                  kubectl that the Helm chart suite and the golden tests of the
+#                  CRDs run against (bin/kubernetes-<version>/ for each version),
+#                  from the archives that the Kubernetes project publishes for
+#                  tests
 #
 # Pins cover linux and darwin on amd64 and arm64, but for h2spec, which is
 # released for amd64 alone, and h3spec, for linux on amd64 and darwin on
@@ -57,7 +63,9 @@
 # releases of shellcheck, TinyGo, the WASI SDK and h3spec have none, so their
 # values are the digests GitHub records for the release assets, read when the
 # version was pinned, pnpm's are those of the packages that matched the SHA-512
-# integrity the npm registry signs then, and h2spec's, which nobody publishes,
+# integrity the npm registry signs then, those of Kubernetes of the archives that
+# matched the SHA-512 of their project's index (envtest-releases.yaml of
+# kubernetes-sigs/controller-tools) then, and h2spec's, which nobody publishes,
 # those of the archives read when the version was pinned.
 # TOOLS_BIN overrides the install directory (default bin/).
 set -euo pipefail
@@ -77,6 +85,8 @@ HELM_VERSION=4.3.3
 SCORECARD_VERSION=5.7.0
 H2SPEC_VERSION=2.6.0
 H3SPEC_VERSION=0.1.15
+# The oldest version that the chart's kubeVersion takes, and the newest one.
+KUBERNETES_VERSIONS="1.30.0 1.38.0"
 
 # pin <tool> <os>-<arch> prints the SHA-256 of that tool's release asset.
 pin() {
@@ -137,6 +147,14 @@ pin() {
     "h2spec darwin-amd64") echo 981cb9f90a6f5e36300063022bd4eb7438d3dcf66d63a146a8541359697d1601 ;;
     "h3spec linux-amd64") echo c3c5f497153f4ba81f82023791ba7f9a4bc46d4141211e614196f141c5996830 ;;
     "h3spec darwin-arm64") echo a8ca5692abd82ffe09c9f8595b91b87a1700acd6900617b81d8434558006ac32 ;;
+    "kubernetes-1.30.0 linux-amd64") echo 2a9792cb5f1403f524543ce94c3115e3c4a4229f0e86af55fd26c078da448164 ;;
+    "kubernetes-1.30.0 linux-arm64") echo 39cc7274a3075a650a20fcd24b9e2067375732bebaf5356088a8efb35155f068 ;;
+    "kubernetes-1.30.0 darwin-amd64") echo 85890b864330baec88f53aabfc1d5d94a8ca8c17483f34f4823dec0fae7c6e3a ;;
+    "kubernetes-1.30.0 darwin-arm64") echo 849362d26105b64193b4142982c710306d90248272731a81fb83efac27c5a750 ;;
+    "kubernetes-1.38.0 linux-amd64") echo 57426dac293d676c3c9f27855f7363f3bb6dbde1ba609faba65219d7154756e8 ;;
+    "kubernetes-1.38.0 linux-arm64") echo 649995fdd379b7b5c958b20bf65c7037ccc3fc12477ab453a6472beb4a5610c2 ;;
+    "kubernetes-1.38.0 darwin-amd64") echo ab01f0847bcb391fb8ac190ecbafca14d30fdae2d6e6f157c99a1d2d2e9e9cc8 ;;
+    "kubernetes-1.38.0 darwin-arm64") echo 2f75fd795bf92a9c1f952dc50e986fe8d5c5bd7c4d6b579f3d722e7fdfde0876 ;;
     *) echo "install-tools: no pinned $1 for $2" >&2; return 1 ;;
   esac
 }
@@ -196,6 +214,10 @@ current() {
     wasi-sdk) [[ -x "$bin/$1/bin/clang" && -f "$bin/$1/go.mod" ]] && head -n 1 "$bin/$1/VERSION" | grep -Eqx "${2//./\\.}(\+.*)?" ;;
     h2spec) "$bin/$1" --version 2>&1 | grep -q "^Version: $2 " ;;
     h3spec) "$bin/$1" -v 2>&1 | grep -qx "h3spec $2" ;;
+    kubernetes-*)
+      [[ -x "$bin/$1/etcd" && -x "$bin/$1/kubectl" && -f "$bin/$1/go.mod" ]] &&
+        "$bin/$1/kube-apiserver" --version 2>/dev/null | grep -qx "Kubernetes v$2"
+      ;;
     *) return 1 ;;
   esac
 }
@@ -441,6 +463,31 @@ install_h3spec() {
     "https://github.com/kazu-yamamoto/h3spec/releases/download/v$H3SPEC_VERSION/h3spec-$asset"
 }
 
+# install_kubernetes installs the programs of every version of
+# KUBERNETES_VERSIONS as bin/kubernetes-<version>/, each with a go.mod of its own
+# like TinyGo's tree, and removes those of the versions that are pinned no more.
+install_kubernetes() {
+  local plat version dir want tmp
+  plat=$(platform)
+  for dir in "$bin"/kubernetes-*/; do
+    [[ -d "$dir" ]] || continue
+    version=$(basename "$dir")
+    [[ " $KUBERNETES_VERSIONS " == *" ${version#kubernetes-} "* ]] || rm -rf "$dir"
+  done
+  for version in $KUBERNETES_VERSIONS; do
+    current "kubernetes-$version" "$version" && continue
+    want=$(pin "kubernetes-$version" "$plat")
+    tmp="$work/kubernetes-$version"
+    mkdir -p "$tmp"
+    fetch "https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-v$version/envtest-v$version-$plat.tar.gz" "$want" "$tmp/archive.tar.gz"
+    tar -xzf "$tmp/archive.tar.gz" -C "$tmp" controller-tools/envtest
+    printf 'module kubernetes\n' >"$tmp/controller-tools/envtest/go.mod"
+    rm -rf "$bin/kubernetes-$version"
+    mv "$tmp/controller-tools/envtest" "$bin/kubernetes-$version"
+    echo "installed kubernetes $version"
+  done
+}
+
 # install_protoc_plugin <tool> <module> <package> builds a protoc plugin from
 # the module at its go.mod version, which a dependency update moves, so the
 # check compares the installed binary's version with go.mod each time.
@@ -497,6 +544,7 @@ for tool in "${tools[@]}"; do
     scorecard) install_scorecard ;;
     h2spec) install_h2spec ;;
     h3spec) install_h3spec ;;
+    kubernetes) install_kubernetes ;;
     *) echo "install-tools: unknown tool $tool" >&2; exit 2 ;;
   esac
 done

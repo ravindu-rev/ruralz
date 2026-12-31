@@ -208,7 +208,7 @@ func TestStepCollectionNeedsGroup(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r"}, "spec": {` +
+			src := `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r"}, "spec": {` +
 				`"match": {"path": {"prefix": "/r"}}, "composition": {"mode": "aggregate", "steps": [` +
 				`{"name": "a", "upstream": "u", "path": "/a", ` + tt.fields + `}]}}}`
 			if got := validateJSON(t, views, v1alpha1.KindRoute, src); strings.Join(got, "|") != strings.Join(tt.want, "|") {
@@ -253,7 +253,7 @@ func TestStateStoreRedisNeedsURL(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "edge"}, "spec": {` +
+			src := `{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "edge"}, "spec": {` +
 				`"listeners": [{"name": "http", "port": 8080, "protocol": "http"}], "stateStore": ` + tt.stateStore + `}}`
 			var got []string
 			for _, d := range validateGateway(t, views, src) {
@@ -335,7 +335,7 @@ func TestRingHashNeedsHashKey(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Upstream", "metadata": {"name": "r"}, "spec": {` +
+			src := `{"apiVersion": "ruralz/v1beta1", "kind": "Upstream", "metadata": {"name": "r"}, "spec": {` +
 				`"protocol": "http", "endpoints": [{"address": "a.svc:80"}], "loadBalancing": ` + tt.lb + `}}`
 			if got := validateJSON(t, views, v1alpha1.KindUpstream, src); strings.Join(got, "|") != strings.Join(tt.want, "|") {
 				t.Errorf("Validate = %q, want %q", got, tt.want)
@@ -359,7 +359,7 @@ func TestPluginPolicyNeedsPlugin(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "r"}, "spec": {` + tt.spec + `}}`
+			src := `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "r"}, "spec": {` + tt.spec + `}}`
 			if got := validateJSON(t, views, v1alpha1.KindPolicy, src); strings.Join(got, "|") != strings.Join(tt.want, "|") {
 				t.Errorf("Validate = %q, want %q", got, tt.want)
 			}
@@ -391,7 +391,7 @@ func TestStepMaxBodyBytesAtLeastOne(t *testing.T) {
 		{`"0.0Mi"`, false},
 		{`"000.000Gi"`, false},
 	} {
-		src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r"}, "spec": {` +
+		src := `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r"}, "spec": {` +
 			`"match": {"path": {"prefix": "/r"}}, "composition": {"mode": "aggregate", "steps": [` +
 			`{"name": "a", "upstream": "u", "path": "/a", "maxBodyBytes": ` + tt.value + `}]}}}`
 		got := validateJSON(t, views, v1alpha1.KindRoute, src)

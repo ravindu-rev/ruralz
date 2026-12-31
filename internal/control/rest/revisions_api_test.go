@@ -245,7 +245,7 @@ func TestRevisionPins(t *testing.T) {
 	cart := descriptortest.Named("cart")
 	digest := controlstore.Sum([]byte(cart)).String()
 	upstream := func(name, pin string) string {
-		return "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec: {protocol: grpc, endpoints: [{address: \"" + name + ":9090\"}], grpc: {descriptors: {" + pin + "}}}\n"
+		return "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec: {protocol: grpc, endpoints: [{address: \"" + name + ":9090\"}], grpc: {descriptors: {" + pin + "}}}\n"
 	}
 	d := r.push(t, "dev", editor, shopBundle(map[string]string{
 		"grpc.yaml": upstream("stock", `image: "`+image+manifest+`"`) + upstream("cart-us", `file: pb/us/cart.pb, digest: "`+digest+`"`) +

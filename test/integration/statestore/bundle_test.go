@@ -29,12 +29,12 @@ type bundle struct {
 // render returns the Bundle as one multi-document YAML file.
 func (b bundle) render() []byte {
 	var s strings.Builder
-	s.WriteString("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: 9901\n" +
+	s.WriteString("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: 9901\n" +
 		"  listeners:\n    - name: web\n      protocol: http\n      port: 8080\n")
 	if b.stateStore != "" {
 		s.WriteString(b.stateStore)
 	}
-	fmt.Fprintf(&s, "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: backend\nspec:\n  protocol: http\n"+
+	fmt.Fprintf(&s, "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: backend\nspec:\n  protocol: http\n"+
 		"  endpoints:\n    - address: %q\n", b.upstream)
 	for _, l := range b.upstreamSpec {
 		s.WriteString("  " + l + "\n")
@@ -74,7 +74,7 @@ func secretRef(ref string) string {
 // Policies named.
 func route(name, prefix string, policies ...string) string {
 	var s strings.Builder
-	fmt.Fprintf(&s, "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: %s\nspec:\n  match:\n    path:\n      prefix: %s\n", name, prefix)
+	fmt.Fprintf(&s, "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: %s\nspec:\n  match:\n    path:\n      prefix: %s\n", name, prefix)
 	if len(policies) > 0 {
 		s.WriteString("  policies:\n")
 		for _, p := range policies {
@@ -89,7 +89,7 @@ func route(name, prefix string, policies ...string) string {
 // indented under spec.
 func policy(name, typ string, spec ...string) string {
 	var s strings.Builder
-	fmt.Fprintf(&s, "apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: %s\nspec:\n  type: %s\n", name, typ)
+	fmt.Fprintf(&s, "apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: %s\nspec:\n  type: %s\n", name, typ)
 	for _, l := range spec {
 		s.WriteString("  " + l + "\n")
 	}
@@ -115,7 +115,7 @@ func rateLimit(name string, requests int, window, burst, failureMode string) str
 // consumer returns the Consumer the test API key identifies, with the
 // requests quota "q" of limit per window.
 func consumer(limit int, window string) string {
-	return fmt.Sprintf("apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: partner\nspec:\n  credentials:\n    apiKeys:\n"+
+	return fmt.Sprintf("apiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: partner\nspec:\n  credentials:\n    apiKeys:\n"+
 		"      - name: primary\n        hash: %q\n  quotas:\n    - {name: q, unit: requests, limit: %d, window: %s}\n", apiKeyHash, limit, window)
 }
 

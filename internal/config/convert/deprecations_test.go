@@ -78,11 +78,11 @@ func TestDeprecationsSchemaPaths(t *testing.T) {
 		docs = append(docs, &tree.Resource{ID: tree.ID{Kind: kindOf(doc)}, APIVersion: HubAPIVersion, Root: doc})
 	}
 	for _, src := range []string{
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "a", "labels": {"x": "y"}, "unknown": {"deep": 1}},
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "a", "labels": {"x": "y"}, "unknown": {"deep": 1}},
 		  "spec": {"match": {"hosts": ["a", "b"], "path": {"prefix": "/"}}, "upstreams": [{"name": "u", "weight": 2}, {"name": "u", "weight": 3}, {"weight": 4}], "bogus": [1, {"a": 2}]}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "q"}, "spec": {"type": "quota", "config": {"consumerQuota": "c", "free": {"a": [1, {"b": 2}]}}}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "v"}, "spec": {"type": "validation.json-schema", "config": {"schema": {"properties": {"a": {"enum": [1]}}}}}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Plugin", "metadata": {"name": "w"}, "spec": {"configSchema": {"type": "object", "x": [[1]]}}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "q"}, "spec": {"type": "quota", "config": {"consumerQuota": "c", "free": {"a": [1, {"b": 2}]}}}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "v"}, "spec": {"type": "validation.json-schema", "config": {"schema": {"properties": {"a": {"enum": [1]}}}}}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Plugin", "metadata": {"name": "w"}, "spec": {"configSchema": {"type": "object", "x": [[1]]}}}`,
 	} {
 		root := mustParse(t, src)
 		docs = append(docs, &tree.Resource{ID: tree.ID{Kind: kindOf(root)}, APIVersion: HubAPIVersion, Root: root})
@@ -111,7 +111,7 @@ func kindOf(root *tree.Node) v1alpha1.Kind {
 // per-entry resolution from the root made Deprecations quadratic.
 func manyEndpoints(n int) *tree.Resource {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [`)
 	for i := range n {
 		if i > 0 {
 			b.WriteString(", ")
@@ -172,7 +172,7 @@ func TestDeprecationsScale(t *testing.T) {
 func longNameDoc(t *testing.T, name string, n int) (*tree.Resource, int) {
 	t.Helper()
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "auth.api-key", "config": {"header": "x-a", "` + name + `": {"k": 1`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "auth.api-key", "config": {"header": "x-a", "` + name + `": {"k": 1`)
 	for i := range n {
 		b.WriteString(`, "m` + strconv.Itoa(i) + `": 1`)
 	}
@@ -226,7 +226,7 @@ func TestDeprecationsAuthoredOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	route := mustParse(t, `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r"}, "spec": {"match": {}, "upstreams": [{"name": "a", "weight": 2}, {"name": "b", "weight": 1}]}}`)
+	route := mustParse(t, `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r"}, "spec": {"match": {}, "upstreams": [{"name": "a", "weight": 2}, {"name": "b", "weight": 1}]}}`)
 	spec, _ := route.Get("spec")
 	l, _ := spec.Get("upstreams")
 	w, _ := l.Items[1].Get("weight")
@@ -236,7 +236,7 @@ func TestDeprecationsAuthoredOnly(t *testing.T) {
 	if len(ds) != 1 || ds[0].Path.String() != "spec.upstreams[name=a].weight" {
 		t.Errorf("Deprecations = %v, want one warning at the authored weight", ds)
 	}
-	up := mustParse(t, `{"apiVersion": "ruralz/v1alpha1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [{"address": "a:80"}], "retries": {"attempts": 3}}}`)
+	up := mustParse(t, `{"apiVersion": "ruralz/v1beta1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [{"address": "a:80"}], "retries": {"attempts": 3}}}`)
 	upSpec, _ := up.Get("spec")
 	retries, _ := upSpec.Get("retries")
 	retries.Style = tree.StyleDefaulted
@@ -334,14 +334,14 @@ func TestDeprecationsCountedBytes(t *testing.T) {
 		return total
 	}
 	mtls := func(cn string) string {
-		return `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "auth.mtls", "config": {"subjects": [{"commonName": "` + cn + `"}]}}}`
+		return `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "auth.mtls", "config": {"subjects": [{"commonName": "` + cn + `"}]}}}`
 	}
 	const extra = 1000
 	if got := units(mtls(strings.Repeat("a", extra)), nil) - units(mtls(""), nil); got < extra {
 		t.Errorf("a set element %d bytes longer counts %d more units, want at least %d", extra, got, extra)
 	}
 	open := func(name string) string {
-		return `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "plugin", "plugin": "pl", "config": {"` + name + `": 1}}}`
+		return `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "plugin", "plugin": "pl", "config": {"` + name + `": 1}}}`
 	}
 	// The config's range holds two paths: two binary searches of one
 	// comparison or more each read the name.

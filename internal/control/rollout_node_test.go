@@ -288,7 +288,7 @@ func (h *harness) playShop(t *testing.T, n *node, token func() string, nodes int
 // shopRevision returns a Revision whose only Upstream has a port.
 func shopRevision(port int) controlstore.Object {
 	return controlstore.Object{Kind: controlstore.KindRevision, Format: canonical.Format, Data: fmt.Appendf(nil,
-		`{"format":"%s","resources":[{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"cart"},"spec":{"endpoints":[{"address":"cart:%d"}]}}]}`, canonical.Format, port)}
+		`{"format":"%s","resources":[{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"cart"},"spec":{"endpoints":[{"address":"cart:%d"}]}}]}`, canonical.Format, port)}
 }
 
 // buildShop records a Revision of the Environment of shop with its build,

@@ -153,9 +153,10 @@ func TestT3(t *testing.T) {
 
 	step(t, "a commit rolls out", func(t *testing.T) {
 		l := r.startLoad(t, key, nodes...)
+		d.knows(t, brisk, euWest, nodes...)
 		commit := repo.push(t, "Release 2", map[string]string{"bundle/ruralz.yaml": release("2").bundle()})
 		next := d.revision(t, prod, commit)
-		o := d.reaches(t, brisk, euWest, next, canary)
+		o := d.reaches(t, realTime, euWest, next, canary)
 		followed := operator.follows(t, o.ID)
 
 		// One Node of three is the canary; the others wait for it.

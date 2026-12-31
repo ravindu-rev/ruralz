@@ -114,7 +114,7 @@ func TestCalibrateFormats(t *testing.T) {
 	l.provider("openai", v1alpha1.AIDialectOpenAI, servers["openai"].URL(), ownKey, "gpt-b", "gpt-a")
 	l.provider("anthropic", v1alpha1.AIDialectAnthropic, servers["anthropic"].URL(), ownKey, "claude")
 	l.provider("unused", v1alpha1.AIDialectOpenAI, servers["unused"].URL(), "{apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_UNSET}}}")
-	l.docs = append(l.docs, "apiVersion: ruralz/v1alpha1\nkind: AIModel\nmetadata: {name: again}\nspec:\n  strategy: fallback\n  candidates:\n"+
+	l.docs = append(l.docs, "apiVersion: ruralz/v1beta1\nkind: AIModel\nmetadata: {name: again}\nspec:\n  strategy: fallback\n  candidates:\n"+
 		"    - {name: one, provider: anthropic, model: claude}\n    - {name: two, provider: openai, model: gpt-a}\n")
 	l.calibrate().want(t, "yaml, the default", command.ExitOK,
 		ratioDoc("anthropic", "claude", "1.5")+"---\n"+ratioDoc("openai", "gpt-a", "1.25")+"      - model: gpt-b\n        ratio: \"1.25\"\n", "")

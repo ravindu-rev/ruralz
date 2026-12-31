@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: openai
@@ -13,7 +13,7 @@ spec:
     models:
       - {model: gpt-4.1-mini, inputPerMillionTokens: "0.40", outputPerMillionTokens: "1.60"}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: anthropic
@@ -29,7 +29,7 @@ spec:
     models:
       - {model: claude-sonnet-4-5, inputPerMillionTokens: "3.00", outputPerMillionTokens: "15.00"}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata:
   name: advisor-small
@@ -39,7 +39,7 @@ spec:
     - {name: primary, provider: openai, model: gpt-4.1-mini}
   limits: {maxOutputTokens: 400}        # required for a budget: the most that an answer may cost
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata:
   name: advisor-large
@@ -50,7 +50,7 @@ spec:
   limits: {maxOutputTokens: 400}
 ---
 # Each Upstream has the name of the one AIModel that it serves, which the prompt gives as the model.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: advisor-small
@@ -62,7 +62,7 @@ spec:
   policies:
     - name: advisor-prompt
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: advisor-large

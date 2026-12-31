@@ -44,21 +44,21 @@ func imagePin(ref string) string { return `{image: "` + ref + `"}` }
 
 // grpcUpstream returns a grpc Upstream whose descriptors pin pins, on line 7.
 func grpcUpstream(name, pin string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"" + name + ".internal:9090\"}]\n  grpc: {descriptors: " + pin + "}\n"
+	return "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"" + name + ".internal:9090\"}]\n  grpc: {descriptors: " + pin + "}\n"
 }
 
 // graphqlRoute returns a Route whose supergraph pin pins, on line 7.
 func graphqlRoute(name, pin string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: " + name + "}\nspec:\n  match: {path: {exact: /" + name + "}}\n  graphql:\n    supergraph: " + pin + "\n    subgraphs: [{name: shop, upstream: subgraph}]\n"
+	return "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: " + name + "}\nspec:\n  match: {path: {exact: /" + name + "}}\n  graphql:\n    supergraph: " + pin + "\n    subgraphs: [{name: shop, upstream: subgraph}]\n"
 }
 
 // subgraphUpstream is the graphql Upstream the Routes of graphqlRoute map to.
-const subgraphUpstream = "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: subgraph}\nspec:\n  protocol: graphql\n  endpoints: [{address: \"subgraph.internal:80\"}]\n"
+const subgraphUpstream = "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: subgraph}\nspec:\n  protocol: graphql\n  endpoints: [{address: \"subgraph.internal:80\"}]\n"
 
 // graphqlPolicy returns a validation.graphql Policy whose trusted documents
 // pin pins, on line 7.
 func graphqlPolicy(name, pin string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: " + name + "}\nspec:\n  type: validation.graphql\n  config:\n    trustedDocuments: " + pin + "\n"
+	return "apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: " + name + "}\nspec:\n  type: validation.graphql\n  config:\n    trustedDocuments: " + pin + "\n"
 }
 
 // pinningBundle pins a file in every field that pins content.
@@ -663,7 +663,7 @@ func (valueOracle) Unary(b *hub.Bundle, d *v1alpha1.PinnedContent, service, _ st
 // grpcCall returns a Route to the grpc Upstream cart whose Policy schema
 // needs the body, which only a unary method has.
 func grpcCall() string {
-	return docs("apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {grpc: {service: shop.Cart}}\n  upstreams: [{name: cart}]\n  policies: [{name: schema}]\n",
+	return docs("apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {grpc: {service: shop.Cart}}\n  upstreams: [{name: cart}]\n  policies: [{name: schema}]\n",
 		policyDoc("schema", "validation.json-schema", "  config:\n    schema: {type: object}\n"))
 }
 
@@ -880,9 +880,9 @@ func TestPinnedFilesOfFailedResource(t *testing.T) {
 func TestPinnedRunEach(t *testing.T) {
 	files := map[string]string{
 		"ruralz.yaml": gatewayDoc, "u.yaml": grpcUpstream("cart", filePin("cart.pb", apiPB)), "cart.pb": apiPB,
-		"overlays/prod/u.yaml": "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: cart}\nspec:\n  grpc: {descriptors: " + filePin("prod.pb", apiPB) + "}\n",
+		"overlays/prod/u.yaml": "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: cart}\nspec:\n  grpc: {descriptors: " + filePin("prod.pb", apiPB) + "}\n",
 	}
-	envs := bundle(map[string]string{"envs.yaml": "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: staging}\nspec: {}\n---\napiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: prod}\nspec: {}\n"})
+	envs := bundle(map[string]string{"envs.yaml": "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: staging}\nspec: {}\n---\napiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: prod}\nspec: {}\n"})
 	res, err := newPipeline(t, Options{}).RunEach(t.Context(), EachRequest{Source: loader.Source{FS: bundle(files), Path: "."}, Environments: loader.Source{FS: envs, Path: "envs.yaml"}})
 	if err != nil {
 		t.Fatal(err)

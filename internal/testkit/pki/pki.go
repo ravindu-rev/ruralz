@@ -49,6 +49,9 @@ type CAOptions struct {
 	// NotBefore and NotAfter default to now - DefaultBackdate and
 	// NotBefore + DefaultValidity.
 	NotBefore, NotAfter time.Time
+	// PermittedDNS and ExcludedDNS are the domains that the CA's name
+	// constraints bind it to and keep it from.
+	PermittedDNS, ExcludedDNS []string
 }
 
 // CA is a certificate authority.
@@ -65,9 +68,11 @@ type CA struct {
 
 // LeafOptions configures CA.Issue.
 type LeafOptions struct {
-	CommonName  string
-	DNSNames    []string
-	IPAddresses []net.IP
+	CommonName string
+	// Organizations are the subject's; "Ruralz tests" alone when empty.
+	Organizations []string
+	DNSNames      []string
+	IPAddresses   []net.IP
 	// URIs are URI SANs, for example "spiffe://example.org/ns/a".
 	URIs []string
 	// Server and Client select the extended key usages; with neither set
@@ -119,6 +124,10 @@ func newCA(o CAOptions, parent *CA) (*CA, error) {
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
+
+		PermittedDNSDomainsCritical: true,
+		PermittedDNSDomains:         o.PermittedDNS,
+		ExcludedDNSDomains:          o.ExcludedDNS,
 	}
 	issuerCert, issuerKey := tmpl, key
 	if parent != nil {
@@ -149,6 +158,9 @@ func (ca *CA) Root() *CA {
 
 // Issue signs a leaf certificate.
 func (ca *CA) Issue(o LeafOptions) (*Leaf, error) {
+	if len(o.Organizations) == 0 {
+		o.Organizations = []string{"Ruralz tests"}
+	}
 	key, err := newKey()
 	if err != nil {
 		return nil, err
@@ -160,7 +172,7 @@ func (ca *CA) Issue(o LeafOptions) (*Leaf, error) {
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: o.CommonName, Organization: []string{"Ruralz tests"}},
+		Subject:      pkix.Name{CommonName: o.CommonName, Organization: o.Organizations},
 		NotBefore:    nb,
 		NotAfter:     na,
 		KeyUsage:     x509.KeyUsageDigitalSignature,

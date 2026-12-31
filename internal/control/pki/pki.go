@@ -31,6 +31,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -344,16 +345,44 @@ func (a *Authority) IssuePeer(csrDER []byte, serverID, advertise string) ([]byte
 	if err != nil {
 		return nil, fmt.Errorf("pki: %w", err)
 	}
-	return a.issue(KindPeer, csrDER, host, []*url.URL{PeerURI(serverID)}, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
+	return a.issue(KindPeer, csrDER, []string{host}, []*url.URL{PeerURI(serverID)}, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth})
 }
 
 // IssueServer issues a replica's 8091, 8090 or 8093 server certificate for
-// its CSR, naming host.
-func (a *Authority) IssueServer(csrDER []byte, host string) ([]byte, error) {
-	if err := CheckHost(host); err != nil {
-		return nil, fmt.Errorf("pki: %w", err)
+// its CSR, naming host and those of the other hosts that the server CA may
+// certify.
+func (a *Authority) IssueServer(csrDER []byte, host string, others ...string) ([]byte, error) {
+	ca, err := a.CA(KindServer)
+	if err != nil {
+		return nil, err
 	}
-	return a.issue(KindServer, csrDER, host, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+	hosts := []string{host}
+	for _, h := range others {
+		if Permits(ca, h) {
+			hosts = append(hosts, h)
+		}
+	}
+	for _, h := range hosts {
+		if err := CheckHost(h); err != nil {
+			return nil, fmt.Errorf("pki: %w", err)
+		}
+	}
+	return a.issue(KindServer, csrDER, hosts, nil, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth})
+}
+
+// Permits reports whether ca may certify the DNS name host. A CA that process
+// configuration supplies can be bound to some domains (RFC 5280, section
+// 4.2.1.10), and a certificate of it that holds a name beyond them verifies
+// for none of its names.
+func Permits(ca *x509.Certificate, host string) bool {
+	within := func(domain string) bool {
+		// A domain with a leading period holds the names below it alone.
+		below := "." + strings.TrimPrefix(domain, ".")
+		return domain == "" || strings.EqualFold(host, domain) ||
+			len(host) > len(below) && strings.EqualFold(host[len(host)-len(below):], below)
+	}
+	return !slices.ContainsFunc(ca.ExcludedDNSDomains, within) &&
+		(len(ca.PermittedDNSDomains) == 0 || slices.ContainsFunc(ca.PermittedDNSDomains, within))
 }
 
 // IssueNode issues the client certificate of the Node id names for its
@@ -375,19 +404,21 @@ func (a *Authority) IssueNode(csrDER []byte, id nodecert.Identity) (*x509.Certif
 	return x509.ParseCertificate(der)
 }
 
-// issue signs a replica's leaf with the kind's CA for a CSR, naming host
-// and uris, valid LeafLifetime.
-func (a *Authority) issue(kind string, csrDER []byte, host string, uris []*url.URL, eku []x509.ExtKeyUsage) ([]byte, error) {
+// issue signs a replica's leaf with the kind's CA for a CSR, naming hosts, the
+// first one as its subject too, and uris, valid LeafLifetime.
+func (a *Authority) issue(kind string, csrDER []byte, hosts []string, uris []*url.URL, eku []x509.ExtKeyUsage) ([]byte, error) {
 	now := a.clk.Now().UTC()
 	tmpl := &x509.Certificate{
-		Subject:   pkix.Name{CommonName: host},
+		Subject:   pkix.Name{CommonName: hosts[0]},
 		NotBefore: now.Add(-backdate), NotAfter: now.Add(LeafLifetime),
 		ExtKeyUsage: eku, URIs: uris,
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		tmpl.IPAddresses = []net.IP{ip}
-	} else {
-		tmpl.DNSNames = []string{host}
+	for _, host := range hosts {
+		if ip := net.ParseIP(host); ip != nil {
+			tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
+		} else {
+			tmpl.DNSNames = append(tmpl.DNSNames, host)
+		}
 	}
 	return a.sign(kind, csrDER, tmpl)
 }

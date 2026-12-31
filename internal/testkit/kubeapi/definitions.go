@@ -112,8 +112,9 @@ func (s *Server) Define(manager string, how How, definitions ...string) error {
 
 // InVersions returns a definition, as JSON, as the ruralz-crds.yaml of a release
 // that serves these versions has it: each with the schema of the definition's
-// first one, and the first of them stored. Only a definition of one version
-// says how its objects convert, which is not at all.
+// first one, and the first of them stored. One that the definition calls
+// deprecated is so beside another one, and never alone. Only a definition of
+// one version says how its objects convert, which is not at all.
 func InVersions(definition string, versions ...string) (string, error) {
 	o, err := decode([]byte(definition))
 	if err != nil {
@@ -125,6 +126,11 @@ func InVersions(definition string, versions ...string) (string, error) {
 		return "", fmt.Errorf("kubeapi: the definition has %d versions, and is to have %d", len(served), len(versions))
 	}
 	first, _ := served[0].(map[string]any)
+	had := map[any]map[string]any{}
+	for _, v := range served {
+		v, _ := v.(map[string]any)
+		had[v["name"]] = v
+	}
 	var list []any
 	for i, name := range versions {
 		v := copied(first)
@@ -132,6 +138,12 @@ func InVersions(definition string, versions ...string) (string, error) {
 			v = map[string]any{}
 		}
 		v["name"], v["served"], v["storage"] = name, true, i == 0
+		for _, key := range []string{"deprecated", "deprecationWarning"} {
+			delete(v, key)
+			if said, ok := had[name][key]; ok && len(versions) > 1 {
+				v[key] = said
+			}
+		}
 		list = append(list, v)
 	}
 	spec["versions"] = list

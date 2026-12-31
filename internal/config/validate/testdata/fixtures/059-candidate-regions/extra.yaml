@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: in-europe}
 spec:
@@ -6,7 +6,7 @@ spec:
   region: eu
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_EU}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: in-europe-by-another-name}
 spec:
@@ -14,14 +14,14 @@ spec:
   region: EU
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_EU_UPPER}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: nowhere}
 spec:
   dialect: openai
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_NOWHERE}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: european}
 spec:
@@ -32,7 +32,7 @@ spec:
     - {name: other-letter-case, provider: in-europe-by-another-name, model: large}
     - {name: no-region, provider: nowhere, model: gpt}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: many-regions}
 spec:
@@ -40,7 +40,7 @@ spec:
   allowedRegions: [r1, r2, r3, r4, r5, r6, r7, r8, r9]
   candidates: [{name: outside, provider: in-europe, model: large}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: no-region-allowed}
 spec:
@@ -48,7 +48,7 @@ spec:
   allowedRegions: []
   candidates: [{name: outside, provider: in-europe, model: large}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: unlimited}
 spec:

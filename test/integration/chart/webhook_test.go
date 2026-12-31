@@ -26,6 +26,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/control/conversion"
+	"github.com/ravindu-rev/ruralz/internal/control/deployment"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 )
@@ -37,9 +38,25 @@ const webhookName = release + "-control-webhook"
 // without the cluster-scoped kinds.
 const bindings = `control.config.crd={"bindings":[{"namespace":"shop-prod","environment":"prod"}]}`
 
+// servedVersions returns the versions of ruralz.io that the release serves, the
+// one first in which the API server stores the objects.
+func servedVersions() []string {
+	var out []string
+	for _, v := range convert.DefaultFor(milestone.Released()).Served() {
+		out = append(out, strings.TrimPrefix(v, "ruralz/"))
+	}
+	return out
+}
+
+// newestVersion returns the version of ruralz.io in which an author writes: the
+// last one that is not deprecated.
+func newestVersion() string {
+	return strings.TrimPrefix(convert.DefaultFor(milestone.Released()).Newest(), "ruralz/")
+}
+
 // severalVersions reports whether the release serves more than one version of
 // ruralz.io, and with it the conversion webhook.
-func severalVersions() bool { return len(convert.DefaultFor(milestone.Released()).Served()) > 1 }
+func severalVersions() bool { return len(servedVersions()) > 1 }
 
 // webhookChart copies the chart as that of a release with the conversion
 // webhook, or of one without it.
@@ -164,12 +181,13 @@ func TestConversionWebhook(t *testing.T) {
 				c := container(t, set.Spec.Template.Spec, "ruralz-control")
 				equal(t, "pod port", targetPort(t, c, s.Spec.Ports[0].TargetPort), int32(conversion.Port))
 
-				// The name that a replica derives from its address, which its
-				// certificate and the definitions hold, is the Service's.
+				// The names that a replica derives from its address, which its
+				// certificates and the definitions hold, are the Services'.
 				address := strings.NewReplacer("$(POD_NAME)", set.Name+"-0", "$(POD_NAMESPACE)", namespace).Replace(env(c)["RURALZ_ADVERTISE"])
-				got, ok := conversion.ServiceOf(address)
-				equal(t, "Service of a replica at "+address, got, conversion.Service{Namespace: s.Namespace, Name: s.Name})
-				equal(t, "a replica of the chart has a Service", ok, true)
+				d, ok := deployment.Of(address)
+				equal(t, "a replica at "+address+" is of a deployment of the chart", ok, true)
+				equal(t, "its webhook's Service", d.Webhook(), deployment.Service{Namespace: s.Namespace, Name: s.Name})
+				equal(t, "the Service of its API", d.API(), deployment.Service{Namespace: api.Namespace, Name: api.Name})
 			}
 			role, named := find[*rbacv1.ClusterRole](after, namespace+"-"+release+"-control-crds")
 			equal(t, "a release that reads objects may name the webhook", named, reads)

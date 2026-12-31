@@ -64,7 +64,7 @@ flowchart LR
     ctl -->|"TB-14 audit export, at least once"| aud
     ctl -->|"TB-8 digest pulls, host credentials"| oci
     ctl -->|"TB-7 service account, CRD watch"| kapi
-    kapi -->|"TB-7 conversion requests to 8093, Planned (M3)"| ctl
+    kapi -->|"TB-7 conversion requests to 8093"| ctl
     ops -->|"TB-6 RBAC and audit, 8090"| ctl
     ops -->|"TB-9 token or certificate over TLS, or loopback"| adm
     ops -->|"TB-9"| cadm
@@ -97,9 +97,9 @@ flowchart LR
 | T20 | Prompt injection, exfiltration through a model | TB-3 | Partial detection (`ai.guardrail`, which also refuses input that it cannot read unless its class is allowed, and validation Plugins); residual bounded by least-privilege tool authorization (`authz.cel`), response URL checks and no privileged action on model output |
 | T21 | Residency violation in generation, caches or telemetry | TB-3, TB-4, TB-12 | [Compliance](#compliance) fail-closed rule; client steering residual |
 | T22 | Authentication skipped by `when` | TB-1 | [Authentication](#authentication) rule 1 |
-| T23 | Another client of the CRD conversion webhook, which asks for no credential | TB-7 | Planned (M3): it converts what the client sends, reads and keeps nothing, and logs no content; its bounds hold for all clients together ([Conversion webhook](04-control-plane-and-gitops.md#conversion-webhook)); a network policy admits the control plane alone |
+| T23 | Another client of the CRD conversion webhook, which asks for no credential | TB-7 | It converts what the client sends, reads and keeps nothing, and logs no content; its bounds hold for all clients together ([Conversion webhook](04-control-plane-and-gitops.md#conversion-webhook)); a network policy admits the control plane alone |
 
-IDs are stable; component documents cite them and MUST NOT add an unauthenticated crossing. The one such crossing is that of the Kubernetes API server to the conversion webhook, TB-7, Planned (M3), which presents no credential by default, as pack 8.4's 8093 row states. Token `Enroll` belongs to TB-5, token replica `Join` to TB-11, webhooks and Ruralz Control's Kubernetes client to TB-7, its registry client to TB-8, the relay to TB-13, Node calls to Vault and the Kubernetes API to TB-3, the leader's queries of the metrics store of external Rollout gates to TB-12, and its audit export to TB-14, as the [System overview](01-system-overview.md#trust-boundaries) boundaries and pack 8.4's 8091 and 8092 rows state.
+IDs are stable; component documents cite them and MUST NOT add an unauthenticated crossing. The one such crossing is that of the Kubernetes API server to the conversion webhook, TB-7, which presents no credential by default, as pack 8.4's 8093 row states. Token `Enroll` belongs to TB-5, token replica `Join` to TB-11, webhooks and Ruralz Control's Kubernetes client to TB-7, its registry client to TB-8, the relay to TB-13, Node calls to Vault and the Kubernetes API to TB-3, the leader's queries of the metrics store of external Rollout gates to TB-12, and its audit export to TB-14, as the [System overview](01-system-overview.md#trust-boundaries) boundaries and pack 8.4's 8091 and 8092 rows state.
 
 ## Transport security
 
@@ -108,12 +108,12 @@ Every TLS hop verifies the server certificate; no field disables it. Cleartext, 
 | Hop | Protocol | Peer authentication | Planned |
 |---|---|---|---|
 | Client, TCP 8443 | TLS 1.3 by default; `tls.minVersion: "1.2"` allowed | Server certificate; client certificate for `auth.mtls` | |
-| Client, UDP 8443 | HTTP/3, TLS 1.3 | As above | Planned (M3: HTTP/3) |
+| Client, UDP 8443 | HTTP/3, TLS 1.3 | As above | |
 | Client, 8080 | Cleartext, SHOULD serve only redirects or traffic behind a TLS-terminating load balancer | Consumer credentials | |
 | `AIProvider` (TB-3) | TLS 1.2 or newer, never cleartext: a `baseUrl` that is not `https` is RZ-CFG-058 | Server verified against the system roots; `credentials`, sent only to the origin of `baseUrl` | |
 | Upstream, State Store, OTLP (TB-3, TB-4, TB-12) | TLS 1.2 or newer with `Upstream.spec.tls`, an `https` URL, or `rediss://` with optional `stateStore.tls` (`stateStore.cache.tls` for the cache connection) for every State Store server, cluster node and sentinel; else cleartext | Server verified; optional client certificate; State Store credentials | |
-| Upstream with `httpVersion: http3` (TB-3) | TLS 1.3 inside QUIC, never cleartext, since it needs `Upstream.spec.tls`; no 0-RTT data | As the row above | Planned (M3: HTTP/3) |
-| Vault, Kubernetes API (TB-3, TB-7) | TLS 1.2 or newer, never cleartext | Server verified; Vault Kubernetes auth, AppRole or a token file, chosen per Node ([Secrets](#secrets)); a service account with rights in the namespaces it reads, and on cluster-scoped `Environment` and `Cluster` objects only for Ruralz Control with `crd.controlKinds`, and on the ten CRDs, Planned (M3), only for Ruralz Control with a CRD binding and, after an uninstall, for the clean-up Job of the Helm chart ([RBAC](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)) | |
+| Upstream with `httpVersion: http3` (TB-3) | TLS 1.3 inside QUIC, never cleartext, since it needs `Upstream.spec.tls`; no 0-RTT data | As the row above | |
+| Vault, Kubernetes API (TB-3, TB-7) | TLS 1.2 or newer, never cleartext | Server verified; Vault Kubernetes auth, AppRole or a token file, chosen per Node ([Secrets](#secrets)); a service account with rights in the namespaces it reads, and on cluster-scoped `Environment` and `Cluster` objects only for Ruralz Control with `crd.controlKinds`, and on the ten CRDs only for Ruralz Control with a CRD binding and, after an uninstall, for the clean-up Job of the Helm chart ([RBAC](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)) | |
 | OCI registry (TB-8) | TLS 1.2 or newer, never cleartext | Server verified against the system roots, which `SSL_CERT_FILE` and `SSL_CERT_DIR` extend on Linux and replace on macOS and Windows ([source](https://go.dev/doc/godebug#go-127)); registry credentials, each sent only to its registry ([Signed Revisions and Plugin artifacts](#signed-revisions-and-plugin-artifacts)) | |
 | Git repository (TB-7) | HTTPS over TLS 1.2 or newer, or SSH, never cleartext ([Repositories and credentials](04-control-plane-and-gitops.md#repositories-and-credentials)) | Server verified against `caFile` or the system roots, or by a host key its `knownHostsFile` lists; a token or an SSH key, sent only to that server | |
 | IdP (TB-10) | TLS 1.2 or newer; `jwksUrl` and `tokenUrl`, that of `AIProvider` `credentials.oauth2` included, MUST be `https` (RZ-CFG-037) | Server verified | |
@@ -122,7 +122,7 @@ Every TLS hop verifies the server certificate; no field disables it. Cleartext, 
 | Admin 9901, 9902 (TB-9) | TLS when configured | [Admin ports](#admin-ports) | |
 | 8091 (TB-5) | TLS 1.3; client certificate required for every RPC except `Enroll`, which uses server-authenticated TLS with a pinned server CA and a one-time token or a projected service account token | Node certificate or token | |
 | 8092 (TB-11) | mTLS, TLS 1.3 only, except token `Join` from a replica without a peer certificate, over server-authenticated TLS | Disjoint CAs, so a Node key cannot join Raft; `Join` redeems a one-time `admin` token over the peer CA the token pins | |
-| 8093 (TB-7) | TLS 1.3 only | Server certificate of the server CA, which the CRDs name; no client credential, since the API server presents none by default | Planned (M3) |
+| 8093 (TB-7) | TLS 1.3 only | Server certificate of the server CA, which the CRDs name; no client credential, since the API server presents none by default | |
 | Relay (TB-13) | mTLS, TLS 1.3 only | Relay certificate | Planned (M4) |
 | 8090 (TB-6) | TLS 1.3 by default | Sessions or API tokens | |
 
@@ -138,7 +138,7 @@ Listener and upstream certificates from `file` or `kubernetes` rotate by watch w
 
 ### HTTP/3
 
-HTTP/3, Planned (M3: HTTP/3), uses `http3: true` on an `https` listener with the same certificates, client-certificate rule, `hostnames` and Policies, always over TLS 1.3 ([Listeners and protocols](03-data-plane.md#listeners-and-protocols)). A Node takes no 0-RTT data from clients and sends none to Upstreams, so no request is replayed. A QUIC handshake takes the connection slots of its client before the client's address is proven; from 64 handshakes under way on (target) a client has to prove it first, with a Retry ([Bounded resources](03-data-plane.md#bounded-resources)).
+HTTP/3 uses `http3: true` on an `https` listener with the same certificates, client-certificate rule, `hostnames` and Policies, always over TLS 1.3 ([Listeners and protocols](03-data-plane.md#listeners-and-protocols)). A Node takes no 0-RTT data from clients and sends none to Upstreams, so no request is replayed. A QUIC handshake takes the connection slots of its client before the client's address is proven; from 64 handshakes under way on (target) a client has to prove it first, with a Retry ([Bounded resources](03-data-plane.md#bounded-resources)).
 
 A Node in FIPS 140-3 mode refuses `http3: true` on a listener and `httpVersion: http3` on an Upstream with RZ-CFG-040, because quic-go skips FIPS enforcement for Initial packet protection and the Retry integrity tag ([source](https://github.com/quic-go/quic-go/blob/master/FIPS140.md)).
 
@@ -235,7 +235,7 @@ A leaf MUST carry the `clientAuth` extended key usage. A leaf matching no Consum
 A Route accepts several credential types through distinct slots with complementary `when` conditions (OQ-configuration-model-13). The Route MUST exclude any Gateway slot-`auth` Policy, so the pattern fails where that Policy is `overridable: false`; if a `when` errors, both run and rule 2 applies. `auth.basic` and `auth.api-key` strip their field whatever the decision, so a later Policy reading the same field answers RZ-AUTH-001.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: auth-either-apikey}
 spec:
@@ -244,7 +244,7 @@ spec:
   when: '"x-api-key" in request.headers'
   config: {header: x-api-key}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: auth-either-jwt}
 spec:
@@ -257,7 +257,7 @@ spec:
         jwksUrl: https://auth.shop.example/.well-known/jwks.json
         audiences: [shop-api]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: partner-orders}
 spec:
@@ -330,7 +330,7 @@ A CEL runtime error, a `claims` result that is not a map, refused claims, a path
 A Node refuses at activation, with RZ-CFG-026, a `signingKey` it cannot resolve or whose value is not a private key fitting `algorithm`: a public key, a key of another type, such as a P-256 key for RS256, an encrypted or unparsable PEM key, a JWK whose public members do not match its private key, or an RSA key below 2,048 bits. A rotation by watch signs from the next response; a rotated value the Policy refuses keeps the last key, increments `ruralz_config_secret_rotation_failures_total` and raises `secret_rotation_failed` ([Secrets](#secrets)). The Node signs with the standard library's `crypto/rsa`, `crypto/ecdsa` and `crypto/ed25519`, which the Go Cryptographic Module provides ([Tech stack](../engineering/01-tech-stack-and-libraries.md#fips-build)).
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: session-token}
 spec:
@@ -375,7 +375,7 @@ Authorization runs in Filter class `authz`. Each type's slot defaults to its nam
 Identical engines compile once, by digest. A Revision-wide ceiling of 64 MiB of compiled engine memory and 50,000 entities (target), reported per snapshot, counts toward snapshot size, so peak engine memory is (K + 2) = 4 times it, 256 MiB (hypothesis) ([System overview](01-system-overview.md#compile-before-swap)); compilation counts against the 2 s compile time budget. A Policy over its engine's caps in the table, or engines over the ceiling, fail with RZ-CFG-046: in `ruralz bundle validate` for inline policies, and for an [OCI policy artifact](#opa-and-cedar-schemas) in the online stage of `ruralz bundle build`, Ruralz Control ingest and Node activation, where it is a NACK. CEL SHOULD come first; cedar-go is idle since 2026-06-01 ([source](https://github.com/cedar-policy/cedar-go)), so OPA is the fallback.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: authz-gold-only}
 spec:
@@ -521,7 +521,7 @@ For both, a `deny` match refuses; otherwise a non-empty `allow` refuses every ad
 
 **GeoIP database.** `RURALZ_GEOIP_DATABASE_FILE` is an absolute path; a relative one refuses start, while a missing file is a failed read that the poll finding the file ends. A Node reads the file into memory at start, through the reader's `OpenBytes`, so a rewrite of the file can never change the database a request reads, and polls it as the file-mode watcher polls its source, every 1 s (target) ([Sources, Last-Known-Good and Drain](03-data-plane.md#sources-last-known-good-and-drain)): a replaced file, renamed into place or reached through a new symbolic-link target, loads at once; any other change to its size, modification time or mode loads once the next poll sees no further change; a file that changes while it loads is discarded and loaded again; and a load within 2 s (target) of the file's modification time is checked again by the next poll. A file is valid when it parses as a MaxMind DB of `ip_version` 4 or 6, its whole search tree walks without error, every `country.iso_code` is a string, and at least one is two upper-case letters, the layout of GeoIP2 and GeoLite2 Country and City databases. An address is placed in the `country.iso_code` of its network's record; an address without a record or without such a code, private and reserved ranges among them, or an IPv6 address in an IPv4-only database, cannot be placed, and an IPv4-mapped IPv6 address is placed as IPv4. A valid file replaces the database for new requests while requests in flight finish on the one they read. A file that cannot be read or is not valid keeps the last valid database serving and raises the degraded reason `geoip_database_stale` ([Degraded states](10-observability.md#degraded-states)) until a valid file loads. While a Node has no valid database, because the setting is unset or no load has succeeded, every request an `authz.geoip` Policy sees cannot decide, 403 RZ-AUTH-015, and `geoip_database_stale` is raised while such a Policy is active.
 
-**Client address** uses two fields: `listeners[].proxyProtocol: true` requires a PROXY protocol v2 header on every connection, whose source replaces the TCP peer, and `Gateway.spec.trustedProxies` lists trusted-proxy CIDRs. Over HTTP/3, Planned (M3: HTTP/3), the peer of a request is the address its QUIC connection has when the request starts: a client may move a connection to another address, which QUIC validates before the connection uses it (RFC 9000 section 9). QUIC carries no PROXY protocol header, so `proxyProtocol: true` beside `http3: true` is RZ-CFG-005. `source.ip` is the peer unless the list holds it; then it is the rightmost `Forwarded` (preferred) or `X-Forwarded-For` address outside the list, from at most 16 parsed (target). A trusted proxy not managing `Forwarded` MUST remove or overwrite a client's `Forwarded` (OQ-security-and-identity-33). Forwarding headers from untrusted peers are overwritten, never appended. Behind a load balancer without either field, `source.ip` controls collapse to one key.
+**Client address** uses two fields: `listeners[].proxyProtocol: true` requires a PROXY protocol v2 header on every connection, whose source replaces the TCP peer, and `Gateway.spec.trustedProxies` lists trusted-proxy CIDRs. Over HTTP/3 the peer of a request is the address its QUIC connection has when the request starts: a client may move a connection to another address, which QUIC validates before the connection uses it (RFC 9000 section 9). QUIC carries no PROXY protocol header, so `proxyProtocol: true` beside `http3: true` is RZ-CFG-005. `source.ip` is the peer unless the list holds it; then it is the rightmost `Forwarded` (preferred) or `X-Forwarded-For` address outside the list, from at most 16 parsed (target). A trusted proxy not managing `Forwarded` MUST remove or overwrite a client's `Forwarded` (OQ-security-and-identity-33). Forwarding headers from untrusted peers are overwritten, never appended. Behind a load balancer without either field, `source.ip` controls collapse to one key.
 
 The forwarding fields of a trusted proxy also say which scheme and host the client used: `proto` and `host` of the `Forwarded` element that gave `source.ip`, else the first value of `X-Forwarded-Proto` and of `X-Forwarded-Host`. They decide which pages are of the Node's own origin where a `cors` Policy or the Node itself judges a WebSocket handshake ([Pages of other origins](07-multi-protocol.md#pages-of-other-origins)), and a tool call of an `ai.mcp` Policy carries the scheme on in `X-Forwarded-Proto` ([Internal requests](03-data-plane.md#upstream-layer)).
 
@@ -538,7 +538,7 @@ A `Consumer` is a Bundle caller identity with credentials, a Tier, Quotas and ta
 | Cache partitioning | Authenticated Routes key `cache` and `ai.semantic-cache` entries by principal, so entries grow with principals (hypothesis); sharing needs a field (OQ-security-and-identity-25). The principal is the bound Consumer's name, else `jwt:<iss>#<sub>` for a non-empty string `sub`, else `mtls:<subject>` (RFC 4514) for a non-empty subject. Without one, an authenticated request bypasses `cache` unless `config.key` replaces the principal (OQ-security-and-identity-32) |
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata: {name: partner-beta}
 spec:
@@ -551,7 +551,7 @@ spec:
         secretRef: {provider: kubernetes, name: beta-keys, key: previous}
 ```
 
-Every key change is a Revision; urgent removal uses [Revocation](#revocation). The Bundle stays the only Consumer source through Planned (M3) (OQ-configuration-model-17).
+Every key change is a Revision; urgent removal uses [Revocation](#revocation). The Bundle is the only Consumer source (OQ-configuration-model-17).
 
 ## Secrets
 
@@ -581,7 +581,7 @@ Components MUST follow rules 1 to 9.
 1. Only Nodes resolve Bundle secrets; Ruralz Control and the CLI see references. One command differs: `ruralz ai calibrate` resolves the `credentials` of the `AIProvider`s it measures in the operator's own environment, under rules 2, 5, 6 and 8 ([AI verbs in detail](../reference/01-cli-and-api-surface.md#ai-verbs-in-detail)). It has no `kubernetes` provider, signs nothing with `sigv4` and writes no value to disk.
 2. Resolved values never appear in a Revision, diff, Last-Known-Good, `/config/dump`, log, trace, metric label or `/tap`, which also redacts credential headers.
 3. An unresolvable reference is RZ-CFG-026: the Node rejects the Revision (a NACK in Control mode) and keeps its active one.
-4. After a cold start, `/readyz` waits for every reference, so TLS keys and the State Store URL SHOULD use `file` or `env`. Nodes persist no resolved secret through Planned (M3) (OQ-configuration-model-15), and cloud secret managers are reached through `vault` (OQ-configuration-model-5).
+4. After a cold start, `/readyz` waits for every reference, so TLS keys and the State Store URL SHOULD use `file` or `env`. Nodes persist no resolved secret (OQ-configuration-model-15), and cloud secret managers are reached through `vault` (OQ-configuration-model-5).
 5. A `file` reference resolves only when its path, before and after resolving symlinks, lies under `RURALZ_SECRET_ROOT`, default `/etc/ruralz`, `env` only for `RURALZ_STATE_STORE_URL` and `RURALZ_SECRET_*`, and `vault` only under a `RURALZ_VAULT_ALLOWED_PREFIXES` prefix and never with an `auth`, `sys`, `identity` or `cubbyhole` segment, which names Vault's own mounts, holding the Node's token and Vault's configuration, wherever a Vault Enterprise namespace prefix puts them; a violation is RZ-CFG-026, as is, on Unix, a `file` secret writable by group or others, whatever its owner. A Node refuses to start if the root contains `${RURALZ_DATA_DIR}`, `RURALZ_ADMIN_TLS_DIR`, an admin token file, the `RURALZ_ENROLLMENT_TOKEN_FILE` file, the `RURALZ_REGISTRY_AUTH_FILE` file, the MAC key file or a file a `RURALZ_VAULT_*` setting names, so no `secretRef` reads the Node's own credentials.
 6. Every Node connection for the Bundle (`jwksUrl`, `tokenUrl`, the metadata server and IAM Service Account Credentials API of `auth.upstream-oauth2` and `AIProvider` `credentials.oauth2`, AWS STS and IMDSv2 of `auth.upstream-sigv4` and `AIProvider` `credentials.sigv4`, `baseUrl`, Endpoints, discovery results) refuses 0.0.0.0/8, ::/128, 127.0.0.0/8, ::1, 169.254.0.0/16, fe80::/10 and fd00:ec2::254, IPv4-mapped and NAT64 forms included, at connect time and on each redirect hop, unless `RURALZ_FETCH_ALLOW`, comma-separated addresses and CIDRs (an unparsable entry refuses start), holds them. It never follows `https` to `http` or a `tokenUrl` redirect, and ignores proxy variables unless the list holds `env-proxy`.
 7. Adding a `secretRef` or changing a secret's destination has diff impact `security`.

@@ -30,7 +30,7 @@ func compile(t *testing.T, text string) string {
 // grpcYAML returns an Upstream that speaks grpc and pins set, which its Bundle has at
 // protos/<name>.binpb.
 func grpcYAML(name, set string) string {
-	return fmt.Sprintf(`apiVersion: ruralz/v1alpha1
+	return fmt.Sprintf(`apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: %s}
 spec:

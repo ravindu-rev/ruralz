@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: jwt
@@ -10,7 +10,7 @@ spec:
         jwksUrl: https://auth.shop.example/.well-known/jwks.json
         audiences: [shop-api]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: api-key
@@ -19,7 +19,7 @@ spec:
   config:
     header: x-api-key
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: cors
@@ -28,7 +28,7 @@ spec:
   config:
     allowOrigins: ["https://shop.example"]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: ratelimit-a
@@ -38,7 +38,7 @@ spec:
     key: source.ip
     limits: [{requests: 100, window: 1s}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: cache
@@ -47,7 +47,7 @@ spec:
   config:
     key: request.path
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: validate
@@ -56,7 +56,7 @@ spec:
   config:
     schema: {type: object}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: authz-headers
@@ -65,7 +65,7 @@ spec:
   config:
     rule: 'auth.claims.scope == "orders:read"'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: authz-body
@@ -74,7 +74,7 @@ spec:
   config:
     rule: 'request.body.total < 1000'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: oauth-a
@@ -85,7 +85,7 @@ spec:
     clientId: gateway-edge
     clientSecret: {secretRef: {provider: env, name: OAUTH_SECRET}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: oauth-b
@@ -96,7 +96,7 @@ spec:
     clientId: gateway-edge
     clientSecret: {secretRef: {provider: env, name: OAUTH_SECRET}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: headers-req
@@ -106,7 +106,7 @@ spec:
     request:
       set: [{name: x-shop, value: "1"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: plugin-response
@@ -116,7 +116,7 @@ spec:
   config:
     deny: true
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: plugin-upstream
@@ -126,7 +126,7 @@ spec:
   config:
     deny: true
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: plugin-authz-body
@@ -137,7 +137,7 @@ spec:
   config:
     deny: true
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: responder
@@ -146,7 +146,7 @@ spec:
   abi: ruralz.plugin.v1
   phases: [onResponse]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: upstreamer
@@ -155,7 +155,7 @@ spec:
   abi: ruralz.plugin.v1
   phases: [onUpstreamRequest]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: body-check

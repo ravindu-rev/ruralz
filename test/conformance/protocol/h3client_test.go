@@ -369,6 +369,30 @@ func (s *h3Stream) writeFrame(typ uint64, payload []byte) error {
 	return err
 }
 
+// writeAlone writes one frame and returns once it left, so the next one goes
+// out in another packet.
+func (s *h3Stream) writeAlone(ctx context.Context, typ uint64, payload []byte) error {
+	end := s.c.log.left(s.str.StreamID()) + int64(len(payload))
+	if err := s.writeFrame(typ, payload); err != nil {
+		return err
+	}
+	for {
+		s.c.log.mu.Lock()
+		ch := s.c.log.changed
+		s.c.log.mu.Unlock()
+		if s.c.log.left(s.str.StreamID()) >= end {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-s.c.qc.Context().Done():
+			return context.Cause(s.c.qc.Context()) //nolint:contextcheck // the connection's own end.
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
 // must fails the test on a write that failed.
 func (s *h3Stream) must(err error) {
 	s.c.t.Helper()
@@ -488,9 +512,13 @@ type quicLog struct {
 	changed chan struct{}
 	params  qlog.ParametersSet
 	frames  []quicFrame
+	// sent is how much of each stream the client sent.
+	sent map[quic.StreamID]int64
 }
 
-func newQUICLog() *quicLog { return &quicLog{changed: make(chan struct{})} }
+func newQUICLog() *quicLog {
+	return &quicLog{changed: make(chan struct{}), sent: map[quic.StreamID]int64{}}
+}
 
 // AddProducer implements qlogwriter.Trace.
 func (l *quicLog) AddProducer() qlogwriter.Recorder { return l }
@@ -518,16 +546,28 @@ func (l *quicLog) RecordEvent(ev qlogwriter.Event) {
 
 // add records the frames of one packet; the caller holds mu.
 func (l *quicLog) add(sent bool, frames []qlog.Frame, at time.Time) {
-	n := len(l.frames)
+	news := false
 	for _, f := range frames {
 		if c := copyFrame(f.Frame); c != nil {
 			l.frames = append(l.frames, quicFrame{Sent: sent, Frame: c, At: at})
+			news = true
+		}
+		if s, ok := f.Frame.(*qlog.StreamFrame); ok && sent {
+			l.sent[s.StreamID] = max(l.sent[s.StreamID], s.Offset+s.Length)
+			news = true
 		}
 	}
-	if len(l.frames) > n {
+	if news {
 		close(l.changed)
 		l.changed = make(chan struct{})
 	}
+}
+
+// left returns how much of a stream the client sent.
+func (l *quicLog) left(id quic.StreamID) int64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.sent[id]
 }
 
 // copyFrame returns a copy of a frame the suite looks at, nil for any other.

@@ -10,7 +10,8 @@ import (
 
 // Units is the Node's in-flight unit ceiling: one unit per request, taken
 // in ServeHTTP before anything else, plus one per parallel composition step,
-// per request to a GraphQL subgraph and per GraphQL operation on a session. A
+// per request to a GraphQL subgraph and per GraphQL operation on a session. That of
+// a request stays with the goodbye of its Upstream (snapshot.Call.Outlast). A
 // full ceiling rejects at once with 503 RZ-RT-005 (CodeFull); nothing waits. The
 // units of long-lived operations count in the ceiling like any other and,
 // besides, in a share of it, so open streams and sessions never take the units

@@ -32,7 +32,7 @@ const codeLimit = "RZ-CFG-001"
 // one resource that passes stage F.
 func hostileQuota(name string, n int) string {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "` + name +
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "` + name +
 		`"}, "spec": {"type": "quota", "config": {"consumerQuota": "c", "x": [`)
 	for i := range n {
 		if i > 0 {

@@ -223,15 +223,16 @@ func cryptoExceptions() map[string]string {
 		"github.com/quic-go/quic-go": "accepted outside FIPS builds",
 		// sigstore-go's verification links these (ADR-0017).
 		"github.com/sigstore/sigstore":                      "accepted outside FIPS builds",
+		"github.com/sigstore/sigstore-go":                   "accepted outside FIPS builds",
+		"github.com/sigstore/rekor-tiles/v2":                "accepted outside FIPS builds",
 		"github.com/secure-systems-lab/go-securesystemslib": "accepted outside FIPS builds",
 		"github.com/youmark/pkcs8":                          "accepted outside FIPS builds",
-		"github.com/google/certificate-transparency-go":     "accepted outside FIPS builds",
 		// The SigV4a key derivation of OPA's providers.aws.sign_req, a
 		// built-in outside the authz.opa allowlist (ADR-0019).
 		"github.com/open-policy-agent/opa": "accepted outside FIPS builds",
 		// go-git's SSH transport and its commit signatures link these into
-		// ruralz-control alone, which verifies OpenPGP commit signatures
-		// with go-crypto itself.
+		// ruralz-control. It checks OpenPGP signatures with go-crypto itself,
+		// which ruralz links too, with the store code of ruralz control restore.
 		"github.com/go-git/go-git/v5":     "accepted outside FIPS builds",
 		"github.com/ProtonMail/go-crypto": "accepted outside FIPS builds",
 		"github.com/cloudflare/circl":     "accepted outside FIPS builds",

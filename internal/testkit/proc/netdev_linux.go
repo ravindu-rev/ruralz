@@ -59,6 +59,19 @@ func addDevice(name string, prefix netip.Prefix, kinds ...string) error {
 	return nil
 }
 
+// AddAddress gives the device name of the caller's network namespace the IPv4
+// address of prefix beside those it has, as a host answers for the address of a
+// Service. It is meant for a RunInNetNS child, as AddDevice is.
+func AddAddress(name string, prefix netip.Prefix) error {
+	if err := checkDevice(name, prefix); err != nil {
+		return err
+	}
+	if err := addAddress(name, prefix); err != nil {
+		return fmt.Errorf("proc: AddAddress %s to %s: %w", prefix, name, err)
+	}
+	return nil
+}
+
 // checkDevice refuses what AddDevice cannot configure, before any netlink
 // request: a prefix that is not IPv4, and a device name that is empty or
 // leaves no room for PeerSuffix within IFNAMSIZ.

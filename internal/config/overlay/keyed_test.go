@@ -25,7 +25,7 @@ func TestKeyedIndex(t *testing.T) {
 		return `{"name":` + name + `,"protocol":"http","port":` + port + `}`
 	}
 	gw := func(ls ...string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"listeners":[` + strings.Join(ls, ",") + `]}}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"listeners":[` + strings.Join(ls, ",") + `]}}`
 	}
 	filler := func(n int) []string {
 		var out []string
@@ -133,7 +133,7 @@ func TestKeyedIndex(t *testing.T) {
 		}
 		ol = append(ol, `"k3":null`, `"k5":"b"`, `"new":"c"`, `"k0":"a"`)
 		r := func(labels []string) string {
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","labels":{` + strings.Join(labels, ",") + `}},"spec":{}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","labels":{` + strings.Join(labels, ",") + `}},"spec":{}}`
 		}
 		out, ds, files := run(t, []file{{"ruralz.yaml", r(bl)}}, []file{{"o.yaml", r(ol)}})
 		if len(ds) != 0 {

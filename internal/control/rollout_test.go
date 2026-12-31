@@ -183,8 +183,8 @@ func TestRolloutCompilerFetchesArtifacts(t *testing.T) {
 	}
 	codes := func(image string) ([]string, error) {
 		t.Helper()
-		bundle := gitBundle + "---\napiVersion: ruralz/v1alpha1\nkind: Plugin\nmetadata: {name: deny}\nspec: {image: \"" + image + "\", abi: ruralz.plugin.v1, phases: [onRequestHeaders], capabilities: [response.send]}\n" +
-			"---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: deny}\nspec: {type: plugin, plugin: deny, filterClass: authz, failureMode: closed, config: {}}\n"
+		bundle := gitBundle + "---\napiVersion: ruralz/v1beta1\nkind: Plugin\nmetadata: {name: deny}\nspec: {image: \"" + image + "\", abi: ruralz.plugin.v1, phases: [onRequestHeaders], capabilities: [response.send]}\n" +
+			"---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: deny}\nspec: {type: plugin, plugin: deny, filterClass: authz, failureMode: closed, config: {}}\n"
 		res, err := offline.Run(t.Context(), pipeline.Request{
 			Source:    loader.Source{FS: fstest.MapFS{"ruralz.yaml": {Data: []byte(bundle)}}, Path: "."},
 			Variables: subst.Environ([]string{"ORDERS_ADDR=orders:80"}),

@@ -151,7 +151,7 @@ func recorded(b []byte) Content { return Content{Digest: sha256.Sum256(b), Data:
 
 // Documents of the test Bundles.
 const (
-	edgeDoc = `apiVersion: ruralz/v1alpha1
+	edgeDoc = `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -161,7 +161,7 @@ spec:
       protocol: http
       port: 8080
 `
-	ordersDoc = `apiVersion: ruralz/v1alpha1
+	ordersDoc = `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -170,7 +170,7 @@ spec:
   endpoints:
     - address: orders.internal:80
 `
-	keyDoc = `apiVersion: ruralz/v1alpha1
+	keyDoc = `apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: key
@@ -183,7 +183,7 @@ spec:
 // ordersRoute returns a Route of a path prefix with the lines of tail under
 // its spec.
 func ordersRoute(prefix, tail string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: orders
@@ -197,7 +197,7 @@ spec:
 
 // rewriteDoc returns a Plugin that is granted capabilities.
 func rewriteDoc(capabilities string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: rewrite
@@ -210,7 +210,7 @@ spec:
 }
 
 // opaDoc is a Policy whose rules are a policy artifact.
-const opaDoc = `apiVersion: ruralz/v1alpha1
+const opaDoc = `apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: rules
@@ -278,7 +278,7 @@ func TestCompilingARevision(t *testing.T) {
 
 // cartDoc returns an Upstream whose descriptors pin pins.
 func cartDoc(pin string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: cart

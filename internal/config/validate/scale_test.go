@@ -24,7 +24,7 @@ func scaleFiles(t testing.TB, n int) map[string]string {
 	var b strings.Builder
 	for i := range n {
 		fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: up-%06d
@@ -33,7 +33,7 @@ spec:
   endpoints:
     - address: "up-%06d.svc"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: rt-%06d
@@ -44,7 +44,7 @@ spec:
   upstreams:
     - name: up-%06dx
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: oauth-%06d

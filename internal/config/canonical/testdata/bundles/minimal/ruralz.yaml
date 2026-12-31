@@ -1,6 +1,6 @@
 # A minimal Bundle: one Gateway, one Route and one Upstream, with labels,
 # a CEL expression holding HTML characters, non-ASCII text and numbers.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -17,7 +17,7 @@ spec:
     accessLog:
       when: 'response.status >= 400 && duration > duration("1s")'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -28,7 +28,7 @@ spec:
       weight: 2
   timeout: 2s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: orders

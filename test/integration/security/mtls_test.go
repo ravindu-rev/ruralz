@@ -134,7 +134,7 @@ func TestMTLS(t *testing.T) {
 		policyDoc("mtls-any", "auth.mtls", "    caCertificate: "+fileRef("/etc/ruralz/mtls/any-ca.pem")+"\n    crl: "+fileRef("/etc/ruralz/mtls/any-crl.pem")+"\n"),
 		policyDoc("mtls-alice", "auth.mtls", "    caCertificate: "+fileRef("/etc/ruralz/mtls/alice-ca.pem")+"\n    subjects:\n      - subject: \""+aliceSubject+"\"\n"),
 		policyDoc("consumer-header", "headers", "    request:\n      set:\n        - name: x-consumer\n          valueExpression: 'consumer == null ? \"none\" : consumer.name'\n"),
-		"apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: alice-app\nspec:\n  credentials:\n    certificates:\n      - name: alice\n        subject: \""+aliceSubject+"\"\n",
+		"apiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: alice-app\nspec:\n  credentials:\n    certificates:\n      - name: alice\n        subject: \""+aliceSubject+"\"\n",
 		routeDoc("any", "/any", "backend", "mtls-any", "consumer-header"),
 		routeDoc("alice", "/alice", "backend", "mtls-alice"),
 		routeDoc("open", "/open", "backend"),

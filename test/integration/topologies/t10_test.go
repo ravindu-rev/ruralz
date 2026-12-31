@@ -307,12 +307,21 @@ func TestT10(t *testing.T) {
 		})
 		r.refuses(t, lost, revokedCode, nodes...)
 
+		// Its code comes first, for which the clock may run fast: what waits for
+		// the end of the hold is planned as soon as that is confirmed.
 		confirms := func() string {
-			return own.admin.ruralz(t, command{args: []string{"control", "confirm"}, typed: []topology.Answer{own.admin.typesCode()}}).Stdout
+			code, err := own.admin.code()
+			if err != nil {
+				t.Fatal(err)
+			}
+			own.knows(t, realTime, euWest, nodes...)
+			typed := topology.Answer{Prompt: codePrompt, Type: func() (string, error) { return code, nil }}
+			return own.admin.ruralz(t, command{args: []string{"control", "confirm"}, typed: []topology.Answer{typed}}).Stdout
 		}
 		contains(t, "ruralz control confirm", confirms(),
 			"confirmed: the restore hold of ", " ended, deliveries resume\n", euWest+": 2 Nodes on "+second+", adopted\n")
 		// The Cluster goes on from what its Nodes run, a canary first.
+		own.reaches(t, realTime, euWest, third, canary)
 		if o := own.reaches(t, brisk, euWest, third, complete); o.Previous != second || o.Batches != 2 {
 			t.Errorf("the first Rollout after the restore is %+v, want it from %s in two batches", o, second)
 		}

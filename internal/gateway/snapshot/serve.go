@@ -301,6 +301,16 @@ type StreamConfig struct {
 	Scratch bool
 }
 
+// Goodbye is the time that the Node gives an Upstream past the end of the request, to
+// read what the client sent last and to end the call by itself
+// (docs/architecture/07-multi-protocol.md "The leg to a grpc Upstream").
+type Goodbye interface {
+	// Done returns a channel that is closed once the goodbye is over.
+	Done() <-chan struct{}
+	// Cut ends the goodbye now. It waits for nothing, and any goroutine may call it.
+	Cut()
+}
+
 // Call is one request a Server serves; the request handler implements it
 // over the request's pooled state, so it is not used once Serve returned.
 // Its methods run on the request's goroutine, but Writer and the body of
@@ -486,6 +496,12 @@ type Call interface {
 	// without, a failure of the Upstream. It is "" when the client went away,
 	// which is no failure.
 	EndCode(err error) string
+	// Outlast has g, which a leg of the request left behind, count for the Node as the
+	// request does: the in-flight unit of the request, with its place in the share of
+	// long-lived operations, and a pin of its snapshot stay until g is over. The end of
+	// the snapshot's grace period and the Drain deadline cut g. A Server calls it once at
+	// most, as the last thing before Serve returns.
+	Outlast(g Goodbye)
 	// Abort ends the exchange without an answer: the handler resets the
 	// HTTP/2 stream or closes the HTTP/1.1 connection.
 	Abort()

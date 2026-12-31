@@ -57,7 +57,7 @@ func TestPinnedContentFromGitToANode(t *testing.T) {
 		t.Fatal(err)
 	}
 	upstream := func(name, pin string) string {
-		return "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: " + name + "}\n" +
+		return "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: " + name + "}\n" +
 			"spec: {protocol: grpc, endpoints: [{address: \"" + name + ":9090\"}], grpc: {descriptors: {" + pin + "}}}\n"
 	}
 	remote := gitserver.Start(t, gitserver.Options{User: "ci", Token: "t0ken"})

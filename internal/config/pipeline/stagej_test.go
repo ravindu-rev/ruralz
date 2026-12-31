@@ -58,7 +58,7 @@ func TestStageJPositions(t *testing.T) {
 			"r.yaml:8:35 error RZ-CFG-014 Route/r spec.match.when: " + noResponse,
 		},
 		{
-			"JSON string", "r.json", `{"apiVersion": "ruralz/v1alpha1",` + "\n" + `"kind": "Route", "metadata": {"name": "r"}, "spec": {"match": {"path": {"prefix": "/r"}, "when": "request.method == \"G` +
+			"JSON string", "r.json", `{"apiVersion": "ruralz/v1beta1",` + "\n" + `"kind": "Route", "metadata": {"name": "r"}, "spec": {"match": {"path": {"prefix": "/r"}, "when": "request.method == \"G` +
 				`\` + `u00c9T\" && response.status == 1"}, "upstreams": [{"name": "orders"}]}}`,
 			"r.json:2:133 error RZ-CFG-014 Route/r spec.match.when: " + noResponse,
 		},
@@ -229,14 +229,14 @@ func TestStageJRequestBodyGates(t *testing.T) {
 }
 
 // modelDocs are an ai Upstream, llm, and what it names.
-const modelDocs = `apiVersion: ruralz/v1alpha1
+const modelDocs = `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: llm}
 spec:
   protocol: ai
   ai: {surface: openai, models: [{name: chat}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: chat}
 spec:
@@ -244,7 +244,7 @@ spec:
   candidates: [{name: only, provider: local, model: small}]
   limits: {maxOutputTokens: 256}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: local}
 spec: {dialect: ollama, baseUrl: "https://models.internal"}
@@ -268,7 +268,7 @@ func TestStageJReadsAI(t *testing.T) {
 		late   = policyDoc("p", "headers", when+"  config:\n    response:\n      set: [{name: x-a, value: b}]\n")
 		budget = policyDoc("p", "ai.token-budget", "  config:\n    key: ai.model\n    limits: [{tokens: 1000, window: 1m}]\n")
 		attach = "  policies:\n    - name: p\n"
-		steps  = "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: steps\nspec:\n  match:\n    path: {prefix: /steps}\n  composition:\n    mode: aggregate\n    steps:\n" +
+		steps  = "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: steps\nspec:\n  match:\n    path: {prefix: /steps}\n  composition:\n    mode: aggregate\n    steps:\n" +
 			"      - {name: one, upstream: llm, method: POST, path: /v1/chat/completions}\n" + attach
 	)
 	tests := []struct {
@@ -374,7 +374,7 @@ func TestStageJResponseCode(t *testing.T) {
 // compositionRoute returns a Route of mode with three steps, step one
 // to three, whose when expressions are whens.
 func compositionRoute(mode string, whens ...string) string {
-	s := "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: comp\nspec:\n  match:\n    path: {prefix: /comp}\n  composition:\n    mode: " + mode + "\n    steps:\n"
+	s := "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: comp\nspec:\n  match:\n    path: {prefix: /comp}\n  composition:\n    mode: " + mode + "\n    steps:\n"
 	for i, w := range whens {
 		name := []string{"one", "two", "three"}[i]
 		s += "      - name: " + name + "\n        upstream: orders\n        path: /" + name + "\n"
@@ -428,7 +428,7 @@ func TestStageJModelStepSites(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			res := run(t, p, bundle(map[string]string{
 				"ruralz.yaml": gatewayDoc, "u.yaml": modelDocs,
-				"r.yaml": "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: steps\nspec:\n  match:\n    path: {prefix: /steps}\n  composition:\n    mode: sequential\n    steps:\n" +
+				"r.yaml": "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: steps\nspec:\n  match:\n    path: {prefix: /steps}\n  composition:\n    mode: sequential\n    steps:\n" +
 					"      - {name: one, upstream: llm, method: POST, path: /v1/chat/completions}\n      - {name: two, upstream: llm, method: POST, " + tc.field + "}\n",
 			}), Request{})
 			if !tc.refused {
@@ -450,7 +450,7 @@ func TestStageJListsCELUses(t *testing.T) {
 	res := run(t, newPipeline(t, Options{}), bundle(map[string]string{
 		"ruralz.yaml": gatewayDoc + "  policies:\n    - name: hdr\n",
 		"u.yaml":      docs(upstreamDoc("orders"), upstreamDoc("inv")+"  policies:\n    - name: hdr\n"),
-		"c.yaml":      "apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n      - name: primary\n        hash: \"sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6\"\n  quotas:\n    - name: daily\n      unit: requests\n      limit: 10\n      window: 1h\n",
+		"c.yaml":      "apiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n      - name: primary\n        hash: \"sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6\"\n  quotas:\n    - name: daily\n      unit: requests\n      limit: 10\n      window: 1h\n",
 		"p.yaml": docs(
 			policyDoc("hdr", "headers", "  config:\n    request:\n      set:\n        - {name: x-a, valueExpression: route.name}\n"),
 			policyDoc("q", "quota", "  config:\n    consumerQuota: daily\n"),

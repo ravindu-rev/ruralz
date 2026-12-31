@@ -172,12 +172,13 @@ func (p *seat) deliver(ctx context.Context) End {
 	}
 }
 
-// leave ends the session's use of the place once its loop decided on e. An Upstream
-// that knows of the session gets a close envelope, unless it ended the session itself
-// or the connection is lost.
+// leave ends the session's use of the place once its loop decided on e. What waits for
+// the client goes first, so that none of it follows once the Upstream heard of the end.
+// An Upstream that knows of the session gets a close envelope, unless it ended the
+// session itself or the connection is lost.
 func (p *seat) leave(e End) {
-	p.quit(e.envelope())
 	p.in.clear()
+	p.quit(e.envelope())
 }
 
 // quit has bye be the last that the Upstream hears of the session, if it heard of it

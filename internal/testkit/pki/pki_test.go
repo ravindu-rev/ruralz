@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +105,28 @@ func TestServerCertificates(t *testing.T) {
 	cli.ServerName = "other.example"
 	if _, ce := handshake(t, srv, cli); ce == nil {
 		t.Fatal("wrong server name: want a verification error")
+	}
+}
+
+// TestOrganizations: a leaf is of the organizations that the caller names,
+// which Kubernetes takes for a client's groups, and of the tests' own otherwise.
+func TestOrganizations(t *testing.T) {
+	ca, err := NewCA(CAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ of, want []string }{
+		{nil, []string{"Ruralz tests"}},
+		// A certificate holds them as a set, in the order of their encoding.
+		{[]string{"system:masters", "ops"}, []string{"ops", "system:masters"}},
+	} {
+		l, err := ca.Issue(LeafOptions{CommonName: "admin", Organizations: tt.of, Client: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := l.Cert.Subject; got.CommonName != "admin" || !slices.Equal(got.Organization, tt.want) {
+			t.Errorf("a leaf of %q is of %q, want %q", tt.of, got, tt.want)
+		}
 	}
 }
 

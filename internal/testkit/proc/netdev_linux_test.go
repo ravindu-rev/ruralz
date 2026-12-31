@@ -18,10 +18,10 @@ import (
 	"time"
 )
 
-// Tests for AddDevice: the netlink encoding and the argument checks
-// anywhere, and, inside a network namespace, a dummy device, the veth
+// Tests for AddDevice and AddAddress: the netlink encoding and the argument
+// checks anywhere, and, inside a network namespace, a dummy device, the veth
 // fallback and a kind without a driver, each device up with a non-loopback
-// address a socket binds and dials from.
+// address a socket binds and dials from, and a second address of a device.
 
 func TestRTAttr(t *testing.T) {
 	for name, data := range map[string][]byte{
@@ -93,6 +93,27 @@ func TestAddDeviceChild(t *testing.T) {
 		}
 		if _, err := net.InterfaceByName("rzt9"); err == nil {
 			t.Fatal("AddDevice created a device for refused arguments")
+		}
+	})
+	t.Run("another address", func(t *testing.T) {
+		first, second := netip.MustParsePrefix("10.199.4.1/24"), netip.MustParsePrefix("10.200.0.7/32")
+		if err := AddDevice("rzt3", first); err != nil {
+			t.Fatal(err)
+		}
+		if err := AddAddress("rzt3", second); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []netip.Prefix{first, second} {
+			wantDevice(t, "rzt3", p)
+		}
+		if err := AddAddress("rzt3", second); !errors.Is(err, syscall.EEXIST) {
+			t.Errorf("AddAddress of an address that the device has = %v, want EEXIST", err)
+		}
+		if err := AddAddress("rzt8", second); err == nil {
+			t.Error("AddAddress to no device: want error")
+		}
+		if err := AddAddress("rzt3", netip.MustParsePrefix("2001:db8::1/64")); err == nil {
+			t.Error("AddAddress of an IPv6 address: want error")
 		}
 	})
 	t.Run("veth fallback", func(t *testing.T) {

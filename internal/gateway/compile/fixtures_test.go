@@ -8,7 +8,7 @@ import "strings"
 // doc returns one resource of kind and name whose spec is the YAML block
 // spec, indented by two spaces.
 func doc(kind, name, spec string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nspec:\n" + spec
+	return "apiVersion: ruralz/v1beta1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nspec:\n" + spec
 }
 
 // gatewaySpec is the spec of a Gateway with one http listener on 8080.

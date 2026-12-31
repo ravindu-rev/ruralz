@@ -71,10 +71,10 @@ func TestCredentialPaths(t *testing.T) {
 		scheme   = "Bearer abcdefghijklmnopqrstuvwxyz"
 	)
 	route := func(md, spec string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":` + md + `,"spec":` + spec + `}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":` + md + `,"spec":` + spec + `}`
 	}
 	policy := func(typ, config string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"` + typ + `","plugin":"g","config":` + config + `}}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"` + typ + `","plugin":"g","config":` + config + `}}`
 	}
 	cases := []struct {
 		name, src string
@@ -134,7 +134,7 @@ func TestCredentialPaths(t *testing.T) {
 		},
 		{
 			name:  "the key field of a keyed entry",
-			src:   `{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"u"},"spec":{"protocol":"http","endpoints":[{"address":"` + userinfo + `"}]}}`,
+			src:   `{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"u"},"spec":{"protocol":"http","endpoints":[{"address":"` + userinfo + `"}]}}`,
 			creds: []string{userinfo}, want: []string{"spec.endpoints[0].address"},
 		},
 		{
@@ -207,24 +207,24 @@ func TestDiagnosticsBounded(t *testing.T) {
 	long := strings.Repeat("k", 1<<20)
 	undefined := strings.Repeat("${U}", 50)
 	route := func(name, spec string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":` + quote(name) + `},"spec":` + spec + `}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":` + quote(name) + `},"spec":` + spec + `}`
 	}
 	cases := []struct {
 		name, src string
 		// diags is the number of diagnostics the row makes.
 		diags int
 	}{
-		{"a long mapping key", `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{"` + long + `":"` + undefined + `"}},"spec":{}}`, 50},
-		{"a long mapping key holding ${", `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{"` + long + `${K}":"x"}},"spec":{}}`, 1},
-		{"a long key deep in free content", `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","plugin":"g","config":{"a":{"` + long + `":{"b":"` + undefined + `"}}}}}`, 50},
+		{"a long mapping key", `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{"` + long + `":"` + undefined + `"}},"spec":{}}`, 50},
+		{"a long mapping key holding ${", `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{"` + long + `${K}":"x"}},"spec":{}}`, 1},
+		{"a long key deep in free content", `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","plugin":"g","config":{"a":{"` + long + `":{"b":"` + undefined + `"}}}}}`, 50},
 		{"a long keyed entry key", route("r", `{"match":{"headers":[{"name":"`+long+`","exact":"`+undefined+`"}]}}`), 50},
-		{"a long string set element", `{"apiVersion":"ruralz/v1alpha1","kind":"Consumer","metadata":{"name":"c"},"spec":{"tags":["` + long + undefined + `"]}}`, 50},
-		{"a long composite set element", `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"auth.mtls","config":{"subjects":[{"subject":"` + long + undefined + `"}]}}}`, 50},
+		{"a long string set element", `{"apiVersion":"ruralz/v1beta1","kind":"Consumer","metadata":{"name":"c"},"spec":{"tags":["` + long + undefined + `"]}}`, 50},
+		{"a long composite set element", `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"auth.mtls","config":{"subjects":[{"subject":"` + long + undefined + `"}]}}}`, 50},
 		{"a long resource name", route(long, `{"timeout":"`+undefined+`"}`), 50},
-		{"a long kind", `{"apiVersion":"ruralz/v1alpha1","kind":"` + long + `","metadata":{"name":"r"},"spec":{}}`, 1},
+		{"a long kind", `{"apiVersion":"ruralz/v1beta1","kind":"` + long + `","metadata":{"name":"r"},"spec":{}}`, 1},
 		{"a long apiVersion", `{"apiVersion":"` + long + `","kind":"Route","metadata":{"name":"r"},"spec":{}}`, 1},
 		{"a resource name holding a newline", route("a\nb", `{"timeout":"${U}"}`), 1},
-		{"a kind holding a newline", `{"apiVersion":"ruralz/v1alpha1","kind":"Ro\nute","metadata":{"name":"r"},"spec":{}}`, 1},
+		{"a kind holding a newline", `{"apiVersion":"ruralz/v1beta1","kind":"Ro\nute","metadata":{"name":"r"},"spec":{}}`, 1},
 		{"an apiVersion holding a newline", `{"apiVersion":"ruralz/v1\nalpha1","kind":"Route","metadata":{"name":"r"},"spec":{}}`, 1},
 	}
 	const perDiagnostic = 1024
@@ -271,11 +271,11 @@ func TestUnserved(t *testing.T) {
 			`r.yaml:1:15 error RZ-CFG-007 Route/r apiVersion: apiVersion "ruralz/v9" is not served`,
 		},
 		{
-			"a kind the apiVersion does not serve", `{"apiVersion":"ruralz/v1alpha1","kind":"Rout","metadata":{"name":"r"},"spec":{}}`,
+			"a kind the apiVersion does not serve", `{"apiVersion":"ruralz/v1beta1","kind":"Rout","metadata":{"name":"r"},"spec":{}}`,
 			`r.yaml:1:39 error RZ-CFG-007 Rout/r kind: kind "Rout" is not served by apiVersion "` + v1 + `"`,
 		},
 		{
-			"a long kind is clipped", `{"apiVersion":"ruralz/v1alpha1","kind":"` + long + `","metadata":{"name":"r"},"spec":{}}`,
+			"a long kind is clipped", `{"apiVersion":"ruralz/v1beta1","kind":"` + long + `","metadata":{"name":"r"},"spec":{}}`,
 			`r.yaml:1:39 error RZ-CFG-007 ` + long[:maxShown] + `.../r kind: kind "` + long[:maxShown] + `..." is not served by apiVersion "` + v1 + `"`,
 		},
 		{
@@ -283,7 +283,7 @@ func TestUnserved(t *testing.T) {
 			`r.yaml:1:15 error RZ-CFG-007 Route/r apiVersion: apiVersion "ruralz/v1\nalpha1" is not served`,
 		},
 		{
-			"a kind holding a newline is quoted", `{"apiVersion":"ruralz/v1alpha1","kind":"Ro\nute","metadata":{"name":"r"},"spec":{}}`,
+			"a kind holding a newline is quoted", `{"apiVersion":"ruralz/v1beta1","kind":"Ro\nute","metadata":{"name":"r"},"spec":{}}`,
 			`r.yaml:1:39 error RZ-CFG-007 "Ro\nute"/r kind: kind "Ro\nute" is not served by apiVersion "` + v1 + `"`,
 		},
 	} {
@@ -371,7 +371,7 @@ func TestMalformedUndefined(t *testing.T) {
 		})
 	}
 	t.Run("a forbidden position takes RZ-CFG-011 alone", func(t *testing.T) {
-		_, ds := apply(t, `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":"'${U}' ${"}}}`, nil)
+		_, ds := apply(t, `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":"'${U}' ${"}}}`, nil)
 		if got := codes(ds); !slices.Equal(got, []string{CodeForbidden}) {
 			t.Errorf("codes %v, want [%s]: %q", got, CodeForbidden, texts(ds))
 		}

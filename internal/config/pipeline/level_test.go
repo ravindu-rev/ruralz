@@ -121,7 +121,7 @@ func TestLevelsNested(t *testing.T) {
 func TestEncodingLimit(t *testing.T) {
 	src := gatewayDoc
 	for i := range 20 {
-		src += fmt.Sprintf("---\n{apiVersion: ruralz/v1alpha1, kind: Upstream, metadata: {name: u%d}, spec: {protocol: http, endpoints: [{address: \"a:80\"}]}}\n", i)
+		src += fmt.Sprintf("---\n{apiVersion: ruralz/v1beta1, kind: Upstream, metadata: {name: u%d}, spec: {protocol: http, endpoints: [{address: \"a:80\"}]}}\n", i)
 	}
 	b := bundle(map[string]string{"ruralz.yaml": src})
 	full := run(t, newPipeline(t, Options{}), b, Request{}).Validated.Revision.Content

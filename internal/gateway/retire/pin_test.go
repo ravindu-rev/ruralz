@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -245,6 +246,44 @@ func TestPinRetriesOntoTheNewSnapshot(t *testing.T) {
 			t.Fatalf("snapshot %s keeps %d pins after every unpin", s.Revision.Digest.Short(), n)
 		}
 	}
+}
+
+// TestPinLegAtGraceEnd: once the ending protocol ends what is pinned to a snapshot, no
+// leg of a request pins it any more, whether the walk has come to the request yet or not.
+// One that pinned before is ended as the request is.
+func TestPinLegAtGraceEnd(t *testing.T) {
+	x := newHarness(t, Config{K: 1}, true)
+	a, b, c := newSnap("a", x.log), newSnap("b", x.log), newSnap("c", x.log)
+	x.publish(a)
+	req := x.pin(1)
+	x.publish(b)
+	other := x.pin(1)
+	x.publish(c)
+	x.clock.Advance(DefaultGrace - time.Second)
+	cut := make(chan struct{})
+	leg := &snapshot.PinnedRequest{Cancel: func() { close(cut) }}
+	if !x.h.PinLeg(a, 1, leg) {
+		t.Fatal("PinLeg within the grace period = false")
+	}
+	x.clock.Advance(time.Second)
+	x.waitState(a, int(StateEnding))
+	<-cut
+	if ended(leg) != snapshot.EndGrace {
+		t.Errorf("the leg ended for %v, want the end of the grace period", ended(leg))
+	}
+	if x.h.PinLeg(a, 1, &snapshot.PinnedRequest{Cancel: func() {}}) {
+		t.Error("PinLeg behind the grace period = true")
+	}
+	if n := a.Pins.Count(); n != 2 {
+		t.Errorf("pins = %d, want the request's and the leg's", n)
+	}
+	if !x.h.PinLeg(b, 1, &snapshot.PinnedRequest{Cancel: func() {}}) {
+		t.Error("PinLeg on another retired snapshot = false")
+	}
+	x.h.Unpin(a, 1, leg)
+	x.unpin(req)
+	x.waitState(a, freed)
+	x.unpin(other)
 }
 
 // TestPinLeg: a mirror leg pins the snapshot its request runs on, the

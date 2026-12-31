@@ -166,7 +166,7 @@ func ownScaleCases() map[string]func(n int) ownCase {
 		return strings.Join(parts, ", "), ds
 	}
 	thing := func(list string) string {
-		return `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r"}, "spec": {"s": [` + list + `]}}`
+		return `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r"}, "spec": {"s": [` + list + `]}}`
 	}
 	item := func(root *tree.Node, i int) *tree.Node {
 		spec, _ := root.Get("spec")
@@ -192,7 +192,7 @@ func ownScaleCases() map[string]func(n int) ownCase {
 				k := "k" + strconv.Itoa(i)
 				return `"` + k + `": "v"`, diag.Path{diag.Field("metadata"), diag.Field("labels"), diag.Field(k)}
 			})
-			src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r", "labels": {` + l + `}}, "spec": {}}`
+			src := `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r", "labels": {` + l + `}}, "spec": {}}`
 			return ownCase{src, ds, func(root *tree.Node, i int) *tree.Node {
 				meta, _ := root.Get("metadata")
 				labels, _ := meta.Get("labels")

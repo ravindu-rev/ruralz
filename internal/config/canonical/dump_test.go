@@ -18,7 +18,7 @@ import (
 )
 
 // celRoute is a Route whose CEL text holds '>=', '&&' and '<'.
-const celRoute = `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "authz"}, "spec": {"type": "authz.cel", "config": {"rule": "response.status >= 400 && request.size < 10"}}}`
+const celRoute = `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "authz"}, "spec": {"type": "authz.cel", "config": {"rule": "response.status >= 400 && request.size < 10"}}}`
 
 // dumpOf returns the /config/dump document of active, failing when
 // AppendDump refuses it.

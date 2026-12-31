@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: product-rest
@@ -26,7 +26,7 @@ spec:
       target: product                   # the answer is the product alone
   timeout: 3s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: shop-cache}
 spec:

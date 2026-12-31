@@ -30,7 +30,7 @@ func findings(l diag.List) []finding {
 
 // envelope wraps a spec in a resource of kind named "x".
 func envelope(kind, spec string) string {
-	return `{"apiVersion": "ruralz/v1alpha1", "kind": "` + kind + `", "metadata": {"name": "x"}, "spec": ` + spec + `}`
+	return `{"apiVersion": "ruralz/v1beta1", "kind": "` + kind + `", "metadata": {"name": "x"}, "spec": ` + spec + `}`
 }
 
 // policy wraps a config in a Policy of type typ.
@@ -61,11 +61,11 @@ func TestErrorMapping(t *testing.T) {
 			[]finding{{CodeUnknownField, "spec.b", `unknown field "b"`, ""}, {CodeUnknownField, "spec.a", `unknown field "a"`, `did you mean "ai"?`}},
 		},
 		{
-			"metadata.namespace", `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x", "namespace": "n"}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
+			"metadata.namespace", `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x", "namespace": "n"}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
 			[]finding{{CodeUnknownField, "metadata.namespace", `unknown field "namespace": Bundles have no namespace`, ""}},
 		},
 		{
-			"top-level status", `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x"}, "status": {}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
+			"top-level status", `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x"}, "status": {}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
 			[]finding{{CodeUnknownField, "status", `unknown field "status": only Ruralz Control writes status`, ""}},
 		},
 		// The two dedicated messages belong to metadata.namespace and a
@@ -114,11 +114,11 @@ func TestErrorMapping(t *testing.T) {
 		},
 		// required: at the parent, naming the field.
 		{
-			"required spec", `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x"}}`,
+			"required spec", `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x"}}`,
 			[]finding{{CodeSchema, "", "missing required field spec", ""}},
 		},
 		{
-			"required name", `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
+			"required name", `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
 			[]finding{{CodeSchema, "metadata", "missing required field name", ""}},
 		},
 		// type: every allowed type, quote hint for typed plain scalars.
@@ -148,7 +148,7 @@ func TestErrorMapping(t *testing.T) {
 		},
 		// pattern, minimum/maximum, minItems, minProperties, maxLength.
 		{
-			"pattern syntax name", `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "Bad_Name"}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
+			"pattern syntax name", `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "Bad_Name"}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
 			[]finding{{CodeSchema, "metadata.name", "must be an RFC 1123 label of 1 to 63 characters: lower-case letters, digits and '-', starting and ending with a letter or digit", ""}},
 		},
 		{
@@ -310,7 +310,7 @@ func TestErrorMapping(t *testing.T) {
 // TestUniqueness checks keyed-list and set uniqueness at the second entry
 // with the first as the related location.
 func TestUniqueness(t *testing.T) {
-	src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "g"}, "spec": {
+	src := `{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "g"}, "spec": {
   "listeners": [
     {"name": "https", "port": 8443, "protocol": "https"},
     {"name": "https", "port": 9443, "protocol": "https"}
@@ -391,7 +391,7 @@ func TestSetNumbersByValue(t *testing.T) {
 // TestReservedPrefix checks label and annotation keys under
 // ruralz.io/, with the key's position.
 func TestReservedPrefix(t *testing.T) {
-	src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x",
+	src := `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x",
   "labels": {"ruralz.io/team": "a", "team": "b", "Ruralz.IO/x": "c"},
   "annotations": {"ruralz.io/conversion-data": "{}", "ruralz.io/patch": "delete", "shop.example/owner": "c"}},
   "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`
@@ -440,7 +440,7 @@ func TestReservedPrefixExact(t *testing.T) {
 		{"annotation in upper case", "annotations", "RURALZ.IO/patch", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x", "` + tc.field + `": {` + quote(tc.key) + `: "v"}},
+			src := `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x", "` + tc.field + `": {` + quote(tc.key) + `: "v"}},
   "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`
 			got := validateJSON(t, src)
 			if !tc.reserved {
@@ -460,7 +460,7 @@ func TestReservedPrefixExact(t *testing.T) {
 // value, the unknown key, the parent object of a missing field.
 func TestPositions(t *testing.T) {
 	src := `{
-  "apiVersion": "ruralz/v1alpha1",
+  "apiVersion": "ruralz/v1beta1",
   "kind": "Upstream",
   "metadata": {"name": "u"},
   "spec": {
@@ -668,7 +668,7 @@ func TestLeafMessages(t *testing.T) {
 // TestUnknownKind validates a resource whose kind the view does not
 // dispatch against the root schema, which names the kinds.
 func TestUnknownKind(t *testing.T) {
-	got := findings(validateJSON(t, `{"apiVersion": "ruralz/v1alpha1", "kind": "Rout", "metadata": {"name": "x"}, "spec": {}}`))
+	got := findings(validateJSON(t, `{"apiVersion": "ruralz/v1beta1", "kind": "Rout", "metadata": {"name": "x"}, "spec": {}}`))
 	if len(got) != 1 || got[0].code != CodeSchema || got[0].path != "kind" || got[0].hint != `did you mean "Route"?` {
 		t.Errorf("Validate() = %+v, want one RZ-CFG-005 at kind hinting Route", got)
 	}

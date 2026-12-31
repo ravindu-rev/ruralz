@@ -81,7 +81,7 @@ func TestBundleStopped(t *testing.T) {
 func TestResultText(t *testing.T) {
 	m := mapFS(map[string]string{
 		RootFile:                   gateway,
-		"routes/a.yaml":            "apiVersion: ruralz/v1alpha1\r\nkind: Upstream\r\nmetadata:\r\n  name: a\r\nspec:\r\n  protocol: http\r\n  endpoints: [{address: \"a:80\"}]\r\n",
+		"routes/a.yaml":            "apiVersion: ruralz/v1beta1\r\nkind: Upstream\r\nmetadata:\r\n  name: a\r\nspec:\r\n  protocol: http\r\n  endpoints: [{address: \"a:80\"}]\r\n",
 		"overlays/prod/patch.yaml": upstream("b"),
 	})
 	r := loadEnv(t, newLoader(t, Options{}), m, environment("prod", " {}"), "prod")

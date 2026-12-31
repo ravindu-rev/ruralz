@@ -20,8 +20,8 @@ import (
 func overlayBundle() fstest.MapFS {
 	m := mapFS(minimal())
 	m["upstreams.yaml"] = &fstest.MapFile{Data: []byte(upstream("orders") + "  retries:\n    attempts: 2\n    perTryTimeout: 1s\n  timeout: 3s\n")}
-	m["overlays/prod/scale.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  retries:\n    attempts: 3\n")}
-	m["overlays/staging/fast.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 1s\n")}
+	m["overlays/prod/scale.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  retries:\n    attempts: 3\n")}
+	m["overlays/staging/fast.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 1s\n")}
 	return m
 }
 
@@ -119,12 +119,12 @@ func TestOverlayDirectives(t *testing.T) {
 	m := overlayBundle()
 	m["more.yaml"] = &fstest.MapFile{Data: []byte(docs(upstream("legacy"), upstream("twice")))}
 	m["overlays/prod/scale.yaml"] = &fstest.MapFile{Data: []byte(docs(
-		"apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: legacy\n  annotations:\n    ruralz.io/patch: delete\n",
+		"apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: legacy\n  annotations:\n    ruralz.io/patch: delete\n",
 		upstream("zeta"), upstream("alpha"), route("new"),
-		"apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: twice\nspec:\n  timeout: 1s\n",
+		"apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: twice\nspec:\n  timeout: 1s\n",
 	))}
 	m["overlays/prod/z.yaml"] = &fstest.MapFile{Data: []byte(docs(
-		"apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: twice\nspec:\n  timeout: 2s\n",
+		"apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: twice\nspec:\n  timeout: 2s\n",
 	))}
 	r := loadEnv(t, newLoader(t, Options{}), m, envs, "prod")
 	if got := codes(r.Diagnostics); !slices.Equal(got, []string{CodeDuplicate}) {
@@ -149,7 +149,7 @@ func TestOverlayEnvelope(t *testing.T) {
 	m := overlayBundle()
 	m["overlays/prod/scale.yaml"] = &fstest.MapFile{Data: []byte(docs(
 		"kind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n",
-		"apiVersion: ruralz/v1alpha1\nkind: Cluster\nmetadata:\n  name: eu\nspec:\n  environment: prod\n",
+		"apiVersion: ruralz/v1beta1\nkind: Cluster\nmetadata:\n  name: eu\nspec:\n  environment: prod\n",
 	))}
 	r := loadEnv(t, newLoader(t, Options{}), m, envs, "prod")
 	if got := codes(r.Diagnostics); !slices.Equal(got, []string{CodeUnserved, CodeControlKind}) {
@@ -165,16 +165,16 @@ func TestOverlayEnvelope(t *testing.T) {
 func TestOverlayGateway(t *testing.T) {
 	l := newLoader(t, Options{})
 	m := overlayBundle()
-	m["overlays/prod/gw.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: 9902\n")}
+	m["overlays/prod/gw.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: 9902\n")}
 	r := loadEnv(t, l, m, envs, "prod")
 	wantClean(t, "patched Gateway", r.Diagnostics)
 	if got := at(t, find(t, r.Resources, "Gateway/edge").Root, "spec.admin.port").Text; got != "9902" {
 		t.Errorf("admin.port = %s", got)
 	}
-	m["overlays/prod/gw.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: second\nspec: {}\n")}
+	m["overlays/prod/gw.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: second\nspec: {}\n")}
 	wantTexts(t, "added Gateway", loadEnv(t, l, m, envs, "prod").Diagnostics,
 		"overlays/prod/gw.yaml:2:7 error RZ-CFG-016 Gateway/second kind: an overlay cannot add a Gateway: ruralz.yaml declares the Bundle's only Gateway")
-	m["overlays/prod/gw.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\n  annotations:\n    ruralz.io/patch: delete\n")}
+	m["overlays/prod/gw.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\n  annotations:\n    ruralz.io/patch: delete\n")}
 	r = loadEnv(t, l, m, envs, "prod")
 	wantTexts(t, "removed Gateway", r.Diagnostics,
 		"overlays/prod/gw.yaml:6:22 error RZ-CFG-016 Gateway/edge: an overlay cannot remove the Gateway: a Bundle has exactly one")
@@ -190,8 +190,8 @@ func TestOverlayGateway(t *testing.T) {
 func TestOverlayAdditionsWithheld(t *testing.T) {
 	l := newLoader(t, Options{})
 	m := overlayBundle()
-	m["broken.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: x\n")}
-	m["overlays/prod/x.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: x\nspec:\n  timeout: 1s\n")}
+	m["broken.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: x\n")}
+	m["overlays/prod/x.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: x\nspec:\n  timeout: 1s\n")}
 	r := loadEnv(t, l, m, envs, "prod")
 	if got := codes(r.Diagnostics); !slices.Equal(got, []string{"RZ-CFG-001"}) {
 		t.Errorf("diagnostics %q, want the parse error alone", texts(r.Diagnostics))
@@ -203,7 +203,7 @@ func TestOverlayAdditionsWithheld(t *testing.T) {
 	m = overlayBundle()
 	m["old.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v0\nkind: Upstream\nmetadata:\n  name: x\nspec: {}\n")}
 	m["overlays/prod/x.yaml"] = &fstest.MapFile{Data: []byte(docs(
-		"apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: x\nspec:\n  timeout: 1s\n",
+		"apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: x\nspec:\n  timeout: 1s\n",
 		upstream("brand-new"),
 	))}
 	r = loadEnv(t, l, m, envs, "prod")
@@ -222,7 +222,7 @@ func TestOverlayAdditionsWithheld(t *testing.T) {
 func TestSubstitution(t *testing.T) {
 	l := newLoader(t, Options{})
 	m := mapFS(minimal())
-	m["u.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: ${HOST}:80\n  retries:\n    attempts: ${N}\n")}
+	m["u.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: ${HOST}:80\n  retries:\n    attempts: ${N}\n")}
 	file := docs(environment("prod", "\n  variables:\n    HOST: prod.internal\n    N: \"4\"\n    HOTS: x"), environment("qa", " {}"))
 	r, err := l.Load(t.Context(), Request{
 		Source: Source{FS: m, Path: "."}, Environments: Source{FS: fstest.MapFS{"e.yaml": {Data: []byte(file)}}, Path: "e.yaml"},
@@ -270,7 +270,7 @@ func TestSubstitution(t *testing.T) {
 func TestSubstitutionAfterOverlay(t *testing.T) {
 	m := overlayBundle()
 	m["u.yaml"] = &fstest.MapFile{Data: []byte(upstream("cart") + "  timeout: ${UNDEFINED}\n")}
-	m["overlays/prod/cart.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: cart\nspec:\n  timeout: 2s\n  endpoints:\n    - address: ${HOST:-cart2.internal}:80\n")}
+	m["overlays/prod/cart.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: cart\nspec:\n  timeout: 2s\n  endpoints:\n    - address: ${HOST:-cart2.internal}:80\n")}
 	r := loadEnv(t, newLoader(t, Options{}), m, envs, "prod")
 	wantClean(t, "overlay then substitution", r.Diagnostics)
 	u := find(t, r.Resources, "Upstream/cart")
@@ -286,7 +286,7 @@ func TestSubstitutionOutputLimit(t *testing.T) {
 	l := newLoader(t, Options{Limits: Limits{MaxSourceBytes: 4096}})
 	m := mapFS(minimal())
 	var b strings.Builder
-	b.WriteString("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n")
+	b.WriteString("apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n")
 	for i := range 20 {
 		b.WriteString("    - address: ${BIG}" + strings.Repeat("x", i) + "\n")
 	}
@@ -351,7 +351,7 @@ func TestRenderTwice(t *testing.T) {
 func TestOneFileBundleHasNoOverlay(t *testing.T) {
 	l := newLoader(t, Options{})
 	m := fstest.MapFS{
-		"r.yaml": {Data: []byte(docs(gateway, "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: o\nspec:\n  protocol: http\n  endpoints:\n    - address: ${HOST}\n"))},
+		"r.yaml": {Data: []byte(docs(gateway, "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: o\nspec:\n  protocol: http\n  endpoints:\n    - address: ${HOST}\n"))},
 		"e.yaml": {Data: []byte(environment("prod", "\n  overlay: prod\n  variables:\n    HOST: h"))},
 	}
 	r, err := l.Load(t.Context(), Request{Source: Source{FS: m, Path: "r.yaml"}, Environments: Source{FS: m, Path: "e.yaml"}, Environment: "prod"})
@@ -471,7 +471,7 @@ func TestLoadReportsEnvironmentsFile(t *testing.T) {
 // for stage F, and stage G applies defaults only to absent fields.
 func TestLoaderWritesNoDefault(t *testing.T) {
 	m := overlayBundle()
-	m["p.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: p\nspec:\n  type: cors\n  config: {}\n")}
+	m["p.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: p\nspec:\n  type: cors\n  config: {}\n")}
 	r := loadEnv(t, newLoader(t, Options{}), m, envs, "prod")
 	wantClean(t, "defaults", r.Diagnostics)
 	if got := dump(at(t, find(t, r.Resources, "Upstream/orders").Root, "spec.endpoints")); got != `[{"address":"orders.internal:80"}]` {

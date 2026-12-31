@@ -381,7 +381,7 @@ func TestRunControlModeNodeCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, r.f.bundle, string(b)+"  policies:\n    - name: few\n---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: few\nspec:\n  type: ratelimit\n"+
+	writeFile(t, r.f.bundle, string(b)+"  policies:\n    - name: few\n---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: few\nspec:\n  type: ratelimit\n"+
 		"  config:\n    key: request.path\n    limits: [{requests: 30, window: 1h}]\n")
 	n := r.start(nil)
 	st := r.accept(n)
@@ -425,8 +425,8 @@ func (r *controlRig) keyed() []byte {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	writeFile(r.t, r.f.bundle, string(b)+"  policies:\n    - name: keys\n---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: keys\nspec:\n  type: auth.api-key\n  config: {}\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n      - name: leaked\n        hash: "+apiKeyHash("leaked-key")+
+	writeFile(r.t, r.f.bundle, string(b)+"  policies:\n    - name: keys\n---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: keys\nspec:\n  type: auth.api-key\n  config: {}\n"+
+		"---\napiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n      - name: leaked\n        hash: "+apiKeyHash("leaked-key")+
 		"\n      - name: good\n        hash: "+apiKeyHash("good-key")+"\n")
 	return canonicalOf(r.t, r.f.bundle)
 }

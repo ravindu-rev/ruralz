@@ -32,8 +32,8 @@ Accepted costs: `net/http` and `quic-go` allocate more than fasthttp (hypothesis
 
 | Component | Role | Binary and image | Default ports | On request path? | Milestone |
 |---|---|---|---|---|---|
-| Ruralz Gateway | Stateless data plane; each process is a Node (`node.id`, a ULID) | `ruralzd`, `ghcr.io/ravindu-rev/ruralzd` | 8080 HTTP, 8443 TLS (plus UDP 8443 for HTTP/3, Planned (M3: HTTP/3)), 9901 admin | Yes | HTTP/3 Planned (M3: HTTP/3) |
-| Ruralz Control | Optional control plane: Revisions, Rollouts, RBAC, audit log, Drift detection | `ruralz-control`, `ghcr.io/ravindu-rev/ruralz-control` | 8090 REST API and Ruralz Console, 8091 Control Stream (mTLS, Nodes dial), 8092 Raft peer transport (mTLS), 8093 CRD conversion webhook, Planned (M3), 9902 admin | No | |
+| Ruralz Gateway | Stateless data plane; each process is a Node (`node.id`, a ULID) | `ruralzd`, `ghcr.io/ravindu-rev/ruralzd` | 8080 HTTP, 8443 TLS (plus UDP 8443 for HTTP/3), 9901 admin | Yes | |
+| Ruralz Control | Optional control plane: Revisions, Rollouts, RBAC, audit log, Drift detection | `ruralz-control`, `ghcr.io/ravindu-rev/ruralz-control` | 8090 REST API and Ruralz Console, 8091 Control Stream (mTLS, Nodes dial), 8092 Raft peer transport (mTLS), 8093 CRD conversion webhook, 9902 admin | No | |
 | Ruralz Console | React and TypeScript SPA in `ruralz-control` | Served at `/console` | 8090 | No | |
 | `ruralz` CLI | `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control` and `test` commands | `ruralz` | None | No | |
 | State Store | Rate Limits, Quotas, Response Cache, Token Budgets, Semantic Cache | `memory` (single Node) or `redis` (Redis, Valkey, Dragonfly over RESP3) | Operator-defined | Stateful Policies only | |
@@ -136,7 +136,7 @@ flowchart TB
 
 | Part | Responsibility | Hot-path rule |
 |---|---|---|
-| Listeners | HTTP/1.1, HTTP/2, SSE, gRPC via `connectrpc.com/connect`, WebSocket; HTTP/3 (`quic-go`, off in FIPS builds) Planned (M3: HTTP/3) | Reads only the snapshot pointer |
+| Listeners | HTTP/1.1, HTTP/2, SSE, gRPC via `connectrpc.com/connect`, WebSocket, HTTP/3 (`quic-go`, off in FIPS builds) | Reads only the snapshot pointer |
 | Router | Matches a request to a Route | Prebuilt per Revision; span `ruralz.route.match` |
 | Filter Chain executor | Runs the Route's pre-resolved Filters and Plugins | Built at compile time; span `ruralz.filter.<name>` |
 | Plugin host | wazero, `ruralz.plugin.v1`, Capabilities, instance pools | Never compiles or instantiates; an exhausted pool rejects with `RZ-PLG-<NNN>` after a brief wait |
@@ -151,7 +151,7 @@ flowchart TB
 | (1) WASM plugin system | [WASM plugin system](05-wasm-plugin-system.md) | proxy-wasm adapter Planned (M4) |
 | (2) AI/LLM gateway | [AI/LLM gateway](06-ai-llm-gateway.md) | M3: AI gateway |
 | (3) built-in control plane + GitOps | [Control plane and GitOps](04-control-plane-and-gitops.md) | |
-| (4) multi-protocol native | [Multi-protocol](07-multi-protocol.md) | SSE, gRPC, GraphQL, WebSocket M3; HTTP/3 Planned (M3: HTTP/3); Kafka, NATS, MQTT Planned (M4) |
+| (4) multi-protocol native | [Multi-protocol](07-multi-protocol.md) | SSE, gRPC, GraphQL, WebSocket, HTTP/3 M3; Kafka, NATS, MQTT Planned (M4) |
 
 ## Request lifecycle
 
@@ -384,7 +384,7 @@ A watched directory is unsigned, so the filesystem is the trust root; it SHOULD 
 
 A Cell is one Cluster plus the State Store it uses, in one Region (pack 8.13); a State Store outage degrades only its Cell. No request crosses a Region to reach a State Store; each Region resolves its own `stateStore.url` through `secretRef`, so Regions share one Revision. A regional Ruralz Control serves one Region's Clusters, Planned (M4), off the request path; its storage role is OQ-system-overview-16, and Raft voters SHOULD stay in one Region. The `memory` driver multiplies every limit by the Node count (pack 8.8).
 
-On Kubernetes, a Helm chart deploys both components, and CRDs mirror the kinds ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)): they use `ruralz.io/v1alpha1` and, Planned (M3), `ruralz.io/v1beta1`, translated to the Bundle's version by changing only the group, and only Ruralz Control watches them. Each Environment has one primary source, a Git path or one bound namespace; Ruralz Control converts a namespace's CRD objects and assembles them into a Bundle through the same Revision pipeline as a Git path. [Deployment topologies](../operations/01-deployment-topologies.md) owns layouts.
+On Kubernetes, a Helm chart deploys both components, and CRDs mirror the kinds ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)): they use `ruralz.io/v1alpha1` and `ruralz.io/v1beta1`, translated to the Bundle's version by changing only the group, and only Ruralz Control watches them. Each Environment has one primary source, a Git path or one bound namespace; Ruralz Control converts a namespace's CRD objects and assembles them into a Bundle through the same Revision pipeline as a Git path. [Deployment topologies](../operations/01-deployment-topologies.md) owns layouts.
 
 ## Cross-cutting concerns
 
@@ -457,7 +457,7 @@ flowchart LR
     ops -->|"TB-6 RBAC and audit, 8090"| ctl
     ctl -->|"TB-7 repository credentials, HMAC webhooks"| git
     ctl -->|"TB-7 service account, CRD watch"| kapi
-    kapi -->|"TB-7 conversion requests to 8093, Planned (M3)"| ctl
+    kapi -->|"TB-7 conversion requests to 8093"| ctl
     gw -->|"TB-8 pull by digest, Sigstore verified"| oci
     ctl -->|"TB-8 digest pulls, host credentials"| oci
     ops -->|"TB-9 token or mTLS except health"| adm
@@ -478,7 +478,7 @@ flowchart LR
 | TB-4 | Ruralz Gateway to State Store | TLS and authentication; contents are never configuration; with `RURALZ_STATE_STORE_MAC_KEY_FILE` set, cached entries carry an HMAC checked on read (pack 2) | `failureMode` within the deadline |
 | TB-5 | Node to Ruralz Control (8091) | mTLS with a per-Node enrollment certificate for every RPC but `Enroll`, which redeems a one-time token over server-authenticated TLS with the server CA the token pins; Revisions signed by Ruralz Control, always verified against Enrollment trust anchors ([ADR-0017](../adr/0017-artifact-signing.md)) | NACK; keep active Revision |
 | TB-6 | Operators to Ruralz Control (8090) | Sessions or tokens, RBAC, audit log; Ruralz Console SSO/SAML Planned (M5) | Deny by default |
-| TB-7 | Ruralz Control to Git and the Kubernetes API, Git webhooks to Ruralz Control and, Planned (M3), CRD conversion requests of the Kubernetes API server to 8093 | Repository credentials from Ruralz Control's process configuration, never a Bundle, over verified TLS or SSH to a known host key; HMAC-signed webhooks; a service account for the CRD watch, over verified TLS; the API server verifies the conversion webhook against the server CA the CRDs name and presents no credential of its own | Invalid content never becomes a Revision |
+| TB-7 | Ruralz Control to Git and the Kubernetes API, Git webhooks to Ruralz Control and CRD conversion requests of the Kubernetes API server to 8093 | Repository credentials from Ruralz Control's process configuration, never a Bundle, over verified TLS or SSH to a known host key; HMAC-signed webhooks; a service account for the CRD watch, over verified TLS; the API server verifies the conversion webhook against the server CA the CRDs name and presents no credential of its own | Invalid content never becomes a Revision |
 | TB-8 | Nodes and Ruralz Control to OCI registry | Digest-only pulls, registry credentials sent only to their host; Sigstore signatures on Revisions, Plugins, OCI policy artifacts and images pinned by digest, verified offline before activation, `enforce` by default | Mismatch or bad signature rejected |
 | TB-9 | Operators to admin ports 9901 and 9902 | 9901 and 9902 bind all interfaces for kubelet probes, 9901 binding loopback only under `RURALZ_BIND_LOOPBACK`; only `/healthz` and `/readyz` MAY be unauthenticated, and the rest MUST require a token or mTLS on every interface, loopback included ([Admin ports](08-security-and-identity.md#admin-ports)); `/tap` redacts credentials; `/config/dump` omits resolved secrets | Deny by default |
 | TB-10 | Node to IdP and JWKS | TLS with server verification; pinned issuer | Cached keys until expiry, then fail closed |

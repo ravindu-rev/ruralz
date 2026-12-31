@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: tools}
 spec:
@@ -25,106 +25,106 @@ spec:
       - {name: operation, route: operation, description: A tool., inputSchema: {type: object, properties: {productId: {type: string}}, required: [productId]}}
       - {name: supergraph-operation, route: supergraph-operation, description: A tool., inputSchema: {type: object, properties: {sku: {type: string}}, required: [sku]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: llm}
 spec: {protocol: ai}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: products}
 spec: {protocol: graphql, endpoints: [{address: "products.shop.svc:8080"}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: carts}
 spec: {protocol: grpc, endpoints: [{address: "carts.shop.svc:8080"}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mcp}
 spec:
   match: {hosts: [mcp.shop.example], path: {exact: /mcp}, methods: [POST]}
   policies: [{name: tools}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: any-host}
 spec:
   match: {path: {exact: /any-host}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: wildcard-host}
 spec:
   match: {hosts: ["*.shop.example"], path: {exact: /wildcard-host}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: any-path}
 spec:
   match: {hosts: [any.shop.example], methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: prefix-path}
 spec:
   match: {hosts: [api.shop.example], path: {prefix: /prefix-path}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: regex-path}
 spec:
   match: {hosts: [api.shop.example], path: {regex: "/regex-path/[0-9]+"}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: header-criteria}
 spec:
   match: {hosts: [api.shop.example], path: {exact: /header-criteria}, methods: [GET], headers: [{name: x-tenant, exact: acme}]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: condition}
 spec:
   match: {hosts: [api.shop.example], path: {exact: /condition}, methods: [GET], when: 'request.query.size() == 0'}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: grpc-calls}
 spec:
   match: {hosts: [api.shop.example], path: {exact: /grpc-calls}, methods: [POST], grpc: {service: shop.v1.Carts}}
   upstreams: [{name: carts}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: graphql-operations}
 spec:
   match: {hosts: [api.shop.example], path: {exact: /graphql-operations}, methods: [POST], graphql: {operationName: Products}}
   upstreams: [{name: products}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: event-topic}
 spec:
   match: {hosts: [api.shop.example], path: {exact: /event-topic}, methods: [POST], topic: orders}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: redirect}
 spec:
   match: {hosts: [api.shop.example], path: {exact: /redirect}, methods: [GET]}
   redirect: {path: /elsewhere}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: supergraph}
 spec:
@@ -133,21 +133,21 @@ spec:
     supergraph: {file: graphql/shop.graphql, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
     subgraphs: [{name: products, upstream: products}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: ai-upstream}
 spec:
   match: {hosts: [api.shop.example], path: {exact: /ai-upstream}, methods: [POST]}
   upstreams: [{name: llm}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: template-path}
 spec:
   match: {hosts: ["*.shop.example", api.shop.example], path: {template: "/v1/orders/{orderId}"}, methods: [GET]}
   upstreams: [{name: orders}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: composition}
 spec:
@@ -156,7 +156,7 @@ spec:
     mode: sequential
     steps: [{name: order, upstream: orders, path: /orders/latest}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: operation}
 spec:
@@ -167,7 +167,7 @@ spec:
       document: 'query ($id: ID!) { product(id: $id) { name } }'
       variables: {id: request.pathParams.productId}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: supergraph-operation}
 spec:

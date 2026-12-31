@@ -1,0 +1,23 @@
+# A server that keeps no sessions: any Endpoint answers any message.
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: orders-mcp
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders-mcp.shop.svc:8080"
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: orders-mcp
+spec:
+  match:
+    hosts: ["orders.mcp.shop.example"]
+    path: {exact: /mcp}
+  policies:
+    - name: mcp-tool-allowlist
+  upstreams:
+    - name: orders-mcp
+  timeout: 60s                          # the longest call, its event stream included

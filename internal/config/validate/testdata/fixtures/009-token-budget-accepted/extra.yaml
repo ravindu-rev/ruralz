@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata: {name: spender}
 spec:
@@ -7,21 +7,21 @@ spec:
   quotas:
     - {name: monthly-spend, unit: currency, currency: USD, amount: "250.00", calendar: month}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: budget-in-currency}
 spec:
   type: ai.token-budget
   config: {consumerQuota: monthly-spend}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: budget-in-tokens}
 spec:
   type: ai.token-budget
   config: {consumerQuota: daily-tokens}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: budget-of-its-own}
 spec:

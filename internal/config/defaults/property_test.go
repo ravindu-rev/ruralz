@@ -91,8 +91,8 @@ func FuzzStageIdempotent(f *testing.F) {
 		policyDoc("quota", `{"consumerQuota": "c", "x": {"y": null}}`),
 		policyDoc("plugin", `{"x": [null]}`),
 		policyDoc("ratelimit", `{"limits": [{"requests": 1, "window": "1x"}]}`),
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "AIProvider", "metadata": {"name": "p"}, "spec": {"dialect": "openai", "pricing": {"models": [{"model": "m", "inputPerMillionTokens": "03.50"}]}}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {"credentials": {}, "tags": ["b", "a", "b"]}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "AIProvider", "metadata": {"name": "p"}, "spec": {"dialect": "openai", "pricing": {"models": [{"model": "m", "inputPerMillionTokens": "03.50"}]}}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {"credentials": {}, "tags": ["b", "a", "b"]}}`,
 		`[]`,
 		// Exponents at the int range at an integer position, where
 		// integerText must neither wrap nor panic.

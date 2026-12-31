@@ -162,13 +162,22 @@ func TestForeignIndexIsReplaced(t *testing.T) {
 	})
 }
 
+// loadingReply is the answer of a server that still reads its data from the disk.
+const loadingReply = "LOADING Redis is loading the dataset in memory"
+
 // TestLostIndexIsMadeAnew: a server that comes back without its index, or
 // loses it while it runs, gets it again with a scan of the keyspace, after
-// which the entries that survived are found.
+// which the entries that survived are found, also when the registry could
+// not say whether the server had it.
 func TestLostIndexIsMadeAnew(t *testing.T) {
+	restart := func(s *fakeServer) { s.loseIndexes(); s.setIdentity(valkeySearch()) }
 	for what, lose := range map[string]func(s *fakeServer){
 		"while it runs":  (*fakeServer).loseIndexes,
-		"with a restart": func(s *fakeServer) { s.loseIndexes(); s.setIdentity(valkeySearch()) },
+		"with a restart": restart,
+		"with a restart and a registry that is not loaded yet": func(s *fakeServer) {
+			s.inject(&fault{cmd: "ZMSCORE", err: loadingReply, times: 1})
+			restart(s)
+		},
 	} {
 		t.Run(what, func(t *testing.T) {
 			f := newSemantic(t, 8, fixtureOptions{fake: fakeOptions{identity: valkeySearch()}})
@@ -194,6 +203,36 @@ func TestLostIndexIsMadeAnew(t *testing.T) {
 				t.Errorf("sent %q, want a scan for the entries that are there", got)
 			}
 		})
+	}
+}
+
+// TestLostIndexWithoutTheRegistry: a primary of a cluster that comes back
+// without its index while the registry's primary still loads its data gets
+// it with a scan, and its entries are found before the registry answers.
+func TestLostIndexWithoutTheRegistry(t *testing.T) {
+	f := newFixture(t, fixtureOptions{fake: fakeOptions{identity: valkeySearch()}, cluster: 2})
+	f.ready()
+	registry, other := f.nodes[0], 1
+	if f.cl.owner(int(keys.SlotString(keys.SemanticIndexes))) != registry {
+		registry, other = f.nodes[1], 0
+	}
+	x, v := semanticIndex("a", 8), statestoretest.Embedding("v", 8)
+	f.d.SetSemantic(useOf(x))
+	s := &semanticFixture{fixture: f, key: statestore.SemanticKey{Index: x, Principal: f.digestOn(other, "principal")}}
+	s.keep(v, "x")
+	f.allLanes()
+	registry.inject(&fault{cmd: "ZMSCORE", err: loadingReply})
+	lost := f.nodes[other]
+	lost.loseIndexes()
+	lost.setIdentity(valkeySearch())
+	f.moving("the entry to be found again", func() bool {
+		c := s.lookup(v, 0.9)
+		c.Timeout = time.Minute
+		f.read(c)
+		return c.Err == nil && c.Semantic.Found
+	})
+	if got := lost.lastArgs("FT.CREATE"); slices.Contains(got, "SKIPINITIALSCAN") {
+		t.Errorf("sent %q, want a scan for the entries that may be there", got)
 	}
 }
 
@@ -245,7 +284,7 @@ func TestRefusedIndex(t *testing.T) {
 // next pass creates the index, without a warning.
 func TestPassingRefusal(t *testing.T) {
 	for _, reply := range []string{
-		"LOADING Redis is loading the dataset in memory", "CLUSTERDOWN The cluster is down",
+		loadingReply, "CLUSTERDOWN The cluster is down",
 		"MASTERDOWN Link with MASTER is down", "TRYAGAIN Multiple keys request during rehashing of slot", "BUSY Redis is busy running a script",
 	} {
 		word, _, _ := strings.Cut(reply, " ")

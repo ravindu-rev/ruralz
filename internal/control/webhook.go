@@ -12,6 +12,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/conversion"
+	"github.com/ravindu-rev/ruralz/internal/control/deployment"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 )
@@ -23,7 +24,7 @@ import (
 type webhook struct {
 	// service is the Service of the deployment's webhook, by which the API
 	// server reaches the replicas.
-	service conversion.Service
+	service deployment.Service
 	ln      net.Listener
 	srv     *http.Server
 }
@@ -41,11 +42,11 @@ func (r *replica) converts() bool { return len(r.converters().Served()) > 1 }
 // that converts nothing and for a replica whose address is none of the Helm
 // chart's, as no Service leads an API server to it.
 func (r *replica) newWebhook() *webhook {
-	s, ok := conversion.ServiceOf(r.advertise)
+	d, ok := deployment.Of(r.advertise)
 	if !ok || !r.converts() {
 		return nil
 	}
-	return &webhook{service: s}
+	return &webhook{service: d.Webhook()}
 }
 
 // host returns the name that the certificate of 8093 is to have.

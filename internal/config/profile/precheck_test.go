@@ -62,7 +62,7 @@ func TestPrecheckAccepts(t *testing.T) {
 // exactly like LF files, positions included.
 func TestLineBreaksParseIdentically(t *testing.T) {
 	lf := "# comment\n" +
-		"apiVersion: ruralz/v1alpha1\n" +
+		"apiVersion: ruralz/v1beta1\n" +
 		"kind: Route\n" +
 		"spec:\n" +
 		"  lit: |\n" +

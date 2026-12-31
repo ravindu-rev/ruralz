@@ -373,7 +373,13 @@ func TestNamespaceWithoutObjects(t *testing.T) {
 	}
 	res, err := newPipeline(t).Run(t.Context(), requestOf(c.Files))
 	if err != nil || res.Diagnostics.FirstErrorCode() != loader.CodeGateway || res.Stopped {
-		t.Errorf("the pipeline says %v, %v, want %s", res.Diagnostics, err, loader.CodeGateway)
+		t.Fatalf("the pipeline says %v, %v, want %s", res.Diagnostics, err, loader.CodeGateway)
+	}
+	// The conditions carry the message to authors who know objects, no files.
+	for _, d := range res.Diagnostics {
+		if d.Code == loader.CodeGateway && strings.Contains(d.Message, loader.RootFile) {
+			t.Errorf("the message names a file that no object is in: %s", d.Message)
+		}
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -397,7 +398,9 @@ func severalUsers(t *testing.T) bool {
 }
 
 // sysctl applies the settings of /etc/sysctl.d in the machine's network
-// namespace.
+// namespace. As systemd-sysctl does, it passes over those of the whole host,
+// such as net.core.rmem_max, which another network namespace lacks or only
+// reads.
 func (s *standin) sysctl(t *testing.T) {
 	t.Helper()
 	entries, err := filepath.Glob(s.m.at("/etc/sysctl.d/*.conf"))
@@ -411,7 +414,11 @@ func (s *standin) sysctl(t *testing.T) {
 				continue
 			}
 			path := "/proc/sys/" + strings.ReplaceAll(strings.TrimSpace(name), ".", "/")
-			if err := s.m.host.Do(func() error { return os.WriteFile(path, []byte(strings.TrimSpace(value)), 0o600) }); err != nil {
+			err := s.m.host.Do(func() error { return os.WriteFile(path, []byte(strings.TrimSpace(value)), 0o600) })
+			switch {
+			case errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission):
+				t.Logf("%s belongs to the host: %v", path, err)
+			case err != nil:
 				t.Fatal(err)
 			}
 		}

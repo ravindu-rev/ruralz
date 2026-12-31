@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: prefix-on-exact
@@ -7,7 +7,7 @@ spec:
     path: {exact: /prefix-on-exact}
   redirect: {prefix: /v2}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: prefix-on-template
@@ -16,7 +16,7 @@ spec:
     path: {template: "/prefix-on-template/{id}"}
   redirect: {prefix: /v2}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: prefix-without-path
@@ -25,7 +25,7 @@ spec:
     hosts: [old.shop.example]
   redirect: {prefix: /v2}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: prefix-on-prefix

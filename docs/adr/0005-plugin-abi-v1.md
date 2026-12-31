@@ -97,9 +97,9 @@ sequenceDiagram
 - Good, because authority is visible before a Plugin runs: imports derive Capabilities, the online stage rejects excess, and `ruralz bundle audit` and `ruralz bundle diff` flag grants.
 - Good, because Plugins run in every Phase, `onChunk` included, under built-in Filters' round-trip and `failureMode` rules.
 - Good, because the contract is WASM imports, not Go linkage, so compiled Plugins survive Ruralz and Go upgrades.
-- Bad, because Ruralz maintains four PDKs (Rust, Go/TinyGo, TypeScript, Planned (M3), and C#, Planned (M4)), the WASI shim and a conformance suite.
+- Bad, because Ruralz maintains four PDKs (Rust, Go/TinyGo, TypeScript and, Planned (M4), C#), the WASI shim and a conformance suite.
 - Bad, because no existing binary runs at launch: Extism plugins need rebuilding; proxy-wasm filters wait for the adapter.
-- Bad, because engine-based PDKs need an [import shim](../architecture/05-wasm-plugin-system.md#import-shim) and more memory. A TypeScript Plugin, Planned (M3), fits the 16 MiB default (hypothesis); a C# one, Planned (M4), may need 64 MiB (hypothesis), with which a `state.*` Plugin gets a parked bound of 12 under the 2 GiB default cap, below the audit threshold of 16 (target), so it needs a 4 GiB cap ([Sizing](../architecture/05-wasm-plugin-system.md#sizing)).
+- Bad, because engine-based PDKs need an [import shim](../architecture/05-wasm-plugin-system.md#import-shim) and more memory. A TypeScript Plugin fits the 16 MiB default (hypothesis); a C# one, Planned (M4), may need 64 MiB (hypothesis), with which a `state.*` Plugin gets a parked bound of 12 under the 2 GiB default cap, below the audit threshold of 16 (target), so it needs a 4 GiB cap ([Sizing](../architecture/05-wasm-plugin-system.md#sizing)).
 - Bad, because Plugins cannot call out (OQ-wasm-plugin-system-5) or use key bytes: keys stay behind handles, which limit Plugins to the host's sign, verify and HMAC operations.
 - Bad, because an Upstream-scoped Plugin gets one State Store result per request: retries and steps replay it, another key returns `ERR_BUDGET`, and parallel `aggregate` steps wait on the first call.
 - Bad, because once v1 ships, an ABI mistake costs `ruralz.plugin.v2`, served beside v1 for 4 minor releases (target).

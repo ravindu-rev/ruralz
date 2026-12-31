@@ -1,64 +1,64 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: anthropic}
 spec: {dialect: anthropic, credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_ANTHROPIC}}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: bedrock}
 spec: {dialect: bedrock, credentials: {sigv4: {region: eu-central-1, source: instance-metadata}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: gemini}
 spec: {dialect: gemini, credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_GEMINI}}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: mistral}
 spec: {dialect: mistral, credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_MISTRAL}}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: ollama}
 spec: {dialect: ollama, baseUrl: "https://ollama.example"}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: openai}
 spec: {dialect: openai, credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI}}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: embeds-anthropic}
 spec: {type: ai.semantic-cache, config: {embedding: {provider: anthropic, model: m, dimensions: 8}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: embeds-bedrock}
 spec: {type: ai.semantic-cache, config: {embedding: {provider: bedrock, model: m, dimensions: 8}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: embeds-gemini}
 spec: {type: ai.semantic-cache, config: {embedding: {provider: gemini, model: m, dimensions: 8}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: embeds-mistral}
 spec: {type: ai.semantic-cache, config: {embedding: {provider: mistral, model: m, dimensions: 8}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: embeds-ollama}
 spec: {type: ai.semantic-cache, config: {embedding: {provider: ollama, model: m, dimensions: 8}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: embeds-openai}
 spec: {type: ai.semantic-cache, config: {embedding: {provider: openai, model: m, dimensions: 8}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: moderates}
 spec:

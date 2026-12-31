@@ -31,18 +31,18 @@ func scaleCases() map[string]func(n int) string {
 	}
 	return map[string]func(n int) string{
 		"set of strings": func(n int) string {
-			return `{"apiVersion": "ruralz/v1alpha1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {"credentials": {}, "tags": [` +
+			return `{"apiVersion": "ruralz/v1beta1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {"credentials": {}, "tags": [` +
 				list(n, func(i int) string { return `"T` + strconv.Itoa(i) + `"` }) + `]}}`
 		},
 		"map list": func(n int) string {
-			return `{"apiVersion": "ruralz/v1alpha1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [` +
+			return `{"apiVersion": "ruralz/v1beta1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [` +
 				list(n, func(i int) string { return `{"address": "h` + strconv.Itoa(i) + `:80"}` }) + `]}}`
 		},
 		"host set": func(n int) string {
 			return route(`{"match": {"hosts": [` + list(n, func(i int) string { return `"H` + strconv.Itoa(i) + `.Example"` }) + `]}}`)
 		},
 		"labels": func(n int) string {
-			return `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r", "labels": {` +
+			return `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r", "labels": {` +
 				list(n, func(i int) string { return `"k` + strconv.Itoa(i) + `": "v"` }) + `}}, "spec": {"match": {}}}`
 		},
 		"open config members": func(n int) string {
@@ -58,11 +58,11 @@ func scaleCases() map[string]func(n int) string {
 			return policyDoc("ratelimit", `{"limits": [`+list(n, func(i int) string { return `{"requests": ` + strconv.Itoa(i) + `, "window": "60s"}` })+`]}`)
 		},
 		"plugin config": func(n int) string {
-			return `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "plugin", "plugin": "pl", "config": {"x": [` +
+			return `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "plugin", "plugin": "pl", "config": {"x": [` +
 				list(n, func(i int) string { return `{"a": ` + strconv.Itoa(i) + `, "b": ["s", true]}` }) + `]}}}`
 		},
 		"plugin config schema": func(n int) string {
-			return `{"apiVersion": "ruralz/v1alpha1", "kind": "Plugin", "metadata": {"name": "pl"}, "spec": {"configSchema": {"type": "object", "properties": {` +
+			return `{"apiVersion": "ruralz/v1beta1", "kind": "Plugin", "metadata": {"name": "pl"}, "spec": {"configSchema": {"type": "object", "properties": {` +
 				list(n, func(i int) string {
 					return `"p` + strconv.Itoa(i) + `": {"type": "integer", "enum": [` + strconv.Itoa(i) + `]}`
 				}) + `}}}}`

@@ -55,7 +55,7 @@ func TestDecodeKinds(t *testing.T) {
 			},
 		},
 		{
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [{"address": "a:1"}]}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [{"address": "a:1"}]}}`,
 			func(t *testing.T, obj, _ any) {
 				if u := obj.(*v1alpha1.Upstream); u.Spec.Endpoints[0].Address != "a:1" {
 					t.Errorf("upstream = %+v", u.Spec)
@@ -79,7 +79,7 @@ func TestDecodeKinds(t *testing.T) {
 			},
 		},
 		{
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Plugin", "metadata": {"name": "pl"}, "spec": {"image": "x", "phases": ["onRequestHeaders"], "configSchema": {"maximum": 1.5}}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Plugin", "metadata": {"name": "pl"}, "spec": {"image": "x", "phases": ["onRequestHeaders"], "configSchema": {"maximum": 1.5}}}`,
 			func(t *testing.T, obj, _ any) {
 				if p := obj.(*v1alpha1.Plugin); p.Spec.ConfigSchema["maximum"] != json.Number("1.5") {
 					t.Errorf("configSchema number = %#v, want json.Number", p.Spec.ConfigSchema["maximum"])
@@ -87,7 +87,7 @@ func TestDecodeKinds(t *testing.T) {
 			},
 		},
 		{
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {"credentials": {"basic": [{"username": "u", "hash": "h"}]}}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {"credentials": {"basic": [{"username": "u", "hash": "h"}]}}}`,
 			func(t *testing.T, obj, _ any) {
 				if c := obj.(*v1alpha1.Consumer); *c.Spec.Credentials.Basic[0].Iterations != 600000 {
 					t.Errorf("consumer = %+v", c.Spec)
@@ -95,7 +95,7 @@ func TestDecodeKinds(t *testing.T) {
 			},
 		},
 		{
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "AIProvider", "metadata": {"name": "a"}, "spec": {"dialect": "openai"}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "AIProvider", "metadata": {"name": "a"}, "spec": {"dialect": "openai"}}`,
 			func(t *testing.T, obj, _ any) {
 				if a := obj.(*v1alpha1.AIProvider); a.Spec.Dialect != "openai" {
 					t.Errorf("aiprovider = %+v", a.Spec)
@@ -103,7 +103,7 @@ func TestDecodeKinds(t *testing.T) {
 			},
 		},
 		{
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "AIModel", "metadata": {"name": "m"}, "spec": {"strategy": "fallback", "candidates": [{"name": "a", "provider": "p", "model": "x"}]}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "AIModel", "metadata": {"name": "m"}, "spec": {"strategy": "fallback", "candidates": [{"name": "a", "provider": "p", "model": "x"}]}}`,
 			func(t *testing.T, obj, _ any) {
 				if m := obj.(*v1alpha1.AIModel); len(m.Spec.Candidates) != 1 {
 					t.Errorf("aimodel = %+v", m.Spec)
@@ -111,7 +111,7 @@ func TestDecodeKinds(t *testing.T) {
 			},
 		},
 		{
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Environment", "metadata": {"name": "prod"}, "spec": {"variables": {"A": "1"}}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Environment", "metadata": {"name": "prod"}, "spec": {"variables": {"A": "1"}}}`,
 			func(t *testing.T, obj, _ any) {
 				if e := obj.(*v1alpha1.Environment); e.Spec.Variables["A"] != "1" {
 					t.Errorf("environment = %+v", e.Spec)
@@ -119,7 +119,7 @@ func TestDecodeKinds(t *testing.T) {
 			},
 		},
 		{
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Cluster", "metadata": {"name": "c"}, "spec": {"environment": "prod"}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Cluster", "metadata": {"name": "c"}, "spec": {"environment": "prod"}}`,
 			func(t *testing.T, obj, _ any) {
 				if _, ok := obj.(*v1alpha1.Cluster); !ok {
 					t.Errorf("cluster = %T", obj)
@@ -157,7 +157,7 @@ func TestDecodeErrors(t *testing.T) {
 			"r.json:1:139 error RZ-CFG-005 Route/r spec.upstreams[name=u].weight: cannot decode: integer 4294967296 is outside the range -2147483648 to 2147483647 of this field",
 		},
 		{
-			"int32 iterations", `{"apiVersion": "ruralz/v1alpha1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {"credentials": {"basic": [{"username": "u", "hash": "h", "iterations": -3000000000}]}}}`,
+			"int32 iterations", `{"apiVersion": "ruralz/v1beta1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {"credentials": {"basic": [{"username": "u", "hash": "h", "iterations": -3000000000}]}}}`,
 			"spec.credentials.basic[username=u].iterations: cannot decode: integer -3000000000 is outside the range",
 		},
 		{
@@ -189,7 +189,7 @@ func TestDecodeErrors(t *testing.T) {
 	}
 	// An unknown kind has no hub type.
 	f := newFixture()
-	res := f.resource(t, "x.json", `{"apiVersion": "ruralz/v1alpha1", "kind": "Nope", "metadata": {"name": "n"}}`)
+	res := f.resource(t, "x.json", `{"apiVersion": "ruralz/v1beta1", "kind": "Nope", "metadata": {"name": "n"}}`)
 	if _, _, ds := Decode(idx, reg, res, f.files); len(ds) != 1 || ds[0].Code != CodeUnserved || ds[0].Path.String() != "kind" {
 		t.Errorf("unknown kind: %q", texts(ds))
 	}
@@ -231,7 +231,7 @@ func TestDecodeOpenConfigCase(t *testing.T) {
 // json.Number numbers.
 func TestDecodePluginConfig(t *testing.T) {
 	f := newFixture()
-	res := f.resource(t, "p.json", `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "plugin", "plugin": "pl", "config": {"n": 12345678901234567, "f": 0.1, "l": [1], "o": {"Z": true}}}}`)
+	res := f.resource(t, "p.json", `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "plugin", "plugin": "pl", "config": {"n": 12345678901234567, "f": 0.1, "l": [1], "o": {"Z": true}}}}`)
 	_, cfg, ds := Decode(hubIndex(t), registry.New(), res, f.files)
 	if len(ds) != 0 {
 		t.Fatalf("Decode: %q", texts(ds))
@@ -254,7 +254,7 @@ func TestDecodeConfigEdges(t *testing.T) {
 	if obj, cfg, ds := Decode(idx, registry.New(), res, f.files); obj == nil || cfg != nil || len(ds) != 0 {
 		t.Errorf("unregistered type: %T %T %q", obj, cfg, texts(ds))
 	}
-	res = f.resource(t, "p2.json", `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "cors"}}`)
+	res = f.resource(t, "p2.json", `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "cors"}}`)
 	if _, cfg, ds := Decode(idx, registry.New(), res, f.files); len(ds) != 0 || reflect.TypeOf(cfg) != reflect.TypeFor[*v1alpha1.CORSConfig]() {
 		t.Errorf("no config: %T %q", cfg, texts(ds))
 	}
@@ -501,9 +501,9 @@ func TestLocatorScaleLinear(t *testing.T) {
 // the values normalization did not, each failure once, up to the
 // diagnostic budget.
 func TestDecodeEveryFailure(t *testing.T) {
-	consumer := `{"apiVersion": "ruralz/v1alpha1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {"credentials": {"basic": [
+	consumer := `{"apiVersion": "ruralz/v1beta1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {"credentials": {"basic": [
 	  {"username": "a", "hash": "h", "iterations": 4294967296}, {"username": "b", "hash": "h", "iterations": 4294967297}]}}}`
-	policy := `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "ratelimit", "overridable": "yes",
+	policy := `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "ratelimit", "overridable": "yes",
 	  "config": {"limits": [{"requests": "x", "window": "1s"}, {"requests": 1, "window": "1s", "burst": "y"}]}}}`
 	tests := []struct {
 		name  string
@@ -532,7 +532,7 @@ func TestDecodeEveryFailure(t *testing.T) {
 		// being decoded.
 		{
 			name: "config after a normalization error",
-			src: `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "ratelimit", "stateStoreTimeout": "9999999h",
+			src: `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "ratelimit", "stateStoreTimeout": "9999999h",
 			  "config": {"limits": [{"requests": "x", "window": "1s"}]}}}`,
 			paths: []string{"spec.stateStoreTimeout", "spec.config.limits[0].requests"},
 		},

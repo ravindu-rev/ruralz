@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: upstream-gcp-wif
@@ -10,7 +10,7 @@ spec:
     subjectToken: {secretRef: {provider: file, name: /var/run/secrets/tokens/gcp}}
     workloadIdentityProvider: //iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/shop/providers/edge
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: upstream-gcp-wif-id
@@ -24,7 +24,7 @@ spec:
     serviceAccount: orders@shop.iam.gserviceaccount.com
     audience: https://orders.shop.example
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: upstream-gcp-key
@@ -36,7 +36,7 @@ spec:
     serviceAccountKey: {secretRef: {provider: file, name: /etc/ruralz/gcp/key.json}}
     scopes: [https://www.googleapis.com/auth/cloud-platform]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: upstream-gcp-key-billing
@@ -48,7 +48,7 @@ spec:
     serviceAccountKey: {secretRef: {provider: file, name: /etc/ruralz/gcp/key.json}}
     audience: https://billing.shop.example
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: upstream-gcp-metadata

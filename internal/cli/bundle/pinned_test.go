@@ -50,7 +50,7 @@ func pinOf(path, content string) string {
 // grpcDoc returns the grpc Upstream name, whose descriptors pin pins on line
 // 9.
 func grpcDoc(name, pin string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: ` + name + `
@@ -70,7 +70,7 @@ func trustedDoc(name, pin string) string {
 // repin returns the document of an overlay that sets the pin of the grpc
 // Upstream cart.
 func repin(pin string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: cart}\nspec: {grpc: {descriptors: " + pin + "}}\n"
+	return "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: cart}\nspec: {grpc: {descriptors: " + pin + "}}\n"
 }
 
 // pinningBundle is simpleBundle with an Upstream and a Policy that pin a file
@@ -218,7 +218,7 @@ func TestPushControlPinnedFiles(t *testing.T) {
 // repinDocs returns the document of an overlay that sets the trusted documents
 // of the Policy name.
 func repinDocs(name, pin string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: " + name + "}\nspec: {config: {trustedDocuments: " + pin + "}}\n"
+	return "apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: " + name + "}\nspec: {config: {trustedDocuments: " + pin + "}}\n"
 }
 
 // TestPushControlSendsOnlyPinnedContent covers the files below the root that

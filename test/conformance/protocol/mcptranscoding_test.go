@@ -115,7 +115,7 @@ func (g *callNode) callingBundle(file string, set []byte) []byte {
 	var b, tools strings.Builder
 	b.WriteString(callGateway(""))
 	document := func(kind, name, spec string) {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: %s\nmetadata: {name: %s}\nspec:\n%s", kind, name, spec)
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: %s\nmetadata: {name: %s}\nspec:\n%s", kind, name, spec)
 	}
 	document("Upstream", "shop", fmt.Sprintf("  protocol: grpc\n  connectTimeout: %s\n  endpoints: [{address: %q}]\n%s  circuitBreaker: {failureWhen: 'false'}\n  retries: {attempts: 0}\n",
 		originConnectTimeout, g.shop.addr(shopPlain), describedBy(file, set)))

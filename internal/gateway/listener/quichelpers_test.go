@@ -17,6 +17,8 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/qlog"
+	"github.com/quic-go/quic-go/qlogwriter"
 	"github.com/quic-go/quic-go/quicvarint"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
@@ -205,6 +207,70 @@ func (c *quicClient) closedByServer(t *testing.T) {
 	if !c.closed(t) {
 		t.Error("the client closed the connection, want the server to")
 	}
+}
+
+// sentTrace is the qlog trace of a client's connection. It says how much of
+// each stream left, so a test can have each write go out in a packet of its
+// own.
+type sentTrace struct {
+	mu   sync.Mutex
+	ends map[quic.StreamID]int64
+	more chan struct{}
+}
+
+func newSentTrace() *sentTrace {
+	return &sentTrace{ends: map[quic.StreamID]int64{}, more: make(chan struct{}, 1)}
+}
+
+// trace is the Tracer of a quic.Config.
+func (s *sentTrace) trace(context.Context, bool, quic.ConnectionID) qlogwriter.Trace { return s }
+
+// AddProducer implements qlogwriter.Trace.
+func (s *sentTrace) AddProducer() qlogwriter.Recorder { return s }
+
+// Close implements qlogwriter.Recorder.
+func (s *sentTrace) Close() error { return nil }
+
+// RecordEvent implements qlogwriter.Recorder.
+func (s *sentTrace) RecordEvent(ev qlogwriter.Event) {
+	p, ok := ev.(qlog.PacketSent)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	for _, f := range p.Frames {
+		if f, ok := f.Frame.(*qlog.StreamFrame); ok {
+			s.ends[f.StreamID] = max(s.ends[f.StreamID], f.Offset+f.Length)
+		}
+	}
+	s.mu.Unlock()
+	select {
+	case s.more <- struct{}{}:
+	default:
+	}
+}
+
+// write writes b on rs and waits until all of it left.
+func (s *sentTrace) write(ctx context.Context, rs *http3.RequestStream, b []byte) error {
+	left := func() int64 {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.ends[rs.StreamID()]
+	}
+	to := left() + int64(len(b))
+	if _, err := rs.Write(b); err != nil {
+		return err
+	}
+	for left() < to {
+		select {
+		case <-s.more:
+		case <-rs.Context().Done():
+			return context.Cause(rs.Context()) //nolint:contextcheck // the stream's own end.
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 // onlyInitial reports whether every packet of the datagram b is an Initial one

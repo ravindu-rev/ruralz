@@ -1,6 +1,6 @@
 # A server of an earlier version, which keeps sessions: the Endpoint that opened
 # one has to get every message of it.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: catalog-mcp
@@ -13,7 +13,7 @@ spec:
     algorithm: ring-hash
     hashKey: consumer.name              # the sessions of an agent are on one Endpoint
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: catalog-mcp
@@ -30,7 +30,7 @@ spec:
 ---
 # GET opens the event stream of a session and DELETE ends the session. Neither
 # carries a message, so there is no tool to allow.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: catalog-mcp-session
@@ -43,7 +43,7 @@ spec:
     - name: catalog-mcp
   timeout: 1h                           # ends the stream; the client opens the next one
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: catalog-tool-allowlist}
 spec:

@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: anthropic}
 spec:
@@ -6,7 +6,7 @@ spec:
   baseUrl: https://anthropic.example
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_ANTHROPIC}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: bedrock}
 spec:
@@ -14,7 +14,7 @@ spec:
   baseUrl: https://bedrock.example
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_BEDROCK}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: openai}
 spec:
@@ -22,7 +22,7 @@ spec:
   baseUrl: https://openai.example
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: capped}
 spec:
@@ -31,7 +31,7 @@ spec:
     - {name: only, provider: anthropic, model: sonnet}
   limits: {maxOutputTokens: 4096}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: no-cap}
 spec:
@@ -41,7 +41,7 @@ spec:
     - {name: second, provider: anthropic, model: sonnet}
     - {name: third, provider: anthropic, model: haiku}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: other-limits}
 spec:
@@ -50,7 +50,7 @@ spec:
     - {name: only, provider: anthropic, model: sonnet}
   limits: {maxAttempts: 2}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: other-dialects}
 spec:
@@ -59,17 +59,17 @@ spec:
     - {name: first, provider: openai, model: gpt}
     - {name: second, provider: bedrock, model: anthropic.claude-sonnet}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: by-default}
 spec: {protocol: ai, ai: {models: [{name: no-cap}, {name: capped}, {name: other-dialects}]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: translated}
 spec: {protocol: ai, ai: {surface: openai, models: [{name: other-limits}, {name: no-cap}]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: native}
 spec: {protocol: ai, ai: {surface: native, models: [{name: other-limits}]}}

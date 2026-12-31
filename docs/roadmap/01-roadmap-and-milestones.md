@@ -2,11 +2,11 @@
 
 ## Summary
 
-This document orders milestones `M3` to `M5` without dates, giving each its scope and measurable exit criteria; [Steps](02-steps.md) lists the work left in the current milestone. Readers: evaluators and contributors.
+This document orders milestones `M4` and `M5` without dates, giving each its scope and measurable exit criteria; [Steps](02-steps.md) lists the work left in the current milestone. Readers: evaluators and contributors.
 
 ## Scope and non-goals
 
-In scope: the [foundation pack](../_meta/foundation-pack.md) section 2 milestones not yet exited, `M3` to `M5`, and every item tagged `Planned (M3)` to `Planned (M5)`.
+In scope: the [foundation pack](../_meta/foundation-pack.md) section 2 milestones not yet exited, `M4` and `M5`, and every item tagged `Planned (M4)` or `Planned (M5)`.
 
 Non-goals: designs; moving a tag (only its owning document does); the capability-by-capability list ([Feature Catalog](../features/01-feature-catalog.md), which wins on conflict); release numbering ([Release](../engineering/04-release-versioning-and-compatibility.md)); calendar dates (OQ-roadmap-and-milestones-2).
 
@@ -18,33 +18,6 @@ Codes by owner:
 | TB-n trust boundaries | [System overview](../architecture/01-system-overview.md#trust-boundaries) |
 | Topology T1 to T10 | [Deployment topologies](../operations/01-deployment-topologies.md#topology-catalog) |
 | Objective O8 | [Observability](../architecture/10-observability.md#observability-principles) |
-
-## M3 AI gateway, gRPC, GraphQL, WebSocket and SSE
-
-Pack name: **M3** AI gateway + gRPC/GraphQL/WS/SSE + HTTP/3. M3 delivers differentiator (2) and most of (4); it is the largest milestone (risk R-1). Serves: AI platform engineer.
-
-### M3 scope
-
-| Area | Planned (M3) items |
-|---|---|
-| Protocols | REST and plain HTTP over HTTP/3 (HTTP/3 downstream, client UDP 8443), losing QUIC connections on upgrade (OQ-system-overview-18); h2c and HTTP/3 toward `http` and `graphql` Upstreams; TypeScript PDK in `sdk/` |
-| Operations | QUIC handshakes in `ruralz_listener_tls_handshake_duration_seconds`; Kubernetes Node Service with UDP 8443; `ruralz/v1beta1`, and `ruralz-crds.yaml` changes serving `ruralz.io/v1beta1` with its conversion webhook on port 8093 of `ruralz-control` |
-| Quality | h2spec and h3spec in the protocol suite |
-
-### M3 exit criteria
-
-M3 exits per track, and HTTP/3 is left. A track exits once its own criteria and the shared criteria hold for its features. M3 exits with its last track, which also carries the M3 items outside the four tracks, such as the TypeScript PDK and `ruralz/v1beta1`. The items tagged with a track are served from the track's exit on ([Release milestone and tracks](../engineering/02-repository-layout-and-conventions.md#release-milestone-and-tracks)).
-
-| Track | Criteria |
-|---|---|
-| HTTP/3 | Protocol conformance passes 100% of cases (target) for HTTP/3 |
-
-Shared criteria, for the features of the track that exits:
-
-1. Every Open question blocking them is closed, among the rows whose Blocking column names M3.
-2. 100% of the Feature Catalog rows tagged with the track, and for the last track every row still tagged Planned (M3), are implemented (target), per SM-3.
-
-Measured and published at exit, not gating: SM-14 (hypothesis).
 
 ## M4 Event protocols and multi-region
 
@@ -91,29 +64,27 @@ Not planned today: produce-only Kafka proxying (M5 is option (b) of OQ-multi-pro
 
 ## Sequencing
 
-Milestones exit in order, M3 track by track; PDKs MAY start early. A slipping item blocks its milestone's exit, or its M3 track's, unless its owning document moves it.
+Milestones exit in order; PDKs MAY start early. A slipping item blocks its milestone's exit unless its owning document moves it.
 
-*Figure 1: relative milestone sequencing M3 to M5 with a parallel track; axis ticks count relative effort units, not calendar dates.*
+*Figure 1: relative milestone sequencing M4 to M5 with a parallel track; axis ticks count relative effort units, not calendar dates.*
 
 ```mermaid
 gantt
-    title Relative sequencing of M3 to M5
+    title Relative sequencing of M4 to M5
     dateFormat X
     axisFormat %j
     todayMarker off
     section Milestones
-    M3 AI gateway + gRPC/GraphQL/WS/SSE + HTTP/3    :m3, 0, 9d
-    M4 Event protocols + multi-region               :m4, after m3, 6d
-    M5 Enterprise hardening                         :m5, after m4, 5d
+    M4 Event protocols + multi-region    :m4, 0, 6d
+    M5 Enterprise hardening              :m5, after m4, 5d
     section Parallel track
-    SAML library research                           :t6, after m3, 4d
+    SAML library research                :t6, 0, 4d
 ```
 
 ## Risks
 
 | ID | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|---|
-| R-1 | M3 bundles AI, four protocols and HTTP/3, and slips whole | High | High | The gRPC and GraphQL study, whose measurements [ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md) and [Multi-protocol](../architecture/07-multi-protocol.md) state; M3 exits per track |
 | R-3 | Go garbage collection breaks the 1 ms p99 of SLO-GW-2 (target) | Medium | High | `GOMEMLIMIT` guidance ([Capacity planning](../operations/03-capacity-planning.md)); SLO-GW-2's burn-rate alerts ([Observability](../architecture/10-observability.md#slo-definitions)) |
 | R-6 | wazero has no fuel metering ([source](https://github.com/wazero/wazero/issues/422)); deadline interruption (`WithCloseOnContextDone`) costs 10 to 20x on loop-heavy guests ([source](https://github.com/wazero/wazero/issues/2466)), threatening the 50 µs pooled Phase call (target) of the [WASM plugin system](../architecture/05-wasm-plugin-system.md) | Medium | High | Per-call deadlines and host-side Host Function call budgets ([WASM plugin system](../architecture/05-wasm-plugin-system.md#wazero-on-every-node)); revisit per [ADR-0004](../adr/0004-wasm-runtime-wazero.md) |
 | R-7 | Non-OpenAI token estimates miss SM-10 | Medium | Medium | Provider-reported usage stays authoritative; `ruralz ai calibrate` measures the `tokenEstimate` ratio of each provider and model |
@@ -126,7 +97,6 @@ Contributors sign off under the DCO.
 
 | Milestone | Where outside contributors can help |
 |---|---|
-| M3 | Dialect adapters, guardrail Plugins, TypeScript PDK, protocol conformance cases |
 | M4 | Messaging tests, C# PDK, proxy-wasm adapter tests |
 | M5 | FIPS test runs, SSO interoperability, monetization integrations, remaining Feature Catalog rows |
 

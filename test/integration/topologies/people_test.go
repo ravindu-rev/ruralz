@@ -331,9 +331,12 @@ type command struct {
 	want int
 }
 
+// codePrompt is the prompt of ruralz for a TOTP code.
+const codePrompt = "TOTP code: "
+
 // typesCode answers a prompt for a TOTP code.
 func (p *person) typesCode() topology.Answer {
-	return topology.Answer{Prompt: "TOTP code: ", Type: p.code}
+	return topology.Answer{Prompt: codePrompt, Type: p.code}
 }
 
 // yes answers a prompt that asks for a confirmation.

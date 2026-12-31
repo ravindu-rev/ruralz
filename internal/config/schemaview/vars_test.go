@@ -300,7 +300,7 @@ func TestSubstitutedVariablesNamed(t *testing.T) {
 		// Outside the class: findings about keys and members name no
 		// variable, even when the member's value was substituted.
 		{
-			"reserved key with a substituted value", rendered, `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x", "labels": {"ruralz.io/team": "${TEAM}"}}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
+			"reserved key with a substituted value", rendered, `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x", "labels": {"ruralz.io/team": "${TEAM}"}}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
 			map[string]string{"TEAM": "a"},
 			[]finding{{CodeSchema, `metadata.labels["ruralz.io/team"]`, `label key "ruralz.io/team" uses the reserved prefix ruralz.io/`, ""}},
 		},

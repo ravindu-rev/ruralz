@@ -26,9 +26,8 @@ import (
 )
 
 // builtNode returns the ruralzd under test: the build RURALZ_TEST_BIN_DIR
-// names, else the controllable-clock build of this commit, which serves the
-// milestone in progress when preview is set.
-func builtNode(t *testing.T, preview bool) binaries.Set {
+// names, else the controllable-clock build of this commit.
+func builtNode(t *testing.T) binaries.Set {
 	t.Helper()
 	if dir := os.Getenv(binaries.EnvBinDir); dir != "" {
 		set, err := binaries.FromDir(dir, binaries.Ruralzd)
@@ -41,9 +40,7 @@ func builtNode(t *testing.T, preview bool) binaries.Set {
 	if err != nil {
 		t.Fatal(err)
 	}
-	set, err := binaries.Build(t.Context(), root, t.TempDir(), binaries.BuildOptions{
-		TestClock: true, Preview: preview, Commands: []string{binaries.Ruralzd},
-	})
+	set, err := binaries.Build(t.Context(), root, t.TempDir(), binaries.BuildOptions{TestClock: true, Commands: []string{binaries.Ruralzd}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,10 +79,10 @@ func revisionDigest(t *testing.T) func([]byte) (string, error) {
 // topologyBundle is a Bundle routing /orders to an Upstream that need not
 // answer; the topology rewrites its ports.
 func topologyBundle(prefix string) []byte {
-	return []byte("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: 9901\n" +
+	return []byte("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: 9901\n" +
 		"  listeners:\n    - name: web\n      protocol: http\n      port: 8080\n" +
-		"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \"127.0.0.1:9\"\n" +
-		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: " + prefix + "\n  upstreams:\n    - name: orders\n")
+		"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \"127.0.0.1:9\"\n" +
+		"---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: " + prefix + "\n  upstreams:\n    - name: orders\n")
 }
 
 // advancing runs wait while the topology's clock walks with real time, so
@@ -121,7 +118,7 @@ func advancing(ctx context.Context, top *topology.Topology, wait func() error) e
 // Ruralz-Version, a Hot Reload of a swapped render, a Zero-Downtime
 // Upgrade to a successor on the same directory, and a Drain to exit 0.
 func TestBuiltNodeUnderTopology(t *testing.T) {
-	set := builtNode(t, false)
+	set := builtNode(t)
 	ctx := t.Context()
 	top := topology.New(t, topology.Config{Binary: set.Ruralzd, TestClock: set.TestClock, Digest: revisionDigest(t)})
 	nodes, err := top.AddNodes(ctx, 1, topology.NodeOptions{Bundle: topologyBundle("/orders")})

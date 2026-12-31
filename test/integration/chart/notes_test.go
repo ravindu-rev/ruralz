@@ -6,7 +6,7 @@
 package chart
 
 import (
-	"path/filepath"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +16,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/ravindu-rev/ruralz/internal/control/deployment"
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 )
 
@@ -29,8 +30,7 @@ func notes(t *testing.T, name string, args ...string) string {
 // notesOf is notes for the chart in dir.
 func notesOf(t *testing.T, dir, name string, args ...string) string {
 	t.Helper()
-	all := append([]string{"install", release, dir, "--namespace", namespace, "--dry-run=client", "--values", filepath.Join(valuesDir, name+".yaml")}, args...)
-	out, errs, err := helm(t, "", all...)
+	out, errs, err := helm(t, "", arguments("install", dir, name, append([]string{"--dry-run=client"}, args...)...)...)
 	if err != nil {
 		t.Fatalf("helm install: %v\n%s", err, errs)
 	}
@@ -95,26 +95,27 @@ func TestNotes(t *testing.T) {
 	})
 	t.Run("the Secrets whose keys an upgrade follows", func(t *testing.T) {
 		intro, _, _ := strings.Cut(strings.TrimSpace(section(notes(t, "defaults"), "SECRETS")), "\n\n")
-		c := newCluster(t)
-		// The credential of an installed release, so that only the Secret
-		// under test changes what Helm renders.
-		c.SetData(kubeapi.Secrets, release+"-control-bootstrap", map[string]string{"credential": "rzboot1.x"})
-		before := c.render(t, "defaults")
-		followed := map[string]bool{}
-		for _, name := range operatorSecrets(before) {
-			c.SetData(kubeapi.Secrets, name, map[string]string{
-				"token": "x", "metrics-token": "x", "tls.crt": "x", "tls.key": "x", "state-store-mac-key": "x", "RURALZ_ZONE": "x", "RURALZ_VAULT_AUTH": "kubernetes",
-			})
-			if c.render(t, "defaults").text != before.text {
-				followed[name[strings.LastIndex(name, "-"):]] = true
-			}
-			c.Delete(kubeapi.Secrets, name)
-		}
 		named := map[string]bool{}
 		for _, suffix := range regexp.MustCompile(` (-[a-z]+)`).FindAllStringSubmatch(intro, -1) {
 			named[suffix[1]] = true
 		}
-		equal(t, "Secrets that take a helm upgrade", keys(named), keys(followed))
+		eachCluster(t, func(t *testing.T, c cluster) {
+			// The credential of an installed release, so that only the Secret
+			// under test changes what Helm renders.
+			c.SetData(kubeapi.Secrets, release+"-control-bootstrap", map[string]string{"credential": "rzboot1.x"})
+			before := c.render(t, "defaults")
+			followed := map[string]bool{}
+			for _, name := range operatorSecrets(before) {
+				c.SetData(kubeapi.Secrets, name, map[string]string{
+					"token": "x", "metrics-token": "x", "tls.crt": "x", "tls.key": "x", "state-store-mac-key": "x", "RURALZ_ZONE": "x", "RURALZ_VAULT_AUTH": "kubernetes",
+				})
+				if c.render(t, "defaults").text != before.text {
+					followed[name[strings.LastIndex(name, "-"):]] = true
+				}
+				c.Delete(kubeapi.Secrets, name)
+			}
+			equal(t, "Secrets that take a helm upgrade", keys(named), keys(followed))
+		})
 	})
 	t.Run("the files of each mode", func(t *testing.T) {
 		all := []string{"bundle.yaml", "trust-policy.yaml", "registry-auth.json", "state-store-mac-key"}
@@ -143,6 +144,31 @@ func TestNotes(t *testing.T) {
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("the notes lack %q:\n%s", want, text)
+			}
+		}
+	})
+	t.Run("the names and the CA of the certificate of port 8090", func(t *testing.T) {
+		m := render(t, "defaults")
+		api := get[*corev1.Service](t, m, release+"-control-api")
+		spec := get[*appsv1.StatefulSet](t, m, release+"-nodes").Spec.Template.Spec
+		pins := volume(t, spec, container(t, spec, "ruralzd"), "/etc/ruralzd/enrollment").Projected.Sources[1].ConfigMap
+		service := deployment.Service{Namespace: api.Namespace, Name: api.Name}
+		hints := []string{
+			"names " + service.Host() + ",\nand localhost",
+			fmt.Sprintf("kubectl -n %s port-forward service/%s %d\n", namespace, api.Name, api.Spec.Ports[0].Port),
+			"kubectl -n " + namespace + " get configmap " + pins.Name + " \\\n    -o jsonpath='{.data." + pins.Items[0].Key + "}'",
+		}
+		text := section(notes(t, "defaults"), "FIRST ADMINISTRATORS")
+		for _, want := range hints {
+			if !strings.Contains(text, want) {
+				t.Errorf("the notes lack %q:\n%s", want, text)
+			}
+		}
+		// The operator's own certificate has the names and the CA they chose.
+		text = section(notes(t, "defaults", "--set", "control.config.api.tlsCertFile=/etc/ruralz/files/tls.crt,control.config.api.tlsKeyFile=/etc/ruralz/files/tls.key"), "FIRST ADMINISTRATORS")
+		for _, other := range hints {
+			if strings.Contains(text, other) {
+				t.Errorf("the notes say %q of a certificate of the operator's:\n%s", other, text)
 			}
 		}
 	})

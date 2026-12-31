@@ -50,9 +50,9 @@ func TestRoutingMarkers(t *testing.T) {
 
 // Policies the attachment cases add to the example Bundle.
 const (
-	schemaPolicy = "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: schema-orders}\nspec:\n  type: validation.json-schema\n  config: {schema: {type: object}}\n"
-	cachePolicy  = "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: cache-orders}\nspec:\n  type: cache\n  config: {}\n"
-	pluginPolicy = "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: geo-custom}\nspec:\n  type: plugin\n  plugin: geo-block\n  filterClass: custom\n  config: {denyCountries: [AQ]}\n"
+	schemaPolicy = "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: schema-orders}\nspec:\n  type: validation.json-schema\n  config: {schema: {type: object}}\n"
+	cachePolicy  = "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: cache-orders}\nspec:\n  type: cache\n  config: {}\n"
+	pluginPolicy = "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: geo-custom}\nspec:\n  type: plugin\n  plugin: geo-block\n  filterClass: custom\n  config: {denyCountries: [AQ]}\n"
 )
 
 // TestAttachmentImpact: a change to an attachment (spec.policies,
@@ -122,7 +122,7 @@ func TestAttachmentImpact(t *testing.T) {
 			[]string{"> spec.policies[name=authz-orders]: position 2 -> 1 [security]", "> spec.policies[name=cors-partner]: position 1 -> 2 [security]"},
 		},
 		{"a removal resolves on FROM", []change{
-			{"policies/common.yaml", "apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: authz-orders}\nspec:\n  type: authz.cel\n  config:\n    rule: 'auth.claims.scope.split(\" \").exists(s, s == \"orders:read\")'\n---\n", ""},
+			{"policies/common.yaml", "apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: authz-orders}\nspec:\n  type: authz.cel\n  config:\n    rule: 'auth.claims.scope.split(\" \").exists(s, s == \"orders:read\")'\n---\n", ""},
 			{"routes/orders-summary.yaml", "    - name: authz-orders\n", ""},
 		}, "Route/orders-summary", []string{"- spec.policies[name=authz-orders] [security]", "> spec.policies[name=ratelimit-orders]: position 3 -> 2 [traffic]"}},
 		{
@@ -149,7 +149,7 @@ func TestAttachmentImpact(t *testing.T) {
 // the classes of the Policies it attaches, with those of its fields.
 func TestAttachmentsOfWholeResources(t *testing.T) {
 	a := shop(t, "to")
-	b := with(a, "routes/health.yaml", `apiVersion: ruralz/v1alpha1
+	b := with(a, "routes/health.yaml", `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: health
@@ -282,7 +282,7 @@ spec:
 func TestPolicyResourceCarriesTypeClass(t *testing.T) {
 	a := shop(t, "to")
 	withPlugin := edit(t, a, "plugins/geo-block.yaml", "    denyCountries: [\"AQ\"]\n", "    denyCountries: [\"AQ\"]\n"+pluginPolicy)
-	without := edit(t, a, "policies/common.yaml", "apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: semantic-cache-support}   # attached nowhere: see the note after this file\nspec:\n  type: ai.semantic-cache\n  config:\n    key: \"consumer.name\"                # one partition per Consumer: no cross-tenant hits\n    embedding:                          # required: the call that turns a prompt into a vector\n      provider: openai-prod\n      model: text-embedding-3-small\n      dimensions: 1536                  # the vector length the index is built with\n---\n", "")
+	without := edit(t, a, "policies/common.yaml", "apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: semantic-cache-support}   # attached nowhere: see the note after this file\nspec:\n  type: ai.semantic-cache\n  config:\n    key: \"consumer.name\"                # one partition per Consumer: no cross-tenant hits\n    embedding:                          # required: the call that turns a prompt into a vector\n      provider: openai-prod\n      model: text-embedding-3-small\n      dimensions: 1536                  # the vector length the index is built with\n---\n", "")
 	cases := []struct {
 		name     string
 		from, to []source

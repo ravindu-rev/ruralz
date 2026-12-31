@@ -34,7 +34,7 @@ Chosen option: "Go 1.27 or newer with `CGO_ENABLED=0` static binaries", plus a `
 
 | Rule | Value | Planned |
 |---|---|---|
-| Floor | Root `go.mod` declares `go 1.27.0`, the version `k8s.io/client-go` v0.38.0 and the Kubernetes API modules beside it declare ([source](https://proxy.golang.org/k8s.io/client-go/@v/v0.38.0.mod)) | |
+| Floor | Root `go.mod` declares `go 1.27.3`, the version sigstore-go v1.4.2 declares ([source](https://proxy.golang.org/github.com/sigstore/sigstore-go/@v/v1.4.2.mod)); `k8s.io/client-go` v0.38.0 and the Kubernetes API modules beside it need Go 1.27 too ([source](https://proxy.golang.org/k8s.io/client-go/@v/v0.38.0.mod)) | |
 | Release toolchain | Latest patch of the newest Go release, pinned by the `toolchain` directive (now `go1.27.5` ([source](https://go.dev/doc/devel/release))); release and FIPS builds set no `GOEXPERIMENT` | |
 | Floor check | vet's `stdversion` check, which `make lint` runs in the PR pipeline's `ci` job, reports any standard library API newer than the `go` line | |
 | Build flags | `CGO_ENABLED=0`, `-trimpath`, `-ldflags -X` version metadata | |
@@ -49,7 +49,7 @@ A FIPS build constraint keeps the quic-go listener package out of the FIPS `rura
 flowchart LR
   src["Monorepo: cmd/ruralzd, cmd/ruralz-control, cmd/ruralz"]
   rel["Release build: newest Go patch, CGO_ENABLED=0"]
-  floor["Floor build: Go 1.27.0, Go 1.27 APIs only"]
+  floor["Floor build: Go 1.27.3, Go 1.27 APIs only"]
   fips["FIPS build: GOFIPS140, no quic-go, no hybrid PQ"]
   bins["Static binaries for linux/amd64 and linux/arm64"]
   fbins["Separate FIPS artifacts"]

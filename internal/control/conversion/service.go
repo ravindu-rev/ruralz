@@ -18,58 +18,19 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control/crd"
+	"github.com/ravindu-rev/ruralz/internal/control/deployment"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 )
 
 // Port is the port of the webhook, on a replica and on its Service.
 const Port = 8093
 
-// The Services of a deployment of the Helm chart, by the end of their names:
-// the one its replicas have their addresses of, and the webhook's.
-const (
-	peersSuffix   = "-control-peers"
-	webhookSuffix = "-control-webhook"
-)
-
-// Service is the Kubernetes Service of a deployment's webhook.
-type Service struct{ Namespace, Name string }
-
-// ServiceOf returns the webhook's Service of the deployment that a replica
-// with this advertised address is of, and whether it has one: the Helm chart
-// gives the replicas addresses such as
-// ruralz-control-0.ruralz-control-peers.gateways.svc:8092, beside which it
-// has the Service ruralz-control-webhook of the namespace gateways. No
-// Kubernetes API server calls a replica with an address of another form.
-func ServiceOf(address string) (Service, bool) {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return Service{}, false
-	}
-	labels := strings.Split(host, ".")
-	if len(labels) != 4 || labels[3] != "svc" || labels[0] == "" || labels[2] == "" {
-		return Service{}, false
-	}
-	deployment, ok := strings.CutSuffix(labels[1], peersSuffix)
-	if !ok || deployment == "" {
-		return Service{}, false
-	}
-	return Service{Namespace: labels[2], Name: deployment + webhookSuffix}, true
-}
-
-// Host is the name that the API server verifies the webhook's certificate
-// for.
-func (s Service) Host() string { return s.Name + "." + s.Namespace + ".svc" }
-
-// String returns the Service as kubectl names it.
-func (s Service) String() string { return s.Namespace + "/" + s.Name }
-
-// webhook returns what a definition says of s, whose certificate verifies
-// against cas.
-func (s Service) webhook(cas []byte) *kube.ConversionWebhook {
+// webhookAt returns what a definition says of the webhook behind s, whose
+// certificate names s.Host and verifies against cas.
+func webhookAt(s deployment.Service, cas []byte) *kube.ConversionWebhook {
 	return &kube.ConversionWebhook{Namespace: s.Namespace, Service: s.Name, Path: Path, Port: Port, CABundle: cas, ReviewVersions: []string{"v1"}}
 }
 
@@ -90,7 +51,7 @@ type caller struct {
 // ask has a webhook convert an object from each version, such as v1alpha1, to
 // each other one, and returns what is wrong with its answers.
 func (c caller) ask(ctx context.Context, w *kube.ConversionWebhook, versions []string) error {
-	host := Service{Namespace: w.Namespace, Name: w.Service}.Host()
+	host := deployment.Service{Namespace: w.Namespace, Name: w.Service}.Host()
 	address := net.JoinHostPort(host, strconv.Itoa(w.Port))
 	roots := x509.NewCertPool()
 	roots.AppendCertsFromPEM(w.CABundle)

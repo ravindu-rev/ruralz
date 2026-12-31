@@ -22,7 +22,7 @@ import (
 // the token of an auth.upstream-oauth2 Policy, which the Node fetches from
 // tokenURL.
 func tokenBundle(o *origin, tokenURL string) []byte {
-	return fmt.Appendf(nil, `apiVersion: ruralz/v1alpha1
+	return fmt.Appendf(nil, `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata: {name: credential}
 spec:
@@ -33,7 +33,7 @@ spec:
       protocol: http
       port: 8080
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: token}
 spec:
@@ -45,7 +45,7 @@ spec:
     scopes: [orders.read]
     timeout: 30s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: orders}
 spec:
@@ -57,7 +57,7 @@ spec:
     attempts: 0
   policies: [{name: token}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: orders}
 spec:

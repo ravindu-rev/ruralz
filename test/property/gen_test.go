@@ -440,13 +440,13 @@ func (g *genBundle) files(secret string) map[string][]byte {
 		return "metadata: {name: " + name + "}\n"
 	}
 	var b strings.Builder
-	b.WriteString("apiVersion: ruralz/v1alpha1\nkind: Gateway\n" + meta("Gateway", "edge"))
+	b.WriteString("apiVersion: ruralz/v1beta1\nkind: Gateway\n" + meta("Gateway", "edge"))
 	b.WriteString("spec:\n  listeners:\n    - {name: http, protocol: http, port: 8080}\n")
 	b.WriteString("  policies: " + refs(g.gateway) + "\n")
 	files := map[string][]byte{"ruralz.yaml": []byte(b.String())}
 
 	b.Reset()
-	b.WriteString("apiVersion: ruralz/v1alpha1\nkind: Consumer\n" + meta("Consumer", "c0"))
+	b.WriteString("apiVersion: ruralz/v1beta1\nkind: Consumer\n" + meta("Consumer", "c0"))
 	b.WriteString("spec:\n  credentials:\n    apiKeys:\n      - {name: k1, hash: \"sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6\"}\n")
 	b.WriteString("  quotas:\n    - {name: q1, unit: requests, limit: 1000, window: 1h}\n")
 	files["consumers.yaml"] = []byte(b.String())
@@ -454,7 +454,7 @@ func (g *genBundle) files(secret string) map[string][]byte {
 	var docs []string
 	for _, p := range g.policies {
 		var d strings.Builder
-		d.WriteString("apiVersion: ruralz/v1alpha1\nkind: Policy\n" + meta("Policy", p.name) + "spec:\n")
+		d.WriteString("apiVersion: ruralz/v1beta1\nkind: Policy\n" + meta("Policy", p.name) + "spec:\n")
 		d.WriteString("  type: " + string(p.kind.typ) + "\n")
 		if p.slot != "" {
 			d.WriteString("  slot: " + p.slot + "\n")
@@ -481,7 +481,7 @@ func (g *genBundle) files(secret string) map[string][]byte {
 		for _, port := range u.ports {
 			eps = append(eps, fmt.Sprintf("{address: \"127.0.0.1:%d\"}", port))
 		}
-		docs = append(docs, "apiVersion: ruralz/v1alpha1\nkind: Upstream\n"+meta("Upstream", u.name)+
+		docs = append(docs, "apiVersion: ruralz/v1beta1\nkind: Upstream\n"+meta("Upstream", u.name)+
 			fmt.Sprintf("spec:\n  protocol: http\n  endpoints: [%s]\n  policies: %s\n", strings.Join(eps, ", "), refs(u.policies)))
 	}
 	files["upstreams.yaml"] = []byte(strings.Join(docs, "---\n"))
@@ -489,7 +489,7 @@ func (g *genBundle) files(secret string) map[string][]byte {
 	docs = docs[:0]
 	for _, rt := range g.routes {
 		var d strings.Builder
-		d.WriteString("apiVersion: ruralz/v1alpha1\nkind: Route\n" + meta("Route", rt.name) + "spec:\n")
+		d.WriteString("apiVersion: ruralz/v1beta1\nkind: Route\n" + meta("Route", rt.name) + "spec:\n")
 		if rt.methods != nil {
 			d.WriteString("  match: {path: {prefix: /" + rt.name + "}, methods: [" + strings.Join(rt.methods, ", ") + "]}\n")
 		} else {

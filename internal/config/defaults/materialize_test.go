@@ -182,7 +182,7 @@ func TestMaterializeEveryDefault(t *testing.T) {
 	for _, bad := range []struct{ path, text string }{{"spec.admin.port", "70000"}, {"spec.stateStore.driver", "nope"}} {
 		res := &tree.Resource{
 			ID: tree.ID{Kind: "Gateway", Name: "x"}, APIVersion: v1,
-			Root: mustParse(t, `{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "x"}, "spec": {"admin": {}, "stateStore": {}}}`),
+			Root: mustParse(t, `{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "x"}, "spec": {"admin": {}, "stateStore": {}}}`),
 		}
 		before := schemaFindings(t, views, res)
 		Materialize(idx, reg, res)
@@ -295,7 +295,7 @@ func markerDefaults(t *testing.T) []string {
 func policy(t testing.TB, f *fixture, name, specJSON string) *tree.Resource {
 	t.Helper()
 	return f.resource(t, "policies/"+name+".json",
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "`+name+`"}, "spec": `+specJSON+`}`)
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "`+name+`"}, "spec": `+specJSON+`}`)
 }
 
 // registryFindings returns the stage F findings of res, which
@@ -467,7 +467,7 @@ func TestMaterializeShapes(t *testing.T) {
 	}{
 		{
 			"gateway without optional objects",
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"listeners": [{"name": "http", "port": 8080, "protocol": "http"}]}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"listeners": [{"name": "http", "port": 8080, "protocol": "http"}]}}`,
 			map[string]string{
 				"spec.limits": "-", "spec.stateStore": "-", "spec.admin": "-", "spec.telemetry": "-",
 				"spec.listeners[0].proxyProtocol": "false", "spec.listeners[0].tls": "-",
@@ -475,7 +475,7 @@ func TestMaterializeShapes(t *testing.T) {
 		},
 		{
 			"gateway with empty objects",
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"listeners": [], "limits": {}, "stateStore": {}, "admin": {}, "telemetry": {}}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"listeners": [], "limits": {}, "stateStore": {}, "admin": {}, "telemetry": {}}}`,
 			map[string]string{
 				"spec.limits.maxRequestBodyBytes": "10485760", "spec.limits.maxRequestHeaderBytes": "65536",
 				"spec.limits.maxBufferedBytes": "536870912", "spec.limits.maxCompositionSteps": "16",
@@ -486,17 +486,17 @@ func TestMaterializeShapes(t *testing.T) {
 		},
 		{
 			"route upstream weights",
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r"}, "spec": {"match": {}, "upstreams": [{"name": "a"}, {"name": "b", "weight": 3}]}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r"}, "spec": {"match": {}, "upstreams": [{"name": "a"}, {"name": "b", "weight": 3}]}}`,
 			map[string]string{"spec.upstreams[0].weight": "1", "spec.upstreams[1].weight": "3", "spec.timeout": "-"},
 		},
 		{
 			"upstream endpoints and health check",
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [{"address": "a:1"}], "healthCheck": {"active": {}}}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [{"address": "a:1"}], "healthCheck": {"active": {}}}}`,
 			map[string]string{"spec.endpoints[0].weight": "1", "spec.healthCheck.active.path": `"/"`, "spec.retries": "-", "spec.circuitBreaker": "-"},
 		},
 		{
 			"quota config by dispatch",
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "q"}, "spec": {"type": "quota", "config": {"consumerQuota": "c", "extra": {"key": 1}}}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "q"}, "spec": {"type": "quota", "config": {"consumerQuota": "c", "extra": {"key": 1}}}}`,
 			map[string]string{
 				"spec.config.key": `"consumer.name"`, "spec.overridable": "true", "spec.failureMode": `"open"`,
 				"spec.slot": `"q"`, "spec.filterClass": `"admission"`, "spec.config.extra": `{"key":1}`,
@@ -504,27 +504,27 @@ func TestMaterializeShapes(t *testing.T) {
 		},
 		{
 			"transform contentType",
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "t"}, "spec": {"type": "transform.response", "config": {}}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "t"}, "spec": {"type": "transform.response", "config": {}}}`,
 			map[string]string{"spec.config.contentType": `"application/json"`, "spec.slot": `"t"`},
 		},
 		{
 			"oauth2 timeout",
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "o"}, "spec": {"type": "auth.upstream-oauth2", "config": {"tokenUrl": "https://x"}}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "o"}, "spec": {"type": "auth.upstream-oauth2", "config": {"tokenUrl": "https://x"}}}`,
 			map[string]string{"spec.config.timeout": `"2s"`, "spec.slot": `"upstream-auth"`, "spec.filterClass": `"upstream-auth"`},
 		},
 		{
 			"api-key header",
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "k"}, "spec": {"type": "auth.api-key", "config": {}}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "k"}, "spec": {"type": "auth.api-key", "config": {}}}`,
 			map[string]string{"spec.config.header": `"x-api-key"`, "spec.slot": `"auth"`, "spec.failureMode": `"closed"`},
 		},
 		{
 			"ratelimit localOnly",
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "rl"}, "spec": {"type": "ratelimit", "config": {"limits": [{"requests": 1, "window": "1s"}]}}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "rl"}, "spec": {"type": "ratelimit", "config": {"limits": [{"requests": 1, "window": "1s"}]}}}`,
 			map[string]string{"spec.config.localOnly": "false", "spec.config.limits[0]": `{"requests":1,"window":"1s"}`},
 		},
 		{
 			"json schema document is data",
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "v"}, "spec": {"type": "validation.json-schema",
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "v"}, "spec": {"type": "validation.json-schema",
 			  "config": {"schema": {"type": "object", "properties": {"limits": {}, "stateStore": {}, "config": {"type": "quota"}}}}}}`,
 			map[string]string{
 				"spec.config.schema": `{"type":"object","properties":{"limits":{},"stateStore":{},"config":{"type":"quota"}}}`,
@@ -533,12 +533,12 @@ func TestMaterializeShapes(t *testing.T) {
 		},
 		{
 			"plugin config and configSchema are free",
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Plugin", "metadata": {"name": "pl"}, "spec": {"image": "x", "phases": [], "configSchema": {"limits": {}}}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Plugin", "metadata": {"name": "pl"}, "spec": {"image": "x", "phases": [], "configSchema": {"limits": {}}}}`,
 			map[string]string{"spec.configSchema": `{"limits":{}}`, "spec.limits": "-"},
 		},
 		{
 			"labels typed map",
-			`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r", "labels": {"a": "b"}}, "spec": {"match": {}}}`,
+			`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r", "labels": {"a": "b"}}, "spec": {"match": {}}}`,
 			map[string]string{"metadata.labels": `{"a":"b"}`},
 		},
 	}
@@ -575,7 +575,7 @@ func TestMaterializeShapes(t *testing.T) {
 // authored members stay.
 func TestMaterializeLargeObject(t *testing.T) {
 	var b strings.Builder
-	b.WriteString(`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "q"}, "spec": {"type": "quota", "config": {"consumerQuota": "c"`)
+	b.WriteString(`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "q"}, "spec": {"type": "quota", "config": {"consumerQuota": "c"`)
 	for i := range 100 {
 		b.WriteString(`, "u` + string(rune('a'+i%26)) + string(rune('a'+i/26)) + `": 1`)
 	}

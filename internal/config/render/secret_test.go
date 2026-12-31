@@ -41,7 +41,7 @@ func TestSecretValuesNeverRendered(t *testing.T) {
 	if err := os.WriteFile(keyFile, []byte(`{"pem":"`+keyCanary+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	gateway := `apiVersion: ruralz/v1alpha1
+	gateway := `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -129,7 +129,7 @@ func TestNonReferenceSecretRefused(t *testing.T) {
 	}
 	t.Run("SecretRef field", func(t *testing.T) {
 		files := &tree.FileTable{}
-		c := resource(t, files, "consumers.yaml", `apiVersion: ruralz/v1alpha1
+		c := resource(t, files, "consumers.yaml", `apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata: {name: acme}
 spec:
@@ -156,7 +156,7 @@ spec:
 // give none.
 func TestSecretFindingsPerField(t *testing.T) {
 	files := &tree.FileTable{}
-	r := resource(t, files, "ruralz.yaml", `apiVersion: ruralz/v1alpha1
+	r := resource(t, files, "ruralz.yaml", `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata: {name: edge}
 spec:
@@ -197,7 +197,7 @@ spec:
 func TestSecretFindingsCapped(t *testing.T) {
 	files := &tree.FileTable{}
 	var b strings.Builder
-	b.WriteString("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: {name: edge}\nspec:\n  listeners:\n")
+	b.WriteString("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {name: edge}\nspec:\n  listeners:\n")
 	b.WriteString("    - name: https\n      protocol: https\n      port: 8443\n      tls:\n        certificates:\n")
 	for _, n := range []string{"a", "b", "c", "d"} {
 		b.WriteString("          - name: " + n + "\n            certificate: x\n            privateKey: y\n")

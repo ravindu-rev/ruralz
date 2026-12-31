@@ -320,6 +320,9 @@ func (c *call) Count(request, response int64) {
 	c.st.callIO.w.n.Add(response)
 }
 
+// Outlast implements snapshot.Call.
+func (c *call) Outlast(g snapshot.Goodbye) { c.st.outlast(g) }
+
 // Abort implements snapshot.Call.
 func (c *call) Abort() { c.st.abort = true }
 

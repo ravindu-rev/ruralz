@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: shared}
 spec:
@@ -6,7 +6,7 @@ spec:
   endpoints: [{address: "a.shop.svc:8080"}]
   websocket: {mode: multiplex, subprotocols: [chat.v2, "chat|v1!", RURALZ.mux.v1, ruralz.mux.v10]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: shared-with-others}
 spec:
@@ -23,7 +23,7 @@ spec:
       - ruralz.mux.v1
       - chat.v1
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: direct}
 spec:
@@ -31,7 +31,7 @@ spec:
   endpoints: [{address: "a.shop.svc:8080"}]
   websocket: {subprotocols: [chat.v1]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: direct-by-name}
 spec:
@@ -39,7 +39,7 @@ spec:
   endpoints: [{address: "a.shop.svc:8080"}]
   websocket: {mode: direct, subprotocols: [ruralz.mux.v1]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: direct-without}
 spec:

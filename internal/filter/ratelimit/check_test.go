@@ -71,7 +71,7 @@ func TestSchemaClosedConfig(t *testing.T) {
 		{"empty cost", `{"limits": [{"requests": 10, "window": "1s"}], "cost": ""}`, true},
 		{"empty when", `{"limits": [{"requests": 10, "window": "1s", "when": ""}]}`, true},
 	} {
-		src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "rl"},` +
+		src := `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "rl"},` +
 			`"spec": {"type": "ratelimit", "config": ` + tc.config + `}}`
 		ds := schemaDiagnostics(t, src)
 		if refused := len(ds) > 0; refused != tc.refused {

@@ -116,12 +116,12 @@ func TestChunkedDecodeEqualsWhole(t *testing.T) {
 		route(`{"match": {}, "timeout": 5}`),
 		gateway(`{"listeners": [{"name": "h", "proxyProtocol": "yes"}]}`),
 		policyDoc("auth.api-key", `{"header": "x-a", "Header": "x-b", "HEADER": "x-c", "extra": {"Header": 1}}`),
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "plugin", "plugin": "pl", "config": {"n": 12345678901234567, "f": 0.1, "l": [1, {"a": [2]}], "o": {"Z": true}}}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "plugin", "plugin": "pl", "config": {"n": 12345678901234567, "f": 0.1, "l": [1, {"a": [2]}], "o": {"Z": true}}}}`,
 		policyDoc("validation.json-schema", `{"schema": {"type": "object", "properties": {"a": {"enum": [1, 2, 3]}}}}`),
 		// Any-valued positions: a plugin config and a Plugin
 		// configSchema with objects and lists at several depths.
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "plugin", "plugin": "pl", "config": {"x": [[1, [2, [3, {"y": [4, 5, 6]}]]], {}, [], {"z": {"w": [true, "s", 1.5]}}], "e": {}, "l": []}}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Plugin", "metadata": {"name": "pl"}, "spec": {"configSchema": {"type": "object", "properties": {"a": {"enum": [1, "x", [2, {"k": [3]}]]}, "b": {"items": {"type": "string"}}}, "required": ["a"]}}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "plugin", "plugin": "pl", "config": {"x": [[1, [2, [3, {"y": [4, 5, 6]}]]], {}, [], {"z": {"w": [true, "s", 1.5]}}], "e": {}, "l": []}}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Plugin", "metadata": {"name": "pl"}, "spec": {"configSchema": {"type": "object", "properties": {"a": {"enum": [1, "x", [2, {"k": [3]}]]}, "b": {"items": {"type": "string"}}}, "required": ["a"]}}}`,
 		route(`{"Spec": 1, "match": {"hosts": ["a", "b"]}, "TIMEOUT": "1s", "timeout": "2s"}`),
 		// A large member after one that folds to the same field:
 		// encoding/json decodes the second into the slice the first
@@ -130,7 +130,7 @@ func TestChunkedDecodeEqualsWhole(t *testing.T) {
 		// (U+017F folds to s), and in the other order; in a config, only
 		// declared members count.
 		route(`{"UPSTREAMS": [{"name": "a", "weight": 5}], "match": {}, "upstreams": [{"name": "x"}, {"name": "y"}]}`),
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r"}, "SPEC": {"upstreams": [{"name": "a", "weight": 5}]},
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r"}, "SPEC": {"upstreams": [{"name": "a", "weight": 5}]},
 		  "spec": {"match": {}, "upstreams": [{"name": "x"}, {"name": "y"}]}}`,
 		route("{\"up\u017ftreams\": [{\"name\": \"a\", \"weight\": 5}], \"match\": {}, \"upstreams\": [{\"name\": \"x\"}, {\"name\": \"y\"}]}"),
 		route(`{"match": {}, "upstreams": [{"name": "x"}, {"name": "y"}], "UPSTREAMS": [{"name": "a", "weight": 5}]}`),
@@ -483,8 +483,8 @@ func FuzzChunkedDecode(f *testing.F) {
 		policyDoc("auth.api-key", `{"header": "x-a", "Header": "x-b", "extra": {"Header": 1}}`),
 		policyDoc("plugin", `{"a": [1, null, {"b": 2}]}`),
 		policyDoc("plugin", `{"x": [[1, [2, [3, {"y": [4, 5, 6]}]]], {}, [], {"z": {"w": [true, "s", 1.5]}}]}`),
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Plugin", "metadata": {"name": "pl"}, "spec": {"configSchema": {"type": "object", "properties": {"a": {"enum": [1, "x", [2]]}, "b": {"items": {"type": "string"}}}}}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Consumer", "metadata": {"name": "c", "labels": {"a": "b"}}, "spec": {"credentials": {}, "tags": ["b", "a"]}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Plugin", "metadata": {"name": "pl"}, "spec": {"configSchema": {"type": "object", "properties": {"a": {"enum": [1, "x", [2]]}, "b": {"items": {"type": "string"}}}}}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Consumer", "metadata": {"name": "c", "labels": {"a": "b"}}, "spec": {"credentials": {}, "tags": ["b", "a"]}}`,
 		route(`{"UPSTREAMS": [{"name": "a", "weight": 5}], "match": {}, "upstreams": [{"name": "x"}, {"name": "y"}]}`),
 	} {
 		f.Add(seed)
@@ -687,7 +687,7 @@ func TestChunkedDecodeErrors(t *testing.T) {
 	}
 	// Through the stage's decode, of a Plugin whose configSchema (any)
 	// is split: RZ-CFG-005 and no object.
-	res := envelope(mustParse(t, `{"apiVersion": "ruralz/v1alpha1", "kind": "Plugin", "metadata": {"name": "pl"}, "spec": {"configSchema": {"enum": [1, 2, 3, 4, 5, 6, 7, 8]}}}`))
+	res := envelope(mustParse(t, `{"apiVersion": "ruralz/v1beta1", "kind": "Plugin", "metadata": {"name": "pl"}, "spec": {"configSchema": {"enum": [1, 2, 3, 4, 5, 6, 7, 8]}}}`))
 	at(t, res.Root, "spec.configSchema.enum[6]").Text = "1x"
 	w := newWork()
 	w.chunk = 3

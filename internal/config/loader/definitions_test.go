@@ -19,7 +19,7 @@ import (
 
 // cluster returns a Cluster document of an Environment.
 func cluster(name, environment string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Cluster\nmetadata:\n  name: " + name + "\nspec:\n  environment: " + environment + "\n"
+	return "apiVersion: ruralz/v1beta1\nkind: Cluster\nmetadata:\n  name: " + name + "\nspec:\n  environment: " + environment + "\n"
 }
 
 // readDefs reads the control/ directory of files.
@@ -38,7 +38,7 @@ func TestReadDefinitions(t *testing.T) {
 	d := readDefs(t, newLoader(t, Options{}), mapFS(map[string]string{
 		"control/environments.yaml":        docs(environment("staging", " {}"), environment("prod", "\n  overlay: production\n  promotion:\n    from: staging\n    requireApproval: true\n  variables:\n    A: \"${B} $${C}\"")),
 		"control/clusters.yaml":            cluster("eu", "prod") + "  rollout:\n    strategy: canary\n    canary: {percent: 5, bake: 1m30s}\n",
-		"control/overlays/us/cluster.json": `{"apiVersion": "ruralz/v1alpha1", "kind": "Cluster", "metadata": {"name": "us"}, "spec": {"environment": "staging"}}`,
+		"control/overlays/us/cluster.json": `{"apiVersion": "ruralz/v1beta1", "kind": "Cluster", "metadata": {"name": "us"}, "spec": {"environment": "staging"}}`,
 		"control/README.md":                "the Environments and Clusters of the shop",
 		"control/.hidden.yaml":             "not: read",
 		"control/.ruralzignore":            "draft.yaml\n",
@@ -69,7 +69,7 @@ func TestReadDefinitions(t *testing.T) {
 func TestDefinitionsOverlay(t *testing.T) {
 	d := readDefs(t, newLoader(t, Options{}), mapFS(map[string]string{
 		"control/environments.yaml": docs(environment("staging", " {}"), environment("prod", "\n  overlay: production"), environment("qa", "\n  overlay: \"\"")),
-		"control/eu.json": `{"apiVersion": "ruralz/v1alpha1",
+		"control/eu.json": `{"apiVersion": "ruralz/v1beta1",
 			"kind": "Environment", "metadata": {"name": "eu"}, "spec": {"overlay": "eu"}}`,
 		"control/clusters.yaml": cluster("eu-1", "eu"),
 	}))

@@ -39,7 +39,7 @@ const unread = "none"
 // response: the cardReaders, and unread.
 func formsBundle(o *origin) []byte {
 	var b strings.Builder
-	b.WriteString(`apiVersion: ruralz/v1alpha1
+	b.WriteString(`apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: forms
@@ -51,7 +51,7 @@ spec:
       protocol: http
       port: 8080
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: mask}
 spec:
@@ -60,7 +60,7 @@ spec:
   config:
     replace: [{pattern: '\d{4} \d{4} \d{4} \d{4}', replacement: "****"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: member}
 spec:
@@ -69,7 +69,7 @@ spec:
   config:
     remove: [{target: body, name: card}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: cache}
 spec:
@@ -86,7 +86,7 @@ spec:
 		}
 		for name, extra := range map[string]string{"": "", "-masked": "\n  policies: [{name: mask}]"} {
 			fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: %[1]s%[2]s
@@ -105,7 +105,7 @@ spec:
 				to += "-masked"
 			}
 			fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: %[1]s-%[2]s

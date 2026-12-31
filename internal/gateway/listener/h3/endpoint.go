@@ -15,6 +15,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/quic-go/qlogwriter"
 )
 
 // The HTTP/3 rows of docs/architecture/03-data-plane.md "Bounded resources"
@@ -33,6 +34,10 @@ const (
 	// the connection's, the ratio of the HTTP/2 windows, so one request
 	// whose body nobody reads leaves room for the others.
 	MaxStreamWindow = 256 << 10
+	// MaxUnreadMemory is the memory that the unread request data of a
+	// connection may take, which is more than the data itself. A connection
+	// past it is closed with H3_EXCESSIVE_LOAD.
+	MaxUnreadMemory = 4 << 20
 )
 
 // receiveBufferWarning is the environment variable that turns off quic-go's
@@ -108,7 +113,11 @@ func Listen(pc net.PacketConn, cfg Config) (*Endpoint, error) {
 	tr := &quic.Transport{
 		Conn: pc,
 		ConnContext: func(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
-			return cfg.Admit(ctx, info.RemoteAddr)
+			ctx, err := cfg.Admit(ctx, info.RemoteAddr)
+			if err != nil {
+				return nil, err
+			}
+			return withUnread(ctx), nil
 		},
 	}
 	if cfg.Retry != nil {
@@ -127,6 +136,9 @@ func Listen(pc net.PacketConn, cfg Config) (*Endpoint, error) {
 		MaxIncomingUniStreams:          MaxUniStreams,
 		Allow0RTT:                      false,
 		EnableDatagrams:                false,
+		Tracer: func(ctx context.Context, _ bool, _ quic.ConnectionID) qlogwriter.Trace {
+			return unreadOf(ctx)
+		},
 	}}
 	var err error
 	if e.ln, err = tr.Listen(e.tls, e.quic); err != nil {
@@ -161,7 +173,7 @@ func (e *Endpoint) Accept() (*Conn, error) {
 		e.mu.Unlock()
 		qc, err := ln.Accept(context.Background())
 		if err == nil {
-			return &Conn{qc: qc}, nil
+			return &Conn{qc: qc, unread: unreadOf(qc.Context())}, nil
 		}
 		e.mu.Lock()
 		closed, resumed, same := e.closed, e.resumed, e.ln == ln
@@ -240,7 +252,10 @@ func HandshakeFailed(cause error) bool {
 }
 
 // Conn is one QUIC connection whose handshake is complete.
-type Conn struct{ qc *quic.Conn }
+type Conn struct {
+	qc     *quic.Conn
+	unread *unread
+}
 
 // Context returns the connection's context, derived from the one Admit
 // returned.
@@ -255,10 +270,10 @@ func (c *Conn) RemoteAddr() net.Addr { return c.qc.RemoteAddr() }
 func (c *Conn) LocalAddr() net.Addr { return c.qc.LocalAddr() }
 
 // Close closes the connection with H3_NO_ERROR, unless it already ended.
-func (c *Conn) Close() { closeConn(c.qc) }
+func (c *Conn) Close() { closeConn(c.qc, "") }
 
 // closeConn closes qc with H3_NO_ERROR and returns once it ended; it does
 // nothing to a connection that already did.
-func closeConn(qc *quic.Conn) {
-	_ = qc.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+func closeConn(qc *quic.Conn, reason string) {
+	_ = qc.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), reason)
 }

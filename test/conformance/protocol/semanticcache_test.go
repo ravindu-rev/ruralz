@@ -111,7 +111,7 @@ func startReplay(t *testing.T, driver v1alpha1.StateStoreDriver) *replayNode {
 	secrets := listenerSecrets(t, top)
 	var b strings.Builder
 	doc := func(kind, name, spec string) {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: %s\nmetadata:\n  name: %s\nspec:%s\n", kind, name, spec)
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: %s\nmetadata:\n  name: %s\nspec:%s\n", kind, name, spec)
 	}
 	doc("Gateway", "replay", `
   admin:

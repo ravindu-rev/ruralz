@@ -88,7 +88,7 @@ func TestStateStoreTLSClientPair(t *testing.T) {
 func TestStateStoreTLSDestination(t *testing.T) {
 	v := newValidator(t, nil)
 	files := stateStoreGateway(t, "    tls:\n"+tlsCA+tlsCrt+tlsKey+cacheTLS(tlsCA, tlsCrt, tlsKey))
-	files["shared-ca.yaml"] = "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: shared-ca\nspec:\n" +
+	files["shared-ca.yaml"] = "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: shared-ca\nspec:\n" +
 		"  protocol: http\n  endpoints:\n    - address: 10.0.0.9:8443\n" +
 		"  tls:\n    caCertificate: {secretRef: {provider: file, name: /etc/ruralz/redis/ca.crt}}\n"
 	b, table := loadFiles(t, files)

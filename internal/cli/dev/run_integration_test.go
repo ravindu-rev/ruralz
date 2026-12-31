@@ -300,7 +300,7 @@ func upstream(t *testing.T) string {
 // devBundle is a one-file Bundle routing every request to the Upstream at
 // address, with a headers Policy setting x-dev to value.
 func devBundle(address, value string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: dev
@@ -310,7 +310,7 @@ spec:
       protocol: http
       port: 8080
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: hello
@@ -319,7 +319,7 @@ spec:
   endpoints:
     - address: "` + address + `"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: mark
@@ -329,7 +329,7 @@ spec:
     response:
       set: [{name: x-dev, value: ` + value + `}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: hello
@@ -461,7 +461,7 @@ func TestRunPinnedFiles(t *testing.T) {
 // laterUpstream is an Upstream of a protocol that no release serves before
 // milestone M4: the CLI renders it, and ruralzd refuses it for good.
 const laterUpstream = `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: events

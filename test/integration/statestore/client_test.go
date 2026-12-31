@@ -243,6 +243,7 @@ func TestCacheConnectionCarriesCacheTraffic(t *testing.T) {
 	if got["EVALSHA"] != 2 || got["HMGET"] != 2 || got["TIME"] != 2 || got["GET"] < 1 {
 		t.Errorf("the cache connection got %s, want two lookups and the store's two scripts", delta{requestPath: got}.commands())
 	}
+	e.waitActivationLogged()
 	if n := e.logCount(msgShared); n != 0 {
 		t.Errorf("the Node warned %d times of a shared limit store with stateStore.cache set", n)
 	}

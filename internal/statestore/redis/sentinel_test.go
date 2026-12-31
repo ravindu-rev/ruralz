@@ -169,6 +169,9 @@ func TestSentinelSemanticFollowsTheSwitch(t *testing.T) {
 			f.read(c)
 			return w.Err == nil && c.Err == nil && string(c.Semantic.Entry.Completion) == "of the new primary"
 		})
+		// Once its connections are closed, the old primary has counted every search it got,
+		// those that were given up as the clock moved included.
+		f.advanceWhile("the connections to the old primary to close", func() bool { return f.nodes[0].open() == 0 }, time.Second)
 		f.allLanes()
 		searches := f.nodes[0].count(searchOf(id))
 		for range 2 * f.d.lanes() {
@@ -179,7 +182,6 @@ func TestSentinelSemanticFollowsTheSwitch(t *testing.T) {
 		if got := f.nodes[0].count(searchOf(id)); got != searches {
 			t.Errorf("the old primary answered %d more searches", got-searches)
 		}
-		waitFor(t, "the connections to the old primary to close", func() bool { return f.nodes[0].open() == 0 })
 	})
 }
 
@@ -267,7 +269,12 @@ func TestSentinelCheckFollowsAMissedSwitch(t *testing.T) {
 	if f.consume(c); c.Err != nil || f.nodes[1].count("EVALSHA") != 1 {
 		t.Fatalf("call after the switch: Err %v, EVALSHA on the new primary %d", c.Err, f.nodes[1].count("EVALSHA"))
 	}
-	if n := f.logs.count("state store sentinels name another primary; the client asks them again"); n != 1 {
+	// The client can be there before the driver has written the log.
+	prompts := func() int {
+		return f.logs.count("state store sentinels name another primary; the client asks them again")
+	}
+	waitFor(t, "the prompt log", func() bool { return prompts() > 0 })
+	if n := prompts(); n != 1 {
 		t.Errorf("%d prompt logs, want 1", n)
 	}
 	if text := f.logs.text(); !strings.Contains(text, "shard="+f.d.single.id) || strings.Contains(text, f.nodes[1].addr) {
@@ -292,7 +299,9 @@ func TestSentinelCheckGivesUpOnASilentSentinel(t *testing.T) {
 	asked := f.sent.count("SENTINEL GET-MASTER-ADDR-BY-NAME")
 	f.awaitIdle()
 	f.clk.Jump(time.Second)
-	waitFor(t, "the client to follow the answer of the second seed", func() bool { return f.primaryAt(f.nodes[1].addr) })
+	// On a busy machine the second seed's answer, or the client's own dial, can time out
+	// too. Both are tried again as the clock goes on.
+	f.advanceWhile("the client to follow the answer of the second seed", func() bool { return f.primaryAt(f.nodes[1].addr) }, 10*time.Millisecond)
 	if n := f.sent.count("SENTINEL GET-MASTER-ADDR-BY-NAME"); n < asked+2 {
 		t.Errorf("the answering sentinel was asked %d more times, want the check's and the client's", n-asked)
 	}

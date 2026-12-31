@@ -234,7 +234,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		return nil, refuse("admin credentials: %w", err)
 	}
 	r.webhook = r.newWebhook()
-	if r.creds, err = loadCredentials(r.dir, cfg, r.webhook.host()); err != nil {
+	if r.creds, err = loadCredentials(r.dir, cfg, r.webhook.host(), apiNames(r.advertise)...); err != nil {
 		return nil, refuse("%w", err)
 	}
 	peerLn, err := r.bind(ctx)

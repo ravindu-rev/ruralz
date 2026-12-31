@@ -377,8 +377,8 @@ func lastPush(t *testing.T, c *resttest.Control, envs string) sent {
 // read, with the digest they render to, whatever form the Bundle has.
 func TestPushControl(t *testing.T) {
 	files := simpleBundle()
-	files["overlays/prod/orders.yaml"] = "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: orders}\nspec: {timeout: 7s}\n"
-	files["overlays/staging/orders.yaml"] = "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: orders}\nspec: {timeout: 3s}\n"
+	files["overlays/prod/orders.yaml"] = "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: orders}\nspec: {timeout: 7s}\n"
+	files["overlays/staging/orders.yaml"] = "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: orders}\nspec: {timeout: 3s}\n"
 	files[".ruralzignore"] = "notes/\n"
 	files["notes/draft.yaml"] = "not: a resource\n"
 	files["README.md"] = "# Orders\n"
@@ -388,7 +388,7 @@ func TestPushControl(t *testing.T) {
 	rendered := run(t, "bundle", "render", dir, "--env", "prod", "--environments", envs)
 	rendered.wantCode(t, "render", command.ExitOK)
 	plain := writeFile(t, "environments.yaml", environmentDoc("prod", " {}"))
-	object := `{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"listeners": [{"name": "http", "protocol": "http", "port": 8080}]}}` + "\n"
+	object := `{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"listeners": [{"name": "http", "protocol": "http", "port": 8080}]}}` + "\n"
 
 	for _, tc := range []struct {
 		name, arg, stdin, envs string
@@ -516,7 +516,7 @@ func TestPushControlRefused(t *testing.T) {
 // in either way it may fail, and exits 1; one that cannot be read exits 2.
 func TestPushControlInvalid(t *testing.T) {
 	broken := simpleBundle()
-	broken["routes/orders.yaml"] = "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: orders}\nspec: [\n"
+	broken["routes/orders.yaml"] = "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: orders}\nspec: [\n"
 	unresolved := simpleBundle()
 	unresolved["routes/orders.yaml"] = routeDoc("orders", "nowhere", "")
 	overlaid := writeFile(t, "environments.yaml", environmentDoc("prod", "\n  overlay: prod"))

@@ -235,8 +235,8 @@ func (lossyConverter) FromHub(_ string, doc *tree.Node, _ bool) (*tree.Node, dia
 // the identity apart from the stripped conversion-data annotation.
 func FuzzConversionRoundTrip(f *testing.F) {
 	seeds := []string{
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "a"}, "spec": {"upstreams": [{"name": "u", "weight": 2}], "timeout": "5s"}}`,
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"listeners": [{"name": "h", "$patch": "delete"}], "admin": {"port": "${P:-9901}"}}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "a"}, "spec": {"upstreams": [{"name": "u", "weight": 2}], "timeout": "5s"}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "edge"}, "spec": {"listeners": [{"name": "h", "$patch": "delete"}], "admin": {"port": "${P:-9901}"}}}`,
 		`{"spec": {"config": {"schema": {"type": "object", "required": ["b", "a"], "enum": [3, 1, 2]}}}}`,
 		`[1, 2, {"a": null}]`,
 		`"scalar"`,

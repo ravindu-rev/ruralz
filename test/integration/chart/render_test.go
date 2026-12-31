@@ -14,13 +14,18 @@
 // of k8s.io/api, so a misspelled field fails. Each rule of the T4 table has
 // a test named after it (objects_test.go); values_test.go covers what the
 // chart refuses and what its schema admits, lookup_test.go what it reads
-// from the cluster, over internal/testkit/kubeapi, and notes_test.go what an
-// install prints.
+// from the cluster, and notes_test.go what an install prints.
+//
+// A case that needs the API of a cluster runs on internal/testkit/kubeapi, in
+// memory, and on each official API server of Kubernetes that
+// RURALZ_TEST_KUBERNETES=apiserver selects (cluster_test.go, official_test.go).
+// Only those answer what install_test.go, crds_test.go and t4_test.go ask: the
+// operations of a release, the CRDs, and the whole of T4.
 //
 // The process cases (process_test.go) run the rendered pods on Linux with
 // the built ruralz-control, ruralz-control-kube and ruralzd: an install of
 // three replicas, the loss of a volume, a restart of every pod, and a Node in
-// file mode. kubelet_test.go stands in for Kubernetes over the same API: each
+// file mode. kubelet_test.go stands in for the rest of Kubernetes: each
 // pod has a network namespace, each container an empty, read-only root
 // directory with the volumes, variables and arguments of its spec, so a path,
 // a mode or a name the chart gets wrong fails there. They skip without the
@@ -31,6 +36,7 @@ package chart
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"maps"
@@ -86,25 +92,47 @@ type manifest struct {
 	text    string
 }
 
-// helm runs the helm of PATH, which make integration makes the pinned one,
-// with its own empty configuration and no cluster but the one of kubeconfig,
-// skipping t without it.
-func helm(t testing.TB, kubeconfig string, args ...string) (stdout, stderr string, err error) {
+// helmCommand returns a command of the helm of PATH, which make integration
+// makes the pinned one, with its own empty configuration and no cluster but the
+// one of kubeconfig, skipping t without it.
+func helmCommand(ctx context.Context, t testing.TB, kubeconfig string, args ...string) *exec.Cmd {
 	t.Helper()
 	path, err := exec.LookPath("helm")
 	if err != nil {
 		t.Skip("helm is not installed (make tools installs the pinned release into bin/)")
 	}
 	home := t.TempDir()
-	cmd := exec.CommandContext(t.Context(), path, args...) //nolint:gosec // G204: helm from PATH with arguments built by the suite.
+	cmd := exec.CommandContext(ctx, path, args...) //nolint:gosec // G204: helm from PATH with arguments built by the suite.
 	cmd.Env = []string{
 		"HOME=" + home, "HELM_CACHE_HOME=" + filepath.Join(home, "cache"), "HELM_CONFIG_HOME=" + filepath.Join(home, "config"),
 		"HELM_DATA_HOME=" + filepath.Join(home, "data"), "KUBECONFIG=" + kubeconfig,
 	}
+	return cmd
+}
+
+// helm runs a helmCommand to its end and returns what it wrote.
+func helm(t testing.TB, kubeconfig string, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	return output(helmCommand(t.Context(), t, kubeconfig, args...))
+}
+
+// output runs a command to its end and returns what it wrote.
+func output(cmd *exec.Cmd) (stdout, stderr string, err error) {
 	var out, errs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	err = cmd.Run()
 	return out.String(), errs.String(), err
+}
+
+// arguments returns those of a Helm command about the release that reads the
+// chart in dir with the values file name, or the chart's own values when name is
+// empty, and more of them.
+func arguments(command, dir, name string, more ...string) []string {
+	all := []string{command, release, dir, "--namespace", namespace}
+	if name != "" {
+		all = append(all, "--values", filepath.Join(valuesDir, name+".yaml"))
+	}
+	return append(all, more...)
 }
 
 // valuesFiles returns the values files of testdata/values by name, without
@@ -133,16 +161,12 @@ func render(t testing.TB, name string, args ...string) manifest {
 // kubeconfig unless it is empty.
 func renderChart(t testing.TB, dir, kubeconfig, name string, args ...string) manifest {
 	t.Helper()
-	all := []string{"template", release, dir, "--namespace", namespace}
-	if name != "" {
-		all = append(all, "--values", filepath.Join(valuesDir, name+".yaml"))
-	}
+	all := arguments("template", dir, name, args...)
 	if kubeconfig != "" {
-		// As an upgrade, which finds objects of the release: the API of the
-		// tests holds no schema to validate the objects with.
-		all = append(all, "--dry-run=server", "--is-upgrade", "--disable-openapi-validation")
+		// As an upgrade, which finds objects of the release.
+		all = append(all, "--dry-run=server", "--is-upgrade")
 	}
-	out, errs, err := helm(t, kubeconfig, append(all, args...)...)
+	out, errs, err := helm(t, kubeconfig, all...)
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, errs)
 	}
@@ -249,16 +273,24 @@ func component(o object) string { return o.GetLabels()["app.kubernetes.io/compon
 type pod struct {
 	owner    string
 	template corev1.PodTemplateSpec
+	// claims are the volumes that a StatefulSet claims for the pod.
+	claims []string
+	// hook reports that the pod runs in a hook of Helm.
+	hook bool
 }
 
 // pods returns every pod template of m.
 func pods(m manifest) []pod {
 	var out []pod
 	for _, o := range all[*appsv1.StatefulSet](m) {
-		out = append(out, pod{owner: "StatefulSet " + o.Name, template: o.Spec.Template})
+		p := pod{owner: "StatefulSet " + o.Name, template: o.Spec.Template}
+		for _, c := range o.Spec.VolumeClaimTemplates {
+			p.claims = append(p.claims, c.Name)
+		}
+		out = append(out, p)
 	}
 	for _, o := range all[*batchv1.Job](m) {
-		out = append(out, pod{owner: "Job " + o.Name, template: o.Spec.Template})
+		out = append(out, pod{owner: "Job " + o.Name, template: o.Spec.Template, hook: o.Annotations["helm.sh/hook"] != ""})
 	}
 	for _, o := range all[*batchv1.CronJob](m) {
 		out = append(out, pod{owner: "CronJob " + o.Name, template: o.Spec.JobTemplate.Spec.Template})

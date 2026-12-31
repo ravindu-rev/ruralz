@@ -40,17 +40,17 @@ func TestCredentialLiteralsWithErrors(t *testing.T) {
 		{"no key, no warning", prefixRoute("plain ${U}"), []string{CodeUndefined}},
 		{
 			"forbidden position takes RZ-CFG-011 alone",
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":"'` + aws + `' == '${U}'"}}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":"'` + aws + `' == '${U}'"}}}`,
 			[]string{CodeForbidden},
 		},
 		{
 			"secret subtree takes RZ-CFG-011 alone",
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"g"},"spec":{"stateStore":{"url":{"secretRef":{"provider":"env","name":"` + aws + `${U}"}}}}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"g"},"spec":{"stateStore":{"url":{"secretRef":{"provider":"env","name":"` + aws + `${U}"}}}}}`,
 			[]string{CodeForbidden},
 		},
 		{
 			"credential header with an undefined variable warns by detector",
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"set":[{"name":"authorization","value":"` + aws + `${U}"}]}}}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"set":[{"name":"authorization","value":"` + aws + `${U}"}]}}}}`,
 			[]string{CodeUndefined, CodeWarning},
 		},
 	}
@@ -262,7 +262,7 @@ func TestSecretLike(t *testing.T) {
 func TestNeverSubstituted(t *testing.T) {
 	keyHint := "(a mapping key must not contain ${; keys are never substituted, so $${ is not an escape there)"
 	route := func(md, spec string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":` + md + `,"spec":` + spec + `}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":` + md + `,"spec":` + spec + `}`
 	}
 	cases := []struct {
 		name, src string
@@ -277,7 +277,7 @@ func TestNeverSubstituted(t *testing.T) {
 		{"a malformed expression in an annotation key", route(`{"name":"r","annotations":{"a${":"v"}}`, `{}`), []string{
 			`r.yaml:1:85 error RZ-CFG-011 Route/r metadata.annotations["a${"]: substitution is not allowed in a mapping key ` + keyHint,
 		}},
-		{"an escape in a key of free content", `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"cors","config":{"$${X}":1}}}`, []string{
+		{"an escape in a key of free content", `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"cors","config":{"$${X}":1}}}`, []string{
 			`r.yaml:1:104 error RZ-CFG-011 Policy/p spec.config["$${X}"]: substitution is not allowed in a mapping key ` + keyHint,
 		}},
 		{"an escape in metadata.name", route(`{"name":"$${N}"}`, `{}`), []string{
@@ -292,7 +292,7 @@ func TestNeverSubstituted(t *testing.T) {
 		{"an escape in apiVersion", `{"apiVersion":"$${V}","kind":"Route","metadata":{"name":"r"},"spec":{}}`, []string{
 			`r.yaml:1:15 error RZ-CFG-011 Route/r apiVersion: substitution is not allowed in apiVersion (apiVersion must not contain ${; it is never substituted, so $${ is not an escape there)`,
 		}},
-		{"an escape in kind", `{"apiVersion":"ruralz/v1alpha1","kind":"$${K}","metadata":{"name":"r"},"spec":{}}`, []string{
+		{"an escape in kind", `{"apiVersion":"ruralz/v1beta1","kind":"$${K}","metadata":{"name":"r"},"spec":{}}`, []string{
 			`r.yaml:1:39 error RZ-CFG-011 $${K}/r kind: substitution is not allowed in kind (kind must not contain ${; it is never substituted, so $${ is not an escape there)`,
 		}},
 		{"a CEL field still offers the escape", route(`{"name":"r"}`, `{"match":{"when":"'${X}'"}}`), []string{
@@ -326,10 +326,10 @@ func TestNeverSubstituted(t *testing.T) {
 // A is unset or empty and not when A is set (the rows marked origin).
 func TestAuthoredReading(t *testing.T) {
 	annotation := func(text string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{"note":` + quote(text) + `}},"spec":{}}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{"note":` + quote(text) + `}},"spec":{}}`
 	}
 	header := func(name, value string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"set":[{"name":"` + name + `","value":` + quote(value) + `}]}}}}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"request":{"set":[{"name":"` + name + `","value":` + quote(value) + `}]}}}}`
 	}
 	const url = "URL with a password"
 	const literalHeader = "literal value for the credential header"
@@ -456,11 +456,11 @@ func TestKeyCredentials(t *testing.T) {
 		}
 		for where, tc := range map[string]struct{ src, path string }{
 			"annotation": {
-				`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{` + quote(key) + `:"x"}},"spec":{}}`,
+				`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{` + quote(key) + `:"x"}},"spec":{}}`,
 				"metadata.annotations",
 			},
 			"plugin config": {
-				`{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","plugin":"g","config":{"tenants":{` + quote(key) + `:"a"}}}}`,
+				`{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","plugin":"g","config":{"tenants":{` + quote(key) + `:"a"}}}}`,
 				"spec.config.tenants",
 			},
 		} {
@@ -487,15 +487,15 @@ func TestKeyCredentials(t *testing.T) {
 		want []string
 	}{
 		"inside an x-ruralz-secret subtree": {
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"g"},"spec":{"stateStore":{"url":{"secretRef":{` + quote(aws) + `:"x"}}}}}`, nil,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"g"},"spec":{"stateStore":{"url":{"secretRef":{` + quote(aws) + `:"x"}}}}}`, nil,
 		},
 		"a key holding ${ takes RZ-CFG-011 alone": {
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{` + quote(aws+"${A}") + `:"x"}},"spec":{}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{` + quote(aws+"${A}") + `:"x"}},"spec":{}}`,
 			[]string{CodeForbidden},
 		},
-		"an ordinary key": {`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{"team":"x"}},"spec":{}}`, nil},
+		"an ordinary key": {`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{"team":"x"}},"spec":{}}`, nil},
 		"a credential key and a credential value": {
-			`{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","annotations":{` + quote(aws) + `:` + quote(aws) + `}},"spec":{}}`,
+			`{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","annotations":{` + quote(aws) + `:` + quote(aws) + `}},"spec":{}}`,
 			[]string{CodeWarning, CodeWarning},
 		},
 	} {

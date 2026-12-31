@@ -152,7 +152,7 @@ func TestInputCaps(t *testing.T) {
 	s := h.mustCompile(h.validate(
 		gateway("  limits:\n    maxRequestHeaderBytes: 32Ki\n"+attach("gw-hdr")),
 		upstreamDoc("orders", "127.0.0.1:9001", attach("up-hdr")),
-		"apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: long-route-name\n  labels:\n    team: storefront\n    tier: gold\nspec:\n"+
+		"apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: long-route-name\n  labels:\n    team: storefront\n    tier: gold\nspec:\n"+
 			"  match:\n    path:\n      prefix: /a\n  upstreams:\n    - name: orders\n"+attach("hdr", "tr"),
 		routeDoc("b", "/b", "orders", ""),
 		policyDoc("gw-hdr", "headers", headersConfig, ""),
@@ -261,7 +261,7 @@ func TestListenerHTTP3(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newHarnessOf(t, previewToolchain)
+	h := newHarnessOf(t, m3Toolchain)
 	h.env.set("RURALZ_SECRET_CRT", string(ca.CertPEM))
 	h.env.set("RURALZ_SECRET_KEY", string(ca.KeyPEM))
 	key := snapshot.ListenerKey{Name: "edge", Port: 8443, Protocol: v1alpha1.ListenerProtocolHTTPS}
@@ -297,7 +297,7 @@ func TestListenerHTTP3(t *testing.T) {
 // without either reached, none; and each Upstream the balancer budget
 // falls back for gets one naming it.
 func TestWarnings(t *testing.T) {
-	const quotaConsumer = "apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n" +
+	const quotaConsumer = "apiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: acme\nspec:\n  credentials:\n    apiKeys:\n" +
 		"      - name: k1\n        hash: \"sha256:abababababababababababababababababababababababababababababababab\"\n" +
 		"  quotas:\n    - name: daily\n      unit: requests\n      limit: 1000\n      window: 24h\n"
 	const (

@@ -53,7 +53,7 @@ func TestRunInEitherVersion(t *testing.T) {
 	files := map[string]string{
 		"ruralz.yaml":             docs(gatewayDoc, upstreamDoc("orders")),
 		"routes.yaml":             routeDoc("a", "orders", mirrored+"  timeout: ${TIMEOUT}\n"),
-		"overlays/prod/orig.yaml": "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n",
+		"overlays/prod/orig.yaml": "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n",
 	}
 	run := func(t *testing.T, p *Pipeline, newer func(path string) bool) *Result {
 		t.Helper()
@@ -218,7 +218,7 @@ func TestDeprecatedVersion(t *testing.T) {
 	files := map[string]string{
 		"ruralz.yaml":              docs(beta(gatewayDoc), alpha(upstreamDoc("orders")), beta(upstreamDoc("stock"))),
 		"routes.yaml":              docs(alpha(routeDoc("a", "orders", "")), beta(routeDoc("b", "stock", ""))),
-		"overlays/prod/patch.yaml": alpha("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n"),
+		"overlays/prod/patch.yaml": alpha("apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: 9s\n"),
 		"overlays/prod/added.yaml": docs(alpha(routeDoc("c", "orders", "")), beta(routeDoc("d", "stock", ""))),
 	}
 	req := Request{Environments: loader.Source{FS: fstest.MapFS{"envs.yaml": {Data: []byte(beta(environmentDoc("prod", " {}")))}}, Path: "envs.yaml"}, Environment: "prod"}

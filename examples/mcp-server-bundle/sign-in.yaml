@@ -1,6 +1,6 @@
 # The document that the challenge of caller-token names (RFC 9728). It lists the
 # servers that issue a token, and any web server can hold it.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: shop-mcp-metadata
@@ -14,7 +14,7 @@ spec:
   upstreams:
     - name: static-files
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: static-files

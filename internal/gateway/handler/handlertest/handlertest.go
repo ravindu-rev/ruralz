@@ -170,7 +170,7 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 	}
 	canonical := s.Canonical
 	if canonical == "" {
-		canonical = `{"apiVersion":"ruralz/v1alpha1"}`
+		canonical = `{"apiVersion":"ruralz/v1beta1"}`
 	}
 	snap := &snapshot.Snapshot{
 		Revision:  revision.Revision{Digest: revision.Sum([]byte(canonical)), Content: []byte(canonical)},

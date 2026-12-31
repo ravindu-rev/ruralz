@@ -208,7 +208,7 @@ func wireBundle(o *origin, c *credentials, opt bundleOptions) []byte {
 		opt.routeTimeout = "10s"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, `apiVersion: ruralz/v1alpha1
+	fmt.Fprintf(&b, `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: conformance
@@ -250,7 +250,7 @@ spec:
 			continue
 		}
 		fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: %s
@@ -263,7 +263,7 @@ spec:
     attempts: 0%s
 `, u, originConnectTimeout, o.addr(u), u.spec())
 		fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: up-%s
@@ -279,7 +279,7 @@ spec:
 			continue
 		}
 		fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: composed-%s
@@ -295,7 +295,7 @@ spec:
 `, u, u, u, composedPath(u))
 	}
 	fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: alice
@@ -311,7 +311,7 @@ spec:
       - issuer: "%s"
         subject: alice
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: security-headers}
 spec:
@@ -321,21 +321,21 @@ spec:
     response:
       set: [{name: strict-transport-security, value: "max-age=31536000"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: api-key}
 spec:
   type: auth.api-key
   config: {header: x-api-key}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: basic}
 spec:
   type: auth.basic
   config: {}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: jwt}
 spec:
@@ -346,7 +346,7 @@ spec:
         jwksUrl: "%s"
         audiences: [conformance]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: cors}
 spec:
@@ -356,7 +356,7 @@ spec:
     allowMethods: [GET, POST]
     allowHeaders: [x-api-key]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: route-response}
 spec:
@@ -366,7 +366,7 @@ spec:
       remove: [x-trailer-declared, server]
       set: [{name: x-route-response, value: applied}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: name-code}
 spec:
@@ -376,7 +376,7 @@ spec:
     response:
       set: [{name: x-error-code, valueExpression: response.code}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: rewrite-path}
 spec:
@@ -386,7 +386,7 @@ spec:
       - target: path
         valueExpression: 'request.headers["x-new-path"]'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: body-gate}
 spec:
@@ -394,7 +394,7 @@ spec:
   config:
     replace: [{pattern: conformance-never-in-a-body, literal: true}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: body-rule}
 spec:
@@ -403,7 +403,7 @@ spec:
     rule: 'request.body != null'
 `, apiKeyHash(c.apiKey), c.basicUser, c.basicHash, c.idp.Issuer(), c.idp.Issuer(), c.idp.JWKSURL(), corsOrigin)
 	route := func(name, match, policies, extra string) {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: %s\nspec:\n  match:\n%s", name, match)
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: %s\nspec:\n  match:\n%s", name, match)
 		if policies != "" {
 			b.WriteString("  policies:\n")
 			for p := range strings.SplitSeq(policies, ",") {
@@ -430,9 +430,9 @@ spec:
 	route("deadline", "    path: {prefix: /deadline/}\n", "", "  timeout: "+opt.routeTimeout+"\n")
 	route("deadline-gated", "    path: {prefix: /deadline-gated/}\n", "body-gate", "  timeout: "+opt.routeTimeout+"\n")
 	route("named", "    path: {prefix: /named/}\n", "", "  listeners: [named]\n")
-	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: blackhole\nspec:\n  match:\n    path: {prefix: /blackhole/}\n  upstreams:\n    - name: blackhole\n")
+	fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: blackhole\nspec:\n  match:\n    path: {prefix: /blackhole/}\n  upstreams:\n    - name: blackhole\n")
 	fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: redirect-moved}
 spec:
@@ -444,7 +444,7 @@ spec:
     status: 308
     prefix: /up/h1/
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: redirect-host}
 spec:
@@ -456,7 +456,7 @@ spec:
     path: /landing
     query: drop
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: mirror-sign}
 spec:
@@ -465,7 +465,7 @@ spec:
     request:
       set: [{name: x-mirror-signed, value: "1"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: mirror-primary
@@ -479,7 +479,7 @@ spec:
   policies:
     - name: mirror-sign
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mirrored}
 spec:
@@ -490,7 +490,7 @@ spec:
   mirrors:
     - upstream: %s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mirrored-blackhole}
 spec:
@@ -531,7 +531,7 @@ type smallListener struct {
 // own.
 func smallBundle(secure *smallListener, us ...smallUpstream) []byte {
 	var b strings.Builder
-	b.WriteString(`apiVersion: ruralz/v1alpha1
+	b.WriteString(`apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: small
@@ -570,7 +570,7 @@ spec:
 			extra += "\n  tls: {}"
 		}
 		fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: %[1]s
@@ -582,7 +582,7 @@ spec:
   retries:
     attempts: 0%[4]s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: up-%[1]s

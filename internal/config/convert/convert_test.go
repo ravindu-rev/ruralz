@@ -502,7 +502,7 @@ func TestUnserved(t *testing.T) {
 // apiVersions, both ways and to its own, with nothing but its apiVersion
 // changed: same members, order and positions.
 func TestConvertPartial(t *testing.T) {
-	src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "edge"},
+	src := `{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "edge"},
  "spec": {"listeners": [{"name": "http", "$patch": "delete"}],
   "policies": [{"$patch": "replace"}, {"name": "b"}],
   "admin": {"port": "${ADMIN_PORT:-9901}"}, "stateStore": {"timeout": "$${literal}"}}}`
@@ -679,7 +679,7 @@ func TestConverterErrors(t *testing.T) {
 // none for an empty table.
 func TestDeprecations(t *testing.T) {
 	idx := hubIndex(t)
-	src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "a"},
+	src := `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "a"},
  "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u", "weight": 2}, {"name": "v"}], "timeout": "5s"}}`
 	files := &tree.FileTable{}
 	fid := files.Add(tree.File{Path: "routes/a.json", Role: tree.RoleBase})

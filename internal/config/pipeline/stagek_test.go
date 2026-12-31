@@ -25,7 +25,7 @@ import (
 // the Policy.
 func TestStageKOutputCap(t *testing.T) {
 	const inherit = "  policies:\n    - name: budget\n"
-	composition := "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: agg\nspec:\n  match:\n    path: {prefix: /agg}\n" + inherit +
+	composition := "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: agg\nspec:\n  match:\n    path: {prefix: /agg}\n" + inherit +
 		"  composition:\n    mode: aggregate\n    steps:\n      - name: ask\n        upstream: llm\n        path: /v1/chat/completions\n"
 	tests := []struct {
 		name  string
@@ -76,12 +76,12 @@ func TestStageKGatewayBudget(t *testing.T) {
 // YAML of the second provider's spec.pricing.
 func pricedModel(pricing string) string {
 	return docs(
-		"apiVersion: ruralz/v1alpha1\nkind: AIModel\nmetadata: {name: m}\nspec:\n  strategy: fallback\n  limits: {maxOutputTokens: 100}\n  candidates:\n"+
+		"apiVersion: ruralz/v1beta1\nkind: AIModel\nmetadata: {name: m}\nspec:\n  strategy: fallback\n  limits: {maxOutputTokens: 100}\n  candidates:\n"+
 			"    - {name: first, provider: usd, model: big}\n    - {name: second, provider: second, model: small}\n",
-		"apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: llm}\nspec:\n  protocol: ai\n  ai: {models: [{name: m}]}\n",
-		"apiVersion: ruralz/v1alpha1\nkind: AIProvider\nmetadata: {name: usd}\nspec:\n  dialect: ollama\n  baseUrl: https://usd.internal\n"+
+		"apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: llm}\nspec:\n  protocol: ai\n  ai: {models: [{name: m}]}\n",
+		"apiVersion: ruralz/v1beta1\nkind: AIProvider\nmetadata: {name: usd}\nspec:\n  dialect: ollama\n  baseUrl: https://usd.internal\n"+
 			"  pricing: {currency: USD, version: v1, models: [{model: big, inputPerMillionTokens: \"1\", outputPerMillionTokens: \"2\"}]}\n",
-		"apiVersion: ruralz/v1alpha1\nkind: AIProvider\nmetadata: {name: second}\nspec:\n  dialect: ollama\n  baseUrl: https://second.internal\n"+pricing,
+		"apiVersion: ruralz/v1beta1\nkind: AIProvider\nmetadata: {name: second}\nspec:\n  dialect: ollama\n  baseUrl: https://second.internal\n"+pricing,
 	)
 }
 
@@ -114,7 +114,7 @@ func TestStageKBudgetPrices(t *testing.T) {
 		}},
 		{"a budget in tokens", eur, "  config:\n    limits: [{tokens: 1000, window: 1m}]\n", routeDoc("chat", "llm", attach), nil},
 		{"a Route without the budget", eur, money, routeDoc("chat", "llm", ""), nil},
-		{"through a composition step", eur, money, "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: chat}\nspec:\n  match:\n    path: {prefix: /agg}\n" + attach +
+		{"through a composition step", eur, money, "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: chat}\nspec:\n  match:\n    path: {prefix: /agg}\n" + attach +
 			"  composition:\n    mode: aggregate\n    steps: [{name: ask, upstream: llm, method: POST, path: /v1/chat/completions}]\n", []string{
 			`ai.yaml:9:7 error RZ-CFG-056 AIModel/m spec.candidates[name=second]: candidate "second" is priced in EUR` + message + "32:12)",
 		}},
@@ -139,7 +139,7 @@ func TestStageKBudgetPrices(t *testing.T) {
 // its first Consumer; a quota of another name or unit needs none.
 func TestStageKBudgetPricesByConsumer(t *testing.T) {
 	consumer := func(name, digit, quotas string) string {
-		return "apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata: {name: " + name + "}\nspec:\n  credentials:\n    apiKeys: [{name: k, hash: \"sha256:" +
+		return "apiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata: {name: " + name + "}\nspec:\n  credentials:\n    apiKeys: [{name: k, hash: \"sha256:" +
 			strings.Repeat(digit, 64) + "\"}]\n  quotas:\n" + quotas
 	}
 	const spend = "    - {name: spend, unit: currency, amount: \"5\", window: 24h, currency: "
@@ -299,10 +299,10 @@ func TestStageKUnreadStreams(t *testing.T) {
 			res := run(t, newPipeline(t, Options{}), bundle(map[string]string{
 				"ruralz.yaml": gatewayDoc + tc.gateway,
 				"ai.yaml": docs(
-					"apiVersion: ruralz/v1alpha1\nkind: AIProvider\nmetadata: {name: provider}\nspec: {dialect: openai, credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_AI}}}}\n",
-					"apiVersion: ruralz/v1alpha1\nkind: AIModel\nmetadata: {name: chat}\nspec: {strategy: fallback, candidates: [{name: primary, provider: provider, model: gpt}]}\n",
+					"apiVersion: ruralz/v1beta1\nkind: AIProvider\nmetadata: {name: provider}\nspec: {dialect: openai, credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_AI}}}}\n",
+					"apiVersion: ruralz/v1beta1\nkind: AIModel\nmetadata: {name: chat}\nspec: {strategy: fallback, candidates: [{name: primary, provider: provider, model: gpt}]}\n",
 					upstreamDoc("web"),
-					"apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: llm}\nspec:\n  protocol: ai\n  ai: {models: [{name: chat}]}\n"+tc.upstream,
+					"apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: llm}\nspec:\n  protocol: ai\n  ai: {models: [{name: chat}]}\n"+tc.upstream,
 				),
 				"p.yaml": docs(tc.policies...),
 				"r.yaml": docs(tc.routes...),
@@ -330,7 +330,7 @@ func TestStageKUnreadStreamsOfRefusedRoutes(t *testing.T) {
 	}{
 		{
 			name: "a composition", policies: policyDoc("guard", "ai.guardrail", guard),
-			route: "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: talk}\nspec:\n  match:\n    path: {prefix: /talk}\n  policies: [{name: guard}]\n" +
+			route: "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: talk}\nspec:\n  match:\n    path: {prefix: /talk}\n  policies: [{name: guard}]\n" +
 				"  composition:\n    mode: aggregate\n    steps: [{name: ask, upstream: llm, method: POST, path: /v1/chat/completions}]\n",
 			want: []string{"RZ-CFG-005"},
 		},
@@ -380,11 +380,11 @@ func TestStageKMissedCalls(t *testing.T) {
 	feed := set("feed", `service Feed { rpc Watch(M) returns (stream M); }`)
 	const mirrors = "  mirrors: [{upstream: shadow}]\n"
 	plain := func(name string) string {
-		return "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"" + name + ".internal:9090\"}]\n"
+		return "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"" + name + ".internal:9090\"}]\n"
 	}
 	pinned := func(name, file, content string) string { return grpcUpstream(name, filePin(file, content)) }
 	route := func(match, more string, ups ...string) string {
-		return "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {" + match + "}\n  upstreams: [{name: " + strings.Join(ups, "}, {name: ") + "}]\n" + more
+		return "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {" + match + "}\n  upstreams: [{name: " + strings.Join(ups, "}, {name: ") + "}]\n" + more
 	}
 	// The mirrors of the Route are on line 7 of r.yaml, and an Upstream pins on line 7
 	// of its document.
@@ -471,7 +471,7 @@ func TestStageKMissedCalls(t *testing.T) {
 // the Upstreams of a Route, there is no RZ-CFG-066 beside it: one is missing, speaks
 // another protocol, makes requests of the calls or pins descriptors that nobody can read.
 func TestStageKMissedCallsOfRefusedRoutes(t *testing.T) {
-	const upstream = "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: %s}\nspec:\n  protocol: %s\n  endpoints: [{address: \"a.internal:9090\"}]\n"
+	const upstream = "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: %s}\nspec:\n  protocol: %s\n  endpoints: [{address: \"a.internal:9090\"}]\n"
 	for _, tc := range []struct {
 		name, upstreams, entries, mirror string
 		want                             []string
@@ -484,7 +484,7 @@ func TestStageKMissedCallsOfRefusedRoutes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			res := run(t, newPipeline(t, Options{Pinned: hub.PinnedHooks{hub.PinnedDescriptors: callDescriptors}}), bundle(map[string]string{
 				"ruralz.yaml": gatewayDoc, "u.yaml": docs(tc.upstreams, fmt.Sprintf(upstream, "shadow", tc.mirror)), "cart.pb": "none",
-				"r.yaml": "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {grpc: {service: shop.Cart}}\n  upstreams: " + tc.entries + "\n  mirrors: [{upstream: shadow}]\n",
+				"r.yaml": "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {grpc: {service: shop.Cart}}\n  upstreams: " + tc.entries + "\n  mirrors: [{upstream: shadow}]\n",
 			}), Request{})
 			if got := codes(res.Diagnostics); !slices.Equal(got, tc.want) {
 				t.Errorf("the run reports\n%s\nwant %q alone", strings.Join(texts(res.Diagnostics), "\n"), tc.want)
@@ -501,7 +501,7 @@ func TestOnlineMissedCalls(t *testing.T) {
 		return string(descriptortest.Compile(t, descriptortest.Source{Name: "a.proto", Text: `syntax = "proto3"; package shop; message M {} service ` + service + ` { rpc Get(M) returns (M); }`}))
 	}
 	images := map[string]string{imageOf("cart"): compiled("Cart"), imageOf("feed"): compiled("Feed")}
-	const plain = "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: %s}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"a.internal:9090\"}]\n"
+	const plain = "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: %s}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"a.internal:9090\"}]\n"
 	for _, tc := range []struct {
 		name, first, second string
 		// offline and online are the Upstreams that each run is told of.
@@ -522,7 +522,7 @@ func TestOnlineMissedCalls(t *testing.T) {
 			}
 			files := bundle(map[string]string{
 				"ruralz.yaml": gatewayDoc, "u.yaml": docs(upstream("a", tc.first), upstream("b", tc.second), fmt.Sprintf(plain, "shadow")),
-				"r.yaml": "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {grpc: {service: shop.Cart}}\n  upstreams: [{name: a}, {name: b}]\n  mirrors: [{upstream: shadow}]\n",
+				"r.yaml": "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {grpc: {service: shop.Cart}}\n  upstreams: [{name: a}, {name: b}]\n  mirrors: [{upstream: shadow}]\n",
 			})
 			p := newPipeline(t, Options{Pinned: hub.PinnedHooks{hub.PinnedDescriptors: callDescriptors}, PinnedImages: &fakeImages{data: images}})
 			for _, r := range []struct {

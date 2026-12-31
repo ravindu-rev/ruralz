@@ -256,7 +256,7 @@ func get(ctx context.Context, client *http.Client, url string, header http.Heade
 // 8080, admin on 9901, and the given telemetry block (YAML lines indented
 // under telemetry:, "" for none).
 func gatewayDoc(telemetry string) string {
-	doc := "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n" +
+	doc := "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n" +
 		"  admin:\n    port: 9901\n" +
 		"  listeners:\n    - name: web\n      protocol: http\n      port: 8080\n"
 	if telemetry != "" {
@@ -267,14 +267,14 @@ func gatewayDoc(telemetry string) string {
 
 // upstreamDoc is the http Upstream u with one static Endpoint.
 func upstreamDoc(address string) string {
-	return "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: u" +
+	return "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: u" +
 		"\nspec:\n  protocol: http\n  endpoints:\n    - address: \"" + address + "\"\n"
 }
 
 // routeDoc is a Route matching the path prefix to the Upstream u, with a
 // whole-request timeout.
 func routeDoc(name, prefix, timeout string) string {
-	doc := "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: " + name +
+	doc := "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: " + name +
 		"\nspec:\n  match:\n    path:\n      prefix: " + prefix + "\n  upstreams:\n    - name: u\n"
 	if timeout != "" {
 		doc += "  timeout: " + timeout + "\n"

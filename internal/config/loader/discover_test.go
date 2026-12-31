@@ -56,7 +56,7 @@ func TestDiscoveryOrder(t *testing.T) {
 	m["a/b.yaml"] = &fstest.MapFile{Data: []byte(upstream("u-ab"))}
 	m["a.yaml"] = &fstest.MapFile{Data: []byte(docs(upstream("u-a1"), upstream("u-a2")))}
 	m["B.yaml"] = &fstest.MapFile{Data: []byte(upstream("u-upper"))}
-	m["z/y/x.json"] = &fstest.MapFile{Data: []byte(`{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"u-json"},"spec":{"protocol":"http","endpoints":[{"address":"j:80"}]}}`)}
+	m["z/y/x.json"] = &fstest.MapFile{Data: []byte(`{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"u-json"},"spec":{"protocol":"http","endpoints":[{"address":"j:80"}]}}`)}
 	m["routes/r.yml"] = &fstest.MapFile{Data: []byte(upstream("u-yml"))}
 	r := load(t, newLoader(t, Options{}), m)
 	wantClean(t, "order", r.Diagnostics)
@@ -182,7 +182,7 @@ func TestNameNotUTF8(t *testing.T) {
 	if got := ids(r.Resources); !slices.Equal(got, []string{"Gateway/edge"}) {
 		t.Errorf("resources = %q, want only the Gateway", got)
 	}
-	r = loadEnv(t, l, m, "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: prod}\nspec: {}\n", "prod")
+	r = loadEnv(t, l, m, "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: prod}\nspec: {}\n", "prod")
 	wantTexts(t, "names of an overlay", r.Diagnostics, "d\uFFFD"+msg, "overlays/prod/routes/\uFFFD.json"+msg, "routes/caf\uFFFD.yaml"+msg)
 }
 
@@ -240,7 +240,7 @@ func TestFileSource(t *testing.T) {
 	m := fstest.MapFS{
 		"out/rendered.yaml": {Data: []byte(docs(gateway, upstream("orders")))},
 		"out/rendered":      {Data: []byte(docs(gateway, upstream("orders")))},
-		"out/r.json":        {Data: []byte(`{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"listeners":[{"name":"http","protocol":"http","port":8080}]}}`)},
+		"out/r.json":        {Data: []byte(`{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"edge"},"spec":{"listeners":[{"name":"http","protocol":"http","port":8080}]}}`)},
 		"out/two.yaml":      {Data: []byte(docs(gateway, upstream("orders"), upstream("orders")))},
 	}
 	for _, p := range []string{"out/rendered.yaml", "out/rendered", "out/r.json"} {

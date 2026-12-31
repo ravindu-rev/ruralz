@@ -23,13 +23,13 @@ Authority: `docs/engineering/02-repository-layout-and-conventions.md` sections "
 ## Makefile and scripts
 
 - Every Makefile, script and workflow starts with `# Copyright <creation year> Revington` and `# SPDX-License-Identifier: Apache-2.0` (after the `#!/usr/bin/env bash` line in scripts). Scripts use `set -euo pipefail`; the Makefile uses `SHELL := bash` with `-eu -o pipefail`.
-- Each PR pipeline job runs make targets: `ci` runs `lint`, `dco` and `supply-chain`, `unit` runs `test`, `integration` runs `integration`. The release runs `release`, and `release-dry-run` its steps without signing; `generate`, `build`, `fmt` and `tools` are for contributors. Keep new work inside those targets.
+- Each PR pipeline job runs make targets: `ci` runs `lint`, `dco` and `supply-chain`; `unit` runs `test-race` and `test-nocgo`, the two halves of `test`, side by side; `console` runs `console`; `integration` runs `integration`, which needs rustup and runs `pdk-typescript` and `released` first. The release runs `release`, and `release-dry-run` its steps without signing; `generate`, `build`, `fmt` and `tools` are for contributors. Keep new work inside those targets.
 - A recipe reads a value that can come from a workflow, such as `DCO_RANGE`, from the environment (`"$$DCO_RANGE"`), never spliced into the shell command line.
 - Build tools never enter `go.mod`. They are pinned, checksum-verified binaries installed into `bin/` by `scripts/install-tools.sh`, which pins only linux and darwin, so `make tools` fails on Windows: say so instead of working around it.
 
 ## Workflows (`.github/workflows/`)
 
-- `pr.yml` is the PR pipeline: jobs `ci`, `unit` and `integration` in order, then `pr`, which passes only when the three passed and is the one required check. `release.yml` calls `pr.yml` through `workflow_call` on the commit it releases. Never rename these jobs, and put a new job into the `pr` job's `needs:` list. There are no path filters.
+- `pr.yml` is the PR pipeline: job `ci`, then `unit` (a matrix of two) and `console`, `integration` after `unit`, then `pr`, which passes only when the four passed and is the one required check. The runners have 4 processors and 16 GB: `make integration` and the race tests have to stay within that. `release.yml` calls `pr.yml` through `workflow_call` on the commit it releases. Never rename these jobs, and put a new job into the `pr` job's `needs:` list. There are no path filters.
 - Reference every action by its full commit SHA with a `# vX.Y.Z` comment; a new action needs a row in the CI tooling table of the tech stack document. Keep `persist-credentials: false` on checkout and read-only `permissions`.
 - `setup-go` installs the `go.mod` toolchain line and exports `GOTOOLCHAIN=local`; do not set `GOTOOLCHAIN` at workflow level.
 - The CLI ships for darwin and windows, which only `make build` and the release build compile: keep `internal/cli` and what it imports building there.

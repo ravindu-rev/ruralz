@@ -212,7 +212,7 @@ func TestAssemble(t *testing.T) {
 		entries []*entry
 		root    string
 	}{
-		{"one Gateway", []*entry{gateway("shop"), route}, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: shop\nspec:\n  telemetry:\n    otlp:\n      endpoint: \"${OTLP}\"\n"},
+		{"one Gateway", []*entry{gateway("shop"), route}, "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: shop\nspec:\n  telemetry:\n    otlp:\n      endpoint: \"${OTLP}\"\n"},
 		{"no Gateway", []*entry{route}, ""},
 		{"two Gateways", []*entry{gateway("a"), gateway("b"), route}, "---\n"},
 	} {
@@ -417,7 +417,7 @@ func TestNamespaceKeepsVariables(t *testing.T) {
 func TestNamespaceHasNoOverlays(t *testing.T) {
 	p := newPipeline(t)
 	req := requestOf(assembledGateway(t))
-	const environment = "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: staging\nspec:\n  variables: {REGION: eu}\n"
+	const environment = "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: staging\nspec:\n  variables: {REGION: eu}\n"
 	for spec, want := range map[string]string{"": "", "  overlay: staging\n": "RZ-CFG-009"} {
 		req.Environment = "staging"
 		req.Environments = loader.Source{FS: Files{"environments.yaml": []byte(environment + spec)}, Path: "environments.yaml"}

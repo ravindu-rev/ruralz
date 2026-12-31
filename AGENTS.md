@@ -32,9 +32,10 @@ From Git Bash, after all work is done, run what the PR pipeline runs (`docs/engi
 
 ```bash
 make lint dco supply-chain test integration
+make console   # for a change to Ruralz Console, the REST API or the telemetry catalog
 ```
 
-`make integration` needs a local `redis-server`, and Docker for the State Store container kinds (`RURALZ_TEST_STATESTORE=container`). Without make: `bin/golangci-lint fmt --diff ./...` and `bin/golangci-lint run ./...`, `bin/actionlint`, `go run ./internal/tool/commitcheck dco -range origin/main..HEAD`, `go mod verify`, `bin/govulncheck ./...`, `go run ./internal/tool/depgate`, `go test -race -shuffle=on ./...` and `CGO_ENABLED=0 go test -shuffle=on ./...`, then `go test -race -tags integration ./...`. Say which gates could not run and why. After a change to the Go types of `pkg/config/v1alpha1` or to the telemetry catalog, `make generate` regenerates their output; it fails until regenerated files are staged.
+`make integration` needs a local `redis-server`, rustup, and Docker for the container kinds of the State Store (`RURALZ_TEST_STATESTORE=container`), the OCI registry and the Autobahn test suite. It first runs `make pdk-typescript`, which installs its own Node.js, pnpm and C compiler, and `make released`, which builds the newest release from its tag for the upgrade test. Without make: `bin/golangci-lint fmt --diff ./...` and `bin/golangci-lint run ./...`, `bin/actionlint`, `go run ./internal/tool/commitcheck dco -range origin/main..HEAD`, `go mod verify`, `bin/govulncheck ./...`, `go run ./internal/tool/depgate`, `go test -race -shuffle=on ./...` and `CGO_ENABLED=0 go test -shuffle=on ./...`, then `go test -race -tags integration ./...`. Say which gates could not run and why. After a change to the Go types of `pkg/config` or to the telemetry catalog, `make generate` regenerates their output; it fails until regenerated files are staged.
 
 ## Hard rules (CI fails otherwise)
 
@@ -45,8 +46,8 @@ make lint dco supply-chain test integration
 - **Imports.** Only the standard library, this module and the modules in the `admitted` list of `.golangci.yml`, tests included (no testify, no go-cmp). A new module needs a tech stack catalog row and an `admitted` entry in the same change. `pkg/` and `api/schema` (non-test) import only the standard library and `pkg/`. No `import "C"`. `internal/gateway` never imports `internal/control`, `internal/controlstore` or `internal/cli`; `internal/control` and `internal/cli` never import `internal/gateway`; only `internal/tool` imports `internal/tool`.
 - **Banned:** `log` (use `log/slog` through `internal/telemetry`), the `plugin` package, Lua runtimes, `valyala/fasthttp`, `github.com/google/cel-go` (use `cel.dev/cel-go`), `golang.org/x/net/http2` `Server` and `Transport`, `goccy/go-yaml`, `go.yaml.in/yaml/v4` and `gopkg.in/yaml` (`internal/config/profile` is the YAML parser), `encoding/json/v2` and `encoding/json/jsontext` outside the oracle tests of `internal/jsonval` and `internal/config/canonical` (`internal/jsonval` is the strict JSON reader), `fmt.Print*` outside `internal/cli` (write to an `io.Writer`), `init()`.
 - **Suppressions** name the linter and a reason, only where it reports: `//nolint:gosec // reason`.
-- **Generated schema.** Never hand-edit `api/schema/ruralz/v1alpha1/*.schema.json`: change `pkg/config/v1alpha1`, run `go generate ./pkg/config/v1alpha1`, commit both.
-- **Go 1.27 floor.** `go.mod` says `go 1.27.0`: no standard library API newer than Go 1.27, which vet's `stdversion` check in `make lint` reports.
+- **Generated schema.** Never hand-edit `api/schema/ruralz/`: change the types of `pkg/config/v1alpha1` and `pkg/config/v1beta1` alike, run `go generate ./pkg/config/...`, commit all of it.
+- **Go 1.27 floor.** `go.mod` says `go 1.27.3`: no standard library API newer than Go 1.27, which vet's `stdversion` check in `make lint` reports.
 - **Tests** pass under `-race -shuffle=on` with cgo and with `CGO_ENABLED=0`, and never depend on wall-clock time, order, randomness or the network. Suites that drive a built `ruralzd` meet the clock rule through the controllable-clock test build (`ruralz_testclock`, `docs/engineering/03-testing-and-quality-strategy.md` "Hermetic rule scope"). `internal/cli`, `internal/buildinfo` and `pkg/` tests also pass on Windows and macOS, where the CLI ships; no CI job runs them there.
 - **No mutable package-level variables**, except sentinel errors, `go:embed` variables, the linker-set `internal/buildinfo` variables, tests and generated code.
 - **Line endings** are LF everywhere.
@@ -62,7 +63,7 @@ make lint dco supply-chain test integration
 | `feat`, `fix`, `perf`, `refactor` | `gateway`, `control`, `cli`, `config`, `filter`, `plugin`, `ai`, `statestore`, `controlstream`, `console`, `sdk`, `api`, `deploy` |
 | `test` | The scopes above, `conformance` |
 | `docs` | A document slug: the file name under `docs/` without numeric prefix and `.md`, such as `data-plane` |
-| `build`, `ci` | `deps`, `tools`, `workflows` (changes to `internal/tool` are `build(tools)`) |
+| `build`, `ci` | `deps`, `deps-dev` (Dependabot's), `tools`, `workflows` (changes to `internal/tool` are `build(tools)`) |
 | `chore`, `revert` | Any; changes to `AGENTS.md`, `CLAUDE.md` and `.claude/` use `chore:` |
 
 ## Names

@@ -37,7 +37,7 @@ var warningPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
 
 // eventsDoc is an Upstream that no Route reaches and that speaks Kafka, which
 // milestone M4 delivers, on line 6.
-const eventsDoc = `apiVersion: ruralz/v1alpha1
+const eventsDoc = `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: events

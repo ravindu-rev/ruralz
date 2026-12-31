@@ -17,7 +17,7 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 | Ingress | `http` | `grpc` | `graphql` | `websocket` | `kafka` | `nats` | `mqtt` | `ai` |
 |---|---|---|---|---|---|---|---|---|
 | REST and plain HTTP over HTTP/1.1, HTTP/2 or h2c | Yes | Yes | Yes | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Yes |
-| REST and plain HTTP over HTTP/3 | Planned (M3: HTTP/3) | Planned (M3: HTTP/3) | Planned (M3: HTTP/3) | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Planned (M3: HTTP/3) |
+| REST and plain HTTP over HTTP/3 | Yes | Yes | Yes | N/A | Planned (M4) | Planned (M4) | Planned (M4) | Yes |
 | gRPC | Yes | Yes | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
 | gRPC-Web and Connect | Yes | Yes | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
 | GraphQL query and mutation | Not planned | Not planned | Yes | N/A | Not planned | Not planned | Not planned | N/A |
@@ -35,9 +35,8 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 
 | Aspect | Design |
 |---|---|
-| Milestone | HTTP/1.1, HTTP/2 and h2c; HTTP/3 Planned (M3: HTTP/3) ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)) |
 | Use cases | REST APIs, webhooks, browsers, and the carrier for gRPC-Web, Connect, GraphQL and SSE; HTTP/3 for lossy networks |
-| Kind mapping | `Gateway.spec.listeners[]` with `protocol: http` or `https`, `http3: true` on `https`; `Route.spec.match` on `hosts`, `path`, `methods`, `headers`, `when`; `Upstream.spec.protocol: http`, with `httpVersion`, Planned (M3: HTTP/3), for h2c and HTTP/3 |
+| Kind mapping | `Gateway.spec.listeners[]` with `protocol: http` or `https`, `http3: true` on `https` ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)); `Route.spec.match` on `hosts`, `path`, `methods`, `headers`, `when`; `Upstream.spec.protocol: http`, with `httpVersion` for h2c and HTTP/3 |
 | Policy applicability | Every registered Policy type at its registered Phases and scopes (pack 10) |
 | Limits | Gateway `limits.maxRequestHeaderBytes`, `maxRequestBodyBytes`, `maxResponseBodyBytes`, `maxBufferedBytes`; Route `timeout` |
 
@@ -85,9 +84,11 @@ With `http3: true`, `quic-go` `http3` serves the same Routes on UDP 8443, which 
 
 The handler sees an HTTP/3 request as it sees an HTTP/2 one, so the Phases, the limits and the table above hold for both. One fact has to be waited for: the HEADERS frame of an HTTP/2 request without content says that the request ends with it, while an HTTP/3 request ends with its QUIC stream. A client sends that end in the packet of the header section, so only loss, reordering or content on its way keeps it back. The Node waits for it, 200 ms at most (target), before it serves a request without `Content-Length` whose method defines no content (`GET`, `HEAD`, `DELETE`, `OPTIONS`, `TRACE`) and one that declares a length of 0. A request found to have no content is retried and cached as over HTTP/2; any other without `Content-Length` goes to the Upstream as one of unknown length.
 
+A response can be whole before its request is, such as a 401 or a 413 to an upload. The Node then tells the client with `H3_NO_ERROR` to stop sending, and the client keeps the response (RFC 9114 section 4.1). Browsers on Chromium before version 161, Chrome and Edge among them, never show it: they look at a response once their whole request is out, and wait for ever when told to stop ([source](https://github.com/chromium/chromium/commit/ff921eedffd6b2ca520bd228ebbc2cf7dd8f6f9b)). From a client whose `User-Agent` names such a version, as `Chrome/` or as `Cronet/`, Chromium's library for apps, the Node therefore reads the rest of the request and drops it before it ends the response. It has the time that the request's body had, which is 4 s at most for a response before routing ([Bounded resources](03-data-plane.md#bounded-resources)); after that it resets the stream with `H3_REQUEST_CANCELLED`, which such a browser reports as an error.
+
 ### Upstream HTTP versions
 
-An `http` or `graphql` Upstream picks the HTTP version of its connections with `httpVersion`, Planned (M3: HTTP/3):
+An `http` or `graphql` Upstream picks the HTTP version of its connections with `httpVersion`:
 
 | `httpVersion` | Connections | Needs |
 |---|---|---|
@@ -177,6 +178,12 @@ Only the end of a unary call tells how it went, so an attempt has the whole of i
 
 An Upstream that ends a call before its first message has answered it. The response has the HTTP status of its gRPC status, by the [table of both](#transcoded-responses-and-statuses), for `retryOn`, `failureWhen`, passive ejection, metrics and Policies alike, so by default `UNAVAILABLE` and `DEADLINE_EXCEEDED` count as failures. A stream whose response headers came is a 200, whatever status ends it; the access record and the spans have that one ([Span model](10-observability.md#span-model)).
 
+Where a stream ends before its Upstream has ended the call, the Node resets that, and a server may drop what it has not read by then ([source](https://github.com/grpc/grpc-go/blob/v1.86.0/internal/transport/transport.go)). So an Upstream has a goodbye where a Policy ends the stream [behind a message of the client](#policies-on-calls):
+
+- The message goes out with the end of the client's messages. The Upstream has 5 s (target) from then on to read both and to end the call by itself, as a GraphQL service has for [its goodbye](#end-of-an-operation), and gets the reset after that. What it still sends is thrown away.
+- The client does not wait for it: its answer and the records of the request say how the stream ended at once. Only a message that has no room in the window of the stream holds the answer up, until it has or the 5 s are over.
+- Until the goodbye is over the call keeps its place on the connection and among the [in-flight attempts](09-traffic-management-and-resilience.md#circuit-breakers), and the request its [in-flight unit](03-data-plane.md#bounded-resources) and a pin of its snapshot. The end of the [grace period](03-data-plane.md#why-no-in-flight-request-is-dropped) and the Drain deadline leave no time for a goodbye and reset the call.
+
 A reply over `limits.maxResponseBodyBytes` is 502 `RZ-UP-010`, and a message of a stream over `limits.maxChunkBytes` ends it with `RZ-RT-013`; the client gets `RESOURCE_EXHAUSTED` for both. A message has to have its [memory](#memory-of-messages) before the Upstream sends all of it.
 
 Policies of the Upstream see an attempt as a request: a POST on `/<service>/<method>` with the metadata as header fields. `auth.upstream-sigv4` signs what goes out: the metadata in the form that a call gives it, the content type of gRPC, and as the body the message behind the five bytes that gRPC puts before one.
@@ -232,7 +239,7 @@ The JSON form is made when something first reads it, with [memory](#memory-of-me
 
 A stream has no body, so in `onRequestBody` it runs only a `transform.request` that needs none, before the Node reads the first message of the client. On every call such a Policy sets and removes metadata as header fields and may set the path, which names the method that the Upstream gets. The Node goes on treating the call as one to the method that its client named. No Upstream gets the query string of a call, so what a Policy sets there is only for the CEL fields that run after it.
 
-A Policy on `onChunk` gets each message of a stream as Protobuf bytes, for a JSON client too. The messages of both directions pass the Policies one at a time, those of the client only while an attempt waits for them, so none passes twice when the first attempt fails. A Policy that ends the stream behind a message of the client lets the Upstream have that message, and the client gets `OK`.
+A Policy on `onChunk` gets each message of a stream as Protobuf bytes, for a JSON client too. The messages of both directions pass the Policies one at a time, those of the client only while an attempt waits for them, so none passes twice when the first attempt fails. A Policy that ends the stream behind a message of the client lets the Upstream have that message and the end of the client's messages, for which it has a [goodbye](#the-leg-to-a-grpc-upstream). The client gets `OK`, or the code that the Policy gives.
 
 The `cache` Policy serves and stores the calls that come as a Connect GET, since any other is a POST ([Response caching](09-traffic-management-and-resilience.md#response-caching)). The codec, the compression and the message stand in the URI, so each has an entry of its own. An entry holds the reply as a message and no trailing metadata.
 
@@ -268,7 +275,7 @@ A Route matching HTTP criteria to a `grpc` Upstream transcodes unary calls: `goo
 `examples/transcoding-bundle/cart.yaml`, a Route for REST clients to a service that speaks gRPC:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: cart-rest
@@ -281,7 +288,7 @@ spec:
     - name: cart          # protocol grpc; its descriptors carry the google.api.http annotations
   timeout: 2s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: cart
@@ -496,7 +503,7 @@ A unary call on a `match.grpc` Route to an `http` Upstream becomes the request o
 `examples/transcoding-bundle/inventory.yaml`, a Route for gRPC clients to a REST API:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: inventory-grpc
@@ -508,7 +515,7 @@ spec:
     - name: inventory     # protocol http; its descriptors say which request a call becomes
   timeout: 2s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: inventory
@@ -585,7 +592,7 @@ A Route that reaches no unary method with a rule is RZ-CFG-061, as is one to an 
 `examples/transcoding-bundle/ruralz.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -679,7 +686,7 @@ The gRPC and GraphQL study (R-1) measured the engine as the tests of `test/study
 A subgraph is called on its Upstream's Endpoints, with the Upstream's TLS settings, at the path of its `url` in the supergraph, or at `/graphql` when the supergraph gives none; the scheme, host and query of that `url` are not used. A `url` whose path a Node would not forward, such as one with a `..` segment ([Router](03-data-plane.md#router)), is RZ-CFG-062.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: shop-graph
@@ -903,7 +910,7 @@ An answer that is a GraphQL result counts as one whatever its status. A place in
 `Route.spec.graphql.operation` lets a REST client call GraphQL: the Route sends one query or mutation written in the Bundle, to its supergraph or to its `upstreams`, which are then all `graphql` Upstreams.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: product-rest
@@ -1246,7 +1253,7 @@ sequenceDiagram
 `examples/graphql-bundle/ruralz.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -1268,7 +1275,7 @@ spec:
 `examples/graphql-bundle/graph.yaml`, with the digest of what composition makes of the two services' schemas, `examples/graphql-bundle/graphql/shop.supergraph.graphql`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: shop-graph
@@ -1291,7 +1298,7 @@ spec:
         upstream: reviews
   timeout: 5s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: shop-pages}
 spec:
@@ -1301,7 +1308,7 @@ spec:
     allowMethods: [GET, POST]
     allowHeaders: [content-type]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: page-documents}
 spec:
@@ -1315,7 +1322,7 @@ spec:
 `examples/graphql-bundle/rest.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: product-rest
@@ -1343,7 +1350,7 @@ spec:
       target: product                   # the answer is the product alone
   timeout: 3s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: shop-cache}
 spec:
@@ -1354,7 +1361,7 @@ spec:
 `examples/graphql-bundle/upstreams.yaml`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: products
@@ -1366,7 +1373,7 @@ spec:
   retries:                              # the graph has no mutation, so every request may be sent again
     retryOn: 'error != null ? error.kind in ["connect", "reset"] : response.status == 503'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: reviews
@@ -1602,7 +1609,7 @@ The connections of a snapshot that is over have 1 s (target) to end and are cut 
 The `chat` example runs in direct mode, the default.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: chat
@@ -1612,7 +1619,7 @@ spec:
     - address: "chat.shop.svc:8080"
   timeout: 5s               # dial and upgrade
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: chat-ws
@@ -1740,7 +1747,7 @@ Advanced Kafka publisher settings, Planned (M4), live on the same `kafka` `Upstr
 A rejected field is RZ-CFG-005. MQTT retain, a per-broker value-size bound and a deduplication ID stay open in OQ-multi-protocol-8.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders-events
@@ -1759,7 +1766,7 @@ spec:
   retries: {attempts: 2, perTryTimeout: 1s}   # a retry MAY duplicate a record; per-key order holds only without retries
   timeout: 2s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: orders-created

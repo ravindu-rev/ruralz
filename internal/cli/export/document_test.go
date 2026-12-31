@@ -36,7 +36,7 @@ func goldenBundle() map[string]string {
 `),
 		policyYAML("headers-internal", "headers", "  config:\n    request:\n      set:\n        - {name: x-internal, value: \"1\"}\n"),
 		policyYAML("office", "authz.ip", "  config:\n    allow: [10.0.0.0/8]\n"),
-		`apiVersion: ruralz/v1alpha1
+		`apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders

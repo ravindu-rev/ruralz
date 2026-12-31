@@ -211,7 +211,7 @@ func TestEmptyExpressionIsRefused(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				return `{"apiVersion": "ruralz/v1alpha1", "kind": "` + string(tt.kind) + `", "metadata": {"name": "r"}, "spec": {` +
+				return `{"apiVersion": "ruralz/v1beta1", "kind": "` + string(tt.kind) + `", "metadata": {"name": "r"}, "spec": {` +
 					strings.Replace(tt.spec, "EXPR", string(quoted), 1) + `}}`
 			}
 			if got := validateJSON(t, views, tt.kind, resource(tt.expr)); len(got) != 0 {

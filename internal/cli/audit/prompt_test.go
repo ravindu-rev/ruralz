@@ -34,7 +34,7 @@ func transform(name, body, tail string) string {
 // composition has the steps steps, each a flow mapping, and that attaches
 // policies.
 func stepRoute(steps []string, policies ...string) string {
-	doc := `apiVersion: ruralz/v1alpha1
+	doc := `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: compare

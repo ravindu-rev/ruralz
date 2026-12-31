@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: graphql}
 spec:
@@ -7,7 +7,7 @@ spec:
   graphql: {subscriptions: sse}
   healthCheck: {active: {path: /healthz}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: graphql-with-others}
 spec:
@@ -17,7 +17,7 @@ spec:
   websocket: {compression: true}
   healthCheck: {active: {service: shop.cart.v1.CartService}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: grpc}
 spec:
@@ -26,7 +26,7 @@ spec:
   grpc: {descriptors: {file: protos/cart.binpb, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}}
   healthCheck: {active: {path: /, service: shop.cart.v1.CartService}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: grpc-with-path}
 spec:
@@ -34,7 +34,7 @@ spec:
   endpoints: [{address: "a.shop.svc:9090"}]
   healthCheck: {active: {path: /healthz}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: http}
 spec:
@@ -43,7 +43,7 @@ spec:
   grpc: {descriptors: {file: protos/cart.binpb, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}}
   graphql: {subscriptions: websocket}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: http-with-others}
 spec:
@@ -52,7 +52,7 @@ spec:
   graphql: {subscriptions: sse}
   websocket: {}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: websocket}
 spec:
@@ -60,7 +60,7 @@ spec:
   endpoints: [{address: "a.shop.svc:8080"}]
   websocket: {mode: multiplex, claims: [sub], writeTimeout: 1ms}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: websocket-direct}
 spec:

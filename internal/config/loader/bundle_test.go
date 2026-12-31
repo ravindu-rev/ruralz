@@ -34,8 +34,8 @@ func TestEnvelopeAPIVersion(t *testing.T) {
 // hint.
 func TestEnvelopeKind(t *testing.T) {
 	m := mapFS(minimal())
-	m["a.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nmetadata:\n  name: a\n")}
-	m["b.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: [Route]\nmetadata:\n  name: b\n")}
+	m["a.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nmetadata:\n  name: a\n")}
+	m["b.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: [Route]\nmetadata:\n  name: b\n")}
 	m["c.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: " + v1beta1.APIVersion + "\nkind: Rout\nmetadata:\n  name: c\n")}
 	m["d.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: " + v1beta1.APIVersion + "\nkind: ${KIND}\nmetadata:\n  name: d\n")}
 	wantTexts(t, "kind", load(t, newLoader(t, Options{}), m).Diagnostics,
@@ -50,10 +50,10 @@ func TestEnvelopeKind(t *testing.T) {
 // metadata object with a string name (RZ-CFG-005).
 func TestEnvelopeName(t *testing.T) {
 	m := mapFS(minimal())
-	m["a.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Upstream\nspec: {}\n")}
-	m["b.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: x\n")}
-	m["c.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  labels: {}\n")}
-	m["d.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: 7\n")}
+	m["a.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Upstream\nspec: {}\n")}
+	m["b.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: x\n")}
+	m["c.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  labels: {}\n")}
+	m["d.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: 7\n")}
 	wantTexts(t, "name", load(t, newLoader(t, Options{}), m).Diagnostics,
 		"a.yaml:1:1 error RZ-CFG-005 metadata: metadata is required: it holds the name that identifies the resource",
 		"b.yaml:3:11 error RZ-CFG-005 metadata: metadata must be an object",
@@ -67,11 +67,11 @@ func TestEnvelopeName(t *testing.T) {
 func TestControlKindsInBundle(t *testing.T) {
 	m := mapFS(minimal())
 	m["control.yaml"] = &fstest.MapFile{Data: []byte(docs(
-		"apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: prod\nspec: {}\n",
-		"apiVersion: ruralz/v1alpha1\nkind: Cluster\nmetadata:\n  name: eu\nspec:\n  environment: prod\n",
+		"apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: prod\nspec: {}\n",
+		"apiVersion: ruralz/v1beta1\nkind: Cluster\nmetadata:\n  name: eu\nspec:\n  environment: prod\n",
 	))}
-	m["overlays/prod/env.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: qa\nspec: {}\n")}
-	r := loadEnv(t, newLoader(t, Options{}), m, "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: prod\nspec: {}\n", "prod")
+	m["overlays/prod/env.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: qa\nspec: {}\n")}
+	r := loadEnv(t, newLoader(t, Options{}), m, "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: prod\nspec: {}\n", "prod")
 	wantTexts(t, "control kinds", r.Diagnostics,
 		"control.yaml:2:7 error RZ-CFG-017 Environment/prod kind: an Environment lives outside the Bundle; the CLI reads it from an --environments file",
 		"control.yaml:8:7 error RZ-CFG-017 Cluster/eu kind: a Cluster lives outside the Bundle; only Ruralz Control reads it",
@@ -112,25 +112,25 @@ func TestGatewayPlacement(t *testing.T) {
 	if got := r.Files.File(r.Resources[0].Start.File).Path; got != RootFile {
 		t.Errorf("the union keeps the Gateway of %q, want ruralz.yaml's", got)
 	}
-	m["more/gw.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: other\nspec: {}\n")}
+	m["more/gw.yaml"] = &fstest.MapFile{Data: []byte("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: other\nspec: {}\n")}
 	wantTexts(t, "another Gateway outside", load(t, l, m).Diagnostics,
 		"more/gw.yaml:2:7 error RZ-CFG-016 Gateway/other kind: a Gateway is declared only in ruralz.yaml, the Bundle root")
 
-	m = mapFS(map[string]string{RootFile: upstream("orders"), "gw.yaml": "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: other\nspec: {}\n"})
+	m = mapFS(map[string]string{RootFile: upstream("orders"), "gw.yaml": "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: other\nspec: {}\n"})
 	wantTexts(t, "only outside", load(t, l, m).Diagnostics,
 		"gw.yaml:2:7 error RZ-CFG-016 Gateway/other kind: a Gateway is declared only in ruralz.yaml, the Bundle root")
 
-	m = mapFS(map[string]string{RootFile: docs(gateway, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: second\nspec: {}\n")})
+	m = mapFS(map[string]string{RootFile: docs(gateway, "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: second\nspec: {}\n")})
 	wantTexts(t, "two in the root", load(t, l, m).Diagnostics,
-		"ruralz.yaml:12:7 error RZ-CFG-016 Gateway/second kind: a Bundle has exactly one Gateway, and ruralz.yaml already declares Gateway/edge (first declared in ruralz.yaml:4:9)")
+		"ruralz.yaml:12:7 error RZ-CFG-016 Gateway/second kind: a Bundle has exactly one Gateway, and Gateway/edge is declared already (first declared in ruralz.yaml:4:9)")
 
 	m = mapFS(map[string]string{RootFile: upstream("orders")})
 	wantTexts(t, "none", load(t, l, m).Diagnostics,
-		"ruralz.yaml error RZ-CFG-016: the Bundle has no Gateway: ruralz.yaml declares exactly one")
+		"ruralz.yaml error RZ-CFG-016: the Bundle has no Gateway: it needs exactly one")
 
 	m = mapFS(map[string]string{RootFile: ""})
 	wantTexts(t, "empty root", load(t, l, m).Diagnostics,
-		"ruralz.yaml error RZ-CFG-016: the Bundle has no Gateway: ruralz.yaml declares exactly one")
+		"ruralz.yaml error RZ-CFG-016: the Bundle has no Gateway: it needs exactly one")
 }
 
 // TestNoGatewayCascade covers the root file losing documents: when
@@ -139,14 +139,14 @@ func TestGatewayPlacement(t *testing.T) {
 func TestNoGatewayCascade(t *testing.T) {
 	l := newLoader(t, Options{})
 	for name, root := range map[string]string{
-		"syntax error":      "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: {name: edge\n",
+		"syntax error":      "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {name: edge\n",
 		"unserved version":  "apiVersion: ruralz/v9\nkind: Gateway\nmetadata:\n  name: edge\nspec: {}\n",
-		"anchor in a file":  "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: &m\n  name: edge\nspec: {}\n",
-		"without a name":    "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: {}\nspec: {}\n",
+		"anchor in a file":  "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: &m\n  name: edge\nspec: {}\n",
+		"without a name":    "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {}\nspec: {}\n",
 		"LFS pointer":       "version https://git-lfs.github.com/spec/v1\n",
-		"duplicate key":     "apiVersion: ruralz/v1alpha1\nkind: Gateway\nkind: Gateway\nmetadata:\n  name: edge\nspec: {}\n",
-		"without a kind":    "apiVersion: ruralz/v1alpha1\nmetadata:\n  name: edge\nspec: {}\n",
-		"with a bad header": "%YAML 1.1\n---\napiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec: {}\n",
+		"duplicate key":     "apiVersion: ruralz/v1beta1\nkind: Gateway\nkind: Gateway\nmetadata:\n  name: edge\nspec: {}\n",
+		"without a kind":    "apiVersion: ruralz/v1beta1\nmetadata:\n  name: edge\nspec: {}\n",
+		"with a bad header": "%YAML 1.1\n---\napiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec: {}\n",
 	} {
 		r := load(t, l, mapFS(map[string]string{RootFile: root}))
 		if slices.Contains(codes(r.Diagnostics), CodeGateway) || !r.HasErrors() {
@@ -171,7 +171,7 @@ func TestCheckBaseWithoutOverlay(t *testing.T) {
 func TestParseFile(t *testing.T) {
 	m := mapFS(minimal())
 	m["overlays/prod/u.yaml"] = &fstest.MapFile{Data: []byte(docs(
-		"apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: ${T}\n",
+		"apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  timeout: ${T}\n",
 		"kind: Upstream\nmetadata:\n  name: x\n",
 	))}
 	b := newBundle(t, m)

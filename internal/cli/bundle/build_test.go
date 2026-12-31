@@ -115,7 +115,7 @@ func TestBuildFails(t *testing.T) {
 func TestBuildEncodingLimit(t *testing.T) {
 	doc := gatewayDoc
 	for i := range 20 {
-		doc += fmt.Sprintf("---\n{apiVersion: ruralz/v1alpha1, kind: Upstream, metadata: {name: u%d}, spec: {protocol: http, endpoints: [{address: \"a:80\"}]}}\n", i)
+		doc += fmt.Sprintf("---\n{apiVersion: ruralz/v1beta1, kind: Upstream, metadata: {name: u%d}, spec: {protocol: http, endpoints: [{address: \"a:80\"}]}}\n", i)
 	}
 	dir := writeBundle(t, map[string]string{"ruralz.yaml": doc})
 	size := len(build(t, dir, "", "").Content)
@@ -159,9 +159,9 @@ func TestBuildForgeCI(t *testing.T) {
 		write("bundle/"+name, text)
 	}
 	write("control/environments.yaml", docs(
-		"apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: staging\nspec:\n  variables: {TIMEOUT: 1s}\n",
-		"apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: prod\nspec:\n  promotion: {from: staging, requireApproval: true}\n  variables: {TIMEOUT: 2s}\n",
-		"apiVersion: ruralz/v1alpha1\nkind: Cluster\nmetadata:\n  name: eu\nspec:\n  environment: prod\n",
+		"apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: staging\nspec:\n  variables: {TIMEOUT: 1s}\n",
+		"apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: prod\nspec:\n  promotion: {from: staging, requireApproval: true}\n  variables: {TIMEOUT: 2s}\n",
+		"apiVersion: ruralz/v1beta1\nkind: Cluster\nmetadata:\n  name: eu\nspec:\n  environment: prod\n",
 	))
 	envs, dir := filepath.Join(repo, "control", "environments.yaml"), filepath.Join(repo, "bundle")
 	run(t, "bundle", "validate", "--environments", envs, dir).want(t, "validate", command.ExitOK, "", "")
@@ -170,8 +170,8 @@ func TestBuildForgeCI(t *testing.T) {
 		run(t, "bundle", "build", "--env", env, "--environments", envs, dir).want(t, "build "+env, command.ExitOK, d.Short()+" "+d.String()+"\n", "")
 	}
 	write("control/environments.yaml", docs(
-		"apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: staging\nspec:\n  variables: {TIMEOUT: 1s}\n",
-		"apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: prod\nspec:\n  variables: {TIMEOUT: soon}\n",
+		"apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: staging\nspec:\n  variables: {TIMEOUT: 1s}\n",
+		"apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: prod\nspec:\n  variables: {TIMEOUT: soon}\n",
 	))
 	r := run(t, "bundle", "validate", "--environments", envs, dir)
 	r.wantCode(t, "validate a change that breaks prod", command.ExitNegative)

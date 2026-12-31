@@ -27,15 +27,15 @@ func normalized(t *testing.T, src string) (*tree.Resource, []string) {
 }
 
 func route(spec string) string {
-	return `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "r"}, "spec": ` + spec + `}`
+	return `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "r"}, "spec": ` + spec + `}`
 }
 
 func gateway(spec string) string {
-	return `{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "edge"}, "spec": ` + spec + `}`
+	return `{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "edge"}, "spec": ` + spec + `}`
 }
 
 func policyDoc(typ, config string) string {
-	return `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "` + typ + `", "config": ` + config + `}}`
+	return `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "` + typ + `", "config": ` + config + `}}`
 }
 
 // TestNormalizeDurations covers the normalization of durations.
@@ -118,7 +118,7 @@ func TestNormalizeDecimalAndIntOrString(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"3.00", "3"}, {"0.30", "0.3"}, {"007", "7"}, {"0.0", "0"}, {"15.50", "15.5"}, {"0", "0"}, {"10", "10"}, {"1.5x", "1.5x"},
 	} {
-		res, ds := normalized(t, `{"apiVersion": "ruralz/v1alpha1", "kind": "AIProvider", "metadata": {"name": "p"},
+		res, ds := normalized(t, `{"apiVersion": "ruralz/v1beta1", "kind": "AIProvider", "metadata": {"name": "p"},
  "spec": {"dialect": "openai", "pricing": {"models": [{"model": "m", "inputPerMillionTokens": "`+tc.in+`"}]}}}`)
 		if len(ds) != 0 {
 			t.Fatalf("diagnostics = %q", ds)
@@ -128,7 +128,7 @@ func TestNormalizeDecimalAndIntOrString(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ in, want string }{{`8080`, `8080`}, {`"http"`, `"http"`}, {`"8080"`, `"8080"`}, {`8080.0`, `8080`}} {
-		res, ds := normalized(t, `{"apiVersion": "ruralz/v1alpha1", "kind": "Upstream", "metadata": {"name": "u"},
+		res, ds := normalized(t, `{"apiVersion": "ruralz/v1beta1", "kind": "Upstream", "metadata": {"name": "u"},
  "spec": {"protocol": "http", "discovery": {"type": "dns", "port": `+tc.in+`}}}`)
 		if len(ds) != 0 {
 			t.Fatalf("diagnostics = %q", ds)
@@ -230,7 +230,7 @@ func TestNormalizeHosts(t *testing.T) {
 		t.Errorf("diagnostics = %q\nwant %q", ds, want)
 	}
 	// Other string sets keep their case.
-	res, _ = normalized(t, `{"apiVersion": "ruralz/v1alpha1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {"credentials": {}, "tags": ["B", "a"]}}`)
+	res, _ = normalized(t, `{"apiVersion": "ruralz/v1beta1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {"credentials": {}, "tags": ["B", "a"]}}`)
 	if got := dump(at(t, res.Root, "spec.tags")); got != `["B","a"]` {
 		t.Errorf("tags = %s", got)
 	}
@@ -249,7 +249,7 @@ func TestNormalizeLists(t *testing.T) {
 			"spec.config.subjects", `[{"subject":"CN=a"},{"uriSan":"spiffe://a"},{"uriSan":"spiffe://b"}]`,
 		},
 		{
-			"map by key", `{"apiVersion": "ruralz/v1alpha1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [{"address": "c:1"}, {"address": "a:1", "weight": 2}, {"address": "b:1"}]}}`,
+			"map by key", `{"apiVersion": "ruralz/v1beta1", "kind": "Upstream", "metadata": {"name": "u"}, "spec": {"protocol": "http", "endpoints": [{"address": "c:1"}, {"address": "a:1", "weight": 2}, {"address": "b:1"}]}}`,
 			"spec.endpoints", `[{"address":"a:1","weight":2},{"address":"b:1"},{"address":"c:1"}]`,
 		},
 		{
@@ -355,7 +355,7 @@ func TestNullRejected(t *testing.T) {
 			[]string{"spec.config.x" + msg + "member"},
 		},
 		{
-			"plugin configSchema", `{"apiVersion": "ruralz/v1alpha1", "kind": "Plugin", "metadata": {"name": "w"}, "spec": {"configSchema": {"const": null}}}`,
+			"plugin configSchema", `{"apiVersion": "ruralz/v1beta1", "kind": "Plugin", "metadata": {"name": "w"}, "spec": {"configSchema": {"const": null}}}`,
 			[]string{"spec.configSchema.const" + msg + "member"},
 		},
 		{
@@ -562,7 +562,7 @@ func TestHugeExponents(t *testing.T) {
 			return policyDoc("ratelimit", `{"limits": [{"requests": 1, "window": "1s", "burst": `+w+`}]}`)
 		}, "spec.config.limits[0].burst"},
 		{"iterations", func(w string) string {
-			return `{"apiVersion": "ruralz/v1alpha1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {"credentials": {"basic": [{"username": "u", "hash": "h", "iterations": ` + w + `}]}}}`
+			return `{"apiVersion": "ruralz/v1beta1", "kind": "Consumer", "metadata": {"name": "c"}, "spec": {"credentials": {"basic": [{"username": "u", "hash": "h", "iterations": ` + w + `}]}}}`
 		}, "spec.credentials.basic[username=u].iterations"},
 	}
 	// Authored content gets the range rule; canonical content and a

@@ -36,7 +36,7 @@ func oauthPolicy(name, tokenURL, secretRef string) string {
 
 // apiKeyConsumer is the Consumer app whose one API key keyRef holds.
 func apiKeyConsumer(keyRef string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: app\nspec:\n  credentials:\n    apiKeys:\n      - name: main\n        secretRef: " + keyRef + "\n"
+	return "apiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: app\nspec:\n  credentials:\n    apiKeys:\n      - name: main\n        secretRef: " + keyRef + "\n"
 }
 
 func TestSecretToDestinationBinding(t *testing.T) {

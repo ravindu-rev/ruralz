@@ -1,11 +1,11 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: products}
 spec:
   protocol: graphql
   endpoints: [{address: "products.shop.svc:8080"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: empty-segment}
 spec:
@@ -14,7 +14,7 @@ spec:
   graphql:
     operation: {document: "{ products { id } }", target: products..id}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: bare-star}
 spec:
@@ -24,7 +24,7 @@ spec:
     subgraphs: [{name: products, upstream: products}]
     operation: {document: "{ products { id } }", target: products*}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: bad-escape-to-http}
 spec:
@@ -33,7 +33,7 @@ spec:
   graphql:
     operation: {document: "{ products { id } }", target: 'products\q'}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: star}
 spec:
@@ -42,7 +42,7 @@ spec:
   graphql:
     operation: {document: "{ products { id } }", target: products.*.id}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: without-target}
 spec:

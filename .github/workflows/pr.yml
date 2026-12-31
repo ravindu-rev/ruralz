@@ -38,8 +38,10 @@
 #                with a local redis-server, the runner's Docker, every PDK's
 #                toolchain, which the Plugin ABI suite requires, those
 #                programs, which the topology suite upgrades, the pinned Helm,
-#                which renders the chart, and the pinned npm and Scorecard,
-#                which the release tooling runs and reads
+#                which renders the chart, the official API servers of the
+#                pinned Kubernetes versions, which take the chart and the CRDs,
+#                and the pinned npm and Scorecard, which the release tooling
+#                runs and reads
 #   pr           passes only when every job before it passed; the one required
 #                status check
 # Every job but console installs the Rust toolchain
@@ -191,6 +193,10 @@ jobs:
       # is missing: TinyGo, Node.js and the TypeScript PDK from make
       # integration, Rust from rustup.
       RURALZ_TEST_PDK_TOOLCHAINS: required
+      # The Helm chart suite and the golden tests of the CRDs also run on the
+      # official API server of each pinned Kubernetes version, which make
+      # integration installs.
+      RURALZ_TEST_KUBERNETES: apiserver
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ !inputs.tested }}

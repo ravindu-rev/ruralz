@@ -1,11 +1,11 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: products}
 spec:
   protocol: graphql
   endpoints: [{address: "products.shop.svc:8080"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: mapped-to-http}
 spec:
@@ -16,7 +16,7 @@ spec:
       - {name: orders, upstream: orders}
       - {name: products, upstream: products}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: no-subgraphs}
 spec:
@@ -24,7 +24,7 @@ spec:
   graphql:
     supergraph: {image: "registry.shop.example/graphs/shop@sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: no-supergraph}
 spec:

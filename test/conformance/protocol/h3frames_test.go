@@ -17,10 +17,12 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/quic-go/qlog"
 	"github.com/quic-go/quic-go/quicvarint"
 
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
 )
 
 // HTTP/3 limits of the client listeners
@@ -30,6 +32,11 @@ const (
 	h3MaxUniStreams = 3
 	h3ConnWindow    = 1 << 20
 	h3StreamWindow  = 256 << 10
+	// h3UnreadMemory is what the unread request data of a connection takes at
+	// most, and h3PacketMemory what the data of one packet takes of it, from
+	// 128 bytes on whatever its size.
+	h3UnreadMemory = 4 << 20
+	h3PacketMemory = 96 + 64 + 1536
 	// h3HeaderCeiling is the largest header section served over HTTP/3, 512
 	// bytes below processHeaderCeiling.
 	h3HeaderCeiling = processHeaderCeiling - 512
@@ -59,6 +66,7 @@ func TestHTTP3Frames(t *testing.T) {
 		{"the 33rd concurrent stream held back", caseH3Streams},
 		{"the fourth unidirectional stream held back", caseH3UniStreams},
 		{"the receive windows", caseH3Windows},
+		{"the memory of unread request data", caseH3UnreadMemory},
 		{"the header section", caseH3HeaderSection},
 		{"rapid-reset flood", caseH3RapidReset},
 		{"per-connection memory", caseH3Memory},
@@ -233,6 +241,57 @@ func caseH3Windows(t *testing.T, g *gateway) {
 			t.Errorf("the client was blocked at %d bytes of the connection, want %d", b.MaximumData, h3ConnWindow)
 		}
 	})
+}
+
+// caseH3UnreadMemory checks the limit on the memory of unread request data,
+// which counts the data of each packet: a connection past it closes with
+// H3_EXCESSIVE_LOAD, and not long before, since a packet that the client sends
+// again counts twice. Its memory is free again, and the connection beside it
+// is served all along. The bodies stay unread as in caseH3Windows.
+func caseH3UnreadMemory(t *testing.T, _ *gateway) {
+	needsTestClock(t)
+	g := startGateway(t, bundleOptions{})
+	ctx := guard(t, holdWait)
+	other := g.dialH3(t)
+	defer other.close()
+	serves := func(c *h3Conn) {
+		t.Helper()
+		wantOK(t, c.roundTrip(ctx, request{Target: upH1.path(bOK), Header: withCase(g.origin.newCase())}))
+	}
+	serves(other)
+	idle := g.liveHeap(ctx, t)
+
+	c := g.dialH3(t)
+	defer c.close()
+	streams := make([]*h3Stream, 4)
+	for i := range streams {
+		streams[i] = c.mustOpen(ctx)
+		streams[i].must(streams[i].writeHead(request{Method: http.MethodPost, Target: "/blackhole/" + bOK}))
+	}
+	// Half a window of small packets takes more than the limit.
+	const size, packets, least = 200, h3ConnWindow / 2 / 200, h3UnreadMemory / h3PacketMemory * 3 / 4
+	n := 0
+	for n < packets && streams[n%len(streams)].writeAlone(ctx, h3FrameData, make([]byte, size)) == nil {
+		if n++; n == packets/2 {
+			serves(other)
+		}
+	}
+	if code, err := c.waitEnd(ctx); err != nil || code != http3.ErrCodeExcessiveLoad || n < least {
+		t.Fatalf("the connection ended with %v, %v after %d packets, want H3_EXCESSIVE_LOAD after at least %d", code, err, n, least)
+	}
+	serves(other)
+	serves(g.dialH3(t))
+	for {
+		held := g.liveHeap(ctx, t) - idle
+		if held < h3UnreadMemory/2 {
+			break
+		}
+		select {
+		case <-time.After(topology.PollInterval):
+		case <-ctx.Done():
+			t.Fatalf("the Node holds %d KiB after the connection closed", held>>10)
+		}
+	}
 }
 
 // paddedRequest returns a request whose field list counts size bytes, as RFC

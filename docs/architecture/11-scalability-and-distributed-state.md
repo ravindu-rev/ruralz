@@ -77,7 +77,7 @@ Nodes sit behind an L4 load balancer, DNS or anycast, which keeps TLS, ALPN and 
 | Rule | Reason |
 |---|---|
 | Health-check `/readyz` on 9901 | It fails during Drain, never for a lost Control Stream or State Store (pack 8.5) |
-| UDP 8443 for `http3: true`, Planned (M3: HTTP/3), needs a UDP balancer that keeps sending the packets of one client address and port to one Node | The Node that holds a QUIC connection alone knows it. QUIC connections are lost on upgrade (OQ-system-overview-18), and one whose client moves to another address is lost unless the balancer sends it to the same Node |
+| UDP 8443 for `http3: true` needs a UDP balancer that keeps sending the packets of one client address and port to one Node | The Node that holds a QUIC connection alone knows it. QUIC connections are lost on upgrade (OQ-system-overview-18), and one whose client moves to another address is lost unless the balancer sends it to the same Node |
 | No stickiness | Any Node serves any request |
 | Balancer idle timeout above the Node's 120 s (target) | The Node closes idle connections first |
 
@@ -89,7 +89,7 @@ Long-lived multiplexed connections pin load to their accepting Node; a maximum c
 flowchart LR
     clients["API clients and AI agents"]
     dns["DNS or anycast"]
-    l4["L4 load balancer: TCP 8080 and 8443, UDP 8443 Planned (M3: HTTP/3)"]
+    l4["L4 load balancer: TCP 8080 and 8443, UDP 8443"]
     subgraph cell["Cell: one Cluster and its State Store in one Region"]
         subgraph h1["Host or pod 1"]
             n1["Node 1: ruralzd"]
@@ -129,7 +129,7 @@ Scale out on the first signal over its threshold; scale in only when all are und
 |---|---|---|
 | CPU | Container CPU utilization | 80% × (Z − 1) / Z over 2 minutes for Z zones: 40% at two, 53% at three, 60% at four (target) |
 | In-flight units | `ruralz_http_active_requests` (requests only) against 20,000 | 50% of the ceiling (target) |
-| Client connections | `ruralz_listener_open_connections` against 20,000, a connection of `protocol="http3"`, Planned (M3: HTTP/3), counted 40 times for the slots it takes ([Bounded resources](03-data-plane.md#bounded-resources)) | 50% of the ceiling (target) |
+| Client connections | `ruralz_listener_open_connections` against 20,000, a connection of `protocol="http3"` counted 40 times for the slots it takes ([Bounded resources](03-data-plane.md#bounded-resources)) | 50% of the ceiling (target) |
 | Buffered bytes | `ruralz_node_buffered_bytes` against `limits.maxBufferedBytes` | 50% of the budget (target) |
 | Gateway-added latency | `ruralz_http_gateway_duration_seconds` p99 | Over 1 ms, the threshold of [SLO-GW-2](10-observability.md#slo-definitions), for 5 minutes (target) |
 
@@ -339,7 +339,7 @@ The Semantic Cache's keys, fields and entries are a [layout](../engineering/04-r
 - **Time.** `t` and the time in the witness may differ by 60 s, and neither may lie further than that ahead of the server's `TIME` (target), so a rewritten `t` keeps an entry for at most 60 s past its TTL. A Node whose clock is more than 60 s off the server's (target) serves no entry, stores none (`RZ-STS-002`) and logs a rate-limited WARN.
 - **Cost.** Witness and tag take 40 bytes per entry on valkey-search and, in base64, 4/3 of 44 bytes plus one per dimension on Vector Sets: 2,108 bytes at 1,536 dimensions (target). A hit costs the Node about 3 µs more on Vector Sets and 5 µs more on valkey-search, whose reply then carries the vector, and a store on Vector Sets 11 µs (hypothesis).
 
-**Indexes.** On valkey-search a Node creates the indexes of a Revision on every primary while it compiles the snapshot, before the swap. The first of several `FT.CREATE` wins and the other Nodes use its index; an index that covers other keys or compares vectors in another way is dropped and made anew. A lookup waits for its index within its timeout; an index the server refuses fails its calls with `RZ-STS-002` until the next try, 10 s later (target). `FT.CREATE` skips the scan of the keyspace, which took 10 s among 1,000,000 other keys (hypothesis), unless the registry names the index: then this server lost it, as after a restore, and the scan finds its entries again.
+**Indexes.** On valkey-search a Node creates the indexes of a Revision on every primary while it compiles the snapshot, before the swap. The first of several `FT.CREATE` wins and the other Nodes use its index; an index that covers other keys or compares vectors in another way is dropped and made anew. A lookup waits for its index within its timeout; an index the server refuses fails its calls with `RZ-STS-002` until the next try, 10 s later (target). `FT.CREATE` skips the scan of the keyspace, which took 10 s among 1,000,000 other keys (hypothesis), when the registry answers that it does not know the index. One it names is an index that this server lost, as after a restore, and the scan finds its entries again. A registry that does not answer, as while its primary loads its data, leaves that open, so the server scans too.
 
 A Node enters an index in the registry once every primary holds it, renews it every hour until the server's time plus the TTL and 2 h (target), and in the same pass drops from every primary the indexes whose time has passed, such as that of a former embedding model. When the last Node with a Semantic Cache is gone, its indexes stay behind, empty once their entries expired: 0.3 MB each with valkey-search 1.2 and 2.3 MB with 1.3 (hypothesis). A Node that uses a Semantic Cache on the deployment later drops them, or an operator with `FT.DROPINDEX`.
 
@@ -542,7 +542,7 @@ Enforcement is per Cell.
 A divided Quota: the Bundle's `consumers/partner-acme.yaml`, plus its enforcing Policy:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: partner-acme
@@ -568,7 +568,7 @@ spec:
       window: 24h
   tags: [partner, eu]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: quota-partner-daily}      # attach to the partner Routes
 spec:
@@ -580,7 +580,7 @@ spec:
 `control/environments.yaml` and `control/clusters.yaml`, outside the Bundle, are applied to Ruralz Control:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Environment
 metadata:
   name: prod-eu
@@ -589,7 +589,7 @@ spec:
   variables:
     PARTNER_ACME_DAILY_REQUESTS: "600000"    # 60% of a 1,000,000 global allowance
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Environment
 metadata:
   name: prod-us
@@ -598,7 +598,7 @@ spec:
   variables:
     PARTNER_ACME_DAILY_REQUESTS: "400000"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Cluster
 metadata:
   name: prod-us-east

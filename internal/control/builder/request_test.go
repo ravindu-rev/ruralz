@@ -296,7 +296,7 @@ func TestFindingAboutEnvironment(t *testing.T) {
 // name a variable that looks like a secret.
 func secretive(n int) string {
 	var b strings.Builder
-	b.WriteString("apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: noted\n  annotations:\n")
+	b.WriteString("apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: noted\n  annotations:\n")
 	for i := range n {
 		fmt.Fprintf(&b, "    note-%d: ${API_TOKEN}\n", i)
 	}

@@ -33,7 +33,7 @@ func noisyBundle(t testing.TB, n int) map[string]string {
 		if i > 0 {
 			b.WriteString("---\n")
 		}
-		fmt.Fprintf(&b, `apiVersion: ruralz/v1alpha1
+		fmt.Fprintf(&b, `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: noisy-%03d
@@ -44,7 +44,7 @@ spec:
   upstreams:
     - name: missing-%d
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: twin-%03d
@@ -54,7 +54,7 @@ spec:
   upstreams:
     - name: orders
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: twin-%03d-copy
@@ -64,7 +64,7 @@ spec:
   upstreams:
     - name: orders
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: oauth-%03d

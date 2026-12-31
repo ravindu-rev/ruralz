@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: geo-block
@@ -17,7 +17,7 @@ spec:
       - rule: "self.denyCountries.size() <= 50"
         message: "at most 50 countries"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: geo-block-default

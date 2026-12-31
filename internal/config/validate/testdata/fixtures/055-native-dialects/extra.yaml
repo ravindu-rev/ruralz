@@ -1,25 +1,25 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: anthropic}
 spec:
   dialect: anthropic
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_ANTHROPIC}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: anthropic-other-account}
 spec:
   dialect: anthropic
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OTHER}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: openai}
 spec:
   dialect: openai
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_OPENAI}}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: one-dialect}
 spec:
@@ -28,7 +28,7 @@ spec:
     - {name: primary, provider: anthropic, model: sonnet}
     - {name: backup, provider: anthropic-other-account, model: sonnet}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: two-dialects}
 spec:
@@ -40,17 +40,17 @@ spec:
     - {name: last, provider: openai, model: gpt-mini}
   limits: {maxOutputTokens: 4096}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: native}
 spec: {protocol: ai, ai: {surface: native, models: [{name: one-dialect}, {name: two-dialects}]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: translated}
 spec: {protocol: ai, ai: {surface: openai, models: [{name: two-dialects}]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: translated-by-default}
 spec: {protocol: ai, ai: {models: [{name: two-dialects}]}}

@@ -22,13 +22,13 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 
-// servesPreview has the command serve what the ruralzd that the tests build
-// serves, the milestone in progress.
-func servesPreview(item milestone.Item) bool { return milestone.Preview().Serves(item) }
+// servesRelease has the command serve what the ruralzd that the tests build
+// serves.
+func servesRelease(item milestone.Item) bool { return milestone.Released().Serves(item) }
 
 // protocolGateway is a Gateway with an http and an https listener, whose
 // certificate --secret-overrides gives, and with a State Store of its own.
-const protocolGateway = `apiVersion: ruralz/v1alpha1
+const protocolGateway = `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata: {name: edge}
 spec:
@@ -49,12 +49,12 @@ spec:
 // and the Route name that sends it what match, a flow mapping, takes.
 func routeTo(name, protocol, address, more, match, route string) string {
 	return fmt.Sprintf(`---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: %[1]s}
 spec: {protocol: %[2]s, endpoints: [{address: "%[3]s"}]%[4]s}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: %[1]s}
 spec: {match: %[5]s, upstreams: [{name: %[1]s}]%[6]s}
@@ -102,7 +102,7 @@ func TestBundleRunProtocols(t *testing.T) {
 	}
 	const (
 		tls  = "tls: {caCertificate: {file: ca.pem}}, "
-		few  = "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: few}\nspec: {type: ratelimit, config: {limits: [{requests: 5, window: 1h}]}}\n"
+		few  = "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: few}\nspec: {type: ratelimit, config: {limits: [{requests: 5, window: 1h}]}}\n"
 		cart = "protocol: grpc, request: {path: /shop.cart.v1.CartService/GetCart, headers: {host: api.shop.example}, messages: [{cartId: \"42\"}]}, " +
 			"expect: {grpcStatus: 0, messages: [{id: \"42\", state: OPEN}], trailers: {x-cost: \"3, 4\"}}"
 		hello = "protocol: websocket, request: {path: /chat, headers: {host: api.shop.example}, subprotocols: [chat.v1]}, " +

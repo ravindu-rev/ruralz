@@ -15,7 +15,7 @@ import (
 
 // environmentDoc returns an Environment document with a spec body.
 func environmentDoc(name, spec string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: " + name + "\nspec:" + spec + "\n"
+	return "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: " + name + "\nspec:" + spec + "\n"
 }
 
 // runEach runs p.RunEach on m with the environments file envs.
@@ -39,8 +39,8 @@ func TestRunEachSharesStagesAToC(t *testing.T) {
 		"ruralz.yaml":             gatewayDoc,
 		"u.yaml":                  docs(upstreamDoc("orders"), upstreamDoc("orders")),
 		"h.yaml":                  routeDoc("a", "orders", "") + "---\n" + upstreamDoc("hosted") + "  timeout: ${TIMEOUT}\n",
-		"overlays/prod/r.yaml":    "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: a\nspec:\n  timeout: 4s\n",
-		"overlays/staging/r.yaml": "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: a\nspec:\n  unknown: 1\n",
+		"overlays/prod/r.yaml":    "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: a\nspec:\n  timeout: 4s\n",
+		"overlays/staging/r.yaml": "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: a\nspec:\n  unknown: 1\n",
 	})
 	envs := docs(
 		environmentDoc("staging", "\n  variables:\n    TIMEOUT: 2s"),
@@ -105,7 +105,7 @@ func TestRunEachStoppedBundle(t *testing.T) {
 // reports as a usage error; and RunEach without an environments file.
 func TestRunEachWithoutEnvironment(t *testing.T) {
 	p := newPipeline(t, Options{})
-	res := runEach(t, p, bundle(validBundle()), "apiVersion: ruralz/v1alpha1\nkind: Cluster\nmetadata:\n  name: eu\nspec:\n  environment: prod\n")
+	res := runEach(t, p, bundle(validBundle()), "apiVersion: ruralz/v1beta1\nkind: Cluster\nmetadata:\n  name: eu\nspec:\n  environment: prod\n")
 	if len(res.Environments) != 0 || len(res.Runs) != 0 || len(res.Shared) != 0 || res.HasErrors() {
 		t.Errorf("Environments %q, %d runs, shared %q", res.Environments, len(res.Runs), texts(res.Shared))
 	}

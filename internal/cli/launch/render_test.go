@@ -60,7 +60,7 @@ func testPipeline(t *testing.T) *pipeline.Pipeline {
 // testBundle is a one-file Bundle with two listeners, a file secret with a
 // key and one without, an env secret, a redis State Store and a literal
 // "$${" value that every render keeps escaped.
-const testBundle = `apiVersion: ruralz/v1alpha1
+const testBundle = `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -81,7 +81,7 @@ spec:
     driver: redis
     url: {secretRef: {provider: env, name: RURALZ_STATE_STORE_URL}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: hello
@@ -90,7 +90,7 @@ spec:
   endpoints:
     - address: "127.0.0.1:9000"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: literal
@@ -100,7 +100,7 @@ spec:
     response:
       set: [{name: x-literal, value: "$${LITERAL}"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: hello
@@ -437,7 +437,7 @@ func TestRenderVersions(t *testing.T) {
 // consumerKeyBundle is a Bundle whose Consumer holds an API key by a file
 // secretRef: the secret field is the SecretRef itself, not a SecretValue
 // holding one.
-const consumerKeyBundle = `apiVersion: ruralz/v1alpha1
+const consumerKeyBundle = `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -447,7 +447,7 @@ spec:
       protocol: http
       port: 8080
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: hello
@@ -456,7 +456,7 @@ spec:
   endpoints:
     - address: "127.0.0.1:9000"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: apikey
@@ -464,7 +464,7 @@ spec:
   type: auth.api-key
   config: {header: x-api-key}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: partner
@@ -474,7 +474,7 @@ spec:
       - name: primary
         secretRef: {provider: file, name: /etc/ruralz/keys/partner}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: hello
@@ -681,8 +681,8 @@ func TestRenderEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	bundleDir := filepath.Join(dir, "bundle")
 	writeTestFile(t, bundleDir, "ruralz.yaml", strings.Replace(testBundle, `"127.0.0.1:9000"`, `"${UPSTREAM}"`, 1))
-	writeTestFile(t, bundleDir, "overlays/prod/upstream.yaml", "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: hello\nspec:\n  protocol: http\n  endpoints:\n    - address: \"127.0.0.3:9000\"\n")
-	envs := writeTestFile(t, dir, "environments.yaml", "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: prod\nspec:\n  overlay: prod\n  variables:\n    UPSTREAM: \"127.0.0.2:9000\"\n")
+	writeTestFile(t, bundleDir, "overlays/prod/upstream.yaml", "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: hello\nspec:\n  protocol: http\n  endpoints:\n    - address: \"127.0.0.3:9000\"\n")
+	envs := writeTestFile(t, dir, "environments.yaml", "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: prod\nspec:\n  overlay: prod\n  variables:\n    UPSTREAM: \"127.0.0.2:9000\"\n")
 	ws := newTestWorkspace(t)
 	prod := mustRender(t, NewRenderer(testPipeline(t), ws, Request{Source: bundleDir, Environments: loader.Source{Path: envs}, Environment: "prod"}))
 	text := swapped(t, NewRenderer(testPipeline(t), ws, Request{Source: bundleDir}), ws, prod)

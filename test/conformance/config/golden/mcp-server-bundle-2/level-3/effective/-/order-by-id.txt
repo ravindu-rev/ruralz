@@ -1,0 +1,4 @@
+PHASE             LEG     POLICY        FROM     REASON
+onRequestHeaders  client  caller-token  Gateway  slot auth, inherited
+onRequestHeaders  client  orders-read   Route    own slot
+onRequestHeaders  client  caller-name   Route    own slot

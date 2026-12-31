@@ -109,7 +109,7 @@ func engineBundle(t *testing.T, p *pipeline.Pipeline, configs map[string]string)
 			}
 		}
 	})
-	gw := `apiVersion: ruralz/v1alpha1
+	gw := `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -123,7 +123,7 @@ spec:
 	docs := []string{}
 	for _, n := range names {
 		gw += "    - name: " + n + "\n"
-		docs = append(docs, `apiVersion: ruralz/v1alpha1
+		docs = append(docs, `apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: `+n+`
@@ -133,7 +133,7 @@ spec:
     query: data.a.allow
     `+configs[n]+"\n")
 	}
-	docs = append([]string{gw, `apiVersion: ruralz/v1alpha1
+	docs = append([]string{gw, `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -141,7 +141,7 @@ spec:
   protocol: http
   endpoints:
     - address: orders.internal:80
-`, `apiVersion: ruralz/v1alpha1
+`, `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: orders

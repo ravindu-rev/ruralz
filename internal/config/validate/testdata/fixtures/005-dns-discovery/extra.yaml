@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: dns-service
@@ -9,7 +9,7 @@ spec:
     service: "billing shop"
     port: 8080
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: dns-no-port
@@ -19,7 +19,7 @@ spec:
     type: dns
     service: billing.shop.svc
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: dns-port-zero
@@ -30,7 +30,7 @@ spec:
     service: billing.shop.svc
     port: 0
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: dns-port-name

@@ -15,6 +15,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/reuseport"
+	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
 // twoHosts are two loopback addresses Linux binds without configuration,
@@ -85,13 +86,13 @@ func TestListenerBindsEveryHost(t *testing.T) {
 func TestHostBindFailureReleasesEveryHost(t *testing.T) {
 	var lc net.ListenConfig
 	// A plain socket on the second host only: the first binds, the second
-	// fails.
-	taken, err := lc.Listen(t.Context(), "tcp4", addrOn(twoHosts[1], 0))
+	// fails. No other program has the port on the first host.
+	port := proc.FreePort(t)
+	taken, err := lc.Listen(t.Context(), "tcp4", addrOn(twoHosts[1], port))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = taken.Close() })
-	port := taken.Addr().(*net.TCPAddr).Port
 	h := newHarness(t, hostsOption)
 	_, err = h.set.Prepare(t.Context(), snap(httpListener("web", port)), nil)
 	if code, _ := errcode.CodeOf(err); code != codeBind {
@@ -211,12 +212,12 @@ func TestBindAdminPortsEveryHost(t *testing.T) {
 	}
 
 	var lc net.ListenConfig
-	taken, err := lc.Listen(t.Context(), "tcp4", addrOn(twoHosts[1], 0))
+	busy := proc.FreePort(t)
+	taken, err := lc.Listen(t.Context(), "tcp4", addrOn(twoHosts[1], busy))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = taken.Close() })
-	busy := taken.Addr().(*net.TCPAddr).Port
 	if _, err := BindAdminPorts(t.Context(), twoHosts, AdminPortOptions{Port: busy, Steer: true}); !errors.Is(err, syscall.EADDRINUSE) {
 		t.Fatalf("BindAdminPorts on a port taken on one host = %v, want EADDRINUSE", err)
 	} else if code, _ := errcode.CodeOf(err); code != codeBind {

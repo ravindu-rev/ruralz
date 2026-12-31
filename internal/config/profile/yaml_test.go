@@ -957,7 +957,7 @@ func TestNodeLimit(t *testing.T) {
 	// The default limits admit a file of 20,000 Routes, one document each.
 	var b strings.Builder
 	for i := range 20000 {
-		b.WriteString("---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: r" + strconv.Itoa(i) + "\nspec:\n  hosts: [a.example]\n")
+		b.WriteString("---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: r" + strconv.Itoa(i) + "\nspec:\n  hosts: [a.example]\n")
 	}
 	docs, diags := parseYAML(t, b.String())
 	if len(diags) != 0 || len(docs) != 20000 {

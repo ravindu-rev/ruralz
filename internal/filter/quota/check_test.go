@@ -80,7 +80,7 @@ func TestSchemaClosedConfig(t *testing.T) {
 		{"empty cost", `{"consumerQuota": "daily", "cost": ""}`, CodeConfig},
 		{"no consumerQuota", `{"cost": "1"}`, CodeConfig},
 	} {
-		src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "q"},` +
+		src := `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "q"},` +
 			`"spec": {"type": "quota", "config": ` + tc.config + `}}`
 		wantSchema(t, tc.name, schemaDiagnostics(t, v1alpha1.KindPolicy, "q", src), tc.code)
 	}
@@ -98,7 +98,7 @@ func TestSchemaQuotaCalendar(t *testing.T) {
 		{"neither", ``, CodeConfig},
 		{"another period", `, "calendar": "year"`, CodeConfig},
 	} {
-		src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Consumer", "metadata": {"name": "acme"}, "spec": {` +
+		src := `{"apiVersion": "ruralz/v1beta1", "kind": "Consumer", "metadata": {"name": "acme"}, "spec": {` +
 			`"credentials": {"apiKeys": [{"name": "primary", "hash": "sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6"}]},` +
 			`"quotas": [{"name": "q", "unit": "requests", "limit": 5` + tc.quota + `}]}}`
 		wantSchema(t, tc.name, schemaDiagnostics(t, v1alpha1.KindConsumer, "acme", src), tc.code)

@@ -17,7 +17,7 @@ cargo build --release --target wasm32-unknown-unknown
 Push the module to an OCI registry as a signed Plugin artifact, then name its digest in `spec.image`. The Plugin and a Policy using it; the Rust build needs only `request.headers.write` and `log.write`, and the Go build's TinyGo runtime also reads the clock and the random source:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: header-rewrite
@@ -37,7 +37,7 @@ spec:
       value:
         type: string
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: tenant-header

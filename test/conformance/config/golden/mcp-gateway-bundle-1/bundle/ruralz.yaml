@@ -1,0 +1,19 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: agents
+spec:
+  listeners:
+    - name: https
+      protocol: https
+      port: 8443
+      hostnames: ["*.mcp.shop.example"] # one host name per MCP server
+      tls:
+        certificates:
+          - name: mcp-shop
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+  admin:
+    port: 9901
+  policies:
+    - name: agent-key                   # every request to a server names its agent

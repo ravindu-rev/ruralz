@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -8,7 +8,7 @@ spec:
       protocol: http
       port: 8080
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: admin-petstore-example-8080
@@ -17,7 +17,7 @@ spec:
   endpoints:
     - address: "admin.petstore.example:8080"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: petstore-example
@@ -27,7 +27,7 @@ spec:
     - address: "petstore.example:443"
   tls: {}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: create-pets
@@ -40,7 +40,7 @@ spec:
   upstreams:
     - name: petstore-example
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: delete-pets-pet-id
@@ -53,7 +53,7 @@ spec:
   upstreams:
     - name: admin-petstore-example-8080
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: get-photo
@@ -66,7 +66,7 @@ spec:
   upstreams:
     - name: petstore-example
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: list-pets
@@ -79,7 +79,7 @@ spec:
   upstreams:
     - name: petstore-example
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: show-pet-by-id

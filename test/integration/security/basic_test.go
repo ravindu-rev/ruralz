@@ -98,7 +98,7 @@ func TestBasicAuthThrottle(t *testing.T) {
 		gatewayDoc(webListener),
 		upstreamDoc("backend", mock.Addr(), ""),
 		policyDoc("basic", "auth.basic", ""),
-		"apiVersion: ruralz/v1alpha1\nkind: Consumer\nmetadata:\n  name: alice-app\nspec:\n  credentials:\n    basic:\n      - username: alice\n        hash: "+basicHash(t, password)+"\n",
+		"apiVersion: ruralz/v1beta1\nkind: Consumer\nmetadata:\n  name: alice-app\nspec:\n  credentials:\n    basic:\n      - username: alice\n        hash: "+basicHash(t, password)+"\n",
 		routeDoc("basic", "/basic", "backend", "basic"),
 	)
 	nodes, err := top.AddNodes(t.Context(), 1, topology.NodeOptions{Bundle: b})

@@ -74,7 +74,7 @@ func TestUnusableFileAtStart(t *testing.T) {
 			Insert("81.2.69.0/24", map[string]any{"country": map[string]any{"iso_code": uint32(826)}})), "a record is invalid"},
 		{"record not a map", dbBytes(t, geoiptest.New(geoiptest.Options{}).Insert("81.2.69.0/24", "GB")), "a record is invalid"},
 		{"ip_version 5", dbBytes(t, geoiptest.New(geoiptest.Options{Metadata: map[string]any{"ip_version": uint16(5)}}).
-			Insert("81.2.69.0/24", geoiptest.Country("GB"))), "ip_version is neither 4 nor 6"},
+			Insert("81.2.69.0/24", geoiptest.Country("GB"))), "not a MaxMind DB: unsupported IP version: 5"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

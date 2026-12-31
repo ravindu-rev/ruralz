@@ -115,7 +115,7 @@ func TestApply(t *testing.T) {
 	}
 	for name, text := range map[string]string{
 		"another kind":    `{"apiVersion":"ruralz.io/v1alpha1","kind":"Pod","metadata":{"name":"x"}}`,
-		"another version": `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"x"}}`,
+		"another version": `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"x"}}`,
 		"no name":         `{"apiVersion":"ruralz.io/v1alpha1","kind":"Route"}`,
 		"no JSON":         `kind: Route`,
 		"two objects":     `{} {}`,

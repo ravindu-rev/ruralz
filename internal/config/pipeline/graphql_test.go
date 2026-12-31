@@ -23,7 +23,7 @@ import (
 
 // graphUpstream returns the graphql Upstream products.
 func graphUpstream() string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: products}\nspec: {protocol: graphql, endpoints: [{address: \"products.shop.svc:4000\"}]}\n"
+	return "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: products}\nspec: {protocol: graphql, endpoints: [{address: \"products.shop.svc:4000\"}]}\n"
 }
 
 // members joins the lines of a YAML object at an indent of n spaces.
@@ -215,7 +215,7 @@ func nthDigest(n int) string { return fmt.Sprintf(`"sha256:%064d"`, n) }
 // federatedRoute returns a Route with a supergraph, the file name with the
 // digest of n, and lines after its subgraphs in graphql, then in spec.
 func federatedRoute(route, file string, n int, graphql []string, spec ...string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: " + route + "}\nspec:\n  match: {path: {exact: /" + route + "}}\n" +
+	return "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: " + route + "}\nspec:\n  match: {path: {exact: /" + route + "}}\n" +
 		"  graphql:\n    supergraph: {file: " + file + ", digest: " + nthDigest(n) + "}\n    subgraphs: [{name: products, upstream: products}]\n" +
 		members(4, graphql...) + members(2, spec...)
 }
@@ -378,7 +378,7 @@ func TestTargetOnAPinnedSupergraph(t *testing.T) {
 			p := newPipeline(t, Options{Pinned: hooks, PinnedImages: &fakeImages{data: map[string]string{ref: targetGraph}}})
 			res := run(t, p, bundle(map[string]string{
 				"ruralz.yaml": gatewayDoc, "u.yaml": graphUpstream(), "shop.graphql": targetGraph,
-				"r.yaml": "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: shop}\nspec:\n  match: {path: {exact: /shop}}\n  graphql:\n    supergraph: " + tc.pin +
+				"r.yaml": "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: shop}\nspec:\n  match: {path: {exact: /shop}}\n  graphql:\n    supergraph: " + tc.pin +
 					"\n    subgraphs:\n      - {name: products, upstream: products}\n" + members(4, "operation:", `  document: "{ users { name } }"`, "  target: users.name"),
 			}), Request{Online: tc.online})
 			wantTexts(t, tc.name, res.Diagnostics, tc.want...)

@@ -3,7 +3,7 @@
 
 // Package v1beta1 holds the Go types of the ruralz/v1beta1 configuration
 // resources: the envelope, the ten kinds and the config of every Policy type.
-// The version is Planned (M3): a release serves it once that milestone exits.
+// The version succeeds ruralz/v1alpha1, which is deprecated.
 //
 // These types are the single source of the published JSON Schema of their
 // apiVersion. Run `go generate ./pkg/config/v1beta1` to regenerate the

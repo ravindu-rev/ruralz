@@ -334,25 +334,27 @@ func (h *Holder) Pin(stripe emit.Stripe, rec *snapshot.PinnedRequest) *snapshot.
 	}
 }
 
-// PinLeg pins s once more for rec on stripe, for a mirror leg of a request
-// that holds its own pin on s, and reports whether it did; rec follows the
-// rules of Pin. The leg's pin keeps the snapshot, retired by a Hot Reload
+// PinLeg pins s once more for rec on stripe, for a leg that outlasts the
+// request it belongs to, which holds its own pin on s, and reports whether it
+// did: a mirror leg, or a gRPC call whose Upstream has its goodbye. rec follows
+// the rules of Pin. The leg's pin keeps the snapshot, retired by a Hot Reload
 // meanwhile or not, alive for as long as the leg runs, and the ending
 // protocol ends the leg with the request's other work
 // (docs/architecture/03-data-plane.md "Why no in-flight request is
 // dropped"). The request's pin keeps the count above zero while PinLeg
-// runs, so a retired snapshot is never freed under it. Past the Drain
-// deadline it pins nothing, and the leg is dropped. Unpin releases the
-// pin.
+// runs, so a retired snapshot is never freed under it. Past the grace period
+// of s and past the Drain deadline it pins nothing, and the leg ends. Unpin
+// releases the pin.
 func (h *Holder) PinLeg(s *snapshot.Snapshot, stripe emit.Stripe, rec *snapshot.PinnedRequest) bool {
-	if s == nil || h.drained.Load() {
+	ended := func() bool { return h.drained.Load() || s.Pins.Ending() }
+	if s == nil || ended() {
 		return false
 	}
 	s.Pins.Add(int(stripe), rec)
-	if !h.drained.Load() {
+	if !ended() {
 		return true
 	}
-	// The first EndAll ran meanwhile and may have walked past rec.
+	// The ending protocol began meanwhile and may have walked past rec.
 	h.Unpin(s, stripe, rec)
 	h.wake()
 	return false

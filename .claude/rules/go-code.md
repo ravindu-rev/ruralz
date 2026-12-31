@@ -32,7 +32,7 @@ package x
 - Each binary's `internal/<pkg>` exposes `Run(ctx context.Context, args []string, stdout, stderr io.Writer) int`; `cmd/<binary>/main.go` only wires it. Parse flags inside `internal/` with a `flag.FlagSet`.
 - Exit codes are named constants that never change once released (`ExitOK = 0`, `ExitNegative = 1`, `ExitNoResult = 2` in `internal/cli`). A command that is still Planned writes its tag to stderr and returns 2. `internal/milestone` alone decides what a build serves: a table of kinds, types, commands or languages holds each item's `milestone.Item`, and a test in process passes `milestone.Preview()` to reach items of the milestone in progress.
 - Built-in Filters map from the Policy type: dots become slashes, hyphens drop (`auth.api-key` is `internal/filter/auth/apikey`); `headers` is `internal/filter/header`; `plugin` is `internal/pluginhost`.
-- Wrapped libraries stay in their package (depguard confinement rules in `.golangci.yml`): wazero in `internal/pluginhost`, rueidis in `internal/statestore/redis`, cel-go in `internal/cel`, jwx in `internal/filter/auth/jwt`, OpenTelemetry in `internal/telemetry` and `internal/testkit/otlpsink`, `hashicorp/raft` in `internal/controlstore/raft`, `go.yaml.in/yaml/v3` in `internal/config/profile` tests (its differential oracle).
+- Wrapped libraries stay in their package (depguard confinement rules in `.golangci.yml`): wazero in `internal/pluginhost`, rueidis in `internal/statestore/redis`, cel-go in `internal/cel`, jwx in `internal/filter/auth/jwt`, OpenTelemetry in `internal/telemetry` and `internal/testkit/otlpsink`, `hashicorp/raft` in `internal/controlstore/raft`, connect in `internal/controlstream` and `internal/gateway/grpc`, grpc-go in `internal/gateway/grpc` and `internal/telemetry`, coder/websocket in `internal/gateway/{websocket,graphql}` and `internal/cli/testrun`, the GraphQL engine (`wundergraph`) in `internal/graphql` and `internal/gateway/graphql`, quic-go in `internal/gateway/{listener,upstream}`, the tokenizer in `internal/ai/estimate`, OPA and cedar-go in `internal/filter/authz/{opa,cedar}`, `go.yaml.in/yaml/v3` in `internal/config/profile` tests (its differential oracle).
 
 ## State, context, errors, output
 
@@ -65,4 +65,4 @@ A new module needs, in the same change, a row in `docs/engineering/01-tech-stack
 
 ## Go version
 
-`go.mod` says `go 1.27.0` and a `toolchain` line, so never use standard library APIs added after Go 1.27: vet's `stdversion` check in `make lint` reports them. `encoding/json/v2` and `encoding/json/jsontext` serve only as the oracles of two test files, which depguard enforces.
+`go.mod` says `go 1.27.3` and a `toolchain` line, so never use standard library APIs added after Go 1.27: vet's `stdversion` check in `make lint` reports them. `encoding/json/v2` and `encoding/json/jsontext` serve only as the oracles of two test files, which depguard enforces.

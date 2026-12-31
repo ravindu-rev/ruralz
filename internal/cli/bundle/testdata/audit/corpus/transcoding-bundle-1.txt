@@ -1,0 +1,18 @@
+exit 0
+--- stdout ---
+cart.yaml:1:1 warning route-without-auth Route/cart-rest: Route "cart-rest" runs no authentication Policy
+inventory.yaml:1:1 warning route-without-auth Route/inventory-grpc: Route "inventory-grpc" runs no authentication Policy
+inventory.yaml:18:13 warning cleartext-hop Upstream/inventory spec.protocol: Upstream "inventory" connects to its Endpoints without TLS
+ruralz.yaml:8:17 warning cleartext-hop Gateway/edge spec.listeners[name=http].protocol: listener "http" serves cleartext HTTP
+--- stderr ---
+exit 0
+--- stdout ---
+cart.yaml:1:1 warning route-without-auth Route/cart-rest: Route "cart-rest" runs no authentication Policy [environment=staging]
+inventory.yaml:1:1 warning route-without-auth Route/inventory-grpc: Route "inventory-grpc" runs no authentication Policy [environment=staging]
+inventory.yaml:18:13 warning cleartext-hop Upstream/inventory spec.protocol: Upstream "inventory" connects to its Endpoints without TLS [environment=staging]
+ruralz.yaml:8:17 warning cleartext-hop Gateway/edge spec.listeners[name=http].protocol: listener "http" serves cleartext HTTP [environment=staging]
+cart.yaml:1:1 warning route-without-auth Route/cart-rest: Route "cart-rest" runs no authentication Policy [environment=prod]
+inventory.yaml:1:1 warning route-without-auth Route/inventory-grpc: Route "inventory-grpc" runs no authentication Policy [environment=prod]
+inventory.yaml:18:13 warning cleartext-hop Upstream/inventory spec.protocol: Upstream "inventory" connects to its Endpoints without TLS [environment=prod]
+ruralz.yaml:8:17 warning cleartext-hop Gateway/edge spec.listeners[name=http].protocol: listener "http" serves cleartext HTTP [environment=prod]
+--- stderr ---

@@ -4,6 +4,7 @@
 package transport
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -77,7 +78,13 @@ type Call struct {
 	// Upload tells that the server answers only when it has every message of the
 	// client: the method takes a stream and gives one reply.
 	Upload bool
+
+	bye atomic.Pointer[Goodbye]
 }
+
+// Goodbye returns the goodbye of the server, nil while it has none. The call is over
+// without it, but keeps what it takes of the server until then.
+func (c *Call) Goodbye() *Goodbye { return c.bye.Load() }
 
 // AsSent makes req, the request of a call, say what goes out of it: the fields that
 // are metadata, in the form that they have then, and the content type of a call. A
@@ -128,9 +135,12 @@ type Sender interface {
 	// call is over, and the response says why.
 	Send(m []byte) error
 	// Last sends m and ends the messages, for an owner that ends the call right
-	// after. It returns once m has its place on the connection, ahead of the end that
-	// the server is told of. Its error is as that of Send.
-	Last(m []byte) error
+	// after. It returns once m has its place on the connection. The server has
+	// GoodbyeTimeout from the call of Last on to read m and to end the call too, before
+	// it learns that its client is gone. Where m has no place by then, late is called,
+	// which ends the call, and Last fails. Its error is as that of Send, and there is no
+	// Goodbye then: the server learns of the end at once.
+	Last(m []byte, late func()) (*Goodbye, error)
 	// CloseSend ends the messages.
 	CloseSend() error
 }
@@ -174,7 +184,12 @@ type call struct {
 	ignored atomic.Bool
 	// sent is set once a message of a streamed call went out.
 	sent atomic.Bool
-	over sync.Once
+
+	// mu guards over, which is set once the call has ended, and bye, the goodbye of its
+	// server, which may outlast it.
+	mu   sync.Mutex
+	over bool
+	bye  *Goodbye
 }
 
 // Deadline is when the server's time is over on the wall clock, by which grpc-go
@@ -304,13 +319,40 @@ func (p *Pool) begin(ctx context.Context, g grant, spec *Call, req *http.Request
 	return c
 }
 
-// finish ends whatever is left of the call and gives its place back.
+// finish ends whatever is left of the call and gives its place back, behind the goodbye
+// of its server if there is one.
 func (c *call) finish() {
-	c.over.Do(func() {
-		c.cancel(nil)
-		c.m.c.forget(c.number)
-		c.p.settle(c.m)
-	})
+	c.mu.Lock()
+	over, bye := c.over, c.bye
+	c.over = true
+	c.mu.Unlock()
+	if over {
+		return
+	}
+	c.cancel(nil)
+	c.m.c.forget(c.number)
+	p, m := c.p, c.m
+	if bye == nil {
+		p.settle(m)
+		return
+	}
+	bye.After(func() { p.settle(m) })
+}
+
+// part begins the goodbye of the server, for which late is as in Sender.Last. It returns
+// nil once the call is over.
+func (c *call) part(late func()) *Goodbye {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.over {
+		return nil
+	}
+	// grpc-go opens the window by no more than the longest message ahead of what it reads,
+	// and no window is larger than this number (RFC 9113 section 6.9.1).
+	wide := math.MaxInt32 - streamWindow - prefix - int64(c.receiveLimit())
+	c.bye = c.m.c.part(c.number, uint32(max(wide, 0)), c.clk, late) //nolint:gosec // G115: wide is less than that number.
+	c.spec.bye.Store(c.bye)
+	return c.bye
 }
 
 // unsent reports whether nothing of a call that failed went to the server, since
@@ -570,16 +612,32 @@ func (s *sender) Send(m []byte) error {
 }
 
 // Last implements Sender.
-func (s *sender) Last(m []byte) error {
+func (s *sender) Last(m []byte, late func()) (*Goodbye, error) {
 	s.begin()
 	if cap(m) < lendable {
 		m = append(make([]byte, 0, lendable), m...)
 	}
-	if err := s.lend(m); err != nil {
-		return err
+	bye := s.c.part(late)
+	if bye == nil {
+		return nil, s.gone()
 	}
-	return s.CloseSend()
+	err := s.lend(m)
+	if err == nil {
+		err = s.CloseSend()
+	}
+	if err == nil && (s.c.Err() != nil || !bye.hold()) {
+		// Something else ended the call meanwhile, so grpc-go may have dropped the message.
+		err = s.gone()
+	}
+	if err != nil {
+		bye.Cut()
+		return nil, err
+	}
+	return bye, nil
 }
+
+// gone returns why the call is over.
+func (s *sender) gone() error { return cmp.Or(context.Cause(s.c), errClosed) }
 
 // begin notes that a message goes out, after which no other stream can take the place
 // of the call's. grpc-go hears of that before the first message. By itself it finds out

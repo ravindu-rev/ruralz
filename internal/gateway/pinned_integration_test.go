@@ -57,7 +57,7 @@ func logged(t *testing.T, n *topology.Node, text string) bool {
 // cached file whose bytes changed, and takes the file from its source again
 // once that has it.
 func TestBuiltNodePinnedContent(t *testing.T) {
-	set := builtNode(t, true)
+	set := builtNode(t)
 	set.NeedServed(t, milestone.Item{Milestone: 3, Track: milestone.GRPCGraphQL})
 	ctx := t.Context()
 

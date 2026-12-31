@@ -212,7 +212,7 @@ func TestDuplicateMemberFirstWins(t *testing.T) {
 // refuse duplicate names, so the later member, parsed from d.json, is
 // appended to the object at path.
 func TestShadowedMembersSkipped(t *testing.T) {
-	route := `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x", "labels": {"ruralz.io/a": "1"}}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`
+	route := `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x", "labels": {"ruralz.io/a": "1"}}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`
 	dups := `[{"name": "b", "port": 1, "protocol": "http"}, {"name": "b", "port": 2, "protocol": "http", "hostnames": ["h", "h"]}]`
 	for _, tc := range []struct {
 		name, src string
@@ -332,11 +332,11 @@ func yieldDocs() map[string]string {
 	var unknown strings.Builder
 	members(&unknown, 600, "u", true, one)
 	return map[string]string{
-		"labels":    `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x", "labels": {` + labels.String() + `}}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
+		"labels":    `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x", "labels": {` + labels.String() + `}}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]}}`,
 		"hostnames": envelope("Gateway", `{"listeners": [{"name": "a", "port": 1, "protocol": "http", "hostnames": `+hosts.String()+`}, {"name": "a", "port": 2, "protocol": "http"}], "trustedProxies": ["10.0.0.0/8", "10.0.0.0/8", "192.168.0.0/16"]}`),
 		"secrets":   envelope("Consumer", `{"credentials": {"apiKeys": [`+keys.String()+`]}}`),
 		"unknown":   largeSetElement(600),
-		"members":   `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x"}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]` + unknown.String() + `}}`,
+		"members":   `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x"}, "spec": {"match": {"path": {"prefix": "/"}}, "upstreams": [{"name": "u"}]` + unknown.String() + `}}`,
 	}
 }
 
@@ -487,7 +487,7 @@ func TestYieldCheckLists(t *testing.T) {
 			}
 		})
 	}
-	src := `{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "metadata": {"name": "x", "labels": {"a": "1", "b": "2", "ruralz.io/c": "3"}, "annotations": {"d": "4", "ruralz.io/conversion-data": "{}"}}, "spec": {}}`
+	src := `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "x", "labels": {"a": "1", "b": "2", "ruralz.io/c": "3"}, "annotations": {"d": "4", "ruralz.io/conversion-data": "{}"}}, "spec": {}}`
 	res := mustResource(t, &tree.FileTable{}, "r.json", src)
 	m := newMapper(v, res, nil, MaxDiagnostics, Options{Yield: func() {}})
 	m.checkReserved()

@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"go/format"
 	"os"
 	"path/filepath"
@@ -333,22 +334,17 @@ func TestCommittedPlannedIsCurrent(t *testing.T) {
 
 // TestReleasePlanned pins the served-feature table of the release to the
 // RZ-CFG-040 row of docs/architecture/02-configuration-model.md "Error
-// codes": http3 and http3AdvertisedPort of a Gateway; the match.topic of a
-// Route; and the protocols kafka, nats and mqtt of an Upstream with httpVersion
-// and messaging. Policy types take theirs from the Policy type registry, so none
-// is a row.
+// codes": the match.topic of a Route, and the protocols kafka, nats and mqtt of
+// an Upstream with messaging. Policy types take theirs from the Policy type
+// registry, so none is a row.
 func TestReleasePlanned(t *testing.T) {
 	rows, err := plannedTable(realInput(t), milestone.Released())
 	if err != nil {
 		t.Fatal(err)
 	}
 	m4 := milestone.Item{Milestone: 4}
-	http3 := milestone.Item{Milestone: 3, Track: milestone.HTTP3}
 	want := []feature{
-		{kind: "Gateway", path: "spec.listeners[].http3", planned: http3},
-		{kind: "Gateway", path: "spec.listeners[].http3AdvertisedPort", planned: http3},
 		{kind: "Route", path: "spec.match.topic", planned: m4},
-		{kind: "Upstream", path: "spec.httpVersion", planned: http3},
 		{kind: "Upstream", path: "spec.messaging", planned: m4},
 		{kind: "Upstream", path: "spec.protocol", value: "kafka", planned: m4},
 		{kind: "Upstream", path: "spec.protocol", value: "mqtt", planned: m4},
@@ -363,6 +359,21 @@ func TestReleasePlanned(t *testing.T) {
 			t.Errorf("row %+v marks a served value", r)
 		}
 	}
+}
+
+// marked returns what a release serves once it has reached the first marker that
+// the types still have, and what the refusal of that marker says.
+func marked(t *testing.T) (milestone.Serving, string) {
+	t.Helper()
+	rows, err := plannedTable(realInput(t), milestone.Released())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("no type has a marker left to refuse")
+	}
+	first := slices.MinFunc(rows, func(a, b feature) int { return milestone.Compare(a.planned, b.planned) }).planned.Milestone
+	return milestone.Serving{Release: first}, fmt.Sprintf("after the release's own (M%d)", first)
 }
 
 // TestPlannedPathsResolve checks every row of the committed table against

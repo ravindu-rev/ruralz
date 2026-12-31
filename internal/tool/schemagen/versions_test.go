@@ -449,6 +449,7 @@ func TestPlannedOfEveryVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	reached, refusal := marked(t)
 	for _, v := range versions() {
 		idx, ok := set.Index(v.apiVersion)
 		if !ok {
@@ -467,8 +468,8 @@ func TestPlannedOfEveryVersion(t *testing.T) {
 				t.Errorf("%s: no schema path %s of kind %s for the row %+v", v.apiVersion, r.path, r.kind, r)
 			}
 		}
-		if _, err := plannedTable(versionInput(t, v), milestone.Serving{Release: 3}); err == nil || !strings.Contains(err.Error(), "after the release's own (M3)") {
-			t.Errorf("%s at release M3: err = %v, want its M3 markers refused", v.apiVersion, err)
+		if _, err := plannedTable(versionInput(t, v), reached); err == nil || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("%s at a release that has reached a marker: err = %v, want %q", v.apiVersion, err, refusal)
 		}
 	}
 }

@@ -4,10 +4,12 @@
 package raft
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	hraft "github.com/hashicorp/raft"
@@ -233,8 +235,8 @@ func (s *Store) notLeader() error {
 	return controlstore.NotLeader(addr)
 }
 
-// TransferLeadership moves leadership to the most caught-up voter when
-// from leads; a no-op otherwise. Like the transfer of a stopping leader,
+// TransferLeadership moves leadership to another voter when from leads
+// (transferLeadership); a no-op otherwise. Like the transfer of a stopping leader,
 // it waits up to TransferWait on the store's clock; RZ-CP-004 when no
 // other voter took over by then.
 func (s *Store) TransferLeadership(ctx context.Context, from controlstore.ServerID) error {
@@ -248,7 +250,7 @@ func (s *Store) TransferLeadership(ctx context.Context, from controlstore.Server
 	if from != s.id || s.leadership() == nil {
 		return s.notLeader()
 	}
-	if s.otherVoters() == 0 {
+	if len(s.otherVoters()) == 0 {
 		return controlstore.Errorf(controlstore.ErrNoLeader, "%w", errNoOtherVoter)
 	}
 	tctx, cancel := context.WithCancel(ctx)
@@ -271,36 +273,74 @@ func (s *Store) TransferLeadership(ctx context.Context, from controlstore.Server
 // only voter.
 var errNoOtherVoter = errors.New("no other voter to transfer leadership to")
 
-// otherVoters counts the committed voters other than this replica.
-func (s *Store) otherVoters() int {
-	n := 0
+// voter is a committed voter other than this replica.
+type voter struct {
+	controlstore.Member
+	// heard is when this leader last heard from it, zero while it is not in
+	// contact with it.
+	heard time.Time
+}
+
+// otherVoters returns the committed voters other than this replica.
+func (s *Store) otherVoters() []voter {
+	var out []voter
 	s.machine.View(func(v controlstore.View) {
 		for _, m := range v.Members() {
 			if m.Voter && m.ServerID != s.id {
-				n++
+				out = append(out, voter{Member: m})
 			}
 		}
 	})
-	return n
+	for i := range out {
+		if at, ok := s.contact(out[i].ServerID); ok {
+			out[i].heard = at
+		}
+	}
+	return out
 }
 
-// transferLeadership hands leadership to the most caught-up voter: raft
+// successor returns the voter that the next attempt of a leadership transfer
+// names: of those in contact, one that the fewest attempts named so far, and
+// among these the one heard from last. It returns false where raft is to pick,
+// which knows whose replication is furthest along but not who still answers:
+// for the first attempt while every voter is in contact, and without any that
+// is.
+func successor(voters []voter, named map[controlstore.ServerID]int, first bool) (controlstore.Member, bool) {
+	reached := slices.DeleteFunc(slices.Clone(voters), func(v voter) bool { return v.heard.IsZero() })
+	if len(reached) == 0 || first && len(reached) == len(voters) {
+		return controlstore.Member{}, false
+	}
+	return slices.MinFunc(reached, func(a, b voter) int {
+		return cmp.Or(cmp.Compare(named[a.ServerID], named[b.ServerID]), b.heard.Compare(a.heard))
+	}).Member, true
+}
+
+// transferLeadership hands leadership to another voter (successor): raft
 // catches that voter up and has it campaign, and gives up an attempt after
 // one election timeout, which a voter far behind or a slow host exceeds.
-// The store therefore repeats the attempt, one heartbeat timeout apart,
-// until this replica no longer leads or ctx ends, and then returns the
+// The store therefore makes one attempt after another, one heartbeat timeout
+// apart, until this replica no longer leads or ctx ends, and then returns the
 // last attempt's error; errNoOtherVoter once no other voter is left.
 func (s *Store) transferLeadership(ctx context.Context) error {
-	for {
-		if s.otherVoters() == 0 {
+	named := map[controlstore.ServerID]int{}
+	for first := true; ; first = false {
+		voters := s.otherVoters()
+		if len(voters) == 0 {
 			return errNoOtherVoter
+		}
+		attempt := s.r.LeadershipTransfer
+		if to, ok := successor(voters, named, first); ok {
+			named[to.ServerID]++
+			attempt = func() hraft.Future {
+				return s.r.LeadershipTransferToServer(hraft.ServerID(to.ServerID), hraft.ServerAddress(to.Address))
+			}
 		}
 		var err error
 		if hook := s.beforeTransfer.Load(); hook != nil {
 			err = (*hook)()
 		}
 		if err == nil {
-			err = s.wait(ctx, s.r.LeadershipTransfer)
+			err = s.wait(ctx, attempt)
 		}
 		if err == nil || s.r.State() != hraft.Leader {
 			return nil
@@ -311,12 +351,18 @@ func (s *Store) transferLeadership(ctx context.Context) error {
 	}
 }
 
-// inContact reports whether the leader heard from voter id on a Raft
-// connection within one election timeout, the window in which a follower
-// still counts the leader fresh.
+// contact returns when the leader last heard from voter id on a Raft
+// connection, and whether that is within one election timeout, the window in
+// which a follower still counts the leader fresh.
+func (s *Store) contact(id controlstore.ServerID) (at time.Time, ok bool) {
+	at, ok = s.trans.lastHeard(id)
+	return at, ok && s.trans.rclk.Since(at) < s.electionTimeout()
+}
+
+// inContact reports whether the leader is in contact with voter id.
 func (s *Store) inContact(id controlstore.ServerID) bool {
-	at, ok := s.trans.lastHeard(id)
-	return ok && s.trans.rclk.Since(at) < s.electionTimeout()
+	_, ok := s.contact(id)
+	return ok
 }
 
 // RemoveVoter removes a voter as a Raft RemoveServer, then revokes its

@@ -305,7 +305,7 @@ func FuzzLoadYAML(f *testing.F) {
 func FuzzProfileJSON(f *testing.F) {
 	corpus.AddJSON(f)
 	for _, s := range []string{
-		`{"apiVersion": "ruralz/v1alpha1", "kind": "Route", "spec": {"a": [1, 2.5, true, null, {}, []]}}`,
+		`{"apiVersion": "ruralz/v1beta1", "kind": "Route", "spec": {"a": [1, 2.5, true, null, {}, []]}}`,
 		`{"a": 1, "a": 2}`, `{"a": "\ud800"}`, `{"a": 01}`, `[1]`, `{} {}`, `{"a": 1,}`, `{"x": "é\/\t"}`,
 		`{"n": -0, "big": 9223372036854775808, "f": 1e400}`, "\uFEFF{}", "{\"a\":" + strings.Repeat("[", 70) + strings.Repeat("]", 70) + "}",
 		// Tabs between a key and its ':', and a final line of a tab.

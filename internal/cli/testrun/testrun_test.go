@@ -407,12 +407,12 @@ func TestHelp(t *testing.T) {
 func TestBundleEnvironmentOfControl(t *testing.T) {
 	dir := t.TempDir()
 	file := write(t, dir, "c.yaml", passing)
-	write(t, dir, "bundle/ruralz.yaml", `apiVersion: ruralz/v1alpha1
+	write(t, dir, "bundle/ruralz.yaml", `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata: {name: edge}
 spec: {listeners: [{name: http, protocol: http, port: 8080}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: moved}
 spec: {match: {path: {prefix: "${OLD_PREFIX}"}}, redirect: {status: 308, prefix: /new}}

@@ -38,19 +38,19 @@ Chosen option: "YAML 1.2 validated by a published JSON Schema (draft 2020-12), w
 
 | Rule | Value |
 |---|---|
-| Envelope | `apiVersion: ruralz/v1alpha1`, `kind` (ten kinds), `metadata`, `spec`; `camelCase` keys and `PascalCase` kinds, except `$patch` |
+| Envelope | `apiVersion: ruralz/v1beta1`, `kind` (ten kinds), `metadata`, `spec`; `camelCase` keys and `PascalCase` kinds, except `$patch` |
 | Schema | Draft 2020-12 authoring view (accepts `${VAR}` strings) and strict rendered view, generated from one source, with `x-ruralz-*` keywords |
 | Restricted profile | Rejects non-UTF-8, byte order marks, YAML syntax errors and oversize or over-deep input, counted while parsing (RZ-CFG-001; defaults 64 MiB of source, 20,000 resources, 64 nesting levels, 1,000,000 nodes per document and 200 nodes per resource of the resource limit across one load's files, 4,000,000 at the default (target), Node limits never below CLI defaults), duplicate keys (RZ-CFG-002), anchors, aliases, merge keys (RZ-CFG-003) and custom tags and `%TAG` (RZ-CFG-004) |
 | Parser | Ruralz code in `internal/config/profile` reads the YAML 1.2.2 productions in one pass, with no token stage. Plain scalars are typed from their text by the YAML 1.2 core schema (null, true/false, decimal, `0o` and `0x` integers, floats, else string); a substituted whole-value `${VAR}`, quoted or JSON too, takes the rendered view's field type. Where libyaml-based parsers read YAML otherwise, YAML 1.2 wins: tabs never indent, the lines of a quoted scalar or flow collection are indented past their block collection, a comment needs white space before it, and reserved directives are ignored |
 | JSON | `.json` files share the loader, schema and Revision digest |
 | Bundle merge | Base files form a union; `overlays/<env>/` patch by `x-ruralz-list` strategic merge; `${VAR}` substitution runs once, between merge and validation |
 | Libraries | `santhosh-tekuri/jsonschema/v6` with its `Vocabulary` API; `go.yaml.in/yaml/v3` only in the parser's tests, as a differential oracle |
-| CRD mirror | `ruralz.io/v1alpha1` and, Planned (M3), `ruralz.io/v1beta1`, translated by changing only the group ([ADR-0016](0016-kubernetes-helm-and-crds.md)) |
+| CRD mirror | `ruralz.io/v1alpha1` and `ruralz.io/v1beta1`, translated by changing only the group ([ADR-0016](0016-kubernetes-helm-and-crds.md)) |
 
 An example resource; its JSON twin validates identically:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: orders-read
@@ -77,7 +77,7 @@ flowchart LR
   c --> r["Revision sha256 digest"]
   p -- "RZ-CFG-001 to RZ-CFG-004" --> x["Source-mapped diagnostics"]
   v -- "RZ-CFG-005, RZ-CFG-006" --> x
-  k["CRDs ruralz.io/v1alpha1"] -. "translated to ruralz/v1alpha1 and assembled into a Bundle by Ruralz Control" .-> m
+  k["CRDs ruralz.io/v1beta1"] -. "translated to ruralz/v1beta1 and assembled into a Bundle by Ruralz Control" .-> m
 ```
 
 ### Consequences

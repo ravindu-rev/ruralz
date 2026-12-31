@@ -19,7 +19,7 @@ import (
 // the listener port is ${PORT:-8080}.
 func exportBundle() map[string]string {
 	return map[string]string{
-		"ruralz.yaml": `apiVersion: ruralz/v1alpha1
+		"ruralz.yaml": `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -30,7 +30,7 @@ spec:
       port: ${PORT:-8080}
 `,
 		"upstreams.yaml": upstreamDoc("") + `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: feed
@@ -46,7 +46,7 @@ spec:
       properties:
         sku: {type: string}
 `),
-		"routes/orders.yaml": `apiVersion: ruralz/v1alpha1
+		"routes/orders.yaml": `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: orders
@@ -60,7 +60,7 @@ spec:
     - name: orders
 `,
 		"routes/assets.yaml": routeDoc("assets", "orders", ""),
-		"routes/feed.yaml": `apiVersion: ruralz/v1alpha1
+		"routes/feed.yaml": `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: feed
@@ -111,14 +111,14 @@ func TestExportGolden(t *testing.T) {
 // document.
 func TestExportLeavesOut(t *testing.T) {
 	route := func(match, tail string) string {
-		return "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: out}\nspec:\n  match:\n    " + match + "\n" + tail
+		return "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: out}\nspec:\n  match:\n    " + match + "\n" + tail
 	}
 	to := func(up string) string { return "  upstreams: [{name: " + up + "}]\n" }
 	upstream := func(name, protocol string) string {
-		return "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: " + protocol + "\n  endpoints: [{address: \"" + name + ".internal:80\"}]\n"
+		return "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: " + protocol + "\n  endpoints: [{address: \"" + name + ".internal:80\"}]\n"
 	}
 	const (
-		in = `apiVersion: ruralz/v1alpha1
+		in = `apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: in}
 spec:
@@ -128,17 +128,17 @@ spec:
     methods: [GET]
   upstreams: [{name: orders}]
 `
-		model = `apiVersion: ruralz/v1alpha1
+		model = `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: writer}
 spec: {protocol: ai, ai: {models: [{name: writer}]}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata: {name: writer}
 spec: {strategy: fallback, candidates: [{name: only, provider: writer, model: llama}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: writer}
 spec: {dialect: ollama, baseUrl: "https://ollama.internal:11434"}

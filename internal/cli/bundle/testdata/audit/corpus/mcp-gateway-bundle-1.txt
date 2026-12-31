@@ -1,0 +1,12 @@
+exit 0
+--- stdout ---
+servers/catalog.yaml:8:13 warning cleartext-hop Upstream/catalog-mcp spec.protocol: Upstream "catalog-mcp" connects to its Endpoints without TLS
+servers/orders.yaml:7:13 warning cleartext-hop Upstream/orders-mcp spec.protocol: Upstream "orders-mcp" connects to its Endpoints without TLS
+--- stderr ---
+exit 0
+--- stdout ---
+servers/catalog.yaml:8:13 warning cleartext-hop Upstream/catalog-mcp spec.protocol: Upstream "catalog-mcp" connects to its Endpoints without TLS [environment=staging]
+servers/orders.yaml:7:13 warning cleartext-hop Upstream/orders-mcp spec.protocol: Upstream "orders-mcp" connects to its Endpoints without TLS [environment=staging]
+servers/catalog.yaml:8:13 warning cleartext-hop Upstream/catalog-mcp spec.protocol: Upstream "catalog-mcp" connects to its Endpoints without TLS [environment=prod]
+servers/orders.yaml:7:13 warning cleartext-hop Upstream/orders-mcp spec.protocol: Upstream "orders-mcp" connects to its Endpoints without TLS [environment=prod]
+--- stderr ---

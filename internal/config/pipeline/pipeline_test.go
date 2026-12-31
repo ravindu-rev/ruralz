@@ -125,7 +125,7 @@ func (m methodsOf) Unary(_ *hub.Bundle, d *v1alpha1.PinnedContent, service, _ st
 // Options.GRPCMethods, without which a call to a grpc Upstream that pins
 // descriptors is no finding, since what they prove is not known.
 func TestStageIOptions(t *testing.T) {
-	const cart = `apiVersion: ruralz/v1alpha1
+	const cart = `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: cart}
 spec:
@@ -134,7 +134,7 @@ spec:
 `
 	pin := "  grpc: {descriptors: " + filePin("cart.binpb", apiPB) + "}\n"
 	call := func(service, policies string) string {
-		return "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {grpc: {service: " + service + "}}\n  upstreams: [{name: cart}]\n  policies: [" + policies + "]\n"
+		return "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: cart}\nspec:\n  match: {grpc: {service: " + service + "}}\n  upstreams: [{name: cart}]\n  policies: [" + policies + "]\n"
 	}
 	transform := func(name, value string) string {
 		return policyDoc(name, "transform.request", "  config:\n    set:\n      - {target: header, name: x-a, valueExpression: '"+value+"'}\n")

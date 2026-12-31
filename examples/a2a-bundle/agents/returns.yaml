@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: returns-agent
@@ -8,7 +8,7 @@ spec:
     - address: "returns-agent.shop.svc:8080"
 ---
 # The card says where the agent is and how to authenticate, so anybody may read it.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: returns-agent-card
@@ -21,7 +21,7 @@ spec:
     - name: returns-agent
 ---
 # JSON-RPC on /a2a, and the HTTP+JSON binding below it, such as /a2a/message:send.
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: returns-agent
@@ -37,7 +37,7 @@ spec:
     - name: returns-agent
   timeout: 15m                          # ends the event stream of a task; the client subscribes again
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: agent-token}
 spec:
@@ -48,7 +48,7 @@ spec:
         jwksUrl: https://auth.shop.example/.well-known/jwks.json
         audiences: ["https://returns.agents.shop.example/a2a"]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: agent-scope}
 spec:
@@ -56,7 +56,7 @@ spec:
   config:
     rule: 'auth.claims.scope.split(" ").exists(s, s == "returns:write")'
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: agent-rate}
 spec:

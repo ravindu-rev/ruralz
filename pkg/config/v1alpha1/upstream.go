@@ -50,11 +50,10 @@ type UpstreamSpec struct {
 	// Protocol is the protocol the Upstream speaks.
 	// +ruralz:required
 	Protocol UpstreamProtocol `json:"protocol"`
-	// HTTPVersion is the HTTP version of the connections to an http or graphql Upstream: auto, h2c or http3. Planned (M3: HTTP/3).
+	// HTTPVersion is the HTTP version of the connections to an http or graphql Upstream: auto, h2c or http3.
 	// +ruralz:default=auto
 	// +ruralz:impact=traffic
 	// +ruralz:since=2
-	// +ruralz:planned=M3:http3
 	HTTPVersion *UpstreamHTTPVersion `json:"httpVersion,omitempty"`
 	// Endpoints are static addresses.
 	// +ruralz:list=map,key=address

@@ -101,13 +101,13 @@ Each Node judges health alone (P3 in [Vision](../vision/01-vision-and-positionin
 | Passive ejection, on by default | `healthCheck.passive.consecutiveErrors`, `ejectionTime` | That many attempts matching `circuitBreaker.failureWhen` eject the Endpoint for `ejectionTime` × its ejection count, at most 10 (target) |
 | Active checks, when set | `healthCheck.active.path`, `interval`, `timeout`, `healthyThreshold`, `unhealthyThreshold`; for a `grpc` Upstream, `service` in place of `path` | `GET path` every `interval`, 10% jitter (target), or a gRPC health call, as below; 200 to 399 within `timeout` succeeds; new Endpoints start healthy |
 | Stall and suspect detection, always on | `healthCheck.stallTimeout` | An attempt without response headers after `stallTimeout` is stalled and its Endpoint suspect, as below |
-| HTTP/2 ping, on except for gRPC Upstreams, and QUIC ping, Planned (M3: HTTP/3) | `healthCheck.pingTimeout` | A connection silent for 1 s is pinged and closed once the ping goes unanswered for `pingTimeout`, as below |
+| HTTP/2 ping, on except for gRPC Upstreams, and QUIC ping | `healthCheck.pingTimeout` | A connection silent for 1 s is pinged and closed once the ping goes unanswered for `pingTimeout`, as below |
 
 At most 50% of Endpoints are passively ejected at once (target), so a bad deploy cannot empty the set; active removals, connect errors (dial timeouts, ping closes) and timeouts on suspect Endpoints bypass the cap, so a lost zone leaves rotation. With no healthy Endpoint the Node uses all (panic mode, reason `panic`); all-or-nothing panic at M1 is recommended for OQ-data-plane-7 (threshold: OQ-traffic-management-and-resilience-7). [Observability](10-observability.md) defines `ruralz_upstream_ejections_total` (reason `passive` or `active`).
 
 An attempt without response headers after `healthCheck.stallTimeout`, 1 s by default (target), is stalled; an Endpoint holding one and sending no headers for `stallTimeout` is suspect until it does: selection skips it while another remains, and an attempt timeout on it ejects it, so a `perTryTimeout` no shorter than `stallTimeout` ejects an Endpoint that sends nothing with the first attempt. Any black-holed Endpoint, `http` or gRPC, pooled or not, thus stops getting attempts within about `stallTimeout` (target).
 
-Go leaves HTTP/2 health checks off by default ([source](https://pkg.go.dev/golang.org/x/net/http2#Server)), so `HTTP2Config` pings a connection silent for 1 s, a fixed value, and closes it, resetting its streams, once the ping goes unanswered for `healthCheck.pingTimeout`, 5 s by default (target). A 2 s garbage-collection pause or two TCP retransmission timeouts only suspend new attempts: the default `pingTimeout` gives no false positives below 5 s (hypothesis). gRPC Upstreams send no keepalive pings, so `pingTimeout` does not apply to them, as a default grpc-go server answers frequent pings with GOAWAY `too_many_pings` ([source](https://github.com/grpc/grpc-go/blob/master/internal/transport/http2_server.go)); in-flight attempts on a black-holed gRPC connection thus end at `perTryTimeout` as 504 `RZ-UP-003`, since default `retryOn` omits `timeout`. A QUIC connection of an Upstream with `httpVersion: http3`, Planned (M3: HTTP/3), follows the same rule through the keep-alive and idle settings of quic-go ([source](https://github.com/quic-go/quic-go/blob/v0.67.0/interface.go)): the wait of `pingTimeout` also starts with a request that a silent server does not acknowledge, a `pingTimeout` under 2 s pings after half of it, and a host that answers that nothing listens on the port (ICMP) ends the connection at once. Either way its attempts end with error kind `reset`.
+Go leaves HTTP/2 health checks off by default ([source](https://pkg.go.dev/golang.org/x/net/http2#Server)), so `HTTP2Config` pings a connection silent for 1 s, a fixed value, and closes it, resetting its streams, once the ping goes unanswered for `healthCheck.pingTimeout`, 5 s by default (target). A 2 s garbage-collection pause or two TCP retransmission timeouts only suspend new attempts: the default `pingTimeout` gives no false positives below 5 s (hypothesis). gRPC Upstreams send no keepalive pings, so `pingTimeout` does not apply to them, as a default grpc-go server answers frequent pings with GOAWAY `too_many_pings` ([source](https://github.com/grpc/grpc-go/blob/master/internal/transport/http2_server.go)); in-flight attempts on a black-holed gRPC connection thus end at `perTryTimeout` as 504 `RZ-UP-003`, since default `retryOn` omits `timeout`. A QUIC connection of an Upstream with `httpVersion: http3` follows the same rule through the keep-alive and idle settings of quic-go ([source](https://github.com/quic-go/quic-go/blob/v0.67.0/interface.go)): the wait of `pingTimeout` also starts with a request that a silent server does not acknowledge, a `pingTimeout` under 2 s pings after half of it, and a host that answers that nothing listens on the port (ICMP) ends the connection at once. Either way its attempts end with error kind `reset`.
 
 Probe slots per Node are min(256, ceil(probes per second × `timeout`)) (target), shared across Upstreams; skipped probes count in `ruralz_upstream_probes_skipped_total` and, above 10% for 1 minute, raise degraded reason `probes_skipped` (target), both proposed to Observability. Beyond about 1,280 Endpoints per Node at `interval: 10s`, `timeout: 2s` (target), stalls, ejection and dial timeouts handle zone loss.
 
@@ -127,7 +127,7 @@ Each bound clamps those below:
 | Dial, every address of the Endpoint included; TLS handshake | `Upstream.spec.connectTimeout`; `Upstream.spec.tls.handshakeTimeout` | Error kind `connect`; `tls` |
 | State Store round trip | `Policy.spec.stateStoreTimeout`, clamped by the Route's largest (pack 8.7) | `failureMode` |
 
-Only attempt, leg or Route deadlines yield kind `timeout`, so a black-holed dial fails fast as `connect` and retries elsewhere. A QUIC dial, Planned (M3: HTTP/3), is one exchange with its TLS handshake: `connectTimeout` bounds the wait for the server's first answer and `tls.handshakeTimeout` the rest. After commit only the Route `timeout` and the idle limit below bound the body: an SSE or `ai` Upstream's `timeout: 3s` never ends a stream.
+Only attempt, leg or Route deadlines yield kind `timeout`, so a black-holed dial fails fast as `connect` and retries elsewhere. A QUIC dial is one exchange with its TLS handshake: `connectTimeout` bounds the wait for the server's first answer and `tls.handshakeTimeout` the rest. After commit only the Route `timeout` and the idle limit below bound the body: an SSE or `ai` Upstream's `timeout: 3s` never ends a stream.
 
 The same bounds hold for a gRPC call with these differences ([The leg to a grpc Upstream](07-multi-protocol.md#the-leg-to-a-grpc-upstream)). An attempt of a unary call lasts until the call ends, since only its end tells how it went, and its server gets the time of the attempt as `grpc-timeout`. The bounds of a stream up to the response headers stand still until its Upstream has something to answer, and its server gets the time of the Route. A stream whose time ends after commit gets `RZ-UP-003` in its trailers.
 
@@ -213,7 +213,7 @@ At 10% independent failures, a 20-leg window reaches 50% with probability about 
 
 An Endpoint holds at most max(8, min(2 × its weighted share, 50%) of `maxConnections`) in-flight attempts; once stalled attempts hold 50%, selection skips every Endpoint holding one (target). As detection takes about `healthCheck.stallTimeout`, `maxConnections` SHOULD exceed the attempts per Node in one `stallTimeout`, the attempts per second at its 1 s default (target), or a multi-Endpoint zone can fill the slots first.
 
-Streaming and WebSocket legs hold a slot for life, up to the Route `timeout`, so the default allows 1,024 streams per Upstream and Node (target); stream Routes SHOULD get their own Upstream. A [shared WebSocket connection](07-multi-protocol.md#shared-connections) holds one for all its sessions, until it closes. [Observability](10-observability.md) defines `ruralz_upstream_breaker_state_info`; post-close ramp, locality and slow start are OQ-traffic-management-and-resilience-8.
+Streaming and WebSocket legs hold a slot for life, up to the Route `timeout`, so the default allows 1,024 streams per Upstream and Node (target); stream Routes SHOULD get their own Upstream. A [shared WebSocket connection](07-multi-protocol.md#shared-connections) holds one for all its sessions, until it closes, and a stream to a `grpc` Upstream may hold its own through the [goodbye](07-multi-protocol.md#the-leg-to-a-grpc-upstream) of that, 5 s past its end (target). [Observability](10-observability.md) defines `ruralz_upstream_breaker_state_info`; post-close ramp, locality and slow start are OQ-traffic-management-and-resilience-8.
 
 ## Rate limiting
 
@@ -315,7 +315,7 @@ While GCRA fails, a key's buckets refill per epoch-aligned `window` instead of c
 A service limit uses a constant or absent `key`; a tiered limit is one Policy per Tier, guarded by `when`:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ratelimit-gold}
 spec:
@@ -327,7 +327,7 @@ spec:
       - {requests: 100, window: 1s}
       - {requests: 5000, window: 1m}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ratelimit-free}
 spec:
@@ -342,7 +342,7 @@ spec:
 One Policy can hold every Tier instead, its `limits[].when` selecting each Tier's entries. Keying anonymous clients by `net.prefix(source.ip, 32, 64)` ([Configuration model](02-configuration-model.md#limits)) gives an IPv4 client its address and an IPv6 client its /64, so rotating addresses within that prefix shares one bucket:
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: ratelimit-tiers}
 spec:
@@ -398,7 +398,7 @@ An `ai.token-budget` with `config.limits` budgets any key, such as a team, with 
 A Consumer quota's `window` is at least 1 s, in whole seconds, else RZ-CFG-005; `calendar: month` replaces it with the UTC calendar month, which starts at 00:00 UTC on the month's first day and lasts 28 to 31 days, for `tokens` and `currency` quotas too. Windows are fixed and epoch-aligned in UTC: `24h` resets at midnight, `720h` every 30 days. Each key and window costs one counter, `rz:qt:<consumerQuota>:<window>:<window start>:{<SHA-256 of the key value>}`, `<window>` being `month` for a calendar quota, expiring a window after it closes. A request charges each counter once: a later `quota` Policy whose counter, the Consumer quota, window and key value, an earlier Policy charged in the same request takes that Policy's decision without a call, and only the charging Policy refunds. The same holds for `ai.token-budget` Policies that name one Consumer quota, where only the one that reserved settles ([Token Budget](06-ai-llm-gateway.md#token-budget)). Renaming a Consumer resets usage under the default `key`. Scripts get `KEYS` for the Node clock's window and its nearer neighbor, pick by server `TIME` and tolerate skew up to half the window (target), half the shorter month for a calendar quota. Quotas apply per Cell.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata: {name: partner-acme}
 spec:
@@ -411,7 +411,7 @@ spec:
     - {name: monthly-requests, unit: requests, limit: 3000000, calendar: month}
     - {name: daily-tokens, unit: tokens, limit: 2000000, window: 24h}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: quota-monthly}
 spec:
@@ -493,7 +493,7 @@ Each job that ran counts `ruralz_cache_revalidations_total` on the Route that qu
 Concurrent misses for one key on one Node, up to 4,096 keys (target), reuse the first fetch like a hit through their own response chain, if storable with matching `Vary`-selected values, and record the result `coalesced`; otherwise each fetches itself. The key is the partition's URI and partition digests plus the generation token the miss's lookup read, or none, so no miss reuses a fetch from before an invalidation, and a HEAD miss, or one whose `Range` its leg forwards, only follows, as a HEAD response has no body for GET misses and a 206 is never stored. A follower waits for the leader's response headers as long as its own request lives; once the leader starts copying a storable response, a new miss leads a new flight, and the follower waits for the body at most 1 s more (target) and fetches alone as soon as the copy stops without completing, past the copy limit or the buffer budget, which the leader's tee signals at once.
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: cache-catalog}
 spec:
@@ -536,7 +536,7 @@ sequenceDiagram
 Weighted splits and blue-green use `upstreams[].weight` per request; header, cookie or query canaries a higher-ranked Route with `match.headers` or `match.when`; spike arrest a short-`window` `ratelimit`; the bulkhead `circuitBreaker.maxConnections`. Splits stick only through a client-sent header or cookie (percentage-sticky: OQ-traffic-management-and-resilience-17). Mirroring is `Route.spec.mirrors` ([Mirroring](#mirroring)).
 
 ```yaml
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: orders-split}
 spec:
@@ -626,7 +626,7 @@ Every protection is a bounded resource that rejects fast: [Data plane](03-data-p
 | Ruralz Control leader or Raft quorum lost | Derived ceiling; cache stores | Count frozen at N_frozen while new Nodes get Revisions: fail-open admits N_serving / N_frozen × 2 × limit, 20 × limit after a 10 to 100 scale-out; stores add 2% × N_serving / N_frozen of `maxmemory` per 10 s read, unsafe past 25-fold (hypothesis) | Open | Declared ceiling |
 | Nodes lost | Derived ceiling | Large decreases publish at once ([Control plane](04-control-plane-and-gitops.md#replica-roles)); keys under-admit meanwhile | Closed | No |
 | Endpoint or zone refusing connections or black-holed: new dials | Load balancing | Dials fail at once or at 1 s (target), retry elsewhere and eject past the cap; two zones hold about 500 of 1,024 slots (hypothesis) | Open | `retries`, `healthCheck`, `connectTimeout` |
-| Zone lost, black-holed: pooled HTTP/2 connections and, Planned (M3: HTTP/3), HTTP/3 ones | Load balancing | Suspect in about 1 s; the 5 s ping close resets streams, which retry, and ejects (target); two zones at 1,000 per second hold about 500 slots (hypothesis) | Open; Closed for non-idempotent methods (502 `RZ-UP-004`) | `retryOn`, `healthCheck` |
+| Zone lost, black-holed: pooled HTTP/2 connections and HTTP/3 ones | Load balancing | Suspect in about 1 s; the 5 s ping close resets streams, which retry, and ejects (target); two zones at 1,000 per second hold about 500 slots (hypothesis) | Open; Closed for non-idempotent methods (502 `RZ-UP-004`) | `retryOn`, `healthCheck` |
 | Zone lost, black-holed: pooled gRPC connections | Load balancing | Suspect in about 1 s (target); in-flight attempts, about 500 per Node at 1,000 per second over two zones, get 504 `RZ-UP-003` at `perTryTimeout`, 7.5 s, the first ejecting; no `RZ-UP-006` while `maxConnections` exceeds attempts per second (hypothesis) | Closed for in-flight attempts | `retries.perTryTimeout`, `healthCheck.stallTimeout` |
 | Endpoint reset, or a ping unanswered for `pingTimeout`, 5 s by default | Load balancing | Idempotent methods retry; others get 502 `RZ-UP-004`; shorter stalls only suspend new attempts (target) | Closed for non-idempotent methods | `retryOn`, `healthCheck.pingTimeout` |
 | Upstream TLS failure or handshake timeout | Upstream layer | 502 `RZ-UP-002`, no retry | Closed | `retryOn`, `tls`, `tls.handshakeTimeout` |

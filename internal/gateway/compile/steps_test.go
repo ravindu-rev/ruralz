@@ -85,7 +85,7 @@ func TestServeCheck(t *testing.T) {
 // are RZ-CFG-040 where they are written, whichever apiVersion their resource
 // is in, although the check reads the Revision in its hub form.
 func TestServeCheckInEitherVersion(t *testing.T) {
-	h := newHarnessOf(t, previewToolchain)
+	h := newHarnessOf(t, m3Toolchain)
 	served := h.tc.pipe.Converters().Served()
 	if len(served) < 2 {
 		t.Fatalf("the build serves %q alone", served)
@@ -105,8 +105,8 @@ func TestServeCheckInEitherVersion(t *testing.T) {
 }
 
 // TestServeCheckInFIPSMode: a Node in FIPS 140-3 mode refuses HTTP/3 on a
-// listener and on an Upstream, reached or not, with RZ-CFG-040, once even
-// where the release does not serve the field either, and serves the rest.
+// listener and on an Upstream, reached or not, with RZ-CFG-040, and serves the
+// rest.
 func TestServeCheckInFIPSMode(t *testing.T) {
 	fips := func(d *Deps) { d.FIPS = true }
 	h3 := "  protocol: http\n  httpVersion: %s\n  endpoints:\n    - address: \"127.0.0.1:9100\"\n  tls: {}\n"
@@ -117,7 +117,7 @@ func TestServeCheckInFIPSMode(t *testing.T) {
 		doc("Upstream", "quic", fmt.Sprintf(h3, "http3")),
 		routeDoc("r", "/", "up", ""),
 	}
-	h := newHarnessOf(t, previewToolchain, fips)
+	h := newHarness(t, fips)
 	want := []string{
 		`ruralz.yaml:13:14 error RZ-CFG-040 Gateway/edge spec.listeners[name=https].http3: HTTP/3 is not served in FIPS 140-3 mode`,
 		`ruralz.yaml:46:16 error RZ-CFG-040 Upstream/quic spec.httpVersion: HTTP/3 is not served in FIPS 140-3 mode`,
@@ -126,16 +126,6 @@ func TestServeCheckInFIPSMode(t *testing.T) {
 		t.Errorf("findings\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	h = newHarness(t, fips)
-	got := h.rejects(h.validate(docs...))
-	for _, l := range got {
-		if !strings.Contains(l, "is not served by this release") {
-			t.Errorf("the release refuses the field twice: %s", l)
-		}
-	}
-	if len(got) < 2 {
-		t.Errorf("findings\n%s", strings.Join(got, "\n"))
-	}
-	h = newHarnessOf(t, previewToolchain, fips)
 	h.mustCompile(h.validate(gateway(""), upstreamDoc("up", "127.0.0.1:9000", ""), routeDoc("r", "/", "up", "")), nil)
 }
 

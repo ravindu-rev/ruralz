@@ -63,7 +63,7 @@ func typedMapIndex(t *testing.T) *schemaidx.Index {
 
 // environment returns an Environment whose spec is spec.
 func environment(spec string) string {
-	return `{"apiVersion": "ruralz/v1alpha1", "kind": "Environment", "metadata": {"name": "e"}, "spec": ` + spec + `}`
+	return `{"apiVersion": "ruralz/v1beta1", "kind": "Environment", "metadata": {"name": "e"}, "spec": ` + spec + `}`
 }
 
 // TestTypedMapValues covers typed-map values in every step that reads a

@@ -179,7 +179,7 @@ func startBudgeted(t *testing.T, store string, policies [][2]string) *budgetedNo
 	}
 	var b strings.Builder
 	doc := func(kind, name, spec string) {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: %s\nmetadata:\n  name: %s\nspec:%s\n", kind, name, spec)
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: %s\nmetadata:\n  name: %s\nspec:%s\n", kind, name, spec)
 	}
 	secrets, names, shared := map[string][]byte{}, make([]string, 0, len(dialects())), ""
 	if store != "" {

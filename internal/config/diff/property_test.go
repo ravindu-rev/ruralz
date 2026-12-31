@@ -219,7 +219,7 @@ func edits() []editFunc {
 			if named(rs, v1alpha1.KindPolicy, name) != nil {
 				return rs
 			}
-			src := fmt.Sprintf("apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: %s}\nspec:\n  type: ratelimit\n  config: {key: source.ip, limits: [{requests: %d, window: 1s}]}\n", name, 1+r.IntN(100))
+			src := fmt.Sprintf("apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: %s}\nspec:\n  type: ratelimit\n  config: {key: source.ip, limits: [{requests: %d, window: 1s}]}\n", name, 1+r.IntN(100))
 			docs, _, _ := profile.Parse(context.Background(), []byte(src), 0, "x.yaml", profile.FormatYAML, profile.Options{})
 			return append(rs, &tree.Resource{ID: tree.ID{Kind: v1alpha1.KindPolicy, Name: name}, APIVersion: v1alpha1.APIVersion, Root: docs[0].Root})
 		},

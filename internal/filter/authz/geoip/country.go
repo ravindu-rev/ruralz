@@ -66,10 +66,8 @@ func (s *countrySet) has(c country) bool {
 
 // Reasons a database file is refused; each wraps the cause.
 var (
-	// errFormat reports a file that is not a MaxMind DB.
+	// errFormat reports a file that is not a MaxMind DB of ip_version 4 or 6.
 	errFormat = errors.New("not a MaxMind DB")
-	// errIPVersion reports metadata whose ip_version is neither 4 nor 6.
-	errIPVersion = errors.New("ip_version is neither 4 nor 6")
 	// errTree reports a search tree that does not walk.
 	errTree = errors.New("the search tree is invalid")
 	// errRecord reports a record whose country.iso_code is not a string,
@@ -106,17 +104,14 @@ type countryDB struct {
 
 // openCountryDB parses buf as a MaxMind DB and walks its whole search
 // tree, decoding the country of each record it reaches once: the file is
-// refused when it is not a MaxMind DB, its ip_version is neither 4 nor 6,
-// its tree does not walk, a record's country.iso_code is not a string, or
-// no record holds a two-letter upper-case code. An iso_code of any other
-// form places nothing. The returned database retains buf.
+// refused when it is not a MaxMind DB of ip_version 4 or 6, its tree does
+// not walk, a record's country.iso_code is not a string, or no record holds
+// a two-letter upper-case code. An iso_code of any other form places
+// nothing. The returned database retains buf.
 func openCountryDB(ctx context.Context, buf []byte) (*countryDB, error) {
 	r, err := maxminddb.OpenBytes(buf)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errFormat, err)
-	}
-	if v := r.Metadata.IPVersion; v != 4 && v != 6 {
-		return nil, fmt.Errorf("%w: %d", errIPVersion, v)
 	}
 	seen := map[uintptr]country{}
 	placed := false

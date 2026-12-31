@@ -472,7 +472,7 @@ func TestCalibrateSigned(t *testing.T) {
 	}
 	dir := writeBundle(t, map[string]string{
 		"ruralz.yaml": string(bundle),
-		"overlays/prod/key.yaml": "apiVersion: ruralz/v1alpha1\nkind: AIProvider\nmetadata: {name: main}\nspec:\n  baseUrl: " + s.URL() +
+		"overlays/prod/key.yaml": "apiVersion: ruralz/v1beta1\nkind: AIProvider\nmetadata: {name: main}\nspec:\n  baseUrl: " + s.URL() +
 			"\n  credentials:\n    sigv4: null\n    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_KEY}}\n",
 	})
 	l.environ = []string{"RURALZ_SECRET_KEY=" + testKey}

@@ -58,7 +58,7 @@ func convertSource(t *testing.T, p *Pipeline, src loader.Source, target string) 
 func TestConversionThroughFacade(t *testing.T) {
 	p := bothVersions(t)
 	files := validBundle()
-	files["overlays/prod/r.yaml"] = "apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: a\nspec:\n  timeout: 4s\n"
+	files["overlays/prod/r.yaml"] = "apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: a\nspec:\n  timeout: 4s\n"
 	files["upstreams.yaml"] = docs(upstreamDoc("orders")+"  timeout: ${TIMEOUT:-2s}\n", upstreamDoc("secure"))
 	src := loader.Source{FS: bundle(files), Path: "."}
 	control := loader.Source{FS: fstest.MapFS{"envs.yaml": {Data: []byte(docs(
@@ -104,8 +104,8 @@ func TestConversionBothWays(t *testing.T) {
 	files["ruralz.yaml"] = docs(alpha(gatewayDoc), beta(upstreamDoc("orders")+"  timeout: ${TIMEOUT:-2s}\n"), alpha(upstreamDoc("spare")))
 	files["routes.json"] = `{"apiVersion": "ruralz/v1beta1", "kind": "Route", "metadata": {"name": "a", "labels": {"template": "$${id}"}},
  "spec": {"match": {"path": {"prefix": "/a"}}, "upstreams": [{"name": "orders"}, {"name": "spare", "weight": 0}], "timeout": "${ROUTE_TIMEOUT:-5s}"}}` + "\n"
-	files["overlays/prod/a.yaml"] = beta("apiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: a\nspec:\n  upstreams:\n    - name: spare\n      $patch: delete\n")
-	files["overlays/prod/cart.yaml"] = "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: cart\nspec:\n  grpc:\n    descriptors: " + filePin("pb/cart.v2.pb", "another "+apiPB) + "\n"
+	files["overlays/prod/a.yaml"] = beta("apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: a\nspec:\n  upstreams:\n    - name: spare\n      $patch: delete\n")
+	files["overlays/prod/cart.yaml"] = "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: cart\nspec:\n  grpc:\n    descriptors: " + filePin("pb/cart.v2.pb", "another "+apiPB) + "\n"
 	files["pb/cart.v2.pb"] = "another " + apiPB
 	control := loader.Source{FS: fstest.MapFS{"envs.yaml": {Data: []byte(docs(
 		alpha(environmentDoc("staging", "\n  variables:\n    TIMEOUT: 3s")),

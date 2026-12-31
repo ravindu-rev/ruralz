@@ -104,8 +104,9 @@ type Store interface {
 	// local, under MayServeAssignment.
 	MayServe(a Assignment, nodeHasActive bool) bool
 
-	// TransferLeadership moves leadership to the most caught-up voter
-	// when from leads, and is a no-op otherwise. It waits up to
+	// TransferLeadership moves leadership to another voter when from
+	// leads, and is a no-op otherwise: to the most caught-up one or, when
+	// one of them is away, to one that is not. It waits up to
 	// TransferWait; RZ-CP-004 when no other voter took over by then.
 	TransferLeadership(ctx context.Context, from ServerID) error
 	// RemoveVoter removes a voter and revokes its peer certificates,

@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: bad-values}
 spec:
@@ -12,7 +12,7 @@ spec:
     - "a\ttab"
     - "a\u007fdelete"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: bedrock}
 spec:
@@ -21,7 +21,7 @@ spec:
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_BEDROCK}}}
   allowedBetas: [context-1m-2025-08-07]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: gemini}
 spec:
@@ -29,7 +29,7 @@ spec:
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_GEMINI}}}
   allowedBetas: ["", a-value]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: mistral}
 spec:
@@ -37,7 +37,7 @@ spec:
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_MISTRAL}}}
   allowedBetas: [a-value]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: ollama}
 spec:
@@ -45,7 +45,7 @@ spec:
   baseUrl: https://ollama.example
   allowedBetas: [a-value]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: no-values}
 spec:
@@ -53,7 +53,7 @@ spec:
   credentials: {apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_NO_VALUES}}}
   allowedBetas: []
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: openai}
 spec:

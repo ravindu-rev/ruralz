@@ -234,7 +234,7 @@ func TestDiffFiles(t *testing.T) {
 		}
 	}
 	run(t, "bundle", "diff", dump, b).want(t, "dump vs directory", command.ExitNegative, timeoutDiff(revA.Digest, rb), "")
-	jsonBundle := writeFile(t, "bundle.json", `{"apiVersion": "ruralz/v1alpha1", "kind": "Gateway", "metadata": {"name": "edge"},
+	jsonBundle := writeFile(t, "bundle.json", `{"apiVersion": "ruralz/v1beta1", "kind": "Gateway", "metadata": {"name": "edge"},
 "spec": {"listeners": [{"name": "http", "protocol": "http", "port": 8080}]}}`)
 	r := run(t, "bundle", "diff", "--output", "json", jsonBundle, jsonBundle)
 	r.wantCode(t, "JSON one-file Bundle", command.ExitOK)

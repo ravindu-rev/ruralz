@@ -26,6 +26,10 @@ import (
 // reordering, loss, or content that comes late, makes a request wait at all.
 const settleWait = 200 * time.Millisecond
 
+// dropWait bounds how long the end of an exchange waits for the rest of the
+// request that already came (target), which is there unless it has a gap.
+const dropWait = time.Millisecond
+
 // protoHTTP3 is a request's Proto. quic-go puts the :protocol of an
 // extended CONNECT there.
 const protoHTTP3 = "HTTP/3.0"
@@ -33,22 +37,30 @@ const protoHTTP3 = "HTTP/3.0"
 // exchange is one request and its response on one stream.
 type exchange struct {
 	clk clock.Clock
+	// str and qs are nil once the exchange ended.
 	str *http3.Stream
 	qs  *quic.Stream
-	r   *http.Request // the handler's
-	w   *writer
+	// unread is the connection's, which has a record of the stream until the
+	// exchange ends.
+	unread *unread
+	r      *http.Request // the handler's
+	w      *writer
 	// body is what the handler reads; r.Body holds it unless the request
 	// proved to have no content.
 	body *body
+	// sendsFirst is set for a client that shows no response before its whole
+	// request is out.
+	sendsFirst bool
 	// cancel ends the request's context.
 	cancel context.CancelFunc
 }
 
 // newExchange takes the stream of w and r over from quic-go, whose server
 // leaves a stream taken over to its new owner: end or reset closes it.
-func newExchange(clk clock.Clock, w http.ResponseWriter, r *http.Request) *exchange {
+func newExchange(clk clock.Clock, u *unread, w http.ResponseWriter, r *http.Request) *exchange {
 	str := w.(http3.HTTPStreamer).HTTPStream()
-	x := &exchange{clk: clk, str: str, qs: str.QUICStream()}
+	x := &exchange{clk: clk, str: str, qs: str.QUICStream(), unread: u, sendsFirst: sendsFirst(r.Header)}
+	u.take(str.StreamID())
 	ctx, cancel := context.WithCancel(r.Context())
 	x.cancel = cancel
 	// quic-go writes the trailer section it received to the Trailer field of
@@ -141,7 +153,7 @@ func contentUnusual(method string) bool {
 }
 
 // received reports whether the end of the request already arrived, though
-// not necessarily everything before it.
+// not necessarily everything before it: the client sent it all.
 func (x *exchange) received() bool {
 	var known atomic.Bool
 	x.qs.SetReceiveFinalSizeCallback(func(int64) { known.Store(true) })
@@ -158,19 +170,70 @@ func (x *exchange) received() bool {
 func (x *exchange) end(completed bool) {
 	defer x.cancel()
 	x.body.stop()
-	if !x.w.finish(completed) {
+	switch {
+	case !x.w.finish(completed):
 		x.reset(x.abortCode())
-		return
+	case !x.takeRest():
+		x.reset(http3.ErrCodeRequestCanceled)
+	default:
+		x.stopReading(http3.ErrCodeNoError)
+		_ = x.str.Close()
 	}
-	x.str.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
-	_ = x.str.Close()
+	x.letGo()
+}
+
+// takeRest reads and drops the rest of the request of a client that sends it
+// all before it shows the response, unless it already did. It has as long as
+// the handler had to read it, so no time where no deadline was set. It returns
+// false when the client was not done by then, which would now wait for ever: a
+// reset ends its wait.
+func (x *exchange) takeRest() bool {
+	until := x.body.deadline()
+	if !x.sendsFirst || until.IsZero() || x.received() {
+		return true
+	}
+	x.cancel() // The handler returned, so what still runs for it ends.
+	_ = x.qs.SetReadDeadline(until)
+	_, err := io.Copy(io.Discard, rest{x})
+	return !errors.Is(err, os.ErrDeadlineExceeded)
+}
+
+// rest reads what is left of the request, frames and all.
+type rest struct{ x *exchange }
+
+// Read implements io.Reader.
+func (r rest) Read(p []byte) (int, error) {
+	n, err := r.x.qs.Read(p)
+	r.x.unread.advance(r.x.qs.StreamID(), int64(n))
+	return n, err
+}
+
+// letGo drops the stream, which nothing uses any more. Something may still
+// have the request, such as a dial to an Upstream that net/http completes for
+// later ones, and must not hold the memory of a connection that ended.
+func (x *exchange) letGo() {
+	x.str, x.qs, x.w.hw = nil, nil, nil
+	x.body.src, x.body.from = nil, nil
 }
 
 // reset resets both directions of the stream with code.
 func (x *exchange) reset(code http3.ErrCode) {
 	x.cancel()
-	x.str.CancelRead(quic.StreamErrorCode(code))
+	x.stopReading(code)
 	x.str.CancelWrite(quic.StreamErrorCode(code))
+}
+
+// stopReading tells the client with code that what is left of the request is
+// not needed. It first reads and drops what already came, which would stay in
+// memory until the client has the whole response.
+func (x *exchange) stopReading(code http3.ErrCode) {
+	id := x.qs.StreamID()
+	if n := x.unread.left(id); n > 0 {
+		_ = x.qs.SetReadDeadline(x.clk.Now().Add(dropWait))
+		_, _ = io.CopyN(io.Discard, rest{x}, n)
+	}
+	x.str.CancelRead(quic.StreamErrorCode(code))
+	x.unread.give(id)
 }
 
 // abortCode returns the code of a stream reset for an aborted request.
@@ -199,6 +262,9 @@ type body struct {
 	// a Read wait that Close ended; closed is set under it.
 	gate   sync.Mutex
 	closed atomic.Bool
+	// until is the last deadline set that had not passed yet. One that had
+	// only ends a Read.
+	until time.Time
 
 	mu   sync.Mutex // held by the one Read at a time
 	left int64      // content to come by the Content-Length, negative without one
@@ -229,6 +295,9 @@ func (b *body) Read(p []byte) (int, error) {
 	b.x.w.sendContinue()
 	for {
 		n, err := b.src.Read(p)
+		if n > 0 {
+			b.x.unread.advance(b.x.qs.StreamID(), int64(n))
+		}
 		if b.left -= int64(n); n > 0 && b.left == 0 {
 			for err == nil {
 				_, err = b.src.Read(nil)
@@ -289,10 +358,20 @@ func (b *body) Close() error {
 func (b *body) setDeadline(t time.Time) error {
 	b.gate.Lock()
 	defer b.gate.Unlock()
+	if t.IsZero() || t.After(b.x.clk.Now()) {
+		b.until = t
+	}
 	if b.closed.Load() {
 		return nil
 	}
 	return b.x.str.SetReadDeadline(t)
+}
+
+// deadline returns until when the content may be read, zero without a bound.
+func (b *body) deadline() time.Time {
+	b.gate.Lock()
+	defer b.gate.Unlock()
+	return b.until
 }
 
 // stop closes the body and waits for a Read under way, so nothing touches

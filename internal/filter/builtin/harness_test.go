@@ -177,7 +177,7 @@ const pluginName = "pl"
 // configSchema of a mode enum and a limit its rule bounds.
 func pluginDoc() string {
 	return `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: ` + pluginName + `
@@ -225,7 +225,7 @@ const toolRoute = "tool"
 // two methods, so that a tool names its own.
 func toolRouteDoc() string {
 	return `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: ` + toolRoute + `
@@ -265,7 +265,7 @@ const (
 // aiModerator.
 func aiDocs() string {
 	return `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: ` + aiUpstream + `
@@ -273,7 +273,7 @@ spec:
   protocol: ai
   ai: {models: [{name: chat}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIModel
 metadata:
   name: chat
@@ -283,7 +283,7 @@ spec:
     - {name: primary, provider: local, model: small}
   limits: {maxOutputTokens: 100}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: local
@@ -292,7 +292,7 @@ spec:
   baseUrl: https://models.example
   pricing: {currency: USD, version: v1, models: [{model: small, inputPerMillionTokens: "1", outputPerMillionTokens: "2"}]}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata:
   name: ` + aiModerator + `
@@ -309,7 +309,7 @@ const graphQLUpstream = "graph"
 // graphQLDoc is graphQLUpstream as a Bundle holds it.
 func graphQLDoc() string {
 	return `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: ` + graphQLUpstream + `
@@ -390,7 +390,7 @@ func bundle(typ v1alpha1.PolicyType, config string, scope phase.Scope) fstest.Ma
 		routeUpstreams, more = "  upstreams:\n    - name: "+graphQLUpstream+"\n", graphQLDoc()
 	default:
 	}
-	root := `apiVersion: ruralz/v1alpha1
+	root := `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -400,7 +400,7 @@ spec:
       protocol: http
       port: 8080
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: up
@@ -409,7 +409,7 @@ spec:
   endpoints:
     - address: "127.0.0.1:9000"
 ` + upstreamPolicies + `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata:
   name: acme
@@ -433,7 +433,7 @@ spec:
       currency: USD
       calendar: month
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: r
@@ -442,10 +442,10 @@ spec:
     path:
       prefix: /
 ` + routeUpstreams + routePolicies + more
-	pol := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"` + policyName + `"},` +
+	pol := `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"` + policyName + `"},` +
 		`"spec":{"type":"` + string(typ) + `","config":` + config + `}}`
 	if typ == v1alpha1.PolicyTypePlugin {
-		pol = `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"` + policyName + `"},` +
+		pol = `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"` + policyName + `"},` +
 			`"spec":{"type":"plugin","plugin":"` + pluginName + `","filterClass":"authz","failureMode":"closed","config":` + config + `}}`
 		root += pluginDoc()
 	}

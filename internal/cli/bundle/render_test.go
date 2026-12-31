@@ -26,7 +26,7 @@ import (
 func renderBundle() map[string]string {
 	return map[string]string{
 		"ruralz.yaml": gatewayDoc,
-		"a-routes.yaml": `apiVersion: ruralz/v1alpha1
+		"a-routes.yaml": `apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: orders
@@ -40,7 +40,7 @@ spec:
   timeout: ${TIMEOUT:-5s}
 `,
 		"b-upstreams.yaml": upstreamDoc("  timeout: 2s\n"),
-		"overlays/prod/upstream.yaml": `apiVersion: ruralz/v1alpha1
+		"overlays/prod/upstream.yaml": `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -53,7 +53,7 @@ spec:
 // renderedYAML is the rendered Bundle of renderBundle with the Route
 // timeout t and the Upstream timeout u.
 func renderedYAML(t, u string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -63,7 +63,7 @@ spec:
       protocol: http
       port: 8080
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -73,7 +73,7 @@ spec:
     - address: "orders.internal:80"
   timeout: "` + u + `"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: orders
@@ -381,7 +381,7 @@ func TestRenderFlagCombinations(t *testing.T) {
 
 // renderedSimple is the rendered Bundle of simpleBundle.
 func renderedSimple() string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -391,7 +391,7 @@ spec:
       protocol: http
       port: 8080
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -400,7 +400,7 @@ spec:
   endpoints:
     - address: "orders.internal:80"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: orders

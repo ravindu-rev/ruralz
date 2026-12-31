@@ -203,21 +203,25 @@ func serveTypeScriptPDK(t *testing.T, _ string) {
 		return m
 	}
 	add(manifest(readTarGz(t, data)["package/package.json"]), data)
-	// The esbuild of a platform is a package of its own beside esbuild.
-	modules := filepath.Join(pdk, "node_modules")
-	esbuild, err := filepath.EvalSymlinks(filepath.Join(modules, "esbuild"))
-	if err != nil {
-		t.Fatal(err)
+	// Each tool's program for a platform is a package of its own beside the
+	// tool, which npm asks for by the name the tool gives it.
+	var tools []string
+	for _, tool := range []string{"esbuild", "typescript"} {
+		dir, err := filepath.EvalSymlinks(filepath.Join(pdk, "node_modules", tool))
+		if err != nil {
+			t.Fatal(err)
+		}
+		platforms, err := filepath.Glob(filepath.Join(filepath.Dir(dir), "@"+tool, "*"))
+		if err != nil || len(platforms) == 0 {
+			t.Fatalf("%s has no program for this platform beside it (%v)", tool, err)
+		}
+		tools = append(append(tools, platforms...), dir)
 	}
-	platforms, err := filepath.Glob(filepath.Join(filepath.Dir(esbuild), "@esbuild", "*"))
-	if err != nil || len(platforms) == 0 {
-		t.Fatalf("esbuild has no program for this platform beside it (%v)", err)
-	}
-	for _, dir := range append(platforms, esbuild, filepath.Join(modules, "typescript")) {
+	for _, dir := range tools {
 		data := npmPackage(t, dir)
 		m := manifest(readTarGz(t, data)["package/package.json"])
 		add(m, data)
-		// npm asks for the esbuild of every platform, and installs its own.
+		// npm asks for the program of every platform, and installs its own.
 		others, _ := m["optionalDependencies"].(map[string]any)
 		for name, version := range others {
 			if held["/"+name] == nil {

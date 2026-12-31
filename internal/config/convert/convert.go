@@ -9,8 +9,8 @@
 // apiVersions and converting a Bundle never changes its Revision.
 //
 // The hub field set equals ruralz/v1alpha1 exactly, and ruralz/v1beta1
-// (Planned (M3)) declares every field as ruralz/v1alpha1 has it, so both
-// converters are the identity. Every caller still converts through a
+// declares every field as ruralz/v1alpha1 has it, so both converters are the
+// identity. Every caller still converts through a
 // Registry, so an apiVersion that renames a field plugs in without touching
 // the callers. Converters work on generic value trees (tree.Node), not on
 // typed structs, and accept partial documents: an overlay patch with
@@ -32,10 +32,9 @@
 // form: Registry.ToHub strips it after the spoke converter ran. No
 // converter writes it yet.
 //
-// The registry also holds the deprecation lifecycle table (empty while
-// nothing is deprecated), from which Deprecations reports RZ-CFG-025
-// warnings on the tree as authored; stage G calls it before it writes the
-// defaults.
+// The registry also holds the deprecation lifecycle table, from which
+// Deprecations reports RZ-CFG-025 warnings on the tree as authored; stage G
+// calls it before it writes the defaults.
 //
 // A Registry is immutable after construction and safe for concurrent use.
 // The package never logs, reads files, the network or the clock.
@@ -185,10 +184,12 @@ type Lifecycle struct {
 // deprecated by the release that ships its successor
 // (docs/engineering/04-release-versioning-and-compatibility.md "apiVersion
 // lifecycle and deprecation windows"), which names here the release that
-// removes it, in one line:
-//
-//	return Lifecycle{APIVersions: map[string]Notice{v1alpha1.APIVersion: {Removal: "<release>", Replacement: v1beta1.APIVersion}}}
-func lifecycle() Lifecycle { return Lifecycle{} }
+// removes it.
+func lifecycle() Lifecycle {
+	return Lifecycle{APIVersions: map[string]Notice{
+		v1alpha1.APIVersion: {Removal: "0.8.0", Replacement: v1beta1.APIVersion},
+	}}
+}
 
 // Deprecated returns the notice of a deprecated apiVersion in the release's
 // deprecation table, and false for one that is not deprecated.

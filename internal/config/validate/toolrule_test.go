@@ -64,7 +64,7 @@ func toolServices(t *testing.T) map[string]*transcode.Shared {
 // cartTool returns the ai.mcp Policy tools with the tool cart, which calls the Route r and
 // has the fields fields, on line 9.
 func cartTool(fields string) string {
-	return "apiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: tools}\nspec:\n  type: ai.mcp\n  config:\n    serverName: shop\n    tools:\n" +
+	return "apiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: tools}\nspec:\n  type: ai.mcp\n  config:\n    serverName: shop\n    tools:\n" +
 		"      - {name: cart, route: r, description: A tool., " + fields + "}\n"
 }
 

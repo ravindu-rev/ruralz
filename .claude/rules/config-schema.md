@@ -11,11 +11,11 @@ Authority: `docs/architecture/02-configuration-model.md` owns kinds, fields, Pol
 
 ## Ground rules
 
-- The Go types in `pkg/config/v1alpha1` are the only source of `api/schema/ruralz/v1alpha1/{authoring,rendered}.schema.json` and of the served-feature table `internal/config/registry/planned_gen.go`. Never edit either. After a change run `go generate ./pkg/config/v1alpha1` and commit types, JSON and table together; `TestCommittedSchemaIsCurrent` and `TestCommittedPlannedIsCurrent` fail on stale output and `make generate` diffs against the index.
+- The configuration has two versions, `pkg/config/v1alpha1` and `pkg/config/v1beta1`, with the same kinds, fields, defaults and checks (`TestVersionsAgree`): make every change in both. Their Go types are the only source of `api/schema/ruralz/<version>/{authoring,rendered}.schema.json`, and those of `v1alpha1` also of the served-feature table `internal/config/registry/planned_gen.go` and of the CustomResourceDefinitions in `deploy/crds`. Never edit any of these. After a change run `go generate ./pkg/config/...` and commit types and output together; `TestCommittedSchemaIsCurrent` and `TestCommittedPlannedIsCurrent` fail on stale output and `make generate` diffs against the index.
 - Add or change a field only when the configuration model defines it; its Kind catalog sketches are normative for names, `# required` and list types. Otherwise ask the owner.
 - `pkg/` non-test files import only the standard library and `pkg/`.
 - The 10 kinds are fixed (foundation pack section 3).
-- Every field added within an apiVersion carries `+ruralz:since=<n>`: n is the schema level of the first release that ships it, one above the highest level a release has shipped (the `0.1.0` fields are level 0), so every field added before the next release shares that level. Changing a `v1alpha1` default stays a question for the owner.
+- Every field added within an apiVersion carries `+ruralz:since=<n>` in `v1alpha1`, and none in `v1beta1` before its first release: n is the schema level of the first release that ships it, one above the highest level a release has shipped (the `0.1.0` fields are level 0), so every field added before the next release shares that level. Changing a `v1alpha1` default stays a question for the owner.
 
 ## Translating a sketch
 
@@ -62,9 +62,9 @@ An unknown marker, or a marker given a value it does not take, fails generation 
 
 The type must first be in foundation pack section 10 and in the configuration model.
 
-1. Add the `PolicyType` constant in `pkg/config/v1alpha1/policy.go` with a doc comment ending in its tag, such as `Planned (M3: AI gateway)`; add `//nolint:gosec // A Policy type name, not a credential.` only if gosec reports it.
-2. Add the config struct to `policy_config.go` with `+ruralz:policyType=<type>`, marked `+ruralz:open` (with its nested structs) unless the configuration model registers every `config` field.
-3. Append the struct to `policyConfigTypes()` in `internal/tool/schemagen/kinds.go`.
+1. In both versions, add the `PolicyType` constant in `policy.go` with a doc comment ending in its tag, such as `Planned (M3: AI gateway)`; add `//nolint:gosec // A Policy type name, not a credential.` only if gosec reports it.
+2. In both versions, add the config struct to `policy_config.go` with `+ruralz:policyType=<type>`, marked `+ruralz:open` (with its nested structs) unless the configuration model registers every `config` field.
+3. Append the struct to the configs of both versions in `internal/tool/schemagen/kinds.go`.
 4. Update the Policy type count in `TestKeywords` (`internal/tool/schemagen/schemagen_test.go`), the check and its message.
 5. Regenerate.
 

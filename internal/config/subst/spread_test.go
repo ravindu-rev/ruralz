@@ -58,7 +58,7 @@ func filler(n int) string { return strings.Repeat("a", n*byteUnit) }
 
 // policySpec returns a Policy document of the given spec members.
 func policySpec(members string) string {
-	return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{` + members + `}}`
+	return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{` + members + `}}`
 }
 
 // spreadShapes are the members of that class, one per code path, each at
@@ -96,11 +96,11 @@ func spreadShapes() []spreadShape {
 		}},
 		{name: "itemElem: a wide keyed entry, its key last", build: func(n int) string {
 			entry := "{" + repeat(n, ",", func(i int) string { return `"m` + strconv.Itoa(i) + `":"x"` }) + `,"name":"h","port":"${A}"}`
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"g"},"spec":{"listeners":[` + entry + `]}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"g"},"spec":{"listeners":[` + entry + `]}}`
 		}},
 		{name: "itemElem: a wide composite set element", build: func(n int) string {
 			elem := "{" + repeat(n, ",", func(i int) string { return `"m` + strconv.Itoa(i) + `":"x"` }) + `,"z":"${A}"}`
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"methods":[` + elem + `]}}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"methods":[` + elem + `]}}}`
 		}},
 		{
 			name: "hints: the index over many names", nlogn: true,
@@ -116,14 +116,14 @@ func spreadShapes() []spreadShape {
 		{
 			name: "retype: a long integer in an integer field", vars: func(n int) Map { return Map{"B": strings.Repeat("0", n*byteUnit) + "1"} },
 			build: func(int) string {
-				return `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"g"},"spec":{"listeners":[{"name":"h","port":"${B}"}]}}`
+				return `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"g"},"spec":{"listeners":[{"name":"h","port":"${B}"}]}}`
 			},
 		},
 		{name: "retype: a long float in a number field", vars: func(n int) Map {
 			k := n * byteUnit / 4
 			return Map{"B": strings.Repeat("0", k) + "1." + strings.Repeat("5", k) + "e" + strings.Repeat("0", k)}
 		}, build: func(int) string {
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"g"},"spec":{"telemetry":{"traceSampling":"${B}"}}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"g"},"spec":{"telemetry":{"traceSampling":"${B}"}}}`
 		}},
 		{name: "literal: a long framed credential header value", vars: func(int) Map { return Map{"A": "t"} }, build: func(n int) string {
 			value := "${A}" + strings.Repeat("; ", n*byteUnit/2)
@@ -133,7 +133,7 @@ func spreadShapes() []spreadShape {
 			return `{"apiVersion":"other/v1","kind":` + quote("K"+filler(n)+"${A}") + `,"metadata":{"name":"x"}}`
 		}},
 		{name: "forbidden: a long CEL text with an escape", build: func(n int) string {
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":` + quote(filler(n)+"$${x}"+needles) + `}}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":` + quote(filler(n)+"$${x}"+needles) + `}}}`
 		}},
 	}
 }

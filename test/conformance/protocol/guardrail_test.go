@@ -513,7 +513,7 @@ func guardedKey(account string) string { return "/etc/ruralz/ai/" + account + ".
 func guardedBundle(mocks map[string]*mockai.Server, opt guardedOptions) []byte {
 	var b strings.Builder
 	doc := func(kind, name, spec string) {
-		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1alpha1\nkind: %s\nmetadata: {name: %s}\nspec:%s\n", kind, name, spec)
+		fmt.Fprintf(&b, "---\napiVersion: ruralz/v1beta1\nkind: %s\nmetadata: {name: %s}\nspec:%s\n", kind, name, spec)
 	}
 	doc("Gateway", "guarded", `
   admin:

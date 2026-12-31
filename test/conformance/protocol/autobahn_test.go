@@ -170,7 +170,7 @@ func needsAutobahn(t *testing.T) {
 // host, since it takes what it is asked for from the path.
 func autobahnBundle(echo string, servers map[string]*fuzzingServer) []byte {
 	var b strings.Builder
-	b.WriteString(`apiVersion: ruralz/v1alpha1
+	b.WriteString(`apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata: {name: autobahn}
 spec:
@@ -181,7 +181,7 @@ spec:
 `)
 	route := func(name, match, address string, compressed bool) {
 		fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: %[1]s}
 spec:
@@ -190,7 +190,7 @@ spec:
   endpoints: [{address: "%[3]s"}]
   websocket: {compression: %[4]t}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: %[1]s}
 spec:

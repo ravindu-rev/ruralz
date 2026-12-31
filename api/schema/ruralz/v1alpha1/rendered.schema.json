@@ -3469,11 +3469,11 @@
           }
         },
         "http3": {
-          "description": "HTTP3 adds HTTP/3 on UDP on the same port; https only, and not beside proxyProtocol: true. Planned (M3: HTTP/3); refused in FIPS 140-3 mode.",
+          "description": "HTTP3 adds HTTP/3 on UDP on the same port; https only, and not beside proxyProtocol: true; refused in FIPS 140-3 mode.",
           "type": "boolean"
         },
         "http3AdvertisedPort": {
-          "description": "HTTP3AdvertisedPort is the UDP port clients reach, which Alt-Svc advertises where a balancer maps another UDP port to the listener's; default port. Only with http3: true. Planned (M3: HTTP/3).",
+          "description": "HTTP3AdvertisedPort is the UDP port clients reach, which Alt-Svc advertises where a balancer maps another UDP port to the listener's; default port. Only with http3: true.",
           "maximum": 65535,
           "minimum": 1,
           "type": "integer",
@@ -6837,7 +6837,7 @@
         "httpVersion": {
           "$ref": "#/$defs/UpstreamHTTPVersion",
           "default": "auto",
-          "description": "HTTPVersion is the HTTP version of the connections to an http or graphql Upstream: auto, h2c or http3. Planned (M3: HTTP/3).",
+          "description": "HTTPVersion is the HTTP version of the connections to an http or graphql Upstream: auto, h2c or http3.",
           "x-ruralz-impact": [
             "traffic"
           ],

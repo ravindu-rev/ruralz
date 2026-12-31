@@ -20,7 +20,7 @@ import (
 // pluginDoc returns a plugin Policy with config, whose members get no
 // schema checks and no defaults.
 func pluginDoc(config string) string {
-	return `{"apiVersion": "ruralz/v1alpha1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "plugin", "plugin": "pl", "config": ` + config + `}}`
+	return `{"apiVersion": "ruralz/v1beta1", "kind": "Policy", "metadata": {"name": "p"}, "spec": {"type": "plugin", "plugin": "pl", "config": ` + config + `}}`
 }
 
 // TestHugeCaps covers Options.MaxDiagnostics at the top of the int range,

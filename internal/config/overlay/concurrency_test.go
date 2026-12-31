@@ -24,7 +24,7 @@ func TestConcurrentCheckBase(t *testing.T) {
 	files := &tree.FileTable{}
 	var rs []*tree.Resource
 	for _, typ := range []string{"validation.json-schema", "cors", "plugin", "headers", "auth.jwt", "ratelimit", "quota", "transform.request"} {
-		src := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"` + typ +
+		src := `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"` + typ +
 			`","config":{"schema":{"$patch":1},"x":{"$patch":2},"l":[{"$patch":3}]}}}`
 		for i := range 16 {
 			rs = append(rs, docs(t, files, tree.RoleBase, typ+strconv.Itoa(i)+".yaml", src)...)
@@ -67,7 +67,7 @@ func TestCheckBaseWorkerYield(t *testing.T) {
 	for i := range 600 {
 		keys = append(keys, `"k`+strconv.Itoa(i)+`":{"$patch":1}`)
 	}
-	src := `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"cors","config":{` + strings.Join(keys, ",") + `}}}`
+	src := `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"cors","config":{` + strings.Join(keys, ",") + `}}}`
 	base := Options{Schemas: schemas(t), Files: files}
 	want := 0
 	one := base

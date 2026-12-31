@@ -28,7 +28,7 @@ func apply(t *testing.T, src string, vars Map, hints ...string) (*tree.Resource,
 // prefixRoute is a Route whose spec.match.path.prefix (a plain string
 // field) holds text.
 func prefixRoute(text string) string {
-	return `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"path":{"prefix":` + quote(text) + `}}}}`
+	return `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"path":{"prefix":` + quote(text) + `}}}}`
 }
 
 func quote(s string) string {
@@ -159,7 +159,7 @@ func TestSubstitute(t *testing.T) {
 // -010 and -011 (the hint names the nearest spec.variables key for an
 // Environment source and nothing for the process environment).
 func TestDiagnosticText(t *testing.T) {
-	src := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},
+	src := `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},
 "spec":{"match":{"path":{"prefix":"${HTTPS_PROT}"},"when":"${X}"},
 "timeout":"${1X}","upstreams":[{"name":"${U}"}]}}`
 	_, ds := apply(t, src, Map{"HTTPS_PORT": "1"}, "HTTPS_PORT", "OTHER")
@@ -183,7 +183,7 @@ func TestDiagnosticText(t *testing.T) {
 // by substituted text, so no stage E diagnostic reveals a variable's
 // value; the tree holds the substituted values.
 func TestPathsUseAuthoredKeys(t *testing.T) {
-	src := `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"g"},"spec":{
+	src := `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"g"},"spec":{
 "listeners":[{"name":"${N}","protocol":"http","port":"${U}"},{"name":"${MY_TOKEN}","protocol":"http","port":1}],
 "trustedProxies":["${P}"]}}`
 	r, ds := apply(t, src, Map{"N": "h", "MY_TOKEN": "s3cr3t"})
@@ -213,21 +213,21 @@ func TestRetype(t *testing.T) {
 		inner := `"` + member + `":` + quote(text)
 		switch path {
 		case "listener":
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"g"},"spec":{"listeners":[{"name":"h",` + inner + `}]}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"g"},"spec":{"listeners":[{"name":"h",` + inner + `}]}}`
 		case "telemetry":
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"g"},"spec":{"telemetry":{` + inner + `}}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"g"},"spec":{"telemetry":{` + inner + `}}}`
 		case "limits":
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"g"},"spec":{"limits":{` + inner + `}}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"g"},"spec":{"limits":{` + inner + `}}}`
 		case "discovery":
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"u"},"spec":{"discovery":{"type":"dns",` + inner + `}}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"u"},"spec":{"discovery":{"type":"dns",` + inner + `}}}`
 		case "labels":
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","labels":{` + inner + `}},"spec":{}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","labels":{` + inner + `}},"spec":{}}`
 		case "plugin":
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","config":{` + inner + `}}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"plugin","config":{` + inner + `}}}`
 		case "schema":
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"validation.json-schema","config":{"schema":{"properties":{"a":{` + inner + `}}}}}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"validation.json-schema","config":{"schema":{"properties":{"a":{` + inner + `}}}}}}`
 		case "schemadoc":
-			return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"validation.json-schema","config":{` + inner + `}}}`
+			return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"validation.json-schema","config":{` + inner + `}}}`
 		}
 		return ""
 	}
@@ -317,12 +317,12 @@ func TestForbiddenPositions(t *testing.T) {
 	}{
 		{
 			name: "mapping key",
-			src:  `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","labels":{"${K}":"v"}},"spec":{}}`,
+			src:  `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","labels":{"${K}":"v"}},"spec":{}}`,
 			want: []string{CodeForbidden},
 		},
 		{
 			name: "mapping key with an escape",
-			src:  `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","labels":{"$${K}":"v"}},"spec":{}}`,
+			src:  `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","labels":{"$${K}":"v"}},"spec":{}}`,
 			want: []string{CodeForbidden},
 		},
 		{
@@ -332,66 +332,66 @@ func TestForbiddenPositions(t *testing.T) {
 		},
 		{
 			name: "kind",
-			src:  `{"apiVersion":"ruralz/v1alpha1","kind":"${K}","metadata":{"name":"r"},"spec":{}}`,
+			src:  `{"apiVersion":"ruralz/v1beta1","kind":"${K}","metadata":{"name":"r"},"spec":{}}`,
 			want: []string{CodeForbidden},
 		},
 		{
 			name: "metadata.name",
-			src:  `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"${N}"},"spec":{}}`,
+			src:  `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"${N}"},"spec":{}}`,
 			want: []string{CodeForbidden},
 		},
 		{
 			name: "metadata.name with an escape",
-			src:  `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"$${N}"},"spec":{}}`,
+			src:  `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"$${N}"},"spec":{}}`,
 			want: []string{CodeForbidden}, path: "metadata.name", text: "$${N}",
 		},
 		{
 			name: "x-ruralz-ref",
-			src:  `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"upstreams":[{"name":"${UNDEFINED}"}]}}`,
+			src:  `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"upstreams":[{"name":"${UNDEFINED}"}]}}`,
 			want: []string{CodeForbidden},
 		},
 		{
 			name: "x-ruralz-secret subtree with a secret-like name",
-			src: `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"g"},"spec":{"listeners":[{"name":"h",
+			src: `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"g"},"spec":{"listeners":[{"name":"h",
 				"tls":{"certificates":[{"name":"c","privateKey":{"secretRef":{"provider":"file","name":"${KEY_SECRET}"}}}]}}]}}`,
 			want: []string{CodeForbidden},
 		},
 		{
 			name: "x-ruralz-cel",
-			src:  `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":"request.path == '${X}'"}}}`,
+			src:  `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":"request.path == '${X}'"}}}`,
 			want: []string{CodeForbidden},
 		},
 		{
 			name: "malformed in a forbidden position is RZ-CFG-011 only",
-			src:  `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":"'${1X'"}}}`,
+			src:  `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":"'${1X'"}}}`,
 			want: []string{CodeForbidden},
 		},
 		{
 			name: "escape unescaped in a CEL field",
-			src:  `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":"request.path == '$${X}'"}}}`,
+			src:  `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":"request.path == '$${X}'"}}}`,
 			path: "spec.match.when",
 			text: "request.path == '${X}'",
 		},
 		{
 			name: "escape unescaped in a secret field",
-			src:  `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"g"},"spec":{"stateStore":{"url":{"secretRef":{"provider":"env","name":"$${X}"}}}}}`,
+			src:  `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"g"},"spec":{"stateStore":{"url":{"secretRef":{"provider":"env","name":"$${X}"}}}}}`,
 			path: "spec.stateStore.url.secretRef.name",
 			text: "${X}",
 		},
 		{
 			name: "dispatch reads the substituted spec.type: config.rule is CEL",
-			src:  `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"${PT}","config":{"rule":"${X}"}}}`,
+			src:  `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"${PT}","config":{"rule":"${X}"}}}`,
 			want: []string{CodeForbidden},
 		},
 		{
 			name: "dispatch reads the substituted spec.type: rule of another type is free",
-			src:  `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"${PT2}","config":{"rule":"${X}"}}}`,
+			src:  `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"p"},"spec":{"type":"${PT2}","config":{"rule":"${X}"}}}`,
 			path: "spec.config.rule",
 			text: "x",
 		},
 		{
 			name: "element of a reference list",
-			src:  `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"policies":[{"name":"${X}"}]}}`,
+			src:  `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"policies":[{"name":"${X}"}]}}`,
 			want: []string{CodeForbidden},
 		},
 	}
@@ -479,26 +479,26 @@ func TestCredentialWarnings(t *testing.T) {
 		})
 	}
 	t.Run("JWT in a CEL literal warns", func(t *testing.T) {
-		src := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":"request.headers['a'] == '` + jwt + `'"}}}`
+		src := `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r"},"spec":{"match":{"when":"request.headers['a'] == '` + jwt + `'"}}}`
 		_, ds := apply(t, src, nil)
 		if g := codes(ds); !slices.Equal(g, []string{CodeWarning}) {
 			t.Errorf("codes = %v", g)
 		}
 	})
 	t.Run("literal inside an x-ruralz-secret subtree does not warn", func(t *testing.T) {
-		src := `{"apiVersion":"ruralz/v1alpha1","kind":"Gateway","metadata":{"name":"g"},"spec":{"stateStore":{"url":{"secretRef":{"provider":"env","name":"https://u:` + `p@x"}}}}}`
+		src := `{"apiVersion":"ruralz/v1beta1","kind":"Gateway","metadata":{"name":"g"},"spec":{"stateStore":{"url":{"secretRef":{"provider":"env","name":"https://u:` + `p@x"}}}}}`
 		if _, ds := apply(t, src, nil); len(ds) != 0 {
 			t.Errorf("diagnostics: %q", texts(ds))
 		}
 	})
 	t.Run("PEM in a label warns", func(t *testing.T) {
-		src := `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"r","labels":{"k":"-----BEGIN PRIVATE KEY-----"}},"spec":{}}`
+		src := `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"r","labels":{"k":"-----BEGIN PRIVATE KEY-----"}},"spec":{}}`
 		if _, ds := apply(t, src, nil); !slices.Equal(codes(ds), []string{CodeWarning}) {
 			t.Errorf("diagnostics: %q", texts(ds))
 		}
 	})
 	headers := func(side, list, entry string) string {
-		return `{"apiVersion":"ruralz/v1alpha1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"` + side + `":{"` + list + `":[` + entry + `]}}}}`
+		return `{"apiVersion":"ruralz/v1beta1","kind":"Policy","metadata":{"name":"h"},"spec":{"type":"headers","config":{"` + side + `":{"` + list + `":[` + entry + `]}}}}`
 	}
 	for _, tc := range []struct {
 		name, src string
@@ -696,7 +696,7 @@ func TestNoSchema(t *testing.T) {
 	if g := codes(ds); !slices.Equal(g, []string{CodeAPIVersion}) || at(t, r.Root, "spec.timeout").Text != "${A}" {
 		t.Errorf("codes %v, timeout %q", g, at(t, r.Root, "spec.timeout").Text)
 	}
-	_, ds = apply(t, `{"apiVersion":"ruralz/v1alpha1","kind":"Rout","metadata":{"name":"r"}}`, nil)
+	_, ds = apply(t, `{"apiVersion":"ruralz/v1beta1","kind":"Rout","metadata":{"name":"r"}}`, nil)
 	if g := codes(ds); !slices.Equal(g, []string{CodeAPIVersion}) {
 		t.Errorf("unknown kind codes %v", g)
 	}

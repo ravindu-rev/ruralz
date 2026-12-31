@@ -111,22 +111,33 @@ func (u *uplink) leave() {
 
 // send sends m to the attempt under way. An error tells that the call is over, for
 // which the response has the reason, and the memory of m may still be in use.
-func (u *uplink) send(m []byte) error { return u.pass(m, transport.Sender.Send) }
-
-// last is send for a message behind which the Node ends the call.
-func (u *uplink) last(m []byte) error { return u.pass(m, transport.Sender.Last) }
-
-// pass sends m with how.
-func (u *uplink) pass(m []byte, how func(transport.Sender, []byte) error) error {
-	u.mu.Lock()
-	if !u.open() {
-		u.mu.Unlock()
-		return errOver
+func (u *uplink) send(m []byte) error {
+	to, err := u.take()
+	if err != nil {
+		return err
 	}
-	to := u.to
+	return to.Send(m)
+}
+
+// last is send for a message behind which the Node ends the call, with late and the
+// goodbye of the Upstream as in transport.Sender.
+func (u *uplink) last(m []byte, late func()) (*transport.Goodbye, error) {
+	to, err := u.take()
+	if err != nil {
+		return nil, err
+	}
+	return to.Last(m, late)
+}
+
+// take returns the attempt under way for a message that goes out now.
+func (u *uplink) take() (transport.Sender, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.open() {
+		return nil, errOver
+	}
 	u.sent = true
-	u.mu.Unlock()
-	return how(to, m)
+	return u.to, nil
 }
 
 // finish tells the attempt under way, and any later one, that the client ended its

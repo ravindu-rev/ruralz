@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: see-other
@@ -7,7 +7,7 @@ spec:
     path: {exact: /see-other}
   redirect: {status: 303, path: /new}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: not-modified
@@ -16,7 +16,7 @@ spec:
     path: {exact: /not-modified}
   redirect: {status: 304, path: /new}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: unused
@@ -25,7 +25,7 @@ spec:
     path: {exact: /unused}
   redirect: {status: 306, path: /new}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: permanent

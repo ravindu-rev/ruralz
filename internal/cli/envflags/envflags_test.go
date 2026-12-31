@@ -171,8 +171,8 @@ func TestLoadFromControl(t *testing.T) {
 
 	dir := t.TempDir()
 	for name, text := range map[string]string{
-		"ruralz.yaml": "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: {name: edge}\nspec:\n  listeners:\n    - {name: http, protocol: http, port: 8080}\n",
-		"up.yaml":     "apiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: orders}\nspec:\n  endpoints: [{address: \"${HOST}:80\"}]\n",
+		"ruralz.yaml": "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {name: edge}\nspec:\n  listeners:\n    - {name: http, protocol: http, port: 8080}\n",
+		"up.yaml":     "apiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: orders}\nspec:\n  endpoints: [{address: \"${HOST}:80\"}]\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
@@ -308,7 +308,7 @@ func TestLoadFile(t *testing.T) {
 		}
 		return path
 	}
-	const dev = "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: dev}\nspec: {}\n"
+	const dev = "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: dev}\nspec: {}\n"
 	file := write(t, dev)
 	e := parsed(t, "--environments", file)
 	if err := e.Load(t.Context(), p, restclient.Options{}, ""); err != nil {

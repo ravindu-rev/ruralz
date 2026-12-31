@@ -8,6 +8,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // Release is a product version that raised a schema level or first served an
@@ -28,6 +29,7 @@ func releases() []Release {
 		{Version: controlstore.Version{Major: 0, Minor: 2}, Levels: map[string]int{v1alpha1.APIVersion: 1}},
 		{Version: controlstore.Version{Major: 0, Minor: 3}, Levels: map[string]int{v1alpha1.APIVersion: 2}},
 		{Version: controlstore.Version{Major: 0, Minor: 4}, Levels: map[string]int{v1alpha1.APIVersion: 3}},
+		{Version: controlstore.Version{Major: 0, Minor: 5}, Levels: map[string]int{v1alpha1.APIVersion: 3, v1beta1.APIVersion: 0}},
 	}
 }
 

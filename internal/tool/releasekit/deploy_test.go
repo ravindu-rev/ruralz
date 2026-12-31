@@ -380,7 +380,8 @@ func TestSystemdSysusers(t *testing.T) {
 	}
 }
 
-// TestSysctlConf: 99-ruralzd.conf sets net.ipv4.tcp_migrate_req = 1 and
+// TestSysctlConf: 99-ruralzd.conf sets net.ipv4.tcp_migrate_req = 1, the
+// largest socket buffers to the 7 MiB of an HTTP/3 listener's UDP sockets, and
 // nothing else.
 func TestSysctlConf(t *testing.T) {
 	var settings []string
@@ -389,8 +390,10 @@ func TestSysctlConf(t *testing.T) {
 			settings = append(settings, l)
 		}
 	}
-	if !slices.Equal(settings, []string{"net.ipv4.tcp_migrate_req = 1"}) {
-		t.Errorf("sysctl settings = %q", settings)
+	buffer := strconv.Itoa(7 << 20)
+	want := []string{"net.ipv4.tcp_migrate_req = 1", "net.core.rmem_max = " + buffer, "net.core.wmem_max = " + buffer}
+	if !slices.Equal(settings, want) {
+		t.Errorf("sysctl settings = %q, want %q", settings, want)
 	}
 }
 
@@ -498,7 +501,7 @@ func dockerStages(t *testing.T, text string) map[string][]dockerInstruction {
 
 // TestDockerfile: one empty final base per image of the release, named as
 // its build target, running released binaries as user 65532; from the
-// digest-pinned golang:1.27.4-bookworm stage of the tech stack's CI
+// digest-pinned golang:1.27.5-bookworm stage of the tech stack's CI
 // tooling row, named on a literal FROM line that Dependabot's docker
 // updates move, only the CA bundle, the entrypoint's composed
 // THIRD_PARTY_LICENSES, the LICENSE that stage writes anew and the empty

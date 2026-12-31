@@ -138,12 +138,12 @@ func (x *clients) bundle() string {
 // guard returns the documents of a Policy and of the Route of the same name
 // and path that it guards on a listener.
 func guard(name, kind, config, listener string) string {
-	return fmt.Sprintf(`apiVersion: ruralz/v1alpha1
+	return fmt.Sprintf(`apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: %[1]s}
 spec: {type: %[2]s, config: {%[3]s}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: %[1]s}
 spec: {match: {path: {prefix: /%[1]s}}, listeners: [%[4]s], upstreams: [{name: orders}], policies: [{name: %[1]s}]}
@@ -161,7 +161,7 @@ func apiKeys(keys ...string) string {
 		named = append(named, fmt.Sprintf("{name: %s, hash: %q}", k, keyHash(k)))
 	}
 	return guard("key", "auth.api-key", "", "web") + fmt.Sprintf(`---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata: {name: acme}
 spec: {credentials: {apiKeys: [%s]}}

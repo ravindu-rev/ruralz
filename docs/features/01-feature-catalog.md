@@ -95,9 +95,9 @@ Ruralz treats configuration as code: a Bundle in Git is validated, rendered, dif
 | OpenAPI document serving | Planned (M5) | Ruralz Gateway serves the exported document for a `Route` set; design per OQ-vision-and-positioning-11, and until then operators publish the exported file | [CLI and API surface: CLI command tree](../reference/01-cli-and-api-surface.md#cli-command-tree) |
 | Postman collection export | 0.2.0 | `ruralz bundle export postman` emits a collection for the same `Route` resources | [CLI and API surface: Bundle exports](../reference/01-cli-and-api-surface.md#bundle-exports) |
 | Graphviz DOT export | 0.2.0 | `ruralz bundle export dot` emits a DOT graph of `Route`, `Policy` and `Upstream` resources | [CLI and API surface: Bundle exports](../reference/01-cli-and-api-surface.md#bundle-exports) |
-| Plugin project scaffolding | 0.2.0 | `ruralz plugin init` scaffolds a `Plugin` project with the Rust or TinyGo PDK; TypeScript Planned (M3), C# Planned (M4) | [WASM plugin system: SDK matrix](../architecture/05-wasm-plugin-system.md#sdk-matrix) |
+| Plugin project scaffolding | 0.2.0 | `ruralz plugin init` scaffolds a `Plugin` project with the Rust, TinyGo or TypeScript PDK; C# Planned (M4) | [WASM plugin system: SDK matrix](../architecture/05-wasm-plugin-system.md#sdk-matrix) |
 | Plugin build, test and publishing | 0.2.0 | `ruralz plugin build` compiles to WASM for Plugin ABI v1; `ruralz plugin test` runs on the same wazero host as `ruralzd`; `ruralz plugin push` publishes and signs; `ruralz plugin inspect` shows ABI, Phases and Capabilities | [WASM plugin system: Plugin commands](../architecture/05-wasm-plugin-system.md#plugin-commands) |
-| Kubernetes CRDs and Helm chart | 0.2.0 | CRDs in `ruralz.io/v1alpha1` and, Planned (M3), `ruralz.io/v1beta1`, mirroring every kind, and a Helm chart ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)) | [Configuration model: Kubernetes mapping](../architecture/02-configuration-model.md#kubernetes-mapping) |
+| Kubernetes CRDs and Helm chart | 0.2.0 | CRDs in `ruralz.io/v1alpha1` and `ruralz.io/v1beta1`, mirroring every kind, and a Helm chart ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)) | [Configuration model: Kubernetes mapping](../architecture/02-configuration-model.md#kubernetes-mapping) |
 
 ## Request and response transformation
 
@@ -232,8 +232,8 @@ Ruralz carries protocols natively through `Route` matching and `Upstream.spec.pr
 | Load balancing | 0.1.0 | `Upstream` `loadBalancing.algorithm`: `round-robin`, `least-request`, `ring-hash` or `random`, weighted by `endpoints[].weight` or SRV weights | [Traffic management and resilience: Load balancing](../architecture/09-traffic-management-and-resilience.md#load-balancing) |
 | DNS service discovery | 0.1.0 | `Upstream` `discovery.type: dns` with A, AAAA or SRV records, refreshed every 30 s (target) | [Traffic management and resilience: Service discovery](../architecture/09-traffic-management-and-resilience.md#service-discovery) |
 | Kubernetes service discovery | 0.2.0 | `Upstream` `discovery.type: kubernetes` watching EndpointSlices, which avoids DNS TTL lag | [Traffic management and resilience: Service discovery](../architecture/09-traffic-management-and-resilience.md#service-discovery) |
-| HTTP/3 listeners | Planned (M3: HTTP/3) | `Gateway` `listeners[].http3` on quic-go, UDP 8443, advertised to clients at `http3AdvertisedPort`; refused in FIPS 140-3 mode ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)) | [Multi-protocol: HTTP/1.1, HTTP/2 and HTTP/3](../architecture/07-multi-protocol.md#http11-http2-and-http3) |
-| h2c and HTTP/3 toward Upstreams | Planned (M3: HTTP/3) | `Upstream` `httpVersion`: `auto`, `h2c` or `http3`; `http3` refused in FIPS 140-3 mode | [Multi-protocol: Upstream HTTP versions](../architecture/07-multi-protocol.md#upstream-http-versions) |
+| HTTP/3 listeners | 0.5.0 | `Gateway` `listeners[].http3` on quic-go, UDP 8443, advertised to clients at `http3AdvertisedPort`; refused in FIPS 140-3 mode ([ADR-0009](../adr/0009-http-stack-net-http-quic-go.md)) | [Multi-protocol: HTTP/1.1, HTTP/2 and HTTP/3](../architecture/07-multi-protocol.md#http11-http2-and-http3) |
+| h2c and HTTP/3 toward Upstreams | 0.5.0 | `Upstream` `httpVersion`: `auto`, `h2c` or `http3`; `http3` refused in FIPS 140-3 mode | [Multi-protocol: Upstream HTTP versions](../architecture/07-multi-protocol.md#upstream-http-versions) |
 | gRPC, gRPC-Web and Connect serving | 0.4.0 | `Route` `match.grpc` by service and method, serving gRPC, gRPC-Web and Connect clients | [Multi-protocol: gRPC](../architecture/07-multi-protocol.md#grpc) |
 | gRPC Upstreams | 0.4.0 | `Upstream` `protocol: grpc` with per-method retries, balancing and `grpc.health.v1` checks of `healthCheck.active.service` | [Multi-protocol: gRPC](../architecture/07-multi-protocol.md#grpc) |
 | HTTP/JSON transcoding | 0.4.0 | HTTP/JSON transcoding in both directions, a REST `Route` to a `grpc` Upstream and a `match.grpc` `Route` to an `http` one, from the descriptors that `Upstream` `grpc.descriptors` pins by digest | [Multi-protocol: HTTP/JSON transcoding and reflection](../architecture/07-multi-protocol.md#httpjson-transcoding-and-reflection) |
@@ -337,7 +337,7 @@ These features are deliberately outside M0 to M5.
 
 Counts of catalog rows per category and status, a release or a milestone still planned; each row sums across to its Total, and the category rows sum to the Total row. Not planned features are counted separately below.
 
-| Category | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | M3 | M4 | M5 | Total |
+| Category | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | 0.5.0 | M4 | M5 | Total |
 |---|---|---|---|---|---|---|---|---|
 | CI/CD, GitOps and development tools | 12 | 15 | 1 | 1 | 0 | 0 | 2 | 31 |
 | Request and response transformation | 16 | 3 | 0 | 0 | 0 | 1 | 3 | 23 |
@@ -361,7 +361,7 @@ flowchart LR
     C --> R2["0.2.0: 32"]
     C --> R3["0.3.0: 29"]
     C --> R4["0.4.0: 10"]
-    C --> M3["Planned (M3): 2"]
+    C --> R5["0.5.0: 2"]
     C --> M4["Planned (M4): 10"]
     C --> M5["Planned (M5): 14"]
 ```
@@ -381,7 +381,7 @@ A row whose Status names a release works in that release; a Node refuses a Polic
 | OQ-feature-catalog-9 | OQ-observability-5 asks only about per-Route sampling: does per-Route exporter selection extend it or need a new Observability Open question, and do per-`Upstream` log records need new access log fields? | (a) Resolve OQ-observability-2 and -3, extend -5 to per-Route exporter selection, then add per-leg access log fields (proposed); (b) Collector-side routing only, marking per-Route export selection Not planned; (c) a `plugin` Policy at `onLog` | observability | Yes, for the M5 observability rows |
 | OQ-feature-catalog-10 | Should serverless function invocation (such as AWS Lambda) get a mechanism or stay Not planned? | (a) Not planned (current); (b) an `http` `Upstream` with `auth.upstream-sigv4` after research on the invocation API; (c) a `lambda` protocol value by ADR | multi-protocol | No |
 | OQ-feature-catalog-11 | Is faster JSON decoding a catalog feature, and which decoder would it need? | (a) Keep the row, met by a faster decoder with a tech stack catalog row (proposed); (b) Not planned | tech-stack-and-libraries | No |
-| OQ-feature-catalog-15 | Should SSO for Ruralz Console move earlier than M5? | (a) Keep Planned (M5); (b) OIDC at M3 and SAML at M5; (c) all of it at M3 | control-plane-and-gitops | No |
+| OQ-feature-catalog-15 | Should SSO for Ruralz Console move earlier than M5? | (a) Keep Planned (M5); (b) OIDC at M4 and SAML at M5; (c) all of it at M4 | control-plane-and-gitops | No |
 | OQ-feature-catalog-16 | Should the A2A-aware gateway (agent cards, per-skill authorization, usage attribution) move earlier than M5? A2A over plain HTTP and SSE Routes is served either way | (a) Keep Planned (M5); (b) move to M4; (c) ship A2A-aware features as Plugins first | ai-llm-gateway | No |
 | OQ-feature-catalog-17 | Should Ruralz add an out-of-process extension point beside WASM Plugins and CEL? | (a) Not planned; (b) a registered Policy type; (c) a Plugin Host Function | wasm-plugin-system | No |
 | OQ-feature-catalog-19 | Pack section 1, P1 and vision product non-goal 8 promise one feature set in every public build, including the FIPS build, while pack section 8.4 turns HTTP/3 off in FIPS builds (OQ-tech-stack-and-libraries-9). Which rule wins? | (a) Amend the pack, P1 and non-goal 8 to exempt HTTP/3 from the FIPS build; (b) ship HTTP/3 in the FIPS build with a caveat (OQ-tech-stack-and-libraries-9 option (b)) | ruralz-core | Yes, for the FIPS build, Planned (M5) |

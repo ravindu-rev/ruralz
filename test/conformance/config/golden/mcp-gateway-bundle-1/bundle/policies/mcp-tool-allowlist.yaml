@@ -1,0 +1,12 @@
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: mcp-tool-allowlist}
+spec:
+  type: authz.cel
+  config:
+    rule: >-
+      request.body.all(k, k in ["jsonrpc", "id", "method", "params"])
+      && (request.body.method in ["server/discover", "initialize", "notifications/initialized", "ping", "tools/list"]
+      || (request.body.method == "tools/call"
+      && request.body.params.all(k, k in ["name", "arguments", "_meta"])
+      && request.body.params.name in ["search_orders", "get_order"]))

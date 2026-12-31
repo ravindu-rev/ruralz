@@ -150,10 +150,10 @@ func streamClients(t *testing.T) map[string]*http.Client {
 // hour, whose label revision tells it from the last one.
 func (f fixture) writeStreams(t *testing.T, revision int) {
 	t.Helper()
-	writeFile(t, f.bundle, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: "+strconv.Itoa(f.adminPort)+
+	writeFile(t, f.bundle, "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: "+strconv.Itoa(f.adminPort)+
 		"\n  listeners:\n    - name: web\n      protocol: http\n      port: "+strconv.Itoa(f.webPort)+"\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: orders\n  labels: {revision: r"+strconv.Itoa(revision)+"}\n"+
+		"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+
+		"---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: orders\n  labels: {revision: r"+strconv.Itoa(revision)+"}\n"+
 		"spec:\n  match:\n    path:\n      prefix: /\n  timeout: 1h\n  upstreams:\n    - name: orders\n")
 }
 
@@ -294,17 +294,17 @@ func TestRunPassesEventsThroughPlugins(t *testing.T) {
 	up := newLiveUpstream(t, "/http1", "/http2")
 	f := newFixture(t, up.addr)
 	policy := func(scope string) string {
-		return "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata:\n  name: mark-" + scope +
+		return "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: mark-" + scope +
 			"\nspec:\n  type: plugin\n  plugin: mark\n  failureMode: closed\n  config: {scope: " + scope + "}\n"
 	}
 	attach := func(scope string) string { return "  policies:\n    - name: mark-" + scope + "\n" }
-	writeFile(t, f.bundle, "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: "+strconv.Itoa(f.adminPort)+
+	writeFile(t, f.bundle, "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: "+strconv.Itoa(f.adminPort)+
 		"\n  listeners:\n    - name: web\n      protocol: http\n      port: "+strconv.Itoa(f.webPort)+"\n"+attach("gateway")+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+attach("upstream")+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Plugin\nmetadata:\n  name: mark\nspec:\n  image: "+image+
+		"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \""+f.upstream+"\"\n"+attach("upstream")+
+		"---\napiVersion: ruralz/v1beta1\nkind: Plugin\nmetadata:\n  name: mark\nspec:\n  image: "+image+
 		"\n  abi: ruralz.plugin.v1\n  phases: [onChunk]\n  capabilities: [stream.read, stream.write]\n"+
 		policy("gateway")+policy("route")+policy("upstream")+
-		"---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: /\n  timeout: 1h\n  upstreams:\n    - name: orders\n"+attach("route"))
+		"---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: orders\nspec:\n  match:\n    path:\n      prefix: /\n  timeout: 1h\n  upstreams:\n    - name: orders\n"+attach("route"))
 	n := startNode(t, pluginEnv(t, f, signer), func(p *process) { p.roots = s.RootCAs() })
 	n.serving()
 

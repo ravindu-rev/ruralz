@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: orders
@@ -9,7 +9,7 @@ spec:
     - address: "10.1.2.3:8080"
   loadBalancing: {algorithm: ring-hash, hashKey: 'request.headers["x-user"]'}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: inventory

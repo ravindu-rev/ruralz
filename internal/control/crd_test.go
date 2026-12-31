@@ -521,7 +521,7 @@ func TestCRDNameOfTheGitSource(t *testing.T) {
 	}
 
 	second := repo.Commit(t, "main", gitserver.Commit{
-		Files: gitserver.Text(map[string]string{"control/more.yaml": "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: staging}\nspec: {}\n"}), Message: "Take staging",
+		Files: gitserver.Text(map[string]string{"control/more.yaml": "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: staging}\nspec: {}\n"}), Message: "Take staging",
 	})
 	h.reads("the state of the definitions", "[{git RZ-CFG-008} {crd }]", stands)
 	h.soon("the build of the commit", func() bool { return lastBuild(n, "prod").Source.Ref == second })

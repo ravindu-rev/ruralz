@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: zero}
 spec:
@@ -10,7 +10,7 @@ spec:
       - {model: claude-sonnet-4-5, ratio: "0"}
       - {model: claude-opus-4-5, ratio: "1.3"}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: above-zero}
 spec:
@@ -19,7 +19,7 @@ spec:
   tokenEstimate:
     ratio: "0.001"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: default-ratio}
 spec:

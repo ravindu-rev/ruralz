@@ -126,9 +126,9 @@ func (r *buildRig) newest(t *testing.T, name string) (fleet.Environment, fleet.B
 // change of its last set.
 func shop(environments ...string) Change {
 	const (
-		gateway  = "apiVersion: ruralz/v1alpha1\nkind: Gateway\nmetadata: {name: edge}\nspec: {listeners: [{name: http, protocol: http, port: 8080}]}\n"
-		upstream = `{"apiVersion":"ruralz/v1alpha1","kind":"Upstream","metadata":{"name":"orders"},"spec":{"protocol":"http","endpoints":[{"address":"${ORDERS_ADDR}"}]}}`
-		route    = `{"apiVersion":"ruralz/v1alpha1","kind":"Route","metadata":{"name":"orders"},"spec":{"match":{"path":{"prefix":"/orders"}},"upstreams":[{"name":"orders"}]}}`
+		gateway  = "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {name: edge}\nspec: {listeners: [{name: http, protocol: http, port: 8080}]}\n"
+		upstream = `{"apiVersion":"ruralz/v1beta1","kind":"Upstream","metadata":{"name":"orders"},"spec":{"protocol":"http","endpoints":[{"address":"${ORDERS_ADDR}"}]}}`
+		route    = `{"apiVersion":"ruralz/v1beta1","kind":"Route","metadata":{"name":"orders"},"spec":{"match":{"path":{"prefix":"/orders"}},"upstreams":[{"name":"orders"}]}}`
 	)
 	return Change{
 		Source:       fleet.Source{Kind: fleet.SourceCRD, Name: "shop", Ref: "sha256:aa", Time: testTime(), Authors: []fleet.Author{{Name: "kubectl"}}},
@@ -139,7 +139,7 @@ func shop(environments ...string) Change {
 
 // withPlugin adds a Plugin to a namespace.
 func withPlugin(c Change) Change {
-	c.Files["plugins/deny.json"] = []byte(`{"apiVersion":"ruralz/v1alpha1","kind":"Plugin","metadata":{"name":"deny"},"spec":{"image":"ghcr.example/acme/deny:1.0@sha256:` +
+	c.Files["plugins/deny.json"] = []byte(`{"apiVersion":"ruralz/v1beta1","kind":"Plugin","metadata":{"name":"deny"},"spec":{"image":"ghcr.example/acme/deny:1.0@sha256:` +
 		strings.Repeat("1", 64) + `","abi":"ruralz.plugin.v1","phases":["onRequestHeaders"],"capabilities":["response.send"]}}`)
 	return c
 }

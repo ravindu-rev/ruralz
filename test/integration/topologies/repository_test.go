@@ -135,14 +135,14 @@ func (g *repository) hook() call {
 // environment is a document of control/environments.yaml, with a spec in
 // flow style.
 func environment(name, spec string) string {
-	return "---\napiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata: {name: " + name + "}\nspec: " + spec + "\n"
+	return "---\napiVersion: ruralz/v1beta1\nkind: Environment\nmetadata: {name: " + name + "}\nspec: " + spec + "\n"
 }
 
 // cluster is a document of control/clusters.yaml, with a Rollout plan in
 // flow style.
 func cluster(name, env, rollout string) string {
 	return `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Cluster
 metadata: {name: ` + name + `}
 spec:
@@ -205,7 +205,7 @@ func (v release) bundle() string {
 	}
 	return strings.NewReplacer(
 		"STORE\n", store, "UPSTREAM", v.upstream, "KEYS", keys, "VERSION", v.version, "LIMIT", fmt.Sprint(sharedLimit),
-	).Replace(`apiVersion: ruralz/v1alpha1
+	).Replace(`apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata: {name: edge}
 spec:
@@ -213,7 +213,7 @@ spec:
     - {name: http, protocol: http, port: 8080}
 STORE
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: shop}
 spec:
@@ -223,21 +223,21 @@ spec:
   timeout: 5m
   healthCheck: {stallTimeout: 5m}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Consumer
 metadata: {name: alice}
 spec:
   credentials:
     apiKeys: [KEYS]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: api-key}
 spec:
   type: auth.api-key
   config: {}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: release}
 spec:
@@ -246,7 +246,7 @@ spec:
     response:
       set: [{name: x-release, value: "VERSION"}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: shared-limit}
 spec:
@@ -255,7 +255,7 @@ spec:
     key: consumer.name
     limits: [{requests: LIMIT, window: 24h}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: shared-burst}
 spec:
@@ -264,7 +264,7 @@ spec:
     key: consumer.name
     limits: [{requests: LIMIT, window: 1m}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: orders}
 spec:
@@ -274,7 +274,7 @@ spec:
   policies: [{name: api-key}, {name: release}]
   upstreams: [{name: shop}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: limited}
 spec:
@@ -284,7 +284,7 @@ spec:
   policies: [{name: api-key}, {name: shared-limit}]
   upstreams: [{name: shop}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: burst}
 spec:
@@ -313,7 +313,7 @@ const brokenCode = "RZ-CFG-009"
 // blocked is the Route of a release with a Plugin, which answers in place
 // of the Upstream.
 const blocked = `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata: {name: block}
 spec:
@@ -322,7 +322,7 @@ spec:
   phases: [onRequestHeaders]
   capabilities: [response.send]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: block}
 spec:
@@ -332,7 +332,7 @@ spec:
   failureMode: closed
   config: {}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata: {name: blocked}
 spec:

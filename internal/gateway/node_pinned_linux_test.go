@@ -28,7 +28,7 @@ import (
 // pinningUpstream is the document of a grpc Upstream whose descriptors are
 // the pin given. No Route names it, so only its pin is under test.
 func pinningUpstream(name, pin string) string {
-	return "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: grpc\n" +
+	return "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: grpc\n" +
 		"  endpoints: [{address: \"127.0.0.1:9\"}]\n  grpc: {descriptors: " + pin + "}\n"
 }
 
@@ -48,7 +48,7 @@ func TestRunWithServing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, f.bundle, string(b)+"---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: limits}\n"+
+	writeFile(t, f.bundle, string(b)+"---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: limits}\n"+
 		"spec: {type: validation.graphql, config: {maxDepth: 4}}\n")
 	for _, tt := range []struct {
 		name    string

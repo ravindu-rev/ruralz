@@ -69,7 +69,7 @@ func setName(digest string) string {
 // pinning returns the Upstream name of a protocol that pins the set of descriptors
 // set, and no descriptors for "".
 func pinning(name, protocol, set string) string {
-	out := "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: " + protocol + "\n  endpoints: [{address: \"cart.shop.svc:9000\"}]\n"
+	out := "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: " + name + "}\nspec:\n  protocol: " + protocol + "\n  endpoints: [{address: \"cart.shop.svc:9000\"}]\n"
 	if set != "" {
 		out += "  grpc: {descriptors: {file: " + set + ".binpb, digest: \"" + setDigest(set) + "\"}}\n"
 	}
@@ -79,12 +79,12 @@ func pinning(name, protocol, set string) string {
 // routeTo returns the Route r with the match match to the Upstreams ups, and with the
 // spec lines extra.
 func routeTo(match, ups, extra string) string {
-	return "---\napiVersion: ruralz/v1alpha1\nkind: Route\nmetadata: {name: r}\nspec:\n  match: " + match + "\n  upstreams: " + ups + "\n" + extra
+	return "---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: r}\nspec:\n  match: " + match + "\n  upstreams: " + ups + "\n" + extra
 }
 
 // rewriting returns a transform.request Policy that sets a target of the request.
 func rewriting(name, target string) string {
-	return "---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: " + name + "}\nspec:\n  type: transform.request\n  config: {set: [{target: " + target + ", valueExpression: \"'/v1/carts/1'\"}]}\n"
+	return "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: " + name + "}\nspec:\n  type: transform.request\n  config: {set: [{target: " + target + ", valueExpression: \"'/v1/carts/1'\"}]}\n"
 }
 
 // TestTranscodingRoutes covers RZ-CFG-061, the descriptors that a Route needs that
@@ -236,7 +236,7 @@ func TestTranscodingRewrittenPath(t *testing.T) {
 				}
 				files["extra.yaml"] = strings.TrimPrefix(up, "---\n") + rewriting("path", "path") + rewriting("header", "header, name: x-cart") +
 					rewriting("slot", "header, name: x-cart") + "  slot: path\n" +
-					"---\napiVersion: ruralz/v1alpha1\nkind: Policy\nmetadata: {name: cors}\nspec: {type: cors, config: {allowOrigins: [\"https://shop.example\"]}}\n" +
+					"---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: cors}\nspec: {type: cors, config: {allowOrigins: [\"https://shop.example\"]}}\n" +
 					routeTo(dir.match, "[{name: cart}]", tc.extra)
 				b, table := loadFiles(t, files)
 				_, ds := stageH(t, v, b.WithPinned(pinnedSets(b, sets)), table, 2)

@@ -24,6 +24,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -47,52 +48,60 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
-// limit bounds each wait for the pods, far above what one takes.
-const limit = 2 * time.Minute
-
 // controlReplicas are the replicas of Ruralz Control the chart's own values
 // install.
 const controlReplicas = 3
 
-// inNetwork runs the calling test again in a network namespace of its own,
-// where newKubelet can give it a network of pods, with the binaries built as
-// o says. It reports whether this process is that run; the other one has
-// nothing left to do.
-func inNetwork(t *testing.T, o binaries.BuildOptions) (binaries.Set, bool) {
+// inNetworks runs f as a subtest on each variant of vs, in a network namespace of
+// its own, where newKubelet can give it a network of pods, with the binaries
+// built as o says: the subtest runs again there, in a process of its own, beside
+// those of the other variants.
+func inNetworks(t *testing.T, vs []variant, o binaries.BuildOptions, f func(t *testing.T, v variant, bins binaries.Set)) {
 	t.Helper()
-	if proc.NetNSChild(t) {
-		set, err := binaries.FromDir(os.Getenv(binaries.EnvBinDir), o.Commands...)
+	if len(vs) == 0 {
+		t.Skip(unselected)
+	}
+	dir := os.Getenv(binaries.EnvBinDir)
+	if os.Getenv(proc.EnvInNetNS) != "1" {
+		if _, err := exec.LookPath("helm"); err != nil {
+			t.Skip("helm is not installed (make tools installs the pinned release into bin/)")
+		}
+		root, err := binaries.RepoRoot(".")
 		if err != nil {
 			t.Fatal(err)
 		}
-		return set, true
+		dir = cmp.Or(dir, t.TempDir())
+		if _, err := binaries.Build(t.Context(), root, dir, o); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := exec.LookPath("helm"); err != nil {
-		t.Skip("helm is not installed (make tools installs the pinned release into bin/)")
+	for _, v := range vs {
+		t.Run(v.name, func(t *testing.T) {
+			if proc.NetNSChild(t) {
+				bins, err := binaries.FromDir(dir, o.Commands...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f(t, v, bins)
+				return
+			}
+			t.Parallel()
+			// Root creates the namespace alone; anyone else needs a user namespace
+			// that maps them to root inside it.
+			_, err := proc.RunInNetNS(t.Context(), proc.NetNSOptions{
+				TestName: t.Name(), User: os.Geteuid() != 0,
+				Env: []string{binaries.EnvBinDir + "=" + dir}, Args: []string{"-test.timeout=10m"},
+			})
+			switch {
+			case errors.Is(err, proc.ErrChildSkipped):
+				t.Skip(err)
+			case errors.Is(err, syscall.EPERM), errors.Is(err, syscall.EACCES), errors.Is(err, syscall.EINVAL):
+				t.Skipf("the pods' network needs CAP_SYS_ADMIN or unprivileged user namespaces, which the PR pipeline's integration job grants: %v", err)
+			case err != nil:
+				t.Fatal(err)
+			}
+		})
 	}
-	root, err := binaries.RepoRoot(".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := cmp.Or(os.Getenv(binaries.EnvBinDir), t.TempDir())
-	if _, err := binaries.Build(t.Context(), root, dir, o); err != nil {
-		t.Fatal(err)
-	}
-	// Root creates the namespace alone; anyone else needs a user namespace
-	// that maps them to root inside it.
-	_, err = proc.RunInNetNS(t.Context(), proc.NetNSOptions{
-		TestName: t.Name(), User: os.Geteuid() != 0,
-		Env: []string{binaries.EnvBinDir + "=" + dir}, Args: []string{"-test.timeout=10m"},
-	})
-	switch {
-	case errors.Is(err, proc.ErrChildSkipped):
-		t.Skip(err)
-	case errors.Is(err, syscall.EPERM), errors.Is(err, syscall.EACCES), errors.Is(err, syscall.EINVAL):
-		t.Skipf("the pods' network needs CAP_SYS_ADMIN or unprivileged user namespaces, which the PR pipeline's integration job grants: %v", err)
-	case err != nil:
-		t.Fatal(err)
-	}
-	return binaries.Set{}, false
 }
 
 // eventually waits until cond holds.
@@ -155,6 +164,22 @@ func newOperator(t *testing.T, serverCA string, addr func() netip.Addr) *operato
 	return &operator{t: t, addr: addr, http: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
 }
 
+// serverCA returns the CA certificate that the replica at addr shows on 8090,
+// once it is the pinned one: the file that ruralz takes as --ca-file.
+func serverCA(t *testing.T, pin string, addr netip.Addr) *x509.CertPool {
+	t.Helper()
+	d := &tls.Dialer{Config: capin.Client(func() []string { return []string{pin} }, time.Now)}
+	conn, err := d.DialContext(t.Context(), "tcp", net.JoinHostPort(addr.String(), "8090"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	chain := conn.(*tls.Conn).ConnectionState().PeerCertificates
+	pool := x509.NewCertPool()
+	pool.AddCert(chain[len(chain)-1])
+	return pool
+}
+
 // do sends in as JSON and decodes the answer into out, failing on another
 // status than want. It returns the cookies set.
 func (o *operator) do(method, path string, headers map[string]string, in any, want int, out any) ([]*http.Cookie, error) {
@@ -204,49 +229,113 @@ func bearer(credential string) map[string]string {
 	return map[string]string{"Authorization": "Bearer " + credential}
 }
 
-// standingToken creates the first two administrators with the bootstrap
-// credential, which ends it, and returns the API token of the replacement
-// Job: it never expires and may do nothing else.
-func (o *operator) standingToken(credential string) string {
+// person is an administrator of the deployment.
+type person struct {
+	o    *operator
+	name string
+	app  *authenticator.App
+	// step is that of the last one-time code, which serves once.
+	step int64
+	// session are the headers of a request once the person signed in.
+	session map[string]string
+}
+
+// password is that of every person.
+const password = "correct horse battery"
+
+// administrators creates the first two administrators with the bootstrap
+// credential, which ends it.
+func (o *operator) administrators(credential string) (admin, security *person) {
 	o.t.Helper()
-	const password = "correct horse battery"
-	uris := map[string]string{}
-	for _, u := range []struct{ name, role string }{{"root", access.RoleAdmin}, {"sec", access.RoleSecurityAdmin}} {
+	invite := func(name, role string) *person {
+		o.t.Helper()
 		var made struct {
 			Invitation string `json:"enrollToken"`
 		}
-		grants := []any{map[string]any{"role": u.role, "scope": map[string]string{"kind": "global"}}}
-		o.post("/api/v1/access/users", bearer(credential), map[string]any{"name": u.name, "grants": grants}, http.StatusCreated, &made)
+		grants := []any{map[string]any{"role": role, "scope": map[string]string{"kind": "global"}}}
+		o.post("/api/v1/access/users", bearer(credential), map[string]any{"name": name, "grants": grants}, http.StatusCreated, &made)
 		var enrolled struct {
 			URI string `json:"totpUri"`
 		}
 		o.post("/api/v1/access/enroll", nil, map[string]string{"token": made.Invitation, "password": password}, http.StatusOK, &enrolled)
-		uris[u.name] = enrolled.URI
+		app, err := authenticator.New(enrolled.URI)
+		if err != nil {
+			o.t.Fatal(err)
+		}
+		return &person{o: o, name: name, app: app}
 	}
-	app, err := authenticator.New(uris["root"])
-	if err != nil {
-		o.t.Fatal(err)
-	}
-	step := authenticator.StepOf(time.Now())
-	cookies := o.post("/api/v1/session", nil, map[string]string{"user": "root", "password": password, "totp": app.Code(step)}, http.StatusCreated, nil)
-	headers := map[string]string{}
+	return invite("root", access.RoleAdmin), invite("sec", access.RoleSecurityAdmin)
+}
+
+// code returns a one-time code of the person that was not used yet. The next
+// step's is already accepted.
+func (p *person) code() string {
+	p.o.t.Helper()
+	p.step = p.app.Fresh(max(p.step+1, authenticator.StepOf(time.Now())))
+	eventually(p.o.t, "a fresh code has its time", func() bool { return p.step <= authenticator.StepOf(time.Now())+1 })
+	return p.app.Code(p.step)
+}
+
+// signIn starts the person's session.
+func (p *person) signIn() {
+	p.o.t.Helper()
+	cookies := p.o.post("/api/v1/session", nil, map[string]string{"user": p.name, "password": password, "totp": p.code()}, http.StatusCreated, nil)
+	p.session = map[string]string{}
 	for _, c := range cookies {
 		switch c.Name {
 		case rest.CookieSession:
-			headers["Cookie"] = c.Name + "=" + c.Value
+			p.session["Cookie"] = c.Name + "=" + c.Value
 		case rest.CookieCSRF:
-			headers[rest.HeaderCSRF] = c.Value
+			p.session[rest.HeaderCSRF] = c.Value
 		}
 	}
-	// A code serves once; the next step's is already accepted.
-	step = app.Fresh(max(step, authenticator.StepOf(time.Now())) + 1)
-	eventually(o.t, "a fresh code has its time", func() bool { return step <= authenticator.StepOf(time.Now())+1 })
-	headers[rest.HeaderTOTP] = app.Code(step)
+}
+
+// stepUp returns the headers of a request that takes a one-time code of its own.
+func (p *person) stepUp() map[string]string {
+	p.o.t.Helper()
+	headers := maps.Clone(p.session)
+	headers[rest.HeaderTOTP] = p.code()
+	return headers
+}
+
+// standingToken returns the API token of the replacement Job, which admin
+// issues: it never expires and may do nothing else.
+func (o *operator) standingToken(admin *person) string {
+	o.t.Helper()
 	var issued struct {
 		Token string `json:"token"`
 	}
-	o.post("/api/v1/access/tokens", headers, map[string]any{"user": "root", "never": true, "operations": access.AutomationOperations()}, http.StatusCreated, &issued)
+	o.post("/api/v1/access/tokens", admin.stepUp(), map[string]any{"user": admin.name, "never": true, "operations": access.AutomationOperations()}, http.StatusCreated, &issued)
 	return issued.Token
+}
+
+// anchor has the holder of the trust root sign the deployment's next anchor set,
+// offline with the ruralz at path, and security upload it: before that, Ruralz
+// Control signs no Revision.
+func (o *operator) anchor(security *person, root trustRoot, path string) {
+	o.t.Helper()
+	var trust struct {
+		Next json.RawMessage `json:"nextAnchorSet"`
+	}
+	if _, err := o.do(http.MethodGet, "/api/v1/trust", security.session, nil, http.StatusOK, &trust); err != nil {
+		o.t.Fatal(err)
+	}
+	dir := o.t.TempDir()
+	key, unsigned, signed := filepath.Join(dir, "root-key.pem"), filepath.Join(dir, "anchor-set.json"), filepath.Join(dir, "anchor-set.signed")
+	if err := errors.Join(os.WriteFile(key, []byte(root.private), 0o600), os.WriteFile(unsigned, trust.Next, 0o600)); err != nil {
+		o.t.Fatal(err)
+	}
+	cmd := exec.CommandContext(o.t.Context(), path, "trust", "sign", unsigned, "--root-key-file", key, "--output-file", signed) //nolint:gosec // G204: the ruralz under test.
+	cmd.Env = []string{"HOME=" + dir}
+	if out, errs, err := output(cmd); err != nil {
+		o.t.Fatalf("ruralz trust sign: %v\n%s%s", err, out, errs)
+	}
+	b, err := os.ReadFile(signed) //nolint:gosec // G304: what the command just wrote.
+	if err != nil {
+		o.t.Fatal(err)
+	}
+	o.post("/api/v1/trust/anchor-sets", security.stepUp(), json.RawMessage(b), http.StatusCreated, nil)
 }
 
 // members waits until the deployment has a leader and controlReplicas
@@ -283,19 +372,26 @@ func (o *operator) members(token string) map[string]string {
 	return out
 }
 
-// trustRoot returns a trust root's public key as the operator's file holds
-// it, and its fingerprint.
-func trustRoot(t *testing.T) (file, fingerprint string) {
+// trustRoot is a key pair of the trust root: the file that its holder keeps, the
+// one that the operator gives Ruralz Control, and the fingerprint of that key.
+type trustRoot struct{ private, public, fingerprint string }
+
+// newTrustRoot returns a trust root of its own.
+func newTrustRoot(t *testing.T) trustRoot {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.MarshalPKIXPublicKey(key.Public())
-	if err != nil {
+	private, privateErr := x509.MarshalPKCS8PrivateKey(key)
+	public, publicErr := x509.MarshalPKIXPublicKey(key.Public())
+	if err := errors.Join(privateErr, publicErr); err != nil {
 		t.Fatal(err)
 	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})), capin.Fingerprint(der)
+	file := func(kind string, der []byte) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}))
+	}
+	return trustRoot{private: file("PRIVATE KEY", private), public: file("PUBLIC KEY", public), fingerprint: capin.Fingerprint(public)}
 }
 
 // randomKey returns a key file of 32 bytes. Its last byte is a letter, since a
@@ -316,19 +412,18 @@ func randomKey(t *testing.T) string {
 // operator, once the standing API token exists; and a restart of every pod
 // at once, each on its volume, needs nothing.
 func TestControlPods(t *testing.T) {
-	bins, ok := inNetwork(t, binaries.BuildOptions{Commands: []string{binaries.RuralzControl, binaries.RuralzControlKube}})
-	if !ok {
-		return
-	}
-	k := newKubelet(t, map[string][]string{binaries.RuralzControl: {bins.RuralzControl, bins.RuralzControlKube}})
+	inNetworks(t, variants(t), binaries.BuildOptions{Commands: []string{binaries.RuralzControl, binaries.RuralzControlKube}}, controlPods)
+}
+
+func controlPods(t *testing.T, v variant, bins binaries.Set) {
+	k := newKubelet(t, v, map[string][]string{binaries.RuralzControl: {bins.RuralzControl, bins.RuralzControlKube}})
 	const (
 		set   = release + "-control"
 		peers = set + "-peers." + namespace + ".svc:8092"
 	)
-	rootKey, rootPin := trustRoot(t)
-	k.SetData(kubeapi.Secrets, set+"-files", map[string]string{"key-encryption-key": randomKey(t), "trust-root.pem": rootKey})
-	m := k.render(t, "defaults")
-	k.install(m)
+	root := newTrustRoot(t)
+	k.SetData(kubeapi.Secrets, set+"-files", map[string]string{"key-encryption-key": randomKey(t), "trust-root.pem": root.public})
+	m := k.install(chartDir, "defaults")
 	control, bootstrap := get[*appsv1.StatefulSet](t, m, set), job(t, m)
 	replace := get[*batchv1.CronJob](t, m, set+"-replacement").Spec.JobTemplate.Spec.Template
 
@@ -347,17 +442,34 @@ func TestControlPods(t *testing.T) {
 		equal(t, p.name+" decided to", outcome(t, p), want)
 	}
 	pins, _ := k.Data(kubeapi.ConfigMaps, release+"-enrollment-pins")
-	equal(t, "trustRootSha256", pins["trustRootSha256"], rootPin)
+	equal(t, "trustRootSha256", pins["trustRootSha256"], root.fingerprint)
 	if marker, ok := k.Data(kubeapi.ConfigMaps, set+"-installed"); !ok {
 		t.Error("the bootstrap Job left no install marker")
 	} else {
 		equal(t, "keys of the install marker", keys(marker), []string{"installedAt", "joined"})
 	}
 
+	// Every replica answers for the Service of 8090, which a client inside the
+	// cluster calls, and for localhost, where kubectl port-forward serves it.
+	roots := serverCA(t, pins["serverCaSha256"], pods[0].addr)
+	for _, p := range pods {
+		for _, name := range []string{get[*corev1.Service](t, m, set+"-api").Name + "." + namespace + ".svc", "localhost"} {
+			d := &tls.Dialer{Config: &tls.Config{RootCAs: roots, ServerName: name, MinVersion: tls.VersionTLS13}}
+			conn, err := d.DialContext(t.Context(), "tcp", net.JoinHostPort(p.addr.String(), "8090"))
+			if err != nil {
+				t.Errorf("a client that calls %s by %s: %v", p.name, name, err)
+				continue
+			}
+			_ = conn.Close()
+		}
+	}
+
 	// The operator's one step: a standing token for the replacement Job.
 	op := newOperator(t, pins["serverCaSha256"], func() netip.Addr { return pods[1].addr })
 	secret, _ := k.Data(kubeapi.Secrets, set+"-bootstrap")
-	token := op.standingToken(secret["credential"])
+	admin, _ := op.administrators(secret["credential"])
+	admin.signIn()
+	token := op.standingToken(admin)
 	before := op.members(token)
 	equal(t, "addresses of the members", keys(before), []string{set + "-0." + peers, set + "-1." + peers, set + "-2." + peers})
 
@@ -425,20 +537,18 @@ func TestControlPods(t *testing.T) {
 // of an uninstall then takes the webhook out of the ten, and an object can
 // still be read in either version.
 func TestConversionWebhookPods(t *testing.T) {
-	bins, ok := inNetwork(t, binaries.BuildOptions{Commands: []string{binaries.RuralzControl, binaries.RuralzControlKube}, Preview: true})
-	if !ok {
-		return
-	}
+	inNetworks(t, variants(t), binaries.BuildOptions{Commands: []string{binaries.RuralzControl, binaries.RuralzControlKube}, Preview: true}, conversionWebhookPods)
+}
+
+func conversionWebhookPods(t *testing.T, v variant, bins binaries.Set) {
 	bins.NeedServed(t, convert.Planned("ruralz/v1beta1"))
-	k := newKubelet(t, map[string][]string{binaries.RuralzControl: {bins.RuralzControl, bins.RuralzControlKube}})
+	k := newKubelet(t, v, map[string][]string{binaries.RuralzControl: {bins.RuralzControl, bins.RuralzControlKube}})
 	const set, bound = release + "-control", "shop-prod"
-	if err := k.Define("kubectl", kubeapi.ClientSide, definitions(t, "v1alpha1", "v1beta1")...); err != nil {
+	if err := k.define(definitions(t, "v1alpha1", "v1beta1")...); err != nil {
 		t.Fatal(err)
 	}
-	rootKey, _ := trustRoot(t)
-	k.SetData(kubeapi.Secrets, set+"-files", map[string]string{"key-encryption-key": randomKey(t), "trust-root.pem": rootKey})
-	m := renderChart(t, webhookChart(t, true), k.kubeconfig, "", "--set-json", bindings)
-	k.install(m)
+	k.SetData(kubeapi.Secrets, set+"-files", map[string]string{"key-encryption-key": randomKey(t), "trust-root.pem": newTrustRoot(t).public})
+	m := k.install(webhookChart(t, true), "", "--set-json", bindings)
 	control, bootstrap := get[*appsv1.StatefulSet](t, m, set), job(t, m)
 	pods := k.replicas(control)
 	if code, message := k.start(bootstrap.Name+"-1", "", bootstrap.Spec.Template, nil).wait(); code != 0 {
@@ -489,10 +599,12 @@ func TestConversionWebhookPods(t *testing.T) {
 			}
 		}
 	}
+	route := func(version, timeout string) string {
+		return fmt.Sprintf(`{"apiVersion":"ruralz.io/%s","kind":"Route","metadata":{"name":"orders"},"spec":{"match":{"path":{"prefix":"/"}},"upstreams":[{"name":"orders"}],"timeout":%q}}`, version, timeout)
+	}
 	for i, v := range versions {
 		timeout := fmt.Sprintf("%ds", i+1)
-		route := fmt.Sprintf(`{"apiVersion":"ruralz.io/%s","kind":"Route","metadata":{"name":"orders"},"spec":{"timeout":%q}}`, v, timeout)
-		if err := k.Apply("kubectl", bound, route); err != nil {
+		if err := k.apply(bound, route(v, timeout)); err != nil {
 			t.Fatalf("a Route in %s is refused: %v", v, err)
 		}
 		readable("applied in "+v, timeout)
@@ -504,14 +616,8 @@ func TestConversionWebhookPods(t *testing.T) {
 		ready(t, "the replica is back", pods)
 	}
 	readable("after the restarts", "2s")
-	calls := k.Conversions()
-	if len(calls) == 0 {
-		t.Error("the API server called no webhook")
-	}
-	for _, c := range calls {
-		if c.Err != "" || c.Service != webhookName || c.Namespace != namespace {
-			t.Errorf("a conversion by the webhook = %+v", c)
-		}
+	if succeeded, wrong := k.conversions(); succeeded == 0 || len(wrong) > 0 {
+		t.Errorf("the webhook converted %d times, and not %s", succeeded, strings.Join(wrong, "\n"))
 	}
 
 	// helm uninstall deletes the release, and with it who serves the webhook,
@@ -519,13 +625,16 @@ func TestConversionWebhookPods(t *testing.T) {
 	for _, p := range pods {
 		p.stop()
 	}
-	if _, err := k.Get(t.Context(), "ruralz.io/v1beta1", "routes", bound, "orders"); err == nil {
-		t.Error("the Route is read in the version that is not stored, and nobody serves the webhook")
+	if err := k.apply(bound, route("v1beta1", "9s")); err == nil {
+		t.Error("the Route is changed in the version that is not stored, and nobody serves the webhook")
 	}
-	cleanup := get[*batchv1.Job](t, m, release+"-control-cleanup")
-	if code, message := k.start(cleanup.Name+"-1", "", cleanup.Spec.Template, nil).wait(); code != 0 {
-		t.Fatalf("the clean-up Job ended with %d: %s", code, message)
-	}
+	ran := 0
+	k.uninstall(m, func(j *batchv1.Job) (int, string) {
+		ran++
+		equal(t, "the Job of an uninstall", j.Name, release+"-control-cleanup")
+		return k.start(j.Name+"-1", "", j.Spec.Template, nil).wait()
+	})
+	equal(t, "Jobs of an uninstall", ran, 1)
 	webhooks, _ := named()
 	equal(t, "definitions that name a webhook after an uninstall", webhooks, 0)
 	readable("after an uninstall", "2s")
@@ -535,11 +644,11 @@ func TestConversionWebhookPods(t *testing.T) {
 // Bundle and every file of the operator's Secrets as the kubelet mounts
 // them, its probes speak TLS, and it proxies a request.
 func TestNodePod(t *testing.T) {
-	bins, ok := inNetwork(t, binaries.BuildOptions{Commands: []string{binaries.Ruralzd}})
-	if !ok {
-		return
-	}
-	node, _, _ := startNode(t, bins, "")
+	inNetworks(t, variants(t), binaries.BuildOptions{Commands: []string{binaries.Ruralzd}}, nodePod)
+}
+
+func nodePod(t *testing.T, v variant, bins binaries.Set) {
+	node, _, _ := startNode(t, v, bins, "")
 	proxied(t, &http.Transport{DisableKeepAlives: true}, "http://"+net.JoinHostPort(node.addr.String(), "8080"))
 	node.stop()
 }
@@ -549,12 +658,12 @@ func TestNodePod(t *testing.T) {
 // Node serves HTTP/3, and has the number that Alt-Svc gives the clients that
 // come over TCP.
 func TestNodePodHTTP3(t *testing.T) {
-	bins, ok := inNetwork(t, binaries.BuildOptions{Commands: []string{binaries.Ruralzd}, Preview: true})
-	if !ok {
-		return
-	}
+	inNetworks(t, variants(t), binaries.BuildOptions{Commands: []string{binaries.Ruralzd}, Preview: true}, nodePodHTTP3)
+}
+
+func nodePodHTTP3(t *testing.T, v variant, bins binaries.Set) {
 	bins.NeedServed(t, milestone.Item{Milestone: 3, Track: milestone.HTTP3})
-	node, m, trust := startNode(t, bins, `
+	node, m, trust := startNode(t, v, bins, `
     - name: secure
       protocol: https
       port: 8443
@@ -592,19 +701,10 @@ func TestNodePodHTTP3(t *testing.T) {
 // request to an Upstream of the test and has the YAML of listeners beside the
 // http listener. startNode returns the pod, the rendered chart and what a
 // client needs to trust the certificate of the Secret <release>-nodes-secrets.
-func startNode(t *testing.T, bins binaries.Set, listeners string, args ...string) (*podRun, manifest, *tls.Config) {
+func startNode(t *testing.T, v variant, bins binaries.Set, listeners string, args ...string) (*podRun, manifest, *tls.Config) {
 	t.Helper()
-	k := newKubelet(t, map[string][]string{binaries.Ruralzd: {bins.Ruralzd}})
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(bridgeAddr, "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	upstream := &http.Server{ReadHeaderTimeout: limit, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, "hello from "+r.URL.Path) //nolint:gosec // G705: no browser reads it.
-	})}
-	go func() { _ = upstream.Serve(ln) }()
-	t.Cleanup(func() { _ = upstream.Close() })
-
+	k := newKubelet(t, v, map[string][]string{binaries.Ruralzd: {bins.Ruralzd}})
+	upstream := startUpstream(t)
 	ca, err := pki.NewCA(pki.CAOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -616,13 +716,12 @@ func startNode(t *testing.T, bins binaries.Set, listeners string, args ...string
 	const set = release + "-nodes"
 	files := map[string]string{"tls.crt": string(leaf.ChainPEM), "tls.key": string(leaf.KeyPEM)}
 	k.SetData(kubeapi.Secrets, set+"-secrets", files)
-	k.SetData(kubeapi.Secrets, set+"-files", map[string]string{"bundle.yaml": nodeBundle(ln.Addr().String(), listeners), "state-store-mac-key": randomKey(t)})
+	k.SetData(kubeapi.Secrets, set+"-files", map[string]string{"bundle.yaml": nodeBundle(upstream.String(), listeners), "state-store-mac-key": randomKey(t)})
 	admin := maps.Clone(files)
 	admin["token"], admin["metrics-token"] = "operator-0123456789abcdef", "metrics-0123456789abcdef"
 	k.SetData(kubeapi.Secrets, set+"-admin", admin)
 	k.SetData(kubeapi.Secrets, set+"-env", map[string]string{"RURALZ_LOG_LEVEL": "debug"})
-	m := k.render(t, "file-path", args...)
-	k.install(m)
+	m := k.install(chartDir, "file-path", args...)
 	node := k.replica(get[*appsv1.StatefulSet](t, m, set), 0)
 	ready(t, "the Node is ready", []*podRun{node})
 	trust, err := pki.ClientTLS(ca, nil)
@@ -633,8 +732,24 @@ func startNode(t *testing.T, bins binaries.Set, listeners string, args ...string
 	return node, m, trust
 }
 
+// startUpstream starts an Upstream beside the pods, which says what it was asked
+// for, and returns its address.
+func startUpstream(t *testing.T) netip.AddrPort {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", net.JoinHostPort(bridgeAddr, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := &http.Server{ReadHeaderTimeout: limit, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "hello from "+r.URL.Path) //nolint:gosec // G705: no browser reads it.
+	})}
+	go func() { _ = upstream.Serve(ln) }()
+	t.Cleanup(func() { _ = upstream.Close() })
+	return ln.Addr().(*net.TCPAddr).AddrPort()
+}
+
 // proxied sends a request through the Node at base, checks that the Upstream
-// of startNode answers it, and returns the response's version and header.
+// of startUpstream answers it, and returns the response's version and header.
 func proxied(t *testing.T, over http.RoundTripper, base string) (string, http.Header) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/shop", nil)
@@ -657,7 +772,7 @@ func proxied(t *testing.T, over http.RoundTripper, base string) (string, http.He
 // the port of the chart's Service, and has the YAML of listeners beside its
 // http listener.
 func nodeBundle(upstream, listeners string) string {
-	return `apiVersion: ruralz/v1alpha1
+	return `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: edge
@@ -667,7 +782,7 @@ spec:
       protocol: http
       port: 8080` + listeners + `
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: shop
@@ -676,7 +791,7 @@ spec:
   endpoints:
     - address: "` + upstream + `"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: shop

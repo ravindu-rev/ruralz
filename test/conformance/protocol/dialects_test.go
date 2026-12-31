@@ -175,7 +175,7 @@ func startDialects(t *testing.T) *dialectNode {
 
 // document renders a document of a Bundle, whose spec are the lines of spec.
 func document(kind, name, spec string) string {
-	return "---\napiVersion: ruralz/v1alpha1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nspec:" + spec + "\n"
+	return "---\napiVersion: ruralz/v1beta1\nkind: " + kind + "\nmetadata:\n  name: " + name + "\nspec:" + spec + "\n"
 }
 
 // bundle renders the Bundle of the Node. An AIModel with the name of a dialect asks its

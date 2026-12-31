@@ -26,5 +26,5 @@
     "name": "orders"
   },
   "kind": "Route",
-  "apiVersion": "ruralz/v1alpha1"
+  "apiVersion": "ruralz/v1beta1"
 }

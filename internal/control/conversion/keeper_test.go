@@ -24,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/crd"
+	"github.com/ravindu-rev/ruralz/internal/control/deployment"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
@@ -36,8 +37,13 @@ const (
 )
 
 // gateways and edge are the webhooks of two deployments of the Helm chart.
-func gateways() Service { return Service{Namespace: "gateways", Name: "ruralz-control-webhook"} }
-func edge() Service     { return Service{Namespace: "edge", Name: "edge-control-webhook"} }
+func gateways() deployment.Service {
+	return deployment.Service{Namespace: "gateways", Name: "ruralz-control-webhook"}
+}
+
+func edge() deployment.Service {
+	return deployment.Service{Namespace: "edge", Name: "edge-control-webhook"}
+}
 
 // file is a ruralz-crds.yaml with these versions, of which the first one is
 // stored, as the JSON of its objects; more are other members of each spec.
@@ -94,7 +100,7 @@ func newCluster(t *testing.T, definitions []string) *cluster {
 		if cut {
 			return nil, errors.New("connection timed out")
 		}
-		return c.connect(ctx, fmt.Sprintf("%s:%d", Service{Namespace: namespace, Name: name}.Host(), port))
+		return c.connect(ctx, fmt.Sprintf("%s:%d", deployment.Service{Namespace: namespace, Name: name}.Host(), port))
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +141,7 @@ func (c *cluster) cutOff(cut bool) {
 
 // serve puts a webhook of this release behind s, with a certificate of ca, in
 // place of the one that was there.
-func (c *cluster) serve(s Service, ca *pki.CA) {
+func (c *cluster) serve(s deployment.Service, ca *pki.CA) {
 	c.t.Helper()
 	cert := leafOf(c.t, ca, s.Host())
 	addr := serveWebhook(c.t, NewWebhook(WebhookOptions{Converters: versions.All()}), func() (*tls.Certificate, error) { return cert, nil })
@@ -143,9 +149,9 @@ func (c *cluster) serve(s Service, ca *pki.CA) {
 }
 
 // stop leaves nothing behind s.
-func (c *cluster) stop(s Service) { c.put(s, "") }
+func (c *cluster) stop(s deployment.Service) { c.put(s, "") }
 
-func (c *cluster) put(s Service, addr string) {
+func (c *cluster) put(s deployment.Service, addr string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	key := fmt.Sprintf("%s:%d", s.Host(), Port)
@@ -196,7 +202,7 @@ func (c *cluster) conversion(name string) string {
 
 // stanza is the spec.conversion that names s, whose certificate verifies
 // against cas.
-func stanza(s Service, cas ...*pki.CA) string {
+func stanza(s deployment.Service, cas ...*pki.CA) string {
 	var bundle []byte
 	for _, ca := range cas {
 		bundle = append(bundle, ca.CertPEM...)
@@ -260,7 +266,7 @@ type leader struct {
 
 // lead returns the leader of the deployment with the webhook s, which reads
 // the objects of the namespace shop and the cluster-scoped kinds.
-func (c *cluster) lead(s Service, connect func() (API, error)) *leader {
+func (c *cluster) lead(s deployment.Service, connect func() (API, error)) *leader {
 	c.t.Helper()
 	l := &leader{cluster: c, log: new(bytes.Buffer), bound: []string{"shop"}, kinds: true, serve: []string{"ruralz/v1alpha1", "ruralz/v1beta1"}, cas: []*pki.CA{c.ca}}
 	if connect == nil {
@@ -720,7 +726,7 @@ func TestKeeperAfterALeaderChange(t *testing.T) {
 func TestKeeperWithoutAService(t *testing.T) {
 	c := newCluster(t, twoVersions())
 	before := c.versions()
-	l := c.lead(Service{}, c.connector("control", rights()...))
+	l := c.lead(deployment.Service{}, c.connector("control", rights()...))
 	l.cas = nil
 	l.look(0, "unnamed")
 	l.says("this deployment has no webhook that the API server can call: its replicas do not have the addresses that the Helm chart gives them")
@@ -1162,7 +1168,7 @@ func TestLeaveOfNothing(t *testing.T) {
 	c := newCluster(t, twoVersions())
 	unbound := c.lead(gateways(), nil)
 	unbound.bound, unbound.kinds = nil, false
-	for name, l := range map[string]*leader{"a Service": c.lead(Service{}, c.connector("control", rights()...)), "a binding": unbound} {
+	for name, l := range map[string]*leader{"a Service": c.lead(deployment.Service{}, c.connector("control", rights()...)), "a binding": unbound} {
 		asked := len(c.Requests())
 		if waits := c.leaves(l.k); len(waits) != 0 || len(c.Requests()) != asked {
 			t.Errorf("without %s Leave waits %v and sends %d requests", name, waits, len(c.Requests())-asked)

@@ -37,7 +37,7 @@ func roots(docs []Document) []*tree.Node {
 // two-space indent, "---" separators, a final newline, the quoting rule
 // and "$${".
 func TestEncodeGolden(t *testing.T) {
-	src := "apiVersion: ruralz/v1alpha1\n" +
+	src := "apiVersion: ruralz/v1beta1\n" +
 		"kind: Route\n" +
 		"metadata:\n" +
 		"  name: shop\n" +
@@ -72,7 +72,7 @@ func TestEncodeGolden(t *testing.T) {
 	if len(diags) != 0 || len(docs) != 2 {
 		t.Fatalf("diagnostics %q", codes(diags))
 	}
-	want := "apiVersion: ruralz/v1alpha1\n" +
+	want := "apiVersion: ruralz/v1beta1\n" +
 		"kind: Route\n" +
 		"metadata:\n" +
 		"  name: shop\n" +

@@ -40,7 +40,7 @@ func contentReaders() []string {
 // reads in its when marks a response whose member a is "one".
 func readersBundle(o *origin) []byte {
 	var b strings.Builder
-	b.WriteString(`apiVersion: ruralz/v1alpha1
+	b.WriteString(`apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: readers
@@ -56,7 +56,7 @@ spec:
 `)
 	for _, mode := range []string{"closed", "open"} {
 		fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: filter-%[1]s}
 spec:
@@ -65,7 +65,7 @@ spec:
   config:
     replace: [{pattern: one, replacement: two, literal: true}]
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata: {name: when-%[1]s}
 spec:
@@ -82,7 +82,7 @@ spec:
 		}
 		for _, reader := range contentReaders() {
 			fmt.Fprintf(&b, `---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: %[1]s-%[2]s
@@ -96,7 +96,7 @@ spec:
   retries:
     attempts: 0%[5]s
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: %[1]s-%[2]s

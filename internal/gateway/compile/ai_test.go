@@ -52,7 +52,7 @@ func TestAIShape(t *testing.T) {
 	price := func(model, output string) string {
 		return "      - {model: " + model + ", inputPerMillionTokens: \"1\"" + output + "}\n"
 	}
-	h := newHarnessOf(t, previewToolchain)
+	h := newHarnessOf(t, m3Toolchain)
 	h.env.set("RURALZ_SECRET_OPENAI", "k1")
 	h.env.set("RURALZ_SECRET_ANTHROPIC", "k2")
 	res := h.validate(

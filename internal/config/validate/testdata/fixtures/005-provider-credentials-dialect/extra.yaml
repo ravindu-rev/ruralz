@@ -1,11 +1,11 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: anthropic-signed}
 spec:
   dialect: anthropic
   credentials: {sigv4: {region: eu-central-1, source: instance-metadata}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: bedrock-token}
 spec:
@@ -13,21 +13,21 @@ spec:
   baseUrl: https://bedrock-runtime.eu-central-1.amazonaws.com
   credentials: {oauth2: {grantType: metadata-server}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: gemini-signed}
 spec:
   dialect: gemini
   credentials: {sigv4: {region: eu-central-1, source: instance-metadata}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: mistral-signed}
 spec:
   dialect: mistral
   credentials: {sigv4: {region: eu-central-1, source: instance-metadata}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: ollama-signed}
 spec:
@@ -35,42 +35,42 @@ spec:
   baseUrl: https://ollama.example
   credentials: {sigv4: {region: eu-central-1, source: instance-metadata}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: openai-signed}
 spec:
   dialect: openai
   credentials: {sigv4: {region: eu-central-1, source: instance-metadata}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: anthropic-token}
 spec:
   dialect: anthropic
   credentials: {oauth2: {grantType: metadata-server}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: bedrock-signed}
 spec:
   dialect: bedrock
   credentials: {sigv4: {region: eu-central-1, source: instance-metadata}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: gemini-token}
 spec:
   dialect: gemini
   credentials: {oauth2: {grantType: metadata-server}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: mistral-token}
 spec:
   dialect: mistral
   credentials: {oauth2: {grantType: metadata-server}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: ollama-token}
 spec:
@@ -78,7 +78,7 @@ spec:
   baseUrl: https://ollama.example
   credentials: {oauth2: {grantType: metadata-server}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: AIProvider
 metadata: {name: openai-token}
 spec:

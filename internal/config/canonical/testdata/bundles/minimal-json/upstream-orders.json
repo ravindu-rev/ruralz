@@ -13,5 +13,5 @@
     "name": "orders"
   },
   "kind": "Upstream",
-  "apiVersion": "ruralz/v1alpha1"
+  "apiVersion": "ruralz/v1beta1"
 }

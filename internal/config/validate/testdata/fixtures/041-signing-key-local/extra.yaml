@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: token-signer
@@ -10,7 +10,7 @@ spec:
     keyId: edge-1
     signingKey: {secretRef: {provider: file, name: /etc/ruralz/jwt/signing.jwk}}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: session-signer

@@ -1,4 +1,4 @@
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: huge
@@ -8,7 +8,7 @@ spec:
   phases: [onRequestHeaders]
   limits: {memoryBytes: 600Mi}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: huge-default
@@ -17,7 +17,7 @@ spec:
   plugin: huge
   config: {}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Plugin
 metadata:
   name: big
@@ -27,7 +27,7 @@ spec:
   phases: [onRequestHeaders]
   limits: {memoryBytes: 500Mi}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: big-a
@@ -36,7 +36,7 @@ spec:
   plugin: big
   config: {n: 1}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: big-a-shared
@@ -45,7 +45,7 @@ spec:
   plugin: big
   config: {n: 1}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: big-b
@@ -54,7 +54,7 @@ spec:
   plugin: big
   config: {n: 2}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: big-c
@@ -63,7 +63,7 @@ spec:
   plugin: big
   config: {n: 3}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: big-d
@@ -72,7 +72,7 @@ spec:
   plugin: big
   config: {n: 4}
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Policy
 metadata:
   name: big-e

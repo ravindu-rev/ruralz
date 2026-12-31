@@ -32,7 +32,7 @@ import (
 
 // helloBundle is a minimal Bundle: one listener, Upstream hello and a
 // Route hello taking every path to it.
-const helloBundle = `apiVersion: ruralz/v1alpha1
+const helloBundle = `apiVersion: ruralz/v1beta1
 kind: Gateway
 metadata:
   name: hello
@@ -42,7 +42,7 @@ spec:
       protocol: http
       port: 8080
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata:
   name: hello
@@ -51,7 +51,7 @@ spec:
   endpoints:
     - address: "127.0.0.1:9000"
 ---
-apiVersion: ruralz/v1alpha1
+apiVersion: ruralz/v1beta1
 kind: Route
 metadata:
   name: hello
@@ -65,7 +65,7 @@ spec:
 // pinnedUpstream is the document of a grpc Upstream whose descriptors pin
 // the file at path with content.
 func pinnedUpstream(path, content string) string {
-	return "---\napiVersion: ruralz/v1alpha1\nkind: Upstream\nmetadata: {name: cart}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"cart:9090\"}]\n" +
+	return "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: cart}\nspec:\n  protocol: grpc\n  endpoints: [{address: \"cart:9090\"}]\n" +
 		"  grpc: {descriptors: {file: " + path + ", digest: \"" + revision.Sum([]byte(content)).String() + "\"}}\n"
 }
 
@@ -96,7 +96,7 @@ func runOptions(t *testing.T, clk *clocktest.Fake) Options {
 func TestRunUsage(t *testing.T) {
 	dir := t.TempDir()
 	src := writeFile(t, dir, "bundle.yaml", helloBundle)
-	envs := writeFile(t, dir, "environments.yaml", "apiVersion: ruralz/v1alpha1\nkind: Environment\nmetadata:\n  name: dev\nspec: {}\n")
+	envs := writeFile(t, dir, "environments.yaml", "apiVersion: ruralz/v1beta1\nkind: Environment\nmetadata:\n  name: dev\nspec: {}\n")
 	for _, c := range []struct {
 		args   []string
 		stderr string
