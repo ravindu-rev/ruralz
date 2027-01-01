@@ -106,11 +106,15 @@ func TestClassifyCommits(t *testing.T) {
 			t.Errorf("%s = %v, want %v", name, c.got, c.want)
 		}
 	}
-	for i, want := range []string{
-		"drop the old field", "the CLI exit code 4 is gone", "the port is 8099", "open 8099 first, then upgrade the replicas", "upgrade the replicas first",
+	for i, want := range []noteItem{
+		{Scope: "config", Text: "drop the old field"},
+		{Scope: "cli", Text: "the CLI exit code 4 is gone"},
+		{Scope: "control", Text: "the port is 8099"},
+		{Text: "open 8099 first, then upgrade the replicas"},
+		{Text: "upgrade the replicas first"},
 	} {
-		if in.Upgrades[i].Text != want {
-			t.Errorf("upgrade note %d = %q, want %q", i, in.Upgrades[i].Text, want)
+		if got := in.Upgrades[i]; got.Scope != want.Scope || got.Text != want.Text {
+			t.Errorf("upgrade note %d = %+v, want %+v", i, got, want)
 		}
 	}
 	if in.Deprecations[0].Text != "the --flat flag of ruralz bundle render; removed in 0.4.0" {
