@@ -128,11 +128,16 @@ func (e *Error) Is(target error) bool {
 	return t.code == e.code
 }
 
-// CodeOf returns the RZ code an error carries, or "".
+// CodeOf returns the RZ code an error carries, or "": that of an Error, or the one
+// with which the leader refused a status request.
 func CodeOf(err error) string {
 	var e *Error
 	if errors.As(err, &e) {
 		return e.code
+	}
+	var refused *StatusError
+	if errors.As(err, &refused) {
+		return refused.Code
 	}
 	return ""
 }

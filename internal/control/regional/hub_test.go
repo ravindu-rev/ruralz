@@ -104,7 +104,7 @@ func TestRequestsOnTheirWay(t *testing.T) {
 			"an answer of nothing":  {controlstore.StatusResponse{Accepted: true}, "", ""},
 			"a refusal with a code": {controlstore.StatusResponse{Code: "RZ-CP-002", Detail: "no such token"}, "", "RZ-CP-002: no such token"},
 			"a refusal without one": {controlstore.StatusResponse{Detail: "malformed"}, "", "malformed"},
-			"no leader":             {controlstore.StatusResponse{Code: noLeader}, "", "RZ-CP-004: RZ-CP-004: no leader"},
+			"no leader":             {controlstore.StatusResponse{Code: noLeader}, "", "RZ-CP-004: no leader"},
 		} {
 			var from controlstore.ServerID
 			var asked controlstore.StatusRequest

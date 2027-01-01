@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -187,9 +188,20 @@ func (k *Keeper) serveStatus(ctx context.Context, from controlstore.PeerIdentity
 	}
 	out, err := k.cfg.StatusHandler(ctx, from, kind, payload)
 	if err != nil {
-		return controlstore.StatusResponse{Code: controlstore.CodeOf(err), Detail: err.Error()}
+		return refusal(err)
 	}
 	return controlstore.StatusResponse{Accepted: true, Payload: out}
+}
+
+// refusal answers a request with the error of the StatusHandler: its code, whether the
+// handler gave it one or it is the Control Store's own, and its text without that
+// code.
+func refusal(err error) controlstore.StatusResponse {
+	code, coded := errcode.CodeOf(err)
+	if !coded {
+		code = controlstore.CodeOf(err)
+	}
+	return controlstore.StatusResponse{Code: code, Detail: strings.TrimPrefix(err.Error(), code+": ")}
 }
 
 // ClearReports forgets the live reports: those a previous term received are

@@ -378,6 +378,13 @@ func TestRefusals(t *testing.T) {
 	if got := coded(errors.New("secret detail")); code(got) != controlstream.CodeNoLeader || strings.Contains(got.Error(), "secret") {
 		t.Errorf("an error without a code reads %v", got)
 	}
+	// What the leader refuses the replica itself is no word about the Node.
+	if got := coded(&controlstore.StatusError{Code: "RZ-CP-007", Detail: "secret detail"}); code(got) != controlstream.CodeNoLeader || strings.Contains(got.Error(), "secret") {
+		t.Errorf("a refusal of the replica's request reads %v", got)
+	}
+	if got := coded(&controlstore.StatusError{Code: controlstream.CodeNoLeader, Detail: "the leader is starting"}); got.Error() != "RZ-CP-004: the leader is starting" {
+		t.Errorf("a leader that is not ready reads %v", got)
+	}
 	for _, c := range []string{controlstream.CodeToken, controlstream.CodeNodeTaken, controlstream.CodeIdentity} {
 		if got := (refusal{Code: c, Detail: "why"}).err(); code(got) != c || !strings.HasSuffix(got.Error(), "why") {
 			t.Errorf("%s came back as %v", c, got)

@@ -456,13 +456,15 @@ func codeOf(err error) (code, detail string) {
 
 // coded returns the error a Node reads for a request the leader did not
 // answer: its own code, else RZ-CP-004, as the Node tries again either
-// way.
+// way. What the leader refuses here is the request of this replica and not the
+// Node's, so the Node reads no other code of such a refusal.
 func coded(err error) error {
 	if _, ok := errcode.CodeOf(err); ok {
 		return err
 	}
 	code, detail := codeOf(err)
-	if code == "" {
+	var refused *controlstore.StatusError
+	if code == "" || code != controlstream.CodeNoLeader && errors.As(err, &refused) {
 		code, detail = controlstream.CodeNoLeader, "the leader did not answer"
 	}
 	return errcode.Errorf(code, "%s", detail)

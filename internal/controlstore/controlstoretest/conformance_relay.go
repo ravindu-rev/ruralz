@@ -9,7 +9,6 @@ import (
 	"errors"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
@@ -53,7 +52,8 @@ func testRelays(c *trial) {
 		if got, err := c.passOn(r, relay, controlstore.StatusRequest{Kind: "nodeReport", Payload: json.RawMessage(`{"n":1}`)}); err != nil || string(got) != `{"n":1}` {
 			t.Errorf("the request that %s passes on = %s, %v", r.ServerID(), got, err)
 		}
-		if _, err := c.passOn(r, "relay-2", controlstore.StatusRequest{Kind: "nodeReport"}); controlstore.CodeOf(err) != "" || !strings.Contains(err.Error(), controlstore.CodeNoLeader) {
+		var refused *controlstore.StatusError
+		if _, err := c.passOn(r, "relay-2", controlstore.StatusRequest{Kind: "nodeReport"}); !errors.As(err, &refused) || refused.Code != controlstore.CodeNoLeader {
 			t.Errorf("the request of a relay that is not on record = %v, want a refusal with RZ-CP-004", err)
 		}
 		if _, err := c.passOn(r, relay, controlstore.StatusRequest{

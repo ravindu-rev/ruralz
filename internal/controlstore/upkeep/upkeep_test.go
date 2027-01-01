@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
 
@@ -215,12 +217,19 @@ func TestReportAdmitsFirst(t *testing.T) {
 }
 
 // TestStatusHandlerAnswers: the leader's StatusHandler answers the other
-// kinds with its payload or its RZ code; without a handler they are refused,
-// and a follower names the leader.
+// kinds with its payload or its refusal, whose RZ code stays, whoever gave it;
+// without a handler they are refused, and a follower names the leader.
 func TestStatusHandlerAnswers(t *testing.T) {
 	handler := func(_ context.Context, from controlstore.PeerIdentity, kind string, payload json.RawMessage) (json.RawMessage, error) {
-		if kind == "bad" {
+		switch kind {
+		case "bad":
 			return nil, controlstore.Errorf(controlstore.ErrContentQuorum, "from %s", from.ServerID)
+		case "denied":
+			return nil, errcode.Errorf("RZ-CP-007", "not for %s", from.ServerID)
+		case "wrapped":
+			return nil, fmt.Errorf("the request: %w", errcode.Errorf("RZ-CP-007", "not for %s", from.ServerID))
+		case "failed":
+			return nil, errors.New("the term ended")
 		}
 		return payload, nil
 	}
@@ -232,9 +241,16 @@ func TestStatusHandlerAnswers(t *testing.T) {
 	if out, err := ask(r, "acks").Answer(); err != nil || string(out) != `{"n":1}` {
 		t.Errorf("the answer is %s, %v", out, err)
 	}
-	var refused *controlstore.StatusError
-	if _, err := ask(r, "bad").Answer(); !errors.As(err, &refused) || refused.Code != controlstore.CodeContentQuorum {
-		t.Errorf("a refusal = %v, want %s", err, controlstore.CodeContentQuorum)
+	for kind, want := range map[string]controlstore.StatusError{
+		"bad":     {Code: controlstore.CodeContentQuorum, Detail: "from r2"},
+		"denied":  {Code: "RZ-CP-007", Detail: "not for r2"},
+		"wrapped": {Code: "RZ-CP-007", Detail: "the request: RZ-CP-007: not for r2"},
+		"failed":  {Detail: "the term ended"},
+	} {
+		var refused *controlstore.StatusError
+		if _, err := ask(r, kind).Answer(); !errors.As(err, &refused) || *refused != want || controlstore.CodeOf(err) != want.Code {
+			t.Errorf("the refusal of the request %q = %v, want %v", kind, err, &want)
+		}
 	}
 	if resp := ask(r, ""); resp.Accepted || resp.Detail == "" {
 		t.Errorf("a request without a kind = %+v", resp)

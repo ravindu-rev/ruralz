@@ -65,7 +65,9 @@ type StatusResponse struct {
 // StatusHandler serves, on the leader, the status-forwarding requests of
 // the kinds that the Control Store does not answer itself, which followers send
 // with SendStatus. Those of a relay come from that relay, whichever replica
-// passed them on.
+// passed them on. An error with an RZ code is the leader's answer: a StatusError with
+// that code for who asked. One without is a failure of the leader, after which
+// whoever asks goes on looking for another leader.
 type StatusHandler func(ctx context.Context, from PeerIdentity, kind string, payload json.RawMessage) (json.RawMessage, error)
 
 // StatusKind is what the leader does with one status-forwarding kind that the

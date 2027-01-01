@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -139,7 +140,7 @@ func (h *Hub) forward(ctx context.Context, from controlstore.PeerIdentity, req c
 	case errors.As(err, &refused):
 		return controlstore.StatusResponse{Code: refused.Code, Detail: refused.Detail}
 	case err != nil:
-		return controlstore.StatusResponse{Code: controlstore.CodeNoLeader, Detail: err.Error()}
+		return controlstore.StatusResponse{Code: controlstore.CodeNoLeader, Detail: strings.TrimPrefix(err.Error(), controlstore.CodeNoLeader+": ")}
 	default:
 		return controlstore.StatusResponse{Accepted: true, Payload: out}
 	}

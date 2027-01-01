@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 )
 
 // RunClusterConformance checks what Ruralz Control relies on in a Control
@@ -329,6 +330,9 @@ func testDeposedLeader(c *trial) {
 	}
 }
 
+// codeDenied is a refusal that the Control Store itself never gives.
+const codeDenied = "RZ-CP-007"
+
 // testForwarding: a status request reaches the leader under the identity of the
 // replica that sent it, and a connection of DialLeader its forward Handler; the
 // answers come back, a refusal with its code.
@@ -343,8 +347,11 @@ func testForwarding(c *trial) {
 				mu.Lock()
 				asked[self] = from
 				mu.Unlock()
-				if kind == "refuse" {
-					return nil, controlstore.Errorf(controlstore.ErrFinalize, "refused")
+				switch kind {
+				case "refuse":
+					return nil, controlstore.Errorf(controlstore.ErrFinalize, "not now")
+				case "deny":
+					return nil, errcode.Errorf(codeDenied, "not for %s", from.ServerID)
 				}
 				return json.Marshal(string(self) + " answers " + string(payload))
 			},
@@ -379,10 +386,15 @@ func testForwarding(c *trial) {
 			t.Errorf("the leader saw the request of %s as one of %+v", r.ServerID(), got)
 		}
 		mu.Unlock()
-	}
-	var se *controlstore.StatusError
-	if _, err := ask(f, "refuse", "{}"); !errors.As(err, &se) || se.Code != controlstore.CodeFinalize {
-		t.Errorf("a refused status request = %v, want RZ-CP-021", err)
+		for kind, want := range map[string]controlstore.StatusError{
+			"refuse": {Code: controlstore.CodeFinalize, Detail: "not now"},
+			"deny":   {Code: codeDenied, Detail: "not for " + string(r.ServerID())},
+		} {
+			var refused *controlstore.StatusError
+			if _, err := ask(r, kind, "{}"); !errors.As(err, &refused) || *refused != want || controlstore.CodeOf(err) != want.Code {
+				t.Errorf("the request %q of %s = %v, want the leader's refusal %v", kind, r.ServerID(), err, &want)
+			}
+		}
 	}
 	if _, err := ask(f, controlstore.StatusReplica, "{}"); !errors.Is(err, controlstore.ErrInvalid) {
 		t.Errorf("a status request of the store's own kind = %v, want ErrInvalid", err)
