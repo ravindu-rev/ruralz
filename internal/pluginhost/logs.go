@@ -18,19 +18,20 @@ import (
 // guestLog writes one guest log line at level (docs/architecture/05-wasm-
 // plugin-system.md "Default limits", Guest logs): a message is truncated
 // at 4 KiB, a call drops what passes 16 KiB, and a Policy drops what passes
-// 1 MiB per second, each line counted by what became of it; known
-// credentials are redacted. msg holds at most logMessageBytes+1 bytes of a
-// message of total bytes.
+// 1 MiB per second, a line counting for at least 256 bytes of both; each is
+// counted by what became of it, and known credentials are redacted. msg holds
+// at most logMessageBytes+1 bytes of a message of total bytes.
 func (c *call) guestLog(level int32, msg []byte, total uint64) {
 	truncated := total > logMessageBytes
 	if len(msg) > logMessageBytes {
 		msg = msg[:logMessageBytes]
 	}
-	if c.logBytes+len(msg) > logCallBytes || !c.b.logs.admit(len(msg)) {
+	size := max(len(msg), logLineBytes)
+	if c.logBytes+size > logCallBytes || !c.b.logs.admit(size) {
 		c.b.tel.guestLog(c.stripe(), emit.GuestLogDropped)
 		return
 	}
-	c.logBytes += len(msg)
+	c.logBytes += size
 	if truncated {
 		c.b.tel.guestLog(c.stripe(), emit.GuestLogTruncated)
 	} else {

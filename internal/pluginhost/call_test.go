@@ -629,6 +629,84 @@ func TestGuestLogs(t *testing.T) {
 	}
 }
 
+// TestGuestLogLines: a line counts for at least 256 bytes against the 16 KiB of
+// a call and the 1 MiB that a Policy has in a second, an empty one too, whichever
+// function writes it, so a call writes at most 64 lines and a Policy 4,096 in a
+// second.
+func TestGuestLogLines(t *testing.T) {
+	const (
+		perCall = logCallBytes / logLineBytes
+		more    = 3
+	)
+	iovec := func(g *ht.Guest, text string) uint32 {
+		p := g.Bytes([]byte(text))
+		return g.Bytes(binary.LittleEndian.AppendUint32(binary.LittleEndian.AppendUint32(nil, p), uint32(len(text)))) //nolint:gosec // G115: a test text is short.
+	}
+	log := func(text string) func(*ht.Guest) []byte {
+		return func(g *ht.Guest) []byte {
+			return ht.Check(g.Call("log", ht.I32Const(levelInfo), g.Str(text)), 0)
+		}
+	}
+	write := func(vectors int32, text string) func(*ht.Guest) []byte {
+		return func(g *ht.Guest) []byte {
+			return ht.Check(g.Call("wasi.fd_write", ht.I32Const(1), ht.Addr(iovec(g, text)), ht.I32Const(vectors), ht.Addr(ht.Scratch)), wasiSuccess)
+		}
+	}
+	tests := []struct {
+		name string
+		line func(*ht.Guest) []byte
+		// lines is how many of them a call may write.
+		lines int
+	}{
+		{"an empty line of log", log(""), perCall},
+		{"a short line of log", log("x"), perCall},
+		{"a line of log that takes 256 bytes", log(strings.Repeat("x", logLineBytes)), perCall},
+		{"a longer line of log", log(strings.Repeat("x", logLineBytes+1)), perCall - 1},
+		{"an fd_write without a vector", write(0, ""), perCall},
+		{"an fd_write of nothing", write(1, ""), perCall},
+		{"a short fd_write", write(1, "x"), perCall},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newHarness(t)
+			bin := simple([]string{"log", "wasi.fd_write"}, nil, func(g *ht.Guest) [][]byte {
+				return [][]byte{ht.Repeat(tt.lines+more, tt.line(g)), ht.I32Const(0)}
+			})
+			f := h.one(headersPlugin(bin, v1alpha1.CapabilityLogWrite), buildOpts{})
+			// counted runs a call and returns the lines it wrote and those it dropped.
+			counted := func() (int, int) {
+				t.Helper()
+				was := h.rec("pol").logs
+				if r := handle(f, phase.OnRequestHeaders, exchange(nil)); r.Outcome != filter.Continue {
+					t.Fatalf("Handle = %+v, want Continue", r)
+				}
+				waitIdle(t, f.pool)
+				is := h.rec("pol").logs
+				return is[emit.GuestLogWritten] - was[emit.GuestLogWritten], is[emit.GuestLogDropped] - was[emit.GuestLogDropped]
+			}
+			if written, dropped := counted(); written != tt.lines || dropped != more {
+				t.Fatalf("a call wrote %d lines and dropped %d, want %d and %d", written, dropped, tt.lines, more)
+			}
+			if got := strings.Count(h.logs.String(), "plugin log"); got != tt.lines {
+				t.Errorf("the log has %d records, want %d", got, tt.lines)
+			}
+			if tt.lines != perCall {
+				return
+			}
+			for range logRateBytes/logCallBytes - 1 {
+				counted()
+			}
+			if written, dropped := counted(); written != 0 || dropped != perCall+more {
+				t.Errorf("a call past the lines of its Policy wrote %d and dropped %d, want 0 and %d", written, dropped, perCall+more)
+			}
+			h.clk.Advance(time.Second)
+			if written, _ := counted(); written != perCall {
+				t.Errorf("a second later a call wrote %d lines, want %d", written, perCall)
+			}
+		})
+	}
+}
+
 // TestClockAndRandom: clock_now reads the host clock and random_bytes the
 // host random source.
 func TestClockAndRandom(t *testing.T) {

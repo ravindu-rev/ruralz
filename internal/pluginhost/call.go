@@ -65,7 +65,7 @@ type call struct {
 	stateErr      *statestore.Error
 	parkedRefused bool
 
-	// logBytes is what the call logged so far.
+	// logBytes is what the call's guest log lines count for so far.
 	logBytes int
 
 	timer *callTimer

@@ -81,10 +81,12 @@ const (
 	compileRetries     = 2
 
 	// logMessageBytes, logCallBytes and logRateBytes cap guest logs: a
-	// message, a call, and a Policy per second.
+	// message, a call, and a Policy per second. A line counts for at least
+	// logLineBytes of the last two, what its record holds beside the text.
 	logMessageBytes = 4 << 10
 	logCallBytes    = 16 << 10
 	logRateBytes    = 1 << 20
+	logLineBytes    = 256
 
 	// contextBytes caps a Plugin Policy's per-request context.
 	contextBytes = 4 << 10
