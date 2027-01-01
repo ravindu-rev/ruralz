@@ -306,6 +306,8 @@ tests:
         values: '0x40'
       - series: 'ruralz_ai_usage_missing_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",reason="oversized"}'
         values: '0x40'
+      - series: 'ruralz_upstream_token_refresh_failures_total{instance="n1",upstream="order-events",reason="denied"}'
+        values: '0x40'
     alert_rule_test:
       - eval_time: 1m
         alertname: RuralzNodeDegradedPage
@@ -320,6 +322,9 @@ tests:
         alertname: RuralzGatewayP50
         exp_alerts: []
       - eval_time: 1m
+        alertname: RuralzBrokerCredentialRefresh
+        exp_alerts: []
+      - eval_time: 1m
         alertname: RuralzStateWritesDropped
         exp_alerts: []
       - eval_time: 1m
@@ -353,6 +358,9 @@ tests:
         alertname: RuralzGatewayP50
         exp_alerts: []
       - eval_time: 20m
+        alertname: RuralzBrokerCredentialRefresh
+        exp_alerts: []
+      - eval_time: 20m
         alertname: RuralzStateWritesDropped
         exp_alerts: []
       - eval_time: 20m
@@ -384,6 +392,9 @@ tests:
         exp_alerts: []
       - eval_time: 40m
         alertname: RuralzGatewayP50
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: RuralzBrokerCredentialRefresh
         exp_alerts: []
       - eval_time: 40m
         alertname: RuralzStateWritesDropped
@@ -729,6 +740,56 @@ tests:
               summary: 'Node n1 has no working credential for AIProvider anthropic-prod: attempts at its model claude-sonnet-4-5 fail'
       - eval_time: 55m
         alertname: RuralzAIProviderCredential
+        exp_alerts: []
+
+  # A failed fetch of the token with which a Node signs in to message brokers
+  # tickets, by reason, also when it was counted before the first scrape (the
+  # series starts at 1). It ends 15 minutes after the last one.
+  - name: fetched broker credentials
+    interval: 1m
+    input_series:
+      - series: 'ruralz_upstream_token_refresh_failures_total{instance="n1",upstream="order-events",reason="denied"}'
+        values: '1x29 2x30'
+      - series: 'ruralz_upstream_token_refresh_failures_total{instance="n1",upstream="order-events",reason="timeout"}'
+        values: '0x29 1x30'
+      - series: 'ruralz_upstream_token_refresh_failures_total{instance="n1",upstream="device-events",reason="denied"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RuralzBrokerCredentialRefresh
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              upstream: order-events
+              reason: denied
+            exp_annotations:
+              dashboard: Upstreams and resilience
+              summary: 'Node n1 could not fetch the token or credentials with which Upstream order-events signs in to its message brokers: denied'
+      - eval_time: 25m
+        alertname: RuralzBrokerCredentialRefresh
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: RuralzBrokerCredentialRefresh
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              upstream: order-events
+              reason: denied
+            exp_annotations:
+              dashboard: Upstreams and resilience
+              summary: 'Node n1 could not fetch the token or credentials with which Upstream order-events signs in to its message brokers: denied'
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              upstream: order-events
+              reason: timeout
+            exp_annotations:
+              dashboard: Upstreams and resilience
+              summary: 'Node n1 could not fetch the token or credentials with which Upstream order-events signs in to its message brokers: timeout'
+      - eval_time: 55m
+        alertname: RuralzBrokerCredentialRefresh
         exp_alerts: []
 
   # A failed fetch of the token of an AIProvider tickets, by reason, also when

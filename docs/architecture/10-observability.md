@@ -171,7 +171,7 @@ The `ruralz_ingress_*` metrics are Planned (M4: Event ingress), and `ruralz_upst
 | `ruralz_upstream_pool_connections` | Gauge | connections | `upstream`, `state` | idle, active; every connection to a broker counts as active (Planned (M4: Event publishing)) |
 | `ruralz_upstream_unconfirmed_messages` | Gauge | messages | `upstream` | Messages that wait for the confirmation of a broker, at most 1,024 for each Upstream (target) ([Connections to brokers](07-multi-protocol.md#connections-to-brokers)); only the Upstream of a broker has the label set |
 | `ruralz_upstream_token_age_seconds` | Gauge | seconds | `upstream` | Age of the access token or the keyless AWS credentials that the last sign-in at a broker used; only an Upstream whose credentials the Node fetches has the label set |
-| `ruralz_upstream_token_refresh_failures_total` | Counter | failures | `upstream`, `reason` | Failed fetches of these: secret, connect, timeout, denied, unavailable, invalid |
+| `ruralz_upstream_token_refresh_failures_total` | Counter | failures | `upstream`, `reason` | Failed fetches of these: secret, connect, timeout, denied, unavailable, invalid; `RuralzBrokerCredentialRefresh` tickets on each |
 | `ruralz_upstream_mirrors_total` | Counter | mirrors | `route`, `upstream`, `result` | sent, dropped, failed: each sampled copy of a Route's request to a mirror Upstream ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) |
 | `ruralz_state_call_duration_seconds` | Histogram, fast | seconds | `op`, `zone` | SLI of SLO-GW-5, `zone="same"` calls only |
 | `ruralz_state_calls_total` | Counter | calls | `op`, `result` | ok, error, timeout, skipped |
@@ -656,6 +656,9 @@ groups:
       - alert: RuralzGatewayP50                # SLO-GW-3 threshold rule
         expr: sum(rate(ruralz_http_gateway_duration_seconds_bucket{le="0.00015"}[1h])) / sum(rate(ruralz_http_gateway_duration_seconds_count[1h])) < 0.5   # 50% objective (target)
         for: 30m                               # (target)
+        labels: {severity: ticket}
+      - alert: RuralzBrokerCredentialRefresh   # Upstreams; a failed fetch of a token or of keyless AWS credentials for message brokers, before sign-ins fail; Planned (M4: Event publishing)
+        expr: increase(ruralz_upstream_token_refresh_failures_total[15m]) > 0 or (ruralz_upstream_token_refresh_failures_total > 0 unless ruralz_upstream_token_refresh_failures_total offset 15m)
         labels: {severity: ticket}
       - alert: RuralzStateWritesDropped        # State Store, Rate Limits and Quotas
         expr: rate(ruralz_state_writes_dropped_total[5m]) > 0

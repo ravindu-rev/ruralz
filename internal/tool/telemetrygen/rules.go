@@ -266,6 +266,13 @@ func gatewayRules() []alertRule {
 			summary: "Fewer than half of the requests spend at most 150 µs in the gateway (SLO-GW-3)",
 		},
 		{
+			// The held credentials serve until they expire, so this one warns
+			// before sign-ins fail.
+			name: "RuralzBrokerCredentialRefresh", severity: severityTicket, dashboard: dashUpstreams,
+			expr:    fmt.Sprintf("increase(%[1]s[15m]) > 0 or (%[1]s > 0 unless %[1]s offset 15m)", catalog.UpstreamRefreshFailuresTotal),
+			summary: "Node {{ $labels.instance }} could not fetch the token or credentials with which Upstream {{ $labels.upstream }} signs in to its message brokers: {{ $labels.reason }}",
+		},
+		{
 			name: "RuralzStateWritesDropped", severity: severityTicket, forDur: "10m", dashboard: dashState,
 			expr:    fmt.Sprintf("rate(%s[5m]) > 0", catalog.StateWritesDroppedTotal),
 			summary: "Node {{ $labels.instance }} drops {{ $labels.kind }} State Store writes",
