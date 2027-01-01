@@ -84,8 +84,11 @@ func (r *Request) translateBody(to Endpoint, a Attempt, c *Call) error {
 		c.Format.reasons, c.Format.summary, c.Format.logprobs = f.reasons(), f.summary != 0, f.logprobs
 		c.Format.maker, c.Format.state = f.maker, f.state
 	}
-	if to.API == APIGemini && to.Stream {
+	switch {
+	case to.API == APIGemini && to.Stream:
 		c.Query = "alt=sse"
+	case to.API == APIConverse:
+		c.InBody = guardrailFields()
 	}
 	return nil
 }

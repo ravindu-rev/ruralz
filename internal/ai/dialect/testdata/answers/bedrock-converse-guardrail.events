@@ -1,0 +1,5 @@
+event messageStart {"p":"abcdefgh","role":"assistant"}
+event contentBlockDelta {"contentBlockIndex":0,"delta":{"text":"Sorry, the shop cannot help with that."},"p":"abcd"}
+event contentBlockStop {"contentBlockIndex":0,"p":"abcdefghijklmn"}
+event messageStop {"p":"abcdefghijklmno","stopReason":"guardrail_intervened"}
+event metadata {"metrics":{"latencyMs":721},"p":"abcdef","trace":{"guardrail":{"inputAssessment":{"gr1abc2def3g":{"topicPolicy":{"topics":[{"name":"amber alarms","type":"DENY","action":"BLOCKED","detected":true}]},"invocationMetrics":{"guardrailProcessingLatency":240,"usage":{"topicPolicyUnits":1,"contentPolicyUnits":0,"wordPolicyUnits":0,"sensitiveInformationPolicyUnits":0,"sensitiveInformationPolicyFreeUnits":0,"contextualGroundingPolicyUnits":0},"guardrailCoverage":{"textCharacters":{"guarded":39,"total":72}}}}}}},"usage":{"inputTokens":0,"outputTokens":0,"totalTokens":0}}

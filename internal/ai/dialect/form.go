@@ -42,9 +42,11 @@ type form struct {
 	to     Endpoint
 	target string
 	can    abilities
-	// limit is C, or nil, and cacheKey the prompt_cache_key to send, or "".
-	limit    *int64
-	cacheKey string
+	// limit is C, or nil, cacheKey the prompt_cache_key to send, or "", and guardrail the
+	// one that the header names.
+	limit     *int64
+	cacheKey  string
+	guardrail Guardrail
 
 	// size counts the entries of the lists. With counting set the form has
 	// nothing but these numbers.
@@ -308,10 +310,13 @@ func newForm(r *Request, to Endpoint, a Attempt) (*form, error) {
 	}
 	f := &form{
 		walker: walker{x: x}, api: r.API, to: to, target: a.Model, can: abilitiesOf(to.Dialect),
-		limit: a.OutputCap, cacheKey: a.PromptCacheKey, unmarked: a.DisablePromptCache,
+		limit: a.OutputCap, cacheKey: a.PromptCacheKey, unmarked: a.DisablePromptCache, guardrail: r.guardrail,
 	}
 	if f.cacheKey == "" {
 		f.cacheKey = r.PromptCacheKey
+	}
+	if a.Guardrail != nil {
+		f.guardrail = *a.Guardrail
 	}
 	if r.API == APIResponses {
 		f.maker = makerOf(a.Account, to.Dialect, a.Model)

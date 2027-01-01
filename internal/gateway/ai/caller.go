@@ -69,6 +69,9 @@ func (r *run) Send(ctx context.Context, q *http.Request) (*http.Request, error) 
 	}
 	h := r.made.Header.Clone()
 	carry(h, r.shown, q.Header)
+	for _, name := range r.made.InBody {
+		delete(h, name)
+	}
 	// A transport would ask for a coding, and name itself, where the fields are
 	// missing.
 	h["Accept-Encoding"] = []string{"identity"}

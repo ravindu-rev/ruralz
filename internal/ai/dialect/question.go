@@ -393,7 +393,7 @@ func (r *Request) questionHeader() []string {
 	switch {
 	case r.API == APIInvoke:
 		return append(names, invokeSettings()...)
-	case r.guardrail:
+	case r.guardrail.named():
 		return append(names, guardrailFields()...)
 	default:
 		return names

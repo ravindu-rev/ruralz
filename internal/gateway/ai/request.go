@@ -90,9 +90,11 @@ func (r *run) prepare(ctx context.Context, q *http.Request) error {
 		}
 		request, k = r.own.request, &r.own.known
 	}
-	if r.made != nil && r.madeOf == request {
+	guardrail := dialect.GuardrailOf(q.Header)
+	if r.made != nil && r.madeOf == request && r.guardrail == guardrail {
 		return nil
 	}
+	r.guardrail = guardrail
 	err := r.write(request, k)
 	switch {
 	case err == nil:
@@ -143,7 +145,7 @@ func (r *run) replaced(ctx context.Context, q *http.Request) error {
 func (r *run) write(request *dialect.Request, k *known) error {
 	r.unsend()
 	return modelcall.Reserving(&r.memory, func(m dialect.Memory) (kept int64, err error) {
-		made, err := r.callFor(r.to, request, k, m)
+		made, err := r.callFor(r.to, request, k, &r.guardrail, m)
 		if err != nil {
 			return 0, err
 		}
@@ -158,14 +160,15 @@ func (r *run) write(request *dialect.Request, k *known) error {
 // echoed returns the memory of what the answer to the call c repeats of its request.
 func echoed(c *dialect.Call) int64 { return jsonval.AllocSize(int64(cap(c.Echo)), false) }
 
-// callFor makes the call of the candidate c out of request, with memory from m.
-func (r *run) callFor(c *modelcall.Candidate, request *dialect.Request, k *known, m dialect.Memory) (*dialect.Call, error) {
+// callFor makes the call of the candidate c out of request, with the guardrail that the
+// Policies of the attempt have left, or nil for that of the client, and with memory from m.
+func (r *run) callFor(c *modelcall.Candidate, request *dialect.Request, k *known, guardrail *dialect.Guardrail, m dialect.Memory) (*dialect.Call, error) {
 	if err := m(request.CallCost()); err != nil {
 		return nil, err
 	}
 	a := dialect.Attempt{
 		Provider: c.Provider.Spec, Account: c.Provider.Name, Model: c.Model, OutputCap: request.CapOutput(r.limit()),
-		StoredIDs: k.ids, Origins: k.origins, DisablePromptCache: promptCacheOff(r.call.Model().Spec),
+		StoredIDs: k.ids, Origins: k.origins, DisablePromptCache: promptCacheOff(r.call.Model().Spec), Guardrail: guardrail,
 		MaxBody: filter.DecodedLimitFactor * r.env.Limits.RequestBody, MaxEvent: r.env.Limits.Chunk, Memory: m,
 	}
 	switch c.Provider.Spec.Dialect {
@@ -186,7 +189,7 @@ func (r *run) fits(c *modelcall.Candidate) bool {
 	}
 	r.drop()
 	err := modelcall.Reserving(&r.memory, func(m dialect.Memory) (int64, error) {
-		_, err := r.callFor(c, r.request, &r.known, m)
+		_, err := r.callFor(c, r.request, &r.known, nil, m)
 		return 0, err
 	})
 	var refusal *dialect.Refusal

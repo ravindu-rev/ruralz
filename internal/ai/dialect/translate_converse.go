@@ -54,6 +54,7 @@ func (f *form) converseRequest(w *writer) {
 		if f.x.Is(f.effort, "none") && !f.claude() {
 			f.cannot(f.effort)
 		}
+		f.converseGuardrail(w)
 		w.someObject("additionalModelRequestFields", func() { f.claudeThinking(w) })
 	})
 }

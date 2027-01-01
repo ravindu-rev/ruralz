@@ -120,13 +120,13 @@ func newDecoder(e Endpoint, facade bool, in Input, o Options) (*decoder, error) 
 			e = to
 		}
 	}
-	guardrail := e.namesGuardrail(in.Header)
-	if guardrail {
+	r := &Request{Endpoint: e, Facade: facade, Model: e.Model, Stream: e.Stream, Content: Content{Body: in.Body}}
+	if e.namesGuardrail(in.Header) {
 		if err := checkGuardrail(in.Header); err != nil {
 			return nil, err
 		}
+		r.guardrail = GuardrailOf(in.Header)
 	}
-	r := &Request{Endpoint: e, Facade: facade, Model: e.Model, Stream: e.Stream, Content: Content{Body: in.Body}, guardrail: guardrail}
 	d := &decoder{walker: walker{x: x, budget: b}, r: r, c: &r.Content, message: -1}
 	if d.open(nil); d.err != nil {
 		return nil, d.err

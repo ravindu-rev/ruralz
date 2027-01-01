@@ -46,27 +46,49 @@ const (
 	fieldTook       = invokeField + "Invocation-Latency"
 )
 
-// invoked is what the header of a call of InvokeModel asks for.
+// invoked is what a call of bedrock asks for beside the answer, one of InvokeModel in its
+// header and one of Converse in its body.
 type invoked struct {
 	// guardrail is the one that the call names, and traced asks for its trace.
 	guardrail string
 	traced    bool
-	// served are the latency and the tier, which the answer repeats.
+	// served are the latency and the tier of InvokeModel, which the answer repeats.
 	served http.Header
+}
+
+// guard notes the guardrail of the call and whether it asks for its trace. One without its
+// version is an error of InvokeModel, and a version alone is what is left of a call that has
+// lost its guardrail. The mock takes neither of any operation.
+func (v *invoked) guard(id, version string, traced bool) *refusal {
+	if (id == "") != (version == "") {
+		return refuse(Invalid, "a guardrail is named by an identifier and a version")
+	}
+	v.guardrail, v.traced = id, id != "" && traced
+	return nil
+}
+
+// oneOf returns a rule that takes values alone.
+func oneOf(values ...string) func(string) bool {
+	return func(v string) bool { return slices.Contains(values, v) }
+}
+
+// guardrailNames returns the rules for the identifier of a guardrail, its ID or its ARN, and
+// for its version.
+func guardrailNames() (identifier, version func(string) bool) {
+	return regexp.MustCompile(`^([a-z0-9]+|arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:guardrail/[a-z0-9]+)?$`).MatchString,
+		regexp.MustCompile(`^([1-9][0-9]{0,7}|DRAFT)?$`).MatchString
 }
 
 // invokeFields returns which values each header field of InvokeModel takes.
 func invokeFields() map[string]func(string) bool {
-	one := func(values ...string) func(string) bool {
-		return func(v string) bool { return slices.Contains(values, v) }
-	}
+	identifier, version := guardrailNames()
 	return map[string]func(string) bool{
-		fieldAccept:    one("application/json", "application/*", "*/*"),
-		fieldTrace:     one("ENABLED", "DISABLED", "ENABLED_FULL"),
-		fieldGuardrail: regexp.MustCompile(`^([a-z0-9]+|arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:guardrail/[a-z0-9]+)?$`).MatchString,
-		fieldRelease:   regexp.MustCompile(`^([1-9][0-9]{0,7}|DRAFT)?$`).MatchString,
-		fieldLatency:   one("standard", "optimized"),
-		fieldTier:      one("priority", "default", "flex", "reserved"),
+		fieldAccept:    oneOf("application/json", "application/*", "*/*"),
+		fieldTrace:     oneOf("ENABLED", "DISABLED", "ENABLED_FULL"),
+		fieldGuardrail: identifier,
+		fieldRelease:   version,
+		fieldLatency:   oneOf("standard", "optimized"),
+		fieldTier:      oneOf("priority", "default", "flex", "reserved"),
 		fieldLabels: func(v string) bool {
 			// https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-request-metadata.html
 			var labels map[string]string
@@ -93,19 +115,13 @@ func (q *request) readInvokeHeader(h http.Header) *refusal {
 			return refuse(Invalid, "%s: the field does not take %q", name, h[name])
 		}
 	}
-	// A guardrail without its version is an error of the API, and a version alone is what
-	// is left of a call that has lost its guardrail.
-	id := h.Get(fieldGuardrail)
-	if (id == "") != (h.Get(fieldRelease) == "") {
-		return refuse(Invalid, "a guardrail is named by an identifier and a version")
-	}
-	q.invoked = invoked{guardrail: id, traced: id != "" && strings.HasPrefix(h.Get(fieldTrace), "ENABLED"), served: http.Header{}}
+	q.served = http.Header{}
 	for _, name := range []string{fieldLatency, fieldTier} {
 		if v := h.Get(name); v != "" {
 			q.served.Set(name, v)
 		}
 	}
-	return nil
+	return q.guard(h.Get(fieldGuardrail), h.Get(fieldRelease), strings.HasPrefix(h.Get(fieldTrace), "ENABLED"))
 }
 
 // readInvoke reads what the body of InvokeModel has in another way than that of
@@ -200,13 +216,17 @@ func (e *encoder) guarded(last bool) object {
 	if last && e.a.Stop == StopGuardrail {
 		action = "INTERVENED"
 	}
-	checked := object{{"invocationMetrics", object{{"guardrailProcessingLatency", latencyMs}}}}
 	return object{
 		{"amazon-bedrock-guardrailAction", where(e.q.guardrail != "" || action != "NONE", action)},
 		{"amazon-bedrock-trace", where(last && e.q.traced, object{{"guardrail", object{
 			{"modelOutput", []string{strings.Join(e.a.Text, "")}},
-			{"input", object{{e.q.guardrail, checked}}},
-			{"outputs", []object{{{e.q.guardrail, checked}}}},
+			{"input", object{{e.q.guardrail, assessment()}}},
+			{"outputs", []object{{{e.q.guardrail, assessment()}}}},
 		}}})},
 	}
+}
+
+// assessment is what a trace says of one run of a guardrail.
+func assessment() object {
+	return object{{"invocationMetrics", object{{"guardrailProcessingLatency", latencyMs}}}}
 }

@@ -101,7 +101,7 @@ flowchart LR
 ### OpenAI-compatible façade only
 
 - Good, because one decoder and one fixture set cover every client.
-- Bad, because rebuilding from typed parameters drops `cache_control` markers the types omit, and translation loses provider features such as Bedrock `guardrailConfig` ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html)).
+- Bad, because rebuilding from typed parameters drops `cache_control` markers the types omit, and translation loses provider features such as Bedrock `performanceConfig` ([source](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html)).
 
 ### Native passthrough only
 

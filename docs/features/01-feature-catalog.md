@@ -198,7 +198,7 @@ In Ruralz, LLM providers are Upstreams governed by the same Policies, Consumers 
 
 | Feature | Status | Mechanism | Design |
 |---|---|---|---|
-| Unified OpenAI-compatible API | 0.3.0 | `AIProvider`, `AIModel` and an `Upstream` with `protocol: ai` and `ai.surface: openai`, translating to each provider dialect | [AI/LLM gateway: Unified API](../architecture/06-ai-llm-gateway.md#unified-api) |
+| Unified OpenAI-compatible API | 0.3.0 | `AIProvider`, `AIModel` and an `Upstream` with `protocol: ai` and `ai.surface: openai`, translating to each provider dialect; a request that names a guardrail of Amazon Bedrock in its header goes only to candidates that run it | [AI/LLM gateway: Unified API](../architecture/06-ai-llm-gateway.md#unified-api) |
 | Responses API of the façade | 0.6.0 | `POST /v1/responses` on `ai.surface: openai`, streamed or not, translated to each provider dialect, with the reasoning of a model in conversations that the client holds itself | [AI/LLM gateway: Façade requests of Responses](../architecture/06-ai-llm-gateway.md#façade-requests-of-responses) |
 | Native provider passthrough | 0.3.0 | `ai.surface` set to a provider's native API; request and response formats pass unchanged while Policies still apply, and `AIProvider` `allowedBetas` lets the beta features an operator lists through | [AI/LLM gateway: Native passthrough](../architecture/06-ai-llm-gateway.md#native-passthrough) |
 | Bedrock InvokeModel passthrough | 0.6.0 | `ai.surface: native` on `POST /model/{modelId}/invoke` and `/invoke-with-response-stream`, with the bodies and the streams of Claude models and the guardrail, latency and tier that a client names in its header | [AI/LLM gateway: InvokeModel](../architecture/06-ai-llm-gateway.md#invokemodel) |

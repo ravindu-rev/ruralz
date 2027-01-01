@@ -67,8 +67,8 @@ type Request struct {
 	// query is that of the client, which goes to the provider as it came, and alt the
 	// value of its alt.
 	query, alt string
-	// guardrail reports that the header names a guardrail of Bedrock, which has to run.
-	guardrail bool
+	// guardrail is the one of Bedrock that the header names, which has to run.
+	guardrail Guardrail
 
 	cost     int64
 	top      list
@@ -261,6 +261,11 @@ type Attempt struct {
 	Origins []Origin
 	// DisablePromptCache is cache.prompt.mode: disabled of the AIModel.
 	DisablePromptCache bool
+	// Guardrail is the guardrail that the header of the request names as the Policies of
+	// the attempt have left that, from GuardrailOf; nil leaves the one of the client. It
+	// matters to a translation for bedrock alone, whose body has it. Any other provider
+	// that runs one reads it from the header.
+	Guardrail *Guardrail
 	// MaxBody bounds the body that Call writes, in bytes, for a caller that has
 	// reserved so much for it. A larger one is a SizeError before any memory is
 	// taken for it, and any other takes its own length at once. 0 is no bound.
@@ -268,9 +273,10 @@ type Attempt struct {
 	// goes out as, is none that Call writes.
 	//
 	// What a translation writes is at most 8 times the client's body and 1 KiB,
-	// and for the embeddings of gemini 256 bytes and the name of the model
-	// beside each of at most 2,048 texts. Nearly every one is smaller than the
-	// client's. It bounds Call.Echo by itself, which is at most that long too.
+	// beside a guardrail that the header names, and for the embeddings of gemini
+	// 256 bytes and the name of the model beside each of at most 2,048 texts.
+	// Nearly every one is smaller than the client's. It bounds Call.Echo by
+	// itself, which is at most that long too.
 	MaxBody int64
 	// MaxEvent is the longest event that a stream may have, in bytes: the
 	// limits.maxChunkBytes of the Gateway. The events of Responses repeat the request,
@@ -315,6 +321,10 @@ type Call struct {
 	// Path is the escaped path below the base URL, and Query the raw query.
 	Path, Query string
 	Header      http.Header
+	// InBody are the header fields of the client's API that Body has in the words of
+	// another one. What a Policy of the attempt has made of them is in there too, so
+	// that none of them goes out beside it.
+	InBody []string
 	// Body is nil for a request without one. It may be the client's own
 	// body, so nothing may change it.
 	Body []byte

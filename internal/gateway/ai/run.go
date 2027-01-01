@@ -81,14 +81,16 @@ type run struct {
 	hooks snapshot.LegRun
 
 	// to is the candidate that is asked and target how it is called. made is the
-	// call for it, of the request madeOf, payload its body, and paid what the account
-	// holds for the bytes of that which are not those of the request, and for its echo.
-	to      *modelcall.Candidate
-	target  *Target
-	made    *dialect.Call
-	madeOf  *dialect.Request
-	payload *payload
-	paid    int64
+	// call for it, of the request madeOf with the guardrail that its header names, payload
+	// its body, and paid what the account holds for the bytes of that which are not those
+	// of the request, and for its echo.
+	to        *modelcall.Candidate
+	target    *Target
+	made      *dialect.Call
+	madeOf    *dialect.Request
+	guardrail dialect.Guardrail
+	payload   *payload
+	paid      int64
 	// own is the request that a Policy of the Upstream has put in the place of the
 	// client's for one attempt.
 	own *own

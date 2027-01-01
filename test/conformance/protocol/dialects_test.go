@@ -538,6 +538,7 @@ func TestDialects(t *testing.T) {
 		{"façade", facadeDoc, caseFacadeCalls},
 		{"tools through the façade", facadeDoc, caseFacadeTools},
 		{"embeddings and models through the façade", facadeDoc, caseFacadeOthers},
+		{"a guardrail through the façade", facadeDoc, caseFacadeGuardrail},
 		{"Responses through the façade", facadeDoc, caseResponsesCalls},
 		{"the bytes of openai through the façade", facadeDoc, caseResponsesBytes},
 		{"an agent that holds its conversation", reasoningDoc, caseResponsesAgent},

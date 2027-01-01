@@ -54,7 +54,7 @@ type request struct {
 	// container is the container that the call names, previous the response it
 	// follows.
 	container, previous string
-	// invoked is what the header of a call of InvokeModel asks for.
+	// invoked is what a call of bedrock asks for beside the answer.
 	invoked
 
 	// signedBy finds the reasoning that the account has signed with a signature, nil for
@@ -375,6 +375,10 @@ func (q *request) readGenerate(d v1alpha1.AIDialect, doc map[string]any, known f
 				return refuse(Invalid, "The 'stream_options' parameter is only allowed when 'stream' is enabled.")
 			}
 			q.usage, _ = get[bool](options, "include_usage")
+		}
+	case wireConverse:
+		if why := q.readGuardrail(doc); why != nil {
+			return why
 		}
 	case wireMessages, wireInvoke:
 		if q.wire == wireInvoke {

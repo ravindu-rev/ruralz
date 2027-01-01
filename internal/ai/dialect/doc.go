@@ -45,9 +45,15 @@
 // Request.Call makes the [Call] of it: the method, the path, the query, the
 // header fields and the body, to which the Route adds the base URL and the
 // credential. On the façade a Refusal of Call is about the one candidate, and so is
-// one on a native surface that is about its model: Request.Suits says beforehand
-// whether the operation goes with that, which InvokeModel does with a Claude model
-// alone. A [SizeError] says that the body would be larger than Attempt.MaxBody.
+// one on a native surface that is about its model or its account: Request.Suits says
+// beforehand whether the operation goes with those, which InvokeModel does with a Claude
+// model alone, and a guardrail that the client names with a provider that runs it. A
+// [SizeError] says that the body would be larger than Attempt.MaxBody.
+//
+// The header of a request in the API of OpenAI may name a [Guardrail] of Bedrock. The
+// body for Converse has it in a member, so Call.InBody says which header fields do not go
+// out beside that, and a caller whose Policies change the header of an attempt gives what
+// they have left of it as Attempt.Guardrail, from [GuardrailOf].
 //
 // Format.Classify reads an answer with an error status as a [Failure], whose
 // Class is a row of the fallback trigger matrix. Any other answer goes through a
@@ -157,9 +163,9 @@
 //     client's body these are less than a tenth for a request of long texts or media,
 //     some 3 to 5 for one of many short messages, and never 10. The new body is
 //     hardly ever larger than the client's, and never more than 8 times as large but
-//     for 1 KiB and what Attempt says of embeddings. So a request of 10 MiB with one
-//     long document takes some 11 MiB for a call. EmbeddingsCall and ModerationCall
-//     take their body alone, which Attempt.Memory reserves too.
+//     for 1 KiB and what Attempt says of a guardrail and of embeddings. So a request
+//     of 10 MiB with one long document takes some 11 MiB for a call. EmbeddingsCall
+//     and ModerationCall take their body alone, which Attempt.Memory reserves too.
 //   - Content.Redact, Content.Rewrite, those of an Event, Event.Late, RedactJSON and
 //     Arguments.Redact take no more than their maxCost, what they
 //     return included. 64 KiB and 4 times the length of the body or the frame

@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ravindu-rev/ruralz/internal/ai/provider"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -100,7 +99,8 @@ func invokeSettings() []string {
 // ProviderHeader returns what the function of that name does, and for InvokeModel the
 // header fields of that API too, which the decoder has held to its rules. A request in the
 // API of OpenAI that names a guardrail has the fields that do so, since no provider gets it
-// but one that runs the guardrail (Suits). To any other request these fields mean nothing.
+// but one that runs the guardrail (Suits): one of that API in these fields, and one of
+// Converse in the body of its Call. To any other request they mean nothing.
 func (e Endpoint) ProviderHeader(in http.Header, allowedBetas []string) http.Header {
 	out := ProviderHeader(in, allowedBetas)
 	var more []string
@@ -131,7 +131,7 @@ func checkInvoke(in http.Header) error {
 			if !plainWord([]byte(rest)) {
 				name = invokeHeader + "*"
 			}
-			return refuse("header."+strings.ToLower(name), why)
+			return refuseField(name, why)
 		}
 	}
 	return nil
@@ -248,13 +248,14 @@ func mayBeClaude(model string) bool {
 // Suits returns the Refusal of a request that the provider to cannot be asked for with the
 // model that it calls so, or nil. The body of InvokeModel is that of one family of models,
 // and any other API of a native Route is the same for all models of its provider. A guardrail
-// that the client names has to run, which it does at Amazon Bedrock alone.
+// that the client names has to run, which it does at Amazon Bedrock alone: behind the API of
+// OpenAI, and on the façade behind Converse too.
 func (r *Request) Suits(to *v1alpha1.AIProviderSpec, model string) error {
 	switch {
 	case r.API == APIInvoke && !mayBeClaude(model):
 		return refuse("path", "asks for InvokeModel, which goes with a Claude model alone")
-	case r.guardrail && !provider.RunsGuardrails(to):
-		return refuse("header."+strings.ToLower(headerGuardrail), "names a guardrail, which runs at Amazon Bedrock alone")
+	case !r.guards(to):
+		return refuseField(headerGuardrail, "names a guardrail, which runs at Amazon Bedrock alone")
 	default:
 		return nil
 	}
