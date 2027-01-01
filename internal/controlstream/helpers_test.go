@@ -88,6 +88,8 @@ func (a authority) pin() string { return capin.Fingerprint(a.cert.Raw) }
 type server struct {
 	addr           string
 	serverCA, node authority
+	// mux serves what shares the port with the Control Stream.
+	mux *http.ServeMux
 }
 
 // handlerFuncs is a Handler of two functions.
@@ -109,15 +111,14 @@ func (h handlerFuncs) Stream(ctx context.Context, p Peer, s ServerStream) error 
 // serve serves h over TLS as port 8091 does.
 func serve(t *testing.T, h Handler) server {
 	t.Helper()
-	s := server{serverCA: newAuthority(t, "server CA"), node: newAuthority(t, "node CA")}
+	s := server{serverCA: newAuthority(t, "server CA"), node: newAuthority(t, "node CA"), mux: http.NewServeMux()}
 	pool := x509.NewCertPool()
 	pool.AddCert(s.node.cert)
-	mux := http.NewServeMux()
-	mux.Handle(NewHandler(h))
+	s.mux.Handle(NewHandler(h))
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true)
 	srv := &http.Server{
-		Handler: mux, Protocols: protos, HTTP2: HTTP2(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, slog.LevelDebug),
+		Handler: s.mux, Protocols: protos, HTTP2: HTTP2(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, slog.LevelDebug),
 		TLSConfig: &tls.Config{
 			MinVersion: tls.VersionTLS13, NextProtos: []string{tlsconf.ProtoH2}, Certificates: []tls.Certificate{*s.serverCA.issue(t, x509.ExtKeyUsageServerAuth)},
 			ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: pool, Time: testTime,

@@ -30,13 +30,14 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
+	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // Prefix is the path prefix of the API on 8091.
-const Prefix = "/v2/"
+const Prefix = relayref.Base
 
 // Limits (target values of docs/architecture/04-control-plane-and-gitops.md
 // "Plugin pull relay"); an object is bounded as a Node's own pull bounds
@@ -92,6 +93,11 @@ type Options struct {
 	// names, or why it is refused: the Control Stream's own check.
 	// Required.
 	Admit func(v controlstore.View, p controlstream.Peer) (fleet.Node, error)
+	// Serving says why the replica would not keep a Control Stream of a Node
+	// now, nil while it would. The base path answers with it, so a Node asks
+	// there before it leaves the address it uses for this one. nil is a
+	// replica that always would.
+	Serving func() error
 	// Registry opens a repository of the registries[] allowlist with the
 	// credentials bound to its host, and fails for every other host.
 	// Required.

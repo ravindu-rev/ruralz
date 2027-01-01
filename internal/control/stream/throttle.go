@@ -43,11 +43,17 @@ type bucket struct {
 	at     time.Time
 }
 
+// refill adds what a bucket gained since it was last looked at, at rate per
+// second up to burst.
+func (b *bucket) refill(now time.Time, rate, burst float64) {
+	b.tokens = min(burst, b.tokens+rate*max(0, now.Sub(b.at).Seconds()))
+	b.at = now
+}
+
 // take takes a token of a bucket refilled at rate per second up to burst,
 // or returns how long the next one takes.
 func (b *bucket) take(now time.Time, rate, burst float64) (time.Duration, bool) {
-	b.tokens = min(burst, b.tokens+rate*max(0, now.Sub(b.at).Seconds()))
-	b.at = now
+	b.refill(now, rate, burst)
 	if b.tokens >= 1 {
 		b.tokens--
 		return 0, true
@@ -178,6 +184,14 @@ type openLimits struct {
 
 func newOpenLimits(clk clock.Clock) *openLimits {
 	return &openLimits{clk: clk, b: bucket{tokens: openBurst, at: clk.Now()}}
+}
+
+// open reports whether a new stream would be admitted now. It admits none.
+func (l *openLimits) open() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.b.refill(l.clk.Now(), openRate, openBurst)
+	return l.b.tokens >= 1
 }
 
 // take admits a new stream, or returns the retry_after of the Reconnect

@@ -230,9 +230,13 @@ func (e *controlEnv) start(boot reload.Boot, held bool) *controlProcess {
 	check(err)
 	client, err := controlstream.NewClient(controlstream.ClientOptions{Address: e.srv.Address, ServerCAs: p.ids.ServerCAs, Certificate: p.ids.Certificate, Clock: e.clk})
 	check(err)
+	addresses, err := session.NewAddresses(session.AddressesConfig{
+		List: []session.Address{{HostPort: e.srv.Address, Client: client}}, Enrolled: func() bool { return p.ids.Current() != nil }, Clock: e.clk, Logger: log,
+	})
+	check(err)
 	rollouts := rollout.New(1)
 	p.s, err = session.New(session.Config{
-		Client: client, Store: p.ids, Enroller: enroller, Ready: p.ready.Ready, Rollouts: rollouts, Count: func(uint32) { p.replies.Add(1) },
+		Addresses: addresses, Store: p.ids, Enroller: enroller, Ready: p.ready.Ready, Rollouts: rollouts, Count: func(uint32) { p.replies.Add(1) },
 		Version: "0.2.0", SchemaLevels: levels, MaxContent: e.tc.pipe.Limits().MaxSourceBytes, Clock: e.clk, Rand: func() float64 { return 0.5 }, Logger: log,
 	})
 	check(err)

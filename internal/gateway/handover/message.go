@@ -163,9 +163,27 @@ type NodeCount struct {
 	Stale bool `json:"stale,omitempty"`
 }
 
+// ControlAbsence is what a Control-mode holder hands its successor while the
+// first address of RURALZ_CONFIG does not serve the Node, so the new process
+// goes on where the holder is
+// (docs/architecture/04-control-plane-and-gitops.md "A second address").
+type ControlAbsence struct {
+	// Address is that first address, HOST:PORT.
+	Address string `json:"address"`
+	// Seconds is for how long it has failed the Node.
+	Seconds int64 `json:"seconds"`
+	// Second is set while the holder uses the second address.
+	Second bool `json:"second,omitempty"`
+}
+
+// maxAbsenceSeconds is the largest ControlAbsence.Seconds a time.Duration
+// holds.
+const maxAbsenceSeconds = math.MaxInt64 / int64(time.Second)
+
 // acceptedWire is the accepted message: the holder's usage at acceptance,
 // while the holder runs a watchdog its interval, and in Control mode the
-// published Node count. A member the accepted message gains goes here,
+// published Node count and the absence of the first address of Ruralz
+// Control. A member the accepted message gains goes here,
 // optional, so a reader of either release reads it
 // (docs/engineering/04-release-versioning-and-compatibility.md "Versioned
 // surfaces": format changes are additive).
@@ -177,13 +195,17 @@ type acceptedWire struct {
 	WatchdogUsec int64 `json:"watchdogUsec,omitempty"`
 	// NodeCount is absent in file mode and while the holder has no count.
 	NodeCount *NodeCount `json:"nodeCount,omitempty"`
+	// ControlAbsence is absent in file mode and while the first address of
+	// Ruralz Control serves the Node.
+	ControlAbsence *ControlAbsence `json:"controlAbsence,omitempty"`
 }
 
 // acceptedMessage returns the accepted message of a holder with usage u
-// whose watchdog runs with the interval watchdog, 0 for none, and that uses
-// the Node count nodes, nil for none.
-func acceptedMessage(u Usage, watchdog time.Duration, nodes *NodeCount) acceptedWire {
-	return acceptedWire{Type: TypeAccepted, Usage: u, WatchdogUsec: watchdog.Microseconds(), NodeCount: nodes}
+// whose watchdog runs with the interval watchdog, 0 for none, that uses the
+// Node count nodes, nil for none, and whose first address of Ruralz Control
+// is absent as absence says, nil while it is not.
+func acceptedMessage(u Usage, watchdog time.Duration, nodes *NodeCount, absence *ControlAbsence) acceptedWire {
+	return acceptedWire{Type: TypeAccepted, Usage: u, WatchdogUsec: watchdog.Microseconds(), NodeCount: nodes, ControlAbsence: absence}
 }
 
 // usageWire is the usage message.
@@ -225,6 +247,19 @@ type inbound struct {
 	// NodeCount is an accepted message's nodeCount: nil when it is absent
 	// or null.
 	NodeCount *NodeCount `json:"nodeCount"`
+	// ControlAbsence is an accepted message's controlAbsence: nil when it is
+	// absent or null.
+	ControlAbsence *ControlAbsence `json:"controlAbsence"`
+}
+
+// absence returns the absence an accepted message carries, nil without one.
+// Seconds that are negative, or that a time.Duration cannot hold, break the
+// protocol.
+func (m inbound) absence() (*ControlAbsence, error) {
+	if x := m.ControlAbsence; x != nil && (x.Seconds < 0 || x.Seconds > maxAbsenceSeconds) {
+		return nil, fmt.Errorf("%w: controlAbsence.seconds %d is not a number of seconds a duration holds", ErrProtocol, x.Seconds)
+	}
+	return m.ControlAbsence, nil
 }
 
 // watchdog returns the holder's watchdog interval an accepted message

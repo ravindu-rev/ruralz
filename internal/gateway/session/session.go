@@ -22,7 +22,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/reload"
 	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
-	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -75,12 +74,6 @@ var (
 	ErrRunning = errors.New("session: the session is already served")
 )
 
-// Dialer opens streams to the address of RURALZ_CONFIG;
-// *controlstream.Client implements it.
-type Dialer interface {
-	Open(ctx context.Context, hello *controlv1.Hello) (controlstream.ClientStream, error)
-}
-
 // Enroller redeems the Node's Enrollment credential and saves the identity
 // it buys; *enrollment.Enroller implements it.
 type Enroller interface {
@@ -124,8 +117,8 @@ type Metrics struct {
 
 // Config configures a Session.
 type Config struct {
-	// Client opens the streams; required.
-	Client Dialer
+	// Addresses are where the streams are opened; required.
+	Addresses *Addresses
 	// Store holds the Node's identity; required.
 	Store *enrollment.Store
 	// Enroller enrolls the Node; required.
@@ -165,8 +158,8 @@ type Config struct {
 func (c *Config) check() error {
 	missing := ""
 	switch {
-	case c.Client == nil:
-		missing = "Client"
+	case c.Addresses == nil:
+		missing = "Addresses"
 	case c.Store == nil:
 		missing = "Store"
 	case c.Enroller == nil:
@@ -484,14 +477,19 @@ func (s *Session) offer(ld source.Load) {
 	}
 }
 
-// Reload dials at once when the Node is detached, and offers its
-// Enrollment credential again when it has to enroll: a SIGHUP says that
-// what kept it away is fixed.
+// Reload dials the first address at once when the Node is detached, and
+// offers its Enrollment credential again when it has to enroll: a SIGHUP says
+// that what kept it away is fixed. A Node with a stream at the second address
+// asks the first at once whether it serves again.
 func (s *Session) Reload() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.cfg.Addresses.repaired()
 	if !s.attached {
 		notify(s.redial)
+	}
+	if s.stream != nil {
+		notify(s.stream.ask)
 	}
 	notify(s.enrollNow)
 }

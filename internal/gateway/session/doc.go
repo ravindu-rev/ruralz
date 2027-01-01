@@ -19,6 +19,14 @@
 // source.ErrUnavailable, so a successor without a candidate boots
 // Last-Known-Good.
 //
+// # Two addresses
+//
+// RURALZ_CONFIG may name a second address. Addresses holds which one the Node
+// uses: the first, and the second once the first kept no stream of the Node
+// for 5 to 7 minutes, until the first says that it serves again
+// (docs/architecture/04-control-plane-and-gitops.md "A second address"). The
+// Enrollments and the Plugin pulls of the Node go to the same one.
+//
 // # Goroutines
 //
 // Serve owns every goroutine until its context ends or Stop:
@@ -26,6 +34,8 @@
 //   - one dials, reads the stream it opened, and waits between dials;
 //   - one per stream sends: the answers waiting in a bounded queue, a
 //     Heartbeat every interval, and the certificate's renewal;
+//   - one per stream at the second address of RURALZ_CONFIG asks the first
+//     whether it serves the Node again;
 //   - one takes the latest TrustUpdate and the latest Snapshot or Delta to
 //     the enrollment Store and the loader, one at a time;
 //   - one applies revocation updates, so a Snapshot never delays them;

@@ -804,7 +804,7 @@
       ],
       "properties": {
         "config": {
-          "description": "RURALZ_CONFIG: ruralz-control://HOST:PORT, oci://REFERENCE or the absolute path of a Bundle; empty is this release's Ruralz Control.",
+          "description": "RURALZ_CONFIG: ruralz-control://HOST:PORT, oci://REFERENCE or the absolute path of a Bundle; empty is this release's Ruralz Control. A second HOST:PORT after a comma, for while the first serves no Control Stream, is Planned (M4: Multi-region).",
           "type": "string",
           "pattern": "^(|ruralz-control://[^/@?#]+:[0-9]+|oci://.+|/.+)$"
         },

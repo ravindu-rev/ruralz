@@ -233,19 +233,44 @@ func newRig(t testing.TB) *rig {
 	}
 	t.Cleanup(func() { _ = r.lock.Release() })
 	r.dir = dir
-	log := r.logger()
 	r.store = r.newStore()
-	enroller := r.newEnroller(r.store)
-	client, err := controlstream.NewClient(controlstream.ClientOptions{Address: r.srv.Address, ServerCAs: r.store.ServerCAs, Certificate: r.store.Certificate, Clock: clk})
-	if err != nil {
-		t.Fatal(err)
-	}
 	r.cfg = Config{
-		Client: client, Store: r.store, Enroller: enroller, Ready: r.ready.Load, Rollouts: r.tracker, Version: testVersion, SchemaLevels: levels(),
+		Store: r.store, Enroller: r.newEnroller(r.store), Ready: r.ready.Load, Rollouts: r.tracker, Version: testVersion, SchemaLevels: levels(),
 		MaxContent: maxContent, Status: r.status, Metrics: Metrics{Reconnected: &r.reconnected, Failed: &r.failed}, Clock: clk,
-		Rand: func() float64 { return float64(r.jitter.Load()) / 1000 }, Logger: log,
+		Rand: r.random, Logger: r.logger(),
 	}
+	r.dialsTo(r.srv)
 	return r
+}
+
+// random is what the session draws for the random part of its waits.
+func (r *rig) random() float64 { return float64(r.jitter.Load()) / 1000 }
+
+// dialsTo makes the Node dial Ruralz Control at srvs, the addresses of its
+// RURALZ_CONFIG in their order. Call it before the session is made.
+func (r *rig) dialsTo(srvs ...*mockcontrol.Server) {
+	r.t.Helper()
+	list := make([]Address, len(srvs))
+	for i, srv := range srvs {
+		c, err := controlstream.NewClient(controlstream.ClientOptions{Address: srv.Address, ServerCAs: r.store.ServerCAs, Certificate: r.store.Certificate, Clock: r.clk})
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		list[i] = Address{HostPort: srv.Address, Client: c}
+	}
+	r.reaches(list...)
+}
+
+// reaches makes the Node dial Ruralz Control at the addresses of list.
+func (r *rig) reaches(list ...Address) {
+	r.t.Helper()
+	a, err := NewAddresses(AddressesConfig{
+		List: list, Enrolled: func() bool { return r.store.Current() != nil }, Clock: r.clk, Rand: r.random, Logger: r.logger(),
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.cfg.Addresses = a
 }
 
 // logger returns a logger to r.log.
@@ -264,13 +289,16 @@ func (r *rig) newStore() *enrollment.Store {
 	return s
 }
 
-// newEnroller returns an Enroller of store that redeems the token file.
+// newEnroller returns an Enroller of store that redeems the token file at the
+// address the Node uses.
 func (r *rig) newEnroller(store *enrollment.Store) *enrollment.Enroller {
 	r.t.Helper()
 	e, err := enrollment.NewEnroller(enrollment.EnrollerConfig{
 		Store: store, Credentials: enrollment.TokenFile{Path: r.token}, Version: testVersion, SchemaLevels: levels(), Clock: r.clk, Logger: r.logger(),
 		Dial: func(serverCA string) (enrollment.Caller, error) {
-			return controlstream.NewClient(controlstream.ClientOptions{Address: r.srv.Address, ServerCAs: func() []string { return []string{serverCA} }, Clock: r.clk})
+			return r.cfg.Addresses.Caller(func(address string) (enrollment.Caller, error) {
+				return controlstream.NewClient(controlstream.ClientOptions{Address: address, ServerCAs: func() []string { return []string{serverCA} }, Clock: r.clk})
+			}), nil
 		},
 	})
 	if err != nil {
@@ -363,7 +391,13 @@ func (r *rig) start() {
 // which attaches the Node.
 func (r *rig) attach() *mockcontrol.Stream {
 	r.t.Helper()
-	st := r.srv.Accept(r.t)
+	return r.attachTo(r.srv)
+}
+
+// attachTo is attach at the address of srv.
+func (r *rig) attachTo(srv *mockcontrol.Server) *mockcontrol.Stream {
+	r.t.Helper()
+	st := srv.Accept(r.t)
 	st.Heartbeat(r.t)
 	st.Reply(r.t, nil, -1, 0)
 	get(r, "the Node to be attached", r.loader.answered)

@@ -31,6 +31,11 @@ import (
 // cover.
 var ErrName = errors.New("relayref: not a registry and repository")
 
+// Base is the path the relay serves its API under, the OCI distribution API's
+// own. A GET of it alone says whether Ruralz Control would keep a stream of the
+// Node that asks.
+const Base = "/v2/"
+
 // Pinned is the relay repository of the files that Revisions pin by digest
 // (docs/architecture/02-configuration-model.md "Content pinned by digest"),
 // each a blob of its digest: one component, which Repository writes for no

@@ -86,13 +86,13 @@ func (n *node) buildSource(ctx context.Context, guard *egress.Guard, sink func(s
 }
 
 // sourceName names RURALZ_CONFIG's source in logs: the directory path, the
-// oci:// reference or the ruralz-control:// address.
+// oci:// reference or the ruralz-control:// addresses.
 func sourceName(s setting.Settings) string {
 	switch s.Mode {
 	case setting.ModeOCI:
 		return "oci://" + s.OCI.String()
 	case setting.ModeControl:
-		return "ruralz-control://" + s.ControlAddress
+		return "ruralz-control://" + strings.Join(s.ControlAddresses, ",")
 	default:
 		return s.Config
 	}
@@ -137,7 +137,7 @@ func (n *node) artifactStore(ctx context.Context, guard *egress.Guard) (*artifac
 	}
 	policy := signing.Policy{Mode: signing.ModeEnforce}
 	if n.control != nil {
-		cfg.Relay = &artifact.Relay{Address: s.ControlAddress, Transport: n.control.client.Transport}
+		cfg.Relay = &artifact.Relay{Address: n.control.addresses.Address, Transport: n.control.transport}
 	} else {
 		if s.TrustPolicy != nil {
 			policy = s.TrustPolicy.Plugins

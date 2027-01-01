@@ -69,7 +69,9 @@
 // Control mode it also carries the Node count Ruralz Control published
 // ([HolderConfig].NodeCount), so the new process derives the holder's
 // per-Node ceilings from its first request on, before its own Control
-// Stream brings a count.
+// Stream brings a count, and, while the first address of Ruralz Control does
+// not serve the Node, for how long and whether the holder uses the second
+// ([HolderConfig].ControlAbsence), so the new process goes on there.
 //
 // Accepted, the holder reports its usage every [UsageInterval]. Right
 // before each report, accepted's included, it gives back idle Plugin
@@ -109,7 +111,8 @@
 // ([Successor.HolderWatchdog]), none when accepted carries no
 // watchdogUsec; a negative one, or one a time.Duration cannot hold, breaks
 // the protocol, and the process gives up as when refused. It passes the
-// holder's nodeCount on ([SuccessorConfig].NodeCount), lowers each
+// holder's nodeCount on ([SuccessorConfig].NodeCount) and its controlAbsence
+// ([SuccessorConfig].ControlAbsence), lowers each
 // Node-wide ceiling by the holder's usage ([Ceilings]) and sets a soft
 // memory limit (debug.SetMemoryLimit) of 90% of its cgroup's memory limit
 // (cgroup.GoShare) minus the holder's rssBytes, or without a cgroup

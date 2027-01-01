@@ -8,7 +8,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/rand/v2"
+	"net/http"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/enrollment"
@@ -18,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
 	"github.com/ravindu-rev/ruralz/internal/gateway/session"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
@@ -30,9 +34,12 @@ import (
 type controlMode struct {
 	// identity is the Node's certificate and trust, which identity/ keeps.
 	identity *enrollment.Store
-	// client dials the address RURALZ_CONFIG names, for the Control Stream
-	// and the Plugin pull relay.
-	client *controlstream.Client
+	// addresses are the addresses RURALZ_CONFIG names and which of them the
+	// Node uses, for the Control Stream, its Enrollment and the Plugin pull
+	// relay.
+	addresses *session.Addresses
+	// transport returns a transport to any of them under the Node's identity.
+	transport func() *http.Transport
 	// count is the Node count Ruralz Control publishes.
 	count *nodecount.Count
 	// rollouts counts the requests each Heartbeat reports per Rollout.
@@ -45,11 +52,17 @@ type controlMode struct {
 }
 
 // buildControl builds what a Control-mode Node's other parts need of it:
-// the identity of its data directory, the client of Ruralz Control and the
+// the identity of its data directory, the clients of Ruralz Control and the
 // published Node count. A Node that holds no identity and has no Enrollment
 // token file to get one with refuses start, exit 2: it could never be
-// configured.
+// configured. So does one with a second address in a build that does not
+// serve it.
 func (n *node) buildControl(ctx context.Context) *refusal {
+	if i := secondAddress(); len(n.s.ControlAddresses) > 1 && !n.serves(i) {
+		return &refusal{code: ExitUsage, err: &setting.Error{
+			Setting: setting.EnvConfig, Err: fmt.Errorf("a second ruralz-control:// address is %s and not in this build", i.Tag()),
+		}}
+	}
 	ctx = context.WithoutCancel(ctx) // for the identity's changes, past the start.
 	clk, rt := n.clk, n.rt
 	c := &controlMode{rollouts: rollout.New(rt.Meter().Stripes()), levels: n.schemaLevels()}
@@ -69,15 +82,49 @@ func (n *node) buildControl(ctx context.Context) *refusal {
 	if c.identity.Current() == nil && n.s.EnrollmentTokenFile == "" {
 		return &refusal{code: ExitUsage, err: &setting.Error{Setting: setting.EnvEnrollmentTokenFile, Err: setting.ErrNoIdentity}}
 	}
-	// The address is process configuration, so the dial does not go through
-	// the egress guard, which rules what a Bundle names.
-	c.client, err = controlstream.NewClient(controlstream.ClientOptions{
-		Address: n.s.ControlAddress, ServerCAs: c.identity.ServerCAs, Certificate: c.identity.Certificate, Clock: clk,
+	// The addresses are process configuration, so the dial does not go
+	// through the egress guard, which rules what a Bundle names.
+	list := make([]session.Address, len(n.s.ControlAddresses))
+	for i, address := range n.s.ControlAddresses {
+		client, err := controlstream.NewClient(controlstream.ClientOptions{
+			Address: address, ServerCAs: c.identity.ServerCAs, Certificate: c.identity.Certificate, Clock: clk,
+		})
+		if err != nil {
+			return refuse("%s: %w", setting.EnvConfig, err)
+		}
+		list[i] = session.Address{HostPort: address, Client: client}
+		c.transport = client.Transport
+	}
+	c.addresses, err = session.NewAddresses(session.AddressesConfig{
+		List: list, Enrolled: func() bool { return c.identity.Current() != nil },
+		Clock: clk, Rand: n.jitter(), Logger: rt.Logger(componentControlStream),
 	})
 	if err != nil {
-		return refuse("%s: %w", setting.EnvConfig, err)
+		return fail("the addresses of Ruralz Control: %w", err)
 	}
 	return nil
+}
+
+// secondAddress is the roadmap item of a second ruralz-control:// address.
+func secondAddress() milestone.Item {
+	return milestone.Item{Milestone: 4, Track: milestone.MultiRegion}
+}
+
+// serves reports whether this build, or in a test the process, serves i.
+func (n *node) serves(i milestone.Item) bool {
+	if s := n.p.serving; s != nil {
+		return s.Serves(i)
+	}
+	return milestone.Current().Serves(i)
+}
+
+// jitter returns the source of random waits toward Ruralz Control, nil for the
+// default.
+func (n *node) jitter() func() float64 {
+	if n.p.rand == nil {
+		return nil
+	}
+	return rand.New(n.p.rand).Float64 //nolint:gosec // G404: jitter, not a secret.
 }
 
 // buildSession builds the Node's end of the Control Stream, which enrolls
@@ -103,14 +150,10 @@ func (n *node) buildSession() (*session.Session, error) {
 	if m.Failed, err = meter.Counter(catalog.NodeControlStreamReconnectsTotal, "failure"); err != nil {
 		return nil, err
 	}
-	var jitter func() float64
-	if n.p.rand != nil {
-		jitter = rand.New(n.p.rand).Float64 //nolint:gosec // G404: jitter, not a secret.
-	}
 	s, err := session.New(session.Config{
-		Client: c.client, Store: c.identity, Enroller: enroller, Ready: n.tracker.Ready, Rollouts: c.rollouts,
+		Addresses: c.addresses, Store: c.identity, Enroller: enroller, Ready: n.tracker.Ready, Rollouts: c.rollouts,
 		Count: c.count.Publish, Revocations: n.feed, Version: n.version, SchemaLevels: c.levels, MaxContent: n.pipe.Limits().MaxSourceBytes,
-		Status: rt, Metrics: m, Clock: clk, Rand: jitter, Logger: rt.Logger(componentControlStream),
+		Status: rt, Metrics: m, Clock: clk, Rand: n.jitter(), Logger: rt.Logger(componentControlStream),
 	})
 	if err != nil {
 		return nil, err
@@ -121,16 +164,19 @@ func (n *node) buildSession() (*session.Session, error) {
 	return s, nil
 }
 
-// dialEnroll returns the client of one Enrollment, which trusts the server
-// CA its credential names alone and presents no certificate.
+// dialEnroll returns the client of one Enrollment at the address the Node
+// uses, which trusts the server CA its credential names alone and presents no
+// certificate.
 func (n *node) dialEnroll(serverCA string) (enrollment.Caller, error) {
-	c, err := controlstream.NewClient(controlstream.ClientOptions{
-		Address: n.s.ControlAddress, ServerCAs: func() []string { return []string{serverCA} }, Clock: n.clk,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return c, nil
+	return n.control.addresses.Caller(func(address string) (enrollment.Caller, error) {
+		c, err := controlstream.NewClient(controlstream.ClientOptions{
+			Address: address, ServerCAs: func() []string { return []string{serverCA} }, Clock: n.clk,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	}), nil
 }
 
 // reloadControl returns what the activation loader needs of Control mode,
@@ -274,6 +320,22 @@ func (n *node) handedCount() *handover.NodeCount {
 
 // adoptCount takes the Node count of the lock holder this process succeeds.
 func (n *node) adoptCount(c handover.NodeCount) { n.control.count.Adopt(c.Count, c.Stale) }
+
+// handedAbsence returns what a handover's successor takes over while the first
+// address of RURALZ_CONFIG does not serve the Node, nil while it does.
+func (n *node) handedAbsence() *handover.ControlAbsence {
+	x, ok := n.control.addresses.Absence()
+	if !ok {
+		return nil
+	}
+	return &handover.ControlAbsence{Address: x.Address, Seconds: int64(x.For / time.Second), Second: x.Second}
+}
+
+// adoptAbsence goes on with the absence that the lock holder this process
+// succeeds found.
+func (n *node) adoptAbsence(x handover.ControlAbsence) {
+	n.control.addresses.Adopt(session.Absence{Address: x.Address, For: time.Duration(x.Seconds) * time.Second, Second: x.Second})
+}
 
 // schemaLevels returns the highest schema level this Node serves per
 // apiVersion, which Hello and EnrollRequest report.

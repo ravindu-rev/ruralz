@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	"github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1/controlv1connect"
+	"github.com/ravindu-rev/ruralz/internal/nodecert"
 )
 
 // refuseStream is a stream handler no test expects to run.
@@ -412,6 +413,67 @@ func TestStatusOf(t *testing.T) {
 		if got := StatusOf(tc.err); got != tc.want {
 			t.Errorf("%s: StatusOf = %s, want %s", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestServes: the client asks GET /v2/ under the Node's certificate whether
+// Ruralz Control there would keep a stream of the Node now. Any answer but 200
+// and no answer at all are its reason not to, and no question leaves a
+// connection open.
+func TestServes(t *testing.T) {
+	s := serve(t, handlerFuncs{stream: refuseStream})
+	asks := make(chan string, 1)
+	var status atomic.Int64
+	s.mux.HandleFunc("GET /v2/{$}", func(w http.ResponseWriter, r *http.Request) {
+		if len(r.TLS.PeerCertificates) == 0 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		asks <- r.TLS.PeerCertificates[0].URIs[0].String()
+		w.WriteHeader(int(status.Load()))
+	})
+	closed := make(chan struct{}, 1)
+	c := s.client(t, s.nodeCertificate(t))
+	dial := c.o.Dial
+	c.o.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return &countedConn{Conn: conn, closed: sync.OnceFunc(func() { closed <- struct{}{} })}, nil
+	}
+	for _, tc := range []struct {
+		status int64
+		want   string
+	}{
+		{http.StatusOK, ""},
+		{http.StatusServiceUnavailable, "503 Service Unavailable"},
+		{http.StatusUnauthorized, "401 Unauthorized"},
+		{http.StatusNoContent, "204 No Content"},
+	} {
+		status.Store(tc.status)
+		err := c.Serves(t.Context())
+		if got := <-asks; got != (nodecert.Identity{Cluster: "prod", NodeID: testNode}).URI().String() {
+			t.Errorf("%d: %s asks, want the Node", tc.status, got)
+		}
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("Serves() with the answer %d = %v, want %q", tc.status, err, tc.want)
+		}
+		<-closed
+	}
+
+	if err := s.client(t, nil).Serves(t.Context()); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Errorf("Serves() without a certificate = %v, want the 401 of Ruralz Control", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := c.Serves(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("Serves() in a context that ended = %v, want %v", err, context.Canceled)
+	}
+	refused := errors.New("connection refused")
+	c.o.Dial = func(context.Context, string, string) (net.Conn, error) { return nil, refused }
+	if err := c.Serves(t.Context()); !errors.Is(err, refused) {
+		t.Errorf("Serves() without a connection = %v, want %v", err, refused)
 	}
 }
 

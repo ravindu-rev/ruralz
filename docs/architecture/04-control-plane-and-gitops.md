@@ -160,7 +160,7 @@ The scheme of `ruralzd`'s `RURALZ_CONFIG` selects the mode: `ruralz-control://` 
 
 | Setting | Holds | Mode |
 |---|---|---|
-| `RURALZ_CONFIG=ruralz-control://HOST:8091` | Control mode and the address Nodes dial, a replica or relay: a host name or IP address, an IPv6 one in brackets, and a port, both required | Control |
+| `RURALZ_CONFIG=ruralz-control://HOST:8091` | Control mode and the address Nodes dial, a replica or relay: a host name or IP address, an IPv6 one in brackets, and a port, both required. One other after a comma, and no third, is the Node's [second address](#a-second-address), Planned (M4: Multi-region) | Control |
 | `RURALZ_CONFIG=oci://REPOSITORY:TAG` or `oci://REPOSITORY@sha256:<64 hex>` | A signed OCI Revision: a tag is polled with jitter and pulled by digest, a digest is pinned | File |
 | `RURALZ_CONFIG` as a path | A source Bundle directory, rendered with the process environment and no overlay, or a rendered one-file Bundle ([Rendered Bundle](02-configuration-model.md#rendered-bundle)) | File |
 | `RURALZ_ENROLLMENT_TOKEN_FILE` | The `ruralz node token` output, or in Kubernetes the pod's projected service account token, which an `enrollment.serviceAccounts[]` entry admits ([Enrollment and mTLS](#enrollment-and-mtls)); used until `${RURALZ_DATA_DIR}/identity/` holds a valid identity, and again whenever the Node has to [enroll again](#the-nodes-side), as when Ruralz Control refuses that identity with `RZ-CP-003` | Control |
@@ -172,6 +172,8 @@ In Control mode, Plugin trust arrives only in anchor sets, and a set `RURALZ_TRU
 ### Plugin pull relay
 
 In Control mode, Nodes pull Plugin and policy artifacts and [content pinned by digest](02-configuration-model.md#content-pinned-by-digest) from Ruralz Control. Every replica serves a read-only OCI distribution pull API under `/v2/` on 8091, which `oras-go` reads like any registry: `GET` and `HEAD` of manifests, of blobs and of an artifact's referrers, each by digest and never by tag. A request needs a Node certificate that passes the Control Stream's own admission check, else it ends with 401 and `RZ-CP-003`, and reaches only the artifacts that recorded Revisions of the Node's Environment name, with their signatures. The relay checks the digest and size of every object and no signature: Nodes verify every relayed artifact's digest and signature as they verify a registry pull, so a faulty relay can fail a pull and never change what a Node runs.
+
+The base path `/v2/` says whether the replica would keep a Control Stream of the Node now, which a Node asks before it goes back to [its first address](#a-second-address). It answers 200 with `{}`, or else 503: while the replica stops, while it is stale for so long that it ends its streams ([Fencing stale replicas](#fencing-stale-replicas)), and while it sheds new ones (bound 6 of [Heartbeat and backpressure](#heartbeat-and-backpressure)). Pulls by digest go on meanwhile.
 
 A Node asks for the repository named by the artifact's registry, then its repository. The registry is one path component, its port after an underscore, since a repository name holds no colon: `registry.example.com:5000/team/geo` is `registry.example.com_5000/team/geo`. An IPv6 address is written as its eight groups of four hexadecimal digits, joined by hyphens after `ipv6__`.
 
@@ -191,9 +193,10 @@ Failures use the OCI error format and keep the meaning they have in a pull from 
 | Content that does not hash to its digest | 502 | `DIGEST_INVALID` |
 | Content above its size limit | 502 | `SIZE_INVALID` |
 | The registry or the replica's Control Store does not answer; a pinned file its content store does not hold yet; referrers of an artifact this replica does not know | 503 | `UNAVAILABLE` |
+| The base path of a replica that would keep no Control Stream of the Node now | 503 | `UNAVAILABLE` |
 | Another method, or a path outside the pull API, such as a tag listing | 405, 404 | `UNSUPPORTED` |
 
-Referrers of an unknown artifact are unavailable, never an empty list: a client reads an empty list, and a 404, as an unsigned artifact, while another replica may already hold the Revision. `ruralz_control_relay_requests_total`, `ruralz_control_relay_fetches_total` and `ruralz_control_relay_cache_bytes` measure the relay ([Observability](10-observability.md#control-plane-observability)).
+Referrers of an unknown artifact are unavailable, never an empty list: a client reads an empty list, and a 404, as an unsigned artifact, while another replica may already hold the Revision. `ruralz_control_relay_requests_total`, which leaves out the base path, `ruralz_control_relay_fetches_total` and `ruralz_control_relay_cache_bytes` measure the relay ([Observability](10-observability.md#control-plane-observability)).
 
 ## GitOps model
 
@@ -825,7 +828,7 @@ A deployment targets 10,000 Nodes (target), a replica 5,000 streams and 20 Snaps
 
 ### The Node's side
 
-The process that holds the data directory lock is the Node's only end of the Control Stream. It dials the `RURALZ_CONFIG` address directly: that address is process configuration, so neither the egress guard nor a proxy applies, and the Node judges certificates by its own clock. A handover successor starts once it took the lock, with the identity read again.
+The process that holds the data directory lock is the Node's only end of the Control Stream. It dials the `RURALZ_CONFIG` address directly: that address is process configuration, so neither the egress guard nor a proxy applies, and the Node judges certificates by its own clock. Of two addresses, Planned (M4: Multi-region), it uses [one at a time](#a-second-address). A handover successor starts once it took the lock, with the identity read again.
 
 | When | The Node |
 |---|---|
@@ -861,7 +864,26 @@ A `TrustUpdate` may bring root links older than the root the Node's token pinned
 
 A `RevocationUpdate` is verified, saved and enforced beside any configuration message, and the `Ack` is signed with the key of the certificate the stream presented. An update the Node cannot take gets no answer, so Ruralz Control sends it again. A `Heartbeat` names as many `revokedKeysServed` as fill half a message (target).
 
-The Node pulls Plugin and policy artifacts and pinned content through the [Plugin pull relay](#plugin-pull-relay) at the same address, under the certificate and server CA it holds at that moment: one connection per pull, without registry credentials, redirects or a proxy ([OCI artifact](05-wasm-plugin-system.md#oci-artifact)).
+The Node pulls Plugin and policy artifacts and pinned content through the [Plugin pull relay](#plugin-pull-relay) at the address of its Control Stream, under the certificate and server CA it holds at that moment: one connection per pull, without registry credentials, redirects or a proxy ([OCI artifact](05-wasm-plugin-system.md#oci-artifact)).
+
+### A second address
+
+Planned (M4: Multi-region). `RURALZ_CONFIG=ruralz-control://relay.eu.shop.example:8091,control.shop.example:8091` names a second address, where the Node goes while the first serves it no Control Stream. The first is as a rule a [regional relay](#multi-cluster-and-multi-region-sync) and the second the home Region's Ruralz Control; both belong to one deployment, whose server CA and trust root the Node pins. A Node without a second address stays detached while its first one is lost.
+
+An address serves the Node when a stream there lasts one heartbeat interval, or when Ruralz Control refuses the Node itself with `RZ-CP-001`, `RZ-CP-002` or `RZ-CP-003`, as it would at the other address too. It fails the Node when no stream opens and when one ends sooner, whatever the reason: a `Reconnect` and `RZ-CP-010` count, so a Node that overloaded relays shed each time goes to the home Region as well. A short stream that the Node ended itself says nothing about the address, and the next attempt goes there again.
+
+| When | The Node |
+|---|---|
+| The first address has failed it for 5 minutes, and for up to 2 minutes more by chance (target), from the first attempt that failed | Dials the second address, and logs that once, at WARN |
+| It has a stream at the second address | Asks the first, 1 to 2 minutes (target) after it last failed or answered, whether it would keep a stream of the Node now: a `GET` of the base path of the [Plugin pull relay](#plugin-pull-relay) under the Node's certificate, which ends after 20 s (target) |
+| The first address answers that it would | Ends its stream and dials the first address at once |
+| The first address fails it again | Dials the second at once, and doubles the time before its next question, to at most 30 minutes (target). The time is 1 to 2 minutes again once the first address served it, and after a SIGHUP |
+| The second address ends its stream or opens none | Dials it again when that stream served the Node, else the two addresses in turn, by the backoff of bound 7 |
+| SIGHUP arrives | Asks the first address at once, or dials it at once when detached |
+
+The calls of a Node that has no identity yet are attempts too: when the first address is lost, a new Node enrolls at the second after the same 5 to 7 minutes. A Node with an identity enrolls and pulls artifacts where its Control Stream is. A restarted Node starts with the first address, while a handover successor goes on where the lock holder was ([Handover protocol](../operations/02-zero-downtime-upgrades-and-hot-reload.md#handover-protocol)). A Node with a stream at either address is attached: `detached` and `ruralz_node_detached_seconds` say that it has none at all.
+
+The Nodes of a Region that lost its relays thus come to the home Region over 2 minutes. 10,000 of them (target) open about 83 streams a second there, fewer than the 200 of bound 6, and ask their relays about 110 questions a second. The replicas of the home Region are sized for the Nodes of every Region ([Sizing defaults](../operations/01-deployment-topologies.md#sizing-defaults)).
 
 ## Multi-cluster and multi-region sync
 
@@ -909,7 +931,7 @@ flowchart TB
 
 Cross-Region latency slows Rollouts, never requests (pack 8.13); Raft voters SHOULD share a Region.
 
-The regional Ruralz Control, Planned (M4: Multi-region), is a read-only relay (OQ-system-overview-16) with no signing key and an allowed-Cluster list. It dials 8092 with a peer certificate of role `relay` and serves 8091 with a server certificate naming its Clusters; a Node accepts it only when its Cluster is named. It forwards reports, fetches content by digest, enforces revocations and follows the [fencing rule](#fencing-stale-replicas). Nodes verify signatures end to end, so a relay cannot forge configuration; the leader drops its reports for other Clusters.
+The regional Ruralz Control, Planned (M4: Multi-region), is a read-only relay (OQ-system-overview-16) with no signing key and an allowed-Cluster list. It dials 8092 with a peer certificate of role `relay` and serves 8091 with a server certificate naming its Clusters; a Node accepts it only when its Cluster is named. It forwards reports, fetches content by digest, enforces revocations and follows the [fencing rule](#fencing-stale-replicas). Nodes verify signatures end to end, so a relay cannot forge configuration; the leader drops its reports for other Clusters. Nodes whose relays are all lost stay detached, or turn to the home Region's Ruralz Control when that is their [second address](#a-second-address).
 
 ### Relay feed
 

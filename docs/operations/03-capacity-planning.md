@@ -493,7 +493,7 @@ Sizing rules:
 
 ## Ruralz Control sizing
 
-Ruralz Control is off the request path, so its size follows Node count, Revision size and retention ([Formulas](#formulas)). Relay-served Nodes, Planned (M4: Multi-region), count toward N_all as in Sizing defaults, safely overstating replica streams.
+Ruralz Control is off the request path, so its size follows Node count, Revision size and retention ([Formulas](#formulas)). Relay-served Nodes, Planned (M4: Multi-region), count toward N_all as in Sizing defaults: the replicas have the room for their streams when they lose their relays and come to the home Region as their [second address](../architecture/04-control-plane-and-gitops.md#a-second-address).
 
 | Item, for 3 Environments, 1,200 Nodes and 5,000 Routes (target) | Value |
 |---|---|

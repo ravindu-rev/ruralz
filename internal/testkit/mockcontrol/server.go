@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -27,6 +28,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
+	"github.com/ravindu-rev/ruralz/internal/nodecert"
+	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
@@ -55,6 +58,10 @@ type Server struct {
 	refused  map[string]error
 	leaf     *tls.Certificate
 	leafOf   *CA
+	// asked holds the Nodes that asked whether Ruralz Control would keep a
+	// stream, which it denies while unserving is set.
+	asked     []string
+	unserving bool
 }
 
 // Serve starts a Server of a, stopped when the test ends.
@@ -64,6 +71,7 @@ func Serve(tb testing.TB, a *Authority) *Server {
 	check(tb, err)
 	s := &Server{Authority: a, Address: ln.Addr().String(), ln: &listener{Listener: ln, conns: map[net.Conn]struct{}{}}, mux: http.NewServeMux(), streams: make(chan *Stream, 64), refused: map[string]error{}}
 	s.mux.Handle(controlstream.NewHandler(s.handler()))
+	s.mux.HandleFunc("GET "+relayref.Base+"{$}", s.base)
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true)
 	pool := x509.NewCertPool()
@@ -141,6 +149,47 @@ func (s *Server) RefuseNode(nodeID string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refused[nodeID] = err
+}
+
+// base answers the base path of the Plugin pull relay, where a Node asks
+// whether Ruralz Control would keep a stream of it
+// (docs/architecture/04-control-plane-and-gitops.md "Plugin pull relay").
+func (s *Server) base(w http.ResponseWriter, req *http.Request) {
+	if len(req.TLS.VerifiedChains) == 0 {
+		http.Error(w, "no Node certificate", http.StatusUnauthorized)
+		return
+	}
+	id, err := nodecert.Of(req.TLS.VerifiedChains[0][0])
+	if err != nil {
+		http.Error(w, "not a Node certificate", http.StatusUnauthorized)
+		return
+	}
+	s.mu.Lock()
+	s.asked = append(s.asked, id.NodeID)
+	unserving := s.unserving
+	s.mu.Unlock()
+	if unserving {
+		http.Error(w, "the replica would keep no stream", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, "{}")
+}
+
+// SetServing says whether Ruralz Control tells a Node that asks that it would
+// keep a stream of it. What a Node that opens one meets is Refuse's.
+func (s *Server) SetServing(serving bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unserving = !serving
+}
+
+// Asked returns the node.id of every Node that asked so far whether Ruralz
+// Control would keep a stream of it.
+func (s *Server) Asked() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.asked)
 }
 
 // Down starts an outage: every connection ends and new ones are closed at

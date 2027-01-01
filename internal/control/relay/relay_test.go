@@ -639,6 +639,42 @@ func TestPullAPI(t *testing.T) {
 	}
 }
 
+// TestBasePathSaysWhetherAStreamWouldStay: the base path answers a Node that
+// asks before it changes its address with 503 while the replica would keep no
+// stream, which ends no pull; a Node the replica refuses learns that first.
+func TestBasePathSaysWhetherAStreamWouldStay(t *testing.T) {
+	h := newHarness(t)
+	ref := h.plugin("module", true)
+	h.store.record("prod", "one", ref)
+	blob := h.path("blobs", h.layerOf(ref))
+	check := func(when string, base, pull int) {
+		t.Helper()
+		got := do(t, h.relay, http.MethodGet, Prefix)
+		if got.StatusCode != base {
+			t.Errorf("%s the base path answers %d %s, want %d", when, got.StatusCode, got.body, base)
+		}
+		if base == http.StatusServiceUnavailable && (!strings.Contains(got.body, `"UNAVAILABLE"`) || !strings.Contains(got.body, "no leader")) {
+			t.Errorf("%s the base path answers %s, want UNAVAILABLE and why", when, got.body)
+		}
+		if got := do(t, h.relay, http.MethodGet, blob); got.StatusCode != pull {
+			t.Errorf("%s a pull answers %d %s, want %d", when, got.StatusCode, got.body, pull)
+		}
+	}
+	check("while it serves", http.StatusOK, http.StatusOK)
+	stale := errors.New("the replica heard no leader for too long")
+	h.unserving.Store(&stale)
+	check("while it would keep no stream", http.StatusServiceUnavailable, http.StatusOK)
+	revoked := errors.New("the Node is revoked")
+	h.revoked.Store(&revoked)
+	check("for a revoked Node", http.StatusUnauthorized, http.StatusUnauthorized)
+	h.revoked.Store(nil)
+	h.unserving.Store(nil)
+	check("once it serves again", http.StatusOK, http.StatusOK)
+
+	h.relay.o.Serving = nil
+	check("of a replica that always serves", http.StatusOK, http.StatusOK)
+}
+
 // TestRoute covers repositories with components that are the API's own
 // words.
 func TestRoute(t *testing.T) {

@@ -57,8 +57,9 @@ type answer struct {
 // ServeHTTP serves the API under Prefix: GET and HEAD of a manifest, a
 // blob, or the signature referrers of an artifact, each by digest, for the
 // artifacts the recorded Revisions of the asking Node's Environment name, and
-// of the files they pin, each a blob of relayref.Pinned. Errors are in the
-// OCI error format.
+// of the files they pin, each a blob of relayref.Pinned. The base path alone
+// says whether the replica would keep a Control Stream of the Node now. Errors
+// are in the OCI error format.
 func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	h := w.Header()
 	h.Set(headerVersion, apiVersion)
@@ -73,9 +74,11 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case a != nil:
 	case repository == "" && ok:
-		h.Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, "{}")
-		return
+		if a = r.unready(); a == nil {
+			h.Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, "{}")
+			return
+		}
 	case !ok:
 		refuse(w, answer{http.StatusNotFound, codeUnsupported, "the relay serves manifests, blobs and referrers by digest"})
 		return
@@ -90,6 +93,18 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if ok && repository != "" {
 		r.met.served(k, status)
 	}
+}
+
+// unready is the answer of a replica that would not keep a Control Stream now,
+// nil for one that would.
+func (r *Relay) unready() *answer {
+	if r.o.Serving == nil {
+		return nil
+	}
+	if err := r.o.Serving(); err != nil {
+		return &answer{http.StatusServiceUnavailable, codeUnavailable, err.Error()}
+	}
+	return nil
 }
 
 // route splits a path into the repository, the kind of object and its

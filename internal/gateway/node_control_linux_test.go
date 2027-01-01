@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/signed"
@@ -57,8 +58,8 @@ func newControlRig(t *testing.T) *controlRig {
 }
 
 // start starts the rig's Node; extra settings replace its own, "" for an
-// unset one.
-func (r *controlRig) start(extra map[string]string) *testNode {
+// unset one, and adjust changes its process.
+func (r *controlRig) start(extra map[string]string, adjust ...func(*process)) *testNode {
 	r.t.Helper()
 	env := r.f.env(map[string]string{setting.EnvConfig: "ruralz-control://" + r.Address, setting.EnvEnrollmentTokenFile: r.token})
 	for k, v := range extra {
@@ -66,7 +67,7 @@ func (r *controlRig) start(extra map[string]string) *testNode {
 			delete(env, k)
 		}
 	}
-	return startNode(r.t, env)
+	return startNode(r.t, env, adjust...)
 }
 
 // routing returns the canonical content of a Bundle routing prefix.
@@ -622,6 +623,93 @@ func TestRunControlModeHandsOver(t *testing.T) {
 	}
 	if code := succ.stop(); code != ExitOK {
 		t.Errorf("the successor's Run() = %d, want %d", code, ExitOK)
+	}
+}
+
+// TestRunControlModeSecondAddress: a new Node whose regional relay, the first
+// address of RURALZ_CONFIG, is away turns to the second within 7 minutes: it
+// enrolls there, takes its Revision there and pulls the Revision's Plugin there.
+// The process that takes the Node over in an upgrade goes on at the second
+// address at once. When the first serves again, the Node goes back to it, for
+// its Plugins too.
+func TestRunControlModeSecondAddress(t *testing.T) {
+	const registry, repository = "registry.example.com", "acme/plugins"
+	r := newControlRig(t)
+	home := mockcontrol.Serve(t, r.Authority)
+	artifacts := ociregistry.Start(t, ociregistry.Options{})
+	name, err := relayref.Repository(registry, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := signing.NewRepository(signing.Reference{Registry: artifacts.Host(), Repository: name}, signing.RegistryOptions{RootCAs: artifacts.RootCAs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := signingtest.NewKey(t)
+	policy, err := json.Marshal(map[string]any{"keys": []string{string(signer.PublicKeyPEM(t))}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Publish(t, mockcontrol.PluginPolicy(string(policy)))
+	// naming returns a Revision whose Plugin is the module guest.
+	naming := func(guest []byte) []byte {
+		t.Helper()
+		d := pluginartifact.Push(t.Context(), t, repo, guest, pluginartifact.Options{Sign: signer})
+		writePluginBundle(t, r.f, registry+"/"+repository+"@"+d.Digest.String())
+		return canonicalOf(t, r.f.bundle)
+	}
+	// The second module is the first with a custom section named n.
+	first, second := naming(denyGuest()), naming(append(denyGuest(), 0, 3, 1, 'n', 1))
+	relay, homeRelay := r.Relay(artifacts), home.Relay(artifacts)
+	// at waits until a Node opened a stream at s, which then is quiet: no
+	// Heartbeat is due for 5 minutes once the Node has the count of its reply.
+	at := func(n *testNode, step time.Duration, s *mockcontrol.Server, count int) *mockcontrol.Stream {
+		t.Helper()
+		var st *mockcontrol.Stream
+		n.poll("the Node to open a stream", step, func() bool { st = s.Poll(); return st != nil })
+		st.Reply(t, nil, count, 5*time.Minute)
+		n.eventually("the Node count", func() bool { return r.countFile(count) })
+		return st
+	}
+	denied := func(when string) {
+		t.Helper()
+		if code, body := r.get("/c"); code != http.StatusForbidden || body != "denied" {
+			t.Errorf("%s: GET /c = %d %q, want the Plugin's 403 denied", when, code, body)
+		}
+	}
+
+	r.Down()
+	preview := milestone.Preview()
+	serving := func(p *process) { p.serving = &preview }
+	env := map[string]string{setting.EnvConfig: "ruralz-control://" + r.Address + "," + home.Address}
+	n := r.start(env, serving)
+	n.poll("the Node to turn", 2*time.Second, func() bool { return strings.Contains(n.logs.String(), "turns to the second address") })
+	if took := n.clk.Now().Sub(epoch()); took < 5*time.Minute {
+		t.Errorf("the Node turned to the second address after %s, want 5 minutes at least", took)
+	}
+	st := at(n, 100*time.Millisecond, home, 2)
+	r.deliver(st, first, "", false)
+	n.eventually("/readyz ready on the Plugin", r.ready)
+	denied("at the second address")
+	if len(home.Enrollments()) != 1 || len(homeRelay.Pulls()) == 0 || len(relay.Pulls()) != 0 || r.metric(degraded("detached")) {
+		t.Errorf("%d Enrollments and %d pulls at the second address, %d pulls at the first, detached: %v", len(home.Enrollments()), len(homeRelay.Pulls()), len(relay.Pulls()), r.metric(degraded("detached")))
+	}
+
+	succ := r.start(env, serving)
+	handOver(t, n, succ)
+	st.Gone(t)
+	st = at(succ, 100*time.Millisecond, home, 3)
+	if took := succ.clk.Now().Sub(epoch()); took > time.Minute {
+		t.Errorf("the successor used the second address after %s, want at once", took)
+	}
+	r.Up()
+	back := at(succ, 2*time.Second, r.Server, 4)
+	st.Gone(t)
+	pulled := len(homeRelay.Pulls())
+	r.deliver(back, second, "", false)
+	denied("back at the first address")
+	if len(relay.Pulls()) == 0 || len(homeRelay.Pulls()) != pulled || len(home.Enrollments())+len(r.Enrollments()) != 1 {
+		t.Errorf("%d pulls at the first address, %d more at the second, %d Enrollments", len(relay.Pulls()), len(homeRelay.Pulls())-pulled, len(home.Enrollments())+len(r.Enrollments()))
 	}
 }
 

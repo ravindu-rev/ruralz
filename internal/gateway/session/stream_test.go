@@ -252,7 +252,7 @@ func TestUnaskedRenewal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := newRenewal(newStream(r.s, id, func() {}))
+	n := newRenewal(newStream(r.s, id, first, func() {}))
 	defer n.timer.Stop()
 	n.answered(t.Context(), &controlv1.RenewResponse{CertificateChain: chain})
 	n.answered(t.Context(), &controlv1.RenewResponse{Error: &controlv1.ErrorDetail{Code: controlstream.CodeIdentity}})

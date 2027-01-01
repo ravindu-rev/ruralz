@@ -424,6 +424,45 @@ func TestDrain(t *testing.T) {
 	r.load(-10*openRate + 1)
 }
 
+// TestServing: a replica says why it would not keep a stream of a Node now,
+// which takes none of the streams it may open.
+func TestServing(t *testing.T) {
+	d := deploy(t, options{replicas: 3})
+	r := d.replicas[0]
+	check := func(when, want string) {
+		t.Helper()
+		if err := r.s.Serving(); want == "" && err != nil || want != "" && code(err) != want {
+			t.Errorf("%s: Serving() = %v, want code %q", when, err, want)
+		}
+	}
+	check("a fresh replica", "")
+	for range openBurst {
+		if err := r.s.Serving(); err != nil {
+			t.Fatal(err)
+		}
+		r.s.opens.take()
+	}
+	check("past the rate of new streams", controlstream.CodeShed)
+	d.clk.Advance(time.Second)
+	check("a second later", "")
+
+	r.store.setFreshness(controlstore.Stale)
+	d.clk.Advance(tickInterval)
+	check("a stale replica, which keeps its Nodes", "")
+	r.store.setFreshness(controlstore.Rebalancing)
+	waitFor(t, "the replica to send its Nodes away", func() bool { d.clk.Advance(tickInterval); return r.s.rebalancing.Load() })
+	check("a replica that sends its Nodes away", controlstream.CodeNoLeader)
+	r.store.setFreshness(controlstore.Fresh)
+	waitFor(t, "the replica to keep them again", func() bool { d.clk.Advance(tickInterval); return !r.s.rebalancing.Load() })
+	check("a replica that hears the leader again", "")
+
+	r.s.Drain()
+	check("a replica that stops", controlstream.CodeNoLeader)
+	r = d.replicas[1]
+	r.s.retire(nil)
+	check("a retired deployment", controlstream.CodeNoLeader)
+}
+
 // TestShedding: past the rate of new streams a replica answers with a
 // Reconnect of reason shed that says when to come back, and past a minute
 // of them with RZ-CP-010.

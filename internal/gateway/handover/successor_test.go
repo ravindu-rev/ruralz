@@ -181,7 +181,7 @@ func (r *successorRig) releaseHolderLock() {
 // ready and gets accepted with u, from a holder without a watchdog.
 func (r *successorRig) gateToListening(u Usage) (*wire, <-chan runResult) {
 	r.t.Helper()
-	b, err := encode(acceptedMessage(u, 0, nil))
+	b, err := encode(acceptedMessage(u, 0, nil, nil))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -514,15 +514,45 @@ func TestSuccessorTakesTheHolderNodeCount(t *testing.T) {
 	})
 }
 
-// TestSuccessorRefusesAMalformedHolderWatchdog checks an accepted whose
-// watchdogUsec no duration holds: it breaks the protocol, so the new
-// process gives up as when refused, closing its sockets without ever
-// listening and keeping no interval.
-func TestSuccessorRefusesAMalformedHolderWatchdog(t *testing.T) {
+// TestSuccessorTakesTheHolderControlAbsence checks controlAbsence of accepted:
+// the new process gets it before it listens, so before it holds the lock and
+// dials, and gets none from an accepted without one.
+func TestSuccessorTakesTheHolderControlAbsence(t *testing.T) {
+	for _, tt := range []struct {
+		name, accepted string
+		want           []string
+	}{
+		{"at the first address", `{"type":"accepted","controlAbsence":{"address":"relay.example:8091","seconds":90}}`, []string{"absence:{relay.example:8091 90 false}", "bound:listen"}},
+		{"at the second address", `{"type":"accepted","controlAbsence":{"address":"relay.example:8091","seconds":420,"second":true}}`, []string{"absence:{relay.example:8091 420 true}", "bound:listen"}},
+		{"none", `{"type":"accepted"}`, []string{"bound:listen"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newSuccessorRig(t, func(r *successorRig, c *SuccessorConfig) {
+				c.ControlAbsence = func(x ControlAbsence) { r.ev.add(fmt.Sprintf("absence:%v", x)) }
+			})
+			r.gateToListeningOn(tt.accepted)
+			if got := r.ev.all(); !slices.Equal(got, tt.want) {
+				t.Errorf("events %v, want %v", got, tt.want)
+			}
+		})
+	}
+	t.Run("file mode", func(t *testing.T) {
+		r := newSuccessorRig(t)
+		r.gateToListeningOn(`{"type":"accepted","controlAbsence":{"address":"relay.example:8091","seconds":90}}`)
+	})
+}
+
+// TestSuccessorRefusesAMalformedAccepted checks an accepted whose watchdogUsec
+// or controlAbsence no duration holds: it breaks the protocol, so the new
+// process gives up as when refused, closing its sockets without ever listening
+// and keeping no interval.
+func TestSuccessorRefusesAMalformedAccepted(t *testing.T) {
 	for name, line := range map[string]string{
-		"negative":          `{"type":"accepted","watchdogUsec":-1}`,
-		"beyond a duration": `{"type":"accepted","watchdogUsec":` + strconv.FormatInt(maxWatchdogUsec+1, 10) + `}`,
-		"a string":          `{"type":"accepted","watchdogUsec":"30s"}`,
+		"a negative watchdog":          `{"type":"accepted","watchdogUsec":-1}`,
+		"a watchdog beyond a duration": `{"type":"accepted","watchdogUsec":` + strconv.FormatInt(maxWatchdogUsec+1, 10) + `}`,
+		"a watchdog in words":          `{"type":"accepted","watchdogUsec":"30s"}`,
+		"a negative absence":           `{"type":"accepted","watchdogUsec":30000000,"controlAbsence":{"address":"relay.example:8091","seconds":-1}}`,
+		"an absence beyond a duration": `{"type":"accepted","controlAbsence":{"address":"relay.example:8091","seconds":` + strconv.FormatInt(maxAbsenceSeconds+1, 10) + `}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newSuccessorRig(t)

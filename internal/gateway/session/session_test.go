@@ -650,6 +650,14 @@ func (f dialFunc) Open(ctx context.Context, _ *controlv1.Hello) (controlstream.C
 	return f(ctx)
 }
 
+func (dialFunc) Serves(context.Context) error { return nil }
+
+// opens makes the Node open every stream with f.
+func (r *rig) opens(f dialFunc) {
+	r.t.Helper()
+	r.reaches(Address{HostPort: "control.test:8091", Client: f})
+}
+
 // stop calls Stop in the background and returns a channel closed once it
 // returned.
 func (r *rig) stop() <-chan struct{} {
@@ -688,7 +696,8 @@ func TestStopIsBounded(t *testing.T) {
 	t.Run("a stream that does not end", func(t *testing.T) {
 		r := newRig(t)
 		fs := newFakeStream()
-		r.cfg.Client = dialFunc(func(ctx context.Context) (controlstream.ClientStream, error) {
+		r.enroll()
+		r.opens(func(ctx context.Context) (controlstream.ClientStream, error) {
 			context.AfterFunc(ctx, fs.Close)
 			return fs, nil
 		})
@@ -713,7 +722,8 @@ func TestStopIsBounded(t *testing.T) {
 	t.Run("a dial on its way", func(t *testing.T) {
 		r := newRig(t)
 		dialing := make(chan struct{})
-		r.cfg.Client = dialFunc(func(ctx context.Context) (controlstream.ClientStream, error) {
+		r.enroll()
+		r.opens(func(ctx context.Context) (controlstream.ClientStream, error) {
 			close(dialing)
 			<-ctx.Done()
 			return nil, ctx.Err()
@@ -763,7 +773,7 @@ func TestGoodbyeSendsTheAnswers(t *testing.T) {
 	r.enroll()
 	r.serve()
 	fs := newFakeStream()
-	st := newStream(r.s, r.store.Current(), func() {})
+	st := newStream(r.s, r.store.Current(), first, func() {})
 	st.answer(ackMessage(&controlv1.Ack{Digest: "a"}))
 	st.answer(ackMessage(&controlv1.Ack{Digest: "b"}))
 	st.goodbye(fs)
@@ -776,7 +786,7 @@ func TestGoodbyeSendsTheAnswers(t *testing.T) {
 		t.Errorf("sent %v last, half-closed %t", m, fs.half)
 	}
 	canceled := 0
-	st = newStream(r.s, r.store.Current(), func() { canceled++ })
+	st = newStream(r.s, r.store.Current(), first, func() { canceled++ })
 	st.answer(ackMessage(&controlv1.Ack{}))
 	st.goodbye(brokenStream{})
 	if canceled != 1 {
@@ -797,7 +807,7 @@ func TestAnswersAreBounded(t *testing.T) {
 	r := newRig(t)
 	r.serve()
 	canceled := 0
-	st := newStream(r.s, nil, func() { canceled++ })
+	st := newStream(r.s, nil, first, func() { canceled++ })
 	for range answers {
 		st.answer(&controlv1.StreamRequest{})
 	}
@@ -836,7 +846,7 @@ func TestServeTwice(t *testing.T) {
 func TestNewChecksItsConfig(t *testing.T) {
 	r := newRig(t)
 	for name, drop := range map[string]func(c *Config){
-		"Client":       func(c *Config) { c.Client = nil },
+		"Addresses":    func(c *Config) { c.Addresses = nil },
 		"Store":        func(c *Config) { c.Store = nil },
 		"Enroller":     func(c *Config) { c.Enroller = nil },
 		"Ready":        func(c *Config) { c.Ready = nil },

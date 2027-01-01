@@ -108,7 +108,8 @@ type replica struct {
 	met      metrics
 	services []service
 	// revocations are the revocation feeds, nodes enrolls and revokes the
-	// Nodes and live is what they report, both the Control Stream's,
+	// Nodes, live is what they report and serving says why this replica would
+	// not keep a stream of one now, all three the Control Stream's,
 	// sources is what turns Git and the other sources into Revisions,
 	// definitions has the definitions of the Kubernetes cluster name the
 	// conversion webhook, nil in a build that converts nothing, and rollouts
@@ -116,6 +117,7 @@ type replica struct {
 	revocations *revocation.Service
 	nodes       rest.Nodes
 	live        fleet.Live
+	serving     func() error
 	sources     sources
 	definitions *conversion.Keeper
 	rollouts    *rollout.Engine

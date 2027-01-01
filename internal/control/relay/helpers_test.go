@@ -222,10 +222,11 @@ type harness struct {
 	meter    *meter
 	relay    *Relay
 
-	// environment is the Environment of the asking Node's Cluster, and
-	// revoked why it is refused, nil for an enrolled Node.
-	environment atomic.Pointer[string]
-	revoked     atomic.Pointer[error]
+	// environment is the Environment of the asking Node's Cluster,
+	// revoked why it is refused, nil for an enrolled Node, and unserving why
+	// the replica would keep no stream of a Node, nil while it would.
+	environment        atomic.Pointer[string]
+	revoked, unserving atomic.Pointer[error]
 	// allowed reports whether the allowlist holds the registry.
 	allowed atomic.Bool
 	// down makes the registry answer 503.
@@ -281,6 +282,12 @@ func (h *harness) start() *Relay {
 				return fleet.Node{}, *err
 			}
 			return fleet.Node{ID: p.NodeID, Cluster: p.Cluster, Environment: *h.environment.Load()}, nil
+		},
+		Serving: func() error {
+			if err := h.unserving.Load(); err != nil {
+				return *err
+			}
+			return nil
 		},
 		Registry: func(registry, repository string) (*signing.Repository, error) {
 			if !h.allowed.Load() {

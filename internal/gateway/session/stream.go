@@ -6,6 +6,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync/atomic"
@@ -18,12 +19,16 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
+// errNoAnswer is the end of a question to the first address past askTimeout.
+var errNoAnswer = errors.New("no answer within the time limit")
+
 // stream is one stream: receive reads it on the dialing goroutine, and send
 // writes it on its own.
 type stream struct {
 	s *Session
-	// id is the identity it is opened under.
+	// id is the identity it is opened under, and at the place of its address.
 	id *enrollment.Identity
+	at int
 	// cancel ends it; cause is why the Node did, and left that it only
 	// makes place for the next.
 	cancel context.CancelFunc
@@ -35,9 +40,10 @@ type stream struct {
 	// queue holds the answers waiting to be sent.
 	queue chan *controlv1.StreamRequest
 	// renewed takes the answers to a RenewRequest, paced a changed
-	// heartbeat interval and owed a mismatched re-hash, each the latest.
-	renewed     chan *controlv1.RenewResponse
-	paced, owed chan struct{}
+	// heartbeat interval, owed a mismatched re-hash and ask a SIGHUP, each
+	// the latest.
+	renewed          chan *controlv1.RenewResponse
+	paced, owed, ask chan struct{}
 
 	// interval is the heartbeat interval in nanoseconds.
 	interval atomic.Int64
@@ -50,13 +56,13 @@ type stream struct {
 	snapshot *snapshot
 }
 
-// newStream returns a stream about to be opened under id, which cancel
-// ends.
-func newStream(s *Session, id *enrollment.Identity, cancel context.CancelFunc) *stream {
+// newStream returns a stream about to be opened under id at the address in
+// the place at, which cancel ends.
+func newStream(s *Session, id *enrollment.Identity, at int, cancel context.CancelFunc) *stream {
 	st := &stream{
-		s: s, id: id, cancel: cancel,
+		s: s, id: id, at: at, cancel: cancel,
 		opened: make(chan controlstream.ClientStream, 1), queue: make(chan *controlv1.StreamRequest, answers),
-		renewed: make(chan *controlv1.RenewResponse, 1), paced: make(chan struct{}, 1), owed: make(chan struct{}, 1),
+		renewed: make(chan *controlv1.RenewResponse, 1), paced: make(chan struct{}, 1), owed: make(chan struct{}, 1), ask: make(chan struct{}, 1),
 	}
 	st.interval.Store(int64(controlstream.HeartbeatInterval))
 	return st
@@ -82,6 +88,63 @@ func (st *stream) fail(err error) {
 func (st *stream) leave() {
 	st.left.Store(true)
 	st.cancel()
+}
+
+// askFirst asks the first address from time to time, while the stream keeps
+// the Node at the second, whether it serves the Node again, and once it does
+// leads the Node back. A SIGHUP has it ask at once.
+func (st *stream) askFirst(ctx context.Context) {
+	a := st.s.cfg.Addresses
+	for {
+		t := st.s.clk.NewTimerAt(a.question())
+		select {
+		case <-ctx.Done():
+		case <-st.ask:
+		case <-t.C():
+		}
+		t.Stop()
+		if ctx.Err() != nil {
+			return
+		}
+		err := st.question(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		a.answered(err == nil)
+		if err == nil {
+			st.goBack(ctx)
+			return
+		}
+		st.s.log.DebugContext(ctx, "the first address of RURALZ_CONFIG does not serve the Node again yet",
+			catalog.KeyAddress, a.list[first].HostPort, catalog.KeyReason, err.Error())
+	}
+}
+
+// question asks the first address once, bounded by askTimeout.
+func (st *stream) question(ctx context.Context) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	t := st.s.clk.AfterFunc(askTimeout, func() { cancel(errNoAnswer) })
+	defer t.Stop()
+	err := st.s.cfg.Addresses.list[first].Client.Serves(ctx)
+	if cause := context.Cause(ctx); err != nil && cause != nil {
+		return fmt.Errorf("%w: %w", cause, err)
+	}
+	return err
+}
+
+// goBack ends the stream to open the next one at the first address at once.
+func (st *stream) goBack(ctx context.Context) {
+	s := st.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stream != st {
+		return // it ended meanwhile, and the next one goes there anyway
+	}
+	s.log.InfoContext(ctx, "the first address of RURALZ_CONFIG serves again; the Node goes back to it",
+		catalog.KeyAddress, s.cfg.Addresses.list[first].HostPort)
+	notify(s.redial)
+	st.leave()
 }
 
 // receive takes Ruralz Control's messages until the stream ends.

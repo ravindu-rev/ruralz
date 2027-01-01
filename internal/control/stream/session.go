@@ -269,7 +269,7 @@ func (s *Service) Stream(ctx context.Context, p controlstream.Peer, conn control
 	if after, ok := s.opens.take(); !ok {
 		s.met.shed()
 		if after == 0 {
-			return errcode.Errorf(controlstream.CodeShed, "the replica takes no more new streams now; try again later")
+			return errFull()
 		}
 		return x.finish(&reconnectError{after: after, reason: controlv1.ReconnectReason_RECONNECT_REASON_SHED})
 	}
@@ -663,6 +663,27 @@ func (s *Service) serving() error {
 		return errcode.Wrap(controlstream.CodeNoLeader, errRetired)
 	case s.draining.Load():
 		return errcode.Errorf(controlstream.CodeNoLeader, "the replica is stopping")
+	}
+	return nil
+}
+
+// errFull refuses a new stream of a replica that takes no more of them now.
+func errFull() error {
+	return errcode.Errorf(controlstream.CodeShed, "the replica takes no more new streams now; try again later")
+}
+
+// Serving says why this replica would not keep a new stream of an enrolled Node
+// now, nil while it would: it is retired or stopping, it heard no leader for so
+// long that it sends its Nodes away, or it sheds new streams.
+func (s *Service) Serving() error {
+	if err := s.serving(); err != nil {
+		return err
+	}
+	if s.rebalancing.Load() {
+		return errcode.Errorf(controlstream.CodeNoLeader, "the replica heard no leader for too long")
+	}
+	if !s.opens.open() {
+		return errFull()
 	}
 	return nil
 }

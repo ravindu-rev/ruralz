@@ -66,6 +66,11 @@ type SuccessorConfig struct {
 	// derives per-Node ceilings from it; it is not called for an accepted
 	// without one. nil ignores it, as in file mode.
 	NodeCount func(NodeCount)
+	// ControlAbsence receives the absence of the first address of Ruralz
+	// Control that the holder's accepted carries, before the process takes
+	// the lock and dials; it is not called for an accepted without one. nil
+	// ignores it, as in file mode.
+	ControlAbsence func(ControlAbsence)
 	// Clock times the gate and the retries; nil means clock.Real().
 	Clock clock.Clock
 	// Logger receives the handover's records; nil discards them.
@@ -317,7 +322,8 @@ func (s *Successor) gate(ctx context.Context, p *peer, deadline time.Time) (Outc
 			case TypeAccepted:
 				timer.Stop() // the gate bounds the wait for accepted only
 				watchdog, err := m.watchdog()
-				if err != nil {
+				absence, aerr := m.absence()
+				if err = errors.Join(err, aerr); err != nil {
 					p.close()
 					return OutcomeRefused, true, s.giveUp(ctx, err)
 				}
@@ -326,6 +332,9 @@ func (s *Successor) gate(ctx context.Context, p *peer, deadline time.Time) (Outc
 				s.mu.Unlock()
 				if m.NodeCount != nil && s.cfg.NodeCount != nil {
 					s.cfg.NodeCount(*m.NodeCount)
+				}
+				if absence != nil && s.cfg.ControlAbsence != nil {
+					s.cfg.ControlAbsence(*absence)
 				}
 				out, err := s.accepted(ctx, p, m.Usage, deadline)
 				return out, true, err

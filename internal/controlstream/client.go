@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	"github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1/controlv1connect"
+	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
 
@@ -48,7 +49,7 @@ type ClientStream interface {
 
 // ClientOptions configure a Client.
 type ClientOptions struct {
-	// Address is the HOST:PORT of RURALZ_CONFIG=ruralz-control://HOST:8091.
+	// Address is a HOST:PORT of RURALZ_CONFIG=ruralz-control://HOST:8091.
 	Address string
 	// ServerCAs returns the fingerprints of the 8091 server CAs trusted
 	// now: the Enrollment token's, then the anchor set's.
@@ -155,6 +156,29 @@ func (c *Client) Enroll(ctx context.Context, req *controlv1.EnrollRequest) (*con
 		return nil, fromWire(err)
 	}
 	return resp.Msg, nil
+}
+
+// Serves asks Ruralz Control at the address whether it would keep a stream of
+// the Node now, and returns nil when it would: the base path of the Plugin pull
+// relay answers that, for the Node's certificate
+// (docs/architecture/04-control-plane-and-gitops.md "Plugin pull relay").
+func (c *Client) Serves(ctx context.Context) error {
+	t := c.Transport()
+	t.DisableKeepAlives = true
+	defer t.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+c.o.Address+relayref.Base, http.NoBody)
+	if err != nil {
+		return fmt.Errorf("controlstream: %w", err)
+	}
+	resp, err := t.RoundTrip(req)
+	if err != nil {
+		return fmt.Errorf("controlstream: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("controlstream: Ruralz Control answers %s", resp.Status)
+	}
+	return nil
 }
 
 // Open opens a stream and sends hello, its first message. It fails when the

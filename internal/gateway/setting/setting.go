@@ -132,7 +132,9 @@ once at start:
                                    oci://REGISTRY/REPOSITORY@sha256:DIGEST
                                    for a signed OCI Revision, or
                                    ruralz-control://HOST:8091 for Control
-                                   mode (required)
+                                   mode (required); a second HOST:8091 after a
+                                   comma, dialed while the first does not serve
+                                   the Node, is Planned (M4: Multi-region)
   RURALZ_DATA_DIR                  data directory (default /var/lib/ruralz)
   RURALZ_LOG_LEVEL                 debug, info, warn or error (default info)
   RURALZ_SECRET_ROOT               root of file secrets (default /etc/ruralz)
@@ -187,8 +189,8 @@ var (
 	// included.
 	ErrRequired = vault.ErrRequired
 	// ErrControlAddress reports a ruralz-control:// RURALZ_CONFIG that
-	// names no HOST:PORT.
-	ErrControlAddress = errors.New("not a ruralz-control://HOST:PORT address")
+	// names no HOST:PORT, or more than two, or one twice.
+	ErrControlAddress = errors.New("not a ruralz-control://HOST:PORT address, or two with a comma between them")
 	// ErrNoIdentity reports a Control-mode Node that can neither use an
 	// identity nor get one: identity/ holds none that is valid and
 	// RURALZ_ENROLLMENT_TOKEN_FILE is unset.
@@ -340,9 +342,10 @@ type Settings struct {
 	// absolute) in ModeFile. It need not exist yet: the watcher keeps
 	// polling.
 	Config string
-	// ControlAddress is the HOST:PORT a ModeControl Node dials, a replica
-	// or relay of Ruralz Control.
-	ControlAddress string
+	// ControlAddresses are the HOST:PORTs a ModeControl Node dials, replicas
+	// or relays of Ruralz Control: one, or a second for when the first does
+	// not serve the Node.
+	ControlAddresses []string
 	// DataDir is RURALZ_DATA_DIR (made absolute) or DefaultDataDir.
 	DataDir string
 	// LogLevel is RURALZ_LOG_LEVEL or DefaultLogLevel.
@@ -479,11 +482,11 @@ func Load(ctx context.Context, args []string, lookupEnv func(string) (string, bo
 		LogLevel:   DefaultLogLevel,
 		SecretRoot: DefaultSecretRoot,
 	}
-	s.Config, s.OCI, s.ControlAddress = l.config(get(EnvConfig))
+	s.Config, s.OCI, s.ControlAddresses = l.config(get(EnvConfig))
 	switch {
 	case !s.OCI.Digest.IsZero() || s.OCI.Tag != "":
 		s.Mode = ModeOCI
-	case s.ControlAddress != "":
+	case len(s.ControlAddresses) > 0:
 		s.Mode = ModeControl
 	}
 	if v := get(EnvDataDir); v != "" {
@@ -584,12 +587,12 @@ func (l *loader) fail(setting string, err error) {
 // config parses RURALZ_CONFIG: a path selects file mode and returns the
 // path; oci:// selects OCI file mode and returns its reference, a tag
 // polled or a digest pinned; ruralz-control:// selects Control mode and
-// returns the address to dial; any other URL is refused. Only the scheme
+// returns the addresses to dial; any other URL is refused. Only the scheme
 // is echoed in errors.
-func (l *loader) config(v string) (path string, ref signing.Reference, control string) {
+func (l *loader) config(v string) (path string, ref signing.Reference, control []string) {
 	if v == "" {
 		l.fail(EnvConfig, fmt.Errorf("%w; set it to a rendered Bundle directory, an oci:// reference or a ruralz-control:// address", ErrRequired))
-		return "", signing.Reference{}, ""
+		return "", signing.Reference{}, nil
 	}
 	if scheme, ok := urlScheme(v); ok {
 		switch strings.ToLower(scheme) {
@@ -597,26 +600,49 @@ func (l *loader) config(v string) (path string, ref signing.Reference, control s
 			ref, err := signing.ParseReference(v[len(scheme)+len("://"):])
 			if err != nil {
 				l.fail(EnvConfig, fmt.Errorf("%w: %w", ErrOCIReference, err))
-				return "", signing.Reference{}, ""
+				return "", signing.Reference{}, nil
 			}
-			return "", ref, ""
+			return "", ref, nil
 		case schemeControl:
-			addr, err := controlAddress(v[len(scheme)+len("://"):])
+			list, err := controlAddresses(v[len(scheme)+len("://"):])
 			if err != nil {
 				l.fail(EnvConfig, fmt.Errorf("%w: %w", ErrControlAddress, err))
-				return "", signing.Reference{}, ""
+				return "", signing.Reference{}, nil
 			}
-			return "", signing.Reference{}, addr
+			return "", signing.Reference{}, list
 		default:
 			l.fail(EnvConfig, fmt.Errorf("%w: scheme %q", ErrSource, scheme))
 		}
-		return "", signing.Reference{}, ""
+		return "", signing.Reference{}, nil
 	}
-	return l.makeAbs(EnvConfig, v), signing.Reference{}, ""
+	return l.makeAbs(EnvConfig, v), signing.Reference{}, nil
 }
 
 // schemeControl is the scheme of Control mode.
 const schemeControl = "ruralz-control"
+
+// controlAddresses checks what follows ruralz-control://: one HOST:PORT, or
+// two that differ, a comma between them.
+func controlAddresses(v string) ([]string, error) {
+	list := strings.Split(v, ",")
+	if len(list) > 2 {
+		return nil, fmt.Errorf("it names %d addresses, and a Node takes two at most", len(list))
+	}
+	for i, one := range list {
+		address, err := controlAddress(one)
+		switch {
+		case err != nil && i > 0:
+			return nil, fmt.Errorf("its second address: %w", err)
+		case err != nil:
+			return nil, err
+		}
+		list[i] = address
+	}
+	if len(list) == 2 && strings.EqualFold(list[0], list[1]) {
+		return nil, errors.New("its two addresses are the same")
+	}
+	return list, nil
+}
 
 // controlAddress checks the HOST:PORT of a ruralz-control:// address: a
 // host name or IP address, an IPv6 one in brackets, and a port from 1 to

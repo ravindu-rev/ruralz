@@ -35,6 +35,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/internal/statestore/postcommit"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
@@ -146,6 +147,7 @@ func TestRunRefusesStart(t *testing.T) {
 		{"revocation file invalid", nil, base(setting.EnvRevocationFile, revoked), []string{setting.EnvRevocationFile, "entries[0]", "jti"}},
 		{"no identity and no Enrollment token file", nil, base(setting.EnvConfig, "ruralz-control://127.0.0.1:8091"), []string{setting.EnvEnrollmentTokenFile, setting.ErrNoIdentity.Error()}},
 		{"trust policy file in Control mode", nil, base(setting.EnvConfig, "ruralz-control://127.0.0.1:8091", setting.EnvTrustPolicyFile, filepath.Join(dir, "trust.yaml")), []string{setting.EnvTrustPolicyFile}},
+		{"a second address before its track is served", nil, base(setting.EnvConfig, "ruralz-control://127.0.0.1:8091,127.0.0.2:8091"), []string{setting.EnvConfig, "a second ruralz-control:// address is Planned (M4: Multi-region) and not in this build"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -160,6 +162,19 @@ func TestRunRefusesStart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestUsageTagsTheSecondAddress: the usage text says that a second address of
+// Ruralz Control is planned for as long as this build refuses one.
+func TestUsageTagsTheSecondAddress(t *testing.T) {
+	var usage strings.Builder
+	if code := run(t.Context(), []string{"-h"}, io.Discard, &usage, testProcess(clocktest.New(epoch()), nil)); code != ExitUsage {
+		t.Fatalf("run(-h) = %d, want %d", code, ExitUsage)
+	}
+	i := secondAddress()
+	if tagged, serves := strings.Contains(usage.String(), i.Tag()), milestone.Current().Serves(i); tagged == serves {
+		t.Errorf("the usage text holds the tag %q: %v; this build serves a second address: %v", i.Tag(), tagged, serves)
 	}
 }
 

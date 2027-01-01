@@ -522,7 +522,7 @@ flowchart TB
     nb --> upb
     na -.->|"Control Stream 8091"| ctl
     nb -.->|"Control Stream 8091 to the relay"| rly
-    nb -.->|"direct Control Stream before the relay"| ctl
+    nb -.->|"direct Control Stream before the relay, or while it is lost"| ctl
     rly -.->|"relay feed and content fetch on 8092"| ctl
 ```
 
@@ -621,7 +621,7 @@ Geo DNS, anycast or clients choose the Region, a router AWS advises keeping simp
 
 ### Cross-region configuration sync
 
-One Revision per Environment reaches every Region over the Control Stream ([ADR-0007](../adr/0007-control-stream-protocol.md)). Remote Nodes dial the home Region until a read-only regional relay, Planned (M4: Multi-region), serves them ([relay feed](04-control-plane-and-gitops.md#relay-feed), OQ-system-overview-16; its 8092 feed awaits OQ-control-plane-and-gitops-15). Nodes verify signatures end to end, so a relay cannot forge configuration.
+One Revision per Environment reaches every Region over the Control Stream ([ADR-0007](../adr/0007-control-stream-protocol.md)). Remote Nodes dial the home Region until a read-only regional relay, Planned (M4: Multi-region), serves them ([relay feed](04-control-plane-and-gitops.md#relay-feed), OQ-system-overview-16; its 8092 feed awaits OQ-control-plane-and-gitops-15). Nodes whose relays are all lost dial the home Region again when that is their [second address](04-control-plane-and-gitops.md#a-second-address). Nodes verify signatures end to end, so a relay cannot forge configuration.
 
 Clusters of one Environment promote one at a time, so a bad Revision passing one Region's canary meets the next.
 

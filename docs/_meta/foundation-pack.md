@@ -53,7 +53,7 @@ This file is **binding** for every document under `docs/` and for the code: use 
 
 | Setting | Meaning |
 |---|---|
-| `RURALZ_CONFIG` | Configuration source of a Node, whose scheme selects its mode: a path in file mode, `oci://` in OCI file mode and `ruralz-control://HOST:PORT`, the address to dial, in Control mode; for `ruralz-control`, its process configuration file, which `ruralz control restore` reads for the key-encryption keys |
+| `RURALZ_CONFIG` | Configuration source of a Node, whose scheme selects its mode: a path in file mode, `oci://` in OCI file mode and `ruralz-control://HOST:PORT`, the address to dial, in Control mode, with a second `HOST:PORT` after a comma for while the first serves no Control Stream, Planned (M4: Multi-region); for `ruralz-control`, its process configuration file, which `ruralz control restore` reads for the key-encryption keys |
 | `RURALZ_DATA_DIR` | Directory of the Node's durable state (section 8.11), or of a Ruralz Control replica's Control Store, server ID and local certificates; default `/var/lib/ruralz`, which is also the default `--data-dir` of `ruralz node drain`, `ruralz control serve`, `ruralz control join` and `ruralz control restore` |
 | `RURALZ_LOG_LEVEL` | Process log level |
 | `RURALZ_STATE_STORE_URL` | Fallback source for Gateway `spec.stateStore.url` when `stateStore` is absent (else `memory` with a startup warning), and the conventional `secretRef` name with `provider: env` |

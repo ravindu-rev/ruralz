@@ -162,3 +162,22 @@ func TestPluginPullRelay(t *testing.T) {
 		t.Errorf("a revoked Node: %q, %v, want ErrDenied", got, err)
 	}
 }
+
+// TestNodeAsksWhetherAReplicaServes: an enrolled Node learns from a replica on
+// 8091 whether that would keep a Control Stream of it, which one that stops
+// would not.
+func TestNodeAsksWhetherAReplicaServes(t *testing.T) {
+	h := newHarness(t)
+	n := h.firstServe("")
+	b := h.bootstrap(t, n)
+	n.defineShop(t)
+	n.openEpoch(t)
+	g := h.enrolled(t, n, b.c.mint(bearer(b.adminToken)))
+	if err := g.client(n).Serves(t.Context()); err != nil {
+		t.Errorf("a replica that serves answers %v", err)
+	}
+	n.r.drainServices()
+	if err := g.client(n).Serves(t.Context()); err == nil || !strings.Contains(err.Error(), "503") {
+		t.Errorf("a replica that stops answers %v, want 503", err)
+	}
+}

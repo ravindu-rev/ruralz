@@ -206,14 +206,15 @@ func (n *node) recordAdmin(ctx context.Context) {
 // without in-place upgrades, logged at error.
 func (n *node) startHolder(ctx context.Context, watchdog time.Duration) {
 	var count func() *handover.NodeCount
+	var absence func() *handover.ControlAbsence
 	if n.control != nil {
-		count = n.handedCount
+		count, absence = n.handedCount, n.handedAbsence
 	}
 	h, err := handover.StartHolder(n.loopCtx, handover.HolderConfig{ //nolint:contextcheck // the holder serves until shutdown ends the loops' context, not this call's.
 		Dir: n.dir, Lock: n.lock, Activations: n.loader, Drain: n.drainer,
 		Sockets: []handover.Sockets{n.set, n.adminSock}, Admin: n.adminSrv,
 		Meter:   handover.Meter{Conns: n.conns, Units: n.units, Budget: n.budget, PluginMemory: n.plugins.Reserved},
-		Plugins: n.plugins, Watchdog: watchdog, NodeCount: count, Clock: n.clk, Logger: n.rt.Logger(componentHandover),
+		Plugins: n.plugins, Watchdog: watchdog, NodeCount: count, ControlAbsence: absence, Clock: n.clk, Logger: n.rt.Logger(componentHandover),
 	})
 	if err != nil {
 		n.log.ErrorContext(ctx, "handover socket not served: in-place upgrades are off", catalog.KeyError, err.Error())
@@ -234,9 +235,10 @@ func (n *node) handover(ctx context.Context) {
 	if err != nil {
 		n.log.WarnContext(ctx, "holder.json record incomplete", catalog.KeyError, err.Error())
 	}
-	var adopt func(handover.NodeCount)
+	var count func(handover.NodeCount)
+	var absence func(handover.ControlAbsence)
 	if n.control != nil {
-		adopt = n.adoptCount
+		count, absence = n.adoptCount, n.adoptAbsence
 	}
 	succ, err := handover.NewSuccessor(handover.SuccessorConfig{
 		Dir: n.dir, Lock: n.lock, Drain: n.drainer, Start: n.p.start, Version: n.version, PID: n.p.pid,
@@ -247,7 +249,7 @@ func (n *node) handover(ctx context.Context) {
 			Conns: n.conns, Units: n.units, Budget: n.budget, PluginMemory: n.plugins,
 			SetMemoryLimit: n.p.setMemoryLimit, MemoryMax: n.cgroupMemory,
 		},
-		NodeCount: adopt,
+		NodeCount: count, ControlAbsence: absence,
 	})
 	if err != nil {
 		n.failed(fmt.Errorf("handover: %w", err))

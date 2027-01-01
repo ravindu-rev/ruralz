@@ -295,6 +295,14 @@ func TestLoadExit2(t *testing.T) {
 		{name: "config control with a user", env: good.with(EnvConfig, "ruralz-control://user@control.example:8091"), setting: EnvConfig, want: ErrControlAddress, msg: "its host"},
 		{name: "config control port 0", env: good.with(EnvConfig, "ruralz-control://control.example:0"), setting: EnvConfig, want: ErrControlAddress, msg: "from 1 to 65535"},
 		{name: "config control port above 65535", env: good.with(EnvConfig, "ruralz-control://control.example:65536"), setting: EnvConfig, want: ErrControlAddress, msg: "from 1 to 65535"},
+		{name: "config control with a second address", env: good.with(EnvConfig, "ruralz-control://relay.example:8091,control.example:8091"), want: nil},
+		{name: "config control with a second port", env: good.with(EnvConfig, "ruralz-control://control.example:8091,control.example:9091"), want: nil},
+		{name: "config control with three addresses", env: good.with(EnvConfig, "ruralz-control://a.example:8091,b.example:8091,c.example:8091"), setting: EnvConfig, want: ErrControlAddress, msg: "names 3 addresses, and a Node takes two at most"},
+		{name: "config control with one address twice", env: good.with(EnvConfig, "ruralz-control://control.example:8091,CONTROL.example:08091"), setting: EnvConfig, want: ErrControlAddress, msg: "its two addresses are the same"},
+		{name: "config control with an empty second address", env: good.with(EnvConfig, "ruralz-control://control.example:8091,"), setting: EnvConfig, want: ErrControlAddress, msg: "its second address: it needs a host and a port"},
+		{name: "config control with a scheme at the second address", env: good.with(EnvConfig, "ruralz-control://relay.example:8091,ruralz-control://control.example:8091"), setting: EnvConfig, want: ErrControlAddress, msg: "its second address"},
+		{name: "config control with a space before the second address", env: good.with(EnvConfig, "ruralz-control://relay.example:8091, control.example:8091"), setting: EnvConfig, want: ErrControlAddress, msg: "its second address: its host"},
+		{name: "config control with a bad first address of two", env: good.with(EnvConfig, "ruralz-control://relay.example,control.example:8091"), setting: EnvConfig, want: ErrControlAddress, msg: "address, or two with a comma between them: it needs a host and a port"},
 		{name: "enrollment token relative in Control mode", env: good.with(EnvConfig, "ruralz-control://control.example:8091", EnvEnrollmentTokenFile, "enroll.token"), setting: EnvEnrollmentTokenFile, want: ErrNotAbsolute},
 		{name: "enrollment token inside root in Control mode", env: good.with(EnvConfig, "ruralz-control://control.example:8091", EnvEnrollmentTokenFile, filepath.Join(f.root, "enroll")), setting: EnvEnrollmentTokenFile, want: ErrInsideSecretRoot},
 		// RURALZ_OCI_POLL_INTERVAL: a duration from 10s to 1h.
@@ -668,9 +676,9 @@ func TestOCIMode(t *testing.T) {
 	}
 }
 
-// TestControlMode covers Control mode: the address to dial and the
-// Enrollment token file, the registry credentials neither read nor used,
-// and the file-mode settings reported unused.
+// TestControlMode covers Control mode: the address to dial, or both in their
+// order, and the Enrollment token file, the registry credentials neither read
+// nor used, and the file-mode settings reported unused.
 func TestControlMode(t *testing.T) {
 	dir := t.TempDir()
 	token := filepath.Join(dir, "enroll-token")
@@ -684,8 +692,8 @@ func TestControlMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Mode != ModeControl || s.Config != "" || s.ControlAddress != "control.shop.example:8091" || s.EnrollmentTokenFile != token {
-		t.Fatalf("Settings = mode %v, config %q, address %q, token file %q", s.Mode, s.Config, s.ControlAddress, s.EnrollmentTokenFile)
+	if s.Mode != ModeControl || s.Config != "" || !slices.Equal(s.ControlAddresses, []string{"control.shop.example:8091"}) || s.EnrollmentTokenFile != token {
+		t.Fatalf("Settings = mode %v, config %q, addresses %q, token file %q", s.Mode, s.Config, s.ControlAddresses, s.EnrollmentTokenFile)
 	}
 	if s.RegistryCredentials != nil {
 		t.Error("a Control-mode Node read registry credentials; it pulls through Ruralz Control")
@@ -699,6 +707,10 @@ func TestControlMode(t *testing.T) {
 	delete(e, EnvEnrollmentTokenFile)
 	if s, err = Load(t.Context(), nil, e.lookup); err != nil || s.EnrollmentTokenFile != "" {
 		t.Errorf("Load without a token file = %q, %v; identity/ may hold a valid identity", s.EnrollmentTokenFile, err)
+	}
+	e[EnvConfig] = "ruralz-control://relay.shop.example:8091,[2001:db8::1]:08091"
+	if s, err = Load(t.Context(), nil, e.lookup); err != nil || !slices.Equal(s.ControlAddresses, []string{"relay.shop.example:8091", "[2001:db8::1]:8091"}) {
+		t.Errorf("Load of two addresses = %q, %v", s.ControlAddresses, err)
 	}
 }
 

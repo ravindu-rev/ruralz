@@ -83,7 +83,7 @@ func (n *fuzzNode) open(t *testing.T) *stream {
 	l.state.Active = revision.Revision{Digest: revision.Sum(n.content), Content: n.content}
 	s.Attach(l)
 	s.takeFirst()
-	return newStream(s, cfg.Store.Current(), func() {})
+	return newStream(s, cfg.Store.Current(), first, func() {})
 }
 
 // sign signs the payloads of objects with key as they are.

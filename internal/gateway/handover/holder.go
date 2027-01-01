@@ -62,6 +62,11 @@ type HolderConfig struct {
 	// without one; the accepted message hands it to the new process as
 	// nodeCount. nil hands over none, as in file mode.
 	NodeCount func() *NodeCount
+	// ControlAbsence returns the absence of the first address of Ruralz
+	// Control, nil while that serves the Node; the accepted message hands it
+	// to the new process as controlAbsence. nil hands over none, as in file
+	// mode.
+	ControlAbsence func() *ControlAbsence
 	// Clock times the gate, the listening bound, the linger and the usage
 	// reports; nil means clock.Real().
 	Clock clock.Clock
@@ -488,7 +493,11 @@ func (s *session) decide(ctx context.Context, r ready, deadline time.Time) decis
 		if h.cfg.NodeCount != nil {
 			nodes = h.cfg.NodeCount()
 		}
-		if err := s.p.send(ctx, acceptedMessage(s.usage(ctx), h.cfg.Watchdog, nodes)); err != nil {
+		var absence *ControlAbsence
+		if h.cfg.ControlAbsence != nil {
+			absence = h.cfg.ControlAbsence()
+		}
+		if err := s.p.send(ctx, acceptedMessage(s.usage(ctx), h.cfg.Watchdog, nodes, absence)); err != nil {
 			h.cfg.Drain.Resume()
 			h.cfg.Activations.Release()
 			h.log.WarnContext(ctx, "handover ended: accepted not delivered", "pid", s.pid, catalog.KeyError, err.Error())
