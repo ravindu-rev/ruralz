@@ -751,13 +751,15 @@ func TestRunWithoutAnAdminRecord(t *testing.T) {
 	}
 }
 
-// handOver moves both process clocks until the holder exits, having handed
-// over to succ, a second process on its locked data directory: once succ
-// booted the holder's candidate it takes the lock and the holder drains
-// with exit 0. The successor exiting first, or no handover within
-// realBound, fails the test.
+// handOver waits until succ, a second process on the holder's locked data
+// directory, has booted the holder's candidate, and moves both process clocks
+// until the holder exits: succ takes the lock then, and the holder drains with
+// exit 0. The clocks stand still during the boot, which compiles and starts the
+// Plugins of the candidate within limits on them. The successor exiting first,
+// or no handover within realBound, fails the test.
 func handOver(t *testing.T, holder, succ *testNode) {
 	t.Helper()
+	succ.still("the successor to boot", func() bool { return strings.Contains(succ.logs.String(), "handover gate started") })
 	deadline := time.Now().Add(realBound)
 	for done := false; !done; {
 		select {
