@@ -90,13 +90,36 @@ func (n *natsOperator) password(t *testing.T, value string) {
 	})
 }
 
-func (n *natsOperator) topic(t *testing.T, name string) <-chan message {
+func (n *natsOperator) create(t *testing.T, stream string, _ int, topics ...string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
-	if _, err := n.js.CreateStream(ctx, jetstream.StreamConfig{Name: name, Subjects: []string{name}, Storage: jetstream.MemoryStorage}); err != nil {
-		t.Fatalf("create the stream %s: %v", name, err)
+	if _, err := n.js.CreateStream(ctx, jetstream.StreamConfig{Name: stream, Subjects: topics, Storage: jetstream.MemoryStorage}); err != nil {
+		t.Fatalf("create the stream %s: %v", stream, err)
 	}
+}
+
+func (n *natsOperator) publish(t *testing.T, m message) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	of := natsgo.NewMsg(m.topic)
+	of.Data = []byte(m.value)
+	for name, value := range m.headers {
+		of.Header[name] = []string{value}
+	}
+	if m.id != "" {
+		of.Header.Set(natsgo.MsgIdHdr, m.id)
+	}
+	if _, err := n.js.PublishMsg(ctx, of); err != nil {
+		t.Fatalf("publish to %s: %v", m.topic, err)
+	}
+}
+
+func (n *natsOperator) read(t *testing.T, name string) <-chan message {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
 	from, err := n.js.OrderedConsumer(ctx, name, jetstream.OrderedConsumerConfig{})
 	if err != nil {
 		t.Fatalf("read the stream %s: %v", name, err)
@@ -105,7 +128,7 @@ func (n *natsOperator) topic(t *testing.T, name string) <-chan message {
 	if err != nil {
 		t.Fatalf("read the stream %s: %v", name, err)
 	}
-	return read(t, func(ctx context.Context, give func(message)) {
+	return reading(t, func(ctx context.Context, give func(message)) {
 		defer all.Stop()
 		for {
 			got, err := all.Next(jetstream.NextContext(ctx))

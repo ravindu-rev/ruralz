@@ -8,16 +8,13 @@ package messaging
 import (
 	"fmt"
 	"net/http"
-	"os"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/testkit/faultproxy"
 )
 
@@ -42,6 +39,7 @@ func TestPublish(t *testing.T) {
 				{"a Zero-Downtime Upgrade", testHandover},
 				{"a Drain", testDrain},
 				{"two Nodes", testTwoNodes},
+				{"a message of a device", testFromDevice},
 			} {
 				t.Run(tc.name, func(t *testing.T) { tc.test(t, b) })
 			}
@@ -57,7 +55,6 @@ func testMessages(t *testing.T, b *broker) {
 	got := b.topic(t, "events")
 	// A broker of Kafka that has just begun may have no producer ID for the Node yet.
 	r.published("events", got)
-	const trace, span = "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"
 	carried := regexp.MustCompile(`^00-([0-9a-f]{32})-([0-9a-f]{16})-(?:01|00)$`)
 	for _, tc := range []struct {
 		name, body string
@@ -66,7 +63,7 @@ func testMessages(t *testing.T, b *broker) {
 	}{
 		{
 			name: "an event", body: `{"n":1}`,
-			header: []string{"X-Key", "k-1", "X-Tenant", "acme", "Idempotency-Key", "event-1", "Traceparent", "00-" + trace + "-" + span + "-01", "Content-Type", "text/plain", "Cookie", "a=b"},
+			header: []string{"X-Key", "k-1", "X-Tenant", "acme", "Idempotency-Key", "event-1", "Traceparent", sentFrom, "Content-Type", "text/plain", "Cookie", "a=b"},
 			want:   message{key: "k-1", value: `{"n":1}`, id: "event-1", headers: map[string]string{"tenant": "acme"}},
 		},
 		{name: "nothing", want: message{headers: map[string]string{"tenant": ""}}},
@@ -86,8 +83,8 @@ func testMessages(t *testing.T, b *broker) {
 		if want.id == "" {
 			// No span of a trace that is not sampled is a child of that of the request.
 			want.id = of[1] + "-" + of[2]
-		} else if of[1] != trace || of[2] == span {
-			t.Errorf("%s: there came the trace context %q, want another span of %s", tc.name, of[0], trace)
+		} else if of[1] != sentTrace || of[2] == sentSpan {
+			t.Errorf("%s: there came the trace context %q, want another span of %s", tc.name, of[0], sentTrace)
 		}
 		if b.protocol != "kafka" {
 			want.key = ""
@@ -182,9 +179,7 @@ func testAwayBroker(t *testing.T, b *broker) {
 		if a := r.walk(r.post(0, "away", "an event")); a.status != http.StatusBadGateway || a.code != "RZ-UP-001" && a.code != "RZ-UP-002" {
 			t.Errorf("the Node answered %+v %s, want that it has no connection", a, when)
 		}
-		if doc, status, err := r.nodes[0].Readyz(t.Context()); err != nil || status != http.StatusOK {
-			t.Errorf("/readyz = %d %+v (%v) %s", status, doc, err, when)
-		}
+		r.ready(when)
 		b.mode(t, faultproxy.Pass{})
 		if others := r.published("away", got); len(others) > 0 {
 			t.Errorf("there came %+v, which the Node could not publish %s", others, when)
@@ -203,17 +198,7 @@ func testPassword(t *testing.T, b *broker) {
 	r := newRig(t, b, options{})
 	got := b.topic(t, "passwords")
 	r.published("passwords", got)
-	password := r.top.Canary()
-	path, ok := r.nodes[0].SecretPath(passwordRef)
-	if !ok {
-		t.Fatal("the Node has no file with its password")
-	}
-	if err := os.WriteFile(path+".new", []byte(password+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(path+".new", path); err != nil {
-		t.Fatal(err)
-	}
+	password := r.renew()
 	r.pass("the sign-in with the new password", func() bool {
 		return r.logged("message broker not connected with new secrets: the connection with the old ones stays") > 0
 	})
@@ -247,17 +232,7 @@ func testHotReload(t *testing.T, b *broker) {
 	before := r.post(0, "reloaded", "before")
 	until(t, "the event to wait for its confirmation", func() bool { return r.broker().Unconfirmed == 1 })
 
-	n := r.nodes[0]
-	next, err := n.Reload(t.Context(), r.bundle(options{most: "2Ki"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := n.Signal(t.Context(), syscall.SIGHUP); err != nil {
-		t.Fatal(err)
-	}
-	if err := n.WaitRevision(t.Context(), next.TestDigest); err != nil {
-		t.Fatal(err)
-	}
+	r.reload(r.bundle(options{most: "2Ki"}))
 	after := r.post(0, "reloaded", large)
 	until(t, "both events to wait for their confirmations", func() bool { return r.broker().Unconfirmed == 2 })
 	b.mode(t, faultproxy.Pass{})
@@ -310,22 +285,13 @@ func testDrain(t *testing.T, b *broker) {
 	b.mode(t, faultproxy.Blackhole{})
 	waits := r.post(0, "drained", "the last event")
 	until(t, "the event to wait for its confirmation", func() bool { return r.broker().Unconfirmed == 1 })
-	n := r.nodes[0]
-	if err := n.Signal(t.Context(), syscall.SIGTERM); err != nil {
-		t.Fatal(err)
-	}
-	until(t, "the Drain", func() bool {
-		doc, status, err := n.Readyz(t.Context())
-		return err == nil && status == http.StatusServiceUnavailable && slices.ContainsFunc(doc.Reasons, func(why adminapi.ReadyReason) bool {
-			return why.Reason == adminapi.ReasonDraining
-		})
-	})
+	r.drains()
 	b.mode(t, faultproxy.Pass{})
 	r.expect("the last event", r.still(waits), http.StatusAccepted, "")
 	if m := receive(t, got); m.value != "the last event" {
 		t.Errorf("there came %+v, want the last event", m)
 	}
-	r.ended(n.Process())
+	r.ended(r.nodes[0].Process())
 }
 
 // testTwoNodes: Nodes publish side by side, each on connections of its own, which a

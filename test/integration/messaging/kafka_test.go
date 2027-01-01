@@ -11,6 +11,7 @@ import (
 	"crypto/sha512"
 	"crypto/tls"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,7 +30,8 @@ const scramSHA512 = 2
 
 // kafkaOperator asks the broker by a listener without TLS and without a sign-in.
 type kafkaOperator struct {
-	dial   func(ctx context.Context, network, _ string) (net.Conn, error)
+	dial func(ctx context.Context, network, _ string) (net.Conn, error)
+	// client writes each record to the partition that the record names.
 	client *kgo.Client
 	// rounds is how often the last password was hashed, another number for each, by
 	// which the broker tells them apart.
@@ -57,6 +59,8 @@ func startKafka(t *testing.T, leaf *pki.Leaf, _ *tls.Config, front string) (oper
 			"listener.name.secure.scram-sha-512.sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required;",
 			"offsets.topic.num.partitions=1",
 			"offsets.topic.replication.factor=1",
+			// A group waits for further members by default before it begins.
+			"group.initial.rebalance.delay.ms=0",
 			// By default the cleaner takes half of the heap.
 			"log.cleaner.dedupe.buffer.size=2097152",
 			"",
@@ -68,7 +72,7 @@ func startKafka(t *testing.T, leaf *pki.Leaf, _ *tls.Config, front string) (oper
 	k := &kafkaOperator{rounds: 4096, dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return new(net.Dialer).DialContext(ctx, network, open)
 	}}
-	k.client = k.connect(t)
+	k.client = k.connect(t, kgo.RecordPartitioner(kgo.ManualPartitioner()))
 	return k, endpoint(t, ctr, "9095/tcp")
 }
 
@@ -118,33 +122,65 @@ func (k *kafkaOperator) password(t *testing.T, value string) {
 	})
 }
 
-func (k *kafkaOperator) topic(t *testing.T, name string) <-chan message {
+func (k *kafkaOperator) create(t *testing.T, _ string, partitions int, topics ...string) {
 	t.Helper()
-	topic := kmsg.NewCreateTopicsRequestTopic()
-	topic.Topic, topic.NumPartitions, topic.ReplicationFactor = name, 1, 1
 	req := kmsg.NewPtrCreateTopicsRequest()
-	req.Topics = append(req.Topics, topic)
+	for _, name := range topics {
+		topic := kmsg.NewCreateTopicsRequestTopic()
+		topic.Topic, topic.NumPartitions, topic.ReplicationFactor = name, int32(partitions), 1 //nolint:gosec // G115: a handful.
+		req.Topics = append(req.Topics, topic)
+	}
 	for _, a := range k.ask(t, req).(*kmsg.CreateTopicsResponse).Topics {
 		if err := kerr.ErrorForCode(a.ErrorCode); err != nil {
-			t.Fatalf("create %s: %v", name, err)
+			t.Fatalf("create %s: %v", a.Topic, err)
 		}
 	}
-	until(t, "the leader of "+name, func() bool {
-		about := kmsg.NewMetadataRequestTopic()
-		about.Topic = &name
-		req := kmsg.NewPtrMetadataRequest()
-		req.AllowAutoTopicCreation = false
-		req.Topics = append(req.Topics, about)
-		a := k.ask(t, req).(*kmsg.MetadataResponse).Topics[0]
-		return a.ErrorCode == 0 && len(a.Partitions) == 1 && a.Partitions[0].ErrorCode == 0 && a.Partitions[0].Leader == 1
-	})
+	for _, name := range topics {
+		until(t, "the leaders of "+name, func() bool {
+			about := kmsg.NewMetadataRequestTopic()
+			about.Topic = &name
+			req := kmsg.NewPtrMetadataRequest()
+			req.AllowAutoTopicCreation = false
+			req.Topics = append(req.Topics, about)
+			a := k.ask(t, req).(*kmsg.MetadataResponse).Topics[0]
+			return a.ErrorCode == 0 && len(a.Partitions) == partitions && !slices.ContainsFunc(a.Partitions, func(p kmsg.MetadataResponseTopicPartition) bool {
+				return p.ErrorCode != 0 || p.Leader != 1
+			})
+		})
+	}
+}
+
+func (k *kafkaOperator) publish(t *testing.T, m message) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	r := &kgo.Record{Topic: m.topic, Partition: int32(m.partition)} //nolint:gosec // G115: a handful.
+	if !m.null {
+		r.Value = []byte(m.value)
+	}
+	if m.key != "" {
+		r.Key = []byte(m.key)
+	}
+	for name, value := range m.headers {
+		r.Headers = append(r.Headers, kgo.RecordHeader{Key: name, Value: []byte(value)})
+	}
+	if m.id != "" {
+		r.Headers = append(r.Headers, kgo.RecordHeader{Key: idHeader, Value: []byte(m.id)})
+	}
+	if err := k.client.ProduceSync(ctx, r).FirstErr(); err != nil {
+		t.Fatalf("publish to %s: %v", m.topic, err)
+	}
+}
+
+func (k *kafkaOperator) read(t *testing.T, name string) <-chan message {
+	t.Helper()
 	cl := k.connect(t, kgo.ConsumeTopics(name), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
-	return read(t, func(ctx context.Context, give func(message)) {
+	return reading(t, func(ctx context.Context, give func(message)) {
 		for ctx.Err() == nil {
 			cl.PollFetches(ctx).EachRecord(func(r *kgo.Record) {
-				m := message{topic: r.Topic, key: string(r.Key), value: string(r.Value), headers: map[string]string{}}
-				if r.Value == nil || r.Key != nil && len(r.Key) == 0 {
-					t.Errorf("there came a record with the key %v and the value %v, want none or some of the one and never none of the other", r.Key, r.Value)
+				m := message{topic: r.Topic, key: string(r.Key), value: string(r.Value), null: r.Value == nil, headers: map[string]string{}}
+				if r.Key != nil && len(r.Key) == 0 {
+					t.Errorf("there came a record with a key of no bytes, want none or some")
 				}
 				for _, h := range r.Headers {
 					m.header(h.Key, string(h.Value), idHeader)

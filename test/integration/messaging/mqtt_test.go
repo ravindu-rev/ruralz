@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -26,7 +27,7 @@ import (
 // mqttPasswords is where the broker has the passwords of its users.
 const mqttPasswords = "/mosquitto/config/passwords" //nolint:gosec // G101: a file of hashes, no password
 
-// forbidden is the one topic that nodeUser may not publish to.
+// forbidden is the one topic that nodeUser may neither publish to nor read.
 const forbidden = "forbidden"
 
 // mqttOperator signs in to the broker as adminUser.
@@ -45,11 +46,12 @@ password_file /mosquitto/config/passwords
 acl_file /mosquitto/config/permissions
 allow_anonymous false
 max_queued_messages 0
+max_packet_size 100000000
 listener 8883
 certfile /mosquitto/config/server.crt
 keyfile /mosquitto/config/server.key
 `,
-		"/mosquitto/config/permissions": "user " + nodeUser + "\ntopic write #\ntopic deny " + forbidden + "\nuser " + adminUser + "\ntopic readwrite #\n",
+		"/mosquitto/config/permissions": "user " + nodeUser + "\ntopic readwrite #\ntopic deny " + forbidden + "\nuser " + adminUser + "\ntopic readwrite #\n",
 		"/mosquitto/config/server.crt":  string(leaf.ChainPEM),
 		"/mosquitto/config/server.key":  string(leaf.KeyPEM),
 		mqttPasswords:                   mqttUsers(t, nobody),
@@ -80,7 +82,8 @@ func (m *mqttOperator) connect(ctx context.Context, user, password string, got f
 	if err != nil {
 		return nil, err
 	}
-	c := paho.NewClient(paho.ClientConfig{Conn: conn, PacketTimeout: patience, OnPublishReceived: []func(paho.PublishReceived) (bool, error){
+	// The library writes from more than one goroutine, and a packet to a TLS session in several pieces.
+	c := paho.NewClient(paho.ClientConfig{Conn: packets.NewThreadSafeConn(conn), PacketTimeout: patience, OnPublishReceived: []func(paho.PublishReceived) (bool, error){
 		func(p paho.PublishReceived) (bool, error) {
 			got(p.Packet)
 			return true, nil
@@ -108,7 +111,35 @@ func (m *mqttOperator) password(t *testing.T, value string) {
 	})
 }
 
-func (m *mqttOperator) topic(t *testing.T, name string) <-chan message {
+// create has nothing to do: the broker takes messages for every topic.
+func (m *mqttOperator) create(*testing.T, string, int, ...string) {}
+
+func (m *mqttOperator) publish(t *testing.T, one message) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	c, err := m.connect(ctx, adminUser, adminPassword, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Disconnect(&paho.Disconnect{}) }()
+	p := &paho.Publish{Topic: one.topic, QoS: 1, Payload: []byte(one.value), Properties: &paho.PublishProperties{}}
+	for name, value := range one.headers {
+		if name == "content-type" {
+			p.Properties.ContentType = value
+			continue
+		}
+		p.Properties.User = append(p.Properties.User, paho.UserProperty{Key: name, Value: value})
+	}
+	if one.id != "" {
+		p.Properties.User = append(p.Properties.User, paho.UserProperty{Key: idHeader, Value: one.id})
+	}
+	if _, err := c.Publish(ctx, p); err != nil {
+		t.Fatalf("publish to %s: %v", one.topic, err)
+	}
+}
+
+func (m *mqttOperator) read(t *testing.T, name string) <-chan message {
 	t.Helper()
 	all := make(chan *paho.Publish, 1)
 	c, err := m.connect(t.Context(), adminUser, adminPassword, func(p *paho.Publish) {
@@ -123,7 +154,7 @@ func (m *mqttOperator) topic(t *testing.T, name string) <-chan message {
 	if _, err := c.Subscribe(t.Context(), &paho.Subscribe{Subscriptions: []paho.SubscribeOptions{{Topic: name, QoS: 1}}}); err != nil {
 		t.Fatalf("subscribe to %s: %v", name, err)
 	}
-	return read(t, func(ctx context.Context, give func(message)) {
+	return reading(t, func(ctx context.Context, give func(message)) {
 		defer func() { _ = c.Disconnect(&paho.Disconnect{}) }()
 		for {
 			select {
@@ -133,6 +164,9 @@ func (m *mqttOperator) topic(t *testing.T, name string) <-chan message {
 					m.headers["content-type"] = kind
 				}
 				for _, u := range p.Properties.User {
+					if strings.EqualFold(u.Key, "content-type") {
+						t.Errorf("there came the user property %s, want the property Content Type", u.Key)
+					}
 					m.header(u.Key, u.Value, idHeader)
 				}
 				give(m)

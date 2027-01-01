@@ -3,14 +3,14 @@
 
 //go:build integration
 
-// Package messaging is the integration suite of a whole Node and the message
-// brokers that it publishes to
+// Package messaging is the integration suite of whole Nodes and messages
 // (docs/engineering/03-testing-and-quality-strategy.md "Message brokers"): the
 // controllable-clock ruralzd build turns requests into messages of Kafka, NATS
-// and Mosquitto in containers, to which it signs in with a password over TLS. A
+// and Mosquitto in containers, turns the messages of these brokers and those of
+// devices into requests, and signs in to the brokers with a password over TLS. A
 // proxy of the test stands before each broker and cuts its connections, holds
 // back what it answers or passes nothing on. The suites kafka, nats and mqtt run
-// the client of each broker alone and cover what a broker can say.
+// the clients of each broker alone and cover what a broker can say.
 package messaging
 
 import (
