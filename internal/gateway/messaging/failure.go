@@ -1,0 +1,141 @@
+// Copyright 2027 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package messaging
+
+import (
+	"context"
+	"errors"
+
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+)
+
+var (
+	// ErrClosed is the cause of an Error for a message that came to a closed
+	// client.
+	ErrClosed = errors.New("the client is closed")
+	// errNoAnswer is the cause while the first try to connect is under way.
+	errNoAnswer = errors.New("no broker has answered yet")
+)
+
+// Error is why a message was not published, or why a client has no connection.
+type Error struct {
+	// Kind is the error kind of the attempt: connect, tls, timeout, reset or
+	// refused.
+	Kind resilience.Kind
+	// Reason is why the broker refuses; ReasonNone for the other kinds.
+	Reason Reason
+	// Err is the cause. It may hold words of the broker, so it goes to the log of
+	// the process and to nobody else.
+	Err error
+}
+
+// Error implements error.
+func (e *Error) Error() string {
+	s := "broker: " + e.Kind.String()
+	if e.Reason != ReasonNone {
+		s += ": " + e.Reason.String()
+	}
+	if e.Err != nil {
+		s += ": " + e.Err.Error()
+	}
+	return s
+}
+
+// Unwrap returns the cause.
+func (e *Error) Unwrap() error { return e.Err }
+
+// Final reports whether the same message cannot succeed later. Such an error is
+// the answer of a broker that works: no attempt repeats it, and it is no failure
+// for the circuit breaker.
+func (e *Error) Final() bool { return e.Reason.final() }
+
+// Refused returns the error for a message or a sign-in that a broker refused
+// with cause.
+func Refused(reason Reason, cause error) *Error {
+	return &Error{Kind: resilience.KindRefused, Reason: reason, Err: cause}
+}
+
+// Failed returns the error for a message that failed with cause at stage: an
+// *Error that cause holds already, the cause of ctx when ctx has ended, or an
+// *Error with the kind that the cause says. It returns nil without a cause.
+func Failed(ctx context.Context, cause error, stage resilience.Stage) error {
+	var known *Error
+	switch {
+	case cause == nil:
+		return nil
+	case errors.As(cause, &known):
+		return known
+	case ctx.Err() != nil:
+		return context.Cause(ctx)
+	}
+	return &Error{Kind: resilience.ClassifyStage(ctx, cause, stage), Err: cause}
+}
+
+// Reason is why a broker refuses a message or a sign-in. Its text is what the
+// client of the Node may read.
+type Reason uint8
+
+// Reasons. Those before ReasonReplicas are for good: the same message cannot
+// succeed later.
+const (
+	ReasonNone Reason = iota
+	// ReasonUnknownTopic is a topic that the broker does not have.
+	ReasonUnknownTopic
+	// ReasonNoStream is a subject that no stream takes, and ReasonOtherStream
+	// one that another stream takes than messaging.stream.
+	ReasonNoStream
+	ReasonOtherStream
+	// ReasonNotAllowed is a topic that the Node may not publish to.
+	ReasonNotAllowed
+	// ReasonTooLarge is a message over a limit of the broker.
+	ReasonTooLarge
+	// ReasonUnsupported is a broker without the quality of service or the
+	// retained messages that it is asked for.
+	ReasonUnsupported
+	// ReasonInvalid is a message that the broker takes for invalid.
+	ReasonInvalid
+	// ReasonReplicas is too few in-sync replicas.
+	ReasonReplicas
+	// ReasonQuota is a quota or a limit of what the broker stores.
+	ReasonQuota
+	// ReasonBusy is a broker that cannot take the message now, such as one that
+	// has no leader for it.
+	ReasonBusy
+	// ReasonSignIn is a sign-in that the broker refuses.
+	ReasonSignIn
+	numReasons
+)
+
+func (r Reason) final() bool { return r != ReasonNone && r < ReasonReplicas }
+
+// String returns the reason in words that never vary. They name neither the
+// topic nor anything that the broker said.
+func (r Reason) String() string {
+	switch r {
+	case ReasonUnknownTopic:
+		return "the broker has no such topic"
+	case ReasonNoStream:
+		return "no stream takes this subject"
+	case ReasonOtherStream:
+		return "another stream takes this subject"
+	case ReasonNotAllowed:
+		return "the Node may not publish to this topic"
+	case ReasonTooLarge:
+		return "the message is larger than the broker takes"
+	case ReasonUnsupported:
+		return "the broker has no such quality of service or no retained messages"
+	case ReasonInvalid:
+		return "the broker takes no such message"
+	case ReasonReplicas:
+		return "too few replicas are in sync"
+	case ReasonQuota:
+		return "a quota of the broker is used up"
+	case ReasonBusy:
+		return "the broker cannot take the message now"
+	case ReasonSignIn:
+		return "the broker refused the sign-in of the Node"
+	case ReasonNone, numReasons:
+	}
+	return ""
+}

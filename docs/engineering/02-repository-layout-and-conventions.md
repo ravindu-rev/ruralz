@@ -217,7 +217,7 @@ L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    f
       secret/{resolver,vault}    cel/celtypes    kube    pluginhost/configschema
       telemetry/{aggregate,tracing,genai,logsink,accesslog,auditexport}    statestore/{breaker,keys}    nodedir    revocation
       gateway/{setting,admission,body}    gateway/listener/h3    gateway/grpc/transport
-      gateway/upstream/{balance,discovery,h3,health,resilience}
+      gateway/upstream/{balance,discovery,h3,health,resilience}    gateway/messaging
       clientaddr    egress    tlsconf    adminauth    redact    signing    enrolltoken    enrollcred    sdnotify
       controlstream    controlstore/raft    cli/{command,completion,export,audit,wasmlink}
       control/{audit,replicadir,sourcetree,gitsig}    control/signer/{awskms,azurekeyvault,gcpkms,vaulttransit}
@@ -227,11 +227,11 @@ L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi
       telemetry/catalog    ai{,/estimate,/price,/provider,/usage,/mcpschema,/dialect,/dialect/eventstream}
       ai/dialect/isolation    grpc/{wire,descriptor,httprule,message,transcode,reach,argschema}    gateway/websocket/handshake
       graphql{,/syntax,/lru,/supergraph}
-      ulid    jsonval    httpfield    sfv    routematch    netaddr    dn    capin    nodecert    relayref    awspartition
-      serviceaccount    sockbuf    cgroup    pkg/config/{v1alpha1,v1beta1}    api/{schema,openapi}    console
+      ulid    jsonval    httpfield    sfv    routematch    brokermsg    netaddr    dn    capin    nodecert    relayref
+      awspartition    serviceaccount    sockbuf    cgroup    pkg/config/{v1alpha1,v1beta1}    api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
 test  clock/clocktest    filter/filtertest    filter/builtin/builtintest    filter/authz/geoip/geoiptest    cel/celtest
-      gateway/handler/handlertest
+      gateway/handler/handlertest    gateway/messaging/messagingtest
       grpc/descriptor/descriptortest
       ai/modelcall/modelcalltest
       statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest    signing/signingtest

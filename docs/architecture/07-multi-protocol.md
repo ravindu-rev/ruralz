@@ -1746,9 +1746,11 @@ Nothing else that the client sent goes along: a header field or a query paramete
 
 The expressions are evaluated once for a leg, in its first attempt, over the request as the `onUpstreamRequest` Policies of that attempt left it. Every attempt sends the same message. An expression that fails, or whose result the message cannot take, is 502 `RZ-RT-015` before anything is sent:
 
-- **Topic.** For Kafka 1 to 249 ASCII letters, digits, `.`, `_` and `-`, but not `.` or `..` alone. For NATS tokens between dots, none of them empty, without white space, control characters, `*` and `>`. For MQTT 1 to 65,535 bytes of UTF-8 without `+`, `#` and U+0000. A `messaging.topic` that breaks this rule is RZ-CFG-005.
+- **Topic.** For Kafka 1 to 249 ASCII letters, digits, `.`, `_` and `-`, but not `.` or `..` alone. For NATS at most 2,048 bytes (target) of tokens between dots, none of them empty, without white space, control characters, `*` and `>`. For MQTT 1 to 65,535 bytes of UTF-8 without `+`, `#`, control characters and noncharacters. A `messaging.topic` that breaks this rule is RZ-CFG-005.
 - **Names of the broker.** A computed topic must not begin with `$`, since `$JS`, `$SYS` and `$share` are how clients control a broker. A `messaging.topic` may.
-- **Header values** and, for MQTT, everything that is text hold no CR, LF or U+0000.
+- **Other text.** The value of a header and the message ID hold no CR, LF or U+0000, and for MQTT they keep the rule of its topics, but for `+` and `#`.
+
+One connection carries the messages of many requests, and a broker may end it at a text that it cannot read, so the Node sends none.
 
 What a client sends can open further levels in a computed topic: with `'"devices/" + request.pathParams.id'` an `id` of `7%2Fconfig` publishes to `devices/7/config`. An `authz.cel` Policy such as `request.pathParams.id.matches("^[a-z0-9-]+$")` on the Route SHOULD check it first.
 
@@ -1867,7 +1869,7 @@ The client certificate of the Upstream's `tls` is one way to sign in. `messaging
 
 - **Cleartext.** Credentials beside an Upstream without `tls` are RZ-CFG-037, unless every Endpoint is a loopback address.
 - **Other brokers of the cluster.** Kafka and NATS tell a Node the addresses of further brokers, and it connects to those with the same settings and credentials. Under TLS each has to show a certificate for its own name, or for `tls.sni` where that is set.
-- **Rotation.** A new value of a secret opens a new connection beside the old one, which ends once its messages are confirmed.
+- **Rotation.** A new value of a secret, those of `tls` too, opens a new connection beside the old one. It takes the messages once it is signed in or the old one is lost, and the old one ends once its messages are confirmed. So a value that the broker does not know yet costs no message.
 - **Refusals.** A refused sign-in is tried again from 1 s to 60 s apart (target), so a wrong password locks no account at the pace of the requests.
 
 `auth.upstream-oauth2` and `auth.upstream-sigv4` Policies sign HTTP requests, so on a broker Upstream they are RZ-CFG-064.
@@ -1880,7 +1882,7 @@ A Node has one client for each broker Upstream, whatever Routes publish to it. I
 - **Drain.** The clients close after the last request has ended.
 - **Buffer.** Messages wait for no batch: the Node sets no linger, and records that come while a batch is on its way go out with the next one ([source](https://raw.githubusercontent.com/twmb/franz-go/master/CHANGELOG.md)). At most 1,024 messages of an Upstream (target) wait for their confirmation, each within `limits.maxBufferedBytes`. The next one is refused without waiting, so a broker that stopped answering holds no more of the Node than that.
 - **Nothing outlives a request.** While a Node is not connected it queues nothing for later, so a client that got an error knows that its message does not follow after all, but for the Kafka record above.
-- **Client IDs.** To an MQTT broker each process has an ID of its own, `ruralz-<node.id>-<random>`, since two processes serve one `node.id` during a Zero-Downtime Upgrade and a broker ends the older of two connections with one ID.
+- **Client IDs.** To an MQTT broker every connection has an ID of its own, `ruralz-<node.id>-<random>`, since a broker ends the older of two connections with one ID, and a Node may have two at a time: for two Upstreams, over a Hot Reload or a rotation, or from both processes of a Zero-Downtime Upgrade. To NATS a connection is called `ruralz-<node.id>`, and to Kafka `client.id` is `ruralz` on every Node, so that one quota can hold for all of them.
 
 ### Topic ingress
 
