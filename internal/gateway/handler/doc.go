@@ -30,7 +30,10 @@
 //
 // # Request hardening and routing
 //
-// Before routing, in order: CONNECT is 404 RZ-RT-001; a header block over
+// A subprotocol that is the credential of a page leaves the header section before
+// anything reads that, for the auth Policies of a WebSocket handshake alone
+// (docs/architecture/08-security-and-identity.md "Credentials of a page that opens a
+// WebSocket"). Before routing, in order: CONNECT is 404 RZ-RT-001; a header block over
 // the snapshot's limits.maxRequestHeaderBytes or MaxFieldLines is 431
 // RZ-RT-002, counted as RFC 9113's field-list size for every protocol, the
 // request target included; conflicting framing net/http let through (a

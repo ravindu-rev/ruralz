@@ -15,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth"
+	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/identity"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -366,4 +367,46 @@ func (s *store) live() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.watches
+}
+
+// ofPage returns x as the handshake of a WebSocket whose page sent pairs as subprotocols.
+func ofPage(x *filtertest.Exchange, pairs ...string) *filtertest.Exchange {
+	x.ReceivedV.Upgrade = true
+	for _, p := range pairs {
+		x.ReceivedV.PageCredentials = append(x.ReceivedV.PageCredentials, base64.RawURLEncoding.EncodeToString([]byte(p)))
+	}
+	return x
+}
+
+// TestPairOfAPage checks docs/architecture/08-security-and-identity.md "Credentials of a
+// page that opens a WebSocket": a user-id ":" password that came as a subprotocol is
+// judged as that of an Authorization field, which has nothing, through the same throttle;
+// what is no such pair is refused before it. Beside a field it is not read.
+func TestPairOfAPage(t *testing.T) {
+	fx := newFixture(t, consumer("acme", credential("acme-batch", "pa:ss", 0)), consumer("globex", credential("globex-batch", "s3cret", 0)))
+	x := ofPage(exchange("192.0.2.1"), "acme-batch:pa:ss")
+	if id := wantAllow(t, fx.handle(x), x, "acme"); id.Method != filter.MethodBasic || id.Principal != "acme" {
+		t.Errorf("identity = %+v, want that of the pair in a field", id)
+	}
+	x = ofPage(login("192.0.2.1", "globex-batch", "s3cret"), "acme-batch:pa:ss")
+	wantAllow(t, fx.handle(x), x, "globex")
+	hashes := fx.hashes.count()
+	for name, x := range map[string]*filtertest.Exchange{
+		"no colon":              ofPage(exchange("192.0.2.1"), "acme-batch"),
+		"the value of a field":  ofPage(exchange("192.0.2.1"), basicValue("acme-batch", "pa:ss")),
+		"two":                   ofPage(exchange("192.0.2.1"), "acme-batch:pa:ss", "acme-batch:pa:ss"),
+		"one beside two fields": ofPage(exchange("192.0.2.1", "Basic a", "Basic b"), "acme-batch:pa:ss"),
+	} {
+		t.Run(name, func(t *testing.T) { wantInvalid(t, fx.handle(x), x) })
+	}
+	x = ofPage(exchange("192.0.2.1", "Bearer opaque"), "acme-batch:pa:ss")
+	wantDeny(t, fx.handle(x), x, auth.CodeMissing, http.StatusUnauthorized)
+	if n := fx.hashes.count(); n != hashes {
+		t.Errorf("%d hashes for credentials that are no pair, want none", n-hashes)
+	}
+	x = ofPage(exchange("192.0.2.1"), "acme-batch:wrong")
+	wantInvalid(t, fx.handle(x), x)
+	if n := fx.hashes.count(); n != hashes+1 {
+		t.Errorf("%d hashes for a wrong password, want one", n-hashes)
+	}
 }

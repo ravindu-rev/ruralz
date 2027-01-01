@@ -105,10 +105,11 @@ var (
 // continues in every other Phase. The decision follows Security and
 // identity, Figure 2:
 //
-//   - no Authorization field, or a scheme other than Basic: 401
-//     RZ-AUTH-001;
-//   - more than one Authorization line, in any case, or a Basic value that
-//     is not base64 of user-id ":" password: 401 RZ-AUTH-002;
+//   - no Authorization field and no credential of a page (auth.Read), or a
+//     scheme other than Basic: 401 RZ-AUTH-001;
+//   - more than one Authorization line, in any case, a Basic value that is
+//     not base64 of user-id ":" password, or a credential of a page that is
+//     no such pair: 401 RZ-AUTH-002;
 //   - a success cache miss the throttle refuses: 429 RZ-AUTH-007 with
 //     Retry-After, before any hash;
 //   - a wrong password, or a username no Consumer (or two) declares, after
@@ -128,30 +129,22 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if p != phase.OnRequestHeaders {
 		return filter.Next()
 	}
-	h := x.Header()
-	value, lines := auth.Single(h, headerAuthorization)
-	auth.Strip(h, headerAuthorization)
-	switch {
-	case lines == 0:
-		return f.Deny(x, auth.CodeMissing)
-	case lines > 1:
-		return f.Deny(x, auth.CodeInvalid)
+	cred := auth.Read(x, headerAuthorization)
+	auth.Strip(x.Header(), headerAuthorization)
+	if cred.Code != "" {
+		return f.Deny(x, cred.Code)
 	}
-	token, basic := basicToken(value)
-	if !basic {
-		return f.Deny(x, auth.CodeMissing)
-	}
-	decoded, colon, ok := decodeUserPass(token)
-	if !ok {
-		return f.Deny(x, auth.CodeInvalid)
+	decoded, colon, code := userPass(cred)
+	if code != "" {
+		return f.Deny(x, code)
 	}
 	defer clear(decoded)
 	username := string(decoded[:colon])
-	cred, ambiguous := f.index.Basic(username)
+	user, ambiguous := f.index.Basic(username)
 	if ambiguous {
-		cred = nil
+		user = nil
 	}
-	o := f.throttle.authenticate(ctx, x.Stripe(), x.Source().IP, decoded, colon, cred)
+	o := f.throttle.authenticate(ctx, x.Stripe(), x.Source().IP, decoded, colon, user)
 	switch o.verdict {
 	case verdictValid:
 	case verdictThrottled:
@@ -164,7 +157,29 @@ func (f *Filter) Handle(ctx context.Context, p phase.Phase, x filter.Exchange) f
 	if f.revoker.RevokedBasic(username) {
 		return f.Deny(x, auth.CodeRevoked)
 	}
-	return f.Authenticated(x, auth.NewIdentity(filter.MethodBasic, f.policy, cred.Consumer))
+	return f.Authenticated(x, auth.NewIdentity(filter.MethodBasic, f.policy, user.Consumer))
+}
+
+// userPass returns the pair user-id ":" password that cred holds and the place
+// of its colon, or the code that refuses it: an Authorization field of another
+// scheme is RZ-AUTH-001, and what is no such pair RZ-AUTH-002. A page sends the
+// pair as it is, without the base64 of the field. The caller clears pair after
+// use.
+func userPass(cred auth.Credential) (pair []byte, colon int, code string) {
+	ok := false
+	if cred.Page {
+		pair, colon, ok = split([]byte(cred.Value))
+	} else {
+		token, basic := basicToken(cred.Value)
+		if !basic {
+			return nil, 0, auth.CodeMissing
+		}
+		pair, colon, ok = decodeUserPass(token)
+	}
+	if !ok {
+		return nil, 0, auth.CodeInvalid
+	}
+	return pair, colon, ""
 }
 
 // basicToken returns the credentials of an Authorization value whose
@@ -191,8 +206,13 @@ func decodeUserPass(token string) (decoded []byte, colon int, ok bool) {
 	if err != nil {
 		return nil, 0, false
 	}
-	colon = bytes.IndexByte(b, ':')
-	if colon < 0 {
+	return split(b)
+}
+
+// split returns the pair b of a user-id and a password with the place of the colon
+// between them. It clears b, which is not ok, without one.
+func split(b []byte) (pair []byte, colon int, ok bool) {
+	if colon = bytes.IndexByte(b, ':'); colon < 0 {
 		clear(b)
 		return nil, 0, false
 	}

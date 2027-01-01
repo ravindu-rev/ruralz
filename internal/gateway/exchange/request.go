@@ -113,6 +113,9 @@ type Request struct {
 	// (filter.Received.Upgrade), which credentials says came with some
 	// (filter.Received.Credentials).
 	uncached, upgrade, credentials bool
+	// page has the credentials that the script of a page sent with that handshake
+	// (filter.Received.PageCredentials).
+	page []string
 
 	// The CEL activation and the views it points at.
 	vars    expr.Vars
@@ -306,8 +309,10 @@ func (x *Request) SetRoute(rt *snapshot.Route, params []expr.Param) {
 // SetUpgrade marks the request as the opening handshake of a WebSocket session
 // that its Route serves (filter.Received.Upgrade), after SetRoute and before the
 // first Phase, so what it says of the handshake's credentials is what the client sent.
-func (x *Request) SetUpgrade() {
-	x.upgrade = true
+// page has the credentials that came in the list of subprotocols, nil for none
+// (filter.Received.PageCredentials).
+func (x *Request) SetUpgrade(page []string) {
+	x.upgrade, x.page = true, page
 	x.credentials = x.authorized || len(x.hdr["Cookie"]) > 0 || len(x.tls.PeerCertificates()) > 0
 }
 
@@ -481,7 +486,7 @@ func (x *Request) SetFinal(f filter.Final, d time.Duration) {
 // mutation of its Route, whether it carried Authorization, whether a Policy of its
 // Route reads the body of the client response (BodyNeeds.ResponseGate and
 // DocumentGate), and whether it is the handshake of a session, with credentials or
-// without (SetUpgrade).
+// without, and with those of a page (SetUpgrade).
 func (x *Request) received() filter.Received {
 	r := x.hreq
 	if r == nil {
@@ -491,7 +496,7 @@ func (x *Request) received() filter.Received {
 		Authority: r.Host, ContentLength: r.ContentLength, Internal: x.made, Uncached: x.uncached, Authorized: x.authorized,
 		Mutates: x.route != nil && x.route.Mutates,
 		Whole:   x.route != nil && (x.route.Body.ResponseGate || x.route.Body.DocumentGate),
-		Upgrade: x.upgrade, Credentials: x.credentials,
+		Upgrade: x.upgrade, Credentials: x.credentials, PageCredentials: x.page,
 	}
 	if r.URL != nil {
 		out.RawQuery = r.URL.RawQuery
@@ -747,7 +752,7 @@ func (x *Request) reset() {
 	x.traceID, x.idHex = [16]byte{}, [32]byte{}
 	x.start, x.listener, x.path = time.Time{}, "", ""
 	x.hdr, x.src, x.tls, x.stripe, x.limits, x.hreq = nil, filter.Source{}, nil, 0, snapshot.Limits{}, nil
-	x.internal, x.made, x.uncached, x.upgrade, x.credentials = nil, false, false, false, false
+	x.internal, x.made, x.uncached, x.upgrade, x.credentials, x.page = nil, false, false, false, false, nil
 	x.route, x.budget, x.stateClock, x.callClock = nil, statestore.RequestBudget{}, nil, nil
 	x.vars, x.req, x.srcView, x.auth = expr.Vars{}, expr.Request{}, expr.Source{}, expr.Auth{}
 	x.respV, x.up = expr.Response{}, expr.Upstream{}

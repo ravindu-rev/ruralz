@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -56,9 +57,28 @@ func TestConnectAndAsteriskMatchNoRoute(t *testing.T) {
 
 // TestHeaderBlockLimits checks RZ-RT-002: a header block, request target
 // included, over limits.maxRequestHeaderBytes, or more than 256 field
-// lines, is 431 before routing; a block within both passes.
+// lines, is 431 before routing; a block within both passes. What the Node
+// takes out of it at once, the credentials that a page sends as
+// subprotocols, counts too
+// (docs/architecture/08-security-and-identity.md "Credentials of a page
+// that opens a WebSocket").
 func TestHeaderBlockLimits(t *testing.T) {
 	big := func(r *http.Request) { r.Header.Set("X-Big", strings.Repeat("v", 900)) }
+	page := func(r *http.Request) {
+		r.Header["Sec-Websocket-Protocol"] = []string{"chat.v2, ruralz.credential." + strings.Repeat("v", 900), "ruralz.credential.azE"}
+	}
+	offers := func(n int) func(*http.Request) {
+		return func(r *http.Request) {
+			r.Header["Sec-Websocket-Protocol"] = slices.Repeat([]string{"ruralz.credential.azE"}, n)
+		}
+	}
+	// size is that of a request as its client sends it.
+	size := func(target string, mod func(*http.Request)) int64 {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+		mod(r)
+		n, _ := fieldListSize(r, "http")
+		return n
+	}
 	lines := func(n int) func(*http.Request) {
 		return func(r *http.Request) {
 			for i := range n {
@@ -78,6 +98,10 @@ func TestHeaderBlockLimits(t *testing.T) {
 		{"target counts", 1024, "/?q=" + strings.Repeat("a", 900), func(*http.Request) {}, http.StatusRequestHeaderFieldsTooLarge},
 		{"256 field lines", 64 << 10, "/", lines(MaxFieldLines), http.StatusOK},
 		{"257 field lines", 64 << 10, "/", lines(MaxFieldLines + 1), http.StatusRequestHeaderFieldsTooLarge},
+		{"256 field lines with a credential of a page", 64 << 10, "/", offers(MaxFieldLines), http.StatusOK},
+		{"257 field lines with a credential of a page", 64 << 10, "/", offers(MaxFieldLines + 1), http.StatusRequestHeaderFieldsTooLarge},
+		{"a list with a credential of a page at the limit", size("/", page), "/", page, http.StatusOK},
+		{"a list with a credential of a page over the limit", size("/", page) - 1, "/", page, http.StatusRequestHeaderFieldsTooLarge},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

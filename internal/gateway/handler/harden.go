@@ -38,7 +38,7 @@ func (st *state) harden() string {
 	if limit <= 0 || limit > listener.MaxHeaderBytes {
 		limit = listener.MaxHeaderBytes
 	}
-	if size, lines := fieldListSize(r, st.scheme); size > limit || lines > MaxFieldLines {
+	if size, lines := fieldListSize(r, st.scheme); size+st.pageSize > limit || lines+st.pageLines > MaxFieldLines {
 		return codeHeaderTooLarge
 	}
 	if conflictingFraming(r) {
@@ -71,12 +71,19 @@ func fieldListSize(r *http.Request, scheme string) (size int64, lines int) {
 	size = int64(len(":method")+len(r.Method)+len(":scheme")+len(scheme)+
 		len(":authority")+len(r.Host)+len(":path")+target) + 4*fieldLineOverhead
 	for k, vs := range r.Header {
-		for _, v := range vs {
-			size += int64(len(k) + len(v) + fieldLineOverhead)
-			lines++
-		}
+		s, n := fieldSize(k, vs)
+		size, lines = size+s, lines+n
 	}
 	return size, lines
+}
+
+// fieldSize returns what the field name with these lines adds to the size and to the
+// number of lines.
+func fieldSize(name string, values []string) (size int64, lines int) {
+	for _, v := range values {
+		size += int64(len(name) + len(v) + fieldLineOverhead)
+	}
+	return size, len(values)
 }
 
 // conflictingFraming reports framing that request hardening refuses and

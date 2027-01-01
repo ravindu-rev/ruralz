@@ -273,7 +273,7 @@ spec:
 
 ### Credentials of a page that opens a WebSocket
 
-The script of a page cannot set a header field on a WebSocket, so it has no `Authorization` to send. Planned (M4: Event ingress), it can send its credential as one more subprotocol instead ([source](https://websockets.spec.whatwg.org/#dom-websocket-websocket)):
+The script of a page cannot set a header field on a WebSocket, so it has no `Authorization` to send. It can send its credential as one more subprotocol instead ([source](https://websockets.spec.whatwg.org/#dom-websocket-websocket)):
 
 ```js
 new WebSocket("wss://api.shop.example/v1/live", ["chat.v2", "ruralz.credential." + base64url(token)]);
@@ -281,7 +281,7 @@ new WebSocket("wss://api.shop.example/v1/live", ["chat.v2", "ruralz.credential."
 
 - **The value** is base64url, without padding, of what the Policy reads: the token for `auth.jwt`, the key for `auth.api-key`, and `<username>:<password>` for `auth.basic`.
 - **When it counts.** On a WebSocket handshake that has nothing in the field where the Policy looks, `Authorization` or `config.header`. The Policy then decides on it as on that field, by the same rules, limits and codes. Beside a field it is not read.
-- **It stays here.** The Node takes every such entry out of `Sec-WebSocket-Protocol` before it matches the Route, and out of any other request that has one. So no `match.when`, Policy, Plugin, log, `/tap` event or Upstream sees it, whichever Policy runs, and no 101 names it.
+- **It stays here.** The Node takes every such entry out of `Sec-WebSocket-Protocol` before it matches the Route, in any case of the prefix, and out of any other request that has one. So no `match.when`, Policy, Plugin, log, `/tap` event or Upstream sees it, whichever Policy runs, and no 101 names it.
 - **Refusals.** Two such entries, one without a value and one that is not base64url are 401 RZ-AUTH-002 where a Policy would read them.
 - **One more subprotocol.** A browser ends a connection whose 101 names none of the subprotocols that the page offered ([source](https://websockets.spec.whatwg.org/#websocket-opening-handshake)). So the page offers another one beside its credential, which the Upstream selects, or the Node on a [shared connection](07-multi-protocol.md#shared-connections) and for [GraphQL operations](07-multi-protocol.md#operations-of-a-session).
 - **Other origins.** The rules for [pages of other origins](07-multi-protocol.md#pages-of-other-origins) hold as before. The entry is no credential in their sense, since a browser never adds it by itself: only a page that has it can send it.
@@ -652,7 +652,7 @@ These controls are always on ([System overview](01-system-overview.md#design-pri
 | Request smuggling | Conflicting framing never forwarded, 400 RZ-RT-017 when the handler detects it ([Data plane](03-data-plane.md#listeners-and-protocols)); hop-by-hop headers removed |
 | Values that an authorization engine would take long for | 403 RZ-AUTH-015, before OPA or Cedar computes with them, or once the built-ins of a Rego policy have used up their budget ([OPA and Cedar schemas](#opa-and-cedar-schemas)) |
 | Path confusion | One normalized path for Router, CEL, `authz.*` and upstream; only a later `transform.request` `set[]` entry with target `path` rewrites it, under the same hardening, a result it refuses being the Policy's cannot decide ([Transform Policies](03-data-plane.md#transform-policies)). `%00`, raw or encoded backslashes and other encoded control bytes are 400 RZ-RT-017; `net/http` refuses a raw control byte or an invalid escape before any handler, with a plain 400 on HTTP/1.1 and `RST_STREAM` `PROTOCOL_ERROR` on HTTP/2 ([Data plane](03-data-plane.md#router)) |
-| Credential forwarding | `auth.api-key` and `auth.basic` strip their credential; `auth.jwt` forwards it, but not one that came [as a subprotocol](#credentials-of-a-page-that-opens-a-websocket) (Planned (M4: Event ingress)) |
+| Credential forwarding | `auth.api-key` and `auth.basic` strip their credential; `auth.jwt` forwards it, but not one that came [as a subprotocol](#credentials-of-a-page-that-opens-a-websocket) |
 | Credentials of a tool call | The request the Node makes for a tool of an `ai.mcp` Policy carries the caller's `Authorization` and `auth.api-key` field for the target Route's Policies alone, and no leg of it sends them, whatever those Policies are, `auth.jwt` included: an MCP server must not pass the token it received through to an upstream API ([source](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations)). A field a Policy writes itself goes out ([MCP Server](06-ai-llm-gateway.md#mcp-server)) |
 | gRPC | The auth Policies decide on the header section, before the Node reads or decompresses a byte of a message and before the client learns whether a method exists ([Libraries and pass-through](07-multi-protocol.md#libraries-and-pass-through)) |
 | Browser protections | `cors`; security headers in a non-overridable Gateway `headers` Policy |

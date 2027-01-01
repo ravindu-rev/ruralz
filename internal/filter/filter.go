@@ -152,6 +152,13 @@ type Received struct {
 	// for its user whatever page asks: a Cookie or an Authorization field, whatever a
 	// Policy has made of it since, or a client certificate of its connection.
 	Credentials bool
+	// PageCredentials has, with Upgrade, what the script of a page sent for the auth
+	// Policies in the list of subprotocols, since it can set no header field on a
+	// WebSocket: the base64url text of each "ruralz.credential.<text>", "" for one
+	// without it (docs/architecture/08-security-and-identity.md "Credentials of a page
+	// that opens a WebSocket"). The header section has none of them any more. They are no
+	// Credentials, since only a page that has one can send it.
+	PageCredentials []string
 }
 
 // Result is a Filter's answer for one Phase.

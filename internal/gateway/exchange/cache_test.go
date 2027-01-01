@@ -9,6 +9,8 @@ import (
 	"crypto/x509"
 	"io"
 	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,12 +62,12 @@ func TestReceived(t *testing.T) {
 	x.Exchange().Message().SetRawQuery("rewritten=1")
 	x.Exchange().Header().Del("Authorization")
 	want := filter.Received{Authority: "API.example.com:8443", RawQuery: "b=2&a=%41", ContentLength: 7, Authorized: true}
-	if got := x.Exchange().Received(); got != want {
+	if got := x.Exchange().Received(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Received() = %+v, want %+v", got, want)
 	}
 	l := x.Leg("orders", "")
 	defer l.Release()
-	if got := l.Exchange().Received(); got != want {
+	if got := l.Exchange().Received(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("leg Received() = %+v, want %+v", got, want)
 	}
 	chunked := serverRequest(http.MethodGet, "/", "", nil)
@@ -120,7 +122,7 @@ func TestReceivedUpgrade(t *testing.T) {
 	if x.Exchange().Received().Upgrade {
 		t.Error("Received().Upgrade = true for a request that nobody serves a session for")
 	}
-	x.SetUpgrade()
+	x.SetUpgrade(nil)
 	l := x.Leg("chat", "")
 	if !x.Exchange().Received().Upgrade || !l.Exchange().Received().Upgrade {
 		t.Errorf("Received().Upgrade = %t, on a leg %t, want both", x.Exchange().Received().Upgrade, l.Exchange().Received().Upgrade)
@@ -158,7 +160,7 @@ func TestReceivedCredentials(t *testing.T) {
 		x.Begin(serverRequest(http.MethodGet, "/chat", "", tt.h), s)
 		x.SetRoute(testRoute("chat", snapshot.BodyNeeds{}), nil)
 		if !tt.plain {
-			x.SetUpgrade()
+			x.SetUpgrade(nil)
 		}
 		h := x.Exchange().Header()
 		h.Del("Cookie")
@@ -176,6 +178,28 @@ func TestReceivedCredentials(t *testing.T) {
 		if x.credentials {
 			t.Errorf("%s: the pooled state still has credentials", tt.name)
 		}
+	}
+}
+
+func TestReceivedPageCredentials(t *testing.T) {
+	// Received has the credentials that a page sent with its handshake, on its legs too.
+	// They are none that a browser sends for its user, and the next request of the pooled
+	// state has none of them.
+	f := newFixture(t)
+	x, page := f.pool.Get(), []string{"azE", ""}
+	x.Begin(serverRequest(http.MethodGet, "/chat", "", nil), start("/chat"))
+	x.SetRoute(testRoute("chat", snapshot.BodyNeeds{}), nil)
+	x.SetUpgrade(page)
+	l := x.Leg("chat", "")
+	for _, got := range []filter.Received{x.Exchange().Received(), l.Exchange().Received()} {
+		if !slices.Equal(got.PageCredentials, page) || got.Credentials || got.Authorized {
+			t.Errorf("Received() = %+v, want the credentials %q of a page and no others", got, page)
+		}
+	}
+	l.Release()
+	f.pool.Put(x)
+	if x.page != nil {
+		t.Errorf("the pooled state still has the credentials %q", x.page)
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/expr"
@@ -204,6 +205,15 @@ func computed(name, src string) []v1alpha1.HeaderRequestSet {
 // and a token of the issuer for the user alice.
 func jwtPolicy(t *testing.T, k *kit) (p *snapshot.Policy, token string) {
 	t.Helper()
+	f, cfg, token := issued(t, k.clk)
+	return policyOf(t, k, "jwt", phase.ClassAuth, v1alpha1.PolicyTypeAuthJWT, f, cfg, phase.ScopeRoute, phase.OnRequestHeaders), token
+}
+
+// issued starts a mock issuer on loopback with the time of clk, and returns a Factory of
+// auth.jwt that fetches its keys, the config that trusts it, and a token of it for the
+// user alice.
+func issued(t *testing.T, clk clock.Clock) (f filter.Factory, cfg *v1alpha1.AuthJWTConfig, token string) {
+	t.Helper()
 	ca, err := pki.NewCA(pki.CAOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -216,7 +226,7 @@ func jwtPolicy(t *testing.T, k *kit) (p *snapshot.Policy, token string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	idp, err := mockidp.Start(context.Background(), mockidp.Config{TLS: tlsConf, Now: k.clk.Now})
+	idp, err := mockidp.Start(context.Background(), mockidp.Config{TLS: tlsConf, Now: clk.Now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +235,7 @@ func jwtPolicy(t *testing.T, k *kit) (p *snapshot.Policy, token string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys := jwks.New(jwks.Options{Guard: guard, TLS: tlsconf.Client(ca.Pool()), Clock: k.clk})
+	keys := jwks.New(jwks.Options{Guard: guard, TLS: tlsconf.Client(ca.Pool()), Clock: clk})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- keys.Run(ctx) }()
@@ -235,17 +245,16 @@ func jwtPolicy(t *testing.T, k *kit) (p *snapshot.Policy, token string) {
 			t.Errorf("JWKS manager: %v", err)
 		}
 	})
-	f, err := jwt.NewFactory(keys, nil)
+	f, err = jwt.NewFactory(keys, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &v1alpha1.AuthJWTConfig{Issuers: []v1alpha1.JWTIssuer{{Issuer: idp.Issuer(), JWKSURL: idp.JWKSURL(), Audiences: []string{audience}}}}
-	p = policyOf(t, k, "jwt", phase.ClassAuth, v1alpha1.PolicyTypeAuthJWT, f, cfg, phase.ScopeRoute, phase.OnRequestHeaders)
 	token, err = idp.Mint(mockidp.RS256, map[string]any{"aud": audience, "sub": "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p, token
+	cfg = &v1alpha1.AuthJWTConfig{Issuers: []v1alpha1.JWTIssuer{{Issuer: idp.Issuer(), JWKSURL: idp.JWKSURL(), Audiences: []string{audience}}}}
+	return f, cfg, token
 }
 
 // keyPolicy returns an auth.api-key Policy that reads the key from

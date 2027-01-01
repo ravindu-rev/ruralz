@@ -115,8 +115,10 @@ var (
 // continues in every other Phase. The decision follows Security and
 // identity, Figure 2:
 //
-//   - no field line of config.header, or an empty value: 401 RZ-AUTH-001;
-//   - more than one field line, in any case: 401 RZ-AUTH-002;
+//   - no field line of config.header, or an empty value, and no key of a
+//     page (auth.Read): 401 RZ-AUTH-001;
+//   - more than one field line, in any case, or a key of a page that cannot
+//     be read: 401 RZ-AUTH-002;
 //   - a key whose SHA-256 digest no Consumer holds: 401 RZ-AUTH-002;
 //   - a held key the Revoker lists: 401 RZ-AUTH-004;
 //   - a key two Consumers hold, or an earlier Policy already authenticated
@@ -130,16 +132,12 @@ func (f *Filter) Handle(_ context.Context, p phase.Phase, x filter.Exchange) fil
 	if p != phase.OnRequestHeaders {
 		return filter.Next()
 	}
-	h := x.Header()
-	key, lines := auth.Single(h, f.canonical)
-	auth.Strip(h, f.canonical)
-	switch {
-	case lines == 0 || (lines == 1 && key == ""):
-		return f.Deny(x, auth.CodeMissing)
-	case lines > 1:
-		return f.Deny(x, auth.CodeInvalid)
+	cred := auth.Read(x, f.canonical)
+	auth.Strip(x.Header(), f.canonical)
+	if cred.Code != "" {
+		return f.Deny(x, cred.Code)
 	}
-	digest := identity.DigestString(key)
+	digest := identity.DigestString(cred.Value)
 	c, ambiguous := f.index.APIKey(digest)
 	if c == nil && !ambiguous {
 		return f.Deny(x, auth.CodeInvalid)

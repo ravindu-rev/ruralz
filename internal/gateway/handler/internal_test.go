@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -234,7 +235,7 @@ func TestInternalRequest(t *testing.T) {
 			if got != want {
 				t.Errorf("the Route got %+v, want %+v", got, want)
 			}
-			if w := (filter.Received{Authority: toolHost + ":8443", RawQuery: "x=1&x=2", ContentLength: 7, Internal: true}); rcv != w {
+			if w := (filter.Received{Authority: toolHost + ":8443", RawQuery: "x=1&x=2", ContentLength: 7, Internal: true}); !reflect.DeepEqual(rcv, w) {
 				t.Errorf("Received = %+v, want %+v, on the port of the client's request", rcv, w)
 			}
 			if all := []string{"onRequestHeaders", "onRequestBody", "onRoute", "onResponse", "onLog"}; !slices.Equal(phases, all) {

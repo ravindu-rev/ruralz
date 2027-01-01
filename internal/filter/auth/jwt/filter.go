@@ -69,12 +69,12 @@ var (
 // continues in every other Phase. The decision follows Security and
 // identity, Figure 2:
 //
-//   - no Authorization field, or a scheme other than Bearer: 401
-//     RZ-AUTH-001;
-//   - more than one Authorization line, a token that is not a JWS compact
-//     token of at most MaxTokenBytes, an alg other than RS256, PS256, ES256
-//     or EdDSA, a crit header, a payload that is not a JSON object: 401
-//     RZ-AUTH-002;
+//   - no Authorization field and no token of a page (auth.Read), or a scheme
+//     other than Bearer: 401 RZ-AUTH-001;
+//   - more than one Authorization line, a token of a page that cannot be
+//     read, a token that is not a JWS compact token of at most MaxTokenBytes,
+//     an alg other than RS256, PS256, ES256 or EdDSA, a crit header, a
+//     payload that is not a JSON object: 401 RZ-AUTH-002;
 //   - an iss naming no configured issuer: 401 RZ-AUTH-003;
 //   - the issuer has no usable keys: CannotDecide with RZ-AUTH-006, which
 //     failureMode closed answers with 401 RZ-AUTH-006, and a fetch is
@@ -94,21 +94,22 @@ var (
 //
 // Otherwise the request identity is set: method jwt, the verified claims,
 // the bound Consumer or none. The Authorization field is forwarded
-// upstream unchanged (Security and identity, "Request hardening").
+// upstream unchanged (Security and identity, "Request hardening"); the
+// token of a page is in no field, so no Upstream gets it.
 func (f *Filter) Handle(_ context.Context, p phase.Phase, x filter.Exchange) filter.Result {
 	if p != phase.OnRequestHeaders {
 		return filter.Next()
 	}
-	value, lines := auth.Single(x.Header(), headerAuthorization)
-	switch {
-	case lines == 0:
-		return f.Deny(x, auth.CodeMissing)
-	case lines > 1:
-		return f.Deny(x, auth.CodeInvalid)
+	cred := auth.Read(x, headerAuthorization)
+	if cred.Code != "" {
+		return f.Deny(x, cred.Code)
 	}
-	raw, bearer := bearerToken(value)
-	if !bearer {
-		return f.Deny(x, auth.CodeMissing)
+	raw := cred.Value
+	if !cred.Page {
+		var bearer bool
+		if raw, bearer = bearerToken(raw); !bearer {
+			return f.Deny(x, auth.CodeMissing)
+		}
 	}
 	s := f.codec.getScratch()
 	defer f.codec.putScratch(s)

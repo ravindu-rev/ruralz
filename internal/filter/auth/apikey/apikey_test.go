@@ -5,6 +5,7 @@ package apikey
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"testing"
@@ -358,5 +359,38 @@ func TestDecisionsCounted(t *testing.T) {
 	}
 	if d.allow != 2 || d.deny[auth.CodeInvalid] != 1 || d.deny[auth.CodeMissing] != 1 {
 		t.Fatalf("decisions = %d allow, %v deny", d.allow, d.deny)
+	}
+}
+
+// ofPage returns x as the handshake of a WebSocket whose page sent keys as subprotocols.
+func ofPage(x *filtertest.Exchange, keys ...string) *filtertest.Exchange {
+	x.ReceivedV.Upgrade = true
+	for _, k := range keys {
+		x.ReceivedV.PageCredentials = append(x.ReceivedV.PageCredentials, base64.RawURLEncoding.EncodeToString([]byte(k)))
+	}
+	return x
+}
+
+// TestKeyOfAPage checks docs/architecture/08-security-and-identity.md "Credentials of a
+// page that opens a WebSocket": a key that came as a subprotocol is judged as one in the
+// header, which has nothing, and not read beside one that is there.
+func TestKeyOfAPage(t *testing.T) {
+	f := build(t, buildEnv(nil, nil, consumer("acme", "gold", literal("primary", keyAcme)), consumer("globex", "", literal("primary", keyGlobex))))
+	x := ofPage(exchange(nil), keyAcme)
+	if id := wantAllow(t, f.Handle(t.Context(), phase.OnRequestHeaders, x), x, "acme"); id.Method != filter.MethodAPIKey || id.Principal != "acme" {
+		t.Errorf("identity = %+v, want that of the key in a header", id)
+	}
+	x = ofPage(withKey(keyGlobex), keyAcme)
+	wantAllow(t, f.Handle(t.Context(), phase.OnRequestHeaders, x), x, "globex")
+	for name, x := range map[string]*filtertest.Exchange{
+		"a key that nobody holds":                ofPage(exchange(nil), "guess-0123456789abcdefghijklmno"),
+		"two keys":                               ofPage(exchange(nil), keyAcme, keyAcme),
+		"no base64url":                           {Hdr: http.Header{}, ReceivedV: filter.Received{Upgrade: true, PageCredentials: []string{keyAcme + "="}}},
+		"a key beside one that nobody holds":     ofPage(withKey("guess-0123456789abcdefghijklmno"), keyAcme),
+		"a key beside two lines of the header's": ofPage(exchange(http.Header{"X-Api-Key": {keyAcme, keyAcme}}), keyAcme),
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantDeny(t, f.Handle(t.Context(), phase.OnRequestHeaders, x), x, auth.CodeInvalid, defaultChallenge)
+		})
 	}
 }

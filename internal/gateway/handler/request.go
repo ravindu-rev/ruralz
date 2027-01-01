@@ -30,6 +30,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/tap"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/mirror"
+	"github.com/ravindu-rev/ruralz/internal/gateway/websocket/handshake"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
@@ -103,6 +104,11 @@ type state struct {
 	// admission strip removes them: they name hop-by-hop fields of the
 	// request's trailer section too.
 	connOpts []string
+	// page has the credentials that the script of a page sent as subprotocols, and
+	// pageSize and pageLines what they took of the header section (takeCredentials).
+	page      []string
+	pageSize  int64
+	pageLines int
 	// redirect and locHdr hold a redirect Route's answer (st.redirectTo);
 	// offer is the offer of the request's first attempt to its Route's
 	// mirrors (MirrorAttempt).
@@ -200,6 +206,7 @@ func (st *state) reset() {
 	st.decision, st.span, st.spanEnded, st.tls, st.src, st.resp = emit.Decision{}, nil, false, filter.ConnTLS{}, filter.Source{}, filter.Response{}
 	st.deadline, st.listenerName, st.scheme, st.path, st.pathCode, st.hints, st.connOpts = time.Time{}, "", "", "", "", false, nil
 	st.prefix, st.readsCut = nil, false
+	st.page, st.pageSize, st.pageLines = nil, 0, 0
 	st.redirect, st.offer = snapshot.RedirectRequest{}, mirror.Offer{}
 	clear(st.locHdr)
 	st.status, st.code, st.generated, st.fromUpstream, st.abort, st.respBytes = 0, "", false, false, false, 0
@@ -253,6 +260,7 @@ func (st *state) begin(w http.ResponseWriter, r *http.Request, conn Conn, start 
 	st.up.own.Reset(start)
 	st.state.own.Reset(start)
 	st.reached.Store(false)
+	st.takeCredentials()
 	st.hints = st.caller == nil && r.ProtoAtLeast(1, 1)
 	st.wmu.Lock()
 	st.gen++
@@ -695,7 +703,7 @@ func (st *state) proxy(ctx context.Context, rt *snapshot.Route) {
 	case unserved(rt):
 		gen = st.nodeResponse(codeFault)
 	case upgrade && rt.Upgrade != nil:
-		x.SetUpgrade()
+		x.SetUpgrade(st.page)
 		st.serveCall(ctx, rt.Upgrade)
 		return
 	case upgrade:
@@ -854,6 +862,26 @@ func storeOf(s *snapshot.Snapshot) statestore.Store {
 		return nil
 	}
 	return s.StateStore.Store()
+}
+
+// takeCredentials takes the credentials that the script of a page sends as
+// subprotocols out of the header section, before anything reads it: out of any
+// request, so that no match, Policy, log, /tap event or Upstream sees one. Only
+// the auth Policies of a handshake get them
+// (docs/architecture/08-security-and-identity.md "Credentials of a page that
+// opens a WebSocket"). What they took of the section still counts in its limits
+// (harden).
+func (st *state) takeCredentials() {
+	h := st.r.Header
+	if len(h[handshake.FieldProtocol]) == 0 {
+		return
+	}
+	size, lines := fieldSize(handshake.FieldProtocol, h[handshake.FieldProtocol])
+	if st.page = handshake.TakeCredentials(h); len(st.page) == 0 {
+		return
+	}
+	left, leftLines := fieldSize(handshake.FieldProtocol, h[handshake.FieldProtocol])
+	st.pageSize, st.pageLines = size-left, lines-leftLines
 }
 
 // upgradesToWebSocket reports whether r asks for a WebSocket upgrade: an
