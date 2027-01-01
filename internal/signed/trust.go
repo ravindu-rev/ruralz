@@ -33,7 +33,7 @@ func NewRootChain(pinned *ecdsa.PublicKey) (RootChain, error) {
 	if err != nil {
 		return RootChain{}, err
 	}
-	return RootChain{Roots: []Root{{KeyID: keyIDOf(der), PublicKey: der}}}, nil
+	return RootChain{Roots: []Root{{KeyID: digestOf(der), PublicKey: der}}}, nil
 }
 
 // Newest returns the newest root and its key.
@@ -46,7 +46,7 @@ func (c RootChain) Newest() (Root, *ecdsa.PublicKey, error) {
 	if err != nil {
 		return Root{}, nil, err
 	}
-	if keyIDOf(r.PublicKey) != r.KeyID {
+	if digestOf(r.PublicKey) != r.KeyID {
 		return Root{}, nil, fmt.Errorf("%w: root %s does not match its key", ErrKey, r.KeyID)
 	}
 	return r, pub, nil

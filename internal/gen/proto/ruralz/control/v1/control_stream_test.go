@@ -153,6 +153,7 @@ func documentedFields() []field {
 		{"RevocationUpdate", "high_water_mark", 3, signed, "highWaterMark", ""},
 
 		{"RenewRequest", "csr", 1, "bytes", "csr", ""},
+		{"RenewRequest", "proof", 2, signed, "proof", ""},
 
 		{"RenewResponse", "certificate_chain", 1, "repeated bytes", "certificateChain", ""},
 		{"RenewResponse", "error", 2, pkg + "ErrorDetail", "error", ""},

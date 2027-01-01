@@ -367,7 +367,10 @@ func (s *Session) promote(ctx context.Context, p *controlv1.Signed) {
 // thirds of the certificate's lifetime, and again with backoff while
 // Ruralz Control cannot answer.
 type renewal struct {
-	s       *Session
+	s *Session
+	// id is the identity that the stream was opened under: its key proves that
+	// the Node asks.
+	id      *enrollment.Identity
 	timer   clock.Timer
 	backoff controlstream.Backoff
 	// pending is the request Ruralz Control has not answered, nil without
@@ -378,7 +381,7 @@ type renewal struct {
 
 // newRenewal arms the renewal of the certificate st was opened with.
 func newRenewal(st *stream) *renewal {
-	return &renewal{s: st.s, timer: st.s.clk.NewTimerAt(st.id.RenewalAt()), backoff: controlstream.Backoff{Rand: st.s.cfg.Rand}}
+	return &renewal{s: st.s, id: st.id, timer: st.s.clk.NewTimerAt(st.id.RenewalAt()), backoff: controlstream.Backoff{Rand: st.s.cfg.Rand}}
 }
 
 // due sends a request, or gives up on one nobody answered and tries again
@@ -393,9 +396,16 @@ func (r *renewal) due(ctx context.Context, cs controlstream.ClientStream) error 
 		r.again(ctx, err.Error())
 		return nil
 	}
+	proof, err := r.id.SignRenewal(ctx, p.Request, r.s.clk.Now())
+	if err != nil {
+		r.again(ctx, err.Error())
+		return nil
+	}
 	r.pending = p
 	r.timer.Reset(renewTimeout)
-	return cs.Send(&controlv1.StreamRequest{Message: &controlv1.StreamRequest_RenewRequest{RenewRequest: &controlv1.RenewRequest{Csr: p.Request}}})
+	return cs.Send(&controlv1.StreamRequest{Message: &controlv1.StreamRequest_RenewRequest{RenewRequest: &controlv1.RenewRequest{
+		Csr: p.Request, Proof: controlstream.Signed(proof),
+	}}})
 }
 
 // again schedules another request, logging a reason that is not the last

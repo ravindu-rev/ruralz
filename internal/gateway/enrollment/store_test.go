@@ -4,6 +4,7 @@
 package enrollment
 
 import (
+	"crypto/ecdsa"
 	"crypto/x509"
 	"errors"
 	"os"
@@ -226,6 +227,39 @@ func TestSignRevocationAck(t *testing.T) {
 	}
 	if _, err := id.SignRevocationAck(t.Context(), nonce[:3], 1); err == nil {
 		t.Error("a nonce of 3 bytes was signed")
+	}
+}
+
+// TestSignRenewal: the request for the next certificate is proven with the key
+// of the certificate that the Node has, over the request's digest and the time.
+func TestSignRenewal(t *testing.T) {
+	r := newRig(t)
+	r.enroll()
+	id := r.store.Current()
+	p, err := r.store.NewRenewal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := id.SignRenewal(t.Context(), p.Request, r.clk.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := r.store.Certificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := signed.ParsePublicKey(leaf.RawSubjectPublicKeyInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got signed.RenewalProof
+	want := signed.RenewalProofOf(p.Request, r.clk.Now())
+	if err := signed.Open(env, map[string]*ecdsa.PublicKey{env.KeyID: pub}, &got); err != nil || got.CSRDigest != want.CSRDigest || !got.Time.Equal(r.clk.Now()) {
+		t.Errorf("the proof is %+v, %v, want %+v", got, err, want)
 	}
 }
 

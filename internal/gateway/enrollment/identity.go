@@ -335,3 +335,15 @@ func (i *Identity) SignRevocationAck(ctx context.Context, nonce []byte, sequence
 	}
 	return env, nil
 }
+
+// SignRenewal signs the certificate request, DER, that a Node makes at a time
+// for its next certificate, with the enrollment key: the request proves the
+// next key alone. It goes with the key of the certificate its stream
+// presented, as an answer to a RevocationUpdate does.
+func (i *Identity) SignRenewal(ctx context.Context, csr []byte, at time.Time) (signed.Envelope, error) {
+	env, err := signed.Sign(ctx, signed.KeySigner{Key: i.key}, signed.RenewalProofOf(csr, at))
+	if err != nil {
+		return signed.Envelope{}, fmt.Errorf("enrollment: %w", err)
+	}
+	return env, nil
+}

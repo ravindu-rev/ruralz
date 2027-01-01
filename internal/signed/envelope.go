@@ -11,9 +11,10 @@
 // assignments, promotions, revocation entries, high-water marks, backup
 // manifests and Node revocation lists; only the offline trust root signs
 // anchor sets, the root links that extend its chain and retirement
-// records; and a Node signs its answers to revocation updates with its
-// enrollment key. Ruralz Control signs, Nodes and the CLI verify, and
-// ruralz trust sign signs for the root offline.
+// records; and a Node signs its answers to revocation updates and its
+// requests for the next certificate with its enrollment key. Ruralz Control
+// signs, Nodes and the CLI verify, and ruralz trust sign signs for the root
+// offline.
 package signed
 
 import (
@@ -122,12 +123,12 @@ func KeyID(pub *ecdsa.PublicKey) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return keyIDOf(der), nil
+	return digestOf(der), nil
 }
 
-// keyIDOf returns the key ID of a DER SubjectPublicKeyInfo.
-func keyIDOf(der []byte) string {
-	sum := sha256.Sum256(der)
+// digestOf returns sha256: and the lower-case hex SHA-256 of b.
+func digestOf(b []byte) string {
+	sum := sha256.Sum256(b)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 

@@ -5,6 +5,7 @@ package session
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"maps"
 	"strings"
 	"testing"
@@ -148,9 +149,32 @@ func TestRepliesPromote(t *testing.T) {
 	st.Quiet(t)
 }
 
+// proven returns when a Node made a RenewRequest: its proof verifies with the key
+// of the certificate that the stream presented, and names the request.
+func proven(t *testing.T, st *mockcontrol.Stream, req *controlv1.RenewRequest) time.Time {
+	t.Helper()
+	env, err := controlstream.Envelope(req.GetProof())
+	if err != nil {
+		t.Fatalf("the proof of a renewal: %v", err)
+	}
+	pub, err := signed.ParsePublicKey(st.Peer.Certificate.RawSubjectPublicKeyInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var proof signed.RenewalProof
+	if err := signed.Open(env, map[string]*ecdsa.PublicKey{env.KeyID: pub}, &proof); err != nil {
+		t.Fatalf("the proof of a renewal: %v", err)
+	}
+	if want := signed.RenewalProofOf(req.GetCsr(), proof.Time.Time); proof.CSRDigest != want.CSRDigest {
+		t.Fatalf("the proof names the request %s, want %s", proof.CSRDigest, want.CSRDigest)
+	}
+	return proof.Time.Time
+}
+
 // renew answers a RenewRequest as Ruralz Control does.
 func renew(t *testing.T, r *rig, st *mockcontrol.Stream, req *controlv1.RenewRequest) {
 	t.Helper()
+	proven(t, st, req)
 	chain, err := r.srv.Certify(req.GetCsr(), nodecert.Identity{Cluster: st.Peer.Cluster, NodeID: st.Peer.NodeID})
 	if err != nil {
 		t.Fatal(err)
@@ -194,6 +218,35 @@ func TestRenewal(t *testing.T) {
 	}
 	if got := r.newStore().Current(); got == nil || !got.Expires().Equal(next.Expires()) {
 		t.Error("the renewed certificate is not saved")
+	}
+}
+
+// TestRenewalIsProven: each RenewRequest of a stream carries the Node's own
+// signature over the request and the time, by the key of the certificate that the
+// stream presented, also once the Node has the next one.
+func TestRenewalIsProven(t *testing.T) {
+	r := newRig(t)
+	r.srv.CertificateLife = 90 * time.Second // renewed after 60 s
+	id := r.enroll()
+	r.start()
+	st := r.attach()
+	r.due(60 * time.Second)
+	var asked []time.Time
+	for range 2 {
+		for range 2 {
+			r.clk.Advance(20 * time.Second)
+			st.Reply(t, nil, -1, 0)
+			r.due(60 * time.Second) // the reply counts: the stream is not silent
+		}
+		r.clk.Advance(20 * time.Second)
+		req := st.RenewRequest(t)
+		asked = append(asked, proven(t, st, req))
+		renew(t, r, st, req)
+		r.eventually("the renewal", func() bool { return r.store.Current() != id })
+		id = r.store.Current()
+	}
+	if !asked[0].Equal(start().Add(60*time.Second)) || !asked[1].Equal(start().Add(120*time.Second)) {
+		t.Errorf("the requests were made at %v", asked)
 	}
 }
 
