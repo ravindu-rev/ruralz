@@ -50,7 +50,7 @@ func TestTLS(t *testing.T) {
 		{"not offered", false, func(o *server.Options) { o.TLSConfig = nil }, false, resilience.KindTLS},
 		{"without a client certificate", false, func(o *server.Options) { o.TLSVerify = true }, false, resilience.KindConnect},
 		{"required of a client without it", false, func(*server.Options) {}, true, resilience.KindTLS},
-		{"offered to a client without it", false, func(o *server.Options) { o.AllowNonTLS, o.TLSTimeout = true, 0.01 }, true, resilience.KindNone},
+		{"offered to a client without it", false, func(o *server.Options) { o.AllowNonTLS = true }, true, resilience.KindNone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
