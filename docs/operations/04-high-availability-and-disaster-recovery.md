@@ -348,6 +348,9 @@ Home Region lost (FC-5), Planned (M4: Multi-region) for multi-region, or a singl
 
 5. Sign in again, as accounts with their passwords and TOTP enrollments stay while sessions and API tokens do not. Recreate API tokens, then re-issue `ruralz node revoke` for each post-backup revocation of a Node in the external audit export, and add the post-backup revocation entries again ([hold](#holding-deliveries-during-recovery)); without it, those certificates stay valid until expiry and those credentials are accepted again.
 6. Add two voters (`ruralz control join`, then `ruralz control serve`), or, with PostgreSQL, two replicas (`ruralz control serve` on empty data directories); repoint forge webhooks, and make the host in Nodes' `RURALZ_CONFIG=ruralz-control://HOST:8091`, or that of their [second address](../architecture/04-control-plane-and-gitops.md#a-second-address), resolve to the restored replicas. Re-join each relay from an empty data directory with a new relay-role token (OQ-control-plane-and-gitops-15); until then its Nodes turn to the restored replicas as their second address, or are pointed at them.
+
+   On T4 the replacement Job of each release of relays does this by itself, once its Secret holds an API token of the restored deployment and the volumes of its relays are deleted ([Operating a release](01-deployment-topologies.md#operating-a-release)).
+
 7. Nodes enrolled after the backup lack Enrollment records, so `Hello` refuses them with `RZ-CP-003`, and they [re-enroll](#re-enrollment-after-a-restore-or-rebuild) in the background while serving.
 8. Run the [hold](#holding-deliveries-during-recovery) checks, then confirm it with `ruralz control confirm`.
 

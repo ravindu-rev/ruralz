@@ -10,9 +10,19 @@
 control:
   # false installs only Nodes; nodes.config is then required.
   enabled: true
-  # Three voters, or five to survive two failures. With the Control Store in
-  # PostgreSQL two are enough to survive one.
-  replicas: 3
+  # replica, which is Ruralz Control itself, or relay, Planned (M4:
+  # Multi-region): the release is then of another Region than the replicas, and
+  # its pods pass on to its Nodes what the replicas send them. They have no
+  # Control Store, no key of the deployment and no REST API. A relay needs
+  # config.relay.peers below. The volumes of one role do not serve the other.
+  role: replica
+  # Null is three replicas or two relays. Of replicas, three voters, or five to
+  # survive two failures; with the Control Store in PostgreSQL two are enough to
+  # survive one. Of relays, a staging Region may run one: while its pod is
+  # replaced the Nodes go on with what they have, but none gets a change or a
+  # revocation and none enrolls, unless relay.home.stream gives them a second
+  # address.
+  replicas: null
   image:
     # Tag of ghcr.io/ravindu-rev/ruralz-control, with or without a digest:
     # "0.2.0" or "0.2.0@sha256:<64 hex>". Empty is the chart's appVersion.
@@ -26,37 +36,71 @@ control:
       cpu: "2"
       memory: 4Gi
   persistence:
-    # Volume of the Control Store, or, with that in PostgreSQL, of the replica's
-    # identity and its copy of the content. It cannot change after the install.
+    # Volume of the Control Store, or, with that in PostgreSQL and for a relay,
+    # of the pod's identity and its copy of the content. It cannot change after
+    # the install.
     size: 20Gi
   # Only ordinals from this number on take a new version: to upgrade, set it
-  # to the number of replicas and lower it one at a time.
+  # to the number of pods and lower it one at a time.
   partition: 0
   # The Job that helm uninstall runs last. The CustomResourceDefinitions of
   # ruralz.io stay, and the Job takes the release's conversion webhook out of
   # them, so that every object stays readable. Only a release that has the
-  # webhook and control.config.crd.bindings runs it. With false, do it by
-  # hand: kubectl replace -f ruralz-crds.yaml.
-  cleanupJob: true
+  # webhook and control.config.crd.bindings runs it. Null is true. With false,
+  # do it by hand: kubectl replace -f ruralz-crds.yaml.
+  cleanupJob: null
+  # Of a release with role relay alone, Planned (M4: Multi-region).
+  relay:
+    # HOST:8091 as this release's Nodes dial it, which every relay advertises
+    # and its certificate names. Empty is the Service <release>-control-stream,
+    # by its name within this Kubernetes cluster. For Nodes outside of it, a
+    # load balancer in front of that Service, which passes TCP through. A relay
+    # keeps the address it joined with.
+    advertise: ""
+    home:
+      # The REST API of the home Region's Ruralz Control, as https://HOST:PORT.
+      # With it the CronJob <release>-control-replacement gets a join token for
+      # each relay that waits on an empty volume, those of an install included,
+      # and the fingerprints that the Nodes enroll with. It needs
+      # config.relay.clusters and the Secret <release>-control-replacement with
+      # the keys token and ca.crt. Empty leaves all of it to the operator.
+      api: ""
+      # HOST:8091 of the home Region's Ruralz Control, which the Nodes dial
+      # while no relay serves them. Only with nodes.config empty.
+      stream: ""
   # The process configuration of ruralz-control, as in
   # docs/architecture/04-control-plane-and-gitops.md, "Process
   # configuration". Every file it names is a key of the Secret
-  # <release>-control-files, mounted at /etc/ruralz/files. The chart sets
-  # bootstrap.adminCredentialFile.
-  config:
-    # 32 random bytes, the same on every replica.
-    keyEncryptionKeyFile: /etc/ruralz/files/key-encryption-key
-    trust:
-      # The offline trust root's public key, PEM.
-      rootKeyFile: /etc/ruralz/files/trust-root.pem
+  # <release>-control-files, mounted at /etc/ruralz/files.
+  #
+  # For replicas the chart sets bootstrap.adminCredentialFile, and, where they
+  # are not given here, keyEncryptionKeyFile, 32 random bytes that are the same
+  # on every replica, and trust.rootKeyFile, the offline trust root's public key
+  # in PEM:
+  #
+  #   keyEncryptionKeyFile: /etc/ruralz/files/key-encryption-key
+  #   trust:
+  #     rootKeyFile: /etc/ruralz/files/trust-root.pem
+  #
+  # A relay takes relay, registries, enrollment.serviceAccounts and telemetry
+  # alone, and the chart sets none of them. relay.peers are the home Region's
+  # replicas, or a load balancer in front of them, by names that resolve here;
+  # relay.clusters are the Clusters it serves, and without them it serves all
+  # that its join token names:
+  #
+  #   relay:
+  #     peers: [control-relays.shop.example:8092]
+  #     clusters: [prod-us-east]
+  config: {}
 
 # Ruralz Gateway Nodes, the StatefulSet <release>-nodes.
 nodes:
   # RURALZ_CONFIG, whose scheme selects the mode: ruralz-control://HOST:8091,
   # oci://REPOSITORY:TAG, oci://REPOSITORY@sha256:<64 hex>, or the absolute
   # path of a Bundle, such as /etc/ruralzd/files/bundle.yaml. Empty is this
-  # release's Ruralz Control. A second HOST:8091 after a comma, for while the
-  # first serves no Control Stream, is Planned (M4: Multi-region).
+  # release's Ruralz Control, and after it control.relay.home.stream. A second
+  # HOST:8091 after a comma, for while the first serves no Control Stream, is
+  # Planned (M4: Multi-region).
   config: ""
   # RURALZ_REGION, the Region the Nodes run in, by the name the operator gives
   # it: 1 to 63 characters from [a-z0-9-]. A Node serves an AIModel with

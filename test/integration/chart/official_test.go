@@ -552,6 +552,11 @@ func (o *official) install(dir, values string, args ...string) manifest {
 	return o.run("install", dir, values, args...)
 }
 
+func (o *official) upgrade(dir, values string, args ...string) manifest {
+	o.t.Helper()
+	return o.run("upgrade", dir, values, args...)
+}
+
 // helm runs Helm as the administrator and returns what it prints. Whatever it
 // says beside that, such as a warning of the API server, is an error.
 func (o *official) helm(args ...string) (string, error) {

@@ -4,6 +4,7 @@
 package chart
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -74,6 +75,85 @@ func hasStatus(err error, status int) bool {
 	return errors.As(err, &pe) && pe.status == status
 }
 
+// apiRequest is one request of the REST API.
+type apiRequest struct {
+	method, path string
+	// in is the JSON document it sends, nil for none.
+	in any
+	// out takes the JSON document that answers it; nil reads none.
+	out any
+}
+
+// send sends the request with the credential over transport to the server at
+// base, its https address without a path, and reads the answer. It follows no
+// redirect, which is an answer like any other failure.
+func (r apiRequest) send(ctx context.Context, transport *http.Transport, base, credential string) error {
+	ctx, cancel := context.WithTimeout(ctx, apiTimeout)
+	defer cancel()
+	var body []byte
+	if r.in != nil {
+		var err error
+		if body, err = json.Marshal(r.in); err != nil {
+			return err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, r.method, base+r.path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+credential)
+	req.Header.Set("Accept", "application/json")
+	if r.in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	client := &http.Client{
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return withoutCredential(err, credential)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := readAnswer(ctx, resp.Body)
+	if err != nil {
+		return err
+	}
+	if len(b) > maxAnswer {
+		return fmt.Errorf("the answer to %s %s is over %d bytes", r.method, r.path, maxAnswer)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		var doc struct {
+			Code   string `json:"code"`
+			Detail string `json:"detail"`
+		}
+		_ = json.Unmarshal(b, &doc)
+		return &problemError{status: resp.StatusCode, code: redact(doc.Code, credential), detail: redact(doc.Detail, credential)}
+	}
+	if r.out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(b, r.out); err != nil {
+		return fmt.Errorf("the answer to %s %s: %w", r.method, r.path, err)
+	}
+	return nil
+}
+
+// redact takes the credential out of a server's text, which goes to the log: a
+// server may send back what it was sent.
+func redact(text, credential string) string {
+	return strings.ReplaceAll(text, credential, "(the credential)")
+}
+
+// withoutCredential returns err, or its text alone when that holds the
+// credential.
+func withoutCredential(err error, credential string) error {
+	if text := err.Error(); strings.Contains(text, credential) {
+		return errors.New(redact(text, credential))
+	}
+	return err
+}
+
 // call sends one request to a replica and decodes its answer into out,
 // when out is not nil. It asks the next replica when one cannot be
 // reached, is not verified or has no leader to forward to.
@@ -83,7 +163,7 @@ func (a *restAPI) call(ctx context.Context, method, path string, out any) error 
 		if pod.IP == "" || pod.Deleting || (pod.report.APIKey == "" && a.serverCA == "") {
 			continue
 		}
-		err := a.callPod(ctx, pod, method, path, out)
+		err := a.callPod(ctx, pod, apiRequest{method: method, path: path, out: out})
 		var pe *problemError
 		if err == nil || (errors.As(err, &pe) && pe.status != http.StatusServiceUnavailable) {
 			return err
@@ -100,49 +180,14 @@ func (a *restAPI) call(ctx context.Context, method, path string, out any) error 
 }
 
 // callPod sends one request to pod.
-func (a *restAPI) callPod(ctx context.Context, pod replicaPod, method, path string, out any) error {
-	ctx, cancel := context.WithTimeout(ctx, apiTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, "https://"+net.JoinHostPort(pod.IP, portAPI)+path, http.NoBody)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+a.credential)
-	req.Header.Set("Accept", "application/json")
-	client := &http.Client{
-		Transport: &http.Transport{
-			// The pods are reached directly, whatever proxy variables say.
-			Proxy: nil, DialContext: a.p.dialReplica, TLSClientConfig: a.tls(pod), DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	b, err := readAnswer(ctx, resp.Body)
-	if err != nil {
-		return err
-	}
-	if len(b) > maxAnswer {
-		return fmt.Errorf("the answer to %s %s is over %d bytes", method, path, maxAnswer)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		var doc struct {
-			Code   string `json:"code"`
-			Detail string `json:"detail"`
-		}
-		_ = json.Unmarshal(b, &doc)
-		return &problemError{status: resp.StatusCode, code: doc.Code, detail: doc.Detail}
-	}
-	if out == nil {
-		return nil
-	}
-	if err := json.Unmarshal(b, out); err != nil {
-		return fmt.Errorf("the answer to %s %s: %w", method, path, err)
-	}
-	return nil
+func (a *restAPI) callPod(ctx context.Context, pod replicaPod, r apiRequest) error {
+	return r.send(ctx, transport(a.p.dialReplica, a.tls(pod)), "https://"+net.JoinHostPort(pod.IP, portAPI), a.credential)
+}
+
+// transport returns the transport of one call over dial: a server is reached
+// directly, whatever proxy variables say.
+func transport(dial func(ctx context.Context, network, address string) (net.Conn, error), cfg *tls.Config) *http.Transport {
+	return &http.Transport{Proxy: nil, DialContext: dial, TLSClientConfig: cfg, DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10}
 }
 
 // readAnswer returns an answer that came before ctx ended, up to a byte over
@@ -189,7 +234,14 @@ type trust struct {
 // trust reads the fingerprints of the trust root and the server CA.
 func (a *restAPI) trust(ctx context.Context) (trust, error) {
 	var t trust
-	if err := a.call(ctx, http.MethodGet, "/api/v1/trust", &t); err != nil {
+	err := a.call(ctx, http.MethodGet, "/api/v1/trust", &t)
+	return t.checked(err)
+}
+
+// checked returns t, which a call that ended with err read, when both
+// fingerprints are there.
+func (t trust) checked(err error) (trust, error) {
+	if err != nil {
 		return trust{}, fmt.Errorf("reading the trust fingerprints: %w", err)
 	}
 	if !isFingerprint(t.TrustRoot) || !isFingerprint(t.ServerCA) {

@@ -68,6 +68,8 @@ type api interface {
 	// install installs the chart in dir with a values file and more arguments
 	// of Helm, and returns the objects of the release, those of its hooks too.
 	install(dir, values string, args ...string) manifest
+	// upgrade upgrades the installed release, with the arguments of install.
+	upgrade(dir, values string, args ...string) manifest
 	// uninstall uninstalls the release m, whose hooks' Jobs run runs to their
 	// end.
 	uninstall(m manifest, run func(j *batchv1.Job) (code int, message string))
@@ -134,7 +136,7 @@ func (v variant) at(t *testing.T, addr netip.AddrPort, services func(ctx context
 // render renders the chart with access to the cluster.
 func (c cluster) render(t *testing.T, name string, args ...string) manifest {
 	t.Helper()
-	return renderChart(t, chartDir, c.kubeconfig, name, append(slices.Clone(c.helm), args...)...)
+	return renderChart(t, chartOf(t, name), c.kubeconfig, name, append(slices.Clone(c.helm), args...)...)
 }
 
 // memory is the API of internal/testkit/kubeapi, which holds what the pods of
@@ -147,6 +149,8 @@ type memory struct {
 	mu       sync.Mutex
 	accounts map[string]kubeapi.Account
 	created  int
+	// release is what install installed.
+	release manifest
 }
 
 // newMemory starts the API in memory of the release's namespace.
@@ -186,6 +190,25 @@ func (m *memory) conversions() (succeeded int, wrong []string) {
 		succeeded++
 	}
 	return succeeded, wrong
+}
+
+// upgrade installs the release as it is now, and deletes the Secrets and the
+// ConfigMaps that it does not have any more.
+func (m *memory) upgrade(dir, values string, args ...string) manifest {
+	m.t.Helper()
+	before := m.release
+	out := m.install(dir, values, args...)
+	for _, o := range all[*corev1.Secret](before) {
+		if _, has := find[*corev1.Secret](out, o.Name); !has {
+			m.Delete(kubeapi.Secrets, o.Name)
+		}
+	}
+	for _, o := range all[*corev1.ConfigMap](before) {
+		if _, has := find[*corev1.ConfigMap](out, o.Name); !has {
+			m.Delete(kubeapi.ConfigMaps, o.Name)
+		}
+	}
+	return out
 }
 
 // install creates the Secrets and the ConfigMaps of the rendered release, and
@@ -228,6 +251,7 @@ func (m *memory) install(dir, values string, args ...string) manifest {
 		m.accounts[account.Name] = m.Account(account.Name, rules...)
 		m.mu.Unlock()
 	}
+	m.release = out
 	return out
 }
 

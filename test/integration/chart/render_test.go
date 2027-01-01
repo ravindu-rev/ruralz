@@ -150,11 +150,25 @@ func valuesFiles(t testing.TB) []string {
 	return names
 }
 
+// relayValues is the values file of a release of relays.
+const relayValues = "relay"
+
+// chartOf returns the chart that the values file name is for: the one of the
+// repository, or for a release of relays, which that refuses until its release
+// serves them, the one of a release that does.
+func chartOf(t testing.TB, name string) string {
+	t.Helper()
+	if name == relayValues {
+		return multiRegionChart(t, true)
+	}
+	return chartDir
+}
+
 // render renders the chart with the values file name, or the chart's own
 // values when name is empty, and more helm arguments.
 func render(t testing.TB, name string, args ...string) manifest {
 	t.Helper()
-	return renderChart(t, chartDir, "", name, args...)
+	return renderChart(t, chartOf(t, name), "", name, args...)
 }
 
 // renderChart renders the chart in dir as render does, with the cluster of

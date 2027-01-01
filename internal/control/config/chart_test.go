@@ -123,6 +123,11 @@ func TestChartSchemaHoldsEverySetting(t *testing.T) {
 				compare(strings.TrimPrefix(name+"."+key, "."), p, fields[key])
 			}
 			for _, key := range slices.Sorted(maps.Keys(props)) {
+				if typ == reflect.TypeFor[Config]() && key == "relay" {
+					// The settings of a regional relay, Planned (M4: Multi-region),
+					// are in the file of a relay alone, and Config is a replica's.
+					continue
+				}
 				if _, ok := fields[key]; !ok {
 					t.Errorf("%s: the schema names it, and Parse refuses it", strings.TrimPrefix(name+"."+key, "."))
 				}

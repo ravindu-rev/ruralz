@@ -161,15 +161,80 @@ readinessProbe:
 {{- end }}
 
 {{- /*
+ruralz.multiRegion is "true" in the chart of a release that serves what a
+deployment of several Regions takes, Planned (M4: Multi-region): relays, the
+postgres driver of the Control Store and a second address of the Nodes. Without
+it checks.yaml refuses each, before an upgrade replaces a pod by one that does
+not start.
+*/ -}}
+{{- define "ruralz.multiRegion" -}}
+{{- end }}
+
+{{- /*
+ruralz.relay is "true" when the pods of the release's Ruralz Control are
+regional relays of another Region's, which control.role says.
+*/ -}}
+{{- define "ruralz.relay" -}}
+{{- if eq "relay" (toString (get .Values.control "role")) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{- /*
+ruralz.relayValues are control.relay as a JSON object with each of its values,
+empty where none is given: the values of an earlier chart lack them.
+*/ -}}
+{{- define "ruralz.relayValues" -}}
+{{- $relay := get .Values.control "relay" | default dict -}}
+{{- $home := get $relay "home" | default dict -}}
+{{- dict "advertise" (get $relay "advertise") "api" (get $home "api") "stream" (get $home "stream") | toJson -}}
+{{- end }}
+
+{{- /*
+ruralz.controlReplicas is the number of the ruralz-control pods:
+control.replicas, or else three replicas or two relays.
+*/ -}}
+{{- define "ruralz.controlReplicas" -}}
+{{- int (get .Values.control "replicas" | default (ternary 2 3 (eq "true" (include "ruralz.relay" .)))) -}}
+{{- end }}
+
+{{- /*
+ruralz.controlConfig is the process configuration file of ruralz-control as
+JSON: control.config, and for a replica alone the chart's own settings, the
+files it takes its two keys from where the values name none, and the bootstrap
+credential. A relay refuses each of them.
+*/ -}}
+{{- define "ruralz.controlConfig" -}}
+{{- $config := deepCopy .Values.control.config -}}
+{{- if not (include "ruralz.relay" .) -}}
+{{- $keys := dict "keyEncryptionKeyFile" "/etc/ruralz/files/key-encryption-key" "trust" (dict "rootKeyFile" "/etc/ruralz/files/trust-root.pem") -}}
+{{- $credential := dict "bootstrap" (dict "adminCredentialFile" "/etc/ruralz/bootstrap/credential") -}}
+{{- $config = mergeOverwrite (merge $config $keys) $credential -}}
+{{- end -}}
+{{- toJson $config -}}
+{{- end }}
+
+{{- /*
+ruralz.streamAddress is HOST:PORT of the release's Control Stream, which its
+Nodes dial and which each of its relays advertises: control.relay.advertise, or
+else the Service of port 8091.
+*/ -}}
+{{- define "ruralz.streamAddress" -}}
+{{- (include "ruralz.relayValues" . | fromJson).advertise | default (printf "%s-control-stream.%s.svc:8091" .Release.Name .Release.Namespace) -}}
+{{- end }}
+
+{{- /*
 ruralz.nodesConfig is the Nodes' RURALZ_CONFIG: nodes.config, or else this
-release's Ruralz Control. ruralz.nodesMode is the mode its scheme selects:
-control, oci or path.
+release's Ruralz Control, and after it the home Region's that
+control.relay.home.stream names. ruralz.nodesMode is the mode its scheme
+selects: control, oci or path.
 */ -}}
 {{- define "ruralz.nodesConfig" -}}
 {{- if .Values.nodes.config -}}
 {{- .Values.nodes.config -}}
 {{- else if .Values.control.enabled -}}
-ruralz-control://{{ .Release.Name }}-control-stream.{{ .Release.Namespace }}.svc:8091
+ruralz-control://{{ include "ruralz.streamAddress" . }}
+{{- with (include "ruralz.relayValues" . | fromJson).stream }},{{ . }}{{ end -}}
 {{- end -}}
 {{- end }}
 
@@ -182,17 +247,8 @@ ruralz-control://{{ .Release.Name }}-control-stream.{{ .Release.Namespace }}.svc
 {{- end }}
 
 {{- /*
-ruralz.postgresDriver is "true" in the chart of a release that serves the
-postgres driver of the Control Store, Planned (M4: Multi-region). Without it
-checks.yaml refuses the driver, before an upgrade replaces a replica by one that
-does not start.
-*/ -}}
-{{- define "ruralz.postgresDriver" -}}
-{{- end }}
-
-{{- /*
 ruralz.onPostgres is "true" when the release keeps its Control Store in
-PostgreSQL. Its replicas join nothing and do not listen on 8092.
+PostgreSQL. Its replicas join nothing, and only relays dial their port 8092.
 */ -}}
 {{- define "ruralz.onPostgres" -}}
 {{- if eq "postgres" (toString (get .Values.control.config "controlStore" | default dict).driver) -}}
@@ -221,13 +277,12 @@ ruralz.io, separated by commas.
 
 {{- /*
 ruralz.cleanupJob is "true" when an uninstall runs the clean-up Job:
-control.cleanupJob is not false, which is also so when the values of an
-earlier chart lack it, and the release's leader may name its webhook in the
-CustomResourceDefinitions.
+control.cleanupJob is not false, and the release's leader may name its webhook
+in the CustomResourceDefinitions.
 */ -}}
 {{- define "ruralz.cleanupJob" -}}
 {{- $control := .Values.control -}}
-{{- $wanted := or (not (hasKey $control "cleanupJob")) $control.cleanupJob -}}
+{{- $wanted := ne "false" (toString (get $control "cleanupJob")) -}}
 {{- if and $wanted $control.enabled (get $control.config "crd" | default dict).bindings (include "ruralz.conversionWebhook" .) -}}
 true
 {{- end -}}
@@ -258,8 +313,9 @@ Secret to a container that needs nothing else of it.
 {{- end }}
 
 {{- /*
-ruralz.jobFlags are the flags that both the bootstrap and the replacement Job
-take. Without --join-secret they mint no join token.
+ruralz.jobFlags are the flags that the bootstrap Job and the replacement Job of
+either role take. Without --join-secret they mint no join token, and relays have
+no install marker: the home Region's replicas have it.
 */ -}}
 {{- define "ruralz.jobFlags" -}}
 {{- $release := .Release.Name -}}
@@ -270,7 +326,9 @@ take. Without --join-secret they mint no join token.
 - --join-secret={{ $release }}-control-join
 {{- end }}
 - --pins={{ $release }}-enrollment-pins
+{{- if not (include "ruralz.relay" .) }}
 - --marker={{ $release }}-control-installed
+{{- end }}
 - --replacement-secret={{ $release }}-control-replacement
 {{- end }}
 

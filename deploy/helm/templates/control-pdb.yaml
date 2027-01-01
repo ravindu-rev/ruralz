@@ -3,7 +3,8 @@ Copyright 2026 Revington
 SPDX-License-Identifier: Apache-2.0
 
 Evictions take one ruralz-control pod at a time, which keeps the quorum of
-Raft and, with the Control Store in PostgreSQL, a replica that serves.
+Raft and, with the Control Store in PostgreSQL or in a release of relays, a pod
+that serves.
 */ -}}
 {{- if .Values.control.enabled }}
 {{- $labels := dict "root" . "component" "control" }}

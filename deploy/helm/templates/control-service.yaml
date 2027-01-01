@@ -3,12 +3,15 @@ Copyright 2026 Revington
 SPDX-License-Identifier: Apache-2.0
 
 The Services of ruralz-control: the REST API and Ruralz Console on 8090,
-the Control Stream on 8091, the replicas' own addresses on 8092 and the
-conversion webhook on 8093.
+the Control Stream on 8091, the replicas' own addresses on 8092, the same port
+for relays, and the conversion webhook on 8093. A relay serves the Control
+Stream alone.
 */ -}}
 {{- if .Values.control.enabled }}
+{{- $relay := include "ruralz.relay" . }}
 {{- $name := printf "%s-control" .Release.Name }}
 {{- $labels := dict "root" . "component" "control" }}
+{{- if not $relay }}
 # The REST API and Ruralz Console, for a load balancer or an Ingress that
 # passes TLS through or verifies the certificate of 8090.
 apiVersion: v1
@@ -27,6 +30,7 @@ spec:
       port: 8090
       targetPort: api
 ---
+{{- end }}
 # The Control Stream: Nodes authenticate with mTLS, so a load balancer in
 # front passes TCP through.
 apiVersion: v1
@@ -44,6 +48,7 @@ spec:
     - name: stream
       port: 8091
       targetPort: stream
+{{- if not $relay }}
 ---
 # The replicas' addresses, those of pods that are not ready included: a
 # replica dials its peers before any of them is ready. With the Control Store in
@@ -68,6 +73,27 @@ spec:
       port: 8092
       targetPort: peer
   {{- end }}
+{{- if include "ruralz.multiRegion" . }}
+---
+# Port 8092 for the relays of other Regions: replicas that are ready, behind
+# one address. A load balancer in front passes TCP through, since relays and
+# replicas authenticate each other with mTLS.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-relays
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "ruralz.labels" $labels | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "ruralz.selector" $labels | nindent 4 }}
+  ports:
+    - name: peer
+      port: 8092
+      targetPort: peer
+{{- end }}
 {{- if include "ruralz.conversionWebhook" . }}
 ---
 # The conversion webhook, which the API server alone calls. The leader names
@@ -88,5 +114,6 @@ spec:
     - name: webhook
       port: 8093
       targetPort: webhook
+{{- end }}
 {{- end }}
 {{- end }}

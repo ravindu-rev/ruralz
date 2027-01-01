@@ -32,8 +32,9 @@ func (p *program) bootstrap(ctx context.Context, args []string) error {
 	var n int
 	if err := parse(args, func(fs *flag.FlagSet) {
 		o.define(fs)
+		o.defineMarker(fs)
 		fs.IntVar(&n, "replicas", 0, "number of ruralz-control replicas")
-	}, flagJoinSecret); err != nil {
+	}, withoutJoins); err != nil {
 		return err
 	}
 	if n < 1 {

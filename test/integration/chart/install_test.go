@@ -103,7 +103,7 @@ func TestKubernetesVersions(t *testing.T) {
 // server takes each object, and a pod of each template, without a warning. An
 // upgrade with the same values changes no object, and an uninstall leaves none.
 func TestInstall(t *testing.T) {
-	webhook, postgres := webhookChart(t, true), postgresChart(t, true)
+	webhook, regions := webhookChart(t, true), multiRegionChart(t, true)
 	eachOfficial(t, func(t *testing.T, r apiserver.Release) {
 		install := func(name, dir, values string, args ...string) {
 			t.Run(name, func(t *testing.T) {
@@ -134,19 +134,20 @@ func TestInstall(t *testing.T) {
 			})
 		}
 		for _, name := range valuesFiles(t) {
-			install(name, chartDir, name)
+			install(name, chartOf(t, name), name)
 		}
 		install("crd, with the conversion webhook", webhook, "crd")
-		install("defaults, with the postgres driver", postgres, "defaults", onPostgres()...)
+		install("defaults, with the postgres driver", regions, "defaults", onPostgres()...)
 	})
 }
 
 // TestChangeDriver upgrades a release whose Control Store is on its volumes to
-// one that keeps it in PostgreSQL: Kubernetes takes every change, and neither
-// the pods nor their Service have the port of Raft any more.
+// one that keeps it in PostgreSQL: Kubernetes takes every change, the pods do not
+// join any more, and the Service by which the replicas dialed each other has no
+// port.
 func TestChangeDriver(t *testing.T) {
 	const set = release + "-control"
-	chart := postgresChart(t, true)
+	chart := multiRegionChart(t, true)
 	eachOfficial(t, func(t *testing.T, r apiserver.Release) {
 		o := shared(t, r)
 		before := o.objects()
@@ -162,10 +163,8 @@ func TestChangeDriver(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, c := range containers(got.Spec.Template.Spec) {
-			if c.Name == "join" || slices.ContainsFunc(c.Ports, func(p corev1.ContainerPort) bool { return p.Name == "peer" }) {
-				t.Errorf("the pods still have the container %s with the ports %v", c.Name, c.Ports)
-			}
+		if slices.ContainsFunc(containers(got.Spec.Template.Spec), func(c corev1.Container) bool { return c.Name == "join" }) {
+			t.Error("the pods still join")
 		}
 		o.uninstall(m, done)
 		holds(t, "after an uninstall", o, before, nil)
@@ -175,7 +174,8 @@ func TestChangeDriver(t *testing.T) {
 // TestUpgradeFromChart upgrades a release of the chart of the release before to
 // this one with each of the values files that one was tested with: Kubernetes
 // takes every change, so none is of a field that it never changes, and the
-// cluster then holds the objects of this chart alone.
+// cluster then holds the objects of this chart alone. Nobody installed what the
+// release before refuses, since it does not serve it.
 func TestUpgradeFromChart(t *testing.T) {
 	before := os.Getenv(binaries.EnvReleasedDir)
 	if before == "" {
@@ -188,9 +188,13 @@ func TestUpgradeFromChart(t *testing.T) {
 	eachOfficial(t, func(t *testing.T, r apiserver.Release) {
 		for _, file := range files {
 			t.Run(strings.TrimSuffix(filepath.Base(file), ".yaml"), func(t *testing.T) {
+				released := filepath.Join(before, "chart")
+				if _, errs, err := helm(t, "", arguments("template", released, "", "--values", file)...); err != nil && strings.Contains(errs, notServed) {
+					t.Skipf("the release before refuses these values: %s", errs)
+				}
 				o := shared(t, r)
 				had := o.objects()
-				o.install(filepath.Join(before, "chart"), "", "--values", file)
+				o.install(released, "", "--values", file)
 				m := o.run("upgrade", chartDir, "", "--values", file)
 				holds(t, "after the upgrade", o, had, identities(m))
 				o.uninstall(m, done)

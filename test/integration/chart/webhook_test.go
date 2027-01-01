@@ -33,6 +33,12 @@ import (
 // webhookName is the Service of the conversion webhook.
 const webhookName = release + "-control-webhook"
 
+// The templates of the chart that say whether its release serves something.
+const (
+	servesConversion  = "ruralz.conversionWebhook"
+	servesMultiRegion = "ruralz.multiRegion"
+)
+
 // bindings are the values of a release that reads the objects of a namespace,
 // without the cluster-scoped kinds.
 const bindings = `control.config.crd={"bindings":[{"namespace":"shop-prod","environment":"prod"}]}`
@@ -57,15 +63,28 @@ func newestVersion() string {
 func severalVersions() bool { return len(servedVersions()) > 1 }
 
 // webhookChart copies the chart as that of a release with the conversion
-// webhook, or of one without it.
-func webhookChart(t *testing.T, on bool) string {
+// webhook, or of one without it. Both serve several Regions, which the values of
+// a release of relays take.
+func webhookChart(t testing.TB, on bool) string {
 	t.Helper()
-	return switchedChart(t, "ruralz.conversionWebhook", on)
+	return switchedChart(t, map[string]bool{servesConversion: on, servesMultiRegion: true})
 }
 
-// switchedChart copies the chart with the named template, which says whether its
-// release serves something, turned on or off.
-func switchedChart(t *testing.T, template string, on bool) string {
+// notServed is how the chart ends its refusal of a value that its release does
+// not serve.
+const notServed = "and this release does not serve it"
+
+// multiRegionChart copies the chart as that of a release that serves what a
+// deployment of several Regions takes, relays and a Control Store in PostgreSQL,
+// or of one that does not.
+func multiRegionChart(t testing.TB, on bool) string {
+	t.Helper()
+	return switchedChart(t, map[string]bool{servesMultiRegion: on})
+}
+
+// switchedChart copies the chart with each template of switches, which says
+// whether its release serves something, turned on or off.
+func switchedChart(t testing.TB, switches map[string]bool) string {
 	t.Helper()
 	dir := copyChart(t)
 	file := filepath.Join(dir, "templates", "_helpers.tpl")
@@ -73,15 +92,17 @@ func switchedChart(t *testing.T, template string, on bool) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := ""
-	if on {
-		body = "true"
+	for template, on := range switches {
+		body := ""
+		if on {
+			body = "true"
+		}
+		define := regexp.MustCompile(`(?s)(\{\{- define "` + regexp.QuoteMeta(template) + `" -\}\}\n).*?(\{\{- end \}\})`)
+		if n := len(define.FindAll(b, -1)); n != 1 {
+			t.Fatalf("the chart defines %s %d times", template, n)
+		}
+		b = define.ReplaceAll(b, []byte("${1}"+body+"\n${2}"))
 	}
-	define := regexp.MustCompile(`(?s)(\{\{- define "` + regexp.QuoteMeta(template) + `" -\}\}\n).*?(\{\{- end \}\})`)
-	if n := len(define.FindAll(b, -1)); n != 1 {
-		t.Fatalf("the chart defines %s %d times", template, n)
-	}
-	b = define.ReplaceAll(b, []byte("${1}"+body+"\n${2}"))
 	if err := os.WriteFile(file, b, 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
 		t.Fatal(err)
 	}
@@ -148,7 +169,9 @@ func TestConversionWebhookOfTheRelease(t *testing.T) {
 // and that nothing else changes with it: a Service that leads to the port 8093
 // of the replicas that are ready, and the right to read and change the ten
 // definitions of ruralz-crds.yaml by their names, for a release that reads
-// objects. TestCleanupJob holds the Job of an uninstall.
+// objects. A release of relays is the same with it and without it: the API
+// server calls the webhook of replicas. TestCleanupJob holds the Job of an
+// uninstall.
 func TestConversionWebhook(t *testing.T) {
 	off, on := webhookChart(t, false), webhookChart(t, true)
 	cases := map[string][]string{"objects without the cluster-scoped kinds": {"--set-json", bindings}}
@@ -166,7 +189,7 @@ func TestConversionWebhook(t *testing.T) {
 			set, enabled := find[*appsv1.StatefulSet](after, release+"-control")
 			reads := name == "crd" || args != nil
 			equal(t, "Ruralz Control is enabled", enabled, !slices.Contains([]string{"nodes-only", "file-oci", "file-path"}, name))
-			if enabled {
+			if enabled && name != relayValues {
 				s := get[*corev1.Service](t, after, webhookName)
 				api := get[*corev1.Service](t, after, release+"-control-api")
 				equal(t, "labels", s.Labels, api.Labels)

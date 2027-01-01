@@ -418,6 +418,11 @@ func TestFilesOfTheProcessConfiguration(t *testing.T) {
 	if got, want := settingsOfStart(true), append(settingsOfStart(false), "controlStore"); !slices.Equal(got, want) {
 		t.Errorf("a start on PostgreSQL reads %q, want %q", got, want)
 	}
+	for _, name := range settingsOfRelay() {
+		if !slices.Contains(settingsOfStart(false), name) {
+			t.Errorf("a relay's start reads %s, and that of a replica does not", name)
+		}
+	}
 	for _, list := range [][]string{settingsOfStart(true), settingsOfFirstServe(), later} {
 		for _, s := range list {
 			class[s]++

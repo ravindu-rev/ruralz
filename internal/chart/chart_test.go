@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -249,6 +250,15 @@ func TestRunUsage(t *testing.T) {
 	}
 	bootstrap := append(append([]string{"bootstrap"}, job...), "--replicas", "3")
 	replace := append(append([]string{"replace"}, job...), "--peers", "p")
+	relays := []string{
+		"replace-relays", "--statefulset", "c", "--selector", "a=b", "--labels", "a=b", "--join-secret", "j", "--pins", "p", "--credential", "/c",
+		"--replacement-secret", "r", "--record", "v", "--advertise", "a:1", "--ca-file", "/ca", "--clusters", "prod", "--home", "https://control.shop.example:8090",
+	}
+	relay := func(home string) []string { return append(relays[:len(relays)-1:len(relays)-1], home) }
+	without := func(flag string) []string {
+		i := slices.Index(relays, flag)
+		return append(relays[:i:i], relays[i+2:]...)
+	}
 	env := map[string]string{envPodName: "c-0", envPodUID: "u", envPodIPs: "10.0.0.1", envConfig: "/c.json", envDataDir: "/d", envAdvertise: "a:1"}
 	for name, tc := range map[string]struct {
 		args   []string
@@ -273,6 +283,15 @@ func TestRunUsage(t *testing.T) {
 		"bootstrap of no replica":    {args: append(bootstrap[:len(bootstrap)-1:len(bootstrap)-1], "0"), stderr: "--replicas must be at least 1"},
 		"replace without the peers":  {args: replace[:len(replace)-2], stderr: "--peers needs a value"},
 		"a malformed label":          {args: append(replace[:len(replace):len(replace)], "--labels", "a=b,c"), stderr: `"c" is not KEY=VALUE`},
+		"an unknown role":            {args: append(volume[:len(volume):len(volume)], "--role=voter"), stderr: "want replica or relay"},
+		"a role to join as":          {args: append(join[:len(join):len(join)], "--role="), stderr: "want replica or relay"},
+		"a relay without a state":    {args: []string{"volume", "--role=relay"}, stderr: "volume: --state needs a value"},
+		"a relay without a config":   {args: append(join[:len(join):len(join)], "--role=relay"), env: map[string]string{envConfig: ""}, stderr: "RURALZ_CONFIG is not set"},
+		"relays without a Secret":    {args: without("--join-secret"), stderr: "--join-secret needs a value"},
+		"relays without Clusters":    {args: without("--clusters"), stderr: "--clusters needs a value"},
+		"relays with a marker":       {args: append(relays[:len(relays):len(relays)], "--marker", "m"), stderr: "marker"},
+		"relays over cleartext":      {args: relay("http://control.shop.example:8090"), stderr: "--home: want https://HOST or https://HOST:PORT"},
+		"relays at a path":           {args: relay("https://control.shop.example/api"), stderr: "--home: want https://HOST or https://HOST:PORT"},
 		"cleanup without a flag":     {args: []string{"cleanup", "--service", "edge/webhook"}, stderr: "--definitions needs a value"},
 		"cleanup of no Service":      {args: []string{"cleanup", "--service", "webhook", "--definitions", "d"}, stderr: `--service: "webhook" is not NAMESPACE/NAME`},
 		"cleanup without a Service":  {args: []string{"cleanup", "--service", "edge/", "--definitions", "d"}, stderr: `--service: "edge/" is not NAMESPACE/NAME`},

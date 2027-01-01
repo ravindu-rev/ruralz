@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -51,8 +52,8 @@ const (
 	maxCredential = 4 << 10
 )
 
-// jobOptions are the flags that both the bootstrap and the replacement Job
-// take.
+// jobOptions are the flags that the bootstrap Job and the replacement Job of
+// either role take, and the marker, which a release of relays does not have.
 type jobOptions struct {
 	statefulSet string
 	selector    string
@@ -69,19 +70,26 @@ type jobOptions struct {
 // flagJoinSecret is the one flag of the Jobs that may be left out.
 const flagJoinSecret = "join-secret"
 
-// define declares the flags.
+// withoutJoins is the optional flag of a Job of replicas.
+func withoutJoins() []string { return []string{flagJoinSecret} }
+
+// define declares the flags of every Job.
 func (o *jobOptions) define(fs *flag.FlagSet) {
 	fs.StringVar(&o.statefulSet, "statefulset", "", "name of the ruralz-control StatefulSet")
 	fs.StringVar(&o.selector, "selector", "", "label selector of its pods")
 	fs.StringVar(&o.labels, "labels", "", "labels of the objects the Job creates, KEY=VALUE separated by commas")
 	fs.StringVar(&o.joinSecret, flagJoinSecret, "", "name of the Secret of the pods' join tokens; none where no replica joins")
 	fs.StringVar(&o.pins, "pins", "", "name of the ConfigMap of the fingerprints that pin the Nodes' first dial")
-	fs.StringVar(&o.marker, "marker", "", "name of the install marker ConfigMap")
 	fs.StringVar(&o.credential, "credential", "", "file of the credential for the REST API")
 	fs.StringVar(&o.standing, "replacement-secret", "", "name of the Secret of the replacement Job's API token")
 }
 
-// job is one run of the bootstrap or the replacement Job.
+// defineMarker declares the flag of the Jobs of replicas alone.
+func (o *jobOptions) defineMarker(fs *flag.FlagSet) {
+	fs.StringVar(&o.marker, "marker", "", "name of the install marker ConfigMap")
+}
+
+// job is one run of the bootstrap Job or of a replacement Job.
 type job struct {
 	p *program
 	o jobOptions
@@ -122,6 +130,9 @@ type replicaPod struct {
 	// refused is the hash of the join token its join container reported
 	// refused last.
 	refused string
+	// relay is the server ID of the relay on its volume, as the container that
+	// found or joined it reported; a replica has none.
+	relay string
 }
 
 // waits reports whether the pod waits for a join token.
@@ -158,6 +169,9 @@ func (j *job) replicas(ctx context.Context) ([]replicaPod, error) {
 		var jr joinReport
 		if json.Unmarshal([]byte(r.join.Message), &jr) == nil {
 			r.refused = jr.Refused
+		}
+		if id := cmp.Or(r.report.ServerID, jr.ServerID); r.joined() && controlstore.ServerID(id).Validate() == nil {
+			r.relay = id
 		}
 		out = append(out, r)
 	}
@@ -259,8 +273,8 @@ const (
 // judge returns the verdict on value, a waiting pod's in the join Secret,
 // "" when it has none.
 func judge(value string, pod replicaPod, now time.Time) verdict {
-	var rec joinRecord
-	if value == "" || json.Unmarshal([]byte(value), &rec) != nil || rec.Token == "" {
+	rec, err := parseRecord(value)
+	if err != nil || rec.Token == "" {
 		return verdictReplace
 	}
 	switch {
@@ -275,12 +289,42 @@ func judge(value string, pod replicaPod, now time.Time) verdict {
 	}
 }
 
+// needy returns the pods that wait and cannot join with the token they have by
+// verdict, and the join Secret that says so. Where no replica joins it returns
+// none.
+func (j *job) needy(ctx context.Context, pods []replicaPod, judge func(value string, pod replicaPod, now time.Time) verdict) ([]replicaPod, kube.DataObject, error) {
+	waiting := slices.DeleteFunc(slices.Clone(pods), func(p replicaPod) bool { return !p.waits() })
+	if len(waiting) == 0 || j.o.joinSecret == "" {
+		return nil, kube.DataObject{}, nil
+	}
+	secret, err := j.k.Get(ctx, kube.KindSecret, j.o.joinSecret)
+	if err != nil {
+		return nil, kube.DataObject{}, err
+	}
+	now := j.p.clock.Now()
+	return slices.DeleteFunc(waiting, func(p replicaPod) bool { return judge(secret.Data[p.Name], p, now) == verdictKeep }), secret, nil
+}
+
+// names lists the pods' names.
+func names(pods []replicaPod) string {
+	out := make([]string, len(pods))
+	for i, p := range pods {
+		out[i] = "pod " + p.Name
+	}
+	return strings.Join(out, ", ")
+}
+
 // giveToken mints a join token for pod and stores it in the join Secret.
 func (j *job) giveToken(ctx context.Context, api *restAPI, secret kube.DataObject, pod replicaPod) error {
 	rec, err := api.mint(ctx, pod)
 	if err != nil {
 		return err
 	}
+	return j.storeToken(ctx, secret, pod, rec)
+}
+
+// storeToken stores pod's join token in the join Secret.
+func (j *job) storeToken(ctx context.Context, secret kube.DataObject, pod replicaPod, rec joinRecord) error {
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return err

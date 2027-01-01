@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/kube"
@@ -33,8 +32,9 @@ func (p *program) replace(ctx context.Context, args []string) error {
 	var peers string
 	if err := parse(args, func(fs *flag.FlagSet) {
 		o.define(fs)
+		o.defineMarker(fs)
 		fs.StringVar(&peers, "peers", "", "host name of the headless Service")
-	}, flagJoinSecret); err != nil {
+	}, withoutJoins); err != nil {
 		return err
 	}
 	j, err := p.newJob(o)
@@ -65,7 +65,7 @@ func (r *replaceRun) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	needy, _, err := r.needy(ctx, pods)
+	needy, _, err := r.needy(ctx, pods, judge)
 	if err != nil {
 		return err
 	}
@@ -99,22 +99,6 @@ func (r *replaceRun) run(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// needy returns the pods that wait and cannot join with the token they
-// have, and the join Secret that says so. Where no replica joins it returns
-// none.
-func (r *replaceRun) needy(ctx context.Context, pods []replicaPod) ([]replicaPod, kube.DataObject, error) {
-	waiting := slices.DeleteFunc(slices.Clone(pods), func(p replicaPod) bool { return !p.waits() })
-	if len(waiting) == 0 || r.o.joinSecret == "" {
-		return nil, kube.DataObject{}, nil
-	}
-	secret, err := r.k.Get(ctx, kube.KindSecret, r.o.joinSecret)
-	if err != nil {
-		return nil, kube.DataObject{}, err
-	}
-	now := r.p.clock.Now()
-	return slices.DeleteFunc(waiting, func(p replicaPod) bool { return judge(secret.Data[p.Name], p, now) == verdictKeep }), secret, nil
-}
-
 // renew gives the needy pods tokens they can use. It lists the members
 // first and only then looks at the pods and their tokens again: while a
 // listed member holds a pod's address, the leader refuses every token for
@@ -129,7 +113,7 @@ func (r *replaceRun) renew(ctx context.Context, api *restAPI) error {
 	if err != nil {
 		return err
 	}
-	needy, secret, err := r.needy(ctx, pods)
+	needy, secret, err := r.needy(ctx, pods, judge)
 	if err != nil {
 		return err
 	}
@@ -203,13 +187,4 @@ func (r *replaceRun) remove(ctx context.Context, api *restAPI, pod replicaPod, m
 	}
 	r.p.log.InfoContext(ctx, "replica removed", slog.String(catalog.KeyServerID, m.ServerID), slog.String(catalog.KeyAddress, m.Address))
 	return nil
-}
-
-// names lists the pods' names.
-func names(pods []replicaPod) string {
-	out := make([]string, len(pods))
-	for i, p := range pods {
-		out[i] = "pod " + p.Name
-	}
-	return strings.Join(out, ", ")
 }

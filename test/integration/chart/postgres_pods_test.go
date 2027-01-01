@@ -64,7 +64,7 @@ func controlPodsOnPostgres(t *testing.T, v variant, bins binaries.Set) {
 	files := k.database(os.Getenv(envSocket))
 	files["key-encryption-key"], files["trust-root.pem"] = randomKey(t), root.public
 	k.SetData(kubeapi.Secrets, set+"-files", files)
-	m := k.install(postgresChart(t, true), "defaults", onPostgres()...)
+	m := k.install(multiRegionChart(t, true), "defaults", onPostgres()...)
 	control, bootstrap := get[*appsv1.StatefulSet](t, m, set), job(t, m)
 	replace := get[*batchv1.CronJob](t, m, set+"-replacement").Spec.JobTemplate.Spec.Template
 

@@ -30,6 +30,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
@@ -71,13 +72,18 @@ type kubelet struct {
 	user bool
 	// open are what serves the addresses of the Services, until the test ends.
 	open []net.Listener
-	busy sync.WaitGroup
+	// exposed are the Services whose address leads to their pods.
+	exposed map[types.UID]bool
+	busy    sync.WaitGroup
 
 	mu       sync.Mutex
 	pods     map[string]*podRun
 	services []*corev1.Service
-	created  int
-	next     netip.Addr
+	// outside are the addresses of the names that hosts outside of the cluster
+	// have, such as those of another Region.
+	outside map[string]netip.Addr
+	created int
+	next    netip.Addr
 	// reached counts the connections of the API server to Services.
 	reached int
 }
@@ -95,7 +101,8 @@ func newKubelet(t *testing.T, v variant, images map[string][]string) *kubelet {
 	}
 	k := &kubelet{
 		t: t, dir: t.TempDir(), images: images,
-		user: os.Getenv(proc.EnvNetNSUser) != "1", pods: map[string]*podRun{}, next: netip.MustParseAddr(firstPod),
+		user: os.Getenv(proc.EnvNetNSUser) != "1", next: netip.MustParseAddr(firstPod),
+		pods: map[string]*podRun{}, exposed: map[types.UID]bool{}, outside: map[string]netip.Addr{},
 	}
 	k.cluster = v.at(t, netip.AddrPortFrom(prefix.Addr(), 6443), k.reach)
 	k.SetData(kubeapi.ConfigMaps, rootCAs, map[string]string{"ca.crt": string(k.CA())})
@@ -168,13 +175,39 @@ func (k *kubelet) mkdir(name string, mode os.FileMode) string {
 func (k *kubelet) install(dir, values string, args ...string) manifest {
 	k.t.Helper()
 	m := k.cluster.install(dir, values, args...)
+	k.lead(m)
+	return m
+}
+
+// upgrade upgrades the release as api.upgrade does, and has its Services lead to
+// its pods.
+func (k *kubelet) upgrade(dir, values string, args ...string) manifest {
+	k.t.Helper()
+	m := k.cluster.upgrade(dir, values, args...)
+	k.lead(m)
+	return m
+}
+
+// lead has the Services of m lead to its pods.
+func (k *kubelet) lead(m manifest) {
+	k.t.Helper()
 	k.mu.Lock()
 	k.services = all[*corev1.Service](m)
 	k.mu.Unlock()
 	for _, s := range k.addressed() {
-		k.expose(s)
+		if !k.exposed[s.UID] {
+			k.exposed[s.UID] = true
+			k.expose(s)
+		}
 	}
-	return m
+}
+
+// host has the cluster's DNS lead a name of a host outside of the cluster to the
+// address of the bridge, where the test listens.
+func (k *kubelet) host(name string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.outside[name] = netip.MustParseAddr(bridgeAddr)
 }
 
 // expose has the address of a Service lead to its pods, as kube-proxy does: an
@@ -895,9 +928,13 @@ func (k *kubelet) project(v mounted) bool {
 // are not ready has one per pod, and so has each pod's name in it. For the one
 // address of any other Service, which leads to the pods it selects that are
 // ready, it returns theirs: the chart's Services have the ports of their pods.
+// It knows the names of hosts outside of the cluster too.
 func (k *kubelet) addresses(name string) ([]netip.Addr, bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if addr, ok := k.outside[name]; ok {
+		return []netip.Addr{addr}, true
+	}
 	var out []netip.Addr
 	for _, p := range k.pods {
 		service := p.domain + "." + namespace + ".svc.cluster.local"

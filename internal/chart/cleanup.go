@@ -31,7 +31,7 @@ func (p *program) cleanup(ctx context.Context, args []string) error {
 	if err := parse(args, func(fs *flag.FlagSet) {
 		fs.StringVar(&service, "service", "", "Service of the release's conversion webhook, as NAMESPACE/NAME")
 		fs.StringVar(&definitions, "definitions", "", "names of the CustomResourceDefinitions, separated by commas")
-	}); err != nil {
+	}, nil); err != nil {
 		return err
 	}
 	namespace, name, ok := strings.Cut(service, "/")

@@ -47,24 +47,36 @@ const outcomeFile = "outcome"
 type volumeReport struct {
 	Outcome string `json:"outcome"`
 	// APIKey is the fingerprint of the public key the replica's port 8090
-	// serves: sha256: and the hex SHA-256 of its SubjectPublicKeyInfo.
-	APIKey string `json:"apiKey"`
+	// serves: sha256: and the hex SHA-256 of its SubjectPublicKeyInfo. A relay
+	// has none.
+	APIKey string `json:"apiKey,omitempty"`
+	// ServerID is that of the relay on the volume.
+	ServerID string `json:"serverId,omitempty"`
 }
 
 // volume decides what the pod's replica does with its data directory and
 // reports it. A directory that holds a replica serves; an empty one serves
 // only as the first replica of a new deployment: ordinal 0, while the
 // install marker is absent and no other replica answers. Any other joins.
-// With the Control Store in PostgreSQL every one serves. It ends once every
-// file exists without which ruralz-control refuses to start, so a pod waits
-// for an operator's Secret instead of failing.
+// With the Control Store in PostgreSQL every one serves. A relay serves the
+// directory it joined with, and joins on any other, for the deployment is the
+// home Region's. A directory of the other role is refused and stays as it is.
+// volume ends once every file exists without which ruralz-control refuses to
+// start, so a pod waits for an operator's Secret instead of failing.
 func (p *program) volume(ctx context.Context, args []string) error {
+	var runs role
 	var marker, peers, state, message string
 	if err := parse(args, func(fs *flag.FlagSet) {
-		fs.StringVar(&marker, "marker", "", "directory the install marker is mounted at")
-		fs.StringVar(&peers, "peers", "", "host name of the headless Service")
+		runs.define(fs)
+		fs.StringVar(&marker, "marker", "", "directory the install marker is mounted at; none for a relay")
+		fs.StringVar(&peers, "peers", "", "host name of the headless Service; none for a relay")
 		fs.StringVar(&state, "state", "", "directory the init containers share")
 		fs.StringVar(&message, "termination-log", terminationLog, "termination message file")
+	}, func() []string {
+		if runs == roleRelay {
+			return []string{"marker", "peers"}
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
@@ -76,9 +88,11 @@ func (p *program) volume(ctx context.Context, args []string) error {
 	if err != nil {
 		return usagef("%s: %w", envPodName, err)
 	}
-	own, err := p.ownAddresses()
-	if err != nil {
-		return err
+	var own []netip.Addr
+	if runs == roleReplica {
+		if own, err = p.ownAddresses(); err != nil {
+			return err
+		}
 	}
 	configFile, err := p.need(envConfig)
 	if err != nil {
@@ -89,14 +103,29 @@ func (p *program) volume(ctx context.Context, args []string) error {
 		return err
 	}
 	v := &volumeRun{
-		p: p, dir: replicadir.Dir{Root: root}, configFile: configFile, ordinal: ordinal,
+		p: p, runs: runs, dir: replicadir.Dir{Root: root}, configFile: configFile, ordinal: ordinal,
 		marker: marker, peers: peers, own: own,
+	}
+	// Before it waits for a file: the settings of one role name other files than
+	// those of the other. What makes a replica's directory unreadable, settle or
+	// ruralz-control says.
+	switch has, err := roleOf(v.dir); {
+	case err != nil && runs == roleRelay:
+		return failed(message, err)
+	case err == nil && has != "" && has != runs:
+		return failed(message, otherRole(pod, runs, has))
 	}
 	outcome, cfg, err := v.settle(ctx)
 	if err != nil {
 		return failed(message, err)
 	}
-	key, err := apiKey(v.dir, cfg)
+	rep := volumeReport{Outcome: outcome}
+	switch {
+	case runs == roleReplica:
+		rep.APIKey, err = apiKey(v.dir, cfg)
+	case outcome == outcomeServe:
+		rep.ServerID, _, err = v.dir.ServerID()
+	}
 	if err != nil {
 		return failed(message, err)
 	}
@@ -104,7 +133,7 @@ func (p *program) volume(ctx context.Context, args []string) error {
 		return failed(message, err)
 	}
 	p.log.InfoContext(ctx, "volume checked", slog.String(catalog.KeyReason, v.why), slog.String(catalog.KeyPhase, outcome))
-	return report(message, volumeReport{Outcome: outcome, APIKey: key})
+	return report(message, rep)
 }
 
 // ownAddresses returns the pod's own addresses, which the headless Service
@@ -128,6 +157,7 @@ func (p *program) ownAddresses() ([]netip.Addr, error) {
 // volumeRun is one run of volume.
 type volumeRun struct {
 	p          *program
+	runs       role
 	dir        replicadir.Dir
 	configFile string
 	ordinal    int
@@ -153,7 +183,11 @@ func (v *volumeRun) settle(ctx context.Context) (string, map[string]any, error) 
 		if err := json.Unmarshal(b, &cfg); err != nil {
 			return "", nil, fmt.Errorf("%s: %w", v.configFile, err)
 		}
-		missing := absent(filesOf(cfg, settingsOfStart(onPostgres(cfg))))
+		settings := settingsOfStart(onPostgres(cfg))
+		if v.runs == roleRelay {
+			settings = settingsOfRelay()
+		}
+		missing := absent(filesOf(cfg, settings))
 		if len(missing) == 0 {
 			outcome, first, err := v.decide(ctx, onPostgres(cfg))
 			var de *net.DNSError
@@ -196,6 +230,18 @@ func onPostgres(cfg map[string]any) bool {
 // decide returns the outcome for the data directory, and whether it is to
 // serve as the first replica of a new deployment.
 func (v *volumeRun) decide(ctx context.Context, postgres bool) (outcome string, first bool, err error) {
+	if v.runs == roleRelay {
+		joined, err := v.dir.Joined()
+		if err != nil {
+			return "", false, err
+		}
+		if joined {
+			v.why = "the data directory holds a relay"
+			return outcomeServe, false, nil
+		}
+		v.why = "the data directory holds no relay"
+		return outcomeJoin, false, nil
+	}
 	if postgres {
 		// Before the marker any replica may be the one that begins the
 		// deployment: the database says which.
@@ -318,6 +364,9 @@ func settingsOfStart(postgres bool) []string {
 	}
 	return settings
 }
+
+// settingsOfRelay are those of a relay's start.
+func settingsOfRelay() []string { return []string{"telemetry"} }
 
 // settingsOfFirstServe are those only the first serve of a deployment
 // reads.

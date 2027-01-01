@@ -17,7 +17,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 
 	"github.com/ravindu-rev/ruralz/internal/control/deployment"
-	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // A release whose Control Store is in PostgreSQL
@@ -25,13 +24,6 @@ import (
 
 // databaseURL is the file with the connection string of the database.
 const databaseURL = "/etc/ruralz/files/database-url"
-
-// postgresChart copies the chart as that of a release that serves the postgres
-// driver, or of one that does not.
-func postgresChart(t *testing.T, on bool) string {
-	t.Helper()
-	return switchedChart(t, "ruralz.postgresDriver", on)
-}
 
 // onPostgres returns the Helm arguments of a release whose Control Store is in
 // PostgreSQL, with more of them.
@@ -43,35 +35,18 @@ func onPostgres(args ...string) []string {
 // in PostgreSQL.
 func renderPostgres(t *testing.T, name string, args ...string) manifest {
 	t.Helper()
-	return renderChart(t, postgresChart(t, true), "", name, onPostgres(args...)...)
-}
-
-// TestPostgresDriverOfTheRelease holds the chart to the release it is of: it
-// takes the postgres driver from the release on that serves it, and refuses it
-// before, naming the milestone and the track, while the replicas that run go on.
-func TestPostgresDriverOfTheRelease(t *testing.T) {
-	item := milestone.Item{Milestone: 4, Track: milestone.MultiRegion}
-	_, _, err := helm(t, "", arguments("template", chartDir, "defaults", onPostgres()...)...)
-	if takes, serves := err == nil, milestone.Released().Serves(item); takes != serves {
-		t.Errorf("the chart takes the postgres driver: %t, and its release serves it: %t: ruralz.postgresDriver of templates/_helpers.tpl says which", takes, serves)
-	}
-	_, errs, err := helm(t, "", arguments("template", postgresChart(t, false), "defaults", onPostgres()...)...)
-	if want := "control.config.controlStore.driver postgres is " + item.Tag(); err == nil || !strings.Contains(errs, want) {
-		t.Errorf("without the driver helm says %v\n%s\nwant %q", err, errs, want)
-	}
-	// A release without Ruralz Control has no Control Store to refuse.
-	if _, errs, err := helm(t, "", arguments("template", postgresChart(t, false), "file-path", onPostgres()...)...); err != nil {
-		t.Errorf("without Ruralz Control: %v\n%s", err, errs)
-	}
+	return renderChart(t, multiRegionChart(t, true), "", name, onPostgres(args...)...)
 }
 
 // TestPostgresObjects holds what the postgres driver changes in the chart, and
 // that nothing else changes with it: the replicas have no init container that
-// joins, no join tokens and no port 8092, their headless Service has no port,
-// and the Jobs neither mint tokens nor have a right to a Secret.
+// joins and no join tokens, relays alone reach their port 8092, so the headless
+// Service has none, and the Jobs neither mint tokens nor have a right to a
+// Secret.
 func TestPostgresObjects(t *testing.T) {
 	const set = release + "-control"
-	raft, m := render(t, "defaults"), renderPostgres(t, "defaults")
+	chart := multiRegionChart(t, true)
+	raft, m := renderChart(t, chart, "", "defaults"), renderChart(t, chart, "", "defaults", onPostgres()...)
 	control := get[*appsv1.StatefulSet](t, m, set)
 	spec := control.Spec.Template.Spec
 	t.Run("the process configuration", func(t *testing.T) {
@@ -88,15 +63,19 @@ func TestPostgresObjects(t *testing.T) {
 			}
 		}
 	})
-	t.Run("no replica listens on 8092", func(t *testing.T) {
-		for _, p := range container(t, spec, "ruralz-control").Ports {
-			if p.Name == "peer" || p.ContainerPort == 8092 {
-				t.Errorf("the pods have the port %+v", p)
-			}
-		}
+	t.Run("relays alone reach 8092", func(t *testing.T) {
 		peers := get[*corev1.Service](t, m, control.Spec.ServiceName)
 		equal(t, "ports of the headless Service", len(peers.Spec.Ports), 0)
 		equal(t, "clusterIP", peers.Spec.ClusterIP, corev1.ClusterIPNone)
+		for _, s := range all[*corev1.Service](m) {
+			for _, p := range s.Spec.Ports {
+				if p.Port == 8092 && s.Name != set+"-relays" {
+					t.Errorf("the Service %s leads to 8092", s.Name)
+				}
+			}
+		}
+		relays := get[*corev1.Service](t, m, set+"-relays").Spec.Ports[0]
+		equal(t, "the pod port behind the Service of relays", targetPort(t, container(t, spec, "ruralz-control"), relays.TargetPort), int32(8092))
 	})
 	t.Run("a replica still derives the Services of the release from its address", func(t *testing.T) {
 		address := strings.NewReplacer("$(POD_NAME)", set+"-0", "$(POD_NAMESPACE)", namespace).Replace(env(container(t, spec, "ruralz-control"))["RURALZ_ADVERTISE"])
@@ -153,9 +132,6 @@ func TestPostgresObjects(t *testing.T) {
 					s := &o.Spec.Template.Spec
 					s.InitContainers = slices.DeleteFunc(s.InitContainers, func(c corev1.Container) bool { return c.Name == "join" })
 					s.Volumes = slices.DeleteFunc(s.Volumes, func(v corev1.Volume) bool { return v.Name == "join" })
-					for i := range s.Containers {
-						s.Containers[i].Ports = slices.DeleteFunc(s.Containers[i].Ports, func(p corev1.ContainerPort) bool { return p.Name == "peer" })
-					}
 				}
 				out[kind(o)+" "+o.GetNamespace()+"/"+name] = canonical(t, o)
 			}
@@ -174,7 +150,7 @@ func TestPostgresObjects(t *testing.T) {
 // TestPostgresDriverReplacesThePods: a change of the driver, or of the file with
 // the connection string, applies at a restart, so it replaces the pods.
 func TestPostgresDriverReplacesThePods(t *testing.T) {
-	chart := postgresChart(t, true)
+	chart := multiRegionChart(t, true)
 	checksum := func(args ...string) string {
 		return get[*appsv1.StatefulSet](t, renderChart(t, chart, "", "defaults", args...), release+"-control").Spec.Template.Annotations["checksum/restart-settings"]
 	}
@@ -196,7 +172,7 @@ func TestPostgresDriverReplacesThePods(t *testing.T) {
 // operations of the standing credential, which mints nothing, what to do without
 // it, and how to begin with an empty Control Store.
 func TestPostgresNotes(t *testing.T) {
-	text := notesOf(t, postgresChart(t, true), "defaults", onPostgres()...)
+	text := notesOf(t, multiRegionChart(t, true), "defaults", onPostgres()...)
 	oneLine := func(heading string) string { return strings.Join(strings.Fields(section(text, heading)), " ") }
 	lost := oneLine("LOST VOLUMES")
 	for _, want := range []string{

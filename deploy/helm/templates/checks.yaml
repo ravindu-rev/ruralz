@@ -25,16 +25,59 @@ object.
 {{- end }}
 {{- $_ := set $sysctls $entry.name true }}
 {{- end }}
+{{- /* What only a release that serves several Regions takes. */ -}}
+{{- if and (not (include "ruralz.multiRegion" .)) (regexMatch "^ruralz-control://.*," .Values.nodes.config) }}
+{{- fail "a second address in nodes.config is Planned (M4: Multi-region), and this release does not serve it" }}
+{{- end }}
 {{- if .Values.control.enabled }}
 {{- $config := .Values.control.config }}
+{{- $relay := include "ruralz.relay" . }}
+{{- $values := include "ruralz.relayValues" . | fromJson }}
+{{- $ofRelays := list (list "control.relay.advertise" $values.advertise) (list "control.relay.home.api" $values.api) (list "control.relay.home.stream" $values.stream) (list "control.config.relay" (hasKey $config "relay")) }}
+{{- if not (include "ruralz.multiRegion" .) }}
+{{- range concat (list (list "control.role relay" $relay)) $ofRelays (list (list "control.config.controlStore.driver postgres" (include "ruralz.onPostgres" .))) }}
+{{- if last . }}
+{{- fail (printf "%s is Planned (M4: Multi-region), and this release does not serve it" (first .)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $relay }}
+{{- /* ruralz-control refuses these too, each pod by itself. */ -}}
+{{- $held := "a relay takes relay, registries, enrollment.serviceAccounts and telemetry alone" }}
+{{- range $setting := keys $config | sortAlpha }}
+{{- if not (has $setting (list "relay" "registries" "enrollment" "telemetry")) }}
+{{- fail (printf "control.config.%s is a setting of replicas, and control.role is relay: take it out, since %s" $setting $held) }}
+{{- end }}
+{{- end }}
+{{- range $setting := keys (get $config "enrollment" | default dict) | sortAlpha }}
+{{- if ne $setting "serviceAccounts" }}
+{{- fail (printf "control.config.enrollment.%s is a setting of replicas, and control.role is relay: take it out, since %s" $setting $held) }}
+{{- end }}
+{{- end }}
+{{- if not (get $config "relay" | default dict).peers }}
+{{- fail "control.config.relay.peers is required with control.role relay: name the replicas of the home Region as HOST:8092, or a load balancer in front of them, by a name that resolves here" }}
+{{- end }}
+{{- if kindIs "bool" (get .Values.control "cleanupJob") }}
+{{- fail "control.cleanupJob is for a release of replicas, and control.role is relay: take it out, since relays have no conversion webhook to clean up" }}
+{{- end }}
+{{- if and $values.api (not (get $config "relay" | default dict).clusters) }}
+{{- fail "control.config.relay.clusters is required with control.relay.home.api: the replacement Job asks the home Region for join tokens that admit a relay to these Clusters" }}
+{{- end }}
+{{- if and $values.stream .Values.nodes.config }}
+{{- fail "control.relay.home.stream is the second address of Nodes that dial this release's relays, and nodes.config names other addresses: leave nodes.config empty, or write the second address there, after a comma" }}
+{{- end }}
+{{- if eq (lower $values.stream) (lower (include "ruralz.streamAddress" .)) }}
+{{- fail "control.relay.home.stream is the address that this release's relays advertise, and a Node takes no address twice: name the Control Stream of the home Region there, or leave it empty" }}
+{{- end }}
+{{- else }}
+{{- range $ofRelays }}
+{{- if last . }}
+{{- fail (printf "%s is for a release of relays, and control.role is replica: take it out, or set control.role to relay" (first .)) }}
+{{- end }}
+{{- end }}
 {{- if (get $config "bootstrap" | default dict).adminCredentialFile }}
 {{- fail (printf "control.config.bootstrap.adminCredentialFile is the chart's to set: it generates the credential in the Secret %s-control-bootstrap" .Release.Name) }}
 {{- end }}
-{{- if and (include "ruralz.onPostgres" .) (not (include "ruralz.postgresDriver" .)) }}
-{{- fail "control.config.controlStore.driver postgres is Planned (M4: Multi-region), and this release does not serve it" }}
-{{- end }}
-{{- if not (get $config "trust" | default dict).rootKeyFile }}
-{{- fail "control.config.trust.rootKeyFile is required: the first replica takes the offline trust root's public key from it" }}
 {{- end }}
 {{- $subject := printf "%s/%s-nodes" .Release.Namespace .Release.Name }}
 {{- range $i, $entry := (get $config "enrollment" | default dict).serviceAccounts }}

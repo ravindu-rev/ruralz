@@ -6,11 +6,14 @@ The Grafana dashboards and Prometheus rules of deploy/grafana, one ConfigMap
 a file, as the Grafana sidecar and a Prometheus rule sidecar pick them up.
 Every file under files/grafana is shipped, those of Ruralz Control, whose
 names start with ruralz-control, only when the release runs it: its rules
-also alert when no replica is scraped at all.
+also alert when no replica is scraped at all. A release of relays ships of them
+the rules and the panels that read what a relay serves.
 */ -}}
 {{- $root := . }}
+{{- $relay := and .Values.control.enabled (include "ruralz.relay" .) }}
 {{- range $path, $_ := .Files.Glob "files/grafana/dashboards/*.json" }}
-{{- if or $root.Values.control.enabled (not (hasPrefix "ruralz-control" (base $path))) }}
+{{- $ofControl := hasPrefix "ruralz-control" (base $path) }}
+{{- if or $root.Values.control.enabled (not $ofControl) }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -22,11 +25,16 @@ metadata:
     grafana_dashboard: "1"
 data:
   {{ base $path }}: |
+    {{- if and $relay $ofControl }}
+    {{- include "ruralz.relayDashboard" ($root.Files.Get $path) | nindent 4 }}
+    {{- else }}
     {{- $root.Files.Get $path | nindent 4 }}
+    {{- end }}
 {{- end }}
 {{- end }}
 {{- range $path, $_ := .Files.Glob "files/grafana/rules/*.yaml" }}
-{{- if or $root.Values.control.enabled (not (hasPrefix "ruralz-control" (base $path))) }}
+{{- $ofControl := hasPrefix "ruralz-control" (base $path) }}
+{{- if or $root.Values.control.enabled (not $ofControl) }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -38,6 +46,101 @@ metadata:
     prometheus_rule: "1"
 data:
   {{ base $path }}: |
+    {{- if and $relay $ofControl }}
+    {{- include "ruralz.relayRules" ($root.Files.Get $path) | nindent 4 }}
+    {{- else }}
     {{- $root.Files.Get $path | nindent 4 }}
+    {{- end }}
 {{- end }}
+{{- end }}
+
+{{- /*
+ruralz.relayReads is "true" for expressions that read no metric family of
+Ruralz Control but those a relay serves: what its leader alone counts, its REST
+API, Raft and the conversion webhook have series on replicas only
+(docs/architecture/10-observability.md, "Control plane observability").
+*/ -}}
+{{- define "ruralz.relayReads" -}}
+{{- $serves := list
+  "ruralz_control_config_info"
+  "ruralz_control_config_reloads_total"
+  "ruralz_control_connected_nodes"
+  "ruralz_control_connections"
+  "ruralz_control_connections_refused_total"
+  "ruralz_control_heartbeat_aggregates_dropped_total"
+  "ruralz_control_leader_contact_age_seconds"
+  "ruralz_control_relay_cache_bytes"
+  "ruralz_control_relay_fetches_total"
+  "ruralz_control_relay_requests_total"
+  "ruralz_control_retired_info"
+  "ruralz_control_stream_reconnects_total"
+-}}
+{{- $reads := true -}}
+{{- range regexFindAll "ruralz_control_[a-z0-9_]+" . -1 -}}
+{{- if not (has . $serves) -}}
+{{- $reads = false -}}
+{{- end -}}
+{{- end -}}
+{{- if $reads -}}
+true
+{{- end -}}
+{{- end }}
+
+{{- /*
+ruralz.relayRules are the rules of a file whose series a relay has, and the
+groups that hold any.
+*/ -}}
+{{- define "ruralz.relayRules" -}}
+{{- $groups := list -}}
+{{- range (fromYaml .).groups -}}
+{{- $rules := list -}}
+{{- range .rules -}}
+{{- if include "ruralz.relayReads" .expr -}}
+{{- $rules = append $rules . -}}
+{{- end -}}
+{{- end -}}
+{{- if $rules -}}
+{{- $groups = append $groups (set . "rules" $rules) -}}
+{{- end -}}
+{{- end -}}
+# The rules of Ruralz Control whose series a relay has.
+{{ dict "groups" $groups | toYaml }}
+{{- end }}
+
+{{- /*
+ruralz.relayDashboard is a dashboard with the panels whose series a relay has,
+moved together in their order, and the variables that they can use.
+*/ -}}
+{{- define "ruralz.relayDashboard" -}}
+{{- $dashboard := fromJson . -}}
+{{- $panels := list -}}
+{{- $x := 0 -}}
+{{- $y := 0 -}}
+{{- $row := 0 -}}
+{{- range $dashboard.panels -}}
+{{- $reads := list -}}
+{{- range .targets -}}
+{{- $reads = append $reads .expr -}}
+{{- end -}}
+{{- if include "ruralz.relayReads" (join " " $reads) -}}
+{{- $at := .gridPos -}}
+{{- if gt (add $x (int $at.w)) 24 -}}
+{{- $x = 0 -}}
+{{- $y = add $y $row -}}
+{{- $row = 0 -}}
+{{- end -}}
+{{- $at = set (set $at "x" $x) "y" $y -}}
+{{- $x = add $x (int $at.w) -}}
+{{- $row = max $row (int $at.h) -}}
+{{- $panels = append $panels (set . "gridPos" $at) -}}
+{{- end -}}
+{{- end -}}
+{{- $variables := list -}}
+{{- range $dashboard.templating.list -}}
+{{- if include "ruralz.relayReads" (toJson .) -}}
+{{- $variables = append $variables . -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $dashboard.templating "list" $variables -}}
+{{- set $dashboard "panels" $panels | toPrettyJson -}}
 {{- end }}

@@ -8,9 +8,10 @@ an install a join token, and writes the install marker, without which the
 first replica serves an empty volume. The marker, the fingerprints and the
 join tokens are the Job's objects, not the release's: they outlive it as
 the volumes do. With the Control Store in PostgreSQL no replica needs a token,
-and the Job has no right to a Secret.
+and the Job has no right to a Secret. Relays begin no deployment: they join the
+one of the home Region.
 */ -}}
-{{- if .Values.control.enabled }}
+{{- if and .Values.control.enabled (not (include "ruralz.relay" .)) }}
 {{- $name := printf "%s-control-bootstrap" .Release.Name }}
 {{- $labels := dict "root" . "component" "control-bootstrap" }}
 {{- /* An upgrade keeps the credential the Secret holds. */ -}}
@@ -116,7 +117,7 @@ template:
         command: ["/usr/local/bin/ruralz-control-kube"]
         args:
           - bootstrap
-          - --replicas={{ int .Values.control.replicas }}
+          - --replicas={{ include "ruralz.controlReplicas" . }}
           - --credential=/etc/ruralz/bootstrap/credential
           {{- include "ruralz.jobFlags" . | nindent 10 }}
         env:

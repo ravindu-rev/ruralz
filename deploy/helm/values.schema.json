@@ -14,7 +14,6 @@
       "additionalProperties": false,
       "required": [
         "enabled",
-        "replicas",
         "image",
         "resources",
         "persistence",
@@ -26,9 +25,20 @@
           "description": "Install Ruralz Control.",
           "type": "boolean"
         },
+        "role": {
+          "description": "replica, or relay, Planned (M4: Multi-region): the pods pass on to this release's Nodes what the replicas of another Region send them.",
+          "type": "string",
+          "enum": [
+            "replica",
+            "relay"
+          ]
+        },
         "replicas": {
-          "description": "Replicas: three voters, or five to survive two failures; two or more with the Control Store in PostgreSQL.",
-          "type": "integer",
+          "description": "Pods; null is three replicas or two relays. Three voters, or five to survive two failures; two or more with the Control Store in PostgreSQL.",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 1
         },
         "image": {
@@ -47,17 +57,71 @@
           "minimum": 0
         },
         "cleanupJob": {
-          "description": "The Job that takes the release's conversion webhook out of the CustomResourceDefinitions after an uninstall.",
-          "type": "boolean"
+          "description": "The Job that takes the release's conversion webhook out of the CustomResourceDefinitions after an uninstall; null is true. Of replicas alone.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "relay": {
+          "description": "Values of a release with role relay alone, Planned (M4: Multi-region).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "advertise": {
+              "description": "HOST:PORT that the relays advertise and the Nodes dial; empty is the Service <release>-control-stream.",
+              "$ref": "#/$defs/advertisedAddress"
+            },
+            "home": {
+              "description": "The home Region's Ruralz Control.",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "api": {
+                  "description": "Its REST API, https://HOST:PORT, at which the replacement Job mints the relays' join tokens; empty is no such Job.",
+                  "type": "string",
+                  "pattern": "^(https://([A-Za-z0-9_-]{1,63}(\\.[A-Za-z0-9_-]{1,63})*\\.?|\\[[0-9A-Fa-f:.]+\\])(:(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?)?$"
+                },
+                "stream": {
+                  "description": "HOST:PORT of its Control Stream, the second address of the Nodes.",
+                  "$ref": "#/$defs/address"
+                }
+              }
+            }
+          }
         },
         "config": {
           "description": "The process configuration file of ruralz-control.",
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "keyEncryptionKeyFile"
-          ],
           "properties": {
+            "relay": {
+              "description": "Settings of a relay, Planned (M4: Multi-region).",
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "peers": {
+                  "description": "Replicas of the home Region as HOST:8092, or a load balancer in front of them.",
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "#/$defs/address",
+                    "minLength": 1
+                  }
+                },
+                "clusters": {
+                  "description": "The Clusters it serves, some of those its join token names; all of them when unset.",
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 100,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "#/$defs/name"
+                  }
+                }
+              }
+            },
             "git": {
               "description": "The Git source.",
               "type": "object",
@@ -827,7 +891,7 @@
       ],
       "properties": {
         "config": {
-          "description": "RURALZ_CONFIG: ruralz-control://HOST:PORT, oci://REFERENCE or the absolute path of a Bundle; empty is this release's Ruralz Control. A second HOST:PORT after a comma, for while the first serves no Control Stream, is Planned (M4: Multi-region).",
+          "description": "RURALZ_CONFIG: ruralz-control://HOST:PORT, oci://REFERENCE or the absolute path of a Bundle; empty is this release's Ruralz Control, and after it control.relay.home.stream. A second HOST:PORT after a comma, for while the first serves no Control Stream, is Planned (M4: Multi-region).",
           "type": "string",
           "pattern": "^(|ruralz-control://[^/@?#]+:[0-9]+|oci://.+|/.+)$"
         },
@@ -959,6 +1023,16 @@
     }
   },
   "$defs": {
+    "address": {
+      "description": "HOST:PORT to dial, an IPv6 address in brackets.",
+      "type": "string",
+      "pattern": "^(([A-Za-z0-9_-]{1,63}(\\.[A-Za-z0-9_-]{1,63})*\\.?|\\[[0-9A-Fa-f:.]+\\]):0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?$"
+    },
+    "advertisedAddress": {
+      "description": "HOST:PORT whose host a certificate names, an IPv6 address in brackets.",
+      "type": "string",
+      "pattern": "^(([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\\[[0-9A-Fa-f:.]+\\]):0*(6553[0-5]|655[0-2][0-9]|65[0-4][0-9]{2}|6[0-4][0-9]{3}|[1-5][0-9]{4}|[1-9][0-9]{0,3}))?$"
+    },
     "caFiles": {
       "description": "A CA the first replica loads instead of generating it.",
       "type": "object",

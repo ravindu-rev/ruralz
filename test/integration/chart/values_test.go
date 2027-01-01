@@ -77,12 +77,12 @@ func TestRefusedValues(t *testing.T) {
 		{"an unknown setting of the process configuration", []string{"--set", "control.config.git.uri=x"}, "at '/control/config/git': additional properties 'uri' not allowed"},
 		{"an unknown field of a metric", []string{"--set-json", `nodes.autoscaling.metrics=[{"type":"Resource","resources":{}}]`}, "at '/nodes/autoscaling/metrics/0': additional properties 'resources' not allowed"},
 		{"an unknown field of a scaling rule", []string{"--set-json", `nodes.autoscaling.behavior.scaleDown={"policy":[]}`}, "at '/nodes/autoscaling/behavior/scaleDown': additional properties 'policy' not allowed"},
-		{"a number as text", []string{"--set-string", "control.replicas=3"}, "at '/control/replicas': got string, want integer"},
+		{"a number as text", []string{"--set-string", "control.replicas=3"}, "at '/control/replicas': got string, want null or integer"},
 		{"text as a switch", []string{"--set-string", "control.enabled=true"}, "at '/control/enabled': got string, want boolean"},
 		{"a mapping as the switch of HTTP/3", []string{"--set", "nodes.http3.enabled=true"}, "at '/nodes/http3': got object, want boolean"},
 		{"a port as the switch of MQTT", []string{"--set", "nodes.mqtt=1883"}, "at '/nodes/mqtt': got number, want boolean"},
 		{"a mapping as the switch of MQTT over TLS", []string{"--set", "nodes.mqtts.port=8883"}, "at '/nodes/mqtts': got object, want boolean"},
-		{"text as the switch of the clean-up Job", []string{"--set-string", "control.cleanupJob=false"}, "at '/control/cleanupJob': got string, want boolean"},
+		{"text as the switch of the clean-up Job", []string{"--set-string", "control.cleanupJob=false"}, "at '/control/cleanupJob': got string, want null or boolean"},
 		{"a Region in capitals", []string{"--set", "nodes.region=EU"}, "at '/nodes/region': 'EU' does not match pattern"},
 		{"a Region of 64 characters", []string{"--set", "nodes.region=" + strings.Repeat("r", 64)}, "does not match pattern '^[a-z0-9-]{0,63}$'"},
 		{"a number as a Region", []string{"--set", "nodes.region=1"}, "at '/nodes/region': got number, want string"},
@@ -118,7 +118,7 @@ func TestRefusedValues(t *testing.T) {
 		{"a Cluster beside default", []string{"--set", "control.config.enrollment.nodeCap.prod=40"}, "at '/control/config/enrollment/nodeCap': additional properties 'prod' not allowed"},
 		{"a minting quota of no Cluster", []string{"--set", "control.config.enrollment.mintingQuota.clusters.Prod=40"}, "at '/control/config/enrollment/mintingQuota/clusters': additional properties 'Prod' not allowed"},
 		{"a cleartext telemetry endpoint", []string{"--set", "control.config.telemetry.otlp.endpoint=http://otel:4317"}, "at '/control/config/telemetry/otlp/endpoint': 'http://otel:4317' does not match pattern '^https://'"},
-		{"no key-encryption key", []string{"--set", "control.config.keyEncryptionKeyFile=null"}, "at '/control/config': missing property 'keyEncryptionKeyFile'"},
+		{"no key-encryption key", []string{"--set", "control.config.keyEncryptionKeyFile=null"}, "at '/control/config/keyEncryptionKeyFile': got null, want string"},
 		{"no memory limit", []string{"--set", "nodes.resources.limits.memory=null"}, "at '/nodes/resources/limits': missing property 'memory'"},
 		{"a tag that is a digest alone", []string{"--set-string", "nodes.image.tag=sha256:0123"}, "at '/nodes/image/tag': 'sha256:0123' does not match pattern"},
 		{"an address without a port", []string{"--set", "nodes.config=ruralz-control://control.shop.example"}, "at '/nodes/config': 'ruralz-control://control.shop.example' does not match pattern"},
@@ -132,7 +132,7 @@ func TestRefusedValues(t *testing.T) {
 			"nodes.sysctls[2] sets net.ipv4.tcp_fin_timeout again: Kubernetes takes one entry for each name",
 		},
 		{"a bootstrap credential of the operator's", []string{"--set", "control.config.bootstrap.adminCredentialFile=/etc/ruralz/files/admin"}, "control.config.bootstrap.adminCredentialFile is the chart's to set"},
-		{"no trust root", []string{"--set", "control.config.trust=null"}, "control.config.trust.rootKeyFile is required"},
+		{"no trust root", []string{"--set", "control.config.trust=null"}, "at '/control/config/trust': got null, want object"},
 		{
 			"this release's Nodes admitted for another audience",
 			[]string{"--set-json", "control.config.enrollment.serviceAccounts=[" + fmt.Sprintf(account, "kubernetes") + "]"},
@@ -385,22 +385,34 @@ func TestControlConfig(t *testing.T) {
 	equal(t, "enrollment.mintingQuota", []int{c.MintingQuota("prod-eu-west"), c.MintingQuota("staging")}, []int{50, 50})
 }
 
-// documentedValues returns a values file with the first YAML that a document
-// of docs/operations shows below a heading.
-func documentedValues(t *testing.T, doc, heading string) string {
+// documented returns what a document of docs/operations says below a heading, to
+// the next one.
+func documented(t *testing.T, doc, heading string) string {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join("../../../docs/operations", doc)) //nolint:gosec // G304: a document of the repository.
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, section, _ := strings.Cut(string(text), "\n"+heading+"\n")
-	_, block, _ := strings.Cut(section, "\n```yaml\n")
-	values, _, found := strings.Cut(block, "\n```\n")
+	_, section, found := strings.Cut(string(text), "\n"+heading+"\n")
 	if !found {
+		t.Fatalf("%s has no heading %q", doc, heading)
+	}
+	section, _, _ = strings.Cut(section, "\n#")
+	return section
+}
+
+// documentedValues returns a values file with the first YAML that a document
+// of docs/operations shows below a heading, also in a step of a list, where it is
+// indented.
+func documentedValues(t *testing.T, doc, heading string) string {
+	t.Helper()
+	block := regexp.MustCompile("(?ms)^( *)```yaml\n(.*?)^ *```$").FindStringSubmatch(documented(t, doc, heading))
+	if block == nil {
 		t.Fatalf("%s shows no values below %q", doc, heading)
 	}
+	values := strings.ReplaceAll("\n"+block[2], "\n"+block[1], "\n")
 	file := filepath.Join(t.TempDir(), "values.yaml")
-	if err := os.WriteFile(file, []byte(values+"\n"), 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
+	if err := os.WriteFile(file, []byte(values), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return file
@@ -475,7 +487,7 @@ func sample(t *testing.T, s schemaNode) any {
 	case "boolean":
 		return true
 	case "string":
-		for _, v := range []string{"sample", "/etc/ruralz/files/sample", "https://sample.example", sampleRepository, "36h", "sample/sample"} {
+		for _, v := range []string{"sample", "/etc/ruralz/files/sample", "https://sample.example", sampleRepository, "36h", "sample/sample", "sample.example:443"} {
 			if s.admits(v) {
 				return v
 			}
@@ -490,9 +502,10 @@ func sample(t *testing.T, s schemaNode) any {
 // sampleRepository is the Git repository of the samples.
 const sampleRepository = "https://sample.example/sample.git"
 
-// TestRestartSettings changes every setting of the process configuration by
-// itself: the pods are replaced for exactly those ruralz-control applies
-// only at restart, and every other one reaches the running replicas.
+// TestRestartSettings changes every setting of a replica's process
+// configuration by itself: the pods are replaced for exactly those
+// ruralz-control applies only at restart, and every other one reaches the
+// running replicas. TestRelayRestartSettings does it for those of a relay.
 func TestRestartSettings(t *testing.T) {
 	const checksum = "checksum/restart-settings"
 	annotation := func(m manifest) string {
@@ -505,7 +518,7 @@ func TestRestartSettings(t *testing.T) {
 		"--set", "control.config.git.url=" + sampleRepository,
 		"--set-json", `control.config.controlStore.postgres={"urlFile":"` + databaseURL + `"}`,
 	}
-	chart := postgresChart(t, true)
+	chart := multiRegionChart(t, true)
 	base := renderChart(t, chart, "", "", given...)
 	before := controlConfig(t, base)
 	settings := schema(t).at("properties", "control", "properties", "config")
@@ -514,6 +527,9 @@ func TestRestartSettings(t *testing.T) {
 		s := settings.at("properties", name)
 		switch name {
 		case "bootstrap":
+		case "relay":
+			// A replica takes none of it.
+			continue
 		case "pluginTrustPolicy":
 			// The rest of it is keys and a root, of which a sample is none.
 			changes[name] = map[string]any{"mode": sample(t, s.at("properties", "mode"))}

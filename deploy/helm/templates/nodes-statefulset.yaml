@@ -172,8 +172,8 @@ spec:
             defaultMode: 288 # 0440
         {{- if eq $mode "control" }}
         # What a Node enrolls with. The pod waits for the fingerprints, which
-        # the bootstrap Job writes: without them it would not know whom to
-        # show its token to.
+        # the bootstrap Job writes, and for relays the replacement Job: without
+        # them it would not know whom to show its token to.
         - name: enrollment
           projected:
             defaultMode: 288 # 0440

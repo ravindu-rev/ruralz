@@ -1,0 +1,26 @@
+# Copyright 2027 Revington
+# SPDX-License-Identifier: Apache-2.0
+#
+# Planned (M4: Multi-region): the release of another Region, whose relays serve
+# its Nodes what the Ruralz Control of the home Region sends them. The Nodes
+# dial that one too while no relay serves them.
+control:
+  role: relay
+  relay:
+    home:
+      api: https://control.shop.example:8090
+      stream: control.shop.example:8091
+  config:
+    relay:
+      peers:
+        - control-relays.shop.example:8092
+      clusters: [prod-us-east]
+    enrollment:
+      serviceAccounts:
+        - cluster: prod-us-east
+          issuer: https://kubernetes.default.svc
+          audience: ruralz-control
+          subjects: [edge/shop-nodes]
+          caFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+nodes:
+  region: us-east-1

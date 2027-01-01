@@ -98,6 +98,14 @@ func newSite(t *testing.T) *site {
 // not.
 func newSiteOn(t *testing.T, postgres bool) *site {
 	t.Helper()
+	s := newSiteWith(t, clocktest.New(epoch()), jobRules(postgres))
+	s.postgres = postgres
+	return s
+}
+
+// newSiteWith is newSite for Jobs of the rights rules, on the clock clk.
+func newSiteWith(t *testing.T, clk *clocktest.Fake, rules []kubeapi.Rule) *site {
+	t.Helper()
 	api, err := kubeapi.New(kubeapi.Options{Namespace: "edge"})
 	if err != nil {
 		t.Fatal(err)
@@ -108,12 +116,12 @@ func newSiteOn(t *testing.T, postgres bool) *site {
 		t.Fatal(err)
 	}
 	s := &site{
-		t: t, clk: clocktest.New(epoch()), api: api, ca: ca, dir: t.TempDir(), listeners: map[string]string{},
+		t: t, clk: clk, api: api, ca: ca, dir: t.TempDir(), listeners: map[string]string{},
 		credential: restKey, trustRoot: fingerprint([]byte("the trust root")), serverCA: capin.Fingerprint(ca.Cert.Raw),
-		fail: map[string]answered{}, postgres: postgres,
+		fail: map[string]answered{},
 	}
 	account := filepath.Join(s.dir, "account")
-	if err := api.Account("job", jobRules(postgres)...).WriteFiles(account); err != nil {
+	if err := api.Account("job", rules...).WriteFiles(account); err != nil {
 		t.Fatal(err)
 	}
 	s.store(restKey)
@@ -284,6 +292,9 @@ type podState struct {
 	uid     string
 	outcome string
 	key     string
+	// relay is the server ID that the pod of a relay reports: volume where the
+	// outcome is serve, join once it joined.
+	relay string
 	// joined reports that the join container completed.
 	joined bool
 	// restarts is the join container's restart count, message its last
@@ -315,7 +326,13 @@ func (s *site) pod(ordinal int, st podState) {
 		if st.since.IsZero() {
 			st.since = epoch()
 		}
-		b, _ := json.Marshal(volumeReport{Outcome: st.outcome, APIKey: st.key}) //nolint:gosec // G117: a made-up key.
+		rep, done := volumeReport{Outcome: st.outcome, APIKey: st.key}, ""
+		if st.outcome == outcomeServe {
+			rep.ServerID = st.relay
+		} else if st.relay != "" {
+			done = `{"serverId":"` + st.relay + `"}`
+		}
+		b, _ := json.Marshal(rep) //nolint:gosec // G117: a made-up key.
 		volume = kubeapi.Container{Name: containerVolume, Ended: &kubeapi.Ended{Message: string(b), At: st.since}}
 		joining = kubeapi.Container{Name: containerJoin, Restarts: st.restarts, Running: true}
 		if st.restarts > 0 || st.message != "" {
@@ -323,7 +340,7 @@ func (s *site) pod(ordinal int, st podState) {
 			joining.Running = st.restarts > 0
 		}
 		if st.joined || st.outcome == outcomeServe {
-			joining.Running, joining.Ended = false, &kubeapi.Ended{}
+			joining.Running, joining.Ended = false, &kubeapi.Ended{Message: done}
 		}
 	}
 	p.Init = []kubeapi.Container{volume, joining}

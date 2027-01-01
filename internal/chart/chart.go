@@ -5,7 +5,7 @@
 // chart deploy/helm (docs/operations/01-deployment-topologies.md "T4"). It
 // ships only in the ruralz-control image, which has no shell, and runs as
 // the two init containers of each ruralz-control pod and in the chart's
-// three Jobs:
+// Jobs:
 //
 //   - volume decides whether the pod's replica serves or joins, and reports
 //     it with the fingerprint of the public key its port 8090 will serve;
@@ -15,6 +15,8 @@
 //     replicas with the bootstrap credential and writes the install marker;
 //   - replace, run every minute, keeps the fingerprints current and gives a
 //     replica that lost its volume a new join token;
+//   - replace-relays does the same for a release of relays, at the REST API of
+//     the home Region;
 //   - cleanup, run once the release is uninstalled, takes its conversion
 //     webhook out of the CustomResourceDefinitions that stay.
 //
@@ -22,6 +24,13 @@
 // the database by itself. The pods then have no join container, both Jobs get
 // no --join-secret and mint nothing, and replace removes the member that a pod
 // without its volume left behind, where a new replica serves already.
+//
+// In a release of relays (docs/operations/01-deployment-topologies.md "T9")
+// volume and join get --role=relay. Every relay joins, the first one too, at the
+// replicas that the process configuration names. Relays advertise one address
+// together, so a server ID alone says which relay a pod runs: both containers
+// report it, and replace-relays writes it down, to remove the relay of a volume
+// that is gone.
 //
 // Every object name, address and path comes from a flag the chart's
 // templates set, so the templates alone name them; the process settings
@@ -31,12 +40,15 @@
 // # What a Job trusts
 //
 // Each Job verifies the API server and authenticates to it with its service
-// account; cleanup calls nobody else. The other two list the ruralz-control
-// pods through it and dial a pod's 8090 at its address over TLS 1.3. They
-// accept the peer only when the certificate's public key has the fingerprint
-// the pod's volume container reported, which the API server serves in the
-// pod's status, or when the chain holds the server CA the fingerprint
-// ConfigMap pins. Only then do they send their credential.
+// account; cleanup calls nobody else. bootstrap and replace list the
+// ruralz-control pods through it and dial a pod's 8090 at its address over TLS
+// 1.3. They accept the peer only when the certificate's public key has the
+// fingerprint the pod's volume container reported, which the API server serves
+// in the pod's status, or when the chain holds the server CA the fingerprint
+// ConfigMap pins. replace-relays dials the one address of the home Region, whose
+// certificate has to name that and to be issued by the authority that the
+// operator put beside the API token. Only then do they send their credential,
+// and a redirect takes it nowhere else.
 package chart
 
 import (
@@ -60,6 +72,8 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/control/join"
+	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/logsink"
@@ -126,12 +140,14 @@ const usage = `usage: ruralz-control-kube COMMAND [flags]
 The helper program of the Ruralz Helm chart, which runs it; it is no
 operator command. Commands:
 
-  volume     decide whether this pod's replica serves or joins
-  join       redeem this pod's join token
-  bootstrap  bring up the install's further replicas
-  replace    replace the replicas that lost their volume
-  cleanup    take the conversion webhook of a release that is gone out of
-             the CustomResourceDefinitions
+  volume          decide whether this pod's replica or relay serves or joins
+  join            redeem this pod's join token
+  bootstrap       bring up the install's further replicas
+  replace         replace the replicas that lost their volume
+  replace-relays  give the relays join tokens, and replace those that lost
+                  their volume
+  cleanup         take the conversion webhook of a release that is gone out of
+                  the CustomResourceDefinitions
 `
 
 // environment is what a command takes from its process and the network;
@@ -143,6 +159,10 @@ type environment struct {
 	lookup func(ctx context.Context, host string) ([]netip.Addr, error)
 	// dial opens a TCP connection to a replica.
 	dial func(ctx context.Context, network, address string) (net.Conn, error)
+	// redeem redeems a join token at a peer, or without one at the peer that the
+	// token names, into a data directory; nil is the client of ruralz control
+	// join over dial.
+	redeem func(ctx context.Context, dir replicadir.Dir, token, peer, advertise string) (join.Result, error)
 	// kube are the Kubernetes client's options; its UserAgent, Clock and
 	// Logger are set here.
 	kube kube.Options
@@ -175,8 +195,11 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 // run runs one command in env.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, env environment) int {
 	p := &program{environment: env}
+	if p.redeem == nil {
+		p.redeem = join.Client{Dial: join.Dialer(p.dial), Clock: p.clock}.JoinDir
+	}
 	commands := map[string]func(context.Context, []string) error{
-		"volume": p.volume, "join": p.join, "bootstrap": p.bootstrap, "replace": p.replace, "cleanup": p.cleanup,
+		"volume": p.volume, "join": p.join, "bootstrap": p.bootstrap, "replace": p.replace, "replace-relays": p.replaceRelays, "cleanup": p.cleanup,
 	}
 	var command func(context.Context, []string) error
 	if len(args) > 0 {
@@ -247,7 +270,12 @@ func (p *program) inCluster() (*kube.Client, error) {
 
 // dialReplica opens a TCP connection to a replica within dialTimeout.
 func (p *program) dialReplica(ctx context.Context, network, address string) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	return p.dialWithin(ctx, dialTimeout, network, address)
+}
+
+// dialWithin opens a TCP connection within limit.
+func (p *program) dialWithin(ctx context.Context, limit time.Duration, network, address string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	return p.dial(ctx, network, address)
 }
@@ -264,8 +292,9 @@ func usagef(format string, args ...any) error {
 }
 
 // parse parses args into the flags define declares, each of which needs a
-// value but the optional ones.
-func parse(args []string, define func(*flag.FlagSet), optional ...string) error {
+// value but those that optional, which the flags are parsed for, names; nil
+// names none.
+func parse(args []string, define func(*flag.FlagSet), optional func() []string) error {
 	fs := flag.NewFlagSet("", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	define(fs)
@@ -275,9 +304,12 @@ func parse(args []string, define func(*flag.FlagSet), optional ...string) error 
 	if fs.NArg() > 0 {
 		return usagef("unexpected argument %q", fs.Arg(0))
 	}
-	var missing []string
+	var without, missing []string
+	if optional != nil {
+		without = optional()
+	}
 	fs.VisitAll(func(f *flag.Flag) {
-		if f.Value.String() == "" && !slices.Contains(optional, f.Name) {
+		if f.Value.String() == "" && !slices.Contains(without, f.Name) {
 			missing = append(missing, "--"+f.Name)
 		}
 	})

@@ -2,22 +2,32 @@
 Copyright 2026 Revington
 SPDX-License-Identifier: Apache-2.0
 
-The ruralz-control replicas. The chart's helper runs first: volume decides
-whether the pod's volume serves or joins and reports the key of port 8090,
-and join waits for the pod's join token and redeems it. With the Control Store
-in PostgreSQL no replica joins, and none listens on 8092.
+The ruralz-control replicas, or with control.role relay the relays. The
+chart's helper runs first: volume decides whether the pod's volume serves or
+joins and reports the key of a replica's port 8090, and join waits for the
+pod's join token and redeems it. With the Control Store in PostgreSQL no
+replica joins. A relay serves 8091 alone.
 */ -}}
 {{- if .Values.control.enabled }}
+{{- $relay := include "ruralz.relay" . }}
 {{- $joins := not (include "ruralz.onPostgres" .) }}
 {{- $name := printf "%s-control" .Release.Name }}
 {{- $labels := dict "root" . "component" "control" }}
-{{- $config := .Values.control.config }}
+{{- $config := include "ruralz.controlConfig" . | fromJson }}
 {{- $admin := dict "root" . "name" (printf "%s-admin" $name) "dir" "/etc/ruralz/admin" }}
-{{- /* What a replica applies only at restart: a change replaces the pods. */ -}}
+{{- /* A replica has an address of its own, the relays one that they share. */ -}}
+{{- $advertise := printf "$(POD_NAME).%s-peers.$(POD_NAMESPACE).svc:8092" $name }}
+{{- /* What a pod applies only at restart: a change replaces the pods. */ -}}
+{{- $restart := dict "telemetry" (get $config "telemetry") }}
+{{- if $relay }}
+{{- $advertise = include "ruralz.streamAddress" . }}
+{{- else }}
 {{- $store := get $config "controlStore" | default dict }}
-{{- $restart := dict "controlStore.driver" (get $store "driver") "controlStore.postgres" (get $store "postgres") }}
-{{- range $setting := list "api" "telemetry" "keyEncryptionKeyFile" "previousKeyEncryptionKeyFile" "signer" }}
+{{- $_ := set $restart "controlStore.driver" (get $store "driver") }}
+{{- $_ := set $restart "controlStore.postgres" (get $store "postgres") }}
+{{- range $setting := list "api" "keyEncryptionKeyFile" "previousKeyEncryptionKeyFile" "signer" }}
 {{- $_ := set $restart $setting (get $config $setting) }}
+{{- end }}
 {{- end }}
 {{- /* The CRD source calls the Kubernetes API, and an issuer reached with
 the API server's CA is the API server, which wants a token. */ -}}
@@ -35,11 +45,14 @@ metadata:
   labels:
     {{- include "ruralz.labels" $labels | nindent 4 }}
 spec:
+  # A name that never changes, whichever role the release has. Relays need no
+  # address of their own, and have no such Service.
   serviceName: {{ $name }}-peers
-  replicas: {{ int .Values.control.replicas }}
+  replicas: {{ include "ruralz.controlReplicas" . }}
   # A pod that waits for its join token is not ready: with OrderedReady it
   # would keep the replicas that can mint the token from being created. The
-  # policy is the same for either driver, since it never changes.
+  # policy is the same for either driver and either role, since it never
+  # changes.
   podManagementPolicy: Parallel
   updateStrategy:
     type: RollingUpdate
@@ -69,14 +82,19 @@ spec:
           command: ["/usr/local/bin/ruralz-control-kube"]
           args:
             - volume
+            {{- if $relay }}
+            - --role=relay
+            {{- else }}
             - --marker=/etc/ruralz/installed
             - --peers={{ $name }}-peers.$(POD_NAMESPACE).svc
+            {{- end }}
             - --state=/run/ruralz
           env:
             - name: POD_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
+            {{- if not $relay }}
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:
@@ -85,6 +103,7 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIPs
+            {{- end }}
             - name: RURALZ_CONFIG
               value: /etc/ruralz/config/ruralz-control.json
             - name: RURALZ_DATA_DIR
@@ -103,18 +122,23 @@ spec:
             - name: files
               mountPath: /etc/ruralz/files
               readOnly: true
+            {{- if not $relay }}
             - name: bootstrap
               mountPath: /etc/ruralz/bootstrap
               readOnly: true
             - name: installed
               mountPath: /etc/ruralz/installed
               readOnly: true
+            {{- end }}
         {{- if $joins }}
         - name: join
           {{- include "ruralz.helper" . | nindent 10 }}
           command: ["/usr/local/bin/ruralz-control-kube"]
           args:
             - join
+            {{- if $relay }}
+            - --role=relay
+            {{- end }}
             - --tokens=/etc/ruralz/join
             - --state=/run/ruralz
           env:
@@ -122,10 +146,16 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
+            {{- if $relay }}
+            # Its relay.peers are the addresses that the relay joins at.
+            - name: RURALZ_CONFIG
+              value: /etc/ruralz/config/ruralz-control.json
+            {{- else }}
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            {{- end }}
             - name: POD_UID
               valueFrom:
                 fieldRef:
@@ -133,7 +163,7 @@ spec:
             - name: RURALZ_DATA_DIR
               value: /var/lib/ruralz/data
             - name: RURALZ_ADVERTISE
-              value: $(POD_NAME).{{ $name }}-peers.$(POD_NAMESPACE).svc:8092
+              value: {{ $advertise | quote }}
             {{- include "ruralz.logLevel" . | nindent 12 }}
           resources:
             {{- toYaml .Values.control.resources | nindent 12 }}
@@ -145,6 +175,11 @@ spec:
             - name: join
               mountPath: /etc/ruralz/join
               readOnly: true
+            {{- if $relay }}
+            - name: config
+              mountPath: /etc/ruralz/config
+              readOnly: true
+            {{- end }}
         {{- end }}
       containers:
         - name: ruralz-control
@@ -157,6 +192,7 @@ spec:
                 name: {{ $name }}-env
                 optional: true
           env:
+            {{- if not $relay }}
             - name: POD_NAME
               valueFrom:
                 fieldRef:
@@ -165,29 +201,33 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            {{- end }}
             - name: RURALZ_CONFIG
               value: /etc/ruralz/config/ruralz-control.json
             - name: RURALZ_DATA_DIR
               value: /var/lib/ruralz/data
             - name: RURALZ_ADVERTISE
-              value: $(POD_NAME).{{ $name }}-peers.$(POD_NAMESPACE).svc:8092
+              value: {{ $advertise | quote }}
             - name: GOMEMLIMIT
               value: {{ include "ruralz.memoryLimit" .Values.control.resources.limits.memory }}
             {{- with include "ruralz.adminEnv" $admin | trim }}
             {{- . | nindent 12 }}
             {{- end }}
           ports:
+            {{- if not $relay }}
             - name: api
               containerPort: 8090
+            {{- end }}
             - name: stream
               containerPort: 8091
-            {{- if $joins }}
+            {{- if not $relay }}
+            # With the Control Store in PostgreSQL, relays alone dial it.
             - name: peer
               containerPort: 8092
-            {{- end }}
             {{- if include "ruralz.conversionWebhook" . }}
             - name: webhook
               containerPort: 8093
+            {{- end }}
             {{- end }}
             - name: admin
               containerPort: 9902
@@ -203,9 +243,11 @@ spec:
             - name: files
               mountPath: /etc/ruralz/files
               readOnly: true
+            {{- if not $relay }}
             - name: bootstrap
               mountPath: /etc/ruralz/bootstrap
               readOnly: true
+            {{- end }}
             - name: admin
               mountPath: /etc/ruralz/admin
               readOnly: true
@@ -217,16 +259,20 @@ spec:
         - name: config
           configMap:
             name: {{ $name }}
+        {{- if not $relay }}
         - name: bootstrap
           secret:
             secretName: {{ $name }}-bootstrap
             defaultMode: 288 # 0440
+        {{- end }}
         # The Jobs write installed and join, the operator the next two: a pod
         # starts without them, and the kubelet mounts them once they exist.
+        {{- if not $relay }}
         - name: installed
           configMap:
             name: {{ $name }}-installed
             optional: true
+        {{- end }}
         {{- if $joins }}
         - name: join
           secret:
