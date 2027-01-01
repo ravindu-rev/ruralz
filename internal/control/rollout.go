@@ -58,7 +58,7 @@ func (r *replica) rolloutCompiler() (rollout.Compiler, error) {
 	}
 	return rollout.NewCompiler(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(),
-		Plugins: pluginhost.Checker{Clock: r.clk}, CEL: c, Now: r.clk.Now,
+		Plugins: pluginhost.NewChecker(r.clk), CEL: c, Now: r.clk.Now,
 		PluginArtifacts: r.sources.registries.Plugins(), PolicyArtifacts: r.sources.registries.Policies(),
 		Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), PinnedImages: r.sources.registries.Pinned(),
 	}, r.store)

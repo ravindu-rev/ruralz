@@ -158,7 +158,7 @@ func New(o Options) (*Builder, error) {
 	}
 	p, err := pipeline.New(pipeline.Options{
 		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(),
-		PolicyArtifacts: o.PolicyArtifacts, PluginArtifacts: o.PluginArtifacts, Plugins: pluginhost.Checker{Clock: o.Clock},
+		PolicyArtifacts: o.PolicyArtifacts, PluginArtifacts: o.PluginArtifacts, Plugins: pluginhost.NewChecker(o.Clock),
 		Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), PinnedImages: o.PinnedImages,
 		CEL: c, Workers: o.Workers, Now: o.Clock.Now, Schemas: o.Schemas, Views: o.Views, Converters: o.Converters, Serving: o.Serving,
 	})

@@ -44,6 +44,8 @@ import (
 // The instance of one may take 10 s to start, one config after the other: after one
 // that did not end in time the check tries no other config of the Plugin, and a ctx
 // that ends meanwhile is an error that says for which one the check waited.
+//
+// NewChecker makes one whose checks may run side by side.
 type Checker struct {
 	// Clock times compiles and calls; nil uses clock.Real().
 	Clock clock.Clock
@@ -52,8 +54,18 @@ type Checker struct {
 	// Rand feeds the throwaway keys and random_get; nil uses crypto/rand.
 	Rand io.Reader
 
-	// compileIn is Options.compileIn of the check's Engine.
+	// compiler and compileIn are those of the Options of the check's Engine.
+	compiler  func() bool
 	compileIn compileFunc
+}
+
+// NewChecker returns a Checker with a clock, for checks that may run side by side, as
+// those of several Environments do. wazero sets its own version on the first use of its
+// compiler in a process, in a variable without a lock, so NewChecker uses it once before
+// any check does.
+func NewChecker(clk clock.Clock) Checker {
+	supported := compilerSupported()
+	return Checker{Clock: clk, compiler: func() bool { return supported }}
 }
 
 // Compile-time check of the contract.
@@ -81,7 +93,7 @@ func (c Checker) Check(ctx context.Context, plugins []hub.PluginCheck) ([]hub.Pl
 	}
 	// NewEngine probes wazero's compiler once with a context of its own:
 	// the probe serves the Engine, not this check.
-	e := NewEngine(Options{Clock: c.Clock, Logger: c.Logger, Rand: c.Rand, Source: src, compileIn: c.compileIn})
+	e := NewEngine(Options{Clock: c.Clock, Logger: c.Logger, Rand: c.Rand, Source: src, compiler: c.compiler, compileIn: c.compileIn})
 	// The holds end with the check, so Plugins of one digest compile it once.
 	var held []*digestEntry
 	defer func() {

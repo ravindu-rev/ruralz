@@ -6,6 +6,8 @@ package pluginhost
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -75,6 +77,34 @@ func TestChecker(t *testing.T) {
 			t.Errorf("finding %d = %+v, want %+v", i, g, w)
 		}
 	}
+}
+
+// sideBySideEnv names the variable of the process that TestChecksSideBySide starts.
+const sideBySideEnv = "RURALZ_TEST_CHECKS_SIDE_BY_SIDE"
+
+// TestChecksSideBySide: the first checks of a process run side by side without a data
+// race in wazero. They have a process of their own, since in this one another test may
+// have used the compiler before. The race detector tells of a race.
+func TestChecksSideBySide(t *testing.T) {
+	if os.Getenv(sideBySideEnv) == "" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestChecksSideBySide$", "-test.count=1") //nolint:gosec // G204: the test binary itself, with fixed arguments.
+		cmd.Env = append(os.Environ(), sideBySideEnv+"=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("the process of the checks: %v\n%s", err, out)
+		}
+		return
+	}
+	c := NewChecker(nil)
+	var checks sync.WaitGroup
+	for range 4 {
+		checks.Go(func() {
+			found, err := c.Check(t.Context(), []hub.PluginCheck{checkPlugin("p", continueGuest(), headersSpec())})
+			if err != nil || len(found) != 0 {
+				t.Errorf("Check = %+v, %v", found, err)
+			}
+		})
+	}
+	checks.Wait()
 }
 
 // TestCheckerCanceled: a canceled check returns the context's error.
