@@ -51,7 +51,7 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 	key := poolKey{digest: s.digest.digest, config: configHash(s.conf.input), pages: s.pages, timeout: s.timeout}
 	filters := s.art.abi == guestFilter
 	if filters {
-		key.policy, key.plugin = s.policy, s.plugin
+		key.policy, key.plugin, key.rootID = s.policy, s.plugin, s.binding.rootID
 	}
 	e.mu.Lock()
 	last := e.lastPool(s.policy)

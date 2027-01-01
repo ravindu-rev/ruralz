@@ -78,7 +78,8 @@
 //     mqtt and no two for one message, messages that no other source of the group
 //     takes, a broker Upstream with a topic for their dead letters that they do
 //     not read themselves, and for the kafka ones together at most a quarter of
-//     limits.maxBufferedBytes; a Policy filterClass the
+//     limits.maxBufferedBytes; a Plugin rootId beside abi proxy-wasm only, which
+//     is a root ID (internal/pluginhost/proxywasm); a Policy filterClass the
 //     registry accepts; a Consumer quota window of at least 1s in whole
 //     seconds and an amount a budget can count (internal/ai/price); the
 //     file of pinned content as a path below the Bundle root; the

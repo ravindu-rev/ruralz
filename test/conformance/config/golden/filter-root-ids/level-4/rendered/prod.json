@@ -1,0 +1,153 @@
+[
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Gateway",
+    "metadata": {
+      "name": "edge"
+    },
+    "spec": {
+      "listeners": [
+        {
+          "name": "http",
+          "protocol": "http",
+          "port": 8080
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Upstream",
+    "metadata": {
+      "name": "orders"
+    },
+    "spec": {
+      "protocol": "http",
+      "endpoints": [
+        {
+          "address": "orders.shop.svc:8080"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Plugin",
+    "metadata": {
+      "name": "add-header"
+    },
+    "spec": {
+      "image": "ghcr.io/acme/proxy-wasm-filters:2.1.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435",
+      "abi": "proxy-wasm",
+      "rootId": "add_header_v2",
+      "phases": [
+        "onRequestHeaders"
+      ],
+      "capabilities": [
+        "request.headers.write"
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Plugin",
+    "metadata": {
+      "name": "deny-path"
+    },
+    "spec": {
+      "image": "ghcr.io/acme/proxy-wasm-filters:2.1.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435",
+      "abi": "proxy-wasm",
+      "phases": [
+        "onRequestHeaders"
+      ],
+      "capabilities": [
+        "request.metadata.read",
+        "response.send"
+      ]
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Plugin",
+    "metadata": {
+      "name": "log-only"
+    },
+    "spec": {
+      "image": "ghcr.io/acme/proxy-wasm-filters:2.1.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435",
+      "abi": "proxy-wasm",
+      "phases": [
+        "onLog"
+      ],
+      "capabilities": [
+        "log.write"
+      ],
+      "rootId": "log"
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "add-header"
+    },
+    "spec": {
+      "type": "plugin",
+      "plugin": "add-header",
+      "config": {}
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "deny-path"
+    },
+    "spec": {
+      "type": "plugin",
+      "plugin": "deny-path",
+      "config": {}
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Policy",
+    "metadata": {
+      "name": "log-only"
+    },
+    "spec": {
+      "type": "plugin",
+      "plugin": "log-only",
+      "config": {}
+    }
+  },
+  {
+    "apiVersion": "ruralz/v1beta1",
+    "kind": "Route",
+    "metadata": {
+      "name": "orders"
+    },
+    "spec": {
+      "match": {
+        "path": {
+          "prefix": "/orders"
+        }
+      },
+      "policies": [
+        {
+          "name": "deny-path"
+        },
+        {
+          "name": "add-header"
+        },
+        {
+          "name": "log-only"
+        }
+      ],
+      "upstreams": [
+        {
+          "name": "orders"
+        }
+      ]
+    }
+  }
+]

@@ -131,7 +131,7 @@ func (f Factory) Build(ctx context.Context, env filter.BuildEnv) (filter.Filter,
 		clk = e.clk
 	}
 	b := &binding{
-		policy: pol.Metadata.Name, plugin: pl.Metadata.Name, class: class, caps: caps,
+		policy: pol.Metadata.Name, plugin: pl.Metadata.Name, rootID: pl.Spec.RootID, class: class, caps: caps,
 		creds: creds, hideAuthorization: hideAuth, limits: env.Limits,
 		events: &eventNames{}, logs: &logLimiter{clk: clk}, logger: logger, tel: metricsOf(env.Metrics),
 	}

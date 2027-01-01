@@ -73,6 +73,15 @@ func TestFilterProjectProblems(t *testing.T) {
 			name: "a config as text for a guest of Plugin ABI v1", body: project(phases, caps) + "configSchema:\n  additionalProperties: false\n  properties:\n    rules: {type: string, x-ruralz-raw: true}\n",
 			want: "8:3: configSchema: x-ruralz-raw at config.rules: ",
 		},
+		{name: "a root ID for a guest of Plugin ABI v1", body: project(phases, caps) + "rootId: deny\n", want: "7:9: rootId is for a project of abi proxy-wasm\n"},
+		{name: "a root ID before the ABI that has none", body: "rootId: deny\n" + project(phases, caps), want: "1:9: rootId is for a project of abi proxy-wasm\n"},
+		{name: "an empty root ID", body: filterProject("language: rust", phases, caps) + "rootId: \"\"\n", want: "7:9: rootId must be a non-empty string\n"},
+		{name: "a root ID that is no text", body: filterProject("language: rust", phases, caps) + "rootId: 7\n", want: "7:9: rootId must be a non-empty string\n"},
+		{name: "a root ID with a control character", body: filterProject("language: rust", phases, caps) + `rootId: "de\tny"` + "\n", want: `7:9: rootId "de\tny": a root ID has no control characters` + "\n"},
+		{
+			name: "a root ID of more bytes than a Plugin takes", body: filterProject("language: rust", phases, caps) + "rootId: " + strings.Repeat("ö", 129) + "\n",
+			want: `7:9: rootId "` + strings.Repeat("ö", 129) + `": a root ID has at most 256 bytes, and this one has 258` + "\n",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeProject(t, tc.body, nil)
@@ -84,6 +93,12 @@ func TestFilterProjectProblems(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a root ID beside an ABI of a later release", func(t *testing.T) {
+		dir := writeProject(t, filterProject("language: rust", phases, caps)+"rootId: deny\n", nil)
+		if r := execute(t, serving(3), nil, "plugin", "build", dir); r.code != command.ExitNoResult || strings.Contains(r.stderr, "rootId") {
+			t.Errorf("build = %d %q, want 2 with the problem of the ABI alone", r.code, r.stderr)
+		}
+	})
 }
 
 // TestFilterBuild: a filter of a project in Rust or Go, or one that is built already, is
@@ -154,7 +169,7 @@ func TestFilterBuild(t *testing.T) {
 		})
 	}
 	t.Run("the help", func(t *testing.T) {
-		for _, verb := range []string{"build", "inspect"} {
+		for _, verb := range []string{"build", "push", "inspect"} {
 			for release, want := range map[int]bool{3: false, 4: true} {
 				if r := execute(t, serving(release), nil, "plugin", verb, "--help"); r.code != command.ExitOK || strings.Contains(r.stdout, "proxy-wasm") != want {
 					t.Errorf("%s --help of M%d = %d\n%s\nwant it to name proxy-wasm: %t", verb, release, r.code, r.stdout, want)
@@ -250,6 +265,28 @@ cases:
 	}
 }
 
+// TestFilterPluginTestRootID: ruralz plugin test runs the cases with the rootId of the
+// project, which picks the root context of the filter: the same artifact refuses a
+// request, marks it, or does nothing without one and with one that it does not know.
+func TestFilterPluginTestRootID(t *testing.T) {
+	o := serving(4)
+	o.Compile = compileTo(ht.RootFilter("0.2.1", "deny", "mark").Encode())
+	for _, tc := range []struct{ name, field, expect string }{
+		{name: "the root context that refuses", field: "rootId: deny\n", expect: "{result: respond, response: {status: 403, body: deny}}"},
+		{name: "the root context that marks", field: "rootId: mark\n", expect: "{result: continue, requestHeaders: {x-filter: mark}}"},
+		{name: "no root ID", expect: "{result: continue, requestHeaders: {x-filter: null}}"},
+		{name: "a root ID that the filter does not know", field: "rootId: denies\n", expect: "{result: continue, requestHeaders: {x-filter: null}}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := filterProject("language: rust", "[onRequestHeaders]", "[response.send, request.headers.write]") + tc.field
+			c := "format: ruralz.plugintest.v1\nname: roots\ncases:\n  - name: a request\n    phases: [onRequestHeaders]\n    expect: " + tc.expect + "\n"
+			if r := execute(t, o, nil, "plugin", "test", writeProject(t, body, map[string]string{"roots.yaml": c})); r.code != command.ExitOK || !strings.HasSuffix(r.stdout, "1/1 cases passed\n") {
+				t.Errorf("test = %d\n%s%s", r.code, r.stdout, r.stderr)
+			}
+		})
+	}
+}
+
 // TestFilterPluginTestEndsAPause: a request that a filter with a timer never goes on
 // with ends after the time that a Route gives one, so the case ends too. The time of a
 // call is longer, so that the advance does not end the call.
@@ -290,7 +327,7 @@ func TestFilterPushAndInspect(t *testing.T) {
 		t.Fatalf("push = %d %q %q", r.code, r.stdout, r.stderr)
 	}
 	r := execute(t, o, nil, "plugin", "inspect", ref, "--trust-policy-file", k.trustFile)
-	want := "abi           proxy-wasm\nabiVersion    0.2.1\nphases        onRequestHeaders, onRequestBody, onUpstreamRequest\n" +
+	want := "abi           proxy-wasm\nabiVersion    0.2.1\nrootId        \nphases        onRequestHeaders, onRequestBody, onUpstreamRequest\n" +
 		"capabilities  request.body.read, response.body.read, response.send, request.headers.write, response.headers.write, log.write\n" +
 		"unserved      proxy_http_call, proxy_register_shared_queue\npdkVersion    \nconfigSchema  none\n"
 	if r.code != command.ExitOK || r.stderr != "" || !strings.Contains(r.stdout, want) {
@@ -317,4 +354,64 @@ func TestFilterPushAndInspect(t *testing.T) {
 	if r := execute(t, older, nil, "plugin", "inspect", ref, "--trust-policy-file", k.trustFile); r.code != command.ExitNoResult || !strings.Contains(r.stderr, "abi proxy-wasm is Planned (M4: Traffic and Plugins) and not in this build") {
 		t.Errorf("inspect by a release without filters = %d %q, want 2 naming the milestone", r.code, r.stderr)
 	}
+}
+
+// TestFilterPushRootID: ruralz plugin push records the rootId of a filter in its
+// ArtifactConfig and tells the one that the Plugin in a Bundle needs, in text on the
+// standard error, as the standard output is the image alone, and in JSON as a member.
+// ruralz plugin inspect shows it. Without a rootId none of them names one.
+func TestFilterPushRootID(t *testing.T) {
+	reg := ociregistry.Start(t, ociregistry.Options{})
+	o := serving(4)
+	o.Registry = signing.RegistryOptions{RootCAs: reg.RootCAs()}
+	o.Compile = compileTo(ht.RootFilter("0.2.1", "deny path/größe", "mark").Encode())
+	k := newSigningKey(t)
+	push := func(ref, field string, args ...string) result {
+		t.Helper()
+		dir := writeProject(t, filterProject("language: rust", "[onRequestHeaders]", "[response.send, request.headers.write]")+field, nil)
+		r := execute(t, o, nil, append([]string{"plugin", "push", ref, dir, "--key", k.keyFile, "--trust-policy-file", k.trustFile}, args...)...)
+		if r.code != command.ExitOK {
+			t.Fatalf("push = %d %q", r.code, r.stderr)
+		}
+		return r
+	}
+	type pushed struct {
+		Reference, Digest string
+		RootID            *string `json:"rootId"`
+	}
+	for _, tc := range []struct{ name, tag, field, id, notice string }{
+		{
+			name: "with a root ID", tag: "with", field: "rootId: deny path/größe\n", id: "deny path/größe",
+			notice: `ruralz plugin push: a Plugin with this image needs rootId "deny path/größe"` + "\n",
+		},
+		{name: "without one", tag: "without"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := reg.Host() + "/acme/roots:" + tc.tag
+			if r := push(ref, tc.field); !strings.HasPrefix(r.stdout, ref+"@sha256:") || strings.Count(r.stdout, "\n") != 1 || r.stderr != tc.notice {
+				t.Errorf("push = %q and on standard error %q, want the image and %q", r.stdout, r.stderr, tc.notice)
+			}
+			r := push(ref, tc.field, "--output", "json")
+			var p pushed
+			if err := json.Unmarshal([]byte(r.stdout), &p); err != nil || r.stderr != "" || p.Reference != ref+"@"+p.Digest || (p.RootID != nil) != (tc.id != "") || p.RootID != nil && *p.RootID != tc.id {
+				t.Errorf("push --output json = %s (%v) and on standard error %q, want rootId %q", r.stdout, err, r.stderr, tc.id)
+			}
+			r = execute(t, o, nil, "plugin", "inspect", ref, "--trust-policy-file", k.trustFile)
+			if want := "\nabiVersion    0.2.1\nrootId        " + tc.id + "\nphases        "; r.code != command.ExitOK || r.stderr != "" || !strings.Contains(r.stdout, want) {
+				t.Errorf("inspect = %d %q\n%s\nwant it to hold %q", r.code, r.stderr, r.stdout, want)
+			}
+			r = execute(t, o, nil, "plugin", "inspect", ref, "--trust-policy-file", k.trustFile, "--output", "json")
+			var got pushed
+			if err := json.Unmarshal([]byte(r.stdout), &got); err != nil || got.RootID == nil || *got.RootID != tc.id {
+				t.Errorf("inspect --output json = %s (%v), want rootId %q", r.stdout, err, tc.id)
+			}
+		})
+	}
+	t.Run("the root ID of an artifact of another tool", func(t *testing.T) {
+		ref := pushArtifact(t, reg, headerFilter(), `{"abi":"proxy-wasm","phases":["onRequestHeaders"],"rootId":"deny\u001b[2K\rmark"}`)
+		r := execute(t, o, nil, "plugin", "inspect", ref, "--trust-policy-file", k.trustFile)
+		if r.code != command.ExitOK || strings.ContainsAny(r.stdout+r.stderr, "\x1b\r") || !strings.Contains(r.stdout, "\nrootId        deny\ufffd[2K\ufffdmark\n") {
+			t.Errorf("inspect = %d %q\n%q\nwant the root ID without a control character", r.code, r.stderr, r.stdout)
+		}
+	})
 }

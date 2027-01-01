@@ -11,12 +11,12 @@
 // A Plugin project is a directory with plugin.yaml, format
 // ruralz.plugin-project.v1: the Plugin's name, its PDK language, go, rust,
 // typescript or csharp, and its spec without the image (abi, phases,
-// capabilities, configSchema, limits). init writes one from the language's
-// scaffold, pinning the PDK version this CLI ships with. build compiles it,
-// with the tinygo on PATH for Go (wasip1, c-shared), the cargo on PATH for Rust
-// (wasm32-unknown-unknown), the node on PATH for TypeScript (package
-// typescript) or the dotnet on PATH for C# (package csharp), into
-// build/<name>.wasm, then checks the module as a Node's activation does
+// capabilities, configSchema, limits, and the rootId of a filter). init writes
+// one from the language's scaffold, pinning the PDK version this CLI ships
+// with. build compiles it, with the tinygo on PATH for Go (wasip1, c-shared),
+// the cargo on PATH for Rust (wasm32-unknown-unknown), the node on PATH for
+// TypeScript (package typescript) or the dotnet on PATH for C# (package
+// csharp), into build/<name>.wasm, then checks the module as a Node's activation does
 // (pluginhost.CheckModule) and prints the Phases it exports and the
 // Capabilities its imports request (pluginhost.Inspect). test builds
 // and runs the project's tests/*.yaml cases on the in-process harness
@@ -155,7 +155,7 @@ func Specs(o Options) []command.Spec {
 			New:  func() command.Command { return &testCommand{opts: o} },
 		},
 		{
-			Path: []string{"plugin", "push"}, Summary: "Publish to OCI and sign", Help: pushHelp,
+			Path: []string{"plugin", "push"}, Summary: "Publish to OCI and sign", Help: pushHelp + o.filterHelp(pushFilterHelp),
 			Args: []command.Arg{
 				{Name: "REFERENCE", Usage: "The repository and tag to publish to"},
 				{Name: "DIR", Usage: "The Plugin project (default .)", Optional: true, Complete: command.CompleteFile},

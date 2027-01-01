@@ -345,7 +345,7 @@ A Control-mode Node dials the relay as it dials the Control Stream, with its cur
 | Part | Media type (proposed) | Content |
 |---|---|---|
 | Manifest | OCI image manifest, artifact type `application/vnd.ruralz.plugin.v1` | One config and one layer |
-| Config | `application/vnd.ruralz.plugin.config.v1+json` | The `ruralz.plugin.v1` artifact config message `ArtifactConfig` in its JSON encoding: ABI, Phases, Capabilities, `configSchema`, PDK version, as `abi`, `phases`, `capabilities`, `configSchema` and `pdkVersion`, which is empty for a filter of the proxy-wasm ABI |
+| Config | `application/vnd.ruralz.plugin.config.v1+json` | The `ruralz.plugin.v1` artifact config message `ArtifactConfig` in its JSON encoding: ABI, Phases, Capabilities, `configSchema`, PDK version, as `abi`, `phases`, `capabilities`, `configSchema` and `pdkVersion`. For a filter of the proxy-wasm ABI `pdkVersion` is empty, and `rootId` holds the [root ID](#start) that its project names |
 | Layer | `application/wasm` | The guest binary |
 | Signature | OCI referrer holding a Sigstore bundle | Publisher identity, keyless OIDC or key |
 
@@ -361,9 +361,9 @@ Publishers sign at `ruralz plugin push` with Sigstore, keyless or with a key, as
 |---|---|
 | `ruralz plugin init` | Scaffold a PDK project, `plugin.yaml` and tests, pinning this CLI's PDK version |
 | `ruralz plugin build` | Compile with TinyGo or cargo, check the module as activation does, derive Phases and Capabilities; for TypeScript, bundle the script and link it to the PDK's engine behind the [import shim](#import-shim); for C#, compile with the .NET SDK and put that shim in the place of the WASI functions its runtime imports; for a [filter of the proxy-wasm ABI](../reference/01-cli-and-api-surface.md#filters-of-the-proxy-wasm-abi), compile it with its SDK or take the module that the project names |
-| `ruralz plugin test` | Run `ruralz.plugintest.v1` cases on the same wazero host and limits as `ruralzd` |
-| `ruralz plugin push` | Publish to an OCI registry with its `ArtifactConfig`, sign, verify, print the digest |
-| `ruralz plugin inspect` | Show ABI, Phases, Capabilities, digest and signatures, flagging a module that disagrees with its `ArtifactConfig`; of a filter also the version of its ABI and the functions it imports that a Node does not serve |
+| `ruralz plugin test` | Run `ruralz.plugintest.v1` cases on the same wazero host and limits as `ruralzd`, a filter with the `rootId` of its project |
+| `ruralz plugin push` | Publish to an OCI registry with its `ArtifactConfig`, sign, verify, print the digest, and the `rootId` that the `Plugin` of a filter needs |
+| `ruralz plugin inspect` | Show ABI, Phases, Capabilities, digest and signatures, flagging a module that disagrees with its `ArtifactConfig`; of a filter also the version of its ABI, its root ID and the functions it imports that a Node does not serve |
 
 The example Bundle's `geo-block` uses the Rust PDK, which needs no WASI. Its country header MUST come from a trusted edge that overwrites client values; otherwise use `authz.geoip`.
 
@@ -407,7 +407,7 @@ A Plugin changes only through a new Revision, so every swap rides the Hot Reload
 1. **Fetch.** From the artifact cache, or a pull by digest: from the registry in file mode, through Ruralz Control's relay in Control mode.
 2. **Verify.** Digest and Sigstore signature, before compilation.
 3. **Compile.** Once per digest, after the structure check.
-4. **Warm.** Unchanged pools carry over ([Compile before swap](01-system-overview.md#compile-before-swap) step 3). A pool that takes the place of others, after a change of the artifact, of `config` or of `limits`, warms to what the calls of its Policies had busy there at once within the last minute plus headroom (target), within share and swap headroom, auth and authz first; other new pools warm to 1, or 0 if they do not fit, never a NACK. A pool that serves already warms in the same way when one more Policy takes its configuration. Once none of its Policies has a pool any more, it trims idle instances to max(1, busy) (target). The pools of filters of the proxy-wasm ABI, whose instances may take long to start, have rules of their own for both ([Start](#start), [Instances and requests](#instances-and-requests)). At boot `/readyz` turns 200 only after warming (pack section 8.5).
+4. **Warm.** Unchanged pools carry over ([Compile before swap](01-system-overview.md#compile-before-swap) step 3). A pool that takes the place of others, after a change of the artifact, of `config`, of `limits` or of `rootId`, warms to what the calls of its Policies had busy there at once within the last minute plus headroom (target), within share and swap headroom, auth and authz first; other new pools warm to 1, or 0 if they do not fit, never a NACK. A pool that serves already warms in the same way when one more Policy takes its configuration. Once none of its Policies has a pool any more, it trims idle instances to max(1, busy) (target). The pools of filters of the proxy-wasm ABI, whose instances may take long to start, have rules of their own for both ([Start](#start), [Instances and requests](#instances-and-requests)). At boot `/readyz` turns 200 only after warming (pack section 8.5).
 5. **Swap.** One atomic snapshot swap publishes the new Filter Chains.
 6. **Serve pinned.** In-flight requests take later Phases, `onChunk` and `onLog` included, from their snapshot's pools, so none is dropped or sees two versions.
 7. **Retire.** At zero pinned requests, or when the K = 2 retired-snapshot limit (target) closes pinned streams, the pools no live snapshot holds close, and with a digest's last pool its runtime and compilation cache, once no activation, fill or abandoned compile works in them any more, nor an instance of a filter a last call such as that of its timer, which frees its code at the next garbage collection; a rollback recompiles from the artifact cache.
@@ -617,7 +617,7 @@ The harness is `internal/pluginhost/harness`: it loads a Plugin binary on the Pl
 | Host fakes | State Store, clock and random source with injectable failures, and State Store latency | `ruralz plugin test` |
 | Limit cases | Traps, deadline, memory, budget and parking match `ruralzd` | `ruralz plugin test` |
 | ABI conformance | Host Function, encoding and WASI tables; the Go/TinyGo, Rust, TypeScript and C# scaffolds activate; a Plugin with only `request.headers.read` cannot read `authorization`; CONTINUE after an advisory error continues, after a sticky one gets `RZ-PLG-006`; a key handle signs, verifies and computes HMACs while no key byte reaches guest memory; secret fields reach only `rz_configure`, and guest logs redact them; no data crosses requests; trap, deadline and memory cases through each PDK's panic and allocation paths; a parked State Store call keeps its deadline | Ruralz CI, `test/conformance/plugin` ([Testing and quality strategy](../engineering/03-testing-and-quality-strategy.md#conformance-suites)) |
-| Filter corpus | Filters written against the published Rust SDK of the proxy-wasm ABI, built for each target of it: they change headers, read a body and answer for it, count in the shared data, hold requests for a timer, and report each value that the host serves | Ruralz CI, `test/conformance/plugin/proxywasm` |
+| Filter corpus | Filters written against the published Rust SDK of the proxy-wasm ABI, built for each target of it: they change headers, read a body and answer for it, count in the shared data, hold requests for a timer, pick one of two root contexts by a root ID, and report each value that the host serves | Ruralz CI, `test/conformance/plugin/proxywasm` |
 | Hot Reload case | A request spanning a swap finishes on the old version; a `state.read` swap at 20,000 requests/s (target) yields no `RZ-PLG-005` | Ruralz CI |
 | Fuzzing | Malformed pointers, lengths, header writes, memory growth past the limit; what a filter passes to the host functions of the proxy-wasm ABI; the engines, scripts and modules that the linker of the [import shim](#import-shim) takes | Ruralz CI |
 | End to end | A Route with the Plugin behind a local `ruralzd` | `ruralz test run` |
@@ -702,7 +702,7 @@ This is the Plugin part of the threat model [Security and identity](08-security-
 | PT-22 | Timers use CPU without a request | At least 100 ms between two ticks of an instance (target), the deadline and the call budget of a call, the compute slots of the pool, the fault breaker | 5% of a core per instance at the default `limits.timeout` (target) |
 | PT-23 | A filter holds requests back | A waiting request takes no compute slot and ends with the Route's `timeout`; a pause that nothing can end is `RZ-PLG-011` at once | Requests of the filter's own Routes wait |
 | PT-24 | One request that breaks a filter fails the others of its instance | New requests go to the instance with the fewest; at most 1,000 contexts per instance (target); fault breaker | The requests of one instance, each under `failureMode` |
-| PT-25 | A filter that decides nothing passes for one that protects a Route | `ruralz plugin test` shows it before a Route relies on the filter; the warning about functions that a Node does not serve | A filter that registers its contexts under a root ID lets every request pass (OQ-wasm-plugin-system-29) |
+| PT-25 | A filter that decides nothing passes for one that protects a Route | `spec.rootId` names the root context to run; `ruralz plugin test` shows what the filter decides with it before a Route relies on the filter; the warning about functions that a Node does not serve | A root ID that the filter does not know, or a missing one: the filter lets every request pass, and a Node cannot see that |
 | PT-26 | A log line of one request shows what belongs to another of the same instance | A line ends when the filter acts on another context, and has the trace ID and the redaction of the request that it is for ([WASI functions](#host-functions-of-a-filter)) | What a filter keeps of one request and writes for another |
 
 ## proxy-wasm adapter
@@ -763,7 +763,25 @@ A callback that returns false refuses its configuration: RZ-CFG-051, or `RZ-PLG-
 
 The configuration is the Policy's `config` as canonical JSON, with the values of its `x-ruralz-secret` fields in place, as `rz_configure` gets it. A filter that takes another text marks a field of its `configSchema` with `x-ruralz-raw: true`, and gets what that field holds and nothing around it. The field is a `string` and the only property of a root with `additionalProperties: false` (RZ-CFG-021), and may be an `x-ruralz-secret` too.
 
-The root ID and the configuration of the VM are empty (OQ-wasm-plugin-system-29). A filter of the C++ SDK that registers its contexts under a root ID then gets contexts of the SDK that do nothing ([source](https://github.com/proxy-wasm/proxy-wasm-cpp-sdk/blob/main/proxy_wasm_intrinsics.cc)): it activates, and lets every request pass. `ruralz plugin test` shows that before a Route relies on such a filter.
+A module can hold several filters, each with a root context that it registers under a root ID. `spec.rootId` names the one to run. The module reads it as the [property](#properties) `plugin_root_id`, in every callback, also in the one that makes the root context:
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: deny-path
+spec:
+  image: ghcr.io/acme/filters/edge:1.3.0@sha256:0f5b1f1b7c1f0a7f8a5b8e0a2b6c9d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c
+  abi: proxy-wasm
+  rootId: deny_path                # one of the filters in this module
+  phases: [onRequestHeaders]
+  capabilities: [request.metadata.read, response.send]
+```
+
+- **The text** has 1 to 256 bytes (target) of UTF-8 without control characters, and is for `abi: proxy-wasm` alone (RZ-CFG-005). Without `rootId` the root ID is empty, as it is for a filter that its module registers without one.
+- **An instance has one root ID.** Two Plugins of one `image` with different root IDs are two filters, and no instance serves both. A Hot Reload that changes only `rootId` starts new instances.
+- **A root ID that the module does not know** is no error of the ABI. A filter of the C++ SDK then gets contexts of the SDK that do nothing ([source](https://github.com/proxy-wasm/proxy-wasm-cpp-sdk/blob/main/proxy_wasm_intrinsics.cc)): it activates, and lets every request pass. A missing `rootId` has the same effect when the module registers no filter without a root ID. No Node can see that, so run `ruralz plugin test`, whose cases take the `rootId` of the project, before a Route relies on the filter.
+- **The VM.** On other hosts a VM ID says which filters share a VM ([source](https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/wasm/v3/wasm.proto)). Here every Plugin is a VM of its own, so `plugin_vm_id` is empty, and it has no configuration beside that of the Policy.
 
 No request waits for a start, and no Plugin for the starts of another one:
 
@@ -882,7 +900,8 @@ The runtime of Go asks for the time and for random numbers as it starts, so a fi
 | Property | Value | Capability |
 |---|---|---|
 | `plugin_name` | The name of the Plugin | None |
-| `plugin_root_id`, `plugin_vm_id` | Empty | None |
+| `plugin_root_id` | The `rootId` of the Plugin, empty without one | None |
+| `plugin_vm_id` | Empty, as every Plugin is a [VM of its own](#start) | None |
 | `request.path`, `request.url_path`, `request.query` | The path with the query, the path, and the query, as the request goes on | `request.metadata.read` |
 | `request.method`, `request.scheme`, `request.host`, `request.protocol` | The protocol as the client speaks it, such as `HTTP/2` | `request.metadata.read` |
 | `request.id` | The request ID | `request.metadata.read` |
@@ -911,7 +930,7 @@ Text comes as its bytes, a number as 64 bits in little endian, a time as such a 
 - **Recycling.** After 100,000 calls (target) an instance makes room for a new one as soon as no request has a context in it. Beside other instances it takes no new request meanwhile, one instance of a pool at a time, and the requests that are still in it after 10 minutes (target), such as long streams, get `RZ-PLG-005`. The only instance of a pool goes on until there is another one, which may take long to start.
 - **Hot-swap.** A request stays with the instance and the pool of its snapshot. A pool that gets a successor keeps its instances until the first request comes to that, as the Node may still refuse the new Revision, unless the two do not fit beside each other. Then it gives back those without a request, and starts no more but for a late request of its own snapshot. When its Revision comes back meanwhile, the pool stays and has as many again as the Policy needs. When it [retires](#hot-swap-lifecycle), its instances end with `proxy_on_done` and `proxy_on_delete` for the root context.
 - **Timers.** Each instance has a timer of its own, which the filter starts under `clock.read` and which runs by the Node's clock as long as the instance is in service. `proxy_on_tick` comes one period after the timer starts, and then one period after the end of the tick before. Periods are at least 100 ms (target). A tick is a call like any other: it takes its turn behind the calls that wait for the instance already, and has the same deadline, host call budget and compute slots. One that fails counts for the Policy and logs the first failure in a row.
-- **Shared data.** One map per Plugin and artifact digest on each Node, for all pools of it. It outlives a hot-swap of `config`, `limits` or Policies, in which a counter should go on, and a new digest starts with none, as another version of a filter may keep something else under a key. It goes with the last pool. It is not in the State Store: each Node counts for itself, and starts empty.
+- **Shared data.** One map per Plugin and artifact digest on each Node, for all pools of it. It outlives a hot-swap of `config`, `limits`, `rootId` or Policies, in which a counter should go on, and a new digest starts with none, as another version of a filter may keep something else under a key. It goes with the last pool. It is not in the State Store: each Node counts for itself, and starts empty.
 
 ### Limits
 
@@ -967,4 +986,3 @@ The adapter is Ruralz code: `mosn.io/proxy-wasm-go-host` was last pushed in 2024
 | OQ-wasm-plugin-system-25 | The wazero study refuted "no compile cancellation": with 2 or more compilation workers the deadline stops a compile between functions. Should compiles run on at least 2 workers so the cold compilation limit cancels them? | (a) Keep `WithCompilationWorkers` at max(1, `GOMAXPROCS`/4) and the abandoned-compile bound (current); (b) max(2, `GOMAXPROCS`/4), keeping the bound for the function in progress | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-26 | Which Environment name namespaces the `rzplg:` keys of a file-mode Node that watches a Bundle directory, which has no trust policy Environment? | (a) The Environment of `RURALZ_TRUST_POLICY_FILE` when set, else none (`rzplg::`) (current); (b) A process setting naming it | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-28 | Which WASI imports beyond the shim table may a guest of Plugin ABI v1 link: `sched_yield` and `proc_raise` fail activation today? | (a) Keep the table (current); (b) `sched_yield` succeeds as a no-op, `proc_raise` traps | wasm-plugin-system | No |
-| OQ-wasm-plugin-system-29 | How does a Bundle give a filter of the proxy-wasm ABI the root ID under which it registers its contexts, and the configuration of its VM? Without them a filter of the C++ SDK that names a root ID does nothing | (a) Not at all: both are empty (current); (b) A field `rootId` of the `Plugin` for the root ID alone (proposed); (c) Fields for both | configuration-model | Yes, for filters with a root ID (M4) |

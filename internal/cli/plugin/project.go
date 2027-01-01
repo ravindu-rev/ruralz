@@ -177,6 +177,8 @@ func (o Options) loadProject(ctx context.Context, sio command.IO, dir string) (*
 			p.Module = d.module(m)
 		case "abi":
 			p.Spec.ABI = d.abi(m)
+		case "rootId":
+			p.Spec.RootID = d.rootID(m)
 		case "phases":
 			p.Spec.Phases = d.phases(m.Value)
 		case "capabilities":

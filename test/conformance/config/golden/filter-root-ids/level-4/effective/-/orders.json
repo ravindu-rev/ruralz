@@ -1,0 +1,32 @@
+[
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "deny-path",
+    "type": "plugin",
+    "filterClass": "custom",
+    "slot": "deny-path",
+    "from": "Route",
+    "reason": "own slot"
+  },
+  {
+    "phase": "onRequestHeaders",
+    "leg": "client",
+    "policy": "add-header",
+    "type": "plugin",
+    "filterClass": "custom",
+    "slot": "add-header",
+    "from": "Route",
+    "reason": "own slot"
+  },
+  {
+    "phase": "onLog",
+    "leg": "client",
+    "policy": "log-only",
+    "type": "plugin",
+    "filterClass": "custom",
+    "slot": "log-only",
+    "from": "Route",
+    "reason": "own slot"
+  }
+]

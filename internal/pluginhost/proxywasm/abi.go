@@ -4,9 +4,9 @@
 // Package proxywasm holds what the proxy-wasm adapter of the Plugin host needs
 // of the proxy-wasm ABI without a WebAssembly runtime
 // (docs/architecture/05-wasm-plugin-system.md "proxy-wasm adapter"): its
-// versions and numbers, the encoding of header maps and property values, the
-// data that the instances of a Plugin share on a Node and the metrics that a
-// filter defines. internal/pluginhost runs the filters.
+// versions and numbers, the text of a root ID, the encoding of header maps and
+// property values, the data that the instances of a Plugin share on a Node and the
+// metrics that a filter defines. internal/pluginhost runs the filters.
 package proxywasm
 
 import "strings"

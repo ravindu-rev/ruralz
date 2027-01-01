@@ -22,7 +22,9 @@ import (
 )
 
 // filters are the filters of the proxy-wasm corpus that run on a Node.
-func filters() []string { return []string{"body", "callout", "counter", "headers", "timer", "token"} }
+func filters() []string {
+	return []string{"body", "callout", "counter", "headers", "roots", "timer", "token"}
+}
 
 // filterTarget is the wasm32 target that the filters are built for.
 const filterTarget = "wasm32-wasip1"
@@ -70,8 +72,13 @@ const refFile = "file:/etc/ruralz/secrets/token"
 
 // filterBundle is the Bundle of the filters, each on a Route of its name, where timer
 // ticks with period. Two Policies run body: one on its Route, on the request, and one on
-// the Upstream, on the responses of every Route.
-func filterBundle(w *world, period time.Duration) []byte {
+// the Upstream, on the responses of every Route. The filter roots is the image of three
+// Plugins, each with a Policy and a Route of its name: root-one with the root ID one,
+// root-two with mark, and root-none without one.
+func filterBundle(w *world, period time.Duration, one string) []byte {
+	rootDoc := func(name, spec string) string {
+		return filterDoc(name, w.images["roots"], "[onRequestHeaders]", "[request.headers.write, response.send]", spec)
+	}
 	return bundle(
 		gatewayDoc(""),
 		upstreamDoc(w.mock.Addr())+"  policies:\n    - name: response-body\n",
@@ -90,12 +97,21 @@ func filterBundle(w *world, period time.Duration) []byte {
 		filterPolicyDoc("token", "token", "  config:\n    token: "+fileRef("/etc/ruralz/secrets/token")+"\n"),
 		filterDoc("callout", w.images["callout"], "[onRequestHeaders]", "[request.headers.read, response.send]", ""),
 		filterPolicyDoc("callout", "callout", "  config: {}\n"),
+		rootDoc("root-one", "  rootId: "+one+"\n"),
+		filterPolicyDoc("root-one", "root-one", "  config: {}\n"),
+		rootDoc("root-two", "  rootId: mark\n"),
+		filterPolicyDoc("root-two", "root-two", "  config: {}\n"),
+		rootDoc("root-none", ""),
+		filterPolicyDoc("root-none", "root-none", "  config: {}\n"),
 		routeDoc("headers", "/headers", "headers"),
 		routeDoc("body", "/body", "request-body"),
 		routeDoc("counter", "/counter", "counter"),
 		routeDoc("timer", "/timer", "timer"),
 		routeDoc("token", "/token", "token"),
 		routeDoc("callout", "/callout", "callout"),
+		routeDoc("root-one", "/root-one", "root-one"),
+		routeDoc("root-two", "/root-two", "root-two"),
+		routeDoc("root-none", "/root-none", "root-none"),
 	)
 }
 
@@ -107,9 +123,23 @@ func TestFilters(t *testing.T) {
 	w := newWorld(t, buildFilters(t), filters()...)
 	const period = 250 * time.Millisecond
 	token := w.top.Canary()
-	n := w.node(t, filterBundle(w, period), topology.NodeOptions{Secrets: map[string][]byte{refFile: []byte(token)}})
+	n := w.node(t, filterBundle(w, period, "refuse"), topology.NodeOptions{Secrets: map[string][]byte{refFile: []byte(token)}})
 	c := w.top.HTTPClient()
 	web := n.URL("web")
+	// reload gives the Node the Bundle and waits until it serves its Revision.
+	reload := func(t *testing.T, bundle []byte) {
+		t.Helper()
+		r, err := n.Reload(t.Context(), bundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := n.Signal(t.Context(), syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.WaitRevision(t.Context(), r.TestDigest); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	t.Run("headers changes the request and the response", func(t *testing.T) {
 		a := send(t, c, http.MethodGet, web+"/headers", http.Header{"X-Team": {"evil"}, "X-Internal": {"1"}}, "")
@@ -158,6 +188,34 @@ func TestFilters(t *testing.T) {
 		if a := send(t, c, http.MethodGet, web+"/callout", http.Header{"X-Call": {"http"}}, ""); a.status != http.StatusServiceUnavailable || a.body != "no call: InternalFailure\n" {
 			t.Errorf("a request that calls out = %d %q, want the filter's 503", a.status, a.body)
 		}
+	})
+	// marked checks that a request on path goes on, with the mark of the root context mark
+	// or, without want, as it is.
+	marked := func(t *testing.T, path string, want ...string) {
+		t.Helper()
+		if a := send(t, c, http.MethodGet, web+path, nil, ""); a.status != http.StatusOK {
+			t.Fatalf("GET %s = %d %q, want 200", path, a.status, a.body)
+		}
+		if got := lastRequest(t, w.mock, path).Header.Values("X-Marked-By"); !slices.Equal(got, want) {
+			t.Errorf("the Upstream got x-marked-by %q of %s, want %q", got, path, want)
+		}
+	}
+	t.Run("the rootId of a Plugin picks the root context of one image", func(t *testing.T) {
+		before := w.mock.Stats().Requests
+		if a := send(t, c, http.MethodGet, web+"/root-one", nil, ""); a.status != http.StatusForbidden || a.body != "refused\n" || a.header.Get("X-Refused-By") != "refuse" {
+			t.Errorf("GET /root-one = %d %q of %q, want the 403 of the root context refuse", a.status, a.body, a.header.Get("X-Refused-By"))
+		}
+		if got := w.mock.Stats().Requests; got != before {
+			t.Error("the refused request reached the Upstream")
+		}
+		marked(t, "/root-two", "mark")
+		marked(t, "/root-none")
+	})
+	t.Run("a Hot Reload of a rootId alone starts the other root context", func(t *testing.T) {
+		reload(t, filterBundle(w, period, "mark"))
+		marked(t, "/root-one", "mark")
+		marked(t, "/root-two", "mark")
+		marked(t, "/root-none")
 	})
 
 	count := func(t *testing.T, want string) {
@@ -223,16 +281,7 @@ func TestFilters(t *testing.T) {
 	})
 	t.Run("a Hot Reload leaves a held request with its instance", func(t *testing.T) {
 		old := hold(t, "/timer/b")
-		r, err := n.Reload(t.Context(), filterBundle(w, 2*period))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := n.Signal(t.Context(), syscall.SIGHUP); err != nil {
-			t.Fatal(err)
-		}
-		if err := n.WaitRevision(t.Context(), r.TestDigest); err != nil {
-			t.Fatal(err)
-		}
+		reload(t, filterBundle(w, 2*period, "mark"))
 		fresh := hold(t, "/timer/c")
 		goesOn(t, old, "/timer/b", period)
 		goesOn(t, fresh, "/timer/c", 2*period)

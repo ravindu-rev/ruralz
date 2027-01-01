@@ -25,6 +25,8 @@ import (
 type binding struct {
 	// policy is the Policy's metadata.name, plugin its Plugin's.
 	policy, plugin string
+	// rootID is the root ID of a filter of the proxy-wasm ABI, "" without one.
+	rootID string
 	// class is the Policy's Filter class: consumer_info needs a class after
 	// auth in onRequestHeaders.
 	class phase.Class

@@ -1,0 +1,18 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 18,
+    "column": 11,
+    "resource": {
+      "kind": "Plugin",
+      "name": "filters"
+    },
+    "path": [
+      "spec",
+      "rootId"
+    ],
+    "message": "must not be empty"
+  }
+]

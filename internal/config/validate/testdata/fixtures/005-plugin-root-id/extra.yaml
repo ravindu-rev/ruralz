@@ -1,0 +1,99 @@
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: word
+spec:
+  image: ghcr.io/acme/filters:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  rootId: add_header
+  phases: [onRequestHeaders]
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: spaces-and-letters
+spec:
+  image: ghcr.io/acme/filters:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  rootId: " größe/日本 \"v2\" "
+  phases: [onRequestHeaders]
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: longest
+spec:
+  image: ghcr.io/acme/filters:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  rootId: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  phases: [onRequestHeaders]
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: longest-in-bytes
+spec:
+  image: ghcr.io/acme/filters:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  rootId: öööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööö
+  phases: [onRequestHeaders]
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: too-many-bytes
+spec:
+  image: ghcr.io/acme/filters:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  rootId: ööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööö
+  phases: [onRequestHeaders]
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: tab
+spec:
+  image: ghcr.io/acme/filters:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  rootId: "add\theader"
+  phases: [onRequestHeaders]
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: del
+spec:
+  image: ghcr.io/acme/filters:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  rootId: "add\x7fheader"
+  phases: [onRequestHeaders]
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: next-line
+spec:
+  image: ghcr.io/acme/filters:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  rootId: "add\u0085header"
+  phases: [onRequestHeaders]
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: guest
+spec:
+  image: ghcr.io/acme/filters:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: ruralz.plugin.v1
+  rootId: add_header
+  phases: [onRequestHeaders]
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: guest-with-a-tab
+spec:
+  image: ghcr.io/acme/filters:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: ruralz.plugin.v1
+  rootId: "add\theader"
+  phases: [onRequestHeaders]

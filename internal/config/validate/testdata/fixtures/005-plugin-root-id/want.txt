@@ -1,0 +1,6 @@
+extra.yaml:48:11 error RZ-CFG-005 Plugin/too-many-bytes spec.rootId: rootId "öööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööööö...": a root ID has at most 256 bytes, and this one has 258
+extra.yaml:58:11 error RZ-CFG-005 Plugin/tab spec.rootId: rootId "add\theader": a root ID has no control characters
+extra.yaml:68:11 error RZ-CFG-005 Plugin/del spec.rootId: rootId "add\x7fheader": a root ID has no control characters
+extra.yaml:78:11 error RZ-CFG-005 Plugin/next-line spec.rootId: rootId "add\u0085header": a root ID has no control characters
+extra.yaml:88:11 error RZ-CFG-005 Plugin/guest spec.rootId: rootId "add_header" of a Plugin whose abi is "ruralz.plugin.v1": only a filter of the proxy-wasm ABI has a root ID (remove rootId, or set abi: proxy-wasm when the artifact is such a filter)
+extra.yaml:98:11 error RZ-CFG-005 Plugin/guest-with-a-tab spec.rootId: rootId "add\theader" of a Plugin whose abi is "ruralz.plugin.v1": only a filter of the proxy-wasm ABI has a root ID (remove rootId, or set abi: proxy-wasm when the artifact is such a filter)

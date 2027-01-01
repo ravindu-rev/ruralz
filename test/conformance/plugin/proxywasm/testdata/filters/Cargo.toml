@@ -6,7 +6,7 @@
 
 [workspace]
 resolver = "3"
-members = ["body", "callout", "counter", "headers", "probe", "timer", "token"]
+members = ["body", "callout", "counter", "headers", "probe", "roots", "timer", "token"]
 
 [workspace.package]
 edition = "2024"

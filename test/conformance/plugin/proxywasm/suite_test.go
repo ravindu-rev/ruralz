@@ -10,11 +10,12 @@
 // Ruralz Gateway what they do on other hosts. It builds the filters of testdata/filters
 // with cargo for each wasm32 target of the SDK and runs them on the Plugin host a Node
 // runs, through internal/pluginhost/harness: they change headers, read a body and answer
-// for it, count in the shared data, hold requests for a timer and report what the host
-// serves. A filter of testdata/go, which the Go toolchain builds, shows that the runtime
-// of Go finds on the host what it needs. The Plugin limits run on a clock that only a
-// case advances. Every function and callback of each version of the ABI has its tests
-// beside the adapter, in internal/pluginhost, with guests that no SDK stands behind.
+// for it, count in the shared data, hold requests for a timer, pick one of two root
+// contexts by a root ID and report what the host serves. A filter of testdata/go, which
+// the Go toolchain builds, shows that the runtime of Go finds on the host what it needs.
+// The Plugin limits run on a clock that only a case advances. Every function and callback
+// of each version of the ABI has its tests beside the adapter, in internal/pluginhost,
+// with guests that no SDK stands behind.
 package proxywasm
 
 import (
@@ -336,6 +337,42 @@ func TestToken(t *testing.T) {
 		wantHeader(t, r.Response.Header, "Grpc-Status", "16")
 		wantHeader(t, r.Response.Header, "Grpc-Message", "no token")
 		wantHeader(t, r.Response.Header, "X-Refused-By", "token")
+	})
+}
+
+// TestRootID: the rootId of a Plugin picks the root context of a module that has two: one
+// refuses a request and the other marks it. Without a rootId, or with one that the module
+// does not know, the request goes on as it is.
+func TestRootID(t *testing.T) {
+	eachBuild(t, func(t *testing.T, b *build) {
+		for _, tc := range []struct {
+			name, id string
+			refused  bool
+			mark     []string
+		}{
+			{name: "the one that refuses", id: "refuse", refused: true},
+			{name: "the one that marks", id: "mark", mark: []string{"mark"}},
+			{name: "none"},
+			{name: "an unknown one", id: "refuses"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				o, _ := options(b.modules["roots"], []v1alpha1.Phase{v1alpha1.PhaseOnRequestHeaders},
+					v1alpha1.CapabilityRequestHeadersWrite, v1alpha1.CapabilityResponseSend)
+				o.Spec.RootID = tc.id
+				r := call(t, load(t, o), harness.Request{})
+				if !tc.refused {
+					if r.Outcome != filter.Continue {
+						t.Fatalf("the request = %v %q (%v), want it to go on", r.Outcome, r.Code, r.Err)
+					}
+					wantHeader(t, r.RequestHeader, "X-Marked-By", tc.mark...)
+					return
+				}
+				if r.Outcome != filter.Respond || r.Response == nil || r.Response.Status != http.StatusForbidden || string(r.Response.Body) != "refused\n" {
+					t.Fatalf("the request = %v %+v (%v), want the filter's 403", r.Outcome, r.Response, r.Err)
+				}
+				wantHeader(t, r.Response.Header, "X-Refused-By", "refuse")
+			})
+		}
 	})
 }
 

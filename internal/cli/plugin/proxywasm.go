@@ -17,6 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost/configschema"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost/proxywasm"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -26,6 +27,8 @@ import (
 // SDK is for, or its plugin.yaml names in module, in place of language, the file that
 // another toolchain has built. Its module states less than that of a guest of Plugin ABI
 // v1, since SDKs export every callback and import functions that the filter never calls.
+// A rootId picks the root context of a module that has several: the cases of the project
+// run with it, and the artifact records it for the Plugin that names it.
 
 // filterRustTarget is the wasm32 target that build compiles filters in Rust for, that of
 // the examples of the SDK: the standard library of Rust has the time and random numbers
@@ -56,6 +59,19 @@ func (d projectDecoder) abi(m tree.Member) v1alpha1.PluginABI {
 	return ""
 }
 
+// rootID returns m's root ID, a text that spec.rootId of a Plugin takes.
+func (d projectDecoder) rootID(m tree.Member) string {
+	v := d.str(m)
+	if v == "" {
+		return ""
+	}
+	if err := proxywasm.CheckRootID(v); err != nil {
+		d.fail(m.Value.Pos, "rootId %q: %v", v, err)
+		return ""
+	}
+	return v
+}
+
 // module returns m's path of a filter that is built already, a file inside the project.
 func (d projectDecoder) module(m tree.Member) string {
 	v := d.str(m)
@@ -67,8 +83,8 @@ func (d projectDecoder) module(m tree.Member) string {
 }
 
 // checkABI checks what the project p of root may hold under its abi: module in place of
-// language, the languages that an SDK of the proxy-wasm ABI builds with, and the
-// keywords of the configSchema, as stage H checks them.
+// language, the languages that an SDK of the proxy-wasm ABI builds with, a rootId, and
+// the keywords of the configSchema, as stage H checks them.
 func (d projectDecoder) checkABI(root *tree.Node, p *Project) {
 	filter := p.Spec.ABI == v1alpha1.PluginABIProxyWasm
 	module, hasModule := root.Get("module")
@@ -87,6 +103,9 @@ func (d projectDecoder) checkABI(root *tree.Node, p *Project) {
 	case filter && p.Language != "" && p.Language != LanguageRust && p.Language != LanguageGo:
 		d.fail(language.Pos, "a filter of abi %s is written in %s or %s, and another toolchain's is named by module",
 			v1alpha1.PluginABIProxyWasm, LanguageRust, LanguageGo)
+	}
+	if n, ok := root.Get("rootId"); ok && !filter && p.Spec.ABI != "" {
+		d.fail(n.Pos, "rootId is for a project of abi %s", v1alpha1.PluginABIProxyWasm)
 	}
 	if n, ok := root.Get("configSchema"); ok {
 		if layout, err := configschema.Read(p.Spec.ConfigSchema); err == nil {
@@ -141,15 +160,19 @@ func (o Options) filterHelp(text string) string {
 	return "\n\n" + text
 }
 
-// What the help of build and inspect says of filters.
+// What the help of build, push and inspect says of filters.
 const (
 	buildFilterHelp = `With abi proxy-wasm the project is a filter of that ABI, written with an SDK of
 it, in Rust, which the cargo on PATH builds for wasm32-wasip1, or in Go, which
 the go on PATH builds. When another toolchain has built it, module names it in
-place of language. Prints the version of the ABI, the Phases that the filter
-has a callback for and the Capabilities that its imports could use, and warns
-of the functions it imports that a Node does not serve.`
-	inspectFilterHelp = `For a filter of the proxy-wasm ABI these are the version of the ABI, the Phases
-that it has a callback for, the Capabilities that its imports could use and
-the functions it imports that a Node does not serve.`
+place of language. In a module with several root contexts, rootId picks the
+one that ruralz plugin test runs. Prints the version of the ABI, the Phases
+that the filter has a callback for and the Capabilities that its imports could
+use, and warns of the functions it imports that a Node does not serve.`
+	pushFilterHelp = `For a filter of the proxy-wasm ABI the ArtifactConfig has the rootId of the
+project too, and a line on standard error names it, since the Plugin that
+names the artifact in a Bundle needs the same rootId.`
+	inspectFilterHelp = `For a filter of the proxy-wasm ABI these are the version of the ABI, the root ID
+of its project, the Phases that it has a callback for, the Capabilities that
+its imports could use and the functions it imports that a Node does not serve.`
 )

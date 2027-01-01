@@ -1,0 +1,10 @@
+ruralz bundle diff: rev-0763eb665921 -> rev-a2035d42dd3c (environment: prod)
+
+~ Plugin/add-header                             ruralz.yaml                  [plugin]
+    ~ spec.rootId: add_header -> add_header_v2
+~ Plugin/deny-path                              ruralz.yaml                  [plugin]
+    - spec.rootId: "deny path/größe"
+~ Plugin/log-only                               ruralz.yaml                  [plugin]
+    + spec.rootId: log
+
+3 resources changed: 0 added, 0 removed, 3 modified; 0 Route chains changed; impact: plugin

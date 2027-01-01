@@ -101,6 +101,11 @@ type PluginSpec struct {
 	// ABI is the Plugin ABI the artifact implements.
 	// +ruralz:required
 	ABI PluginABI `json:"abi"`
+	// RootID is the root ID of a filter of the proxy-wasm ABI, which the filter reads as the property plugin_root_id: a module with several root contexts picks one by it. It has 1 to 256 bytes of UTF-8 without control characters, and is set beside abi proxy-wasm only; without it the root ID is empty.
+	// +ruralz:since=4
+	// +ruralz:minLength=1
+	// +ruralz:maxLength=256
+	RootID string `json:"rootId,omitempty"`
 	// Phases are the Filter Chain Phases the Plugin implements.
 	// +ruralz:required
 	// +ruralz:minItems=1

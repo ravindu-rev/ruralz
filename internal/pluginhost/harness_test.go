@@ -348,6 +348,7 @@ type pluginOpts struct {
 	name string
 	// abi is its spec.abi, that of Plugin ABI v1 when it is left out.
 	abi      v1alpha1.PluginABI
+	rootID   string
 	bin      []byte
 	phases   []v1alpha1.Phase
 	caps     []v1alpha1.Capability
@@ -374,7 +375,7 @@ func (h *harness) bundleOf(ps ...pluginOpts) *hub.Bundle {
 	}
 	rs = append(rs, &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindGateway, Name: "edge"}, Object: gw})
 	for _, p := range ps {
-		spec := v1alpha1.PluginSpec{Image: h.src.add(p.bin), ABI: cmp.Or(p.abi, v1alpha1.PluginABIV1), Phases: p.phases, Capabilities: p.caps, ConfigSchema: p.schema}
+		spec := v1alpha1.PluginSpec{Image: h.src.add(p.bin), ABI: cmp.Or(p.abi, v1alpha1.PluginABIV1), RootID: p.rootID, Phases: p.phases, Capabilities: p.caps, ConfigSchema: p.schema}
 		if p.memBytes > 0 || p.timeout > 0 {
 			spec.Limits = &v1alpha1.PluginLimits{}
 			if p.memBytes > 0 {

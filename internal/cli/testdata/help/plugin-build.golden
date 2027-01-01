@@ -14,9 +14,10 @@ imports request; exits 1 when the compile or the check fails.
 With abi proxy-wasm the project is a filter of that ABI, written with an SDK of
 it, in Rust, which the cargo on PATH builds for wasm32-wasip1, or in Go, which
 the go on PATH builds. When another toolchain has built it, module names it in
-place of language. Prints the version of the ABI, the Phases that the filter
-has a callback for and the Capabilities that its imports could use, and warns
-of the functions it imports that a Node does not serve.
+place of language. In a module with several root contexts, rootId picks the
+one that ruralz plugin test runs. Prints the version of the ABI, the Phases
+that the filter has a callback for and the Capabilities that its imports could
+use, and warns of the functions it imports that a Node does not serve.
 
 Arguments:
   DIR  The Plugin project (default .)

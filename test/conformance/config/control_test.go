@@ -180,7 +180,7 @@ func newControl(s *suite, si *standIns) (*control, error) {
 	}
 	c := &control{s: s, views: si.served}
 	o := builder.Options{
-		Store: &c.store, Clock: clocktest.New(cliEpoch()), PluginArtifacts: guest(allowAll()),
+		Store: &c.store, Clock: clocktest.New(cliEpoch()), PluginArtifacts: allowAll(),
 		Signer: func() (signed.Signer, error) { return signed.KeySigner{Key: key}, nil },
 	}
 	if c.release, err = builder.New(o); err != nil {
@@ -237,19 +237,28 @@ func (s *runStore) PruneRevisions(ctx context.Context, keep func(string, control
 	return s.Load().PruneRevisions(ctx, keep)
 }
 
-// guest is the module every Plugin image holds: the online check, which
-// ruralz bundle validate leaves out without --online, passes.
-type guest []byte
+// images are the modules that the Plugin images hold, for which the online
+// check passes, which ruralz bundle validate leaves out without --online: a
+// filter of the proxy-wasm ABI in a repository whose name starts with
+// proxy-wasm-, and a guest of Plugin ABI v1 in every other one.
+type images struct{ guest, filter []byte }
 
 // Fetch implements hub.PluginArtifacts.
-func (g guest) Fetch(context.Context, string) ([]byte, error) { return g, nil }
+func (i images) Fetch(_ context.Context, image string) ([]byte, error) {
+	if strings.Contains(image, "/proxy-wasm-") {
+		return i.filter, nil
+	}
+	return i.guest, nil
+}
 
-// allowAll returns a Plugin that lets every request pass and asks for no
-// Capability, so any Bundle may name it.
-func allowAll() []byte {
+// allowAll returns Plugins that let every request pass and ask for no
+// Capability, so any Bundle may name them.
+func allowAll() images {
 	g := pluginhosttest.NewGuest()
 	g.Phase("rz_on_request_headers", nil, pluginhosttest.I32Const(0))
-	return g.Encode()
+	f := pluginhosttest.NewFilter("0.2.1")
+	f.All()
+	return images{guest: g.Encode(), filter: f.Encode()}
 }
 
 // controlPath is a path of ruralz-control in process.

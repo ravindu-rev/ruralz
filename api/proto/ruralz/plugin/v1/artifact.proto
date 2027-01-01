@@ -37,4 +37,8 @@ message ArtifactConfig {
   // The version of the PDK that built the guest, empty for a filter of the
   // proxy-wasm ABI.
   string pdk_version = 5;
+
+  // The root ID that the project gives its filter of the proxy-wasm ABI, the
+  // value Plugin.spec.rootId takes; empty without one.
+  string root_id = 6;
 }

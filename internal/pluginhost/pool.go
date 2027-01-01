@@ -25,14 +25,15 @@ import (
 // (the rz_configure input, so a rotated secret configures a new pool) and
 // limits share one. A filter of the proxy-wasm ABI also works between
 // requests, in the name of its Policy, so its pool is that of one Policy and
-// one Plugin.
+// one Plugin; and it takes its root ID at its start, so another one is another
+// pool.
 type poolKey struct {
 	digest  revision.Digest
 	config  [32]byte
 	pages   uint32
 	timeout time.Duration
-	// policy and plugin are "" for Plugin ABI v1.
-	policy, plugin string
+	// policy, plugin and rootID are "" for Plugin ABI v1.
+	policy, plugin, rootID string
 }
 
 // pool is one configuration's instances on this Node

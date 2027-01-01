@@ -86,6 +86,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "roots"
+version = "0.0.0"
+dependencies = [
+ "proxy-wasm",
+]
+
+[[package]]
 name = "timer"
 version = "0.0.0"
 dependencies = [

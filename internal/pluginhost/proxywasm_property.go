@@ -127,7 +127,9 @@ func (c *call) served(name string) (needs capSet, read func() ([]byte, bool)) {
 	switch name {
 	case "plugin_name":
 		return 0, text(c.b.plugin)
-	case "plugin_root_id", "plugin_vm_id":
+	case "plugin_root_id": // Without one it is there and empty, as SDKs expect.
+		return 0, text(c.b.rootID)
+	case "plugin_vm_id": // A Plugin is a VM of its own, and shares it with no other.
 		return 0, text("")
 	}
 	if c.x == nil {

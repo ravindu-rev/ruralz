@@ -153,7 +153,7 @@ func (c *inspectCommand) Run(ctx context.Context, sio command.IO, args []string)
 			"configSchema": schema, "signatures": sigs,
 		}
 		if filter {
-			out["abiVersion"], out["unserved"] = info.FilterVersion, info.Unserved
+			out["abiVersion"], out["rootId"], out["unserved"] = info.FilterVersion, cfg.GetRootId(), info.Unserved
 		}
 		return command.WriteJSON(sio.Stdout, out)
 	}
@@ -172,8 +172,8 @@ func (c *inspectCommand) Run(ctx context.Context, sio command.IO, args []string)
 		{"signatures", fmt.Sprint(len(sigs))},
 	}
 	if filter {
-		rows = slices.Insert(rows, 2, [2]string{"abiVersion", info.FilterVersion})
-		rows = slices.Insert(rows, 5, [2]string{"unserved", join(info.Unserved)})
+		rows = slices.Insert(rows, 2, [2]string{"abiVersion", info.FilterVersion}, [2]string{"rootId", cfg.GetRootId()})
+		rows = slices.Insert(rows, 6, [2]string{"unserved", join(info.Unserved)})
 	}
 	for _, r := range rows {
 		_, _ = fmt.Fprintf(sio.Stdout, "%-14s%s\n", r[0], command.Printable(r[1]))

@@ -4634,6 +4634,13 @@
           "x-ruralz-list": {
             "type": "set"
           }
+        },
+        "rootId": {
+          "description": "RootID is the root ID of a filter of the proxy-wasm ABI, which the filter reads as the property plugin_root_id: a module with several root contexts picks one by it. It has 1 to 256 bytes of UTF-8 without control characters, and is set beside abi proxy-wasm only; without it the root ID is empty.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string",
+          "x-ruralz-since": 1
         }
       },
       "required": [

@@ -16,7 +16,7 @@ import (
 
 // filters are the crates of the workspace testdata/filters, a filter each.
 func filters() []string {
-	return []string{"body", "callout", "counter", "headers", "probe", "timer", "token"}
+	return []string{"body", "callout", "counter", "headers", "probe", "roots", "timer", "token"}
 }
 
 // targets are the wasm32 targets that the SDK builds a crate for. They differ in how a

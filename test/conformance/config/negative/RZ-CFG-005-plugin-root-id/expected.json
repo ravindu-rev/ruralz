@@ -1,0 +1,35 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 18,
+    "column": 11,
+    "resource": {
+      "kind": "Plugin",
+      "name": "geo-block"
+    },
+    "path": [
+      "spec",
+      "rootId"
+    ],
+    "message": "rootId \"geo_block\" of a Plugin whose abi is \"ruralz.plugin.v1\": only a filter of the proxy-wasm ABI has a root ID",
+    "hint": "remove rootId, or set abi: proxy-wasm when the artifact is such a filter"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 28,
+    "column": 11,
+    "resource": {
+      "kind": "Plugin",
+      "name": "filters"
+    },
+    "path": [
+      "spec",
+      "rootId"
+    ],
+    "message": "rootId \"add\\theader\": a root ID has no control characters"
+  }
+]

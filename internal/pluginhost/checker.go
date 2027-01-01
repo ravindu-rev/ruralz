@@ -197,7 +197,7 @@ func (c Checker) configure(ctx context.Context, e *Engine, p *hub.PluginCheck, d
 		pl.pw = newPWPool(art.version, &pwShared{}, 1)
 	}
 	pl.configBinding = &binding{
-		policy: cfg.Policy, plugin: p.Name, class: phase.ClassCustom, caps: parseCapabilities(p.Spec.Capabilities),
+		policy: cfg.Policy, plugin: p.Name, rootID: p.Spec.RootID, class: phase.ClassCustom, caps: parseCapabilities(p.Spec.Capabilities),
 		events: &eventNames{}, logs: &logLimiter{clk: e.clk}, logger: e.log,
 	}
 	inst, err := pl.newInstance(ctx)

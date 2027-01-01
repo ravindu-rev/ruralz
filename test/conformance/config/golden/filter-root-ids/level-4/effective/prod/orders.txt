@@ -1,0 +1,4 @@
+PHASE             LEG     POLICY      FROM   REASON
+onRequestHeaders  client  deny-path   Route  own slot
+onRequestHeaders  client  add-header  Route  own slot
+onLog             client  log-only    Route  own slot

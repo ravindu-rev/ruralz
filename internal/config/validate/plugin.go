@@ -16,16 +16,17 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost/configschema"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost/proxywasm"
 	"github.com/ravindu-rev/ruralz/internal/secret"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // plugin checks a Plugin: spec.image ends in "@sha256:" and 64 lower-case
 // hexadecimal characters (revision.Parse), so every Node fetches the
-// bytes the Revision names (RZ-CFG-021); the tag is informational; and its
-// configSchema's markers and rules (pluginMarkers). The configSchema's
-// JSON Schema and the configs of the plugin Policies naming the Plugin
-// are checked after every resource (checkPluginConfigs).
+// bytes the Revision names (RZ-CFG-021); the tag is informational; its root
+// ID (rootID); and its configSchema's markers and rules (pluginMarkers). The
+// configSchema's JSON Schema and the configs of the plugin Policies naming the
+// Plugin are checked after every resource (checkPluginConfigs).
 func (u *unit) plugin() {
 	p, ok := hub.Object[v1alpha1.Plugin](u.r)
 	if !ok || p == nil {
@@ -35,7 +36,27 @@ func (u *unit) plugin() {
 		u.report(CodePlugin, specPath(diag.Field("image")), "Plugin image "+quote(p.Spec.Image)+" "+why,
 			"pin the artifact by digest, as in <repository>:<tag>@sha256:<64 hex>", nil)
 	}
+	u.rootID(p)
 	u.pluginMarkers(p)
+}
+
+// rootID reports a spec.rootId that the Plugin cannot have (RZ-CFG-005): any
+// under an ABI other than proxy-wasm, whose guests have no root contexts, and
+// one that is no root ID (proxywasm.CheckRootID). The schema counts its
+// characters, and the limit is one of bytes.
+func (u *unit) rootID(p *v1alpha1.Plugin) {
+	id := p.Spec.RootID
+	if id == "" {
+		return
+	}
+	if p.Spec.ABI != v1alpha1.PluginABIProxyWasm {
+		u.report(CodeSchema, specPath(diag.Field("rootId")), "rootId "+quote(id)+" of a Plugin whose abi is "+quote(string(p.Spec.ABI))+
+			": only a filter of the proxy-wasm ABI has a root ID", "remove rootId, or set abi: proxy-wasm when the artifact is such a filter", nil)
+		return
+	}
+	if err := proxywasm.CheckRootID(id); err != nil {
+		u.report(CodeSchema, specPath(diag.Field("rootId")), "rootId "+quote(id)+": "+err.Error(), "", nil)
+	}
 }
 
 // digestProblem returns why image names no artifact by digest, or "".

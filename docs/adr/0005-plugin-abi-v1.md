@@ -97,7 +97,7 @@ sequenceDiagram
 - Good, because authority is visible before a Plugin runs: imports derive Capabilities, the online stage rejects excess, and `ruralz bundle audit` and `ruralz bundle diff` flag grants.
 - Good, because Plugins run in every Phase, `onChunk` included, under built-in Filters' round-trip and `failureMode` rules.
 - Good, because the contract is WASM imports, not Go linkage, so compiled Plugins survive Ruralz and Go upgrades.
-- Good, because the adapter runs filters of the proxy-wasm ABI as they are, as far as they need no outbound call, no shared queue and no root ID (OQ-wasm-plugin-system-29).
+- Good, because the adapter runs filters of the proxy-wasm ABI as they are, each under the root ID that its `Plugin` names, as far as they need no outbound call and no shared queue.
 - Bad, because Ruralz maintains four PDKs (Rust, Go/TinyGo, TypeScript and C#), the WASI shim and a conformance suite.
 - Bad, because no existing binary runs at launch: Extism plugins need rebuilding; proxy-wasm filters wait for the adapter.
 - Bad, because a PDK that brings a runtime, an engine for TypeScript or .NET's own, needs an [import shim](../architecture/05-wasm-plugin-system.md#import-shim) and more memory. A TypeScript Plugin and a C# one fit the 16 MiB default (hypothesis); a C# one that holds large bodies may need 64 MiB (hypothesis), with which a `state.*` Plugin gets a parked bound of 12 under the 2 GiB default cap, below the audit threshold of 16 (target), so it needs a 4 GiB cap ([Sizing](../architecture/05-wasm-plugin-system.md#sizing)).
@@ -139,5 +139,5 @@ sequenceDiagram
 
 - Owning document: [WASM plugin system](../architecture/05-wasm-plugin-system.md).
 - Related decisions: [ADR-0001](0001-implementation-language-go.md), [ADR-0019](0019-expressions-authorization-comprehension-stop.md) and [ADR-0017](0017-artifact-signing.md).
-- Open questions: OQ-wasm-plugin-system-13 (ABI levels in Rollouts), -29 (root ID of filters) and OQ-release-versioning-and-compatibility-10.
+- Open questions: OQ-wasm-plugin-system-13 (ABI levels in Rollouts) and OQ-release-versioning-and-compatibility-10.
 - Revisit if proxy-wasm gains a capability model and a maintained pure-Go host; admitting outbound calls would add Host Functions within v1, plus a Policy-declared timeout and `failureMode` (pack section 8.7 rule 6) that the Configuration model does not define yet (OQ-wasm-plugin-system-5).

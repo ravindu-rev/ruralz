@@ -147,31 +147,9 @@ func TestPushAndInspect(t *testing.T) {
 // terminal's lines; --output json carries it as read.
 func TestInspectPrintsArtifactTextPrintable(t *testing.T) {
 	reg := ociregistry.Start(t, ociregistry.Options{})
-	repo, err := signing.NewRepository(signing.Reference{Registry: reg.Host(), Repository: "acme/evil"}, signing.RegistryOptions{RootCAs: reg.RootCAs()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := []byte(`{"abi":"ruralz.plugin.v1\u001b[2K","phases":["onRequestHeaders\r\u001b[1A"],"capabilities":["request.headers.write","log.write"],"pdkVersion":"1.0.0\r  verified"}`)
-	module := headerGuest()
-	cfgDesc := signing.Descriptor{MediaType: hub.MediaTypePluginConfig, Digest: revision.Sum(cfg), Size: int64(len(cfg))}
-	layerDesc := signing.Descriptor{MediaType: hub.MediaTypeWasm, Digest: revision.Sum(module), Size: int64(len(module)), Annotations: map[string]string{signing.AnnotationTitle: "evil.wasm"}}
-	manifest, err := signing.ArtifactManifest(hub.ArtifactTypePlugin, cfgDesc, []signing.Descriptor{layerDesc}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, blob := range []struct {
-		mediaType string
-		b         []byte
-	}{{hub.MediaTypePluginConfig, cfg}, {hub.MediaTypeWasm, module}} {
-		if _, err := repo.PushBlob(t.Context(), blob.mediaType, blob.b); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := repo.PushManifest(t.Context(), signing.MediaTypeImageManifest, manifest, "1"); err != nil {
-		t.Fatal(err)
-	}
+	ref := pushArtifact(t, reg, headerGuest(), `{"abi":"ruralz.plugin.v1\u001b[2K","phases":["onRequestHeaders\r\u001b[1A"],"capabilities":["request.headers.write","log.write"],"pdkVersion":"1.0.0\r  verified"}`)
 	o := Options{Registry: signing.RegistryOptions{RootCAs: reg.RootCAs()}}
-	r := execute(t, o, nil, "plugin", "inspect", reg.Host()+"/acme/evil:1", "--trust-policy-file", newSigningKey(t).trustFile)
+	r := execute(t, o, nil, "plugin", "inspect", ref, "--trust-policy-file", newSigningKey(t).trustFile)
 	if r.code != command.ExitOK {
 		t.Fatalf("inspect = %d %q", r.code, r.stderr)
 	}
@@ -186,9 +164,37 @@ func TestInspectPrintsArtifactTextPrintable(t *testing.T) {
 	if !strings.Contains(r.stderr, "the ArtifactConfig lists the Phases [onRequestHeaders\ufffd\ufffd[1A]") {
 		t.Errorf("the Phases warning = %q", r.stderr)
 	}
-	r = execute(t, o, nil, "plugin", "inspect", reg.Host()+"/acme/evil:1", "--trust-policy-file", newSigningKey(t).trustFile, "--output", "json")
+	r = execute(t, o, nil, "plugin", "inspect", ref, "--trust-policy-file", newSigningKey(t).trustFile, "--output", "json")
 	var got struct{ ABI, PDKVersion string }
 	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil || got.ABI != "ruralz.plugin.v1\x1b[2K" || got.PDKVersion != "1.0.0\r  verified" {
 		t.Errorf("inspect --output json = %q (%v)", r.stdout, err)
 	}
+}
+
+// pushArtifact uploads module as a Plugin artifact with the ArtifactConfig cfg, whoever
+// has made it, and returns its reference, acme/evil:1.
+func pushArtifact(t *testing.T, reg *ociregistry.Server, module []byte, cfg string) string {
+	t.Helper()
+	repo, err := signing.NewRepository(signing.Reference{Registry: reg.Host(), Repository: "acme/evil"}, signing.RegistryOptions{RootCAs: reg.RootCAs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgDesc := signing.Descriptor{MediaType: hub.MediaTypePluginConfig, Digest: revision.Sum([]byte(cfg)), Size: int64(len(cfg))}
+	layerDesc := signing.Descriptor{MediaType: hub.MediaTypeWasm, Digest: revision.Sum(module), Size: int64(len(module)), Annotations: map[string]string{signing.AnnotationTitle: "evil.wasm"}}
+	manifest, err := signing.ArtifactManifest(hub.ArtifactTypePlugin, cfgDesc, []signing.Descriptor{layerDesc}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, blob := range []struct {
+		mediaType string
+		b         []byte
+	}{{hub.MediaTypePluginConfig, []byte(cfg)}, {hub.MediaTypeWasm, module}} {
+		if _, err := repo.PushBlob(t.Context(), blob.mediaType, blob.b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := repo.PushManifest(t.Context(), signing.MediaTypeImageManifest, manifest, "1"); err != nil {
+		t.Fatal(err)
+	}
+	return reg.Host() + "/acme/evil:1"
 }
