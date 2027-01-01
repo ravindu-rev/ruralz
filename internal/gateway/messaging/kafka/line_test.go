@@ -6,6 +6,7 @@ package kafka
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -27,11 +28,11 @@ import (
 )
 
 // pipe returns one line, the broker's end of it, and a function that gives the
-// brokers that the client heard to have ended a connection.
-func pipe(t *testing.T) (l *line, far net.Conn, lost func() []int32) {
+// brokers that the client heard to have ended a connection. answers may be nil.
+func pipe(t *testing.T, answers func(node int32, version int16, from *io.LimitedReader) error) (l *line, far net.Conn, lost func() []int32) {
 	t.Helper()
 	var all []int32
-	ls := newLines(clock.Real(), func(node int32) { all = append(all, node) })
+	ls := newLines(clock.Real(), watch{lost: func(node int32) { all = append(all, node) }, answers: answers})
 	near, far := net.Pipe()
 	l = ls.add(near)
 	t.Cleanup(func() {
@@ -55,7 +56,7 @@ func TestLineReads(t *testing.T) {
 	for _, size := range []int{1, 7, aheadBytes - 1, aheadBytes, 2 * aheadBytes} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				l, far, _ := pipe(t)
+				l, far, _ := pipe(t, nil)
 				go func() {
 					_, _ = far.Write(sent)
 					_ = far.Close()
@@ -120,7 +121,7 @@ func TestLineEnds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				l, far, lost := pipe(t)
+				l, far, lost := pipe(t, nil)
 				tc.end(l, far)
 				if got := lost(); !slices.Equal(got, tc.lost) {
 					t.Errorf("the client heard of the end from the brokers %v, want %v", got, tc.lost)
@@ -138,7 +139,7 @@ func TestLineEnds(t *testing.T) {
 // connection without answers.
 func TestDeadlineEndsNoWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l, far, _ := pipe(t)
+		l, far, _ := pipe(t, nil)
 		l.ready(7)
 		wrote := make(chan error, 1)
 		go func() {
@@ -157,6 +158,152 @@ func TestDeadlineEndsNoWrite(t *testing.T) {
 		}
 		if _, err := l.Read(got); !errors.Is(err, os.ErrDeadlineExceeded) {
 			t.Errorf("Read = %v, want the end of the time", err)
+		}
+	})
+}
+
+// answered returns what a broker sends as the answer to the request with that number.
+func answered(id uint32, body string) []byte {
+	p := binary.BigEndian.AppendUint32(nil, uint32(4+len(body))) //nolint:gosec // G115: a few bytes.
+	return append(binary.BigEndian.AppendUint32(p, id), body...)
+}
+
+// TestLineAnswers checks that the client reads the answer to a fetch past the library,
+// which gets one without content, and that anything else than that answer ends the
+// connection.
+func TestLineAnswers(t *testing.T) {
+	const id, body = 5, "the records"
+	whole := func(from io.Reader) error {
+		p, err := io.ReadAll(from)
+		if err == nil && string(p) != body {
+			return fmt.Errorf("the client read %q", p)
+		}
+		return err
+	}
+	for _, tc := range []struct {
+		name string
+		sent []byte
+		// ends says that the connection ends behind that.
+		ends bool
+		take func(from io.Reader) error
+		// want is a part of the error; empty for none.
+		want string
+	}{
+		{"the answer", answered(id, body), false, whole, ""},
+		{"the answer, and then the end", answered(id, body), true, whole, ""},
+		{"the answer to something else", answered(id+1, body), false, whole, errFrame.Error()},
+		{"a size without room for the number", []byte{0, 0, 0, 3, 0, 0, 0, id}, false, whole, errFrame.Error()},
+		{"a size less than zero", []byte{0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, id}, false, whole, errFrame.Error()},
+		{"more with the answer", append(answered(id, body), 0), false, whole, "1 bytes are left of it"},
+		{"an answer that the client does not read to the end", answered(id, body), false, func(from io.Reader) error {
+			_, err := io.ReadFull(from, make([]byte, 3))
+			return err
+		}, "bytes are left of it"},
+		{"the end in the number", answered(id, body)[:6], true, whole, io.ErrUnexpectedEOF.Error()},
+		{"the end in the answer", answered(id, body)[:12], true, func(from io.Reader) error {
+			_, err := io.ReadFull(from, make([]byte, len(body)))
+			return err
+		}, io.ErrUnexpectedEOF.Error()},
+		{"an answer of which the client needs no more", answered(id, body), false, func(io.Reader) error { return errEnough }, errEnough.Error()},
+		{"an answer on which the client panics", answered(id, body), false, func(io.Reader) error { panic("a fault") }, "panic: "},
+	} {
+		for _, version := range []int16{11, 18} {
+			for _, piece := range []int{1, 1000} {
+				if piece == 1 && tc.name == "more with the answer" {
+					continue // It comes after the answer then, and belongs to the next one.
+				}
+				t.Run(fmt.Sprintf("%s, version %d, %d bytes at a time", tc.name, version, piece), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						l, far, lost := pipe(t, func(node int32, v int16, from *io.LimitedReader) error {
+							if node != 7 || v != version {
+								t.Errorf("the client heard of an answer of version %d from broker %d, want %d from 7", v, node, version)
+							}
+							return tc.take(from)
+						})
+						l.ready(7)
+						req := kmsg.NewPtrFetchRequest()
+						req.SetVersion(version)
+						go func() {
+							asked := kmsg.NewRequestFormatter(kmsg.FormatterClientID(clientID)).AppendRequest(nil, req, id)
+							if _, err := io.ReadFull(far, make([]byte, len(asked))); err != nil {
+								t.Errorf("the broker got no request: %v", err)
+							}
+							for p := range slices.Chunk(tc.sent, piece) {
+								_, _ = far.Write(p)
+							}
+							if tc.ends {
+								_ = far.Close()
+							}
+						}()
+						if _, err := l.Write(kmsg.NewRequestFormatter(kmsg.FormatterClientID(clientID)).AppendRequest(nil, req, id)); err != nil {
+							t.Fatal(err)
+						}
+						want := answered(id, "")
+						if version >= flexibleFetch {
+							want = answered(id, "\x00") // It has no tagged fields.
+						}
+						got := make([]byte, len(want))
+						_, err := io.ReadFull(l, got)
+						if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) || err == nil && !bytes.Equal(got, want) {
+							t.Errorf("the library got %v, %v, want %v, %q", got, err, want, tc.want)
+						}
+						if got := len(lost()) == 1; got != (tc.ends || tc.want != "") {
+							t.Errorf("the client heard that the connection has ended: %t", got)
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+// TestLineAnswersWhileItCloses checks that a client which closes while it reads an answer
+// waits for the end of that, and that the library gets none that comes later.
+func TestLineAnswersWhileItCloses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reading, over := false, false
+		l, far, _ := pipe(t, func(_ int32, _ int16, from *io.LimitedReader) error {
+			reading = true
+			_, err := io.ReadAll(from)
+			time.Sleep(time.Second)
+			over = true
+			return err
+		})
+		l.ready(7)
+		req := kmsg.NewPtrFetchRequest()
+		go func() {
+			_, _ = io.ReadFull(far, make([]byte, 20))
+			go func() { _, _ = io.Copy(io.Discard, far) }()
+			_, _ = far.Write(answered(5, "the records")[:10])
+		}()
+		if _, err := l.Write(kmsg.NewRequestFormatter(kmsg.FormatterClientID(clientID)).AppendRequest(nil, req, 5)); err != nil {
+			t.Fatal(err)
+		}
+		failed := make(chan error, 1)
+		go func() {
+			_, err := l.Read(make([]byte, 8))
+			_ = l.Close() // As the library does.
+			failed <- err
+		}()
+		synctest.Wait()
+		if !reading {
+			t.Fatal("the client does not read the answer")
+		}
+		l.ls.close()
+		if !over {
+			t.Error("the lines are closed while the client reads an answer")
+		}
+		if err := <-failed; err == nil {
+			t.Error("the library got an answer that has no end")
+		}
+
+		near, _ := net.Pipe()
+		late := l.ls.add(near)
+		late.node.Store(new(int32))
+		late.due.Store(&asked{version: 11, id: 5})
+		late.ahead = answered(5, "")
+		if n, err := late.Read(make([]byte, 8)); n != 0 || !errors.Is(err, net.ErrClosed) {
+			t.Errorf("Read = %d, %v of a line that came after the end, want %v", n, err, net.ErrClosed)
 		}
 	})
 }

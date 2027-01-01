@@ -119,7 +119,7 @@ func testQuota(t *testing.T, c *cluster) {
 	c.user(t, user)
 	c.topic(t, "quota", 3, 1)
 	c.allow(t, user, kmsg.ACLOperationWrite, "quota")
-	c.quota(t, user, 1000)
+	c.quota(t, user, taken, 1000)
 	set := c.settings(securePort, basic(user, passwordOf(user), v1alpha1.MessagingMechanismSCRAMSHA256))
 	set.ConnectTimeout = 5 * time.Second
 	n := open(t, set)

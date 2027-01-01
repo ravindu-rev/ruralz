@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"slices"
 	"time"
@@ -57,14 +58,14 @@ type client struct {
 	lines *lines
 
 	// brokers is the cluster as the library knows it. One goroutine alone calls
-	// find and ask.
+	// find and moved.
 	brokers []kmsg.MetadataResponseBroker
 }
 
 // newClient returns a client that has no connection yet, or an error for
 // settings that no broker could take. It tells w about its connections.
 func newClient(conn *messaging.Connection, w watch, opts ...kgo.Opt) (*client, error) {
-	c := &client{conn: conn, lines: newLines(conn.Clock, w.lost)}
+	c := &client{conn: conn, lines: newLines(conn.Clock, w)}
 	newest := kversion.Stable()
 	newest.SetMaxKeyVersion(int16(kmsg.Produce), namedTopics)
 	all := []kgo.Opt{
@@ -83,6 +84,7 @@ func newClient(conn *messaging.Connection, w watch, opts ...kgo.Opt) (*client, e
 		kgo.MetadataMaxAge(time.Hour),
 		kgo.MetadataMinAge(time.Hour),
 		kgo.BrokerMaxReadBytes(maxAnswerBytes),
+		// The library never fetches by itself. It wants this below the other one.
 		kgo.FetchMaxBytes(maxAnswerBytes / 2),
 		kgo.DisableClientMetrics(),
 	}
@@ -188,12 +190,30 @@ func (c *client) any(ctx context.Context) (int32, []kmsg.MetadataResponseBroker,
 	}
 }
 
-// ask sends req to a broker that find returned and returns its answer.
+// ask sends req to a broker of the cluster and returns its answer. It is safe for
+// concurrent use.
 func (c *client) ask(ctx context.Context, node int32, req kmsg.Request) (kmsg.Response, error) {
-	ctx, done := c.within(ctx, answerTimeout)
+	return c.askFor(ctx, node, req, answerTimeout)
+}
+
+// askFor is ask for an answer that may take as long as most.
+func (c *client) askFor(ctx context.Context, node int32, req kmsg.Request, most time.Duration) (kmsg.Response, error) {
+	ctx, done := c.within(ctx, most)
 	defer done()
-	resp, err := c.lib.Broker(int(node)).Request(ctx, req)
+	resp, err := c.send(ctx, node, req)
 	return resp, late(ctx, err)
+}
+
+// send sends req to a broker of the cluster and returns its answer. The library ends a
+// connection over which an answer does not come in time, and with it the requests behind
+// that one: the broker has not answered them in time either.
+func (c *client) send(ctx context.Context, node int32, req kmsg.Request) (kmsg.Response, error) {
+	cuts := c.lines.cutBy(node)
+	resp, err := c.lib.Broker(int(node)).Request(ctx, req)
+	if behindAnother(err) && c.lines.cutBy(node) == cuts {
+		err = errSlow
+	}
+	return resp, err
 }
 
 // moved reports whether the library knows other brokers, or other addresses of
@@ -245,6 +265,10 @@ type watch struct {
 	// lost is told that a connection to a broker has ended, other than by the
 	// client.
 	lost func(node int32)
+	// answers reads the answer to a fetch of that version to its end, all that
+	// follows its number, while the library waits for it. An error ends the
+	// connection. It is nil for a client that fetches nothing.
+	answers func(node int32, version int16, from *io.LimitedReader) error
 }
 
 // OnBrokerConnect implements kgo.HookBrokerConnect.

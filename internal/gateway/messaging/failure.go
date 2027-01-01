@@ -123,8 +123,9 @@ const (
 	ReasonNotAllowed
 	// ReasonTooLarge is a message over a limit of the broker.
 	ReasonTooLarge
-	// ReasonUnsupported is a broker without what the message needs: its quality of
-	// service, retained messages, its compression or record headers.
+	// ReasonUnsupported is a broker without what a message needs, such as its quality
+	// of service, retained messages, its compression or record headers, or without
+	// what a client needs that consumes.
 	ReasonUnsupported
 	// ReasonInvalid is a message that the broker takes for invalid.
 	ReasonInvalid
@@ -132,8 +133,8 @@ const (
 	ReasonReplicas
 	// ReasonQuota is a quota or a limit of what the broker stores.
 	ReasonQuota
-	// ReasonBusy is a broker that cannot take the message now, such as one that
-	// has no leader for it.
+	// ReasonBusy is a broker that cannot take a message now, such as one that has no
+	// leader for it, or give one.
 	ReasonBusy
 	// ReasonSignIn is a sign-in that the broker refuses.
 	ReasonSignIn
@@ -151,8 +152,9 @@ const (
 	ReasonConsumer
 	ReasonNoSharing
 	// ReasonBatch is a batch of records that does not fit the memory of the
-	// source.
+	// source, and ReasonDamaged one that is not what its producer sent.
 	ReasonBatch
+	ReasonDamaged
 	numReasons
 )
 
@@ -173,7 +175,7 @@ func (r Reason) String() string {
 	case ReasonTooLarge:
 		return "the message is larger than the broker takes"
 	case ReasonUnsupported:
-		return "the broker does not support what the message needs"
+		return "the broker does not support what this needs"
 	case ReasonInvalid:
 		return "the broker takes no such message"
 	case ReasonReplicas:
@@ -181,7 +183,7 @@ func (r Reason) String() string {
 	case ReasonQuota:
 		return "a quota of the broker is used up"
 	case ReasonBusy:
-		return "the broker cannot take the message now"
+		return "the broker cannot do this now"
 	case ReasonSignIn:
 		return "the broker refused the sign-in of the Node"
 	case ReasonUnknownStream:
@@ -193,7 +195,9 @@ func (r Reason) String() string {
 	case ReasonNoSharing:
 		return "the broker has no shared subscriptions with quality of service 1"
 	case ReasonBatch:
-		return "a batch of records is larger than maxFetchBytes"
+		return "a batch of records does not fit maxFetchBytes"
+	case ReasonDamaged:
+		return "a batch of records is damaged"
 	case ReasonNone, numReasons:
 	}
 	return ""

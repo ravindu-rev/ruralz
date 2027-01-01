@@ -4,10 +4,8 @@
 package kafka
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -90,17 +88,14 @@ func TestProduceCodes(t *testing.T) {
 			codes = append(codes, err)
 		}
 	}
-	doc, err := os.ReadFile("doc.go")
-	if err != nil {
-		t.Fatal(err)
-	}
+	named := codesIn(section(t, "How a message ends"))
 	for _, code := range codes {
 		t.Run(code.Message, func(t *testing.T) {
 			w, ok := want[code]
 			if !ok {
 				w = refused(messaging.ReasonBusy, 1+repeats)
 			}
-			if named := bytes.Contains(doc, []byte("//\t"+code.Message+" ")) || bytes.Contains(doc, []byte("//\t"+code.Message+"\n")); named != ok {
+			if named := slices.Contains(named, code.Message); named != ok {
 				t.Errorf("the package documentation names the code: %v, want %v", named, ok)
 			}
 			bubble(t, 1, topics(1, "orders", "others"), func(t *testing.T, r *rig) {

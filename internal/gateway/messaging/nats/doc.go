@@ -63,7 +63,7 @@
 //	10120                            a quota of the broker is used up
 //	10077 maximum ... exceeded       the same: the stream is full and has discard new
 //	10158, other 10077, and others
-//	of class 429 or 5xx              the broker cannot take the message now
+//	of class 429 or 5xx              the broker cannot do this now
 //	10111, and others of class 4xx   the broker takes no such message
 //	503 no responders                no stream takes this subject
 //
@@ -75,7 +75,7 @@
 // stream elects one. The client sends a message that nobody took twice more, 250
 // ms apart, and then says that no stream takes the subject; for a minute after it
 // lost a stream that took messages of this subject before, it says that the
-// broker cannot take the message now.
+// broker cannot do this now.
 //
 // The client itself refuses a message that has more bytes, with its headers,
 // than the max_payload of its server, and one with headers for a server before
@@ -93,7 +93,7 @@
 //	maximum connections exceeded,
 //	maximum account active connections
 //	exceeded                               a quota of the broker is used up
-//	Connection throttling is active        the broker cannot take the message now
+//	Connection throttling is active        the broker cannot do this now
 //	Secure Connection - TLS Required       an error of kind tls
 //	any other                              an error of kind connect before the
 //	                                       client is signed in, else of kind reset

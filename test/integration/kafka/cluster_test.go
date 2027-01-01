@@ -32,10 +32,14 @@ import (
 
 // release is a release of Kafka that the suite runs on, by the official image of
 // the project.
-type release struct{ name, image string }
+type release struct {
+	name, image string
+	// kinds says that a group may be of another kind than the classic one.
+	kinds bool
+}
 
 func releases() []release {
-	return []release{{"newest", brokerimage.Kafka}, {"3.9", brokerimage.Kafka3}}
+	return []release{{"newest", brokerimage.Kafka, true}, {"3.9", brokerimage.Kafka3, false}}
 }
 
 const (
@@ -66,6 +70,7 @@ const (
 
 // cluster is a running cluster.
 type cluster struct {
+	release
 	brokers [size]testcontainers.Container
 	ca      *pki.CA
 	// admin is a client that may do everything.
@@ -101,7 +106,7 @@ func startCluster(t *testing.T, r release) *cluster {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), startTimeout)
 	defer cancel()
-	c := &cluster{}
+	c := &cluster{release: r}
 	if c.ca, err = pki.NewCA(pki.CAOptions{CommonName: "kafka suite CA"}); err != nil {
 		t.Fatal(err)
 	}
@@ -218,8 +223,14 @@ func properties(id int) string {
 
 		// A broker creates any topic that somebody asks for in the wrong way.
 		"auto.create.topics.enable=true",
+		// Any two brokers still have the groups and the transactions.
 		"offsets.topic.num.partitions=1",
-		"offsets.topic.replication.factor=1",
+		"offsets.topic.replication.factor=3",
+		"transaction.state.log.num.partitions=1",
+		"transaction.state.log.replication.factor=3",
+		// Old records go soon, as do those that compaction takes.
+		"log.retention.check.interval.ms=1000",
+		"log.cleaner.backoff.ms=1000",
 		// The others notice soon that a broker was killed.
 		"broker.session.timeout.ms=5000",
 		"broker.heartbeat.interval.ms=1000",
@@ -232,25 +243,44 @@ func properties(id int) string {
 // dial connects to a broker by the name and the port that it goes by among the
 // brokers.
 func (c *cluster) dial(ctx context.Context, network, address string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(address)
+	id, port, err := brokerOf(address)
 	if err != nil {
 		return nil, err
 	}
-	id, err := strconv.Atoi(strings.TrimPrefix(host, "kafka-"))
-	if err != nil || id < 1 || id > size {
-		return nil, fmt.Errorf("the cluster has no broker %q", host)
-	}
-	broker := c.brokers[id-1]
-	// It has another one each time that it starts, and none while it is stopped.
-	mapped, err := broker.MappedPort(ctx, port+"/tcp")
+	at, err := c.at(ctx, id, port)
 	if err != nil {
 		return nil, &net.OpError{Op: "dial", Net: network, Err: err}
 	}
+	return (&net.Dialer{}).DialContext(ctx, network, at)
+}
+
+// brokerOf returns the ID and the port of the broker that goes by address among the
+// brokers.
+func brokerOf(address string) (id int, port string, err error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return 0, "", err
+	}
+	id, err = strconv.Atoi(strings.TrimPrefix(host, "kafka-"))
+	if err != nil || id < 1 || id > size {
+		return 0, "", fmt.Errorf("the cluster has no broker %q", host)
+	}
+	return id, port, nil
+}
+
+// at returns the address at which the test reaches that port of a broker. It is
+// another one each time that the broker starts, and there is none while it is stopped.
+func (c *cluster) at(ctx context.Context, id int, port string) (string, error) {
+	broker := c.brokers[id-1]
+	mapped, err := broker.MappedPort(ctx, port+"/tcp")
+	if err != nil {
+		return "", err
+	}
 	machine, err := broker.Host(ctx)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	return (&net.Dialer{}).DialContext(ctx, network, net.JoinHostPort(machine, mapped.Port()))
+	return net.JoinHostPort(machine, mapped.Port()), nil
 }
 
 // stop stops the broker with that ID: in order, so that it hands over what it

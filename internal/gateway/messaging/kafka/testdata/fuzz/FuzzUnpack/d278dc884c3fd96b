@@ -1,0 +1,4 @@
+go test fuzz v1
+byte('\x04')
+[]byte("(\xb5/\xfd00\x11\x00\x0000")
+uint16(3)

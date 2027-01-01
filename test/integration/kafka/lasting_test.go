@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
@@ -138,11 +140,12 @@ func heard(t *testing.T, speakers []*speaker) {
 // testLeadersMove checks that every message arrives once, in order and where its
 // receipt says while the partitions get other leaders all the time. A leader has
 // often stored a batch by then that the replicas have not confirmed, and says
-// nothing but that it leads no more.
+// nothing but that it leads no more. A source gets all of them meanwhile, each once.
 func testLeadersMove(t *testing.T, c *cluster) {
 	const topic, partitions = "moves", 3
 	c.topic(t, topic, partitions, size)
 	n := open(t, c.settings(openPort, messaging.SignIn{}))
+	r := (&reader{name: "node-2", book: &book{}}).read(t, c.source(topic, topic))
 	speakers, end := speak(t, n, topic, 12)
 	defer end()
 	heard(t, speakers)
@@ -156,14 +159,23 @@ func testLeadersMove(t *testing.T, c *cluster) {
 		t.Errorf("the states are %v, want connected alone", all)
 	}
 	c.account(t, topic, speakers)
+
+	c.through(t, topic, topic)
+	stored, got := c.stored(t, topic), r.book.got()
+	for part := range int32(partitions) {
+		differ(t, "partition "+strconv.Itoa(int(part)),
+			came(slices.DeleteFunc(slices.Clone(got), func(j *job) bool { return j.part != part }), topic),
+			there(slices.DeleteFunc(slices.Clone(stored), func(r *kgo.Record) bool { return r.Partition != part })))
+	}
+	r.steady(t)
 }
 
 // testBrokersAway checks what becomes of the messages while brokers go and come
 // back. As long as one is away alone, every message arrives once, in order and
 // where its receipt says, though a broker crashes with requests under way. Only
 // where no replica of a partition is left, or too few are, its messages fail, and
-// the client stays connected. Once no broker is left the client says so, and it
-// connects by itself again.
+// the client stays connected. Once no broker is left the client says so, and so does
+// a source, and both connect by themselves again.
 func testBrokersAway(t *testing.T, c *cluster) {
 	const topic, alone, strict, partitions = "away", "alone", "strict", 6
 	c.topic(t, topic, partitions, 3, "min.insync.replicas=2")
@@ -229,6 +241,10 @@ func testBrokersAway(t *testing.T, c *cluster) {
 	c.account(t, topic, speakers)
 
 	t.Run("all", func(t *testing.T) {
+		r := (&reader{name: "node-2", book: &book{}}).read(t, c.source(strict, strict))
+		c.through(t, strict, strict)
+		r.steady(t)
+		before := len(r.book.got())
 		var all sync.WaitGroup
 		for id := range size {
 			all.Go(func() { c.stop(t, id+1, false) })
@@ -241,6 +257,7 @@ func testBrokersAway(t *testing.T, c *cluster) {
 			last := all[len(all)-1]
 			return !last.Connected && last.Err.Kind == resilience.KindConnect
 		})
+		r.away(t, resilience.KindConnect, messaging.ReasonNone)
 		for id := range size {
 			all.Go(func() { c.start(t, id+1) })
 		}
@@ -253,6 +270,13 @@ func testBrokersAway(t *testing.T, c *cluster) {
 		if len(states) != 3 || !states[2].Connected {
 			t.Errorf("the states are %v, want connected, not connected and connected", states)
 		}
+		r.connected(t)
+		c.ready(t, strict, 1)
+		to.must(t, message(strict, "key", "again"))
+		if got := values(r.book.has(t, before+1)[before:]); !slices.Equal(got, []string{"again"}) {
+			t.Errorf("the source got %q once the brokers were back, want the message that came then", got)
+		}
+		t.Logf("the states of the source are %v", r.told())
 	})
 }
 

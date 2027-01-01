@@ -35,9 +35,16 @@ type rig struct {
 	// set is what open opens the client with.
 	set messaging.Producer
 	pub *publisher
+	// write is what put stores records with.
+	write *kgo.Client
+
+	// nodes is how many Nodes there have been.
+	nodes uint64
 
 	mu     sync.Mutex
 	states []told
+	// share changes what the member says that shares out the partitions of a group.
+	share func(all []kmsg.SyncGroupRequestGroupAssignment)
 }
 
 // told is a state with the time since the rig began.
@@ -120,10 +127,10 @@ func (r *rig) connected() {
 	})
 }
 
-// until waits until ok holds.
+// until waits until ok holds, for a quarter of an hour at most.
 func (r *rig) until(what string, ok func() bool) {
 	r.t.Helper()
-	for range 200_000 {
+	for range 90_000 {
 		synctest.Wait()
 		if ok() {
 			return
@@ -310,8 +317,17 @@ func values(all []*kgo.Record) []string {
 	return vs
 }
 
+// with runs f while no function does that looks at the requests and holds r.mu, for what
+// the test and that function both use.
+func (r *rig) with(f func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f()
+}
+
 // watchRequests has f see every request with that key before the cluster does. A
-// test reads what f wrote once the request has its answer, or after settled.
+// test reads what f wrote once the request has its answer, or after settled. What f
+// may write later still needs a lock, or is atomic.
 func (r *rig) watchRequests(key kmsg.Key, f func(kmsg.Request)) {
 	r.cluster.ControlKey(int16(key), func(req kmsg.Request) (kmsg.Response, error, bool) {
 		f(req)

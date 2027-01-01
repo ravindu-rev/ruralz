@@ -87,7 +87,7 @@ spec:
                         anyOf:
                           - type: integer
                           - type: string
-                        description: "MaxFetchBytes bounds the records that a Node has fetched and not yet worked on; kafka only. Default: 16777216."
+                        description: "MaxFetchBytes bounds what all records of the source take on a Node, at work and before that, as they came and decompressed; kafka only. Default: 16777216."
                         minimum: 0
                         pattern: "^[0-9]+(\\.[0-9]+)?(k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)$|^[0-9]+$"
                         x-kubernetes-int-or-string: true
@@ -1012,7 +1012,7 @@ spec:
                         anyOf:
                           - type: integer
                           - type: string
-                        description: "MaxFetchBytes bounds the records that a Node has fetched and not yet worked on; kafka only. Default: 16777216."
+                        description: "MaxFetchBytes bounds what all records of the source take on a Node, at work and before that, as they came and decompressed; kafka only. Default: 16777216."
                         minimum: 0
                         pattern: "^[0-9]+(\\.[0-9]+)?(k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)$|^[0-9]+$"
                         x-kubernetes-int-or-string: true

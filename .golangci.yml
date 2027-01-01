@@ -105,14 +105,17 @@ linters:
             # M4 modules; each has a Tech stack catalog row. The pgx rule below
             # confines the client of PostgreSQL, and the kafka, nats and paho
             # rules those of message brokers; natsserver the server that their
-            # tests embed and what signs its JWTs.
+            # tests embed and what signs its JWTs. klauspost/compress and lz4
+            # unpack the batches of Kafka.
             - github.com/eclipse/paho.golang/packets
             - github.com/eclipse/paho.golang/paho
             - github.com/jackc/pgx/v5
+            - github.com/klauspost/compress
             - github.com/nats-io/jwt/v2
             - github.com/nats-io/nats-server/v2
             - github.com/nats-io/nats.go
             - github.com/nats-io/nkeys
+            - github.com/pierrec/lz4/v4
             - github.com/twmb/franz-go
         banned:
           list-mode: lax
@@ -316,6 +319,8 @@ linters:
             - $gostd
             - github.com/ravindu-rev/ruralz
             - github.com/twmb/franz-go
+            - github.com/klauspost/compress
+            - github.com/pierrec/lz4/v4
             - github.com/aws/aws-sdk-go-v2/aws$
             - github.com/aws/aws-sdk-go-v2/aws/signer/v4$
         jwxpackages:

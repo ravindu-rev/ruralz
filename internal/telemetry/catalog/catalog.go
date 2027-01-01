@@ -1018,4 +1018,10 @@ const (
 	KeyAction      = "action"
 	KeyDetectors   = "detectors"
 	KeyUninspected = "uninspected"
+	// A partition of Kafka: its topic and number, the offset that a consumer was
+	// at, and the one at which it goes on.
+	KeyTopic      = "topic"
+	KeyPartition  = "partition"
+	KeyOffset     = "offset"
+	KeyNextOffset = "next_offset"
 )

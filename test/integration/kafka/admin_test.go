@@ -12,8 +12,13 @@ import (
 	"crypto/sha512"
 	"fmt"
 	"hash"
+	"maps"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -239,37 +244,49 @@ func (c *cluster) user(t *testing.T, user string) {
 // allow lets user do op with topic.
 func (c *cluster) allow(t *testing.T, user string, op kmsg.ACLOperation, topic string) {
 	t.Helper()
+	c.permit(t, user, op, kmsg.ACLResourceTypeTopic, topic)
+}
+
+// forbid takes back what allow gave.
+func (c *cluster) forbid(t *testing.T, user string, op kmsg.ACLOperation, topic string) {
+	t.Helper()
+	c.revoke(t, user, op, kmsg.ACLResourceTypeTopic, topic)
+}
+
+// permit lets user do op with the topic or the group of that name.
+func (c *cluster) permit(t *testing.T, user string, op kmsg.ACLOperation, kind kmsg.ACLResourceType, name string) {
+	t.Helper()
 	one := kmsg.NewCreateACLsRequestCreation()
-	one.ResourceType, one.ResourceName, one.ResourcePatternType = kmsg.ACLResourceTypeTopic, topic, kmsg.ACLResourcePatternTypeLiteral
+	one.ResourceType, one.ResourceName, one.ResourcePatternType = kind, name, kmsg.ACLResourcePatternTypeLiteral
 	one.Principal, one.Host, one.Operation, one.PermissionType = "User:"+user, "*", op, kmsg.ACLPermissionTypeAllow
 	req := kmsg.NewPtrCreateACLsRequest()
 	req.Creations = append(req.Creations, one)
 	for _, a := range c.ask(t, req).(*kmsg.CreateACLsResponse).Results {
 		check(t, "allow "+user, a.ErrorCode, a.ErrorMessage)
 	}
-	c.allowed(t, user, op, topic, true)
+	c.allowed(t, user, op, kind, name, true)
 }
 
-// forbid takes back what allow gave.
-func (c *cluster) forbid(t *testing.T, user string, op kmsg.ACLOperation, topic string) {
+// revoke takes back what permit gave.
+func (c *cluster) revoke(t *testing.T, user string, op kmsg.ACLOperation, kind kmsg.ACLResourceType, name string) {
 	t.Helper()
 	one := kmsg.NewDeleteACLsRequestFilter()
-	one.ResourceType, one.ResourceName, one.ResourcePatternType = kmsg.ACLResourceTypeTopic, &topic, kmsg.ACLResourcePatternTypeLiteral
+	one.ResourceType, one.ResourceName, one.ResourcePatternType = kind, &name, kmsg.ACLResourcePatternTypeLiteral
 	one.Principal, one.Operation, one.PermissionType = kmsg.StringPtr("User:"+user), op, kmsg.ACLPermissionTypeAllow
 	req := kmsg.NewPtrDeleteACLsRequest()
 	req.Filters = append(req.Filters, one)
 	for _, a := range c.ask(t, req).(*kmsg.DeleteACLsResponse).Results {
 		check(t, "forbid "+user, a.ErrorCode, a.ErrorMessage)
 	}
-	c.allowed(t, user, op, topic, false)
+	c.allowed(t, user, op, kind, name, false)
 }
 
 // allowed waits until every broker has the permission, or has it no more.
-func (c *cluster) allowed(t *testing.T, user string, op kmsg.ACLOperation, topic string, want bool) {
+func (c *cluster) allowed(t *testing.T, user string, op kmsg.ACLOperation, kind kmsg.ACLResourceType, name string, want bool) {
 	t.Helper()
 	c.agree(t, "the permission of "+user, func() kmsg.Request {
 		req := kmsg.NewPtrDescribeACLsRequest()
-		req.ResourceType, req.ResourceName, req.ResourcePatternType = kmsg.ACLResourceTypeTopic, &topic, kmsg.ACLResourcePatternTypeLiteral
+		req.ResourceType, req.ResourceName, req.ResourcePatternType = kind, &name, kmsg.ACLResourcePatternTypeLiteral
 		req.Principal, req.Operation, req.PermissionType = kmsg.StringPtr("User:"+user), op, kmsg.ACLPermissionTypeAllow
 		return req
 	}, func(resp kmsg.Response) bool {
@@ -277,13 +294,17 @@ func (c *cluster) allowed(t *testing.T, user string, op kmsg.ACLOperation, topic
 	})
 }
 
-// quota bounds the bytes that each broker takes from user in a second.
-func (c *cluster) quota(t *testing.T, user string, bytes float64) {
+// The names of the quotas for the bytes that each broker takes from a user, or gives
+// to one, in a second.
+const taken, given = "producer_byte_rate", "consumer_byte_rate"
+
+// quota bounds what is taken from user, or given to it.
+func (c *cluster) quota(t *testing.T, user, name string, bytes float64) {
 	t.Helper()
 	who := kmsg.NewAlterClientQuotasRequestEntryEntity()
 	who.Type, who.Name = "user", &user
 	op := kmsg.NewAlterClientQuotasRequestEntryOp()
-	op.Key, op.Value = "producer_byte_rate", bytes
+	op.Key, op.Value = name, bytes
 	one := kmsg.NewAlterClientQuotasRequestEntry()
 	one.Entity, one.Ops = append(one.Entity, who), append(one.Ops, op)
 	req := kmsg.NewPtrAlterClientQuotasRequest()
@@ -293,40 +314,252 @@ func (c *cluster) quota(t *testing.T, user string, bytes float64) {
 	}
 }
 
-// stored returns the records of topic, those of each partition in order.
-func (c *cluster) stored(t *testing.T, topic string) []*kgo.Record {
+// The first record that a partition has, and the end of those that a reader gets
+// who waits for the end of a transaction.
+const first, last = -2, -1
+
+// offsets returns the first or the last offset of each partition of topic.
+func (c *cluster) offsets(t *testing.T, topic string, which int64) map[int32]int64 {
 	t.Helper()
 	of := kmsg.NewListOffsetsRequestTopic()
 	of.Topic = topic
-	starts := map[int32]kgo.Offset{}
 	for part := range c.leaders(t, topic) {
 		one := kmsg.NewListOffsetsRequestTopicPartition()
-		one.Partition, one.Timestamp = part, -1
+		one.Partition, one.Timestamp = part, which
 		of.Partitions = append(of.Partitions, one)
-		starts[part] = kgo.NewOffset().AtStart()
 	}
 	req := kmsg.NewPtrListOffsetsRequest()
-	req.ReplicaID = -1
+	req.ReplicaID, req.IsolationLevel = -1, 1
 	req.Topics = append(req.Topics, of)
-	var want int64
+	all := map[int32]int64{}
 	for _, a := range c.ask(t, req).(*kmsg.ListOffsetsResponse).Topics[0].Partitions {
-		check(t, "end of "+topic, a.ErrorCode, nil)
-		want += a.Offset
+		check(t, "offsets of "+topic, a.ErrorCode, nil)
+		all[a.Partition] = a.Offset
 	}
-	if want == 0 {
+	return all
+}
+
+// stored returns the records of topic as the library reads them, those of each
+// partition in order, and none of a transaction that was not committed.
+func (c *cluster) stored(t *testing.T, topic string) []*kgo.Record {
+	t.Helper()
+	// Not every offset is that of a record.
+	begin, end := c.offsets(t, topic, first), c.offsets(t, topic, last)
+	left := map[int32]kgo.Offset{}
+	for part := range end {
+		if begin[part] < end[part] {
+			left[part] = kgo.NewOffset().AtStart()
+		}
+	}
+	if len(left) == 0 {
 		return nil
 	}
-	cl := c.client(t, kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{topic: starts}))
+	cl := c.client(t, kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{topic: maps.Clone(left)}),
+		kgo.FetchIsolationLevel(kgo.ReadCommitted()), kgo.KeepControlRecords())
 	defer cl.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), patience)
 	defer cancel()
 	var all []*kgo.Record
-	for int64(len(all)) < want {
+	for len(left) > 0 {
 		fetches := cl.PollFetches(ctx)
 		if err := fetches.Err(); err != nil {
-			t.Fatalf("read %s after %d of %d records: %v", topic, len(all), want, err)
+			t.Fatalf("read %s after %d records: %v", topic, len(all), err)
 		}
-		all = append(all, fetches.Records()...)
+		for _, r := range fetches.Records() {
+			if r.Offset >= end[r.Partition]-1 {
+				delete(left, r.Partition)
+			}
+			if !r.Attrs.IsControl() {
+				all = append(all, r)
+			}
+		}
 	}
 	return all
+}
+
+// writer returns a client that stores records in the partitions that they name.
+func (c *cluster) writer(t *testing.T, opts ...kgo.Opt) *kgo.Client {
+	t.Helper()
+	return c.client(t, append(opts, kgo.RecordPartitioner(kgo.ManualPartitioner()))...)
+}
+
+// put stores a record for each value in a partition of topic, all in one batch.
+func put(t *testing.T, cl *kgo.Client, topic string, part int32, values ...string) {
+	t.Helper()
+	all := make([]*kgo.Record, len(values))
+	for i, v := range values {
+		all[i] = &kgo.Record{Topic: topic, Partition: part, Value: []byte(v)}
+	}
+	store(t, cl, all...)
+}
+
+// store stores the records.
+func store(t *testing.T, cl *kgo.Client, records ...*kgo.Record) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	if err := cl.ProduceSync(ctx, records...).FirstErr(); err != nil {
+		t.Fatalf("store in %s: %v", records[0].Topic, err)
+	}
+}
+
+// feed stores records in each partition of topic all the time, whose values are their
+// offsets, until the returned function is called, which returns how many each has.
+func (c *cluster) feed(t *testing.T, topic string, partitions int32) func() int64 {
+	t.Helper()
+	var (
+		cl     = c.writer(t)
+		over   atomic.Bool
+		rounds = make(chan int64, 1)
+	)
+	go func() {
+		n := int64(0)
+		defer func() { rounds <- n }()
+		for ; !over.Load(); n++ {
+			var all []*kgo.Record
+			for part := range partitions {
+				all = append(all, &kgo.Record{Topic: topic, Partition: part, Value: strconv.AppendInt(nil, n, 10)})
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), patience)
+			err := cl.ProduceSync(ctx, all...).FirstErr()
+			cancel()
+			if err != nil {
+				t.Errorf("store record %d in %s: %v", n, topic, err)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	end := sync.OnceValue(func() int64 {
+		over.Store(true)
+		return <-rounds
+	})
+	t.Cleanup(func() { end() })
+	return end
+}
+
+// set gives topic a setting, and waits until every broker has it.
+func (c *cluster) set(t *testing.T, topic, name, value string) {
+	t.Helper()
+	to := kmsg.NewIncrementalAlterConfigsRequestResourceConfig()
+	to.Name, to.Value = name, &value
+	of := kmsg.NewIncrementalAlterConfigsRequestResource()
+	of.ResourceType, of.ResourceName, of.Configs = kmsg.ConfigResourceTypeTopic, topic, append(of.Configs, to)
+	req := kmsg.NewPtrIncrementalAlterConfigsRequest()
+	req.Resources = append(req.Resources, of)
+	for _, a := range c.ask(t, req).(*kmsg.IncrementalAlterConfigsResponse).Resources {
+		check(t, "set "+name+" of "+topic, a.ErrorCode, a.ErrorMessage)
+	}
+	c.agree(t, name+" of "+topic, func() kmsg.Request {
+		of := kmsg.NewDescribeConfigsRequestResource()
+		of.ResourceType, of.ResourceName, of.ConfigNames = kmsg.ConfigResourceTypeTopic, topic, []string{name}
+		req := kmsg.NewPtrDescribeConfigsRequest()
+		req.Resources = append(req.Resources, of)
+		return req
+	}, func(resp kmsg.Response) bool {
+		all := resp.(*kmsg.DescribeConfigsResponse).Resources
+		return len(all) == 1 && len(all[0].Configs) == 1 && all[0].Configs[0].Value != nil && *all[0].Configs[0].Value == value
+	})
+}
+
+// shorten removes the records of a partition before an offset.
+func (c *cluster) shorten(t *testing.T, topic string, part int32, before int64) {
+	t.Helper()
+	to := kmsg.NewDeleteRecordsRequestTopicPartition()
+	to.Partition, to.Offset = part, before
+	of := kmsg.NewDeleteRecordsRequestTopic()
+	of.Topic, of.Partitions = topic, append(of.Partitions, to)
+	req := kmsg.NewPtrDeleteRecordsRequest()
+	req.Topics = append(req.Topics, of)
+	for _, a := range c.ask(t, req).(*kmsg.DeleteRecordsResponse).Topics[0].Partitions {
+		check(t, "remove records of "+topic, a.ErrorCode, nil)
+	}
+}
+
+// grow gives topic so many partitions.
+func (c *cluster) grow(t *testing.T, topic string, partitions int32) {
+	t.Helper()
+	of := kmsg.NewCreatePartitionsRequestTopic()
+	of.Topic, of.Count = topic, partitions
+	req := kmsg.NewPtrCreatePartitionsRequest()
+	req.Topics = append(req.Topics, of)
+	for _, a := range c.ask(t, req).(*kmsg.CreatePartitionsResponse).Topics {
+		check(t, "partitions of "+topic, a.ErrorCode, a.ErrorMessage)
+	}
+	c.ready(t, topic, int(partitions))
+}
+
+// coordinator returns the broker that keeps group.
+func (c *cluster) coordinator(t *testing.T, group string) int {
+	t.Helper()
+	req := kmsg.NewPtrFindCoordinatorRequest()
+	req.CoordinatorKey, req.CoordinatorKeys = group, []string{group}
+	a := c.ask(t, req).(*kmsg.FindCoordinatorResponse)
+	check(t, "the coordinator of "+group, a.ErrorCode, a.ErrorMessage)
+	if len(a.Coordinators) == 0 {
+		return int(a.NodeID)
+	}
+	check(t, "the coordinator of "+group, a.Coordinators[0].ErrorCode, a.Coordinators[0].ErrorMessage)
+	return int(a.Coordinators[0].NodeID)
+}
+
+// members returns the IDs of the members of group.
+func (c *cluster) members(t *testing.T, group string) []string {
+	t.Helper()
+	req := kmsg.NewPtrDescribeGroupsRequest()
+	req.Groups = []string{group}
+	a := c.ask(t, req).(*kmsg.DescribeGroupsResponse).Groups[0]
+	check(t, "describe "+group, a.ErrorCode, nil)
+	var all []string
+	for _, m := range a.Members {
+		all = append(all, m.MemberID)
+	}
+	return all
+}
+
+// expel throws a member out of group, as an operator does.
+func (c *cluster) expel(t *testing.T, group, member string) {
+	t.Helper()
+	one := kmsg.NewLeaveGroupRequestMember()
+	one.MemberID = member
+	req := kmsg.NewPtrLeaveGroupRequest()
+	req.Group, req.MemberID, req.Members = group, member, append(req.Members, one)
+	a := c.ask(t, req).(*kmsg.LeaveGroupResponse)
+	check(t, "a member of "+group, a.ErrorCode, nil)
+	for _, m := range a.Members {
+		check(t, "a member of "+group, m.ErrorCode, nil)
+	}
+}
+
+// positions returns where group is in each partition of topic, -1 for none.
+func (c *cluster) positions(t *testing.T, group, topic string) map[int32]int64 {
+	t.Helper()
+	of := kmsg.NewOffsetFetchRequestGroupTopic()
+	of.Topic = topic
+	for part := range c.leaders(t, topic) {
+		of.Partitions = append(of.Partitions, part)
+	}
+	one := kmsg.NewOffsetFetchRequestGroup()
+	one.Group, one.Topics = group, append(one.Topics, of)
+	req := kmsg.NewPtrOffsetFetchRequest()
+	req.Groups = append(req.Groups, one)
+	all := map[int32]int64{}
+	for _, g := range c.ask(t, req).(*kmsg.OffsetFetchResponse).Groups {
+		check(t, "positions of "+group, g.ErrorCode, nil)
+		for _, of := range g.Topics {
+			for _, p := range of.Partitions {
+				check(t, "positions of "+group, p.ErrorCode, nil)
+				all[p.Partition] = p.Offset
+			}
+		}
+	}
+	return all
+}
+
+// through waits until group has a position at the end of each partition of topic.
+func (c *cluster) through(t *testing.T, group, topic string) {
+	t.Helper()
+	until(t, group+" through with "+topic, func() bool {
+		return maps.Equal(c.positions(t, group, topic), c.offsets(t, topic, last))
+	})
 }

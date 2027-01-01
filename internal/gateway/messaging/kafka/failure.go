@@ -142,6 +142,12 @@ func tooOld(err error) bool {
 	return strings.Contains(s, "broker is too old") || strings.Contains(s, "below the user defined min")
 }
 
+// behindAnother reports whether the connection of a request has ended while the broker
+// still had another one before it. See tooOld for the words.
+func behindAnother(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "the broker connection has died")
+}
+
 // connectFailure says why there is no connection to a broker that takes
 // requests. ctx is that of the client, not the one of the try.
 func connectFailure(ctx context.Context, err error) *messaging.Error {

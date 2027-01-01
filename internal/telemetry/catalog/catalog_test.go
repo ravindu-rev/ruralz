@@ -554,7 +554,7 @@ func TestSpansAndKeys(t *testing.T) {
 		KeyResult,
 		KeyColumn, KeyResourceKind, KeyResourceName, KeyPath, KeyProvider, KeyReference, KeyShard, KeyPolicy,
 		KeyUpstream, KeyListener, KeyReason, KeyPhase, KeyPanicType, KeyStack, KeyErrorType, KeyMetric, KeyCluster,
-		KeyAction, KeyDetectors, KeyUninspected, KeyFunctions,
+		KeyAction, KeyDetectors, KeyUninspected, KeyFunctions, KeyTopic, KeyPartition, KeyOffset, KeyNextOffset,
 	}
 	snake := regexp.MustCompile(`^[a-z]+(_[a-z]+)*$`)
 	seen := map[string]bool{}

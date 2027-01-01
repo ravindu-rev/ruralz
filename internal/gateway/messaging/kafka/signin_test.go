@@ -250,7 +250,7 @@ func TestAWS(t *testing.T) {
 			creds := awsCredentials("eu-west-1")
 			creds.SessionToken = secret.NewValue([]byte(token))
 			r.set.SignIn.AWS = func(context.Context) (messaging.AWSCredentials, error) { return creds, nil }
-			c := &client{conn: &r.set.Connection, lines: newLines(r.set.Clock, func(int32) {})}
+			c := &client{conn: &r.set.Connection, lines: newLines(r.set.Clock, watch{lost: func(int32) {}})}
 			mine, err := c.mechanism()
 			if err != nil {
 				t.Fatal(err)

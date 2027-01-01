@@ -2726,7 +2726,7 @@
         "maxFetchBytes": {
           "$ref": "#/$defs/ByteSize",
           "default": 16777216,
-          "description": "MaxFetchBytes bounds the records that a Node has fetched and not yet worked on; kafka only.",
+          "description": "MaxFetchBytes bounds what all records of the source take on a Node, at work and before that, as they came and decompressed; kafka only.",
           "x-ruralz-impact": [
             "traffic"
           ],

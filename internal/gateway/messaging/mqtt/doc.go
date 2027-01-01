@@ -51,7 +51,7 @@
 //	0x95                     the message is larger than the broker takes
 //	0x9A, 0x9B               the broker has no retained messages or no QoS 1
 //	0x97                     a quota of the broker is used up
-//	0x80, 0x83, 0x91, others the broker cannot take the message now
+//	0x80, 0x83, 0x91, others the broker cannot do this now
 //
 // A broker ends the connection of a client that goes over its limits, so the
 // client keeps them: a message that needs a higher QoS than the Maximum QoS, a

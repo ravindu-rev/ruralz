@@ -21,6 +21,7 @@ package ingress
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -144,6 +145,9 @@ type Subscription struct {
 	// MaxMessageBytes, so that nobody gets it. Only a broker of MQTT sends one.
 	// Dropped returns at once.
 	Dropped func(topic string, size int64)
+	// Logger takes what a consumer has to say beside its state: where it goes on
+	// after the broker has lost messages or removed them. Nil drops that.
+	Logger *slog.Logger
 }
 
 // Work works on a message for as long as it takes, and reports whether it is

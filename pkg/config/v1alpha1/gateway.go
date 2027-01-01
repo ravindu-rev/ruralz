@@ -181,7 +181,7 @@ type EventSource struct {
 	// +ruralz:impact=traffic
 	// +ruralz:since=4
 	MaxInFlight *int32 `json:"maxInFlight,omitempty"`
-	// MaxFetchBytes bounds the records that a Node has fetched and not yet worked on; kafka only.
+	// MaxFetchBytes bounds what all records of the source take on a Node, at work and before that, as they came and decompressed; kafka only.
 	// +ruralz:default=16Mi
 	// +ruralz:impact=traffic
 	// +ruralz:since=4

@@ -26,6 +26,9 @@ import (
 // memory, which a test can cut for one broker or for all.
 type network struct {
 	mu sync.Mutex
+	// of is the network that has the listeners, where this one is that of another
+	// client of the same cluster.
+	of *network
 	// changed is closed at each change of what mu guards.
 	changed   chan struct{}
 	listeners map[string]*listener
@@ -50,6 +53,13 @@ func newNetwork() *network {
 		changed: make(chan struct{}), listeners: map[string]*listener{}, ends: map[*end]struct{}{},
 		dials: map[string][]time.Time{}, away: map[string]bool{}, silent: map[string]bool{},
 	}
+}
+
+// another returns the network of one more client to the brokers on n.
+func (n *network) another() *network {
+	o := newNetwork()
+	o.of = n
+	return o
 }
 
 // change runs f and wakes whoever waits for a change.
@@ -151,10 +161,17 @@ func refusedDial() error {
 	return &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
 }
 
-func (n *network) connect(ctx context.Context, address string) (*end, error) {
+func (n *network) at(address string) *listener {
+	if n.of != nil {
+		return n.of.at(address)
+	}
 	n.mu.Lock()
-	l := n.listeners[address]
-	n.mu.Unlock()
+	defer n.mu.Unlock()
+	return n.listeners[address]
+}
+
+func (n *network) connect(ctx context.Context, address string) (*end, error) {
+	l := n.at(address)
 	if l == nil {
 		return nil, refusedDial()
 	}

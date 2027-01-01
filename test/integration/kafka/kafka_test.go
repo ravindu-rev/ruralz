@@ -44,8 +44,10 @@ func TestKafka(t *testing.T) {
 				{"sign-in refused", testSignInRefused},
 				{"sign-in again", testSignInAgain},
 				{"topic again", testTopicAgain},
+				{"consume", testConsume},
 				{"leaders move", testLeadersMove},
-				// The last one takes the brokers away.
+				{"brokers leave a group", testBrokersLeaveAGroup},
+				// The last one takes all brokers away.
 				{"brokers away", testBrokersAway},
 			} {
 				t.Run(tc.name, func(t *testing.T) { tc.run(t, c) })
