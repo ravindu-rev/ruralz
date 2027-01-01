@@ -69,13 +69,21 @@ type command struct {
 	stderr *output
 }
 
-// start runs the command args name in env.
+// start runs the command args name in env. One that still runs at the end of the test is
+// stopped and has ended before the directories of its pod go, since it writes to them until then.
 func start(t *testing.T, env environment, args ...string) *command {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	c := &command{t: t, stop: cancel, done: make(chan int, 1), stdout: &output{}, stderr: &output{}}
-	go func() { c.done <- run(ctx, args, c.stdout, c.stderr, env) }()
-	t.Cleanup(cancel)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		c.done <- run(ctx, args, c.stdout, c.stderr, env)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-ended
+	})
 	return c
 }
 
