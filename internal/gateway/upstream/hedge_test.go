@@ -334,6 +334,58 @@ func described(paths ...string) func(*Config) {
 	}
 }
 
+// protocol gives the Upstream the protocol p, which is without descriptors for a grpc
+// one.
+func protocol(p v1alpha1.UpstreamProtocol) func(*Config) {
+	return func(c *Config) { c.Upstream.Spec.Protocol = p }
+}
+
+// other is a procedure besides the one that the calls of these tests make.
+const other = "/shop.Orders/Cancel"
+
+// requested makes a request by method.
+func requested(method string) func(*testing.T) *snapshot.Outbound {
+	return func(*testing.T) *snapshot.Outbound { return outbound(exchange(method, "/v1/orders/42"), nil) }
+}
+
+// queried makes a GraphQL request by method, whose operation may come twice as i says.
+func queried(method string, i snapshot.Idempotency) func(*testing.T) *snapshot.Outbound {
+	return func(t *testing.T) *snapshot.Outbound {
+		o := outbound(exchange(method, "/graphql"), nil)
+		if method == http.MethodPost {
+			o.Body = gatedBody(t, `{"query":"{orders{id}}"}`)
+		}
+		o.Idempotency = i
+		return o
+	}
+}
+
+// called makes a unary call of procedure.
+func called(t *testing.T) *snapshot.Outbound { return unaryCall(t, "id=42", nil) }
+
+// redirected makes a unary call of procedure of which a Policy of the Upstream makes
+// one of other.
+func redirected(t *testing.T) *snapshot.Outbound {
+	return unaryCall(t, "id=42", &hooks{onRequest: func(leg *filter.Leg) *filter.Response {
+		leg.Request.URL.Path = other
+		return nil
+	}})
+}
+
+// remade makes a request by the method client in whose place the leg sends one by the
+// method sent, which may come twice as i says: a call of procedure to a grpc Upstream, or
+// what an http one gets for a call.
+func remade(client, sent string, i snapshot.Idempotency) func(*testing.T) *snapshot.Outbound {
+	return func(*testing.T) *snapshot.Outbound {
+		o := outbound(exchange(client, "/v1/orders/42"), nil)
+		o.Messages.MaxBytes = 1 << 20
+		o.Transcoded = &transcoding{sent: &snapshot.Sent{
+			Method: sent, Path: procedure, Header: http.Header{}, Body: body.NewMade([]byte("id=42"), sent == http.MethodPost), Idempotency: i,
+		}}
+		return o
+	}
+}
+
 // TestHedgeWins checks a hedge that answers first: it goes out hedgeDelay after the
 // first attempt, to the other Endpoint, with the same request, and its answer is the
 // leg's, as its Policies see it too. The first attempt is canceled at once: it is no
@@ -448,7 +500,9 @@ func TestHedgeOfStalledAttempt(t *testing.T) {
 // TestHedgeOutcomes checks who decides about a leg with two attempts: the first answer
 // that neither retryOn nor a Policy would have repeated. An attempt that ends otherwise
 // while the other one runs decides nothing, and once both have, the leg goes on as
-// after one attempt, with the later end as its result.
+// after one attempt, with the later end as its result. By default a 503 is no such
+// answer to what a GET is, nor to a call whose method may run twice, but is one to a
+// GraphQL query that comes by POST.
 func TestHedgeOutcomes(t *testing.T) {
 	const first, hedge, retry = 0, 1, 2
 	type end struct {
@@ -468,7 +522,9 @@ func TestHedgeOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		edit func(*Config)
-		h    *hooks
+		// out makes the request, a GET whose Policies are h when it is nil.
+		out func(*testing.T) *snapshot.Outbound
+		h   *hooks
 		// ends are the ends of the attempts, each once the one before has been judged.
 		ends []end
 		want ledger
@@ -563,10 +619,68 @@ func TestHedgeOutcomes(t *testing.T) {
 			ends: []end{{first, unavailable("a")}, {hedge, breaks(errBroken)}},
 			want: ledger{answer: "RZ-UP-007", attempts: 2, counted: []string{"503", "reset"}, retries: 1, lost: 1, legs: 1, failed: 1, errors: []int{1, 1}},
 		},
+		{
+			name: "the first attempt of a call gets 503 while the hedge runs",
+			edit: described(procedure),
+			out:  called,
+			ends: []end{{first, unavailable("a")}, {hedge, ok("b")}},
+			want: ledger{answer: `200 "b" from ` + epB, attempts: 2, counted: []string{"503", "200"}, retries: 1, won: 1, legs: 1, errors: []int{1, 0}},
+		},
+		{
+			name: "the hedge of a call gets 503 while the first runs",
+			edit: described(procedure),
+			out:  called,
+			ends: []end{{hedge, unavailable("b")}, {first, ok("a")}},
+			want: ledger{answer: `200 "a" from ` + epA, attempts: 2, counted: []string{"503", "200"}, retries: 1, lost: 1, legs: 1, errors: []int{0, 1}},
+		},
+		{
+			name: "both attempts of a call get 503 and a retry follows",
+			edit: func(c *Config) { described(procedure)(c); three(c) },
+			out:  called,
+			ends: []end{{first, unavailable("a")}, {hedge, unavailable("b")}, {retry, ok("c")}},
+			want: ledger{answer: `200 "c" from ` + epC, attempts: 3, counted: []string{"503", "503", "200"}, retries: 2, lost: 1, legs: 1, errors: []int{1, 1, 0}},
+		},
+		{
+			name: "both attempts of a call get 503 and the attempts are used up",
+			edit: described(procedure),
+			out:  called,
+			ends: []end{{first, unavailable("a")}, {hedge, unavailable("b")}},
+			want: ledger{answer: `503 "b" from ` + epB, attempts: 2, counted: []string{"503", "503"}, retries: 1, lost: 1, legs: 1, failed: 1, errors: []int{1, 1}},
+		},
+		{
+			name: "the first attempt of a call gets 503, which an own retryOn would not repeat",
+			edit: func(c *Config) { described(procedure)(c); retryOn(false)(c) },
+			out:  called,
+			ends: []end{{first, unavailable("a")}},
+			want: ledger{answer: `503 "a" from ` + epA, attempts: 2, counted: []string{"503"}, retries: 1, lost: 1, legs: 1, failed: 1, errors: []int{1, 0}},
+		},
+		{
+			name: "a POST that became a call gets 503 while the hedge runs",
+			edit: described(procedure),
+			out:  remade(http.MethodPost, http.MethodPost, snapshot.IdempotentByMethod),
+			ends: []end{{first, unavailable("a")}, {hedge, ok("b")}},
+			want: ledger{answer: `202 "{b}" from ` + epB, attempts: 2, counted: []string{"503", "200"}, retries: 1, won: 1, legs: 1, errors: []int{1, 0}},
+		},
+		{
+			name: "a call that became a POST gets 503 while the hedge runs",
+			out:  remade(http.MethodPost, http.MethodPost, snapshot.Idempotent),
+			ends: []end{{first, unavailable("a")}, {hedge, ok("b")}},
+			want: ledger{answer: `202 "{b}" from ` + epB, attempts: 2, counted: []string{"503", "200"}, retries: 1, won: 1, legs: 1, errors: []int{1, 0}},
+		},
+		{
+			name: "a 503 to a GraphQL query by POST decides",
+			edit: protocol(v1alpha1.UpstreamProtocolGraphQL),
+			out:  queried(http.MethodPost, snapshot.Idempotent),
+			ends: []end{{first, unavailable("a")}},
+			want: ledger{answer: `503 "a" from ` + epA, attempts: 2, counted: []string{"503"}, retries: 1, lost: 1, legs: 1, failed: 1, errors: []int{1, 0}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := newDuel(t, tc.edit)
-			leg, a, b := d.both(t.Context(), get(tc.h))
+			d, o := newDuel(t, tc.edit), get(tc.h)
+			if tc.out != nil {
+				o = tc.out(t)
+			}
+			leg, a, b := d.both(t.Context(), o)
 			for i, e := range tc.ends {
 				s := a
 				switch e.who {
@@ -1084,47 +1198,10 @@ func TestHedgePhasesNeverOverlap(t *testing.T) {
 // descriptor of a call says (snapshot.Outbound.Idempotency), whose body is empty or held
 // whole, and for which a client waits.
 func TestHedgedRequests(t *testing.T) {
-	protocol := func(p v1alpha1.UpstreamProtocol) func(*Config) {
-		return func(c *Config) { c.Upstream.Spec.Protocol = p }
-	}
 	graphql, grpc := protocol(v1alpha1.UpstreamProtocolGraphQL), protocol(v1alpha1.UpstreamProtocolGRPC)
 	events := func(c *Config) {
 		graphql(c)
 		c.Upstream.Spec.GraphQL = &v1alpha1.UpstreamGraphQL{Subscriptions: ptr(v1alpha1.GraphQLSubscriptionsSSE)}
-	}
-	request := func(method string) func(*testing.T) *snapshot.Outbound {
-		return func(*testing.T) *snapshot.Outbound { return outbound(exchange(method, "/v1/orders/42"), nil) }
-	}
-	operation := func(method string, i snapshot.Idempotency) func(*testing.T) *snapshot.Outbound {
-		return func(t *testing.T) *snapshot.Outbound {
-			o := outbound(exchange(method, "/graphql"), nil)
-			if method == http.MethodPost {
-				o.Body = gatedBody(t, `{"query":"{orders{id}}"}`)
-			}
-			o.Idempotency = i
-			return o
-		}
-	}
-	call := func(t *testing.T) *snapshot.Outbound { return unaryCall(t, "id=42", nil) }
-	// toward is a call that a Policy of the Upstream makes one of path.
-	toward := func(path string) func(*testing.T) *snapshot.Outbound {
-		return func(t *testing.T) *snapshot.Outbound {
-			return unaryCall(t, "id=42", &hooks{onRequest: func(leg *filter.Leg) *filter.Response {
-				leg.Request.URL.Path = path
-				return nil
-			}})
-		}
-	}
-	const other = "/shop.Orders/Cancel"
-	transcoded := func(client, sent string, i snapshot.Idempotency) func(*testing.T) *snapshot.Outbound {
-		return func(*testing.T) *snapshot.Outbound {
-			o := outbound(exchange(client, "/v1/orders/42"), nil)
-			o.Messages.MaxBytes = 1 << 20
-			o.Transcoded = &transcoding{sent: &snapshot.Sent{
-				Method: sent, Path: procedure, Header: http.Header{}, Body: body.NewMade([]byte("id=42"), sent == http.MethodPost), Idempotency: i,
-			}}
-			return o
-		}
 	}
 	for _, tc := range []struct {
 		name string
@@ -1135,58 +1212,58 @@ func TestHedgedRequests(t *testing.T) {
 		status int
 		hedge  bool
 	}{
-		{name: "GET", out: request(http.MethodGet), hedge: true},
-		{name: "HEAD", out: request(http.MethodHead), hedge: true},
-		{name: "OPTIONS", out: request(http.MethodOptions), hedge: true},
-		{name: "PUT", out: request(http.MethodPut), hedge: true},
-		{name: "DELETE", out: request(http.MethodDelete), hedge: true},
-		{name: "POST", out: request(http.MethodPost)},
-		{name: "PATCH", out: request(http.MethodPatch)},
-		{name: "a step that makes a GET of a POST", out: request(http.MethodPost), t: Target{Step: "stock", Method: http.MethodGet, Path: "/v1/stock"}, hedge: true},
-		{name: "a step that makes a POST of a GET", out: request(http.MethodGet), t: Target{Step: "stock", Method: http.MethodPost, Path: "/v1/stock"}},
+		{name: "GET", out: requested(http.MethodGet), hedge: true},
+		{name: "HEAD", out: requested(http.MethodHead), hedge: true},
+		{name: "OPTIONS", out: requested(http.MethodOptions), hedge: true},
+		{name: "PUT", out: requested(http.MethodPut), hedge: true},
+		{name: "DELETE", out: requested(http.MethodDelete), hedge: true},
+		{name: "POST", out: requested(http.MethodPost)},
+		{name: "PATCH", out: requested(http.MethodPatch)},
+		{name: "a step that makes a GET of a POST", out: requested(http.MethodPost), t: Target{Step: "stock", Method: http.MethodGet, Path: "/v1/stock"}, hedge: true},
+		{name: "a step that makes a POST of a GET", out: requested(http.MethodGet), t: Target{Step: "stock", Method: http.MethodPost, Path: "/v1/stock"}},
 		{name: "a body that is held whole", out: func(t *testing.T) *snapshot.Outbound {
-			o := request(http.MethodPut)(t)
+			o := requested(http.MethodPut)(t)
 			o.Body = gatedBody(t, "order 42")
 			return o
 		}, hedge: true},
 		{name: "a body that streams", out: func(t *testing.T) *snapshot.Outbound {
-			o := request(http.MethodPut)(t)
+			o := requested(http.MethodPut)(t)
 			o.Body = streamBody("order 42")
 			return o
 		}},
 		{name: "the call of a Caller", out: func(t *testing.T) *snapshot.Outbound {
-			o := request(http.MethodGet)(t)
+			o := requested(http.MethodGet)(t)
 			o.Idempotency = snapshot.Idempotent
 			return o
 		}, t: Target{Caller: &caller{h: &hooks{}}}},
-		{name: "no hedgeDelay", edit: retries(func(r *v1alpha1.Retries) { r.HedgeDelay = nil }), out: request(http.MethodGet)},
+		{name: "no hedgeDelay", edit: retries(func(r *v1alpha1.Retries) { r.HedgeDelay = nil }), out: requested(http.MethodGet)},
 		{name: "a background revalidation", out: func(t *testing.T) *snapshot.Outbound {
-			o := request(http.MethodGet)(t)
+			o := requested(http.MethodGet)(t)
 			o.Replay = true
 			return o
 		}},
-		{name: "a query by POST", edit: graphql, out: operation(http.MethodPost, snapshot.Idempotent), hedge: true},
-		{name: "a query by GET", edit: graphql, out: operation(http.MethodGet, snapshot.Idempotent), hedge: true},
-		{name: "a mutation", edit: graphql, out: operation(http.MethodPost, snapshot.NotIdempotent)},
-		{name: "a mutation by GET", edit: graphql, out: operation(http.MethodGet, snapshot.NotIdempotent)},
-		{name: "a subscription whose answer is events", edit: events, out: operation(http.MethodPost, snapshot.Idempotent), t: Target{Subscription: true}},
-		{name: "a subscription on a connection", edit: graphql, out: operation(http.MethodPost, snapshot.Idempotent), t: Target{Subscription: true}, status: http.StatusNotFound},
+		{name: "a query by POST", edit: graphql, out: queried(http.MethodPost, snapshot.Idempotent), hedge: true},
+		{name: "a query by GET", edit: graphql, out: queried(http.MethodGet, snapshot.Idempotent), hedge: true},
+		{name: "a mutation", edit: graphql, out: queried(http.MethodPost, snapshot.NotIdempotent)},
+		{name: "a mutation by GET", edit: graphql, out: queried(http.MethodGet, snapshot.NotIdempotent)},
+		{name: "a subscription whose answer is events", edit: events, out: queried(http.MethodPost, snapshot.Idempotent), t: Target{Subscription: true}},
+		{name: "a subscription on a connection", edit: graphql, out: queried(http.MethodPost, snapshot.Idempotent), t: Target{Subscription: true}, status: http.StatusNotFound},
 		{name: "a handshake", edit: protocol(v1alpha1.UpstreamProtocolWebSocket), out: func(*testing.T) *snapshot.Outbound {
 			return outbound(upgrading("/chat"), nil)
 		}, status: http.StatusNotFound},
-		{name: "a method with an idempotency level", edit: described(procedure), out: call, hedge: true},
-		{name: "a method without one", edit: described(other), out: call},
-		{name: "a call at an Upstream without descriptors", edit: grpc, out: call},
-		{name: "a call that a Policy made one with a level", edit: described(other), out: toward(other), hedge: true},
-		{name: "a call that a Policy made one without", edit: described(procedure), out: toward(other)},
+		{name: "a method with an idempotency level", edit: described(procedure), out: called, hedge: true},
+		{name: "a method without one", edit: described(other), out: called},
+		{name: "a call at an Upstream without descriptors", edit: grpc, out: called},
+		{name: "a call that a Policy made one with a level", edit: described(other), out: redirected, hedge: true},
+		{name: "a call that a Policy made one without", edit: described(procedure), out: redirected},
 		{name: "a stream of the client", edit: described(procedure), out: func(*testing.T) *snapshot.Outbound {
 			return streamCall(newClient(), nil)
 		}},
-		{name: "a GET that became an idempotent call", edit: described(procedure), out: transcoded(http.MethodGet, http.MethodPost, snapshot.IdempotentByMethod), hedge: true},
-		{name: "a GET that became another call", edit: described(other), out: transcoded(http.MethodGet, http.MethodPost, snapshot.IdempotentByMethod)},
-		{name: "a POST that became an idempotent call", edit: described(procedure), out: transcoded(http.MethodPost, http.MethodPost, snapshot.IdempotentByMethod), hedge: true},
-		{name: "an idempotent call that became a POST", out: transcoded(http.MethodPost, http.MethodPost, snapshot.Idempotent), hedge: true},
-		{name: "another call that became a GET", out: transcoded(http.MethodPost, http.MethodGet, snapshot.NotIdempotent)},
+		{name: "a GET that became an idempotent call", edit: described(procedure), out: remade(http.MethodGet, http.MethodPost, snapshot.IdempotentByMethod), hedge: true},
+		{name: "a GET that became another call", edit: described(other), out: remade(http.MethodGet, http.MethodPost, snapshot.IdempotentByMethod)},
+		{name: "a POST that became an idempotent call", edit: described(procedure), out: remade(http.MethodPost, http.MethodPost, snapshot.IdempotentByMethod), hedge: true},
+		{name: "an idempotent call that became a POST", out: remade(http.MethodPost, http.MethodPost, snapshot.Idempotent), hedge: true},
+		{name: "another call that became a GET", out: remade(http.MethodPost, http.MethodGet, snapshot.NotIdempotent)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := newDuel(t, tc.edit)

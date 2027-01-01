@@ -79,10 +79,11 @@ const (
 	sEdited  = "Edited"
 	// sTwins goes to an Upstream with two Endpoints, which get the calls in turn,
 	// sDead to one where nobody listens, and sBroken to one that breaks each call
-	// off.
-	sTwins  = "Twins"
-	sDead   = "Dead"
-	sBroken = "Broken"
+	// off. sRepeated goes where sTwins goes, with the retries of a default Upstream.
+	sTwins    = "Twins"
+	sDead     = "Dead"
+	sBroken   = "Broken"
+	sRepeated = "Repeated"
 	// sCached keeps the answers of mGet, and sBrief gives a call briefCall.
 	sCached = "Cached"
 	sBrief  = "Brief"
@@ -98,7 +99,7 @@ const (
 
 // callServices returns the services whose descriptors the Node has.
 func callServices() []string {
-	return []string{sPlain, sSecure, sGuarded, sDenied, sRated, sStamped, sEdited, sTwins, sDead, sBroken, sCached, sBrief, sBeside, sNamed, sMirrored}
+	return []string{sPlain, sSecure, sGuarded, sDenied, sRated, sStamped, sEdited, sTwins, sDead, sBroken, sRepeated, sCached, sBrief, sBeside, sNamed, sMirrored}
 }
 
 // callOptions vary the calls Bundle.
@@ -246,6 +247,7 @@ func (g *callNode) bundle(o callOptions) []byte {
     attempts: 1
     retryOn: 'response != null && "grpc-status" in response.headers && response.headers["grpc-status"] == "14"'
 `, plain, twin)
+	upstream("repeated", described+calm+"  loadBalancing: {algorithm: round-robin}\n", plain, twin)
 	upstream("dead", described+once, g.dead)
 	upstream("broken", described+once, g.broken)
 	// A mirror needs no descriptors.
@@ -282,6 +284,7 @@ func (g *callNode) bundle(o callOptions) []byte {
 	route(sStamped, "", "stamped", callTimeout, "stamp")
 	route(sEdited, mPut, "plain", callTimeout, "recount", "rename")
 	route(sTwins, "", "twins", callTimeout)
+	route(sRepeated, "", "repeated", callTimeout)
 	route(sDead, "", "dead", callTimeout)
 	route(sBroken, "", "broken", callTimeout)
 	route(sCached, mGet, "plain", callTimeout, "keep")
@@ -357,6 +360,7 @@ func TestCalls(t *testing.T) {
 		{callsDoc, "Policies on messages", caseEditedMessages},
 		{callsDoc, "messages over a limit", caseCallLimits},
 		{callTypesDoc, "balancing and retries", caseCallAttempts},
+		{callTypesDoc, "the retries of a default Upstream", caseCallRepeats},
 		{routesDoc + "#mirroring", "mirrors of the unary calls", caseMirroredCalls},
 		{callsDoc, "the end of one side reaches the other", caseCallAborts},
 		{callsDoc, "the clients of grpc-go and connect-go", caseCallLibraries},
@@ -937,6 +941,44 @@ func caseCallAttempts(t *testing.T, g *callNode) {
 		l.finish()
 		c.wantReplies(t, l.ended(ctx), nil)
 		attempts(id, []string{item("pen", 2)})
+	})
+}
+
+// caseCallRepeats checks the retries that an Upstream has by default, which go by the
+// idempotency_level that its descriptors give a unary method: a call of mGet that ends with
+// UNAVAILABLE, behind response headers or without them, goes to the other Endpoint with its
+// message, whatever its client speaks. One of mPut, which has no level, and a stream get the
+// status.
+func caseCallRepeats(t *testing.T, g *callNode) {
+	eachCall(t, protos(), func(t *testing.T, p proto, by speaker) {
+		ctx := guard(t, exchangeGuard)
+		for _, m := range []struct {
+			method, do string
+			repeated   bool
+		}{{mGet, doBusy, true}, {mGet, doBusyLate, true}, {mPut, doBusy, false}, {mPut, doBusyLate, false}, {mWatch, doBusy, false}, {mWatch, doBusyLate, false}} {
+			id := g.shop.newCase()
+			c := rpc{by: by, service: sRepeated, method: m.method, header: asCase(id, m.do), msgs: []string{item("pen", 2)}}
+			var o *outcome
+			// A retry waits for its backoff on the Node clock.
+			if err := advancing(ctx, g.top, func() error { o = g.invoke(t, p, c); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if !m.repeated {
+				if o.code != codes.Unavailable || o.message != "busy" || len(o.msgs) > 0 {
+					t.Errorf("%v: the call ended with %v, want the status of the Upstream", c, o)
+				}
+				g.shop.only(t, id)
+				continue
+			}
+			c.wantReplies(t, o, replies(m.method, c.msgs))
+			vs := g.shop.calls(id)
+			if len(vs) != 2 || vs[0].server == vs[1].server {
+				t.Fatalf("%v had %d attempts, want one to each Endpoint", c, len(vs))
+			}
+			if got, _ := vs[1].got(); !slices.Equal(got, c.msgs) {
+				t.Errorf("%v: the second attempt had the messages %q, want %q", c, got, c.msgs)
+			}
+		}
 	})
 }
 

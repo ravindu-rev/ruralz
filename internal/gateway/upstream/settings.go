@@ -54,11 +54,13 @@ type Config struct {
 	HashKey expr.Program
 	// Repeatable says of a method at a grpc Upstream, by its path
 	// "/<service>/<method>", whether the Upstream may get the same call twice, which a
-	// hedge needs: the Upstream's own descriptors tell. nil means that it has none.
+	// hedge and the default of RetryOn ask: the Upstream's own descriptors tell. nil
+	// means that it has none.
 	Repeatable func(path string) bool
 	// RetryOn is the compiled retries.retryOn; nil runs the native form of
 	// expr.DefaultRetryOn (resilience.DefaultRetryOn), which
-	// TestNativeDefaultsEqualCEL holds equal to the compiled default.
+	// TestNativeDefaultsEqualCEL holds equal to the compiled default, and repeats a
+	// unary call that the Upstream may get twice as well (legState.retryCall).
 	RetryOn expr.Program
 	// FailureWhen is the compiled circuitBreaker.failureWhen; nil runs the
 	// native form of expr.DefaultFailureWhen, held equal the same way.

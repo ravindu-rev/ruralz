@@ -225,8 +225,14 @@ func TestReverseStatuses(t *testing.T) {
 				if r.code != connect.Code(code) || r.message != answered(status) || len(r.details) > 0 || r.trailer.Get("Shop") != "north" {
 					t.Errorf("the call ended with %v, want %v %q and the fields of the API", r, code, answered(status))
 				}
-				if rec := n.lastRecord(); rec.Status != int(code) || rec.Code != "" || rec.Attempts != 1 {
-					t.Errorf("the access record has the status %d, the code %q and %d attempts", rec.Status, rec.Code, rec.Attempts)
+				// The definition says that Get has no side effects, so the default of retryOn
+				// repeats it after a 503, and after no other status.
+				attempts := 1
+				if status == http.StatusServiceUnavailable {
+					attempts = 2
+				}
+				if rec := n.lastRecord(); rec.Status != int(code) || rec.Code != "" || rec.Attempts != attempts {
+					t.Errorf("the access record has the status %d, the code %q and %d attempts, want %d attempts", rec.Status, rec.Code, rec.Attempts, attempts)
 				}
 			})
 		}

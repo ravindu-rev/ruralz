@@ -143,7 +143,7 @@ The defaults follow. A static default is a schema default; a computed default, t
 | `Upstream.spec.timeout` | The Route's `timeout` (target) |
 | `retries.perTryTimeout` | Leg time left divided by (retries left + 1) (target) |
 | `retries.attempts` | 1 retry |
-| `retries.retryOn` | By the [method of the leg](#retries): GET, HEAD, OPTIONS, PUT, DELETE: `connect` or `reset` errors, or 503; other methods: `connect` errors. Of a `nats` or `mqtt` Upstream, whatever the method: `connect`, `reset`, `timeout` or `refused` errors; a `kafka` Upstream takes none, since [its client repeats](07-multi-protocol.md#attempts-and-duplicates) |
+| `retries.retryOn` | By the [method of the leg](#retries): GET, HEAD, OPTIONS, PUT, DELETE: `connect` or `reset` errors, or 503; other methods: `connect` errors. A unary gRPC call whose method [may run twice](#retries) is treated as a GET is. Of a `nats` or `mqtt` Upstream, whatever the method: `connect`, `reset`, `timeout` or `refused` errors; a `kafka` Upstream takes none, since [its client repeats](07-multi-protocol.md#attempts-and-duplicates) |
 | `retries.backoff`; `retries.budget` | `base` 25 ms, `max` 250 ms; `percent` 20, `min` 3 (target) |
 | `retries.hedgeDelay` | None, so there are no [hedges](#hedging) |
 | `circuitBreaker.failureWhen` | `error != null \|\| response.status in [502, 503, 504]` |
@@ -156,12 +156,34 @@ OQ-data-plane-10: a fixed 60 s inter-chunk idle limit is recommended (target).
 
 ### Retries
 
-`retries.attempts` counts retries: `attempts: 2` allows three attempts, a [hedge](#hedging) among them. A composition step or a [fixed GraphQL operation](07-multi-protocol.md#fixed-operations) or a [request to a subgraph](07-multi-protocol.md#subgraph-requests) may send another method than the client did. `request.method` in `retryOn` and `failureWhen` is the one that the leg sends, so a POST that a GET caused is not retried as a GET. Where a Route [transcodes](07-multi-protocol.md#httpjson-transcoding-and-reflection), the leg sends the client's request in another protocol, so the method is the client's: a GET that becomes a call is retried as a GET, and a call as a POST, whichever method its request has. A retry needs `retryOn` true (a runtime error means no retry) and all of:
+`retries.attempts` counts retries: `attempts: 2` allows three attempts, a [hedge](#hedging) among them. A composition step or a [fixed GraphQL operation](07-multi-protocol.md#fixed-operations) or a [request to a subgraph](07-multi-protocol.md#subgraph-requests) may send another method than the client did. `request.method` in `retryOn` and `failureWhen` is the one that the leg sends, so a POST that a GET caused is not retried as a GET. Where a Route [transcodes](07-multi-protocol.md#httpjson-transcoding-and-reflection), the leg sends the client's request in another protocol, so the method is the client's: a GET that becomes a call is a GET there, and a call is a POST, whichever method its request has. A retry needs `retryOn` true (a runtime error means no retry) and all of:
 
 1. A replayable body, empty or buffered within the `onRequestBody` cap, nothing committed.
 2. Attempts and deadline left.
 3. A breaker not open, and retry budget room.
 4. Any Upstream `Retry-After` at most 10 s (target) and ending before the leg deadline.
+
+**The default of `retryOn`.** An Upstream that sets none repeats a request as this expression does, which is there to be copied and changed:
+
+```yaml
+retries:
+  retryOn: >-
+    error != null
+    ? (error.kind == "connect" || (error.kind == "reset" && request.method in ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]))
+    : (response.status == 503 && request.method in ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"])
+```
+
+The default does one thing more, which no expression can, since none reads descriptors. It repeats a unary gRPC call as a GET when its method may run twice: when the descriptors of the Upstream give the method the `idempotency_level` `NO_SIDE_EFFECTS` or `IDEMPOTENT`.
+
+| What the leg sends | Repeated after a `connect` error | Repeated after a `reset` error and a 503, which `UNAVAILABLE` is |
+|---|---|---|
+| A request to an `http` or `graphql` Upstream | Always | By its method: GET, HEAD, OPTIONS, PUT and DELETE |
+| A [unary call](07-multi-protocol.md#method-types-retries-and-balancing) | Always | If its method may run twice |
+| A call that an HTTP request became | Always | If its method may run twice, or by the HTTP method of the request |
+| A request to an `http` Upstream that a call became | Always | If the method that the client calls may run twice, whatever HTTP method its rule has; a Connect GET always |
+| A stream, and any call to an Upstream without descriptors | Always | Never |
+
+How a unary call ended decides, and not whether response headers came before that, since the client gets nothing of the call until its end. A `retryOn` that the Upstream sets decides alone, whatever the level of a method is. A repeated call counts for `attempts` and the [retry budget](#retry-budget) as every other request does.
 
 Before each retry the leg waits a random time between none and a bound, or a `Retry-After` that is longer. `retries.backoff` sets the bound: `base` before the first retry, twice as much before each further one, and never more than `max`, by default 25 ms and 250 ms (target). A `base` or `max` of zero, with which no retry would wait, and a `base` above `max` are RZ-CFG-005.
 
@@ -211,7 +233,7 @@ Otherwise the first attempt goes on by itself. Each of the two has a `retries.pe
 | `onUpstreamResponseHeaders` of a Policy fails closed over an answer | 502 `RZ-RT-012` at once | Judge that attempt, by its answer | Counts the leg once, by that answer |
 | The client leaves with both running | Nothing | Judge neither | Counts nothing |
 
-The default `retryOn` repeats a POST after `connect` errors alone, and a call is a POST to it. So for a GraphQL query sent by `POST` and for a gRPC call every answer counts, a 503 too, and an Upstream that hedges those SHOULD set a `retryOn` that names the answers to repeat.
+By default a 503 would be repeated, so it decides nothing while the other attempt runs, for a [gRPC call](#retries) as for a GET. One to a GraphQL query sent by `POST` counts as any other answer, since the default `retryOn` repeats such a query after `connect` errors alone. An Upstream that hedges such queries SHOULD set a `retryOn` that names the answers to repeat.
 
 **The attempt that lost** is canceled at once, which resets its stream or closes its HTTP/1.1 connection. Its slot and its place at its Endpoint are free from then on, and an answer that it gets all the same is closed unread. It says nothing about its Endpoint: the breaker, ejection and stall detection pass over it, `ruralz_upstream_attempts_total` leaves it out, and its span has no error. An Endpoint that answers nobody is thus found by the attempts that no hedge beats, so an Upstream with a `hedgeDelay` below `healthCheck.stallTimeout` SHOULD have `healthCheck.active`.
 
@@ -683,9 +705,9 @@ Every protection is a bounded resource that rejects fast: [Data plane](03-data-p
 | Ruralz Control leader or Raft quorum lost | Derived ceiling; cache stores | Count frozen at N_frozen while new Nodes get Revisions: fail-open admits N_serving / N_frozen × 2 × limit, 20 × limit after a 10 to 100 scale-out; stores add 2% × N_serving / N_frozen of `maxmemory` per 10 s read, unsafe past 25-fold (hypothesis) | Open | Declared ceiling |
 | Nodes lost | Derived ceiling | Large decreases publish at once ([Control plane](04-control-plane-and-gitops.md#replica-roles)); keys under-admit meanwhile | Closed | No |
 | Endpoint or zone refusing connections or black-holed: new dials | Load balancing | Dials fail at once or at 1 s (target), retry elsewhere and eject past the cap; two zones hold about 500 of 1,024 slots (hypothesis) | Open | `retries`, `healthCheck`, `connectTimeout` |
-| Zone lost, black-holed: pooled HTTP/2 connections and HTTP/3 ones | Load balancing | Suspect in about 1 s; the 5 s ping close resets streams, which retry, and ejects (target); two zones at 1,000 per second hold about 500 slots (hypothesis) | Open; Closed for non-idempotent methods (502 `RZ-UP-004`) | `retryOn`, `healthCheck` |
+| Zone lost, black-holed: pooled HTTP/2 connections and HTTP/3 ones | Load balancing | Suspect in about 1 s; the 5 s ping close resets streams, which retry, and ejects (target); two zones at 1,000 per second hold about 500 slots (hypothesis) | Open; Closed for requests that [may not run twice](#retries) (502 `RZ-UP-004`) | `retryOn`, `healthCheck` |
 | Zone lost, black-holed: pooled gRPC connections | Load balancing | Suspect in about 1 s (target); in-flight attempts, about 500 per Node at 1,000 per second over two zones, get 504 `RZ-UP-003` at `perTryTimeout`, 7.5 s, the first ejecting; no `RZ-UP-006` while `maxConnections` exceeds attempts per second (hypothesis) | Closed for in-flight attempts | `retries.perTryTimeout`, `healthCheck.stallTimeout` |
-| Endpoint reset, or a ping unanswered for `pingTimeout`, 5 s by default | Load balancing | Idempotent methods retry; others get 502 `RZ-UP-004`; shorter stalls only suspend new attempts (target) | Closed for non-idempotent methods | `retryOn`, `healthCheck.pingTimeout` |
+| Endpoint reset, or a ping unanswered for `pingTimeout`, 5 s by default | Load balancing | Requests that [may run twice](#retries) retry; others get 502 `RZ-UP-004`; shorter stalls only suspend new attempts (target) | Closed for requests that may not run twice | `retryOn`, `healthCheck.pingTimeout` |
 | Upstream TLS failure or handshake timeout | Upstream layer | 502 `RZ-UP-002`, no retry | Closed | `retryOn`, `tls`, `tls.handshakeTimeout` |
 | Every Endpoint unhealthy, or none left | Load balancing | Panic mode; an empty set gives 503 `RZ-UP-008` | Open; Closed when empty | OQ-traffic-management-and-resilience-7 |
 | Discovery source down, NXDOMAIN or empty answer | Discovery | Keep the last set, `discovery_stale`; NXDOMAIN until 3 refreshes repeat it (target) | Open | No |

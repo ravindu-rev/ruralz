@@ -159,45 +159,59 @@ func TestHedgeCancelsLoser(t *testing.T) {
 // TestHedgeOfCallHeaders checks a unary call whose response headers come before its
 // message. Its attempt lasts to the end of the call, but a hedge that is not out by then
 // stays, since the server works on the call. The Endpoint of a hedge is alive with the
-// headers too.
+// headers too. An attempt that ends with UNAVAILABLE behind its headers is one to repeat,
+// as it is without them, so it decides nothing while the other one runs.
 func TestHedgeOfCallHeaders(t *testing.T) {
-	// talk has server i send its headers when headers is closed, and its message when
-	// release is.
-	type talk struct{ came, headers, release chan struct{} }
-	start := func(t *testing.T) (*fixture, *Upstream, [2]talk) {
+	// What the test has a server do with its call, one after the other.
+	const headers, message, unavailable = "headers", "message", "UNAVAILABLE"
+	type talk struct {
+		came chan struct{}
+		do   chan string
+	}
+	// start has the two servers of an Upstream whose descriptors give path a level.
+	start := func(t *testing.T, path string) (*fixture, *Upstream, [2]talk) {
 		t.Helper()
 		var talks [2]talk
 		var hs [2]mockgrpc.Handler
 		for i := range talks {
-			talks[i] = talk{make(chan struct{}, 1), make(chan struct{}), make(chan struct{})}
+			talks[i] = talk{make(chan struct{}, 1), make(chan string, 2)}
 			hs[i] = func(c *mockgrpc.Call) error {
 				talks[i].came <- struct{}{}
-				select {
-				case <-talks[i].headers:
-				case <-c.Context().Done():
-					return c.Context().Err()
+				for {
+					select {
+					case what := <-talks[i].do:
+						switch what {
+						case headers:
+							if err := c.SendHeader(); err != nil {
+								return err
+							}
+						case message:
+							return c.Send(fmt.Appendf(nil, "order %d", i))
+						case unavailable:
+							return mockgrpc.Status(codeUnavailable, "later")
+						}
+					case <-c.Context().Done():
+						return c.Context().Err()
+					}
 				}
-				if err := c.SendHeader(); err != nil {
-					return err
-				}
-				<-talks[i].release
-				return c.Send(fmt.Appendf(nil, "order %d", i))
 			}
 		}
 		srvs := grpcServers(t, hs[0], hs[1])
 		u := grpcUpstream(srvs[0].Addr(), srvs[1].Addr())
 		u.Spec.Retries = &v1alpha1.Retries{HedgeDelay: dur(hedgeAfter)}
 		f, c := newFixture(t), Config{Upstream: u}
-		described(procedure)(&c)
+		described(path)(&c)
 		return f, f.upstream(f.compile(nil, c), "orders"), talks
 	}
-	call := func(t *testing.T) *snapshot.Outbound { return unaryCall(t, "id=42", nil) }
-	t.Run("of the first attempt", func(t *testing.T) {
-		f, up, talks := start(t)
+	// early is start with a call whose first attempt has its headers before a hedge is
+	// due, so that none goes out.
+	early := func(t *testing.T, path string) ([2]talk, <-chan legResult) {
+		t.Helper()
+		f, up, talks := start(t, path)
 		d := &duel{fixture: f, up: up}
-		ls, leg := d.watched(t.Context(), call(t))
+		ls, leg := d.watched(t.Context(), called(t))
 		signaled(t, "the first attempt", talks[0].came)
-		close(talks[0].headers)
+		talks[0].do <- headers
 		waitFor(t, "the response headers", func() bool {
 			ls.hedge.mu.Lock()
 			defer ls.hedge.mu.Unlock()
@@ -205,17 +219,42 @@ func TestHedgeOfCallHeaders(t *testing.T) {
 		})
 		f.clk.Advance(10 * hedgeAfter)
 		f.m.hedges.wait()
-		close(talks[0].release)
+		if len(talks[1].came) != 0 {
+			t.Error("the other server got the call while the first one worked on it")
+		}
+		return talks, leg
+	}
+	t.Run("of the first attempt", func(t *testing.T) {
+		talks, leg := early(t, procedure)
+		talks[0].do <- message
 		if res := await(t, leg); res.err != nil || res.r.Attempts != 1 || readAll(t, res.r) != "order 0" {
 			t.Errorf("Leg = %+v, %v, want the message of the first attempt, without a hedge", res.r, res.err)
 		}
-		if len(talks[1].came) != 0 {
-			t.Error("the other server got the call")
+	})
+	t.Run("of the first attempt, with UNAVAILABLE behind them", func(t *testing.T) {
+		talks, leg := early(t, procedure)
+		talks[0].do <- unavailable
+		signaled(t, "the retry", talks[1].came)
+		talks[1].do <- message
+		if res := await(t, leg); res.err != nil || res.r.Attempts != 2 || readAll(t, res.r) != "order 1" {
+			t.Errorf("Leg = %+v, %v, want the message of the retry", res.r, res.err)
+		}
+	})
+	t.Run("of a call without a level, with UNAVAILABLE behind them", func(t *testing.T) {
+		talks, leg := early(t, other)
+		talks[0].do <- unavailable
+		res := await(t, leg)
+		if res.err != nil {
+			t.Fatalf("Leg: %v", res.err)
+		}
+		_ = readAll(t, res.r)
+		if res.r.Attempts != 1 || res.r.Status != http.StatusServiceUnavailable || res.r.Header.Get("Grpc-Status") != "14" {
+			t.Errorf("Leg = %+v, want the status of the one attempt", res.r)
 		}
 	})
 	t.Run("of the hedge", func(t *testing.T) {
-		f, up, talks := start(t)
-		leg := goLeg(t.Context(), up, call(t))
+		f, up, talks := start(t, procedure)
+		leg := goLeg(t.Context(), up, called(t))
 		signaled(t, "the first attempt", talks[0].came)
 		f.clk.Advance(hedgeAfter)
 		signaled(t, "the hedge", talks[1].came)
@@ -224,12 +263,12 @@ func TestHedgeOfCallHeaders(t *testing.T) {
 		if !stalled(0) || !stalled(1) {
 			t.Fatal("the attempts are not stalled without response headers for stallTimeout")
 		}
-		close(talks[1].headers)
+		talks[1].do <- headers
 		waitFor(t, "the response headers of the hedge", func() bool { return !stalled(1) })
 		if !stalled(0) {
 			t.Error("the headers of the hedge ended the stall of the first attempt")
 		}
-		close(talks[1].release)
+		talks[1].do <- message
 		if res := await(t, leg); res.err != nil || res.r.Attempts != 2 || readAll(t, res.r) != "order 1" {
 			t.Errorf("Leg = %+v, %v, want the message of the hedge", res.r, res.err)
 		}
@@ -237,4 +276,33 @@ func TestHedgeOfCallHeaders(t *testing.T) {
 			t.Errorf("the Endpoint of the first attempt is %+v, want no trace of the attempt that lost", st)
 		}
 	})
+	for _, tc := range []struct {
+		name string
+		// failed is the attempt that ends as the server does in the steps of ends, and last
+		// the one that gets the message after that.
+		failed, last int
+		ends         []string
+	}{
+		{"UNAVAILABLE of the first attempt without them", 0, 1, []string{unavailable}},
+		{"UNAVAILABLE of the first attempt behind them", 0, 1, []string{headers, unavailable}},
+		{"UNAVAILABLE of the hedge without them", 1, 0, []string{unavailable}},
+		{"UNAVAILABLE of the hedge behind them", 1, 0, []string{headers, unavailable}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, up, talks := start(t, procedure)
+			leg := goLeg(t.Context(), up, called(t))
+			signaled(t, "the first attempt", talks[0].came)
+			f.clk.Advance(hedgeAfter)
+			signaled(t, "the hedge", talks[1].came)
+			for _, what := range tc.ends {
+				talks[tc.failed].do <- what
+			}
+			waitFor(t, "the end of the attempt", func() bool { return up.rt.tracker.Status(f.clk.Now())[tc.failed].ConsecutiveErrors == 1 })
+			notReturned(t, leg, "the other attempt had ended")
+			talks[tc.last].do <- message
+			if res := await(t, leg); res.err != nil || res.r.Attempts != 2 || readAll(t, res.r) != fmt.Sprintf("order %d", tc.last) {
+				t.Errorf("Leg = %+v, %v, want the message of the other attempt", res.r, res.err)
+			}
+		})
+	}
 }

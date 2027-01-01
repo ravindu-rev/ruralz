@@ -72,23 +72,6 @@ func (ls *legState) hedgeable(a *resilience.Attempt, gc *grpcCall, req *http.Req
 	}
 }
 
-// repeatable reports whether the Upstream may get req, as the Policies of its attempt
-// left it, twice at the same time.
-func (ls *legState) repeatable(req *http.Request) bool {
-	switch ls.idempotency {
-	case snapshot.Idempotent:
-		return true
-	case snapshot.NotIdempotent:
-		return false
-	case snapshot.IdempotentByMethod:
-	}
-	if ls.u.grpc {
-		// Every call is a POST, whose path alone says what it is.
-		return ls.u.repeatable != nil && ls.u.repeatable(req.URL.Path)
-	}
-	return resilience.RepeatableMethod(ls.method)
-}
-
 // hedgeLater has the first attempt, whose end is end, hedged when its Upstream's
 // hedgeDelay has passed. The delay counts from the moment the attempt goes out, so the
 // wait for a bulkhead slot hedges nothing.

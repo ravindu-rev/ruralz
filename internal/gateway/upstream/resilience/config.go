@@ -110,7 +110,8 @@ type RetryConfig struct {
 	// expr.DefaultRetryOn (DefaultRetryOn). TestNativeDefaultsEqualCEL in
 	// internal/gateway/upstream holds the native form equal to the CEL
 	// default over the 7 × 5 × 6 matrix; it lives there because it needs
-	// internal/cel.
+	// internal/cel. What is repeated of a unary call besides is up to the caller, who
+	// knows its descriptors.
 	RetryOn expr.Program
 	// Backoff is how long the leg sleeps before a retry.
 	Backoff BackoffConfig

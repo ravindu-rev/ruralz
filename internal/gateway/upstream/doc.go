@@ -134,7 +134,9 @@
 // plus one; it stops at response headers, so a slow body is not cut.
 // failureWhen feeds passive ejection and the breaker; the default retryOn
 // and failureWhen run natively (TestNativeDefaultsEqualCEL holds them equal
-// to their CEL sources). onUpstreamResponseHeaders runs for every attempt
+// to their CEL sources), and the default retryOn also repeats a unary call
+// that the Upstream may get twice by its descriptors, which no CEL source
+// can say (legState.retryCall). onUpstreamResponseHeaders runs for every attempt
 // that was sent: with the response, or without one (filter.Leg.Response
 // nil, filter.Leg.ErrorKind set) on the leg's context, so a Filter can ask
 // for a retry or a Provider Fallback on a failed attempt too. After it,

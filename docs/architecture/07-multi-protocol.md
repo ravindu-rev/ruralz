@@ -148,12 +148,12 @@ What the Node relies on in the two libraries was measured by the gRPC and GraphQ
 
 A call is unary or a stream by its protocol, and by what the descriptors say of the method that its path names. Without descriptors the Node cannot tell unary from streaming methods:
 
-| Call | Treated as | Retries |
-|---|---|---|
-| Connect unary (`application/proto`, `application/json`, GET) | Unary | Replay rule ([System overview](01-system-overview.md#request-lifecycle)) |
-| Enveloped call to a method that the `grpc.descriptors` of every Upstream of the Route prove unary | Unary | Replay rule |
-| Other enveloped calls on HTTP/1.x | Half-duplex server stream: one request message, then responses; a second request message is an error | Before the request message is forwarded |
-| Other enveloped calls on HTTP/2 or HTTP/3, including all without descriptors | Bidirectional stream: `onChunk` per message; no body that a Policy could read, and no `cache` | Before the first request message is forwarded |
+| Call | Treated as | Retries | Repeated by default |
+|---|---|---|---|
+| Connect unary (`application/proto`, `application/json`, GET) | Unary | Replay rule ([System overview](01-system-overview.md#request-lifecycle)) | After a `connect` error. A GET, and a call whose method may run twice, also after a `reset` error and after `UNAVAILABLE` |
+| Enveloped call to a method that the `grpc.descriptors` of every Upstream of the Route prove unary | Unary | Replay rule | After a `connect` error. A call whose method may run twice also after a `reset` error and after `UNAVAILABLE` |
+| Other enveloped calls on HTTP/1.x | Half-duplex server stream: one request message, then responses; a second request message is an error | Before the request message is forwarded | After a `connect` error |
+| Other enveloped calls on HTTP/2 or HTTP/3, including all without descriptors | Bidirectional stream: `onChunk` per message; no body that a Policy could read, and no `cache` | Before the first request message is forwarded | After a `connect` error |
 
 Over HTTP/1.x a request ends before its response begins, so every enveloped call there is half-duplex, native gRPC over HTTP/1.1 included; connect-go clients refuse a bidirectional stream over HTTP/1.1 before sending. A unary or half-duplex call without a message, or with a second one, gets `UNIMPLEMENTED`, as gRPC has it for a server whose method takes one ([source](https://github.com/grpc/grpc/blob/master/doc/statuscodes.md)). Native gRPC over HTTP/1.0 or HTTP/3 gets the same status.
 
@@ -163,9 +163,11 @@ Active health checks of a `grpc` Upstream call `grpc.health.v1` for the service 
 
 A unary message is a gate reserved from `maxBufferedBytes`: over `maxRequestBodyBytes` it gets 413 (`RESOURCE_EXHAUSTED`), and unreservable 503 `RZ-RT-004` (`UNAVAILABLE`), before commit.
 
-JSON-codec calls to a `grpc` Upstream need descriptors, else `UNIMPLEMENTED`. Half-close and cancellation propagate; balancing picks an Endpoint per call. grpc-go reports a message-less Upstream error as a status, not frames, and the Node presents it to `retryOn` as `response.headers["grpc-status"]`, so `retryOn` can test `response != null && "grpc-status" in response.headers && response.headers["grpc-status"] == "14"`. A call is a POST, so the default `retryOn` repeats it after an error of kind `connect` alone.
+JSON-codec calls to a `grpc` Upstream need descriptors, else `UNIMPLEMENTED`. Half-close and cancellation propagate; balancing picks an Endpoint per call. grpc-go reports a message-less Upstream error as a status, not frames, and the Node presents it to `retryOn` as `response.headers["grpc-status"]`, so `retryOn` can test `response != null && "grpc-status" in response.headers && response.headers["grpc-status"] == "14"`. To such an expression every call but a Connect GET is a POST.
 
-With `retries.hedgeDelay`, a slow unary call goes to a second Endpoint too, if its method may run twice ([Hedging](09-traffic-management-and-resilience.md#hedging)). The `idempotency_level` of the method says so, `NO_SIDE_EFFECTS` or `IDEMPOTENT`, in the descriptors of the Upstream to which the call goes, whatever those of the Route's other Upstreams say. An attempt lasts until its call has ended, so the first call that ends well is the one that the client gets. The response headers of the first attempt only keep a hedge from going out.
+**Calls that may run twice.** The `idempotency_level` of a method says whether its server may get a call twice: `NO_SIDE_EFFECTS` or `IDEMPOTENT`, in the descriptors of the Upstream to which the call goes, whatever those of the Route's other Upstreams say. By default the Node repeats such a unary call after what it repeats a GET after ([Retries](09-traffic-management-and-resilience.md#retries)). With `retries.hedgeDelay`, one that is slow goes to a second Endpoint too ([Hedging](09-traffic-management-and-resilience.md#hedging)).
+
+An attempt lasts until its call has ended, so the first call that ends well is the one that the client gets. Response headers end no attempt, but once those of the first one have come, its server works on the call and no hedge goes out any more.
 
 ### The leg to a grpc Upstream
 
@@ -317,7 +319,7 @@ The transcoder takes the request as its request Phases leave it, just before `on
 | Request body | Held whole, since the message needs all of it. One over `limits.maxRequestBodyBytes` is refused before `onRequestBody`, whether or not a Policy reads bodies |
 | Header fields | The metadata of the call, by the rules of [Metadata and status](#metadata-and-status), as `onRoute` leaves them |
 | Policies of the Gateway and the Route | Every type works as on a Route to an `http` Upstream: `cors` answers the preflight, `cache` stores the HTTP response, and the body Policies read and write the client's JSON |
-| `retryOn`, `failureWhen` and passive ejection | `request` is that of the client, so a GET is repeated by default where a call is not; `response.status` is the HTTP status of the gRPC status |
+| `retryOn`, `failureWhen` and passive ejection | `request` is that of the client; `response.status` is the HTTP status of the gRPC status. By default a request is repeated by its HTTP method or by the `idempotency_level` of the called method, whichever says that it may run twice: a GET always, a POST if the method has such a level ([Retries](09-traffic-management-and-resilience.md#retries)) |
 | [Hedging](09-traffic-management-and-resilience.md#hedging) | By the `idempotency_level` of the called method and not by the HTTP method, so a GET that calls a method without one is never hedged |
 | `mirrors` | Each gets the call that the first attempt sends ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) |
 | Metrics, access record and spans | The HTTP version of the client and the HTTP status of the response; the spans of the attempts are those of calls ([Span model](10-observability.md#span-model)) |
@@ -540,7 +542,7 @@ To its client such a Route is one of calls, in all three protocols and both code
 | Method | A unary one with a rule that names a whole path. Any other gets `UNIMPLEMENTED` with `RZ-RT-001`: once `onRequestHeaders` is over when it streams or is not in the descriptors, and just before `onRoute` when it has no such rule, since a `transform.request` that writes the path names another method |
 | Policies of the Gateway and the Route | They work on the call, as [Policies on calls](#policies-on-calls) says |
 | Policies of the Upstream | They work on the messages of the API: the request that the call became, and the response with the events of one that streams. A 2xx that such a Policy answers itself is read as the response of the API, and any other status ends the call by the table above, or with the `grpc-status` that the Policy sets |
-| `retryOn`, `failureWhen` and passive ejection | `response` is that of the API with its own status, and `request` that of the client. A call is a POST, so the default `retryOn` repeats one after an error of kind `connect` alone, and a Connect GET as any GET |
+| `retryOn`, `failureWhen` and passive ejection | `response` is that of the API with its own status, and `request` that of the client. By default a call is repeated by the `idempotency_level` of the method that the client calls, whatever HTTP method its rule has, and a Connect GET as any GET ([Retries](09-traffic-management-and-resilience.md#retries)) |
 | [Hedging](09-traffic-management-and-resilience.md#hedging) | By the `idempotency_level` of the method that the client calls, whatever HTTP method its rule has |
 | `mirrors` | Each gets the request that the first attempt sends, whatever descriptors its Upstream has ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) |
 | Metrics, access record and spans | Those of a call; the spans of the attempts are those of HTTP requests ([Span model](10-observability.md#span-model)) |
@@ -2612,7 +2614,6 @@ Sessions keep their snapshot until it retires ([System overview](01-system-overv
 | OQ-multi-protocol-30 | Should calls in another codec than Protobuf and JSON, such as `application/grpc+thrift`, reach an Upstream? | (a) No, `UNIMPLEMENTED` (current); (b) Yes, as bytes under their own `Content-Type`, on a Route where nothing reads messages | multi-protocol | No |
 | OQ-multi-protocol-31 | Which codes do the calls get that the Node cannot take: another codec or compression, no message or a second one, a GET of a method with side effects, a protocol that is broken? | (a) `RZ-RT-001` where gRPC says `UNIMPLEMENTED`, and `RZ-RT-017` for a broken protocol, each with a detail (current); (b) A code of its own for each | data-plane | No |
 | OQ-multi-protocol-32 | Should the time that a stream waits for its client count for the bounds of an attempt? | (a) No: they stand still until the Upstream has something to answer (current); (b) Yes, so a client that sends nothing for the Upstream `timeout` gets `RZ-UP-003`; (c) A field of the Upstream | traffic-management-and-resilience | No |
-| OQ-multi-protocol-33 | Should methods that the descriptors mark `NO_SIDE_EFFECTS` or `IDEMPOTENT` be retried by default as GET and PUT are? | (a) No, a call is a POST to the default `retryOn` (current); (b) Yes, for unary calls | traffic-management-and-resilience | No |
 | OQ-multi-protocol-34 | Should a retry wait for the time that a server names in `grpc-retry-pushback-ms` or in a `google.rpc.RetryInfo` detail? | (a) No, only for that of `retry-after` metadata (current); (b) Yes, both under the rules of `Retry-After` | traffic-management-and-resilience | No |
 | OQ-multi-protocol-35 | Should a message that is none of its method reach the Upstream on a Route where a Policy reads messages? | (a) No, `RZ-RT-029` before any body Phase (current); (b) Yes, and a Policy that reads it cannot decide | multi-protocol | No |
 | OQ-multi-protocol-37 | Should the Node serve the text form of gRPC-Web, `application/grpc-web-text`? | (a) Yes, since the JavaScript client of the gRPC project uses it by default and streams in no other (current); (b) No, `UNIMPLEMENTED`, so its users set the client to the binary form and do without streams | multi-protocol | No |

@@ -5915,7 +5915,7 @@
           "description": "PerTryTimeout is the deadline of each attempt; default the leg time left divided by the retries left plus one."
         },
         "retryOn": {
-          "description": "RetryOn decides whether an attempt is retried; default a method-dependent rule over connect and reset errors and status 503.",
+          "description": "RetryOn decides whether an attempt is retried; default a method-dependent rule over connect and reset errors and status 503, under which a unary call to a grpc method that the descriptors call idempotent counts as a GET.",
           "minLength": 1,
           "type": "string",
           "x-ruralz-cel": {

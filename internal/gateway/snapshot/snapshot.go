@@ -843,9 +843,9 @@ type MessageMemory interface {
 	Release(n int64)
 }
 
-// Idempotency says whether an Upstream may get a request twice at the same time,
-// which is what a hedge does
-// (docs/architecture/09-traffic-management-and-resilience.md "Hedging").
+// Idempotency says whether an Upstream may get a request twice. A hedge asks that of
+// every request, and the default retryOn of a unary call
+// (docs/architecture/09-traffic-management-and-resilience.md "Retries" and "Hedging").
 type Idempotency uint8
 
 const (

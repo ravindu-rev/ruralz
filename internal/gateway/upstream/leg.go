@@ -219,7 +219,8 @@ type legState struct {
 	// asked is the method by which retryOn and failureWhen judge the attempts:
 	// the one they send, or the client's when its request is transcoded.
 	asked string
-	// idempotency says whether what the attempts send may be hedged.
+	// idempotency says whether the Upstream may get twice what the attempts send
+	// (repeatable).
 	idempotency snapshot.Idempotency
 	hooks       snapshot.LegRun
 	// key is the ring-hash key; random is set when hashKey failed at run
@@ -237,6 +238,8 @@ type legState struct {
 	resp expr.Response
 	errv expr.AttemptError
 	upv  expr.Upstream
+	// call is the last attempt's, nil at an Upstream that gets no calls.
+	call *grpcCall
 	// fleg is the leg as its Policies see it: own, or for a leg with a Caller,
 	// whose Phases end after it, one that no later leg uses.
 	fleg *filter.Leg
@@ -314,7 +317,7 @@ func (m *Manager) putLeg(ls *legState) {
 	ls.u, ls.o, ls.base, ls.hooks, ls.race = nil, nil, nil, nil, nil
 	ls.t = Target{}
 	ls.method, ls.asked, ls.path, ls.query, ls.header, ls.body = "", "", "", "", nil, nil
-	ls.ws, ls.tls, ls.idempotency = nil, nil, snapshot.IdempotentByMethod
+	ls.ws, ls.tls, ls.idempotency, ls.call = nil, nil, snapshot.IdempotentByMethod, nil
 	ls.key, ls.random = 0, false
 	clear(ls.tried)
 	ls.tried = ls.tried[:0]
@@ -697,7 +700,7 @@ func (ls *legState) prepare(ctx context.Context, a *resilience.Attempt, end *att
 	var gc *grpcCall
 	if u.grpc {
 		gc = ls.newCall(rec, a, body)
-		end.gc = gc
+		ls.call, end.gc = gc, gc
 		rctx = transport.With(rctx, &gc.Call)
 	}
 	if call != nil {
@@ -1430,16 +1433,6 @@ func (ls *legState) failureWhen(v *expr.Vars) bool {
 		ls.u.metrics.CELErrors[emit.CELFailureWhen].Add(ls.o.Stripe, 1)
 	}
 	return failed
-}
-
-// retryOn evaluates retries.retryOn; a runtime error means no retry and
-// counts in ruralz_upstream_cel_errors_total.
-func (ls *legState) retryOn(v *expr.Vars) bool {
-	ok, err := resilience.EvalRetryOn(ls.u.res.Retry.RetryOn, v)
-	if err != nil {
-		ls.u.metrics.CELErrors[emit.CELRetryOn].Add(ls.o.Stripe, 1)
-	}
-	return ok
 }
 
 // now reads the clock.

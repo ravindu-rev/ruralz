@@ -586,7 +586,9 @@ type Compiler interface {
 
 // Default CEL sources of Upstream.spec.retries.retryOn and
 // circuitBreaker.failureWhen when the field is absent (runtime rule,
-// docs/architecture/09-traffic-management-and-resilience.md "Deadlines").
+// docs/architecture/09-traffic-management-and-resilience.md "Retries" and
+// "Circuit breakers"). Without the field a unary call is also repeated by the
+// idempotency level of its method, which no expression can read.
 const (
 	DefaultRetryOn     = `error != null ? (error.kind == "connect" || (error.kind == "reset" && request.method in ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"])) : (response.status == 503 && request.method in ["GET", "HEAD", "OPTIONS", "PUT", "DELETE"])`
 	DefaultFailureWhen = `error != null || response.status in [502, 503, 504]`
