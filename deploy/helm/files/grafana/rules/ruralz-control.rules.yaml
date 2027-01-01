@@ -89,6 +89,15 @@ groups:
           dashboard: Ruralz Control and Rollouts
           description: A connected Node still sees the key in the issuer's JWKS; the leader's log names the Cluster and the key
           summary: An issuer still serves a revoked IdP key
+      - alert: RuralzControlConnectionsRefused
+        expr: rate(ruralz_control_connections_refused_total[5m]) > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          dashboard: Ruralz Control and Rollouts
+          description: The replica's log names the ceiling, and the Node that has reached its own
+          summary: Ruralz Control replica {{ $labels.instance }} closes connections to port {{ $labels.port }}, which has as many as it takes
   - name: ruralz-control-slo-burn-rate
     rules:
       - alert: RuralzErrorBudgetBurnPage

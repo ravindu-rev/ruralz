@@ -102,7 +102,7 @@ func (c *Client) Transport() *http.Transport {
 	}
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true)
-	return &http.Transport{DialContext: c.o.Dial, TLSClientConfig: cfg, TLSHandshakeTimeout: handshakeTimeout, Protocols: protos, HTTP2: HTTP2()}
+	return &http.Transport{DialContext: c.o.Dial, TLSClientConfig: cfg, TLSHandshakeTimeout: handshakeTimeout, Protocols: protos, HTTP2: clientHTTP2()}
 }
 
 // rpc returns a connect client over a transport of its own, whose

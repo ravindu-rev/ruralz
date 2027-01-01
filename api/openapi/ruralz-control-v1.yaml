@@ -57,6 +57,7 @@ paths:
       x-ruralz-step-up: false
       requestBody:
         required: true
+        description: At most 16 KiB.
         content:
           application/json:
             schema:
@@ -146,6 +147,7 @@ paths:
       x-ruralz-step-up: false
       requestBody:
         required: true
+        description: At most 16 KiB.
         content:
           application/json:
             schema:

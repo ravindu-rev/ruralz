@@ -19,6 +19,7 @@ import (
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	"github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1/controlv1connect"
 	"github.com/ravindu-rev/ruralz/internal/nodecert"
+	"github.com/ravindu-rev/ruralz/internal/portlimit"
 )
 
 // Peer is the Node at the other end of a connection, named by its verified
@@ -244,10 +245,19 @@ func (s service) Stream(ctx context.Context, bidi *connect.BidiStream[controlv1.
 	return toWire(s.h.Stream(ctx, c.peer, serverStream{BidiStream: bidi, c: c}))
 }
 
-// HTTP2 returns the HTTP/2 settings of the 8091 server and of a Node's
-// client: pings find a dead peer, as a stream has no timeout.
+// HTTP2 returns the HTTP/2 settings of the 8091 server: those of every port,
+// and the end of a connection whose peer takes no byte.
 func HTTP2() *http.HTTP2Config {
-	return &http.HTTP2Config{SendPingTimeout: pingAfter, PingTimeout: pingTimeout, WriteByteTimeout: writeTimeout}
+	c := portlimit.HTTP2()
+	c.WriteByteTimeout = writeTimeout
+	return c
+}
+
+// clientHTTP2 returns the HTTP/2 settings of a Node's client, which finds a
+// dead peer as the server does. What it may be sent ahead of its reads is as
+// much as net/http takes, for the sake of Snapshots and artifacts.
+func clientHTTP2() *http.HTTP2Config {
+	return &http.HTTP2Config{SendPingTimeout: portlimit.PingAfter, PingTimeout: portlimit.PingTimeout, WriteByteTimeout: writeTimeout}
 }
 
 // writeTimeout closes a connection whose peer takes no byte of a pending

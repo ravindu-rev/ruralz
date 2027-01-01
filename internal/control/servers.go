@@ -62,7 +62,7 @@ func (r *replica) serveHTTP(retired bool) error {
 		return err
 	}
 	r.api = newServer(api, componentAPI)
-	r.api.HTTP2 = portlimit.HTTP2()
+	r.api.HTTP2 = apiHTTP2()
 	r.api.TLSConfig = &tls.Config{
 		MinVersion:     tls.VersionTLS13,
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.api.get() },
@@ -82,9 +82,7 @@ func (r *replica) serveHTTP(retired bool) error {
 				MinVersion: tls.VersionTLS13, NextProtos: []string{tlsconf.ProtoH2},
 				GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.server.get() },
 				ClientAuth:     tls.VerifyClientCertIfGiven, ClientCAs: r.nodeCAs(), Time: r.clk.Now,
-				VerifyConnection: func(cs tls.ConnectionState) error {
-					return portlimit.Certified(hello.Conn, len(cs.VerifiedChains) > 0)
-				},
+				VerifyConnection: func(cs tls.ConnectionState) error { return countNode(hello.Conn, cs) },
 			}, nil
 		},
 	}

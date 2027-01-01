@@ -24,7 +24,7 @@ func documentResource() resource {
 func sessionResource() resource {
 	return resource{
 		operations: []Operation{
-			{Name: "session.create", Method: http.MethodPost, Path: "/api/v1/session", Placing: Leader, Public: true, MaxBody: MaxBody},
+			{Name: "session.create", Method: http.MethodPost, Path: "/api/v1/session", Placing: Leader, Public: true, MaxBody: maxSignInBody},
 			{Name: "session.delete", Method: http.MethodDelete, Path: "/api/v1/session", Placing: Leader},
 			{Name: "session.get", Method: http.MethodGet, Path: "/api/v1/session"},
 		},
@@ -41,7 +41,7 @@ func accessResource() resource {
 		operations: []Operation{
 			{Name: "access.get", Method: http.MethodGet, Path: "/api/v1/access", Role: access.RoleAdmin},
 			{Name: "access.users.create", Method: http.MethodPost, Path: "/api/v1/access/users", Role: access.RoleAdmin, StepUp: true, Placing: Leader, Bootstrap: true, MaxBody: MaxBody},
-			{Name: "access.enroll", Method: http.MethodPost, Path: "/api/v1/access/enroll", Placing: Leader, Public: true, MaxBody: MaxBody},
+			{Name: "access.enroll", Method: http.MethodPost, Path: "/api/v1/access/enroll", Placing: Leader, Public: true, MaxBody: maxSignInBody},
 			{Name: "access.users.delete", Method: http.MethodDelete, Path: "/api/v1/access/users/{name}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},
 			{Name: "access.bindings.create", Method: http.MethodPost, Path: "/api/v1/access/bindings", Role: access.RoleAdmin, StepUp: true, Placing: Leader, MaxBody: MaxBody},
 			{Name: "access.bindings.delete", Method: http.MethodDelete, Path: "/api/v1/access/bindings/{id}", Role: access.RoleAdmin, StepUp: true, Placing: Leader},

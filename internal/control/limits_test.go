@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -27,6 +29,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1/controlv1connect"
+	"github.com/ravindu-rev/ruralz/internal/nodecert"
 	"github.com/ravindu-rev/ruralz/internal/portlimit"
 	"github.com/ravindu-rev/ruralz/internal/portlimit/portlimittest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
@@ -278,6 +281,124 @@ func TestStreamCeilingWithoutACertificate(t *testing.T) {
 	n.occupy(t, PortStream)
 }
 
+// TestStreamCeilingOfANode: 8091 closes a connection of a Node, once its
+// handshake tells, when it has as many of that Node as it takes, and goes on to
+// serve it and every other Node. The log names the Node.
+func TestStreamCeilingOfANode(t *testing.T) {
+	h := newHarness(t)
+	h.tweak = func(o *Options) {
+		o.ceilings = func(port int) ceiling {
+			if port == PortStream {
+				return ceiling{all: 100, uncertified: 100, client: 2}
+			}
+			return ceilingOf(port)
+		}
+	}
+	n := h.firstServe("")
+	b := h.bootstrap(t, n)
+	n.defineShop(t)
+	n.openEpoch(t)
+	busy, other := h.enrolled(t, n, b.c.mint(bearer(b.adminToken))), h.enrolled(t, n, b.c.mint(bearer(b.adminToken)))
+	n.opens(t, PortStream, 0)
+
+	s := busy.open(n)
+	busy.beat(s)
+	pulls := make([]*caller, 2)
+	for i := range pulls {
+		pulls[i] = n.caller(t, PortStream, "h2")
+		pulls[i].tr.TLSClientConfig.Certificates = []tls.Certificate{*busy.cert}
+	}
+	if status, err := pulls[0].get("/v2/"); err != nil || status != http.StatusOK {
+		t.Fatalf("a pull beside the Control Stream: %d, %v", status, err)
+	}
+	if status, err := pulls[1].get("/v2/"); err == nil {
+		t.Errorf("the third connection of a Node is answered %d", status)
+	}
+	n.counts(t, PortStream, 2, 1)
+	if got := n.refusals(PortStream); len(got) != 1 || got[0]["bound"] != 2.0 || got[0]["client"] != shop+"/"+busy.id {
+		t.Errorf("the log says %v of the refused connection, want one record that names the Node %s", got, busy.id)
+	}
+	busy.beat(s)
+	other.beat(other.open(n))
+	pulls[0].CloseIdleConnections()
+	n.opens(t, PortStream, 2)
+	if status, err := pulls[1].get("/v2/"); err != nil || status != http.StatusOK {
+		t.Errorf("a pull after the other one has ended: %d, %v", status, err)
+	}
+}
+
+// TestCountNode: every certificate of a Node counts for it, a renewed one too,
+// one of another Cluster for another Node, and all that name no Node for one
+// client.
+func TestCountNode(t *testing.T) {
+	const a, b = "01J9ZK3M7Q8R2T4V6X8Y0A1B2C", "01J9ZK3M7Q8R2T4V6X8Y0A1B2D"
+	shown := func(serial int64, uris ...*url.URL) tls.ConnectionState {
+		leaf := &x509.Certificate{SerialNumber: big.NewInt(serial), URIs: uris}
+		return tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}}}
+	}
+	node := func(cluster, id string) *url.URL { return nodecert.Identity{Cluster: cluster, NodeID: id}.URI() }
+	pipes := portlimittest.NewListener(t)
+	ln := portlimit.Listen(pipes, portlimit.Options{MaxClient: 1, MaxUncertified: 1})
+	for i, tt := range []struct {
+		name  string
+		state tls.ConnectionState
+		over  bool
+	}{
+		{"a Node", shown(1, node("prod", a)), false},
+		{"its renewed certificate", shown(2, node("prod", a)), true},
+		{"another Node", shown(3, node("prod", b)), false},
+		{"a Node of another Cluster", shown(4, node("edge", a)), false},
+		{"a certificate that names no Node", shown(5), false},
+		{"another one that names two", shown(6, node("prod", a), node("prod", b)), true},
+		{"no certificate", tls.ConnectionState{}, false},
+		{"no certificate that is verified", tls.ConnectionState{PeerCertificates: shown(7, node("prod", a)).PeerCertificates}, true},
+	} {
+		pipes.Dial(t)
+		c, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := countNode(c, tt.state); errors.Is(err, portlimit.ErrCeiling) != tt.over {
+			t.Errorf("connection %d, %s: %v, want it refused: %v", i+1, tt.name, err, tt.over)
+		}
+	}
+}
+
+// TestFileDescriptorWarning: a replica warns at its start when the process may
+// have fewer files open than the connections of its ports and its own files
+// come to, and starts all the same.
+func TestFileDescriptorWarning(t *testing.T) {
+	const need = 2_000 + 20_000 + 5_000 + 256 + 512 + 1_024
+	for name, tt := range map[string]struct {
+		limit   uint64
+		limited bool
+		warns   bool
+	}{
+		"fewer":    {need - 1, true, true},
+		"enough":   {need, true, false},
+		"no limit": {0, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.tweak = func(o *Options) { o.fileLimit = func() (uint64, bool) { return tt.limit, tt.limited } }
+			n := h.firstServe("")
+			var got []map[string]any
+			for line := range strings.Lines(n.out.String()) {
+				var record map[string]any
+				if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == "file descriptor limit is below the connection ceilings" {
+					got = append(got, record)
+				}
+			}
+			if len(got) != 0 != tt.warns {
+				t.Fatalf("the log says %v, want a warning: %v", got, tt.warns)
+			}
+			if tt.warns && (len(got) != 1 || got[0]["level"] != "WARN" || got[0]["limit"] != "28791" || got[0]["needed"] != "28792") {
+				t.Errorf("the log says %v, want one warning of 28791 where 28792 are needed", got)
+			}
+		})
+	}
+}
+
 // TestPeerCeilingWithoutACertificate: 8092 closes a connection without a peer
 // certificate when it has as many replicas that join as it takes, while the
 // replicas of the deployment go on.
@@ -505,7 +626,7 @@ func TestStreamsThatNobodyTakes(t *testing.T) {
 			h.clk.Fake.Advance(portlimit.StallTime)
 			// The stream is over once its reset is there, which the byte that
 			// the client has may come before.
-			waitFor(t, "the end of the answer", func() bool { return h.clk.Fake.BlockUntilDue(canceled(t), late) != nil })
+			waitFor(t, "the end of the answer", func() bool { return h.clk.BlockUntilDue(canceled(t), late) != nil })
 			if b, err := io.ReadAll(resp.Body); err == nil {
 				t.Errorf("the client reads all %d bytes", len(b))
 			}
@@ -529,8 +650,10 @@ func canceled(t *testing.T) context.Context {
 
 // TestPortBounds: 8090, 8091 and 9902 leave a client 10 s for the header, the
 // handshake before it included, and 120 s without a request, and ping an
-// HTTP/2 client that is silent for 15 s, which has 10 s to answer. No bound
-// ends an answer that takes long. The ceilings are those of the documents.
+// HTTP/2 client that is silent for 15 s, which has 10 s to answer. Over HTTP/2
+// a client has 250 requests at a time, frames of 16 KiB, and a bound on what it
+// sends ahead. No bound ends an answer that takes long. The ceilings are those
+// of the documents.
 func TestPortBounds(t *testing.T) {
 	h := newHarness(t)
 	n := h.firstServe("")
@@ -539,7 +662,14 @@ func TestPortBounds(t *testing.T) {
 			t.Errorf("%d: a header has %s and %d bytes, an idle connection %s, a request %s and an answer %s",
 				port, srv.ReadHeaderTimeout, srv.MaxHeaderBytes, srv.IdleTimeout, srv.ReadTimeout, srv.WriteTimeout)
 		}
-		if c := srv.HTTP2; c == nil || c.SendPingTimeout != 15*time.Second || c.PingTimeout != 10*time.Second {
+		// What one client of 9902 or 8091 may send ahead, in all and for a
+		// request. An upload to 8090 takes as much as it gets.
+		ahead := [2]int{256 << 10, 64 << 10}
+		if port == PortAPI {
+			ahead = [2]int{1 << 20, 1 << 20}
+		}
+		if c := srv.HTTP2; c == nil || c.SendPingTimeout != 15*time.Second || c.PingTimeout != 10*time.Second || c.MaxConcurrentStreams != 250 ||
+			c.MaxReadFrameSize != 16<<10 || [2]int{c.MaxReceiveBufferPerConnection, c.MaxReceiveBufferPerStream} != ahead {
 			t.Errorf("%d: the HTTP/2 settings are %+v", port, c)
 		}
 	}
@@ -547,7 +677,7 @@ func TestPortBounds(t *testing.T) {
 		t.Errorf("a connection of 8091 whose client takes nothing ends after %s, want 30s", got)
 	}
 	for port, want := range map[int]ceiling{
-		PortAPI: {all: 2_000}, PortStream: {all: 20_000, uncertified: 1_000}, PortPeer: {all: 5_000, uncertified: 64}, PortAdmin: {all: 256}, PortWebhook: {},
+		PortAPI: {all: 2_000}, PortStream: {all: 20_000, uncertified: 1_000, client: 256}, PortPeer: {all: 5_000, uncertified: 64}, PortAdmin: {all: 256}, PortWebhook: {},
 	} {
 		if got := n.r.o.ceiling(port); got != want {
 			t.Errorf("the ceiling of %d is %+v, want %+v", port, got, want)

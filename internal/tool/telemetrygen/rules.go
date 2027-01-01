@@ -389,6 +389,13 @@ func controlRules() []alertRule {
 			summary: "An issuer still serves a revoked IdP key",
 			about:   "A connected Node still sees the key in the issuer's JWKS; the leader's log names the Cluster and the key",
 		},
+		{
+			// Refusals that go on: a burst of clients at one moment passes.
+			name: "RuralzControlConnectionsRefused", severity: severityTicket, forDur: "10m", dashboard: dashControl,
+			expr:    fmt.Sprintf("rate(%s[5m]) > 0", catalog.ControlConnectionsRefusedTotal),
+			summary: "Ruralz Control replica {{ $labels.instance }} closes connections to port {{ $labels.port }}, which has as many as it takes",
+			about:   "The replica's log names the ceiling, and the Node that has reached its own",
+		},
 	}
 }
 

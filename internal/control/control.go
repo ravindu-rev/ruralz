@@ -198,6 +198,8 @@ type Options struct {
 	// its cgroups, and setMemoryLimit debug.SetMemoryLimit (tests).
 	files          fs.FS
 	setMemoryLimit func(int64) int64
+	// fileLimit replaces fdlimit.Limit (tests).
+	fileLimit func() (uint64, bool)
 	// ceilings replaces ceilingOf (tests).
 	ceilings func(port int) ceiling
 }

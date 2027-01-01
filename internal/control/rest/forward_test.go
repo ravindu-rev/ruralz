@@ -481,7 +481,7 @@ func TestForwardedBodyIsWhole(t *testing.T) {
 			"with its end": struct{ io.Reader }{iotest.DataErrReader(bytes.NewReader(sent))},
 		} {
 			done := make(chan answer, 1)
-			go func() { done <- follower.send(t, http.MethodPost, "/api/v1/session", "", body, nil) }()
+			go func() { done <- follower.send(t, http.MethodPost, "/api/v1/access/users", "", body, nil) }()
 			got := leader.next(t)
 			if !bytes.Equal(got.body, sent) || got.ContentLength != int64(size) || len(got.TransferEncoding) != 0 {
 				t.Errorf("of %d bytes, %s, the leader is sent %d of %d %v", size, name, len(got.body), got.ContentLength, got.TransferEncoding)

@@ -710,6 +710,12 @@ groups:
         labels: {severity: ticket}
         annotations:
           description: "A connected Node still sees the key in the issuer's JWKS; the leader's log names the Cluster and the key"
+      - alert: RuralzControlConnectionsRefused
+        expr: rate(ruralz_control_connections_refused_total[5m]) > 0
+        for: 10m                               # (target)
+        labels: {severity: ticket}
+        annotations:
+          description: "The replica's log names the ceiling, and the Node that has reached its own"
 ```
 
 ## Debugging tools
@@ -753,7 +759,7 @@ Ruralz Control exports signals like a Node, with the same aggregates and limits.
 | `ruralz_control_stream_reconnects_total` | Counter | reconnects | `result` | R | accepted, shed |
 | `ruralz_control_heartbeat_aggregates_dropped_total` | Counter | aggregates | none | R | Dropped before forwarding |
 | `ruralz_control_connections` | Gauge | connections | `port` | R | 8090, 8091, 8092, 8093, 9902: the open connections of each [port](04-control-plane-and-gitops.md#port-limits), from before the TLS handshake until they are closed |
-| `ruralz_control_connections_refused_total` | Counter | connections | `port` | R | 8090, 8091, 8092, 9902: closed at once because the port had as many as it takes, or as many without a certificate |
+| `ruralz_control_connections_refused_total` | Counter | connections | `port` | R | 8090, 8091, 8092, 9902: closed because the port had as many as it takes, in all, without a certificate or of one Node |
 | `ruralz_control_api_requests_total` | Counter | requests | `operation`, `status_class` | R | Operation registry |
 | `ruralz_control_auth_failures_total` | Counter | events | none | R | Sign-in failures over the cap |
 | `ruralz_control_leader_info` | Gauge | info | none | R | Raft leader or `postgres` lease holder |

@@ -113,31 +113,74 @@ func TestCeilingWithoutACertificate(t *testing.T) {
 		clients[i] = inner.Dial(t)
 		conns[i] = accept(t, ln)
 	}
-	if err := Certified(conns[0], false); err != nil {
+	if err := Uncertified(conns[0]); err != nil {
 		t.Fatalf("the first connection without a certificate: %v", err)
 	}
-	if err := Certified(conns[0], false); err != nil {
+	if err := Uncertified(conns[0]); err != nil {
 		t.Errorf("a connection counts twice: %v", err)
 	}
-	if err := Certified(conns[1], false); !errors.Is(err, ErrCeiling) {
+	if err := Uncertified(conns[1]); !errors.Is(err, ErrCeiling) {
 		t.Errorf("a second connection without a certificate: %v, want ErrCeiling", err)
 	}
 	refusedAtOnce(t, clients[1])
-	if err := Certified(conns[2], true); err != nil {
+	if err := Certified(conns[2], "a"); err != nil {
 		t.Errorf("a connection with a certificate: %v", err)
 	}
 	if n, refused := ln.Open(), count.n.Load(); n != 3 || refused != 1 {
 		t.Errorf("%d connections are open and %d were refused, want 3 and 1", n, refused)
 	}
 	_ = conns[0].Close()
-	if err := Certified(conns[3], false); err != nil {
+	if err := Uncertified(conns[3]); err != nil {
 		t.Errorf("a connection without a certificate after the other closed: %v", err)
 	}
 	plain, other := net.Pipe()
 	defer func() { _, _ = plain.Close(), other.Close() }()
-	if err := Certified(plain, false); err != nil {
+	if err := Uncertified(plain); err != nil {
 		t.Errorf("a connection of another listener: %v", err)
 	}
+}
+
+// TestCeilingOfAClient holds the connections of each client with a certificate
+// to a ceiling of their own, and leaves those of every other client alone.
+func TestCeilingOfAClient(t *testing.T) {
+	inner, count, log := portlimittest.NewListener(t), &counter{}, newJournal()
+	ln := Listen(inner, Options{Max: 10, MaxUncertified: 1, MaxClient: 2, Clock: clocktest.New(epoch()), Refused: count, Logger: slog.New(log)})
+	connect := func() (client, server net.Conn) {
+		t.Helper()
+		client = inner.Dial(t)
+		return client, accept(t, ln)
+	}
+	certify := func(name string) net.Conn {
+		t.Helper()
+		_, c := connect()
+		for range 2 {
+			if err := Certified(c, name); err != nil {
+				t.Fatalf("a connection of %s: %v", name, err)
+			}
+		}
+		return c
+	}
+	first := certify("shop/a")
+	certify("shop/a")
+	certify("shop/b")
+	client, over := connect()
+	if err := Certified(over, "shop/a"); !errors.Is(err, ErrCeiling) {
+		t.Errorf("a third connection of shop/a: %v, want ErrCeiling", err)
+	}
+	refusedAtOnce(t, client)
+	certify("shop/b")
+	if _, c := connect(); Uncertified(c) != nil {
+		t.Error("the clients with a certificate use up the room of those without one")
+	}
+	if n, refused := ln.Open(), count.n.Load(); n != 5 || refused != 1 {
+		t.Errorf("%d connections are open and %d were refused, want 5 and 1", n, refused)
+	}
+	got := log.take()
+	if len(got) != 1 || got[0]["client"] != "shop/a" || got[0]["reason"] != reasonClient || got[0]["bound"] != int64(2) || got[0]["count"] != int64(1) {
+		t.Errorf("the log says %v, want one record that names shop/a", got)
+	}
+	_ = first.Close()
+	certify("shop/a")
 }
 
 // TestRefusalRecords logs the first connection refused at a ceiling at once,
@@ -149,7 +192,7 @@ func TestRefusalRecords(t *testing.T) {
 	inner.Dial(t)
 	inner.Dial(t)
 	first, second := accept(t, ln), accept(t, ln)
-	if err := Certified(first, false); err != nil {
+	if err := Uncertified(first); err != nil {
 		t.Fatal(err)
 	}
 	next := make(chan struct{})
@@ -175,7 +218,7 @@ func TestRefusalRecords(t *testing.T) {
 			got = append(got, log.take()...)
 			return len(got) != 0
 		})
-		if len(got) != 1 || got[0]["listener"] != portlimittest.Addr || got[0]["count"] != count || got[0]["reason"] != reason || got[0]["bound"] != bound {
+		if len(got) != 1 || got[0]["listener"] != portlimittest.Addr || got[0]["count"] != count || got[0]["reason"] != reason || got[0]["bound"] != bound || got[0]["client"] != nil {
 			t.Errorf("%s: %v, want one record of %d for %q of %d", when, got, count, reason, bound)
 		}
 	}
@@ -186,7 +229,7 @@ func TestRefusalRecords(t *testing.T) {
 	if got := log.take(); len(got) != 0 {
 		t.Errorf("within the minute: %v, want no record", got)
 	}
-	if err := Certified(second, false); !errors.Is(err, ErrCeiling) {
+	if err := Uncertified(second); !errors.Is(err, ErrCeiling) {
 		t.Fatal(err)
 	}
 	want("the first one at the other ceiling", 1, reasonUncertified, 1)

@@ -295,8 +295,8 @@ func TestRulesMatchDocument(t *testing.T) {
 			got = append(got, documentedRule{group: g.name, name: r.name, expr: r.expr, forDur: r.forDur, severity: r.severity})
 		}
 	}
-	if len(want) != 19 {
-		t.Errorf("the document lists %d rules, want 19", len(want))
+	if len(want) != 20 {
+		t.Errorf("the document lists %d rules, want 20", len(want))
 	}
 	for i := range max(len(got), len(want)) {
 		var g, w documentedRule

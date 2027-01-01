@@ -140,7 +140,7 @@ func TestRequestsAreTraced(t *testing.T) {
 		{"not there", http.MethodGet, "/api/v1/environments/s3cret", eve, 0, "environments.get", "/api/v1/environments/{name}", http.StatusNotFound, access.CodeInvalid, "4xx"},
 		{"no operation", http.MethodGet, "/api/v1/s3cret", eve, 0, "_unmatched", "", http.StatusNotFound, access.CodeInvalid, "4xx"},
 		{"another method", http.MethodPatch, "/api/v1/access/users/s3cret", eve, 0, "_unmatched", "", http.StatusMethodNotAllowed, access.CodeInvalid, "4xx"},
-		{"a body too long", http.MethodPost, "/api/v1/session", "", MaxBody + 1, "session.create", "/api/v1/session", http.StatusRequestEntityTooLarge, access.CodeInvalid, "4xx"},
+		{"a body too long", http.MethodPost, "/api/v1/session", "", maxSignInBody + 1, "session.create", "/api/v1/session", http.StatusRequestEntityTooLarge, access.CodeInvalid, "4xx"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := asked(t, tc.method, tc.path, tc.token, http.NoBody)

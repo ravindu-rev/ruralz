@@ -35,11 +35,6 @@ const (
 	readHeaderTimeout = 10 * time.Second
 	idleTimeout       = 120 * time.Second
 	maxHeaderBytes    = 256 << 10
-	// HTTP/2 over TLS.
-	maxConcurrentStreams          = 250
-	maxReceiveBufferPerConnection = 256 << 10
-	maxReceiveBufferPerStream     = 64 << 10
-	maxReadFrameSize              = 16 << 10
 )
 
 // Configuration errors; New refuses to build a server on any of them.
@@ -178,14 +173,7 @@ func New(cfg Config) (*Server, error) {
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		Protocols:         &protocols,
-		HTTP2: &http.HTTP2Config{
-			MaxConcurrentStreams:          maxConcurrentStreams,
-			MaxReceiveBufferPerConnection: maxReceiveBufferPerConnection,
-			MaxReceiveBufferPerStream:     maxReceiveBufferPerStream,
-			MaxReadFrameSize:              maxReadFrameSize,
-			SendPingTimeout:               portlimit.PingAfter,
-			PingTimeout:                   portlimit.PingTimeout,
-		},
+		HTTP2:             portlimit.HTTP2(),
 		// "OPTIONS *" reaches the handler, so it is authenticated and
 		// answered like every other unknown path.
 		DisableGeneralOptionsHandler: true,

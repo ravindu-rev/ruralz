@@ -159,8 +159,12 @@ func (c *Client) Send(text string) {
 	}
 }
 
+// Answer is an answer whose header is there. Its body is closed as the test
+// ends.
+type Answer struct{ *http.Response }
+
 // Answer reads the header of the next answer.
-func (c *Client) Answer() *http.Response {
+func (c *Client) Answer() Answer {
 	c.t.Helper()
 	resp, err := http.ReadResponse(c.Answers, nil)
 	if err != nil {
@@ -168,13 +172,13 @@ func (c *Client) Answer() *http.Response {
 	}
 	// Close reads an answer that is not over to its end.
 	c.t.Cleanup(func() { _, _ = c.Close(), resp.Body.Close() })
-	return resp
+	return Answer{resp}
 }
 
 // Text reads an answer to its end.
-func (c *Client) Text(resp *http.Response) string {
+func (c *Client) Text(a Answer) string {
 	c.t.Helper()
-	b, err := io.ReadAll(resp.Body)
+	b, err := io.ReadAll(a.Body)
 	if err != nil {
 		c.t.Fatalf("the answer broke off after %q: %v", b, err)
 	}

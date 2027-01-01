@@ -3,12 +3,13 @@
 
 //go:build unix
 
-package reload
+package fdlimit
 
 import "syscall"
 
-// fileLimit returns the process's soft RLIMIT_NOFILE.
-func fileLimit() (uint64, bool) {
+// Limit returns the process's soft RLIMIT_NOFILE. Go raised it to the hard
+// limit at start.
+func Limit() (uint64, bool) {
 	var r syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &r); err != nil {
 		return 0, false

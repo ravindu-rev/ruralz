@@ -26,6 +26,9 @@ const (
 	// MaxBody bounds the body of an operation that takes no source files and
 	// no event of a forge.
 	MaxBody = 1 << 20
+	// maxSignInBody bounds that of an operation which needs no credential, as
+	// it brings one: a sign-in, and the enrollment of an account.
+	maxSignInBody = 16 << 10
 	// uploadTime is how long the body of an upload may take to arrive, that of
 	// an operation that lets it be longer than MaxBody. Any other has
 	// portlimit.BodyTime.

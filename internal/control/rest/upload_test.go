@@ -48,7 +48,7 @@ func TestBodyFailures(t *testing.T) {
 	t.Cleanup(leader.Close)
 	follower := newGitRig(t)
 	follower.o.Store = followerStore{address: leader.Listener.Addr().String()}
-	long := `{"user":"` + strings.Repeat("a", MaxBody) + `"}`
+	long := `{"user":"` + strings.Repeat("a", maxSignInBody) + `"}`
 	for _, tt := range []struct {
 		name, path string
 		body       io.Reader
@@ -94,6 +94,37 @@ func TestBodyFailures(t *testing.T) {
 	}
 	if r.held.held != 0 || follower.held.held != 0 {
 		t.Errorf("refused bodies still hold %d and %d bytes", r.held.held, follower.held.held)
+	}
+}
+
+// TestBodySizes takes a body up to the limit of its operation, on the leader
+// and on a follower that forwards it, and answers one byte more with 413: 16 KiB
+// where the body is the credential, and 1 MiB for any other operation without
+// files.
+func TestBodySizes(t *testing.T) {
+	r := newGitRig(t)
+	r.define(t)
+	root := r.token(t, "root", access.RoleAdmin, "")
+	leader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		_, _ = io.Copy(io.Discard, req.Body)
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	t.Cleanup(leader.Close)
+	follower := newGitRig(t)
+	follower.o.Store = followerStore{address: leader.Listener.Addr().String()}
+	for path, most := range map[string]int{
+		"/api/v1/session": 16 << 10, "/api/v1/access/enroll": 16 << 10, "/api/v1/access/users": 1 << 20, "/api/v1/access/bindings": 1 << 20,
+	} {
+		for name, server := range map[string]*gitRig{"the leader": r, "a follower": follower} {
+			for over := range 2 {
+				// A member that no operation knows, so the leader reads the body and refuses it.
+				body := `{"none":"` + strings.Repeat("a", most+over-len(`{"none":""}`)) + `"}`
+				a := server.send(t, http.MethodPost, path, root, strings.NewReader(body), nil)
+				if tooLarge := a.status == http.StatusRequestEntityTooLarge; tooLarge != (over == 1) {
+					t.Errorf("%s answers %d bytes to %s with %d %s", name, len(body), path, a.status, a.body)
+				}
+			}
+		}
 	}
 }
 

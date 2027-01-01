@@ -42,6 +42,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/signer"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/fdlimit"
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/portlimit"
@@ -204,6 +205,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	r.log = r.rt.Logger(componentControl)
 	files, setMemoryLimit := o.memory()
 	cgroup.SetGoLimit(ctx, r.log, files, o.getenv(), setMemoryLimit)
+	fdlimit.Check(ctx, r.log, o.fileLimit, o.filesNeeded())
 	watchdog := r.openNotifier(ctx)
 	if err := r.applyTelemetry(ctx, cfg); err != nil {
 		return nil, err
@@ -433,7 +435,7 @@ func (r *replica) openStore(peer net.Listener, first bool) error {
 		TimedFinalizeAudit: r.finalizeAudit,
 		ConfigDigest:       func() string { return r.cfg.Load().Digest },
 		JoinHandler: func(ctx context.Context, c *raft.PeerConn) {
-			if portlimit.Certified(c.Conn, c.Certificate != nil) != nil {
+			if c.Certificate == nil && portlimit.Uncertified(c.Conn) != nil {
 				return
 			}
 			if r.up.Load() && !r.retirement.over.Load() {

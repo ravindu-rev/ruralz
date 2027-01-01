@@ -40,14 +40,6 @@ const (
 	RedialCap  = 60 * time.Second
 )
 
-// Dead peers are found by HTTP/2 pings, as a stream has no read or write
-// timeout: one is sent after pingAfter without a frame, and the connection
-// closes when pingTimeout passes without an answer (target).
-const (
-	pingAfter   = 15 * time.Second
-	pingTimeout = 10 * time.Second
-)
-
 // Backoff is the redial backoff: exponential with full jitter, base 1 s,
 // cap 60 s (target). The zero value is ready; it is not safe for
 // concurrent use.

@@ -58,7 +58,7 @@ func serveStreams(t *testing.T, window int, h func(*clocktest.Fake) http.Handler
 
 // do sends a request, with a body that goes on until the returned function
 // ends it when open is true.
-func (s *streams) do(t *testing.T, path string, open bool) (*http.Response, error) {
+func (s *streams) do(t *testing.T, path string, open bool) (portlimittest.Answer, error) {
 	t.Helper()
 	var body io.Reader
 	method := http.MethodGet
@@ -78,7 +78,7 @@ func (s *streams) do(t *testing.T, path string, open bool) (*http.Response, erro
 	if err == nil {
 		t.Cleanup(func() { _ = resp.Body.Close() })
 	}
-	return resp, err
+	return portlimittest.Answer{Response: resp}, err
 }
 
 // get expects an answer with text.
@@ -200,7 +200,7 @@ func TestBodyHTTP2(t *testing.T) {
 		t.Fatal(err)
 	}
 	type result struct {
-		resp *http.Response
+		resp portlimittest.Answer
 		err  error
 	}
 	late := make(chan result, 1)

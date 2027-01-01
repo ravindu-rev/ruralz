@@ -180,7 +180,7 @@ func TestBodyOfAnOperation(t *testing.T) {
 	}
 	r := serve(t, limited(func(w http.ResponseWriter, r *http.Request) {
 		b, err := io.ReadAll(r.Body)
-		_, _ = fmt.Fprintf(w, "%s %v %v", b, err, BodyOf(r).Late())
+		_, _ = fmt.Fprintf(w, "%s %v %v", b, err, BodyOf(r).Late()) //nolint:gosec // G705: the answer of a test's server.
 	}))
 	c := r.dial(t)
 	for range 2 {
@@ -314,7 +314,7 @@ func TestRequestsWithoutABody(t *testing.T) {
 		body := BodyOf(r)
 		body.Within(time.Hour)
 		rest, err := io.ReadAll(r.Body)
-		_, _ = fmt.Fprint(w, body == nil, body.Late(), body.Discard(), len(rest), err)
+		_, _ = fmt.Fprint(w, body == nil, body.Late(), body.Discard(), len(rest), err) //nolint:gosec // G705: the answer of a test's server.
 	})
 	const want = "true false <nil> 0 <nil>"
 	t.Run("HTTP/1.1", func(t *testing.T) {
