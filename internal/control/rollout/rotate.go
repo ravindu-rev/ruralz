@@ -74,16 +74,13 @@ func (t *Term) trusted(what string) ([]byte, error) {
 	}.Encode()
 }
 
-// heard reports whether every enrolled Node is connected, or the reconnect
-// grace passed, so what the connected Nodes report stands for all.
+// heard reports whether every enrolled Node of each Cluster is connected, or
+// the reconnect grace of its Cluster passed, so what the connected Nodes report
+// stands for all.
 func (t *Term) heard() bool {
-	end := t.steady().Add(ReconnectGrace)
-	if !t.now.Before(end) {
-		return true
-	}
 	for _, c := range t.st.nodes.parents() {
-		if t.missing(c, t.nodesOf(c)) > 0 {
-			t.at(end)
+		if t.reconnecting(c) {
+			t.at(t.steady(c).Add(ReconnectGrace))
 			return false
 		}
 	}

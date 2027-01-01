@@ -28,14 +28,16 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/peernet"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/relaycert"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
-// Status-forwarding kinds of a replica (docs/architecture/04-control-plane-and-gitops.md
-// "Certificates and replica join"): a renewal of its certificates, and
-// the audit entry of a process configuration it applied.
+// Status-forwarding kinds (docs/architecture/04-control-plane-and-gitops.md
+// "Certificates and replica join"): a renewal of the certificates of a replica or a
+// regional relay, and the audit entry of a process configuration that a replica
+// applied.
 const (
 	statusCertificates  = "certificates"
 	statusConfigApplied = "configApplied"
@@ -50,6 +52,8 @@ const renewRetry = controlstore.ReportInterval
 type credential struct {
 	kind replicadir.Kind
 	cur  atomic.Pointer[tls.Certificate]
+	// port is the one that is not ready without this credential, zero for none.
+	port int
 	// supplied marks an operator-supplied 8090 credential, which is never
 	// renewed.
 	supplied bool
@@ -67,8 +71,8 @@ type credential struct {
 }
 
 // newCredential returns a credential without a certificate.
-func newCredential(kind replicadir.Kind) *credential {
-	return &credential{kind: kind, issued: make(chan struct{})}
+func newCredential(kind replicadir.Kind, port int) *credential {
+	return &credential{kind: kind, port: port, issued: make(chan struct{})}
 }
 
 // apiNames returns what the 8090 certificate of a replica at this address
@@ -125,16 +129,17 @@ func (c *credential) serve(cert *tls.Certificate) {
 	c.once.Do(func() { close(c.issued) })
 }
 
-// credentials are a replica's credentials and the CA pools that verify
-// replicas and Nodes.
+// credentials are the credentials of a replica or a regional relay, and the CA
+// pools that verify replicas, relays and Nodes.
 type credentials struct {
-	dir         replicadir.Dir
-	server, api *credential
-	// peer is the 8092 credential, nil under the postgres driver, whose
-	// replicas do not connect to one another.
-	peer *credential
+	dir replicadir.Dir
+	// server is the 8091 credential and peer the one of 8092, which a relay only
+	// dials.
+	server, peer *credential
+	// api is the 8090 credential, nil on a relay.
+	api *credential
 	// webhook is the 8093 credential, nil on a replica that serves no
-	// conversion webhook.
+	// conversion webhook, and on a relay.
 	webhook            *credential
 	peerPool, nodePool atomic.Pointer[x509.CertPool]
 }
@@ -144,16 +149,13 @@ type credentials struct {
 // name that the 8093 certificate has, "" on a replica that serves no
 // conversion webhook, and names are the other names of the 8090 certificate.
 func loadCredentials(dir replicadir.Dir, cfg *config.Config, webhookHost string, names ...string) (*credentials, error) {
-	c := &credentials{dir: dir, server: newCredential(replicadir.Server), api: newCredential(replicadir.API)}
-	c.api.others = names
-	if err := c.load(c.server); err != nil {
-		return nil, err
+	c := &credentials{
+		dir: dir, server: newCredential(replicadir.Server, PortStream),
+		api: newCredential(replicadir.API, PortAPI), peer: newCredential(replicadir.Peer, PortPeer),
 	}
-	if cfg.ControlStore.Driver != config.DriverPostgres {
-		c.peer = newCredential(replicadir.Peer)
-		if err := c.load(c.peer); err != nil {
-			return nil, err
-		}
+	c.api.others = names
+	if err := c.loadShared(); err != nil {
+		return nil, err
 	}
 	if cfg.API.TLSCertFile != "" {
 		pair, err := tls.LoadX509KeyPair(cfg.API.TLSCertFile, cfg.API.TLSKeyFile)
@@ -166,18 +168,39 @@ func loadCredentials(dir replicadir.Dir, cfg *config.Config, webhookHost string,
 		return nil, err
 	}
 	if webhookHost != "" {
-		c.webhook = newCredential(replicadir.Webhook)
+		c.webhook = newCredential(replicadir.Webhook, 0)
 		c.webhook.host = webhookHost
 		if err := c.load(c.webhook); err != nil {
 			return nil, err
 		}
 	}
-	if ca, err := dir.PeerCA(); err == nil {
-		c.setPool(&c.peerPool, ca)
-	} else if !errors.Is(err, replicadir.ErrNoCertificate) {
-		return nil, err
-	}
 	return c, nil
+}
+
+// loadRelayCredentials loads what the data directory of a regional relay holds,
+// which has neither an 8090 nor an 8093 credential, and waits for that of 8091
+// alone: the other one came with its join.
+func loadRelayCredentials(dir replicadir.Dir) (*credentials, error) {
+	c := &credentials{dir: dir, server: newCredential(replicadir.Server, PortStream), peer: newCredential(replicadir.Peer, 0)}
+	return c, c.loadShared()
+}
+
+// loadShared loads what replicas and relays have: the credentials of 8091 and 8092,
+// and the peer CA.
+func (c *credentials) loadShared() error {
+	for _, cred := range []*credential{c.server, c.peer} {
+		if err := c.load(cred); err != nil {
+			return err
+		}
+	}
+	ca, err := c.dir.PeerCA()
+	switch {
+	case err == nil:
+		c.setPool(&c.peerPool, ca)
+	case !errors.Is(err, replicadir.ErrNoCertificate):
+		return err
+	}
+	return nil
 }
 
 // load reads one credential; one without a certificate, or with one that has
@@ -232,9 +255,9 @@ func pool(p *atomic.Pointer[x509.CertPool]) *x509.CertPool {
 }
 
 // peerSource returns the 8092 credentials the Control Store serves.
-func (c *credentials) peerSource() raft.TLSSource { return peerSource{c} }
+func (c *credentials) peerSource() peernet.TLSSource { return peerSource{c} }
 
-// peerSource is the raft.TLSSource of a replica.
+// peerSource is the peernet.TLSSource of a replica.
 type peerSource struct{ c *credentials }
 
 // Certificate returns the peer certificate.
@@ -243,22 +266,35 @@ func (p peerSource) Certificate() (*tls.Certificate, error) { return p.c.peer.ge
 // PeerCAs returns the peer CA pool.
 func (p peerSource) PeerCAs() *x509.CertPool { return pool(&p.c.peerPool) }
 
-// unissued says which of 8090 and 8091 has no certificate yet, so every
-// handshake there fails; "" once both have one.
+// all returns every credential that there is.
+func (c *credentials) all() []*credential {
+	return slices.DeleteFunc([]*credential{c.peer, c.server, c.api, c.webhook}, func(cred *credential) bool { return cred == nil })
+}
+
+// needed returns the credentials without which a port is not ready, by their ports.
+func (c *credentials) needed() []*credential {
+	out := slices.DeleteFunc(c.all(), func(cred *credential) bool { return cred.port == 0 })
+	slices.SortFunc(out, func(a, b *credential) int { return cmp.Compare(a.port, b.port) })
+	return out
+}
+
+// unissued says which ports have no certificate yet, so every handshake there
+// fails; "" once all have one.
 func (c *credentials) unissued() string {
 	var ports []string
-	for _, p := range []struct {
-		port int
-		cred *credential
-	}{{PortAPI, c.api}, {PortStream, c.server}} {
-		if !isClosed(p.cred.issued) {
-			ports = append(ports, strconv.Itoa(p.port))
+	for _, cred := range c.needed() {
+		if !isClosed(cred.issued) {
+			ports = append(ports, strconv.Itoa(cred.port))
 		}
 	}
-	if len(ports) == 0 {
+	switch n := len(ports); n {
+	case 0:
 		return ""
+	case 1:
+		return "the leader has issued no certificate for " + ports[0] + " yet"
+	default:
+		return "the leader has issued no certificate for " + strings.Join(ports[:n-1], ", ") + " and " + ports[n-1] + " yet"
 	}
-	return "the leader has issued no certificate for " + strings.Join(ports, " and ") + " yet"
 }
 
 // renewAt returns when a leaf falls due, at two thirds of its validity.
@@ -272,8 +308,8 @@ func renewAt(leaf *x509.Certificate) time.Time {
 func (c *credentials) due(now time.Time) ([]replicadir.Kind, time.Time) {
 	var kinds []replicadir.Kind
 	var next time.Time
-	for _, cred := range []*credential{c.peer, c.server, c.api, c.webhook} {
-		if cred == nil || cred.supplied {
+	for _, cred := range c.all() {
+		if cred.supplied {
 			continue
 		}
 		leaf := cred.leaf()
@@ -315,6 +351,9 @@ type certificatesRequest struct {
 	Server  []byte `json:"server,omitempty"`
 	API     []byte `json:"api,omitempty"`
 	Webhook []byte `json:"webhook,omitempty"`
+	// Clusters are those that a regional relay serves, which its 8091 certificate
+	// names.
+	Clusters []string `json:"clusters,omitempty"`
 }
 
 // certificatesAnswer holds the issued chains, leaf first, and the peer
@@ -358,6 +397,9 @@ func (r *replica) issue(id string, req certificatesRequest) (certificatesAnswer,
 	if address == "" {
 		return certificatesAnswer{}, errcode.Errorf(join.CodeRefused, "server %s is neither a member nor pending", id)
 	}
+	if len(req.Clusters) > 0 {
+		return certificatesAnswer{}, errcode.Errorf(join.CodeRefused, "the certificate of a replica names no Cluster: it serves them all")
+	}
 	host, err := pki.CheckAdvertise(address)
 	if err != nil {
 		return certificatesAnswer{}, err
@@ -372,11 +414,9 @@ func (r *replica) issue(id string, req certificatesRequest) (certificatesAnswer,
 		if err != nil {
 			return certificatesAnswer{}, err
 		}
-		ca, err := r.ca.CA(pki.KindPeer)
-		if err != nil {
+		if a.Peer, a.PeerCA, err = r.chained(leaf, pki.KindPeer); err != nil {
 			return certificatesAnswer{}, err
 		}
-		a.Peer, a.PeerCA = [][]byte{leaf, ca.Raw}, ca.Raw
 	}
 	for _, s := range []struct {
 		csr    []byte
@@ -391,52 +431,72 @@ func (r *replica) issue(id string, req certificatesRequest) (certificatesAnswer,
 		if err != nil {
 			return certificatesAnswer{}, err
 		}
-		ca, err := r.ca.CA(pki.KindServer)
-		if err != nil {
+		if *s.out, _, err = r.chained(leaf, pki.KindServer); err != nil {
 			return certificatesAnswer{}, err
 		}
-		*s.out = [][]byte{leaf, ca.Raw}
 	}
 	return a, nil
 }
 
-// handleStatus serves, on the leader, the status-forwarding kinds of the
-// replicas.
+// chained returns the chain of a leaf that the CA of a kind issued, and that CA.
+func (r *replica) chained(leaf []byte, kind string) (chain [][]byte, ca []byte, err error) {
+	cert, err := r.ca.CA(kind)
+	if err != nil {
+		return nil, nil, err
+	}
+	return [][]byte{leaf, cert.Raw}, cert.Raw, nil
+}
+
+// handleStatus serves, on the leader, the status-forwarding kinds of the replicas
+// and of the regional relays, whose server ID the replica names that passes their
+// requests on. Of a relay it takes the kinds alone that statusKinds lets relays
+// send.
 func (r *replica) handleStatus(ctx context.Context, from controlstore.PeerIdentity, kind string, payload json.RawMessage) (json.RawMessage, error) {
 	if !r.up.Load() {
 		return nil, errcode.Errorf(controlstore.CodeNoLeader, "the leader is starting")
 	}
-	if from.Role != controlstore.RoleReplica {
-		return nil, errcode.Errorf(join.CodeRefused, "status kind %q is a replica's", kind)
-	}
-	switch kind {
-	case statusCertificates:
-		var req certificatesRequest
-		if err := decodeStrict(payload, &req); err != nil {
-			return nil, errcode.Errorf(join.CodeRefused, "a malformed certificates request: %v", err)
-		}
-		a, err := r.issue(string(from.ServerID), req)
-		if errors.Is(err, pki.ErrNoCA) {
-			// The leader sets the deployment up still, so the replica asks
-			// again, as while there is no leader.
-			return nil, errcode.Errorf(controlstore.CodeNoLeader, "the leader has no CA yet: %w", err)
-		}
-		if err != nil {
-			return nil, err
-		}
-		return json.Marshal(a)
-	case statusConfigApplied:
-		var req configApplied
-		if err := decodeStrict(payload, &req); err != nil {
-			return nil, errcode.Errorf(join.CodeRefused, "a malformed configuration application: %v", err)
-		}
-		return nil, r.commitConfigAudit(ctx, string(from.ServerID), req.Digest)
-	default:
-		if h := r.serviceStatus(kind); h != nil {
-			return h(ctx, from, payload)
-		}
+	k, known := r.statusKinds()[kind]
+	switch {
+	case from.Role != controlstore.RoleReplica && from.Role != controlstore.RoleRelay:
+		return nil, errcode.Errorf(join.CodeRefused, "status kind %q is a replica's or a relay's", kind)
+	case from.Role == controlstore.RoleRelay && !k.Relays:
+		return nil, errcode.Errorf(join.CodeRefused, "a regional relay sends no status of kind %q", kind)
+	case !known:
 		return nil, errcode.Errorf(join.CodeRefused, "unknown status kind %q", kind)
 	}
+	return k.Answer(ctx, from, payload)
+}
+
+// answerCertificates issues a replica or a relay its own certificates.
+func (r *replica) answerCertificates(_ context.Context, from controlstore.PeerIdentity, payload json.RawMessage) (json.RawMessage, error) {
+	var req certificatesRequest
+	if err := decodeStrict(payload, &req); err != nil {
+		return nil, errcode.Errorf(join.CodeRefused, "a malformed certificates request: %v", err)
+	}
+	issue := r.issue
+	if from.Role == controlstore.RoleRelay {
+		issue = r.issueRelay
+	}
+	a, err := issue(string(from.ServerID), req)
+	if errors.Is(err, pki.ErrNoCA) {
+		// The leader sets the deployment up still, so the replica asks
+		// again, as while there is no leader.
+		return nil, errcode.Errorf(controlstore.CodeNoLeader, "the leader has no CA yet: %w", err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(a)
+}
+
+// answerConfigApplied commits the audit entry of the process configuration that a
+// replica applied.
+func (r *replica) answerConfigApplied(ctx context.Context, from controlstore.PeerIdentity, payload json.RawMessage) (json.RawMessage, error) {
+	var req configApplied
+	if err := decodeStrict(payload, &req); err != nil {
+		return nil, errcode.Errorf(join.CodeRefused, "a malformed configuration application: %v", err)
+	}
+	return nil, r.commitConfigAudit(ctx, string(from.ServerID), req.Digest)
 }
 
 // decodeStrict decodes one JSON value, refusing unknown members.
@@ -460,6 +520,11 @@ func (r *replica) renew(ctx context.Context, kinds []replicadir.Kind) error {
 			req.Peer = csr
 		case replicadir.Server:
 			req.Server = csr
+			if r.isRelay() {
+				if req.Clusters, err = r.relayClusters(); err != nil {
+					return err
+				}
+			}
 		case replicadir.API:
 			req.API = csr
 		case replicadir.Webhook:
@@ -497,7 +562,7 @@ func (r *replica) renew(ctx context.Context, kinds []replicadir.Kind) error {
 		case replicadir.Webhook:
 			chain = a.Webhook
 		}
-		if err := r.install(k, chain, a.PeerCA); err != nil {
+		if err := r.install(k, chain, a.PeerCA, req.Clusters); err != nil {
 			return err
 		}
 	}
@@ -539,12 +604,15 @@ func (r *replica) tryRenew(ctx context.Context, kinds ...replicadir.Kind) bool {
 var errUnnamed = errors.New("the certificate does not name")
 
 // toRenew returns the credentials to renew now, and when to look again, zero
-// for never: those that fell due, and an 8090 certificate that lacks a name. A
-// leader of an earlier release knows of no such name, so the replica asks for
-// it once one of its own release or a later one leads.
+// for never: those that fell due, of a relay as relayKinds has them, and an 8090
+// certificate that lacks a name. A leader of an earlier release knows of no such
+// name, so the replica asks for it once one of its own release or a later one leads.
 func (r *replica) toRenew() ([]replicadir.Kind, time.Time) {
 	now := r.clk.Now()
 	kinds, next := r.creds.due(now)
+	if r.isRelay() {
+		return r.relayKinds(kinds), next
+	}
 	if !r.creds.api.unnamed.Load() || slices.Contains(kinds, replicadir.API) {
 		return kinds, next
 	}
@@ -577,10 +645,11 @@ func (r *replica) leaderRelease() (order int, known bool) {
 	return theirs.Compare(ours), err == nil
 }
 
-// install stores an issued chain, checks it names this replica, and
-// serves it. One without a name that the credential is to have does not take
-// the place of a certificate that is not due yet.
-func (r *replica) install(k replicadir.Kind, chain [][]byte, peerCA []byte) error {
+// install stores an issued chain, checks it names this replica, or this relay and
+// the Clusters that it asked for, and serves it. One without a name that the
+// credential is to have does not take the place of a certificate that is not due
+// yet.
+func (r *replica) install(k replicadir.Kind, chain [][]byte, peerCA []byte, clusters []string) error {
 	if len(chain) == 0 {
 		return fmt.Errorf("the leader issued no %s certificate", k)
 	}
@@ -593,7 +662,7 @@ func (r *replica) install(k replicadir.Kind, chain [][]byte, peerCA []byte) erro
 		certs[i] = c
 	}
 	if k == replicadir.Peer {
-		if err := checkPeerLeaf(certs[0], r.id, r.host); err != nil {
+		if err := r.checkPeer(certs[0]); err != nil {
 			return fmt.Errorf("the issued peer certificate: %w", err)
 		}
 		ca, err := x509.ParseCertificate(peerCA)
@@ -611,6 +680,11 @@ func (r *replica) install(k replicadir.Kind, chain [][]byte, peerCA []byte) erro
 		}
 		if name, leaf := cred.lacks(certs), cred.leaf(); name != "" && leaf != nil && r.clk.Now().Before(renewAt(leaf)) {
 			return fmt.Errorf("the issued %s certificate: %w %s", k, errUnnamed, name)
+		}
+		if r.isRelay() {
+			if named, _ := relaycert.Of(certs[0]); named.ServerID != r.id || !slices.Equal(named.Clusters, clusters) {
+				return fmt.Errorf("the issued %s certificate names relay %q with %q, not %s with %q", k, named.ServerID, named.Clusters, r.id, clusters)
+			}
 		}
 	}
 	if err := r.dir.WriteChain(k, chain); err != nil {
@@ -667,12 +741,28 @@ func (r *replica) renewLoop(ctx context.Context) {
 	}
 }
 
+// checkPeer checks that a peer certificate is this replica's or this relay's.
+func (r *replica) checkPeer(leaf *x509.Certificate) error {
+	if r.isRelay() {
+		return checkPeerURI(leaf, controlstore.RoleRelay, r.id)
+	}
+	return checkPeerLeaf(leaf, r.id, r.host)
+}
+
+// checkPeerURI checks that a peer certificate names exactly the URI of id in a role.
+func checkPeerURI(leaf *x509.Certificate, role controlstore.Role, id string) error {
+	want := controlstore.PeerIdentity{Role: role, ServerID: controlstore.ServerID(id)}
+	if got, err := controlstore.PeerIdentityOf(leaf); err != nil || got != want || len(leaf.URIs) != 1 {
+		return fmt.Errorf("it names %v, not the %s %s", leaf.URIs, role, id)
+	}
+	return nil
+}
+
 // checkPeerLeaf checks that a peer certificate names exactly the replica
 // URI of id and the advertised host.
 func checkPeerLeaf(leaf *x509.Certificate, id, host string) error {
-	want := pki.PeerURI(id).String()
-	if len(leaf.URIs) != 1 || leaf.URIs[0].String() != want {
-		return fmt.Errorf("it names %v, not %s", leaf.URIs, want)
+	if err := checkPeerURI(leaf, controlstore.RoleReplica, id); err != nil {
+		return err
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if !slices.ContainsFunc(leaf.IPAddresses, ip.Equal) {

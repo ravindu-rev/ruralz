@@ -101,7 +101,9 @@ func problemOf(t *testing.T, body string) problemDoc {
 func TestJoinTokenWithoutJoin(t *testing.T) {
 	clk := clocktest.New(time.Date(2027, 1, 4, 10, 0, 0, 0, time.UTC))
 	mem := controlstoretest.New(clk)
-	r := newDriverRig(t, mem, clk, Options{Store: leaderStore{mem: mem}, Advertise: "r1.example.com:8092"})
+	r := newDriverRig(t, mem, clk, Options{
+		Store: leaderStore{mem: mem}, Joiner: join.New(mem, nil, nil, clk, join.WithoutReplicas()), Advertise: "r1.example.com:8092",
+	})
 	status, body := r.ask(t, http.MethodPost, "/api/v1/replicas", r.cred)
 	doc := problemOf(t, body)
 	if status != http.StatusForbidden || doc.Code != join.CodeRefused || doc.StepUp {

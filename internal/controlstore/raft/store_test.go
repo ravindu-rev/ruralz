@@ -54,7 +54,7 @@ func TestOpenValidates(t *testing.T) {
 	good := func() Config {
 		return Config{
 			DataDir: t.TempDir(), ServerID: "r1", Address: "127.0.0.1:8092", Listener: listen(t, ""),
-			TLS: c.pki.source(t, "r1"), BinaryVersion: "0.2.0",
+			TLS: c.pki.Source(c.pki.Replica(t, "r1")), BinaryVersion: "0.2.0",
 		}
 	}
 	cases := map[string]func(*Config){

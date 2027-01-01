@@ -26,15 +26,27 @@ type Replica interface {
 
 	// Waiting says, for an operator, what this replica needs from outside
 	// before its Control Store can load, such as a database that does not
-	// answer; "" when it needs nothing, or has loaded.
+	// answer; "" when it needs nothing, or has loaded. That of a regional relay
+	// says, once it has loaded, what it needs to serve a Cluster.
 	Waiting() string
 	// WriteQuorum returns how many of voters voters a write needs: a majority
 	// under Raft, and the leader alone where a database keeps the log.
 	WriteQuorum(voters int) int
 
+	// StaleAfter returns how long a replica is fresh without word from a
+	// leader: Raft's election timeout, or the lease of the database.
+	StaleAfter() time.Duration
+
+	// RemoveRelay takes a relay off the record and revokes its server ID,
+	// committing audit, the audit entry of the removal, in the same entry. It
+	// depends on no quorum beyond that of the write. ErrNotFound when no relay
+	// id is on record, and RZ-CP-004 on a replica that does not lead.
+	RemoveRelay(ctx context.Context, id ServerID, audit []byte) error
+
 	// LiveReports returns, on the leader, the newest report this term of
-	// every member and pending member, ordered by server ID, so a replica
-	// whose process configuration differs shows; a follower receives none.
+	// every member, pending member and relay, ordered by server ID, so a
+	// replica whose process configuration differs shows; a follower receives
+	// none.
 	LiveReports() []LiveReport
 	// SendStatus delivers one status-forwarding request of kind to the
 	// leader, whose StatusHandler answers it: the way of the Control
@@ -72,6 +84,11 @@ type Replica interface {
 // snapshot.
 const ReportInterval = 5 * time.Second
 
+// ReportFresh is how old the newest status report of a replica or of a regional
+// relay may be while it counts as reporting: three report intervals (target), so
+// one lost report raises nothing.
+const ReportFresh = 3 * ReportInterval
+
 // SilenceLimit is how long a replica waits for another one that is silent
 // (target) (docs/architecture/04-control-plane-and-gitops.md "Replica
 // roles"), such as one whose host vanished.
@@ -97,15 +114,22 @@ type PeerConn struct {
 // returns.
 type Handler func(ctx context.Context, c *PeerConn)
 
-// RefusesPeer is the membership rule for another replica: a revoked server
-// ID is refused, and once this replica knows the membership, so is one that
-// is neither a member nor pending. It returns why, or nil.
-func (v View) RefusesPeer(id ServerID) error {
-	switch _, pending := v.PendingMember(id); {
-	case v.Revoked(id):
-		return fmt.Errorf("server %s is revoked", id)
-	case v.KnowsMembers() && !v.IsMember(id) && !pending:
-		return fmt.Errorf("server %s is neither a member nor pending", id)
+// RefusesPeer is what the committed state says of a peer on 8092. Of a
+// replica: a revoked server ID is refused, and once this replica knows the
+// membership, so is one that is neither a member nor pending. Of a relay: it
+// is refused unless the deployment has it on record. It returns why, or nil.
+func (v View) RefusesPeer(p PeerIdentity) error {
+	if p.Role == RoleRelay {
+		if _, ok := v.Record(BucketRelays, string(p.ServerID)); !ok {
+			return fmt.Errorf("no relay %s is on record", p.ServerID)
+		}
+		return nil
+	}
+	switch _, pending := v.PendingMember(p.ServerID); {
+	case v.Revoked(p.ServerID):
+		return fmt.Errorf("server %s is revoked", p.ServerID)
+	case v.KnowsMembers() && !v.IsMember(p.ServerID) && !pending:
+		return fmt.Errorf("server %s is neither a member nor pending", p.ServerID)
 	default:
 		return nil
 	}

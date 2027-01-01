@@ -4,6 +4,7 @@
 package control
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -198,8 +199,12 @@ func TestServiceAccountEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	pins := enrollcred.Pins{ServerCA: minted.ServerCA, TrustRoot: minted.TrustRoot}
-	g := h.enroll(t, n, c.token("system:serviceaccount:shop:ruralzd", "ruralz"), pins)
-	g.accept(g.open(n), n.deliver(t, epoch, 1))
+	token := c.token("system:serviceaccount:shop:ruralzd", "ruralz")
+	g := h.enroll(t, n, token, pins)
+	if again, err := g.enroll(n, token); err != nil || !bytes.Equal(again.GetCertificateChain()[0], g.cert.Certificate[0]) {
+		t.Errorf("the request of the Node again: %v, want the certificate that it has", err)
+	}
+	g.accept(g.open(n), n.deliver(t, epoch))
 	if !n.hasAudit(audit.ActionNodeEnrolled, "") {
 		t.Error("the enrollment is not in the audit log")
 	}

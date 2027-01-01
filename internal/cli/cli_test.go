@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +24,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/completion"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
+	"github.com/ravindu-rev/ruralz/internal/control/join"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	pluginv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plugin/v1"
 	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
@@ -174,8 +177,7 @@ func TestRegistryRunsTheReleasedCommands(t *testing.T) {
 
 // TestPreviewRunsTheBuiltCommands pins what a build that serves the
 // milestone in progress runs beside the released commands: every command of
-// it that is built, none while the release runs them all. The table stays
-// valid with them.
+// it that is built. The table stays valid with them.
 func TestPreviewRunsTheBuiltCommands(t *testing.T) {
 	specs := registry(testOptions(), milestone.Preview())
 	if err := command.Check(specs); err != nil {
@@ -187,8 +189,8 @@ func TestPreviewRunsTheBuiltCommands(t *testing.T) {
 			built = append(built, s.Name())
 		}
 	}
-	if len(built) > 0 {
-		t.Errorf("the preview build runs %q beside the released commands, want none", built)
+	if want := []string{"control allow"}; !slices.Equal(built, want) {
+		t.Errorf("the preview build runs %q beside the released commands, want %q", built, want)
 	}
 }
 
@@ -545,6 +547,45 @@ func TestPluginLanguages(t *testing.T) {
 			code := command.Execute(t.Context(), sio, Program, registry(testOptions(), c.s), []string{"plugin", "init", "hello", "--language", "typescript"})
 			if code != c.code || !strings.HasSuffix(errOut.String(), c.want) {
 				t.Errorf("exit %d, stderr %q; want %d and %q", code, errOut.String(), c.code, c.want)
+			}
+		})
+	}
+}
+
+// TestControlJoinOfARelay: ruralz control join takes the token of a regional
+// relay, as the table takes its commands, where the build serves relays. Any
+// other build refuses it with the tag and dials nobody.
+func TestControlJoinOfARelay(t *testing.T) {
+	token := join.Token{
+		ID: "01JTOKEN", Secret: make([]byte, 32), Peer: "control.example.com:8092", PeerCA: "sha256:" + strings.Repeat("0", 64),
+		Expires: epoch().Add(time.Hour), Role: controlstore.RoleRelay, Clusters: []string{"prod-eu"},
+	}
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(token.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name  string
+		s     milestone.Serving
+		dials int
+		want  string
+	}{
+		{"M3", milestone.Serving{Release: 3}, 0, "Planned (M4: Multi-region)"},
+		{"the preview build", milestone.Preview(), 1, "nobody answers"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			o, dials := testOptions(), 0
+			o.Control.Dial = func(_ context.Context, _, address string) (net.Conn, error) {
+				if address != token.Peer {
+					t.Errorf("the join dialed %s, want %s", address, token.Peer)
+				}
+				dials++
+				return nil, errors.New("nobody answers")
+			}
+			r := executeOf(t, registry(o, c.s), "linux", "control", "join", "--data-dir", filepath.Join(t.TempDir(), "data"),
+				"--advertise", "control.eu.example.com:8091", "--join-token-file", file)
+			if r.code != ExitNoResult || r.stdout != "" || !strings.Contains(r.stderr, c.want) || dials != c.dials {
+				t.Errorf("join = exit %d, stdout %q, stderr %q after %d dials; want 2 and %q after %d", r.code, r.stdout, r.stderr, dials, c.want, c.dials)
 			}
 		})
 	}

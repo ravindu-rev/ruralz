@@ -4,15 +4,22 @@
 package controlstore
 
 import (
+	"iter"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 )
 
 // View is a read-only view of committed state, valid only inside the
 // function that received it. Returned values are copies of the view's
 // containers; byte slices inside them are shared and never modified.
-type View struct{ st *state }
+type View struct {
+	st *state
+	// log is what the machine remembers of the last entries; nil for a
+	// snapshot and a Mirror.
+	log *changeLog
+}
 
 // Index returns the last applied log index.
 func (v View) Index() uint64 { return v.st.index }
@@ -24,6 +31,17 @@ func (v View) Version() (Version, bool) { return v.st.version, v.st.versionSet }
 // Epoch returns the current storeEpoch: the version of the anchor set
 // that opened it, zero before any.
 func (v View) Epoch() uint64 { return v.st.epoch }
+
+// Covers reports whether the state has what the deployment knows of a Cluster:
+// of each one on a replica, and on a relay of those alone that it is fed, so that
+// what is missing there of another one means nothing.
+func (v View) Covers(cluster string) bool {
+	return v.st.scope == nil || slices.Contains(v.st.scope, cluster)
+}
+
+// Generation counts the whole states that a relay was fed, each of which may be of
+// other Clusters than the one before at the same index. It is 0 on a replica.
+func (v View) Generation() uint64 { return v.st.generation }
 
 // AnchorSet returns the highest accepted anchor set.
 func (v View) AnchorSet() (AnchorSet, bool) {
@@ -61,6 +79,10 @@ func (v View) Records(bucket, prefix string, fn func(Record) bool) {
 		}
 	}
 }
+
+// Keys returns the keys of bucket in no order, for a reader of most of them that
+// needs none.
+func (v View) Keys(bucket string) iter.Seq[string] { return maps.Keys(v.st.buckets[bucket]) }
 
 // Clusters returns the Clusters with fenced streams in the current
 // epoch, sorted.
@@ -211,6 +233,20 @@ func (v View) AuditSegments() []AuditSegment {
 	return out
 }
 
+// NewestAudit returns when the newest audit entry committed, sealed or not, and
+// zero before any. Nearly every write commits one, so a replica that knows an
+// entry of some time has what committed before it.
+func (v View) NewestAudit() time.Time {
+	a := v.st.audit
+	if n := len(a.entries); n > 0 {
+		return a.entries[n-1].At
+	}
+	if n := len(a.segments); n > 0 {
+		return a.segments[n-1].LastAt
+	}
+	return v.st.newestAudit
+}
+
 // AuditHead returns the digest of the newest sealed segment, the chain
 // head the next segment links to; zero before the first seal.
 func (v View) AuditHead() Digest { return v.st.audit.head }
@@ -247,6 +283,9 @@ func (v View) Revoked(id ServerID) bool {
 	_, ok := v.st.revoked[id]
 	return ok
 }
+
+// RevokedIDs returns the revoked server IDs, sorted.
+func (v View) RevokedIDs() []ServerID { return slices.Sorted(maps.Keys(v.st.revoked)) }
 
 // KnowsMembers reports whether the committed state names any member: a
 // replica that joined applies none until the leader's first snapshot or

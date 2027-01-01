@@ -98,7 +98,9 @@ func (n *scripted) hello() *controlv1.Hello {
 
 // link is one stream of a Node.
 type link struct {
-	n    *scripted
+	n *scripted
+	// cert is the certificate that the stream presented.
+	cert *tls.Certificate
 	conn controlstream.ClientStream
 	in   chan received
 }
@@ -131,7 +133,7 @@ func (n *scripted) dial(r *replica, h *controlv1.Hello) (*link, error) {
 		cancel()
 		return nil, err
 	}
-	l := &link{n: n, conn: conn, in: make(chan received)}
+	l := &link{n: n, cert: n.cert, conn: conn, in: make(chan received)}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

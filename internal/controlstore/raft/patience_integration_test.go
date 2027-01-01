@@ -252,7 +252,7 @@ func TestLeaderVanishes(t *testing.T) {
 			w.said, err = f.store.SendStatus(ctx, "ack", nil)
 			return err
 		})
-		conn, err := f.store.DialLeader(waitCtx(t))
+		conn, err := f.store.DialLeader(boundedCtx(t))
 		must(t, err)
 		_, err = io.WriteString(conn, held)
 		must(t, err)
@@ -266,7 +266,7 @@ func TestLeaderVanishes(t *testing.T) {
 		select {
 		case who := <-asked:
 			delete(want, who)
-		case <-waitCtx(t).Done():
+		case <-boundedCtx(t).Done():
 			t.Fatalf("the leader was never asked for the %v", want)
 		}
 	}
@@ -299,7 +299,7 @@ func TestLeaderVanishes(t *testing.T) {
 		}
 		return true
 	})
-	air.Advance(silenceLimit)
+	air.Advance(controlstore.SilenceLimit)
 
 	for _, f := range followers {
 		w := waiting[f]
@@ -331,7 +331,7 @@ func TestLeaderVanishes(t *testing.T) {
 			if !errors.Is(err, controlstore.ErrSilent) {
 				t.Errorf("the old leader's side of a forwarded request ends with %v, want %v", err, controlstore.ErrSilent)
 			}
-		case <-waitCtx(t).Done():
+		case <-boundedCtx(t).Done():
 			t.Fatal("the old leader still serves a forwarded request")
 		}
 	}

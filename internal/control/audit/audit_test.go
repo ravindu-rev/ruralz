@@ -73,7 +73,7 @@ func TestActionRegistry(t *testing.T) {
 		t.Errorf("Compliance table %v, registry %v", documented, sorted)
 	}
 	for _, a := range []string{
-		ActionConfigApplied, ActionCACreated, ActionReplicaJoined, ActionTrustPolicyChanged, ActionFinalized, ActionJoinTokenIssued,
+		ActionConfigApplied, ActionCACreated, ActionReplicaJoined, ActionReplicaChanged, ActionTrustPolicyChanged, ActionFinalized, ActionJoinTokenIssued,
 		ActionReplicaRemoved, ActionLeadershipTransferred, ActionSessionCreated, ActionSessionFailed, ActionSessionRevoked,
 		ActionTokenCreated, ActionUserChanged, ActionBindingChanged, ActionBackupCreated, ActionRestored, ActionConfirmed,
 		ActionSourceChanged, ActionCRDChanged, ActionDefinitionChanged, ActionRevisionRecorded, ActionRevisionPushed,

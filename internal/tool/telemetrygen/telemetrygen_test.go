@@ -295,8 +295,8 @@ func TestRulesMatchDocument(t *testing.T) {
 			got = append(got, documentedRule{group: g.name, name: r.name, expr: r.expr, forDur: r.forDur, severity: r.severity})
 		}
 	}
-	if len(want) != 22 {
-		t.Errorf("the document lists %d rules, want 22", len(want))
+	if len(want) != 23 {
+		t.Errorf("the document lists %d rules, want 23", len(want))
 	}
 	for i := range max(len(got), len(want)) {
 		var g, w documentedRule
@@ -684,7 +684,7 @@ func TestControlPanels(t *testing.T) {
 		catalog.ControlRolloutsTotal, catalog.ControlRolloutStateInfo, catalog.ControlNacksTotal, catalog.ControlDriftNodes,
 		catalog.ControlQuarantinedNodes, catalog.ControlClusterNodes, catalog.ControlSchemaSkewNodes, catalog.ControlGitDivergenceSeconds,
 		catalog.ControlBuildFailuresTotal, catalog.ControlEnrollmentsTotal, catalog.ControlAuditEventsTotal, catalog.ControlAuditExportLagEntries,
-		catalog.ControlRevocationEntries, catalog.ControlRevokedKeysServed,
+		catalog.ControlRevocationEntries, catalog.ControlRevokedKeysServed, catalog.ControlFeedSilentRelays, catalog.ControlFeedDroppedTotal,
 	} {
 		for _, p := range d.panels {
 			for _, tg := range p.targets {
@@ -926,7 +926,9 @@ func TestPromtoolFixtureCoverage(t *testing.T) {
 	for _, name := range []string{catalog.ControlQuarantinedNodes, catalog.ControlGitDivergenceSeconds} {
 		want = append(want, name+`{instance="c1",job="control",cluster="prod"}'`)
 	}
-	want = append(want, catalog.ControlAuditExportLagEntries+`{instance="c1",job="control"}'`)
+	for _, name := range []string{catalog.ControlAuditExportLagEntries, catalog.ControlFeedSilentRelays} {
+		want = append(want, name+`{instance="c1",job="control"}'`)
+	}
 	for _, w := range want {
 		if w += "\n        values: '0x90'"; !strings.Contains(control, w) {
 			t.Errorf("testdata/ruralz-control.rules.test.yaml does not pre-create %s", strings.SplitN(w, "'", 2)[0])

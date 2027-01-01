@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"testing"
 	"time"
@@ -30,6 +31,27 @@ func inMemory(t *testing.T, run func(*testing.T, controlstoretest.Deployment)) {
 // does it on PostgreSQL.
 func TestConformance(t *testing.T)        { controlstoretest.RunConformance(t, inMemory) }
 func TestClusterConformance(t *testing.T) { controlstoretest.RunClusterConformance(t, inMemory) }
+
+// TestPortConformance holds 8092 to what it is for relays and for who joins
+// under every driver.
+func TestPortConformance(t *testing.T) {
+	bubble(t, func(t *testing.T, d *deployment) {
+		controlstoretest.RunPortConformance(t, func(t *testing.T, run func(*testing.T, controlstoretest.Ported)) {
+			run(t, &ported{conformed: &conformed{d: d, store: clocktest.New(testStart)}, peerPorts: newPeerPorts(t, d)})
+		})
+	})
+}
+
+// ported is a deployment whose replicas open 8092.
+type ported struct {
+	*conformed
+	*peerPorts
+}
+
+// Connect implements controlstoretest.Ported.
+func (p *ported) Connect(ctx context.Context, id controlstore.ServerID) (net.Conn, error) {
+	return p.of(id).Dial(ctx)
+}
 
 // conformed is a deployment as the conformance suite drives it.
 type conformed struct {
@@ -58,6 +80,8 @@ func settle(cfg *Config, s controlstoretest.Settings) {
 	cfg.BinaryVersion, cfg.AuditRetention, cfg.ConfigDigest = s.BinaryVersion, s.AuditRetention, s.ConfigDigest
 	cfg.TimedSoak, cfg.TimedFinalizeAudit = s.TimedSoak, s.TimedFinalizeAudit
 	cfg.ForwardHandler, cfg.StatusHandler, cfg.OnHalt = s.ForwardHandler, s.StatusHandler, s.OnHalt
+	cfg.JoinHandler, cfg.RelayHandlers = s.JoinHandler, s.RelayHandlers
+	cfg.KeepChanges, cfg.ClusterOf = s.KeepChanges, s.ClusterOf
 }
 
 // Start implements controlstoretest.Deployment.

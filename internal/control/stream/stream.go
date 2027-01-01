@@ -91,6 +91,9 @@ type Options struct {
 	OnRetired func(record signed.Envelope)
 	// Accounts verifies Kubernetes service account tokens; nil admits none.
 	Accounts Accounts
+	// Relay says that the service runs on a regional relay, whose reports show the
+	// leader what each Node signed itself.
+	Relay bool
 	// Rand spreads the retries, between 0 and 1; nil is crypto/rand.
 	Rand func() float64
 }
@@ -164,7 +167,7 @@ func New(o Options) (*Service, error) {
 	}
 	s := &Service{
 		o: o, clk: o.Clock, log: o.Logger, instance: id.String(),
-		local: newLocal(o.Clock), contents: newContents(o.Store, o.Clock, o.Logger),
+		local: newLocal(o.Clock, o.Relay), contents: newContents(o.Store, o.Clock, o.Logger),
 		sources: newEnrollLimits(o.Clock), opens: newOpenLimits(o.Clock),
 		forwards: make(chan struct{}, maxForwards), verifications: make(chan struct{}, maxVerifications),
 		snapshots: newGate(maxSnapshots, maxSnapshotBytes), deltas: newGate(0, maxDeltaBytes),
@@ -207,24 +210,22 @@ func (s *Service) Handler() (string, http.Handler) {
 	return controlstream.NewHandler(traced{s: s, t: s.o.Tracer})
 }
 
-// StatusHandler answers a status-forwarding request of a replica on the
-// leader.
-type StatusHandler func(ctx context.Context, from controlstore.PeerIdentity, payload json.RawMessage) (json.RawMessage, error)
-
-// Status returns the leader's handlers of the kinds this service forwards.
-func (s *Service) Status() map[string]StatusHandler {
-	return map[string]StatusHandler{
-		kindEnroll:  s.leading((*term).enroll),
-		kindRenew:   s.leading((*term).renew),
-		kindReport:  s.leading((*term).report),
-		kindRetired: s.leading((*term).retired),
+// Status returns what the leader does with the kinds that this service forwards.
+// A regional relay runs the service too, so it sends each of them, and the leader
+// takes of it what relayed.go says.
+func (s *Service) Status() map[string]controlstore.StatusKind {
+	return map[string]controlstore.StatusKind{
+		kindEnroll:  {Answer: s.leading((*term).enroll), Relays: true},
+		kindRenew:   {Answer: s.leading((*term).renew), Relays: true},
+		kindReport:  {Answer: s.leading((*term).report), Relays: true},
+		kindRetired: {Answer: s.leading((*term).retired), Relays: true},
 	}
 }
 
 // leading returns the handler that answers with the current term, or that
 // this replica does not lead: a refusal travels in the answer, since an
 // error of the handler would reach the caller without its code.
-func (s *Service) leading(fn func(*term, context.Context, controlstore.PeerIdentity, json.RawMessage) (any, error)) StatusHandler {
+func (s *Service) leading(fn func(*term, context.Context, controlstore.PeerIdentity, json.RawMessage) (any, error)) func(context.Context, controlstore.PeerIdentity, json.RawMessage) (json.RawMessage, error) {
 	return func(ctx context.Context, from controlstore.PeerIdentity, payload json.RawMessage) (json.RawMessage, error) {
 		t := s.term.Load()
 		if t == nil {
@@ -423,12 +424,12 @@ func (s *Service) Nodes(cluster string) []fleet.NodeStatus {
 	return s.local.list(cluster)
 }
 
-// Steady returns the last time Nodes may have been on their way from one
-// replica to another, now on a replica that does not lead, which cannot
-// tell.
-func (s *Service) Steady() time.Time {
+// Steady returns the last time Nodes of a Cluster may have been on their way from
+// one replica or regional relay to another, now on a replica that does not lead,
+// which cannot tell.
+func (s *Service) Steady(cluster string) time.Time {
 	if t := s.term.Load(); t != nil {
-		return t.table.steadySince()
+		return t.table.steadySince(cluster)
 	}
 	return s.clk.Now()
 }

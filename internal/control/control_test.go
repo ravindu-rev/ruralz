@@ -41,6 +41,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/postgres"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
@@ -104,6 +105,9 @@ type harness struct {
 	// server is the server of that database, nil for a test that has none or
 	// that ends it itself.
 	server databaseServer
+	// regional has the replicas that start next be of a build that serves regional
+	// relays, as those under the postgres driver are.
+	regional bool
 	// nodes are the replicas made so far.
 	nodes []*node
 }
@@ -177,9 +181,11 @@ func newHarness(t *testing.T) *harness {
 	return h
 }
 
-// node is one test replica.
+// node is one test replica, or a regional relay.
 type node struct {
-	h        *harness
+	h *harness
+	// relay says that it is a relay.
+	relay    bool
 	dir      string
 	cfgFile  string
 	env      map[string]string
@@ -213,29 +219,39 @@ func (h *harness) newNode(extra string) *node {
 	if h.database != "" {
 		n.onPostgres(h.database)
 	}
-	n.writeConfig(extra)
-	n.env = map[string]string{EnvConfig: n.cfgFile, EnvDataDir: n.dir, "RURALZ_ADMIN_TOKEN_FILE": h.token}
+	h.add(n, extra)
 	if h.pods != nil {
 		h.pods.host(n)
 	}
 	if h.chart != nil {
 		h.chart.host(n)
 	}
-	h.nodes = append(h.nodes, n)
-	h.t.Cleanup(func() {
-		if out := n.out.String(); h.t.Failed() && out != "" {
-			h.t.Logf("log of the replica at %s:\n%s", n.advertise(), out)
-		}
-	})
 	return n
 }
 
+// add gives a prepared node its configuration file and its environment, and shows
+// its log when the test fails.
+func (h *harness) add(n *node, extra string) {
+	h.t.Helper()
+	n.writeConfig(extra)
+	n.env = map[string]string{EnvConfig: n.cfgFile, EnvDataDir: n.dir, "RURALZ_ADMIN_TOKEN_FILE": h.token}
+	h.nodes = append(h.nodes, n)
+	h.t.Cleanup(func() {
+		if out := n.out.String(); h.t.Failed() && out != "" {
+			h.t.Logf("log of the node at %s:\n%s", n.advertise(), out)
+		}
+	})
+}
+
 // writeConfig writes the configuration file, with extra, whose controlStore
-// names no driver.
+// names no driver. That of a relay holds nothing else.
 func (n *node) writeConfig(extra string) {
 	n.h.t.Helper()
 	n.extra = extra
-	body := "keyEncryptionKeyFile: " + n.h.kek + "\n" + n.h.settings
+	body := ""
+	if !n.relay {
+		body = "keyEncryptionKeyFile: " + n.h.kek + "\n" + n.h.settings
+	}
 	if n.urlFile != "" {
 		const store = "controlStore:\n"
 		driver := store + "  driver: postgres\n  postgres:\n    urlFile: " + n.urlFile + "\n"
@@ -305,6 +321,10 @@ func (n *node) options() Options {
 	}
 	if n.h.chart != nil {
 		n.h.chart.options(n, &o)
+	}
+	if n.h.regional || n.relay {
+		serving := milestone.Preview()
+		o.Serving = &serving
 	}
 	if n.urlFile != "" {
 		n.postgresOptions(&o)
@@ -407,11 +427,9 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// issued reports whether the replica serves all its certificates, of which
-// that of 8092 is one only over Raft.
+// issued reports whether the replica serves all its certificates.
 func (n *node) issued() bool {
-	peer := n.r.creds.peer == nil || n.r.creds.peer.leaf() != nil
-	return peer && n.r.creds.server.leaf() != nil && n.r.creds.api.leaf() != nil
+	return n.r.creds.peer.leaf() != nil && n.r.creds.server.leaf() != nil && n.r.creds.api.leaf() != nil
 }
 
 // leads reports whether the replica leads past its Barrier.
@@ -452,7 +470,7 @@ func (n *node) hasAudit(action, digest string) bool {
 // admin requests a 9902 path, with the operator token when token is set.
 func (n *node) admin(t *testing.T, path string, token bool) (int, string) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+n.r.lns[2].Addr().String()+path, nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+n.r.lns[PortAdmin].Addr().String()+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,7 +557,7 @@ func TestFirstServe(t *testing.T) {
 	client := &http.Client{Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13, Time: h.clk.Now}, ForceAttemptHTTP2: true,
 	}}
-	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+n.r.lns[1].Addr().String()+"/ruralz.control.v1.Unknown/Call", nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+n.r.lns[PortStream].Addr().String()+"/ruralz.control.v1.Unknown/Call", nil)
 	req.Header.Set("Content-Type", "application/grpc")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -549,7 +567,7 @@ func TestFirstServe(t *testing.T) {
 	if resp.ProtoMajor != 2 || resp.Header.Get("Grpc-Status") != grpcUnimplemented {
 		t.Errorf("8091 answered %s with grpc-status %q", resp.Proto, resp.Header.Get("Grpc-Status"))
 	}
-	req, _ = http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+n.r.lns[0].Addr().String()+"/api/v1/nothing", nil)
+	req, _ = http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+n.r.lns[PortAPI].Addr().String()+"/api/v1/nothing", nil)
 	resp, err = client.Do(req)
 	if err != nil {
 		t.Fatalf("8090: %v", err)
@@ -922,7 +940,7 @@ func TestStopEndsForwardedRequests(t *testing.T) {
 	// The follower asks for the body once it forwards the request.
 	forwarded := make(chan struct{})
 	ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{Got100Continue: sync.OnceFunc(func() { close(forwarded) })})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+follower.r.lns[0].Addr().String()+"/api/v1/access/users", rd)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+follower.r.lns[PortAPI].Addr().String()+"/api/v1/access/users", rd)
 	if err != nil {
 		t.Fatal(err)
 	}

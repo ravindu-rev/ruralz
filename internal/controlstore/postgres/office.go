@@ -569,7 +569,7 @@ func (o *office) refuses(id controlstore.ServerID, kind string) error {
 	var err error
 	o.s.machine.View(func(v controlstore.View) {
 		if kind != controlstore.StatusReplica || v.Revoked(id) {
-			err = v.RefusesPeer(id)
+			err = v.RefusesPeer(controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: id})
 		}
 	})
 	return err

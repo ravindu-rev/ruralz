@@ -164,7 +164,7 @@ func (silent) Node(string) (fleet.NodeStatus, bool) { return fleet.NodeStatus{},
 func (silent) Nodes(string) []fleet.NodeStatus { return nil }
 
 // Steady returns the zero time: nothing was ever disturbed.
-func (silent) Steady() time.Time { return time.Time{} }
+func (silent) Steady(string) time.Time { return time.Time{} }
 
 // Changed returns a channel nothing closes.
 func (silent) Changed() <-chan struct{} { return nil }

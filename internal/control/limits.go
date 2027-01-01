@@ -34,9 +34,10 @@ const (
 	// many at a time as half the processors it has.
 	nodeCeiling = 256
 	// peerCeiling is that of 8092. It has room for what every other replica
-	// forwards at a time (rest.MaxForwards) and for Raft beside it. Under the
-	// postgres driver, which leaves 8092 closed, as many streams between the
-	// replicas pass through the database.
+	// forwards at a time (rest.MaxForwards), for Raft beside it, and for what the
+	// regional relays have open (internal/control/regional). Under the postgres
+	// driver 8092 is for these alone, and as many streams between the replicas
+	// pass through the database.
 	peerCeiling = 5_000
 	// joinCeiling is how many of them may be without a peer certificate,
 	// which a replica that joins has not got yet.
@@ -49,13 +50,16 @@ const (
 // reads it (target).
 const uploadAhead = 1 << 20
 
-// filesNeeded is how many file descriptors a replica needs: one for each
-// connection that its ports take, with those of 8093, and the reserve of every
-// process.
-func (o Options) filesNeeded(ports []int) uint64 {
-	need := fdlimit.Reserve + conversion.MaxConnections
-	for _, port := range ports {
-		need += o.ceiling(port).all
+// filesNeeded is how many file descriptors the process needs: one for each
+// connection that its ports take, on a replica with those of 8093, and the reserve
+// of every process, which has what a relay opens to the replicas.
+func (r *replica) filesNeeded() uint64 {
+	need := fdlimit.Reserve
+	if !r.isRelay() {
+		need += conversion.MaxConnections
+	}
+	for _, port := range r.ports() {
+		need += r.o.ceiling(port).all
 	}
 	return uint64(need)
 }
@@ -97,7 +101,7 @@ func (r *replica) guard(port int, ln net.Listener) *portlimit.Listener {
 		// controlstream.HTTP2 limits a write.
 		o.Logger, o.NoStall = r.rt.Logger(componentStream), true
 	case PortPeer:
-		// The raft driver ends the connection of a replica that is silent.
+		// The Control Store ends the connection of a peer that is silent.
 		o.Logger, o.NoStall = r.rt.Logger(componentStore), true
 	case PortWebhook:
 		// conversion.WriteTimeout limits an answer.

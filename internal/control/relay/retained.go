@@ -29,9 +29,10 @@ type offer struct {
 // Store again when that changed, decoding only new records.
 type retained struct {
 	mu sync.Mutex
-	// at is the Control Store index it was read at, once read is true.
-	at   uint64
-	read bool
+	// at and whole are the index and the generation of the state that it was
+	// read from, once read is true.
+	at, whole uint64
+	read      bool
 	// gen counts the changes of revisions.
 	gen       uint64
 	revisions map[recordKey]record
@@ -99,9 +100,10 @@ func (t *retained) all(v controlstore.View) (offer, uint64, error) {
 	return out, t.gen, errors.Join(errs...)
 }
 
-// refresh reads v unless it was read at v's index already.
+// refresh reads v unless it was read from that state already. A regional relay may
+// get one of other Clusters at the same index.
 func (t *retained) refresh(v controlstore.View) {
-	if t.read && t.at == v.Index() {
+	if t.read && t.at == v.Index() && t.whole == v.Generation() {
 		return
 	}
 	next := make(map[recordKey]record, len(t.revisions))
@@ -134,7 +136,7 @@ func (t *retained) refresh(v controlstore.View) {
 	if !t.read || !maps.EqualFunc(t.revisions, next, func(record, record) bool { return true }) {
 		t.gen++
 	}
-	t.at, t.read, t.revisions, t.repositories, t.files = v.Index(), true, next, repositories, files
+	t.at, t.whole, t.read, t.revisions, t.repositories, t.files = v.Index(), v.Generation(), true, next, repositories, files
 }
 
 // decode reads the files a recorded Revision pins and the artifacts its

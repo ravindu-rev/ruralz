@@ -261,6 +261,16 @@ type Node struct {
 	// hexadecimal, and NotAfter the newest one's expiry.
 	Serials  []string  `json:"serials"`
 	NotAfter time.Time `json:"notAfter"`
+	// Certificate is the one of its Enrollment with a service account, DER, until
+	// its first renewal: the same Node with the same key is given that one again, as
+	// after a lost answer. Empty for any other Node, and in a deployment whose
+	// version has no relays.
+	Certificate []byte `json:"certificate,omitempty"`
+	// Asked is when the Node signed the newest RenewRequest that it was
+	// certified for with the certificate of the first serial, by the Node's
+	// clock: a regional relay can have no earlier one answered. Zero for none,
+	// and in a deployment whose version has no relays.
+	Asked time.Time `json:"asked,omitzero"`
 	// RevokedAt is when ruralz node revoke revoked it, zero for none.
 	RevokedAt time.Time `json:"revokedAt,omitzero"`
 }

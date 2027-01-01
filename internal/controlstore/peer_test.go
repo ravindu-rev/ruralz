@@ -6,6 +6,7 @@ package controlstore
 import (
 	"crypto/x509"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,22 +75,20 @@ func TestPeerIdentity(t *testing.T) {
 	}
 }
 
-// TestClassAdmits: Raft, forwarding, status and content need a replica
-// certificate; Join takes none; no class admits a relay.
+// TestClassAdmits: a replica opens every class but the relay feed, a relay the
+// feed, status and content, and a caller without a certificate only Join.
 func TestClassAdmits(t *testing.T) {
-	for _, c := range Classes() {
-		if c.Admits(RoleRelay) {
-			t.Errorf("%s admits a relay", c)
+	for role, opens := range map[Role][]Class{
+		RoleReplica: {ClassRaft, ClassForward, ClassStatus, ClassContent, ClassJoin},
+		RoleRelay:   {ClassStatus, ClassContent, ClassFeed},
+		"":          {ClassJoin},
+		"admin":     nil,
+	} {
+		for _, c := range append(Classes(), "other") {
+			if got, want := c.Admits(role), slices.Contains(opens, c); got != want {
+				t.Errorf("%s admits role %q: %t, want %t", c, role, got, want)
+			}
 		}
-		if !c.Admits(RoleReplica) {
-			t.Errorf("%s refuses a replica", c)
-		}
-		if got := c.Admits(""); got != (c == ClassJoin) {
-			t.Errorf("%s admits no certificate = %v", c, got)
-		}
-	}
-	if Class("other").Admits(RoleReplica) {
-		t.Error("an unknown class admits a replica")
 	}
 }
 

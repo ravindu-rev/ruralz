@@ -139,6 +139,7 @@ func schemaTypes() map[string]schemaType {
 		"Grant":                  {value: access.Grant{}},
 		"HeldOnlineKey":          {value: onlineKeyView{}},
 		"JoinToken":              {value: joinTokenAnswer{}},
+		"JoinTokenRequest":       {value: joinTokenRequest{}, request: true},
 		"Node":                   {value: nodeView{}},
 		"NodeAssignment":         {value: assignmentView{}},
 		"NodePage":               {value: nodePage{}},
@@ -153,6 +154,8 @@ func schemaTypes() map[string]schemaType {
 		"PromotionRejection":     {value: rejectRequest{}, request: true},
 		"PushRequest":            {request: true, read: readPush, forms: []any{object{"environment": "prod", "digest": digest, "files": files}}},
 		"PushedRevision":         {value: pushedRevision{}},
+		"RelayClusters":          {value: relayClustersAnswer{}},
+		"RelayClustersRequest":   {value: relayClustersRequest{}, request: true},
 		"ReplicaHealth":          {value: healthView{}},
 		"ResourcePage":           {value: resourcePage{}},
 		"RestoreHold":            {value: backup.Hold{}},
@@ -949,7 +952,12 @@ func TestOpenAPILimits(t *testing.T) {
 		"EnrollRequest/properties/password/maxLength":       access.MaxPassword,
 		"EnrollRequest/properties/password/minLength":       access.MinPassword,
 		"Fingerprint/pattern":                               "^sha256:[0-9a-f]{64}$",
+		"JoinTokenRequest/properties/clusters/maxItems":     controlstore.MaxRelayClusters,
+		"JoinTokenRequest/properties/clusters/minItems":     1,
+		"JoinTokenRequest/properties/role/default":          controlstore.RoleReplica,
 		"PushRequest/properties/files/maxItems":             gitops.MaxFiles,
+		"RelayClustersRequest/properties/clusters/maxItems": controlstore.MaxRelayClusters,
+		"RelayClustersRequest/properties/clusters/minItems": 1,
 		"RevocationRequest/properties/reason/maxLength":     revocations.MaxReason,
 		"RevocationRequest/properties/reason/minLength":     1,
 		"RevokedAPIKey/properties/hash/pattern":             "^[sS][hH][aA]256:[0-9a-fA-F]{64}$",
@@ -990,7 +998,8 @@ func TestOpenAPILimits(t *testing.T) {
 // TestOpenAPIEnums holds every enumeration of the document to the values
 // that the server knows.
 func TestOpenAPIEnums(t *testing.T) {
-	memberships := []string{membershipVoter, membershipNonVoter, membershipPending}
+	memberships := []string{membershipVoter, membershipNonVoter, membershipPending, membershipRelay}
+	joinRoles := []controlstore.Role{controlstore.RoleReplica, controlstore.RoleRelay}
 	quarantines := []fleet.QuarantineReason{
 		fleet.QuarantineLagging, fleet.QuarantineNack, fleet.QuarantineUnreverted, fleet.QuarantineLaggard, fleet.QuarantineTampering, fleet.QuarantineOperator,
 	}
@@ -1006,6 +1015,8 @@ func TestOpenAPIEnums(t *testing.T) {
 		"components/schemas/DriftRequest/properties/action/enum":                                []string{actionRedeliver, actionQuarantine},
 		"components/schemas/HeldOnlineKey/allOf/1/properties/state/enum":                        []keys.KeyState{keys.KeyActive, keys.KeyPending, keys.KeyNew, keys.KeyRetiring},
 		"components/schemas/ImpactClass/enum":                                                   (^schemaidx.Impact(0)).Strings(),
+		"components/schemas/JoinToken/properties/role/enum":                                     joinRoles,
+		"components/schemas/JoinTokenRequest/properties/role/enum":                              joinRoles,
 		"components/schemas/Node/properties/quarantine/properties/reason/enum":                  quarantines,
 		"components/schemas/NodeState/enum":                                                     nodeStates(),
 		"components/schemas/NodeStatus/properties/delivery/enum":                                []fleet.DeliveryState{fleet.DeliverySettled, fleet.DeliveryPending, fleet.DeliverySent, fleet.DeliveryLagging},

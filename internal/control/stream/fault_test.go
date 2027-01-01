@@ -46,28 +46,35 @@ func (p *breakingPipe) Send(m *controlv1.StreamResponse) error {
 	return p.pipe.Send(m)
 }
 
-// TestStreamFault has one Node's stream panic on each of its goroutines: it ends that
-// stream alone, which gives back all that it held, and the Node opens another one.
+// TestStreamFault has one Node's stream panic on each of its goroutines, at a replica
+// and at a regional relay: it ends that stream alone, which gives back all that it
+// held, and the Node opens another one.
 func TestStreamFault(t *testing.T) {
+	t.Run("at a replica", func(t *testing.T) { testStreamFault(t, nil) })
+	t.Run("at a regional relay", func(t *testing.T) { testStreamFault(t, [][]string{{prod}}) })
+}
+
+func testStreamFault(t *testing.T, relays [][]string) {
 	for _, tt := range []struct {
 		name string
 		// at has the stream panic once the Node was sent its Snapshot, and
 		// atSnapshot while it is.
-		at         func(d *deployment, r *replica, p *pipe)
+		at         func(r *replica, n *scripted, p *pipe)
 		atSnapshot bool
 	}{
-		{name: "the one that receives", at: func(_ *deployment, _ *replica, p *pipe) { p.in <- nil }},
-		{name: "the one of a renewal", at: func(d *deployment, r *replica, p *pipe) {
-			breaks := goroutinetest.PanicIn("(*term).renewOnce(")
+		{name: "the one that receives", at: func(_ *replica, _ *scripted, p *pipe) { p.in <- nil }},
+		{name: "the one of a renewal", at: func(r *replica, n *scripted, p *pipe) {
+			breaks := goroutinetest.PanicIn("(*Service).renew(")
 			r.store.before.Store(&breaks)
-			p.in <- request(&controlv1.RenewRequest{Csr: must(nodecert.Request(newKey(d.t)))(d.t)})
+			csr := must(nodecert.Request(newKey(r.d.t)))(r.d.t)
+			p.in <- request(&controlv1.RenewRequest{Csr: csr, Proof: controlstream.Signed(*provenBy(r.d.t, n.key, csr, r.d.clk.Now()))})
 		}},
 		{name: "the RPC's own", atSnapshot: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rec := &spans{}
-			d := deploy(t, options{tracer: rec})
-			r := d.replicas[0]
+			d := deploy(t, options{tracer: rec, relays: relays})
+			r := d.replicas[len(d.replicas)-1]
 			revision := d.revision(upstream("orders", "v1", 10))
 			ref := d.deliver(prod, revision)
 			_, beside := d.running(r, ref)
@@ -80,7 +87,7 @@ func TestStreamFault(t *testing.T) {
 					t.Fatalf("got %T, want a Snapshot", m.GetMessage())
 				}
 				r.sent(n, ref)
-				tt.at(d, r, p.pipe)
+				tt.at(r, n, p.pipe)
 			}
 			goroutinetest.Check(t, ended())
 			if st := r.status(n); st.Connected || len(r.s.all()) != 1 || r.s.local.streams() != 1 {

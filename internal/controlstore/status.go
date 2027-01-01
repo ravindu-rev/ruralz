@@ -10,17 +10,27 @@ import (
 	"time"
 )
 
-// StatusReplica is the status-forwarding kind of a replica's own status
-// report, which the Control Store sends and answers itself.
-const StatusReplica = "replicaStatus"
+// The status-forwarding kinds that the Control Store answers itself.
+const (
+	// StatusReplica is a replica's or a relay's own status report.
+	StatusReplica = "replicaStatus"
+	// StatusRelayed is a request of a relay, which the replica that feeds the
+	// relay passes on with the relay's name: its payload is a RelayedRequest.
+	StatusRelayed = "relayed"
+	// StatusPosition asks the leader how far it is: the payload of the answer
+	// is its Position. Replicas alone ask it.
+	StatusPosition = "position"
+)
 
-// ReplicaStatus is one replica's status report.
+// ReplicaStatus is the status report of one replica, or of one relay.
 type ReplicaStatus struct {
-	ServerID      ServerID `json:"serverId"`
-	Address       string   `json:"address"`
-	BinaryVersion string   `json:"binaryVersion"`
-	AppliedIndex  uint64   `json:"appliedIndex"`
-	SnapshotIndex uint64   `json:"snapshotIndex"`
+	ServerID ServerID `json:"serverId"`
+	// Address is that of the replica's 8092, or of the relay's 8091.
+	Address       string `json:"address"`
+	BinaryVersion string `json:"binaryVersion"`
+	AppliedIndex  uint64 `json:"appliedIndex"`
+	// SnapshotIndex is zero in a relay's, which takes no snapshot.
+	SnapshotIndex uint64 `json:"snapshotIndex"`
 	// ConfigDigest is the digest of the process configuration the replica
 	// applies.
 	ConfigDigest string `json:"configDigest,omitempty"`
@@ -34,6 +44,14 @@ type StatusRequest struct {
 	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
+// RelayedRequest is a request of a relay on its way to the leader. The leader
+// believes the replica that passed it on who the relay is, and reads everything
+// else that it has to know of the relay from the relay's record.
+type RelayedRequest struct {
+	Relay   ServerID      `json:"relay"`
+	Request StatusRequest `json:"request"`
+}
+
 // StatusResponse answers one request: accepted, a redirect to the leader,
 // or a rejection with its RZ code.
 type StatusResponse struct {
@@ -45,8 +63,22 @@ type StatusResponse struct {
 }
 
 // StatusHandler serves, on the leader, the status-forwarding requests of
-// the kinds other than StatusReplica, which followers send with SendStatus.
+// the kinds that the Control Store does not answer itself, which followers send
+// with SendStatus. Those of a relay come from that relay, whichever replica
+// passed them on.
 type StatusHandler func(ctx context.Context, from PeerIdentity, kind string, payload json.RawMessage) (json.RawMessage, error)
+
+// StatusKind is what the leader does with one status-forwarding kind that the
+// Control Store does not answer itself.
+type StatusKind struct {
+	// Answer answers a request.
+	Answer func(ctx context.Context, from PeerIdentity, payload json.RawMessage) (json.RawMessage, error)
+	// Relays is set for a kind that a regional relay may send too. Its Answer
+	// holds the relay to the Clusters of its record (View.ScopeOf), in the view that
+	// it acts on. Every other kind is a replica's alone, so a new one is refused to
+	// relays until somebody decides what of it a relay may say.
+	Relays bool
+}
 
 // StatusError is a status-forwarding request the leader's StatusHandler
 // refused, with the RZ code it gave.
@@ -81,7 +113,8 @@ func (r StatusResponse) Answer() (json.RawMessage, error) {
 	return r.Payload, nil
 }
 
-// LiveReport is the leader's newest status report of one replica.
+// LiveReport is the leader's newest status report of one replica, or of one
+// relay.
 type LiveReport struct {
 	ServerID      ServerID
 	Address       string

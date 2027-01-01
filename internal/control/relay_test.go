@@ -39,7 +39,7 @@ func (g *gateway) pull(n *node, ref string, key *signing.PublicKey) (string, err
 	}
 	transport := g.client(n).Transport()
 	defer transport.CloseIdleConnections()
-	repo, err := signing.NewRepository(signing.Reference{Registry: n.r.lns[1].Addr().String(), Repository: name}, signing.RegistryOptions{Transport: transport})
+	repo, err := signing.NewRepository(signing.Reference{Registry: n.r.lns[PortStream].Addr().String(), Repository: name}, signing.RegistryOptions{Transport: transport})
 	if err != nil {
 		g.t.Fatal(err)
 	}

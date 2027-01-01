@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
+	"github.com/ravindu-rev/ruralz/internal/relaycert"
 	pkiTest "github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 
@@ -194,6 +196,92 @@ func TestIssue(t *testing.T) {
 	forged[len(forged)-1] ^= 1
 	if _, err := a.IssueServer(forged, "control.example"); err == nil {
 		t.Error("a forged CSR was signed")
+	}
+}
+
+// TestIssueRelay: the peer certificate of a relay opens connections as that
+// relay and serves none, and its server certificate names its host, itself and
+// its Clusters, also as many of them as a relay may have.
+func TestIssueRelay(t *testing.T) {
+	a, _ := rig(t)
+	if err := a.Bootstrap(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	const id = "01J9ZK3M7Q8R2T4V6X8Y0A1B2C"
+	at := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	parse := func(der []byte, err error) *x509.Certificate {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	verify := func(cert *x509.Certificate, ca, host string, usage x509.ExtKeyUsage) error {
+		t.Helper()
+		pool, err := a.Pool(ca)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = cert.Verify(x509.VerifyOptions{Roots: pool, DNSName: host, KeyUsages: []x509.ExtKeyUsage{usage}, CurrentTime: at})
+		return err
+	}
+	peer := parse(a.IssueRelay(csr(t, elliptic.P256()), id))
+	if got, err := controlstore.PeerIdentityOf(peer); err != nil || got != (controlstore.PeerIdentity{Role: controlstore.RoleRelay, ServerID: id}) {
+		t.Errorf("the peer certificate is of %+v, %v", got, err)
+	}
+	if len(peer.DNSNames)+len(peer.IPAddresses) != 0 || peer.NotAfter.Sub(peer.NotBefore) < LeafLifetime {
+		t.Errorf("the peer certificate names the hosts %v %v, and is valid for %s", peer.DNSNames, peer.IPAddresses, peer.NotAfter.Sub(peer.NotBefore))
+	}
+	if err := verify(peer, KindPeer, "", x509.ExtKeyUsageClientAuth); err != nil {
+		t.Errorf("the relay cannot dial with its peer certificate: %v", err)
+	}
+	if err := verify(peer, KindPeer, "", x509.ExtKeyUsageServerAuth); err == nil {
+		t.Error("the peer certificate of a relay serves")
+	}
+
+	most := make([]string, controlstore.MaxRelayClusters)
+	for i := range most {
+		most[i] = fmt.Sprintf("%0253d", i)
+	}
+	for name, clusters := range map[string][]string{"one Cluster": {"eu"}, "two": {"eu", "us"}, "the most": most} {
+		server := parse(a.IssueRelayServer(csr(t, elliptic.P256()), id, "relay.us-east-1.example", clusters))
+		if err := verify(server, KindServer, "relay.us-east-1.example", x509.ExtKeyUsageServerAuth); err != nil {
+			t.Errorf("%s: a Node refuses the server certificate: %v", name, err)
+		}
+		if got, ok := relaycert.Of(server); !ok || got.ServerID != id || !slices.Equal(got.Clusters, clusters) {
+			t.Errorf("%s: the server certificate names the relay %q and %d Clusters", name, got.ServerID, len(got.Clusters))
+		}
+	}
+	for name, issue := range map[string]func() ([]byte, error){
+		"a relay whose ID is none": func() ([]byte, error) { return a.IssueRelay(csr(t, elliptic.P256()), "a/b") },
+		"a host that is none": func() ([]byte, error) {
+			return a.IssueRelayServer(csr(t, elliptic.P256()), id, "a host", []string{"eu"})
+		},
+		"another curve": func() ([]byte, error) { return a.IssueRelay(csr(t, elliptic.P384()), id) },
+	} {
+		if _, err := issue(); err == nil {
+			t.Errorf("%s gets a certificate", name)
+		}
+	}
+}
+
+// TestRelayBeneathABoundCA: a server CA that is bound to the URIs of some
+// domains certifies no relay, since no Node would accept that certificate.
+func TestRelayBeneathABoundCA(t *testing.T) {
+	_, files := supplied(t, pkiTest.CAOptions{PermittedURI: []string{"example.com"}})
+	a, _ := rig(t)
+	if err := a.Bootstrap(t.Context(), map[string]Supplied{KindServer: files}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.IssueRelayServer(csr(t, elliptic.P256()), "01JR", "relay.example", []string{"eu"}); err == nil || !strings.Contains(err.Error(), "certifies no relay") {
+		t.Errorf("IssueRelayServer = %v, want a refusal that says why", err)
+	}
+	if _, err := a.IssueServer(csr(t, elliptic.P256()), "control.example"); err != nil {
+		t.Errorf("a replica beneath the same CA: %v", err)
 	}
 }
 

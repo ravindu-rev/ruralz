@@ -48,8 +48,11 @@ const (
 	ActionFinalized = "control.finalized"
 	// ActionJoinTokenIssued: a join token was minted.
 	ActionJoinTokenIssued = "control.join-token.issued"
-	// ActionReplicaRemoved: a voter or pending member was removed and its
-	// peer certificates revoked.
+	// ActionReplicaChanged: the Clusters that a regional relay may serve were
+	// changed; the target names those before and after.
+	ActionReplicaChanged = "control.replica.changed"
+	// ActionReplicaRemoved: a voter or pending member, or a regional relay, was
+	// removed and its peer certificates revoked.
 	ActionReplicaRemoved = "control.replica.removed"
 	// ActionLeadershipTransferred: leadership moved off a replica on
 	// request.
@@ -117,6 +120,8 @@ const (
 	ActorSystem = "system"
 	// ActorReplica is a replica, by server ID.
 	ActorReplica = "replica"
+	// ActorRelay is a regional relay, by server ID.
+	ActorRelay = "relay"
 	// ActorJoinToken is a join token's redeemer, by token ID.
 	ActorJoinToken = "join-token"
 	// ActorNode is a Node, by node.id.

@@ -35,6 +35,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
+	"github.com/ravindu-rev/ruralz/internal/control/regional"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
 	"github.com/ravindu-rev/ruralz/internal/control/revocation"
@@ -77,13 +78,16 @@ const (
 // (target).
 const stopBound = 5 * time.Second
 
-// replica is one running Ruralz Control replica.
+// replica is one running Ruralz Control replica or, on the data directory of one,
+// a regional relay (regional.go).
 type replica struct {
 	o   Options
 	s   settings
 	clk clock.Clock
 	rt  *telemetry.Runtime
 	log *slog.Logger
+	// role is what the data directory belongs to, a replica or a relay.
+	role controlstore.Role
 
 	dir       replicadir.Dir
 	id        string
@@ -99,15 +103,20 @@ type replica struct {
 	cfg   atomic.Pointer[config.Config]
 
 	store controlstore.Replica
-	keys  *keys.Custodian
-	ca    *pki.Authority
-	// joiner serves the replicas that join, nil under the postgres driver,
-	// where none does.
+	// fed is the store of a relay, which a replica feeds; nil on a replica.
+	fed *regional.Store
+	ca  *pki.Authority
+	// What a replica has beside that and a relay has not, nil there: the keys of
+	// the deployment, hub, which serves the regional relays, joiner, which takes in
+	// the replicas and the relays that join, and what the REST API serves.
+	keys     *keys.Custodian
+	hub      *regional.Hub
 	joiner   *join.Joiner
 	access   *access.Directory
 	backups  *backup.Service
 	rest     *rest.Server
 	exporter *auditexport.Exporter
+
 	auth     *adminauth.Authenticator
 	creds    *credentials
 	notifier *sdnotify.Notifier
@@ -131,8 +140,10 @@ type replica struct {
 	// postgres driver one that never loaded the Control Store.
 	first bool
 
+	// api is the server of 8090, nil on a relay.
 	api, stream, admin *http.Server
-	lns                []net.Listener
+	// lns are the listeners of these, by their ports.
+	lns map[int]net.Listener
 	// webhook is 8093, nil on a replica that serves no conversion webhook.
 	webhook *webhook
 	// adminTLS is 9902's TLS configuration, nil for cleartext.
@@ -142,8 +153,9 @@ type replica struct {
 	retirement *retirement
 	// up is set, and begun closed, once the replica can read its Control Store
 	// and serves from it (begin). Until then 8090 answers that it is not loaded
-	// and 8091 ends every handshake, and so do the handlers of what other
-	// replicas ask, which the store may call while it opens.
+	// and 8091 ends every handshake, or on a relay refuses every call, and so do
+	// the handlers of what other replicas ask, which the store may call while it
+	// opens.
 	up       atomic.Bool
 	begun    chan struct{}
 	bound    atomic.Bool
@@ -155,9 +167,11 @@ type replica struct {
 	panicked  chan struct{}
 	panicOnce sync.Once
 
-	// reloadKick and renewKick wake the reload and renewal loops.
+	// reloadKick and renewKick wake the reload and renewal loops. recordKick wakes
+	// the reload loop of a relay once the relay's record changed.
 	reloadKick chan struct{}
 	renewKick  chan struct{}
+	recordKick chan struct{}
 	// pendingAudit is the digest of this replica's newest configuration
 	// application not audited yet (guarded by mu).
 	mu           sync.Mutex
@@ -172,11 +186,12 @@ type replica struct {
 	wg goroutine.Group
 }
 
-// start brings a replica up to serving: settings, process configuration,
-// data directory, telemetry, listeners, Control Store, keys, CAs and the
-// HTTP servers. A Control Store that cannot be read yet, as in a database that
-// does not answer, holds no start up: the replica then serves from it, by
-// begin, once it loaded. On error everything started is stopped.
+// start brings a replica, or a regional relay, up to serving: settings, process
+// configuration, data directory, telemetry, listeners, Control Store, keys, CAs
+// and the HTTP servers. A Control Store that cannot be read yet, as in a database
+// that does not answer, or on a relay that no replica fed yet, holds no start up:
+// the replica then serves from it, by begin, once it loaded. On error everything
+// started is stopped.
 func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	// No option of the OpenTelemetry SDK comes from the environment
 	// (ADR-0018), and its constructors run below.
@@ -185,19 +200,24 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	if err != nil {
 		return nil, err
 	}
+	dir := replicadir.Dir{Root: s.dataDir}
+	role, err := roleOf(dir, o)
+	if err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(s.configFile)
 	if err != nil {
 		return nil, refuse("%s: %w", EnvConfig, err)
 	}
-	cfg, err := readConfig(ctx, o, data, s.configFile)
+	cfg, err := readConfig(ctx, o, role, data, s.configFile)
 	if err != nil {
 		return nil, refuse("%w", err)
 	}
 	r := &replica{
-		o: o, s: s, clk: o.clock(), dir: replicadir.Dir{Root: s.dataDir}, start: cfg,
-		log: slog.New(slog.DiscardHandler), retirement: newRetirement(), begun: make(chan struct{}),
+		o: o, s: s, clk: o.clock(), role: role, dir: dir, start: cfg,
+		log: slog.New(slog.DiscardHandler), lns: map[int]net.Listener{}, retirement: newRetirement(), begun: make(chan struct{}),
 		failed: make(chan error, 1), panicked: make(chan struct{}),
-		reloadKick: make(chan struct{}, 1), renewKick: make(chan struct{}, 1),
+		reloadKick: make(chan struct{}, 1), renewKick: make(chan struct{}, 1), recordKick: make(chan struct{}, 1),
 	}
 	r.cfg.Store(cfg)
 	r.ctx, r.cancel = context.WithCancel(context.WithoutCancel(ctx))
@@ -225,7 +245,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		}
 	}
 	if r.rt, err = telemetry.New(telemetry.Options{ //nolint:contextcheck // the runtime's workers run on their own contexts until Shutdown, past the start.
-		Service: telemetry.ServiceControl, NodeID: r.id, Version: buildinfo.Get().Version, Stdout: stdout, Level: s.level, Clock: r.clk,
+		Service: telemetry.ServiceControl, Relay: r.isRelay(), NodeID: r.id, Version: buildinfo.Get().Version, Stdout: stdout, Level: s.level, Clock: r.clk,
 	}); err != nil {
 		return nil, refuse("telemetry: %w", err)
 	}
@@ -233,12 +253,12 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	r.run("telemetry", func() { _ = r.rt.Run(r.ctx) })
 	files, setMemoryLimit := o.memory()
 	cgroup.SetGoLimit(ctx, r.log, files, o.getenv(), setMemoryLimit)
-	fdlimit.Check(ctx, r.log, o.fileLimit, o.filesNeeded(r.ports()))
+	fdlimit.Check(ctx, r.log, o.fileLimit, r.filesNeeded())
 	watchdog := r.openNotifier(ctx)
 	if err := r.applyTelemetry(ctx, cfg); err != nil {
 		return nil, err
 	}
-	if r.met, err = newMetrics(r.rt.Meter()); err != nil {
+	if r.met, err = newMetrics(r.rt.Meter(), r.ports()); err != nil {
 		return nil, err
 	}
 	if err := r.met.setDigest(cfg.Digest); err != nil {
@@ -247,55 +267,89 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	if err := r.met.watchRetirement(&r.retirement.over); err != nil {
 		return nil, err
 	}
+	if r.auth, err = adminauth.New(s.admin, adminauth.Options{Logger: r.rt.Logger(componentAdmin)}); err != nil {
+		return nil, refuse("admin credentials: %w", err)
+	}
+	open := r.open
+	if r.isRelay() {
+		open = r.openRelay
+	}
+	if err := open(ctx); err != nil {
+		return nil, err
+	}
+	if err := r.serveHTTP(); err != nil { //nolint:contextcheck // each handshake of the servers has a context of its own.
+		return nil, err
+	}
+	r.run("process configuration", func() { r.reloadLoop(r.ctx) })
+	loading := errors.Is(r.store.View(func(controlstore.View) {}), controlstore.ErrLoading)
+	switch {
+	case loading && r.isRelay():
+		r.log.InfoContext(ctx, "regional relay waits for the state of its Clusters", slog.String(catalog.KeyServerID, r.id), slog.String(catalog.KeyAddress, r.advertise))
+	case loading:
+		r.log.InfoContext(ctx, "replica waits for its Control Store", slog.String(catalog.KeyServerID, r.id), slog.String(catalog.KeyAddress, r.advertise))
+	default:
+		if err := r.begin(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if err := r.notifyReady(ctx, watchdog); err != nil {
+		return nil, err
+	}
+	started = true
+	return r, nil
+}
+
+// open opens what a replica has: the ports, the Control Store, the keys, the CAs,
+// and what the REST API and the services serve of them.
+func (r *replica) open(ctx context.Context) error {
+	if err := r.met.ofReplica(); err != nil {
+		return err
+	}
+	cfg := r.start
 	kek, err := keys.LoadKEK(cfg.KeyEncryptionKeyFile)
 	if err != nil {
-		return nil, refuse("keyEncryptionKeyFile: %w", err)
+		return refuse("keyEncryptionKeyFile: %w", err)
 	}
 	var previous *keys.KEK
 	if cfg.PreviousKeyEncryptionKeyFile != "" {
 		if previous, err = keys.LoadKEK(cfg.PreviousKeyEncryptionKeyFile); err != nil {
-			return nil, refuse("previousKeyEncryptionKeyFile: %w", err)
+			return refuse("previousKeyEncryptionKeyFile: %w", err)
 		}
 	}
 	external, err := signer.Open(ctx, cfg.Signer)
 	if err != nil {
-		return nil, refuse("signer: %w", err)
-	}
-	if r.auth, err = adminauth.New(s.admin, adminauth.Options{Logger: r.rt.Logger(componentAdmin)}); err != nil {
-		return nil, refuse("admin credentials: %w", err)
+		return refuse("signer: %w", err)
 	}
 	r.webhook = r.newWebhook()
 	if r.creds, err = loadCredentials(r.dir, cfg, r.webhook.host(), apiNames(r.advertise)...); err != nil {
-		return nil, refuse("%w", err)
+		return refuse("%w", err)
 	}
 	peerLn, err := r.bind(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	r.serveWebhook()
 	if err := r.openStore(peerLn, kek, previous); err != nil {
-		return nil, err
+		return err
 	}
 	if r.keys, err = keys.New(keys.Options{
 		Store: r.store, KEK: kek, PreviousKEK: previous, External: external, ServerCA: r.serverCAFingerprint,
 		Clock: r.clk, Logger: r.rt.Logger(componentControl),
 	}); err != nil {
-		return nil, err
+		return err
 	}
 	r.ca = pki.New(r.store, r.keys, r.clk, r.id)
-	if !r.onPostgres() {
-		r.joiner = join.New(r.store, leadership{r.store}, r.ca, r.clk)
-	}
-	r.access = access.New(access.Options{Store: r.store, Sealer: r.keys, Clock: r.clk, Iterations: o.PasswordIterations})
+	r.joiner = join.New(r.store, leadership{r.store}, r.ca, r.clk, r.joins()...)
+	r.access = access.New(access.Options{Store: r.store, Sealer: r.keys, Clock: r.clk, Iterations: r.o.PasswordIterations})
 	if r.exporter, err = auditExporter(cfg, r.id); err != nil {
-		return nil, refuse("%w", err)
+		return refuse("%w", err)
 	}
 	r.backups = backup.NewService(backup.ServiceOptions{
 		Store: r.store, Signer: r.keys.Signer, Clock: r.clk,
 		Recipients: func() ([]backup.Recipient, error) { return backup.LoadRecipients(r.cfg.Load().Backup.RecipientFiles) },
 	})
 	if r.services, err = r.buildServices(); err != nil {
-		return nil, err
+		return err
 	}
 	if r.rest, err = rest.New(rest.Options{
 		Store: r.store, Access: r.access, Joiner: r.joiner, Meter: r.rt.Meter(), Tracer: r.rt.Tracer(), Clock: r.clk,
@@ -303,24 +357,11 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		Trust:       rest.Trust{Keys: r.keys, PluginTrustPolicy: func() json.RawMessage { return r.cfg.Load().PluginTrustPolicy }},
 		Revocations: r.revocations, GitOps: r.gitOps(), Rollouts: r.rollouts, Nodes: r.nodes, Live: r.live, Loaded: r.up.Load,
 	}); err != nil {
-		return nil, err
+		return err
 	}
 	r.run("forwarded requests", func() { r.rest.Run(r.ctx) })
 	r.queueConfigAudit(cfg.Digest)
-	if err := r.serveHTTP(); err != nil {
-		return nil, err
-	}
-	r.run("process configuration", func() { r.reloadLoop(r.ctx) })
-	if errors.Is(r.store.View(func(controlstore.View) {}), controlstore.ErrLoading) {
-		r.log.InfoContext(ctx, "replica waits for its Control Store", slog.String(catalog.KeyServerID, r.id), slog.String(catalog.KeyAddress, r.advertise))
-	} else if err := r.begin(ctx); err != nil {
-		return nil, err
-	}
-	if err := r.notifyReady(ctx, watchdog); err != nil {
-		return nil, err
-	}
-	started = true
-	return r, nil
+	return nil
 }
 
 // begin has the replica serve from its Control Store, which can be read: at
@@ -347,12 +388,18 @@ func (r *replica) begin(ctx context.Context) error {
 		r.endService(ctx)
 	}
 	r.up.Store(true)
-	r.run("leader work", func() { r.leaderLoop(r.ctx) })
+	if !r.isRelay() {
+		r.run("leader work", func() { r.leaderLoop(r.ctx) })
+		r.run("bootstrap credential", func() { r.watchBootstrapCredential(r.ctx) })
+	}
 	r.run("certificate renewal", func() { r.renewLoop(r.ctx) })
 	r.run("retirement", func() { r.watchRetirement(r.ctx) })
-	r.run("bootstrap credential", func() { r.watchBootstrapCredential(r.ctx) })
 	r.startServices()
 	close(r.begun)
+	if r.isRelay() {
+		r.log.InfoContext(ctx, "regional relay started", slog.String(catalog.KeyServerID, r.id), slog.String(catalog.KeyAddress, r.advertise))
+		return nil
+	}
 	r.log.InfoContext(ctx, "replica started",
 		slog.String(catalog.KeyServerID, r.id), slog.String(catalog.KeyAddress, r.advertise), slog.Bool(catalog.KeyFirstServe, r.first))
 	return nil
@@ -369,7 +416,8 @@ func (r *replica) begin(ctx context.Context) error {
 // a directory that a join left incomplete, or that lost its Control Store or
 // its server ID: serving it would start another deployment. The directory of a
 // replica under the other driver is refused too, as a deployment changes its
-// driver only by a backup and a restore.
+// driver only by a backup and a restore. A regional relay is never a first serve:
+// its join gave it all that it starts with (relayIdentity).
 func (r *replica) identity() (bool, error) {
 	if err := os.MkdirAll(r.dir.Root, nodedir.DirPerm); err != nil {
 		return false, refuse("%s: %w", EnvDataDir, err)
@@ -382,6 +430,9 @@ func (r *replica) identity() (bool, error) {
 	id, hasID, err := r.dir.ServerID()
 	if err != nil {
 		return false, refuse("%w", err)
+	}
+	if r.isRelay() {
+		return false, r.relayIdentity(id, hasID)
 	}
 	if r.onPostgres() {
 		return r.identityOnPostgres(id, hasID)
@@ -474,17 +525,17 @@ func (r *replica) heldIdentity(id, called string) error {
 }
 
 // ports returns the ports that the replica opens, beside 8093 for a conversion
-// webhook: without 8092 under the postgres driver, whose replicas meet in the
-// database.
+// webhook. Under the postgres driver, whose replicas meet in the database, 8092
+// is for regional relays alone, which dial it and have none themselves.
 func (r *replica) ports() []int {
-	if r.onPostgres() {
-		return []int{PortAPI, PortStream, PortAdmin}
+	if r.isRelay() {
+		return []int{PortStream, PortAdmin}
 	}
 	return []int{PortAPI, PortStream, PortPeer, PortAdmin}
 }
 
 // bind binds the ports, each within its limits, and returns the 8092
-// listener, which the Control Store serves, nil without one.
+// listener, which the Control Store serves, nil on a relay.
 func (r *replica) bind(ctx context.Context) (net.Listener, error) {
 	ports := r.ports()
 	if r.webhook != nil {
@@ -511,7 +562,7 @@ func (r *replica) bind(ctx context.Context) (net.Listener, error) {
 		case PortWebhook:
 			r.webhook.ln = ln
 		default:
-			r.lns = append(r.lns, ln)
+			r.lns[port] = ln
 		}
 	}
 	if err := r.met.watchConnections(bound); err != nil {
@@ -522,22 +573,30 @@ func (r *replica) bind(ctx context.Context) (net.Listener, error) {
 
 // openStore opens the Control Store with the driver controlStore.driver
 // names: over the 8092 listener peer, or in a database, where kek, or the one
-// it replaces, seals what the replicas tell each other.
+// it replaces, seals what the replicas tell each other, and where peer is for
+// regional relays alone.
 func (r *replica) openStore(peer net.Listener, kek, previous *keys.KEK) error {
 	var err error
 	if r.onPostgres() {
-		r.store, err = r.openPostgres(kek, previous)
+		r.store, err = r.openPostgres(peer, kek, previous)
 	} else {
 		r.store, err = r.openRaft(peer)
 	}
 	if err != nil {
 		return err
 	}
+	if r.o.store != nil {
+		r.store = r.o.store(r.store)
+	}
 	r.run("Control Store", func() { r.store.Run(r.ctx) })
 	if r.first && !r.onPostgres() {
 		if err := r.checkAlone(); err != nil {
 			return err
 		}
+	}
+	r.hub = regional.NewHub(regional.HubConfig{Store: r.store, Logger: r.rt.Logger(componentStore)})
+	if err := r.met.watchRelays(r.hub.Relays, func() int64 { return regional.Silent(r.store, r.clk.Now()) }); err != nil {
+		return err
 	}
 	return r.met.watchStore(r.store)
 }
@@ -552,14 +611,7 @@ func (r *replica) openRaft(peer net.Listener) (controlstore.Replica, error) {
 		TimedSoak:          time.Duration(cfg.ControlStore.FinalizeAfter),
 		TimedFinalizeAudit: r.finalizeAudit,
 		ConfigDigest:       func() string { return r.cfg.Load().Digest },
-		JoinHandler: func(ctx context.Context, c *controlstore.PeerConn) {
-			if c.Certificate == nil && portlimit.Uncertified(c.Conn) != nil {
-				return
-			}
-			if r.up.Load() && !r.retirement.over.Load() {
-				r.joiner.Serve(ctx, c, c.RemoteAddr().String())
-			}
-		},
+		JoinHandler:        r.serveJoin, RelayHandlers: r.relayHandlers(), ClusterOf: regional.ClusterOf,
 		ForwardHandler: r.serveForwarded, StatusHandler: r.handleStatus, OnHalt: r.halted,
 	}
 	if r.joinPeer != "" {
@@ -583,6 +635,44 @@ func (r *replica) openRaft(peer net.Listener) (controlstore.Replica, error) {
 	}
 	return store, nil
 }
+
+// serveJoin serves whoever joins the deployment on 8092.
+func (r *replica) serveJoin(ctx context.Context, c *controlstore.PeerConn) {
+	if c.Certificate == nil && portlimit.Uncertified(c.Conn) != nil {
+		return
+	}
+	if r.up.Load() && !r.retirement.over.Load() {
+		r.joiner.Serve(ctx, c, c.RemoteAddr().String())
+	}
+}
+
+// relayHandlers serve what a regional relay opens on 8092. A build that serves no
+// relays refuses it.
+func (r *replica) relayHandlers() map[controlstore.Class]controlstore.Handler {
+	serve := r.serveRelay
+	if !r.servesRelays() {
+		serve = func(ctx context.Context, c *controlstore.PeerConn) {
+			r.log.WarnContext(ctx, "8092 connection refused", slog.String(catalog.KeyServerID, string(c.Peer.ServerID)),
+				slog.String(catalog.KeyReason, fmt.Sprintf("class %s for a regional relay is %s", c.Class, controlstore.RelayMilestone().Tag())))
+		}
+	}
+	out := map[controlstore.Class]controlstore.Handler{}
+	for _, class := range regional.Classes() {
+		out[class] = serve
+	}
+	return out
+}
+
+// serveRelay serves a connection of a regional relay. A retired replica does so
+// too: its relays then learn that the deployment is over.
+func (r *replica) serveRelay(ctx context.Context, c *controlstore.PeerConn) {
+	if r.up.Load() {
+		r.hub.Serve(ctx, c)
+	}
+}
+
+// servesRelays reports whether this build serves regional relays.
+func (r *replica) servesRelays() bool { return r.o.serving().Serves(controlstore.RelayMilestone()) }
 
 // serveForwarded serves, on the leader, the requests of the REST API that
 // another replica forwards.
@@ -618,6 +708,20 @@ func (r *replica) checkAlone() error {
 		return refuse("%s holds a Control Store with other replicas but no peer certificate", r.dir.Root)
 	}
 	return nil
+}
+
+// joins says who joins the deployment: replicas, but under the postgres driver,
+// where the database and the key-encryption key admit one, and regional relays,
+// in a build that serves them.
+func (r *replica) joins() []join.Option {
+	var who []join.Option
+	if r.onPostgres() {
+		who = append(who, join.WithoutReplicas())
+	}
+	if r.servesRelays() {
+		who = append(who, join.WithRelays(r.store.SendStatus))
+	}
+	return who
 }
 
 // finalizeAudit is the audit entry of a version advance the timed soak

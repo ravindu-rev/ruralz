@@ -70,7 +70,7 @@ func (n *node) backup(t *testing.T, token string, flags ...string) (int, string,
 		}
 	}
 	return n.ruralz(t, append([]string{
-		"control", "backup", "--control", "https://" + n.r.lns[0].Addr().String(), "--token-file", tokenFile, "--ca-file", caFile,
+		"control", "backup", "--control", "https://" + n.r.lns[PortAPI].Addr().String(), "--token-file", tokenFile, "--ca-file", caFile,
 	}, flags...)...)
 }
 
@@ -551,7 +551,7 @@ func TestBackupResource(t *testing.T) {
 	if rep := b.c.call(http.MethodPost, path, nil, admin.s.headers()); rep.code() != access.CodeDenied || !strings.Contains(string(rep.body), rest.HeaderCSRF) {
 		t.Errorf("a session's backup without the CSRF echo = %d %s", rep.status, rep.body)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+n.r.lns[0].Addr().String()+path, nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+n.r.lns[PortAPI].Addr().String()+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

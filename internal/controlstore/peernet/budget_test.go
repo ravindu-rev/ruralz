@@ -1,7 +1,7 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-package raft
+package peernet
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest/peertest"
 )
 
 // waitDone waits for a blocked wait to return, under the bound.
@@ -18,8 +19,8 @@ func waitDone(t *testing.T, done <-chan error) error {
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(waitBound):
-		t.Fatal("the limiter never released the writer")
+	case <-time.After(peertest.WaitBound):
+		t.Fatal("the budget never released the writer")
 		return nil
 	}
 }
@@ -35,11 +36,11 @@ func mustWait(t *testing.T, done <-chan error, what string) {
 	}
 }
 
-// TestLimiterHoldsPeerRate: a full bucket passes one second of rate at
+// TestBudgetHoldsPeerRate: a full bucket passes one second of rate at
 // once, and the next byte waits for the clock.
-func TestLimiterHoldsPeerRate(t *testing.T) {
+func TestBudgetHoldsPeerRate(t *testing.T) {
 	fake := clocktest.New(testStart)
-	l := newLimiter(fake, 1000)
+	l := newBudget(fake, 1000)
 	ctx := t.Context()
 	if err := l.wait(ctx, 1000, false); err != nil {
 		t.Fatal(err)
@@ -58,7 +59,7 @@ func TestLimiterHoldsPeerRate(t *testing.T) {
 // behind it even once tokens return.
 func TestContentYieldsToRaft(t *testing.T) {
 	fake := clocktest.New(testStart)
-	l := newLimiter(fake, 1000)
+	l := newBudget(fake, 1000)
 	ctx := t.Context()
 	if err := l.wait(ctx, 1000, false); err != nil {
 		t.Fatal(err)
@@ -68,7 +69,7 @@ func TestContentYieldsToRaft(t *testing.T) {
 	armed(t, fake)
 	contentDone := make(chan error, 1)
 	go func() { contentDone <- l.wait(ctx, 100, false) }()
-	waitFor(t, "the content writer to queue behind Raft", func() bool {
+	peertest.WaitFor(t, "the content writer to queue behind Raft", func() bool {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		return l.raftWaiting == 1
@@ -90,11 +91,11 @@ func TestContentYieldsToRaft(t *testing.T) {
 	}
 }
 
-// TestLimiterLargeWriteAndCancel: a write larger than the bucket waits
+// TestBudgetLargeWriteAndCancel: a write larger than the bucket waits
 // for a full one and takes it into debt; a canceled wait returns.
-func TestLimiterLargeWriteAndCancel(t *testing.T) {
+func TestBudgetLargeWriteAndCancel(t *testing.T) {
 	fake := clocktest.New(testStart)
-	l := newLimiter(fake, 1000)
+	l := newBudget(fake, 1000)
 	if err := l.wait(t.Context(), 5000, true); err != nil {
 		t.Fatal(err)
 	}
@@ -111,19 +112,19 @@ func TestLimiterLargeWriteAndCancel(t *testing.T) {
 	}
 }
 
-// TestLimitersPerPeer keeps one bucket per peer.
-func TestLimitersPerPeer(t *testing.T) {
-	ls := newLimiters(clocktest.New(testStart), PeerRate)
+// TestBudgetsPerPeer keeps one bucket per peer.
+func TestBudgetsPerPeer(t *testing.T) {
+	ls := newBudgets(clocktest.New(testStart), PeerRate)
 	a, again, b := ls.of("a"), ls.of("a"), ls.of("b")
 	if a != again || a == b {
-		t.Error("limiters are not per peer")
+		t.Error("budgets are not per peer")
 	}
 }
 
 // armed waits until a wait has armed a fake timer.
 func armed(t *testing.T, fake *clocktest.Fake) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), waitBound)
+	ctx, cancel := context.WithTimeout(t.Context(), peertest.WaitBound)
 	defer cancel()
 	if err := fake.BlockUntil(ctx, 1); err != nil {
 		t.Fatalf("no wait armed a timer: %v", err)

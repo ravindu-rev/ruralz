@@ -144,7 +144,6 @@ func RequestHeader(ctx context.Context) http.Header {
 // the Node dials again with a renewed certificate. A request that is not
 // gRPC is refused with the status 403 and the code in its body.
 func RequireUnexpired(now func() time.Time, next http.Handler) http.Handler {
-	refuse := connect.NewErrorWriter()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || len(r.TLS.VerifiedChains[0]) == 0 {
 			next.ServeHTTP(w, r)
@@ -155,14 +154,20 @@ func RequireUnexpired(now func() time.Time, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		err := errcode.Errorf(CodeIdentity, "the Node certificate expired at %s", leaf.NotAfter.UTC().Format(time.RFC3339))
-		w.Header().Set("Connection", "close")
-		if refuse.IsSupported(r) {
-			_ = refuse.Write(w, r, toWire(err))
-			return
-		}
-		http.Error(w, err.Error(), http.StatusForbidden)
+		Refuse(w, r, errcode.Errorf(CodeIdentity, "the Node certificate expired at %s", leaf.NotAfter.UTC().Format(time.RFC3339)), http.StatusForbidden)
 	})
+}
+
+// Refuse answers a request with err, whatever it asks for, and has its connection
+// close: a call of the Control Stream with the code of err, and any other request
+// with a status and the text of err.
+func Refuse(w http.ResponseWriter, r *http.Request, err error, status int) {
+	w.Header().Set("Connection", "close")
+	if refuse := connect.NewErrorWriter(); refuse.IsSupported(r) {
+		_ = refuse.Write(w, r, toWire(err))
+		return
+	}
+	http.Error(w, err.Error(), status)
 }
 
 // PeerOf returns the Node a request's verified client certificate names,

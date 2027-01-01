@@ -16,7 +16,7 @@ Commands:
   control backup    Snapshot the Control Store and Node revocation list
   control confirm   Confirm the restore hold
   control finalize  Finalize a Ruralz Control upgrade
-  control join      Get a new replica's peer certificate
+  control join      Get the peer certificate of a new replica or relay
   control restore   Restore into an empty deployment
   control serve     Launch a ruralz-control replica
   dev run           Local ruralzd with Hot Reload

@@ -45,12 +45,8 @@ func TestRestoreShutsOutThePredecessor(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range rs {
-		if tc, _, err := r.store.trans.dial(boundedCtx(t), restored.addr, controlstore.ClassStatus); err == nil {
-			_ = tc.SetReadDeadline(time.Now().Add(waitBound))
-			if _, rerr := tc.Read(make([]byte, 1)); rerr == nil {
-				t.Errorf("the restored replica talked to predecessor replica %s", r.id)
-			}
-			r.store.trans.release(tc)
+		if _, err := r.store.net.Ask(boundedCtx(t), restored.addr, controlstore.StatusRequest{Kind: "ack"}); err == nil {
+			t.Errorf("the restored replica talked to predecessor replica %s", r.id)
 		}
 	}
 }

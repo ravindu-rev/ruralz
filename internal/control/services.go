@@ -5,16 +5,17 @@ package control
 
 import (
 	"context"
-	"encoding/json"
+	"maps"
 	"net/http"
 
+	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/goroutine"
 )
 
 // service is one part of Ruralz Control beside a replica's core, such as
 // the Git sources or the Control Stream: what it runs, what the leader
-// answers its replicas, and what it serves on 8091. The replica owns its
+// answers its replicas and relays, and what it serves on 8091. The replica owns its
 // goroutines: each function returns once its context ends.
 type service struct {
 	name string
@@ -25,9 +26,9 @@ type service struct {
 	// leave runs on the leader instead of lead once the deployment is
 	// retired, and ends what the service has outside of it; nil runs nothing.
 	leave func(ctx context.Context)
-	// status answers, on the leader, the status-forwarding kinds that the
-	// service's replicas send.
-	status map[string]statusHandler
+	// status is what the leader does with the status-forwarding kinds that the
+	// service sends, on a replica and, where the kind says so, on a regional relay.
+	status map[string]controlstore.StatusKind
 	// stream serves path prefixes on 8091.
 	stream map[string]http.Handler
 	// drain ends what the service serves as the replica stops, without
@@ -35,16 +36,12 @@ type service struct {
 	drain func()
 }
 
-// statusHandler answers one status-forwarding message of a replica.
-type statusHandler func(ctx context.Context, from controlstore.PeerIdentity, payload json.RawMessage) (json.RawMessage, error)
-
-// buildServices builds the services this build runs, in the order they
+// buildServices builds the services that a replica runs, in the order they
 // start. It runs once the Control Store, the keys and the CAs are open and
 // before anything serves, so no service meets a request early. A service
 // that sets a field of the replica for others comes before them.
 func (r *replica) buildServices() ([]service, error) {
-	var out []service
-	for _, build := range []func() (service, error){
+	return build(
 		r.revocationService,
 		r.streamService,
 		r.gitService,
@@ -52,8 +49,14 @@ func (r *replica) buildServices() ([]service, error) {
 		r.conversionService,
 		r.rolloutService,
 		r.relayService,
-	} {
-		s, err := build()
+	)
+}
+
+// build builds services in their order.
+func build(builders ...func() (service, error)) ([]service, error) {
+	out := make([]service, 0, len(builders))
+	for _, b := range builders {
+		s, err := b()
 		if err != nil {
 			return nil, err
 		}
@@ -104,15 +107,20 @@ func (r *replica) drainServices() {
 	}
 }
 
-// serviceStatus returns the service handler of a status kind, nil for
-// none.
-func (r *replica) serviceStatus(kind string) statusHandler {
-	for _, s := range r.services {
-		if h := s.status[kind]; h != nil {
-			return h
-		}
+// statusKinds returns what the leader does with each status-forwarding kind of its
+// replicas and regional relays: those of the replica itself, and those of its
+// services. It is the one list of what a relay may send (StatusKind.Relays); the
+// Control Store takes its own report beside them.
+func (r *replica) statusKinds() map[string]controlstore.StatusKind {
+	kinds := map[string]controlstore.StatusKind{
+		statusCertificates:   {Answer: r.answerCertificates, Relays: true},
+		statusConfigApplied:  {Answer: r.answerConfigApplied},
+		join.StatusRelayJoin: {Answer: r.joiner.PassedOn},
 	}
-	return nil
+	for _, s := range r.services {
+		maps.Copy(kinds, s.status)
+	}
+	return kinds
 }
 
 // streamMux is 8091: the services' path prefixes, and UNIMPLEMENTED for

@@ -17,21 +17,74 @@ import (
 )
 
 // Answer is the leader's side of a status request of another replica, or of
-// this one: a replica's own report, or a kind that StatusHandler serves. A
-// replica that does not lead names the leader it knows.
+// this one: a replica's own report, a request that a relay made of it, how far
+// the leader is, or a kind that StatusHandler serves. A replica that does not
+// lead names the leader it knows.
 func (k *Keeper) Answer(ctx context.Context, from controlstore.PeerIdentity, req controlstore.StatusRequest) controlstore.StatusResponse {
-	switch {
-	case req.Kind == controlstore.StatusReplica && req.Replica != nil:
-		// The replica that reports waits no longer for what the report
-		// commits.
-		ctx, cancel := context.WithTimeout(ctx, controlstore.SilenceLimit)
-		defer cancel()
-		return k.report(ctx, from.ServerID, *req.Replica)
-	case req.Kind != "" && req.Kind != controlstore.StatusReplica:
-		return k.serveStatus(ctx, from, req.Kind, req.Payload)
+	replica := from.Role == controlstore.RoleReplica
+	switch req.Kind {
+	case controlstore.StatusReplica:
+		if req.Replica != nil {
+			// The replica that reports waits no longer for what the report
+			// commits.
+			ctx, cancel := context.WithTimeout(ctx, controlstore.SilenceLimit)
+			defer cancel()
+			return k.report(ctx, from, *req.Replica)
+		}
+	case controlstore.StatusRelayed:
+		if replica {
+			return k.answerRelayed(ctx, req.Payload)
+		}
+	case controlstore.StatusPosition:
+		if replica {
+			return k.position()
+		}
+	case "":
 	default:
-		return controlstore.StatusResponse{Detail: fmt.Sprintf("malformed status request of kind %q", req.Kind)}
+		return k.serveStatus(ctx, from, req.Kind, req.Payload)
 	}
+	return controlstore.StatusResponse{Detail: fmt.Sprintf("malformed status request of kind %q", req.Kind)}
+}
+
+// position answers how far this replica is as the leader, which has applied
+// every entry that the deployment committed before it led.
+func (k *Keeper) position() controlstore.StatusResponse {
+	if err := k.cfg.CheckLeader(); err != nil {
+		return redirect(err)
+	}
+	var p controlstore.Position
+	k.machine.View(func(v controlstore.View) { p = v.Position() })
+	payload, err := json.Marshal(p)
+	if err != nil {
+		return controlstore.StatusResponse{Code: controlstore.CodeNoLeader, Detail: err.Error()}
+	}
+	return controlstore.StatusResponse{Accepted: true, Payload: payload}
+}
+
+// answerRelayed answers a request that a replica passed on for a relay, as the
+// relay's own. It takes nothing of a relay that is not on record, and a report
+// only for the relay itself, which says its release and its progress: the rest
+// of it is what the record says.
+func (k *Keeper) answerRelayed(ctx context.Context, payload json.RawMessage) controlstore.StatusResponse {
+	var r controlstore.RelayedRequest
+	if err := json.Unmarshal(payload, &r); err != nil {
+		return controlstore.StatusResponse{Code: controlstore.CodeNoLeader, Detail: fmt.Sprintf("a malformed request of a relay: %v", err)}
+	}
+	if err := k.cfg.CheckLeader(); err != nil {
+		return redirect(err)
+	}
+	var relay controlstore.Relay
+	var known bool
+	k.machine.View(func(v controlstore.View) { relay, known = v.Relay(r.Relay) })
+	if !known {
+		return controlstore.StatusResponse{Code: controlstore.CodeNoLeader, Detail: fmt.Sprintf("no relay %s is on record", r.Relay)}
+	}
+	if r.Request.Replica != nil {
+		st := *r.Request.Replica
+		st.ServerID, st.Address, st.SnapshotIndex = relay.ServerID, relay.Address, 0
+		r.Request.Replica = &st
+	}
+	return k.Answer(ctx, controlstore.PeerIdentity{Role: controlstore.RoleRelay, ServerID: relay.ServerID}, r.Request)
 }
 
 // redirect answers a request that reached a replica that does not lead.
@@ -50,6 +103,7 @@ type standing struct {
 	set     bool
 	last    *controlstore.VersionAdvance
 	members []controlstore.ServerID
+	relays  []controlstore.ServerID
 	reports map[controlstore.ServerID]controlstore.ReplicaReport
 }
 
@@ -61,7 +115,7 @@ func (k *Keeper) standing() standing {
 		if a, ok := v.LastAdvance(); ok {
 			st.last = &a
 		}
-		st.members = v.MemberIDs()
+		st.members, st.relays = v.MemberIDs(), v.RelayIDs()
 		st.reports = v.Reports()
 	})
 	return st
@@ -75,16 +129,17 @@ func (s standing) refusal(binary string) string {
 	return controlstore.ReportRefusal(s.version, binary, s.last, s.members, s.reports)
 }
 
-// Refusal returns why the leader refuses a status report from a replica of
-// the product version binary now, or "".
+// Refusal returns why the leader refuses a status report from a replica or a
+// relay of the product version binary now, or "".
 func (k *Keeper) Refusal(binary string) string { return k.standing().refusal(binary) }
 
-// report is the leader's side of a replica's own report: the driver does
-// what it means for the membership, a binary newer than the Control Store
-// version allows is refused with RZ-CP-021, and a changed binary version or
-// a snapshot reaching the last version-advance entry is committed.
-func (k *Keeper) report(ctx context.Context, from controlstore.ServerID, st controlstore.ReplicaStatus) controlstore.StatusResponse {
-	if from != st.ServerID {
+// report is the leader's side of the own report of a replica or a relay: the
+// driver does what a replica's means for the membership, which a relay never
+// has a part in, a binary newer than the Control Store version allows is refused
+// with RZ-CP-021, and a changed binary version or a snapshot reaching the last
+// version-advance entry is committed.
+func (k *Keeper) report(ctx context.Context, from controlstore.PeerIdentity, st controlstore.ReplicaStatus) controlstore.StatusResponse {
+	if from.ServerID != st.ServerID {
 		return controlstore.StatusResponse{Detail: "a replica reports only its own status"}
 	}
 	if err := k.cfg.CheckLeader(); err != nil {
@@ -101,7 +156,7 @@ func (k *Keeper) report(ctx context.Context, from controlstore.ServerID, st cont
 	}
 	k.mu.Unlock()
 	now := k.standing()
-	if k.cfg.Admit != nil {
+	if k.cfg.Admit != nil && from.Role == controlstore.RoleReplica {
 		k.cfg.Admit(ctx, st)
 	}
 	if !now.set {
@@ -146,7 +201,7 @@ func (k *Keeper) ClearReports() {
 }
 
 // LiveReports returns, on the leader, the newest report this term of
-// every member and pending member, ordered by server ID, so a replica
+// every member, pending member and relay, ordered by server ID, so a replica
 // whose process configuration differs shows; a follower receives none.
 func (k *Keeper) LiveReports() []controlstore.LiveReport {
 	if k.cfg.CheckLeader() != nil {
@@ -154,7 +209,7 @@ func (k *Keeper) LiveReports() []controlstore.LiveReport {
 	}
 	known := map[controlstore.ServerID]bool{}
 	k.machine.View(func(v controlstore.View) {
-		for _, id := range v.MemberIDs() {
+		for _, id := range slices.Concat(v.MemberIDs(), v.RelayIDs()) {
 			known[id] = true
 		}
 		for _, p := range v.Pending() {

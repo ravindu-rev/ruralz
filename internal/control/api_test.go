@@ -91,7 +91,7 @@ func (c *apiClient) call(method, path string, body any, headers map[string]strin
 		}
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(c.t.Context(), method, "https://"+c.n.r.lns[0].Addr().String()+path, rd)
+	req, err := http.NewRequestWithContext(c.t.Context(), method, "https://"+c.n.r.lns[PortAPI].Addr().String()+path, rd)
 	if err != nil {
 		c.t.Fatal(err)
 	}

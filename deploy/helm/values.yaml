@@ -86,7 +86,7 @@ control:
   # alone, and the chart sets none of them. relay.peers are the home Region's
   # replicas, or a load balancer in front of them, by names that resolve here;
   # relay.clusters are the Clusters it serves, and without them it serves all
-  # that its join token names:
+  # that the home Region lets it serve, at first those of its join token:
   #
   #   relay:
   #     peers: [control-relays.shop.example:8092]

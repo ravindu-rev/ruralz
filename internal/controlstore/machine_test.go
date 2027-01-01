@@ -196,6 +196,40 @@ func TestRecordPreconditions(t *testing.T) {
 	f.mustReject(RejectCondition, Delete{Bucket: "users", Key: "nobody", Cond: Cond{Index: 3}})
 }
 
+// TestRequire: a command that requires a record commits only while the record is
+// as it says, and leaves the record and the memory of changes alone.
+func TestRequire(t *testing.T) {
+	f := newFixture(t)
+	relay := f.mustAccept(Put{Bucket: BucketRelays, Key: "r1", Value: []byte("v1"), Cond: Cond{Absent: true}})
+	write := Put{Bucket: "nodes", Key: "n1", Value: []byte("enrolled")}
+	requires := func(c Cond) Require { return Require{Bucket: BucketRelays, Key: "r1", Cond: c} }
+	before := f.position()
+	f.mustAccept(requires(Cond{Index: relay.Index}), write)
+	if got := f.partsSince(before); len(got) != 1 || got[0].Scope != "nodes" {
+		t.Errorf("the command changed %+v, want the Node's record alone", got)
+	}
+	f.view(func(v View) {
+		if r, ok := v.Record(BucketRelays, "r1"); !ok || r.ModifyIndex != relay.Index || string(r.Value) != "v1" {
+			t.Errorf("the required record is %+v, want it untouched", r)
+		}
+	})
+	if rej := f.rejection(RejectCondition, write, requires(Cond{Index: relay.Index + 1})); rej.Op != 1 {
+		t.Errorf("rejected op = %d, want the requirement", rej.Op)
+	}
+	f.mustReject(RejectCondition, requires(Cond{Absent: true}), write)
+	for name, op := range map[string]Require{
+		"no condition": requires(Cond{}), "both conditions": requires(Cond{Absent: true, Index: 1}),
+		"no key": {Bucket: BucketRelays, Cond: Cond{Index: 1}}, "a malformed bucket": {Bucket: "Relays", Key: "r1", Cond: Cond{Absent: true}},
+	} {
+		if res, err := f.apply(op, write); err != nil || res.Rejected == nil || res.Rejected.Reason != RejectInvalid {
+			t.Errorf("%s: %+v, %v, want it rejected as %s", name, res, err, RejectInvalid)
+		}
+	}
+	f.mustAccept(Delete{Bucket: BucketRelays, Key: "r1"})
+	f.mustReject(RejectCondition, requires(Cond{Index: relay.Index}), write)
+	f.mustAccept(requires(Cond{Absent: true}), write)
+}
+
 // TestReferencesReleaseContent: an object is released only when its last
 // reference goes, by an overwrite or a delete.
 func TestReferencesReleaseContent(t *testing.T) {

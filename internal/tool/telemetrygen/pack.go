@@ -421,7 +421,7 @@ func controlDashboard() dashboardDef {
 	sel := `{cluster=~"$cluster"}`
 	return dashboardDef{
 		uid: "ruralz-control", title: dashControl,
-		description: "Leader and replicas, Rollouts, NACKs, Drift and Node count of the selected Clusters, Revision builds, audit export, revocation feeds, REST API, Control Streams, connections to the ports, Plugin pull relay and conversion webhook.",
+		description: "Leader and replicas, Rollouts, NACKs, Drift and Node count of the selected Clusters, Revision builds, audit export, revocation feeds, REST API, Control Streams, regional relays, connections to the ports, Plugin pull relay and conversion webhook.",
 		vars:        []queryVar{{name: "cluster", label: "Cluster", metric: catalog.ControlClusterNodes}},
 		panels: []panelDef{
 			ts("Leader", unitShort,
@@ -429,7 +429,7 @@ func controlDashboard() dashboardDef {
 				withDescription("1 on the replica that leads. RuralzControlNoLeader pages after a minute without one."),
 			ts("Time since the leader was heard", unitSeconds,
 				q(`max by (instance) (ruralz_control_leader_contact_age_seconds)`, "{{instance}}")).
-				withDescription("The line at 10 s is where RuralzControlReplicaStale tickets; at 30 s a stale replica sends its Nodes elsewhere.").
+				withDescription("The line at 10 s is where RuralzControlReplicaStale tickets; at 30 s a stale replica or regional relay sends its Nodes elsewhere.").
 				withThresholds(staleReplicaSeconds),
 			ts("Current Rollout state", unitShort,
 				q(`max by (cluster, state) (ruralz_control_rollout_state_info`+sel+`) > 0`, "{{cluster}} {{state}}")),
@@ -489,9 +489,19 @@ func controlDashboard() dashboardDef {
 			ts("Heartbeat aggregates dropped", unitOps,
 				q(`sum by (instance) (rate(ruralz_control_heartbeat_aggregates_dropped_total`+rateWindow+`))`, "{{instance}}")).
 				withDescription("Aggregates a replica dropped before it could forward them to the leader."),
+			ts("Regional relays", unitShort,
+				q(`max by (instance) (ruralz_control_feed_relays)`, "fed by {{instance}}"),
+				q(`max(ruralz_control_feed_silent_relays)`, "silent")).
+				withDescription("fed by: the relays that take their state from this replica; silent: those on record without a report of the last 15 s, which ticket after 5 minutes (RuralzControlRelaySilent)."),
+			ts("Whole states taken by a regional relay", unitShort,
+				q(`sum by (instance, reason) (increase(ruralz_control_feed_states_total`+rateWindow+`))`, "{{reason}} {{instance}}")).
+				withDescription("A relay takes the changes alone wherever it can. start: it had no state; epoch: a restore began another storeEpoch; sight: it may see something else than before; forgotten: it was away for too many changes, or could not take them as fast as they came; lost: the deployment lost a part of its history."),
+			ts("Messages of regional relays dropped", unitShort,
+				q(`max by (kind) (increase(ruralz_control_feed_dropped_total`+rateWindow+`))`, "{{kind}}")).
+				withDescription("What a relay said that it may not say, such as of a Node of another Cluster, or could not prove. A relay that works does neither: the leader's log names it."),
 			ts("Open connections by port", unitShort,
 				q(`max by (instance, port) (ruralz_control_connections)`, "{{port}} {{instance}}")).
-				withDescription("8090: REST API and Ruralz Console; 8091: Nodes; 8092: other replicas; 8093: conversion webhook; 9902: health, metrics and profiles."),
+				withDescription("8090: REST API and Ruralz Console; 8091: Nodes; 8092: other replicas and regional relays; 8093: conversion webhook; 9902: health, metrics and profiles."),
 			ts("Connections refused at a ceiling", unitOps,
 				q(`sum by (instance, port) (rate(ruralz_control_connections_refused_total`+rateWindow+`))`, "{{port}} {{instance}}")).
 				withDescription("A port with as many connections as it takes closes the next one. The log of the replica says which ceiling it was."),
@@ -513,7 +523,7 @@ func controlDashboard() dashboardDef {
 			ts("Process configuration", unitShort,
 				q(`max by (instance, digest) (ruralz_control_config_info) > 0`, "{{instance}} {{digest}}"),
 				q(`sum by (instance, result) (increase(ruralz_control_config_reloads_total`+rateWindow+`))`, "reload {{result}} {{instance}}")).
-				withDescription("The digest of the file each replica applies, which differs between replicas until all have reloaded, and the reloads."),
+				withDescription("The digest of the file each replica applies, which differs between replicas until all have reloaded, and the reloads. A regional relay has a file of its own."),
 			ts("Retired replicas", unitShort,
 				q(`max by (instance) (ruralz_control_retired_info)`, "{{instance}}")).
 				withDescription("1 on a replica that serves no more because a restored deployment replaced its own."),

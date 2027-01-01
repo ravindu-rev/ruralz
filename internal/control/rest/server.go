@@ -87,6 +87,7 @@ type Store interface {
 	FinalizeStatus() (controlstore.FinalizeStatus, error)
 	Finalize(ctx context.Context, audit []byte) error
 	RemoveVoter(ctx context.Context, id controlstore.ServerID, audit []byte) error
+	RemoveRelay(ctx context.Context, id controlstore.ServerID, audit []byte) error
 	TransferLeadership(ctx context.Context, from controlstore.ServerID) error
 	DialLeader(ctx context.Context) (net.Conn, error)
 	// WriteQuorum returns how many of voters voters a write needs.
@@ -97,8 +98,7 @@ type Store interface {
 type Options struct {
 	Store  Store
 	Access *access.Directory
-	// Joiner mints the tokens by which replicas join; nil for a Control Store
-	// that no replica joins, which a database holds.
+	// Joiner mints the tokens by which replicas and relays join.
 	Joiner *join.Joiner
 	// Loaded reports whether the replica has loaded its Control Store. Every
 	// operation answers RZ-CP-004 before; nil is always.
@@ -541,7 +541,7 @@ func (s *Server) problem(w http.ResponseWriter, id string, status int, err error
 		code, doc.StepUp, status = access.CodeDenied, true, http.StatusForbidden
 	case errors.Is(err, access.ErrNotFound):
 		code, status = access.CodeInvalid, http.StatusNotFound
-	case errors.Is(err, access.ErrExists):
+	case errors.Is(err, access.ErrExists), errors.Is(err, join.ErrFull):
 		code, status = access.CodeInvalid, http.StatusConflict
 	case code == "" && errors.Is(err, controlstore.ErrInvalid):
 		code, status = access.CodeInvalid, http.StatusBadRequest
@@ -620,6 +620,20 @@ func decode(r *http.Request, v any) error {
 	if err != nil {
 		return err
 	}
+	return decodeBytes(b, v)
+}
+
+// decodeIfAny is decode for an operation whose body may be left out.
+func decodeIfAny(r *http.Request, v any) error {
+	b, err := io.ReadAll(r.Body)
+	if err != nil || len(b) == 0 {
+		return err
+	}
+	return decodeBytes(b, v)
+}
+
+// decodeBytes reads the bytes of a strict JSON body.
+func decodeBytes(b []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {

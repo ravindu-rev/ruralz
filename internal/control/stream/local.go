@@ -99,12 +99,20 @@ type held struct {
 	// rev counts the changes of st, and sent is the count the leader has.
 	rev, sent uint64
 	takeovers takeovers
+	// proof shows the newest revocations that the Node acknowledged on its
+	// stream, nil for none and on a replica, whose word the leader takes, and
+	// proven is the sequence up to which the leader was shown one.
+	proof  *ackProof
+	proven uint64
 }
 
 // local is what one replica knows of its own Nodes. It implements the
 // follower's half of fleet.Live.
 type local struct {
 	clk clock.Clock
+	// proves is true on a regional relay, which shows the leader what its Nodes
+	// acknowledged.
+	proves bool
 
 	mu    sync.Mutex
 	nodes map[string]*held
@@ -124,9 +132,9 @@ type local struct {
 	urgent chan struct{}
 }
 
-func newLocal(clk clock.Clock) *local {
+func newLocal(clk clock.Clock, proves bool) *local {
 	return &local{
-		clk: clk, nodes: map[string]*held{}, dirty: map[string]struct{}{}, beats: map[string]struct{}{},
+		clk: clk, proves: proves, nodes: map[string]*held{}, dirty: map[string]struct{}{}, beats: map[string]struct{}{},
 		changed: make(chan struct{}), urgent: make(chan struct{}, 1),
 	}
 }
@@ -182,6 +190,8 @@ func (l *local) enter(s *session, st fleet.NodeStatus) (*session, bool) {
 	l.last++
 	st.Connected, st.LastSeen = true, now
 	h.st, h.sess, h.stream, h.opened, h.interval = st, s, l.last, now, controlstream.HeartbeatInterval
+	// What the leader took on an earlier stream is shown once more on this one.
+	h.proof, h.proven = nil, 0
 	s.stream = l.last
 	l.touch(h)
 	l.signal(true)

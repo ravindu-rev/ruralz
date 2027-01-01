@@ -164,56 +164,79 @@ func (s *Service) holdsRetirement() bool {
 	return held
 }
 
-// retired answers a replica's retirement record on the leader: it verifies
-// it again and commits it with its audit entry, once. It answers after the
-// leader's own replica retired too, as another replica may have learned of
-// the record first.
+// retired answers a retirement record on the leader, which a replica or a regional
+// relay passed on: it verifies it again and commits it with its audit entry, once. It
+// answers after the leader's own replica retired too, as another one may have learned
+// of the record first. The trust root signed the record, so it counts whoever brings
+// it. Of a relay the leader only takes the name of a Node of the relay's Clusters.
 func (t *term) retired(ctx context.Context, from controlstore.PeerIdentity, payload json.RawMessage) (any, error) {
 	var p presented
 	if err := json.Unmarshal(payload, &p); err != nil {
 		return nil, fmt.Errorf("stream: a retirement record: %w", err)
 	}
-	var own, known bool
+	for attempt := 1; ; attempt++ {
+		err := t.retireOnce(ctx, from, p)
+		if errors.Is(err, controlstore.ErrRejected) && attempt < proposeAttempts {
+			// Another replica brought the record, or the relay left meanwhile.
+			continue
+		}
+		if err != nil {
+			return answerOf(err)
+		}
+		return refusal{}, nil
+	}
+}
+
+// retireOnce verifies a retirement record and commits it unless the Control Store has
+// one, or fails with controlstore.ErrRejected when that changed meanwhile.
+func (t *term) retireOnce(ctx context.Context, from controlstore.PeerIdentity, p presented) error {
+	var w word
+	var known, node bool
 	var epoch uint64
-	var readErr error
+	var refused error
 	if err := t.s.o.Store.View(func(v controlstore.View) {
-		epoch = v.Epoch()
-		if known, readErr = Retired(v); known || readErr != nil {
+		w = wordOf(v, from)
+		if refused = w.known(); refused != nil {
 			return
 		}
-		own, readErr = OwnRetirement(v, p.Record)
+		node, epoch = w.names(v, p.NodeID), v.Epoch()
+		if known, refused = Retired(v); known || refused != nil {
+			return
+		}
+		own, err := OwnRetirement(v, p.Record)
+		if refused = err; err == nil && !own {
+			refused = errcode.Errorf(controlstream.CodeIdentity, "the retirement record names another deployment")
+		}
 	}); err != nil {
-		return nil, err
+		return err
 	}
-	switch {
-	case readErr != nil:
-		return nil, readErr
-	case known:
-		return refusal{}, nil
-	case !own:
-		return refuse(errcode.Errorf(controlstream.CodeIdentity, "the retirement record names another deployment")), nil
+	if known || refused != nil {
+		return refused
 	}
 	raw, err := json.Marshal(p.Record)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	actor, by := audit.Actor{Kind: audit.ActorNode, Name: p.NodeID}, "presented by node "+p.NodeID
-	if p.NodeID == "" {
+	source := p.Source
+	switch {
+	case relayed(from):
+		if source = w.source(clean(p.Source, maxSourceText)); !node {
+			actor, by = audit.Actor{Kind: audit.ActorRelay, Name: string(from.ServerID)}, "kept by regional relay "+string(from.ServerID)
+		}
+	case !node:
 		actor, by = audit.Actor{Kind: audit.ActorReplica, Name: string(from.ServerID)}, "kept by replica "+string(from.ServerID)
 	}
 	entry, err := audit.Entry{
 		Time: t.s.clk.Now().UTC(), Actor: actor, Action: audit.ActionTrustPolicyChanged,
-		Target: "retirement record of this deployment, " + by, Source: p.Source, Result: audit.ResultSuccess,
+		Target: "retirement record of this deployment, " + by, Source: source, Result: audit.ResultSuccess,
 	}.Encode()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if _, err := t.s.o.Store.Propose(ctx, controlstore.Proposal{Ops: []controlstore.Op{
+	_, err = t.s.o.Store.Propose(ctx, controlstore.Proposal{Ops: append(w.holds(),
 		controlstore.Put{Bucket: backup.BucketRecovery, Key: backup.RetiredKey(epoch), Value: raw, Cond: controlstore.Cond{Absent: true}},
 		controlstore.AppendAudit{Entries: [][]byte{entry}},
-	}}); err != nil && !errors.Is(err, controlstore.ErrRejected) {
-		return nil, err
-	}
-	// A rejected entry met the record another replica brought.
-	return refusal{}, nil
+	)})
+	return err
 }

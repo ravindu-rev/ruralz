@@ -412,7 +412,7 @@ func (t *Term) blocked(ctx context.Context, cluster fleet.Cluster, d controlstor
 		return "Revision " + d.String() + " of Environment " + cluster.Spec.Environment + " is not recorded anymore", "", nil
 	}
 	if t.undecided(cluster.Name) {
-		t.at(t.steady().Add(ReconnectGrace))
+		t.at(t.steady(cluster.Name).Add(ReconnectGrace))
 		return "Cluster " + cluster.Name + ": its Nodes have not all reported what they run", "", nil
 	}
 	nodes := t.nodesOf(cluster.Name)
@@ -428,7 +428,7 @@ func (t *Term) blocked(ctx context.Context, cluster fleet.Cluster, d controlstor
 		return "", "", err
 	}
 	if raises && t.reconnecting(cluster.Name) {
-		t.at(t.steady().Add(ReconnectGrace))
+		t.at(t.steady(cluster.Name).Add(ReconnectGrace))
 		return "Cluster " + cluster.Name + ": its Nodes have not all reported which schema levels they serve", "", nil
 	}
 	return "", "", nil

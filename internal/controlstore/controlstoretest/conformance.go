@@ -27,6 +27,10 @@ type Settings struct {
 	ConfigDigest       func() string
 	ForwardHandler     controlstore.Handler
 	StatusHandler      controlstore.StatusHandler
+	JoinHandler        controlstore.Handler
+	RelayHandlers      map[controlstore.Class]controlstore.Handler
+	KeepChanges        int
+	ClusterOf          func(bucket string, value []byte) string
 	OnHalt             func(*controlstore.HaltError)
 }
 

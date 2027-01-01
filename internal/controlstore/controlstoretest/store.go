@@ -40,10 +40,10 @@ type Store struct {
 }
 
 // New returns a leading store whose Control Store version is set, its
-// entries timed by clk.
-func New(clk clock.Clock) *Store {
+// entries timed by clk. Its Machine has opts.
+func New(clk clock.Clock, opts ...controlstore.MachineOption) *Store {
 	v := StoreVersion()
-	s := &Store{m: controlstore.NewMachine(v), clk: clk, leading: true, content: map[controlstore.Digest]controlstore.Object{}}
+	s := &Store{m: controlstore.NewMachine(v, opts...), clk: clk, leading: true, content: map[controlstore.Digest]controlstore.Object{}}
 	if _, err := s.apply([]controlstore.Op{controlstore.InitVersion{Version: v}}, v); err != nil {
 		panic(fmt.Sprintf("controlstoretest: set the Control Store version: %v", err))
 	}
@@ -81,16 +81,34 @@ func (s *Store) Propose(_ context.Context, p controlstore.Proposal) (controlstor
 		}
 		s.content[o.Digest()] = o
 	}
+	res, err := s.commit(p.Ops)
+	if err == nil {
+		s.Proposals++
+	}
+	return res, err
+}
+
+// CommitOwn commits one entry of ops that no caller can propose, as the leader of
+// a driver does for what it removes or finalizes.
+func (s *Store) CommitOwn(ops ...controlstore.Op) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.commit(ops)
+	return err
+}
+
+// commit commits ops as the next entry, in the version of the store; s.mu is
+// held.
+func (s *Store) commit(ops []controlstore.Op) (controlstore.Result, error) {
 	var version controlstore.Version
 	s.m.View(func(v controlstore.View) { version, _ = v.Version() })
-	res, err := s.apply(p.Ops, version)
+	res, err := s.apply(ops, version)
 	if err != nil {
 		return controlstore.Result{}, err
 	}
 	if res.Rejected != nil {
 		return res, fmt.Errorf("%w: %w", controlstore.ErrRejected, res.Rejected)
 	}
-	s.Proposals++
 	return res, nil
 }
 
@@ -149,7 +167,7 @@ func (s *Store) Content(_ context.Context, d controlstore.Digest) (controlstore.
 	defer s.mu.Unlock()
 	o, ok := s.content[d]
 	if !ok {
-		return controlstore.Object{}, fmt.Errorf("controlstoretest: no content %s", d)
+		return controlstore.Object{}, fmt.Errorf("%w: content %s", controlstore.ErrNotFound, d)
 	}
 	return o, nil
 }

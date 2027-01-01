@@ -18,6 +18,7 @@ func everyOp() []Op {
 	return []Op{
 		Put{Bucket: "b", Key: "k", Value: []byte("v"), Refs: []Digest{d}, Cond: Cond{Index: 3}},
 		Delete{Bucket: "b", Key: "k", Cond: Cond{Index: 4}},
+		Require{Bucket: "b", Key: "k", Cond: Cond{Index: 5}},
 		Assign{Assignment: assignment("c", "e", d, 1, 2, "s")},
 		Promote{Promotion: Promotion{Cluster: "c", PromotedDigest: d, Fence: Fence{Epoch: 1, Seq: 1}, Signed: []byte("p")}},
 		AcceptAnchorSet{AnchorSet: AnchorSet{Version: 2, Epoch: 2, Signed: []byte("a")}},
@@ -100,7 +101,7 @@ func TestDecodeRefusals(t *testing.T) {
 // checks guard the rest.
 func TestClientOps(t *testing.T) {
 	client := map[OpType]bool{
-		OpPut: true, OpDelete: true, OpAssign: true, OpPromote: true, OpAnchorSet: true, OpRecordRevision: true,
+		OpPut: true, OpDelete: true, OpRequire: true, OpAssign: true, OpPromote: true, OpAnchorSet: true, OpRecordRevision: true,
 		OpDropAssignments: true, OpAppendAudit: true, OpRecordBackup: true, OpAddPending: true,
 	}
 	for _, op := range everyOp() {

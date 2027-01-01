@@ -7,12 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/buildinfo"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
+	"github.com/ravindu-rev/ruralz/internal/control/regional"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/postgres"
@@ -28,9 +30,17 @@ const changeDriver = "a deployment changes controlStore.driver by a backup and r
 func (r *replica) onPostgres() bool { return r.start.ControlStore.Driver == config.DriverPostgres }
 
 // readConfig reads the process configuration data of the file name, for what the
-// options serve. It refuses one whose controlStore.postgres.urlFile holds
-// nothing that the postgres driver may connect with.
-func readConfig(ctx context.Context, o Options, data []byte, name string) (*config.Config, error) {
+// options serve and for the role of the data directory. It refuses one whose
+// controlStore.postgres.urlFile holds nothing that the postgres driver may connect
+// with.
+func readConfig(ctx context.Context, o Options, role controlstore.Role, data []byte, name string) (*config.Config, error) {
+	if role == controlstore.RoleRelay {
+		cfg, err := config.ParseRelay(ctx, data, name, o.serving())
+		if err != nil {
+			return nil, fmt.Errorf("the data directory belongs to a regional relay: %w", err)
+		}
+		return cfg, nil
+	}
 	cfg, err := config.ParseFor(ctx, data, name, o.serving())
 	if err != nil || cfg.ControlStore.Driver != config.DriverPostgres {
 		return cfg, err
@@ -49,7 +59,9 @@ func readConfig(ctx context.Context, o Options, data []byte, name string) (*conf
 // the server ID that its data directory holds, if it does. It needs no join:
 // one with an empty data directory takes a new server ID, and the database
 // tells whether there is a deployment already. The first serve is that of a
-// replica that never loaded the Control Store.
+// replica that never loaded the Control Store. Its peer certificate, which it
+// shows the regional relays on 8092, comes after that, so one that lies there
+// before is that of a replica over Raft.
 func (r *replica) identityOnPostgres(id string, hasID bool) (bool, error) {
 	hasStore, err := r.dir.HasControlStore()
 	if err != nil {
@@ -59,29 +71,37 @@ func (r *replica) identityOnPostgres(id string, hasID bool) (bool, error) {
 	if err != nil {
 		return false, refuse("%w", err)
 	}
-	_, err = r.dir.Chain(replicadir.Peer)
+	chain, err := r.dir.Chain(replicadir.Peer)
 	hasCert := err == nil
 	if err != nil && !errors.Is(err, replicadir.ErrNoCertificate) {
 		return false, refuse("%w", err)
-	}
-	if hasStore || joined || hasCert {
-		return false, refuse("%s belongs to a replica that keeps its Control Store over Raft: %s", r.dir.Root, changeDriver)
 	}
 	loaded, err := postgres.HasMarker(r.dir.Root)
 	switch {
 	case err != nil:
 		return false, refuse("%w", err)
-	case hasID:
-		return !loaded, r.heldIdentity(id, "the address of this data directory: a replica at another address takes an empty one")
-	case loaded:
+	case hasStore || joined || hasCert && !loaded:
+		return false, refuse("%s belongs to a replica that keeps its Control Store over Raft: %s", r.dir.Root, changeDriver)
+	case !hasID && loaded:
 		return false, refuse("%s holds the place of a replica in its Control Store but no %s", r.dir.Root, replicadir.ServerIDFile)
+	case !hasID:
+		return true, r.newIdentity()
 	}
-	return true, r.newIdentity()
+	if err := r.heldIdentity(id, "the address of this data directory: a replica at another address takes an empty one"); err != nil {
+		return false, err
+	}
+	if hasCert {
+		if err := checkPeerLeaf(chain[0], id, r.host); err != nil {
+			return false, refuse("the peer certificate in %s: %w", r.dir.Root, err)
+		}
+	}
+	return !loaded, nil
 }
 
 // openPostgres opens the Control Store in the database whose connection string
-// controlStore.postgres.urlFile holds. It returns before that is loaded.
-func (r *replica) openPostgres(kek, previous *keys.KEK) (controlstore.Replica, error) {
+// controlStore.postgres.urlFile holds, and the 8092 of regional relays on the
+// listener peer. It returns before the Control Store is loaded.
+func (r *replica) openPostgres(peer net.Listener, kek, previous *keys.KEK) (controlstore.Replica, error) {
 	cfg := r.cfg.Load()
 	pc := postgres.Config{
 		DataDir: r.dir.Root, ServerID: controlstore.ServerID(r.id), Address: r.advertise,
@@ -93,6 +113,7 @@ func (r *replica) openPostgres(kek, previous *keys.KEK) (controlstore.Replica, e
 		ConfigDigest:       func() string { return r.cfg.Load().Digest },
 		JoinAudit:          r.joinAudit,
 		ForwardHandler:     r.serveForwarded, MaxStreams: r.o.ceiling(PortPeer).all, StatusHandler: r.handleStatus,
+		Listener: peer, TLS: r.creds.peerSource(), JoinHandler: r.serveJoin, RelayHandlers: r.relayHandlers(), ClusterOf: regional.ClusterOf,
 		KEK: kek,
 		Check: func(v controlstore.View) *controlstore.HaltError {
 			if err := keys.CheckKEK(v, kek, previous); err != nil {

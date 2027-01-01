@@ -98,6 +98,15 @@ groups:
           dashboard: Ruralz Control and Rollouts
           description: The replica's log names the ceiling, and the Node that has reached its own
           summary: Ruralz Control replica {{ $labels.instance }} closes connections to port {{ $labels.port }}, which has as many as it takes
+      - alert: RuralzControlRelaySilent
+        expr: max(ruralz_control_feed_silent_relays) > 0
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          dashboard: Ruralz Control and Rollouts
+          description: 'Ruralz Console and GET /api/v1/replicas name the relay: it does not run, or reaches no replica. Remove one that is gone for good'
+          summary: A regional Ruralz Control relay does not report to its home Region
   - name: ruralz-control-slo-burn-rate
     rules:
       - alert: RuralzErrorBudgetBurnPage

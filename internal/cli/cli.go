@@ -87,7 +87,7 @@ type Options struct {
 	// Options, its Serves from what the build serves.
 	Plugin plugin.Options
 	// Control holds those of ruralz control serve and join; its Clock
-	// comes from these Options.
+	// comes from these Options, its Serving from what the build serves.
 	Control control.Options
 }
 
@@ -114,7 +114,7 @@ func registry(o Options, s milestone.Serving) []command.Spec {
 	specs = append(specs, plugin.Specs(po)...)
 	specs = append(specs, trust.Specs(trust.Options{Clock: o.Clock})...)
 	co := o.Control
-	co.Clock = o.Clock
+	co.Clock, co.Serving = o.Clock, &s
 	specs = append(specs, control.Specs(co)...)
 	specs = append(specs, rollout.Specs(rollout.Options{Clock: o.Clock})...)
 	specs = append(specs, ai.Specs(ai.Options{Clock: o.Clock, Stdin: o.Stdin, Serving: &s})...)

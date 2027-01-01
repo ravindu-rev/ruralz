@@ -93,6 +93,10 @@ const (
 	// of the JWKS refresh and the maximum token lifetime, 30 hours
 	// (target).
 	KeyUnseen = 6*time.Hour + revocation.MaxTokenLifetime
+	// ackGrace is how long a connected Node may take to acknowledge a key entry
+	// before it counts as one that cannot tell whether the key is served
+	// (target). Each new stream of a Node begins without an acknowledgment.
+	ackGrace = time.Minute
 	// passInterval is how often the leader looks for entries to collect.
 	passInterval = time.Minute
 	// expiryMargin is how long after its end an entry is collected, so a

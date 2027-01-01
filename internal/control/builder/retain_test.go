@@ -5,6 +5,7 @@ package builder
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -54,10 +55,18 @@ type liveFake struct {
 	fleet.Live
 	nodes  []fleet.NodeStatus
 	steady time.Time
+	// moved is when the streams of one Cluster alone were disturbed.
+	moved map[string]time.Time
 }
 
 func (l *liveFake) Nodes(string) []fleet.NodeStatus { return l.nodes }
-func (l *liveFake) Steady() time.Time               { return l.steady }
+
+func (l *liveFake) Steady(cluster string) time.Time {
+	if at := l.moved[cluster]; at.After(l.steady) {
+		return at
+	}
+	return l.steady
+}
 
 // TestPruneRevisions deletes the Revisions beyond the latest 50 that no Node
 // reports, no rollback may name and no promotion, Rollout or build holds,
@@ -65,6 +74,7 @@ func (l *liveFake) Steady() time.Time               { return l.steady }
 func TestPruneRevisions(t *testing.T) {
 	live := &liveFake{steady: testTime().Add(-reconnectGrace + time.Second)}
 	r := newRig(t, func(_ *rig, o *Options) { o.Live = live })
+	r.put(t, fleet.BucketClusters, "eu", fleet.Cluster{Name: "eu", Spec: v1alpha1.ClusterSpec{Environment: "prod"}})
 	var all []controlstore.Digest
 	for i := range controlstore.RevisionsKept + 12 {
 		all = append(all, r.recordText(t, "prod", fmt.Sprint("revision ", i)))
@@ -120,6 +130,50 @@ func TestPruneRevisions(t *testing.T) {
 	})
 	if r.store.HasContent(all[10]) || !r.store.HasContent(all[9]) {
 		t.Error("the content of a deleted Revision stays, or that of a kept one is gone")
+	}
+}
+
+// TestPruneOfADisturbedCluster keeps every Revision that a Node of a Cluster may
+// run whose regional relay was lost, also one of the Environment that the Cluster
+// was of when the Node enrolled, and deletes the old ones of every other
+// Environment meanwhile.
+func TestPruneOfADisturbedCluster(t *testing.T) {
+	live := &liveFake{moved: map[string]time.Time{"us": testTime()}}
+	r := newRig(t, func(_ *rig, o *Options) { o.Live = live })
+	r.put(t, fleet.BucketClusters, "eu", fleet.Cluster{Name: "eu", Spec: v1alpha1.ClusterSpec{Environment: "prod"}})
+	r.put(t, fleet.BucketClusters, "us", fleet.Cluster{Name: "us", Spec: v1alpha1.ClusterSpec{Environment: "stage"}})
+	r.put(t, fleet.BucketNodes, "n1", fleet.Node{ID: "n1", Cluster: "us", Environment: "qa"})
+	r.put(t, fleet.BucketNodes, "n2", fleet.Node{ID: "n2", Cluster: "eu", Environment: "prod"})
+	environments := []string{"prod", "qa", "stage"}
+	for _, environment := range environments {
+		for i := range controlstore.RevisionsKept + 2 {
+			r.recordText(t, environment, fmt.Sprint(environment, " revision ", i))
+		}
+	}
+	left := func() map[string]int {
+		out := map[string]int{}
+		r.see(t, func(v controlstore.View) error {
+			for _, environment := range environments {
+				out[environment] = len(v.Revisions(environment)) - controlstore.RevisionsKept
+			}
+			return nil
+		})
+		return out
+	}
+	for _, step := range []struct {
+		after time.Duration
+		want  map[string]int
+	}{
+		{after: 0, want: map[string]int{"prod": 0, "qa": 2, "stage": 2}},
+		{after: reconnectGrace, want: map[string]int{"prod": 0, "qa": 0, "stage": 0}},
+	} {
+		r.clk.Advance(step.after)
+		if err := r.Prune(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := left(); !maps.Equal(got, step.want) {
+			t.Errorf("%s after the relay was lost, %v Revisions are left beyond the latest %d, want %v", step.after, got, controlstore.RevisionsKept, step.want)
+		}
 	}
 }
 

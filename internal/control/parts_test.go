@@ -238,7 +238,7 @@ func TestStopFault(t *testing.T) {
 		service{name: "faulty", drain: goroutinetest.Panic},
 		service{name: "whole", drain: step("drain"), run: until(step("part"))},
 	)
-	r.lns = []net.Listener{closer{close: goroutinetest.Panic}, closer{close: step("listener")}}
+	r.lns = map[int]net.Listener{PortStream: closer{close: goroutinetest.Panic}, PortAdmin: closer{close: step("listener")}}
 	r.startServices()
 	// It has no Control Store either, which the transfer of the leadership uses.
 	code := -1

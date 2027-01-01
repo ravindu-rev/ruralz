@@ -589,6 +589,21 @@ func TestControlFamilies(t *testing.T) {
 			t.Errorf("Lookup(%s) = %v", f.Name, ok)
 		}
 	}
+	// A replica and a regional relay have all of them between them.
+	has := map[string]bool{}
+	for _, relay := range []bool{false, true} {
+		for _, f := range ControlFamiliesOf(relay) {
+			has[f.Name] = true
+			if relay && f.Name == ControlLeaderInfo || !relay && f.Name == ControlFeedStatesTotal {
+				t.Errorf("relay %t: a process has %s, which says nothing about it", relay, f.Name)
+			}
+		}
+	}
+	for _, f := range ControlFamilies() {
+		if !has[f.Name] {
+			t.Errorf("no process of Ruralz Control has %s", f.Name)
+		}
+	}
 	shared := ProcessFamilies()
 	if len(shared) != len(processFamilyNames()) {
 		t.Errorf("ProcessFamilies = %d families, want %d", len(shared), len(processFamilyNames()))

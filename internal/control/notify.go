@@ -52,7 +52,7 @@ func (r *replica) notifyReady(ctx context.Context, watchdog time.Duration) error
 	wd, err := sdnotify.NewWatchdog(sdnotify.WatchdogOptions{
 		Notifier: r.notifier, Interval: watchdog, Clock: r.clk, Logger: r.rt.Logger(componentWatchdog),
 		Parts: []sdnotify.Part{
-			{Name: "admin server", Probe: sdnotify.HealthzProbe(r.lns[2].Addr, r.adminTLS)},
+			{Name: "admin server", Probe: sdnotify.HealthzProbe(r.lns[PortAdmin].Addr, r.adminTLS)},
 			{Name: "Control Store", Probe: r.probeStore},
 		},
 	})
@@ -67,11 +67,15 @@ func (r *replica) notifyReady(ctx context.Context, watchdog time.Duration) error
 
 // followStart keeps STATUS= at what the replica waits for, looking every
 // ReportInterval, until the Control Store loaded, the replica serves from it and
-// 8090 and 8091 have their certificates.
+// its ports have their certificates.
 func (r *replica) followStart(ctx context.Context) {
 	t := r.clk.NewTimer(controlstore.ReportInterval)
 	defer t.Stop()
-	for _, done := range []<-chan struct{}{r.begun, r.store.Ready(), r.creds.api.issued, r.creds.server.issued} {
+	waitFor := []<-chan struct{}{r.begun, r.store.Ready()}
+	for _, cred := range r.creds.needed() {
+		waitFor = append(waitFor, cred.issued)
+	}
+	for _, done := range waitFor {
 		for waits := true; waits; r.syncStatus(ctx) {
 			select {
 			case <-done:

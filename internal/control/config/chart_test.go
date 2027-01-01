@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
@@ -32,7 +33,8 @@ func chartSchema(t *testing.T) map[string]any {
 	return root
 }
 
-// at follows keys from node, resolving each $ref within root.
+// at follows keys from node, resolving each $ref within root. What stands beside a
+// $ref holds as well.
 func at(root, node map[string]any, keys ...string) map[string]any {
 	resolve := func(n map[string]any) map[string]any {
 		for {
@@ -41,7 +43,12 @@ func at(root, node map[string]any, keys ...string) map[string]any {
 				return n
 			}
 			defs, _ := root["$defs"].(map[string]any)
-			n, _ = defs[strings.TrimPrefix(ref, "#/$defs/")].(map[string]any)
+			def, _ := defs[strings.TrimPrefix(ref, "#/$defs/")].(map[string]any)
+			beside := maps.Clone(n)
+			delete(beside, "$ref")
+			n = map[string]any{}
+			maps.Copy(n, def)
+			maps.Copy(n, beside)
 		}
 	}
 	node = resolve(node)
@@ -75,9 +82,10 @@ func settings(typ reflect.Type) map[string]reflect.Type {
 }
 
 // TestChartSchemaHoldsEverySetting holds the values.schema.json of the Helm
-// chart to the process configuration: control.config types every setting
-// Parse reads and closes every mapping, so the chart refuses at install
-// what ruralz-control would refuse at start, and takes everything else.
+// chart to the process configuration: control.config types every setting of a
+// replica and of a regional relay and closes every mapping, so the chart refuses
+// at install what ruralz-control would refuse at start, and takes everything
+// else. Which of the two a setting belongs to, the templates check.
 func TestChartSchemaHoldsEverySetting(t *testing.T) {
 	root := chartSchema(t)
 	var compare func(name string, node map[string]any, typ reflect.Type)
@@ -123,11 +131,6 @@ func TestChartSchemaHoldsEverySetting(t *testing.T) {
 				compare(strings.TrimPrefix(name+"."+key, "."), p, fields[key])
 			}
 			for _, key := range slices.Sorted(maps.Keys(props)) {
-				if typ == reflect.TypeFor[Config]() && key == "relay" {
-					// The settings of a regional relay, Planned (M4: Multi-region),
-					// are in the file of a relay alone, and Config is a replica's.
-					continue
-				}
 				if _, ok := fields[key]; !ok {
 					t.Errorf("%s: the schema names it, and Parse refuses it", strings.TrimPrefix(name+"."+key, "."))
 				}
@@ -213,10 +216,17 @@ func TestChartSchemaValues(t *testing.T) {
 	}
 }
 
-// admits reports whether the text schema node admits v by its pattern, and
-// by the one it must not match.
+// admits reports whether the text schema node admits v by its pattern, by the one
+// it must not match, and by its length.
 func admits(t *testing.T, node map[string]any, v string) bool {
 	t.Helper()
+	length := float64(utf8.RuneCountInString(v))
+	if least, ok := node["minLength"].(float64); ok && length < least {
+		return false
+	}
+	if most, ok := node["maxLength"].(float64); ok && length > most {
+		return false
+	}
 	matches := func(n map[string]any) (match, ok bool) {
 		pattern, ok := n["pattern"].(string)
 		if !ok {
@@ -238,8 +248,9 @@ func admits(t *testing.T, node map[string]any, v string) bool {
 }
 
 // TestChartSchemaForms holds the form the schema demands of a text to the
-// one Parse does, so the chart refuses at install what ruralz-control would
-// refuse at start, and no value it takes.
+// one Parse does, or ParseRelay for a setting of a regional relay, so the chart
+// refuses at install what ruralz-control would refuse at start, and no value it
+// takes.
 func TestChartSchemaForms(t *testing.T) {
 	const account = "enrollment: {serviceAccounts: [{cluster: prod, issuer: %s, audience: %s, subjects: [%s]}]}"
 	root := chartSchema(t)
@@ -340,6 +351,21 @@ func TestChartSchemaForms(t *testing.T) {
 			taken:   []string{"shop/nodes", "shop/nodes.v2", "s/" + strings.Repeat("n", 64)},
 			refused: []string{"nodes", "shop/", "/nodes", "shop/nodes/x", "Shop/nodes", "shop/Nodes", "shop/-nodes", "shop/nodes.", strings.Repeat("s", 64) + "/nodes"},
 		},
+		{
+			name: "a peer of a relay", setting: "relay.peers[]", file: "relay: {peers: [%s]}",
+			taken: []string{
+				"control-relays.shop.example:8092", "edge-control-0.edge-control-peers.ruralz.svc:8092", "control_1.example.:443", "localhost:1", "192.0.2.7:65535", "[2001:db8::7]:8092",
+			},
+			refused: []string{
+				"", "control.example", "control.example:", ":8092", "control.example:0", "control.example:65536", "control.example:http", "https://control.example:8092",
+				"control..example:8092", "control.example:8092/x", "control example:8092", "2001:db8::7:8092", "admin@control.example:8092",
+			},
+		},
+		{
+			name: "a Cluster of a relay", setting: "relay.clusters[]", file: "relay: {clusters: [%s]}",
+			taken:   []string{"prod-us-east", "a", "1c", strings.Repeat("a", 63)},
+			refused: []string{"", "Prod", "prod.eu", "prod_eu", "-prod", "prod-", "prod eu", strings.Repeat("a", 64)},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -352,14 +378,24 @@ func TestChartSchemaForms(t *testing.T) {
 				}
 			}
 			node := at(root, chartConfig(root), keys...)
+			parse := func(file string) error {
+				_, err := Parse(t.Context(), []byte("keyEncryptionKeyFile: /kek\n"+file+"\n"), "c.yaml")
+				return err
+			}
+			if strings.HasPrefix(tt.setting, relaySetting+".") {
+				parse = func(file string) error {
+					_, err := ParseRelay(t.Context(), []byte(file+"\n"), "c.yaml", milestone.Preview())
+					return err
+				}
+			}
 			for want, values := range map[bool][]string{true: tt.taken, false: tt.refused} {
 				for _, v := range values {
 					quoted, err := json.Marshal(v)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := Parse(t.Context(), []byte("keyEncryptionKeyFile: /kek\n"+fmt.Sprintf(tt.file, quoted)+"\n"), "c.yaml"); (err == nil) != want {
-						t.Errorf("Parse takes %q: %v, want %t", v, err, want)
+					if err := parse(fmt.Sprintf(tt.file, quoted)); (err == nil) != want {
+						t.Errorf("ruralz-control takes %q: %v, want %t", v, err, want)
 					}
 					if got := admits(t, node, v); got != want {
 						t.Errorf("the schema admits %q: %t, want %t", v, got, want)

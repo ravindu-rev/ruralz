@@ -7,13 +7,13 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,11 +25,23 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 )
 
-// What a replica says of the ports that wait for a certificate.
-const (
-	noCertificates      = "the leader has issued no certificate for 8090 and 8091 yet"
-	noCertificateOf8091 = "the leader has issued no certificate for 8091 yet"
-)
+// noCertificateFor is what a replica says of the ports that wait for a certificate.
+func noCertificateFor(ports string) string {
+	return "the leader has issued no certificate for " + ports + " yet"
+}
+
+// waitsFor is what a replica that starts says of the ports that wait for a
+// certificate: 8092 is one of them unless it joined over Raft, which gave it that one.
+func (h *harness) waitsFor(ports ...string) string {
+	if h.database != "" {
+		ports = append(ports, "8092")
+	}
+	last := len(ports) - 1
+	if last == 0 {
+		return noCertificateFor(ports[0])
+	}
+	return noCertificateFor(strings.Join(ports[:last], ", ") + " and " + ports[last])
+}
 
 // unready returns why /readyz says that the replica is not ready, nothing when it
 // is ready.
@@ -62,12 +74,15 @@ func (n *node) becomesReady(t *testing.T) {
 	})
 }
 
-// reaches returns why a client that trusts roots gets no TLS connection to the
-// replica's listener i, nil when it gets one.
-func (n *node) reaches(t *testing.T, roots *x509.CertPool, i int) error {
+// reaches returns why a client of the deployment gets no TLS connection to a port
+// of the replica, nil when it gets one.
+func (n *node) reaches(t *testing.T, port int) error {
 	t.Helper()
-	d := &tls.Dialer{Config: &tls.Config{RootCAs: roots, ServerName: n.host(), NextProtos: []string{"h2"}, MinVersion: tls.VersionTLS13, Time: n.h.clk.Now}}
-	conn, err := d.DialContext(t.Context(), "tcp", n.r.lns[i].Addr().String())
+	proto := "h2"
+	if port == PortPeer {
+		proto = string(controlstore.ClassJoin)
+	}
+	conn, err := (&tls.Dialer{Config: n.tlsOf(t, port, proto)}).DialContext(t.Context(), "tcp", n.at(port))
 	if err != nil {
 		return err
 	}
@@ -123,32 +138,38 @@ func (h *harness) withoutCredential(extra string) (n *node, cred string, put fun
 	return n, cred, put
 }
 
-// TestReadyWithItsCertificates: a new replica is not ready while 8090 or 8091 has no
-// certificate, as every handshake there fails, and says which. It is ready once the
+// TestReadyWithItsCertificates: a new replica is not ready while one of its ports has
+// no certificate, as every handshake there fails, and says which. It is ready once the
 // leader issued them, and has them from then on, so a later start needs no leader.
 func TestReadyWithItsCertificates(t *testing.T) {
 	for name, tc := range map[string]struct {
-		operators bool // whether 8090 has the operator's certificate
-		want      string
-		closed    []int // the listeners without one
+		operators bool  // whether 8090 has the operator's certificate
+		closed    []int // the ports without one, beside 8092 in a database
 	}{
-		"both of the leader":      {want: noCertificates, closed: []int{0, 1}},
-		"8090 has the operator's": {operators: true, want: noCertificateOf8091, closed: []int{1}},
+		"8090 has the leader's":   {closed: []int{PortAPI, PortStream}},
+		"8090 has the operator's": {operators: true, closed: []int{PortStream}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newGroup(t)
 			give := h.withheld()
 			first := h.firstServe("")
-			roots, settings := first.serverRoots(t), ""
+			settings, ports := "", []string{}
+			for _, port := range tc.closed {
+				ports = append(ports, strconv.Itoa(port))
+			}
+			want := h.waitsFor(ports...)
+			if h.database != "" {
+				tc.closed = append(tc.closed, PortPeer)
+			}
 			if tc.operators {
 				settings, _, _ = operatorCertificate(t)
 			}
 			n := h.another(t, first, settings)
 			for range 3 {
-				n.expectUnissued(t, tc.want)
-				for _, i := range tc.closed {
-					if n.reaches(t, roots, i) == nil {
-						t.Errorf("listener %d takes connections without a certificate", i)
+				n.expectUnissued(t, want)
+				for _, port := range tc.closed {
+					if n.reaches(t, port) == nil {
+						t.Errorf("port %d takes connections without a certificate", port)
 					}
 				}
 				h.walk(controlstore.ReportInterval)
@@ -159,9 +180,9 @@ func TestReadyWithItsCertificates(t *testing.T) {
 			n.becomesReady(t)
 			serves := func(when string) {
 				t.Helper()
-				for _, i := range tc.closed {
-					if err := n.reaches(t, roots, i); err != nil {
-						t.Errorf("listener %d %s: %v", i, when, err)
+				for _, port := range tc.closed {
+					if err := n.reaches(t, port); err != nil {
+						t.Errorf("port %d %s: %v", port, when, err)
 					}
 				}
 			}
@@ -183,7 +204,7 @@ func TestReadyWithItsBootstrapCredential(t *testing.T) {
 	h := newHarness(t)
 	settings, _, _ := operatorCertificate(t)
 	n, cred, put := h.withoutCredential(settings)
-	n.expectUnissued(t, noCertificateOf8091)
+	n.expectUnissued(t, noCertificateFor("8091 and 8092"))
 	if _, err := n.r.access.AuthenticateBearer(cred); err == nil {
 		t.Error("the deployment admits a bootstrap credential that it has not stored")
 	}
@@ -218,7 +239,7 @@ func TestNotifyCertificates(t *testing.T) {
 			return err == nil && strings.HasSuffix(s, "STATUS="+status)
 		})
 	}
-	shows("not ready: " + adminapi.ReasonListenersUnbound + " " + noCertificates)
+	shows("not ready: " + adminapi.ReasonListenersUnbound + " " + h.waitsFor("8090", "8091"))
 	give()
 	shows("ready")
 }

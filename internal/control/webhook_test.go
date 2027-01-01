@@ -783,9 +783,6 @@ func TestConversionWebhookPort(t *testing.T) {
 		{"a virtual machine", "", []bound{{8090, true}, {8091, true}, {8092, true}, {9902, true}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if h.database != "" {
-				tc.want = slices.DeleteFunc(tc.want, func(b bound) bool { return b.port == PortPeer })
-			}
 			var ports []bound
 			h.tweak = func(o *Options) {
 				listen := o.Listen

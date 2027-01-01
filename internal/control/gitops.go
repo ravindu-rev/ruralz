@@ -34,7 +34,8 @@ const gitDir = "git"
 // sources is what the sources of Revisions, Git, CRDs and pushes, share:
 // the client of the registries[] allowlist, which the online check and the
 // Plugin pull relay fetch through, the Revision builder, the applier of
-// Environments and Clusters, and the Git source.
+// Environments and Clusters, and the Git source. A regional relay has the client
+// alone.
 type sources struct {
 	registries  *registry.Client
 	builder     *builder.Builder
@@ -59,10 +60,7 @@ func (r *replica) gitService() (service, error) {
 			return service{}, err
 		}
 	}
-	s := sources{registries: registry.New(registry.Options{
-		Registries:  func() []config.Registry { return r.cfg.Load().Registries },
-		TrustPolicy: r.pluginTrustPolicy, RootCAs: r.o.RegistryCAs, Proxy: http.ProxyFromEnvironment, Clock: r.clk,
-	})}
+	s := sources{registries: r.registryClient(r.pluginTrustPolicy)}
 	if s.builder, err = builder.New(builder.Options{
 		Store: r.store, Signer: r.keys.Signer, PolicyArtifacts: s.registries.Policies(), PluginArtifacts: s.registries.Plugins(),
 		PinnedImages: s.registries.Pinned(),
@@ -90,6 +88,15 @@ func (r *replica) gitService() (service, error) {
 	}
 	r.sources = s
 	return service{name: "gitops", lead: s.git.Run}, nil
+}
+
+// registryClient returns the client of the registries of registries[], which checks
+// signatures under trustPolicy.
+func (r *replica) registryClient(trustPolicy func() ([]byte, error)) *registry.Client {
+	return registry.New(registry.Options{
+		Registries:  func() []config.Registry { return r.cfg.Load().Registries },
+		TrustPolicy: trustPolicy, RootCAs: r.o.RegistryCAs, Proxy: http.ProxyFromEnvironment, Clock: r.clk,
+	})
 }
 
 // definesBy reports whether the process configuration runs a source of

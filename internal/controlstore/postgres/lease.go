@@ -273,6 +273,10 @@ func (s *Store) Freshness() (controlstore.Freshness, time.Duration) {
 	return controlstore.FreshnessOf(false, age, s.cfg.Lease), age
 }
 
+// StaleAfter returns how long a replica is fresh without word from a leader,
+// which is the lease.
+func (s *Store) StaleAfter() time.Duration { return s.cfg.Lease }
+
 // LeaderInfo is ruralz_control_leader_info: 1 while this replica leads.
 func (s *Store) LeaderInfo() int64 {
 	if s.leadership() != nil {

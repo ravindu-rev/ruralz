@@ -168,6 +168,31 @@ func TestRotationWaitsForMissingNodes(t *testing.T) {
 	}
 }
 
+// TestRotationWaitsForTheDisturbedCluster waits for the missing Nodes of a
+// Cluster whose regional relay was lost, and not for those that another Cluster
+// misses for long.
+func TestRotationWaitsForTheDisturbedCluster(t *testing.T) {
+	for cluster, waits := range map[string]bool{"eu": true, "us": false} {
+		t.Run(cluster, func(t *testing.T) {
+			w, _ := servedWorld(t, 5, nil)
+			w.of("eu")[0].drop(time.Time{})
+			w.pass(ReconnectGrace + time.Minute)
+			w.live.disturbCluster(cluster, w.now())
+			held, old := w.onlineKeys()
+			next := w.nextKey()
+			w.anchor(false, held[0], next)
+			w.pass(time.Minute)
+			if _, active := w.onlineKeys(); (active == old) != waits {
+				t.Errorf("key %s signs after a disturbance in %s, the new one is %s", active, cluster, next.KeyID)
+			}
+			w.pass(ReconnectGrace)
+			if _, active := w.onlineKeys(); active != next.KeyID {
+				t.Error("the new key does not sign once the reconnect grace passed")
+			}
+		})
+	}
+}
+
 // TestRotationWithoutNodes completes where no Node ever enrolled.
 func TestRotationWithoutNodes(t *testing.T) {
 	w := newWorld(t)

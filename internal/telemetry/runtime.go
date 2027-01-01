@@ -43,6 +43,9 @@ var ErrClosed = errors.New("telemetry: runtime shut down")
 type Options struct {
 	// Service is the binary.
 	Service Service
+	// Relay is set for a ruralz-control that is a regional relay and no replica,
+	// which has other metric families.
+	Relay bool
 	// NodeID is the service.instance.id and the node_id of every log line
 	// (the ULID of internal/nodedir).
 	NodeID string
@@ -204,7 +207,7 @@ func (r *Runtime) build(o Options) error {
 	var families []catalog.Family
 	var leaderOnly []string
 	if o.Service == ServiceControl {
-		families = append(catalog.ProcessFamilies(), catalog.ControlFamilies()...)
+		families = append(catalog.ProcessFamilies(), catalog.ControlFamiliesOf(o.Relay)...)
 		leaderOnly = catalog.ControlLeaderFamilies()
 	}
 	var err error

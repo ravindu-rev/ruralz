@@ -57,6 +57,8 @@ tests:
         values: '0x90'
       - series: 'ruralz_control_connections_refused_total{instance="c1",job="control",port="8091"}'
         values: '0x90'
+      - series: 'ruralz_control_feed_silent_relays{instance="c1",job="control"}'
+        values: '0x90'
     alert_rule_test:
       - eval_time: 1m
         alertname: RuralzControlNoLeader
@@ -92,6 +94,9 @@ tests:
         alertname: RuralzControlConnectionsRefused
         exp_alerts: []
       - eval_time: 1m
+        alertname: RuralzControlRelaySilent
+        exp_alerts: []
+      - eval_time: 1m
         alertname: RuralzErrorBudgetBurnPage
         exp_alerts: []
       - eval_time: 1m
@@ -131,6 +136,9 @@ tests:
         alertname: RuralzControlConnectionsRefused
         exp_alerts: []
       - eval_time: 45m
+        alertname: RuralzControlRelaySilent
+        exp_alerts: []
+      - eval_time: 45m
         alertname: RuralzErrorBudgetBurnPage
         exp_alerts: []
       - eval_time: 45m
@@ -168,6 +176,9 @@ tests:
         exp_alerts: []
       - eval_time: 90m
         alertname: RuralzControlConnectionsRefused
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: RuralzControlRelaySilent
         exp_alerts: []
       - eval_time: 90m
         alertname: RuralzErrorBudgetBurnPage
@@ -509,6 +520,39 @@ tests:
               dashboard: Ruralz Control and Rollouts
               description: The replica's log names the ceiling, and the Node that has reached its own
               summary: Ruralz Control replica c1 closes connections to port 8091, which has as many as it takes
+
+  # A regional relay that does not report for 5 minutes tickets. One that starts
+  # anew does not, and neither does a new leader, which has no report of any
+  # relay in its first seconds.
+  - name: a silent regional relay
+    interval: 1m
+    input_series:
+      - series: 'ruralz_control_feed_silent_relays{instance="c1",job="control"}'
+        values: '0x4 1x1 0x3 1x9 0x3 stale'
+      - series: 'ruralz_control_feed_silent_relays{instance="c2",job="control"}'
+        values: '_x25 2 0x9'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RuralzControlRelaySilent
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: RuralzControlRelaySilent
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: RuralzControlRelaySilent
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              dashboard: Ruralz Control and Rollouts
+              description: 'Ruralz Console and GET /api/v1/replicas name the relay: it does not run, or reaches no replica. Remove one that is gone for good'
+              summary: A regional Ruralz Control relay does not report to its home Region
+      - eval_time: 22m
+        alertname: RuralzControlRelaySilent
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: RuralzControlRelaySilent
+        exp_alerts: []
 
   # SLO-CP-1: every all-at-once Rollout to at most 100 Nodes over 30 s burns at
   # 20 times the budget.

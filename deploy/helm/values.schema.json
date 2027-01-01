@@ -111,7 +111,7 @@
                   }
                 },
                 "clusters": {
-                  "description": "The Clusters it serves, some of those its join token names; all of them when unset.",
+                  "description": "The Clusters it serves, some of those that the home Region lets it serve; all of them when unset.",
                   "type": "array",
                   "minItems": 1,
                   "maxItems": 100,

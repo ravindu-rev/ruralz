@@ -584,7 +584,43 @@ const (
 	ControlConnectedNodes                  = "ruralz_control_connected_nodes"
 	ControlStreamReconnectsTotal           = "ruralz_control_stream_reconnects_total"
 	ControlHeartbeatAggregatesDroppedTotal = "ruralz_control_heartbeat_aggregates_dropped_total"
+	// The feed of the regional relays.
+	ControlFeedRelays       = "ruralz_control_feed_relays"
+	ControlFeedStatesTotal  = "ruralz_control_feed_states_total"
+	ControlFeedSilentRelays = "ruralz_control_feed_silent_relays"
+	ControlFeedDroppedTotal = "ruralz_control_feed_dropped_total"
 )
+
+// The kind values of ruralz_control_feed_dropped_total
+// (docs/architecture/04-control-plane-and-gitops.md "What the leader takes from a
+// relay").
+const (
+	// FeedDropEnroll is an Enroll request, and FeedDropRenew a renewal, that the
+	// leader refused for the relay that passed it on.
+	FeedDropEnroll = "enroll"
+	FeedDropRenew  = "renew"
+	// FeedDropReport is the status, the heartbeat or an event of a Node.
+	FeedDropReport = "report"
+	// FeedDropAck is what was to show that a Node acknowledged its revocations and
+	// does not.
+	FeedDropAck = "ack"
+)
+
+// FeedDropKinds returns the kind values of ruralz_control_feed_dropped_total in
+// label order.
+func FeedDropKinds() []string {
+	return []string{FeedDropAck, FeedDropEnroll, FeedDropRenew, FeedDropReport}
+}
+
+// FeedStateReasons returns the reason values of ruralz_control_feed_states_total in
+// label order: why a regional relay took the whole state of its Clusters and not
+// the changes alone. It had none yet; the storeEpoch is another one; it may see
+// something else than before; the replica does not know the changes any more; or the
+// deployment lost a part of the history that the relay had
+// (docs/architecture/04-control-plane-and-gitops.md "Relay feed").
+func FeedStateReasons() []string {
+	return []string{"start", "epoch", "sight", "forgotten", "lost"}
+}
 
 // ControlPorts returns the port values of ruralz_control_connections in
 // label order, the ports of a replica of Ruralz Control
@@ -677,7 +713,7 @@ func ControlOperations() []string {
 		"access.get", "access.users.create", "access.users.delete", "access.enroll", "access.bindings.create", "access.bindings.delete",
 		"access.tokens.create", "access.tokens.delete", "audit.list", "audit.verify", "audit.export",
 		"nodes.list", "nodes.get", "nodes.revoke", "enrollment-tokens.create",
-		"replicas.list", "replicas.create", "replicas.delete", "replicas.transfer", "control-store.get", "control-store.finalize", "control-store.confirm",
+		"replicas.list", "replicas.create", "replicas.delete", "replicas.allow", "replicas.transfer", "control-store.get", "control-store.finalize", "control-store.confirm",
 		"backup.list", "backup.create", "backup.revocation-list",
 		"trust.get", "trust.rotate", "trust.anchor-sets.create", "trust.root-links.create",
 		"session.get", "replicas.health",
@@ -702,7 +738,7 @@ func ControlAuditActions() []string {
 		"writeback.submitted", "rollout.changed", "node.token.issued", "node.enrolled", "node.revoked", "node.quarantined",
 		"node.redelivered", "definition.changed", "credential.revoked", "control.confirmed",
 		"trust-policy.changed", "signature.failed", "control.backup.created", "control.restored", "control.config.applied",
-		"control.ca.created", "control.join-token.issued", "control.replica.joined", "control.replica.removed",
+		"control.ca.created", "control.join-token.issued", "control.replica.joined", "control.replica.changed", "control.replica.removed",
 		"control.leadership.transferred", "control.finalized", "sso.config.changed",
 	}
 }
@@ -715,7 +751,7 @@ func ControlLeaderFamilies() []string {
 		ControlGitFetchesTotal,
 		ControlRolloutsTotal, ControlRolloutStateInfo, ControlRolloutDurationSeconds, ControlDriftNodes,
 		ControlQuarantinedNodes, ControlClusterNodes, ControlSchemaSkewNodes, ControlNacksTotal, ControlEnrollmentsTotal,
-		ControlRevocationEntries, ControlRevokedKeysServed,
+		ControlRevocationEntries, ControlRevokedKeysServed, ControlFeedSilentRelays, ControlFeedDroppedTotal,
 	}
 }
 
@@ -757,9 +793,30 @@ func ControlFamilies() []Family {
 		{ControlConnectedNodes, Gauge, BoundsNone, "{nodes}", []Label{cluster}, ClassNamed, false},
 		{ControlStreamReconnectsTotal, Counter, BoundsNone, "{reconnects}", []Label{{Name: "result", Values: StreamAdmissions()}}, ClassListener, false},
 		{ControlHeartbeatAggregatesDroppedTotal, Counter, BoundsNone, "{aggregates}", nil, ClassListener, false},
+		{ControlFeedRelays, Gauge, BoundsNone, "{relays}", nil, ClassListener, false},
+		{ControlFeedStatesTotal, Counter, BoundsNone, "{states}", []Label{{Name: "reason", Values: FeedStateReasons()}}, ClassListener, false},
+		{ControlFeedSilentRelays, Gauge, BoundsNone, "{relays}", nil, ClassListener, false},
+		{ControlFeedDroppedTotal, Counter, BoundsNone, "{messages}", []Label{{Name: "kind", Values: FeedDropKinds()}}, ClassListener, false},
 		{ControlRevocationEntries, Gauge, BoundsNone, "{entries}", nil, ClassListener, false},
 		{ControlRevokedKeysServed, Gauge, BoundsNone, "{keys}", nil, ClassListener, false},
 	}
+}
+
+// ControlFamiliesOf returns the families of ControlFamilies that one process of
+// Ruralz Control has, in catalog order: a replica all but what only a regional relay
+// counts, and a relay all but the replica series of what it does not do. Those of the
+// leader it has like a follower, which exports none of them. A series at 0 of what a
+// process does not do would read as an outage, as that of ruralz_control_leader_info
+// does (docs/architecture/10-observability.md "Control plane observability").
+func ControlFamiliesOf(relay bool) []Family {
+	without := []string{ControlFeedStatesTotal}
+	if relay {
+		without = []string{
+			ControlLeaderInfo, ControlRaftCommitDurationSeconds, ControlAPIRequestsTotal, ControlAuthFailuresTotal,
+			ControlCRDConversionsTotal, ControlCRDConversionDurationSeconds, ControlFeedRelays,
+		}
+	}
+	return slices.DeleteFunc(ControlFamilies(), func(f Family) bool { return slices.Contains(without, f.Name) })
 }
 
 // processFamilyNames are the families of Families that both binaries
@@ -1061,12 +1118,13 @@ const (
 	KeyExternal         = "external"
 	KeyCount            = "count"
 	KeyKEKID            = "kek_id"
-	// Ruralz Control replicas: a server ID, a peer address, whether a
-	// start is the first serve of an empty data directory, a process
-	// configuration digest, the settings a reload applies only at
-	// restart, a local credential and a certificate's end of validity.
+	// Ruralz Control replicas and relays: a server ID, a peer address, a
+	// binary's version, whether a start is the first serve of an empty data
+	// directory, a process configuration digest, the settings a reload applies
+	// only at restart, a local credential and a certificate's end of validity.
 	KeyServerID   = "server_id"
 	KeyAddress    = "address"
+	KeyVersion    = "version"
 	KeyFirstServe = "first_serve"
 	KeyDigest     = "digest"
 	KeySettings   = "settings"

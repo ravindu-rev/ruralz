@@ -50,6 +50,10 @@ type rig struct {
 	ca     *pki.Authority
 	joiner *Joiner
 	lead   *lead
+
+	mu sync.Mutex
+	// hello, unless nil, sees every handshake of serve (guarded by mu).
+	hello func(*tls.ClientHelloInfo)
 }
 
 func newRig(t *testing.T) *rig {
@@ -119,7 +123,15 @@ func (r *rig) serve(j *Joiner, leafOnly bool) string {
 	if leafOnly {
 		chain = chain[:1]
 	}
-	cfg := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{ALPN}, Certificates: []tls.Certificate{{Certificate: chain, PrivateKey: k}}}
+	cert := tls.Certificate{Certificate: chain, PrivateKey: k}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: []string{ALPN}, GetCertificate: func(h *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.hello != nil {
+			r.hello(h)
+		}
+		return &cert, nil
+	}}
 	tl := tls.NewListener(ln, cfg)
 	var wg sync.WaitGroup
 	ctx, cancel := context.WithCancel(context.Background())

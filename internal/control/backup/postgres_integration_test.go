@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest/postgresserver"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/peernet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/postgres"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/signed"
@@ -135,7 +136,7 @@ func TestRestoreIntoPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	served := openRaft(t, raft.Config{
-		DataDir: dir, ServerID: controlstore.ServerID(onRaft.ServerID), Address: o.Advertise, Listener: ln, TLS: raft.StaticTLS{Cert: credential(chain, key), Pool: nil}, Clock: b.clk,
+		DataDir: dir, ServerID: controlstore.ServerID(onRaft.ServerID), Address: o.Advertise, Listener: ln, TLS: peernet.StaticTLS{Cert: credential(chain, key), Pool: nil}, Clock: b.clk,
 	})
 	err = served.View(func(v controlstore.View) {
 		if m := v.Members(); len(m) != 1 || string(m[0].ServerID) != onRaft.ServerID || !v.Revoked(controlstore.ServerID(res.ServerID)) || !v.Revoked(replicaID) {

@@ -161,12 +161,13 @@ func TestKeyIsCollectedOnceUnseen(t *testing.T) {
 	const h = time.Hour
 	seen := func(at time.Duration, connected bool) func(c *control) {
 		return func(c *control) {
-			c.live.report(fleet.NodeStatus{NodeID: "node-a", Connected: connected, LastSeen: t0().Add(at), RevokedKeysServed: []fleet.ServedKey{{Issuer: issuer, KeyID: "leaked"}}})
+			c.live.report(fleet.NodeStatus{NodeID: "node-a", Connected: connected, LastSeen: t0().Add(at), RevocationSeq: holdsAll, RevokedKeysServed: []fleet.ServedKey{{Issuer: issuer, KeyID: "leaked"}}})
 		}
 	}
-	idle := func(c *control) {
-		c.live.report(fleet.NodeStatus{NodeID: "node-a", Connected: true, LastSeen: c.clk.Now()})
+	holding := func(c *control, node string, seq uint64) {
+		c.live.report(fleet.NodeStatus{NodeID: node, Connected: true, LastSeen: c.clk.Now(), RevocationSeq: seq})
 	}
+	idle := func(c *control) { holding(c, "node-a", holdsAll) }
 	tests := []struct {
 		name  string
 		setup func(c *control)
@@ -179,13 +180,26 @@ func TestKeyIsCollectedOnceUnseen(t *testing.T) {
 		{"a key a Node saw once", seen(0, true), func(c *control) { seen(h, true)(c); c.pass(0); idle(c) }, 31 * h},
 		{"a key a Node saw before it left", idle, func(c *control) {
 			seen(h, false)(c)
-			c.live.report(fleet.NodeStatus{NodeID: "node-b", Connected: true})
+			holding(c, "node-b", holdsAll)
 		}, 31 * h},
 		{"a replica came back", idle, func(c *control) { c.live.setSteady(t0().Add(h)) }, 31 * h},
 		{"no Node was there to see it", func(*control) {}, idle, 31 * h},
 		{"another key is served", func(c *control) {
-			c.live.report(fleet.NodeStatus{NodeID: "node-a", Connected: true, LastSeen: t0(), RevokedKeysServed: []fleet.ServedKey{{Issuer: issuer, KeyID: "good"}, {Issuer: "https://other.example", KeyID: "leaked"}}})
+			c.live.report(fleet.NodeStatus{NodeID: "node-a", Connected: true, LastSeen: t0(), RevocationSeq: holdsAll, RevokedKeysServed: []fleet.ServedKey{{Issuer: issuer, KeyID: "good"}, {Issuer: "https://other.example", KeyID: "leaked"}}})
 		}, nil, 30 * h},
+		{"a Node that did not hold the entry", func(c *control) { idle(c); holding(c, "node-b", base()) }, func(c *control) { holding(c, "node-b", base()+1) }, 31 * h},
+		{"a disconnected Node that does not", func(c *control) {
+			idle(c)
+			c.live.report(fleet.NodeStatus{NodeID: "node-b", LastSeen: t0()})
+		}, nil, 30 * h},
+		{"a Node whose streams begin again and again", idle, func(c *control) {
+			for range 10 {
+				holding(c, "node-a", 0)
+				c.pass(ackGrace - time.Second)
+				idle(c)
+				c.pass(time.Second)
+			}
+		}, 30 * h},
 		{"a new leader's term", idle, func(c *control) { c.term(); c.live.setSteady(t0().Add(h)) }, 31 * h},
 	}
 	for _, tt := range tests {
@@ -205,7 +219,7 @@ func TestKeyIsCollectedOnceUnseen(t *testing.T) {
 				tt.after(c)
 			}
 			c.work()
-			c.pass(tt.want - h - passInterval)
+			c.pass(t0().Add(tt.want - passInterval).Sub(c.clk.Now()))
 			if _, err := c.Get(e.ID); err != nil {
 				t.Fatalf("the entry is gone a minute early: %v", err)
 			}

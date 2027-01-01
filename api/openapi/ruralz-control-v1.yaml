@@ -494,7 +494,7 @@ paths:
     get:
       operationId: replicas.list
       tags: [replicas]
-      summary: Members and pending members with the leader's newest report of each.
+      summary: Members, pending members and, after them, the regional relays with their Clusters, each with the leader's newest report of it.
       x-ruralz-role: admin
       x-ruralz-step-up: false
       responses:
@@ -509,9 +509,15 @@ paths:
     post:
       operationId: replicas.create
       tags: [replicas]
-      summary: Mint a one-time join token naming the leader's peer address; RZ-CP-007 where the Control Store is in PostgreSQL, as no replica joins there.
+      summary: Mint a one-time join token naming the leader's peer address, for a replica, also without a body, or for a regional relay. RZ-CP-007 for a replica where the Control Store is in PostgreSQL, as none joins there; 404 for a Cluster that is not defined; RZ-CP-025 with 409 when the deployment has as many relays as it may.
       x-ruralz-role: admin
       x-ruralz-step-up: false
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JoinTokenRequest"
       responses:
         "201":
           description: Minted.
@@ -525,7 +531,7 @@ paths:
     delete:
       operationId: replicas.delete
       tags: [replicas]
-      summary: Remove a voter or pending member and revoke its peer certificates.
+      summary: Remove a voter, a pending member or a regional relay and revoke its peer certificates.
       x-ruralz-role: admin
       x-ruralz-step-up: true
       parameters:
@@ -534,6 +540,30 @@ paths:
       responses:
         "204":
           description: Removed.
+        default:
+          $ref: "#/components/responses/Problem"
+  /api/v1/replicas/{serverId}/allow:
+    post:
+      operationId: replicas.allow
+      tags: [replicas]
+      summary: Change which Clusters a regional relay may serve; those of the request take the place of the ones before, without another join or a restart of the relay. 404 for a server ID that is no relay's and for a Cluster that is new to the relay and not defined.
+      x-ruralz-role: admin
+      x-ruralz-step-up: false
+      parameters:
+        - $ref: "#/components/parameters/ServerID"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RelayClustersRequest"
+      responses:
+        "200":
+          description: The Clusters before and after; the same ones change nothing.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RelayClusters"
         default:
           $ref: "#/components/responses/Problem"
   /api/v1/replicas/{serverId}/transfer:
@@ -554,7 +584,7 @@ paths:
     get:
       operationId: replicas.health
       tags: [replicas]
-      summary: The replicas' health without peer addresses, log indexes or configuration digests; RZ-CP-004 when no replica leads.
+      summary: The health of the replicas and the regional relays without addresses, log indexes or configuration digests; RZ-CP-004 when no replica leads.
       x-ruralz-role: viewer
       x-ruralz-step-up: false
       responses:
@@ -2132,7 +2162,7 @@ components:
             type: string
         source:
           type: string
-          description: The client address.
+          description: The client address, and for what a regional relay passed on the relay too.
         result:
           type: string
           enum: [success, failure]
@@ -2170,6 +2200,7 @@ components:
         - control.ca.created
         - control.join-token.issued
         - control.replica.joined
+        - control.replica.changed
         - control.replica.removed
         - control.leadership.transferred
         - control.finalized
@@ -2430,15 +2461,22 @@ components:
           type: array
           items:
             type: object
-            required: [serverId, address, membership, leader, configMatches]
+            required: [serverId, address, membership, leader]
             properties:
               serverId:
                 type: string
               address:
                 type: string
+                description: The peer address of a replica, or the address of a relay that its Nodes dial.
               membership:
                 type: string
-                enum: [voter, non-voter, pending]
+                enum: [voter, non-voter, pending, relay]
+                description: A relay is no member, and no majority counts it.
+              clusters:
+                type: array
+                description: The Clusters that a relay may serve.
+                items:
+                  type: string
               leader:
                 type: boolean
               binaryVersion:
@@ -2451,12 +2489,29 @@ components:
                 type: string
               configMatches:
                 type: boolean
+                description: Whether the replica's process configuration is the leader's; absent for a relay, which has one of its own.
               lastReport:
                 type: string
                 format: date-time
+    JoinTokenRequest:
+      type: object
+      description: Whom the join token is for.
+      additionalProperties: false
+      properties:
+        role:
+          type: string
+          enum: [replica, relay]
+          default: replica
+        clusters:
+          type: array
+          description: The Clusters that a relay may serve, each of them defined and named once; only with the role relay, which needs them.
+          minItems: 1
+          maxItems: 100
+          items:
+            type: string
     JoinToken:
       type: object
-      required: [token, peer, expires]
+      required: [token, peer, expires, role]
       properties:
         token:
           type: string
@@ -2465,6 +2520,43 @@ components:
         expires:
           type: string
           format: date-time
+        role:
+          type: string
+          enum: [replica, relay]
+          description: What the token makes of who redeems it.
+        clusters:
+          type: array
+          description: The Clusters that the relay may serve.
+          items:
+            type: string
+    RelayClustersRequest:
+      type: object
+      required: [clusters]
+      additionalProperties: false
+      properties:
+        clusters:
+          type: array
+          description: All Clusters that the relay may serve from now on, each of them named once.
+          minItems: 1
+          maxItems: 100
+          items:
+            type: string
+    RelayClusters:
+      type: object
+      required: [serverId, clusters, before]
+      properties:
+        serverId:
+          type: string
+        clusters:
+          type: array
+          description: The Clusters that the relay may serve now.
+          items:
+            type: string
+        before:
+          type: array
+          description: The Clusters that the relay could serve before.
+          items:
+            type: string
     ReplicaHealth:
       type: object
       required: [version, voters, majority, reporting, replicas]
@@ -2486,13 +2578,18 @@ components:
           type: array
           items:
             type: object
-            required: [serverId, membership, leader, reporting, configMatches]
+            required: [serverId, membership, leader, reporting]
             properties:
               serverId:
                 type: string
               membership:
                 type: string
-                enum: [voter, non-voter, pending]
+                enum: [voter, non-voter, pending, relay]
+              clusters:
+                type: array
+                description: The Clusters that a relay may serve.
+                items:
+                  type: string
               leader:
                 type: boolean
               reporting:
@@ -2502,7 +2599,7 @@ components:
                 type: string
               configMatches:
                 type: boolean
-                description: Whether the replica's process configuration is the leader's.
+                description: Whether the replica's process configuration is the leader's; absent for a relay, which has one of its own.
               lastReport:
                 type: string
                 format: date-time
@@ -2595,10 +2692,23 @@ components:
                 type: string
               snapshotIndex:
                 type: integer
+        relays:
+          type: array
+          description: Each regional relay's newest committed report; absent without a relay.
+          items:
+            type: object
+            required: [serverId, reported]
+            properties:
+              serverId:
+                type: string
+              reported:
+                type: boolean
+              binaryVersion:
+                type: string
         soakStart:
           type: string
           format: date-time
-          description: When the last replica began to report target; absent until every replica does.
+          description: When the last replica or relay began to report target; absent until every one does.
         soakEnds:
           type: string
           format: date-time

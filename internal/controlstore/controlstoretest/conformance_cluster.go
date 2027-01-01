@@ -29,6 +29,8 @@ func RunClusterConformance(t *testing.T, on Runner) {
 		{"deposed leader", testDeposedLeader},
 		{"forwarding", testForwarding},
 		{"reports", testReports},
+		{"relays", testRelays},
+		{"changes for relays", testChanges},
 		{"upgrade", testUpgrade},
 		{"backup of a follower", func(c *trial) {
 			c.three()

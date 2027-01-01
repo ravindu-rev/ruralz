@@ -17,7 +17,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -38,16 +37,10 @@ import (
 
 // at returns where a port of the replica listens.
 func (n *node) at(port int) string {
-	switch port {
-	case PortAPI:
-		return n.r.lns[0].Addr().String()
-	case PortStream:
-		return n.r.lns[1].Addr().String()
-	case PortAdmin:
-		return n.r.lns[2].Addr().String()
-	default:
-		return n.advertise()
+	if ln := n.r.lns[port]; ln != nil {
+		return ln.Addr().String()
 	}
+	return n.advertise()
 }
 
 // connections returns the metrics of the connections of a port: how many are
@@ -70,7 +63,7 @@ func (n *node) connections(t *testing.T, port int) (open, refused float64) {
 // leaves the clock alone.
 func (n *node) opens(t *testing.T, port int, want int64) {
 	t.Helper()
-	ln := n.r.lns[slices.Index([]int{PortAPI, PortStream, PortAdmin}, port)].(*portlimit.Listener)
+	ln := n.r.lns[port].(*portlimit.Listener)
 	waitFor(t, fmt.Sprintf("%d open connections of %d", want, port), func() bool { return ln.Open() == want })
 }
 
@@ -216,11 +209,7 @@ func TestPortCeilings(t *testing.T) {
 	h := newHarness(t)
 	h.tweak = func(o *Options) { o.ceilings = func(int) ceiling { return ceiling{all: 2} } }
 	n := h.firstServe("")
-	ports := []int{PortAPI, PortStream, PortAdmin}
-	if h.database == "" {
-		ports = append(ports, PortPeer)
-	}
-	for _, port := range ports {
+	for _, port := range []int{PortAPI, PortStream, PortAdmin, PortPeer} {
 		t.Run(strconv.Itoa(port), func(t *testing.T) {
 			end := n.occupy(t, port)
 			n.occupy(t, port)
@@ -370,12 +359,9 @@ func TestCountNode(t *testing.T) {
 
 // TestFileDescriptorWarning: a replica warns at its start when the process may
 // have fewer files open than the connections of its ports and its own files
-// come to, and starts all the same. One without 8092 needs none for that port.
+// come to, and starts all the same.
 func TestFileDescriptorWarning(t *testing.T) {
 	need := uint64(2_000 + 20_000 + 5_000 + 256 + 512 + 1_024)
-	if onDatabase != nil {
-		need -= 5_000
-	}
 	for name, tt := range map[string]struct {
 		limit   uint64
 		limited bool

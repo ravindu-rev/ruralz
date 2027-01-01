@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest/peertest"
 )
 
 // TestConformance holds the driver to the contract of every Control Store
@@ -26,10 +27,26 @@ func TestConformance(t *testing.T) {
 	})
 }
 
+// TestPortConformance holds 8092 to what it is for relays and for who joins
+// under every driver.
+func TestPortConformance(t *testing.T) {
+	controlstoretest.RunPortConformance(t, func(t *testing.T, run func(*testing.T, controlstoretest.Ported)) {
+		run(t, &conformed{c: newCluster(t)})
+	})
+}
+
 // conformed is a cluster as the conformance suite drives it.
 type conformed struct {
 	c    *cluster
 	left string
+}
+
+// PKI implements controlstoretest.Ported.
+func (d *conformed) PKI() *peertest.PKI { return d.c.pki }
+
+// Connect implements controlstoretest.Ported.
+func (d *conformed) Connect(ctx context.Context, id controlstore.ServerID) (net.Conn, error) {
+	return (&net.Dialer{}).DialContext(ctx, "tcp", d.c.replicas[id].addr)
 }
 
 // Clock implements controlstoretest.Deployment.
@@ -52,6 +69,8 @@ func (d *conformed) Start(id controlstore.ServerID, s controlstoretest.Settings)
 		cfg.BinaryVersion, cfg.AuditRetention, cfg.ConfigDigest = s.BinaryVersion, s.AuditRetention, s.ConfigDigest
 		cfg.TimedSoak, cfg.TimedFinalizeAudit = s.TimedSoak, s.TimedFinalizeAudit
 		cfg.ForwardHandler, cfg.StatusHandler, cfg.OnHalt = s.ForwardHandler, s.StatusHandler, s.OnHalt
+		cfg.JoinHandler, cfg.RelayHandlers = s.JoinHandler, s.RelayHandlers
+		cfg.KeepChanges, cfg.ClusterOf = s.KeepChanges, s.ClusterOf
 	}
 	r := c.replicas[id]
 	switch {

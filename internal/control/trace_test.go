@@ -128,7 +128,7 @@ func TestRESTSpans(t *testing.T) {
 	if outer.ParentSpanID() != caller || inner.ParentSpanID() != outer.SpanID() || inner.SpanID() == "" {
 		t.Errorf("the follower's span %s is under %q, and the leader's under %q", outer.SpanID(), outer.ParentSpanID(), inner.ParentSpanID())
 	}
-	address, port, _ := strings.Cut(follower.r.lns[0].Addr().String(), ":")
+	address, port, _ := strings.Cut(follower.r.lns[PortAPI].Addr().String(), ":")
 	for replica, s := range map[string]otlpsink.Span{"follower": outer, "leader": inner} {
 		if s.Name() != "GET /api/v1/rollouts/{id}" || s.Kind().String() != "SPAN_KIND_SERVER" {
 			t.Errorf("the %s's span is the %s %q", replica, s.Kind(), s.Name())

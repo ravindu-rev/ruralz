@@ -91,7 +91,7 @@ func (refusing) Node(string) (NodeStatus, bool) { return NodeStatus{}, false }
 func (r refusing) Nodes(cluster string) []NodeStatus {
 	return slices.DeleteFunc(slices.Clone(r), func(n NodeStatus) bool { return n.Cluster != cluster })
 }
-func (refusing) Steady() time.Time        { return time.Time{} }
+func (refusing) Steady(string) time.Time  { return time.Time{} }
 func (refusing) Changed() <-chan struct{} { return nil }
 
 // TestProgrammed follows a Revision's newest Rollout in each Cluster of its

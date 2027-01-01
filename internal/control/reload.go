@@ -23,7 +23,8 @@ import (
 // file changes, checked every reload interval
 // (docs/architecture/04-control-plane-and-gitops.md "Process
 // configuration"), and retries a configuration audit entry not committed
-// yet at the status report cadence.
+// yet at the status report cadence. Of a relay it looks at the file again when the
+// relay's record changed, which decides what relay.clusters[] may name.
 func (r *replica) reloadLoop(ctx context.Context) {
 	interval := r.o.reloadInterval()
 	t := r.clk.NewTimer(interval)
@@ -31,14 +32,20 @@ func (r *replica) reloadLoop(ctx context.Context) {
 	lastRefused := ""
 	var nextFlush time.Time
 	for {
+		recorded := false
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C():
 			t.Reset(interval)
 		case <-r.reloadKick:
+		case <-r.recordKick:
+			recorded, lastRefused = true, ""
 		}
 		lastRefused = r.reloadOnce(ctx, lastRefused)
+		if recorded {
+			r.warnUnserved(ctx)
+		}
 		if r.auditPending() && !r.clk.Now().Before(nextFlush) {
 			if err := r.flushConfigAudit(ctx); err != nil {
 				nextFlush = r.clk.Now().Add(renewRetry)
@@ -50,7 +57,8 @@ func (r *replica) reloadLoop(ctx context.Context) {
 // reloadOnce reads the file and applies it when it changed. An invalid
 // or unreadable file keeps the previous settings, logs the error and
 // counts a refused reload once until the file changes again; it returns
-// what was refused.
+// what was refused. So does the file of a relay that names a Cluster that the
+// relay's record lacks.
 func (r *replica) reloadOnce(ctx context.Context, lastRefused string) string {
 	data, err := os.ReadFile(r.s.configFile)
 	seen := ""
@@ -64,7 +72,10 @@ func (r *replica) reloadOnce(ctx context.Context, lastRefused string) string {
 	}
 	var next *config.Config
 	if err == nil {
-		next, err = readConfig(ctx, r.o, data, r.s.configFile)
+		next, err = readConfig(ctx, r.o, r.role, data, r.s.configFile)
+	}
+	if err == nil && r.isRelay() {
+		err = r.checkRelayClusters(next)
 	}
 	if err != nil {
 		r.met.refused.Add(0, 1)
@@ -78,11 +89,30 @@ func (r *replica) reloadOnce(ctx context.Context, lastRefused string) string {
 
 // apply applies a valid configuration: the reloadable settings at once,
 // those that apply only at restart logged, the change audited with the
-// file's digest.
+// file's digest. That of a relay is its own, so nobody audits it: the leader gets
+// its digest with the relay's status report.
 func (r *replica) apply(ctx context.Context, next *config.Config) {
 	if changes := r.start.RestartChanges(next); len(changes) > 0 {
 		r.log.WarnContext(ctx, "process configuration settings that apply at restart changed", slog.Any(catalog.KeySettings, changes))
 	}
+	if r.isRelay() {
+		r.applyRelay(next)
+	} else {
+		r.applyReplica(ctx, next)
+	}
+	if err := r.met.setDigest(next.Digest); err != nil {
+		r.log.ErrorContext(ctx, "process configuration digest", slog.String(catalog.KeyError, err.Error()))
+	}
+	r.met.applied.Add(0, 1)
+	r.log.InfoContext(ctx, "process configuration applied", slog.String(catalog.KeyDigest, next.Digest))
+	if !r.isRelay() {
+		r.queueConfigAudit(next.Digest)
+		_ = r.flushConfigAudit(ctx)
+	}
+}
+
+// applyReplica has the parts of a replica go by next.
+func (r *replica) applyReplica(ctx context.Context, next *config.Config) {
 	if err := r.store.SetTimedSoak(time.Duration(next.ControlStore.FinalizeAfter)); err != nil {
 		r.log.ErrorContext(ctx, "controlStore.finalizeAfter", slog.String(catalog.KeyError, err.Error()))
 	}
@@ -91,13 +121,6 @@ func (r *replica) apply(ctx context.Context, next *config.Config) {
 	}
 	r.cfg.Store(next)
 	r.sources.git.Reload()
-	if err := r.met.setDigest(next.Digest); err != nil {
-		r.log.ErrorContext(ctx, "process configuration digest", slog.String(catalog.KeyError, err.Error()))
-	}
-	r.met.applied.Add(0, 1)
-	r.log.InfoContext(ctx, "process configuration applied", slog.String(catalog.KeyDigest, next.Digest))
-	r.queueConfigAudit(next.Digest)
-	_ = r.flushConfigAudit(ctx)
 }
 
 // queueConfigAudit records that this replica applied the configuration

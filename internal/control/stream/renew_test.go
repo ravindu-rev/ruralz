@@ -5,6 +5,7 @@ package stream
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/tls"
@@ -25,12 +26,33 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	"github.com/ravindu-rev/ruralz/internal/nodecert"
+	"github.com/ravindu-rev/ruralz/internal/signed"
 )
 
-// askRenewal sends a RenewRequest for a key.
+// askRenewal sends a RenewRequest for a key, which the key of the stream's
+// certificate proves.
 func (l *link) askRenewal(key *ecdsa.PrivateKey) {
+	t := l.n.d.t
+	t.Helper()
+	csr := must(nodecert.Request(key))(t)
+	l.askWith(csr, provenBy(t, l.cert.PrivateKey, csr, l.n.d.clk.Now()))
+}
+
+// askWith sends a RenewRequest with a proof, nil for none.
+func (l *link) askWith(csr []byte, proof *signed.Envelope) {
 	l.n.d.t.Helper()
-	l.send(&controlv1.StreamRequest{Message: &controlv1.StreamRequest_RenewRequest{RenewRequest: &controlv1.RenewRequest{Csr: must(nodecert.Request(key))(l.n.d.t)}}})
+	m := &controlv1.RenewRequest{Csr: csr}
+	if proof != nil {
+		m.Proof = controlstream.Signed(*proof)
+	}
+	l.send(&controlv1.StreamRequest{Message: &controlv1.StreamRequest_RenewRequest{RenewRequest: m}})
+}
+
+// provenBy returns the proof of a renewal that a key makes at a time.
+func provenBy(t testing.TB, key crypto.PrivateKey, csr []byte, at time.Time) *signed.Envelope {
+	t.Helper()
+	env := must(signed.Sign(context.Background(), signed.KeySigner{Key: key.(*ecdsa.PrivateKey)}, signed.RenewalProofOf(csr, at)))(t)
+	return &env
 }
 
 // renewed returns the certificate a RenewResponse issues for a key.
@@ -191,7 +213,7 @@ func TestRenewVerifiesTheCertificate(t *testing.T) {
 	ask := func(der []byte) string {
 		t.Helper()
 		raw := must(json.Marshal(renewRequest{Certificate: der, CSR: csr, Source: sourceA}))(t)
-		answer := must(d.leader.s.Status()[kindRenew](t.Context(), controlstore.PeerIdentity{Role: controlstore.RoleReplica}, raw))(t)
+		answer := must(d.leader.s.Status()[kindRenew].Answer(t.Context(), controlstore.PeerIdentity{Role: controlstore.RoleReplica}, raw))(t)
 		var a renewAnswer
 		if err := json.Unmarshal(answer, &a); err != nil {
 			t.Fatal(err)
@@ -298,7 +320,7 @@ func TestRevokeRacesARenewal(t *testing.T) {
 		raw := must(json.Marshal(renewRequest{Certificate: n.cert.Leaf.Raw, CSR: must(nodecert.Request(newKey(t)))(t), Source: sourceA}))(t)
 		done := make(chan error, 1)
 		go func() {
-			_, err := d.leader.s.Status()[kindRenew](context.Background(), controlstore.PeerIdentity{Role: controlstore.RoleReplica}, raw)
+			_, err := d.leader.s.Status()[kindRenew].Answer(context.Background(), controlstore.PeerIdentity{Role: controlstore.RoleReplica}, raw)
 			done <- err
 		}()
 		if _, err := d.leader.s.Revoke(t.Context(), n.id.NodeID, auditRevoked); err != nil {

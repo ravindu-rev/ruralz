@@ -1,16 +1,18 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-// Package replicadir is the data directory of a Ruralz Control replica,
-// RURALZ_DATA_DIR (docs/architecture/04-control-plane-and-gitops.md
+// Package replicadir is the data directory of a Ruralz Control replica or
+// regional relay, RURALZ_DATA_DIR (docs/architecture/04-control-plane-and-gitops.md
 // "Certificates and replica join"). Beside the Control Store, which
 // internal/controlstore/raft keeps in raft/, snapshots/ and content/ and of
 // which internal/controlstore/postgres keeps the replica's place in postgres/
-// and the content in content/, and the Plugin pull relay's cache, which
-// internal/control/relay keeps in relay/, it holds the replica's server ID,
-// its advertised peer address, the peer a joined replica reports to until it
+// and the content in content/, what a regional relay has of it, which
+// internal/control/regional keeps in regional/ and content/, and the Plugin pull
+// relay's cache, which internal/control/relay keeps in relay/, it holds which of
+// the two it belongs to, its server ID,
+// its advertised address, the peer a joined replica reports to until it
 // knows the leader, the record that retired its deployment, if one did, and
-// the replica's local keys and certificates: the 8092 peer credential with the
+// its local keys and certificates: the 8092 peer credential with the
 // peer CA, which a replica under the postgres driver does not have, the 8091
 // server credential, unless process configuration supplies one, the 8090
 // credential and, on a replica that serves the conversion webhook, the 8093
@@ -36,16 +38,21 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 
 // File names at the directory's root.
 const (
-	// ServerIDFile holds the replica's server ID, a ULID.
+	// RoleFile says that the directory belongs to a regional relay. That of a
+	// replica has none.
+	RoleFile = "role"
+	// ServerIDFile holds the server ID, a ULID.
 	ServerIDFile = "server-id"
-	// AdvertiseFile holds the advertised peer address, HOST:PORT, whose
-	// host the peer certificate names.
+	// AdvertiseFile holds the advertised address, HOST:PORT: of a replica the
+	// one of 8092, whose host its peer certificate names, and of a relay the one
+	// of 8091, whose host its server certificate names.
 	AdvertiseFile = "advertise"
 	// JoinPeerFile holds the peer ruralz control join redeemed its token
 	// at, which serve reports to until it knows the leader.
@@ -165,7 +172,34 @@ func (d Dir) ServerID() (string, bool, error) {
 	return s, true, nil
 }
 
-// Advertise returns the advertised peer address; false when absent.
+// Role returns what the directory belongs to: a replica, as long as nothing says
+// that it is a regional relay.
+func (d Dir) Role() (controlstore.Role, error) {
+	s, ok, err := d.line(RoleFile)
+	switch {
+	case err != nil:
+		return "", err
+	case !ok:
+		return controlstore.RoleReplica, nil
+	case s != string(controlstore.RoleRelay):
+		return "", fmt.Errorf("replicadir: %s holds %q, and this release knows only %s", RoleFile, s, controlstore.RoleRelay)
+	default:
+		return controlstore.RoleRelay, nil
+	}
+}
+
+// SetRole records what the directory belongs to, which is done before Init.
+func (d Dir) SetRole(role controlstore.Role) error {
+	if role == controlstore.RoleRelay {
+		return write(d.Root, RoleFile, []byte(string(role)+"\n"))
+	}
+	if err := os.Remove(filepath.Join(d.Root, RoleFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("replicadir: %w", err)
+	}
+	return nil
+}
+
+// Advertise returns the advertised address; false when absent.
 func (d Dir) Advertise() (string, bool, error) { return d.line(AdvertiseFile) }
 
 // JoinPeer returns the peer a joined replica reports to first; false
@@ -216,7 +250,7 @@ func (d Dir) UnfinishedRestore() (bool, error) {
 	return true, nil
 }
 
-// Init records a new replica's server ID and advertised address. The
+// Init records the server ID and advertised address of a new replica or relay. The
 // server ID, written last, must be absent; an address without one is what
 // an Init that a stop interrupted left, and is replaced.
 func (d Dir) Init(serverID, advertise string) error {
@@ -236,7 +270,7 @@ func (d Dir) Init(serverID, advertise string) error {
 
 // Joined reports whether the directory holds a complete identity: a
 // server ID, which join writes last, and the peer certificate that names
-// it. A replica with one serves; it never joins again.
+// it. What has one serves; it never joins again.
 func (d Dir) Joined() (bool, error) {
 	if _, ok, err := d.ServerID(); err != nil || !ok {
 		return false, err
@@ -251,7 +285,7 @@ func (d Dir) Joined() (bool, error) {
 
 // ResetJoin removes what a join, or a first serve, that stopped before it
 // was complete left, so another join starts over as on an empty data
-// directory: the peer credential with the peer CA, the join peer, the
+// directory: the peer credential with the peer CA, the join peer, the role, the
 // server ID and the address. The other credentials' keys stay. It refuses
 // a directory that holds a Control Store, a complete identity or the place of
 // a replica on PostgreSQL, which no join may replace.
@@ -271,7 +305,7 @@ func (d Dir) ResetJoin() error {
 	} else if done {
 		return fmt.Errorf("replicadir: %s holds the identity of a replica", d.Root)
 	}
-	for _, name := range []string{ServerIDFile, AdvertiseFile, JoinPeerFile, string(Peer)} {
+	for _, name := range []string{ServerIDFile, RoleFile, AdvertiseFile, JoinPeerFile, string(Peer)} {
 		if err := os.RemoveAll(filepath.Join(d.Root, name)); err != nil {
 			return fmt.Errorf("replicadir: %w", err)
 		}

@@ -231,18 +231,24 @@ type marksAnswer struct {
 	Next  string            `json:"next,omitempty"`
 }
 
-// Marks answers a follower's StatusMarks message on the leader.
-func (s *Service) Marks(_ context.Context, _ controlstore.PeerIdentity, payload json.RawMessage) (json.RawMessage, error) {
+// Marks answers a follower's StatusMarks message on the leader, and that of a
+// regional relay with the marks of the Clusters alone that its record names
+// (docs/architecture/04-control-plane-and-gitops.md "The regional relay").
+func (s *Service) Marks(_ context.Context, from controlstore.PeerIdentity, payload json.RawMessage) (json.RawMessage, error) {
 	var req marksRequest
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return nil, fmt.Errorf("revocation: a malformed request for marks: %w", err)
+	}
+	var scope controlstore.Scope
+	if err := s.o.Store.View(func(v controlstore.View) { scope = v.ScopeOf(from) }); err != nil {
+		return nil, fmt.Errorf("revocation: %w", err)
 	}
 	feeds := *s.feeds.Load()
 	a := marksAnswer{Marks: []signed.Envelope{}}
 	size, last := 0, ""
 	for _, cluster := range slices.Sorted(maps.Keys(feeds)) {
 		f := feeds[cluster]
-		if cluster <= req.After || f.err != nil {
+		if cluster <= req.After || f.err != nil || !scope.Has(cluster) {
 			continue
 		}
 		b, err := json.Marshal(f.mark.env)

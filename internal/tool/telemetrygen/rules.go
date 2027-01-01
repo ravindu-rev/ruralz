@@ -412,6 +412,14 @@ func controlRules() []alertRule {
 			summary: "Ruralz Control replica {{ $labels.instance }} closes connections to port {{ $labels.port }}, which has as many as it takes",
 			about:   "The replica's log names the ceiling, and the Node that has reached its own",
 		},
+		{
+			// A relay that starts anew, or changes the replica that feeds it, reports
+			// again within seconds.
+			name: "RuralzControlRelaySilent", severity: severityTicket, forDur: "5m", dashboard: dashControl,
+			expr:    fmt.Sprintf("max(%s) > 0", catalog.ControlFeedSilentRelays),
+			summary: "A regional Ruralz Control relay does not report to its home Region",
+			about:   "Ruralz Console and GET /api/v1/replicas name the relay: it does not run, or reaches no replica. Remove one that is gone for good",
+		},
 	}
 }
 

@@ -166,6 +166,10 @@ func (s *Store) Leader() (controlstore.ServerID, string) {
 // electionTimeout returns raft's election timeout.
 func (s *Store) electionTimeout() time.Duration { return s.r.ReloadableConfig().ElectionTimeout }
 
+// StaleAfter returns how long a replica is fresh without word from a leader,
+// which is one election timeout.
+func (s *Store) StaleAfter() time.Duration { return s.electionTimeout() }
+
 // Freshness returns this replica's fencing state: fresh while it leads or
 // heard from a leader within one election timeout, measured on raft's own
 // clock from its last leader contact, the end of its own leadership or
@@ -378,8 +382,8 @@ func (s *Store) transferLeadership(ctx context.Context) error {
 // connection, and whether that is within one election timeout, the window in
 // which a follower still counts the leader fresh.
 func (s *Store) contact(id controlstore.ServerID) (at time.Time, ok bool) {
-	at, ok = s.trans.lastHeard(id)
-	return at, ok && s.trans.rclk.Since(at) < s.electionTimeout()
+	at, ok = s.net.LastHeard(id)
+	return at, ok && s.net.Since(at) < s.electionTimeout()
 }
 
 // inContact reports whether the leader is in contact with voter id.

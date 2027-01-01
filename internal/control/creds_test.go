@@ -36,7 +36,7 @@ const apiHost = "ruralz-control-api.gateways.svc"
 func (n *node) accepts(t *testing.T, name string) (*x509.Certificate, error) {
 	t.Helper()
 	d := &tls.Dialer{Config: &tls.Config{RootCAs: n.serverRoots(t), ServerName: name, MinVersion: tls.VersionTLS13, Time: n.h.clk.Now}}
-	conn, err := d.DialContext(t.Context(), "tcp", n.r.lns[0].Addr().String())
+	conn, err := d.DialContext(t.Context(), "tcp", n.r.lns[PortAPI].Addr().String())
 	if err != nil {
 		return nil, err
 	}

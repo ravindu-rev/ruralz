@@ -4,11 +4,12 @@
 package stream
 
 import (
+	"bytes"
 	"context"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,8 +18,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/satoken"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
-	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
@@ -81,6 +82,18 @@ func (a *accounts) Verify(_ context.Context, token string) (satoken.Admission, e
 	return ad, nil
 }
 
+// Admits says what the entries of the leader admit: what any token of the test does.
+func (a *accounts) Admits(ad satoken.Admission) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, known := range a.admits {
+		if known.Cluster == ad.Cluster && known.Issuer == ad.Issuer && known.ServiceAccount == ad.ServiceAccount {
+			return true
+		}
+	}
+	return false
+}
+
 // TestEnrollServiceAccount: a Pod's service account token enrolls its Node
 // into the entry's Cluster at any replica, which verifies the token itself
 // and tells the leader only what it proves; the record and the audit log name
@@ -127,14 +140,14 @@ func TestEnrollServiceAccount(t *testing.T) {
 	}
 }
 
-// TestEnrollServiceAccountAgain: a Node whose answer was lost enrolls again
-// under its node.id with its key and any token of its service account, on any
-// replica, and opens its stream with either certificate. It takes no second
-// place under the Node cap. Nobody else is admitted under that node.id, nor
-// is the Node once it is revoked.
+// TestEnrollServiceAccountAgain: a Node whose answer was lost enrolls again under its
+// node.id with its key and any token of its service account, at any replica and at a
+// regional relay. It is given the certificate that it was issued, and nothing changes:
+// not its record, not the audit log, and it takes no second place under the Node cap.
+// Nobody else is admitted under that node.id, nor is the Node once it is revoked.
 func TestEnrollServiceAccountAgain(t *testing.T) {
 	a := &accounts{}
-	d := deploy(t, options{replicas: 2, accounts: a})
+	d := deploy(t, options{replicas: 2, relays: [][]string{{prod, other}}, accounts: a})
 	minted := d.mint(prod)
 	d.limits.set(1, 100)
 	n := d.newcomer(prod)
@@ -142,29 +155,30 @@ func TestEnrollServiceAccountAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	enrolledAt := d.record(n.id.NodeID).EnrolledAt
-	d.clk.Advance(time.Minute)
-	again, err := d.replicas[1].redeem(n, a.jwt(prod, "shop/ruralzd", "ruralzd-0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	leaves := make([]*x509.Certificate, 2)
-	for i, resp := range []*controlv1.EnrollResponse{first, again} {
-		leaves[i] = must(x509.ParseCertificate(resp.GetCertificateChain()[0]))(t)
-		n.cert = &tls.Certificate{Certificate: resp.GetCertificateChain(), Leaf: leaves[i], PrivateKey: n.key}
-		l := n.open(d.replicas[1])
-		if i == 0 {
-			l.accept(l.trust())
+	index := d.changed(n)
+	for _, r := range d.replicas {
+		d.tick(time.Minute)
+		again, err := r.redeem(n, a.jwt(prod, "shop/ruralzd", "ruralzd-0"))
+		if err != nil {
+			t.Fatal(err)
 		}
-		l.sync()
+		if !slices.EqualFunc(again.GetCertificateChain(), first.GetCertificateChain(), bytes.Equal) {
+			t.Errorf("replica %s gives the Node another certificate", r.id)
+		}
+		if got := d.changed(n); got != index {
+			t.Errorf("replica %s changed the record of the Node at index %d", r.id, got)
+		}
 	}
-	rec := d.record(n.id.NodeID)
-	if len(rec.Serials) != 2 || rec.Serials[0] != leaves[0].SerialNumber.Text(16) || rec.Serials[1] != leaves[1].SerialNumber.Text(16) ||
-		!rec.NotAfter.Equal(leaves[1].NotAfter) || !rec.EnrolledAt.Equal(enrolledAt) {
-		t.Errorf("the record is %+v", rec)
+	// One entry of the Enrollment, and those of the ticks.
+	if got := len(d.audits(audit.ActionNodeEnrolled)); got != 1+len(d.replicas) {
+		t.Errorf("%d audit entries, want %d", got, 1+len(d.replicas))
 	}
-	if got := len(d.audits(audit.ActionNodeEnrolled)); got != 2 {
-		t.Errorf("%d certificates were audited, want 2", got)
+	d.leader.counts(1, catalog.ControlEnrollmentsTotal, resultIssued)
+	n.took(first)
+	for _, r := range d.replicas {
+		// Of two streams that open at one moment the leader keeps the first.
+		d.clk.Advance(time.Second)
+		n.open(r).sync()
 	}
 
 	thief := *n
@@ -178,8 +192,10 @@ func TestEnrollServiceAccountAgain(t *testing.T) {
 		"another Cluster":         {n, a.jwt(other, "shop/ruralzd", "")},
 		"an Enrollment token":     {n, minted},
 	} {
-		if _, err := d.replicas[1].redeem(c.n, c.token); code(err) != controlstream.CodeNodeTaken {
-			t.Errorf("%s: %v, want %s", name, err, controlstream.CodeNodeTaken)
+		for _, r := range d.replicas[1:] {
+			if _, err := r.redeem(c.n, c.token); code(err) != controlstream.CodeNodeTaken {
+				t.Errorf("%s at replica %s: %v, want %s", name, r.id, err, controlstream.CodeNodeTaken)
+			}
 		}
 	}
 	if _, err := d.leader.s.Revoke(t.Context(), n.id.NodeID, auditRevoked); err != nil {
@@ -187,6 +203,130 @@ func TestEnrollServiceAccountAgain(t *testing.T) {
 	}
 	if _, err := d.replicas[1].redeem(n, a.jwt(prod, "shop/ruralzd", "ruralzd-0")); code(err) != controlstream.CodeNodeTaken {
 		t.Errorf("a revoked Node: %v, want %s", err, controlstream.CodeNodeTaken)
+	}
+}
+
+// TestRepeatedEnrollKeepsTheNodesCertificate: the request of a service account stays
+// good, so whoever passed it on may send it again as often as it likes. That never
+// takes the certificate from the Node that it uses, whose stream stays open. Once the
+// Node renewed it, the request is refused.
+func TestRepeatedEnrollKeepsTheNodesCertificate(t *testing.T) {
+	a := &accounts{}
+	d := deploy(t, options{replicas: 2, relays: [][]string{{prod}}, accounts: a})
+	token := a.jwt(prod, "shop/ruralzd", "")
+	for who, r := range map[string]*replica{"a replica": d.replicas[1], "a regional relay": d.replicas[2]} {
+		n := d.newcomer(prod)
+		req := n.vouched(prod, "shop/ruralzd")
+		resp, err := r.redeem(n, token)
+		if err != nil {
+			t.Fatalf("%s: %v", who, err)
+		}
+		n.took(resp)
+		l := n.open(d.replicas[0])
+		l.sync()
+		index := d.changed(n)
+		for range maxSerials + 1 {
+			var got enrollAnswer
+			if r.says(kindEnroll, req, &got); len(got.Chain) == 0 || !bytes.Equal(got.Chain[0], n.cert.Certificate[0]) {
+				t.Fatalf("%s repeats the request: %+v", who, got.refusal)
+			}
+		}
+		if got := d.changed(n); got != index {
+			t.Errorf("%s changed the record of the Node at index %d", who, got)
+		}
+		l.sync()
+
+		key := newKey(t)
+		l.askRenewal(key)
+		next := l.renewed(key)
+		index = d.changed(n)
+		if rec := d.record(n.id.NodeID); len(rec.Certificate) != 0 || !slices.Equal(rec.Serials, []string{serial(n.cert), serial(next)}) {
+			t.Errorf("%s: after the renewal the record is %+v", who, rec)
+		}
+		for range maxSerials + 1 {
+			var got enrollAnswer
+			if r.says(kindEnroll, req, &got); got.Code != controlstream.CodeNodeTaken || len(got.Chain) != 0 {
+				t.Fatalf("%s repeats the request after the renewal: %+v, want %s", who, got, controlstream.CodeNodeTaken)
+			}
+		}
+		if got := d.changed(n); got != index {
+			t.Errorf("%s changed the record of the Node at index %d after its renewal", who, got)
+		}
+		l.sync()
+		n.key, n.cert = key, next
+		for _, at := range d.replicas {
+			d.clk.Advance(time.Second)
+			n.open(at).sync()
+		}
+	}
+}
+
+// TestEnrollAgainWithoutTheFirstCertificate: the record of an earlier release does not
+// hold the certificate of the Enrollment. The Node that repeats the request is issued
+// exactly one more, which its record holds from then on, and it may use either. One
+// that holds more than one certificate has renewed: the request is refused.
+func TestEnrollAgainWithoutTheFirstCertificate(t *testing.T) {
+	a := &accounts{}
+	d := deploy(t, options{relays: [][]string{{prod}}, accounts: a})
+	token := a.jwt(prod, "shop/ruralzd", "")
+	for i, r := range d.replicas {
+		// No place under the Node cap is left for the second certificate.
+		d.limits.set(i+1, 100)
+		n := d.newcomer(prod)
+		first, err := r.redeem(n, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.took(first)
+		old := d.record(n.id.NodeID)
+		old.Certificate = nil
+		d.commit(must(fleet.Put(fleet.BucketNodes, old.ID, old, controlstore.Cond{}))(t))
+		more, err := r.redeem(n, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second := must(x509.ParseCertificate(more.GetCertificateChain()[0]))(t)
+		rec, index := d.record(n.id.NodeID), d.changed(n)
+		if !slices.Equal(rec.Serials, []string{serial(n.cert), second.SerialNumber.Text(16)}) || !bytes.Equal(rec.Certificate, second.Raw) ||
+			!rec.NotAfter.Equal(second.NotAfter) || !rec.EnrolledAt.Equal(old.EnrolledAt) {
+			t.Errorf("at replica %s the record is %+v", r.id, rec)
+		}
+		for range maxSerials + 1 {
+			var got enrollAnswer
+			if r.says(kindEnroll, n.vouched(prod, "shop/ruralzd"), &got); len(got.Chain) == 0 || !bytes.Equal(got.Chain[0], second.Raw) {
+				t.Fatalf("a further repeat at replica %s: %+v", r.id, got.refusal)
+			}
+		}
+		if got := d.changed(n); got != index {
+			t.Errorf("a further repeat at replica %s changed the record at index %d", r.id, got)
+		}
+		n.open(d.replicas[0]).sync()
+		n.took(more)
+		n.open(d.replicas[0]).sync()
+
+		rec.Certificate = nil
+		d.commit(must(fleet.Put(fleet.BucketNodes, rec.ID, rec, controlstore.Cond{}))(t))
+		if _, err := r.redeem(n, token); code(err) != controlstream.CodeNodeTaken {
+			t.Errorf("a Node that renewed under the earlier release, at replica %s: %v, want %s", r.id, err, controlstream.CodeNodeTaken)
+		}
+	}
+}
+
+// TestEnrollAgainBeforeRelays: a deployment whose Control Store version has no relays
+// keeps the record of a Node as the release before writes it, without the certificate:
+// of a Node that repeats its request the first time is issued another one, and then
+// the node.id is taken.
+func TestEnrollAgainBeforeRelays(t *testing.T) {
+	a := &accounts{}
+	d := deploy(t, options{replicas: 2, accounts: a, version: "0.6.0"})
+	n, token := d.newcomer(prod), a.jwt(prod, "shop/ruralzd", "")
+	for i, want := range []string{"", "", controlstream.CodeNodeTaken, controlstream.CodeNodeTaken} {
+		if _, err := d.replicas[i%2].redeem(n, token); code(err) != want {
+			t.Errorf("request %d: %v, want the code %q", i+1, err, want)
+		}
+	}
+	if rec := d.record(n.id.NodeID); len(rec.Serials) != 2 || len(rec.Certificate) != 0 {
+		t.Errorf("the record is %+v", rec)
 	}
 }
 

@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 )
 
@@ -151,13 +152,16 @@ func (r *Relay) admit(req *http.Request, repository string) (offer, *answer) {
 			of = r.retained.under(v, node.Environment, repository)
 		}
 	})
-	switch {
-	case err != nil:
-		return offer{}, &answer{http.StatusServiceUnavailable, codeUnavailable, err.Error()}
-	case refused != nil:
-		return offer{}, &answer{http.StatusUnauthorized, codeUnauthorized, refused.Error()}
+	if err = errors.Join(err, refused); err == nil {
+		return of, nil
 	}
-	return of, nil
+	// Only RZ-CP-003 refuses the Node. Anything else says that this replica, or this
+	// regional relay, cannot judge it, so the pull is tried again, at another address
+	// too.
+	if code, _ := errcode.CodeOf(refused); code != controlstream.CodeIdentity {
+		return offer{}, &answer{http.StatusServiceUnavailable, codeUnavailable, err.Error()}
+	}
+	return offer{}, &answer{http.StatusUnauthorized, codeUnauthorized, err.Error()}
 }
 
 // serve answers one request for an object of the offer; the answer it

@@ -144,14 +144,18 @@ func read(v controlstore.View, r controlstore.Record, f *feed) reading {
 	return out
 }
 
-// sync brings the copy up to the committed state.
+// sync brings the copy up to the committed state. A feed leaves the copy when its
+// head does, as on a regional relay that serves the Cluster no more.
 func (s *Service) sync(ctx context.Context) error {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 	old := *s.feeds.Load()
 	rs := map[string]reading{}
+	var gone map[string]*feed
 	if err := s.o.Store.View(func(v controlstore.View) {
+		gone = maps.Clone(old)
 		v.Records(bucketFeeds, "", func(r controlstore.Record) bool {
+			delete(gone, r.Key)
 			if f := old[r.Key]; f == nil || f.index != r.ModifyIndex {
 				rs[r.Key] = read(v, r, f)
 			}
@@ -160,10 +164,14 @@ func (s *Service) sync(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("revocation: %w", err)
 	}
-	if len(rs) == 0 && s.loaded.Load() {
+	if len(rs) == 0 && len(gone) == 0 && s.loaded.Load() {
 		return nil
 	}
 	next := maps.Clone(old)
+	for cluster := range gone {
+		delete(next, cluster)
+		delete(s.known, cluster)
+	}
 	for cluster, r := range rs {
 		f := old[cluster].next(r)
 		if m, ok := s.known[cluster]; ok && f.err == nil && f.takes(m) {

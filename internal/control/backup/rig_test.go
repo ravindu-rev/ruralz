@@ -28,6 +28,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/peernet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/signed"
@@ -289,7 +290,7 @@ func newRaftRig(t *testing.T) *rig {
 	ln := listen(t)
 	store := openRaft(t, raft.Config{
 		DataDir: filepath.Join(t.TempDir(), "replica"), ServerID: replicaID, Address: ln.Addr().String(), Listener: ln,
-		TLS: raft.StaticTLS{Cert: cert, Pool: ca.Pool()}, Bootstrap: true, Clock: clk,
+		TLS: peernet.StaticTLS{Cert: cert, Pool: ca.Pool()}, Bootstrap: true, Clock: clk,
 	})
 	return newRig(t, clk, store)
 }

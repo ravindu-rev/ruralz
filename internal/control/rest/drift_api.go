@@ -70,10 +70,12 @@ func (s *Server) listDrift(w http.ResponseWriter, req *request) error {
 }
 
 // configDrift returns the replicas that apply another process configuration
-// than the leader, as they reported last.
+// than the leader, as they reported last. A relay has one of its own.
 func (s *Server) configDrift() []rollout.Drift {
 	leader, _ := s.o.Store.Leader()
 	reports := s.o.Store.LiveReports()
+	var relays []controlstore.ServerID
+	_ = s.o.Store.View(func(v controlstore.View) { relays = v.RelayIDs() })
 	expected := ""
 	for _, r := range reports {
 		if r.ServerID == leader {
@@ -82,7 +84,7 @@ func (s *Server) configDrift() []rollout.Drift {
 	}
 	var out []rollout.Drift
 	for _, r := range reports {
-		if expected == "" || r.ConfigDigest == "" || r.ConfigDigest == expected {
+		if expected == "" || r.ConfigDigest == "" || r.ConfigDigest == expected || slices.Contains(relays, r.ServerID) {
 			continue
 		}
 		out = append(out, rollout.Drift{

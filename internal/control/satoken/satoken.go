@@ -189,6 +189,17 @@ func (v *Verifier) Verify(ctx context.Context, token string) (Admission, error) 
 	return Admission{Cluster: e.Cluster, Issuer: t.issuer, ServiceAccount: t.subject, Pod: t.pod, Expires: t.expires}, nil
 }
 
+// Admits reports whether an entry in force admits what a regional relay says that
+// a token proved to it: an entry of that Cluster and issuer has the service account.
+// The relay verified the token by its own entries, and the leader, which never saw
+// it, goes by these (docs/architecture/04-control-plane-and-gitops.md "The regional
+// relay").
+func (v *Verifier) Admits(a Admission) bool {
+	return slices.ContainsFunc(v.entries(), func(e config.ServiceAccount) bool {
+		return e.Cluster == a.Cluster && e.Issuer == a.Issuer && slices.Contains(e.Subjects, a.ServiceAccount)
+	})
+}
+
 // admit returns the entry whose issuer, audience and subject t's claims
 // name. A token for several audiences that entries of different Clusters
 // admit is ambiguous, so none does.

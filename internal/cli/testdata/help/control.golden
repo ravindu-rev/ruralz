@@ -6,7 +6,7 @@ Verbs:
   backup    Snapshot the Control Store and Node revocation list
   confirm   Confirm the restore hold
   finalize  Finalize a Ruralz Control upgrade
-  join      Get a new replica's peer certificate
+  join      Get the peer certificate of a new replica or relay
   restore   Restore into an empty deployment
   serve     Launch a ruralz-control replica
 

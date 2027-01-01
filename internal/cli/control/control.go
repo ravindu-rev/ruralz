@@ -3,13 +3,14 @@
 
 // Package control is the ruralz control noun
 // (docs/reference/01-cli-and-api-surface.md "Ruralz Control replica
-// verbs"): ruralz control serve launches a ruralz-control replica on a
-// data directory, ruralz control join gets a new replica's peer
-// certificate before its first serve, which a replica under the postgres
-// Control Store driver does not need, and ruralz control restore restores a
-// backup into an empty data directory, or into a database without a Control
-// Store; the three run where ruralz-control is built. ruralz control backup,
-// finalize and confirm call the REST API.
+// verbs"): ruralz control serve launches ruralz-control on a data directory, as
+// the replica or the regional relay that the directory belongs to, ruralz
+// control join gets the peer certificate of a new replica or relay before its
+// first serve, which a replica under the postgres Control Store driver does not
+// need, and ruralz control restore restores a backup into an empty data
+// directory, or into a database without a Control Store; the three run where
+// ruralz-control is built. ruralz control backup, finalize, confirm and allow
+// call the REST API.
 package control
 
 import (
@@ -33,6 +34,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
@@ -58,7 +60,7 @@ const maxTokenFile = 64 << 10
 // machine.
 type Options struct {
 	// Clock checks the leader's certificate in join and the REST API's in
-	// backup, finalize and confirm, and times a restore; nil is
+	// backup, finalize, confirm and allow, and times a restore; nil is
 	// clock.Real().
 	Clock clock.Clock
 	// Executable returns the running ruralz, beside which serve looks for
@@ -73,7 +75,8 @@ type Options struct {
 	// Prompt asks for a step-up TOTP code; nil prompts on a terminal.
 	Prompt func(ctx context.Context, prompt string) (string, error)
 	// Serving is what the build serves, which decides the settings that the
-	// process configuration may hold; nil is milestone.Current().
+	// process configuration may hold, and whether a regional relay joins; nil is
+	// milestone.Current().
 	Serving *milestone.Serving
 }
 
@@ -124,7 +127,7 @@ func Specs(o Options) []command.Spec {
 			New:  func() command.Command { return &serveCommand{opts: o} },
 		},
 		{
-			Path: []string{"control", "join"}, Summary: "Get a new replica's peer certificate", Help: joinHelp, Platform: notPlanned(),
+			Path: []string{"control", "join"}, Summary: "Get the peer certificate of a new replica or relay", Help: joinHelp, Platform: notPlanned(),
 			New: func() command.Command { return &joinCommand{opts: o} },
 		},
 		{
@@ -144,6 +147,15 @@ func Specs(o Options) []command.Spec {
 			Path: []string{"control", "confirm"}, Summary: "Confirm the restore hold", Help: confirmHelp,
 			New: func() command.Command { return &confirmCommand{opts: o} },
 		},
+		{
+			Path: []string{"control", "allow"}, Summary: "Change which Clusters a regional relay may serve", Help: allowHelp,
+			Args: []command.Arg{
+				{Name: "SERVER_ID", Usage: "The relay, as ruralz control join printed it"},
+				{Name: "CLUSTER", Usage: "Every Cluster that the relay may serve from now on", Repeat: true},
+			},
+			Planned: controlstore.RelayMilestone(),
+			New:     func() command.Command { return &allowCommand{opts: o} },
+		},
 	}
 }
 
@@ -156,24 +168,30 @@ transfer wait, and SIGHUP reloads its process configuration. The exit
 code is the replica's.`
 
 // joinHelp is ruralz control join's help.
-const joinHelp = `Runs on a new replica's host before its first ruralz control serve, on a
-data directory that holds neither a replica nor an unfinished restore. It
-generates the replica's peer key there, redeems the one-time join token
-from --join-token-file at --peer, the token's peer by default, pinned to
-the token's peer CA fingerprint, and stores the certificate chain, the
-peer CA and the server ID the leader assigned. --advertise is the
-replica's own peer address, which its certificate names.
+const joinHelp = `Runs on the host of a new replica or regional relay before its first
+ruralz control serve, on a data directory that holds neither of them nor
+an unfinished restore. It generates the peer key there, redeems the
+one-time join token from --join-token-file at --peer, the token's peer by
+default, pinned to the token's peer CA fingerprint, and stores the
+certificate chain, the peer CA and the server ID the leader assigned.
+
+The token says what joins. --advertise of a replica is its own peer
+address, HOST:8092, which its certificate names. --advertise of a
+regional relay, Planned (M4: Multi-region), is the address of 8091 that
+its Nodes dial, which several relays may share. The command then prints
+the Clusters that the relay may serve.
 
 Where the process configuration that RURALZ_CONFIG names keeps the Control
-Store in PostgreSQL, no replica joins and the command refuses with
-RZ-CP-007: start the new replica with ruralz control serve.`
+Store in PostgreSQL, no replica joins and the command refuses its token
+with RZ-CP-007: start the new replica with ruralz control serve.`
 
 // finalizeHelp is ruralz control finalize's help.
 const finalizeHelp = `Commits the Control Store's version advance through POST
-/api/v1/control-store/finalize once every replica runs the new minor,
-the soak has passed and every replica reported its snapshot; an admin
-action with step-up, for which it prompts for a TOTP code on a terminal.
-Refused with RZ-CP-021, it exits 2 naming the conditions that fail.`
+/api/v1/control-store/finalize once every replica and every regional
+relay runs the new minor, the soak has passed and every replica reported
+its snapshot; an admin action with step-up, for which it prompts for a
+TOTP code on a terminal. Refused with RZ-CP-021, it exits 2 naming the
+conditions that fail.`
 
 // finalizeCommand is ruralz control finalize.
 type finalizeCommand struct {
@@ -308,9 +326,9 @@ type joinCommand struct {
 
 // Flags binds the flags.
 func (c *joinCommand) Flags(f *command.Flags) {
-	f.String(&c.dataDir, "data-dir", "PATH", "", "The new replica's data directory; default RURALZ_DATA_DIR", command.CompleteDir)
+	f.String(&c.dataDir, "data-dir", "PATH", "", "The data directory of what joins; default RURALZ_DATA_DIR", command.CompleteDir)
 	f.String(&c.peer, "peer", "HOST:8092", "", "The replica to redeem the token at; default the token's peer", command.CompleteNone)
-	f.String(&c.advertise, "advertise", "HOST:8092", "", "This replica's peer address (required)", command.CompleteNone)
+	f.String(&c.advertise, "advertise", "HOST:PORT", "", "A replica's peer address, or the address that a relay's Nodes dial (required)", command.CompleteNone)
 	f.String(&c.tokenFile, "join-token-file", "PATH", "", "The one-time join token (required)", command.CompleteFile)
 }
 
@@ -319,25 +337,35 @@ func (c *joinCommand) Run(ctx context.Context, sio command.IO, _ []string) error
 	if c.advertise == "" || c.tokenFile == "" {
 		return command.Usagef("--advertise and --join-token-file are required")
 	}
+	token, err := readToken(c.tokenFile)
+	if err != nil {
+		return command.NoResultf("--join-token-file: %w", err)
+	}
+	parsed, err := join.ParseToken(token)
+	if err != nil {
+		return command.NoResultf("--join-token-file: %w", err)
+	}
 	// Nothing else of the process configuration matters to a join, which takes
 	// none or a faulty one as well: serve refuses that.
-	if cfg, ok, err := c.opts.processConfig(ctx, sio); err == nil && ok && cfg.ControlStore.Driver == config.DriverPostgres {
+	if cfg, ok, err := c.opts.processConfig(ctx, sio); err == nil && ok && cfg.ControlStore.Driver == config.DriverPostgres &&
+		parsed.Joins() == controlstore.RoleReplica {
 		return command.NoResult(join.ErrPostgres)
 	}
 	dir, err := dataDir(sio, c.dataDir)
 	if err != nil {
 		return err
 	}
-	token, err := readToken(c.tokenFile)
-	if err != nil {
-		return command.NoResultf("--join-token-file: %w", err)
-	}
-	res, err := join.Client{Dial: c.opts.Dial, Clock: c.opts.Clock}.JoinDir(ctx, replicadir.Dir{Root: dir}, token, c.peer, c.advertise)
+	client := join.Client{Dial: c.opts.Dial, Clock: c.opts.Clock, Serving: c.opts.Serving}
+	res, err := client.JoinDir(ctx, replicadir.Dir{Root: dir}, token, c.peer, c.advertise)
 	if err != nil {
 		return command.NoResult(err)
 	}
-	_, _ = fmt.Fprintf(sio.Stdout, "joined as server %s through %s, peer certificate in %s; start it with ruralz control serve\n",
-		res.ServerID, command.Printable(res.Peer), dir)
+	as := "server " + res.ServerID
+	if res.Role == controlstore.RoleRelay {
+		as = "relay " + res.ServerID + " for " + controlstore.ClusterNames(res.Clusters)
+	}
+	_, _ = fmt.Fprintf(sio.Stdout, "joined as %s through %s, peer certificate in %s; start it with ruralz control serve\n",
+		as, command.Printable(res.Peer), dir)
 	return nil
 }
 

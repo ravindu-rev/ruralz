@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/peernet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
@@ -316,7 +317,7 @@ func TestRestore(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	store := openRaft(t, raft.Config{
-		DataDir: dir, ServerID: controlstore.ServerID(res.ServerID), Address: o.Advertise, Listener: ln, TLS: raft.StaticTLS{Cert: credential(chain, key), Pool: roots}, Clock: b.clk,
+		DataDir: dir, ServerID: controlstore.ServerID(res.ServerID), Address: o.Advertise, Listener: ln, TLS: peernet.StaticTLS{Cert: credential(chain, key), Pool: roots}, Clock: b.clk,
 	})
 	custodian := b.served(t, store, o, p.OnlineKey.KeyID, res)
 
@@ -453,7 +454,7 @@ func TestRestoreWithoutTheOptionalFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := openRaft(t, raft.Config{
-		DataDir: dir, ServerID: controlstore.ServerID(res.ServerID), Address: o.Advertise, Listener: ln, TLS: raft.StaticTLS{Cert: credential(chain, key), Pool: x509.NewCertPool()}, Clock: b.clk,
+		DataDir: dir, ServerID: controlstore.ServerID(res.ServerID), Address: o.Advertise, Listener: ln, TLS: peernet.StaticTLS{Cert: credential(chain, key), Pool: x509.NewCertPool()}, Clock: b.clk,
 	})
 	_ = store.View(func(v controlstore.View) {
 		rec, err := RecoveryOf(v)

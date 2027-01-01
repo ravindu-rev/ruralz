@@ -113,7 +113,12 @@ func TestConfirm(t *testing.T) {
 func TestRESTFlags(t *testing.T) {
 	flags := stepUpAPI(t, "/none", http.StatusOK, "")
 	environ := []string{"RURALZ_ADMIN_URL=" + flags[1], "RURALZ_ADMIN_TOKEN_FILE=" + flags[3]}
-	for _, args := range [][]string{{"control", "confirm"}, {"control", "finalize"}, {"control", "backup", "--output-file", filepath.Join(t.TempDir(), "backup")}} {
+	for _, args := range [][]string{
+		{"control", "confirm"},
+		{"control", "finalize"},
+		{"control", "backup", "--output-file", filepath.Join(t.TempDir(), "backup")},
+		{"control", "allow", "01JRELAY", "lab"},
+	} {
 		if code, _, errOut := run(t, Options{}, environ, append(args, flags[2:]...)...); code != command.ExitNoResult || !strings.Contains(errOut, "--control is required") {
 			t.Errorf("%q without --control = %d, %q", args, code, errOut)
 		}

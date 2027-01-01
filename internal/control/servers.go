@@ -29,8 +29,9 @@ import (
 // listeners_unbound and draining.
 const (
 	// reasonLoading: the Control Store has not restored its snapshot and
-	// applied the committed entries after it yet, for which a detail says what
-	// it waits for, such as a database.
+	// applied the committed entries after it yet, or no replica gave a relay the
+	// state of its Clusters, for which a detail says what it waits for, such as a
+	// database.
 	reasonLoading = "control_store_loading"
 	// reasonHalted: the replica halted under the upgrade rules.
 	reasonHalted = "halted"
@@ -52,50 +53,16 @@ const grpcUnimplemented = "12"
 // Control Store, which holds what it knows of the Nodes.
 var errNotLoaded = errors.New("the Control Store of this replica is not loaded yet")
 
-// serveHTTP serves 8090, 8091 and 9902 on their bound listeners.
+// serveHTTP serves 8090, which a relay has not, 8091 and 9902 on their bound
+// listeners.
 func (r *replica) serveHTTP() error {
-	newServer := func(h http.Handler, component string) *http.Server {
-		return &http.Server{
-			Handler: faultlog.Handler(r.rt.Logger(component), h), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: maxHeaderBytes,
-			ErrorLog: slog.NewLogLogger(r.rt.ErrorLog(component), slog.LevelDebug),
+	if !r.isRelay() {
+		if err := r.newAPI(); err != nil {
+			return err
 		}
 	}
-	// 8090: the REST API and Ruralz Console over TLS 1.3 (TB-6) with the
-	// server CA's certificate or the operator's.
-	api, err := withConsole(r.clk, r.rest)
-	if err != nil {
-		return err
-	}
-	r.api = newServer(api, componentAPI)
-	r.api.HTTP2 = apiHTTP2()
-	r.api.TLSConfig = &tls.Config{
-		MinVersion:     tls.VersionTLS13,
-		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.api.get() },
-	}
-	// 8091: the services' paths over TLS 1.3 with the server CA's
-	// certificate and the Node CA verifying a client certificate when one
-	// is given, which a connection must not outlast; any other call is
-	// UNIMPLEMENTED. Without the Control Store there is no connection, so a
-	// Node goes to another replica.
-	r.stream = newServer(limitCalls(r.clk, controlstream.RequireUnexpired(r.clk.Now, r.o.stream(r.streamMux()))), componentStream)
-	protos := new(http.Protocols)
-	protos.SetHTTP2(true)
-	r.stream.Protocols, r.stream.HTTP2 = protos, controlstream.HTTP2()
-	r.stream.TLSConfig = &tls.Config{
-		MinVersion: tls.VersionTLS13,
-		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-			if !r.up.Load() {
-				return nil, errNotLoaded
-			}
-			return &tls.Config{
-				MinVersion: tls.VersionTLS13, NextProtos: []string{tlsconf.ProtoH2},
-				GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.server.get() },
-				ClientAuth:     tls.VerifyClientCertIfGiven, ClientCAs: r.nodeCAs(), Time: r.clk.Now,
-				VerifyConnection: func(cs tls.ConnectionState) error { return countNode(hello.Conn, cs) },
-			}, nil
-		},
-	}
-	r.admin = newServer(portlimit.Unread(r.clk, r.auth.Middleware(r.adminMux())), componentAdmin)
+	r.newStream()
+	r.admin = r.newServer(portlimit.Unread(r.clk, r.auth.Middleware(r.adminMux())), componentAdmin)
 	r.admin.HTTP2 = portlimit.HTTP2()
 	if dir := r.s.admin.TLSDir; dir != "" {
 		var err error
@@ -103,18 +70,80 @@ func (r *replica) serveHTTP() error {
 			return refuse("RURALZ_ADMIN_TLS_DIR: %w", err)
 		}
 	}
-	apiLn, streamLn, adminLn := r.lns[0], r.lns[1], r.lns[2]
-	r.serveOn(componentAPI, r.api, apiLn, true)
-	r.serveOn(componentStream, r.stream, streamLn, true)
+	if r.api != nil {
+		r.serveOn(componentAPI, r.api, r.lns[PortAPI], true)
+	}
+	r.serveOn(componentStream, r.stream, r.lns[PortStream], true)
 	if r.adminTLS != nil {
 		// Serving completes the server's configuration, so it gets its own.
 		r.admin.TLSConfig = r.adminTLS.Clone()
-		r.serveOn(componentAdmin, r.admin, adminLn, true)
-	} else {
-		r.serveOn(componentAdmin, r.admin, adminLn, false)
 	}
+	r.serveOn(componentAdmin, r.admin, r.lns[PortAdmin], r.adminTLS != nil)
 	r.bound.Store(true)
 	return nil
+}
+
+// newServer returns the server of component, which serves h within the bounds that
+// all three have. A panic of h ends its request alone.
+func (r *replica) newServer(h http.Handler, component string) *http.Server {
+	return &http.Server{
+		Handler: faultlog.Handler(r.rt.Logger(component), h), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: maxHeaderBytes,
+		ErrorLog: slog.NewLogLogger(r.rt.ErrorLog(component), slog.LevelDebug),
+	}
+}
+
+// newAPI makes the server of 8090: the REST API and Ruralz Console over TLS 1.3
+// (TB-6) with the server CA's certificate or the operator's.
+func (r *replica) newAPI() error {
+	api, err := withConsole(r.clk, r.rest)
+	if err != nil {
+		return err
+	}
+	r.api = r.newServer(api, componentAPI)
+	r.api.HTTP2 = apiHTTP2()
+	r.api.TLSConfig = &tls.Config{
+		MinVersion:     tls.VersionTLS13,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.api.get() },
+	}
+	return nil
+}
+
+// newStream makes the server of 8091: the services' paths over TLS 1.3 with the
+// server CA's certificate and the Node CA verifying a client certificate when one
+// is given, which a connection must not outlast; any other call is UNIMPLEMENTED.
+// Without the Control Store there is no connection, so a Node goes to another
+// replica. A relay, which may be the only address that a Node has, takes the
+// connection then, asks for no certificate, as it cannot judge one, and says so
+// (beforeItsState).
+func (r *replica) newStream() {
+	h := controlstream.RequireUnexpired(r.clk.Now, r.o.stream(r.streamMux()))
+	if r.isRelay() {
+		h = beforeItsState(h)
+	}
+	r.stream = r.newServer(limitCalls(r.clk, h), componentStream)
+	r.stream.ConnContext = markable
+	protos := new(http.Protocols)
+	protos.SetHTTP2(true)
+	r.stream.Protocols, r.stream.HTTP2 = protos, controlstream.HTTP2()
+	r.stream.TLSConfig = &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			c := &tls.Config{
+				MinVersion: tls.VersionTLS13, NextProtos: []string{tlsconf.ProtoH2}, Time: r.clk.Now,
+				GetCertificate:   func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.server.get() },
+				VerifyConnection: func(cs tls.ConnectionState) error { return countNode(hello.Conn, cs) },
+			}
+			switch {
+			case r.up.Load():
+				c.ClientAuth, c.ClientCAs = tls.VerifyClientCertIfGiven, r.nodeCAs()
+			case r.isRelay():
+				markEarly(hello.Context())
+			default:
+				return nil, errNotLoaded
+			}
+			return c, nil
+		},
+	}
 }
 
 // serveOn serves srv, that of component, on ln, over TLS with tlsOn, until its
@@ -177,15 +206,17 @@ func (r *replica) adminMux() http.Handler {
 }
 
 // readiness is the replica's /readyz state: ready once the Control Store
-// loaded and the replica serves from it, 8090 and 8091 are bound and have their
+// loaded and the replica serves from it, its ports are bound and have their
 // certificates, and the replica neither drains nor halted; never not ready
 // because of a lost quorum or staleness, or because a database that held the
-// Control Store when it loaded went away. A certificate that the leader issued
-// once is in the data directory, so a later start waits for no leader.
+// Control Store when it loaded went away, or the home Region of a relay. A
+// certificate that the leader issued once is in the data directory, so a later
+// start waits for no leader. A relay that may serve none of its Clusters any more
+// is as one that has no state of them.
 func (r *replica) readiness() adminapi.Readyz {
 	var reasons []adminapi.ReadyReason
-	if !r.up.Load() || !isClosed(r.store.Ready()) {
-		reasons = append(reasons, adminapi.ReadyReason{Reason: reasonLoading, Detail: r.store.Waiting()})
+	if waits := r.store.Waiting(); waits != "" || !r.up.Load() || !isClosed(r.store.Ready()) {
+		reasons = append(reasons, adminapi.ReadyReason{Reason: reasonLoading, Detail: waits})
 	}
 	if err := r.store.Halted(); err != nil {
 		reasons = append(reasons, adminapi.ReadyReason{Reason: reasonHalted, Detail: err.Error()})

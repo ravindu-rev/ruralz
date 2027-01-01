@@ -123,6 +123,17 @@ func TestARequestNeedsAnEnrolledNode(t *testing.T) {
 			t.Errorf("a revoked Node asks for %s: %d %s, want 401 with %s", p, resp.StatusCode, b, controlstream.CodeIdentity)
 		}
 	}
+	// Of a Node that it cannot judge the replica or relay says so, and the Node's
+	// pull is tried again.
+	for _, cannot := range []error{errcode.Errorf(controlstream.CodeNoLeader, "this regional relay does not serve Cluster other"), errors.New("its record does not decode")} {
+		h.revoked.Store(&cannot)
+		for _, p := range []string{path, Prefix} {
+			resp := do(t, h.relay, http.MethodGet, p)
+			if b := resp.body; resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(b, `"UNAVAILABLE"`) || !strings.Contains(b, cannot.Error()) {
+				t.Errorf("a Node asks for %s that cannot be judged: %d %s, want 503 UNAVAILABLE with %q", p, resp.StatusCode, b, cannot)
+			}
+		}
+	}
 	if n := len(h.upstream.Requests()); n != before {
 		t.Errorf("refused requests made the relay ask the registry %d times", n-before)
 	}
@@ -664,7 +675,7 @@ func TestBasePathSaysWhetherAStreamWouldStay(t *testing.T) {
 	stale := errors.New("the replica heard no leader for too long")
 	h.unserving.Store(&stale)
 	check("while it would keep no stream", http.StatusServiceUnavailable, http.StatusOK)
-	revoked := errors.New("the Node is revoked")
+	revoked := errcode.Errorf(controlstream.CodeIdentity, "the Node is revoked")
 	h.revoked.Store(&revoked)
 	check("for a revoked Node", http.StatusUnauthorized, http.StatusUnauthorized)
 	h.revoked.Store(nil)

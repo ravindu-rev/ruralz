@@ -46,6 +46,8 @@ type deployment struct {
 	// testVersion, and tweak changes a replica's configuration.
 	versions map[controlstore.ServerID]string
 	tweak    func(*replica, *Config)
+	// ports are the 8092 of the replicas, nil where they open none.
+	ports *peerPorts
 }
 
 // replica is one replica of a deployment, which a test stops and starts again.
@@ -180,6 +182,9 @@ func (r *replica) config() Config {
 	}
 	if r.d.tweak != nil {
 		r.d.tweak(r, &cfg)
+	}
+	if r.d.ports != nil {
+		r.d.ports.open(r.id, &cfg)
 	}
 	return cfg
 }

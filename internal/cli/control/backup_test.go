@@ -39,6 +39,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/peernet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/signed"
@@ -179,7 +180,7 @@ func (d *deployment) openStore(t *testing.T, version string) *raft.Store {
 		t.Fatal(err)
 	}
 	store, err := raft.Open(raft.Config{
-		DataDir: filepath.Join(t.TempDir(), "replica"), ServerID: replicaID, Address: ln.Addr().String(), Listener: ln, TLS: raft.StaticTLS{Cert: cert, Pool: ca.Pool()},
+		DataDir: filepath.Join(t.TempDir(), "replica"), ServerID: replicaID, Address: ln.Addr().String(), Listener: ln, TLS: peernet.StaticTLS{Cert: cert, Pool: ca.Pool()},
 		Bootstrap: true, BinaryVersion: version, Clock: d.clk, Logger: slog.New(slog.DiscardHandler),
 		HeartbeatTimeout: 100 * time.Millisecond, ElectionTimeout: 100 * time.Millisecond, LeaderLeaseTimeout: 100 * time.Millisecond, CommitTimeout: 5 * time.Millisecond,
 	})

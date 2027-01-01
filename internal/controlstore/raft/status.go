@@ -4,7 +4,6 @@
 package raft
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,26 +15,16 @@ import (
 	hraft "github.com/hashicorp/raft"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/frame"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/peernet"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
 // errNoLeaderReachable reports a status request no leader received.
 var errNoLeaderReachable = errors.New("controlstore: no leader received the status request")
 
-// serveStatus serves one status-forwarding connection.
+// serveStatus serves one status-forwarding connection of a replica.
 func (s *Store) serveStatus(ctx context.Context, pc *controlstore.PeerConn) {
-	br := bufio.NewReader(pc)
-	w := &limitedWriter{ctx: ctx, w: pc, lim: s.trans.lim.of(pc.Peer.ServerID)}
-	for {
-		var req controlstore.StatusRequest
-		if err := frame.ReadHeader(br, &req); err != nil {
-			return
-		}
-		if err := frame.WriteHeader(w, s.Answer(ctx, pc.Peer, req)); err != nil {
-			return
-		}
-	}
+	peernet.ServeStatus(ctx, pc, s.Answer)
 }
 
 // admit is what a replica's report means for Raft's membership: the first
@@ -158,7 +147,7 @@ func (s *Store) askLeader(ctx context.Context, req controlstore.StatusRequest) (
 		}
 		address := left[0]
 		left, asked = left[1:], append(asked, address)
-		resp, err := s.sendTo(ctx, address, req)
+		resp, err := s.net.Ask(ctx, address, req)
 		leader := resp.Leader
 		if err != nil {
 			errs = append(errs, err)
@@ -174,32 +163,6 @@ func (s *Store) askLeader(ctx context.Context, req controlstore.StatusRequest) (
 		return controlstore.StatusResponse{}, fmt.Errorf("%w: no leader is known", errNoLeaderReachable)
 	}
 	return controlstore.StatusResponse{}, fmt.Errorf("%w: %w", errNoLeaderReachable, errors.Join(errs...))
-}
-
-// sendTo sends one request to one peer, whose answer has to be there within
-// ioTimeout, connecting included: a leader takes no time over a status, and
-// a replica whose reports it lacks for a little longer counts as lost.
-func (s *Store) sendTo(ctx context.Context, address string, req controlstore.StatusRequest) (controlstore.StatusResponse, error) {
-	ctx, cancel := s.trans.patient(ctx)
-	defer cancel()
-	tc, id, err := s.trans.dial(ctx, address, controlstore.ClassStatus)
-	if err != nil {
-		return controlstore.StatusResponse{}, err
-	}
-	defer s.trans.release(tc)
-	defer hangUp(ctx, tc)()
-	failed := func(err error) (controlstore.StatusResponse, error) {
-		return controlstore.StatusResponse{}, fmt.Errorf("controlstore: ask %s: %w", address, reason(ctx, err))
-	}
-	w := &limitedWriter{ctx: ctx, w: tc, lim: s.trans.lim.of(id.ServerID)}
-	if err := frame.WriteHeader(w, req); err != nil {
-		return failed(err)
-	}
-	var resp controlstore.StatusResponse
-	if err := frame.ReadHeader(bufio.NewReader(tc), &resp); err != nil {
-		return failed(err)
-	}
-	return resp, nil
 }
 
 // SendStatus delivers one status-forwarding request of kind to the
@@ -245,9 +208,9 @@ func (s *Store) DialLeader(ctx context.Context) (net.Conn, error) {
 		case !known || slices.Contains(dialed, leader):
 			return nil, controlstore.Errorf(controlstore.ErrNoLeader, "dial the leader: %w", errors.Join(errs...))
 		}
-		tc, id, err := s.trans.dial(ctx, leader, controlstore.ClassForward)
+		conn, _, err := s.net.Dial(ctx, leader, controlstore.ClassForward)
 		if err == nil {
-			return s.trans.forwarding(tc, id.ServerID), nil
+			return conn, nil
 		}
 		dialed, errs = append(dialed, leader), append(errs, err)
 	}

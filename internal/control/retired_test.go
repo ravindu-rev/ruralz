@@ -39,10 +39,13 @@ func (h *harness) retirementOf(t *testing.T, n *node, root *offlineRoot, epoch s
 	return env
 }
 
-// serves reports which of 8090 and 8091 take connections.
+// serves reports which of 8090, which a relay has not, and 8091 take connections.
 func (n *node) serves(t *testing.T) (api, stream bool) {
 	t.Helper()
 	takes := func(ln net.Listener) bool {
+		if ln == nil {
+			return false
+		}
 		c, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", ln.Addr().String())
 		if err != nil {
 			return false
@@ -50,7 +53,7 @@ func (n *node) serves(t *testing.T) (api, stream bool) {
 		_ = c.Close()
 		return true
 	}
-	return takes(n.r.lns[0]), takes(n.r.lns[1])
+	return takes(n.r.lns[PortAPI]), takes(n.r.lns[PortStream])
 }
 
 // retiredInfo returns the value of ruralz_control_retired_info in a new
@@ -108,11 +111,11 @@ func (n *node) expectRetired(t *testing.T, when string) {
 	}
 }
 
-// expectServing checks that the replica serves 8090 and 8091.
+// expectServing checks that the replica serves 8090 and 8091, and a relay 8091.
 func (n *node) expectServing(t *testing.T, when string) {
 	t.Helper()
-	if api, stream := n.serves(t); !api || !stream {
-		t.Errorf("%s: serves 8090 %v, 8091 %v, want both", when, api, stream)
+	if api, stream := n.serves(t); api == n.relay || !stream {
+		t.Errorf("%s: serves 8090 %v, 8091 %v, want all that it has", when, api, stream)
 	}
 	if code, body := n.admin(t, "/readyz", false); code != http.StatusOK {
 		t.Errorf("%s: /readyz = %d %s", when, code, body)

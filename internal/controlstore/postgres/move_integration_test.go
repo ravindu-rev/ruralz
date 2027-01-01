@@ -18,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest/postgresserver"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/peernet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
@@ -81,7 +82,7 @@ func (o *onRaft) Start(id controlstore.ServerID, s controlstoretest.Settings) (c
 
 // credentials returns the peer certificate of the replica id, which no other
 // one checks.
-func (o *onRaft) credentials(id controlstore.ServerID) raft.StaticTLS {
+func (o *onRaft) credentials(id controlstore.ServerID) peernet.StaticTLS {
 	o.t.Helper()
 	from, to := testStart.AddDate(-10, 0, 0), testStart.AddDate(50, 0, 0)
 	ca, err := pki.NewCA(pki.CAOptions{CommonName: "Ruralz Test Peer CA", NotBefore: from, NotAfter: to})
@@ -102,7 +103,7 @@ func (o *onRaft) credentials(id controlstore.ServerID) raft.StaticTLS {
 	if err != nil {
 		o.t.Fatal(err)
 	}
-	return raft.StaticTLS{Cert: cert, Pool: ca.Pool()}
+	return peernet.StaticTLS{Cert: cert, Pool: ca.Pool()}
 }
 
 // Stop implements controlstoretest.Deployment.

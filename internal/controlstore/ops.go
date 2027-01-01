@@ -36,6 +36,7 @@ type OpType string
 const (
 	OpPut             OpType = "put"
 	OpDelete          OpType = "delete"
+	OpRequire         OpType = "require"
 	OpAssign          OpType = "assign"
 	OpPromote         OpType = "promote"
 	OpAnchorSet       OpType = "anchorSet"
@@ -79,6 +80,17 @@ type Put struct {
 // Delete removes a generic record; deleting an absent key without a
 // precondition succeeds.
 type Delete struct {
+	Bucket string `json:"bucket"`
+	Key    string `json:"key"`
+	Cond   Cond   `json:"cond"`
+}
+
+// Require is the precondition of a record that the command does not change:
+// the whole command is rejected unless the record is as Cond says. What the
+// leader commits on the word of a regional relay requires the relay's record as
+// the leader judged it by, so nothing of a relay commits after its removal. Only
+// a Control Store that has relays (Version.HasRelays) has one in its log.
+type Require struct {
 	Bucket string `json:"bucket"`
 	Key    string `json:"key"`
 	Cond   Cond   `json:"cond"`
@@ -200,6 +212,9 @@ func (Put) OpType() OpType { return OpPut }
 // OpType returns OpDelete.
 func (Delete) OpType() OpType { return OpDelete }
 
+// OpType returns OpRequire.
+func (Require) OpType() OpType { return OpRequire }
+
 // OpType returns OpAssign.
 func (Assign) OpType() OpType { return OpAssign }
 
@@ -255,7 +270,7 @@ func (InitVersion) OpType() OpType { return OpInitVersion }
 // conditions, membership changes and status reports.
 func ClientOp(op Op) bool {
 	switch op.OpType() {
-	case OpPut, OpDelete, OpAssign, OpPromote, OpAnchorSet, OpRecordRevision, OpDropAssignments, OpAppendAudit, OpRecordBackup, OpAddPending:
+	case OpPut, OpDelete, OpRequire, OpAssign, OpPromote, OpAnchorSet, OpRecordRevision, OpDropAssignments, OpAppendAudit, OpRecordBackup, OpAddPending:
 		return true
 	default:
 		return false
@@ -400,6 +415,8 @@ func decodeOp(wo wireOp) (Op, error) {
 		op, err = decodeAs[Put](wo.Op)
 	case OpDelete:
 		op, err = decodeAs[Delete](wo.Op)
+	case OpRequire:
+		op, err = decodeAs[Require](wo.Op)
 	case OpAssign:
 		op, err = decodeAs[Assign](wo.Op)
 	case OpPromote:

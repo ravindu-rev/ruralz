@@ -67,6 +67,7 @@ API, Raft and the conversion webhook have series on replicas only
   "ruralz_control_connected_nodes"
   "ruralz_control_connections"
   "ruralz_control_connections_refused_total"
+  "ruralz_control_feed_states_total"
   "ruralz_control_heartbeat_aggregates_dropped_total"
   "ruralz_control_leader_contact_age_seconds"
   "ruralz_control_relay_cache_bytes"

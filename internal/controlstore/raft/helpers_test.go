@@ -5,7 +5,6 @@ package raft
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
@@ -18,7 +17,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest/peertest"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
@@ -28,64 +27,7 @@ var testStart = time.Date(2026, 11, 7, 10, 0, 0, 0, time.UTC)
 
 // waitBound bounds every real-time wait: raft elects and replicates on
 // the real clock, so the tests poll conditions under this bound.
-const waitBound = 30 * time.Second
-
-// testPKI is the disjoint peer CA and Node CA of TB-11.
-type testPKI struct {
-	peer, node *pki.CA
-}
-
-// validity is the certificate lifetime of these tests: around both the
-// store clock and the real clock.
-func validity() (time.Time, time.Time) {
-	return time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
-}
-
-// newPKI returns the two CAs.
-func newPKI(t *testing.T) *testPKI {
-	t.Helper()
-	nb, na := validity()
-	peer, err := pki.NewCA(pki.CAOptions{CommonName: "Ruralz Test Peer CA", NotBefore: nb, NotAfter: na})
-	if err != nil {
-		t.Fatal(err)
-	}
-	node, err := pki.NewCA(pki.CAOptions{CommonName: "Ruralz Test Node CA", NotBefore: nb, NotAfter: na})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &testPKI{peer: peer, node: node}
-}
-
-// leaf issues a certificate from ca for 127.0.0.1 with the given URI SANs.
-func leaf(t *testing.T, ca *pki.CA, uris ...string) tls.Certificate {
-	t.Helper()
-	nb, na := validity()
-	l, err := ca.Issue(pki.LeafOptions{CommonName: "peer", IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, URIs: uris, NotBefore: nb, NotAfter: na})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := l.TLSCertificate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c
-}
-
-// replicaCert issues a replica peer certificate.
-func (p *testPKI) replicaCert(t *testing.T, id controlstore.ServerID) tls.Certificate {
-	t.Helper()
-	u, err := controlstore.PeerURI(controlstore.RoleReplica, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return leaf(t, p.peer, u.String())
-}
-
-// source returns the TLSSource of a replica.
-func (p *testPKI) source(t *testing.T, id controlstore.ServerID) StaticTLS {
-	t.Helper()
-	return StaticTLS{Cert: p.replicaCert(t, id), Pool: p.peer.Pool()}
-}
+const waitBound = peertest.WaitBound
 
 // listen binds a loopback listener on port or, when that is empty, on one
 // that no other socket takes while the replica that listens there is down.
@@ -119,13 +61,7 @@ func pollPause() {
 // waitFor polls cond until it holds or waitBound passes.
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(waitBound)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		pollPause()
-	}
+	peertest.WaitFor(t, what, cond)
 }
 
 // replica is one test replica.
@@ -142,7 +78,7 @@ type replica struct {
 // cluster is a set of replicas sharing a PKI and a store clock.
 type cluster struct {
 	t      *testing.T
-	pki    *testPKI
+	pki    *peertest.PKI
 	clk    clock.Clock
 	fake   *clocktest.Fake
 	binary string
@@ -177,13 +113,13 @@ func newGroup(t *testing.T) *cluster {
 func newCluster(t *testing.T) *cluster {
 	t.Helper()
 	fake := clocktest.New(testStart)
-	return &cluster{t: t, pki: newPKI(t), clk: fake, fake: fake, binary: "0.2.0", patience: alonePatience, replicas: map[controlstore.ServerID]*replica{}}
+	return &cluster{t: t, pki: peertest.NewPKI(t), clk: fake, fake: fake, binary: "0.2.0", patience: alonePatience, replicas: map[controlstore.ServerID]*replica{}}
 }
 
 // config returns a replica's configuration with fast raft timing.
 func (c *cluster) config(r *replica, bootstrap bool, peers []string) Config {
 	cfg := Config{
-		DataDir: r.dir, ServerID: r.id, Address: r.addr, TLS: c.pki.source(c.t, r.id), Bootstrap: bootstrap, Peers: peers,
+		DataDir: r.dir, ServerID: r.id, Address: r.addr, TLS: c.pki.Source(c.pki.Replica(c.t, r.id)), Bootstrap: bootstrap, Peers: peers,
 		BinaryVersion: c.binary, Clock: c.clk, Logger: slog.New(slog.DiscardHandler),
 		HeartbeatTimeout: c.patience, ElectionTimeout: c.patience, LeaderLeaseTimeout: c.patience, CommitTimeout: 5 * time.Millisecond,
 	}
@@ -358,12 +294,36 @@ func (c *cluster) applied(index uint64, rs ...*replica) {
 	}
 }
 
-// ctx returns a bounded context.
+// boundedCtx bounds a step of a test.
 func boundedCtx(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), waitBound)
-	t.Cleanup(cancel)
-	return ctx
+	return peertest.Context(t)
+}
+
+// under starts call, whose result the returned function waits for.
+func under(t *testing.T, call func(ctx context.Context) error) (result func() error) {
+	t.Helper()
+	ctx := boundedCtx(t)
+	done := make(chan error, 1)
+	go func() { done <- call(ctx) }()
+	return func() error {
+		t.Helper()
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			t.Fatal("the replica still waits for its peer")
+			return nil
+		}
+	}
+}
+
+// must fails the test on an error.
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // object returns a test object.

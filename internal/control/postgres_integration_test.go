@@ -24,7 +24,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/keys"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
-	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest/postgresserver"
@@ -35,10 +34,10 @@ import (
 // TestOnPostgres runs the tests of whole replicas, which keep their Control
 // Store over Raft everywhere else, with one in a PostgreSQL database, a server
 // for each harness: whatever a deployment does, it does under either driver.
-// Left out are the tests that run no replica, those of Raft itself (8092, a
-// join, the peer certificate, a majority), for which the tests below have
-// their counterparts, and those of an upgrade from a release that has no
-// postgres driver.
+// Left out are the tests that run no replica, those of Raft itself (a join of
+// replicas, the peer certificate that comes with it, a majority), for which the
+// tests below have their counterparts, and those of an upgrade from a release
+// that has no postgres driver.
 func TestOnPostgres(t *testing.T) {
 	onDatabase = func(t *testing.T) (string, databaseServer) {
 		s := postgresserver.Start(t, postgresserver.Process, postgresserver.Options{TLS: true})
@@ -104,6 +103,22 @@ func TestOnPostgres(t *testing.T) {
 		{"TestPinnedContentFromGitToANode", TestPinnedContentFromGitToANode},
 		{"TestPluginPullRelay", TestPluginPullRelay},
 		{"TestNodeAsksWhetherAReplicaServes", TestNodeAsksWhetherAReplicaServes},
+		{"TestNodesBehindARelay", TestNodesBehindARelay},
+		{"TestNodeOfAnotherCluster", TestNodeOfAnotherCluster},
+		{"TestMetricsOfRelays", TestMetricsOfRelays},
+		{"TestRelayAtAFollower", TestRelayAtAFollower},
+		{"TestRelayWaitsForItsState", TestRelayWaitsForItsState},
+		{"TestRelayWithoutItsHomeRegion", TestRelayWithoutItsHomeRegion},
+		{"TestClustersOfARelay", TestClustersOfARelay},
+		{"TestRecordOfARelayChanges", TestRecordOfARelayChanges},
+		{"TestRecordAndFileOfARelay", TestRecordAndFileOfARelay},
+		{"TestRelayRenewsItsCertificates", TestRelayRenewsItsCertificates},
+		{"TestRetirementOfARelay", TestRetirementOfARelay},
+		{"TestStopOfARelay", TestStopOfARelay},
+		{"TestRemovedRelay", TestRemovedRelay},
+		{"TestWhatARelaySendsTheLeader", TestWhatARelaySendsTheLeader},
+		{"TestCertificatesOfARelay", TestCertificatesOfARelay},
+		{"TestCertificatesWhileARelayLeaves", TestCertificatesWhileARelayLeaves},
 		{"TestRetirement", TestRetirement},
 		{"TestRetiredReplicaTakesNothing", TestRetiredReplicaTakesNothing},
 		{"TestRetirementRecordOfAnotherDeployment", TestRetirementRecordOfAnotherDeployment},
@@ -174,8 +189,8 @@ func TestMoveOntoRaft(t *testing.T) {
 // TestReplicasOfAnEmptyDatabase: of three replicas that start at once on an
 // empty database, one sets the deployment up: there is one bootstrap credential
 // file, the one that counts, and all have the same CAs. The others need no join,
-// and the audit log names each of them once, also after a restart. None holds a
-// certificate for 8092, and a write needs the leader alone.
+// and the audit log names each of them once, also after a restart. Each has a
+// certificate of its own for 8092, and a write needs the leader alone.
 func TestReplicasOfAnEmptyDatabase(t *testing.T) {
 	h, _ := onServer(t)
 	nodes := []*node{h.newNode(""), h.newNode(""), h.newNode("")}
@@ -216,8 +231,8 @@ func TestReplicasOfAnEmptyDatabase(t *testing.T) {
 				t.Errorf("two replicas have different %s CAs, %v", kind, err)
 			}
 		}
-		if _, err := os.Stat(filepath.Join(n.dir, string(replicadir.Peer))); n.r.creds.peer != nil || !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("replica %s has a credential for 8092: %v", n.r.id, err)
+		if err := checkPeerLeaf(n.r.creds.peer.leaf(), n.r.id, n.host()); err != nil {
+			t.Errorf("the certificate of replica %s for 8092: %v", n.r.id, err)
 		}
 	}
 
@@ -292,7 +307,8 @@ func TestRemovedReplicaOnPostgres(t *testing.T) {
 	}
 
 	next := h.newNode("")
-	next.peerPort = gone.peerPort
+	_ = next.peerLn.Close()
+	next.peerLn, next.peerPort = nil, gone.peerPort
 	next.env[EnvAdvertise] = next.advertise()
 	next.start()
 	waitFor(t, "the replica in its place to vote and serve 8090", func() bool {
@@ -589,7 +605,7 @@ func TestRetirementWithoutTheDatabase(t *testing.T) {
 	if code, body := told.admin(t, "/readyz", false); code != http.StatusServiceUnavailable || !strings.Contains(body, reasonLoading) {
 		t.Errorf("/readyz after a restart without the database = %d %s", code, body)
 	}
-	_, err := (&tls.Dialer{Config: &tls.Config{RootCAs: roots, ServerName: told.host(), MinVersion: tls.VersionTLS13}}).DialContext(t.Context(), "tcp", told.r.lns[1].Addr().String())
+	_, err := (&tls.Dialer{Config: &tls.Config{RootCAs: roots, ServerName: told.host(), MinVersion: tls.VersionTLS13}}).DialContext(t.Context(), "tcp", told.r.lns[PortStream].Addr().String())
 	if err == nil || !strings.Contains(err.Error(), "remote error") {
 		t.Errorf("a handshake with 8091 after a restart without the database = %v, want one that the replica ends", err)
 	}

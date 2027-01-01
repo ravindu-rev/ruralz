@@ -26,11 +26,11 @@ func (k *Keeper) FinalizeStatus() (controlstore.FinalizeStatus, error) {
 // finalizeStatus evaluates without the state check.
 func (k *Keeper) finalizeStatus() controlstore.FinalizeStatus {
 	st := k.standing()
-	return controlstore.EvaluateFinalize(st.version, st.last, st.members, st.reports, k.clk.Now(), k.timedSoak())
+	return controlstore.EvaluateFinalize(st.version, st.last, st.members, st.relays, st.reports, k.clk.Now(), k.timedSoak())
 }
 
 // Finalize commits the version-advance entry, with its audit entry, once
-// every replica reports N, the soak passed and every replica reported a
+// every replica and relay reports N, the soak passed and every replica reported a
 // snapshot past the previous version-advance entry; RZ-CP-021 otherwise,
 // also when another entry moved the state between the check and the
 // commit.

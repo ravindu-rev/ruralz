@@ -29,7 +29,8 @@
 //
 // What replicas tell each other passes through a table too, sealed under keys
 // that derive from the key-encryption key, which every replica holds: nobody
-// reads it there, and nobody else speaks for a replica.
+// reads it there, and nobody else speaks for a replica. So port 8092 is for
+// regional relays alone, which reach neither the database nor that key.
 //
 // # Time
 //
@@ -54,6 +55,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/contentdir"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/peernet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/upkeep"
 	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
@@ -113,6 +115,19 @@ type Config struct {
 	// StatusHandler serves, on the leader, the status requests that followers
 	// send with SendStatus; nil refuses them.
 	StatusHandler controlstore.StatusHandler
+	// Listener is the bound 8092 listener, which only regional relays use; the
+	// store closes it. Nil opens no 8092.
+	Listener net.Listener
+	// TLS supplies the peer certificate and the peer CA pool of 8092.
+	TLS peernet.TLSSource
+	// JoinHandler serves the Join class, and RelayHandlers the classes that a
+	// relay may open; a connection of a class without one closes.
+	JoinHandler   controlstore.Handler
+	RelayHandlers map[controlstore.Class]controlstore.Handler
+	// KeepChanges and ClusterOf are the options of controlstore.NewMachine of
+	// these names: what the replica remembers for the relays that it feeds.
+	KeepChanges int
+	ClusterOf   func(bucket string, value []byte) string
 	// KEK is the key-encryption key (keyEncryptionKeyFile), and PreviousKEK,
 	// when set, the one that it replaces (previousKeyEncryptionKeyFile). The
 	// replicas seal what they tell each other under keys that derive from them.
@@ -162,6 +177,8 @@ type Store struct {
 	machine   *controlstore.Machine
 	content   *contentdir.Dir
 	office    *office
+	// net is this replica's side of 8092, nil without a listener.
+	net *peernet.Net
 	// unlock frees the data directory; locked says that no other process can
 	// use it, and so the server ID.
 	unlock func()
@@ -269,6 +286,8 @@ func (c *Config) validate() (controlstore.Version, error) {
 		return controlstore.Version{}, fmt.Errorf("%w: a negative lease", controlstore.ErrInvalid)
 	case c.MaxStreams < 1:
 		return controlstore.Version{}, fmt.Errorf("%w: room for no connection between the replicas", controlstore.ErrInvalid)
+	case c.Listener != nil && c.TLS == nil:
+		return controlstore.Version{}, fmt.Errorf("%w: peer TLS credentials for 8092", controlstore.ErrInvalid)
 	}
 	if err := upkeep.CheckSettings(c.AuditRetention, c.TimedSoak, c.TimedFinalizeAudit); err != nil {
 		return controlstore.Version{}, err
@@ -291,6 +310,15 @@ func (c *Config) validate() (controlstore.Version, error) {
 // resolves: a connection string it must not use, or a data directory another
 // process uses.
 func Open(cfg Config) (*Store, error) {
+	s, err := start(cfg)
+	if err != nil && cfg.Listener != nil {
+		_ = cfg.Listener.Close()
+	}
+	return s, err
+}
+
+// start is Open, which closes the listener of 8092 when it fails.
+func start(cfg Config) (*Store, error) {
 	binary, err := cfg.validate()
 	if err != nil {
 		return nil, err
@@ -316,7 +344,8 @@ func Open(cfg Config) (*Store, error) {
 	s := &Store{
 		cfg: cfg, id: cfg.ServerID, binary: binary, keys: keyring{cfg.KEK}, clk: cfg.Clock, rclk: cfg.waits,
 		log:     cfg.Logger.With(slog.String(catalog.KeyComponent, "controlstore")),
-		machine: controlstore.NewMachine(binary), read: make(chan struct{}), ready: make(chan struct{}),
+		machine: controlstore.NewMachine(binary, controlstore.KeepChanges(cfg.KeepChanges), controlstore.ClusterOf(cfg.ClusterOf)),
+		read:    make(chan struct{}), ready: make(chan struct{}),
 		proposals: make(chan *proposal, queuedProposals), handovers: make(chan *handover),
 		wakeCh: make(chan struct{}, 1), fetchCh: make(chan struct{}, 1), reportCh: make(chan struct{}, 1), snapshotCh: make(chan struct{}, 1),
 		bulk: make(chan struct{}, bulkConnections), stopped: make(chan struct{}),
@@ -345,7 +374,35 @@ func Open(cfg Config) (*Store, error) {
 	s.wg.Go(s.office.run)
 	s.wg.Go(s.fetchLoop)
 	s.wg.Go(s.reportLoop)
+	if cfg.Listener != nil {
+		s.net = s.newNet()
+		s.wg.Go(func() { s.net.Run(s.ctx) })
+		s.net.Start()
+	}
 	return s, nil
+}
+
+// newNet returns this replica's side of 8092. Replicas speak through the
+// database, so no certificate of one opens a class here.
+func (s *Store) newNet() *peernet.Net {
+	return peernet.New(peernet.Config{
+		Listener: s.cfg.Listener, TLS: s.cfg.TLS, Clock: s.clk, PeerClock: s.rclk, Logger: s.log,
+		Authorize: s.authorizePeer, Changed: s.machine.Changed,
+		Handlers: peernet.Handlers{
+			controlstore.RoleRelay: s.cfg.RelayHandlers,
+			"":                     {controlstore.ClassJoin: s.cfg.JoinHandler},
+		},
+	})
+}
+
+// authorizePeer is what the committed state says of a peer. Nobody is admitted
+// before it is loaded.
+func (s *Store) authorizePeer(p controlstore.PeerIdentity, _ string) error {
+	refused := s.check()
+	if refused == nil {
+		s.machine.View(func(v controlstore.View) { refused = v.RefusesPeer(p) })
+	}
+	return refused
 }
 
 // open reads the data directory and prepares the connections.
@@ -557,6 +614,9 @@ func (s *Store) Shutdown(ctx context.Context) error {
 		s.skipRelease()
 		s.db.close()
 	}()
+	if s.net != nil {
+		defer s.net.Close()
+	}
 	defer s.cancel()
 	s.endTerm()
 	return nil

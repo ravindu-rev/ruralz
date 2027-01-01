@@ -42,6 +42,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/contentdir"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/peernet"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/upkeep"
 	"github.com/ravindu-rev/ruralz/internal/goroutine"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -67,7 +68,7 @@ type Config struct {
 	// others replaces it.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// TLS supplies the peer certificate and peer CA pool.
-	TLS TLSSource
+	TLS peernet.TLSSource
 	// Bootstrap starts a single-voter cluster on an empty Control Store:
 	// the first ruralz control serve. A directory join or restore wrote
 	// never bootstraps.
@@ -107,10 +108,17 @@ type Config struct {
 	// classes; a connection of a class without one closes.
 	ForwardHandler controlstore.Handler
 	JoinHandler    controlstore.Handler
+	// RelayHandlers serve the classes that a regional relay may open. Without
+	// them 8092 admits no relay.
+	RelayHandlers map[controlstore.Class]controlstore.Handler
 	// StatusHandler serves, on the leader, the status-forwarding requests
 	// of kinds other than the store's own replica reports, which
 	// followers send with SendStatus; nil refuses them.
 	StatusHandler controlstore.StatusHandler
+	// KeepChanges and ClusterOf are the options of controlstore.NewMachine of
+	// these names: what the replica remembers for the relays that it feeds.
+	KeepChanges int
+	ClusterOf   func(bucket string, value []byte) string
 	// beforeInitVersion, set only by tests, runs before a new store's first
 	// leader proposes the Control Store version.
 	beforeInitVersion func()
@@ -137,7 +145,7 @@ type Store struct {
 	content *contentdir.Dir
 	logs    *commitLog
 	snaps   *hraft.FileSnapshotStore
-	trans   *transport
+	net     *peernet.Net
 	nt      *raftTransport
 	r       *hraft.Raft
 	ready   chan struct{}
@@ -232,7 +240,8 @@ func Open(cfg Config) (*Store, error) {
 	s := &Store{
 		cfg: cfg, id: cfg.ServerID, binary: binary, clk: cfg.Clock, rclk: clock.Real(),
 		log:     cfg.Logger.With(slog.String(catalog.KeyComponent, "controlstore")),
-		machine: controlstore.NewMachine(binary), ready: make(chan struct{}),
+		machine: controlstore.NewMachine(binary, controlstore.KeepChanges(cfg.KeepChanges), controlstore.ClusterOf(cfg.ClusterOf)),
+		ready:   make(chan struct{}),
 		fetchCh: make(chan struct{}, 1), reportCh: make(chan struct{}, 1), truncCh: make(chan struct{}, 1), haltCh: make(chan struct{}, 1),
 		leadChanged: make(chan struct{}),
 	}
@@ -249,7 +258,7 @@ func Open(cfg Config) (*Store, error) {
 		_ = cfg.Listener.Close()
 		return nil, err
 	}
-	s.wg.Go(func() { s.trans.wg.Watch(s.ctx) })
+	s.wg.Go(func() { s.net.Run(s.ctx) })
 	s.wg.Go(s.haltLoop)
 	s.wg.Go(s.leadershipLoop)
 	s.wg.Go(s.fetchLoop)
@@ -261,7 +270,7 @@ func Open(cfg Config) (*Store, error) {
 	return s, nil
 }
 
-// open builds the stores, the transport and raft.
+// open builds the stores, this replica's side of 8092 and raft.
 func (s *Store) open() error {
 	dir := s.cfg.DataDir
 	for _, d := range []string{dir, filepath.Join(dir, "raft"), filepath.Join(dir, "snapshots")} {
@@ -288,16 +297,9 @@ func (s *Store) open() error {
 	if s.cfg.peerClock != nil {
 		peerClock = s.cfg.peerClock
 	}
-	s.trans = newTransport(s.cfg.Listener, s.cfg.Address, s.cfg.TLS, s.clk, peerClock, s.log, s.authorizePeer, map[controlstore.Class]controlstore.Handler{
-		controlstore.ClassContent: s.serveContent,
-		controlstore.ClassStatus:  s.serveStatus,
-		controlstore.ClassForward: s.cfg.ForwardHandler,
-		controlstore.ClassJoin:    s.cfg.JoinHandler,
-	})
-	if s.cfg.Dial != nil {
-		s.trans.connect = s.cfg.Dial
-	}
-	s.nt = newRaftTransport(s.trans, rc.ElectionTimeout, rlog)
+	layer := newStreamLayer(s.cfg.Address)
+	s.net = s.newNet(layer, peerClock)
+	s.nt = newRaftTransport(layer, peerClock, rc.ElectionTimeout, s.log, rlog)
 	existing, err := hraft.HasExistingState(s.logs, s.logs, s.snaps)
 	if err != nil {
 		return fmt.Errorf("controlstore: read raft state: %w", err)
@@ -322,8 +324,29 @@ func (s *Store) open() error {
 		return err
 	}
 	// Only now may peers reach the handlers, which use raft.
-	s.trans.start()
+	s.net.Start()
 	return nil
+}
+
+// newNet returns this replica's side of 8092, on which layer has the
+// connections of raft.
+func (s *Store) newNet(layer *streamLayer, peerClock clock.Clock) *peernet.Net {
+	layer.net = peernet.New(peernet.Config{
+		Listener: s.cfg.Listener, Dial: s.cfg.Dial, TLS: s.cfg.TLS, Clock: s.clk, PeerClock: peerClock, Logger: s.log,
+		Authorize: s.authorizePeer, Changed: s.machine.Changed,
+		Handlers: peernet.Handlers{
+			controlstore.RoleReplica: {
+				controlstore.ClassRaft:    layer.serve,
+				controlstore.ClassContent: s.serveContent,
+				controlstore.ClassStatus:  s.serveStatus,
+				controlstore.ClassForward: s.cfg.ForwardHandler,
+				controlstore.ClassJoin:    s.cfg.JoinHandler,
+			},
+			controlstore.RoleRelay: s.cfg.RelayHandlers,
+			"":                     {controlstore.ClassJoin: s.cfg.JoinHandler},
+		},
+	})
+	return layer.net
 }
 
 // loadLocal loads the Control Store before raft starts: the newest
@@ -459,7 +482,7 @@ func (s *Store) newestSnapshot() uint64 {
 	return list[0].Index
 }
 
-// closeStores closes the bbolt file and the transport after a failed Open.
+// closeStores closes the bbolt file and 8092 after a failed Open.
 func (s *Store) closeStores() {
 	if s.r != nil {
 		_ = s.r.Shutdown().Error()
@@ -467,8 +490,8 @@ func (s *Store) closeStores() {
 	if s.nt != nil {
 		_ = s.nt.Close()
 	}
-	if s.trans != nil {
-		s.trans.close()
+	if s.net != nil {
+		s.net.Close()
 	}
 	if s.logs != nil {
 		_ = s.logs.Close()
@@ -570,10 +593,10 @@ func (s *Store) referenced(d controlstore.Digest) bool {
 	return ok
 }
 
-// authorizePeer is the transport's membership rule.
-func (s *Store) authorizePeer(p controlstore.PeerIdentity) error {
+// authorizePeer is what the committed state says of a peer.
+func (s *Store) authorizePeer(p controlstore.PeerIdentity, _ string) error {
 	var err error
-	s.machine.View(func(v controlstore.View) { err = v.RefusesPeer(p.ServerID) })
+	s.machine.View(func(v controlstore.View) { err = v.RefusesPeer(p) })
 	return err
 }
 
@@ -585,9 +608,9 @@ func signal(ch chan struct{}) {
 	}
 }
 
-// Shutdown steps down, unless the replica did, then stops raft, the transport
-// and the background work and closes the stores. A panic, also one that Run did
-// not hear of, goes on once all of them stopped.
+// Shutdown steps down, unless the replica did, then stops raft, 8092 and the
+// background work and closes the stores. A panic, also one that Run did not hear
+// of, goes on once all of them stopped.
 func (s *Store) Shutdown(ctx context.Context) (err error) {
 	s.mu.Lock()
 	if s.closed {
@@ -622,7 +645,7 @@ func (s *Store) stop() (err error) {
 			err = cerr
 		}
 	}()
-	s.trans.close()
+	s.net.Close()
 	return err
 }
 

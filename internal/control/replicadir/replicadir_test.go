@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 )
 
 // selfSigned returns a certificate for key's public half.
@@ -71,6 +73,34 @@ func TestIdentity(t *testing.T) {
 	}
 }
 
+// TestRole: a directory is a replica's until it says that it is a relay's, as
+// those are that an earlier release made, and one that says anything else is
+// nobody's.
+func TestRole(t *testing.T) {
+	d := Dir{Root: t.TempDir()}
+	role := func(want controlstore.Role) {
+		t.Helper()
+		if got, err := d.Role(); err != nil || got != want {
+			t.Errorf("Role = %q, %v; want %s", got, err, want)
+		}
+	}
+	role(controlstore.RoleReplica)
+	for _, r := range []controlstore.Role{controlstore.RoleReplica, controlstore.RoleRelay, controlstore.RoleReplica, controlstore.RoleRelay} {
+		if err := d.SetRole(r); err != nil {
+			t.Fatal(err)
+		}
+		role(r)
+	}
+	for _, text := range []string{"witness\n", "replica\n", "", "relay\nrelay\n"} {
+		if err := os.WriteFile(filepath.Join(d.Root, RoleFile), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := d.Role(); err == nil {
+			t.Errorf("Role of a directory that holds %q = %q, want an error", text, got)
+		}
+	}
+}
+
 // TestInitAfterAStop: an Init that stopped between its two files left the
 // address alone, and the next one replaces it.
 func TestInitAfterAStop(t *testing.T) {
@@ -119,6 +149,12 @@ func TestResetJoin(t *testing.T) {
 		{name: "a join stopped after its peer", steps: func(t *testing.T, d Dir) {
 			cert(t, d)
 			if err := d.SetJoinPeer("10.0.0.3:8092"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "a relay's join stopped before its server ID", steps: func(t *testing.T, d Dir) {
+			cert(t, d)
+			if err := errors.Join(d.SetJoinPeer("10.0.0.3:8092"), d.SetRole(controlstore.RoleRelay)); err != nil {
 				t.Fatal(err)
 			}
 		}},

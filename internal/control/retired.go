@@ -35,7 +35,9 @@ const detailRetired = "a retirement record names this deployment, which a restor
 // Node presented to this replica or the Control Store holds. The replica
 // then serves neither 8090 nor 8091 and takes no forwarded request and no
 // joining replica, while 8092 keeps the Control Store going, so every other
-// replica learns of the record, and 9902 reports what happened.
+// replica learns of the record, and 9902 reports what happened. A regional relay
+// ends its 8091 alike, by the record that a Node gave it or that the home Region
+// sent.
 type retirement struct {
 	// told is closed when a Node presented the record, committed when the
 	// Control Store holds it.
@@ -147,14 +149,18 @@ func (r *replica) holdsRetirement() (bool, error) {
 	return held, readErr
 }
 
-// endService closes 8090 and 8091 for good. The requests in flight have
-// retireBound to end.
+// endService closes 8090 and 8091 for good, a relay its 8091. The requests in
+// flight have retireBound to end.
 func (r *replica) endService(ctx context.Context) {
 	if r.retirement.over.Swap(true) {
 		return
 	}
 	r.bound.Store(false)
-	r.log.ErrorContext(ctx, "this deployment is retired: it serves neither 8090 nor 8091 any more", slog.String(catalog.KeyReason, detailRetired))
+	if r.isRelay() {
+		r.log.ErrorContext(ctx, "this deployment is retired: its relay serves 8091 no more", slog.String(catalog.KeyReason, detailRetired))
+	} else {
+		r.log.ErrorContext(ctx, "this deployment is retired: it serves neither 8090 nor 8091 any more", slog.String(catalog.KeyReason, detailRetired))
+	}
 	if r.up.Load() { // Else it follows once the replica began.
 		r.syncStatus(ctx)
 	}

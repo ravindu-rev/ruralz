@@ -4,12 +4,10 @@
 package control
 
 import (
-	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -31,14 +29,11 @@ import (
 const dbPassword = "canary-7c1f0a" //nolint:gosec // G101: a password of no database.
 
 // onPostgres has the replica keep its Control Store in the database of the
-// connection string text, which a file of its own holds. No port is at the
-// address that it advertises.
+// connection string text, which a file of its own holds.
 func (n *node) onPostgres(text string) {
 	n.h.t.Helper()
 	n.urlFile = filepath.Join(n.h.t.TempDir(), "control-store-url")
 	n.connect(text)
-	_ = n.peerLn.Close()
-	n.peerLn = nil
 }
 
 // connect has every new connection of the replica to its database use text.
@@ -50,16 +45,10 @@ func (n *node) connect(text string) {
 }
 
 // postgresOptions are the options of a replica under the postgres driver: of a
-// build that serves it, and with no 8092.
+// build that serves it.
 func (n *node) postgresOptions(o *Options) {
-	binary, bind, serving := n.h.binary, o.Listen, milestone.Preview()
+	binary, serving := n.h.binary, milestone.Preview()
 	o.Serving = &serving
-	o.Listen = func(ctx context.Context, port int, loopback bool) (net.Listener, error) {
-		if port == PortPeer {
-			n.h.t.Error("a replica whose Control Store is in PostgreSQL binds 8092")
-		}
-		return bind(ctx, port, loopback)
-	}
 	o.Postgres = func(c *postgres.Config) {
 		if binary != "" {
 			c.BinaryVersion = binary
@@ -102,7 +91,7 @@ func (n *node) ends() int {
 // TestReplicaWaitsForItsDatabase: a replica whose database is not there starts
 // all the same. Until it loaded its Control Store it is alive and not ready and
 // says what it waits for, 8090 serves Ruralz Console and answers RZ-CP-004 to
-// whatever the console asks, 8091 takes no Node, 8092 is not there, and it
+// whatever the console asks, 8091 takes no Node and 8092 no relay, and it
 // reloads its configuration and stops as any other.
 func TestReplicaWaitsForItsDatabase(t *testing.T) {
 	h := newHarness(t)
@@ -130,7 +119,7 @@ func TestReplicaWaitsForItsDatabase(t *testing.T) {
 	}}
 	get := func(path string) (int, string) {
 		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+n.r.lns[0].Addr().String()+path, nil)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+n.r.lns[PortAPI].Addr().String()+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,9 +137,11 @@ func TestReplicaWaitsForItsDatabase(t *testing.T) {
 	if code, body := get("/api/v1/replicas/health"); code != http.StatusServiceUnavailable || !strings.Contains(body, controlstore.CodeNoLeader) {
 		t.Errorf("the REST API without the database = %d %s, want 503 %s", code, body, controlstore.CodeNoLeader)
 	}
-	_, err := (&tls.Dialer{Config: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13}}).DialContext(t.Context(), "tcp", n.r.lns[1].Addr().String())
-	if err == nil || !strings.Contains(err.Error(), "remote error") {
-		t.Errorf("a handshake with 8091 without the database = %v, want one that the replica ends", err)
+	for _, port := range []int{PortStream, PortPeer} {
+		d := &tls.Dialer{Config: &tls.Config{RootCAs: roots, NextProtos: []string{string(controlstore.ClassJoin), "h2"}, MinVersion: tls.VersionTLS13}}
+		if _, err := d.DialContext(t.Context(), "tcp", n.at(port)); err == nil || !strings.Contains(err.Error(), "remote error") {
+			t.Errorf("a handshake with %d without the database = %v, want one that the replica ends", port, err)
+		}
 	}
 	first := n.r.cfg.Load().Digest
 	n.writeConfig(settings + "audit:\n  retentionDays: 30\n")
@@ -264,15 +255,19 @@ func writeMarker(t *testing.T, dir string) {
 // changes its driver; each refuses what is no whole replica of its own, and
 // what a restore left unfinished.
 func TestDirectoryOfADriver(t *testing.T) {
-	peerChain := func(t *testing.T, d replicadir.Dir) {
+	peerChainOf := func(t *testing.T, d replicadir.Dir, id, host string) {
 		t.Helper()
 		key, err := d.EnsureKey(replicadir.Peer)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := d.WriteChain(replicadir.Peer, [][]byte{peerLeaf(t, key, testServerID, "127.0.0.1")}); err != nil {
+		if err := d.WriteChain(replicadir.Peer, [][]byte{peerLeaf(t, key, id, host)}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	peerChain := func(t *testing.T, d replicadir.Dir) {
+		t.Helper()
+		peerChainOf(t, d, testServerID, "127.0.0.1")
 	}
 	file := func(t *testing.T, path, text string) {
 		t.Helper()
@@ -306,6 +301,26 @@ func TestDirectoryOfADriver(t *testing.T) {
 			if err := errors.Join(d.SetJoinPeer("127.0.0.1:8092"), d.Init(testServerID, advertise)); err != nil {
 				t.Fatal(err)
 			}
+		}},
+		{name: "postgres on a peer certificate without a place in its Control Store", postgres: true, want: changeDriver, dir: func(t *testing.T, d replicadir.Dir, advertise string) {
+			if err := d.Init(testServerID, advertise); err != nil {
+				t.Fatal(err)
+			}
+			peerChain(t, d)
+		}},
+		{name: "postgres on the peer certificate of another replica", postgres: true, want: "the peer certificate in ", dir: func(t *testing.T, d replicadir.Dir, advertise string) {
+			if err := d.Init(testServerID, advertise); err != nil {
+				t.Fatal(err)
+			}
+			peerChainOf(t, d, "01JRBPNC0000000000000000ZZ", "127.0.0.1")
+			writeMarker(t, d.Root)
+		}},
+		{name: "postgres on the peer certificate of another address", postgres: true, want: "the peer certificate in ", dir: func(t *testing.T, d replicadir.Dir, advertise string) {
+			if err := d.Init(testServerID, advertise); err != nil {
+				t.Fatal(err)
+			}
+			peerChainOf(t, d, testServerID, "10.0.0.7")
+			writeMarker(t, d.Root)
 		}},
 		{name: "raft on a replica of a database", want: changeDriver, dir: func(t *testing.T, d replicadir.Dir, advertise string) {
 			if err := d.Init(testServerID, advertise); err != nil {

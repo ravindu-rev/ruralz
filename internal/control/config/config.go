@@ -8,8 +8,9 @@
 // key, a value of another type, a relative file path or an invalid setting
 // refuses the file, so a reload keeps the previous one. Secrets appear only
 // as file paths. Each setting applies on reload, at restart, on the first
-// serve of an empty Control Store, or in the next anchor set; Diff reports
-// which changed.
+// serve of an empty Control Store, or in the next anchor set; RestartChanges
+// reports which changed. A regional relay reads a file of its own, with few of
+// the settings: ParseRelay.
 package config
 
 import (
@@ -28,6 +29,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/netaddr"
 	"github.com/ravindu-rev/ruralz/internal/signing"
@@ -63,6 +65,8 @@ type Config struct {
 	Backup                       Backup  `json:"backup"`
 	Metrics                      Metrics `json:"metrics"`
 	CA                           CAs     `json:"ca"`
+	// Relay is set in the file of a regional relay alone.
+	Relay Relay `json:"relay"`
 
 	// Digest is the SHA-256 of the file's bytes, which each replica
 	// exports so a mismatch shows on the Drift screen.
@@ -313,6 +317,26 @@ func Parse(ctx context.Context, data []byte, name string) (*Config, error) {
 
 // ParseFor is Parse for a build that serves the items of serving.
 func ParseFor(ctx context.Context, data []byte, name string, serving milestone.Serving) (*Config, error) {
+	return parse(ctx, data, name, func(c *Config, set []string) error {
+		if holds(set, relaySetting) {
+			if item := controlstore.RelayMilestone(); !serving.Serves(item) {
+				return fmt.Errorf("%s is %s", relaySetting, item.Tag())
+			}
+			return fmt.Errorf("%s holds the settings of a regional relay, and this data directory is that of a replica: ruralz control join with the token of a relay makes one a relay's", relaySetting)
+		}
+		if err := c.validate(serving); err != nil {
+			return err
+		}
+		if c.KeyEncryptionKeyFile == "" {
+			return errors.New("keyEncryptionKeyFile is required")
+		}
+		return nil
+	})
+}
+
+// parse reads a configuration file named name strictly and has check judge it by
+// its settings and by the names of those that the file sets.
+func parse(ctx context.Context, data []byte, name string, check func(c *Config, set []string) error) (*Config, error) {
 	if len(data) > MaxFileBytes {
 		return nil, fmt.Errorf("%w: %s is over %d bytes", ErrInvalid, name, MaxFileBytes)
 	}
@@ -330,6 +354,7 @@ func ParseFor(ctx context.Context, data []byte, name string, serving milestone.S
 		return nil, fmt.Errorf("%w: %s", ErrInvalid, strings.TrimSpace(b.String()))
 	}
 	var c Config
+	var set []string
 	switch len(docs) {
 	case 0:
 	case 1:
@@ -337,6 +362,7 @@ func ParseFor(ctx context.Context, data []byte, name string, serving milestone.S
 		if err := profile.EncodeJSON(&js, docs[0].Root, profile.EncodeOptions{Verbatim: true}); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
+		text := js.Bytes()
 		dec := json.NewDecoder(&js)
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&c); err != nil {
@@ -345,10 +371,13 @@ func ParseFor(ctx context.Context, data []byte, name string, serving milestone.S
 		if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("%w: %s: data after the mapping", ErrInvalid, name)
 		}
+		if set, err = settingsOf(text); err != nil {
+			return nil, fmt.Errorf("%w: %s: %w", ErrInvalid, name, err)
+		}
 	default:
 		return nil, fmt.Errorf("%w: %s holds %d documents, want one mapping", ErrInvalid, name, len(docs))
 	}
-	if err := c.validate(serving); err != nil {
+	if err := check(&c, set); err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", ErrInvalid, name, err)
 	}
 	sum := sha256.Sum256(data)
@@ -387,9 +416,6 @@ func (c *Config) validate(serving milestone.Serving) error {
 	}
 	if r := c.Audit.RetentionDays; r != nil && *r < 1 {
 		return fmt.Errorf("audit.retentionDays %d is not a positive number of days", *r)
-	}
-	if c.KeyEncryptionKeyFile == "" {
-		return errors.New("keyEncryptionKeyFile is required")
 	}
 	if c.PreviousKeyEncryptionKeyFile != "" && c.PreviousKeyEncryptionKeyFile == c.KeyEncryptionKeyFile {
 		return errors.New("previousKeyEncryptionKeyFile names keyEncryptionKeyFile")

@@ -6,6 +6,7 @@ package raft
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/contentdir"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest/peertest"
 	"github.com/ravindu-rev/ruralz/internal/goroutine/faultlog"
 	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
 )
@@ -79,7 +82,7 @@ func TestStoreFault(t *testing.T) {
 		{
 			name: "accept loop", fake: func(*Config, *trap) {},
 			reach: func(t *testing.T, _ *cluster, r *replica) {
-				conn, err := (&net.Dialer{}).DialContext(waitCtx(t), "tcp", r.addr)
+				conn, err := (&net.Dialer{}).DialContext(boundedCtx(t), "tcp", r.addr)
 				must(t, err)
 				t.Cleanup(func() { _ = conn.Close() })
 			},
@@ -100,8 +103,6 @@ func TestStoreFault(t *testing.T) {
 					waitFor(t, "the panic", func() bool {
 						select {
 						case <-r.store.wg.Faulted():
-							return true
-						case <-r.store.trans.wg.Faulted():
 							return true
 						default:
 							return false
@@ -195,16 +196,13 @@ func TestHandOverFault(t *testing.T) {
 // TestPushFault: a panic in the push of an object to one voter goes on in the
 // call that stores it, which ends the pushes to the others first.
 func TestPushFault(t *testing.T) {
-	r := newPatienceRig(t)
-	r.store.machine = controlstore.NewMachine(controlstore.Version{Major: 0, Minor: 2})
-	r.store.machine.SetConfiguration(1, []controlstore.Member{
-		{ServerID: "here", Address: "here.example:8092", Voter: true},
-		{ServerID: "there", Address: silentAddress, Voter: true},
-		{ServerID: "elsewhere", Address: silentAddress, Voter: true},
-	})
+	content, err := contentdir.Open(t.TempDir(), func(controlstore.Digest) bool { return true })
+	must(t, err)
 	var dials, ended atomic.Int32
 	second := make(chan struct{})
-	r.connecting = func(ctx context.Context) error {
+	log := slog.New(slog.DiscardHandler)
+	s := &Store{id: "here", content: content, log: log, ctx: t.Context(), machine: controlstore.NewMachine(controlstore.Version{Major: 0, Minor: 2})}
+	s.net = netTo(t, peertest.NewPKI(t), clocktest.New(testStart), log, func(ctx context.Context) (net.Conn, error) {
 		if dials.Add(1) == 1 {
 			<-second
 			goroutinetest.Panic()
@@ -212,60 +210,32 @@ func TestPushFault(t *testing.T) {
 		close(second)
 		<-ctx.Done()
 		ended.Add(1)
-		return ctx.Err()
-	}
+		return nil, ctx.Err()
+	})
+	s.machine.SetConfiguration(1, []controlstore.Member{
+		{ServerID: "here", Address: "here.example:8092", Voter: true},
+		{ServerID: "there", Address: silentAddress, Voter: true},
+		{ServerID: "elsewhere", Address: silentAddress, Voter: true},
+	})
 	goroutinetest.Check(t, goroutinetest.Run(t, "PutContent", func() {
-		_ = r.store.PutContent(waitCtx(t), contentObject("a"))
+		_ = s.PutContent(boundedCtx(t), object(controlstore.KindRevision, "a"))
 	})())
 	if ended.Load() != 1 {
 		t.Error("the push to the other voter goes on")
 	}
 }
 
-// TestConnectionFault: a panic in the service of an 8092 connection closes that
-// connection, logged once, and the next one is served.
-func TestConnectionFault(t *testing.T) {
-	f := newTransportFixtureOf(t, true)
-	log, records := goroutinetest.NewLog()
-	p := &trap{}
-	serve := f.tr.handlers[controlstore.ClassStatus]
-	f.tr.log = log
-	f.tr.handlers[controlstore.ClassStatus] = func(ctx context.Context, pc *controlstore.PeerConn) {
-		p.use()
-		serve(ctx, pc)
-	}
-	f.tr.start()
-	cert := f.pki.replicaCert(t, "r2")
-	p.set.Store(true)
-	if !refused(f.client(&cert, false, string(controlstore.ClassStatus))) {
-		t.Error("the connection whose service panicked stays open")
-	}
-	waitFor(t, "the record of the panic", func() bool { return len(records.Records("8092 connection panicked")) > 0 })
-	records.Fault(t, "8092 connection panicked", "address=127.0.0.1:")
-	if _, err := f.client(&cert, false, string(controlstore.ClassStatus)); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-f.calls:
-	case <-waitCtx(t).Done():
-		t.Fatal("the next connection is not served")
-	}
-	waitFor(t, "the transport to forget both connections", func() bool {
-		f.tr.mu.Lock()
-		defer f.tr.mu.Unlock()
-		return len(f.tr.conns) == 0
-	})
-	goroutinetest.Within(t, "close", f.tr.close)
-}
-
 // TestTakeoverFault: a panic while the leader asks a voter to take over fails that
 // attempt at once, and is logged.
 func TestTakeoverFault(t *testing.T) {
-	r := newPatienceRig(t)
 	log, records := goroutinetest.NewLog()
-	r.store.trans.log = log
-	r.connecting = func(context.Context) error { goroutinetest.Panic(); return nil }
-	peers := newRaftTransport(r.store.trans, time.Second, hclog.NewNullLogger())
+	air := clocktest.New(testStart)
+	layer := newStreamLayer("here.example:8092")
+	layer.net = netTo(t, peertest.NewPKI(t), air, log, func(context.Context) (net.Conn, error) {
+		goroutinetest.Panic()
+		return nil, nil
+	})
+	peers := newRaftTransport(layer, air, time.Second, log, hclog.NewNullLogger())
 	t.Cleanup(func() { _ = peers.Close() })
 	result := under(t, func(context.Context) error {
 		return peers.TimeoutNow("there", silentAddress, &hraft.TimeoutNowRequest{}, &hraft.TimeoutNowResponse{})
@@ -275,48 +245,4 @@ func TestTakeoverFault(t *testing.T) {
 	}
 	waitFor(t, "the record of the panic", func() bool { return len(records.Records("leadership transfer panic recovered")) > 0 })
 	records.Fault(t, "leadership transfer panic recovered", "server_id=there")
-}
-
-// TestPatienceFault: a panic of what times the wait for another replica closes the
-// connection, which would wait for ever, and is logged.
-func TestPatienceFault(t *testing.T) {
-	r := newPatienceRig(t)
-	log, records := goroutinetest.NewLog()
-	r.store.trans.log = log
-	clk := goroutinetest.NewClock(r.air)
-	waits := under(t, func(ctx context.Context) error {
-		tc, _, err := r.store.trans.dial(ctx, silentAddress, controlstore.ClassContent)
-		if err != nil {
-			return err
-		}
-		defer r.store.trans.release(tc)
-		pc := r.store.trans.awaited(tc)
-		pc.clk = clk
-		_, err = pc.Read(make([]byte, 1))
-		return err
-	})
-	p := r.answer()
-	r.awaited(p.wire)
-	must(t, r.air.BlockUntilDue(waitCtx(t), r.air.Now().Add(controlstore.SilenceLimit)))
-	clk.Break()
-	r.air.Advance(controlstore.SilenceLimit)
-	if err := waits(); err == nil || errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("the read ended with %v, want that of a closed connection", err)
-	}
-	records.Fault(t, "8092 connection panicked")
-}
-
-// TestLimiterFault: a Raft write that panics while it waits for its peer's budget
-// holds up nobody after it.
-func TestLimiterFault(t *testing.T) {
-	fake := clocktest.New(testStart)
-	clk := goroutinetest.NewClock(fake)
-	l := newLimiter(clk, 1000)
-	must(t, l.wait(t.Context(), 1000, false))
-	waits := goroutinetest.Run(t, "the Raft write", func() { _ = l.wait(t.Context(), 500, true) })
-	armed(t, fake)
-	clk.Break()
-	fake.Advance(time.Second)
-	goroutinetest.Check(t, waits())
-	goroutinetest.Within(t, "the next content write", func() { must(t, l.wait(t.Context(), 1000, false)) })
 }

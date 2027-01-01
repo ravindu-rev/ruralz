@@ -24,7 +24,7 @@ func TestViewHealth(t *testing.T) {
 	voter := func(id string, last *time.Time) replicaView {
 		return replicaView{
 			ServerID: id, Address: "10.0.0.1:8092", Membership: membershipVoter, BinaryVersion: "0.2.0", AppliedIndex: 41, SnapshotIndex: 7,
-			ConfigDigest: "sha256:ab", ConfigMatches: true, LastReport: last,
+			ConfigDigest: "sha256:ab", ConfigMatches: new(true), LastReport: last,
 		}
 	}
 	for _, tc := range []struct {
@@ -41,6 +41,7 @@ func TestViewHealth(t *testing.T) {
 		{"three voters, one lost", []replicaView{voter("a", ago(0)), voter("b", ago(time.Minute)), voter("c", ago(0))}, 3, 2, []bool{true, false, true}},
 		{"a pending member does not vote", []replicaView{voter("a", ago(0)), {ServerID: "b", Membership: membershipPending}}, 1, 1, []bool{true, false}},
 		{"a non-voter does not vote", []replicaView{voter("a", ago(0)), {ServerID: "b", Membership: membershipNonVoter, LastReport: ago(0)}}, 1, 1, []bool{true, true}},
+		{"no relay votes", []replicaView{voter("a", ago(0)), {ServerID: "b", Membership: membershipRelay, LastReport: ago(0)}, {ServerID: "c", Membership: membershipRelay}}, 1, 1, []bool{true, true, false}},
 	} {
 		got := viewHealth(controlstore.Version{Major: 0, Minor: 2}, nil, tc.replicas, now)
 		if got.Version != "0.2" || got.Voters != tc.voters || got.Reporting != tc.answered {
@@ -94,6 +95,16 @@ func TestViewFinalize(t *testing.T) {
 			`{"version":"0.2","target":"0.3","lastAdvance":{"index":9,"from":"0.1","to":"0.2","at":"2027-01-04T10:00:00Z"},` +
 				`"replicas":[{"serverId":"a","reported":true,"binaryVersion":"0.3.0","snapshotIndex":12}],` +
 				`"soakStart":"2027-01-04T10:00:00Z","soakEnds":"2027-01-04T11:00:00Z","heldSince":"2027-01-04T11:00:00Z","finalizesAt":"2027-01-04T12:00:00Z","ready":true,"blockers":[]}`,
+		},
+		{
+			"relays, one of which has not reported",
+			controlstore.FinalizeStatus{
+				Version: controlstore.Version{Minor: 7}, Blockers: []string{"relay c has not reported"},
+				Replicas: []controlstore.ReplicaFinalize{{ServerID: "a", BinaryVersion: "0.8.0", Reported: true}},
+				Relays:   []controlstore.RelayFinalize{{ServerID: "b", BinaryVersion: "0.8.0", Reported: true}, {ServerID: "c"}},
+			},
+			`{"version":"0.7","replicas":[{"serverId":"a","reported":true,"binaryVersion":"0.8.0"}],` +
+				`"relays":[{"serverId":"b","reported":true,"binaryVersion":"0.8.0"},{"serverId":"c","reported":false}],"ready":false,"blockers":["relay c has not reported"]}`,
 		},
 	} {
 		b, err := json.Marshal(viewFinalize(tc.in))

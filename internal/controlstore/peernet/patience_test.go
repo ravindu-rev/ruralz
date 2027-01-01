@@ -1,7 +1,7 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-package raft
+package peernet
 
 import (
 	"bytes"
@@ -19,12 +19,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hashicorp/go-hclog"
-	hraft "github.com/hashicorp/raft"
-
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/contentdir"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest/peertest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/frame"
 )
 
@@ -111,11 +109,12 @@ func (w *wire) closed() bool {
 // patienceRig is a replica whose waits for others run on the clock air and
 // whose connections are wires. It is the listener of those it accepts.
 type patienceRig struct {
-	t     *testing.T
-	pki   *testPKI
-	air   *clocktest.Fake
-	store *Store
-	dir   string
+	t       *testing.T
+	pki     *peertest.PKI
+	air     *clocktest.Fake
+	net     *Net
+	content *contentdir.Dir
+	dir     string
 	// wires has the connections the replica dials, each handed over only
 	// after connecting let it be.
 	wires      chan *wire
@@ -130,35 +129,45 @@ type patienceRig struct {
 func newPatienceRig(t *testing.T) *patienceRig {
 	t.Helper()
 	r := &patienceRig{
-		t: t, pki: newPKI(t), air: clocktest.New(testStart), dir: t.TempDir(), wires: make(chan *wire, 1),
+		t: t, pki: peertest.NewPKI(t), air: clocktest.New(testStart), dir: t.TempDir(), wires: make(chan *wire, 1),
 		connecting: func(context.Context) error { return nil }, incoming: make(chan net.Conn), done: make(chan struct{}),
 		forwards: make(chan net.Conn, 1),
 	}
-	content, err := contentdir.Open(r.dir, func(controlstore.Digest) bool { return true })
-	if err != nil {
+	var err error
+	if r.content, err = contentdir.Open(r.dir, func(controlstore.Digest) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	log := slog.New(slog.DiscardHandler)
-	r.store = &Store{id: "here", content: content, log: log}
-	r.store.trans = newTransport(r, "here.example:8092", r.pki.source(t, "here"), clocktest.New(testStart), r.air, log,
-		func(controlstore.PeerIdentity) error { return nil }, map[controlstore.Class]controlstore.Handler{
-			controlstore.ClassStatus:  r.store.serveStatus,
-			controlstore.ClassContent: r.store.serveContent,
-			controlstore.ClassForward: func(ctx context.Context, pc *controlstore.PeerConn) {
-				r.forwards <- pc.Conn
-				<-ctx.Done()
-			},
-		})
-	r.store.trans.connect = func(ctx context.Context, _, _ string) (net.Conn, error) {
-		if err := r.connecting(ctx); err != nil {
-			return nil, err
-		}
-		w := newWire()
-		r.wires <- w
-		return w.near, nil
+	answer := func(context.Context, controlstore.PeerIdentity, controlstore.StatusRequest) controlstore.StatusResponse {
+		return controlstore.StatusResponse{Accepted: true}
 	}
-	r.store.trans.start()
-	t.Cleanup(r.store.trans.close)
+	serve := map[controlstore.Class]controlstore.Handler{
+		controlstore.ClassStatus: func(ctx context.Context, pc *controlstore.PeerConn) { ServeStatus(ctx, pc, answer) },
+		controlstore.ClassContent: func(ctx context.Context, pc *controlstore.PeerConn) {
+			ServeContent(ctx, pc, Content{
+				Get: func(_ context.Context, d controlstore.Digest) (controlstore.Object, error) { return r.content.Get(d) }, Put: r.content.Write,
+			})
+		},
+	}
+	hold := func(ctx context.Context, pc *controlstore.PeerConn) {
+		r.forwards <- pc.Conn
+		<-ctx.Done()
+	}
+	serve[controlstore.ClassForward], serve[controlstore.ClassFeed] = hold, hold
+	r.net = New(Config{
+		Listener: r, TLS: r.pki.Source(r.pki.Replica(t, "here")), Clock: clocktest.New(testStart), PeerClock: r.air, Logger: slog.New(slog.DiscardHandler),
+		Authorize: func(controlstore.PeerIdentity, string) error { return nil },
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			if err := r.connecting(ctx); err != nil {
+				return nil, err
+			}
+			w := newWire()
+			r.wires <- w
+			return w.near, nil
+		},
+		Handlers: Handlers{controlstore.RoleReplica: serve, controlstore.RoleRelay: serve},
+	})
+	r.net.Start()
+	t.Cleanup(r.net.Close)
 	return r
 }
 
@@ -179,7 +188,7 @@ func (r *patienceRig) Close() error {
 }
 
 // Addr names the listener.
-func (*patienceRig) Addr() net.Addr { return peerAddr("here.example:8092") }
+func (*patienceRig) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8092} }
 
 // peer is the far end of a wire as the replica "there".
 type peer struct {
@@ -194,7 +203,7 @@ func (r *patienceRig) wire() *wire {
 	case w := <-r.wires:
 		r.t.Cleanup(func() { _ = w.far.Close() })
 		return w
-	case <-waitCtx(r.t).Done():
+	case <-peertest.Context(r.t).Done():
 		r.t.Fatal("the replica dials nobody")
 		return nil
 	}
@@ -205,20 +214,16 @@ func (r *patienceRig) wire() *wire {
 func (r *patienceRig) answer() *peer {
 	r.t.Helper()
 	w := r.wire()
-	cert, err := r.pki.source(r.t, "there").Certificate()
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	var classes []string
 	for _, c := range controlstore.Classes() {
 		classes = append(classes, string(c))
 	}
 	// Session tickets would wait for the replica to read.
 	p := &peer{wire: w, Conn: tls.Server(w.far, &tls.Config{
-		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{*cert}, NextProtos: classes,
+		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{r.pki.Replica(r.t, "there")}, NextProtos: classes,
 		ClientAuth: tls.RequireAnyClientCert, SessionTicketsDisabled: true,
 	})}
-	if err := p.HandshakeContext(waitCtx(r.t)); err != nil {
+	if err := p.HandshakeContext(peertest.Context(r.t)); err != nil {
 		r.t.Fatal(err)
 	}
 	return p
@@ -230,23 +235,27 @@ func (r *patienceRig) connect() *wire {
 	w := newWire()
 	select {
 	case r.incoming <- w.near:
-	case <-waitCtx(r.t).Done():
+	case <-peertest.Context(r.t).Done():
 		r.t.Fatal("the replica accepts nobody")
 	}
 	r.t.Cleanup(func() { _ = w.far.Close() })
 	return w
 }
 
-// call opens a connection of a class to the replica, and takes what comes
-// from it until enough did.
+// call opens a connection of a class to the replica, as a relay where only
+// one may, and takes what comes from it until enough did.
 func (r *patienceRig) call(class controlstore.Class, enough int64) (p *peer, taken chan struct{}) {
 	r.t.Helper()
+	role := controlstore.RoleReplica
+	if !class.Admits(role) {
+		role = controlstore.RoleRelay
+	}
 	w := r.connect()
 	p = &peer{wire: w, Conn: tls.Client(w.far, &tls.Config{
-		MinVersion: tls.VersionTLS13, RootCAs: r.pki.peer.Pool(), ServerName: "127.0.0.1", NextProtos: []string{string(class)},
-		Certificates: []tls.Certificate{r.pki.replicaCert(r.t, "there")}, Time: func() time.Time { return testStart },
+		MinVersion: tls.VersionTLS13, RootCAs: r.pki.Peer.Pool(), ServerName: "127.0.0.1", NextProtos: []string{string(class)},
+		Certificates: []tls.Certificate{r.pki.Cert(r.t, role, "there")}, Time: func() time.Time { return testStart },
 	})}
-	if err := p.HandshakeContext(waitCtx(r.t)); err != nil {
+	if err := p.HandshakeContext(peertest.Context(r.t)); err != nil {
 		r.t.Fatal(err)
 	}
 	taken = make(chan struct{})
@@ -260,7 +269,7 @@ func (r *patienceRig) call(class controlstore.Class, enough int64) (p *peer, tak
 // awaited waits until the replica waits for the peer.
 func (r *patienceRig) awaited(w *wire) {
 	r.t.Helper()
-	waitFor(r.t, "the replica to wait for its peer", w.waits)
+	peertest.WaitFor(r.t, "the replica to wait for its peer", w.waits)
 }
 
 // passes lets d pass, after which the replica still waits on w.
@@ -277,9 +286,9 @@ func (r *patienceRig) passes(w *wire, d time.Duration) {
 func (r *patienceRig) givesUp(w *wire, d time.Duration) {
 	r.t.Helper()
 	r.passes(w, d-tick)
-	must(r.t, r.air.BlockUntilDue(waitCtx(r.t), r.air.Now().Add(tick)))
+	must(r.t, r.air.BlockUntilDue(peertest.Context(r.t), r.air.Now().Add(tick)))
 	r.air.Advance(tick)
-	waitFor(r.t, "the replica to close the connection", w.closed)
+	peertest.WaitFor(r.t, "the replica to close the connection", w.closed)
 }
 
 // lives lets most of a minute pass in which only Raft hears the peer, and
@@ -288,14 +297,14 @@ func (r *patienceRig) lives(w *wire) {
 	r.t.Helper()
 	for range 6 {
 		r.passes(w, pause)
-		r.store.trans.heardFrom("there")
+		r.net.HeardFrom("there")
 	}
 }
 
 // under starts call, whose result the returned function waits for.
 func under(t *testing.T, call func(ctx context.Context) error) (result func() error) {
 	t.Helper()
-	ctx := waitCtx(t)
+	ctx := peertest.Context(t)
 	done := make(chan error, 1)
 	go func() { done <- call(ctx) }()
 	return func() error {
@@ -331,9 +340,9 @@ func must(t *testing.T, err error) {
 func TestDialEndsForSilentReplica(t *testing.T) {
 	dialed := func(r *patienceRig) func() error {
 		return under(t, func(ctx context.Context) error {
-			tc, _, err := r.store.trans.dial(ctx, silentAddress, controlstore.ClassStatus)
+			c, _, err := r.net.Dial(ctx, silentAddress, controlstore.ClassFeed)
 			if err == nil {
-				r.store.trans.release(tc)
+				_ = c.Close()
 			}
 			return err
 		})
@@ -345,7 +354,7 @@ func TestDialEndsForSilentReplica(t *testing.T) {
 			return ctx.Err()
 		}
 		result := dialed(r)
-		must(t, r.air.BlockUntilDue(waitCtx(t), testStart.Add(silenceLimit)))
+		must(t, r.air.BlockUntilDue(peertest.Context(t), testStart.Add(silenceLimit)))
 		r.air.Advance(silenceLimit)
 		wantSilent(t, result())
 	})
@@ -358,45 +367,6 @@ func TestDialEndsForSilentReplica(t *testing.T) {
 			must(t, err)
 			r.givesUp(w, silenceLimit)
 			wantSilent(t, result())
-		})
-	}
-}
-
-// TestHandoverEndsForSilentReplica: raft begins no other leadership transfer
-// while it asks a voter to take over, so asking a silent one ends with that
-// transfer, after one election timeout, whether it takes the connection or not.
-func TestHandoverEndsForSilentReplica(t *testing.T) {
-	const patience = time.Second
-	for name, connects := range map[string]bool{"no connection": false, "no answer": true} {
-		t.Run(name, func(t *testing.T) {
-			r := newPatienceRig(t)
-			dialed := make(chan struct{})
-			if !connects {
-				r.connecting = func(ctx context.Context) error {
-					close(dialed)
-					<-ctx.Done()
-					return ctx.Err()
-				}
-			}
-			peers := newRaftTransport(r.store.trans, patience, hclog.NewNullLogger())
-			t.Cleanup(func() { _ = peers.Close() })
-			result := under(t, func(context.Context) error {
-				return peers.TimeoutNow("there", silentAddress, &hraft.TimeoutNowRequest{}, &hraft.TimeoutNowResponse{})
-			})
-			if connects {
-				r.awaited(r.answer().wire)
-			} else {
-				select {
-				case <-dialed:
-				case <-waitCtx(t).Done():
-					t.Fatal("the replica dials nobody")
-				}
-			}
-			must(t, r.air.BlockUntilDue(waitCtx(t), testStart.Add(patience)))
-			r.air.Advance(patience)
-			if err := result(); !errors.Is(err, errNoTakeover) {
-				t.Errorf("the request ends with %v, want %v", err, errNoTakeover)
-			}
 		})
 	}
 }
@@ -446,10 +416,10 @@ func TestStatusRequestEndsForSilentReplica(t *testing.T) {
 				}
 			}
 			result := under(t, func(ctx context.Context) error {
-				_, err := r.store.sendTo(ctx, silentAddress, controlstore.StatusRequest{Kind: "report"})
+				_, err := r.net.Ask(ctx, silentAddress, controlstore.StatusRequest{Kind: "report"})
 				return err
 			})
-			must(t, r.air.BlockUntilDue(waitCtx(t), testStart.Add(silenceLimit)))
+			must(t, r.air.BlockUntilDue(peertest.Context(t), testStart.Add(silenceLimit)))
 			r.air.Advance(tc.connected)
 			close(slow)
 			p := r.answer()
@@ -462,7 +432,7 @@ func TestStatusRequestEndsForSilentReplica(t *testing.T) {
 
 // contentObject is an object of four chunks of one letter.
 func contentObject(letter string) controlstore.Object {
-	return object(controlstore.KindRevision, strings.Repeat(letter, 4*chunk))
+	return controlstore.Object{Kind: controlstore.KindRevision, Format: "test.v1", Data: bytes.Repeat([]byte(letter), 4*chunk)}
 }
 
 // noTemporaries checks that no part of an object stays in the content
@@ -516,12 +486,14 @@ func sending(o controlstore.Object) contentResponse {
 // one from there.
 func (r *patienceRig) pushes(objs ...controlstore.Object) (result func() error) {
 	r.t.Helper()
-	return under(r.t, func(ctx context.Context) error { return r.store.push(ctx, silentAddress, objs) })
+	return under(r.t, func(ctx context.Context) error { return r.net.Push(ctx, silentAddress, objs) })
 }
 
 func (r *patienceRig) fetches(o controlstore.Object) (result func() error) {
 	r.t.Helper()
-	return under(r.t, func(ctx context.Context) error { return r.store.fetch(ctx, silentAddress, o.Digest()) })
+	return under(r.t, func(ctx context.Context) error {
+		return r.net.Fetch(ctx, silentAddress, o.Digest(), func(h controlstore.ObjectHeader, body io.Reader) error { return r.content.Write(o.Digest(), h, body) })
+	})
 }
 
 // succeeds waits for the transfer that result is of, whose end the peer
@@ -570,7 +542,7 @@ func TestContentTransferEndsForSilentReplica(t *testing.T) {
 			r.givesUp(p.wire, silenceLimit)
 			wantSilent(t, result())
 			r.noTemporaries()
-			if r.store.content.Has(o.Digest()) {
+			if r.content.Has(o.Digest()) {
 				t.Error("the replica holds an object it never got")
 			}
 		})
@@ -607,7 +579,7 @@ func TestSlowContentTransferGoesOn(t *testing.T) {
 			must(t, err)
 		}
 		r.succeeds(p, result)
-		if o, err := r.store.content.Get(first.Digest()); err != nil || !bytes.Equal(o.Data, first.Data) {
+		if o, err := r.content.Get(first.Digest()); err != nil || !bytes.Equal(o.Data, first.Data) {
 			t.Errorf("the fetched object has %d bytes, %v", len(o.Data), err)
 		}
 	})
@@ -638,8 +610,8 @@ func TestContentTransferWaitsForLivingReplica(t *testing.T) {
 		must(t, err)
 		var resp contentResponse
 		must(t, frame.ReadHeader(p, &resp))
-		if resp.Status != statusOK || !r.store.content.Has(o.Digest()) {
-			t.Errorf("the answer is %+v, and the object is held: %t", resp, r.store.content.Has(o.Digest()))
+		if resp.Status != statusOK || !r.content.Has(o.Digest()) {
+			t.Errorf("the answer is %+v, and the object is held: %t", resp, r.content.Has(o.Digest()))
 		}
 	})
 	t.Run("fetch", func(t *testing.T) {
@@ -648,7 +620,7 @@ func TestContentTransferWaitsForLivingReplica(t *testing.T) {
 		p := r.answer()
 		takes(t, p, sentFor(t, getting(o), controlstore.Object{}))
 		r.passes(p.wire, pause)
-		r.store.trans.heardFrom("there")
+		r.net.HeardFrom("there")
 		r.givesUp(p.wire, silenceLimit-pause)
 		wantSilent(t, result())
 	})
@@ -684,22 +656,22 @@ func TestServingEndsForSilentReplica(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newPatienceRig(t)
-			must(t, r.store.content.Put(held))
+			must(t, r.content.Put(held))
 			p, taken := r.call(tc.class, tc.takes)
 			must(t, tc.send(p))
 			if tc.takes != everything {
 				<-taken
 			}
 			r.givesUp(p.wire, silenceLimit)
-			waitFor(t, "the replica to forget the connection", func() bool {
-				r.store.trans.mu.Lock()
-				defer r.store.trans.mu.Unlock()
-				return len(r.store.trans.conns) == 0
+			peertest.WaitFor(t, "the replica to forget the connection", func() bool {
+				r.net.mu.Lock()
+				defer r.net.mu.Unlock()
+				return len(r.net.links) == 0
 			})
-			if r.store.content.Has(pushed.Digest()) {
+			if r.content.Has(pushed.Digest()) {
 				t.Error("the replica holds an object it never got")
 			}
-			must(t, os.Remove(r.store.content.Path(held.Digest())))
+			must(t, os.Remove(r.content.Path(held.Digest())))
 			r.noTemporaries()
 		})
 	}
@@ -713,11 +685,8 @@ func TestForwardedRequestWaitsForLivingReplica(t *testing.T) {
 	forwards := func(t *testing.T, r *patienceRig) (net.Conn, *peer) {
 		t.Helper()
 		var conn net.Conn
-		dialed := under(t, func(ctx context.Context) error {
-			tc, id, err := r.store.trans.dial(ctx, silentAddress, controlstore.ClassForward)
-			if err == nil {
-				conn = r.store.trans.forwarding(tc, id.ServerID)
-			}
+		dialed := under(t, func(ctx context.Context) (err error) {
+			conn, _, err = r.net.Dial(ctx, silentAddress, controlstore.ClassForward)
 			return err
 		})
 		p := r.answer()
@@ -730,7 +699,7 @@ func TestForwardedRequestWaitsForLivingReplica(t *testing.T) {
 		select {
 		case conn := <-r.forwards:
 			return conn, p
-		case <-waitCtx(t).Done():
+		case <-peertest.Context(t).Done():
 			t.Fatal("the replica serves no forwarded request")
 			return nil, nil
 		}
@@ -774,7 +743,7 @@ func TestForwardedRequestWaitsForLivingReplica(t *testing.T) {
 				name: "another replica heard on Raft", waits: reads, silent: silenceLimit - pause,
 				lives: func(_ *testing.T, r *patienceRig, _ net.Conn, p *peer) {
 					r.passes(p.wire, pause)
-					r.store.trans.heardFrom("elsewhere")
+					r.net.HeardFrom("elsewhere")
 				},
 			},
 			{
@@ -809,39 +778,117 @@ func TestForwardedRequestWaitsForLivingReplica(t *testing.T) {
 	}
 }
 
-// TestReportGoesOnPastSilentPeer: a replica whose first configured peer is
-// silent reports to the next one after 10 s, whose leader adds it to the
-// cluster.
-func TestReportGoesOnPastSilentPeer(t *testing.T) {
-	c := newGroup(t)
-	air := clocktest.New(testStart)
-	asked := make(chan struct{}, 1)
-	c.tweak = func(cfg *Config) {
-		cfg.peerClock = air
-		cfg.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
-			if address != silentAddress {
-				return (&net.Dialer{}).DialContext(ctx, network, address)
-			}
-			select {
-			case asked <- struct{}{}:
-			default:
-			}
-			<-ctx.Done()
-			return nil, ctx.Err()
+// feed has a peer open the relay feed of the replica, and returns both ends.
+// The peer takes everything that is sent to it.
+func (r *patienceRig) feed() (net.Conn, *peer) {
+	r.t.Helper()
+	p, _ := r.call(controlstore.ClassFeed, 1<<30)
+	select {
+	case conn := <-r.forwards:
+		return conn, p
+	case <-peertest.Context(r.t).Done():
+		r.t.Fatal("the replica serves no feed")
+		return nil, nil
+	}
+}
+
+// TestFeedEndsForSilentRelay: what a replica sends on the relay feed tells
+// nothing of the relay, since it may have gone no further than the replica's
+// host. Only what the relay says does, and its feed ends 10 s after the last
+// word.
+func TestFeedEndsForSilentRelay(t *testing.T) {
+	r := newPatienceRig(t)
+	conn, p := r.feed()
+	hears := func() func() error {
+		return under(t, func(context.Context) error {
+			_, err := conn.Read(make([]byte, 1))
+			return err
+		})
+	}
+	sends := func() {
+		t.Helper()
+		if _, err := conn.Write([]byte("beat")); err != nil {
+			t.Fatal(err)
 		}
 	}
-	r1 := c.bootstrap()
-	c.leader()
-	ln := listen(t, "")
-	c.propose(controlstore.Proposal{Ops: []controlstore.Op{controlstore.AddPending{Member: controlstore.PendingMember{ServerID: "r2", Address: ln.Addr().String()}}}})
-	c.startOn("r2", ln, false, silentAddress, r1.addr)
-	select {
-	case <-asked:
-	case <-waitCtx(t).Done():
-		t.Fatal("r2 never reported to its first peer")
+	for range 3 {
+		word := hears()
+		r.passes(p.wire, pause)
+		sends()
+		_, err := p.Write([]byte("x"))
+		must(t, err)
+		must(t, word())
 	}
-	air.Advance(silenceLimit)
-	waitFor(t, "the leader to add r2", func() bool {
-		return slices.ContainsFunc(r1.store.r.GetConfiguration().Configuration().Servers, func(s hraft.Server) bool { return s.ID == "r2" })
-	})
+	word := hears()
+	r.passes(p.wire, pause)
+	sends()
+	r.givesUp(p.wire, silenceLimit-pause)
+	if err := word(); !errors.Is(err, controlstore.ErrSilent) {
+		t.Errorf("the feed ends with %v, want %v", err, controlstore.ErrSilent)
+	}
+}
+
+// TestFeedTellsThatRelayLives: a relay that is heard on its feed may rest over
+// an object for longer than 10 s.
+func TestFeedTellsThatRelayLives(t *testing.T) {
+	o := contentObject("a")
+	r := newPatienceRig(t)
+	must(t, r.content.Put(o))
+	conn, feed := r.feed()
+	fetch, taken := r.call(controlstore.ClassContent, 2*chunk)
+	must(t, frame.WriteHeader(fetch, getting(o)))
+	<-taken
+	for range 6 {
+		word := under(t, func(context.Context) error {
+			_, err := conn.Read(make([]byte, 1))
+			return err
+		})
+		r.passes(fetch.wire, pause)
+		_, err := feed.Write([]byte("x"))
+		must(t, err)
+		must(t, word())
+	}
+	r.givesUp(fetch.wire, silenceLimit)
+}
+
+// TestContentToFetchAlone: a peer that may store nothing is refused a put,
+// and nothing of it stays. It fetches what is there, and learns of the rest
+// that it is not.
+func TestContentToFetchAlone(t *testing.T) {
+	held, stranger := contentObject("a"), contentObject("b")
+	r := newPatienceRig(t)
+	must(t, r.content.Put(held))
+	near, far := net.Pipe()
+	t.Cleanup(func() { _ = far.Close() })
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		defer func() { _ = near.Close() }()
+		ServeContent(t.Context(), &controlstore.PeerConn{Conn: near}, Content{
+			Get: func(_ context.Context, d controlstore.Digest) (controlstore.Object, error) { return r.content.Get(d) },
+		})
+	}()
+	var resp contentResponse
+	must(t, frame.WriteHeader(far, getting(stranger)))
+	must(t, frame.ReadHeader(far, &resp))
+	if resp != (contentResponse{Status: statusMissing}) {
+		t.Errorf("the answer for an object that is not there is %+v", resp)
+	}
+	must(t, frame.WriteHeader(far, getting(held)))
+	resp = contentResponse{}
+	must(t, frame.ReadHeader(far, &resp))
+	takes(t, far, held.Data)
+	if resp != sending(held) {
+		t.Errorf("the answer for an object that is there is %+v", resp)
+	}
+	must(t, frame.WriteHeader(far, putting(stranger)))
+	resp = contentResponse{}
+	must(t, frame.ReadHeader(far, &resp))
+	if resp.Status != statusError {
+		t.Errorf("the answer to a put is %+v", resp)
+	}
+	<-served
+	if r.content.Has(stranger.Digest()) {
+		t.Error("the replica holds an object that the peer may not store")
+	}
 }

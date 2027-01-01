@@ -250,14 +250,8 @@ func TestFencingOldVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range others(rs, gone) {
-		if tc, _, err := gone.store.trans.dial(boundedCtx(t), r.addr, controlstore.ClassStatus); err == nil {
-			// The handshake may finish before the peer refuses; the
-			// refusal then closes the connection.
-			_ = tc.SetReadDeadline(time.Now().Add(waitBound))
-			if _, rerr := tc.Read(make([]byte, 1)); rerr == nil {
-				t.Errorf("replica %s talked to the revoked old volume", r.id)
-			}
-			gone.store.trans.release(tc)
+		if _, err := gone.store.net.Ask(boundedCtx(t), r.addr, controlstore.StatusRequest{Kind: "ack"}); err == nil {
+			t.Errorf("replica %s talked to the revoked old volume", r.id)
 		}
 	}
 	staleChecks(t, gone, older, latest)

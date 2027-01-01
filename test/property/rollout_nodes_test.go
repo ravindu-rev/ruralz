@@ -1114,7 +1114,7 @@ func (l *rolloutLive) Nodes(cluster string) []fleet.NodeStatus {
 }
 
 // Steady implements fleet.Live.
-func (l *rolloutLive) Steady() time.Time { return l.steady }
+func (l *rolloutLive) Steady(string) time.Time { return l.steady }
 
 // Changed implements fleet.Live. A history runs every pass itself, so
 // nothing waits for the channel.

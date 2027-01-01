@@ -92,13 +92,20 @@ type state struct {
 	buckets    map[string]map[string]*Record
 	refs       map[Digest]int
 	audit      auditState
-	backup     *BackupRecord
-	members    []Member
-	configIdx  uint64
-	pending    map[ServerID]PendingMember
-	revoked    map[ServerID]uint64
-	reports    map[ServerID]ReplicaReport
-	advance    *VersionAdvance
+	// newestAudit is when the newest audit entry committed, in the state of a
+	// Mirror, which holds no entry. scope are the Clusters that such a state is
+	// of, nil elsewhere, where it is of all, and generation counts the whole
+	// states of the Mirror.
+	newestAudit time.Time
+	scope       []string
+	generation  uint64
+	backup      *BackupRecord
+	members     []Member
+	configIdx   uint64
+	pending     map[ServerID]PendingMember
+	revoked     map[ServerID]uint64
+	reports     map[ServerID]ReplicaReport
+	advance     *VersionAdvance
 }
 
 // newState returns the empty state.

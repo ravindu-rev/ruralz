@@ -96,13 +96,19 @@ func TestOutcome(t *testing.T) {
 }
 
 // TestRefusesPeer: a revoked replica is refused, and so is a stranger once
-// the membership is known; a pending member is not.
+// the membership is known; a pending member is not. A relay is refused unless
+// it is on record, before the membership is known too, and a server ID opens
+// nothing in the other role.
 func TestRefusesPeer(t *testing.T) {
 	f := newFixture(t)
-	refused := func(id ServerID) bool {
+	as := func(role Role, id ServerID) bool {
 		var err error
-		f.view(func(v View) { err = v.RefusesPeer(id) })
+		f.view(func(v View) { err = v.RefusesPeer(PeerIdentity{Role: role, ServerID: id}) })
 		return err != nil
+	}
+	refused := func(id ServerID) bool { return as(RoleReplica, id) }
+	if !as(RoleRelay, "relay-eu") {
+		t.Error("a relay that nobody recorded is admitted")
 	}
 	if refused("r1") {
 		t.Error("a peer is refused before the membership is known")
@@ -113,9 +119,23 @@ func TestRefusesPeer(t *testing.T) {
 	f.idx++
 	f.m.SetConfiguration(f.idx, []Member{{ServerID: "r1", Address: "a:1", Voter: true}})
 	f.mustAccept(RevokePeer{ServerID: "r2"})
-	for id, want := range map[ServerID]bool{"r1": false, "r2": true, "r3": false, "r4": true} {
+	record, err := Relay{ServerID: "relay-eu", Address: "relay.eu:8091", Clusters: []string{"edge-eu"}}.Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mustAccept(record)
+	for id, want := range map[ServerID]bool{"r1": false, "r2": true, "r3": false, "r4": true, "relay-eu": true} {
 		if got := refused(id); got != want {
-			t.Errorf("RefusesPeer(%s) refuses: %t, want %t", id, got, want)
+			t.Errorf("RefusesPeer of replica %s refuses: %t, want %t", id, got, want)
 		}
+	}
+	for id, want := range map[ServerID]bool{"relay-eu": false, "r1": true, "r3": true} {
+		if got := as(RoleRelay, id); got != want {
+			t.Errorf("RefusesPeer of relay %s refuses: %t, want %t", id, got, want)
+		}
+	}
+	f.mustAccept(Delete{Bucket: BucketRelays, Key: "relay-eu"})
+	if !as(RoleRelay, "relay-eu") {
+		t.Error("a relay that was removed is admitted")
 	}
 }

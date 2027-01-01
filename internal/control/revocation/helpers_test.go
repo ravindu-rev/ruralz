@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/big"
 	"path/filepath"
 	"slices"
@@ -85,6 +86,9 @@ func (l *logBuffer) count(texts ...string) int {
 	return n
 }
 
+// holdsAll is the sequence of a Node that acknowledged every entry.
+const holdsAll = math.MaxUint64
+
 // liveNodes is what the tests' Nodes report.
 type liveNodes struct {
 	mu     sync.Mutex
@@ -117,7 +121,7 @@ func (l *liveNodes) Nodes(cluster string) []fleet.NodeStatus {
 }
 
 // Steady implements fleet.Live.
-func (l *liveNodes) Steady() time.Time {
+func (l *liveNodes) Steady(string) time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.steady

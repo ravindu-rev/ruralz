@@ -10,11 +10,17 @@
 // the value. It runs the Control Store, with the CAs the first serve of an
 // empty one creates or loads and the renewal of the replicas' certificates:
 // over Raft on 8092, where replicas join, or, as controlStore.driver postgres
-// has it, in a PostgreSQL database, where a start waits for the database and
-// nobody joins. It serves the REST API on 8090, the Control Stream on 8091 and
-// port 9902, and, as a replica of the Helm chart whose build serves several
+// has it, in a PostgreSQL database, where a start waits for the database and a
+// replica needs no join. Under either driver 8092 serves the regional relays,
+// which join there. It serves the REST API on 8090, the Control Stream on 8091
+// and port 9902, and, as a replica of the Helm chart whose build serves several
 // apiVersions, the conversion webhook on 8093. SIGTERM fails /readyz, sends the
 // Nodes to other replicas, transfers leadership and stops.
+//
+// On a data directory that it joined with a token for the role relay it is a
+// regional relay instead (regional.go), Planned (M4: Multi-region): it serves the
+// Nodes of its Clusters on 8091 what the replicas of the home Region feed it, and
+// port 9902, and nothing else.
 //
 // Run is what ruralz-control calls. It is RunWith on the real machine, so
 // test/integration/control, which runs several replicas in one process
@@ -41,6 +47,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/builder"
 	"github.com/ravindu-rev/ruralz/internal/control/conversion"
+	"github.com/ravindu-rev/ruralz/internal/control/regional"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/postgres"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/goroutine"
@@ -59,8 +67,9 @@ const (
 	// ExitRefused is a configuration or start refusal: an invalid process
 	// configuration file or setting, an argument, a missing
 	// RURALZ_ADVERTISE on a first serve, a data directory that does not
-	// match it, a port another process holds, or a Control Store that halts
-	// before the replica serves from it.
+	// match it or belongs to what this release does not serve, a port another
+	// process holds, or a Control Store that halts before the replica serves
+	// from it.
 	ExitRefused = 2
 )
 
@@ -76,7 +85,8 @@ const (
 	EnvBindLoopback = "RURALZ_BIND_LOOPBACK"
 )
 
-// Ports of a replica (docs/_meta/foundation-pack.md section 2).
+// Ports of a replica (docs/_meta/foundation-pack.md section 2). A regional relay
+// has PortStream and PortAdmin alone.
 const (
 	PortAPI     = 8090
 	PortStream  = 8091
@@ -167,6 +177,8 @@ type Options struct {
 	Raft func(*raft.Config)
 	// Postgres is Raft for the postgres driver.
 	Postgres func(*postgres.Config)
+	// Relay is Raft for a regional relay.
+	Relay func(*regional.StoreConfig)
 	// Stream wraps the handler of 8091, below TLS, for a test that watches
 	// or faults what Nodes and the replica exchange; nil serves it as it
 	// is.
@@ -209,6 +221,9 @@ type Options struct {
 	fileLimit func() (uint64, bool)
 	// ceilings replaces ceilingOf (tests).
 	ceilings func(port int) ceiling
+	// store returns what a replica uses in place of the Control Store that it
+	// opened (tests).
+	store func(controlstore.Replica) controlstore.Replica
 }
 
 // getenv returns the configured settings reader.
@@ -266,8 +281,8 @@ func (o Options) listen(ctx context.Context, port int, loopback bool) (net.Liste
 
 // listenConfig returns how a port is bound. Anybody may connect to 8090, 8091, 8093
 // and 9902, so the kernel holds little for each connection there (internal/sockbuf).
-// Only replicas get past the handshake of 8092, over which a follower takes the
-// whole Control Store at once.
+// Only replicas and regional relays get past the handshake of 8092, over which a
+// follower takes the whole Control Store at once, and a relay its part of it.
 func listenConfig(port int) net.ListenConfig {
 	var lc net.ListenConfig
 	if port != PortPeer {

@@ -336,7 +336,7 @@ func (l oneNode) Nodes(cluster string) []fleet.NodeStatus {
 	return []fleet.NodeStatus{l.of}
 }
 
-func (oneNode) Steady() time.Time { return testStart.Add(-time.Hour) }
+func (oneNode) Steady(string) time.Time { return testStart.Add(-time.Hour) }
 
 func (oneNode) Changed() <-chan struct{} { return nil }
 
