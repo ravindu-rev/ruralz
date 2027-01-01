@@ -153,8 +153,9 @@ type replica struct {
 	reads *clocktest.Fake
 	s     *Service
 	logs  *logBuffer
-	// addr is the 8091 address.
-	addr string
+	// addr is the 8091 address, and names what its certificate says: a Cluster of a
+	// regional relay, "" for a replica.
+	addr, names string
 	// stop stops the service and its server.
 	stop func()
 }
@@ -860,12 +861,15 @@ func newNodeID(t testing.TB) string {
 }
 
 // client returns a transport client of a replica; cert is nil for a Node
-// without a certificate.
+// without a certificate. It takes the certificate of any regional relay, as a Node
+// of a release before regional relays does, so that the relay itself answers.
 func (r *replica) client(cert *tls.Certificate) *controlstream.Client {
 	t := r.d.t
 	t.Helper()
 	ca := must(r.ca.CA(pki.KindServer))(t)
-	o := controlstream.ClientOptions{Address: r.addr, ServerCAs: func() []string { return []string{capin.Fingerprint(ca.Raw)} }, Clock: r.d.clk}
+	o := controlstream.ClientOptions{
+		Address: r.addr, ServerCAs: func() []string { return []string{capin.Fingerprint(ca.Raw)} }, Cluster: func() string { return r.names }, Clock: r.d.clk,
+	}
 	if cert != nil {
 		o.Certificate = func() (*tls.Certificate, error) { return cert, nil }
 	}

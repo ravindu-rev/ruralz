@@ -223,12 +223,14 @@ func (e *controlEnv) start(boot reload.Boot, held bool) *controlProcess {
 	levels := map[string]uint32{"ruralz/v1alpha1": 1}
 	enroller, err := enrollment.NewEnroller(enrollment.EnrollerConfig{
 		Store: p.ids, Credentials: enrollment.TokenFile{Path: n.token}, Version: "0.2.0", SchemaLevels: levels, Clock: e.clk, Logger: log,
-		Dial: func(serverCA string) (enrollment.Caller, error) {
-			return controlstream.NewClient(controlstream.ClientOptions{Address: e.srv.Address, ServerCAs: func() []string { return []string{serverCA} }, Clock: e.clk})
+		Dial: func(cred enrollment.Credential) (enrollment.Caller, error) {
+			return controlstream.NewClient(controlstream.ClientOptions{
+				Address: e.srv.Address, ServerCAs: func() []string { return []string{cred.ServerCA} }, Cluster: func() string { return cred.Cluster }, Clock: e.clk,
+			})
 		},
 	})
 	check(err)
-	client, err := controlstream.NewClient(controlstream.ClientOptions{Address: e.srv.Address, ServerCAs: p.ids.ServerCAs, Certificate: p.ids.Certificate, Clock: e.clk})
+	client, err := controlstream.NewClient(controlstream.ClientOptions{Address: e.srv.Address, ServerCAs: p.ids.ServerCAs, Certificate: p.ids.Certificate, Cluster: p.ids.Cluster, Clock: e.clk})
 	check(err)
 	addresses, err := session.NewAddresses(session.AddressesConfig{
 		List: []session.Address{{HostPort: e.srv.Address, Client: client}}, Enrolled: func() bool { return p.ids.Current() != nil }, Clock: e.clk, Logger: log,

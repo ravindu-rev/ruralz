@@ -554,10 +554,12 @@ func TestRunControlModeRevocations(t *testing.T) {
 
 // TestRunControlModeServiceAccountToken: a Node whose token file is a
 // Kubernetes service account token enrolls with the fingerprints projected
-// beside it, into the Cluster that Ruralz Control names.
+// beside it, into the Cluster that Ruralz Control names, at a regional relay that
+// serves this Cluster too.
 func TestRunControlModeServiceAccountToken(t *testing.T) {
 	const jwt = "eyJhbGciOiJSUzI1NiJ9.e30.c2ln"
 	r := newControlRig(t)
+	r.AsRelay("prod-us", r.Cluster)
 	r.OnEnroll(func(req *controlv1.EnrollRequest) (*controlv1.EnrollResponse, error) {
 		if req.GetToken() != jwt {
 			return nil, errcode.Errorf(controlstream.CodeToken, "not the service account token")
@@ -711,6 +713,32 @@ func TestRunControlModeSecondAddress(t *testing.T) {
 	if len(relay.Pulls()) == 0 || len(homeRelay.Pulls()) != pulled || len(home.Enrollments())+len(r.Enrollments()) != 1 {
 		t.Errorf("%d pulls at the first address, %d more at the second, %d Enrollments", len(relay.Pulls()), len(homeRelay.Pulls())-pulled, len(home.Enrollments())+len(r.Enrollments()))
 	}
+}
+
+// TestRunControlModeRelay: a Node enrolls and takes its Revision at a regional
+// relay that serves its Cluster. Once the relay serves others alone, the Node does
+// not take it, and turns to its second address; it goes back when the relay serves
+// its Cluster again.
+func TestRunControlModeRelay(t *testing.T) {
+	r := newControlRig(t)
+	r.AsRelay(r.Cluster)
+	home := mockcontrol.Serve(t, r.Authority)
+	preview := milestone.Preview()
+	n := r.start(map[string]string{setting.EnvConfig: "ruralz-control://" + r.Address + "," + home.Address}, func(p *process) { p.serving = &preview })
+	st := r.accept(n)
+	r.deliver(st, r.routing("/"), "", false)
+	n.eventually("/readyz ready", r.ready)
+
+	r.AsRelay("prod-us")
+	st.End(nil)
+	var there *mockcontrol.Stream
+	n.poll("the Node to turn", 2*time.Second, func() bool { there = home.Poll(); return there != nil })
+	if got := r.Poll(); got != nil || len(r.Asked()) != 0 || len(r.Enrollments()) != 1 || there.Peer.NodeID != st.Peer.NodeID {
+		t.Errorf("a stream %v, %d questions and %d Enrollments at a relay of other Clusters, and %s at the second address", got, len(r.Asked()), len(r.Enrollments()), there.Peer.NodeID)
+	}
+	r.AsRelay("prod-us", r.Cluster)
+	n.poll("the Node to go back", 2*time.Second, func() bool { st = r.Poll(); return st != nil })
+	there.Gone(t)
 }
 
 // TestRunControlModeReenrolls: a Node whose identity Ruralz Control refuses

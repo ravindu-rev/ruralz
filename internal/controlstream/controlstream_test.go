@@ -89,7 +89,8 @@ func TestRequestHeader(t *testing.T) {
 			return nil
 		},
 	})
-	_, tr := s.client(t, s.nodeCertificate(t)).rpc()
+	tr := s.client(t, s.nodeCertificate(t)).Transport()
+	defer tr.CloseIdleConnections()
 	rpc := controlv1connect.NewControlStreamClient(&http.Client{Transport: headed{tr, "Traceparent", caller}}, "https://"+s.addr, connect.WithGRPC())
 	if _, err := rpc.Enroll(t.Context(), connect.NewRequest(&controlv1.EnrollRequest{})); err != nil {
 		t.Fatal(err)

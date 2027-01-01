@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	"github.com/ravindu-rev/ruralz/internal/nodecert"
+	"github.com/ravindu-rev/ruralz/internal/relaycert"
 	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
@@ -58,11 +60,16 @@ type Server struct {
 	refused  map[string]error
 	leaf     *tls.Certificate
 	leafOf   *CA
+	// names are the URI SANs of the server certificate: none for a replica.
+	names []*url.URL
 	// asked holds the Nodes that asked whether Ruralz Control would keep a
 	// stream, which it denies while unserving is set.
 	asked     []string
 	unserving bool
 }
+
+// RelayID is the server ID of a Server that presents a relay's certificate.
+const RelayID = "01J9ZK3M7Q8R2T4V6X8Y0A1B2D"
 
 // Serve starts a Server of a, stopped when the test ends.
 func Serve(tb testing.TB, a *Authority) *Server {
@@ -110,12 +117,21 @@ func (s *Server) certificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	chain, err := s.Issue(ca, &key.PublicKey, x509.ExtKeyUsageServerAuth, caLife)
+	chain, err := s.Issue(ca, &key.PublicKey, x509.ExtKeyUsageServerAuth, caLife, s.names...)
 	if err != nil {
 		return nil, err
 	}
 	s.leaf, s.leafOf = &tls.Certificate{Certificate: chain, PrivateKey: key}, ca
 	return s.leaf, nil
+}
+
+// AsRelay has the server present the certificate of a regional relay that serves
+// clusters, on every connection from now on, in place of a replica's.
+func (s *Server) AsRelay(clusters ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.names = relaycert.Relay{ServerID: RelayID, Clusters: clusters}.URIs()
+	s.leaf, s.leafOf = nil, nil
 }
 
 // Handle serves h beside the Control Stream, as the Plugin pull relay is.

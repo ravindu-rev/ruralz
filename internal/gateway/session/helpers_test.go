@@ -257,7 +257,7 @@ func (r *rig) dialsTo(srvs ...*mockcontrol.Server) {
 	r.t.Helper()
 	list := make([]Address, len(srvs))
 	for i, srv := range srvs {
-		c, err := controlstream.NewClient(controlstream.ClientOptions{Address: srv.Address, ServerCAs: r.store.ServerCAs, Certificate: r.store.Certificate, Clock: r.clk})
+		c, err := controlstream.NewClient(controlstream.ClientOptions{Address: srv.Address, ServerCAs: r.store.ServerCAs, Certificate: r.store.Certificate, Cluster: r.store.Cluster, Clock: r.clk})
 		if err != nil {
 			r.t.Fatal(err)
 		}
@@ -300,9 +300,11 @@ func (r *rig) newEnroller(store *enrollment.Store) *enrollment.Enroller {
 	r.t.Helper()
 	e, err := enrollment.NewEnroller(enrollment.EnrollerConfig{
 		Store: store, Credentials: enrollment.TokenFile{Path: r.token}, Version: testVersion, SchemaLevels: levels(), Clock: r.clk, Logger: r.logger(),
-		Dial: func(serverCA string) (enrollment.Caller, error) {
+		Dial: func(cred enrollment.Credential) (enrollment.Caller, error) {
 			return r.cfg.Addresses.Caller(func(address string) (enrollment.Caller, error) {
-				return controlstream.NewClient(controlstream.ClientOptions{Address: address, ServerCAs: func() []string { return []string{serverCA} }, Clock: r.clk})
+				return controlstream.NewClient(controlstream.ClientOptions{
+					Address: address, ServerCAs: func() []string { return []string{cred.ServerCA} }, Cluster: func() string { return cred.Cluster }, Clock: r.clk,
+				})
 			}), nil
 		},
 	})

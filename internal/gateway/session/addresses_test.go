@@ -654,6 +654,34 @@ func TestEnrollmentAtTheSecondAddress(t *testing.T) {
 	}
 }
 
+// TestRelayOfOtherClusters: a regional relay whose certificate does not name the
+// Node's Cluster is an address that does not serve the Node. The Node sends it no
+// Enroll, no stream and no question, is at the second address after 6 minutes, and
+// goes back once the relay serves its Cluster too.
+func TestRelayOfOtherClusters(t *testing.T) {
+	r, home, counts := homed(t)
+	r.srv.AsRelay("prod-us")
+	r.serve()
+	r.run()
+	st, question := r.turned(home, counts, redial)
+	if at, there := len(r.srv.Enrollments()), len(home.Enrollments()); at != 0 || there != 1 {
+		t.Errorf("%d Enrollments at a relay of other Clusters and %d at the second address, want 0 and 1", at, there)
+	}
+	r.pass(question)
+	r.unserved(1)
+	if asked := r.srv.Asked(); len(asked) != 0 {
+		t.Errorf("%q asked a relay of other Clusters, want nobody", asked)
+	}
+	if !strings.Contains(r.log.String(), "does not serve this Cluster") {
+		t.Errorf("the log does not say why the relay does not serve the Node:\n%s", r.log)
+	}
+	r.srv.NoStream(t)
+	r.srv.AsRelay("prod-us", testCluster)
+	r.pass(90 * time.Second)
+	r.attach()
+	st.Gone(t)
+}
+
 // unanswering is a Ruralz Control that opens no stream and answers no question.
 type unanswering struct{ asked chan struct{} }
 

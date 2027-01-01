@@ -207,6 +207,16 @@ func (s *Store) ServerCAs() []string {
 	return nil
 }
 
+// Cluster returns the Cluster that the Node is enrolled in, which the certificate
+// of a regional relay has to name, "" before Enrollment
+// (controlstream.ClientOptions.Cluster).
+func (s *Store) Cluster() string {
+	if id := s.Current(); id != nil {
+		return id.Cluster
+	}
+	return ""
+}
+
 // Certificate returns the Node's client certificate for a dial
 // (controlstream.ClientOptions.Certificate). An expired one is not
 // presented: a server ends that handshake, while it answers a Node without

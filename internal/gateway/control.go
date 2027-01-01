@@ -87,7 +87,7 @@ func (n *node) buildControl(ctx context.Context) *refusal {
 	list := make([]session.Address, len(n.s.ControlAddresses))
 	for i, address := range n.s.ControlAddresses {
 		client, err := controlstream.NewClient(controlstream.ClientOptions{
-			Address: address, ServerCAs: c.identity.ServerCAs, Certificate: c.identity.Certificate, Clock: clk,
+			Address: address, ServerCAs: c.identity.ServerCAs, Certificate: c.identity.Certificate, Cluster: c.identity.Cluster, Clock: clk,
 		})
 		if err != nil {
 			return refuse("%s: %w", setting.EnvConfig, err)
@@ -165,12 +165,12 @@ func (n *node) buildSession() (*session.Session, error) {
 }
 
 // dialEnroll returns the client of one Enrollment at the address the Node
-// uses, which trusts the server CA its credential names alone and presents no
-// certificate.
-func (n *node) dialEnroll(serverCA string) (enrollment.Caller, error) {
+// uses, which trusts the server CA its credential names alone, and a regional
+// relay only for the Cluster that it names, and presents no certificate.
+func (n *node) dialEnroll(cred enrollment.Credential) (enrollment.Caller, error) {
 	return n.control.addresses.Caller(func(address string) (enrollment.Caller, error) {
 		c, err := controlstream.NewClient(controlstream.ClientOptions{
-			Address: address, ServerCAs: func() []string { return []string{serverCA} }, Clock: n.clk,
+			Address: address, ServerCAs: func() []string { return []string{cred.ServerCA} }, Cluster: func() string { return cred.Cluster }, Clock: n.clk,
 		})
 		if err != nil {
 			return nil, err

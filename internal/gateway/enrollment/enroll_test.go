@@ -33,7 +33,7 @@ import (
 // sends, the pinned dial, and the identity it keeps in memory and on disk.
 func TestFirstEnrollment(t *testing.T) {
 	r := newRig(t)
-	if r.store.Current() != nil || r.store.ServerCAs() != nil {
+	if r.store.Current() != nil || r.store.ServerCAs() != nil || r.store.Cluster() != "" {
 		t.Fatal("a new data directory holds an identity")
 	}
 	id := r.enroll()
@@ -56,6 +56,9 @@ func TestFirstEnrollment(t *testing.T) {
 	}
 	if want := r.auth.ServerCA().Fingerprint(); len(r.pins) != 1 || r.pins[0] != want || r.store.ServerCAs()[0] != want {
 		t.Errorf("pins = %v, then %v, want %s", r.pins, r.store.ServerCAs(), want)
+	}
+	if len(r.clusters) != 1 || r.clusters[0] != testCluster || r.store.Cluster() != testCluster {
+		t.Errorf("a regional relay is good for the Clusters %q, then %q, want %s, which the token names", r.clusters, r.store.Cluster(), testCluster)
 	}
 	cert, err := r.store.Certificate()
 	if err != nil {
@@ -651,6 +654,9 @@ func TestEnrollServiceAccountToken(t *testing.T) {
 	if first.Cluster != testCluster || first.Environment != testEnvironment || len(r.pins) != 1 || r.pins[0] != ca {
 		t.Errorf("identity = %s/%s over the pins %v, want the answer's Cluster over %s", first.Cluster, first.Environment, r.pins, ca)
 	}
+	if len(r.clusters) != 1 || r.clusters[0] != "" || r.store.Cluster() != testCluster {
+		t.Errorf("a regional relay is good for the Clusters %q, then %q, want one that the answer names, then %s", r.clusters, r.store.Cluster(), testCluster)
+	}
 	if again := r.enroll(); again.NodeID == first.NodeID {
 		t.Errorf("the second Enrollment kept node.id %s", again.NodeID)
 	}
@@ -686,7 +692,7 @@ func TestEnrollServiceAccountToken(t *testing.T) {
 // and says so.
 func TestEnrollerWithoutCredential(t *testing.T) {
 	r := newRig(t)
-	e, err := NewEnroller(EnrollerConfig{Store: r.store, Version: testVersion, SchemaLevels: map[string]uint32{"a": 1}, Dial: func(string) (Caller, error) { return nil, nil }})
+	e, err := NewEnroller(EnrollerConfig{Store: r.store, Version: testVersion, SchemaLevels: map[string]uint32{"a": 1}, Dial: func(Credential) (Caller, error) { return nil, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

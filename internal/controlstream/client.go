@@ -6,12 +6,14 @@ package controlstream
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"connectrpc.com/connect"
@@ -21,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	controlv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1"
 	"github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/control/v1/controlv1connect"
+	"github.com/ravindu-rev/ruralz/internal/relaycert"
 	"github.com/ravindu-rev/ruralz/internal/relayref"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
@@ -56,6 +59,12 @@ type ClientOptions struct {
 	ServerCAs func() []string
 	// Certificate returns the Node's client certificate; nil during Enroll.
 	Certificate func() (*tls.Certificate, error)
+	// Cluster returns the Node's own Cluster, "" while only Ruralz Control knows
+	// it, as for a Node that enrolls with a service account token; nil is that. The
+	// certificate of a regional relay has to name it, or the address does not serve
+	// the Node (docs/architecture/04-control-plane-and-gitops.md "The regional
+	// relay").
+	Cluster func() string
 	// Dial opens TCP connections; nil uses a net.Dialer.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// Clock checks the server certificate's validity; nil is clock.Real().
@@ -83,6 +92,9 @@ func NewClient(o ClientOptions) (*Client, error) {
 	if o.Clock == nil {
 		o.Clock = clock.Real()
 	}
+	if o.Cluster == nil {
+		o.Cluster = func() string { return "" }
+	}
 	return &Client{o: o}, nil
 }
 
@@ -93,11 +105,28 @@ const (
 )
 
 // Transport returns a new transport to the address: TLS 1.3 under the
-// pinned server CAs, the Node certificate when there is one, HTTP/2 only
-// with pings, and never a proxy. The Plugin pull relay's client uses one
-// too. The caller closes its idle connections.
-func (c *Client) Transport() *http.Transport {
+// pinned server CAs, to a replica or to a regional relay of the Node's Cluster,
+// the Node certificate when there is one, HTTP/2 only with pings, and never a
+// proxy. The Plugin pull relay's client uses one too. The caller closes its idle
+// connections.
+func (c *Client) Transport() *http.Transport { return c.transport(c.serves) }
+
+// serves returns an error for the server certificate of a regional relay that does
+// not serve the Node's Cluster.
+func (c *Client) serves(server *x509.Certificate) error {
+	return relaycert.Check(server, c.o.Cluster())
+}
+
+// transport returns a Transport that takes a server whose certificate takes does.
+func (c *Client) transport(takes func(server *x509.Certificate) error) *http.Transport {
 	cfg := capin.Client(c.o.ServerCAs, c.o.Clock.Now, tlsconf.ProtoH2)
+	verify := cfg.VerifyConnection
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		if err := verify(cs); err != nil {
+			return err
+		}
+		return takes(cs.PeerCertificates[0])
+	}
 	if c.o.Certificate != nil {
 		cfg.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return c.o.Certificate() }
 	}
@@ -106,14 +135,13 @@ func (c *Client) Transport() *http.Transport {
 	return &http.Transport{DialContext: c.o.Dial, TLSClientConfig: cfg, TLSHandshakeTimeout: handshakeTimeout, Protocols: protos, HTTP2: clientHTTP2()}
 }
 
-// rpc returns a connect client over a transport of its own, whose
-// connection ends with its call: a transport that kept it would hold the
-// connection of every stream the Node closed.
-func (c *Client) rpc() (controlv1connect.ControlStreamClient, *http.Transport) {
-	t := c.Transport()
+// rpc returns a connect client over t, whose connection ends with its call: a
+// transport that kept it would hold the connection of every stream the Node
+// closed.
+func (c *Client) rpc(t *http.Transport) controlv1connect.ControlStreamClient {
 	t.DisableKeepAlives = true
 	return controlv1connect.NewControlStreamClient(&http.Client{Transport: canceling{t}}, "https://"+c.o.Address,
-		connect.WithGRPC(), connect.WithReadMaxBytes(MaxMessageBytes), connect.WithSendMaxBytes(MaxMessageBytes)), t
+		connect.WithGRPC(), connect.WithReadMaxBytes(MaxMessageBytes), connect.WithSendMaxBytes(MaxMessageBytes))
 }
 
 // canceling is a transport that resets a canceled call, whatever it hears of
@@ -147,13 +175,24 @@ func (b cancelable) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Enroll redeems a token.
+// Enroll redeems a token. A client that does not know the Node's Cluster learns it
+// from the answer, and so takes none from a regional relay that does not serve it.
 func (c *Client) Enroll(ctx context.Context, req *controlv1.EnrollRequest) (*controlv1.EnrollResponse, error) {
-	rpc, t := c.rpc()
+	var server atomic.Pointer[x509.Certificate]
+	takes := c.serves
+	if c.o.Cluster() == "" {
+		takes = func(cert *x509.Certificate) error { server.Store(cert); return nil }
+	}
+	t := c.transport(takes)
 	defer t.CloseIdleConnections()
-	resp, err := rpc.Enroll(ctx, connect.NewRequest(req))
+	resp, err := c.rpc(t).Enroll(ctx, connect.NewRequest(req))
 	if err != nil {
 		return nil, fromWire(err)
+	}
+	if cert := server.Load(); cert != nil {
+		if err := relaycert.Check(cert, resp.Msg.GetCluster()); err != nil {
+			return nil, fmt.Errorf("controlstream: %w", err)
+		}
 	}
 	return resp.Msg, nil
 }
@@ -188,8 +227,8 @@ func (c *Client) Serves(ctx context.Context) error {
 // is no error here, and Receive returns what it sent.
 func (c *Client) Open(ctx context.Context, hello *controlv1.Hello) (ClientStream, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	rpc, t := c.rpc()
-	s := &clientStream{bidi: rpc.Stream(ctx), cancel: cancel, t: t}
+	t := c.Transport()
+	s := &clientStream{bidi: c.rpc(t).Stream(ctx), cancel: cancel, t: t}
 	// The transport waits for the Node's next message without watching
 	// ctx, so an idle stream ends with ctx only when something closes it.
 	context.AfterFunc(ctx, s.Close)

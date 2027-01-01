@@ -108,8 +108,9 @@ func (h handlerFuncs) Stream(ctx context.Context, p Peer, s ServerStream) error 
 	return h.stream(ctx, p, s)
 }
 
-// serve serves h over TLS as port 8091 does.
-func serve(t *testing.T, h Handler) server {
+// serve serves h over TLS as port 8091 does, with a server certificate that has
+// the URI SANs names.
+func serve(t *testing.T, h Handler, names ...*url.URL) server {
 	t.Helper()
 	s := server{serverCA: newAuthority(t, "server CA"), node: newAuthority(t, "node CA"), mux: http.NewServeMux()}
 	pool := x509.NewCertPool()
@@ -120,7 +121,7 @@ func serve(t *testing.T, h Handler) server {
 	srv := &http.Server{
 		Handler: s.mux, Protocols: protos, HTTP2: HTTP2(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: slog.NewLogLogger(slog.DiscardHandler, slog.LevelDebug),
 		TLSConfig: &tls.Config{
-			MinVersion: tls.VersionTLS13, NextProtos: []string{tlsconf.ProtoH2}, Certificates: []tls.Certificate{*s.serverCA.issue(t, x509.ExtKeyUsageServerAuth)},
+			MinVersion: tls.VersionTLS13, NextProtos: []string{tlsconf.ProtoH2}, Certificates: []tls.Certificate{*s.serverCA.issue(t, x509.ExtKeyUsageServerAuth, names...)},
 			ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: pool, Time: testTime,
 		},
 	}

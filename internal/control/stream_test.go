@@ -4,6 +4,7 @@
 package control
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -162,10 +163,13 @@ type gateway struct {
 	id  string
 	key *ecdsa.PrivateKey
 	// pin is the fingerprint of the server CA its token pins.
-	pin  string
-	res  *controlv1.EnrollResponse
-	cert *tls.Certificate
-	set  signed.AnchorSet
+	pin string
+	// wants is the Cluster that it wants the certificate of a regional relay to
+	// name, "" for its own.
+	wants string
+	res   *controlv1.EnrollResponse
+	cert  *tls.Certificate
+	set   signed.AnchorSet
 	// active is the Revision it runs, by the assignment fence.
 	active controlstore.Digest
 	fence  controlstore.Fence
@@ -177,13 +181,17 @@ type gateway struct {
 	retired []signed.Envelope
 }
 
+// cluster returns the Cluster that the certificate of a regional relay has to
+// name, "" while only Ruralz Control knows the Node's own.
+func (g *gateway) cluster() string { return cmp.Or(g.wants, g.res.GetCluster()) }
+
 // client returns the Node's client of a replica's 8091, which pins the
 // server CA and offers the certificate once there is one.
 func (g *gateway) client(n *node) *controlstream.Client {
 	g.t.Helper()
 	at := n.r.lns[1].Addr()
 	o := controlstream.ClientOptions{
-		Address: net.JoinHostPort(n.host(), strconv.Itoa(PortStream)), ServerCAs: func() []string { return []string{g.pin} }, Clock: g.h.clk,
+		Address: net.JoinHostPort(n.host(), strconv.Itoa(PortStream)), ServerCAs: func() []string { return []string{g.pin} }, Cluster: g.cluster, Clock: g.h.clk,
 		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, at.Network(), at.String())
 		},
