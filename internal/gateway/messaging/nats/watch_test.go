@@ -23,6 +23,7 @@ func watched(s string, n, largest int) (told []string, err error) {
 			}
 			return nil
 		},
+		pong: func() { told = append(told, "pong") },
 	}
 	for p := range slices.Chunk([]byte(s), n) {
 		if err := w.see(p); err != nil {
@@ -39,7 +40,8 @@ func TestWatch(t *testing.T) {
 		told       []string
 		ok         bool
 	}{
-		{"what a server says all the time", "PING\r\nPONG\r\n+OK\r\nping\r\n", nil, true},
+		{"what a server says all the time", "PING\r\n+OK\r\nping\r\n", nil, true},
+		{"the answers to two pings", "PONG\r\nPING\r\npong\r\n", []string{"pong", "pong"}, true},
 		{"an INFO", "INFO {\"a\":1}\r\n", []string{`info {"a":1}`}, true},
 		{"an error that goes on", "-ERR 'Permissions Violation'\r\n", []string{"error Permissions Violation"}, true},
 		{"an error without quotes", "-ERR end\r\nINFO {}\r\n", []string{"error end"}, false},

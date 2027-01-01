@@ -34,8 +34,9 @@ type Beat struct {
 	// nil while it waits behind messages.
 	pinged bool
 	out    atomic.Pointer[time.Time]
-	// heard and moved are what the connection had counted at the last Next.
-	heard, moved uint64
+	// heard, moved and reads are what the connection had counted at the last
+	// Next.
+	heard, moved, reads uint64
 }
 
 // NewBeat returns a Beat that sends ping over c every so often.
@@ -49,20 +50,33 @@ func (b *Beat) C() <-chan time.Time { return b.timer.C() }
 // Stop ends the Beat.
 func (b *Beat) Stop() { b.timer.Stop() }
 
-// Next sends the next ping, or ends the connection when nothing has come since
-// the last one went out. A ping may wait behind large messages for as long as
-// they get on.
-func (b *Beat) Next() {
-	heard, moved := b.conn.heard.Load(), b.conn.moved.Load()
+// Pinged says that the client has just pinged the broker in another way, which
+// serves as well: the next ping of the Beat is not due before its time.
+func (b *Beat) Pinged() {
+	now := b.clk.Now()
+	b.pinged = true
+	b.out.Store(&now)
+	b.heard, b.moved, b.reads = b.conn.heard.Load(), b.conn.moved.Load(), b.conn.reads.Load()
+	b.timer.Reset(b.every)
+}
+
+// Next sends the next ping, and reports whether it did, or ends the connection
+// when nothing has come since the last one went out. A ping may wait behind large
+// messages for as long as they get on. While the library itself does not read,
+// since the client has as many messages as it may have, nobody can say that the
+// broker is silent: the pings go on, which keep the connection at the broker.
+func (b *Beat) Next() (pinged bool) {
+	heard, moved, reads := b.conn.heard.Load(), b.conn.moved.Load(), b.conn.reads.Load()
+	held := reads > 0 && (reads != b.reads || reads%2 == 0)
 	out, pause := b.out.Load(), b.every
 	switch {
 	case b.pinged && out == nil:
 		if moved == b.moved {
 			b.conn.Fail(errDeaf)
-			return
+			return false
 		}
-	case !b.pinged || heard != b.heard:
-		b.pinged = true
+	case !b.pinged || heard != b.heard || held:
+		pinged, b.pinged = true, true
 		b.out.Store(nil)
 		b.conn.Send(func() {
 			now := b.clk.Now()
@@ -71,11 +85,12 @@ func (b *Beat) Next() {
 	default:
 		if pause = b.every - b.clk.Since(*out); pause <= 0 {
 			b.conn.Fail(errSilent)
-			return
+			return false
 		}
 	}
-	b.heard, b.moved = heard, moved
+	b.heard, b.moved, b.reads = heard, moved, reads
 	b.timer.Reset(pause)
+	return pinged
 }
 
 // Within returns a context that ends with cause once d has passed on clk, and

@@ -1,16 +1,18 @@
 // Copyright 2027 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-// Package nats publishes the messages of a Node to NATS
-// (docs/architecture/07-multi-protocol.md "Kafka, NATS JetStream and MQTT"). It
-// is the only package that imports the libraries of NATS.
+// Package nats publishes the messages of a Node to NATS, and reads the streams of
+// its event sources (docs/architecture/07-multi-protocol.md "Kafka, NATS JetStream
+// and MQTT"). It is the only package that imports the libraries of NATS.
 //
 // # Connection
 //
-// A client has one connection, with the name ruralz-<node.id>, to one server of
-// the cluster. The library nats.go signs in on it, reads it and answers its
-// pings. The messages go out beneath the library, over package wire, which also
-// decides when to connect again; the library never does.
+// A client, one that publishes as well as one that reads, has one connection, with
+// the name ruralz-<node.id>, to one server of the cluster. The library nats.go
+// signs in on it, reads it and answers its pings. What the Node sends goes out
+// beneath the library, over package wire, which also decides when to connect again;
+// the library never does. A request for messages alone goes out through the library,
+// behind the subscription that brings them.
 //
 // A server says its INFO before TLS begins, or takes TLS from the first byte
 // (handshake_first). The client sends the beginning of TLS at once, which suits
@@ -19,18 +21,35 @@
 //
 // A server that shuts down says so some time before it closes its connections
 // (lame duck mode, 10 seconds). The client connects to another server then, sends
-// the next messages there, and leaves the old one after the last message that is
-// under way at it. Nobody hears of that, unless no other server is there in time.
+// the next messages there or asks there for them, and leaves the old one after the
+// last message that is under way at it. Nobody hears of that, unless no other server
+// is there in time.
 //
 // # Permissions
 //
-// The user of a Node needs these permissions and no others:
+// The user of a Node needs these permissions and no others. To publish:
 //
 //	publish     the subjects of the messages
 //	subscribe   _INBOX.ruralz.>, where the confirmations come; nothing with acks none
 //
-// A client that may not subscribe to its confirmations counts as one whose
-// sign-in is refused. A server without permissions for the user allows all.
+// To read the stream S with the durable consumer G:
+//
+//	publish     $JS.API.CONSUMER.INFO.S.G       what the consumer is
+//	            $JS.API.CONSUMER.MSG.NEXT.S.G   requests for messages
+//	            $JS.ACK.S.G.>                   what became of a message
+//	subscribe   _INBOX.ruralz.>                 where messages and answers come
+//
+// and for a Node that has to create the consumer one of these besides:
+//
+//	publish     $JS.API.CONSUMER.CREATE.S.G.T   with the one subject T
+//	            $JS.API.CONSUMER.CREATE.S.G     with several subjects
+//
+// A server with the feature flag js_ack_fc_v2 asks for $JS.ACK.*.*.S.G.> beside
+// $JS.ACK.S.G.>.
+//
+// A client that may not subscribe to _INBOX.ruralz.> counts as one whose sign-in is
+// refused. The error of a source that may not publish to one of these subjects names
+// it. A server without permissions for the user allows all.
 //
 // # How a publish fails
 //
@@ -84,21 +103,83 @@
 // confirmation does not come ends with its context: a stream with no_ack never
 // confirms, and neither does one whose replicas have no majority.
 //
+// # How a source reads
+//
+// The Nodes with one group share a durable pull consumer that has the name of the
+// group. A Node creates it where the stream has none, and never changes one that is
+// there. One request for messages is open at a time, for as many as Work can begin
+// with, and it lasts 30 seconds.
+//
+// The client tells the consumer what becomes of a message: that Work has it still,
+// every third of the AckWait, and then that it is done or that another Node may have
+// it at once. The server answers each of these words. The client repeats that a
+// message is done until it has the answer, for an AckWait at most, and over the next
+// connection where this one is gone. Once no word that Work has a message still has
+// reached the server for an AckWait, another Node may have it, and Work stops.
+//
+// A message whose headers the library cannot read comes without them.
+//
+// # Why a source gets no messages
+//
+// This is what the answers of the JetStream API mean to a source, by the error code:
+//
+//	10039, 10059, 10076, and nobody
+//	listens on its subjects            there is no such stream, or no JetStream
+//	10093                              the stream does not have the subject
+//	10002, 10023, 10026, 10028,
+//	10047, 10120                       a quota of the broker is used up
+//	10013, 10014, 10105, 10148, and
+//	others of class 429 or 5xx         the broker has no consumer for the source now
+//	others of class 4xx, such as
+//	10099, 10100 and 10101 of a
+//	stream that is a work queue        the source cannot use the consumer
+//
+// Only a server before NATS 2.10 answers 10093. A later one has a consumer then that
+// gives no messages until the stream has the subject.
+//
+// A consumer that is there and does not fit is one that the source cannot use, too,
+// and the error says what does not. This is what ends a request for messages:
+//
+//	404, 408, 409 Batch Completed       there is no message for the Node
+//	409 Message Size Exceeds MaxBytes   the next message is larger than those that
+//	                                    the Node has room for, so it asks for that
+//	                                    one alone
+//	409 Exceeded MaxWaiting             a quota of the broker is used up
+//	other 409, 503                      the consumer is gone, or has another leader or
+//	                                    other limits, so the Node looks at it again
+//	others                              the source cannot use the consumer
+//
+// A 503 answers also a word of the client that no consumer hears. A consumer that is
+// gone for a moment, or that changes its leader, is news only after the ConnectTimeout
+// of the source.
+//
+// The errors of a server (-ERR) mean to a source what they mean to a client that
+// publishes, but that it may not read where it may not publish to one of its subjects.
+//
 // # Bounds
 //
-// A line of a server has at most 64 KiB, and a message of it, which is a
-// confirmation, as well; the client closes a connection that brings more. The
-// library keeps up to 16,384 confirmations, or 4 MiB of them, that the client has
-// not read yet. Of the addresses that a cluster tells the client keeps 64, and of
-// the subjects that a stream took the last 1,024 to 2,048.
+// A line of a server has at most 64 KiB. So has a message of it to a client that
+// publishes, which gets confirmations alone; to one that reads it has at most 64 MiB,
+// as much as a server can be told to take, and 64 KiB for the headers of the server.
+// The client closes a connection that brings more. The library keeps up to 16,384
+// confirmations, or 4 MiB of them, that the client has not read yet. Of the addresses
+// that a cluster tells the client keeps 64, and of the subjects that a stream took the
+// last 1,024 to 2,048.
+//
+// A request for messages asks for no more bytes than Work has room for: for each
+// message that it can begin with, the largest value and the largest header section of a
+// request, and 4 KiB. A message that is larger comes alone, and another one of those
+// only once Work has returned the first. While the server has not answered what became
+// of 1,024 messages, the client asks for no more.
 //
 // The client pings a server every 15 seconds, and ends the connection when it
 // hears nothing for 15 seconds after that.
 //
-// A client has 6 goroutines, 5 with acks none, and twice as many and one more
-// while a server shuts down: one that holds the connection, one that writes and
-// four of the library, of which one reads, one takes the confirmations and two
-// wait.
+// A client that publishes has 6 goroutines, 5 with acks none, and twice as many and
+// one more while a server shuts down: one that holds the connection, one that writes
+// and four of the library, of which one reads, one takes the confirmations and two
+// wait. One that reads has 5, up to 10 while a server shuts down, and one more for
+// each message in Work.
 //
 // # FIPS 140-3
 //

@@ -74,6 +74,44 @@ func TestPausesDoubleWithinTheirBounds(t *testing.T) {
 	}
 }
 
+func TestTries(t *testing.T) {
+	t.Parallel()
+	type try struct {
+		pace Pace
+		held time.Duration
+		want time.Duration
+	}
+	for name, tries := range map[string][]try{
+		"ever slower": {
+			{Reconnect(), 0, 250 * time.Millisecond}, {Reconnect(), 0, 500 * time.Millisecond}, {Reconnect(), 0, time.Second},
+		},
+		"another pace begins with its shortest pause": {
+			{Reconnect(), 0, 250 * time.Millisecond},
+			{SignInAgain(), 0, time.Second},
+			{SignInAgain(), 0, 2 * time.Second},
+			{Reconnect(), 0, 250 * time.Millisecond},
+		},
+		"so does a try that went well for longer than the pause before it": {
+			{Reconnect(), 0, 250 * time.Millisecond},
+			{Reconnect(), 0, 500 * time.Millisecond},
+			{Reconnect(), 501 * time.Millisecond, 250 * time.Millisecond},
+			{Reconnect(), 0, 500 * time.Millisecond},
+		},
+		"and not one that did so for no longer": {
+			{Reconnect(), 0, 250 * time.Millisecond},
+			{Reconnect(), 250 * time.Millisecond, 500 * time.Millisecond},
+			{Reconnect(), 500 * time.Millisecond, time.Second},
+		},
+	} {
+		var all Tries
+		for i, try := range tries {
+			if got := all.Next(try.pace, try.held, 0); got != try.want {
+				t.Errorf("%s: pause after try %d = %v, want %v", name, i+1, got, try.want)
+			}
+		}
+	}
+}
+
 // keeper runs Link.Keep with sessions that the test plays.
 type keeper struct {
 	clk    *clocktest.Fake

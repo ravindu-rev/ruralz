@@ -80,7 +80,7 @@ func (c *client) connect(ctx context.Context) (*conn, error) {
 			inbox, stream = newInbox(), c.p.Stream
 		}
 		open = newConn(c.p.Clock, c.known, stream, inbox)
-		return c.dialer.open(ctx, address, open)
+		return c.dialer.open(ctx, address, open.line, open.listen)
 	})
 	if err != nil {
 		return nil, err

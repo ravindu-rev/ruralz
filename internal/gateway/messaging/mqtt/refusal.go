@@ -71,6 +71,8 @@ func parted(d *packets.Disconnect) *messaging.Error {
 		return messaging.Refused(messaging.ReasonQuota, cause)
 	case packets.DisconnectServerBusy, packets.DisconnectUseAnotherServer, packets.DisconnectServerMoved:
 		return messaging.Refused(messaging.ReasonBusy, cause)
+	case packets.DisconnectTopicFilterInvalid, packets.DisconnectSharedSubscriptionNotSupported, packets.DisconnectWildcardSubscriptionsNotSupported:
+		return messaging.Refused(unread(d.ReasonCode), cause)
 	case packets.DisconnectServerShuttingDown:
 		cause = fmt.Errorf("%w: %w", errShutsDown, cause)
 	}
@@ -104,6 +106,32 @@ func reason(code byte) messaging.Reason {
 		return messaging.ReasonQuota
 	case packets.DisconnectRetainNotSupported, packets.DisconnectQoSNotSupported:
 		return messaging.ReasonUnsupported
+	}
+	return messaging.ReasonBusy
+}
+
+// ungranted returns why a client cannot consume by filter after the broker
+// answered its SUBSCRIBE with code and the text beside it, and nil when the broker
+// gives it the messages with QoS 1.
+func ungranted(code byte, filter, text string) *messaging.Error {
+	switch {
+	case code == packets.SubackGrantedQoS0:
+		return messaging.Refused(messaging.ReasonNoSharing, fmt.Errorf("the broker grants no more than QoS 0 to %s", wire.Quote(filter)))
+	case code < firstError:
+		return nil
+	}
+	return messaging.Refused(unread(code), fmt.Errorf("the subscription to %s: %w", wire.Quote(filter), said(code, text, "")))
+}
+
+// unread returns why a broker refuses a subscription with code.
+func unread(code byte) messaging.Reason {
+	switch code {
+	case packets.SubackNotauthorized, packets.SubackTopicFilterinvalid, packets.SubackWildcardsubscriptionsnotsupported:
+		return messaging.ReasonNotReadable
+	case packets.SubackSharedSubscriptionnotsupported:
+		return messaging.ReasonNoSharing
+	case packets.SubackQuotaexceeded:
+		return messaging.ReasonQuota
 	}
 	return messaging.ReasonBusy
 }
@@ -143,6 +171,8 @@ func meaning(code byte) string {
 		return "keep alive timeout"
 	case packets.DisconnectSessionTakenOver:
 		return "session taken over"
+	case packets.DisconnectTopicFilterInvalid:
+		return "topic filter invalid"
 	case packets.DisconnectTopicNameInvalid:
 		return "topic name invalid"
 	case packets.PubackPacketIdentifierInUse:
@@ -169,10 +199,16 @@ func meaning(code byte) string {
 		return "use another server"
 	case packets.DisconnectServerMoved:
 		return "server moved"
+	case packets.DisconnectSharedSubscriptionNotSupported:
+		return "shared subscriptions not supported"
 	case packets.DisconnectConnectionRateExceeded:
 		return "connection rate exceeded"
 	case packets.DisconnectMaximumConnectTime:
 		return "maximum connect time"
+	case packets.DisconnectSubscriptionIdentifiersNotSupported:
+		return "subscription identifiers not supported"
+	case packets.DisconnectWildcardSubscriptionsNotSupported:
+		return "wildcard subscriptions not supported"
 	}
 	return ""
 }

@@ -3,10 +3,10 @@
 
 //go:build integration
 
-// Package mqtt is the integration suite of the client of MQTT 5
+// Package mqtt is the integration suite of the clients of MQTT 5
 // (docs/engineering/03-testing-and-quality-strategy.md "Message brokers"). The
-// client publishes to Mosquitto in containers, and the library of MQTT reads
-// what has come.
+// clients publish to Mosquitto in containers and consume from it, and the library
+// of MQTT is at the other end.
 package mqtt
 
 import (
@@ -126,9 +126,9 @@ func (b *broker) producer(t *testing.T, port string) messaging.Producer {
 	return wiretest.Producer(clock.Real(), new(net.Dialer).DialContext, b.address(t, port))
 }
 
-// listen returns what comes to filter, as the operator of the broker reads it
-// through the listener without TLS.
-func (b *broker) listen(t *testing.T, filter string) <-chan *paho.Publish {
+// operator returns a client of the operator of the broker, over the listener
+// without TLS, and what comes to it.
+func (b *broker) operator(t *testing.T, id string) (*paho.Client, <-chan *paho.Publish) {
 	t.Helper()
 	conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", b.address(t, "1883"))
 	if err != nil {
@@ -143,16 +143,52 @@ func (b *broker) listen(t *testing.T, filter string) <-chan *paho.Publish {
 			return true, nil
 		}},
 	})
-	hello := &paho.Connect{ClientID: "operator-" + filter, CleanStart: true, KeepAlive: 30}
+	hello := &paho.Connect{ClientID: "operator-" + id, CleanStart: true, KeepAlive: 30}
 	hello.UsernameFlag, hello.Username, hello.PasswordFlag, hello.Password = true, "admin", true, []byte("p")
 	if _, err := c.Connect(t.Context(), hello); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Disconnect(&paho.Disconnect{}) })
+	return c, got
+}
+
+// listen returns what comes to filter, as the operator of the broker reads it.
+func (b *broker) listen(t *testing.T, filter string) <-chan *paho.Publish {
+	t.Helper()
+	c, got := b.operator(t, filter)
 	if _, err := c.Subscribe(t.Context(), &paho.Subscribe{Subscriptions: []paho.SubscribeOptions{{Topic: filter, QoS: 1, RetainAsPublished: true}}}); err != nil {
 		t.Fatal(err)
 	}
 	return got
+}
+
+// publisher returns what publishes a message with each value to topic, as another
+// program does.
+func (b *broker) publisher(t *testing.T) func(qos byte, topic string, values ...string) {
+	t.Helper()
+	c, _ := b.operator(t, "publisher")
+	return func(qos byte, topic string, values ...string) {
+		t.Helper()
+		for _, v := range values {
+			if _, err := c.Publish(t.Context(), &paho.Publish{QoS: qos, Topic: topic, Payload: []byte(v)}); err != nil {
+				t.Fatalf("publish %.20q to %s: %v", v, topic, err)
+			}
+		}
+	}
+}
+
+// logs waits until the log of the broker has text n times, and returns all of it.
+func (b *broker) logs(t *testing.T, text string, n int) string {
+	t.Helper()
+	for until := time.Now().Add(wiretest.Patience); ; time.Sleep(20 * time.Millisecond) {
+		all := said(t.Context(), t, b)
+		if strings.Count(all, text) >= n {
+			return all
+		}
+		if time.Now().After(until) {
+			t.Fatalf("the log of the broker has %q %d times, want %d", text, strings.Count(all, text), n)
+		}
+	}
 }
 
 // passwords returns a password file with the password p for each user.

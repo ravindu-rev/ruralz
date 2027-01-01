@@ -4,8 +4,9 @@
 // Package wire is what the clients of NATS and MQTT have in common
 // (docs/architecture/07-multi-protocol.md "Connections to brokers"): a
 // connection that a client library and the messages of the Node write to side
-// by side, the way through the addresses of a cluster, and a publisher that
-// sends each message over the connection that is there.
+// by side, the way through the addresses of a cluster, a publisher that sends
+// each message over the connection that is there, and a consumer that lets Work
+// do the messages that a connection brings.
 //
 // A message does not go out through the library of its broker. The libraries
 // copy a message before they write it, keep no order of its headers or start
@@ -65,8 +66,9 @@ type Conn struct {
 	conn  net.Conn
 	in    *bufio.Reader
 	check func(p []byte) error
-	// heard and moved count what came in and went out.
-	heard, moved atomic.Uint64
+	// heard and moved count what came in and went out. reads is odd while the
+	// library is in Read, and another number in each Read.
+	heard, moved, reads atomic.Uint64
 
 	// whole is held while a packet is written in parts.
 	whole sync.Mutex
@@ -94,10 +96,10 @@ type Frame struct {
 // Sent is closed once all of the frame is written to the connection.
 func (f *Frame) Sent() <-chan struct{} { return f.sent }
 
-// New returns a Conn over conn. The library reads what comes from in, and check
-// gets each piece of it first: an error of it ends the connection, before the
-// library holds more than it should. Whoever calls New ends the connection and
-// waits for it with Wait.
+// New returns a Conn over conn. The library reads what comes from in, and check,
+// unless it is nil, gets each piece of it first: an error of it ends the connection,
+// before the library holds more than it should. Whoever calls New ends the
+// connection and waits for it with Wait.
 func New(conn net.Conn, in io.Reader, check func(p []byte) error) *Conn {
 	c := &Conn{
 		conn: conn, in: bufio.NewReader(in), check: check,
@@ -109,11 +111,15 @@ func New(conn net.Conn, in io.Reader, check func(p []byte) error) *Conn {
 
 // Read implements net.Conn for the one goroutine of the library that reads.
 func (c *Conn) Read(p []byte) (int, error) {
+	c.reads.Add(1)
+	defer c.reads.Add(1)
 	n := 0
 	err := try(func() error {
 		got, err := c.in.Read(p)
 		if got > 0 {
 			c.heard.Add(1)
+		}
+		if got > 0 && c.check != nil {
 			if err := c.check(p[:got]); err != nil {
 				return err
 			}

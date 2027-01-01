@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
@@ -24,17 +23,26 @@ func Open(p messaging.Producer) (messaging.Publisher, error) {
 	case p.Acks != v1alpha1.MessagingAcksAll && p.Acks != v1alpha1.MessagingAcksNone:
 		return nil, fmt.Errorf("MQTT has no acks %q", p.Acks)
 	}
-	if b := p.SignIn.Basic; b != nil {
-		if err := brokermsg.CheckText(v1alpha1.UpstreamProtocolMQTT, b.Username); err != nil {
-			return nil, fmt.Errorf("the user name: %w", err)
-		}
-		if b.Password.Len() > brokermsg.MaxMQTTText {
-			return nil, fmt.Errorf("the password has more than %d bytes", brokermsg.MaxMQTTText)
-		}
+	if err := checkSignIn(p.SignIn.Basic); err != nil {
+		return nil, err
 	}
 	c := &client{p: p, ring: wire.NewRing(p.Addresses, p.Rand)}
-	c.dialer = dialer{Connection: &c.p.Connection, takes: forPublisher}
+	c.dialer = dialer{Connection: &c.p.Connection, takes: forPublisher, receive: 1, largest: largestPacket}
 	return wire.Start(&c.p.Connection, c.session), nil
+}
+
+// checkSignIn returns why no CONNECT can have b, which is nil for none.
+func checkSignIn(b *messaging.Basic) error {
+	if b == nil {
+		return nil
+	}
+	if err := brokermsg.CheckText(v1alpha1.UpstreamProtocolMQTT, b.Username); err != nil {
+		return fmt.Errorf("the user name: %w", err)
+	}
+	if b.Password.Len() > brokermsg.MaxMQTTText {
+		return fmt.Errorf("the password has more than %d bytes", brokermsg.MaxMQTTText)
+	}
+	return nil
 }
 
 // client is what publishes to one Upstream.
@@ -60,7 +68,8 @@ func (c *client) session(ctx context.Context, p *wire.Publisher, up func()) erro
 		if why != nil {
 			p.Drop(current)
 		}
-		current.close(ctx)
+		// The farewell goes out also when ctx has ended.
+		current.close(context.WithoutCancel(ctx))
 		switch {
 		case why == nil:
 			return nil
@@ -74,8 +83,8 @@ func (c *client) session(ctx context.Context, p *wire.Publisher, up func()) erro
 func (c *client) connect(ctx context.Context) (*conn, error) {
 	var open *conn
 	err := c.ring.Round(ctx, func(ctx context.Context, address string) error {
-		open = newConn(c.p.Clock, c.p.ConnectTimeout, c.p.Acks, c.p.Retain)
-		return c.dialer.open(ctx, address, open)
+		open = newConn(newLine(c.p.Clock, c.p.ConnectTimeout), c.p.Acks, c.p.Retain)
+		return c.dialer.open(ctx, address, open.line, open)
 	})
 	if err != nil {
 		return nil, err
@@ -85,7 +94,7 @@ func (c *client) connect(ctx context.Context) (*conn, error) {
 
 // stay watches the connection until it has ended or ctx.
 func (c *client) stay(ctx context.Context, current *conn) {
-	beat := wire.NewBeat(current.wire, c.p.Clock, current.every, []byte{pingreq, 0})
+	beat := current.beat()
 	defer beat.Stop()
 	for {
 		select {
@@ -97,13 +106,4 @@ func (c *client) stay(ctx context.Context, current *conn) {
 			beat.Next()
 		}
 	}
-}
-
-// every returns how often a broker is pinged that has to hear of the client
-// within keepAlive; zero is a broker that waits without end.
-func every(keepAlive time.Duration) time.Duration {
-	if keepAlive == 0 {
-		return wire.Silence
-	}
-	return min(wire.Silence, keepAlive/2)
 }

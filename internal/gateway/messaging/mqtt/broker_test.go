@@ -5,13 +5,18 @@ package mqtt
 
 import (
 	"bufio"
+	"fmt"
+	"io"
 	"net"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/eclipse/paho.golang/packets"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest"
 )
@@ -34,10 +39,68 @@ func connected(t *testing.T, p messaging.Producer) (messaging.Publisher, *wirete
 type peer struct {
 	conn net.Conn
 	from *bufio.Reader
+
+	// queue has what goes out in its time, for a client that may not read now.
+	mu    sync.Mutex
+	queue []packets.Packet
+	more  chan struct{}
+	// gone counts what the client has read of that.
+	gone atomic.Int64
+	// The lock of the broker guards what it has of a client that subscribes: its
+	// filters, how many more messages without a PUBACK it takes, and the last Packet
+	// ID.
+	filters []string
+	room    int
+	last    uint16
+	// largest is the largest packet that the client takes; zero for any.
+	largest int64
 }
 
 func newPeer(conn net.Conn) *peer {
-	return &peer{conn: packets.NewThreadSafeConn(conn), from: bufio.NewReader(conn)}
+	return &peer{conn: packets.NewThreadSafeConn(conn), from: bufio.NewReader(conn), more: make(chan struct{}, 1)}
+}
+
+// later sends out after what waits already, and returns at once.
+func (p *peer) later(out packets.Packet) {
+	p.mu.Lock()
+	p.queue = append(p.queue, out)
+	p.mu.Unlock()
+	select {
+	case p.more <- struct{}{}:
+	default:
+	}
+}
+
+// flow sends what later has, until the connection ends with the function that it
+// returns.
+func (p *peer) flow() (end func()) {
+	over, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		for {
+			p.mu.Lock()
+			queue := p.queue
+			p.queue = nil
+			p.mu.Unlock()
+			for _, out := range queue {
+				p.say(out)
+				p.gone.Add(1)
+			}
+			if len(queue) > 0 {
+				continue
+			}
+			select {
+			case <-p.more:
+			case <-over:
+				return
+			}
+		}
+	}()
+	return func() {
+		_ = p.conn.Close()
+		close(over)
+		<-ended
+	}
 }
 
 // next returns the next packet of the client, and nil once it has left.
@@ -67,15 +130,20 @@ func (p *peer) end(code byte, properties packets.Properties) {
 
 // broker is a broker of MQTT 5 that says what a test wants.
 type broker struct {
-	// connack and puback change the answers, which take everything as they are.
-	connack func(in *packets.Connect, out *packets.Connack)
-	puback  func(in *packets.Publish, out *packets.Puback)
-	// Each gets what came.
+	// connack, puback, suback and unsuback change the answers, which take everything
+	// as they are. The last two report whether to answer at all.
+	connack  func(in *packets.Connect, out *packets.Connack)
+	puback   func(in *packets.Publish, out *packets.Puback)
+	suback   func(in *packets.Subscribe, out *packets.Suback) bool
+	unsuback func(in *packets.Unsubscribe, out *packets.Unsuback) bool
+	// Each gets what came. said has what a client that consumes sent, in a word each.
 	connects    chan *packets.Connect
 	peers       chan *peer
 	publishes   chan *packets.Publish
+	subscribes  chan *packets.Subscribe
 	pings       chan struct{}
 	disconnects chan *packets.Disconnect
+	said        chan string
 
 	mu sync.Mutex
 	// refuse refuses every sign-in, silent answers no ping, and mute confirms no
@@ -83,12 +151,26 @@ type broker struct {
 	refuse, silent, mute bool
 	due                  []func()
 	got                  []messaging.Message
+	// letters are the messages of QoS 1 that the consumers have not confirmed, group
+	// the consumers that are connected, and turn whose turn it is among them.
+	letters []*letter
+	group   []*peer
+	turn    int
+}
+
+// letter is a message for the one of the group that subscribes with filter.
+type letter struct {
+	m      *packets.Publish
+	filter string
+	// to has it without a PUBACK; nil while it waits.
+	to *peer
 }
 
 func newBroker() *broker {
 	return &broker{
 		connects: make(chan *packets.Connect, 64), peers: make(chan *peer, 64), publishes: make(chan *packets.Publish, 4096),
-		pings: make(chan struct{}, 64), disconnects: make(chan *packets.Disconnect, 64),
+		subscribes: make(chan *packets.Subscribe, 64), pings: make(chan struct{}, 64), disconnects: make(chan *packets.Disconnect, 64),
+		said: make(chan string, 4096),
 	}
 }
 
@@ -99,7 +181,7 @@ func (b *broker) serve(conn net.Conn) {
 	if !ok {
 		return
 	}
-	b.connects <- in
+	note(b.connects, in)
 	out := &packets.Connack{Properties: &packets.Properties{}}
 	if b.connack != nil {
 		b.connack(in, out)
@@ -112,8 +194,25 @@ func (b *broker) serve(conn net.Conn) {
 	if p.say(out); out.ReasonCode != packets.ConnackSuccess {
 		return
 	}
-	b.peers <- p
+	p.room = 65535
+	if most := in.Properties.ReceiveMaximum; most != nil {
+		p.room = int(*most)
+	}
+	if most := in.Properties.MaximumPacketSize; most != nil {
+		p.largest = int64(*most)
+	}
+	defer p.flow()()
+	defer b.forget(p)
+	note(b.peers, p)
 	b.hear(p)
+}
+
+// note puts v into c. Where no test looks at c any more it has room for a while.
+func note[T any](c chan<- T, v T) {
+	select {
+	case c <- v:
+	default:
+	}
 }
 
 // hear answers what a client sends once it is signed in.
@@ -127,16 +226,203 @@ func (b *broker) hear(p *peer) {
 			silent := b.silent
 			b.mu.Unlock()
 			if !silent {
-				p.say(&packets.Pingresp{})
+				p.later(&packets.Pingresp{})
 			}
-			b.pings <- struct{}{}
+			note(b.said, "PINGREQ")
+			note(b.pings, struct{}{})
+		case *packets.Subscribe:
+			b.subscribe(p, in)
+		case *packets.Unsubscribe:
+			b.unsubscribe(p, in)
+		case *packets.Puback:
+			b.confirmed(p, in)
 		case *packets.Disconnect:
-			b.disconnects <- in
+			note(b.said, fmt.Sprintf("DISCONNECT 0x%02X", in.ReasonCode))
+			note(b.disconnects, in)
 			return
 		default:
 			return
 		}
 	}
+}
+
+// subscribe answers a SUBSCRIBE, and has the client in the group where it grants it
+// something. said gets it once the answer is on its way, so that nothing which the
+// test sends then goes out before that.
+func (b *broker) subscribe(p *peer, in *packets.Subscribe) {
+	out := &packets.Suback{PacketID: in.PacketID, Properties: &packets.Properties{}}
+	for range in.Subscriptions {
+		out.Reasons = append(out.Reasons, packets.SubackGrantedQoS1)
+	}
+	answers := b.suback == nil || b.suback(in, out)
+	for i, o := range in.Subscriptions {
+		if code := out.Reasons[min(i, len(out.Reasons)-1)]; answers && code < firstError {
+			b.change(func() {
+				p.filters = append(p.filters, o.Topic)
+				if !slices.Contains(b.group, p) {
+					b.group = append(b.group, p)
+				}
+			})
+		}
+	}
+	if answers {
+		p.later(out)
+	}
+	for _, o := range in.Subscriptions {
+		note(b.said, "SUBSCRIBE "+o.Topic)
+	}
+	note(b.subscribes, in)
+	b.change(func() {})
+}
+
+// unsubscribe answers an UNSUBSCRIBE, and said gets it as in subscribe. What the
+// client has stays with it.
+func (b *broker) unsubscribe(p *peer, in *packets.Unsubscribe) {
+	out := &packets.Unsuback{PacketID: in.PacketID, Properties: &packets.Properties{}, Reasons: make([]byte, len(in.Topics))}
+	answers := b.unsuback == nil || b.unsuback(in, out)
+	b.change(func() {
+		p.filters = slices.DeleteFunc(p.filters, func(filter string) bool { return slices.Contains(in.Topics, filter) })
+	})
+	if answers {
+		p.later(out)
+	}
+	for _, filter := range in.Topics {
+		note(b.said, "UNSUBSCRIBE "+filter)
+	}
+}
+
+// confirmed takes the PUBACK of a client that consumes. Of a long message it says the
+// beginning, and of a PUBACK the reason code if it is an error.
+func (b *broker) confirmed(p *peer, in *packets.Puback) {
+	said, of := "PUBACK ", fmt.Sprintf("of nothing: %d", in.PacketID)
+	if in.ReasonCode != 0 {
+		said = fmt.Sprintf("PUBACK 0x%02X ", in.ReasonCode)
+	}
+	b.change(func() {
+		b.letters = slices.DeleteFunc(b.letters, func(l *letter) bool {
+			mine := l.to == p && l.m.PacketID == in.PacketID
+			if mine {
+				of = string(l.m.Payload[:min(len(l.m.Payload), 20)])
+				p.room++
+			}
+			return mine
+		})
+	})
+	note(b.said, said+of)
+}
+
+// drops reports whether m is larger than the client says that it takes.
+func (p *peer) drops(m *packets.Publish) bool {
+	size, _ := m.WriteTo(io.Discard)
+	return p.largest > 0 && size > p.largest
+}
+
+// forget ends the session of a client that is gone. Another one of the group gets
+// what it has not confirmed.
+func (b *broker) forget(p *peer) {
+	b.change(func() {
+		b.group = slices.DeleteFunc(b.group, func(other *peer) bool { return other == p })
+		for _, l := range b.letters {
+			if l.to == p {
+				l.to = nil
+			}
+		}
+	})
+}
+
+// change runs f, and then gives what waits to the clients of the group, one after
+// the other, as far as they have room. What nobody subscribes to is lost, and so is
+// a message that is larger than the client takes. As at Mosquitto, one of QoS 1 that
+// is lost so takes the room of the client all the same.
+func (b *broker) change(f func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	f()
+	b.letters = slices.DeleteFunc(b.letters, func(l *letter) bool {
+		if l.to != nil {
+			return false
+		}
+		subscribed := false
+		for range b.group {
+			p := b.group[b.turn%len(b.group)]
+			b.turn++
+			if !slices.Contains(p.filters, l.filter) {
+				continue
+			}
+			subscribed = true
+			if l.m.QoS == 0 {
+				if !p.drops(l.m) {
+					p.later(l.m)
+				}
+				return true
+			}
+			if p.room > 0 {
+				p.room--
+				if p.drops(l.m) {
+					return true
+				}
+				if p.last++; p.last == 0 {
+					p.last = 1
+				}
+				sent := *l.m
+				sent.PacketID = p.last
+				l.m, l.to = &sent, p
+				p.later(l.m)
+				break
+			}
+		}
+		return !subscribed
+	})
+}
+
+// publish sends m as another client does, to the group of the shared subscription
+// orders. It goes out once for each of its filters that takes the topic.
+func (b *broker) publish(m *ingress.Message, qos byte) {
+	p := &packets.Publish{Topic: m.Topic, Payload: m.Value, QoS: qos, Properties: &packets.Properties{ContentType: m.ContentType}}
+	for _, h := range m.Headers {
+		p.Properties.User = append(p.Properties.User, packets.User{Key: h.Name, Value: h.Value})
+	}
+	b.change(func() {
+		var filters []string
+		for _, peer := range b.group {
+			for _, filter := range peer.filters {
+				if !slices.Contains(filters, filter) && matches(filter, m.Topic) {
+					filters = append(filters, filter)
+				}
+			}
+		}
+		for _, filter := range filters {
+			b.letters = append(b.letters, &letter{m: p, filter: filter})
+		}
+	})
+}
+
+// matches reports whether the filter of a shared subscription takes topic.
+func matches(filter, topic string) bool {
+	filters, levels := strings.Split(filter, "/")[2:], strings.Split(topic, "/")
+	for i, f := range filters {
+		switch {
+		case f == "#":
+			return true
+		case i >= len(levels) || f != "+" && f != levels[i]:
+			return false
+		}
+	}
+	return len(filters) == len(levels)
+}
+
+// unconfirmed returns how many messages have no PUBACK.
+func (b *broker) unconfirmed() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.letters)
+}
+
+// taking reports whether a client of the group has a subscription.
+func (b *broker) taking() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.ContainsFunc(b.group, func(p *peer) bool { return len(p.filters) > 0 })
 }
 
 func (b *broker) take(p *peer, in *packets.Publish) {
@@ -157,7 +443,7 @@ func (b *broker) take(p *peer, in *packets.Publish) {
 	if answer != nil {
 		answer()
 	}
-	b.publishes <- in
+	note(b.publishes, in)
 }
 
 // read returns the message that came with in.
@@ -196,10 +482,10 @@ func (b *broker) setRefuse(refuse bool) {
 	b.refuse = refuse
 }
 
-func (b *broker) setSilent(silent bool) {
+func (b *broker) setSilent() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.silent = silent
+	b.silent = true
 }
 
 // messages returns what came so far.

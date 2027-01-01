@@ -31,8 +31,12 @@ type Bench struct {
 	// for a group that has no position. Run sets OnState and Work, and for the
 	// protocols that have it MaxInFlight.
 	Subscription ingress.Subscription
-	// Clock is the clock of Subscription.
+	// Clock is the clock of Subscription. It is nil for one on the time of day, as
+	// with a broker that runs elsewhere, which a Reader can have but not Run.
 	Clock *clocktest.Fake
+	// Still says that the test moves the Clock itself, until it ends. Else the
+	// time goes on while a Reader waits.
+	Still bool
 	// Topic is one topic that Subscription reads, of a Kafka with two partitions.
 	Topic string
 	// ContentType says that a message has one beside its headers.
@@ -76,13 +80,16 @@ func Run(t *testing.T, bench func(t *testing.T) *Bench) {
 		{"the records of a partition come one after the other", keepsOrder},
 		{"a message that is given back comes again", givesBack},
 		{"a paused message stops the source", pauses},
+		{"two paused messages stop the source until the last one goes on", pausesAtTwo},
 		{"a group begins at the latest message", beginsAtLatest},
 		{"consumers of a group share the messages", shares},
 		{"a closing consumer waits for its messages", closes},
+		{"a closing consumer confirms the message that it is paused at", closesPaused},
 		{"a closing consumer gives up at the end of its context", givesUp},
 		{"a closed consumer leaves its place to the others", leaves},
 		{"a consumer opens while the broker is away", opensWithoutBroker},
 		{"a consumer comes back after the broker", comesBack},
+		{"a consumer says once what its state is", saysOnce},
 		{"a refused sign-in is no broker that is away", refusesSignIn},
 		{"a consumer waits for a topic that is not there", waitsForTopic},
 	} {
@@ -147,6 +154,7 @@ func open(t *testing.T, b *Bench) *reader {
 	}
 	r.Consumer = c
 	t.Cleanup(func() {
+		r.b.Still = false
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		closed := r.closing(ctx)
@@ -201,7 +209,9 @@ func (r *reader) pass(t *testing.T, what string, ok func() bool) {
 		select {
 		case <-told:
 		case <-time.After(5 * time.Millisecond):
-			r.b.Clock.Advance(250 * time.Millisecond)
+			if r.b.Clock != nil && !r.b.Still {
+				r.b.Clock.Advance(250 * time.Millisecond)
+			}
 		case <-over:
 			t.Fatalf("the consumer never was %s", what)
 		}
@@ -373,7 +383,7 @@ func arrivesEmpty(t *testing.T, b *Bench) {
 
 func arrivesLarge(t *testing.T, b *Bench) {
 	if !b.keeps() {
-		t.Skip("the broker drops a message that is over the Maximum Packet Size")
+		t.Skip("nobody can ask the broker for one message alone")
 	}
 	b.atATime(1)
 	b.Subscription.MaxValueBytes = 1 << 10
@@ -418,6 +428,8 @@ func limits(t *testing.T, b *Bench) {
 	r.connected(t)
 	b.publish("1", "2", "3", "4", "5", "6", "7", "8")
 	working := r.some(t, 3)
+	// A broker of MQTT gives no message for one that is done before an older one.
+	slices.SortFunc(working, func(a, b *item) int { return bytes.Compare(a.Value, b.Value) })
 	var seen []string
 	for len(working) > 0 {
 		r.none(t, "beyond those that it asked for")
@@ -521,6 +533,60 @@ func pauses(t *testing.T, b *Bench) {
 	r.finished(t)
 }
 
+func pausesAtTwo(t *testing.T, b *Bench) {
+	b.atATime(3)
+	r := open(t, b)
+	r.connected(t)
+	publish := func(partition int, value string) {
+		b.Publish(partition, &ingress.Message{Topic: b.Topic, Value: []byte(value)})
+	}
+	publish(0, "first")
+	first := r.next(t)
+	publish(1, "second")
+	second := r.next(t)
+	first.Pause(true)
+	second.Pause(true)
+	if b.Taking != nil {
+		r.pass(t, "without a subscription", func() bool { return !b.Taking() })
+	}
+	want := []string{"a", "b"}
+	if b.keeps() {
+		publish(0, "a")
+		publish(1, "b")
+	}
+	r.none(t, "while the source is paused at two messages")
+	first.Pause(false)
+	first.end(true)
+	if b.partitioned() {
+		// Each partition goes on by itself.
+		i := r.next(t)
+		if string(i.Value) != "a" {
+			t.Errorf("Work got %q, want the next message of the partition that goes on", i.Value)
+		}
+		i.end(true)
+		want = want[1:]
+	}
+	r.none(t, "while the source is paused at the second message")
+	second.Pause(false)
+	second.end(true)
+	if !b.keeps() {
+		r.connected(t)
+		publish(0, "a")
+		publish(1, "b")
+	}
+	items := r.some(t, len(want))
+	if got := values(items); !slices.Equal(got, want) {
+		t.Errorf("Work got %q once the source goes on, want %q", got, want)
+	}
+	for _, i := range items {
+		i.end(true)
+	}
+	r.finished(t)
+	if got := r.States(); len(got) != 1 {
+		t.Errorf("the consumer told %v, want nothing of a pause", got)
+	}
+}
+
 func beginsAtLatest(t *testing.T, b *Bench) {
 	if !b.keeps() {
 		t.Skip("the broker keeps nothing to begin at")
@@ -616,6 +682,23 @@ func closes(t *testing.T, b *Bench) {
 	}
 }
 
+func closesPaused(t *testing.T, b *Bench) {
+	b.atATime(1)
+	r := open(t, b)
+	r.connected(t)
+	b.publish("poison")
+	i := r.next(t)
+	i.Pause(true)
+	closed := r.closing(t.Context())
+	wait(t, i.Stop, "a closing consumer never said so")
+	// Work has done it at the last moment.
+	i.end(true)
+	r.pass(t, "closed", func() bool { return isClosed(closed) })
+	if n := b.Unconfirmed(); n != 0 {
+		t.Errorf("%d messages are left to confirm after Close", n)
+	}
+}
+
 func givesUp(t *testing.T, b *Bench) {
 	b.atATime(1)
 	r := open(t, b)
@@ -702,6 +785,28 @@ func comesBack(t *testing.T, b *Bench) {
 		i.end(true)
 	}
 	r.finished(t)
+}
+
+func saysOnce(t *testing.T, b *Bench) {
+	b.atATime(1)
+	b.Stop()
+	r := open(t, b)
+	r.state(t, "away", func(s messaging.State) bool { return s.Err != nil })
+	// Several tries end for the same reason.
+	for range 20 {
+		time.Sleep(time.Millisecond)
+		b.Clock.Advance(250 * time.Millisecond)
+	}
+	b.Start()
+	r.connected(t)
+	b.publish("1", "2")
+	for range 2 {
+		r.next(t).end(true)
+	}
+	r.finished(t)
+	if got := r.States(); len(got) != 2 || got[0].Connected || !got[1].Connected {
+		t.Errorf("the consumer told %v, want once that it is away and once that it is there", got)
+	}
 }
 
 func refusesSignIn(t *testing.T, b *Bench) {

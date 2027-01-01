@@ -39,6 +39,27 @@ func (p Pace) Pause(n int, draw uint64) time.Duration {
 	return least + time.Duration(hi)           //nolint:gosec // G115: hi is at most least.
 }
 
+// Tries says how long to wait before the next try of something that fails. Its
+// zero value has seen no try yet.
+type Tries struct {
+	pace  Pace
+	n     int
+	pause time.Duration
+}
+
+// Next returns the pause before the next try, for one uniform draw. held is how
+// long the last try went well, and zero for one that never did. The pauses begin
+// with the shortest one again at another pace, and after a try that went well for
+// longer than the pause before it.
+func (t *Tries) Next(pace Pace, held time.Duration, draw uint64) time.Duration {
+	if pace != t.pace || held > t.pause {
+		t.pace, t.n = pace, 0
+	}
+	t.n++
+	t.pause = pace.Pause(t.n, draw)
+	return t.pause
+}
+
 // Link is whether a client is connected, as the messages see it that wait for a
 // connection. Its methods are safe for concurrent use.
 type Link struct {
@@ -157,16 +178,11 @@ func (l *Link) Wait(ctx context.Context, most time.Duration) error {
 // Keep holds one connection until ctx ends, and then closes the link. session
 // opens a connection, calls up once it is signed in, stays as long as the
 // connection lasts and returns why it ended. Between two sessions Keep waits at
-// the pace Reconnect, or SignInAgain after a refused sign-in, and begins with
-// the shortest pause again after a session that was connected for longer than
-// the pause before it.
+// the pace Reconnect, or SignInAgain after a refused sign-in, as Tries says with
+// the time that the session was connected.
 func (l *Link) Keep(ctx context.Context, session func(ctx context.Context, up func()) error) {
 	defer l.Close()
-	var (
-		pace  Pace
-		tries int
-		pause time.Duration
-	)
+	var tries Tries
 	for ctx.Err() == nil {
 		var since atomic.Pointer[time.Time]
 		err := session(ctx, func() {
@@ -178,18 +194,16 @@ func (l *Link) Keep(ctx context.Context, session func(ctx context.Context, up fu
 			return
 		}
 		at := since.Load()
-		why := ended(ctx, err, at != nil)
+		why := Ended(ctx, err, at != nil)
 		l.Down(why)
-		next := Reconnect()
+		pace, held := Reconnect(), time.Duration(0)
 		if why.Reason == ReasonSignIn {
-			next = SignInAgain()
+			pace = SignInAgain()
 		}
-		if next != pace || at != nil && l.clk.Since(*at) > pause {
-			pace, tries = next, 0
+		if at != nil {
+			held = l.clk.Since(*at)
 		}
-		tries++
-		pause = pace.Pause(tries, l.draw())
-		if l.clk.Sleep(ctx, pause) != nil {
+		if l.clk.Sleep(ctx, tries.Next(pace, held, l.draw())) != nil {
 			return
 		}
 	}
@@ -198,8 +212,9 @@ func (l *Link) Keep(ctx context.Context, session func(ctx context.Context, up fu
 // errEnded is the cause of a session that ended without one.
 var errEnded = errors.New("the connection ended")
 
-// ended returns why a session ended that was or was not connected.
-func ended(ctx context.Context, err error, connected bool) *Error {
+// Ended returns why a session ended that was or was not connected: the *Error
+// that err holds, or one with the kind that err says.
+func Ended(ctx context.Context, err error, connected bool) *Error {
 	var known *Error
 	switch {
 	case errors.As(err, &known):

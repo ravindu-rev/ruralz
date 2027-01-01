@@ -30,14 +30,14 @@ import (
 const forever = 24 * time.Hour
 
 // inboxes is what the subjects begin with at which a Node gets its
-// confirmations. An operator can permit it alone.
+// confirmations and its messages. An operator can permit it alone.
 const inboxes = "_INBOX.ruralz."
 
 var (
 	errNoTLS     = errors.New("the server offers no TLS")
 	errNeedsTLS  = errors.New("the server takes no connection without TLS")
 	errNoHeaders = errors.New("the server is older than NATS 2.2 and knows no headers")
-	errNoInbox   = errors.New("the user may not subscribe to " + inboxes + ">, where the confirmations come")
+	errNoInbox   = errors.New("the user may not subscribe to " + inboxes + ">, where the answers of the server come")
 )
 
 // info is what the client reads in the INFO of a server.
@@ -50,8 +50,8 @@ type info struct {
 	LameDuck bool `json:"ldm"`
 }
 
-// dialer connects to servers and signs in. Publishers use it, and whoever
-// consumes messages can too.
+// dialer connects to servers and signs in, for a client that publishes and for
+// one that consumes.
 type dialer struct {
 	*messaging.Connection
 	login login
@@ -59,10 +59,11 @@ type dialer struct {
 	largest int
 }
 
-// open connects to the server at address and signs in. In c, whose calls get
-// what the server says from the first line on, it sets the connection. The error
-// is an *messaging.Error or the cause of ctx, and then nothing stays open.
-func (d *dialer) open(ctx context.Context, address string, c *conn) error {
+// open connects to the server at address, signs in and calls listen, which
+// subscribes. In l, whose calls get what the server says from the first line on,
+// it sets the connection. The error is an *messaging.Error or the cause of ctx,
+// and then nothing stays open.
+func (d *dialer) open(ctx context.Context, address string, l *line, listen func() error) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return &messaging.Error{Kind: resilience.KindConnect, Err: err}
@@ -72,26 +73,27 @@ func (d *dialer) open(ctx context.Context, address string, c *conn) error {
 		return messaging.Failed(ctx, err, resilience.StageDial)
 	}
 	in := io.Reader(over)
-	if c.clear = d.TLS == nil; !c.clear {
+	if l.clear = d.TLS == nil; !l.clear {
 		g := &greeted{Conn: over, from: bufio.NewReader(over)}
 		if over, err = d.Secure(ctx, g, host); err != nil {
 			return err
 		}
-		c.doubtful = g.hello != nil
+		l.doubtful = g.hello != nil
 		in = io.MultiReader(bytes.NewReader(g.hello), over)
 	}
-	w := &watch{largest: d.largest, info: c.inform, complain: c.complain}
-	c.wire = wire.New(over, in, w.see)
-	err = wire.Exchange(ctx, d.Connection, c.wire.Fail, func() error {
-		lib, err := d.options(c.wire).Connect()
+	w := &watch{largest: d.largest, info: l.inform, complain: l.complain, pong: l.ponged}
+	l.wire = wire.New(over, in, w.see)
+	err = wire.Exchange(ctx, d.Connection, l.wire.Fail, func() error {
+		lib, err := d.options(l.wire).Connect()
 		if err != nil {
-			return c.refused(err)
+			return l.refused(err)
 		}
-		c.lib = lib
-		return c.listen()
+		l.lib = lib
+		l.accepted()
+		return listen()
 	})
 	if err != nil {
-		c.close()
+		l.close()
 	}
 	return err
 }

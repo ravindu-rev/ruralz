@@ -10,12 +10,10 @@ import (
 	"io"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/eclipse/paho.golang/packets"
 	"github.com/eclipse/paho.golang/paho"
 
-	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -28,54 +26,35 @@ const (
 
 	contentType = "content-type"
 	messageID   = "ruralz-message-id"
-
-	pingreq    = packets.PINGREQ << 4
-	disconnect = packets.DISCONNECT << 4
 )
 
-// conn is a connection to one broker.
+// conn is a connection to one broker for a client that publishes, and the side of
+// that client.
 type conn struct {
-	clk clock.Clock
-	// patience bounds how long the last packet may take to go out.
-	patience time.Duration
-	qos      byte
-	retain   bool
-
-	// wire is set when the connection is open.
-	wire   *wire.Conn
+	*line
+	qos    byte
+	retain bool
 	flight *flight
-	// signedIn says that the library reads the connection. left is closed when it
-	// reads no more and nothing of it runs any longer, because of fault.
-	signedIn bool
-	once     sync.Once
-	left     chan struct{}
-	fault    error
 
 	// What the broker allows. largest is the largest packet that it takes, and
 	// zero for any.
 	highestQoS byte
 	retains    bool
 	largest    int64
-	// every is how often to ping it.
-	every time.Duration
 }
 
-func newConn(clk clock.Clock, patience time.Duration, acks v1alpha1.MessagingAcks, retain bool) *conn {
-	c := &conn{
-		clk: clk, patience: patience, retain: retain,
-		flight: &flight{waiting: map[uint16]chan error{}}, left: make(chan struct{}),
-	}
+func newConn(l *line, acks v1alpha1.MessagingAcks, retain bool) *conn {
+	c := &conn{line: l, retain: retain, flight: &flight{waiting: map[uint16]chan error{}}}
 	if acks == v1alpha1.MessagingAcksAll {
 		c.qos = 1
 	}
 	return c
 }
 
-// agree takes what the broker says in its CONNACK. It may have given the client
-// another ID, which changes nothing: no session outlives the connection.
-func (c *conn) agree(ack *paho.Connack) {
+// agree implements side.
+func (c *conn) agree(ack *paho.Connack) error {
 	c.highestQoS, c.retains = 2, true
-	places, alive := mostUnconfirmed, keepAlive
+	places := mostUnconfirmed
 	if p := ack.Properties; p != nil {
 		c.retains = p.RetainAvailable
 		if p.MaximumQoS != nil {
@@ -87,30 +66,27 @@ func (c *conn) agree(ack *paho.Connack) {
 		if p.ReceiveMaximum != nil {
 			places = min(places, int(*p.ReceiveMaximum))
 		}
-		if p.ServerKeepAlive != nil {
-			alive = time.Duration(*p.ServerKeepAlive) * time.Second
-		}
 	}
 	c.flight.places = make(chan struct{}, places)
-	c.every = every(alive)
-	c.signedIn = true
+	return nil
 }
 
-// refused returns why the library could not sign in with err.
-func (c *conn) refused(err error) error {
-	if why := c.wire.Err(); why != nil && !errors.Is(why, errGaveUp) {
-		return why
+// hear implements side: nothing but the confirmations has a Packet ID.
+func (c *conn) hear(p packets.Packet) error {
+	ack, ok := p.(*packets.Puback)
+	if !ok {
+		return errNoSession
 	}
-	return fmt.Errorf("%w: %w", errProtocol, err)
+	c.flight.confirm(ack)
+	return nil
 }
 
-// leave takes the error with which the library ends.
-func (c *conn) leave(err error) {
-	c.once.Do(func() {
-		c.fault = err
-		close(c.left)
-	})
-}
+// The broker sends no message to a client that publishes, and its answer to a ping
+// says nothing but that it is there.
+
+func (*conn) loose(*paho.Publish) {}
+func (*conn) passed()             {}
+func (*conn) ponged()             {}
 
 // Publish implements wire.Session.
 func (c *conn) Publish(ctx context.Context, m *messaging.Message, hold *wire.Hold) error {
@@ -158,23 +134,6 @@ func (c *conn) packet(m *messaging.Message) *packets.Publish {
 		p.User = append(p.User, packets.User{Key: messageID, Value: m.ID})
 	}
 	return &packets.Publish{Topic: m.Topic, Payload: m.Value, Properties: p, QoS: c.qos, Retain: c.retain}
-}
-
-// pieces takes a packet as it is written, without a copy. The library makes each
-// piece for the packet alone, apart from the payload, which stays what it is.
-type pieces [][]byte
-
-// Write implements io.Writer.
-func (s *pieces) Write(p []byte) (int, error) {
-	*s = append(*s, p)
-	return len(p), nil
-}
-
-// take returns what p is on the wire.
-func take(p *packets.Publish) [][]byte {
-	s := make(pieces, 0, 4)
-	_, _ = p.WriteTo(&s) // It has been written once.
-	return s
 }
 
 // flight has the messages that the broker has not confirmed yet. Each has a
@@ -227,42 +186,3 @@ func (f *flight) end(id uint16, err error) bool {
 }
 
 func (f *flight) confirm(ack *packets.Puback) { f.end(ack.PacketID, confirmation(ack)) }
-
-// Why implements wire.Session.
-func (c *conn) Why() *messaging.Error {
-	err := c.wire.Err()
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, errGaveUp):
-		<-c.left
-		err = fmt.Errorf("%w: %w", errProtocol, c.fault)
-	}
-	var known *messaging.Error
-	if errors.As(err, &known) {
-		return known
-	}
-	return wire.Broken(err)
-}
-
-// Cut implements wire.Session.
-func (c *conn) Cut(cause error) { c.wire.Fail(cause) }
-
-// errSlow is the cause when the last packet of the client does not go out.
-var errSlow = errors.New("the broker reads nothing any more")
-
-// close says farewell to a broker that is still there, also when ctx has ended,
-// ends the connection and waits until it holds no message any more.
-func (c *conn) close(ctx context.Context) {
-	if c.signedIn && c.wire.Err() == nil {
-		c.wire.Send(func() {}, []byte{disconnect, 0})
-		ctx, free := wire.Within(context.WithoutCancel(ctx), c.clk, c.patience, errSlow)
-		_ = c.wire.Flush(ctx)
-		free()
-	}
-	_ = c.wire.Close()
-	c.wire.Wait()
-	if c.signedIn {
-		<-c.left
-	}
-}

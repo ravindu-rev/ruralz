@@ -62,17 +62,25 @@ authorization {
   users: [
     { user: "node", password: "p", permissions: { publish: "orders.>", subscribe: "_INBOX.ruralz.>" } }
     { user: "admin", password: "p" }
+    %[2]s
   ]
 }
-`, name)+mutual, c.trust.Files(), network.WithNetwork([]string{name}, between))
+`, name, user("reader", "billing", `"_INBOX.ruralz.>"`, asks, pulls, confirms, creates))+mutual, c.trust.Files(), network.WithNetwork([]string{name}, between))
 	}
 	return c
+}
+
+// streams returns what the operator manages streams with at the server with this
+// name.
+func (c *cluster) streams(ctx context.Context, t *testing.T, name string) jetstream.JetStream {
+	t.Helper()
+	return streams(t, c.servers[name].admin(ctx, t, asAdmin(), natsgo.Secure(c.trust.Client(true)("localhost")), natsgo.IgnoreDiscoveredServers()))
 }
 
 // orders returns the stream as the server with this name has it.
 func (c *cluster) orders(ctx context.Context, t *testing.T, name string) jetstream.Stream {
 	t.Helper()
-	js := streams(t, c.servers[name].admin(ctx, t, asAdmin(), natsgo.Secure(c.trust.Client(true)("localhost")), natsgo.IgnoreDiscoveredServers()))
+	js := c.streams(ctx, t, name)
 	return ask(ctx, t, func(ctx context.Context) (jetstream.Stream, error) {
 		return js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{Name: "ORDERS", Subjects: []string{"orders.>"}, Replicas: 3})
 	})

@@ -31,11 +31,34 @@ type heart struct {
 
 func newHeart(t *testing.T) *heart {
 	t.Helper()
+	h := newDeafHeart(t)
+	go func() {
+		for h.conn.Err() == nil {
+			_, _ = h.conn.Read(make([]byte, 1))
+		}
+	}()
+	h.listens()
+	return h
+}
+
+// newDeafHeart returns a heart whose library reads only when the test does.
+func newDeafHeart(t *testing.T) *heart {
+	t.Helper()
 	c, broker := pair(t, anything)
 	clk := clocktest.New(epoch())
 	b := NewBeat(c, clk, Silence, []byte("ping"))
 	t.Cleanup(b.Stop)
 	return &heart{Beat: b, t: t, clk: clk, conn: c, broker: broker}
+}
+
+// listens waits until the library is in Read.
+func (h *heart) listens() {
+	h.t.Helper()
+	for deadline := time.Now().Add(patience); h.conn.reads.Load()%2 == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			h.t.Fatal("the library never reads")
+		}
+	}
 }
 
 // after lets d pass, in which the Beat has to be due exactly at the end.
@@ -59,10 +82,16 @@ func (h *heart) after(d time.Duration) {
 // says makes the broker say something that the library reads.
 func (h *heart) says() {
 	h.t.Helper()
-	go func() { _, _ = io.WriteString(h.broker, "!") }()
-	if _, err := h.conn.Read(make([]byte, 1)); err != nil {
+	before := h.conn.heard.Load()
+	if _, err := io.WriteString(h.broker, "!"); err != nil {
 		h.t.Fatal(err)
 	}
+	for deadline := time.Now().Add(patience); h.conn.heard.Load() == before; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			h.t.Fatal("the library never heard the broker")
+		}
+	}
+	h.listens()
 }
 
 // pinged waits until the broker has the ping and the Beat knows it.
@@ -148,6 +177,83 @@ func TestBeatEndsAConnectionThatNobodyReads(t *testing.T) {
 	h.says() // It speaks and does not listen.
 	h.after(Silence)
 	h.ends(errDeaf)
+}
+
+// A ping that the client sends in another way serves as well. The Beat sends none
+// until its next one is due, and the broker has the same time for an answer.
+func TestBeatTakesAnotherPingForItsOwn(t *testing.T) {
+	t.Parallel()
+	h := newHeart(t)
+	h.clk.Advance(Silence - time.Second)
+	h.Pinged()
+	h.says()
+	h.after(Silence)
+	h.pinged()
+	h.clk.Advance(Silence - time.Second)
+	h.Pinged()
+	h.after(Silence)
+	h.ends(errSilent)
+}
+
+// The owner of a Beat that counts the pings learns of each one.
+func TestBeatTellsWhetherItPinged(t *testing.T) {
+	t.Parallel()
+	h := newHeart(t)
+	h.clk.Advance(Silence)
+	if !h.Next() {
+		t.Error("Next = false for the first ping")
+	}
+	h.pinged()
+	h.Pinged()
+	h.clk.Advance(Silence - time.Second)
+	if h.Next() {
+		t.Error("Next = true before the broker had its time for an answer")
+	}
+	h.clk.Advance(time.Second)
+	if h.Next() {
+		t.Error("Next = true for a broker that says nothing any more")
+	}
+	h.ends(errSilent)
+}
+
+// A library that does not read, since the client has as many messages as it may
+// have, hears no answer. That is no sign of a silent broker, which still gets its
+// pings; once the library reads again, the broker has the whole time to answer.
+func TestBeatWaitsForALibraryThatDoesNotRead(t *testing.T) {
+	t.Parallel()
+	h := newDeafHeart(t)
+	heard := make(chan error)
+	read := func() {
+		go func() {
+			_, err := h.conn.Read(make([]byte, 1))
+			heard <- err
+		}()
+		h.listens()
+	}
+	read()
+	h.after(Silence)
+	h.pinged()
+	if _, err := io.WriteString(h.broker, "!"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-heard; err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		h.after(Silence)
+		h.pinged()
+	}
+	read()
+	h.after(Silence)
+	h.pinged()
+	if err := h.conn.Err(); err != nil {
+		t.Fatalf("the connection ended while the client did not listen: %v", err)
+	}
+	h.after(Silence)
+	h.ends(errSilent)
+	if err := <-heard; err == nil {
+		t.Error("the client read something from a connection that had ended")
+	}
 }
 
 func TestExchange(t *testing.T) {

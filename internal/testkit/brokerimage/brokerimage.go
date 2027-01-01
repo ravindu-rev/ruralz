@@ -15,7 +15,7 @@ const (
 	Kafka3 = "apache/kafka:3.9.2@sha256:05b4616e0702ef2729327705d54ad6b50ea70b271c4b730fabd2320789fb7b02"
 
 	// NATS is the newest release of the server of NATS, and OldestNATS the last
-	// release of the oldest line that a Node publishes to.
+	// release of the oldest line that a Node works with.
 	NATS       = "nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d"
 	OldestNATS = "nats:2.9.25@sha256:00e8be056a52303b8462161e443d5dca02115cbbed7562da42943857a33bf385"
 

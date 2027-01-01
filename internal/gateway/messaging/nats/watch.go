@@ -18,6 +18,11 @@ const (
 	// largestReply is the largest message that a server may send to a client that
 	// publishes (target). It gets nothing but confirmations.
 	largestReply = 64 << 10
+	// largestMessage is the largest one for a client that consumes: the 64 MiB
+	// that max_payload of a server can be at most, and room for the headers that
+	// the server adds (target). The server at the other end of the connection need
+	// not be the one that took the message, so its own max_payload says nothing.
+	largestMessage = 64<<20 + 64<<10
 )
 
 var (
@@ -35,6 +40,8 @@ type watch struct {
 	// why the connection ends with it, or nil when it goes on.
 	info     func(text []byte) error
 	complain func(text string) error
+	// pong, when not nil, is told each PONG.
+	pong func()
 
 	line []byte
 	// rest is how much of a message is still to come, its line end included.
@@ -89,7 +96,11 @@ func (w *watch) read(line string) error {
 		return w.info([]byte(rest))
 	case "-ERR":
 		return w.complain(strings.Trim(strings.TrimSpace(rest), "'"))
-	case "PING", "PONG", "+OK":
+	case "PONG":
+		if w.pong != nil {
+			w.pong()
+		}
+	case "PING", "+OK":
 	default:
 		return fmt.Errorf("%w: %.40q", errProtocol, line)
 	}

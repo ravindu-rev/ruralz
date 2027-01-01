@@ -404,7 +404,7 @@ func TestAFaultAtAConfirmationEndsTheConnectionAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(answer) // So the answer panics.
-	if err := (acks{f, over}).PacketReceived(&packets.ControlPacket{Content: &packets.Puback{PacketID: id}}, nil); err != nil {
+	if err := (book{over, &conn{flight: f}}).PacketReceived(&packets.ControlPacket{Content: &packets.Puback{PacketID: id}}, nil); err != nil {
 		t.Errorf("PacketReceived = %v", err)
 	}
 	if err := over.Err(); err == nil || !strings.Contains(err.Error(), "closed channel") {

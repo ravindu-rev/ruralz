@@ -5,12 +5,10 @@ package nats
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -18,7 +16,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire"
-	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 )
 
 // A stream whose leader changes listens on its subjects again after a moment. A
@@ -37,35 +34,15 @@ const (
 	mostReplyBytes = 4 << 20
 )
 
-// conn is a connection to one server.
+// conn is a connection over which messages go out.
 type conn struct {
-	clk clock.Clock
+	*line
 	// stream has to store each message; empty for any stream.
 	stream string
 	known  *subjects
-	// inbox is what the reply subjects of the connection begin with; empty where
-	// no message is confirmed.
-	inbox string
-	// wire and lib are set when the connection is open.
-	wire *wire.Conn
-	lib  *nats.Conn
-	// clear says that the connection has no TLS, and doubtful that the first INFO
-	// came before TLS: anybody on the way can have written it.
-	clear, doubtful bool
 
-	mu sync.Mutex
-	// greeted says that the first INFO came, and signedIn that the server has
-	// taken the sign-in.
-	greeted, signedIn bool
-	// noInbox is why the server lets the client not listen at inbox.
-	noInbox error
-	// told are the addresses of the servers of the cluster.
-	told []string
-	// leaves is closed when the server says that it shuts down.
-	leaves chan struct{}
-
-	// waiting are the messages that wait for their confirmation, by the last
-	// token of their reply subject.
+	// The lock of the line guards these. waiting are the messages that wait for
+	// their confirmation, by the last token of their reply subject.
 	waiting map[uint64]*pending
 	last    uint64
 	// users counts the messages on this connection. Once it is retired it takes
@@ -82,71 +59,16 @@ type pending struct {
 }
 
 func newConn(clk clock.Clock, known *subjects, stream, inbox string) *conn {
-	return &conn{
-		clk: clk, known: known, stream: stream, inbox: inbox,
-		leaves: make(chan struct{}), unused: make(chan struct{}), waiting: map[uint64]*pending{},
-	}
-}
-
-// inform takes the INFO of the server, which it sends again when the cluster
-// changes or it shuts down. It returns why the connection ends with it.
-func (c *conn) inform(text []byte) error {
-	var says info
-	if err := json.Unmarshal(text, &says); err != nil {
-		return fmt.Errorf("%w: %w", errProtocol, err)
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	// The library would go on and show the credentials.
-	if c.clear && !c.greeted && says.TLSRequired {
-		return &messaging.Error{Kind: resilience.KindTLS, Err: errNeedsTLS}
-	}
-	if c.greeted || !c.doubtful {
-		c.told = says.ConnectURLs
-	}
-	c.greeted = true
-	if says.LameDuck {
-		select {
-		case <-c.leaves:
-		default:
-			close(c.leaves)
-		}
-	}
-	return nil
-}
-
-// cluster returns the addresses of the servers of the cluster, as far as the
-// server told them.
-func (c *conn) cluster() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.told
-}
-
-// complain takes an error of the server and returns why the connection ends
-// with it. It goes on after a missing permission, which names a subject.
-func (c *conn) complain(text string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if quoted, ok := strings.CutPrefix(text, noPublish); ok {
-		if subject, ok := subjectOf(quoted); ok {
-			c.forbid(subject, said(text))
-		}
-		return nil
-	}
-	if strings.HasPrefix(text, noSubscribe) || strings.EqualFold(text, "maximum subscriptions exceeded") {
-		c.noInbox = messaging.Refused(messaging.ReasonSignIn, fmt.Errorf("%w: %w", errNoInbox, said(text)))
-		return nil
-	}
-	if strings.HasPrefix(text, violation) {
-		return nil
-	}
-	return farewell(text, c.signedIn)
+	c := &conn{line: newLine(clk, inbox), known: known, stream: stream, unused: make(chan struct{}), waiting: map[uint64]*pending{}}
+	c.denied = c.forbid
+	return c
 }
 
 // forbid ends the messages that wait on subject, to which the Node may not
-// publish, under mu.
+// publish.
 func (c *conn) forbid(subject string, cause error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	for _, p := range c.waiting {
 		if p.subject == subject {
 			p.end(messaging.Refused(messaging.ReasonNotAllowed, cause))
@@ -162,25 +84,8 @@ func (p *pending) end(answer error) {
 	}
 }
 
-// refused returns why the library could not sign in with err: what the server
-// said, or that it cannot check an NKey.
-func (c *conn) refused(err error) error {
-	var known *messaging.Error
-	switch {
-	case errors.As(c.wire.Err(), &known):
-		return known
-	case errors.Is(err, nats.ErrNkeysNotSupported):
-		return messaging.Refused(messaging.ReasonSignIn, err)
-	}
-	return err
-}
-
-// listen subscribes to the confirmations. It returns once the server has dealt
-// with that, since it says later and only in an error that it may not be.
+// listen subscribes to the confirmations.
 func (c *conn) listen() error {
-	c.mu.Lock()
-	c.signedIn = true
-	c.mu.Unlock()
 	if c.inbox == "" {
 		return nil
 	}
@@ -191,12 +96,7 @@ func (c *conn) listen() error {
 	if err := sub.SetPendingLimits(mostReplies, mostReplyBytes); err != nil {
 		return err
 	}
-	if err := c.lib.FlushTimeout(forever); err != nil {
-		return c.refused(err)
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.noInbox
+	return c.allowed()
 }
 
 // hear takes what comes to the subscription, on a goroutine of the library.
@@ -363,34 +263,5 @@ func (c *conn) retire() {
 func (c *conn) rest() {
 	if c.retired && c.users == 0 {
 		close(c.unused)
-	}
-}
-
-// Why implements wire.Session.
-func (c *conn) Why() *messaging.Error {
-	err := c.wire.Err()
-	if err == nil {
-		return nil
-	}
-	var known *messaging.Error
-	if errors.As(err, &known) {
-		return known
-	}
-	if last := c.lib.LastError(); last != nil && errors.Is(err, wire.ErrClosed) {
-		err = last // The library ended it.
-	}
-	return wire.Broken(err)
-}
-
-// Cut implements wire.Session.
-func (c *conn) Cut(cause error) { c.wire.Fail(cause) }
-
-// close ends the connection and waits until it holds no message any more, also
-// when the library panics.
-func (c *conn) close() {
-	defer c.wire.Wait()
-	defer func() { _ = c.wire.Close() }()
-	if c.lib != nil {
-		c.lib.Close()
 	}
 }

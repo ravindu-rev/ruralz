@@ -119,8 +119,9 @@ type Subscription struct {
 	// MaxValueBytes and MaxHeaderBytes are the largest value and the largest
 	// header section that a request takes. They say how much a consumer asks a
 	// broker for at a time. A larger message comes to Work all the same, alone,
-	// since only Work can say what becomes of it; an MQTT broker drops one that is
-	// over the Maximum Packet Size of the connection by itself.
+	// since only Work can say what becomes of it. A consumer of MQTT cannot ask
+	// for one alone: it reads past a message that has more than both and 64 KiB,
+	// and nobody gets it.
 	MaxValueBytes, MaxHeaderBytes int64
 
 	// Work does what each message asks for.

@@ -35,6 +35,10 @@ func TestReasonsOfADISCONNECT(t *testing.T) {
 		packets.DisconnectServerBusy: messaging.ReasonBusy, packets.DisconnectUseAnotherServer: messaging.ReasonBusy,
 		packets.DisconnectServerMoved: messaging.ReasonBusy,
 
+		// A client that consumes gets these.
+		packets.DisconnectTopicFilterInvalid: messaging.ReasonNotReadable, packets.DisconnectWildcardSubscriptionsNotSupported: messaging.ReasonNotReadable,
+		packets.DisconnectSharedSubscriptionNotSupported: messaging.ReasonNoSharing, packets.DisconnectSubscriptionIdentifiersNotSupported: reset,
+
 		packets.DisconnectNormalDisconnection: reset, packets.DisconnectUnspecifiedError: reset, packets.DisconnectMalformedPacket: reset,
 		packets.DisconnectProtocolError: reset, packets.DisconnectImplementationSpecificError: reset, packets.DisconnectServerShuttingDown: reset,
 		packets.DisconnectKeepAliveTimeout: reset, packets.DisconnectSessionTakenOver: reset, packets.DisconnectTopicNameInvalid: reset,
@@ -143,7 +147,7 @@ func TestASilentBroker(t *testing.T) {
 		t.Fatalf("the client told %v, want that it stays connected to a broker that answers", all)
 	}
 	b.setMute(true)
-	b.setSilent(true)
+	b.setSilent()
 	waits := wiretest.Published(t, c, order("1"))
 	wiretest.Soon(t, b.publishes, "a message")
 	s.Play("a:1", nil)

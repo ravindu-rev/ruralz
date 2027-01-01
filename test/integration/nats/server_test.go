@@ -3,10 +3,10 @@
 
 //go:build integration
 
-// Package nats is the integration suite of the client of NATS
-// (docs/engineering/03-testing-and-quality-strategy.md "Message brokers"). The
-// client publishes to real servers in containers, and the library of NATS
-// manages their streams and reads what has come.
+// Package nats is the integration suite of the clients of NATS
+// (docs/engineering/03-testing-and-quality-strategy.md "Message brokers"). They
+// publish to real servers in containers and read from them, and the library of
+// NATS manages the streams and is the other program.
 package nats
 
 import (
