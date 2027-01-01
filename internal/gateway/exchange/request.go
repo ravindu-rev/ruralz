@@ -486,20 +486,21 @@ func (x *Request) SetFinal(f filter.Final, d time.Duration) {
 
 // received returns the client request as it arrived (filter.Received):
 // the Host it named, its raw query before any Policy rewrote it, its
-// declared body length, whether the Node made it for a Filter, whether the
-// protocol of its Route keeps it out of the Response Cache, whether it runs a
-// mutation of its Route, whether it carried Authorization, whether a Policy of its
-// Route reads the body of the client response (BodyNeeds.ResponseGate and
-// DocumentGate), whether it is the handshake of a session, with credentials or
-// without, and with those of a page (SetUpgrade), and the CONNECT of a device
-// (Start.Connect).
+// declared body length, its version of HTTP, whether the Node made it for a
+// Filter, whether the protocol of its Route keeps it out of the Response Cache,
+// whether it runs a mutation of its Route, whether it carried Authorization,
+// whether a Policy of its Route reads the body of the client response
+// (BodyNeeds.ResponseGate and DocumentGate), whether it is the handshake of a
+// session, with credentials or without, and with those of a page (SetUpgrade), and
+// the CONNECT of a device (Start.Connect).
 func (x *Request) received() filter.Received {
 	r := x.hreq
 	if r == nil {
 		return filter.Received{}
 	}
 	out := filter.Received{
-		Authority: r.Host, ContentLength: r.ContentLength, Internal: x.made, Uncached: x.uncached, Authorized: x.authorized,
+		Authority: r.Host, ContentLength: r.ContentLength, Version: httpVersion(r),
+		Internal: x.made, Uncached: x.uncached, Authorized: x.authorized,
 		Mutates: x.route != nil && x.route.Mutates,
 		Whole:   x.route != nil && (x.route.Body.ResponseGate || x.route.Body.DocumentGate),
 		Upgrade: x.upgrade, Credentials: x.credentials, PageCredentials: x.page,
@@ -509,6 +510,20 @@ func (x *Request) received() filter.Received {
 		out.RawQuery = r.URL.RawQuery
 	}
 	return out
+}
+
+// httpVersion names the version of HTTP by which r came.
+func httpVersion(r *http.Request) string {
+	switch {
+	case r.ProtoMajor == 3:
+		return "HTTP/3"
+	case r.ProtoMajor == 2:
+		return "HTTP/2"
+	case r.ProtoMinor == 0:
+		return "HTTP/1.0"
+	default:
+		return "HTTP/1.1"
+	}
 }
 
 // Exchange implements snapshot.RequestState: the client Filter view.

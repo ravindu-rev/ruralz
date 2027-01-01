@@ -312,7 +312,7 @@ func (b *build) readsRequest(res *hub.Resource, ch *hub.Chain) bool {
 // State Store Policies of a Route's chain, the per-request deadline of
 // pack 8.7 rule 2 (statestore.RouteMax): ratelimit, quota, cache,
 // ai.token-budget and ai.semantic-cache, and the plugin Policies whose
-// Plugin holds state.read or state.write, on the client leg and on every
+// Plugin calls the State Store, on the client leg and on every
 // Upstream leg, whose State Store calls take the request's budget too.
 func (b *build) stateStoreMax(c *snapshot.Chain) time.Duration {
 	var ts []time.Duration
@@ -339,7 +339,8 @@ func (b *build) stateStoreMax(c *snapshot.Chain) time.Duration {
 
 // usesStateStore reports a State Store Policy: ratelimit, quota, cache,
 // ai.token-budget, ai.semantic-cache, or a plugin Policy whose Plugin
-// holds state.read or state.write.
+// holds state.read or state.write, unless it is a filter of the proxy-wasm ABI,
+// whose state stays on the Node.
 func (b *build) usesStateStore(p *snapshot.Policy) bool {
 	switch p.Type {
 	case v1alpha1.PolicyTypeRateLimit, v1alpha1.PolicyTypeQuota, v1alpha1.PolicyTypeCache,
@@ -354,8 +355,9 @@ func (b *build) usesStateStore(p *snapshot.Policy) bool {
 		if !ok {
 			return false
 		}
-		return slices.Contains(pl.Spec.Capabilities, v1alpha1.CapabilityStateRead) ||
-			slices.Contains(pl.Spec.Capabilities, v1alpha1.CapabilityStateWrite)
+		return pl.Spec.ABI != v1alpha1.PluginABIProxyWasm &&
+			(slices.Contains(pl.Spec.Capabilities, v1alpha1.CapabilityStateRead) ||
+				slices.Contains(pl.Spec.Capabilities, v1alpha1.CapabilityStateWrite))
 	default:
 		return false
 	}

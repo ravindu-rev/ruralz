@@ -1,0 +1,74 @@
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: counter
+spec:
+  image: ghcr.io/acme/counter:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  phases: [onRequestHeaders]
+  capabilities: [state.read]
+  limits: {memoryBytes: 600Mi}
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata:
+  name: counter-default
+spec:
+  type: plugin
+  plugin: counter
+  config: {}
+---
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: waf
+spec:
+  image: ghcr.io/acme/waf:1.0.0@sha256:fc37c2971bb6e82aa12a871aed718818afcf45ab42bd093f0cf52f4ad8045435
+  abi: proxy-wasm
+  phases: [onRequestHeaders]
+  limits: {memoryBytes: 500Mi}
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata:
+  name: waf-a
+spec:
+  type: plugin
+  plugin: waf
+  config: {}
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata:
+  name: waf-b
+spec:
+  type: plugin
+  plugin: waf
+  config: {}
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata:
+  name: waf-c
+spec:
+  type: plugin
+  plugin: waf
+  config: {}
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata:
+  name: waf-d
+spec:
+  type: plugin
+  plugin: waf
+  config: {}
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata:
+  name: waf-e
+spec:
+  type: plugin
+  plugin: waf
+  config: {}

@@ -284,3 +284,37 @@ func TestUsesStateStore(t *testing.T) {
 		}
 	}
 }
+
+// TestPluginUsesStateStore: a plugin Policy calls the State Store when its Plugin
+// holds a state.* Capability, unless the Plugin is of the proxy-wasm ABI, whose shared
+// data is on the Node; so does none whose Plugin is missing.
+func TestPluginUsesStateStore(t *testing.T) {
+	const name = "counter"
+	for _, tc := range []struct {
+		name string
+		abi  v1alpha1.PluginABI
+		caps []v1alpha1.Capability
+		want bool
+	}{
+		{"state.read", v1alpha1.PluginABIV1, []v1alpha1.Capability{v1alpha1.CapabilityStateRead}, true},
+		{"state.write", v1alpha1.PluginABIV1, []v1alpha1.Capability{v1alpha1.CapabilityStateWrite}, true},
+		{"no state.*", v1alpha1.PluginABIV1, []v1alpha1.Capability{v1alpha1.CapabilityLogWrite}, false},
+		{"proxy-wasm", v1alpha1.PluginABIProxyWasm, []v1alpha1.Capability{v1alpha1.CapabilityStateRead, v1alpha1.CapabilityStateWrite}, false},
+		{"no Plugin", "", nil, false},
+	} {
+		rs := []*hub.Resource{{
+			ID:     hub.ID{Kind: v1alpha1.KindPolicy, Name: name},
+			Object: &v1alpha1.Policy{Spec: v1alpha1.PolicySpec{Type: v1alpha1.PolicyTypePlugin, Plugin: name}},
+		}}
+		if tc.abi != "" {
+			rs = append(rs, &hub.Resource{
+				ID:     hub.ID{Kind: v1alpha1.KindPlugin, Name: name},
+				Object: &v1alpha1.Plugin{Spec: v1alpha1.PluginSpec{ABI: tc.abi, Capabilities: tc.caps}},
+			})
+		}
+		b := &build{b: hub.NewBundle(rs)}
+		if got := b.usesStateStore(&snapshot.Policy{Name: name, Type: v1alpha1.PolicyTypePlugin}); got != tc.want {
+			t.Errorf("%s: usesStateStore = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}

@@ -134,6 +134,8 @@ func TestFixtures(t *testing.T) {
 		{"009-mirror-upstream", "a mirror upstream naming no Upstream, with the nearest name as hint, and one naming a Policy", []string{CodeReference}},
 		{"021-image-digest", "Plugin images without a full lower-case @sha256 digest; pinned images accepted", []string{CodePlugin}},
 		{"012-plugin-secret-literal", "a literal in a configSchema secret field; references in secret and key fields accepted; a key declaration its algorithm cannot honor; a secret marker that is not true", []string{CodeLiteral, CodePlugin}},
+		{"021-proxy-wasm-config", "a configSchema of abi proxy-wasm with a key field, and with x-ruralz-raw beside another property, on a field that is no string and on a nested one; x-ruralz-raw under abi ruralz.plugin.v1; a secret field and a raw one that is secret under abi proxy-wasm accepted", []string{CodePlugin}},
+		{"052-proxy-wasm-pools", "filters of abi proxy-wasm: no larger pool share for state.read, and a pool of its own for every Policy, whose configs are equal", []string{CodeReservation}},
 		{"052-plugin-pools", "a Plugin limits.memoryBytes above its pool share; pools whose warm minimums pass the cap, shared configs counted once", []string{CodeReservation}},
 		{"052-plugin-pools-accepted", "Plugins of one image digest and limits, under two references, share a pool across their Policies: five pools of 400Mi within the 2 GiB cap", nil},
 		{"031-steps", "more steps than an authored maxCompositionSteps", []string{CodeSteps}},

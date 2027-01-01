@@ -251,7 +251,9 @@ func (c *checker) plugin(r *hub.Resource) {
 		case v1alpha1.CapabilityResponseSend:
 			c.add(RulePluginCanDenyTraffic, r, at, grant+": the Plugin can deny traffic")
 		case v1alpha1.CapabilityStateRead, v1alpha1.CapabilityStateWrite:
-			c.add(RulePluginStateRoundTrip, r, at, grant+": each call adds a State Store round trip")
+			if p.Spec.ABI != v1alpha1.PluginABIProxyWasm {
+				c.add(RulePluginStateRoundTrip, r, at, grant+": each call adds a State Store round trip")
+			}
 		case v1alpha1.CapabilityLogWrite, v1alpha1.CapabilityMetricsWrite:
 			for _, risk := range highRiskReads() {
 				if slices.Contains(p.Spec.Capabilities, risk) {
@@ -281,10 +283,11 @@ func (c *checker) policy(r *hub.Resource) {
 }
 
 // poolKey identifies an instance pool: Policies with an equal Plugin
-// digest, canonical config and limits share one.
+// digest, canonical config and limits share one, but for those of a filter
+// of the proxy-wasm ABI, whose pool has the name of its one Policy.
 type poolKey struct {
-	digest, config, timeout string
-	memory                  int64
+	digest, config, timeout, policy string
+	memory                          int64
 }
 
 // pools reports the pool sizing findings: each Plugin of a state.* pool
@@ -312,7 +315,13 @@ func (c *checker) pools() {
 			continue
 		}
 		memory, timeout := c.pluginLimits(p)
-		pools[poolKey{digest: digestOf(p.Spec.Image), config: c.canonicalConfig(name), timeout: timeout, memory: memory}] = true
+		key := poolKey{digest: digestOf(p.Spec.Image), config: c.canonicalConfig(name), timeout: timeout, memory: memory}
+		if p.Spec.ABI == v1alpha1.PluginABIProxyWasm {
+			key.policy = name
+			pools[key] = true
+			continue
+		}
+		pools[key] = true
 		if grantsAny(p, stateCapabilities()) && !slices.Contains(statePlugins, pr.Name) {
 			statePlugins = append(statePlugins, pr.Name)
 		}

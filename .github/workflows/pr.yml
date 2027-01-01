@@ -12,11 +12,11 @@
 #   ci           make lint (golangci-lint with .golangci.yml, gofumpt and
 #                goimports, on the module, the Go PDK and the Go example
 #                Plugins, cargo fmt and clippy on the Rust workspaces and
-#                cargo fmt on the TypeScript PDK's engine, actionlint with the
-#                pinned shellcheck, and the buf rules checks: buf format, buf
-#                lint, buf breaking against origin/main and the newest
-#                release tags, and the generated protobuf code; helm lint
-#                on the chart), make dco
+#                cargo fmt on the TypeScript PDK's engine and the filters of
+#                the proxy-wasm corpus, actionlint with the pinned shellcheck,
+#                and the buf rules checks: buf format, buf lint, buf breaking
+#                against origin/main and the newest release tags, and the
+#                generated protobuf code; helm lint on the chart), make dco
 #                (the sign-off of the change's own non-merge commits,
 #                Dependabot's aside) and make supply-chain (go mod verify,
 #                govulncheck, depgate, and depgate over the crates that the
@@ -33,22 +33,24 @@
 #                TypeScript PDK with the pinned Node.js, pnpm and C compiler
 #                for WASM it installs and runs its tests, make pdk-dotnet,
 #                which builds, tests and packages the C# PDK with the pinned
-#                .NET SDK, NuGet packages and WASI SDK it installs, and make
-#                released, which builds the programs of the previous release
-#                from its tag; then the tests of the packages with some behind
-#                the tag integration, since unit has run the same tests of all
-#                others, with a local redis-server, mosquitto_pub, which
+#                .NET SDK, NuGet packages and WASI SDK it installs, make
+#                filters, which fetches the crates of the proxy-wasm corpus,
+#                and make released, which builds the programs of the previous
+#                release from its tag; then the tests of the packages with some
+#                behind the tag integration, since unit has run the same tests
+#                of all others, with a local redis-server, mosquitto_pub, which
 #                publishes to the MQTT server, the runner's Docker, every
-#                PDK's toolchain, which the Plugin ABI suite requires, those
-#                programs, which the topology suite upgrades, the pinned Helm,
-#                which renders the chart, the official API servers of the
-#                pinned Kubernetes versions, which take the chart and the CRDs,
-#                and the pinned npm and Scorecard, which the release tooling
-#                runs and reads
+#                PDK's toolchain and those crates, which the Plugin ABI suite
+#                and the proxy-wasm corpus require, those programs, which the
+#                topology suite upgrades, the pinned Helm, which renders the
+#                chart, the official API servers of the pinned Kubernetes
+#                versions, which take the chart and the CRDs, and the pinned
+#                npm and Scorecard, which the release tooling runs and reads
 #   pr           passes only when every job before it passed; the one required
 #                status check
 # Every job but console installs the Rust toolchain
-# sdk/rust/rust-toolchain.toml pins with the runner's rustup.
+# sdk/rust/rust-toolchain.toml pins with the runner's rustup, which adds the WASI
+# target of the filters of the proxy-wasm corpus where cargo first runs on them.
 # A caller grants contents: read; the pipeline needs no other permission
 # and no secret.
 name: pr
@@ -195,7 +197,8 @@ jobs:
       RURALZ_TEST_STATESTORE: process,container
       # The Plugin ABI suite fails rather than skip a PDK whose toolchain
       # is missing: TinyGo, Node.js and the TypeScript PDK, the .NET SDK and
-      # the C# PDK from make integration, Rust from rustup.
+      # the C# PDK from make integration, Rust from rustup; and so does the
+      # proxy-wasm corpus without its crates, which make integration fetches.
       RURALZ_TEST_PDK_TOOLCHAINS: required
       # The Helm chart suite and the golden tests of the CRDs also run on the
       # official API server of each pinned Kubernetes version, which make

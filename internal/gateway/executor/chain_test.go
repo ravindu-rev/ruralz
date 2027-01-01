@@ -462,6 +462,68 @@ func TestOnUpstreamRequestShortCircuitEndsOnlyTheLeg(t *testing.T) {
 	}
 }
 
+// TestAnswerInAResponsePhase: a Policy that answers in a response Phase before
+// commit puts its response in the place of the one there, whatever its failureMode.
+// It counts as a short-circuit, and none of the Phase's other Policies runs on a leg
+// that it ends, while those of onResponse go on with the generated response.
+func TestAnswerInAResponsePhase(t *testing.T) {
+	for _, tt := range []struct {
+		ph   phase.Phase
+		want []string
+	}{
+		{phase.OnUpstreamResponseHeaders, []string{"p.onUpstreamResponseHeaders"}},
+		{phase.OnUpstreamResponseBody, []string{"p.onUpstreamResponseBody"}},
+		{phase.OnResponse, []string{"p.onResponse", "first.onResponse"}},
+	} {
+		for _, mode := range []v1alpha1.FailureMode{v1alpha1.FailureModeClosed, v1alpha1.FailureModeOpen} {
+			t.Run(tt.ph.String()+"/"+string(mode), func(t *testing.T) {
+				h := newHarness(t)
+				m, pr := newProbe()
+				on, scope := []phase.Phase{tt.ph}, phase.ScopeRoute
+				if tt.ph != phase.OnResponse {
+					scope = phase.ScopeUpstream
+				}
+				// A response Phase runs the other way round than a request Phase.
+				ps := []*snapshot.Policy{
+					policy(spec{name: "first", class: phase.ClassTransform, scope: scope, phases: on, f: &fakeFilter{name: "first", ev: h.ev}}),
+					policy(spec{
+						name: "p", class: phase.ClassCustom, scope: scope, mode: mode, phases: on,
+						f: &fakeFilter{name: "p", ev: h.ev, script: map[phase.Phase]result{tt.ph: respondWith(403, "")}},
+					}),
+				}
+				ps[1].Metrics = m
+				ch := chain(ps, nil)
+				if scope == phase.ScopeUpstream {
+					ch = chain(nil, map[string][]*snapshot.Policy{"up": ps})
+				}
+				out := h.runPhase(tt.ph, ch, "")
+				if got(out.resp) != "403 " || out.retry {
+					t.Fatalf("response %s, retry %v, want the Policy's answer", got(out.resp), out.retry)
+				}
+				if tt.ph == phase.OnResponse && h.st.x.Replaced != out.resp {
+					t.Errorf("the exchange has %v, want the Policy's answer", h.st.x.Replaced)
+				}
+				if evs := h.ev.list(); !slices.Equal(evs, tt.want) {
+					t.Errorf("events %v, want %v", evs, tt.want)
+				}
+				st := h.st
+				if out.leg != nil {
+					st = out.leg
+				}
+				if want := []shortRec{{"p", tt.ph, 403}}; !slices.Equal(st.shorts, want) || len(st.fails) != 0 {
+					t.Errorf("recorded %+v and failures %+v, want %+v alone", st.shorts, st.fails, want)
+				}
+				if pr.short[tt.ph].by[403] != 1 {
+					t.Errorf("short-circuits by status %v, want one 403", pr.short[tt.ph].by)
+				}
+				if spans := h.tr.named("p"); len(spans) != 1 || spans[0].attr(catalog.AttrOutcome) != emit.OutcomeRespond || spans[0].status != 403 {
+					t.Errorf("spans %+v, want one that responded with 403", spans)
+				}
+			})
+		}
+	}
+}
+
 func TestFilterRetryOnlyInResponseHeaders(t *testing.T) {
 	// Retry in onUpstreamResponseHeaders asks for a retry and skips the
 	// rest of the Phase for this attempt; the next attempt runs the chain

@@ -980,6 +980,7 @@ const (
 	KeyErrorType    = "error_type"
 	KeyMetric       = "metric" // a metric family name
 	KeyPlugin       = "plugin"
+	KeyFunctions    = "functions" // of a Plugin's host functions, by name
 	KeyGuestText    = "guest_text"
 	KeyTruncated    = "truncated"
 	KeyBytes        = "bytes"

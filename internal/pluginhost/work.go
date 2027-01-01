@@ -15,15 +15,20 @@ import (
 // through (docs/architecture/05-wasm-plugin-system.md "Host Function rules",
 // Deadline).
 
-// errOverdue is the trap of a Host Function past the deadline of its call.
+// errOverdue is the trap of a Host Function past the deadline of its call, or in
+// the start of an instance that nobody waits for any more.
 var errOverdue = errors.New("pluginhost: the call is past its deadline")
+
+// unwanted reports whether c is the start of an instance that nobody waits for any
+// more, as its pool has closed or its activation is over.
+func (c *call) unwanted() bool { return c.configuring && c.reqCtx.Err() != nil }
 
 // work counts n bytes that a Host Function goes through next. It looks at the
 // deadline when they take what the call's Host Functions went through since
 // the last look above stepBytes, and ends the call past it.
 func (c *call) work(n int) {
 	if c.worked+n > stepBytes {
-		if c.timer != nil && c.timer.over() {
+		if c.timer != nil && c.timer.over() || c.unwanted() {
 			panic(errOverdue)
 		}
 		c.worked = 0

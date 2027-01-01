@@ -37,9 +37,9 @@ Non-goals:
 |---|---|---|
 | wazero ([ADR-0004](../adr/0004-wasm-runtime-wazero.md)) | A pure Go WebAssembly runtime | The host keeps `CGO_ENABLED=0` (WG-3) |
 | Extism PDK conventions ([source](https://extism.org/docs/concepts/pdk)) | Guest-side conventions for eight languages | Reuse guest conventions, not the stale go-sdk ([source](https://github.com/extism/go-sdk)); every PDK, the engine of the [TypeScript PDK](#typescript-pdk) included, is built by Ruralz |
-| The proxy-wasm ABI ([source](https://github.com/proxy-wasm/spec)) | An existing filter ABI with a module corpus | An adapter, never the primary contract ([proxy-wasm stance](#proxy-wasm-stance)) |
+| The proxy-wasm ABI ([source](https://github.com/proxy-wasm/spec)) | An existing filter ABI with a module corpus | An [adapter](#proxy-wasm-adapter), never the primary contract ([proxy-wasm stance](#proxy-wasm-stance)) |
 
-Three design rules follow from Ruralz's own goals. A stable, versioned ABI avoids coupling Plugins to the Go toolchain, so Go plugins and Lua are not offered (WG-1). One sandboxed extension path, rather than several language runtimes, keeps the attack surface small (WG-4). An import the host does not implement fails activation loudly instead of trapping at request time (RZ-CFG-028).
+Three design rules follow from Ruralz's own goals. A stable, versioned ABI avoids coupling Plugins to the Go toolchain, so Go plugins and Lua are not offered (WG-1). One sandboxed extension path, rather than several language runtimes, keeps the attack surface small (WG-4). An import the host does not implement fails activation loudly instead of trapping at request time (RZ-CFG-028). Only for filters of the proxy-wasm ABI, whose SDKs import functions that a filter never calls, does the host link functions that it does not serve. Each has an answer that the SDKs [hand to the filter](#host-functions-of-a-filter), and the activation warns of them ([Activation](#activation)).
 
 ## Runtime
 
@@ -49,11 +49,11 @@ The runtime is wazero, module `github.com/tetratelabs/wazero` ([ADR-0004](../adr
 
 1. **Compile once per digest.** A digest runs one runtime, whatever the `limits.memoryBytes` of its pools, with an in-memory compilation cache of its own ([source](https://github.com/wazero/wazero/blob/main/cache.go)), so the digest compiles once, and both close with the digest's last pool ([wazero study](#wazero-study)).
 2. **Compiled code in memory only.** A persisted wazero cache would run native code no signature covers, so restarts recompile verified artifacts.
-3. **Pools per configuration.** `api.Function.Call` is not goroutine-safe ([source](https://github.com/wazero/wazero/blob/main/api/wasm.go)), so each call takes its own instance of shared compiled code ([source](https://github.com/wazero/wazero/blob/main/runtime.go)). Policies with equal digest, canonical `config` and limits share a pool.
+3. **Pools per configuration.** `api.Function.Call` is not goroutine-safe ([source](https://github.com/wazero/wazero/blob/main/api/wasm.go)), so each call takes its own instance of shared compiled code ([source](https://github.com/wazero/wazero/blob/main/runtime.go)). Policies with equal digest, canonical `config` and limits share a pool, but for those of a filter of the proxy-wasm ABI, which have one each ([Instances and requests](#instances-and-requests)).
 4. **Memory limit per instance.** `limits.memoryBytes` in 64 KiB WebAssembly pages, held by the instance's own memory allocator ([source](https://github.com/wazero/wazero/blob/main/experimental/memory.go)): reserved whole at instantiation, so `memory.grow` never copies, a grow past it refused and recorded, so a call that traps after one is `RZ-PLG-003` however far below the limit the grow started. The runtime's page limit stays at wazero's default, the wasm32 maximum of 4 GiB ([source](https://github.com/wazero/wazero/blob/main/config.go)), since wazero refuses a grow past it before the allocator sees it; the artifact check refuses a declared minimum or maximum above `limits.memoryBytes` (RZ-CFG-028) ([wazero study](#wazero-study)).
 5. **Deadlines, not fuel.** wazero has no metering ([source](https://github.com/wazero/wazero/issues/422)); close-on-context-done ([source](https://github.com/wazero/wazero/blob/main/config.go)) costs 10 to 20x on loop-heavy guests ([source](https://github.com/wazero/wazero/issues/2466)), and WG-8's target includes it. Per-call deadlines and host-side Host Function call budgets bound Plugin CPU.
-6. **Instantiate off the request path.** A per-Node pool manager creates, refills and recycles instances, keeping idle at least max(1, 25% of busy) (target). Requests never compile or instantiate; they wait at most 1 ms (target).
-7. **Per-Phase acquisition and parking.** An instance serves one Phase call, never the Upstream wait; per-request state stays in `context.use`. During its one State Store call the guest is parked, timer stopped, outside the compute reserve, which never depends on core count. Beyond the parked bound no call is attempted and `state_*` returns `ERR_LIMIT` (`RZ-PLG-010`); an open State client breaker skips the call (pack section 8.7) with `ERR_UNAVAILABLE` (`RZ-STS`).
+6. **Instantiate off the request path.** A per-Node pool manager creates, refills and recycles instances, keeping idle at least max(1, 25% of busy) (target). Requests never compile or instantiate; they wait at most 1 ms (target). An instance of a filter of the proxy-wasm ABI may take 10 s (target) to start, so its start holds no worker of the pool manager ([Start](#start)).
+7. **Per-Phase acquisition and parking.** An instance serves one Phase call, never the Upstream wait; per-request state stays in `context.use`. A filter of the proxy-wasm ABI keeps that state in its instance, so all its calls for a request go to one ([Instances and requests](#instances-and-requests)). During its one State Store call the guest is parked, timer stopped, outside the compute reserve, which never depends on core count. Beyond the parked bound no call is attempted and `state_*` returns `ERR_LIMIT` (`RZ-PLG-010`); an open State client breaker skips the call (pack section 8.7) with `ERR_UNAVAILABLE` (`RZ-STS`).
 8. **Discard after a fault.** Faulted instances are destroyed; their refills are rate-limited, and a fault breaker prevents instantiation loops.
 
 ### Default limits
@@ -64,10 +64,10 @@ The runtime is wazero, module `github.com/tetratelabs/wazero` ([ADR-0004](../adr
 |---|---|---|---|
 | Linear memory per instance (`limits.memoryBytes`) | 16 MiB (target) | Proposed maximum 256 MiB (target), OQ-wasm-plugin-system-15 | A grow past it fails; a call that traps after one is `RZ-PLG-003` |
 | Wall-clock time per call (`limits.timeout`) | 5 ms (target) | Stopped while parked; it holds inside Host Functions too ([Host Function rules](#host-function-table)); proposed maximum 1 s (target) | `RZ-PLG-002` |
-| Fuel or instruction budget | None: no metering (OQ-wasm-plugin-system-10) | Substitute: 1,000 Host Function calls per call (target) | `ERR_BUDGET`, `RZ-PLG-006` |
+| Fuel or instruction budget | None: no metering (OQ-wasm-plugin-system-10) | Substitute: 1,000 Host Function calls per call (target); none for the [start](#start) of a proxy-wasm filter | `ERR_BUDGET`, `RZ-PLG-006` |
 | Instance pool size per pool per Node | N = floor(share / `limits.memoryBytes`); at most min(2 × `GOMAXPROCS`, N) computing; in `state.*` pools, compute reserve R = min(ceil(N/4), max(2, ceil(2 × 1-minute peak computing))), parked bound N − R; warm minimum 1 (target) | Share: 25% of the Node cap, 50% for `state.*` pools (target); `limits.memoryBytes` above it is RZ-CFG-052 | Wait up to 1 ms (target), then `RZ-PLG-005` |
 | Pool manager | max(1, `GOMAXPROCS`/2) workers; fault refills at most 10/s per pool (target) | Per Node | `RZ-PLG-008` |
-| Instantiate and configure | 100 ms, `rz_configure` included (target) | `rz_configure` may call only log, clock, random and crypto | Transient NACK, deterministic if the online stage reproduces it; at runtime `RZ-PLG-008` |
+| Instantiate and configure | 100 ms, `rz_configure` included (target); 10 s for the [start](#start) of a proxy-wasm filter (target) | `rz_configure` may call only log, clock, random and crypto | Transient NACK, deterministic if the online stage reproduces it; at runtime `RZ-PLG-008` |
 | Fault breaker | Faults above 50% of at least 200 calls in 10 s trip it for 5 s (target) | Per pool; half-open: 5% of calls (target) reach the guest | Others take `failureMode`: `RZ-PLG-009`, reason `plugin_pool_degraded` |
 | Instance recycling | After 100,000 calls (target) or a fault | Per instance | Transparent |
 | Node Plugin memory (Gateway `limits.maxPluginMemoryBytes`) | 2 GiB (target) | Instances reserve their full limit; 10% swap headroom (target); shared by the two processes of an in-place upgrade | New instance refused: `RZ-PLG-004` |
@@ -106,13 +106,13 @@ A Plugin failure applies `failureMode` per pack section 8.10; auth and authz `pl
 | `RZ-PLG-002` | Call exceeded its wall-clock deadline |
 | `RZ-PLG-003` | Linear memory limit reached |
 | `RZ-PLG-004` | No idle instance within the wait; the pool manager was refused at the Node cap or pool share |
-| `RZ-PLG-005` | No idle instance within the wait |
+| `RZ-PLG-005` | No idle instance within the wait; for a filter of the proxy-wasm ABI also an instance with the context of the request that does not get to the call within `limits.timeout`, or is replaced |
 | `RZ-PLG-006` | Host Function misuse, a sticky error whatever the guest returns: wrong Phase, exhausted budget, second blocking State Store call, `ERR_DENIED` |
 | `RZ-PLG-007` | Invalid guest result, such as `RESPOND` without an accepted `response_send`, or a message that a Policy has made unfit for its protocol: a WebSocket text that is not UTF-8, or a [GraphQL result](07-multi-protocol.md#subscriptions) that is none any more |
 | `RZ-PLG-008` | Background instantiation or `rz_configure` failure; pool marked degraded, never returned to a request |
 | `RZ-PLG-009` | Fault breaker open; the guest was not called |
 | `RZ-PLG-010` | Parked bound reached; State Store call not attempted, and the guest returned cannot-decide |
-| `RZ-PLG-011` | Guest returned cannot-decide without a preceding `ERR_UNAVAILABLE` or parked-bound refusal |
+| `RZ-PLG-011` | Guest returned cannot-decide without a preceding `ERR_UNAVAILABLE` or parked-bound refusal; or a filter of the proxy-wasm ABI paused the request, and nothing has ended that ([Phases and callbacks](#phases-and-callbacks)) |
 
 Deterministic failures reproduce from the Revision and fail the gate at once (pack section 8.3), each kind with its code: a digest mismatch or disagreement with `Plugin.spec` RZ-CFG-028, a compile error RZ-CFG-047, size or structure limits RZ-CFG-048, the accounted compiled-code limit RZ-CFG-049, Capability excess RZ-CFG-050, a `config` rejection RZ-CFG-051, and pools that can never fit the cap RZ-CFG-052; bad signatures are RZ-CFG-033. Registry outages, a pull relay that does not serve the artifact, timeouts, an ABI level above the Node's and Node-local compiled-code pressure are transient: the `Nack` carries class `transient` beside its RZ code ([Control Stream](04-control-plane-and-gitops.md#control-stream)), so Ruralz Control retries the Node with backoff, then quarantines it as lagging (pack section 8.3); timeouts become deterministic only when the online stage (`ruralz bundle build`, `ruralz bundle validate --online`, ingest) reproduces them. That stage runs the host a Node runs: it compiles each Plugin, and instantiates it and runs `rz_configure` for each `plugin` Policy some effective chain runs, a key field holding the handle of a throwaway key of its declared algorithm, while a `config` that holds an `x-ruralz-secret` value configures only on the Node, which resolves it; every failure it meets is deterministic. RZ-CFG-049 counts the accounted code of the distinct digests of the Plugins those Policies run, alike in the online stage and on a Node, where the Build that passes the limit fails the activation.
 
@@ -194,7 +194,7 @@ Host Function rules:
 - **Metrics.** One family, `ruralz_plugin_guest_events_total{policy, name}`; `name` matches `^[a-z][a-z0-9_]{0,31}$`, else `ERR_INVALID`; a negative value or 17th name returns `ERR_LIMIT`.
 - **Cryptography, keys and secrets.** Cryptography runs in the host: FIPS mode does not cover Wasm ([source](https://go.dev/doc/security/fips140)), so FIPS builds (Planned (M5)) offer approved algorithms only through `crypto.use` ([tech stack](../engineering/01-tech-stack-and-libraries.md#fips-build)). Keys are host-held: the Node resolves each key a `plugin` Policy references through `secretRef`, and the guest signs, verifies and computes HMACs with it through handle-based crypto Host Functions, so key bytes never enter guest memory: `crypto_key_sign`, `crypto_key_verify` and `crypto_key_hmac` take the handle `rz_configure` received, the key's declaration fixing its algorithm, and signatures take the JWS form (RFC 7518: PSS with a salt as long as the hash, ECDSA as fixed-size r and s); an unknown handle is `ERR_INVALID` and an operation the declaration lacks the sticky `ERR_DENIED`. A `configSchema` property marked `x-ruralz-key: {algorithm, operations}`, `algorithm` a JWA name (HS256, HS384, HS512, RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, ES512 or EdDSA) and `operations` from `sign` and `verify`, or `hmac` for the HS algorithms, holds a `SecretValue` whose JWK or PEM key, or raw HMAC secret, the Node resolves; `rz_configure` receives the key's handle in its place, the handles numbered from 1 in path order. Other secrets, such as a token a Plugin sets on upstream requests, are fields marked `x-ruralz-secret: true`, each holding a `SecretValue`, whose Node-resolved value `rz_configure` alone receives in its place and guest logs redact; like every `secretRef` value, they never appear in a Revision, diff, `/config/dump` or log, and a literal in a marked field is RZ-CFG-012. Keys MUST NOT appear in plaintext `config`. JWT signing is the `auth.jwt-sign` built-in Policy type ([JWT signing](08-security-and-identity.md#jwt-signing)), and `auth.upstream-oauth2` covers GCP authentication ([Security and identity](08-security-and-identity.md#upstream-authentication)), so neither needs a Plugin.
 - **Streams.** The `onChunk` calls of one request never overlap, those of both directions included, so they share what `context.use` holds without a race. `chunk_read` returns the chunk as the call got it, whatever `chunk_replace` put in its place meanwhile. The last replacement of a call stands, and an empty one is no event in an event stream and an empty message elsewhere. One over `limits.maxChunkBytes`, or that the buffer budget has no room for, is `ERR_LIMIT` and leaves the chunk as it was.
-- **Excluded.** Outbound calls, timers and shared queues (pack section 8.7 rule 6; OQ-wasm-plugin-system-5).
+- **Excluded.** Outbound calls, timers and shared queues (pack section 8.7 rule 6; OQ-wasm-plugin-system-5). [Filters of the proxy-wasm ABI](#instances-and-requests) alone have timers.
 
 The WASI shim serves `wasi_snapshot_preview1`:
 
@@ -202,7 +202,7 @@ The WASI shim serves `wasi_snapshot_preview1`:
 |---|---|---|
 | `args_*`, `environ_*` | None | Success, zero entries |
 | `fd_write` to fd 1 or 2 | `log.write` | One guest log line |
-| `clock_time_get`, `clock_res_get` | `clock.read` | Host clock |
+| `clock_time_get`, `clock_res_get` | `clock.read` | Host clock. The monotonic clock counts from 1 when the host starts, as the Go runtime ends at 0 ([source](https://github.com/golang/go/blob/release-branch.go1.27/src/runtime/proc.go)) |
 | `random_get` | `random.read` | Host random source |
 | `proc_exit` | None | Trap, `RZ-PLG-001` |
 | Other `fd_*`; `path_*`, `sock_*`, `poll_oneoff` | None | `EBADF` for `fd_*`, else `ENOSYS` |
@@ -300,7 +300,7 @@ sequenceDiagram
 
 ### Deny-by-default
 
-Capabilities are deny-by-default: a Plugin calls only imports whose Capability is in `Plugin.spec.capabilities`; the online check rejects artifacts needing more (RZ-CFG-028).
+Capabilities are deny-by-default: a Plugin calls only imports whose Capability is in `Plugin.spec.capabilities`; the online check rejects artifacts needing more (RZ-CFG-028). The imports of a filter of the proxy-wasm ABI do not say what it uses, so its Capabilities are checked on each call alone ([Activation](#activation)).
 
 | Capabilities | Risk | `ruralz bundle audit` finding |
 |---|---|---|
@@ -345,7 +345,7 @@ A Control-mode Node dials the relay as it dials the Control Stream, with its cur
 | Part | Media type (proposed) | Content |
 |---|---|---|
 | Manifest | OCI image manifest, artifact type `application/vnd.ruralz.plugin.v1` | One config and one layer |
-| Config | `application/vnd.ruralz.plugin.config.v1+json` | The `ruralz.plugin.v1` artifact config message `ArtifactConfig` in its JSON encoding: ABI, Phases, Capabilities, `configSchema`, PDK version, as `abi`, `phases`, `capabilities`, `configSchema` and `pdkVersion` |
+| Config | `application/vnd.ruralz.plugin.config.v1+json` | The `ruralz.plugin.v1` artifact config message `ArtifactConfig` in its JSON encoding: ABI, Phases, Capabilities, `configSchema`, PDK version, as `abi`, `phases`, `capabilities`, `configSchema` and `pdkVersion`, which is empty for a filter of the proxy-wasm ABI |
 | Layer | `application/wasm` | The guest binary |
 | Signature | OCI referrer holding a Sigstore bundle | Publisher identity, keyless OIDC or key |
 
@@ -360,10 +360,10 @@ Publishers sign at `ruralz plugin push` with Sigstore, keyless or with a key, as
 | Command | Role in packaging |
 |---|---|
 | `ruralz plugin init` | Scaffold a PDK project, `plugin.yaml` and tests, pinning this CLI's PDK version |
-| `ruralz plugin build` | Compile with TinyGo or cargo, check the module as activation does, derive Phases and Capabilities; for TypeScript, bundle the script and link it to the PDK's engine behind the [import shim](#import-shim); for C#, Planned (M4: Traffic and Plugins), compile with the .NET SDK and put that shim in the place of the WASI functions its runtime imports |
+| `ruralz plugin build` | Compile with TinyGo or cargo, check the module as activation does, derive Phases and Capabilities; for TypeScript, bundle the script and link it to the PDK's engine behind the [import shim](#import-shim); for C#, Planned (M4: Traffic and Plugins), compile with the .NET SDK and put that shim in the place of the WASI functions its runtime imports; for a [filter of the proxy-wasm ABI](../reference/01-cli-and-api-surface.md#filters-of-the-proxy-wasm-abi), compile it with its SDK or take the module that the project names |
 | `ruralz plugin test` | Run `ruralz.plugintest.v1` cases on the same wazero host and limits as `ruralzd` |
 | `ruralz plugin push` | Publish to an OCI registry with its `ArtifactConfig`, sign, verify, print the digest |
-| `ruralz plugin inspect` | Show ABI, Phases, Capabilities, digest and signatures, flagging a module that disagrees with its `ArtifactConfig` |
+| `ruralz plugin inspect` | Show ABI, Phases, Capabilities, digest and signatures, flagging a module that disagrees with its `ArtifactConfig`; of a filter also the version of its ABI and the functions it imports that a Node does not serve |
 
 The example Bundle's `geo-block` uses the Rust PDK, which needs no WASI. Its country header MUST come from a trusted edge that overwrites client values; otherwise use `authz.geoip`.
 
@@ -407,10 +407,10 @@ A Plugin changes only through a new Revision, so every swap rides the Hot Reload
 1. **Fetch.** From the artifact cache, or a pull by digest: from the registry in file mode, through Ruralz Control's relay in Control mode.
 2. **Verify.** Digest and Sigstore signature, before compilation.
 3. **Compile.** Once per digest, after the structure check.
-4. **Warm.** Unchanged pools carry over ([Compile before swap](01-system-overview.md#compile-before-swap) step 3). Replacement pools warm to their predecessor's 1-minute peak busy count plus headroom (target), within share and swap headroom, auth and authz first; other new pools warm to 1, or 0 if they do not fit, never a NACK. Replaced pools trim idle instances to max(1, busy) (target). At boot `/readyz` turns 200 only after warming (pack section 8.5).
+4. **Warm.** Unchanged pools carry over ([Compile before swap](01-system-overview.md#compile-before-swap) step 3). Replacement pools warm to their predecessor's 1-minute peak busy count plus headroom (target), within share and swap headroom, auth and authz first; other new pools warm to 1, or 0 if they do not fit, never a NACK. Replaced pools trim idle instances to max(1, busy) (target). The pools of filters of the proxy-wasm ABI, whose instances may take long to start, have rules of their own for both ([Start](#start), [Instances and requests](#instances-and-requests)). At boot `/readyz` turns 200 only after warming (pack section 8.5).
 5. **Swap.** One atomic snapshot swap publishes the new Filter Chains.
 6. **Serve pinned.** In-flight requests take later Phases, `onChunk` and `onLog` included, from their snapshot's pools, so none is dropped or sees two versions.
-7. **Retire.** At zero pinned requests, or when the K = 2 retired-snapshot limit (target) closes pinned streams, the pools no live snapshot holds close, and with a digest's last pool its runtime and compilation cache, once no activation, fill or abandoned compile works in them any more, which frees its code at the next garbage collection; a rollback recompiles from the artifact cache.
+7. **Retire.** At zero pinned requests, or when the K = 2 retired-snapshot limit (target) closes pinned streams, the pools no live snapshot holds close, and with a digest's last pool its runtime and compilation cache, once no activation, fill or abandoned compile works in them any more, nor an instance of a filter a last call such as that of its timer, which frees its code at the next garbage collection; a rollback recompiles from the artifact cache.
 
 Warm minimums that can never fit the cap are RZ-CFG-052, which validation reports; other failures before step 5 NACK per [Failure semantics](#failure-semantics-and-the-rz-plg-registry).
 
@@ -617,13 +617,14 @@ The harness is `internal/pluginhost/harness`: it loads a Plugin binary on the Pl
 | Host fakes | State Store, clock and random source with injectable failures, and State Store latency | `ruralz plugin test` |
 | Limit cases | Traps, deadline, memory, budget and parking match `ruralzd` | `ruralz plugin test` |
 | ABI conformance | Host Function, encoding and WASI tables; the Go/TinyGo, Rust and TypeScript scaffolds, and the C# one, Planned (M4: Traffic and Plugins), activate; a Plugin with only `request.headers.read` cannot read `authorization`; CONTINUE after an advisory error continues, after a sticky one gets `RZ-PLG-006`; a key handle signs, verifies and computes HMACs while no key byte reaches guest memory; secret fields reach only `rz_configure`, and guest logs redact them; no data crosses requests; trap, deadline and memory cases through each PDK's panic and allocation paths; a parked State Store call keeps its deadline | Ruralz CI, `test/conformance/plugin` ([Testing and quality strategy](../engineering/03-testing-and-quality-strategy.md#conformance-suites)) |
+| Filter corpus, Planned (M4: Traffic and Plugins) | Filters written against the published Rust SDK of the proxy-wasm ABI, built for each target of it: they change headers, read a body and answer for it, count in the shared data, hold requests for a timer, and report each value that the host serves | Ruralz CI, `test/conformance/plugin/proxywasm` |
 | Hot Reload case | A request spanning a swap finishes on the old version; a `state.read` swap at 20,000 requests/s (target) yields no `RZ-PLG-005` | Ruralz CI |
-| Fuzzing | Malformed pointers, lengths, header writes, memory growth past the limit; the engines, scripts and modules that the linker of the [import shim](#import-shim) takes | Ruralz CI |
+| Fuzzing | Malformed pointers, lengths, header writes, memory growth past the limit; what a filter passes to the host functions of the proxy-wasm ABI; the engines, scripts and modules that the linker of the [import shim](#import-shim) takes | Ruralz CI |
 | End to end | A Route with the Plugin behind a local `ruralzd` | `ruralz test run` |
 
 ### Observability
 
-Calls emit span `ruralz.filter.<name>`. [Observability](10-observability.md) defines `ruralz_plugin_call_duration_seconds`, `ruralz_plugin_call_overhead_seconds`, `ruralz_plugin_failures_total` (codes include `RZ-PLG-008` to `RZ-PLG-011`), `ruralz_plugin_pool_instances`, `ruralz_plugin_pool_wait_seconds`, `ruralz_plugin_memory_reserved_bytes`, `ruralz_plugin_guest_events_total`, `ruralz_plugin_guest_logs_total` and reason `plugin_pool_degraded`, shown while a fault breaker is open; disabled signatures show as `ruralz_node_degraded_info{reason="plugin_signature_off"}`.
+Calls emit span `ruralz.filter.<name>`. [Observability](10-observability.md) defines `ruralz_plugin_call_duration_seconds`, `ruralz_plugin_call_overhead_seconds`, `ruralz_plugin_failures_total` (codes include `RZ-PLG-008` to `RZ-PLG-011`), `ruralz_plugin_pool_instances`, `ruralz_plugin_pool_wait_seconds`, `ruralz_plugin_memory_reserved_bytes`, `ruralz_plugin_guest_events_total`, `ruralz_plugin_guest_logs_total` and reason `plugin_pool_degraded`, shown while a fault breaker is open; disabled signatures show as `ruralz_node_degraded_info{reason="plugin_signature_off"}`. The callback of a filter of the proxy-wasm ABI counts as a call in its Phase. Its ticks and last callbacks have no Phase, so only their failures count, and an instance is busy in `ruralz_plugin_pool_instances` while a request has its context there.
 
 ## Performance model
 
@@ -649,6 +650,7 @@ One wazero host-call microbenchmark measured 47.62 ns ([source](https://github.c
 | C#, Planned (M4: Traffic and Plugins): 1,000 loop steps, each with a `Dictionary` access | 0.5 ms or less typical (hypothesis) |
 | C#, Planned (M4: Traffic and Plugins): a 64 KiB JSON body, read and parsed | 5 ms or less typical (hypothesis) |
 | C#, Planned (M4: Traffic and Plugins): instance creation, `rz_configure` included | 5 ms or less typical (hypothesis) |
+| Filter of the proxy-wasm ABI, Planned (M4: Traffic and Plugins): instance creation, a web application firewall with a large rule set | 1.5 s typical (hypothesis), 10 s at most (target) |
 
 ### Sizing
 
@@ -663,6 +665,8 @@ By Little's law, busy instances per pool ≈ call rate × (guest time + State St
 | `state.read` 16 MiB, brownout | Round trips reach the 50 ms `stateStoreTimeout` | 1,000 wanted (hypothesis); 62 park, the rest get `RZ-PLG-010` until the breaker opens, then `RZ-STS` |
 | `state.read` 64 MiB, healthy, 8 cores | 20,000 requests/s; N = 16, R = 2, parked bound 14 | 20 wanted (hypothesis); the excess gets `RZ-PLG-010`: needs a 4 GiB cap, N = 32 |
 | `onChunk` | 1,000 streams × 100 chunks/s × 20 µs | 2 cores (hypothesis) |
+| Filter of the proxy-wasm ABI, header-only | 20,000 requests/s of 50 ms each, 3 calls of 20 µs; N = 32 | 1.2 computing (hypothesis); all 32 busy, with about 31 requests each (hypothesis) |
+| Filter of the proxy-wasm ABI, body inspection, 256 MiB | 200 requests/s, 2 calls of 5 ms; N = 2 | 2 computing (hypothesis), so both are always busy, the queue only grows and requests get `RZ-PLG-005`: needs an 8 GiB cap, N = 8 |
 
 The 2 GiB default cap (target) fits a reference Bundle of 20 pools × 4 busy instances × 16 MiB, 1.25 GiB (hypothesis), plus swap headroom; audit flags the 64 MiB `state.*` Plugin (guaranteed parked bound 12). [Capacity planning](../operations/03-capacity-planning.md) SHOULD budget `onChunk` per stream.
 
@@ -678,7 +682,7 @@ This is the Plugin part of the threat model [Security and identity](08-security-
 | PT-2 | Tampered artifact or mutated tag | Digest on every fetch; Sigstore `enforce` | A compromised publisher |
 | PT-3 | Capability over-grant | Import-derived Capabilities; shims; runtime checks; audit; flagged diffs | A granted `credentials.read` exposes credentials; bodies may carry them |
 | PT-4 | Auth bypass by a failing Plugin | Auth and authz closed only; audit of `open` enforcing Plugins | Other `open` classes skip on failure |
-| PT-5 | CPU loop in a call or `rz_configure` | Deadlines with interruption; discard | One timeout per call |
+| PT-5 | CPU loop in a call or `rz_configure` | Deadlines with interruption; discard | One timeout per call; half a processor for each pool of a proxy-wasm filter that hangs in its [start](#start) (target) |
 | PT-6 | Memory exhaustion | Page limits; full reservation; pool share | Refused instances |
 | PT-7 | Host work amplification | Call budget; the deadline inside Host Functions; log and metric caps | Bounded cost |
 | PT-8 | Pool exhaustion by slow input or State Store brownout | Bounded wait; pool share; parked bound; breaker short-circuit | That pool degrades |
@@ -693,20 +697,257 @@ This is the Plugin part of the threat model [Security and identity](08-security-
 | PT-17 | Header injection or request smuggling | Write validation; framing recomputed | None known |
 | PT-18 | Registry SSRF or credential leak | Host allowlist; address refusal | A compromised allowlisted host |
 | PT-19 | Decisions on spoofable input | Trusted-edge rule; authenticated split attributes | Misconfiguration |
+| PT-20 | A filter of the proxy-wasm ABI reads what it was not granted through the functions that serve many things under one name | The Capability of each header map, buffer and property is checked on each call; the list of [properties](#properties) is closed; credentials are in no map without `credentials.read` | What a granted Capability shows |
+| PT-21 | A filter reaches the shared data or the requests of another Plugin | Shared data is per Plugin and digest; a context number names a request of the filter's own instance; no function names another Plugin | The Policies of one Plugin share its data, so what one Route leaves there another reads |
+| PT-22 | Timers use CPU without a request | At least 100 ms between two ticks of an instance (target), the deadline and the call budget of a call, the compute slots of the pool, the fault breaker | 5% of a core per instance at the default `limits.timeout` (target) |
+| PT-23 | A filter holds requests back | A waiting request takes no compute slot and ends with the Route's `timeout`; a pause that nothing can end is `RZ-PLG-011` at once | Requests of the filter's own Routes wait |
+| PT-24 | One request that breaks a filter fails the others of its instance | New requests go to the instance with the fewest; at most 1,000 contexts per instance (target); fault breaker | The requests of one instance, each under `failureMode` |
+| PT-25 | A filter that decides nothing passes for one that protects a Route | `ruralz plugin test` shows it before a Route relies on the filter; the warning about functions that a Node does not serve | A filter that registers its contexts under a root ID lets every request pass (OQ-wasm-plugin-system-29) |
+| PT-26 | A log line of one request shows what belongs to another of the same instance | A line ends when the filter acts on another context, and has the trace ID and the redaction of the request that it is for ([WASI functions](#host-functions-of-a-filter)) | What a filter keeps of one request and writes for another |
+
+## proxy-wasm adapter
+
+The adapter, Planned (M4: Traffic and Plugins), runs filters of the proxy-wasm ABI ([source](https://github.com/proxy-wasm/spec)) on the Plugin host. A filter is a Plugin whose `spec.abi` is `proxy-wasm`, and a `plugin` Policy uses it as any other Plugin. What this document says of instances, limits, memory, `RZ-PLG` codes, the fault breaker, `failureMode`, telemetry and the hot-swap holds for a filter too, except where this section says otherwise.
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Plugin
+metadata:
+  name: team-header
+spec:
+  image: ghcr.io/acme/filters/team-header:2.1.0@sha256:0f5b1f1b7c1f0a7f8a5b8e0a2b6c9d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c
+  abi: proxy-wasm
+  phases: [onRequestHeaders, onResponse]
+  capabilities: [request.headers.write, response.headers.write]
+  configSchema:
+    type: object
+    required: [text]
+    additionalProperties: false
+    properties:
+      text: {type: string, x-ruralz-raw: true}   # the filter gets this text instead of JSON
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata:
+  name: team-payments
+spec:
+  type: plugin
+  plugin: team-header
+  config:
+    text: "x-team: payments"
+```
+
+### Activation
+
+The checks of a filter are those of any Plugin, with these rules in the place of the [Contract](#contract):
+
+| What | Rule |
+|---|---|
+| Version | The marker that the module exports names it: `proxy_abi_version_0_1_0`, `proxy_abi_version_0_2_0` or `proxy_abi_version_0_2_1`. No marker, more than one and that of another version are RZ-CFG-028 |
+| Phases | `spec.phases` lists the Phases in which the filter runs, and the module exports the [callback](#phases-and-callbacks) of each (RZ-CFG-028). An SDK exports every callback, so one whose Phase is not listed is no fault: it never runs |
+| Exports | Those that the host calls have the signatures of the version. `proxy_on_memory_allocate` or `malloc` is among them, by which the host gets guest memory for what it answers (RZ-CFG-028) |
+| Imports | Functions that the adapter links, with their signatures, else RZ-CFG-028. A module imports functions that it never calls, so no import asks for a Capability: each call is checked. `ruralz plugin build` and `ruralz plugin inspect` list the Capabilities that the imports could use |
+| Outbound calls and shared queues | Not served. Their functions are linked all the same, since an SDK imports them whether or not the filter uses them, and [answer](#host-functions-of-a-filter) that the call failed or that nothing is there. `ruralz plugin build`, the online stage and the activation warn of a filter that imports one, and name the functions |
+| `configSchema` | Takes the keyword `x-ruralz-raw` and not `x-ruralz-key`, for which the ABI has no function (RZ-CFG-021) |
+
+### Start
+
+A new instance starts outside any request. Filters do much work there, as a web application firewall does that reads its rules, so the whole start has 10 s (target), and no bound of host calls:
+
+1. The module's own start runs: `_initialize` where it is exported, and `main` after it, as filters of the Rust SDK have both; else `_start`, as filters of the C++ SDK have it; else `__wasm_call_ctors`.
+2. `proxy_on_context_create` makes the root context, number 1, which stands for the Plugin with the `config` of its Policy.
+3. `proxy_on_vm_start` gets an empty configuration.
+4. `proxy_on_configure` gets the configuration of the Policy.
+
+A callback that returns false refuses its configuration: RZ-CFG-051, or `RZ-PLG-008` in a refill. So does a trap. A start that takes longer than its time is the transient RZ-CFG-051, which names the Policy and the Plugin. A callback that the module does not export is left out.
+
+The configuration is the Policy's `config` as canonical JSON, with the values of its `x-ruralz-secret` fields in place, as `rz_configure` gets it. A filter that takes another text marks a field of its `configSchema` with `x-ruralz-raw: true`, and gets what that field holds and nothing around it. The field is a `string` and the only property of a root with `additionalProperties: false` (RZ-CFG-021), and may be an `x-ruralz-secret` too.
+
+The root ID and the configuration of the VM are empty (OQ-wasm-plugin-system-29). A filter of the C++ SDK that registers its contexts under a root ID then gets contexts of the SDK that do nothing ([source](https://github.com/proxy-wasm/proxy-wasm-cpp-sdk/blob/main/proxy_wasm_intrinsics.cc)): it activates, and lets every request pass. `ruralz plugin test` shows that before a Route relies on such a filter.
+
+No request waits for a start, and no Plugin for the starts of another one:
+
+- **Beside each other.** Every instance but the first of a new pool starts on its own, and no worker of the pool manager waits for it. As many start at a time on a Node as the pool manager has workers, max(1, `GOMAXPROCS`/2), and one of each Plugin in any case (target). The others wait for their turn.
+- **The end.** A start ends at once, in a loop of the filter as well as at its next host function, when its pool closes, when the activation that waits for it ends, and when the Node stops.
+- **A failed start** degrades its pool, `RZ-PLG-008`, which serves on with the instances that it has. Until the next one is there, instances start one at a time, each after as long as the failed one took, and after 1 s (target) at least.
+- **An activation** waits for the first instance of each new pool, and the Revision is refused when that fails. In a pool that takes the place of another one it waits for the others that the Policy needs too, until 30 s (target) after the first filter of the Revision began to build. After that the pool serves with what it has, a warning in the log names it, and the rest follows. When an activation waits for longer than 1 s (target), the log says for which Policy and Plugin.
+- **The compile deadline** of 60 s (target) is for all filters of a Revision together. Past it the message of the transient RZ-CFG-044 names the Policies and Plugins for which the Node still waited ([Activation](03-data-plane.md#activation)).
+- **The online stage** starts an instance for each `config`, one after the other, with the same 10 s (target) for each. After one that takes longer it tries no other Policy of this Plugin, and the finding says how many are left. `ruralz plugin test` starts an instance for each case.
+
+### Phases and callbacks
+
+| Phase | Callbacks | What the filter is told |
+|---|---|---|
+| `onRequestHeaders` | `proxy_on_context_create`, `proxy_on_request_headers` | The number of header entries that it sees, and, from 0.2.0 on, `end_of_stream` for a request without a body |
+| `onRequestBody` | `proxy_on_request_body` | The size of the whole body, with `end_of_stream`. A request without a body has no such call |
+| `onUpstreamRequest` | `proxy_on_context_create`, `proxy_on_request_headers` | As in `onRequestHeaders`, of one attempt: each attempt is a request of its own to the filter |
+| `onUpstreamResponseHeaders` | `proxy_on_response_headers` | The same of the response. An attempt without a response has no such call |
+| `onUpstreamResponseBody` | `proxy_on_response_body` | The size of the whole body, with `end_of_stream`. A response without a body has no such call |
+| `onResponse` | `proxy_on_response_headers` | The same of the response that the client gets, whose body the filter does not see here |
+| `onLog` | `proxy_on_done`, `proxy_on_log`, `proxy_on_delete` | Nothing. It can read the headers and properties once more |
+| None: the request is over | `proxy_on_done`, `proxy_on_delete` | Nothing, and the request is not there any more. This is the end for a filter without `onLog` |
+| `onRoute`, `onChunk` | None | `spec.phases` cannot list them (RZ-CFG-028) |
+
+The callbacks for trailers, for the data and the connections of TCP, for the answers of outbound calls, for queues and for foreign functions never run: no Phase has trailers, a Filter Chain runs on requests and not on connections, and nothing gives the filter what the others tell of.
+
+- **Two scopes.** `spec.phases` fixes the scope of a Policy, as for any Plugin (RZ-CFG-020). At Gateway or Route scope a filter sees the client's request and the response to the client, and at Upstream scope an attempt with its response and the body of that. A filter that needs the bodies of both is two Plugins of one `image`, each with a Policy, and the two know nothing of each other.
+- **Requests the filter did not see.** A filter that lists a Phase of the request has no part in the response to a request that ended before its first callback, and `onLog` gives such a request a context for its last callbacks. One that lists no Phase of the request gets its context in the first Phase that it lists.
+- **A pause in front of the body.** A callback returns `Continue`, or any other action to pause. A pause in a headers callback that the callback for the body follows holds nothing back. Nothing has gone on yet, so the filter reads the body next and can still change the headers, or answer.
+- **Any other pause.** The request waits until the filter goes on with it by `proxy_continue_stream`, in 0.1.0 `proxy_continue_request` or `proxy_continue_response`, or answers it. It does so in the same callback, or in a later call of the instance after `proxy_set_effective_context`, as filters do from `proxy_on_tick`. A request that waits holds no instance from others and no compute slot.
+- **A pause that nothing ends.** Without a [timer](#instances-and-requests) the filter has no later call that could end the pause, so it is `RZ-PLG-011` at once, and the same when the filter stops its timer. The wait also ends with the request: at the Route's `timeout`, `RZ-PLG-011`, or when the client leaves. When the instance leaves the pool it ends with the code of that.
+- **Answers.** `proxy_send_local_response` works once in every Phase before the response is committed, with a status from 200 to 599. It ends the request, or takes the place of the response in a Phase of the response ([Short-circuit](03-data-plane.md#short-circuit)). A gRPC or gRPC-Web call for which the filter names a gRPC status gets it as 200 in the media type of the call, with `Grpc-Status` and the body of the answer as `Grpc-Message`. Nobody reads the `details`.
+- **Closing a stream.** `proxy_close_stream` answers without a body, as a Node has no response that it only breaks off: with 403 for a request, and with 502 in the place of a response. This function and `proxy_continue_stream` can also name the streams of a TCP connection, which no request has here: `Ok`, without effect.
+- **The end.** `proxy_on_done` comes first, and a filter that returns false there asks for more time. It gets none, as nothing that it could wait for is served: the other callbacks follow at once, and a later `proxy_done` changes nothing.
+
+*Figure 4: a filter holds a request until a tick of its timer, on the instance to which the request is pinned.*
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant FC as Filter Chain executor
+    participant PH as Plugin host
+    participant A as Instance of the filter
+    FC->>PH: onRequestHeaders of request 7
+    PH->>PH: take the instance with the fewest requests
+    PH->>A: proxy_on_context_create, proxy_on_request_headers
+    A-->>PH: Pause
+    Note over PH,A: request 7 waits, and calls of other requests run on the instance
+    PH->>A: proxy_on_tick
+    A->>PH: proxy_set_effective_context of request 7, proxy_continue_stream
+    A-->>PH: end of the tick
+    PH-->>FC: continue with the next Policy
+    FC->>PH: onLog of request 7
+    PH->>A: proxy_on_done, proxy_on_log, proxy_on_delete
+```
+
+### Host functions of a filter
+
+Each function of the three versions is linked for a filter of any version, since SDKs import what the version of their marker does not have. Functions that serve several things under one name are checked for what each call asks.
+
+| Host function | Capability | What it does here |
+|---|---|---|
+| `proxy_log` | `log.write` | One guest log line: `trace` counts as `debug` and `critical` as `error` |
+| `proxy_get_log_level` | None | The lowest level that the Node writes |
+| `proxy_get_current_time_nanoseconds` | `clock.read` | The Node's clock, Unix nanoseconds |
+| `proxy_set_tick_period_milliseconds` | `clock.read` | Starts, changes or with 0 stops the [timer](#instances-and-requests) of the instance |
+| `proxy_get_configuration` | None | The configuration, of 0.1.0 |
+| `proxy_get_buffer_bytes`, `proxy_get_buffer_status` | `request.body.read` or `response.body.read`, none for a configuration | A part of the body, in the callback for that body alone, else `NotFound`; or the configuration |
+| `proxy_set_buffer_bytes` | `request.body.write` or `response.body.write` | Puts bytes in the place of a part of the body, ahead of it or behind it. Past the body limit or the buffer budget it is `InternalFailure` and changes nothing |
+| `proxy_get_header_map_pairs`, `proxy_get_header_map_size` | `request.headers.read` and `request.metadata.read`, or `response.headers.read` | The whole map |
+| `proxy_get_header_map_value` | `request.headers.read`, `request.metadata.read` for a pseudo-header and `host`, or `response.headers.read` | The lines of one name, joined with `, `. A name that is not there is `NotFound`, and an empty value in 0.1.0 |
+| `proxy_set_header_map_pairs`, `proxy_add_header_map_value`, `proxy_replace_header_map_value`, `proxy_remove_header_map_value` | `request.headers.write` or `response.headers.write` | Changes the map, in the Phases in which `request_header_set` and `response_header_set` may, else `BadArgument` |
+| `proxy_continue_stream`, `proxy_continue_request`, `proxy_continue_response` | None | Ends the pause of the request or of its response |
+| `proxy_send_local_response`, `proxy_close_stream` | `response.send` | [Answers](#phases-and-callbacks) |
+| `proxy_get_property` | That of the [property](#properties) | One of the list, or one that the filter has set |
+| `proxy_set_property` | `context.use` | Keeps a value for the later callbacks of this request; nobody else reads it |
+| `proxy_get_shared_data` | `state.read` | The [shared data](#instances-and-requests) of the Plugin on this Node |
+| `proxy_set_shared_data` | `state.write` | The same, with a compare-and-swap number: `CasMismatch` when another value is there |
+| `proxy_define_metric`, `proxy_increment_metric`, `proxy_record_metric`, `proxy_get_metric` | `metrics.write` | Counters, gauges and histograms of the filter |
+| `proxy_set_effective_context` | None | Makes the functions act on another request of the instance, one that waits for the filter, or with 0 or 1 on the root context, until the callback ends. An unknown number is `BadArgument` |
+| `proxy_done`, `proxy_get_status`, `proxy_clear_route_cache` | None | No effect here: no context waits for its end, no outbound call has a status, and a Route is fixed before the first callback |
+| `proxy_call_foreign_function` | None | `NotFound`: the Node has none to offer |
+| `proxy_http_call`, `proxy_grpc_call`, `proxy_grpc_stream` | None | `InternalFailure`: the Node makes no outbound call for a filter |
+| `proxy_grpc_send`, `proxy_grpc_cancel`, `proxy_grpc_close` | None | `NotFound`: no call or stream has this number |
+| `proxy_register_shared_queue` | None | `Ok`, and the number of a queue that stays empty |
+| `proxy_resolve_shared_queue`, `proxy_enqueue_shared_queue` | None | `NotFound`: no queue has this name or number |
+| `proxy_dequeue_shared_queue` | None | `Empty` |
+| `emscripten_notify_memory_growth`, `pthread_equal` | None | What the C++ toolchain expects of a host |
+
+- **A denied Capability** fails the call with `RZ-PLG-006`, whatever the filter makes of the answer, as `ERR_DENIED` does under Plugin ABI v1. The function answers `InternalFailure`, since the ABI has no status for it, and the error names the function and the Capability.
+- **The deadline** holds inside these functions as the [Host Function rules](#host-function-table) have it, for header maps, bodies, answers, the configuration and the keys and values of shared data as well. Past it the call ends with `RZ-PLG-002`, and what a function was about to change stays as it was. One more step runs to its end once it starts: the look-up of a key in the shared data, which is never longer than that data may be.
+- **What the Node does not serve.** An SDK ends the instance, and with it every request there, on a status that it does not expect of a function ([source](https://github.com/proxy-wasm/proxy-wasm-rust-sdk/blob/main/src/hostcalls.rs)). So the functions for outbound calls and shared queues answer as if the call had failed or nothing were there, which each SDK hands to the filter, and the filter decides what becomes of its request. For `proxy_register_shared_queue` the ABI has no such status, hence the queue that stays empty.
+- **A wrong pointer** is an answer, `InvalidMemoryAccess` or, in a function of WASI, `EFAULT`, when what it points to is not all inside the filter's memory. Under Plugin ABI v1 it is a trap, which here would fail every request of the instance.
+- **Header maps.** An entry per field line: the pseudo-headers first, then the names in lower case and in alphabetical order. The pseudo-headers are `:method`, `:path`, `:authority` and `:scheme`, with `host` for `:authority`, and `:status`. Without `credentials.read` the credentials of [Host Function rules](#host-function-table) are not in a map, and not in its size or the number that a headers callback is told. The maps of trailers are empty.
+- **Header writes** follow the rule of message writes. `:path` changes the path and query that the request goes on with, under the rules of a [`transform.request`](03-data-plane.md#transform-policies) that rewrites a path, and never the Route. The Node makes the fields of the framing and the connection itself, so writing one has no effect. The other pseudo-headers, `host` and the trace context cannot change: `BadArgument`, unless the value is the one that is there, since a filter may put back a map that it has read. A map that holds one entry which cannot be written changes nothing.
+- **Metrics.** What a counter counts is added to `ruralz_plugin_guest_events_total{policy, name}`, under its name in lower case, with `_` for what is neither a letter nor a digit, cut at 32 bytes. That holds for the first 16 such names of a Policy. Every later counter, a gauge and a histogram stay inside the filter, whose instances share the values.
+
+A filter's WASI functions are those of the [shim](#host-function-table), under the module names `wasi_snapshot_preview1` and `wasi_unstable`, with the answers that the runtimes of the SDKs count on:
+
+| WASI import | Shim result for a filter |
+|---|---|
+| `fd_write` to fd 1 or 2 | A guest log line per line of text, under `log.write`, however many writes a line comes in. A line ends with the call too, and when the filter acts on another context. An empty line is none |
+| `fd_fdstat_get`, `fd_seek`, `fd_close` on fd 1 and 2 | Success: an output that can only be written to |
+| `poll_oneoff` | Success at once, without an event, so a guest that sleeps goes on |
+| `sched_yield` | Success |
+
+- **Whose line.** A guest log line is for the context that the filter acts on as it writes the line, and has the trace ID of that request, or none for the root context. The credentials of that request and of the one that the callback is for are redacted in it.
+- **Many lines.** A line counts for at least 256 bytes (target) of the 16 KiB (target) that a call logs, as every guest log line does ([Default limits](#default-limits)), so a call has room for 64 lines at most. Of the host calls it takes none: that is the write, however many lines are in it. What a full log has no room for counts as one dropped line per write or `proxy_log`, and the line that it cuts is marked as truncated. So a runtime that prints a lot loses log lines and never the request.
+
+The runtime of Go asks for the time and for random numbers as it starts, so a filter in Go needs `clock.read` and `random.read` whatever it does itself. What a panic says, in Go and in Rust, goes to the standard error, so `log.write` brings it into the guest log.
+
+### Properties
+
+`proxy_get_property` serves these paths, written here with a dot between their segments. Every other path is `NotFound`, and so is a value that the Node does not know.
+
+| Property | Value | Capability |
+|---|---|---|
+| `plugin_name` | The name of the Plugin | None |
+| `plugin_root_id`, `plugin_vm_id` | Empty | None |
+| `request.path`, `request.url_path`, `request.query` | The path with the query, the path, and the query, as the request goes on | `request.metadata.read` |
+| `request.method`, `request.scheme`, `request.host`, `request.protocol` | The protocol as the client speaks it, such as `HTTP/2` | `request.metadata.read` |
+| `request.id` | The request ID | `request.metadata.read` |
+| `request.time`, `request.duration` | When the request began, and in `onLog` how long it took | `request.metadata.read` |
+| `request.size` | The length of the client's body, when it is told in front | `request.metadata.read` |
+| `request.referer`, `request.useragent`, `request.headers.<name>` | The header field | `request.headers.read`, `request.metadata.read` for a pseudo-header |
+| `request.headers`, `response.headers` | The header map, as `proxy_get_header_map_pairs` writes it | As for that function |
+| `source.address`, `source.port` | The client, behind trusted proxies: the address with its port, and the port | `request.metadata.read` |
+| `connection.requested_server_name`, `connection.tls_version` | Of the client's TLS connection, such as `TLSv1.3` | `request.metadata.read` |
+| `route_name` | The Route | `request.metadata.read` |
+| `cluster_name`, `upstream.address`, `upstream.port` | The Upstream and its endpoint, in the Phases of an attempt | `request.metadata.read` |
+| `response.code`, `response.size`, `response.headers.<name>` | Of the response, in its Phases and in `onLog` | `response.headers.read` |
+
+Text comes as its bytes, a number as 64 bits in little endian, a time as such a number of Unix nanoseconds and a length of time as one of nanoseconds. The certificate of a client, the Node's own addresses and everything about other requests are not served.
+
+### Instances and requests
+
+- **Affinity.** A filter keeps what it knows of a request in its own memory, so every callback of a request runs on the instance that had the first. A new request goes to the free instance with the fewest requests, and an instance has the contexts of at most 1,000 requests (target).
+- **Serialized calls.** One call at a time runs on an instance, and the calls that wait for it run in the order in which they came. A request waits for its instance up to `limits.timeout`, so that the call which it finds there can take all of its own time, and a new request waits for any instance up to 1 ms (target). The wait holds no compute slot and ends with the request. A call that gets no turn in this time fails with `RZ-PLG-005`. The request keeps its context, so its later callbacks still run.
+- **Queues.** When several requests wait for one instance, the calls before the last one have `limits.timeout` together, and not each: past that the last one fails, however short it is itself. So a callback takes twice `limits.timeout` at most, its wait included. A Policy whose calls come close to the limit needs an instance for each request at a time, and a Node cap whose share has room for them ([Default limits](#default-limits)).
+- **Pools.** Every Policy has a pool of its own, since a timer and the metrics belong to one. N, the calls at a time and the warm minimum follow the [Default limits](#default-limits). No pool of filters is a `state.*` pool, as their shared data is on the Node. The pool manager adds instances as for any pool, where a busy one is one with requests, so that requests seldom wait for each other.
+- **Growth.** Requests that only wait for their Upstream would take the memory of other Plugins that way. So the pool manager adds more instances than the calls of requests need only while no more than half of the Node's Plugin memory is taken (target), a replacement pool in a hot-swap included. Past that a pool grows when each of its instances has a call, when they can take no more requests, and when a request has waited for its instance for longer than 1 ms (target). An instance that takes seconds to [start](#start) is there for later requests: those of the meantime share the others, and the error of one that gets none, `RZ-PLG-005`, says how many are starting.
+- **Deadline.** `limits.timeout` bounds each callback, and a wait is no part of it. A callback runs to its end also when its request is over, as other requests live in the same instance.
+- **Faults.** A trap, the deadline and the memory limit take the instance with them. Each request that has its context there fails with the same code, in its wait or at its next Phase, and the Policy's `failureMode` decides for each. Where that lets a request go on, the filter has no part in it any more.
+- **Fault breaker.** It is asked once for a request, at its first callback, and for every tick. So it never cuts off a request that it has let through.
+- **Recycling.** After 100,000 calls (target) an instance makes room for a new one as soon as no request has a context in it. Beside other instances it takes no new request meanwhile, one instance of a pool at a time, and the requests that are still in it after 10 minutes (target), such as long streams, get `RZ-PLG-005`. The only instance of a pool goes on until there is another one, which may take long to start.
+- **Hot-swap.** A request stays with the instance and the pool of its snapshot. A pool that gets a successor keeps its instances until the first request comes to that, as the Node may still refuse the new Revision, unless the two do not fit beside each other. Then it gives back those without a request, and starts no more but for a late request of its own snapshot. When it [retires](#hot-swap-lifecycle), its instances end with `proxy_on_done` and `proxy_on_delete` for the root context.
+- **Timers.** Each instance has a timer of its own, which the filter starts under `clock.read` and which runs by the Node's clock as long as the instance is in service. `proxy_on_tick` comes one period after the timer starts, and then one period after the end of the tick before. Periods are at least 100 ms (target). A tick is a call like any other: it takes its turn behind the calls that wait for the instance already, and has the same deadline, host call budget and compute slots. One that fails counts for the Policy and logs the first failure in a row.
+- **Shared data.** One map per Plugin and artifact digest on each Node, for all pools of it. It outlives a hot-swap of `config`, `limits` or Policies, in which a counter should go on, and a new digest starts with none, as another version of a filter may keep something else under a key. It goes with the last pool. It is not in the State Store: each Node counts for itself, and starts empty.
+
+### Limits
+
+Beside the [Default limits](#default-limits), which all hold:
+
+| Limit | Value | On breach |
+|---|---|---|
+| Start of an instance | 10 s, without a bound of host calls (target) | RZ-CFG-051 for the first one of a pool, `RZ-PLG-008` for the others |
+| Instances that start at a time on a Node | max(1, `GOMAXPROCS`/2), and one of each Plugin in any case (target) | The others wait for their turn |
+| Wait of an activation for more than the first instance of a pool | Until 30 s after the first filter of the Revision began to build (target) | The pool serves with the instances that it has |
+| Requests with a context in one instance | 1,000 (target) | The request waits for another instance, then `RZ-PLG-005` |
+| Wait of a request for the instance with its context | `limits.timeout` | `RZ-PLG-005` |
+| Instances of a pool beyond those that its calls need | Up to 50% of the Node's Plugin memory (target) | None is added until the calls need it |
+| Period of a timer | At least 100 ms (target) | A shorter one is 100 ms |
+| Header entries of one write | 1,000 (target) | `BadArgument` |
+| Properties that a filter sets | 4 KiB per request (target) | `InternalFailure` |
+| Shared data of a Plugin on a Node | 10,000 keys and 4 MiB (target) | `InternalFailure`, and one log line. No other key goes to make room |
+| Metrics that the instances of a pool define | 1,000, with names of 1 KiB (target) | `BadArgument` |
+
+A filter says how much memory it starts with. One of the C++ SDK starts with all of the 16 MiB (target) default, so `limits.memoryBytes` has to be higher before it can grow. One that embeds a web application firewall with a large rule set can need 170 MiB and 1.5 s to start, and a `limits.timeout` of 50 ms (hypothesis).
+
+Each Policy of a filter has an instance of its own to start, and a Node builds the Filters of max(1, `GOMAXPROCS`/2) Policies at a time. So with a start of 1.5 s about 160 such Policies fit into the compile deadline on 8 processors (hypothesis). More of them need a filter that starts faster, or one Policy for several Routes.
 
 ## proxy-wasm stance
 
-Decision ([ADR-0005](../adr/0005-plugin-abi-v1.md)): Plugin ABI v1 is the only primary contract, and a proxy-wasm compatibility adapter is Planned (M4: Traffic and Plugins); the proxy-wasm ABI lacks deny-by-default Capabilities, `onChunk` and the one-round-trip rule. The adapter is Ruralz code: `mosn.io/proxy-wasm-go-host` was last pushed in 2024 ([source](https://github.com/mosn/proxy-wasm-go-host)) on wazero v1.2.1 and `wasmer-go` ([source](https://github.com/mosn/proxy-wasm-go-host/blob/main/go.mod)), and the original repository is gone ([source](https://github.com/tetratelabs/proxy-wasm-go-host)).
+Decision ([ADR-0005](../adr/0005-plugin-abi-v1.md)): Plugin ABI v1 is the only primary contract, and a proxy-wasm compatibility [adapter](#proxy-wasm-adapter) is Planned (M4: Traffic and Plugins); the proxy-wasm ABI lacks deny-by-default Capabilities, `onChunk` and the one-round-trip rule. The adapter runs filters that exist. What is written for Ruralz uses a PDK:
 
-| Adapter rule | Statement |
-|---|---|
-| Mapping | Request callbacks map to `onRequestHeaders` and `onRequestBody`, response callbacks to `onUpstreamResponseHeaders` and `onUpstreamResponseBody`, `proxy_on_configure` ([source](https://github.com/proxy-wasm/spec)) to `rz_configure` |
-| Affinity | Stream state lives in guest memory, so each request is pinned to one instance for its context's life; calls are serialized; 1,000 contexts per instance (target) (OQ-wasm-plugin-system-17) |
-| Capabilities | Multiplexed imports are checked per call on their selector; property paths pass an allowlist |
-| Unsupported imports | Outbound calls, timers and shared queues fail activation with RZ-CFG-028 |
-| Limits | The same limits, `RZ-PLG` codes and `failureMode` behavior |
-| Identification | OQ-wasm-plugin-system-8: `abi` accepts only `ruralz.plugin.v1` |
-| Conformance | The ABI conformance suite plus a proxy-wasm filter corpus |
+| | Plugin ABI v1 | A filter through the adapter |
+|---|---|---|
+| Capabilities | The imports state them, so the online stage refuses an excess | Each call is checked, so a missing one shows when a request needs it |
+| Streams | Each chunk, in `onChunk` | None: a body is read as a whole |
+| State across requests | The State Store, for every Node | The shared data of one Node |
+| Keys and the Consumer | Handles to keys that stay in the host; `consumer_info` | Neither |
+| Instances | Any idle one for each call, so a fault fails one call | One for all calls of a request, so a fault fails every request with a context there |
+
+The adapter is Ruralz code: `mosn.io/proxy-wasm-go-host` was last pushed in 2024 ([source](https://github.com/mosn/proxy-wasm-go-host)) on wazero v1.2.1 and `wasmer-go` ([source](https://github.com/mosn/proxy-wasm-go-host/blob/main/go.mod)), and the original repository is gone ([source](https://github.com/tetratelabs/proxy-wasm-go-host)).
 
 ## Open questions
 
@@ -716,15 +957,14 @@ Decision ([ADR-0005](../adr/0005-plugin-abi-v1.md)): Plugin ABI v1 is the only p
 | OQ-wasm-plugin-system-2 | How is a weighted per-request canary expressed? | (a) Rollout canary only (current); (b) A Policy weight; (c) A CEL hash | configuration-model | No |
 | OQ-wasm-plugin-system-5 | Should Plugins make outbound calls? | (a) No (current); (b) An `http.call` Capability | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-7 | May `ruralz dev run` load an unpushed artifact? | (a) No, use a local registry; (b) A local path | cli-and-api-surface | No |
-| OQ-wasm-plugin-system-8 | How does a Plugin declare the proxy-wasm ABI? | (a) A new `abi` value; (b) Import detection; (c) A separate kind | configuration-model | Yes, for Planned (M4: Traffic and Plugins) |
 | OQ-wasm-plugin-system-10 | Is a wall-clock limit enough? | (a) Wall clock, budget, fault breaker (current); (b) CPU time; (c) Upstream metering | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-11 | Does Ruralz ship a Python PDK? | (a) Not planned (current); (b) Community | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-13 | How do Nodes advertise their ABI level to Rollouts? | (a) A heartbeat field; (b) A new identifier per addition | control-plane-and-gitops | Yes, for the first addition |
 | OQ-wasm-plugin-system-15 | Will the Configuration model register maxima of 256 MiB and 1 s (target) and grant `response.send` in `geo-block`? | (a) Yes (proposed); (b) Other values | configuration-model | No |
-| OQ-wasm-plugin-system-17 | How does adapter pinning interact with recycling and faults? | (a) Recycle only when unpinned; (b) No adapter recycling | wasm-plugin-system | Yes, for Planned (M4: Traffic and Plugins) |
 | OQ-wasm-plugin-system-18 | Should Security and identity reword "never share memory across requests"? | (a) Reword (proposed); (b) A fresh-instance mode | security-and-identity | No |
 | OQ-wasm-plugin-system-23 | The wazero study refuted the interim early-release rule: `CompiledModule.Close` leaves the last closed module mapped while a shared compilation cache lives. Does the owner adopt the measured replacement that ADR-0004 and this document now state? | (a) A compilation cache per digest, closed with the digest's last pool (current); (b) One shared cache, accepting retained code up to the peak number of compiled digests | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-24 | The wazero study refuted the interim accounting of 4 × Wasm bytes per digest and `limits.memoryBytes`: a digest compiles once, and toolchain binaries map up to 5.34 times their bytes. Does the owner adopt the measured replacement? | (a) 6 × Wasm bytes plus 128 KiB per distinct digest (current); (b) Another factor or allowance | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-25 | The wazero study refuted "no compile cancellation": with 2 or more compilation workers the deadline stops a compile between functions. Should compiles run on at least 2 workers so the cold compilation limit cancels them? | (a) Keep `WithCompilationWorkers` at max(1, `GOMAXPROCS`/4) and the abandoned-compile bound (current); (b) max(2, `GOMAXPROCS`/4), keeping the bound for the function in progress | wasm-plugin-system | No |
 | OQ-wasm-plugin-system-26 | Which Environment name namespaces the `rzplg:` keys of a file-mode Node that watches a Bundle directory, which has no trust policy Environment? | (a) The Environment of `RURALZ_TRUST_POLICY_FILE` when set, else none (`rzplg::`) (current); (b) A process setting naming it | wasm-plugin-system | No |
-| OQ-wasm-plugin-system-28 | Which WASI imports beyond the shim table may a guest link: `sched_yield` and `proc_raise` fail activation today? | (a) Keep the table (current); (b) `sched_yield` succeeds as a no-op, `proc_raise` traps | wasm-plugin-system | No |
+| OQ-wasm-plugin-system-28 | Which WASI imports beyond the shim table may a guest of Plugin ABI v1 link: `sched_yield` and `proc_raise` fail activation today? | (a) Keep the table (current); (b) `sched_yield` succeeds as a no-op, `proc_raise` traps | wasm-plugin-system | No |
+| OQ-wasm-plugin-system-29 | How does a Bundle give a filter of the proxy-wasm ABI the root ID under which it registers its contexts, and the configuration of its VM? Without them a filter of the C++ SDK that names a root ID does nothing | (a) Not at all: both are empty (current); (b) A field `rootId` of the `Plugin` for the root ID alone (proposed); (c) Fields for both | configuration-model | Yes, for filters with a root ID (M4) |

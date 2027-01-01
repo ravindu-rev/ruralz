@@ -15,24 +15,44 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // sharedPipeline is the pipeline every binary builds, with the offline
 // Policy checks and the CEL compiler, shared by the tests.
-var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
+var sharedPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) { return newPipeline(nil) })
+
+// previewPipeline is sharedPipeline of a build that serves the milestone in
+// progress.
+var previewPipeline = sync.OnceValues(func() (*pipeline.Pipeline, error) {
+	preview := milestone.Preview()
+	return newPipeline(&preview)
+})
+
+// newPipeline builds a pipeline that serves what serving names, nil for what a
+// release does.
+func newPipeline(serving *milestone.Serving) (*pipeline.Pipeline, error) {
 	c, err := cel.New()
 	if err != nil {
 		return nil, err
 	}
 	now := func() time.Time { return time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC) }
-	return pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: 2, Now: now})
-})
+	return pipeline.New(pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: 2, Now: now, Serving: serving,
+	})
+}
 
 // audited runs the one-file Bundle of docs through the pipeline and
 // returns Check's findings, failing the test unless the run is valid.
 func audited(t *testing.T, docs ...string) []Finding {
 	t.Helper()
-	p, err := sharedPipeline()
+	return auditedBy(t, sharedPipeline, docs...)
+}
+
+// auditedBy is audited with the pipeline that build returns.
+func auditedBy(t *testing.T, build func() (*pipeline.Pipeline, error), docs ...string) []Finding {
+	t.Helper()
+	p, err := build()
 	if err != nil {
 		t.Fatal(err)
 	}

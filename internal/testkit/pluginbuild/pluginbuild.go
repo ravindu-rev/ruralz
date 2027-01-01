@@ -4,12 +4,14 @@
 // Package pluginbuild builds Plugin guests with the PDK toolchains for the
 // suites that run them (docs/engineering/03-testing-and-quality-strategy.md
 // "Conformance suites" and "Integration tests"): a Go PDK guest with
-// TinyGo, as a WASI reactor; the cdylibs of a Rust PDK Cargo workspace with
-// cargo for a wasm32 target, offline and from the workspace's Cargo.lock;
-// TypeScript PDK projects as ruralz plugin build builds them, with the PDK, the
-// esbuild and the TypeScript of a checkout's sdk/typescript; and C# PDK projects
-// as it builds them too, with the .NET SDK on PATH and the packages below a
-// checkout's sdk/dotnet, which no feed adds to. A toolchain that is missing is
+// TinyGo, and a filter of the proxy-wasm ABI in Go with the Go toolchain,
+// each as a WASI reactor; the cdylibs of a Cargo workspace, guests of the
+// Rust PDK or filters of the proxy-wasm ABI, with cargo for a wasm32 target,
+// offline and from the workspace's Cargo.lock; TypeScript PDK projects as
+// ruralz plugin build builds them, with the PDK, the esbuild and the
+// TypeScript of a checkout's sdk/typescript; and C# PDK projects as it builds
+// them too, with the .NET SDK on PATH and the packages below a checkout's
+// sdk/dotnet, which no feed adds to. A toolchain that is missing is
 // ErrNoToolchain, on which a suite skips unless EnvToolchains is "required", as
 // in CI.
 package pluginbuild
@@ -38,7 +40,8 @@ import (
 const EnvToolchains = "RURALZ_TEST_PDK_TOOLCHAINS"
 
 // ErrNoToolchain reports a missing toolchain: a program that is not on PATH or
-// does not run on this platform, or a PDK that a make target has not built.
+// does not run on this platform, crates that cargo has not fetched, or a PDK
+// that a make target has not built.
 var ErrNoToolchain = errors.New("pluginbuild: no PDK toolchain")
 
 // Required reports whether EnvToolchains is "required".
@@ -60,18 +63,31 @@ func Check(tb testing.TB, err error) {
 }
 
 // TinyGo builds the Go guest module in dir into the file out with the
-// tinygo on PATH, as a WASI reactor without debug information. The module
-// builds alone: a go.work file would override its replace directives.
+// tinygo on PATH, as a WASI reactor without debug information.
 func TinyGo(ctx context.Context, dir, out string) error {
-	tinygo, err := exec.LookPath("tinygo")
+	return buildGo(ctx, "tinygo", dir, out, nil, "-target=wasip1", "-no-debug")
+}
+
+// Go builds the module in dir, a filter of the proxy-wasm ABI, into the file
+// out with the go on PATH, as a WASI reactor.
+func Go(ctx context.Context, dir, out string) error {
+	return buildGo(ctx, "go", dir, out, []string{"GOOS=wasip1", "GOARCH=wasm"})
+}
+
+// buildGo builds the Go module in dir into the file out with the compiler of
+// this name on PATH, as a library, with flags and env added. The module builds
+// alone: a go.work file would override its replace directives.
+func buildGo(ctx context.Context, compiler, dir, out string, env []string, flags ...string) error {
+	path, err := exec.LookPath(compiler)
 	if err != nil {
-		return fmt.Errorf("%w: tinygo is not on PATH", ErrNoToolchain)
+		return fmt.Errorf("%w: %s is not on PATH", ErrNoToolchain, compiler)
 	}
-	cmd := exec.CommandContext(ctx, tinygo, "build", "-target=wasip1", "-buildmode=c-shared", "-no-debug", "-o", out, ".") //nolint:gosec // G204: the pinned toolchain on a guest the caller names.
+	args := append([]string{"build", "-buildmode=c-shared", "-o", out}, flags...)
+	cmd := exec.CommandContext(ctx, path, append(args, ".")...) //nolint:gosec // G204: the toolchain of the run on a guest the caller names.
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOWORK=off")
+	cmd.Env = append(append(os.Environ(), "GOWORK=off"), env...)
 	if b, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("tinygo build %s: %w\n%s", dir, err, bytes.TrimSpace(b))
+		return fmt.Errorf("%s build %s: %w\n%s", compiler, dir, err, bytes.TrimSpace(b))
 	}
 	return nil
 }
@@ -100,6 +116,22 @@ func Cargo(ctx context.Context, dir, target, targetDir string, crates ...string)
 		out[c] = bin
 	}
 	return out, nil
+}
+
+// CargoFetched reports whether Cargo can build the workspace in dir for target, where
+// the workspace has crates of crates.io: the toolchain with the target is installed, and
+// cargo has fetched the crates that its Cargo.lock names. It is ErrNoToolchain otherwise.
+func CargoFetched(ctx context.Context, dir, target string) error {
+	cargo, err := exec.LookPath("cargo")
+	if err != nil {
+		return fmt.Errorf("%w: cargo is not on PATH", ErrNoToolchain)
+	}
+	cmd := exec.CommandContext(ctx, cargo, "fetch", "--offline", "--locked", "--target", target) //nolint:gosec // G204: the pinned toolchain on a workspace the caller names.
+	cmd.Dir = dir
+	if b, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: cargo fetch --locked has not run in %s: %w\n%s", ErrNoToolchain, dir, err, bytes.TrimSpace(b))
+	}
+	return nil
 }
 
 // ArtifactPath is where cargo writes crate's release module for target

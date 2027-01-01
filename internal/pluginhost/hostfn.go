@@ -26,7 +26,7 @@ func hostLog(c *call, m api.Memory, stack []uint64) int32 {
 		return errInvalid
 	}
 	checkRange(m, p, l)
-	c.guestLog(level, view(m, p, min(l, logMessageBytes)), uint64(l))
+	c.guestLog(c.reqCtx, level, view(m, p, min(l, logMessageBytes)), l > logMessageBytes)
 	return 0
 }
 

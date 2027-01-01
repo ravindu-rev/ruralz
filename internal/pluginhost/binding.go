@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -19,8 +20,8 @@ import (
 
 // binding is one plugin Policy's view of the host, which every call of the
 // Policy's Filter carries: what it may do, where its state lives and the
-// budgets it shares across requests. It is immutable but for its
-// synchronized limiters and event names.
+// budgets it shares across requests. It is immutable but for what is
+// synchronized: its limiters, its event names and serves.
 type binding struct {
 	// policy is the Policy's metadata.name, plugin its Plugin's.
 	policy, plugin string
@@ -48,6 +49,10 @@ type binding struct {
 	logger *slog.Logger
 	// tel are the Policy's Plugin metrics.
 	tel policyMetrics
+	// build numbers the Builds of filters of the proxy-wasm ABI in their order, and
+	// serves is set once a request came to that of this one.
+	build  int64
+	serves *atomic.Bool
 }
 
 // stateBinding is where a Policy's guest state lives: the rzplg: keys of

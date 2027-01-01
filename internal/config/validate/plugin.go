@@ -110,16 +110,20 @@ func (u *unit) pluginSecrets(p *v1alpha1.Policy) {
 }
 
 // pluginMarkers reports a configSchema whose markers or rules the host
-// cannot honor (RZ-CFG-021, configschema.Read): a malformed marker, a
-// malformed x-ruralz-validations, or one of the three keywords where the
-// host would not honor it.
+// cannot honor (RZ-CFG-021, configschema.Read and Layout.Fits): a malformed
+// marker, a malformed x-ruralz-validations, or a keyword where the host would
+// not honor it or under an ABI that has nothing for it.
 func (u *unit) pluginMarkers(p *v1alpha1.Plugin) {
-	_, err := configschema.Read(p.Spec.ConfigSchema)
-	if err == nil {
-		return
-	}
+	layout, err := configschema.Read(p.Spec.ConfigSchema)
 	hint := "mark a secret field x-ruralz-secret: true and a key field x-ruralz-key: {algorithm: <JWA>, operations: [sign, verify] or [hmac]}"
 	switch {
+	case err == nil:
+		if err = layout.Fits(p.Spec.ABI); err == nil {
+			return
+		}
+		hint = "x-ruralz-key is for abi ruralz.plugin.v1, and x-ruralz-raw for abi proxy-wasm"
+	case strings.HasPrefix(err.Error(), configschema.KeywordRaw):
+		hint = "mark x-ruralz-raw: true the only property of the configSchema, of type string, beside additionalProperties: false"
 	case errors.Is(err, configschema.ErrPlacement):
 		hint = "state markers and x-ruralz-validations on the root or under properties, items and additionalProperties, not inside a marked field"
 	case errors.Is(err, configschema.ErrRule):
@@ -242,7 +246,8 @@ const (
 // its limits, and pools whose warm minimums, one instance each, pass the
 // cap together, at the Gateway's limits.maxPluginMemoryBytes. Plugin
 // Policies share a pool, as on a Node, when their Plugins' image digests
-// and limits and their canonical configs are equal.
+// and limits and their canonical configs are equal, but for those of the
+// proxy-wasm ABI, which have one each, and no larger share for their state.*.
 func checkPluginPools(ix *bundleIndex, l locator, out *sink) {
 	nodeCap := int64(defaultNodeCap)
 	if ix.gw != nil && ix.gw.Spec.Limits != nil && ix.gw.Spec.Limits.MaxPluginMemoryBytes != nil {
@@ -268,8 +273,9 @@ func checkPluginPools(ix *bundleIndex, l locator, out *sink) {
 		if lim := pl.Spec.Limits; lim != nil && lim.MemoryBytes != nil {
 			mem = int64(*lim.MemoryBytes)
 		}
+		filters := pl.Spec.ABI == v1alpha1.PluginABIProxyWasm
 		share := int64(poolShare)
-		if slices.Contains(pl.Spec.Capabilities, v1alpha1.CapabilityStateRead) || slices.Contains(pl.Spec.Capabilities, v1alpha1.CapabilityStateWrite) {
+		if !filters && (slices.Contains(pl.Spec.Capabilities, v1alpha1.CapabilityStateRead) || slices.Contains(pl.Spec.Capabilities, v1alpha1.CapabilityStateWrite)) {
 			share = statePoolShare
 		}
 		if mem > nodeCap*share/100 {
@@ -296,6 +302,9 @@ func checkPluginPools(ix *bundleIndex, l locator, out *sink) {
 			digest = digest[i+1:]
 		}
 		key := digest + "\x00" + strconv.FormatInt(mem, 10) + "\x00" + timeout + "\x00" + configOf(r)
+		if filters {
+			key = p.Metadata.Name
+		}
 		if !pools[key] {
 			pools[key] = true
 			warm += mem

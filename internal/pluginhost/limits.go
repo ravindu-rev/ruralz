@@ -21,7 +21,8 @@ const (
 	pageBytes = 64 << 10
 
 	// callBudget is the Host Function calls one Phase call may make; the
-	// next one returns ERR_BUDGET.
+	// next one returns ERR_BUDGET. The start of a filter of the proxy-wasm ABI
+	// has no such bound.
 	callBudget = 1000
 	// stepBytes is the most guest memory that the Host Functions of a call go
 	// through between two looks at its deadline.
@@ -49,8 +50,8 @@ const (
 	// pool raises plugin_parked_bound_low.
 	parkedBoundLow = 16
 
-	// instantiateTimeout bounds instantiating an instance and its
-	// rz_configure call.
+	// instantiateTimeout bounds instantiating an instance of a guest of Plugin
+	// ABI v1 and its rz_configure call.
 	instantiateTimeout = 100 * time.Millisecond
 	// refillPerSecond caps the refills of faulted instances per pool.
 	refillPerSecond = 10
@@ -106,6 +107,43 @@ const (
 	metricNames = 16
 	// metricNameMax is the longest event name.
 	metricNameMax = 32
+)
+
+// Limits of a filter of the proxy-wasm ABI beside those above
+// (docs/architecture/05-wasm-plugin-system.md "proxy-wasm adapter", Limits;
+// targets).
+const (
+	// contextsPerInstance caps the requests that have a context in one instance.
+	contextsPerInstance = 1_000
+	// mapEntries caps the entries of a header map that a filter writes at once.
+	mapEntries = 1_000
+	// spreadShare is the percentage of the Node cap up to which a pool takes an
+	// instance that only keeps its requests apart.
+	spreadShare = 50
+	// startTimeout bounds the whole start of an instance.
+	startTimeout = 10 * time.Second
+	// startPause is the least time after a start that failed in which its pool starts no
+	// instance: it is as long as the failed start took.
+	startPause = time.Second
+	// warmTimeout is how long after the first one of them began the Builds of a Revision
+	// wait for more than one instance of a pool.
+	warmTimeout = 30 * time.Second
+	// waitLogged is how long a Build waits for its instances before the Node logs which
+	// Plugin the activation waits for.
+	waitLogged = time.Second
+	// tickMinimum is the shortest time between two calls of proxy_on_tick.
+	tickMinimum = 100 * time.Millisecond
+	// drainTimeout is how long an instance that has served its calls waits for its
+	// last requests to end.
+	drainTimeout = 10 * time.Minute
+	// tendTurns is how many things the pool manager does for the instances of one
+	// pool before it looks at another pool.
+	tendTurns = 16
+
+	// closedRequest and closedResponse are the statuses of the answer that
+	// proxy_close_stream gives.
+	closedRequest  = 403
+	closedResponse = 502
 )
 
 // accountedCode returns the compiled code accounted for a binary of n

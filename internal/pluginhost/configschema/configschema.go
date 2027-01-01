@@ -7,7 +7,9 @@
 // x-ruralz-secret: true holds a SecretValue whose Node-resolved value
 // rz_configure receives in its place; a property marked x-ruralz-key:
 // {algorithm, operations} holds a SecretValue whose key stays in the host,
-// rz_configure receiving the key's handle in its place. Stage H of the
+// rz_configure receiving the key's handle in its place. A property marked
+// x-ruralz-raw: true holds the whole configuration of a proxy-wasm filter
+// that takes another text than JSON. Stage H of the
 // configuration pipeline lists their secret uses and refuses a literal in
 // one; the Plugin host resolves them. It imports only the configuration
 // types, so every binary links it.

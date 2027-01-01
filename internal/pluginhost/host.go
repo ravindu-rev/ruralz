@@ -6,18 +6,22 @@ package pluginhost
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost/proxywasm"
 )
 
 // hostFunc is one Host Function of Plugin ABI v1, or one WASI shim import:
 // its signature, the one Capability it needs, the Phases it is valid in
 // and whether rz_configure may call it
-// (docs/architecture/05-wasm-plugin-system.md "Host Function table").
+// (docs/architecture/05-wasm-plugin-system.md "Host Function table"). It is one
+// function of the proxy-wasm ABI as well, which decides by itself when it is valid
+// (docs/architecture/05-wasm-plugin-system.md "Host functions of a filter").
 type hostFunc struct {
 	name   string
 	params []api.ValueType
@@ -33,6 +37,22 @@ type hostFunc struct {
 	fn func(c *call, m api.Memory, stack []uint64) int32
 	// void marks a function without a result (proc_exit).
 	void bool
+
+	// The rest is for functions of the proxy-wasm ABI.
+
+	// uses are the Capabilities that fn checks itself on each call, by what the
+	// filter asks of it.
+	uses capSet
+	// back is fn for a function that calls the filter's allocator, in the context
+	// of the call.
+	back func(ctx context.Context, c *call, m api.Memory, stack []uint64) int32
+	// maybeVoid links an import without a result too: the specification of 0.1.0
+	// gives the function none, and the SDKs of that version one.
+	maybeVoid bool
+	// unserved marks a function that the adapter links and does not serve: fn only
+	// gives the answer with which a filter goes on. One without params links under
+	// any signature.
+	unserved bool
 }
 
 const (
@@ -102,19 +122,27 @@ func abiFuncs() []hostFunc {
 	}
 }
 
-// lookupImport returns the Host Function an import names, by module and
-// name.
-func lookupImport(module, name string) (hostFunc, bool) {
-	var fs []hostFunc
-	switch module {
-	case abiModule:
-		fs = abiFuncs()
-	case wasiModule:
-		fs = wasiFuncs()
+// hostFuncs returns what a guest of abi may import from module; nil for a module
+// that the host does not have.
+func hostFuncs(abi guestABI, module string) []hostFunc {
+	switch {
+	case abi == guestNative && module == abiModule:
+		return abiFuncs()
+	case abi == guestNative && module == wasiModule:
+		return nativeWASIFuncs()
+	case abi == guestFilter && module == filterModule:
+		return filterFuncs()
+	case abi == guestFilter && (module == wasiModule || module == wasiUnstable):
+		return filterWASIFuncs()
 	default:
-		return hostFunc{}, false
+		return nil
 	}
-	for _, f := range fs {
+}
+
+// lookupImport returns the Host Function that an import of a guest of abi names,
+// by module and name.
+func lookupImport(abi guestABI, module, name string) (hostFunc, bool) {
+	for _, f := range hostFuncs(abi, module) {
 		if f.name == name {
 			return f, true
 		}
@@ -133,6 +161,31 @@ func (f hostFunc) signature() funcType {
 	return t
 }
 
+// links reports whether an import of signature t can be linked to f.
+func (f hostFunc) links(t funcType) bool {
+	want := f.signature()
+	switch {
+	case f.unserved && f.params == nil:
+		for _, p := range t.params {
+			if p != valI32 && p != valI64 {
+				return false
+			}
+		}
+		return string(t.results) == string(want.results)
+	case f.maybeVoid && len(t.results) == 0:
+		return string(t.params) == string(want.params)
+	default:
+		return t.equal(want.params, want.results)
+	}
+}
+
+// as returns f with the signature t, which it links.
+func (f hostFunc) as(t funcType) hostFunc {
+	f.params = append([]api.ValueType(nil), t.params...)
+	f.void = len(t.results) == 0
+	return f
+}
+
 // errNoCall reports a Host Function call outside any guest call, such as
 // from a start function: the host traps the guest.
 var errNoCall = errors.New("pluginhost: Host Function called outside a Phase call or rz_configure")
@@ -141,18 +194,36 @@ var errNoCall = errors.New("pluginhost: Host Function called outside a Phase cal
 // memory: the host traps the guest, never itself.
 var errOutOfBounds = errors.New("pluginhost: guest buffer out of bounds")
 
-// instantiateHost instantiates the ruralz.plugin.v1 and
-// wasi_snapshot_preview1 host modules in rt.
-func instantiateHost(ctx context.Context, rt wazero.Runtime) error {
-	for _, mod := range []struct {
-		name  string
-		funcs []hostFunc
-	}{{abiModule, abiFuncs()}, {wasiModule, wasiFuncs()}} {
-		b := rt.NewHostModuleBuilder(mod.name)
-		for _, f := range mod.funcs {
-			b.NewFunctionBuilder().WithGoModuleFunction(gate(f), f.params, f.resultTypes()).WithName(f.name).Export(f.name)
+// instantiateHost instantiates in rt the host modules that the guest of info
+// imports from, each with the functions that it imports, under the signatures by
+// which it does. checkArtifact has accepted the imports.
+func instantiateHost(ctx context.Context, rt wazero.Runtime, info *moduleInfo) error {
+	type function struct{ module, name string }
+	abi := guestABIOf(info)
+	builders := map[string]wazero.HostModuleBuilder{}
+	var order []string
+	linked := map[function]bool{}
+	for _, im := range info.imports {
+		id := function{im.module, im.name}
+		if linked[id] {
+			continue
 		}
-		if _, err := b.Instantiate(ctx); err != nil {
+		linked[id] = true
+		f, ok := lookupImport(abi, im.module, im.name)
+		if !ok {
+			return fmt.Errorf("the host does not implement %s.%s", im.module, im.name)
+		}
+		b := builders[im.module]
+		if b == nil {
+			b = rt.NewHostModuleBuilder(im.module)
+			builders[im.module] = b
+			order = append(order, im.module)
+		}
+		f = f.as(im.typ)
+		b.NewFunctionBuilder().WithGoModuleFunction(gate(f), f.params, f.resultTypes()).WithName(f.name).Export(f.name)
+	}
+	for _, name := range order {
+		if _, err := builders[name].Instantiate(ctx); err != nil {
 			return err
 		}
 	}
@@ -178,22 +249,27 @@ func gate(f hostFunc) api.GoModuleFunc {
 		if c == nil {
 			panic(errNoCall)
 		}
-		r := c.enter(f, mod.Memory(), stack)
+		r := c.enter(ctx, f, mod.Memory(), stack)
 		if !f.void {
 			stack[0] = uint64(uint32(r)) //nolint:gosec // G115: an i32 result travels as its bit pattern.
 		}
 	}
 }
 
-// enter runs f for c after the checks, and ends a call past its deadline: a
-// guest without a loop goes from one Host Function to the next uninterrupted.
-func (c *call) enter(f hostFunc, m api.Memory, stack []uint64) int32 {
-	if c.timer != nil && c.timer.fired.Load() {
+// enter runs f for c after the checks, and ends a call past its deadline, and a
+// start that nobody waits for: a guest without a loop goes from one Host Function
+// to the next uninterrupted. The start of a filter makes as many calls as it
+// needs, since no request waits for it.
+func (c *call) enter(ctx context.Context, f hostFunc, m api.Memory, stack []uint64) int32 {
+	if c.timer != nil && c.timer.fired.Load() || c.unwanted() {
 		panic(errOverdue)
 	}
 	c.hostCalls++
-	if c.hostCalls > callBudget {
+	if c.hostCalls > callBudget && (c.pw == nil || !c.configuring) {
 		return c.stick(errBudget, "the call made more than the Host Function call budget")
+	}
+	if c.pw != nil {
+		return c.enterFilter(ctx, f, m, stack)
 	}
 	if f.capability != capNone && !c.b.caps.has(f.capability) {
 		return c.stick(errDenied, "the Capability "+f.capability.String()+" is not granted")
@@ -221,10 +297,15 @@ func (c *call) validPhase(f hostFunc) bool {
 	return true
 }
 
-// stick records a sticky error, the first one winning, and returns it.
+// stick records a sticky error, the first one winning, and returns what the
+// guest gets for it: the error itself, and a filter StatusInternalFailure, since
+// the proxy-wasm ABI has no number for any of them.
 func (c *call) stick(code int32, why string) int32 {
 	if c.sticky == 0 {
 		c.sticky, c.stickyWhy = code, why
+	}
+	if c.pw != nil {
+		return proxywasm.StatusInternalFailure
 	}
 	return code
 }
@@ -252,12 +333,16 @@ func text(m api.Memory, p, n uint32, most int) string {
 	return string(b[:min(len(b), most+1)])
 }
 
-// kept returns a copy of b, a view of guest memory, that outlives the call, and how
-// many bytes of the buffer budget it holds: they are reserved before the copy is
-// made, and given back when the deadline ends it. The error is the budget's, which
-// has no room for it.
-func (c *call) kept(b []byte) ([]byte, int64, error) {
-	held := jsonval.AllocSize(int64(len(b)), false)
+// kept returns a copy of parts, one behind the other, that outlives the call, as
+// guest memory does not, and how many bytes of the buffer budget it holds: they are
+// reserved before the copy is made, and given back when the deadline ends it. The
+// error is the budget's, which has no room for it.
+func (c *call) kept(parts ...[]byte) ([]byte, int64, error) {
+	n := 0
+	for _, b := range parts {
+		n += len(b)
+	}
+	held := jsonval.AllocSize(int64(n), false)
 	if err := c.x.Reserve(held); err != nil {
 		return nil, 0, err
 	}
@@ -267,8 +352,12 @@ func (c *call) kept(b []byte) ([]byte, int64, error) {
 			c.x.Release(held)
 		}
 	}()
-	out := make([]byte, len(b))
-	c.copyBytes(out, b)
+	out := make([]byte, n)
+	rest := out
+	for _, b := range parts {
+		c.copyBytes(rest, b)
+		rest = rest[len(b):]
+	}
 	whole = true
 	return out, held, nil
 }

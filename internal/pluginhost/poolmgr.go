@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -27,6 +29,10 @@ type poolSpec struct {
 	// previous is the pool the Policy used in the previous snapshot.
 	previous *pool
 	policy   string
+	plugin   string
+	// until is when the Build of a filter no longer waits for more than one
+	// instance.
+	until time.Time
 }
 
 // pool returns the pool of s, sharing an existing one of equal digest,
@@ -38,12 +44,28 @@ type poolSpec struct {
 // and the swap headroom, or to fewer when they do not fit, never a
 // failure for lack of memory. Its predecessor then trims its idle
 // instances to max(1, busy), and a pool left with none gets one from the
-// pool manager once memory frees.
+// pool manager once memory frees. A pool of filters, whose instances take
+// longer to start, warms by rules of its own (pwWarm), and so does one that
+// an older snapshot has left behind when its Revision comes back.
 func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 	key := poolKey{digest: s.digest.digest, config: configHash(s.conf.input), pages: s.pages, timeout: s.timeout}
+	filters := s.art.abi == guestFilter
+	if filters {
+		key.policy, key.plugin = s.policy, s.plugin
+	}
 	e.mu.Lock()
+	if filters {
+		e.builds++
+		s.binding.build = e.builds
+	}
 	if p, ok := e.pools[key]; ok && p.join(s.binding) {
 		e.mu.Unlock()
+		if filters && p != s.previous {
+			if _, err := p.pwWarm(ctx, s, false); err != nil {
+				e.releasePool(ctx, p, s.binding)
+				return nil, err
+			}
+		}
 		return p, nil
 	}
 	newCode := int64(0)
@@ -63,26 +85,36 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 		e: e, key: key, d: s.digest, rt: rt,
 		pages: s.pages, memBytes: s.memBytes, timeout: s.timeout, phases: s.art.phases, state: s.state, n: s.n,
 		config: s.conf.input, keys: s.conf.keys, secrets: s.conf.secrets,
-		idle: make(chan *instance, s.n), compute: make(chan struct{}, b.compute),
 		refs: 1,
 	}
 	e.retain(p)
 	p.hold(s.binding)
-	for range b.compute {
-		p.compute <- struct{}{}
+	if filters {
+		p.pw = newPWPool(s.art.version, e.share(s.plugin, s.digest.digest), b.compute)
+		p.pw.build = s.binding.build
+	} else {
+		p.idle, p.compute = make(chan *instance, s.n), make(chan struct{}, b.compute)
+		for range b.compute {
+			p.compute <- struct{}{}
+		}
 	}
 	p.breaker = newFaultBreaker(e.clk, func(bool) { go e.poolHealthChanged() })
 
-	count := warmMinimum
-	if prev := s.previous; prev != nil && prev.key != key {
-		_, busy := prev.peakBusy()
-		count = max(warmMinimum, busy+idleTarget(busy))
+	warmed := 0
+	if filters {
+		warmed, err = p.pwWarm(ctx, s, true)
+	} else {
+		count := warmMinimum
+		if prev := s.previous; prev != nil && prev.key != key {
+			_, busy := prev.peakBusy()
+			count = max(warmMinimum, busy+idleTarget(busy))
+		}
+		warmed, err = p.warm(ctx, count)
 	}
-	warmed, err := p.warm(ctx, count)
 	if err != nil {
 		p.closeInstances(ctx)
 		e.letGo(ctx, p)
-		return nil, warmError(s.policy, err)
+		return nil, p.warmError(s.policy, err)
 	}
 	e.mu.Lock()
 	if made, ok := e.pools[key]; ok && made.join(s.binding) {
@@ -94,13 +126,22 @@ func (e *Engine) pool(ctx context.Context, s poolSpec) (*pool, error) {
 	}
 	e.pools[key] = p
 	e.mu.Unlock()
+	if p.degraded() { // An instance beside the first one may have failed.
+		e.poolHealthChanged()
+	}
 	e.checkMemLimit()
+	if len(s.art.unserved) > 0 {
+		// It may never call them: an SDK imports them for every filter.
+		e.log.LogAttrs(ctx, slog.LevelWarn, "plugin imports functions that the node does not serve",
+			slog.String(catalog.KeyPolicy, s.policy), slog.String(catalog.KeyPlugin, s.plugin),
+			slog.String(catalog.KeyFunctions, strings.Join(s.art.unserved, ", ")))
+	}
 	if s.state {
 		if g := guaranteedParked(s.n); g < parkedBoundLow {
 			e.parkedLow(ctx, p, s.policy, g)
 		}
 	}
-	if prev := s.previous; prev != nil && prev != p {
+	if prev := s.previous; prev != nil && prev != p && !filters {
 		prev.trim(ctx)
 	}
 	if warmed < warmMinimum {
@@ -121,6 +162,9 @@ func (p *pool) join(b *binding) bool {
 	}
 	p.refs++
 	p.hold(b)
+	if p.pw != nil {
+		p.pw.build, p.pw.replaced = b.build, false
+	}
 	return true
 }
 
@@ -128,23 +172,26 @@ func (p *pool) join(b *binding) bool {
 func (p *pool) peakBusy() (computing, busy int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.peaks.note(p.e.clk.Now(), p.computing, p.busy)
+	p.note()
 	return p.peaks.peak()
 }
 
-// warmError maps a warm failure to its activation code: rz_configure
-// refusing the config, or the guest trapping while it configures, is
-// RZ-CFG-051; an instantiation past its limit is RZ-CFG-051 transient, as
-// the online stage decides whether it reproduces; another ABI version is
-// RZ-CFG-028.
-func warmError(policy string, err error) error {
+// warmError maps a warm failure to its activation code: a guest that refuses
+// the config, or traps while it starts with it, is RZ-CFG-051; an
+// instantiation past its limit is RZ-CFG-051 transient, as the online stage
+// decides whether it reproduces; another ABI version is RZ-CFG-028.
+func (p *pool) warmError(policy string, err error) error {
 	switch {
 	case errors.Is(err, errABIVersion):
 		return fail(CodeArtifact, "Policy %q: the Plugin artifact's rz_abi_version does not return %d", policy, abiVersion)
 	case errors.Is(err, errInstantiateDeadline):
 		return failTransient(CodeConfigRejected, "Policy %q: %v", policy, err)
+	case errors.Is(err, errStartDeadline):
+		return failTransient(CodeConfigRejected, "Policy %q, Plugin %q: %w", policy, p.configurer().plugin, err)
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
+	case p.pw != nil:
+		return fail(CodeConfigRejected, "Policy %q: the filter did not start with the Policy config: %s", policy, clip(err.Error()))
 	default:
 		return fail(CodeConfigRejected, "Policy %q: rz_configure did not accept the Policy config: %s", policy, clip(err.Error()))
 	}

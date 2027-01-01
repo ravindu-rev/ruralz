@@ -97,17 +97,25 @@ func (s capSet) add(c capability) capSet {
 // minus returns the Capabilities of s that t lacks.
 func (s capSet) minus(t capSet) capSet { return s &^ t }
 
+// names lists s in Capability order.
+func (s capSet) names() []v1alpha1.Capability {
+	var out []v1alpha1.Capability
+	for c, name := range capabilityNames() {
+		if s.has(capability(c)) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // String lists s in Capability order, comma-separated.
 func (s capSet) String() string {
 	var b strings.Builder
-	for c := capability(0); c < numCapabilities; c++ {
-		if !s.has(c) {
-			continue
-		}
+	for _, name := range s.names() {
 		if b.Len() > 0 {
 			b.WriteString(", ")
 		}
-		b.WriteString(c.String())
+		b.WriteString(string(name))
 	}
 	return b.String()
 }

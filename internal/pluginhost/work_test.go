@@ -44,12 +44,23 @@ type lookedAt struct {
 
 // AfterFunc arms the timer of a guest call that starts, and any other timer.
 func (c *lookedAt) AfterFunc(d time.Duration, f func()) clock.Timer {
-	if d == c.limit {
-		c.looks.Store(0)
-		c.calling.Store(true)
-		d += time.Hour
+	if d != c.limit {
+		return c.Fake.AfterFunc(d, f)
 	}
-	return c.Fake.AfterFunc(d, f)
+	c.looks.Store(0)
+	c.calling.Store(true)
+	return lateTimer{c.Fake.AfterFunc(d+time.Hour, f), c}
+}
+
+// lateTimer is the timer of a guest call, which is over once it stops.
+type lateTimer struct {
+	clock.Timer
+	c *lookedAt
+}
+
+func (t lateTimer) Stop() bool {
+	t.c.calling.Store(false)
+	return t.Timer.Stop()
 }
 
 // Since is a look at the deadline while a guest call runs.

@@ -113,6 +113,10 @@ func (p *pool) appendGauges(out []gaugeValue) []gaugeValue {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	idle, busy := int64(len(p.idle)), int64(p.busy)
+	if p.pw != nil {
+		// An instance is busy as long as a request has a context there.
+		idle = int64(len(p.pw.all)) - busy
+	}
 	var owner *binding
 	for i, b := range p.holders {
 		if b.tel.m == nil {

@@ -94,6 +94,10 @@ const imageName = "harness.test/plugin"
 // its State Store keys.
 const environment = "harness"
 
+// requestTimeout ends a request that a filter of the proxy-wasm ABI holds, as the
+// default of a Route's timeout does on a Node. No guest of Plugin ABI v1 can hold one.
+const requestTimeout = 15 * time.Second
+
 // ActivationError is an activation that failed. It wraps the activation's
 // error, which carries its RZ code.
 type ActivationError struct {
@@ -252,6 +256,13 @@ func (x *Exchange) Call(ctx context.Context, ph phase.Phase) (Result, error) {
 	if x.done {
 		return Result{}, errNoRequest
 	}
+	if x.p.o.Spec.ABI == v1alpha1.PluginABIProxyWasm {
+		cctx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		end := x.p.o.Clock.AfterFunc(requestTimeout-x.p.o.Clock.base.Since(x.began), func() { cancel(context.DeadlineExceeded) })
+		defer end.Stop()
+		ctx = cctx
+	}
 	x.enter(ph)
 	r := x.p.filter.Handle(ctx, ph, x)
 	out := Result{
@@ -270,9 +281,16 @@ func (x *Exchange) Finish(ctx context.Context) {
 		return
 	}
 	x.done = true
-	if f, ok := x.p.filter.(filter.Finisher); ok {
+	f, ok := x.p.filter.(filter.Finisher)
+	if !ok {
+		return
+	}
+	if x.legState != nil {
+		x.inLeg = true
 		f.Finish(ctx, x)
 	}
+	x.inLeg = false
+	f.Finish(ctx, x)
 }
 
 // source is the Plugin source of a harness: its one binary.

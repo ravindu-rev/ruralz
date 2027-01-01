@@ -103,6 +103,9 @@ type PluginFinding struct {
 	Plugin, Policy string
 	// Code is its RZ-CFG code.
 	Code string
+	// Severity is SeverityWarning for a finding that refuses nothing; any other,
+	// the zero value included, is an error.
+	Severity diag.Severity
 	// Path is where under the resource it applies: under spec.config for
 	// a Policy, under spec for a Plugin.
 	Path diag.Path

@@ -53,8 +53,8 @@ type record struct {
 }
 
 // shortCircuit records that p responded with status in ph. The first
-// short-circuit is the record's: request Phases end at a short-circuit, so
-// a request has at most one, and a leg at most one per attempt.
+// short-circuit is the record's: request Phases and a leg end at one, and what
+// a Policy of onResponse puts in its place afterwards leaves it the cause.
 func (r *record) shortCircuit(p *snapshot.Policy, ph phase.Phase, status int) {
 	if p == nil {
 		return

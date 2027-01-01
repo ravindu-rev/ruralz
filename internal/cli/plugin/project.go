@@ -101,7 +101,10 @@ type Project struct {
 	Dir      string
 	Name     string
 	Language string
-	Spec     v1alpha1.PluginSpec
+	// Module is the path in Dir of a filter that is built already, which a project of the
+	// proxy-wasm ABI may have in place of a Language.
+	Module string
+	Spec   v1alpha1.PluginSpec
 }
 
 // ModulePath is where build writes the project's module:
@@ -170,11 +173,10 @@ func (o Options) loadProject(ctx context.Context, sio command.IO, dir string) (*
 			}
 		case "language":
 			p.Language = d.language(m)
+		case "module":
+			p.Module = d.module(m)
 		case "abi":
-			if v := d.str(m); v != "" && v != string(v1alpha1.PluginABIV1) {
-				d.fail(m.Value.Pos, "abi must be %s", v1alpha1.PluginABIV1)
-			}
-			p.Spec.ABI = v1alpha1.PluginABI(m.Value.Text)
+			p.Spec.ABI = d.abi(m)
 		case "phases":
 			p.Spec.Phases = d.phases(m.Value)
 		case "capabilities":
@@ -193,11 +195,12 @@ func (o Options) loadProject(ctx context.Context, sio command.IO, dir string) (*
 			d.fail(m.KeyPos, "unknown field %q", m.Key)
 		}
 	}
-	for _, name := range []string{"format", "name", "language", "abi", "phases"} {
+	for _, name := range []string{"format", "name", "abi", "phases"} {
 		if _, ok := root.Get(name); !ok {
 			d.fail(root.Pos, "%s is required", name)
 		}
 	}
+	d.checkABI(root, p)
 	if n, ok := spec["limits"].(*tree.Node); ok {
 		p.Spec.Limits = d.limits(n)
 	}

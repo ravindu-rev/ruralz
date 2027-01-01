@@ -477,7 +477,7 @@ func TestProjectProblems(t *testing.T) {
 		body, want string
 	}{
 		{name: "an unknown field", body: project("[onRequestHeaders]", "[]") + "image: x\n", want: `7:1: unknown field "image"`},
-		{name: "another abi", body: strings.Replace(project("[onRequestHeaders]", "[]"), "ruralz.plugin.v1", "proxy-wasm", 1), want: "abi must be ruralz.plugin.v1"},
+		{name: "another abi", body: strings.Replace(project("[onRequestHeaders]", "[]"), "ruralz.plugin.v1", "proxy-wasm", 1), want: "4:6: abi proxy-wasm is Planned (M4: Traffic and Plugins)"},
 		{name: "an unknown Phase", body: project("[onEverything]", "[]"), want: `"onEverything" is no Phase`},
 		{name: "a Capability listed twice", body: project("[onRequestHeaders]", "[log.write, log.write]"), want: "Capability log.write is listed twice"},
 		{name: "a language of a later release", body: strings.Replace(project("[onRequestHeaders]", "[]"), "language: rust", "language: csharp", 1), want: "3:11: language csharp is Planned (M4: Traffic and Plugins)"},

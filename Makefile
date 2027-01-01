@@ -60,6 +60,13 @@ RUST_TARGETS := wasm32-unknown-unknown wasm32v1-none
 # target with every feature a Plugin can enable.
 RUST_PDK_METADATA = (cd $(RUST_PDK) && cargo metadata --locked --format-version 1 --all-features $(addprefix --filter-platform ,$(RUST_TARGETS)))
 
+# The filters of the proxy-wasm corpus, a Cargo workspace on the Rust SDK of that
+# ABI from crates.io, and the targets that this SDK builds for. Its
+# rust-toolchain.toml pins the toolchain of the others, to which rustup adds
+# the WASI target on first use.
+FILTERS := test/conformance/plugin/proxywasm/testdata/filters
+FILTER_TARGETS := wasm32-unknown-unknown wasm32-wasip1
+
 # The TypeScript PDK, an npm package, and the crate of its engine, whose
 # directory holds the toolchain and the settings that cargo builds it with, so
 # recipes cd there too.
@@ -208,7 +215,7 @@ export NOTES_FROM NOTES_TO
 TEST_FLAGS ?=
 
 .PHONY: help tools kubernetes lint fmt dco generate build test test-race test-nocgo \
-	supply-chain integration released pdk-typescript pdk-dotnet console release-dry-run release release-binaries release-image \
+	supply-chain integration released pdk-typescript pdk-dotnet filters console release-dry-run release release-binaries release-image \
 	release-chart release-scorecard release-package release-pdk clean
 
 help: ## List targets
@@ -294,7 +301,7 @@ $(H2SPEC): scripts/install-tools.sh
 $(H3SPEC): scripts/install-tools.sh
 	bash scripts/install-tools.sh h3spec
 
-lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(HELM) ## golangci-lint with .golangci.yml (config check, gofumpt and goimports diff, linters) on the module, on the Go PDK for the host and wasip1 and on the Go example Plugins for wasip1, cargo fmt and clippy on the Rust workspaces (cargo fmt alone on the engine of the TypeScript PDK, whose clippy needs a C compiler), actionlint with the pinned shellcheck on the workflows, then the buf rules checks: buf format, buf lint, buf breaking against BREAKING_MAIN and the newest release tags, and the generated protobuf code against buf generate; and helm lint --strict on the chart with each test values file
+lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(HELM) ## golangci-lint with .golangci.yml (config check, gofumpt and goimports diff, linters) on the module, on the Go PDK for the host and wasip1 and on the Go example Plugins for wasip1, cargo fmt and clippy on the Rust workspaces (cargo fmt alone on the engine of the TypeScript PDK, whose clippy needs a C compiler, and on the filters of the proxy-wasm corpus, whose clippy needs their SDK), actionlint with the pinned shellcheck on the workflows, then the buf rules checks: buf format, buf lint, buf breaking against BREAKING_MAIN and the newest release tags, and the generated protobuf code against buf generate; and helm lint --strict on the chart with each test values file
 	$(GOLANGCI_LINT) config verify
 	$(GOLANGCI_LINT) fmt --diff ./...
 	$(GOLANGCI_LINT) run ./...
@@ -302,7 +309,7 @@ lint: $(GOLANGCI_LINT) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PRO
 	cd sdk/go && $(GOLANGCI_LINT) run ./...
 	cd sdk/go && GOOS=wasip1 GOARCH=wasm $(GOLANGCI_LINT) run ./...
 	for d in $(GO_EXAMPLES); do (cd $$d && $(GOLANGCI_LINT) fmt --diff ./... && GOOS=wasip1 GOARCH=wasm $(GOLANGCI_LINT) run ./...); done
-	for ws in $(RUST_WORKSPACES) $(TS_ENGINE); do (cd $$ws && cargo fmt --check); done
+	for ws in $(RUST_WORKSPACES) $(TS_ENGINE) $(FILTERS); do (cd $$ws && cargo fmt --check); done
 	cd $(RUST_PDK) && cargo clippy --locked --all-targets --all-features -- -D warnings
 	for ws in $(RUST_WORKSPACES); do for t in $(RUST_TARGETS); do \
 		(cd $$ws && cargo clippy --locked --release --all-features --target $$t -- -D warnings); \
@@ -318,7 +325,7 @@ fmt: $(GOLANGCI_LINT) $(BUF) ## Rewrite files with gofumpt and goimports, the Ru
 	$(GOLANGCI_LINT) fmt ./...
 	cd sdk/go && $(GOLANGCI_LINT) fmt ./...
 	for d in $(GO_EXAMPLES); do (cd $$d && $(GOLANGCI_LINT) fmt ./...); done
-	for ws in $(RUST_WORKSPACES) $(TS_ENGINE); do (cd $$ws && cargo fmt); done
+	for ws in $(RUST_WORKSPACES) $(TS_ENGINE) $(FILTERS); do (cd $$ws && cargo fmt); done
 	$(BUF) format --write
 
 dco: ## DCO sign-off of every non-merge commit of DCO_RANGE (default origin/main..HEAD), Dependabot's commits aside
@@ -406,8 +413,9 @@ supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and 
 # which pdk-dotnet does, the packages npm makes and publishes, the chart's render
 # tests, the test that releasekit reads what Scorecard writes and the protocol
 # suite's external cases, and so do the directories of the API servers that
-# RURALZ_TEST_KUBERNETES asks for.
-integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2SPEC) $(H3SPEC) $(if $(RURALZ_TEST_KUBERNETES),kubernetes) pdk-typescript pdk-dotnet released ## make pdk-typescript, make pdk-dotnet and make released, then the tests of every package with some behind the tag integration: the conformance suites (the Plugin ABI suite building each PDK's guests, the protocol suite running h2spec and h3spec), the State Store, CLI and Node suites, the topology suite with its upgrade from the previous release, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
+# RURALZ_TEST_KUBERNETES asks for. The suites build the filters of the
+# proxy-wasm corpus offline, from the crates that filters has fetched.
+integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2SPEC) $(H3SPEC) $(if $(RURALZ_TEST_KUBERNETES),kubernetes) pdk-typescript pdk-dotnet filters released ## make pdk-typescript, make pdk-dotnet, make filters and make released, then the tests of every package with some behind the tag integration: the conformance suites (the Plugin ABI suite building each PDK's guests and the filters of the proxy-wasm corpus, the protocol suite running h2spec and h3spec), the State Store, CLI and Node suites, the topology suite with its upgrade from the previous release, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
 	if [[ -d "$(RELEASED_DIR)" ]]; then export RURALZ_TEST_RELEASED_DIR="$(RELEASED_DIR)"; fi; \
 	export CGO_ENABLED=1; \
 	without=$$(go list -tags netgo,osusergo -f '$(TEST_FILES)' ./...); \
@@ -487,6 +495,12 @@ pdk-dotnet: $(DOTNET) $(CS_PACKAGES)/go.mod $(CS_WASI_SDK)/go.mod ## The C# PDK:
 	if [[ "$$(uname -s)" == Darwin ]]; then echo "pdk-dotnet: skip the Plugin: its compiler does not run on macOS"; exit 0; fi; \
 	(cd $(CS_PDK) && $(RUN_DOTNET) publish package-test $(CS_RELEASE) -p:RuralzModulePath="$(CS_BUILT)/package-test.wasm"); \
 	echo "pdk-dotnet: a Plugin is $$(($$(wc -c <$(CS_PDK)/bin/package-test.wasm))) bytes before ruralz plugin build links it"
+
+filters: ## The filters of the proxy-wasm corpus: their crates from crates.io, as Cargo.lock pins them, and clippy for each target
+	cd $(FILTERS) && cargo fetch --locked $(addprefix --target ,$(FILTER_TARGETS))
+	for t in $(FILTER_TARGETS); do \
+		(cd $(FILTERS) && cargo clippy --locked --offline --release --target $$t --target-dir $(DIST)/filters -- -D warnings); \
+	done
 
 # Ruralz Console (docs/engineering/02-repository-layout-and-conventions.md,
 # "Ruralz Console toolchain"). The pinned Node.js of bin/ comes first on

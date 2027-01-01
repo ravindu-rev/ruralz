@@ -555,8 +555,7 @@ func TestOpenSkipsTheRemainingPhases(t *testing.T) {
 
 func TestInvalidOutcomesAreCannotDecide(t *testing.T) {
 	// Retry outside onUpstreamResponseHeaders is cannot decide; Respond
-	// outside the four request Phases or without a Response, and an unknown
-	// outcome, are too.
+	// without a Response or a final status, and an unknown outcome, are too.
 	tests := []struct {
 		name string
 		ph   phase.Phase
@@ -566,9 +565,9 @@ func TestInvalidOutcomesAreCannotDecide(t *testing.T) {
 		{"retry in onRequestHeaders", phase.OnRequestHeaders, outcome(filter.Retry), want{503, "RZ-RT-011"}},
 		{"retry in onUpstreamRequest", phase.OnUpstreamRequest, outcome(filter.Retry), want{503, "RZ-RT-011"}},
 		{"retry in onUpstreamResponseBody", phase.OnUpstreamResponseBody, outcome(filter.Retry), want{502, "RZ-RT-012"}},
-		{"respond in onResponse", phase.OnResponse, respondWith(403, "RZ-RT-008"), want{502, "RZ-RT-012"}},
-		{"respond in onUpstreamResponseHeaders", phase.OnUpstreamResponseHeaders, respondWith(403, "RZ-RT-008"), want{502, "RZ-RT-012"}},
 		{"respond without response", phase.OnRoute, outcome(filter.Respond), want{503, "RZ-RT-011"}},
+		{"respond without response in onResponse", phase.OnResponse, outcome(filter.Respond), want{502, "RZ-RT-012"}},
+		{"respond with status 101 in onUpstreamResponseHeaders", phase.OnUpstreamResponseHeaders, respondWith(101, ""), want{502, "RZ-RT-012"}},
 		{"respond with status 0", phase.OnRequestHeaders, respondWith(0, "RZ-RT-008"), want{503, "RZ-RT-011"}},
 		{"respond with status 100", phase.OnUpstreamRequest, respondWith(100, ""), want{503, "RZ-RT-011"}},
 		{"unknown outcome", phase.OnRequestBody, outcome(filter.Outcome(9)), want{503, "RZ-RT-011"}},

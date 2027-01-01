@@ -205,7 +205,8 @@ func TestPRWorkflowJobs(t *testing.T) {
 
 // TestWorkflowsInstallTheRustToolchain: the workflows install the toolchain
 // of the Rust PDK once, so every other directory cargo runs in pins the same
-// release and nothing that this one lacks.
+// release and nothing that this one lacks, but for the WASI target of the
+// filters of the proxy-wasm corpus, which rustup adds where cargo runs on them.
 func TestWorkflowsInstallTheRustToolchain(t *testing.T) {
 	for _, file := range []string{prWorkflow, releaseWorkflow, releaseBuildWorkflow} {
 		for name, text := range workflowJobs(t, file) {
@@ -228,16 +229,17 @@ func TestWorkflowsInstallTheRustToolchain(t *testing.T) {
 	channel, installed := pins(rustPDKDir)
 	makefile := readRepo(t, "Makefile")
 	dirs := regexp.MustCompile(`(?m)^RUST_WORKSPACES := \$\(RUST_PDK\) (.+)$`).FindStringSubmatch(makefile)
-	if dirs == nil || !strings.Contains(makefile, "\nTS_ENGINE := $(TS_PDK)/engine\n") {
+	filters := regexp.MustCompile(`(?m)^FILTERS := (.+)$`).FindStringSubmatch(makefile)
+	if dirs == nil || filters == nil || !strings.Contains(makefile, "\nTS_ENGINE := $(TS_PDK)/engine\n") {
 		t.Fatal("the Makefile names no Rust workspaces")
 	}
-	for _, dir := range append(strings.Fields(dirs[1]), typeScriptPDKDir+"/engine") {
+	for _, dir := range append(strings.Fields(dirs[1]), typeScriptPDKDir+"/engine", filters[1]) {
 		c, items := pins(dir)
 		if c != channel {
 			t.Errorf("%s pins Rust %s, %s pins %s", dir, c, rustPDKDir, channel)
 		}
 		for _, item := range items {
-			if !slices.Contains(installed, item) {
+			if !slices.Contains(installed, item) && (dir != filters[1] || item != `"wasm32-wasip1"`) {
 				t.Errorf("%s pins %s, which the toolchain of %s lacks", dir, item, rustPDKDir)
 			}
 		}

@@ -57,6 +57,7 @@ func newMakeFixture(t *testing.T) *makeFixture {
 	writeFile(t, filepath.Join(f.root, "sdk", "typescript", "engine", "wasi-sdk-version"), "35.0\n")
 	writeFile(t, filepath.Join(f.root, "sdk", "dotnet", "global.json"), "{}\n")
 	writeFile(t, filepath.Join(f.root, "sdk", "dotnet", "build", "Ruralz.Pdk.targets"), "<Project />\n")
+	writeFile(t, filepath.Join(f.root, filepath.FromSlash(filtersDir), "Cargo.toml"), "[workspace]\n")
 	// deploy/grafana, and its committed copy in the Helm chart.
 	for _, dir := range []string{"deploy/grafana", chartSource + "/files/grafana"} {
 		writeFile(t, filepath.Join(f.root, filepath.FromSlash(dir), "dashboards", "nodes.json"), "{}\n")
@@ -142,8 +143,10 @@ case "$line" in
 	[[ "$line" != *" -cargo - "* ]] || cat >/dev/null
 	[[ -z "$notices" ]] || { mkdir -p "$notices"; echo notice >"$notices/NOTICE"; echo texts >"$notices/THIRD_PARTY_LICENSES"; } ;;
 "cargo package "*) mkdir -p "$target/package"; echo c >"$target/package/ruralz-pdk-1.0.0.crate" ;;
+"cargo fetch "*) line="$line in ${PWD#"$ROOT"/}" ;;
 "cargo clippy "* | "cargo build "*)
-	line="$line in ${PWD#"$ROOT"/} by ${CC_wasm32_unknown_unknown#"$ROOT"/} and ${AR_wasm32_unknown_unknown#"$ROOT"/}"
+	line="$line in ${PWD#"$ROOT"/}"
+	[[ -z "${CC_wasm32_unknown_unknown:-}" ]] || line="$line by ${CC_wasm32_unknown_unknown#"$ROOT"/} and ${AR_wasm32_unknown_unknown#"$ROOT"/}"
 	release="$target/wasm32-unknown-unknown/release"; mkdir -p "$release"; echo engine >"$release/engine.wasm"; chmod 755 "$release/engine.wasm" ;;
 "pnpm --dir sdk/typescript exec tsc") mkdir -p "$ROOT/sdk/typescript/dist"; echo js >"$ROOT/sdk/typescript/dist/index.js" ;;
 "npm pack "*) echo n >"$pack/ruralz-pdk-1.0.0.tgz"; line="$line in ${PWD#"$ROOT"/}" ;;
@@ -535,9 +538,34 @@ func buildPDKDotnet() []string {
 	}
 }
 
-// buildPDKs are the commands of make integration before the tests.
-func buildPDKs() []string {
-	return append(buildPDKTypeScript(), buildPDKDotnet()...)
+// filtersDir holds the filters of the proxy-wasm corpus.
+const filtersDir = "test/conformance/plugin/proxywasm/testdata/filters"
+
+// buildFilters are the commands of make filters.
+func buildFilters() []string {
+	const in = " in " + filtersDir
+	return []string{
+		"cargo fetch --locked --target wasm32-unknown-unknown --target wasm32-wasip1" + in,
+		"cargo clippy --locked --offline --release --target wasm32-unknown-unknown --target-dir dist/filters -- -D warnings" + in,
+		"cargo clippy --locked --offline --release --target wasm32-wasip1 --target-dir dist/filters -- -D warnings" + in,
+	}
+}
+
+// beforeIntegration are the commands that make integration runs before anything of its
+// own: what the integration tests need.
+func beforeIntegration() []string {
+	return slices.Concat(buildPDKTypeScript(), buildPDKDotnet(), buildFilters())
+}
+
+// TestMakeFilters: make filters fetches the crates of the proxy-wasm corpus and lints its
+// filters for each target. The integration tests, which build them offline, run after it
+// and not when it fails.
+func TestMakeFilters(t *testing.T) {
+	f := newMakeFixture(t)
+	got, _ := f.make(true, nil, "filters")
+	wantCommands(t, got, buildFilters())
+	got, _ = f.make(false, []string{"FAIL=cargo fetch"}, "integration")
+	wantCommands(t, got, beforeIntegration()[:len(buildPDKTypeScript())+len(buildPDKDotnet())+1])
 }
 
 // TestMakePDKTypeScript: make pdk-typescript builds the TypeScript PDK with
@@ -561,7 +589,7 @@ func TestMakePDKTypeScript(t *testing.T) {
 	}
 
 	got, _ = f.make(true, nil, "integration")
-	wantCommands(t, got, append(buildPDKs(), integrationTests("")))
+	wantCommands(t, got, append(beforeIntegration(), integrationTests("")))
 	got, _ = f.make(false, []string{"FAIL=cargo clippy"}, "integration")
 	wantCommands(t, got, buildPDKTypeScript()[:3])
 }
@@ -632,19 +660,19 @@ func integrationTests(more string) string {
 func TestMakeIntegration(t *testing.T) {
 	f := newMakeFixture(t)
 	got, _ := f.make(true, nil, "integration")
-	wantCommands(t, got, append(buildPDKs(), integrationTests("")))
+	wantCommands(t, got, append(beforeIntegration(), integrationTests("")))
 	got, _ = f.make(true, nil, "integration", "TEST_FLAGS=-run X")
-	wantCommands(t, got, append(buildPDKs(), integrationTests("-run X ")))
+	wantCommands(t, got, append(beforeIntegration(), integrationTests("-run X ")))
 	for _, tags := range []string{"-tags netgo,osusergo -f", "-tags integration,netgo,osusergo -f"} {
 		got, _ := f.make(false, []string{"FAIL=go list " + tags}, "integration")
-		wantCommands(t, got, buildPDKs())
+		wantCommands(t, got, beforeIntegration())
 	}
 	servers := filepath.Join(f.root, "bin", "kubernetes")
 	if _, err := os.Stat(servers); err == nil {
 		t.Error("make integration installs the API servers of Kubernetes unasked")
 	}
 	got, _ = f.make(true, []string{"RURALZ_TEST_KUBERNETES=apiserver"}, "integration")
-	wantCommands(t, got, append(buildPDKs(), integrationTests("")))
+	wantCommands(t, got, append(beforeIntegration(), integrationTests("")))
 	if _, err := os.Stat(servers); err != nil {
 		t.Errorf("make integration with RURALZ_TEST_KUBERNETES: %v", err)
 	}
@@ -661,7 +689,7 @@ func TestMakeReleased(t *testing.T) {
 	released := filepath.Join(f.root, "dist", "released")
 	writeFile(t, filepath.Join(released, "ruralzd"), "an earlier build\n")
 	got, out := f.make(true, nil, "integration")
-	wantCommands(t, got, append(buildPDKs(), integrationTests("")))
+	wantCommands(t, got, append(beforeIntegration(), integrationTests("")))
 	if _, err := os.Stat(released); !os.IsNotExist(err) || !strings.Contains(out, "released: skip: "+no) {
 		t.Errorf("without a release: %v, %s", err, out)
 	}
@@ -690,7 +718,7 @@ func TestMakeReleased(t *testing.T) {
 	for at, want := range map[string]string{"v0.11": "v0.10.1", "v0.10.1": "v0.10.0", "v0.10.0": "v0.9.0"} {
 		gitIn(t, f.root, "checkout", "--quiet", "--detach", at)
 		got, _ := f.make(true, []string{"CI=true"}, "integration")
-		wantCommands(t, got, append(buildPDKs(),
+		wantCommands(t, got, append(beforeIntegration(),
 			build(want, "ruralzd", "ruralz_testclock"), build(want, "ruralz-control", "ruralz_testclock"), build(want, "ruralz", ""),
 			integrationTests("")+" with dist/released"))
 		if got, want := filesBelow(t, released), []string{

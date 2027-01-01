@@ -127,6 +127,20 @@ type Engine struct {
 	compile   chan struct{}
 	abandoned int
 
+	// shared is what the filters of each Plugin artifact share, held by their
+	// pools, and builds counts the Builds of filters. filters are the goroutines
+	// that work for them beside the requests, among them those of the instances
+	// that start, which starts holds; none begins once ended is set.
+	shared  map[sharedKey]*pwShared
+	builds  int64
+	filters sync.WaitGroup
+	starts  map[*pwStarting]struct{}
+	ended   bool
+
+	// turns, under a mutex of its own, says when an instance of a filter may
+	// start.
+	turns pwTurns
+
 	// work queues pools for the pool manager.
 	work chan *pool
 	// checks are the compiled configSchemas by their canonical bytes' hash,
@@ -149,6 +163,8 @@ func NewEngine(o Options) *Engine {
 		measure: o.Measure, compileIn: o.compileIn,
 		digests: map[revision.Digest]*digestEntry{},
 		pools:   map[poolKey]*pool{},
+		shared:  map[sharedKey]*pwShared{},
+		starts:  map[*pwStarting]struct{}{},
 		checks:  map[[32]byte]*configCheck{},
 		compile: make(chan struct{}, 1),
 		nodeCap: DefaultNodeCap,
@@ -165,6 +181,7 @@ func NewEngine(o Options) *Engine {
 	if e.procs <= 0 {
 		e.procs = runtime.GOMAXPROCS(0)
 	}
+	e.turns.free = e.managerWorkers()
 	if o.MemLimit == nil {
 		o.MemLimit = goMemLimit
 	}
@@ -205,7 +222,8 @@ func (e *Engine) managerWorkers() int { return max(1, e.procs/2) }
 func (e *Engine) compileWorkers() int { return max(1, e.procs/4) }
 
 // Run serves the pool manager until ctx is done, and returns once its
-// workers exited and every pool closed.
+// workers exited, every pool closed, and the timers and the starts of their
+// filters ended.
 func (e *Engine) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	for range e.managerWorkers() {
@@ -214,7 +232,23 @@ func (e *Engine) Run(ctx context.Context) error {
 	<-ctx.Done()
 	wg.Wait()
 	e.closeAll(ctx)
+	e.mu.Lock()
+	e.ended = true
+	e.mu.Unlock()
+	e.endStarts(nil)
+	e.filters.Wait()
 	return nil
+}
+
+// goFilter runs f, which works for filters beside the requests, on a goroutine
+// that Run waits for. It is false, and f does not run, once Run is at its end.
+func (e *Engine) goFilter(f func()) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.ended {
+		e.filters.Go(f)
+	}
+	return !e.ended
 }
 
 // manage is one pool manager worker: it fills queued pools.
@@ -357,8 +391,12 @@ func (e *Engine) compileOnce(ctx context.Context, d *digestEntry) (*runtimeEntry
 	// The runtime outlives the activation that compiles it, and an
 	// abandoned compile outlives the attempt: neither ends with ctx.
 	bg := context.WithoutCancel(ctx)
+	info, err := readModule(d.bin)
+	if err != nil {
+		return nil, fail(CodeCompile, "Plugin artifact %s does not compile: %w", d.digest, err)
+	}
 	rt := wazero.NewRuntimeWithConfig(bg, runtimeConfig(d.cache))
-	if err := instantiateHost(bg, rt); err != nil {
+	if err := instantiateHost(bg, rt, info); err != nil {
 		_ = rt.Close(bg)
 		return nil, fmt.Errorf("pluginhost: host modules: %w", err)
 	}

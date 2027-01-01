@@ -31,19 +31,22 @@ const (
 // the artifact against Plugin.spec.
 type ArtifactConfig struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The Plugin ABI the guest targets, ruralz.plugin.v1, the value
-	// Plugin.spec.abi takes.
+	// The Plugin ABI the guest targets, ruralz.plugin.v1 or proxy-wasm, the
+	// value Plugin.spec.abi takes.
 	Abi string `protobuf:"bytes,1,opt,name=abi,proto3" json:"abi,omitempty"`
-	// The Phases the guest exports, by name, such as onRequestHeaders, the
-	// values Plugin.spec.phases takes.
+	// The Phases the guest exports, or has a callback for as a filter of the
+	// proxy-wasm ABI, by name, such as onRequestHeaders, the values
+	// Plugin.spec.phases takes.
 	Phases []string `protobuf:"bytes,2,rep,name=phases,proto3" json:"phases,omitempty"`
-	// The Capabilities the guest's imports need, by identifier, such as
-	// request.headers.read, the values Plugin.spec.capabilities takes.
+	// The Capabilities the guest's imports need, or could use in a filter of the
+	// proxy-wasm ABI, by identifier, such as request.headers.read, the values
+	// Plugin.spec.capabilities takes.
 	Capabilities []string `protobuf:"bytes,3,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
 	// The JSON Schema of the config of plugin Policies using the Plugin, as
 	// Plugin.spec.configSchema holds it.
 	ConfigSchema *structpb.Struct `protobuf:"bytes,4,opt,name=config_schema,json=configSchema,proto3" json:"config_schema,omitempty"`
-	// The version of the PDK that built the guest.
+	// The version of the PDK that built the guest, empty for a filter of the
+	// proxy-wasm ABI.
 	PdkVersion    string `protobuf:"bytes,5,opt,name=pdk_version,json=pdkVersion,proto3" json:"pdk_version,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

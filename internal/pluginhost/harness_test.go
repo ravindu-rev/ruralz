@@ -5,6 +5,7 @@ package pluginhost
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -251,6 +252,8 @@ type harness struct {
 	e      *Engine
 	tel    map[string]*recordedMetrics
 	telMu  sync.Mutex
+	// stop ends the Run of e, as the end of the test does, and waits for it.
+	stop func()
 }
 
 // compileGate stands before the compiles of an Engine or a Checker: each
@@ -311,10 +314,11 @@ func newHarnessWith(t *testing.T, adjust func(*Options)) *harness {
 		_ = h.e.Run(ctx)
 		close(done)
 	}()
-	t.Cleanup(func() {
+	h.stop = func() {
 		cancel()
 		<-done
-	})
+	}
+	t.Cleanup(h.stop)
 	return h
 }
 
@@ -334,7 +338,9 @@ func (h *harness) rec(policy string) *recordedMetrics {
 
 // pluginOpts configure one test Plugin.
 type pluginOpts struct {
-	name     string
+	name string
+	// abi is its spec.abi, that of Plugin ABI v1 when it is left out.
+	abi      v1alpha1.PluginABI
 	bin      []byte
 	phases   []v1alpha1.Phase
 	caps     []v1alpha1.Capability
@@ -361,7 +367,7 @@ func (h *harness) bundleOf(ps ...pluginOpts) *hub.Bundle {
 	}
 	rs = append(rs, &hub.Resource{ID: hub.ID{Kind: v1alpha1.KindGateway, Name: "edge"}, Object: gw})
 	for _, p := range ps {
-		spec := v1alpha1.PluginSpec{Image: h.src.add(p.bin), ABI: v1alpha1.PluginABIV1, Phases: p.phases, Capabilities: p.caps, ConfigSchema: p.schema}
+		spec := v1alpha1.PluginSpec{Image: h.src.add(p.bin), ABI: cmp.Or(p.abi, v1alpha1.PluginABIV1), Phases: p.phases, Capabilities: p.caps, ConfigSchema: p.schema}
 		if p.memBytes > 0 || p.timeout > 0 {
 			spec.Limits = &v1alpha1.PluginLimits{}
 			if p.memBytes > 0 {
@@ -402,6 +408,8 @@ type buildOpts struct {
 	previous filter.Filter
 	env      string
 	limits   filter.Limits
+	// shared is what the Builds of one Revision share, nil for nothing.
+	shared filter.Shared
 }
 
 // build builds the Filter of Policy name in b.
@@ -412,6 +420,16 @@ func (h *harness) build(b *hub.Bundle, name string, o buildOpts) (*Filter, error
 
 // buildIn is build in ctx.
 func (h *harness) buildIn(ctx context.Context, b *hub.Bundle, name string, o buildOpts) (*Filter, error) {
+	h.t.Helper()
+	f, err := h.buildAny(ctx, b, name, o)
+	if err != nil {
+		return nil, err
+	}
+	return f.(*Filter), nil
+}
+
+// buildAny is buildIn for a Plugin of any ABI.
+func (h *harness) buildAny(ctx context.Context, b *hub.Bundle, name string, o buildOpts) (filter.Filter, error) {
 	h.t.Helper()
 	r, ok := b.Get(hub.ID{Kind: v1alpha1.KindPolicy, Name: name})
 	if !ok {
@@ -425,13 +443,9 @@ func (h *harness) buildIn(ctx context.Context, b *hub.Bundle, name string, o bui
 	env := filter.BuildEnv{
 		Policy: pol, Config: r.Config, Scope: scope, Bundle: b, Secrets: o.secrets,
 		StateStore: o.store, Enqueuer: o.enqueue, StateStoreTimeout: 50 * time.Millisecond,
-		Limits: o.limits, Clock: h.clk, Logger: h.e.log, Previous: o.previous, Metrics: h.rec(name).handles(),
+		Limits: o.limits, Clock: h.clk, Logger: h.e.log, Previous: o.previous, Metrics: h.rec(name).handles(), Shared: o.shared,
 	}
-	f, err := Factory{Engine: h.e, Environment: o.env}.Build(ctx, env)
-	if err != nil {
-		return nil, err
-	}
-	return f.(*Filter), nil
+	return Factory{Engine: h.e, Environment: o.env}.Build(ctx, env)
 }
 
 // mustBuild builds or fails the test.

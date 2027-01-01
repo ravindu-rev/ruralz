@@ -23,8 +23,9 @@
 // (cases.go). push builds, signs and publishes the module (push.go);
 // inspect reads a published one (inspect.go).
 //
-// The commands take the languages this build serves (Options.Serves):
-// another one is Planned.
+// The commands take the languages and the ABIs this build serves
+// (Options.Serves): another one is Planned. A project of the proxy-wasm ABI is a
+// filter (proxywasm.go).
 package plugin
 
 import (
@@ -99,7 +100,7 @@ type Options struct {
 	// delivers; nil is milestone.Current().Serves.
 	Serves func(milestone.Item) bool
 	// Compile replaces the toolchain run of build, test and push, building
-	// p's module; nil runs tinygo, cargo, node or dotnet. Tests set it.
+	// p's module; nil runs tinygo, cargo, go, node or dotnet. Tests set it.
 	Compile func(ctx context.Context, sio command.IO, p *Project) ([]byte, error)
 	// Registry is the base of every registry connection, its root CAs and
 	// transport; the credentials and user agent come from the command.
@@ -144,7 +145,7 @@ func Specs(o Options) []command.Spec {
 			New:  func() command.Command { return &initCommand{opts: o} },
 		},
 		{
-			Path: []string{"plugin", "build"}, Summary: "Compile to WASM, derive Capabilities, generate shims", Help: buildHelp(o),
+			Path: []string{"plugin", "build"}, Summary: "Compile to WASM, derive Capabilities, generate shims", Help: buildHelp(o) + o.filterHelp(buildFilterHelp),
 			Args: []command.Arg{{Name: "DIR", Usage: "The Plugin project (default .)", Optional: true, Complete: command.CompleteFile}},
 			New:  func() command.Command { return &buildCommand{opts: o} },
 		},
@@ -162,7 +163,7 @@ func Specs(o Options) []command.Spec {
 			New: func() command.Command { return &pushCommand{opts: o} },
 		},
 		{
-			Path: []string{"plugin", "inspect"}, Summary: "ABI, Phases, Capabilities, digest, signatures", Help: inspectHelp,
+			Path: []string{"plugin", "inspect"}, Summary: "ABI, Phases, Capabilities, digest, signatures", Help: inspectHelp + o.filterHelp(inspectFilterHelp),
 			Args: []command.Arg{{Name: "REFERENCE", Usage: "The Plugin artifact, by tag or digest"}},
 			New:  func() command.Command { return &inspectCommand{opts: o} },
 		},
@@ -333,14 +334,22 @@ func (c *buildCommand) Run(ctx context.Context, sio command.IO, args []string) e
 	if err != nil {
 		return err
 	}
+	filter := b.info.ABI == v1alpha1.PluginABIProxyWasm
 	if c.output == "json" {
-		return command.WriteJSON(sio.Stdout, map[string]any{
+		out := map[string]any{
 			"module": filepath.ToSlash(p.ModulePath()), "digest": b.digest, "size": len(b.module),
 			"phases": b.info.Phases, "capabilities": b.info.Capabilities,
-		})
+		}
+		if filter {
+			out["abi"], out["abiVersion"], out["unserved"] = b.info.ABI, b.info.FilterVersion, b.info.Unserved
+		}
+		return command.WriteJSON(sio.Stdout, out)
 	}
-	_, _ = fmt.Fprintf(sio.Stdout, "%s: %d bytes, %s\nphases: %s\ncapabilities: %s\n", filepath.ToSlash(p.ModulePath()), len(b.module), b.digest,
-		join(b.info.Phases), join(b.info.Capabilities))
+	_, _ = fmt.Fprintf(sio.Stdout, "%s: %d bytes, %s\n", filepath.ToSlash(p.ModulePath()), len(b.module), b.digest)
+	if filter {
+		_, _ = fmt.Fprintf(sio.Stdout, "abi: %s %s\n", b.info.ABI, b.info.FilterVersion)
+	}
+	_, _ = fmt.Fprintf(sio.Stdout, "phases: %s\ncapabilities: %s\n", join(b.info.Phases), join(b.info.Capabilities))
 	return nil
 }
 
@@ -368,7 +377,10 @@ type built struct {
 // check refuses, print why and exit 1; a missing toolchain exits 2.
 func build(ctx context.Context, sio command.IO, o Options, p *Project) (built, error) {
 	compile := o.Compile
-	if compile == nil {
+	switch {
+	case p.Module != "":
+		compile = readModule
+	case compile == nil:
 		compile = runToolchain
 	}
 	module, err := compile(ctx, sio, p)
@@ -395,6 +407,7 @@ func build(ctx context.Context, sio command.IO, o Options, p *Project) (built, e
 		_, _ = fmt.Fprintf(sio.Stderr, "%s: %v\n", filepath.ToSlash(p.ModulePath()), err)
 		return built{}, command.Negative()
 	}
+	warnUnserved(sio, info)
 	sum := sha256.Sum256(module)
 	return built{module: module, digest: "sha256:" + hex.EncodeToString(sum[:]), info: info}, nil
 }
@@ -404,29 +417,24 @@ func build(ctx context.Context, sio command.IO, o Options, p *Project) (built, e
 func runToolchain(ctx context.Context, sio command.IO, p *Project) ([]byte, error) {
 	switch p.Language {
 	case LanguageGo:
+		if p.Spec.ABI == v1alpha1.PluginABIProxyWasm {
+			return buildGoFilter(ctx, sio, p)
+		}
 		tinygo, err := exec.LookPath("tinygo")
 		if err != nil {
 			return nil, command.NoResultf("tinygo is not on PATH: a Go Plugin builds with TinyGo")
 		}
-		if err := os.MkdirAll(filepath.Dir(p.ModulePath()), 0o750); err != nil {
-			return nil, command.NoResultf("ruralz plugin: %w", err)
-		}
-		out, err := filepath.Abs(p.ModulePath())
-		if err != nil {
-			return nil, command.NoResultf("ruralz plugin: %w", err)
-		}
-		cmd := exec.CommandContext(ctx, tinygo, "build", "-target=wasip1", "-buildmode=c-shared", "-no-debug", "-o", out, ".") //nolint:gosec // G204: the toolchain on PATH on the user's project.
-		cmd.Dir, cmd.Stdout, cmd.Stderr = p.Dir, sio.Stderr, sio.Stderr
-		if err := cmd.Run(); err != nil {
-			return nil, err
-		}
-		return os.ReadFile(out) //nolint:gosec // G304: the module TinyGo just wrote.
+		return buildGo(ctx, sio, p, nil, tinygo, "build", "-target=wasip1", "-buildmode=c-shared", "-no-debug")
 	case LanguageRust:
 		cargo, err := exec.LookPath("cargo")
 		if err != nil {
 			return nil, command.NoResultf("cargo is not on PATH: a Rust Plugin builds with cargo")
 		}
-		cmd := exec.CommandContext(ctx, cargo, "build", "--release", "--target", rustTarget) //nolint:gosec // G204: the toolchain on PATH on the user's project.
+		triple := rustTarget
+		if p.Spec.ABI == v1alpha1.PluginABIProxyWasm {
+			triple = filterRustTarget
+		}
+		cmd := exec.CommandContext(ctx, cargo, "build", "--release", "--target", triple) //nolint:gosec // G204: the toolchain on PATH on the user's project.
 		cmd.Dir, cmd.Stdout, cmd.Stderr = p.Dir, sio.Stderr, sio.Stderr
 		if err := cmd.Run(); err != nil {
 			return nil, err
@@ -435,7 +443,7 @@ func runToolchain(ctx context.Context, sio command.IO, p *Project) ([]byte, erro
 		if dir, ok := sio.LookupEnv("CARGO_TARGET_DIR"); ok && dir != "" {
 			target = dir
 		}
-		mod := filepath.Join(target, rustTarget, "release", strings.ReplaceAll(p.Name, "-", "_")+".wasm")
+		mod := filepath.Join(target, triple, "release", strings.ReplaceAll(p.Name, "-", "_")+".wasm")
 		b, err := os.ReadFile(mod) //nolint:gosec // G304: the module cargo just wrote.
 		if err != nil {
 			return nil, fmt.Errorf("cargo wrote no %s: the crate's name must be the Plugin's: %w", mod, err)
@@ -462,6 +470,26 @@ func runToolchain(ctx context.Context, sio command.IO, p *Project) ([]byte, erro
 		})
 	}
 	return nil, command.NoResultf("ruralz plugin: language %q", p.Language)
+}
+
+// buildGo compiles the Go package in p's directory with compiler, whose build
+// command is args, under the environment with env added. It writes the module
+// to p.ModulePath() and returns it.
+func buildGo(ctx context.Context, sio command.IO, p *Project, env []string, compiler string, args ...string) ([]byte, error) {
+	if err := os.MkdirAll(filepath.Dir(p.ModulePath()), 0o750); err != nil {
+		return nil, command.NoResultf("ruralz plugin: %w", err)
+	}
+	out, err := filepath.Abs(p.ModulePath())
+	if err != nil {
+		return nil, command.NoResultf("ruralz plugin: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, compiler, append(args, "-o", out, ".")...) //nolint:gosec // G204: the toolchain on PATH on the user's project.
+	cmd.Dir, cmd.Stdout, cmd.Stderr = p.Dir, sio.Stderr, sio.Stderr
+	cmd.Env = append(cmd.Environ(), env...)
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(out) //nolint:gosec // G304: the module the compiler just wrote.
 }
 
 // specOf returns p's Plugin spec with the image ref.

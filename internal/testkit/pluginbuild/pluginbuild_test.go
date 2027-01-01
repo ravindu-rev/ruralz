@@ -24,6 +24,36 @@ func TestArtifactPath(t *testing.T) {
 	}
 }
 
+// TestCargoFetched: a workspace builds when cargo resolves it offline from its lock file,
+// which it is asked in the workspace; no cargo, and crates that it has not fetched, are a
+// missing toolchain with what cargo says of it.
+func TestCargoFetched(t *testing.T) {
+	bin, dir := t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin)
+	if err := CargoFetched(t.Context(), dir, "wasm32-wasip1"); !errors.Is(err, ErrNoToolchain) || !strings.HasSuffix(err.Error(), ": cargo is not on PATH") {
+		t.Errorf("without cargo: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in of cargo is a shell script")
+	}
+	cargo := filepath.Join(bin, "cargo")
+	if err := os.WriteFile(cargo, []byte("#!/bin/sh\nif [ \"$*\" != \"fetch --offline --locked --target wasm32-wasip1\" ]; then echo \"cargo $*\"; exit 2; fi\nif [ ! -e fetched ]; then echo 'no matching package'; exit 101; fi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cargo, 0o700); err != nil { //nolint:gosec // G302: the stand-in must be executable.
+		t.Fatal(err)
+	}
+	if err := CargoFetched(t.Context(), dir, "wasm32-wasip1"); !errors.Is(err, ErrNoToolchain) || !strings.HasSuffix(err.Error(), "\nno matching package") || !strings.Contains(err.Error(), dir) {
+		t.Errorf("without the crates: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fetched"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CargoFetched(t.Context(), dir, "wasm32-wasip1"); err != nil {
+		t.Errorf("with the crates: %v", err)
+	}
+}
+
 // TestCheck skips on a missing toolchain unless required, when it fails;
 // another error fails.
 func TestCheck(t *testing.T) {

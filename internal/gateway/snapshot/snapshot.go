@@ -972,10 +972,11 @@ type LegRun interface {
 	// was sent: with the response headers, or, for an attempt that got none,
 	// with leg.Response nil and leg.ErrorKind set (an attempt the caller
 	// canceled runs it not). retry is true when a Filter returned
-	// filter.Retry; replace is a leg response set by a failure (502
-	// RZ-RT-012), which ends the leg.
+	// filter.Retry; replace is a leg response set by a Filter's Respond or a
+	// failure (502 RZ-RT-012), which ends the leg.
 	OnUpstreamResponseHeaders(ctx context.Context, leg *filter.Leg) (retry bool, replace *filter.Response)
-	// OnUpstreamResponseBody runs once per leg when subscribed.
+	// OnUpstreamResponseBody runs once per leg when subscribed; a non-nil
+	// response takes the place of the leg's.
 	OnUpstreamResponseBody(ctx context.Context, leg *filter.Leg) *filter.Response
 	// Keep reports whether a Policy of the leg subscribes to onChunk, the
 	// last Phase of a leg. The leg then outlives the call that ran it: it

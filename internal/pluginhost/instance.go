@@ -24,8 +24,10 @@ type instance struct {
 	mem *linearMemory
 	// phases holds the Phase exports by Phase.
 	phases [phase.Count]api.Function
-	// calls counts the Phase calls served, for recycling.
+	// calls counts the calls served, for recycling.
 	calls int
+	// pw is set for an instance of a filter of the proxy-wasm ABI.
+	pw *pwInstance
 }
 
 // errConfigRejected is rz_configure returning non-zero.
@@ -35,69 +37,100 @@ var errConfigRejected = errors.New("rz_configure refused the Policy config")
 var errABIVersion = errors.New("rz_abi_version did not return 1")
 
 // newInstance instantiates the pool's compiled code, its linear memory
-// holding the pool's whole page limit, and configures it within the
-// instantiate limit (100 ms, rz_configure included): a WASI
+// holding the pool's whole page limit, and starts the guest with the
+// Policy's config, all within the instantiate limit: 100 ms, and 10 s for a
+// filter of the proxy-wasm ABI. One that ctx ends fails with ctx's error.
+func (p *pool) newInstance(ctx context.Context) (*instance, error) {
+	limit := instantiateTimeout
+	if p.pw != nil {
+		limit = startTimeout
+	}
+	ictx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timer := startTimer(p.e.clk, limit, cancel)
+	defer timer.stop()
+	inst := &instance{p: p, mem: newLinearMemory(uint64(p.pages) * pageBytes)}
+	c := &call{e: p.e, b: p.configurer(), configuring: true, reqCtx: ictx, timer: timer, inst: inst}
+	start := inst.startGuest
+	if p.pw != nil {
+		inst.pw = newPWInstance(inst, p.pw.version)
+		c.pw = &pwCall{pi: inst.pw, root: c.b}
+		defer c.endLines(ctx)
+		start = inst.startFilter
+	}
+	cctx := context.WithValue(ictx, callKey{}, c)
+	mctx := experimental.WithMemoryAllocator(cctx, inst.mem.allocator())
+	mod, err := p.rt.rt.InstantiateModule(mctx, p.rt.compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions())
+	if err != nil {
+		err = c.startError(err)
+	} else {
+		inst.mod = mod
+		err = start(cctx, c)
+	}
+	switch {
+	case ctx.Err() != nil:
+		err = ctx.Err()
+	case err == nil && timer.fired.Load():
+		// The runtime closes an instance whose time ends with its last call.
+		err = c.startError(errOverdue)
+	}
+	if err != nil {
+		if inst.mod != nil {
+			inst.close(ctx)
+		}
+		return nil, err
+	}
+	return inst, nil
+}
+
+// startGuest starts a guest of Plugin ABI v1 and configures it: a WASI
 // reactor's _initialize, when the guest exports one, runs first, as its
 // runtime and package initializers need; then the guest's rz_abi_version
 // must return 1, and rz_configure receives the Policy's canonical config,
 // rz_alloc giving the buffer and rz_free taking it back. _initialize and
 // rz_configure may call only log, clock, random and crypto.
-func (p *pool) newInstance(ctx context.Context) (*instance, error) {
-	ictx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	timer := startTimer(p.e.clk, instantiateTimeout, cancel)
-	defer timer.stop()
-	c := &call{e: p.e, b: p.configurer(), configuring: true, reqCtx: ictx, timer: timer}
-	cctx := context.WithValue(ictx, callKey{}, c)
-	mem := newLinearMemory(uint64(p.pages) * pageBytes)
-	mctx := experimental.WithMemoryAllocator(cctx, mem.allocator())
-	mod, err := p.rt.rt.InstantiateModule(mctx, p.rt.compiled, wazero.NewModuleConfig().WithName("").WithStartFunctions())
-	if err != nil {
-		return nil, p.instantiateError(timer, err)
+func (i *instance) startGuest(ctx context.Context, c *call) error {
+	for _, ph := range i.p.phases.Phases() {
+		i.phases[ph] = i.mod.ExportedFunction(phaseExport(ph))
 	}
-	inst := &instance{p: p, mod: mod, mem: mem}
-	c.inst = inst
-	ok := false
-	defer func() {
-		if !ok {
-			_ = mod.Close(context.WithoutCancel(ctx))
-		}
-	}()
-	for _, ph := range p.phases.Phases() {
-		inst.phases[ph] = mod.ExportedFunction(phaseExport(ph))
-	}
-	if init := mod.ExportedFunction(exportInitialize); init != nil {
-		if _, err := init.Call(cctx); err != nil {
-			return nil, p.instantiateError(timer, err)
+	if init := i.mod.ExportedFunction(exportInitialize); init != nil {
+		if _, err := init.Call(ctx); err != nil {
+			return c.startError(err)
 		}
 	}
-	res, err := mod.ExportedFunction(exportABIVersion).Call(cctx)
+	res, err := i.mod.ExportedFunction(exportABIVersion).Call(ctx)
 	if err != nil {
-		return nil, p.instantiateError(timer, err)
+		return c.startError(err)
 	}
 	if int32(uint32(res[0])) != abiVersion { //nolint:gosec // G115: an i32 result is its low 32 bits.
-		return nil, errABIVersion
+		return errABIVersion
 	}
-	if err := configure(cctx, mod, p.config); err != nil {
-		return nil, p.instantiateError(timer, err)
+	if err := configure(ctx, i.mod, i.p.config); err != nil {
+		return c.startError(err)
 	}
 	if c.sticky != 0 {
-		return nil, fmt.Errorf("%w: %s", errConfigRejected, c.stickyWhy)
+		return fmt.Errorf("%w: %s", errConfigRejected, c.stickyWhy)
 	}
-	ok = true
-	return inst, nil
+	return nil
 }
 
-// errInstantiateDeadline is an instantiation or rz_configure past the
-// instantiate limit.
-var errInstantiateDeadline = errors.New("instantiate and rz_configure did not finish within 100 ms")
+// errInstantiateDeadline is a start of an instance past the instantiate
+// limit, and errStartDeadline that of a filter of the proxy-wasm ABI.
+var (
+	errInstantiateDeadline = errors.New("the instance did not start and take the config within 100 ms")
+	errStartDeadline       = errors.New("the filter did not start and take its configuration within 10 s")
+)
 
-// instantiateError names a timeout as errInstantiateDeadline.
-func (p *pool) instantiateError(t *callTimer, err error) error {
-	if t.fired.Load() {
+// startError names a timeout of a start.
+func (c *call) startError(err error) error {
+	switch {
+	case !c.timer.fired.Load():
+		return err
+	case c.pw != nil:
+		return errStartDeadline
+	default:
 		return errInstantiateDeadline
 	}
-	return err
 }
 
 // configure passes config to rz_configure through a buffer from rz_alloc,

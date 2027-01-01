@@ -12,11 +12,21 @@ import (
 
 // ModuleInfo is what a Plugin module states about itself.
 type ModuleInfo struct {
-	// Phases are the Phases it exports, in Phase order.
+	// ABI is the ABI that it is built for, the value of Plugin.spec.abi.
+	ABI v1alpha1.PluginABI
+	// FilterVersion is the version of the proxy-wasm ABI that a filter's marker
+	// names, such as 0.2.1; "" for Plugin ABI v1.
+	FilterVersion string
+	// Phases are the Phases it exports, in Phase order; for a filter of the
+	// proxy-wasm ABI those that it has a callback for.
 	Phases []v1alpha1.Phase
 	// Capabilities are the Capabilities its imports request, in Capability
-	// order.
+	// order; for a filter those that the host functions it imports could need,
+	// of which a call needs those of what it asks for.
 	Capabilities []v1alpha1.Capability
+	// Unserved are the host functions that a filter imports and that a Node does
+	// not serve, in the order of their names.
+	Unserved []string
 }
 
 // Inspect reads bin, a Plugin module, and returns the Phases it exports
@@ -26,7 +36,9 @@ type ModuleInfo struct {
 // host cannot read fails as activation fails it: RZ-CFG-048 past the size
 // and structure limits, RZ-CFG-047 when it does not compile, RZ-CFG-028
 // for a Phase export of the wrong signature or an import the host does not
-// implement.
+// implement. A filter of the proxy-wasm ABI is known by its marker, and states
+// less: SDKs export every callback and import functions that the filter never
+// calls.
 func Inspect(bin []byte) (ModuleInfo, error) {
 	info, err := readModule(bin)
 	if err != nil {
@@ -36,7 +48,10 @@ func Inspect(bin []byte) (ModuleInfo, error) {
 		}
 		return ModuleInfo{}, fail(CodeCompile, "Plugin artifact does not compile: %s", err.Error())
 	}
-	var out ModuleInfo
+	if guestABIOf(info) == guestFilter {
+		return inspectFilter(info)
+	}
+	out := ModuleInfo{ABI: v1alpha1.PluginABIV1}
 	for p := phase.OnRequestHeaders; p < phase.Count; p++ {
 		t, ok := info.exportedFunc(phaseExport(p))
 		if !ok {
@@ -51,12 +66,7 @@ func Inspect(bin []byte) (ModuleInfo, error) {
 	if err != nil {
 		return ModuleInfo{}, err
 	}
-	names := capabilityNames()
-	for c := capability(0); c < numCapabilities; c++ {
-		if caps.has(c) {
-			out.Capabilities = append(out.Capabilities, names[c])
-		}
-	}
+	out.Capabilities = caps.names()
 	return out, nil
 }
 
@@ -71,7 +81,7 @@ func Capabilities() []v1alpha1.Capability {
 // of Plugin ABI v1 requires; ok is false for a name this release does not
 // serve.
 func HostFunctionCapability(name string) (c v1alpha1.Capability, ok bool) {
-	f, ok := lookupImport(abiModule, name)
+	f, ok := lookupImport(guestNative, abiModule, name)
 	if !ok {
 		return "", false
 	}

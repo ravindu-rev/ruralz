@@ -243,9 +243,10 @@ func (r *Run) authRule() *filter.Response {
 // with 502 (RZ-RT-012 or the Filter's code), passed to
 // Exchange.ReplaceResponse, and the remaining Policies run on that
 // generated response, as they do on one that a Policy has decided to put in
-// the place of the response itself; a failure on a response that is already
-// generated is counted and never replaces it again. It returns the
-// replacement of a failure or a substitute, or nil.
+// the place of the response, by its answer or by itself; a failure on a
+// response that is already generated is counted and never replaces it again.
+// It returns what a failure, an answer or a substitute put in the place of the
+// response, the last one, or nil.
 func (r *Run) Response(ctx context.Context, kind ResponseKind) *filter.Response {
 	if r.chain == nil {
 		return nil

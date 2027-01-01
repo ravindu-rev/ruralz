@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost/proxywasm"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -50,15 +51,24 @@ func phaseExport(p phase.Phase) string {
 // one Plugin.spec: its structure and the Capabilities its imports request.
 type artifact struct {
 	info *moduleInfo
-	// requested are the Capabilities its imports need.
+	// abi is the ABI it is built for, and version the version of the proxy-wasm
+	// ABI.
+	abi     guestABI
+	version proxywasm.Version
+	// requested are the Capabilities its imports need; those of a filter are what
+	// they could use.
 	requested capSet
-	// phases are its Phase exports.
+	// phases are its Phase exports; for a filter, the Phases of Plugin.spec.
 	phases phase.Set
+	// unserved are the functions a filter imports that the host does not serve,
+	// by name.
+	unserved []string
 }
 
 // checkArtifact checks bin against spec before any compile
 // (docs/architecture/05-wasm-plugin-system.md "Default limits", Artifact
-// size and structure; "Contract"): the size and structure limits
+// size and structure; "Contract"; checkFilter for the proxy-wasm ABI): the size
+// and structure limits
 // (RZ-CFG-048); a binary the reader cannot read (RZ-CFG-047, as the compile
 // would refuse it); the Plugin.spec it must agree with (RZ-CFG-028): one
 // defined memory whose declared minimum and maximum fit limits.memoryBytes
@@ -75,8 +85,15 @@ func checkArtifact(bin []byte, spec *v1alpha1.PluginSpec, pages uint32) (*artifa
 		}
 		return nil, fail(CodeCompile, "Plugin artifact does not compile: %s", err.Error())
 	}
-	if spec.ABI != v1alpha1.PluginABIV1 {
-		return nil, fail(CodeArtifact, "Plugin abi %q is not %s", spec.ABI, abiModule)
+	switch spec.ABI {
+	case v1alpha1.PluginABIV1:
+	case v1alpha1.PluginABIProxyWasm:
+		return checkFilter(info, spec, pages)
+	default:
+		return nil, fail(CodeArtifact, "Plugin abi %q is neither %s nor %s", spec.ABI, v1alpha1.PluginABIV1, v1alpha1.PluginABIProxyWasm)
+	}
+	if guestABIOf(info) == guestFilter {
+		return nil, fail(CodeArtifact, "the Plugin artifact is a proxy-wasm filter: set spec.abi to %s", v1alpha1.PluginABIProxyWasm)
 	}
 	if err := checkMemory(info, pages); err != nil {
 		return nil, err
@@ -107,14 +124,14 @@ func checkArtifact(bin []byte, spec *v1alpha1.PluginSpec, pages uint32) (*artifa
 // instance's linearMemory would have to hold them.
 func checkMemory(info *moduleInfo, pages uint32) error {
 	if info.memoryImports > 0 {
-		return fail(CodeArtifact, "the Plugin artifact imports its memory; Plugin ABI v1 guests define it")
+		return fail(CodeArtifact, "the Plugin artifact imports its memory; a guest defines it")
 	}
 	if len(info.memories) != 1 {
 		return fail(CodeArtifact, "the Plugin artifact defines %d memories, want 1", len(info.memories))
 	}
 	m := info.memories[0]
 	if m.shared {
-		return fail(CodeArtifact, "the Plugin artifact's memory is shared; Plugin ABI v1 has no threads")
+		return fail(CodeArtifact, "the Plugin artifact's memory is shared; a guest has no threads")
 	}
 	if m.min > uint64(pages) {
 		return fail(CodeArtifact, "the Plugin artifact declares a memory minimum of %d pages, above limits.memoryBytes (%d pages)", m.min, pages)
@@ -216,14 +233,13 @@ func checkImports(info *moduleInfo) (capSet, error) {
 			later = false
 			continue
 		}
-		f, ok := lookupImport(im.module, im.name)
+		f, ok := lookupImport(guestNative, im.module, im.name)
 		if !ok {
 			unknown = append(unknown, im.module+"."+im.name)
 			later = later && im.module == abiModule
 			continue
 		}
-		want := f.signature()
-		if !im.typ.equal(want.params, want.results) {
+		if !f.links(im.typ) {
 			return 0, fail(CodeArtifact, "the Plugin artifact imports %s.%s with the wrong signature", im.module, im.name)
 		}
 		if f.capability != capNone {

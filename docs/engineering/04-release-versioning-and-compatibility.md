@@ -105,7 +105,7 @@ Only new Host Functions count as additions ([WASM plugin system](../architecture
 
 Rules 1 and 2 propose option (c) for OQ-wasm-plugin-system-13, levels implied by reported product versions, and a missing-import NACK that pauses the Rollout instead of quarantining, since retries never succeed.
 
-A major creates the import namespace `ruralz.plugin.v2` and a new `abi` value; Nodes serve v1 and v2 for 4 minor releases (target), and `ruralz bundle validate` warns on v1 Plugins. The proxy-wasm compatibility adapter, Planned (M4: Traffic and Plugins), is identified per OQ-wasm-plugin-system-8.
+A major creates the import namespace `ruralz.plugin.v2` and a new `abi` value; Nodes serve v1 and v2 for 4 minor releases (target), and `ruralz bundle validate` warns on v1 Plugins. A filter of the proxy-wasm compatibility adapter, Planned (M4: Traffic and Plugins), is a Plugin with `abi: proxy-wasm`, and the marker that its module exports names the version of that ABI ([Activation](../architecture/05-wasm-plugin-system.md#activation)), so another version needs no new value.
 
 ## Control Stream versioning
 

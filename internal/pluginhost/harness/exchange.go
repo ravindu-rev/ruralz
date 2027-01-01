@@ -4,7 +4,9 @@
 package harness
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -19,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Request is one request a harness runs a Plugin's Phases on: the client
@@ -79,12 +82,18 @@ type Exchange struct {
 	ident   *filter.Identity
 	route   *expr.Route
 	state   any
-	shared  filter.SharedSlot
-	budget  statestore.RequestBudget
-	start   time.Time
-	ph      phase.Phase
-	chunk   chunk
-	done    bool
+	// legState takes the place of state in the Phases of the upstream leg for a filter of
+	// the proxy-wasm ABI, to which an attempt is a request of its own; inLeg is set there.
+	legState any
+	inLeg    bool
+	shared   filter.SharedSlot
+	budget   statestore.RequestBudget
+	// start is when the request came, in the time that the guest reads, and began is that
+	// on the base of the Clock.
+	start, began time.Time
+	ph           phase.Phase
+	chunk        chunk
+	done         bool
 }
 
 // chunk is the chunk of a request's onChunk calls and what they did to it.
@@ -179,6 +188,7 @@ func newExchange(p *Plugin, r Request) *Exchange {
 		route:   &expr.Route{Name: r.Route},
 		budget:  statestore.NewRequestBudget(time.Minute, 0),
 		start:   p.o.Clock.Now(),
+		began:   p.o.Clock.base.Now(),
 		chunk:   chunk{data: r.Chunk, toClient: r.ChunkToClient},
 	}
 	if c := r.Consumer; c != nil {
@@ -197,7 +207,8 @@ func newExchange(p *Plugin, r Request) *Exchange {
 
 // enter selects the message and leg of Phase ph, as the data plane does:
 // the request until the upstream leg, the leg's request and response in
-// its Phases, the client response from onResponse.
+// its Phases, the client response from onResponse. The leg's messages declare the
+// length of their bodies.
 func (x *Exchange) enter(ph phase.Phase) {
 	x.leg, x.ph = nil, ph
 	switch ph {
@@ -210,18 +221,25 @@ func (x *Exchange) enter(ph phase.Phase) {
 		x.cur = x.respMsg
 		x.leg = &filter.Leg{
 			Upstream: "upstream", Attempt: 1, Request: x.legRequest(),
-			Response: &http.Response{StatusCode: x.respMsg.status, Header: x.respMsg.header},
+			Response: &http.Response{
+				StatusCode: x.respMsg.status, Header: x.respMsg.header,
+				ContentLength: int64(len(x.respMsg.body)), Body: io.NopCloser(bytes.NewReader(x.respMsg.body)),
+			},
 		}
 	default:
 		x.cur = x.respMsg
 	}
+	x.inLeg = x.leg != nil && x.p.o.Spec.ABI == v1alpha1.PluginABIProxyWasm
 }
 
 // legRequest is the outgoing request of the upstream leg: the client
 // request as the Policies left it.
 func (x *Exchange) legRequest() *http.Request {
 	u := &url.URL{Scheme: x.req.Scheme, Host: x.req.Host, Path: x.reqMsg.path, RawQuery: x.reqMsg.rawQuery}
-	return &http.Request{Method: x.req.Method, URL: u, Host: x.req.Host, Header: x.header}
+	return &http.Request{
+		Method: x.req.Method, URL: u, Host: x.req.Host, Header: x.header,
+		ContentLength: int64(len(x.reqMsg.body)), Body: io.NopCloser(bytes.NewReader(x.reqMsg.body)),
+	}
 }
 
 // RequestID implements filter.Exchange: one fixed trace ID.
@@ -260,8 +278,14 @@ func (x *Exchange) Message() filter.Message { return x.cur }
 // Leg implements filter.Exchange: the upstream leg in its Phases, else nil.
 func (x *Exchange) Leg() *filter.Leg { return x.leg }
 
-// Vars implements filter.Exchange: no variables.
-func (x *Exchange) Vars() *expr.Vars { return &expr.Vars{} }
+// Vars implements filter.Exchange: no variables but, in onLog, how long the request took.
+func (x *Exchange) Vars() *expr.Vars {
+	v := &expr.Vars{}
+	if x.ph == phase.OnLog {
+		v.Duration = x.p.o.Clock.base.Since(x.began)
+	}
+	return v
+}
 
 // Identity implements filter.Exchange: the Request's Consumer, if any.
 func (x *Exchange) Identity() *filter.Identity { return x.ident }
@@ -294,7 +318,12 @@ func (x *Exchange) AddUsage(usage.Record) {}
 func (x *Exchange) Annotate(string, slog.Value) {}
 
 // PolicyState implements filter.Exchange.
-func (x *Exchange) PolicyState() *any { return &x.state }
+func (x *Exchange) PolicyState() *any {
+	if x.inLeg {
+		return &x.legState
+	}
+	return &x.state
+}
 
 // SharedState implements filter.Exchange.
 func (x *Exchange) SharedState() *filter.SharedSlot { return &x.shared }
@@ -318,7 +347,10 @@ func (x *Exchange) StateBudget() *statestore.RequestBudget { return &x.budget }
 
 // Received implements filter.Exchange.
 func (x *Exchange) Received() filter.Received {
-	return filter.Received{Authority: x.req.Host, RawQuery: x.req.RawQuery, ContentLength: int64(len(x.req.Body)), Authorized: x.req.Header.Get("Authorization") != ""}
+	return filter.Received{
+		Authority: x.req.Host, RawQuery: x.req.RawQuery, ContentLength: int64(len(x.req.Body)), Version: "HTTP/1.1",
+		Authorized: x.req.Header.Get("Authorization") != "",
+	}
 }
 
 // Internal implements filter.Exchange: no host call makes a request of its own,

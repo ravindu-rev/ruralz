@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	pluginv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plugin/v1"
 	"github.com/ravindu-rev/ruralz/internal/signing"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // pushHelp is the paragraph of ruralz plugin push --help.
@@ -161,8 +162,12 @@ func artifactConfig(p *Project, b built, pdk string) ([]byte, error) {
 // pdkVersion returns the PDK version the project builds with: the Go PDK
 // module's version its go.mod requires, the ruralz-pdk version its
 // Cargo.lock resolved, the @ruralz/pdk version its packages hold, or the
-// Ruralz.Pdk version its packages.lock.json resolved.
+// Ruralz.Pdk version its packages.lock.json resolved. A filter of the
+// proxy-wasm ABI builds with none.
 func pdkVersion(p *Project) (string, error) {
+	if p.Spec.ABI == v1alpha1.PluginABIProxyWasm {
+		return "", nil
+	}
 	switch p.Language {
 	case LanguageGo:
 		data, err := os.ReadFile(filepath.Join(p.Dir, "go.mod"))

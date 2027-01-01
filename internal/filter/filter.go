@@ -43,7 +43,9 @@ type Outcome uint8
 const (
 	// Continue passes the request or response on.
 	Continue Outcome = iota
-	// Respond short-circuits with Result.Response (request Phases only).
+	// Respond answers with Result.Response: in a request Phase in the place of
+	// the Upstream, and in a response Phase before commit in that of the
+	// response, which ends the leg in those of a leg.
 	Respond
 	// CannotDecide applies the Policy's failureMode.
 	CannotDecide
@@ -119,6 +121,9 @@ type Received struct {
 	// body of unknown length (a Transfer-Encoding, or an HTTP/2 or HTTP/3
 	// stream without content-length that carries data).
 	ContentLength int64
+	// Version is the version of HTTP by which the request came: HTTP/1.0, HTTP/1.1,
+	// HTTP/2 or HTTP/3.
+	Version string
 	// Internal marks a request the Node makes for a Filter of a client's
 	// request (Exchange.Internal). The credentials it carries are for the
 	// Policies of its Route alone, so its Upstream answers without them.

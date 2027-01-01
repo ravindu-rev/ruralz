@@ -63,8 +63,8 @@ The Node re-runs the [Configuration model](../architecture/02-configuration-mode
 | 9 | Every `secretRef` resolves on this Node, and each resolved State Store URL passes the transport rules | RZ-CFG-026, RZ-CFG-042 | Transient, not reproducible: both depend on values only this Node resolves |
 | 10 | Compile Routers, Filter Chains, CEL and Plugins once per digest | The failing check's code | Deterministic; transient for a Plugin that compiles or configures past its timeout (RZ-CFG-047, RZ-CFG-051) or finds no room beside the compiled code of older snapshots (RZ-CFG-049) |
 | 11 | Bind added or changed listeners; a reused port's CBPF program steers to the new socket before the old one closes | RZ-CFG-039 | Transient |
-| 12 | Warm new connection and Plugin pools | None: a pool that does not fit warms to 0; `RZ-PLG` under `failureMode` follows | Not applicable |
-| 1 to 12 | All within one compile deadline, 60 s (target), the Control-mode ACK timeout | RZ-CFG-044 | Transient |
+| 12 | Warm new connection and Plugin pools | None: a pool that does not fit warms to 0, and one of a proxy-wasm filter serves after a while with the instances that have [started](../architecture/05-wasm-plugin-system.md#start); `RZ-PLG` under `failureMode` follows | Not applicable |
+| 1 to 12 | All within one compile deadline, 60 s (target), the Control-mode ACK timeout; the message names the Policies and Plugins whose Filters were not built by then | RZ-CFG-044 | Transient |
 | Any | A panic, or an error without an RZ code, recovered at the activation boundary; the Node logs it with its stack | RZ-CFG-045 | Deterministic once reproduced |
 
 Operators MUST NOT roll out a Plugin needing an ABI level some Node of the Cluster lacks: such Nodes are quarantined.

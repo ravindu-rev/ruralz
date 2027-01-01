@@ -18,6 +18,7 @@ import (
 	pluginv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plugin/v1"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/signing"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // inspectHelp is the paragraph of ruralz plugin inspect --help.
@@ -25,8 +26,8 @@ const inspectHelp = `Reads the Plugin artifact REFERENCE, by tag or digest, and 
 digest, ABI, the Phases and Capabilities its module states, its PDK version
 and configSchema, and each signature: keyless with its issuer and subject,
 or by key with the key's ID, and whether it verifies under the plugins policy
-of the trust policy file. A module whose Phases or Capabilities differ from
-its ArtifactConfig's is named on standard error.`
+of the trust policy file. A module whose ABI, Phases or Capabilities differ
+from its ArtifactConfig's is named on standard error.`
 
 // configLimit bounds a Plugin artifact's config blob.
 const configLimit = 1 << 20
@@ -118,8 +119,16 @@ func (c *inspectCommand) Run(ctx context.Context, sio command.IO, args []string)
 	if err != nil {
 		return command.NoResultf("ruralz plugin inspect: the module: %w", err)
 	}
+	filter := info.ABI == v1alpha1.PluginABIProxyWasm
+	if filter && !c.opts.servesItem(filterABI()) {
+		return command.NoResultf("ruralz plugin inspect: the module is a filter: abi %s is %s and not in this build", info.ABI, filterABI().Tag())
+	}
 	// The artifact, its registry and its signatures choose the text below:
 	// it prints Printable, so it cannot drive the terminal.
+	if cfg.GetAbi() != string(info.ABI) {
+		_, _ = fmt.Fprintf(sio.Stderr, "ruralz plugin inspect: the ArtifactConfig names the ABI %s; the module is built for %s\n",
+			command.Printable(cfg.GetAbi()), info.ABI)
+	}
 	if !slices.Equal(cfg.GetPhases(), strs(info.Phases)) {
 		_, _ = fmt.Fprintf(sio.Stderr, "ruralz plugin inspect: the ArtifactConfig lists the Phases [%s]; the module exports [%s]\n",
 			command.Printable(strings.Join(cfg.GetPhases(), ", ")), strings.Join(strs(info.Phases), ", "))
@@ -138,11 +147,15 @@ func (c *inspectCommand) Run(ctx context.Context, sio command.IO, args []string)
 		schema = cfg.GetConfigSchema().AsMap()
 	}
 	if c.output == "json" {
-		return command.WriteJSON(sio.Stdout, map[string]any{
+		out := map[string]any{
 			"reference": name, "digest": md.Digest.String(), "abi": cfg.GetAbi(),
 			"phases": info.Phases, "capabilities": info.Capabilities, "pdkVersion": cfg.GetPdkVersion(),
 			"configSchema": schema, "signatures": sigs,
-		})
+		}
+		if filter {
+			out["abiVersion"], out["unserved"] = info.FilterVersion, info.Unserved
+		}
+		return command.WriteJSON(sio.Stdout, out)
 	}
 	schemaText := "none"
 	if schema != nil {
@@ -157,6 +170,10 @@ func (c *inspectCommand) Run(ctx context.Context, sio command.IO, args []string)
 		{"pdkVersion", cfg.GetPdkVersion()},
 		{"configSchema", schemaText},
 		{"signatures", fmt.Sprint(len(sigs))},
+	}
+	if filter {
+		rows = slices.Insert(rows, 2, [2]string{"abiVersion", info.FilterVersion})
+		rows = slices.Insert(rows, 5, [2]string{"unserved", join(info.Unserved)})
 	}
 	for _, r := range rows {
 		_, _ = fmt.Fprintf(sio.Stdout, "%-14s%s\n", r[0], command.Printable(r[1]))

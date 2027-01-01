@@ -43,13 +43,18 @@ func (e *Engine) setCap(c int64) {
 // handover the other process's Plugin memory counts against both, so the
 // two processes together stay within them.
 func (e *Engine) reserve(n int64, warm bool) bool {
+	if warm {
+		return e.reserveWithin(n, 100+swapHeadroom)
+	}
+	return e.reserveWithin(n, 100)
+}
+
+// reserveWithin is reserve for an instance that may take the Plugin memory of
+// the Node up to share percent of its cap.
+func (e *Engine) reserveWithin(n, share int64) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	limit := e.nodeCap - e.external
-	if warm {
-		limit += e.nodeCap * swapHeadroom / 100
-	}
-	if e.reserved+n > limit {
+	if e.reserved+n > e.nodeCap*share/100-e.external {
 		return false
 	}
 	e.reserved += n
@@ -130,12 +135,11 @@ func (e *Engine) Trim(ctx context.Context, steered bool) {
 		bytes int64
 	}
 	var spares []spare
-	now := e.clk.Now()
 	e.mu.Lock()
 	over := e.reserved - e.nodeCap
 	for _, p := range e.pools {
 		p.mu.Lock()
-		p.peaks.note(now, p.computing, p.busy)
+		p.note()
 		_, busy := p.peaks.peak()
 		keep := min(busy+idleTarget(busy), p.n)
 		over += int64(keep) * p.memBytes
@@ -342,12 +346,38 @@ func (e *Engine) retain(p *pool) {
 	p.holds = true
 }
 
+// share returns what the filters of a Plugin's artifact share on the Node, for a
+// new pool of them, which gives it back when it lets go of the digest.
+func (e *Engine) share(plugin string, d revision.Digest) *pwShared {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	k := sharedKey{plugin: plugin, digest: d}
+	s := e.shared[k]
+	if s == nil {
+		s = &pwShared{}
+		e.shared[k] = s
+	}
+	s.refs++
+	return s
+}
+
 // letGo ends the hold of p on its digest, once: when its last Filter closes,
-// or before that at shutdown.
+// or before that at shutdown. A pool of filters keeps it until its last
+// instance is closed, which may still have a call then, such as that of a
+// timer. What the filters of a Plugin share goes with the last pool of them.
 func (e *Engine) letGo(ctx context.Context, p *pool) {
 	e.mu.Lock()
+	if p.pw != nil && p.pwLive() {
+		e.mu.Unlock()
+		return // The instance does it when it closes.
+	}
 	held := p.holds
 	p.holds = false
+	if held && p.pw != nil {
+		if p.pw.shared.refs--; p.pw.shared.refs == 0 {
+			delete(e.shared, sharedKey{plugin: p.key.plugin, digest: p.key.digest})
+		}
+	}
 	e.mu.Unlock()
 	if held {
 		e.drop(ctx, p.d)
