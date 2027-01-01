@@ -105,9 +105,10 @@
 // as next reads it, or root without one): artifacts with the image digests
 // of -manifest and the versions of the Plugin PDKs, features, fixes,
 // performance, dependency updates,
-// deprecations (Deprecated: footers), upgrade notes (breaking titles and
-// BREAKING CHANGE: footers), schema, Plugin ABI and Control Stream changes,
-// the OpenSSF Scorecard result beside -manifest, and verification steps.
+// deprecations (Deprecated: footers), upgrade notes (breaking titles, and
+// BREAKING CHANGE: and Upgrade: footers), schema, Plugin ABI and Control
+// Stream changes, the OpenSSF Scorecard result beside -manifest, and
+// verification steps.
 //
 // checksums writes SHA256SUMS (`sha256sum` format) over every other file
 // of the release directory (the archives and their SBOMs, the image SBOMs,

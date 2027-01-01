@@ -76,6 +76,7 @@ func TestCommitChange(t *testing.T) {
 		{"plural footer token", "docs(data-plane): explain", "BREAKING CHANGES: not the token\n", changeNone},
 		{"empty BREAKING CHANGE footer", "docs(data-plane): explain", "BREAKING CHANGE: \n", changeNone},
 		{"Deprecated footer", "docs(cli-and-api-surface): deprecate --flat", "Deprecated: --flat; removed in 0.4.0\n", changeNone},
+		{"Upgrade footer", "docs(deployment-topologies): say what goes first", "Upgrade: the replicas first\n", changeNone},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -686,6 +686,8 @@ Commit titles follow Conventional Commits: `<type>(<scope>): <subject>`, imperat
 
 A breaking change adds `!` after the scope and a `BREAKING CHANGE:` footer. A `Release-As: X.Y.Z` footer raises the next release to `X.Y.Z` when its commits make a lower version, as for `1.0.0` ([Release pipeline](04-release-versioning-and-compatibility.md#release-pipeline)). Footers also carry `Refs: OQ-<docslug>-<n>` or `Refs: ADR-NNNN` when a change implements a decision.
 
+A change that breaks nothing but asks something of whoever upgrades, such as an order of steps, says so in an `Upgrade: <what to do, and when>` footer, which the release notes list among the upgrade notes.
+
 A change that deprecates a surface adds one footer per surface, `Deprecated: <surface>; removed in MAJOR.MINOR.0`, naming the surface as users meet it (a CLI flag, a Bundle field, an apiVersion, a metric) and the first release without it, at least two minor releases after the one that ships the commit, as [Release, versioning and compatibility](04-release-versioning-and-compatibility.md#migration-tooling) sets out; the release notes list these footers.
 
 A change spanning several scopes omits the scope. A document slug is the file name of a Markdown document under `docs/`, lower-cased, without its extension and numeric prefix: `docs/architecture/03-data-plane.md` is `data-plane` and `docs/glossary.md` is `glossary`.

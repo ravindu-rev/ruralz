@@ -41,6 +41,7 @@ const (
 	footerBreaking   = "BREAKING CHANGE"
 	footerBreakingH  = "BREAKING-CHANGE"
 	footerDeprecated = "Deprecated"
+	footerUpgrade    = "Upgrade"
 )
 
 // notesTitle is the first line of the notes.
@@ -230,7 +231,7 @@ type notesInput struct {
 // classifyCommits sorts the commits of the range into the notes sections:
 // features (feat), fixes (fix), performance (perf), dependency updates
 // (build(deps)), deprecations (Deprecated footers) and upgrade notes
-// (breaking titles and BREAKING CHANGE footers).
+// (breaking titles, and BREAKING CHANGE and Upgrade footers).
 func classifyCommits(commits []commit, in *notesInput) {
 	for _, c := range commits {
 		t, ok := parseTitle(c.Subject)
@@ -253,6 +254,9 @@ func classifyCommits(commits []commit, in *notesInput) {
 		}
 		if ok && t.Breaking && len(breaking) == 0 {
 			in.Upgrades = append(in.Upgrades, noteItem{Scope: t.Scope, Text: t.Description, Hash: c.Hash})
+		}
+		for _, u := range footers(c.Body, footerUpgrade) {
+			in.Upgrades = append(in.Upgrades, noteItem{Scope: t.Scope, Text: u, Hash: c.Hash})
 		}
 		for _, d := range footers(c.Body, footerDeprecated) {
 			in.Deprecations = append(in.Deprecations, noteItem{Scope: t.Scope, Text: d, Hash: c.Hash})

@@ -82,6 +82,8 @@ func TestClassifyCommits(t *testing.T) {
 		{Hash: "a7", Subject: "feat(config)!: drop the old field"},
 		{Hash: "a8", Subject: "refactor(cli): split a file", Body: "BREAKING CHANGE: the CLI exit code 4 is gone\n\nDeprecated: the --flat flag of ruralz bundle render; removed in 0.4.0\n"},
 		{Hash: "a9", Subject: "Merge branch 'x'"},
+		{Hash: "b1", Subject: "feat(control)!: move the port", Body: "BREAKING CHANGE: the port is 8099\nUpgrade: open 8099 first,\nthen upgrade the replicas\n"},
+		{Hash: "b2", Subject: "fix(control): read both versions", Body: "Upgrade: upgrade the replicas first\n\nUpgrades: no such footer\n"},
 	}
 	var in notesInput
 	classifyCommits(commits, &in)
@@ -93,19 +95,23 @@ func TestClassifyCommits(t *testing.T) {
 		return out
 	}
 	for name, c := range map[string]struct{ got, want []string }{
-		"features":     {hashes(in.Features), []string{"a1", "a7"}},
-		"fixes":        {hashes(in.Fixes), []string{"a2"}},
+		"features":     {hashes(in.Features), []string{"a1", "a7", "b1"}},
+		"fixes":        {hashes(in.Fixes), []string{"a2", "b2"}},
 		"performance":  {hashes(in.Performance), []string{"a3"}},
 		"dependencies": {hashes(in.Dependencies), []string{"a4"}},
 		"deprecations": {hashes(in.Deprecations), []string{"a8"}},
-		"upgrades":     {hashes(in.Upgrades), []string{"a7", "a8"}},
+		"upgrades":     {hashes(in.Upgrades), []string{"a7", "a8", "b1", "b1", "b2"}},
 	} {
 		if !slices.Equal(c.got, c.want) {
 			t.Errorf("%s = %v, want %v", name, c.got, c.want)
 		}
 	}
-	if in.Upgrades[0].Text != "drop the old field" || in.Upgrades[1].Text != "the CLI exit code 4 is gone" {
-		t.Errorf("upgrade notes = %+v", in.Upgrades)
+	for i, want := range []string{
+		"drop the old field", "the CLI exit code 4 is gone", "the port is 8099", "open 8099 first, then upgrade the replicas", "upgrade the replicas first",
+	} {
+		if in.Upgrades[i].Text != want {
+			t.Errorf("upgrade note %d = %q, want %q", i, in.Upgrades[i].Text, want)
+		}
 	}
 	if in.Deprecations[0].Text != "the --flat flag of ruralz bundle render; removed in 0.4.0" {
 		t.Errorf("deprecations = %+v", in.Deprecations)
