@@ -1,0 +1,170 @@
+[
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 109,
+    "column": 3,
+    "resource": {
+      "kind": "Route",
+      "name": "messages"
+    },
+    "path": [
+      "spec",
+      "excludePolicies",
+      {
+        "name": "p-api-key"
+      }
+    ],
+    "message": "Gateway Policy \"p-api-key\" (auth.api-key) needs the credential of a client, which no message of an event source has",
+    "hint": "\"p-api-key\" has overridable: false, so no Route can exclude it",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 16,
+        "column": 7,
+        "message": "attached at"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 109,
+    "column": 3,
+    "resource": {
+      "kind": "Route",
+      "name": "messages"
+    },
+    "path": [
+      "spec",
+      "excludePolicies",
+      {
+        "name": "p-cors"
+      }
+    ],
+    "message": "Gateway Policy \"p-cors\" (cors) answers browsers, and no message comes from one",
+    "hint": "\"p-cors\" has overridable: false, so no Route can exclude it",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 20,
+        "column": 7,
+        "message": "attached at"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 109,
+    "column": 3,
+    "resource": {
+      "kind": "Route",
+      "name": "messages"
+    },
+    "path": [
+      "spec",
+      "excludePolicies",
+      {
+        "name": "p-geoip"
+      }
+    ],
+    "message": "Gateway Policy \"p-geoip\" (authz.geoip) needs the address of a client, which no message of an event source has",
+    "hint": "name \"p-geoip\" in spec.excludePolicies",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 19,
+        "column": 7,
+        "message": "attached at"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 109,
+    "column": 3,
+    "resource": {
+      "kind": "Route",
+      "name": "messages"
+    },
+    "path": [
+      "spec",
+      "excludePolicies",
+      {
+        "name": "p-ip"
+      }
+    ],
+    "message": "Gateway Policy \"p-ip\" (authz.ip) needs the address of a client, which no message of an event source has",
+    "hint": "\"p-ip\" has overridable: false, so no Route can exclude it",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 18,
+        "column": 7,
+        "message": "attached at"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 109,
+    "column": 3,
+    "resource": {
+      "kind": "Route",
+      "name": "messages"
+    },
+    "path": [
+      "spec",
+      "excludePolicies",
+      {
+        "name": "p-quota"
+      }
+    ],
+    "message": "Gateway Policy \"p-quota\" (quota) needs the Consumer of a request, which no message of an event source has",
+    "hint": "name \"p-quota\" in spec.excludePolicies",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 17,
+        "column": 7,
+        "message": "attached at"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 109,
+    "column": 3,
+    "resource": {
+      "kind": "Route",
+      "name": "messages"
+    },
+    "path": [
+      "spec",
+      "excludePolicies",
+      {
+        "name": "p-reply"
+      }
+    ],
+    "message": "Gateway Policy \"p-reply\" (transform.response) runs for responses alone, and nobody gets the answer to a message",
+    "hint": "name \"p-reply\" in spec.excludePolicies",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 21,
+        "column": 7,
+        "message": "attached at"
+      }
+    ]
+  }
+]

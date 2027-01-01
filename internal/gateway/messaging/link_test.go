@@ -6,6 +6,7 @@ package messaging
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"net"
 	"slices"
@@ -439,28 +440,34 @@ func TestFailed(t *testing.T) {
 	}
 }
 
-// TestReached checks which errors say that no broker can have the message.
+// TestReached checks which errors say that no broker got the message, and which that
+// none has it.
 func TestReached(t *testing.T) {
 	t.Parallel()
 	gone := errors.New("the client went away")
 	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
+		name           string
+		err            error
+		reached, taken bool
 	}{
-		{"confirmed", nil, true},
-		{"no connection", &Error{Kind: resilience.KindConnect, Err: errNoAnswer}, false},
-		{"no TLS", &Error{Kind: resilience.KindTLS, Err: gone}, false},
-		{"a refused sign-in", Refused(ReasonSignIn, nil), false},
-		{"a refused message", Refused(ReasonQuota, nil), true},
-		{"a connection that ended", &Error{Kind: resilience.KindReset, Err: gone}, true},
-		{"no answer in time", &Error{Kind: resilience.KindTimeout, Err: gone}, true},
-		{"a context that ended", gone, true},
-		{"a context that ended before the message went out", Unsent(gone), false},
-		{"a context that ended for no answer in time before the message went out", Unsent(&Error{Kind: resilience.KindTimeout, Err: gone}), false},
+		{"confirmed", nil, true, true},
+		{"no connection", &Error{Kind: resilience.KindConnect, Err: errNoAnswer}, false, false},
+		{"no TLS", &Error{Kind: resilience.KindTLS, Err: gone}, false, false},
+		{"a refused sign-in", Refused(ReasonSignIn, nil), false, false},
+		{"a refused message", Refused(ReasonQuota, nil), true, false},
+		{"a message that is refused for good", fmt.Errorf("publish: %w", Refused(ReasonUnknownTopic, nil)), true, false},
+		{"a refused message that the broker kept", &Error{Kind: resilience.KindRefused, Reason: ReasonReplicas, Kept: true}, true, true},
+		{"a connection that ended", &Error{Kind: resilience.KindReset, Err: gone}, true, true},
+		{"no answer in time", &Error{Kind: resilience.KindTimeout, Err: gone}, true, true},
+		{"a context that ended", gone, true, true},
+		{"a context that ended before the message went out", Unsent(gone), false, false},
+		{"a context that ended for no answer in time before the message went out", Unsent(&Error{Kind: resilience.KindTimeout, Err: gone}), false, false},
 	} {
-		if got := Reached(tc.err); got != tc.want {
-			t.Errorf("Reached of %s = %t, want %t", tc.name, got, tc.want)
+		if got := Reached(tc.err); got != tc.reached {
+			t.Errorf("Reached of %s = %t, want %t", tc.name, got, tc.reached)
+		}
+		if got := Taken(tc.err); got != tc.taken {
+			t.Errorf("Taken of %s = %t, want %t", tc.name, got, tc.taken)
 		}
 	}
 	if err := Unsent(gone); !errors.Is(err, gone) || err.Error() != "the message has not gone out: the client went away" {

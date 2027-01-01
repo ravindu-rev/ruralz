@@ -6,11 +6,13 @@ package pipeline
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/provider"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
+	"github.com/ravindu-rev/ruralz/internal/config/precedence"
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/config/validate"
@@ -34,10 +36,15 @@ const (
 // Figure 3). Two are about the AIModels that a Route whose chain holds an
 // ai.token-budget Policy reaches: the output cap a Token Budget reserves
 // (outputCaps) and the price it charges (budgetPrices). The third is about the
-// streamed answers that a moderation detector does not read (unreadStreams), and
-// the last about the calls that the mirrors of a Route do not get (missedCalls).
-func (p *Pipeline) chainRules(b *hub.Bundle, chains map[string]*hub.Chain, files *tree.FileTable) diag.List {
-	return slices.Concat(outputCaps(b, chains, files), budgetPrices(b, chains, files), p.unreadStreams(b, chains, files), missedCalls(b, nil, files))
+// streamed answers that a moderation detector does not read (unreadStreams), the
+// fourth about the calls that the mirrors of a Route do not get (missedCalls),
+// and the last about the Phases that a Route leaves out because it takes messages
+// (unansweredPhases), where refused are the findings of stage I.
+func (p *Pipeline) chainRules(b *hub.Bundle, chains map[string]*hub.Chain, refused diag.List, files *tree.FileTable) diag.List {
+	return slices.Concat(
+		outputCaps(b, chains, files), budgetPrices(b, chains, files), p.unreadStreams(b, chains, files), missedCalls(b, nil, files),
+		unansweredPhases(b, chains, refused),
+	)
 }
 
 // outputCaps returns the RZ-CFG-034 findings, from the configuration
@@ -541,4 +548,67 @@ func reachedUpstreams(rt *v1alpha1.Route) []string {
 		}
 	}
 	return out
+}
+
+// unansweredPhases returns the RZ-CFG-064 warnings. Nobody gets the answer to a
+// message, so a Policy does nothing in onResponse and onChunk on a Route with
+// match.topic (docs/architecture/07-multi-protocol.md "Routes of an event
+// source"). Each PolicyRef that attaches one which has such a Phase beside others
+// is one warning, and that of the Gateway has the first Route that inherits it, in
+// canonical order, as the related location.
+//
+// A Policy without another Phase, or that no message can run, is an error of stage
+// I, one of refused, and has no warning beside it.
+func unansweredPhases(b *hub.Bundle, chains map[string]*hub.Chain, refused diag.List) diag.List {
+	type use struct{ route, policy string }
+	errs := map[use]bool{}
+	for _, d := range refused {
+		if d.Code == precedence.CodeProtocol && d.Resource != nil && d.Resource.Kind == string(v1alpha1.KindRoute) && len(d.Path) > 2 {
+			errs[use{route: d.Resource.Name, policy: d.Path[2].Key}] = true
+		}
+	}
+	var (
+		ds      diag.List
+		gateway *hub.Resource
+		told    = map[string]bool{} // the Policies of the Gateway with a warning
+	)
+	for _, r := range b.Resources() {
+		if r.Kind == v1alpha1.KindGateway && gateway == nil {
+			gateway = r // it sorts first
+		}
+		rt, ok := hub.Object[v1alpha1.Route](r)
+		c := chains[r.Name]
+		if !ok || rt == nil || c == nil || rt.Spec.Match.Topic == "" {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, es := range c.Client {
+			for _, e := range es {
+				silent := e.Phases & phase.Of(phase.OnResponse, phase.OnChunk)
+				inherited := e.Scope == phase.ScopeGateway
+				if silent.Empty() || seen[e.Policy] || inherited && (told[e.Policy] || gateway == nil) || errs[use{route: r.Name, policy: e.Policy}] {
+					continue
+				}
+				seen[e.Policy] = true
+				names := make([]string, 0, 2)
+				for _, p := range silent.Phases() {
+					names = append(names, p.String())
+				}
+				d := diag.Diagnostic{
+					Code: precedence.CodeProtocol, Severity: diag.SeverityWarning, Location: e.Ref, Resource: r.ResourceID(),
+					Path: diag.Path{diag.Field("spec"), diag.Field("policies"), diag.Keyed("name", e.Policy)},
+					Message: "Policy " + diag.Quote(e.Policy) + " (" + string(e.Type) + ") does nothing in " + strings.Join(names, " and ") +
+						" on a Route with match.topic, since nobody gets the answer to a message",
+				}
+				if inherited {
+					told[e.Policy] = true
+					d.Resource = gateway.ResourceID()
+					d.Hint = "name it in spec.excludePolicies of such a Route that needs nothing else of it"
+					d.Related = []diag.Related{{Location: r.Source.Start, Message: "run by Route " + strconv.Quote(r.Name) + " in"}}
+				}
+				ds = append(ds, d)
+			}
+		}
+	}
+	return ds
 }

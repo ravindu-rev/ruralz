@@ -14,9 +14,30 @@ import (
 // TestRouteWithoutAuth: a Route whose effective chain runs no Policy of
 // Filter class auth is a warning at the Route's start; an inherited
 // Gateway auth Policy counts, an excluded one does not, and authz is not
-// authentication.
+// authentication. A Route that takes messages has no client to ask for a
+// credential, and none that its device has not shown when it connected; that
+// says nothing of the other Routes of its Gateway.
 func TestRouteWithoutAuth(t *testing.T) {
 	plain := []string{gateway(""), orders()}
+	messages := append([]string{gateway(`    - name: meters
+      protocol: mqtt
+      port: 1883
+      mqtt: {authentication: key}
+  eventSources:
+    - {name: shop, upstream: broker, topics: [orders.created], group: billing}
+`), orders(), `apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: broker
+spec:
+  protocol: kafka
+  endpoints:
+    - address: kafka.internal:9093
+  tls: {}
+`}, apiKey()...)
+	takes := func(name, topic, tail string) string {
+		return strings.Replace(route(name, tail), "    path: {prefix: /"+name+"}\n", "    topic: "+topic+"\n", 1)
+	}
 	tests := []struct {
 		name string
 		docs []string
@@ -54,6 +75,17 @@ func TestRouteWithoutAuth(t *testing.T) {
 				plugin("login", "request.headers.read", ""),
 				pluginPolicy("login", "login", "  filterClass: auth\n  config: {}\n"),
 				route("orders", "  policies: [{name: login}]\n")),
+		},
+		{
+			name: "a Route for the messages of an event source, and one for those of devices",
+			docs: append(slices.Clone(messages),
+				takes("created", "orders.created", "  eventSources: [shop]\n"), takes("meters", "meters/{id}", "  listeners: [meters]\n")),
+		},
+		{
+			name: "a Route for requests beside them",
+			docs: append(slices.Clone(messages),
+				takes("created", "orders.created", "  eventSources: [shop]\n"), takes("meters", "meters/{id}", ""), route("orders", "")),
+			want: []string{`ruralz.yaml:80:1 warning route-without-auth Route/orders: Route "orders" runs no authentication Policy`},
 		},
 	}
 	for _, tc := range tests {

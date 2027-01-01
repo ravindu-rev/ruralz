@@ -147,6 +147,76 @@ func TestDeviceHandles(t *testing.T) {
 	}
 }
 
+// An event source has the series of its one protocol, each at 0 from the start, and none that comes of
+// the connections of clients, of their sessions or of devices, whatever somebody records
+// (docs/architecture/10-observability.md "Metrics").
+func TestEventSourceFamilies(t *testing.T) {
+	r, clk := newTestRegistry(t, nil)
+	pl, b := admitBind(t, r, emit.Shape{
+		Listeners: []string{"web", "devices", "orders", "events", "bridge"}, DeviceListeners: []string{"devices"},
+		EventSources: []emit.EventSourceShape{
+			{Name: "orders", Protocol: emit.ProtoKafka}, {Name: "events", Protocol: emit.ProtoNATS}, {Name: "bridge", Protocol: emit.ProtoMQTT},
+		},
+	})
+	defer b.Release()
+	for name, protocol := range map[string]string{"orders": "kafka", "events": "nats", "bridge": "mqtt"} {
+		want := map[string]bool{}
+		for _, class := range []string{"1xx", "2xx", "3xx", "4xx", "5xx"} {
+			for _, origin := range []string{"upstream", "node", "dependency"} {
+				want[fmt.Sprintf("%s{listener=%q,origin=%q,protocol=%q,status_class=%q}", catalog.HTTPListenerRequestsTotal, name, origin, protocol, class)] = true
+			}
+		}
+		for _, family := range []string{catalog.HTTPGatewayDurationSeconds, catalog.HTTPRequestBodyBytes, catalog.HTTPResponseBodyBytes, catalog.HTTPActiveRequests} {
+			want[fmt.Sprintf("%s{listener=%q}", family, name)] = true
+		}
+		check := func(pts map[string]point, when string) {
+			t.Helper()
+			n := 0
+			for k := range pts {
+				if !strings.Contains(k, fmt.Sprintf("listener=%q", name)) {
+					continue
+				}
+				if n++; !want[k] {
+					t.Errorf("%s: the event source has %s", when, k)
+				}
+			}
+			if n != len(want) {
+				t.Errorf("%s: %s has %d series, want %d", when, name, n, len(want))
+			}
+		}
+		pts := collectNow(t, r, clk)
+		check(pts, "admitted")
+		for k := range want {
+			if p := pts[k]; p.value != 0 || p.count != 0 {
+				t.Errorf("%s is not at 0: %+v", k, p)
+			}
+		}
+		m := pl.Listener(name)
+		for p := range emit.NumRequestProtocols {
+			m.Requests.Inc(0, p, 200, emit.OriginUpstream)
+		}
+		for p := range m.OpenConns {
+			m.OpenConns[p].Add(0, 1)
+			m.Conns[p][emit.ConnAccepted].Add(0, 1)
+		}
+		for p := range m.Sessions {
+			m.Sessions[p].Record(0, 1)
+		}
+		m.TLSHandshake.Record(0, 1)
+		m.Devices.Messages[emit.IngressAccepted].Add(0, 1)
+		pts = collectNow(t, r, clk)
+		check(pts, "recorded")
+		if got := mustGet(t, pts, fmt.Sprintf(`%s{listener=%q,origin="upstream",protocol=%q,status_class="2xx"}`, catalog.HTTPListenerRequestsTotal, name, protocol)).value; got != 1 {
+			t.Errorf("the requests of %s = %v, want 1", name, got)
+		}
+	}
+	for k := range collectNow(t, r, clk) {
+		if strings.Contains(k, `protocol="kafka"`) && !strings.Contains(k, `"orders"`) || strings.Contains(k, `protocol="nats"`) && !strings.Contains(k, `"events"`) {
+			t.Errorf("%s is exported", k)
+		}
+	}
+}
+
 // A new Revision can give a name to a listener of the other kind. While the Revision before retires,
 // both kinds are exported, no series twice, and what both have goes on counting.
 func TestListenerChangesItsKind(t *testing.T) {
@@ -204,11 +274,57 @@ func TestListenerChangesItsKind(t *testing.T) {
 	b2.Release()
 }
 
+// An event source that reads from another kind of broker with a new Revision keeps its name: the
+// requests of the old protocol retire, those of the new one begin at 0, and what has no protocol goes
+// on counting. One that stays as it is keeps all it has counted.
+func TestEventSourceChangesItsBroker(t *testing.T) {
+	r, clk := newTestRegistry(t, nil)
+	shape := func(protocol int) emit.Shape {
+		return emit.Shape{Listeners: []string{"in"}, EventSources: []emit.EventSourceShape{{Name: "in", Protocol: protocol}}}
+	}
+	requests := func(protocol string) string {
+		return fmt.Sprintf(`%s{listener="in",origin="node",protocol=%q,status_class="4xx"}`, catalog.HTTPListenerRequestsTotal, protocol)
+	}
+	record := func(pl *Plan, protocol int) {
+		pl.Listener("in").Requests.Inc(0, protocol, 404, emit.OriginNode)
+		pl.Listener("in").RequestBody.Record(0, 10)
+	}
+	before, b1 := admitBind(t, r, shape(emit.ProtoKafka))
+	record(before, emit.ProtoKafka)
+	same, b2 := admitBind(t, r, shape(emit.ProtoKafka))
+	b1.Retire()
+	b1.Release()
+	record(same, emit.ProtoKafka)
+	if got := mustGet(t, collectNow(t, r, clk), requests("kafka")).value; got != 2 {
+		t.Errorf("messages of Kafka over two Revisions = %v, want 2", got)
+	}
+	after, b3 := admitBind(t, r, shape(emit.ProtoNATS))
+	defer b3.Release()
+	b2.Retire()
+	record(same, emit.ProtoKafka)
+	record(after, emit.ProtoNATS)
+	pts := collectNow(t, r, clk)
+	if kafka, nats := mustGet(t, pts, requests("kafka")).value, mustGet(t, pts, requests("nats")).value; kafka != 3 || nats != 1 {
+		t.Errorf("messages of Kafka %v and of NATS %v while the Revision before retires, want 3 and 1", kafka, nats)
+	}
+	b2.Release()
+	pts = collectNow(t, r, clk)
+	if _, ok := pts[requests("kafka")]; ok {
+		t.Error("the messages of Kafka outlive the last Revision with them")
+	}
+	if got := mustGet(t, pts, catalog.HTTPRequestBodyBytes+`{listener="in"}`).count; got != 4 {
+		t.Errorf("bodies of both = %d, want 4", got)
+	}
+}
+
 // The series of a listener count as many as it exports, which the sum in
 // ruralz_telemetry_series and the budget of a Revision are made of.
 func TestListenerSeriesAreCounted(t *testing.T) {
 	r, _ := newTestRegistry(t, nil)
-	s := emit.Shape{Listeners: []string{"web", "devices"}, DeviceListeners: []string{"devices"}}
+	s := emit.Shape{
+		Listeners: []string{"web", "devices", "orders"}, DeviceListeners: []string{"devices"},
+		EventSources: []emit.EventSourceShape{{Name: "orders", Protocol: emit.ProtoKafka}},
+	}
 	got := map[string]int{}
 	for _, u := range decideShape(t, r, s) {
 		got[u.res] += u.series
@@ -222,19 +338,29 @@ func TestListenerSeriesAreCounted(t *testing.T) {
 	// Requests, active requests, connections and open connections, and what devices do.
 	const device = 5*3 + 1 + 3 + 1 + 2 + 2*5 + 11 + 3
 	const web = httpRequestSets + 1 + 9 + 3
+	// Requests and active requests, and the histograms but that of the TLS handshakes.
+	const source = 5*3 + 1
 	if want := device + 4*hist; got["devices"] != want {
 		t.Errorf("the listener of devices has %d series, want %d", got["devices"], want)
 	}
 	if want := web + 4*hist + emit.NumSessionProtocols*hist; got["web"] != want {
 		t.Errorf("the other listener has %d series, want %d", got["web"], want)
 	}
+	if want := source + 3*hist; got["orders"] != want {
+		t.Errorf("the event source has %d series, want %d", got["orders"], want)
+	}
 
 	text, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "architecture", "10-observability.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := fmt.Sprintf("[MQTT listener](07-multi-protocol.md#mqtt-listeners): each of these adds %d series.", got["devices"]); !strings.Contains(string(text), want) {
-		t.Errorf("the section Cardinality budget does not say %q", want)
+	for _, want := range []string{
+		fmt.Sprintf("[MQTT listener](07-multi-protocol.md#mqtt-listeners): each of these adds %d series.", got["devices"]),
+		fmt.Sprintf("[event source](07-multi-protocol.md#topic-ingress): each of these adds %d series.", got["orders"]),
+	} {
+		if !strings.Contains(string(text), want) {
+			t.Errorf("the section Cardinality budget does not say %q", want)
+		}
 	}
 }
 

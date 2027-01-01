@@ -178,7 +178,7 @@ func All() []Code {
 		{ID: "RZ-CFG-061", Area: AreaCFG, Meaning: "An Upstream's `grpc.descriptors` cannot be read, or a Route transcodes between HTTP and gRPC without usable ones"},
 		{ID: "RZ-CFG-062", Area: AreaCFG, Meaning: "A Route's `graphql.supergraph` is missing, does not parse or needs what Ruralz does not support, or one of its subgraphs is unmapped, unknown or mapped to an Upstream that is not `graphql`"},
 		{ID: "RZ-CFG-063", Area: AreaCFG, Meaning: "Content pinned by digest is unavailable or cannot be verified"},
-		{ID: "RZ-CFG-064", Area: AreaCFG, Meaning: "A Route's effective Filter Chain, or that of its Upstream, holds a Policy that the Route's protocol cannot run"},
+		{ID: "RZ-CFG-064", Area: AreaCFG, Meaning: "A Route's effective Filter Chain, or that of its Upstream, holds a Policy that the Route's protocol cannot run, or, as a warning, runs without some of its Phases"},
 		{ID: "RZ-CFG-065", Area: AreaCFG, Meaning: "Warning: an `ai.guardrail` Policy has a `moderation` detector that reads no streamed answer"},
 		{ID: "RZ-CFG-066", Area: AreaCFG, Meaning: "Warning: the `mirrors` of a `match.grpc` Route miss unary calls, since no `grpc.descriptors` of an Upstream tell a Node which calls are unary"},
 		{ID: "RZ-RT-001", Area: AreaRT, Status: 404, Meaning: "No Route matched on this listener or event source, or nothing behind the Route can take a gRPC call"},

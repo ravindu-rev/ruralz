@@ -1,0 +1,1 @@
+ruralz.yaml:44:16 error RZ-CFG-060 Policy/shop-tools spec.config.tools[name=created].route: Route "messages" cannot serve a tool: match.topic takes messages, and a call is an HTTP request (declared in ruralz.yaml:63:18)

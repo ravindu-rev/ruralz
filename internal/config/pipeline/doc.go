@@ -164,6 +164,12 @@
 // names, so the Node cannot tell which other calls are unary. These Upstreams are
 // the related locations.
 //
+// RZ-CFG-064 warns at each PolicyRef that attaches a Policy which runs in onResponse
+// or onChunk, and elsewhere too, to the chain of a Route with match.topic: nobody
+// gets the answer to a message, so these Phases are left out. The warning at a
+// PolicyRef of the Gateway has the first Route that inherits it as the related
+// location. A Policy that stage I refuses on the Route has no warning beside it.
+//
 // RZ-CFG-005: the GraphQL documents that a Bundle holds or pins, each of
 // which has to run (docs/architecture/07-multi-protocol.md "Fixed
 // operations" and "Depth, complexity and persisted queries"). A document

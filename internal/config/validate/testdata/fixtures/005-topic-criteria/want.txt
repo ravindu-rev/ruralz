@@ -1,0 +1,10 @@
+extra.yaml:5:41 error RZ-CFG-005 Route/hosts spec.match.hosts: match.hosts reads what an HTTP request has, and match.topic takes messages, which have a topic and headers (beside match.topic only headers and when can stand)
+extra.yaml:13:39 error RZ-CFG-005 Route/path spec.match.path: match.path reads what an HTTP request has, and match.topic takes messages, which have a topic and headers (beside match.topic only headers and when can stand)
+extra.yaml:21:45 error RZ-CFG-005 Route/methods spec.match.methods: match.methods reads what an HTTP request has, and match.topic takes messages, which have a topic and headers (beside match.topic only headers and when can stand)
+extra.yaml:29:39 error RZ-CFG-005 Route/grpc spec.match.grpc: match.grpc reads what an HTTP request has, and match.topic takes messages, which have a topic and headers (beside match.topic only headers and when can stand)
+extra.yaml:37:45 error RZ-CFG-005 Route/graphql spec.match.graphql: match.graphql reads what an HTTP request has, and match.topic takes messages, which have a topic and headers (beside match.topic only headers and when can stand)
+extra.yaml:45:39 error RZ-CFG-005 Route/all spec.match.hosts: match.hosts reads what an HTTP request has, and match.topic takes messages, which have a topic and headers (beside match.topic only headers and when can stand)
+extra.yaml:45:62 error RZ-CFG-005 Route/all spec.match.path: match.path reads what an HTTP request has, and match.topic takes messages, which have a topic and headers (beside match.topic only headers and when can stand)
+extra.yaml:45:85 error RZ-CFG-005 Route/all spec.match.methods: match.methods reads what an HTTP request has, and match.topic takes messages, which have a topic and headers (beside match.topic only headers and when can stand)
+extra.yaml:45:103 error RZ-CFG-005 Route/all spec.match.headers[name="no token"]: header name "no token" is not an RFC 9110 token
+extra.yaml:45:162 error RZ-CFG-005 Route/all spec.match.headers[name=x-region].regex: invalid RE2 expression: missing closing ): "("

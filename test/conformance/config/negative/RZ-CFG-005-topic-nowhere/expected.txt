@@ -1,0 +1,1 @@
+ruralz.yaml:25:3 error RZ-CFG-005 Route/messages spec.eventSources: no message reaches this Route: it names no event source, and the Gateway has no mqtt or mqtts listener (name the event sources that it takes its messages from in eventSources)

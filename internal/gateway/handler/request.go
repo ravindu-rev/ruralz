@@ -174,6 +174,9 @@ type state struct {
 	kept, lent  http.Header
 	outerScheme string
 
+	// msg is set for a request that is an attempt of a message (Handler.Run).
+	msg *message
+
 	buf     []byte
 	scratch []byte
 	ev      tap.Event
@@ -213,7 +216,7 @@ func (st *state) reset() {
 	st.upstream, st.endpoint, st.attempts, st.stream, st.sent, st.upTrailer = "", "", 0, nil, nil, nil
 	st.proto, st.callIO, st.hijacked, st.endStatus, st.endSet, st.unary = 0, nil, nil, 0, false, false
 	st.streaming = streaming{}
-	st.caller, st.only, st.outerScheme = nil, "", ""
+	st.caller, st.only, st.outerScheme, st.msg = nil, "", "", nil
 	clear(st.kept)
 	clear(st.lent)
 	clear(st.trailerKeys)
@@ -249,6 +252,9 @@ func (st *state) begin(w http.ResponseWriter, r *http.Request, conn Conn, start 
 	switch {
 	case st.caller != nil:
 		st.listenerName, st.stripe = st.caller.listenerName, st.caller.stripe
+	case st.msg != nil:
+		// A message has no connection whose stripe it could have.
+		st.listenerName, st.stripe, st.proto = st.msg.Listener, h.snaps.ConnStripe(), st.msg.proto()
 	case conn != nil:
 		st.listenerName = conn.Listener()
 		// The sequence stands in for an HTTP/2 stream ID, which
@@ -376,6 +382,9 @@ func (st *state) recoverFault(ctx context.Context) {
 		st.spanEnded = true
 		st.span.End(status, code, "")
 	}
+	if st.msg != nil {
+		st.msg.settle(status, code)
+	}
 	if committed {
 		panic(http.ErrAbortHandler)
 	}
@@ -395,9 +404,9 @@ func (h *Handler) listenerMetrics(conn Conn, l *snapshot.Listener) *emit.Listene
 	return &h.noop.listener
 }
 
-// handle runs the request on its pinned snapshot: the trace decision and
-// server span, the admission deadlines, request hardening, the Router and
-// the matched Route.
+// handle runs the request on its pinned snapshot: request hardening, which is
+// done before anything reads the header section, the trace decision and server
+// span, the admission deadlines, the Router and the matched Route.
 func (st *state) handle(ctx context.Context) {
 	h, r, snap := st.h, st.r, st.snap
 	if c := st.caller; c != nil {
@@ -405,33 +414,26 @@ func (st *state) handle(ctx context.Context) {
 	} else {
 		st.view = h.viewOf(snap)
 	}
-	st.lis = listenerOf(snap, st.listenerName)
-	st.lm = h.listenerMetrics(st.conn, st.lis)
+	st.arrived()
 	st.lm.Active.Add(st.stripe, 1)
 	defer st.lm.Active.Add(st.stripe, -1)
-	st.scheme = "http"
-	if r.TLS != nil || (st.lis != nil && st.lis.Protocol == v1alpha1.ListenerProtocolHTTPS) {
-		st.scheme = "https"
-	}
+	st.target()
+	refusal := st.harden()
 
 	st.decide()
-	sctx, span := h.tracer.StartServer(ctx, &st.decision, r.Method, emit.ServerAttrs{
-		Listener: st.listenerName, Scheme: st.scheme, Host: r.Host, Path: routematch.RequestPath(r.URL),
-		UserAgent: r.Header.Get("User-Agent"), Protocol: protoLabel(st.proto), Port: listenerPort(st.lis),
-	})
+	sctx, span := st.startSpan(ctx)
 	st.span = span
 	if !st.extendDeadlines(st.start.Add(AdmissionWindow)) {
 		st.ended(sctx)
 		return
 	}
 
-	st.path, st.pathCode = normalizePath(r)
 	st.src = st.source()
 	x := h.pool.Get()
 	st.x = x
 	begin := exchange.Start{
 		TraceID: st.decision.TraceID, Time: st.start, Listener: st.listenerName, Scheme: st.scheme,
-		Path: st.path, Source: st.src, TLS: st.connTLS(), Stripe: st.stripe, Limits: snap.Gateway.Limits,
+		Path: st.path, Source: st.src, TLS: st.connTLS(), Identity: st.known(), Stripe: st.stripe, Limits: snap.Gateway.Limits,
 		Made: st.caller != nil, StateClock: &st.state,
 	}
 	if !begin.Made {
@@ -439,8 +441,8 @@ func (st *state) handle(ctx context.Context) {
 	}
 	x.Begin(r, &begin)
 	st.up.gw, st.state.gw = x.Timer(), x.Timer()
-	if code := st.harden(); code != "" {
-		st.preRouting(sctx, code)
+	if refusal != "" {
+		st.preRouting(sctx, refusal)
 		return
 	}
 	// A Connection field names the fields present now, so the end-to-end
@@ -487,6 +489,43 @@ func (st *state) handle(ctx context.Context) {
 	st.proxy(sctx, rt)
 }
 
+// arrived finds what the request came to in the pinned snapshot, its listener or,
+// for a message, its event source, with the metric handles of that, and its scheme.
+func (st *state) arrived() {
+	st.lis = listenerOf(st.snap, st.listenerName)
+	st.lm = st.h.listenerMetrics(st.conn, st.lis)
+	if st.msg != nil {
+		st.brought()
+		return
+	}
+	st.scheme = "http"
+	if st.r.TLS != nil || (st.lis != nil && st.lis.Protocol == v1alpha1.ListenerProtocolHTTPS) {
+		st.scheme = "https"
+	}
+}
+
+// target sets the path of the request, and why it is refused for it, if it is.
+func (st *state) target() {
+	if m := st.msg; m != nil {
+		st.path, st.pathCode = m.path, m.pathCode
+		return
+	}
+	st.path, st.pathCode = normalizePath(st.r)
+}
+
+// startSpan starts the span of the request: that of a server, or for a message that
+// of a consumer (docs/architecture/10-observability.md "Span model").
+func (st *state) startSpan(ctx context.Context) (context.Context, emit.Span) {
+	if st.msg != nil {
+		return st.h.tracer.StartMessage(ctx, &st.decision, st.messageAttrs())
+	}
+	r := st.r
+	return st.h.tracer.StartServer(ctx, &st.decision, r.Method, emit.ServerAttrs{
+		Listener: st.listenerName, Scheme: st.scheme, Host: r.Host, Path: routematch.RequestPath(r.URL),
+		UserAgent: r.Header.Get("User-Agent"), Protocol: protoLabel(st.proto), Port: listenerPort(st.lis),
+	})
+}
+
 // listenerPort returns the listener's port, 0 when unknown.
 func listenerPort(l *snapshot.Listener) int {
 	if l == nil {
@@ -514,10 +553,14 @@ func normalizePath(r *http.Request) (path, code string) {
 
 // source returns the client address after trusted-proxy and PROXY v2
 // handling (internal/clientaddr) with the snapshot's trusted proxies; an
-// internal request has that of the request it is made for.
+// internal request has that of the request it is made for, and a message that of
+// its device, if it came from one.
 func (st *state) source() filter.Source {
 	if c := st.caller; c != nil {
 		return c.src
+	}
+	if st.msg != nil {
+		return st.msg.source()
 	}
 	var peer netip.AddrPort
 	if st.conn != nil {
@@ -533,6 +576,9 @@ func (st *state) source() filter.Source {
 func (st *state) connTLS() *filter.ConnTLS {
 	if st.r.TLS == nil {
 		return nil
+	}
+	if st.msg != nil {
+		return st.msg.Device.TLS
 	}
 	st.tls = filter.ConnTLS{State: st.r.TLS}
 	if c := st.conn; c != nil {
@@ -566,13 +612,12 @@ func (st *state) extendDeadlines(t time.Time) bool {
 // ended answers a request the ending protocol ended before any work, such
 // as one that pinned after the Drain deadline: 503 with the end code.
 func (st *state) ended(ctx context.Context) {
-	st.path, _ = normalizePath(st.r)
 	st.src = st.source()
 	x := st.h.pool.Get()
 	st.x = x
 	x.Begin(st.r, &exchange.Start{
 		TraceID: st.decision.TraceID, Time: st.start, Listener: st.listenerName, Scheme: st.scheme,
-		Path: st.path, Source: st.src, Stripe: st.stripe, Limits: st.snap.Gateway.Limits,
+		Path: st.path, Source: st.src, Identity: st.known(), Stripe: st.stripe, Limits: st.snap.Gateway.Limits,
 	})
 	code := st.endCode()
 	x.SetGenerated(st.nodeResponse(code))
@@ -645,7 +690,8 @@ func (c bareConn) Flush() error { return c.st.rc.Flush() }
 // gets a 5 s write deadline through the pre-routing limiter, which aborts the
 // request without writing past its bound, and the request still gets an access
 // record, selected by the snapshot's accessLog.when, and a /tap event. The answer
-// to an internal request goes to no client, so nothing bounds its write.
+// to an internal request and that to a message go to no client, so nothing bounds
+// its write.
 func (st *state) beforeRouting(ctx context.Context, gen *filter.Response) {
 	st.x.SetGenerated(gen)
 	commit := func() { st.commit(ctx) }
@@ -653,7 +699,7 @@ func (st *state) beforeRouting(ctx context.Context, gen *filter.Response) {
 		code, status := gen.Code, gen.Status
 		commit = func() { st.commitBareStatus(code, status) }
 	}
-	if st.caller != nil {
+	if st.caller != nil || st.msg != nil {
 		commit()
 	} else {
 		st.h.pre.Do(bareConn{st}, commit)
@@ -921,15 +967,7 @@ func upgradesToWebSocket(r *http.Request) bool {
 // read deadline passed, its framing broke) leaves nothing to answer, so
 // the request aborts.
 func (st *state) prepareBody(ctx context.Context) *filter.Response {
-	x := st.x
-	whole := x.ReadsWhole()
-	if whole {
-		x.Timer().Enter(st.h.clk.Now())
-	}
-	err := x.PrepareBody(ctx)
-	if whole {
-		x.Timer().Leave(st.h.clk.Now())
-	}
+	err := st.readBody(ctx)
 	if err == nil {
 		return nil
 	}
@@ -938,6 +976,22 @@ func (st *state) prepareBody(ctx context.Context) *filter.Response {
 	}
 	st.abort = true
 	return nil
+}
+
+// readBody is the part of prepareBody that gets the body. The value of a message is
+// in memory and has its room there already, so it is read where it is.
+func (st *state) readBody(ctx context.Context) error {
+	x := st.x
+	switch {
+	case st.msg != nil:
+		return x.LendBody(st.msg.Value)
+	case !x.ReadsWhole():
+		return x.PrepareBody(ctx)
+	}
+	x.Timer().Enter(st.h.clk.Now())
+	err := x.PrepareBody(ctx)
+	x.Timer().Leave(st.h.clk.Now())
+	return err
 }
 
 // requestCode returns the RZ code of a request body that was refused with
@@ -961,6 +1015,10 @@ func (st *state) outbound() *snapshot.Outbound {
 		// The Node itself reads the response, and the credentials the request
 		// carries are for the Policies that ran.
 		o.Readable, o.Withheld = true, st.withheld()
+	}
+	if m := st.msg; m != nil {
+		// It came over no hop of HTTP, and from a broker by way of no client.
+		o.Via, o.Unforwarded, o.Taken = "", m.Device == nil, &m.taken
 	}
 	return o
 }
@@ -1000,11 +1058,11 @@ func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.Respo
 		httpfield.StripNamed(st.r.Trailer, st.connOpts)
 		o.Trailer = st.r.Trailer
 	}
-	if !snapshot.Composes(rt.Forward) {
+	if !snapshot.Composes(rt.Forward) && st.msg == nil {
 		// Only the one leg of a Route with upstreams relays 103s, asks
 		// whether its event stream is admitted, and tells that it reads that
 		// whole: all are about the response the client gets, that of a
-		// composition step or a subgraph is not.
+		// composition step or a subgraph is not, and nobody gets one to a message.
 		if st.hints {
 			o.Hints = st
 		}
@@ -1056,6 +1114,9 @@ func (st *state) failed(err error) executor.ResponseKind {
 		st.abort = true
 		return executor.ResponseGenerated
 	}
+	if st.msg != nil {
+		st.msg.failed(err)
+	}
 	code, _ := errcode.CodeOf(err)
 	if code == "" {
 		code = codeFault
@@ -1074,10 +1135,14 @@ func (st *state) failed(err error) executor.ResponseKind {
 // that response. A stream the Node has no room for, a stream a closed Policy
 // cannot read and a failed gate are answered in u's place; the request of a
 // client that went away meanwhile aborts. What follows the header section of a
-// subscription or a session is no body to gate (snapshot.UpstreamResponse.Live).
+// subscription or a session is no body to gate (snapshot.UpstreamResponse.Live), and
+// the answer to a message goes to no client (absorb).
 func (st *state) answered(ctx context.Context, u *snapshot.UpstreamResponse) executor.ResponseKind {
 	x := st.x
 	st.stream, st.sent, st.leg = u.Body, u.Sent, u.Leg
+	if st.msg != nil {
+		return st.absorb(ctx, u)
+	}
 	if u.Generated != nil {
 		if st.clientGone() {
 			st.abort = true
@@ -1168,13 +1233,18 @@ func (st *state) redirectTo(r snapshot.Redirector) *filter.Response {
 // Node's mirror Runner with the request's snapshot, Base variables, Route
 // deadline and stripe, on the request's goroutine; the Runner never blocks
 // on a mirror (docs/architecture/09-traffic-management-and-resilience.md
-// "Mirroring").
+// "Mirroring"). The copies of a message that may still turn out to wait go out at
+// the end of its attempt (sendCopies).
 func (st *state) MirrorAttempt(r *http.Request) {
 	st.offer = mirror.Offer{
 		Snapshot: st.snap, Mirrors: st.route.Mirrors, Request: r, Vars: st.x.Exchange().Vars(),
 		Deadline: st.deadline, Stripe: st.stripe,
 	}
-	st.h.mirror.Offer(&st.offer)
+	if m := st.msg; m != nil && m.waits() {
+		m.copies = st.h.mirror.Keep(&st.offer)
+	} else {
+		st.h.mirror.Offer(&st.offer)
+	}
 	st.offer = mirror.Offer{}
 }
 

@@ -46,6 +46,13 @@
 // [DecodeParam] are the zero-allocation segment helpers. [CompileRegex]
 // anchors path and header expressions to the whole input.
 //
+// # Topics
+//
+// [TopicPath] gives the path that a message of a broker or a device has as a request,
+// and [ParseTopic] the levels of a match.topic, whose literals are in the form of such
+// a path. [LevelSeparator] is the byte between the levels of a protocol, and
+// [CompareTopics] orders two Routes that take the same topic.
+//
 // # Candidate filters
 //
 // [MethodMatch], [JoinHeader] and [HeaderMatcher] are the methods and

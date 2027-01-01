@@ -163,8 +163,15 @@ type Offer struct {
 // pinned. It never blocks on a mirror: a buffered body is copied at once,
 // a streamed one as the attempt reads it.
 func (r *Runner) Offer(o *Offer) {
+	r.start(r.take(o, func(m *snapshot.Mirror) { count(m, emit.MirrorDropped, o.Stripe) }))
+}
+
+// take samples o's mirrors and copies its attempt for those that get a copy, one
+// leg each, which has its slot and its share of the body. Each other mirror that
+// was sampled, which has no slot or no room for the body, goes to dropped.
+func (r *Runner) take(o *Offer, dropped func(*snapshot.Mirror)) []leg {
 	if o == nil || o.Snapshot == nil || o.Snapshot.MirrorLegs == nil || o.Request == nil || o.Request.URL == nil {
-		return
+		return nil
 	}
 	var picked []*snapshot.Mirror
 	for _, m := range o.Mirrors {
@@ -172,34 +179,46 @@ func (r *Runner) Offer(o *Offer) {
 			continue
 		}
 		if !takeSlot(m) {
-			count(m, emit.MirrorDropped, o.Stripe)
+			dropped(m)
 			continue
 		}
 		picked = append(picked, m)
 	}
 	if len(picked) == 0 {
-		return
+		return nil
 	}
 	cp, ok := r.copyBody(o.Request, o.Stripe, len(picked))
 	if !ok {
 		for _, m := range picked {
 			m.InFlight.Add(-1)
-			count(m, emit.MirrorDropped, o.Stripe)
+			dropped(m)
 		}
-		return
+		return nil
 	}
 	src := o.Request
 	tmpl := template{
 		method: src.Method, path: src.URL.Path, rawPath: src.URL.RawPath, rawQuery: src.URL.RawQuery,
 		trailer: src.Trailer, copy: cp,
 	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	for _, m := range picked {
-		l := &leg{
+	legs := make([]leg, len(picked))
+	for i, m := range picked {
+		legs[i] = leg{
 			r: r, snap: o.Snapshot, m: m, tmpl: tmpl, deadline: o.Deadline, stripe: o.Stripe,
 			key: o.Snapshot.MirrorLegs.MirrorKey(m.Upstream, o.Vars, o.Stripe), header: src.Header.Clone(),
 		}
+	}
+	return legs
+}
+
+// start starts legs, each once it has pinned its snapshot.
+func (r *Runner) start(legs []leg) {
+	if len(legs) == 0 {
+		return
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for i := range legs {
+		l := &legs[i]
 		if r.base == nil {
 			l.end(emit.MirrorDropped)
 			continue
@@ -207,7 +226,7 @@ func (r *Runner) Offer(o *Offer) {
 		ctx, cancel := context.WithCancelCause(r.base)
 		l.cancel = cancel
 		l.rec.Cancel = func() { cancel(errEnded) }
-		if !r.pins.PinLeg(o.Snapshot, o.Stripe, &l.rec) {
+		if !r.pins.PinLeg(l.snap, l.stripe, &l.rec) {
 			cancel(nil)
 			l.end(emit.MirrorDropped)
 			continue
@@ -215,6 +234,56 @@ func (r *Runner) Offer(o *Offer) {
 		l.pinned = true
 		r.wg.Go(func() { l.run(ctx) })
 	}
+}
+
+// Kept are the copies of an attempt that wait until the request knows what became
+// of it. Send or Drop ends them, whichever comes first. A Kept belongs to one
+// goroutine, and nil has no copies.
+type Kept struct {
+	r    *Runner
+	legs []leg
+	// dropped are the mirrors without a slot or without room for the body.
+	dropped []*snapshot.Mirror
+	stripe  emit.Stripe
+}
+
+// Keep copies o's attempt as Offer does, and sends nothing before Send. The Deadline
+// of o has no use.
+func (r *Runner) Keep(o *Offer) *Kept {
+	k := &Kept{r: r}
+	k.legs = r.take(o, func(m *snapshot.Mirror) { k.dropped = append(k.dropped, m) })
+	if len(k.legs) == 0 && len(k.dropped) == 0 {
+		return nil
+	}
+	k.stripe = o.Stripe
+	return k
+}
+
+// Send sends the copies, within deadline, as Offer does while the request still pins
+// its snapshot.
+func (k *Kept) Send(deadline time.Time) {
+	if k == nil {
+		return
+	}
+	for _, m := range k.dropped {
+		count(m, emit.MirrorDropped, k.stripe)
+	}
+	for i := range k.legs {
+		k.legs[i].deadline = deadline
+	}
+	k.r.start(k.legs)
+	k.legs, k.dropped = nil, nil
+}
+
+// Drop gives back what the copies hold. No mirror gets one, and no metric has it.
+func (k *Kept) Drop() {
+	if k == nil {
+		return
+	}
+	for i := range k.legs {
+		k.legs[i].free()
+	}
+	k.legs, k.dropped = nil, nil
 }
 
 // sampled reports whether a mirror of percent copies this request: always
@@ -335,10 +404,15 @@ func (l *leg) request(ctx context.Context) *http.Request {
 	return req.WithContext(ctx)
 }
 
-// end counts the leg's result and gives back what it holds: its slot, its
-// share of the body copy, its pin and its context.
+// end counts the leg's result and gives back what it holds.
 func (l *leg) end(result int) {
 	count(l.m, result, l.stripe)
+	l.free()
+}
+
+// free gives back what the leg holds: its slot, its share of the body copy, its
+// pin and its context.
+func (l *leg) free() {
 	l.m.InFlight.Add(-1)
 	if cp := l.tmpl.copy; cp != nil {
 		cp.release()

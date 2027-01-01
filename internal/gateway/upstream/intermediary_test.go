@@ -536,8 +536,8 @@ func TestLegRequestBodyBroken(t *testing.T) {
 }
 
 // TestLegRecordsReached checks Outbound.Reached, which
-// filter.Final.UpstreamReached reports: set once an attempt got a
-// connection, left unset when every attempt failed to connect.
+// filter.Final.UpstreamReached reports, and Outbound.Taken: set once an
+// attempt got a connection, left unset when every attempt failed to connect.
 func TestLegRecordsReached(t *testing.T) {
 	srv := newServer(t, status(http.StatusServiceUnavailable, ""))
 	f := newFixture(t, "192.0.2.1:80")
@@ -548,15 +548,15 @@ func TestLegRecordsReached(t *testing.T) {
 		upstream string
 		want     bool
 	}{{"served", true}, {"refused", false}} {
-		var reached atomic.Bool
+		var reached, taken atomic.Bool
 		o := outbound(exchange(http.MethodPost, "/"), nil)
-		o.Reached = &reached
+		o.Reached, o.Taken = &reached, &taken
 		r, _ := f.upstream(s, tt.upstream).Leg(t.Context(), o, Target{})
 		if r != nil {
 			readAll(t, r)
 		}
-		if reached.Load() != tt.want {
-			t.Errorf("%s: Reached = %v, want %v", tt.upstream, reached.Load(), tt.want)
+		if reached.Load() != tt.want || taken.Load() != tt.want {
+			t.Errorf("%s: Reached = %v and Taken = %v, want %v", tt.upstream, reached.Load(), taken.Load(), tt.want)
 		}
 	}
 }

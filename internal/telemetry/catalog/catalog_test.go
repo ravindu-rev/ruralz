@@ -33,7 +33,7 @@ const (
 	proto = "protocol=http1|http2|http3|mqtt"
 	// reqProto are the protocols a request counts under, sessionProto
 	// those of the ones measured as sessions.
-	reqProto     = proto + "|sse|websocket|grpc|graphql"
+	reqProto     = proto + "|sse|websocket|grpc|graphql|kafka|nats"
 	sessionProto = "protocol=sse|websocket|grpc|graphql"
 	ph           = "phase=onRequestHeaders|onRequestBody|onRoute|onUpstreamRequest|onUpstreamResponseHeaders|onUpstreamResponseBody|onResponse|onLog|onChunk"
 	ops          = "gcra|quota|cache_get|script_multi|pipeline|cache_set|cache_invalidate|refund|plugin_get|plugin_incr|budget|settle|semantic_get|semantic_set"

@@ -1,0 +1,35 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 57,
+    "column": 14,
+    "resource": {
+      "kind": "Route",
+      "name": "both"
+    },
+    "path": [
+      "spec",
+      "listeners"
+    ],
+    "message": "a message comes from an event source or from a listener, and this Route sets eventSources and listeners",
+    "hint": "remove one of the two: the messages of brokers and those of devices have a Route each"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 67,
+    "column": 17,
+    "resource": {
+      "kind": "Route",
+      "name": "requests"
+    },
+    "path": [
+      "spec",
+      "eventSources"
+    ],
+    "message": "eventSources gives a Route messages, which match.topic matches, and this Route has no match.topic"
+  }
+]

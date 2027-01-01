@@ -51,8 +51,9 @@ type normShape struct {
 	routes    []string
 	upstreams []string
 	policies  []emit.PolicyShape
-	// devices holds the listeners of devices (Shape.DeviceListeners).
-	devices map[string]bool
+	// kinds holds the listeners of devices (Shape.DeviceListeners) and the event
+	// sources (Shape.EventSources); every other listener is a requestListener.
+	kinds map[string]listenerKind
 	// plugins are the Plugins the plugin Policies name, sorted, each once.
 	plugins []string
 	// cached holds the Routes with a cache Policy (Shape.CachedRoutes), gated
@@ -71,18 +72,20 @@ type normShape struct {
 // Policy's codes, and rejects empty, reserved and duplicate names, a
 // plugin Policy without a Plugin and another one with it, a tool of a Policy
 // that is no MCP Server, a marked Route (cached, gated or with sessions) that is
-// not a Route, a listener of devices that is not a listener, a broker that is not
-// an Upstream or stands there twice and a mirror of a Route that is not a Route, so
-// any permutation of a Shape admits identically. A marked Route may repeat (a Route
-// with cache Policies at two scopes): it is marked once, as Policy codes are
-// deduplicated. The tools of a Policy keep their order, which their handles have.
+// not a Route, a listener of devices or an event source that is not a listener, an
+// event source that stands there twice, is one of devices too or has a protocol that
+// no broker speaks, a broker that is not an Upstream or stands there twice and a
+// mirror of a Route that is not a Route, so any permutation of a Shape admits
+// identically. A marked Route may repeat (a Route with cache Policies at two
+// scopes): it is marked once, as Policy codes are deduplicated. The tools of a
+// Policy keep their order, which their handles have.
 func normalize(s emit.Shape) (normShape, error) {
 	var n normShape
 	var err error
 	if n.listeners, err = sortedNames("listener", s.Listeners); err != nil {
 		return n, err
 	}
-	if n.devices, err = markedNames("device", "listener", s.DeviceListeners, n.listeners); err != nil {
+	if n.kinds, err = listenerKinds(s, n.listeners); err != nil {
 		return n, err
 	}
 	if n.routes, err = sortedNames("Route", s.Routes); err != nil {
@@ -153,6 +156,33 @@ func toolLabels(p emit.PolicyShape) ([]string, error) {
 			return nil, fmt.Errorf("%w: duplicate tool %q of Policy %q", ErrShape, name, p.Name)
 		}
 		seen[out[i]] = struct{}{}
+	}
+	return out, nil
+}
+
+// listenerKinds returns the kind of each listener of devices and of each event source
+// of s by its name, each one of listeners (sorted).
+func listenerKinds(s emit.Shape, listeners []string) (map[string]listenerKind, error) {
+	devices, err := markedNames("device", "listener", s.DeviceListeners, listeners)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]listenerKind, len(devices)+len(s.EventSources))
+	for name := range devices {
+		out[name] = deviceListener
+	}
+	for _, e := range s.EventSources {
+		if _, ok := slices.BinarySearch(listeners, e.Name); !ok {
+			return nil, fmt.Errorf("%w: event source %q is not a listener", ErrShape, e.Name)
+		}
+		if _, ok := out[e.Name]; ok {
+			return nil, fmt.Errorf("%w: event source %q twice, or a listener of devices too", ErrShape, e.Name)
+		}
+		kind, ok := sourceKind(e.Protocol)
+		if !ok {
+			return nil, fmt.Errorf("%w: event source %q with the protocol %d", ErrShape, e.Name, e.Protocol)
+		}
+		out[e.Name] = kind
 	}
 	return out, nil
 }
@@ -297,10 +327,7 @@ func (r *Registry) decide(n normShape) []unit {
 			if f.role != roleListener {
 				continue
 			}
-			kind := requestListener
-			if n.devices[l] {
-				kind = deviceListener
-			}
+			kind := n.kinds[l]
 			u := unit{fam: f, kind: roleListener, res: l, keys: oneKey(l), fan: f.kinds[kind].n, admitted: true}
 			if u.fan == 0 {
 				continue

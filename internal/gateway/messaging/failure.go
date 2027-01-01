@@ -25,6 +25,9 @@ type Error struct {
 	Kind resilience.Kind
 	// Reason is why the broker refuses; ReasonNone for the other kinds.
 	Reason Reason
+	// Kept says that the broker may have the message that it refuses all the same. A
+	// leader of Kafka refuses one for too few replicas after it has stored it.
+	Kept bool
 	// Err is the cause. It may hold words of the broker, so it goes to the log of
 	// the process and to nobody else.
 	Err error
@@ -81,6 +84,16 @@ func Reached(err error) bool {
 		return known.Kind != resilience.KindConnect && known.Kind != resilience.KindTLS && known.Reason != ReasonSignIn
 	}
 	return true
+}
+
+// Taken reports whether a broker may have the message whose publish ended with err, as
+// Reached does, but not for one that the broker refused and keeps nothing of. Who sends
+// a message again without an end has to know that.
+func Taken(err error) bool {
+	if known := (*Error)(nil); errors.As(err, &known) && known.Kind == resilience.KindRefused && !known.Kept {
+		return false
+	}
+	return Reached(err)
 }
 
 // Failed returns the error for a message that failed with cause at stage: an

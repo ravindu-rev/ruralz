@@ -287,7 +287,15 @@ type state struct {
 	// the ones that read ai requests, and the ones no stream can run, among
 	// which are those that no message can.
 	gatewayCache, gatewayOne, gatewayFit []int
-	memo                                 phaseMemo
+	// topics is set when a Route has match.topic, and gatewayTopic then indexes
+	// the entries that some such Route cannot run (messageRoute.unfit).
+	topics       bool
+	gatewayTopic []int
+	// signIns maps each listener of devices to the Policy that signs them in, ""
+	// where none does, and signIn is the one of all of them, or "".
+	signIns map[string]string
+	signIn  string
+	memo    phaseMemo
 
 	upstreamOrder []string
 	upstreamRes   []*hub.Resource
@@ -326,6 +334,7 @@ func newState(r *Resolver, b *hub.Bundle, files *tree.FileTable, workers int) *s
 			if g, ok := object[v1alpha1.Gateway](res); ok && s.gatewayRes == nil {
 				s.gatewayRes, s.gatewayObj = res, g
 				s.addKeys(w, g.Spec.Policies, phase.ScopeGateway)
+				s.indexSignIns(w, g)
 			}
 		case v1alpha1.KindUpstream:
 			if u, ok := object[v1alpha1.Upstream](res); ok {
@@ -337,6 +346,7 @@ func newState(r *Resolver, b *hub.Bundle, files *tree.FileTable, workers int) *s
 		case v1alpha1.KindRoute:
 			if rt, ok := object[v1alpha1.Route](res); ok {
 				s.gates = s.gates || rt.Spec.Match.GRPC != nil
+				s.topics = s.topics || rt.Spec.Match.Topic != ""
 				s.routes, s.routeObjs = append(s.routes, res), append(s.routeObjs, rt)
 				s.addKeys(w, rt.Spec.Policies, phase.ScopeRoute)
 			}
@@ -580,6 +590,9 @@ func (s *state) attachGateway() {
 		if it.fit.protocol == v1alpha1.UpstreamProtocolAI || (s.gates && clientNeed(it) != "") {
 			s.gatewayFit = append(s.gatewayFit, j)
 		}
+		if s.topics && anyUnfit(it) {
+			s.gatewayTopic = append(s.gatewayTopic, j)
+		}
 	}
 	var phases [phase.Count][]hub.Entry
 	fill(w, &phases, entries)
@@ -650,6 +663,7 @@ func (s *state) route(w *worker, res *hub.Resource, rt *v1alpha1.Route) *hub.Cha
 	c := &hub.Chain{Route: res.Name}
 	var serves served
 	c.Legs, serves = s.legs(w, rt)
+	msg := s.messageRoute(w, rt)
 	gw := s.gateway.items
 	// fate holds the removed Gateway entries by index into gw, and removed
 	// those indexes as they were first removed; both stay nil for a Route
@@ -710,6 +724,14 @@ func (s *state) route(w *worker, res *hub.Resource, rt *v1alpha1.Route) *hub.Cha
 			remove(j, removal{reason: hub.NotServed, protocol: gw[j].fit.protocol})
 		}
 	}
+	// Nor does the Policy by which the devices of the Route have signed in.
+	var signedIn []hub.Removed
+	if msg != nil && msg.signIn != "" {
+		if j, ok := s.gateway.byName[msg.signIn]; ok && j >= 0 && fate[j].reason == 0 {
+			remove(j, removal{reason: hub.SignedIn})
+			signedIn = append(signedIn, hub.Removed{Policy: gw[j].entry.Policy, Slot: gw[j].entry.Slot, Reason: hub.SignedIn})
+		}
+	}
 
 	// Rule 2: Route policies replace same-slot Gateway policies.
 	own := s.attachList(w, res, phase.ScopeRoute, rt.Spec.Policies)
@@ -727,19 +749,28 @@ func (s *state) route(w *worker, res *hub.Resource, rt *v1alpha1.Route) *hub.Cha
 			remove(j, removal{reason: hub.Replaced, by: it.entry.Policy})
 			it.entry.Replaces = g.entry.Policy
 		}
+		if msg != nil && msg.signIn != "" && it.entry.Policy == msg.signIn {
+			signedIn = append(signedIn, hub.Removed{Policy: it.entry.Policy, Slot: it.entry.Slot, Reason: hub.SignedIn, Own: true})
+			continue
+		}
 		routeEntries = append(routeEntries, it)
 	}
 
 	// Client leg: class, scope, position; response Phases reversed.
 	heapSort(w, siteRemovedSort, removed, func(a, b *int) int { return cmp.Compare(*a, *b) })
-	bypass := s.client(w, c, removed, routeEntries)
-	s.cacheGuardrail(w, res, bypass, fate, routeEntries)
-	s.checkProtocol(w, res, rt, serves, routeEntries, fate, c.Legs)
+	if msg != nil {
+		s.client(w, c, removed, routeEntries, responsePhases())
+		s.checkMessageRoute(w, res, msg, serves, routeEntries, fate)
+	} else {
+		bypass := s.client(w, c, removed, routeEntries, 0)
+		s.cacheGuardrail(w, res, bypass, fate, routeEntries)
+		s.checkProtocol(w, res, rt, serves, routeEntries, fate, c.Legs)
+	}
 
 	// Removed: replaced, then excluded, then not served, each in Gateway
-	// list order.
+	// list order, and last the one by which devices sign in.
 	if len(removed) > 0 {
-		c.Removed = make([]hub.Removed, 0, len(removed))
+		c.Removed = make([]hub.Removed, 0, len(removed)+len(signedIn))
 	}
 	for _, reason := range []hub.RemovalReason{hub.Replaced, hub.Excluded, hub.NotServed} {
 		for _, j := range removed {
@@ -750,6 +781,7 @@ func (s *state) route(w *worker, res *hub.Resource, rt *v1alpha1.Route) *hub.Cha
 			}
 		}
 	}
+	c.Removed = append(c.Removed, signedIn...)
 	return c
 }
 
@@ -763,8 +795,9 @@ func (s *state) route(w *worker, res *hub.Resource, rt *v1alpha1.Route) *hub.Cha
 // the Route, all of them in one exactly sized backing array, by merging
 // the Gateway entries (already in the Phase's execution order) with the
 // Route entries taken in class order: no comparison sort, so each step is
-// a unit of w as it is done.
-func (s *state) client(w *worker, c *hub.Chain, removed []int, routeEntries []attached) *hub.Entry {
+// a unit of w as it is done. The Phases of skip, which the Route never
+// runs, stay empty.
+func (s *state) client(w *worker, c *hub.Chain, removed []int, routeEntries []attached, skip phase.Set) *hub.Entry {
 	gw := s.gateway.items
 	var keptIn [phase.Count]int
 	var classStart [phase.NumClasses + 1]int
@@ -789,6 +822,9 @@ func (s *state) client(w *worker, c *hub.Chain, removed []int, routeEntries []at
 	var sizes [phase.Count]int
 	total := 0
 	for p := range phase.Count {
+		if skip.Has(p) {
+			continue
+		}
 		base := s.base[p]
 		if keptIn[p] > 0 {
 			n := keptIn[p]

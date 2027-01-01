@@ -1,0 +1,55 @@
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: hosts}
+spec:
+  match: {topic: "orders.hosts", hosts: [api.shop.example]}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: path}
+spec:
+  match: {topic: "orders.path", path: {prefix: /orders}}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: methods}
+spec:
+  match: {topic: "orders.methods", methods: [POST]}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: grpc}
+spec:
+  match: {topic: "orders.grpc", grpc: {service: shop.v1.Orders}}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: graphql}
+spec:
+  match: {topic: "orders.graphql", graphql: {operationType: mutation}}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: all}
+spec:
+  match: {topic: "orders.all", hosts: ["a.*.example"], path: {regex: "("}, methods: [POST], headers: [{name: "no token", present: true}, {name: x-region, regex: "("}]}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: headers-and-when}
+spec:
+  match: {topic: "orders.{event}", headers: [{name: x-region, exact: eu}], when: "request.headers[\"x-tenant\"] == \"shop\""}
+  eventSources: [orders]
+  upstreams: [{name: orders}]

@@ -172,6 +172,9 @@ const (
 	siteFitLeg                       // checkLegs: an Upstream entry no gRPC stream can run
 	siteSessionItem                  // checkSessions: an entry of a websocket Upstream
 	siteMessageItem                  // checkMessages: an entry of a broker Upstream
+	siteListener                     // indexSignIns: a listener
+	siteSignIn                       // messageRoute: a spec.listeners name
+	siteFitMessage                   // checkMessageRoute: a Gateway entry some message Route cannot run
 	siteChain                        // run: a chain indexed
 	siteOffer                        // worker: a diagnostic offered
 	siteFlush                        // flush: a diagnostic merged or a comparison merging it

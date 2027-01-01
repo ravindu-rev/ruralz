@@ -96,6 +96,17 @@
 // Upstream it reaches subscribes to onChunk. One Router compiles per listener
 // from the Routes bound to it, with their compiled match.when.
 //
+// # Routes for messages
+//
+// A Route with match.topic takes the messages of the event sources that it names, or of
+// the devices at the listeners that it names, by default at every mqtt and mqtts listener
+// (docs/architecture/07-multi-protocol.md "Topic ingress"). Each of these has a Router for
+// topics, beside those of the other listeners and under its own name, over the levels of
+// its protocol. What no message runs is not in the chain of such a Route, which comes out of
+// the pipeline without it: the response Phases, and the Policy that has signed the device in.
+// The snapshot knows an event source by what the requests of its messages need
+// (snapshot.EventSource).
+//
 // # AI Routes
 //
 // A Route to an ai Upstream compiles to one internal/gateway/ai.Route, which is

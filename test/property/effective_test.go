@@ -20,6 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // effectiveRow is one row of ruralz bundle render --effective --output
@@ -49,16 +50,21 @@ type effectiveRow struct {
 // on each upstream leg, in order, with their type, Filter class and scope,
 // are the rows of that Route, Phase and leg in the order printed, the
 // client leg before the legs in leg order, and the Policies the Route
-// removed follow with Phase and leg none.
+// removed follow with Phase and leg none. Some Bundles have Routes for the
+// messages of devices, which run no Phase of a response and not the Policy by
+// which the devices signed in (docs/architecture/07-multi-protocol.md "MQTT
+// listeners").
 func FuzzEffectiveChain(f *testing.F) {
-	for i := range uint64(16) {
-		f.Add(i*0x9e3779b97f4a7c15 + 7)
+	for _, seed := range effectiveSeeds() {
+		f.Add(seed)
 	}
 	f.Fuzz(func(t *testing.T, seed uint64) {
+		g := generate(newRand(seed), effectiveOptions())
 		tc := tools(t)
-		clk := clocktest.New(epoch())
-		node := newNodeCompiler(t, clk, nodeParts{})
-		g := generate(newRand(seed), genOptions{mode: genValid, node: true})
+		if g.signIn != "" {
+			tc = previewTools(t)
+		}
+		node := newNodeCompiler(t, clocktest.New(epoch()), nodeParts{Tools: tc})
 		dir := filepath.Join(t.TempDir(), "bundle")
 		files := g.files(node.secretPath())
 		writeTree(t, dir, files)
@@ -86,6 +92,64 @@ func FuzzEffectiveChain(f *testing.F) {
 	})
 }
 
+// effectiveSeeds returns the seeds of FuzzEffectiveChain. In the last two a Policy of a Route
+// for messages takes the place of one of the Gateway, which is rare.
+func effectiveSeeds() []uint64 {
+	var seeds []uint64
+	for i := range uint64(24) {
+		seeds = append(seeds, i*0x9e3779b97f4a7c15+7)
+	}
+	for _, i := range []uint64{65, 109} {
+		seeds = append(seeds, i*0x9e3779b97f4a7c15+7)
+	}
+	return seeds
+}
+
+// effectiveOptions returns how FuzzEffectiveChain generates its Bundles.
+func effectiveOptions() genOptions { return genOptions{mode: genValid, node: true, messages: true} }
+
+// TestEffectiveSeeds fails when the seeds of FuzzEffectiveChain together miss a case that the
+// chain of a Route for messages has a rule for.
+func TestEffectiveSeeds(t *testing.T) {
+	seen := map[string]bool{}
+	for _, seed := range effectiveSeeds() {
+		g := generate(newRand(seed), effectiveOptions())
+		if g.signIn == "" {
+			seen["no Route for messages"] = true
+			continue
+		}
+		for _, rt := range g.routes {
+			if !rt.messages {
+				continue
+			}
+			inherits, own := slices.Contains(g.remaining(rt), g.signIn), slices.Contains(rt.policies, g.signIn)
+			seen[fmt.Sprintf("the sign-in is inherited: %t, and the Route's own: %t", inherits, own)] = true
+			for _, name := range g.gateway {
+				switch p := g.policy(name); {
+				case !g.unfit(p):
+				case slices.Contains(rt.exclude, name):
+					seen["a Policy that no message can have is excluded"] = true
+				default:
+					seen["a Policy that no message can have is replaced"] = true
+				}
+			}
+			if slices.ContainsFunc(slices.Concat(g.remaining(rt), rt.policies), func(name string) bool { return g.policy(name).kind.typ == v1alpha1.PolicyTypeHeaders }) {
+				seen["a Policy runs for the request alone"] = true
+			}
+		}
+	}
+	for _, want := range []string{
+		"no Route for messages",
+		"the sign-in is inherited: false, and the Route's own: false", "the sign-in is inherited: true, and the Route's own: false",
+		"the sign-in is inherited: false, and the Route's own: true", "the sign-in is inherited: true, and the Route's own: true",
+		"a Policy that no message can have is excluded", "a Policy that no message can have is replaced", "a Policy runs for the request alone",
+	} {
+		if !seen[want] {
+			t.Errorf("no seed has this case: %s", want)
+		}
+	}
+}
+
 // checkEffective holds the rows of every Route equal to the compiled
 // snapshot's arrays: first the Phases in execution order, each the client
 // leg's array, then each leg's in name order (the order of a map list of
@@ -106,6 +170,9 @@ func checkEffective(t *testing.T, snap *snapshot.Snapshot, rows []effectiveRow, 
 	var compiled []string
 	for _, rt := range snap.Routes {
 		want := arraysOf(rt)
+		if slices.ContainsFunc(g.routes, func(r *genRoute) bool { return r.name == rt.Name && r.messages }) {
+			checkMessages(t, rt, g.signIn)
+		}
 		got := byRoute[rt.Name]
 		var running []string
 		removed := 0
@@ -139,6 +206,19 @@ func checkEffective(t *testing.T, snap *snapshot.Snapshot, rows []effectiveRow, 
 	}
 }
 
+// checkMessages checks that the client leg of rt, a Route for the messages of devices that
+// sign in by the Policy signIn, runs neither that Policy nor any Policy on the answer.
+func checkMessages(t *testing.T, rt *snapshot.Route, signIn string) {
+	t.Helper()
+	for ph := phase.OnRequestHeaders; ph < phase.Count; ph++ {
+		for _, p := range rt.Chain.Client[ph] {
+			if p.Name == signIn || ph == phase.OnResponse || ph == phase.OnChunk {
+				t.Fatalf("Route %s, which takes messages, runs the Policy %s in %s", rt.Name, p.Name, ph)
+			}
+		}
+	}
+}
+
 // arraysOf returns a compiled Route's per-Phase arrays as rows: per Phase,
 // the client leg's Policies, then each upstream leg's in name order.
 func arraysOf(rt *snapshot.Route) []string {
@@ -166,9 +246,11 @@ func arraysOf(rt *snapshot.Route) []string {
 	return out
 }
 
-// removedOf returns how many Gateway Policies the generated Route removes:
-// excluded, or replaced by a Route Policy in their slot. Excluding a
-// Policy the Gateway does not attach removes nothing.
+// removedOf returns how many Policies the generated Route removes: those of
+// the Gateway that it excludes, or that a Route Policy in their slot
+// replaces, and on a Route for messages the one by which the devices signed
+// in, the Gateway's and its own. Excluding a Policy the Gateway does not
+// attach removes nothing.
 func removedOf(g *genBundle, route string) int {
 	for _, rt := range g.routes {
 		if rt.name != route {
@@ -176,10 +258,12 @@ func removedOf(g *genBundle, route string) int {
 		}
 		n := len(rt.exclude) - len(slices.DeleteFunc(slices.Clone(rt.exclude), func(name string) bool { return slices.Contains(g.gateway, name) }))
 		for _, name := range g.remaining(rt) {
-			slot := g.policy(name).effectiveSlot()
-			if slices.ContainsFunc(rt.policies, func(p string) bool { return g.policy(p).effectiveSlot() == slot }) {
+			if g.replaces(rt, name) || rt.messages && name == g.signIn {
 				n++
 			}
+		}
+		if rt.messages && slices.Contains(rt.policies, g.signIn) {
+			n++
 		}
 		return n
 	}

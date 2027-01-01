@@ -80,6 +80,8 @@ type kitOptions struct {
 	region string
 	// mirrors runs the Node's mirror Runner, on the kit's clock.
 	mirrors bool
+	// stripes are the metric stripes of the Node; 0 is one.
+	stripes int
 	// wall, when set, is the handler's wall clock, apart from its clock.
 	wall *clocktest.Fake
 	// env is the environment of a Node that serves a Bundle (newServed), brokers are
@@ -102,7 +104,7 @@ func newKit(t *testing.T, mods ...func(*kitOptions)) *kit {
 		t: t, clk: clocktest.New(o.start), tracer: &handlertest.Tracer{}, alog: &handlertest.AccessLog{},
 		node: handlertest.NewNode(), plan: handlertest.NewPlan(), logs: &logCapture{},
 	}
-	k.holder = retire.New(retire.Config{Clock: k.clk, Stripes: 1})
+	k.holder = retire.New(retire.Config{Clock: k.clk, Stripes: max(o.stripes, 1)})
 	k.units = admission.NewUnits(o.units)
 	k.pre = admission.NewPreRouting(o.preRouting, k.clk)
 	k.budget = body.NewBudget(64<<20, &handlertest.Gauge{})
@@ -170,9 +172,15 @@ func (k *kit) publish(spec handlertest.Spec) *snapshot.Snapshot {
 		spec.Metrics = k.plan
 	}
 	s := handlertest.Snapshot(k.t, spec)
+	s.Pins = snapshot.NewPins(k.holder.Stripes())
 	for _, l := range s.Listeners {
 		if l.Metrics == nil {
 			l.Metrics = k.plan.Listener(l.Name)
+		}
+	}
+	for _, e := range s.EventSources {
+		if e.Requests == nil {
+			e.Requests = k.plan.Listener(e.Name)
 		}
 	}
 	for _, rt := range s.Routes {

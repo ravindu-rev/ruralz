@@ -727,7 +727,8 @@ type Param struct{ Name, Value, Raw string }
 type Request struct {
 	// Method is the method as received.
 	Method string
-	// Scheme is "http" or "https".
+	// Scheme is "http" or "https", and for a message the protocol that brought
+	// it, such as "kafka" or "mqtts".
 	Scheme string
 	// Host is lowercased without port (the Router's normalized host).
 	Host string

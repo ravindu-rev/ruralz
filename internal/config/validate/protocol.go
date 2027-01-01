@@ -56,6 +56,8 @@ type routeTarget struct {
 	// protocols differ, which is a finding of its own.
 	protocol v1alpha1.UpstreamProtocol
 	upstream string
+	// messages is set for a Route that takes messages instead of requests.
+	messages bool
 }
 
 // target checks that exactly one thing answers the requests of a Route
@@ -133,7 +135,8 @@ func (u *unit) protocolOf(name string) (v1alpha1.UpstreamProtocol, []diag.Relate
 // and records in t the one its upstreams speak: one protocol across
 // upstreams, since dispatch is per Route; an ai Upstream only as the one
 // entry, since the surface decoder reads the body before an entry is picked;
-// and composition steps only to http and ai Upstreams.
+// and composition steps only to http and ai Upstreams. A message goes on to http
+// Upstreams and to message brokers alone, and from a step to http ones.
 func (u *unit) forwarding(sp *v1alpha1.RouteSpec, t *routeTarget) {
 	mixed := false
 	for _, e := range sp.Upstreams {
@@ -143,6 +146,10 @@ func (u *unit) forwarding(sp *v1alpha1.RouteSpec, t *routeTarget) {
 		}
 		at := specPath(diag.Field("upstreams"), diag.Keyed("name", e.Name))
 		switch {
+		case t.messages && !messageUpstream(p):
+			mixed = true
+			u.report(CodeSchema, at,
+				"Upstream "+quote(e.Name)+" has protocol "+string(p)+", and the messages that match.topic takes go to http, kafka, nats and mqtt Upstreams", "", declared)
 		case p == v1alpha1.UpstreamProtocolAI && len(sp.Upstreams) > 1:
 			mixed = true
 			u.report(CodeSchema, at,
@@ -163,9 +170,13 @@ func (u *unit) forwarding(sp *v1alpha1.RouteSpec, t *routeTarget) {
 	if c := sp.Composition; c != nil {
 		for _, s := range c.Steps {
 			p, declared, ok := u.protocolOf(s.Upstream)
-			if ok && p != v1alpha1.UpstreamProtocolHTTP && p != v1alpha1.UpstreamProtocolAI {
+			calls := "a step calls an http or ai Upstream"
+			if t.messages {
+				calls = "a step of a Route with match.topic calls an http Upstream"
+			}
+			if ok && p != v1alpha1.UpstreamProtocolHTTP && (t.messages || p != v1alpha1.UpstreamProtocolAI) {
 				u.report(CodeSchema, specPath(diag.Field("composition"), diag.Field("steps"), diag.Keyed("name", s.Name), diag.Field("upstream")),
-					"step "+quote(s.Name)+" calls Upstream "+quote(s.Upstream)+" of protocol "+string(p)+", and a step calls an http or ai Upstream", "", declared)
+					"step "+quote(s.Name)+" calls Upstream "+quote(s.Upstream)+" of protocol "+string(p)+", and "+calls, "", declared)
 			}
 		}
 	}

@@ -78,8 +78,10 @@ type served struct {
 	*kit
 	tools    *previewTools
 	compiler *compile.Compiler
-	active   *snapshot.Snapshot
-	ups      *upstreams
+	// meter counts for a snapshot once the test has bound its metrics.
+	meter  *aggregate.Registry
+	active *snapshot.Snapshot
+	ups    *upstreams
 }
 
 // newServed returns a Node whose Upstreams answer with answer, and whose Policies
@@ -94,7 +96,7 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 		kit: newKit(t, append(mods, func(o *kitOptions) { o.decode = true })...), tools: tools,
 		ups: &upstreams{t: t, answer: answer, sockets: make(chan *socket, 256), feeds: make(chan *flow, 256)},
 	}
-	meter, err := aggregate.New(aggregate.Options{Clock: n.clk, Stripes: 1})
+	n.meter, err = aggregate.New(aggregate.Options{Clock: n.clk, Stripes: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +148,7 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 		}),
 		Composition: composition.New(composition.Deps{Clock: n.clk, Budget: n.budget, Units: n.units, Decoder: tools.cel}),
 		GraphQL:     graphql.NewEngine(t.Context(), graphql.EngineConfig{Clock: n.clk, Budget: n.budget, Units: n.units, Logger: slog.New(n.logs)}),
-		Meter:       meter, Clock: n.clk, Rand: lowDraws{}, Replayer: replayer,
+		Meter:       n.meter, Clock: n.clk, Rand: lowDraws{}, Replayer: replayer,
 	})
 	if err != nil {
 		t.Fatal(err)

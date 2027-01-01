@@ -259,37 +259,51 @@ func (s *state) checkProtocol(w *worker, res *hub.Resource, rt *v1alpha1.Route, 
 // checkInherited is checkProtocol for the Gateway Policies that fate leaves
 // in the chain.
 func (s *state) checkInherited(w *worker, res *hub.Resource, composed *v1alpha1.Composition, str *stream, broker string, fate map[int]removal) {
-	var excluded *listLoc
+	in := inherited{s: s, w: w, res: res}
 	for _, j := range s.gatewayFit {
 		w.charge(siteFitGateway, 1)
 		if _, gone := fate[j]; gone {
 			continue
 		}
 		it := &s.gateway.items[j]
-		code, msg, hint := misfit(it, composed, str, broker)
-		if code == "" {
-			continue
+		if code, msg, hint := misfit(it, composed, str, broker); code != "" {
+			in.offer(it, code, msg, hint)
 		}
-		if excluded == nil {
-			excluded = s.loc.list(w, res, fieldExclude, nil)
-		}
-		at := excluded.entry(-1, it.entry.Policy)
-		if !w.admits(at, code) {
-			continue
-		}
-		switch {
-		case !it.entry.Overridable:
-			hint = fmt.Sprintf("%q has overridable: false, so no Route can exclude it", it.entry.Policy)
-		case hint == "":
-			hint = fmt.Sprintf("name %q in spec.excludePolicies", it.entry.Policy)
-		default:
-			hint += fmt.Sprintf(", or name %q in spec.excludePolicies", it.entry.Policy)
-		}
-		w.offer(diag.Diagnostic{
-			Code: code, Severity: diag.SeverityError, Location: at, Resource: res.ResourceID(),
-			Path: entryPath(fieldExclude, it.entry.Policy), Message: "Gateway " + msg, Hint: hint, Related: attachedAt(it),
-		})
 	}
+}
+
+// inherited offers to w the findings on the Gateway Policies that the Route res
+// inherits and cannot run, each at its spec.excludePolicies, which it locates
+// once.
+type inherited struct {
+	s        *state
+	w        *worker
+	res      *hub.Resource
+	excluded *listLoc
+}
+
+// offer offers the finding code of the Gateway entry it, with its message and a
+// hint on how the Route could run it after all, if any.
+func (in *inherited) offer(it *attached, code, msg, hint string) {
+	if in.excluded == nil {
+		in.excluded = in.s.loc.list(in.w, in.res, fieldExclude, nil)
+	}
+	at := in.excluded.entry(-1, it.entry.Policy)
+	if !in.w.admits(at, code) {
+		return
+	}
+	switch {
+	case !it.entry.Overridable:
+		hint = fmt.Sprintf("%q has overridable: false, so no Route can exclude it", it.entry.Policy)
+	case hint == "":
+		hint = fmt.Sprintf("name %q in spec.excludePolicies", it.entry.Policy)
+	default:
+		hint += fmt.Sprintf(", or name %q in spec.excludePolicies", it.entry.Policy)
+	}
+	in.w.offer(diag.Diagnostic{
+		Code: code, Severity: diag.SeverityError, Location: at, Resource: in.res.ResourceID(),
+		Path: entryPath(fieldExclude, it.entry.Policy), Message: "Gateway " + msg, Hint: hint, Related: attachedAt(it),
+	})
 }
 
 // checkLegs is checkProtocol for the Policies of the Upstreams of a

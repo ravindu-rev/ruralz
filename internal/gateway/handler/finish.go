@@ -61,7 +61,8 @@ func (w *waitClock) spent(start, end time.Time) time.Duration {
 // client's departure does not cancel), the usage records of its model calls,
 // the request metrics, the access record, the /tap event and the server span
 // (docs/architecture/03-data-plane.md "Phases";
-// docs/architecture/10-observability.md "Access logs").
+// docs/architecture/10-observability.md "Access logs"). An attempt of a message
+// that was none has nothing of all this (withdraw).
 func (st *state) finish(ctx context.Context) {
 	h, x := st.h, st.x
 	end := h.clk.Now()
@@ -74,7 +75,14 @@ func (st *state) finish(ctx context.Context) {
 		// The client went away before any response.
 		status = 0
 	}
+	if st.msg != nil {
+		st.msg.settle(status, st.code)
+	}
 	x.SetFinal(filter.Final{Status: status, Code: st.code, Committed: st.committed, UpstreamReached: st.reached.Load()}, dur)
+	if st.msg != nil && st.msg.held() {
+		st.withdraw(lctx)
+		return
+	}
 	if st.run != nil {
 		st.run.Log(lctx)
 	}
@@ -208,6 +216,9 @@ func (st *state) accessRecord(status int, dur time.Duration, end time.Time, gw t
 	rec.ClientAddress = addrText(st.src, st.r.RemoteAddr)
 	rec.TLSVersion = tlsVersion(st.r.TLS)
 	rec.Upstream, rec.Endpoint, rec.Attempts = st.upstream, st.endpoint, st.attempts
+	if m := st.msg; m != nil {
+		rec.MessagePosition, rec.MessageAttempt = m.Position, m.Attempt
+	}
 	h.alog.Submit(rec)
 }
 

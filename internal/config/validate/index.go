@@ -148,6 +148,9 @@ type bundleIndex struct {
 	requestListeners []string
 	listenerSet      map[string]int
 	listenerNames    *nameSet
+	// messages is where messages come from: the event sources, and the listeners
+	// of devices.
+	messages messageIndex
 	// adminPort, maxSteps and maxResponse are the Gateway's admin.port,
 	// limits.maxCompositionSteps and limits.maxResponseBodyBytes, or
 	// their schema defaults.
@@ -317,6 +320,7 @@ func (v *Validator) index(ctx context.Context, b *hub.Bundle, files *tree.FileTa
 		}
 	}
 	ix.listenerNames = newNameSet(ix.listeners)
+	ix.messages = indexMessages(ix, w)
 	if len(ix.mcpRoutes) > 0 {
 		ix.hostGates = hostGates(ix.gw.Spec.Listeners, w)
 	}

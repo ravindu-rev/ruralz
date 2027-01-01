@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package snapshot is the compiled, immutable form of one Revision that
-// the request path reads lock-free: Routers per listener, compiled Routes
-// with per-Phase Filter arrays and forwarders, listener and Gateway
-// settings, compiled Consumers, CEL programs and metric handles. It is
+// the request path reads lock-free: Routers per listener and event source,
+// compiled Routes with per-Phase Filter arrays and forwarders, listener and
+// Gateway settings, compiled Consumers, CEL programs and metric handles. It is
 // built by internal/gateway/compile, published and retired by
 // internal/gateway/retire, and read by the handler, executor, Router and
 // Upstream layer. It also fixes the request-path contracts between those
@@ -59,7 +59,10 @@ type Snapshot struct {
 	Gateway Gateway
 	// Listeners are the client listeners in name order.
 	Listeners []*Listener
-	// Routers holds one Router per listener name.
+	// EventSources are the event sources by name.
+	EventSources map[string]*EventSource
+	// Routers holds one Router per listener and per event source, by its name, which
+	// no two of them share.
 	Routers map[string]Router
 	// Routes are indexed by Route.Index.
 	Routes []*Route
@@ -257,7 +260,8 @@ type Certificate struct {
 	PrivateKey  secret.Ref
 }
 
-// Router is one listener's compiled Router (internal/gateway/router).
+// Router is the compiled Router of one listener or one event source
+// (internal/gateway/router).
 type Router interface {
 	// Match selects a Route. params is caller storage for the winner's
 	// captures; with room for them, Match allocates nothing outside
@@ -270,7 +274,8 @@ type Router interface {
 type MatchRequest struct {
 	// Host is the request host (r.Host); the Router normalizes it.
 	Host string
-	// Path is the normalized path (routematch.NormalizePath).
+	// Path is the normalized path (routematch.NormalizePath). For a message it is that
+	// of its topic (routematch.TopicPath).
 	Path   string
 	Method string
 	Header http.Header
@@ -320,7 +325,8 @@ type Route struct {
 	Name  string
 	// View is the CEL route variable.
 	View *expr.Route
-	// Listeners are the bound listener names.
+	// Listeners are the names, in order, of the listeners or of the event sources that
+	// the Route takes its requests from.
 	Listeners []string
 	// Protocol is the protocol of the Route's upstreams, all of one
 	// protocol: graphql for a supergraph, and http for a composition,
@@ -692,8 +698,14 @@ type Outbound struct {
 	// client sent (docs/architecture/07-multi-protocol.md "HTTP
 	// intermediary behavior"): the client hop's protocol version and the
 	// pseudonym ruralz: "1.1 ruralz", "2 ruralz" or "3 ruralz"; "" adds none,
-	// as for a Response Cache replay, which has no client hop.
+	// as for a Response Cache replay, which has no client hop, and for a
+	// message, which came over none of HTTP.
 	Via string
+	// Unforwarded says that the request came from no client, as the message of an
+	// event source: every leg removes the forwarding fields that a Policy of the
+	// Route wrote and adds none
+	// (docs/architecture/08-security-and-identity.md "IP filtering and GeoIP").
+	Unforwarded bool
 	// Trailer is the client request's trailer section
 	// (http.Request.Trailer): the field names the client declared, whose
 	// values net/http fills once the body was read to its end. A leg that
@@ -769,11 +781,16 @@ type Outbound struct {
 	Transcoded Transcoding
 	// Reached, when set, records that an attempt of the request reached an
 	// Upstream: the transport gave it a connection, connected and past
-	// TLS, so the Upstream may have served it, or a message broker may have
-	// the message. Composition steps share the
+	// TLS, so the Upstream may have served it, or a message broker got the
+	// message or may have. Composition steps share the
 	// pointer, so it holds for the whole request
 	// (filter.Final.UpstreamReached).
 	Reached *atomic.Bool
+	// Taken, when set, records that an Upstream may have taken the request: as
+	// Reached does, but not for a message that a broker refused and keeps nothing of
+	// (messaging.Taken). Whoever sends a request again without an end goes by it
+	// (docs/architecture/07-multi-protocol.md "How a message ends").
+	Taken *atomic.Bool
 	// Shares has the connections that a leg to an Upstream takes its place on
 	// whose sessions share them (websocket.mode multiplex). The Server of a
 	// Route with such an Upstream sets it; every other leg leaves it alone.
@@ -782,6 +799,16 @@ type Outbound struct {
 	// answer any more, and false for a request that the Node itself ends. nil
 	// says that nobody knows. It may be called until onLog.
 	Gone func() bool
+}
+
+// Reach records that an attempt of the request reached an Upstream that may serve it.
+func (o *Outbound) Reach() {
+	if o.Reached != nil {
+		o.Reached.Store(true)
+	}
+	if o.Taken != nil {
+		o.Taken.Store(true)
+	}
 }
 
 // Messages is what a leg to a grpc Upstream must know of the call besides its

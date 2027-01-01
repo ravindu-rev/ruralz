@@ -1,0 +1,2 @@
+ruralz.yaml:57:14 error RZ-CFG-005 Route/both spec.listeners: a message comes from an event source or from a listener, and this Route sets eventSources and listeners (remove one of the two: the messages of brokers and those of devices have a Route each)
+ruralz.yaml:67:17 error RZ-CFG-005 Route/requests spec.eventSources: eventSources gives a Route messages, which match.topic matches, and this Route has no match.topic

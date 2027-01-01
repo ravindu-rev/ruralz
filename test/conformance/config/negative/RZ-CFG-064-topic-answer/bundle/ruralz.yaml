@@ -1,0 +1,63 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+  eventSources:
+    - name: orders
+      upstream: shop-kafka
+      topics: [orders.created]
+      group: shop
+  policies:
+    - name: trace-fields
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: shop-kafka
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "kafka.shop.svc:9092"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: trace-fields
+spec:
+  type: headers
+  config: {request: {set: [{name: x-gateway, value: edge}]}, response: {set: [{name: x-gateway, value: edge}]}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: order-fields
+spec:
+  type: headers
+  slot: order-fields
+  config: {request: {set: [{name: x-topic, value: orders}]}, response: {remove: [server]}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: messages
+spec:
+  match: {topic: orders.created}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: order-fields

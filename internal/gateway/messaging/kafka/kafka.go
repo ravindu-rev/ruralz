@@ -449,12 +449,19 @@ func (p *publisher) unqueue(r *record) {
 }
 
 // leave tells the Publish of r that it failed, while the client may still need
-// the message.
+// the message. A refusal says so where the broker may have the message all the same,
+// from this request or from an earlier one.
 func (p *publisher) leave(r *record, err error) {
-	if !r.left {
-		r.left, r.err = true, err
-		close(r.done)
+	if r.left {
+		return
 	}
+	if said := (*messaging.Error)(nil); r.batch != nil && r.batch.maybe && errors.As(err, &said) && said.Kind == resilience.KindRefused {
+		kept := *said
+		kept.Kept = true
+		err = &kept
+	}
+	r.left, r.err = true, err
+	close(r.done)
 }
 
 // fail ends r with why and releases its message.

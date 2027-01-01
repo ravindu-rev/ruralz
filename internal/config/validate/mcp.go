@@ -48,7 +48,9 @@ func (u *unit) mcpTools(ctx context.Context, cfg *v1alpha1.AIMCPConfig) {
 			continue
 		}
 		at := specPath(diag.Field("config"), diag.Field("tools"), diag.Keyed("name", t.Name))
-		c.route(at.Append(diag.Field("route")), r, &rt.Spec)
+		if !c.route(at.Append(diag.Field("route")), r, &rt.Spec) {
+			continue
+		}
 		method := c.method(at.Append(diag.Field("method")), t, r, &rt.Spec)
 		var (
 			rule *httprule.Binding
@@ -173,12 +175,17 @@ func (u *unit) servedOn(routes []*hub.Resource) []servedListener {
 // route reports, at the path at of a tool's route, each reason why the
 // Route r cannot be the target of a tool: the Node builds the call of a
 // tool from the Route's own host and path and matches it like any request,
-// before anything reads its body.
-func (c *toolCheck) route(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec) {
+// before anything reads its body. It is false for a Route that
+// takes messages, of which nothing else about a call can be said.
+func (c *toolCheck) route(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec) bool {
 	u := c.u
 	refuse := func(why, hint string, field ...diag.PathElem) {
 		u.report(CodeToolRoute, at, "Route "+quote(r.Name)+" cannot serve a tool: "+why, hint,
 			[]diag.Related{{Location: u.in(r, specPath(field...)), Message: "declared in"}})
+	}
+	if sp.Match.Topic != "" {
+		refuse("match.topic takes messages, and a call is an HTTP request", "", diag.Field("match"), diag.Field("topic"))
+		return false
 	}
 	if len(sp.Listeners) > 0 {
 		on := make(map[string]bool, len(sp.Listeners))
@@ -216,13 +223,14 @@ func (c *toolCheck) route(at diag.Path, r *hub.Resource, sp *v1alpha1.RouteSpec)
 		name string
 		set  bool
 	}{
-		{"headers", len(m.Headers) > 0}, {"when", m.When != ""}, {"grpc", m.GRPC != nil}, {"graphql", m.GraphQL != nil}, {"topic", m.Topic != ""},
+		{"headers", len(m.Headers) > 0}, {"when", m.When != ""}, {"grpc", m.GRPC != nil}, {"graphql", m.GraphQL != nil},
 	} {
 		if f.set {
 			refuse("match."+f.name+" asks for more than a host, a path and a method, all that a call is matched on", "", match, diag.Field(f.name))
 		}
 	}
 	c.answer(refuse, sp)
+	return true
 }
 
 // answer refuses a target Route whose requests neither http or grpc Upstreams, nor a

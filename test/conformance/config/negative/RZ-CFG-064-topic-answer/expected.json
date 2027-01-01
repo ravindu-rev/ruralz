@@ -1,0 +1,49 @@
+[
+  {
+    "code": "RZ-CFG-064",
+    "severity": "warning",
+    "file": "ruralz.yaml",
+    "line": 16,
+    "column": 7,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "trace-fields"
+      }
+    ],
+    "message": "Policy \"trace-fields\" (headers) does nothing in onResponse on a Route with match.topic, since nobody gets the answer to a message",
+    "hint": "name it in spec.excludePolicies of such a Route that needs nothing else of it",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 52,
+        "column": 1,
+        "message": "run by Route \"messages\" in"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "warning",
+    "file": "ruralz.yaml",
+    "line": 63,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "messages"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "order-fields"
+      }
+    ],
+    "message": "Policy \"order-fields\" (headers) does nothing in onResponse on a Route with match.topic, since nobody gets the answer to a message"
+  }
+]

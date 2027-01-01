@@ -104,6 +104,7 @@ var ErrOptions = errors.New("tracing: invalid options")
 type Tracer struct {
 	provider atomic.Pointer[provider]
 	proc     *Processor
+	direct   outlet // of every span that goes to proc as it ends
 	src      source
 	clock    clock.Clock
 	epoch    time.Time
@@ -113,7 +114,7 @@ type Tracer struct {
 
 	unsampledRoot, unsampledParent emit.Counter
 
-	serverOpts, internalOpts, clientOpts, producerOpts []trace.SpanStartOption
+	serverOpts, internalOpts, clientOpts, producerOpts, consumerOpts []trace.SpanStartOption
 }
 
 var _ emit.Tracer = (*Tracer)(nil)
@@ -154,6 +155,7 @@ func New(o Options) (*Tracer, error) {
 		internalOpts:    []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindInternal)},
 		clientOpts:      []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindClient)},
 		producerOpts:    []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindProducer)},
+		consumerOpts:    []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindConsumer)},
 	}
 	t.proc = NewProcessor(ProcessorOptions{
 		Clock:              c,
@@ -166,6 +168,7 @@ func New(o Options) (*Tracer, error) {
 		DroppedExportError: o.Counters.DroppedExportError,
 		OnExport:           o.OnExport,
 	})
+	t.direct.proc = t.proc
 	t.SetResource(res)
 	return t, nil
 }
@@ -300,7 +303,7 @@ func (t *Tracer) StartServer(ctx context.Context, d *emit.Decision, method strin
 	pctx := trace.ContextWithSpan(ctx, &serverParent{d: d})
 	name, original := normalizeMethod(method)
 	sctx, sdk := t.provider.Load().tracer.Start(pctx, name, t.serverOpts...) //nolint:spancheck // returned as emit.Span; the caller ends it
-	s := newSpan(kindServer, sdk, d.ServerSpanID, t.proc)
+	s := newSpan(kindServer, sdk, d.ServerSpanID, &t.direct)
 	s.method = name
 	s.serverStart(original, &a)
 	return sctx, s //nolint:spancheck // the caller ends the returned span
@@ -310,10 +313,11 @@ func (t *Tracer) StartServer(ctx context.Context, d *emit.Decision, method strin
 // ctx; the caller sets ruralz.route to the matched Route or
 // UnmatchedRoute.
 func (t *Tracer) StartRouteMatch(ctx context.Context) (context.Context, emit.Span) {
-	if !trace.SpanFromContext(ctx).IsRecording() {
+	of := trace.SpanFromContext(ctx)
+	if !of.IsRecording() {
 		return ctx, noopSpan{}
 	}
-	return t.start(ctx, catalog.SpanRouteMatch, kindMatch, t.internalOpts)
+	return t.child(ctx, of, catalog.SpanRouteMatch, kindMatch, t.internalOpts)
 }
 
 // StartFilter starts ruralz.filter.<name> (INTERNAL) under the span in
@@ -322,10 +326,14 @@ func (t *Tracer) StartRouteMatch(ctx context.Context) (context.Context, emit.Spa
 // the Policy or, in onChunk, all its calls on one stream; onLog creates no
 // span.
 func (t *Tracer) StartFilter(ctx context.Context, spanName string, a emit.FilterAttrs) (context.Context, emit.Span) {
-	if a.Phase.String() == onLogPhase || !trace.SpanFromContext(ctx).IsRecording() {
+	if a.Phase.String() == onLogPhase {
 		return ctx, noopSpan{}
 	}
-	sctx, s := t.start(ctx, spanName, kindFilter, t.internalOpts)
+	of := trace.SpanFromContext(ctx)
+	if !of.IsRecording() {
+		return ctx, noopSpan{}
+	}
+	sctx, s := t.child(ctx, of, spanName, kindFilter, t.internalOpts)
 	s.filterStart(&a)
 	return sctx, s
 }
@@ -335,14 +343,15 @@ func (t *Tracer) StartFilter(ctx context.Context, spanName string, a emit.Filter
 // a broker; spanName is precomputed per snapshot (catalog.UpstreamSpanName).
 // Inject with the returned context names this span as the Upstream's parent.
 func (t *Tracer) StartUpstream(ctx context.Context, spanName string, a emit.UpstreamAttrs) (context.Context, emit.Span) {
-	if !trace.SpanFromContext(ctx).IsRecording() {
+	of := trace.SpanFromContext(ctx)
+	if !of.IsRecording() {
 		return ctx, noopSpan{}
 	}
 	opts := t.clientOpts
 	if a.Messaging != "" {
 		opts = t.producerOpts
 	}
-	sctx, s := t.start(ctx, spanName, kindUpstream, opts)
+	sctx, s := t.child(ctx, of, spanName, kindUpstream, opts)
 	s.upstreamStart(&a)
 	return sctx, s
 }
@@ -356,15 +365,26 @@ func (t *Tracer) StartUpstream(ctx context.Context, spanName string, a emit.Upst
 // to start under it.
 func (*Tracer) ContextWithSpan(ctx context.Context, s emit.Span) context.Context {
 	if sp, ok := s.(*span); ok {
-		return trace.ContextWithSpan(ctx, sp.sdk)
+		return sp.within(ctx)
 	}
 	return ctx
 }
 
+// child starts a span of a request below of, the recording span in ctx, and sends it
+// where of sends the spans below it.
+func (t *Tracer) child(ctx context.Context, of trace.Span, name string, k spanKind, opts []trace.SpanStartOption) (context.Context, *span) {
+	sctx, s := t.start(ctx, name, k, opts)
+	if p, ok := of.(*parent); ok {
+		s.out = p.outlet
+		sctx = s.within(sctx)
+	}
+	return sctx, s
+}
+
 // start starts a child span of the recording span in ctx.
 func (t *Tracer) start(ctx context.Context, name string, k spanKind, opts []trace.SpanStartOption) (context.Context, *span) {
-	sctx, sdk := t.provider.Load().tracer.Start(ctx, name, opts...)  //nolint:spancheck // returned as emit.Span; the caller ends it
-	return sctx, newSpan(k, sdk, sdk.SpanContext().SpanID(), t.proc) //nolint:spancheck // the caller ends the returned span
+	sctx, sdk := t.provider.Load().tracer.Start(ctx, name, opts...)     //nolint:spancheck // returned as emit.Span; the caller ends it
+	return sctx, newSpan(k, sdk, sdk.SpanContext().SpanID(), &t.direct) //nolint:spancheck // the caller ends the returned span
 }
 
 // Inject replaces the client's traceparent and tracestate on an outgoing

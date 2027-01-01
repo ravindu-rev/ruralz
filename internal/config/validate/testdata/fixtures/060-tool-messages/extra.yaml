@@ -1,0 +1,32 @@
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: shop-tools}
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - {name: list, route: list-orders, description: A tool., inputSchema: {type: object}}
+      - {name: telemetry, route: telemetry, method: GET, description: A tool., inputSchema: {type: object}}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: mcp}
+spec:
+  match: {hosts: [api.shop.example], path: {exact: /mcp}}
+  policies: [{name: shop-tools}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: list-orders}
+spec:
+  listeners: [http, https]
+  match: {hosts: [api.shop.example], path: {exact: /list}, methods: [GET]}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: telemetry}
+spec:
+  match: {topic: "devices/{device}"}
+  upstreams: [{name: orders}]

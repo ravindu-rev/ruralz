@@ -103,6 +103,10 @@ type LegError struct {
 	// Detail says to the client why its request could not be made for this Upstream
 	// (snapshot.Explained), "" for every other error.
 	Detail string
+	// Final says that the message broker of the Upstream refused the message for
+	// good, so that no later attempt can succeed (messaging.Error.Final); false
+	// unless the code is RZ-UP-013.
+	Final bool
 }
 
 // Error returns "upstream <name>: <coded error>".
@@ -375,15 +379,12 @@ func (ls *legState) aim(o *snapshot.Outbound) {
 func (ls *legState) dials() bool { return ls.t.Subscription && ls.ws != nil }
 
 // gotConn counts the attempt on the connection the transport gave it
-// (httptrace.ClientTrace.GotConn), and records in Outbound.Reached that
-// the request reached an Upstream; a transport retry on another
+// (httptrace.ClientTrace.GotConn), and records that the request reached an
+// Upstream (snapshot.Outbound.Reach); a transport retry on another
 // connection moves the count.
 func (ls *legState) gotConn(info httptrace.GotConnInfo) {
-	if r := ls.o.Reached; r != nil {
-		// A connection, connected and past TLS: the Upstream may serve
-		// the attempt (filter.Final.UpstreamReached).
-		r.Store(true)
-	}
+	// A connection, connected and past TLS: the Upstream may serve the attempt.
+	ls.o.Reach()
 	c := trackedOf(info.Conn)
 	if c == nil || !c.begin() {
 		return

@@ -53,6 +53,14 @@
 // variables are live; nothing of the request is read after Offer returns
 // but the streamed body's copy, which the attempt fills.
 //
+// An attempt of a message that waits for its Upstream is none
+// (docs/architecture/07-multi-protocol.md "How a message ends"), and a mirror
+// would get a copy with every hold. Runner.Keep takes the copies of such a request
+// in the same way, with their slots and their memory, and the request decides at
+// its end: Kept.Send pins and starts the legs, with a deadline of their own, and
+// counts the mirrors that got no copy, and Kept.Drop gives everything back and
+// counts nothing.
+//
 // # Legs
 //
 // Each mirror that pinned runs one goroutine of the Runner, which owns

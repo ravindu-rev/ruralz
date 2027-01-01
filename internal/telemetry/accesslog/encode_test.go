@@ -42,8 +42,8 @@ func golden(t *testing.T, name string, got []byte) {
 }
 
 // TestAccessGolden pins the access log encoder's golden bytes for a full
-// record, a minimal one, a truncated one, an unmatched one and one of a
-// request that called models.
+// record, a minimal one, a truncated one, an unmatched one, one of a
+// request that called models and one of a message.
 func TestAccessGolden(t *testing.T) {
 	var buf bytes.Buffer
 	full := &emit.AccessRecord{}
@@ -78,7 +78,41 @@ func TestAccessGolden(t *testing.T) {
 	fullRecord(model)
 	model.AI = calls(t)
 	buf.WriteString(encode(model) + "\n")
+
+	message := &emit.AccessRecord{
+		Start: time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC), Revision: "rev-4f2a9c01b7de",
+		Listener: "orders-events", Protocol: "kafka", Route: "orders", Method: "POST", Path: "/orders.created",
+		Status: 502, Duration: 250 * time.Microsecond, RequestBytes: 312, Upstream: "orders", Endpoint: "10.0.4.17:8080", Attempts: 1,
+		MessagePosition: "orders.created/3/42", MessageAttempt: 2,
+	}
+	buf.WriteString(encode(message) + "\n")
 	golden(t, "access.golden", buf.Bytes())
+}
+
+// TestAccessMessage: the record of a message of an event source says where the broker has
+// it, unless that is an MQTT broker, and which attempt it is of. Any other record has
+// neither member, as TestAccessFieldOrder and TestAccessOmissions show.
+func TestAccessMessage(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		in   emit.AccessRecord
+		want string
+	}{
+		{"Kafka", emit.AccessRecord{MessagePosition: "orders.created/3/42", MessageAttempt: 2}, `"response_bytes":0,"message_position":"orders.created/3/42","message_attempt":2,"gateway_duration":`},
+		{"MQTT", emit.AccessRecord{MessageAttempt: 1}, `"response_bytes":0,"message_attempt":1,"gateway_duration":`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			line := encode(&tt.in)
+			if !strings.Contains(line, tt.want) {
+				t.Errorf("line %s\nlacks %s", line, tt.want)
+			}
+			object(t, line)
+		})
+	}
+	long := encode(&emit.AccessRecord{Route: strings.Repeat("r", MaxRecordBytes), MessagePosition: "orders.created/3/42", MessageAttempt: 1})
+	if got := object(t, long); got["message_position"] != "" || fmt.Sprint(got["truncated"]) != "[message_position]" {
+		t.Errorf("a position without room reads %v, with %v in truncated", got["message_position"], got["truncated"])
+	}
 }
 
 // The members and their order for a full record.

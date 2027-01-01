@@ -1,0 +1,34 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 41,
+    "column": 13,
+    "resource": {
+      "kind": "Route",
+      "name": "elsewhere"
+    },
+    "path": [
+      "spec",
+      "redirect"
+    ],
+    "message": "redirect sends a client elsewhere, and the messages that match.topic takes have no client"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 53,
+    "column": 5,
+    "resource": {
+      "kind": "Route",
+      "name": "operation"
+    },
+    "path": [
+      "spec",
+      "graphql"
+    ],
+    "message": "graphql answers a client with the result of an operation, and the messages that match.topic takes have no client"
+  }
+]

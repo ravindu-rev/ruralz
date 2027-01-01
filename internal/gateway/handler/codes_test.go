@@ -13,6 +13,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
@@ -71,6 +72,20 @@ func TestViaEntryAndProtocol(t *testing.T) {
 		}
 		if i := protoIndex(r); i != tt.index || protoLabel(i) != tt.label {
 			t.Errorf("protocol of HTTP/%d.%d = %d %s, want %d %s", tt.major, tt.minor, i, protoLabel(i), tt.index, tt.label)
+		}
+	}
+}
+
+// TestProtoLabels checks that the access log names every protocol as the label of
+// the request metrics does.
+func TestProtoLabels(t *testing.T) {
+	values := catalog.RequestProtocols()
+	if len(values) != emit.NumRequestProtocols {
+		t.Fatalf("the catalog has %d protocols, emit %d", len(values), emit.NumRequestProtocols)
+	}
+	for i, want := range values {
+		if got := protoLabel(i); got != want {
+			t.Errorf("protoLabel(%d) = %q, want %q", i, got, want)
 		}
 	}
 }

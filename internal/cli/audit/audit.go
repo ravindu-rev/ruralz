@@ -32,7 +32,9 @@
 //     runs no Policy of Filter class auth in its client leg
 //     (docs/features/01-feature-catalog.md "Configuration audit", foundation
 //     pack section 9). Gateway Policies a Route inherits count; ones it
-//     excludes do not.
+//     excludes do not. A Route with match.topic is none: its messages have no
+//     client, or come from a device that signed in with its connection
+//     (docs/architecture/07-multi-protocol.md "MQTT listeners").
 //   - cleartext-hop (warning): a cleartext hop, which
 //     docs/architecture/08-security-and-identity.md "Transport security"
 //     makes a degraded state and audit finding: a Gateway listener with

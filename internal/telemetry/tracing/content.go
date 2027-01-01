@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -31,10 +30,7 @@ func (s *span) Await() { s.awaits = !s.ended }
 // limit of a few hundred characters holds for every string in a structured
 // value too.
 func (s *span) SetContent(c emit.Content) {
-	if s.content != nil {
-		s.content.release()
-		s.content = nil
-	}
+	s.forget()
 	awaited := s.awaits && s.ended
 	s.awaits = false
 	switch text := (&content{Content: c}); {
@@ -51,24 +47,28 @@ func (s *span) SetContent(c emit.Content) {
 // end ends the span, or has it wait for its text as it is now.
 func (s *span) end() {
 	s.ended = true
-	if !s.awaits {
-		s.finish()
+	if s.awaits {
+		s.stamp()
 		return
 	}
-	if r, ok := s.sdk.(sdktrace.ReadOnlySpan); ok {
-		// The SDK takes the end of a span by the monotonic clock, from its start on.
-		start := r.StartTime()
-		s.over = start.Add(time.Since(start))
+	s.finish()
+}
+
+// finish sends the span on its way: to the spans that wait for the end of their
+// attempt, or out.
+func (s *span) finish() {
+	if !s.out.takes(s) {
+		s.export()
 	}
 }
 
-// finish ends the SDK's span, and its text goes with it: the processor finds
+// export ends the SDK's span, and its text goes with it: the processor finds
 // the text under the span's ID while the SDK hands it the ended span.
-func (s *span) finish() {
+func (s *span) export() {
 	c := s.content
 	s.content = nil
 	if c != nil {
-		s.proc.texts.put(s.id, c)
+		s.out.proc.texts.put(s.id, c)
 	}
 	if s.over.IsZero() {
 		s.sdk.End()
@@ -79,7 +79,7 @@ func (s *span) finish() {
 		return
 	}
 	// A tracer provider that is shut down hands an ended span to nobody.
-	if c = s.proc.texts.take(s.id); c != nil {
+	if c = s.out.proc.texts.take(s.id); c != nil {
 		c.release()
 	}
 }

@@ -25,9 +25,13 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// headerPartial is the field a response carries when an optional step was
-// left out.
-const headerPartial = "Ruralz-Partial"
+const (
+	// headerPartial is the field a response carries when an optional step was
+	// left out.
+	headerPartial = "Ruralz-Partial"
+	// headerRetryAfter says when an Upstream wants to be asked again.
+	headerRetryAfter = "Retry-After"
+)
 
 // exec runs step i: its target, its leg, and, for a step that gates its
 // body, the body read whole, decoded for later steps and shaped for the
@@ -163,7 +167,7 @@ func (r *run) evalPath(ctx context.Context, st *step) (s string, err error) {
 func (r *run) legFailed(ctx context.Context, i int, err error) {
 	res := &r.res[i]
 	if le := (*upstream.LegError)(nil); errors.As(err, &le) {
-		res.upstream, res.endpoint, res.attempts = le.Upstream, le.Endpoint, le.Attempts
+		res.upstream, res.endpoint, res.attempts, res.final = le.Upstream, le.Endpoint, le.Attempts, le.Final
 	}
 	if _, ok := errcode.CodeOf(err); !ok {
 		err = errcode.Wrap(CodeStepFailed, err)
@@ -194,7 +198,7 @@ func (r *run) responded(ctx context.Context, i int, resp *snapshot.UpstreamRespo
 	if !res.ok() {
 		if st.merges {
 			r.drop(res)
-			r.fail(ctx, i, r.statusError(i), r.statusResponse(i), failOwn)
+			r.refused(ctx, i)
 			return
 		}
 		res.deferred = true
@@ -396,6 +400,19 @@ func (e *Engine) decode(data []byte, limit int64, acct *body.Account) (any, erro
 	return v, err
 }
 
+// refused fails step i for its non-2xx result: with the leg Filter's response, when
+// that is the result, which fails the request with its own status and code, else with
+// CodeStepStatus, what the Upstream answered and how long its Retry-After asks to
+// wait.
+func (r *run) refused(ctx context.Context, i int) {
+	res := &r.res[i]
+	if res.gen == nil {
+		res.refused = res.status
+		res.retryAfter, _ = resilience.ParseRetryAfter(res.header.Get(headerRetryAfter), r.c.e.clk.Now())
+	}
+	r.fail(ctx, i, r.statusError(i), res.gen, failOwn)
+}
+
 // statusError is the failure of step i's non-2xx result: RZ-UP-011 for an
 // Upstream's, the code of a leg Filter's response otherwise.
 func (r *run) statusError(i int) error {
@@ -408,10 +425,6 @@ func (r *run) statusError(i int) error {
 	}
 	return errcode.Errorf(CodeStepStatus, "step response %d", res.status)
 }
-
-// statusResponse is the leg Filter's response a non-2xx step result fails
-// the request with, its own status and code; nil for an Upstream's.
-func (r *run) statusResponse(i int) *filter.Response { return r.res[i].gen }
 
 // drop closes the unread body of a step the request no longer needs.
 func (r *run) drop(res *result) {

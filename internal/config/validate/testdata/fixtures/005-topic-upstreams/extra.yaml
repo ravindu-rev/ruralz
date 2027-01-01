@@ -1,0 +1,122 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: calls}
+spec: {protocol: grpc, endpoints: [{address: "calls.shop.svc:9090"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: operations}
+spec: {protocol: graphql, endpoints: [{address: "graph.shop.svc:8080"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: sessions}
+spec: {protocol: websocket, endpoints: [{address: "chat.shop.svc:8080"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: models}
+spec: {protocol: ai, ai: {models: [{name: small}]}}
+---
+apiVersion: ruralz/v1beta1
+kind: AIProvider
+metadata: {name: models-eu}
+spec: {dialect: openai, credentials: {apiKey: {secretRef: {provider: env, name: OPENAI_API_KEY}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: AIModel
+metadata: {name: small}
+spec: {strategy: fallback, candidates: [{name: primary, provider: models-eu, model: small-1}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: events}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topic: done}}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: to-calls}
+spec:
+  match: {topic: "orders.calls"}
+  eventSources: [orders]
+  upstreams: [{name: calls}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: to-operations}
+spec:
+  match: {topic: "orders.operations"}
+  eventSources: [orders]
+  upstreams: [{name: operations}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: to-sessions}
+spec:
+  match: {topic: "orders.sessions"}
+  eventSources: [orders]
+  upstreams: [{name: sessions}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: to-models}
+spec:
+  match: {topic: "orders.models"}
+  eventSources: [orders]
+  upstreams: [{name: models}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: to-several}
+spec:
+  match: {topic: "orders.several"}
+  eventSources: [orders]
+  upstreams: [{name: orders}, {name: calls}, {name: models}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: to-two-protocols}
+spec:
+  match: {topic: "orders.two"}
+  eventSources: [orders]
+  upstreams: [{name: orders}, {name: events}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: steps}
+spec:
+  match: {topic: "orders.steps"}
+  eventSources: [orders]
+  composition: {mode: sequential, steps: [{name: order, upstream: orders, path: /orders}, {name: model, upstream: models, path: /v1/chat/completions}, {name: event, upstream: events, path: /events}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: redirected}
+spec:
+  match: {topic: "orders.redirected"}
+  eventSources: [orders]
+  redirect: {prefix: /else, status: 303}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: operation}
+spec:
+  match: {topic: "orders.operation"}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+  graphql: {operation: {document: "{ orders { id } }"}}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: supergraph}
+spec:
+  match: {topic: "orders.supergraph"}
+  eventSources: [orders]
+  graphql: {supergraph: {file: supergraph.graphql, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}, subgraphs: [{name: products, upstream: operations}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: answered-by-nothing}
+spec:
+  match: {topic: "orders.nothing"}
+  eventSources: [orders]

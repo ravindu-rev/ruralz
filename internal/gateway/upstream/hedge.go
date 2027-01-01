@@ -275,7 +275,9 @@ func newRace(ls *legState, first *resilience.Deadline) *race {
 		o.Trace = &r.trace
 	}
 	r.lent.ex = o.Excluder
-	o.Excluder, o.Reached = &r.lent, &r.reached
+	// The hedge may outlast the request, which learns at the end of the race whether
+	// it reached its Upstream (close).
+	o.Excluder, o.Reached, o.Taken = &r.lent, &r.reached, nil
 	return r
 }
 
@@ -586,8 +588,8 @@ func (r *race) close() {
 		result = emit.HedgeWon
 	}
 	ls.u.metrics.Hedges[result].Add(ls.o.Stripe, 1)
-	if r.reached.Load() && ls.o.Reached != nil {
-		ls.o.Reached.Store(true)
+	if r.reached.Load() {
+		ls.o.Reach()
 	}
 }
 

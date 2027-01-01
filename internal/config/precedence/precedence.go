@@ -68,6 +68,16 @@
 // outside mode: aggregate, is RZ-CFG-005
 // (docs/architecture/06-ai-llm-gateway.md "Several models in one Route").
 //
+// A Route with match.topic takes messages, and nobody gets the answer to one:
+// its client leg has nothing in onResponse and onChunk, and a Policy that runs
+// in those alone is RZ-CFG-064, as is a cors, cache or ai.mcp one. The messages
+// of an event source come from no client, so a quota, authz.ip or authz.geoip
+// Policy and one in the slot auth are findings too. The devices of an mqtt or
+// mqtts listener sign in when they connect, so the Policy that every listener
+// of the Route names for that is not in the chain, and any other in the slot auth
+// is a finding (docs/architecture/07-multi-protocol.md "Routes of an event
+// source" and "MQTT listeners").
+//
 // References that did not resolve (a missing Policy, Plugin or Upstream:
 // RZ-CFG-009, raised at stage H), a reference longer than any resource
 // name (63 bytes), and resources without a typed view, are skipped

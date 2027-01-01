@@ -246,7 +246,7 @@ func (e Entry) FirstPhase() phase.Phase {
 	return p
 }
 
-// RemovalReason says why a Gateway Policy left a Route's chain.
+// RemovalReason says why a Policy left a Route's chain.
 type RemovalReason uint8
 
 // Removal reasons.
@@ -258,9 +258,12 @@ const (
 	// NotServed is a Policy of a type that reads one protocol, on a Route
 	// that does not serve it: it never joined the chain.
 	NotServed
+	// SignedIn is the Policy by which the devices of a Route with match.topic
+	// sign in when they connect, so that no message runs it once more.
+	SignedIn
 )
 
-// Removed is a Gateway Policy absent from a Route's chain.
+// Removed is a Policy absent from a Route's chain.
 type Removed struct {
 	// Policy is the removed Policy.
 	Policy string
@@ -273,6 +276,9 @@ type Removed struct {
 	Protocol v1alpha1.UpstreamProtocol
 	// Reason says why.
 	Reason RemovalReason
+	// Own is set for a Policy that the Route itself attaches, which only one
+	// SignedIn can be; any other is the Gateway's.
+	Own bool
 }
 
 // Leg is the upstream-leg chain of one Upstream a Route reaches.
@@ -295,8 +301,9 @@ type Chain struct {
 	Client [phase.Count][]Entry
 	// Legs are the upstream legs in first-appearance order.
 	Legs []Leg
-	// Removed lists the Gateway Policies that left the chain or never
-	// joined it: replaced, then excluded, then not served.
+	// Removed lists the Policies that left the chain or never joined it: the
+	// Gateway's, replaced, then excluded, then not served, then signed in, and
+	// last the Route's own signed in one.
 	Removed []Removed
 }
 

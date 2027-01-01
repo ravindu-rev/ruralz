@@ -46,6 +46,7 @@ const (
 	fieldHost
 	fieldPath
 	fieldCode
+	fieldMessagePosition
 	fieldClientAddress
 	fieldUserAgent
 	fieldTLSVersion
@@ -79,6 +80,8 @@ func (f field) name() string {
 		return "path"
 	case fieldCode:
 		return "code"
+	case fieldMessagePosition:
+		return "message_position"
 	case fieldClientAddress:
 		return "client_address"
 	case fieldUserAgent:
@@ -149,6 +152,7 @@ type entry struct {
 	messages      bool // whether the record has message counts
 	messagesIn    int64
 	messagesOut   int64
+	attempt       int // of the message of an event source, zero for any other request
 	attempts      int
 	scPhase       string // constant Phase spelling of the short circuit
 	present       uint32 // bit per field: the source value was not empty
@@ -184,7 +188,7 @@ func (e *entry) str(s span) []byte { return e.arena[s.off : s.off+s.n] }
 // at most MaxRecordBytes.
 func need(r *emit.AccessRecord) int {
 	n := len(r.Revision) + len(r.Listener) + len(r.Protocol) + len(r.Route) + len(r.Method) +
-		min(len(r.Host), MaxHostBytes) + min(len(stripQuery(r.Path)), MaxPathBytes) + len(r.Code) +
+		min(len(r.Host), MaxHostBytes) + min(len(stripQuery(r.Path)), MaxPathBytes) + len(r.Code) + len(r.MessagePosition) +
 		len(r.ClientAddress) + min(len(r.UserAgent), MaxUserAgentBytes) + len(r.TLSVersion) +
 		len(r.Consumer) + len(r.Tier) + len(r.AuthMethod) + len(r.Upstream) + len(r.Endpoint) +
 		len(r.ShortCircuitPolicy) + len(r.Cache)
@@ -234,7 +238,7 @@ func (e *entry) fill(r *emit.AccessRecord) {
 	e.stateStoreDur = r.StateStoreDuration
 	e.requestBytes = r.RequestBytes
 	e.responseBytes = r.ResponseBytes
-	e.messages, e.messagesIn, e.messagesOut = r.Messages, r.MessagesIn, r.MessagesOut
+	e.messages, e.messagesIn, e.messagesOut, e.attempt = r.Messages, r.MessagesIn, r.MessagesOut, r.MessageAttempt
 	e.attempts = r.Attempts
 
 	e.put(fieldConsumer, r.Consumer, MaxRecordBytes)
@@ -247,6 +251,7 @@ func (e *entry) fill(r *emit.AccessRecord) {
 	e.put(fieldHost, r.Host, MaxHostBytes)
 	e.put(fieldPath, stripQuery(r.Path), MaxPathBytes)
 	e.put(fieldCode, r.Code, MaxRecordBytes)
+	e.put(fieldMessagePosition, r.MessagePosition, MaxRecordBytes)
 	e.put(fieldClientAddress, r.ClientAddress, MaxRecordBytes)
 	e.put(fieldUserAgent, r.UserAgent, MaxUserAgentBytes)
 	e.put(fieldTLSVersion, r.TLSVersion, MaxRecordBytes)

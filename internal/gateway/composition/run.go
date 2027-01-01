@@ -99,6 +99,12 @@ type result struct {
 	failGen     *filter.Response
 	failAt      time.Time
 	consequence bool
+	// refused is the status of the Upstream's answer that failed the step, and
+	// retryAfter how long that asks to wait; final is set for a message that a
+	// broker refused for good.
+	refused    int
+	retryAfter time.Duration
+	final      bool
 }
 
 // failKind says whether a sibling's cancellation can cause a failure.
@@ -329,7 +335,7 @@ func (r *run) settle(ctx context.Context, i int) bool {
 	if res.failed || !res.deferred {
 		return false
 	}
-	r.fail(ctx, i, r.statusError(i), r.statusResponse(i), failOwn)
+	r.refused(ctx, i)
 	if r.c.steps[i].optional {
 		r.partial = true
 		return false
@@ -404,7 +410,10 @@ func (r *run) failure(i int) (*snapshot.UpstreamResponse, error) {
 	if g := res.failGen; g != nil {
 		return &snapshot.UpstreamResponse{Status: g.Status, Generated: r.generated(g, false), Upstream: upstream, Endpoint: endpoint, Attempts: attempts}, nil
 	}
-	return nil, &Error{Step: r.c.steps[i].name, Upstream: upstream, Endpoint: endpoint, Attempts: attempts, Err: res.err}
+	return nil, &Error{
+		Step: r.c.steps[i].name, Upstream: upstream, Endpoint: endpoint, Attempts: attempts,
+		Answer: res.refused, RetryAfter: res.retryAfter, Final: res.final, Err: res.err,
+	}
 }
 
 // composite returns the composition's own failure, carrying err's code.

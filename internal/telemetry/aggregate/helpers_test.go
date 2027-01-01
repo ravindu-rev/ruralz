@@ -39,8 +39,9 @@ var (
 )
 
 // httpRequestSets is the number of label sets that an http or https listener has of
-// ruralz_http_listener_requests_total: every request protocol but mqtt, by status class and origin.
-const httpRequestSets = (emit.NumRequestProtocols - 1) * 5 * 3
+// ruralz_http_listener_requests_total: every request protocol but those of messages, which are mqtt,
+// kafka and nats, by status class and origin.
+const httpRequestSets = (emit.NumRequestProtocols - 3) * 5 * 3
 
 // epoch is the fake clock's start.
 func epoch() time.Time { return time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC) }

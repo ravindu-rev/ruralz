@@ -482,6 +482,40 @@ func TestWorkCharged(t *testing.T) {
 			b.speaking(v1alpha1.UpstreamProtocolKafka, "events", hs...)
 			return b.bundle()
 		}, nil, exact(func(n int) int { return n })},
+		{"indexSignIns: every listener", siteListener, false, func(n int) *hub.Bundle {
+			b := newBuilder()
+			g := b.gateway()
+			for i, l := range sh.names("l", n) {
+				if i%2 == 0 {
+					devices(g, l, "jwt")
+				} else {
+					g.Spec.Listeners = append(g.Spec.Listeners, v1alpha1.Listener{Name: l, Protocol: v1alpha1.ListenerProtocolHTTP})
+				}
+			}
+			return b.bundle()
+		}, nil, exact(func(n int) int { return n })},
+		{"messageRoute: every spec.listeners name of a match.topic Route", siteSignIn, false, func(n int) *hub.Bundle {
+			b := newBuilder()
+			g := b.gateway()
+			rt := messages(b.route("r", nil, nil, nil))
+			rt.Spec.Listeners = sh.names("l", n)
+			for _, l := range rt.Spec.Listeners[n/2:] {
+				devices(g, l, "jwt")
+			}
+			return b.bundle()
+		}, nil, exact(func(n int) int { return n })},
+		{"checkMessageRoute: every Gateway entry some message cannot run", siteFitMessage, false, func(n int) *hub.Bundle {
+			b := newBuilder()
+			ips, hs := sh.names("ip", n), sh.names("h", n)
+			for i := range n {
+				b.policy(ips[i], v1alpha1.PolicyTypeAuthzIP, nil)
+				b.policy(hs[i], v1alpha1.PolicyTypeHeaders, headersCfg(true, false))
+			}
+			b.gateway(append(ips, hs...)...)
+			messages(b.route("r", nil, nil, nil), "orders")
+			b.route("other", nil, nil, nil)
+			return b.bundle()
+		}, nil, exact(func(n int) int { return n })},
 		{"legs: every leg built", siteLeg, false, func(n int) *hub.Bundle { return upstreams(n, false) }, nil, exact(func(n int) int { return n })},
 		{"client: every kept entry counted", siteKeptIn, false, func(n int) *hub.Bundle { return sh.quotaRoute(n, nil) }, nil, exact(func(n int) int { return n })},
 		{"client: every kept entry placed in class order", siteKeptOrder, false, func(n int) *hub.Bundle { return sh.quotaRoute(n, nil) }, nil, exact(func(n int) int { return n })},

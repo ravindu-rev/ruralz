@@ -9,7 +9,7 @@ import "testing"
 // docs/engineering/03-testing-and-quality-strategy.md "Fuzzing": on every
 // generated listener and request, Match equals the reference matcher.
 func FuzzMatchesReference(f *testing.F) {
-	progs := compileWhens(f)
+	progs := compileWhens(f, whenSources()...)
 	for _, seed := range [][]byte{
 		nil,
 		[]byte("routes"),

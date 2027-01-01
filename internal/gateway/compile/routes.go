@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/router"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/statestore"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -175,7 +176,7 @@ func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, err
 		protocol := b.protocolOf(rt)
 		timeout, streamTimeout := timeoutsOf(rt, protocol, len(aiUpstreams(b.b, rt)) > 0)
 		out := &snapshot.Route{
-			Index: index, Name: name, View: b.views[name], Listeners: b.boundListeners(rt),
+			Index: index, Name: name, View: b.views[name], Listeners: b.origins(rt),
 			Protocol: protocol, Timeout: timeout, StreamTimeout: streamTimeout, Captures: captures, Chain: b.chainOf(ch), Metrics: b.plan.Route(name),
 		}
 		gate := false
@@ -222,15 +223,23 @@ func (b *build) compileRoutes(ctx context.Context) (map[string]expr.Program, err
 	return whens, nil
 }
 
-// boundListeners returns the names of the listeners a Route binds:
-// spec.listeners, else every Gateway listener, in name order.
-func (b *build) boundListeners(rt *v1alpha1.Route) []string {
-	if len(rt.Spec.Listeners) > 0 {
+// origins returns, in order, the names of what a Route takes its requests from: the
+// event sources of spec.eventSources, or the listeners of spec.listeners, else every
+// listener of the Gateway that is of its kind. A Route with match.topic takes the
+// messages of mqtt and mqtts listeners, and every other one the requests of the rest
+// (docs/architecture/07-multi-protocol.md "Routes of an event source").
+func (b *build) origins(rt *v1alpha1.Route) []string {
+	switch {
+	case len(rt.Spec.EventSources) > 0:
+		return slices.Sorted(slices.Values(rt.Spec.EventSources))
+	case len(rt.Spec.Listeners) > 0:
 		return slices.Sorted(slices.Values(rt.Spec.Listeners))
 	}
-	out := make([]string, len(b.gw.Spec.Listeners))
-	for i, l := range b.gw.Spec.Listeners {
-		out[i] = l.Name
+	out := make([]string, 0, len(b.gw.Spec.Listeners))
+	for _, l := range b.gw.Spec.Listeners {
+		if hub.TakesDevices(l.Protocol) == (rt.Spec.Match.Topic != "") {
+			out = append(out, l.Name)
+		}
 	}
 	slices.Sort(out)
 	return out
@@ -363,16 +372,18 @@ func (b *build) usesStateStore(p *snapshot.Policy) bool {
 	}
 }
 
-// compileRouters compiles one Router per listener from the Routes bound
-// to it, with their compiled match.when, recording each Router the Router
-// package refuses at its listener. A Route whose match.when was refused,
-// a finding already, is left out, as the Revision is rejected anyway.
+// compileRouters compiles one Router per listener and per event source from the
+// Routes that take its requests, with their compiled match.when, recording each
+// Router the Router package refuses at its listener or source. Where messages come
+// from, the Router compares topics, by the levels of their protocol. A Route whose
+// match.when was refused, a finding already, is left out, as the Revision is
+// rejected anyway.
 func (b *build) compileRouters(whens map[string]expr.Program) error {
-	b.routers = make(map[string]snapshot.Router, len(b.gw.Spec.Listeners))
-	for _, l := range b.gw.Spec.Listeners {
+	b.routers = make(map[string]snapshot.Router, len(b.gw.Spec.Listeners)+len(b.gw.Spec.EventSources))
+	add := func(list, name string, compile func([]router.Route) (snapshot.Router, error)) error {
 		var rs []router.Route
 		for i, rt := range b.b.Routes() {
-			if !slices.Contains(b.routes[i].Listeners, l.Name) {
+			if !slices.Contains(b.routes[i].Listeners, name) {
 				continue
 			}
 			when := whens[rt.Metadata.Name]
@@ -381,15 +392,29 @@ func (b *build) compileRouters(whens map[string]expr.Program) error {
 			}
 			rs = append(rs, router.Route{Index: b.routes[i].Index, Name: rt.Metadata.Name, Match: &rt.Spec.Match, When: when})
 		}
-		r, err := router.Compile(l.Hostnames, rs)
+		r, err := compile(rs)
 		if err != nil {
-			path := specPath("listeners").Append(diag.Keyed("name", l.Name))
-			if err := b.refuse(refusal{res: b.gwRes, path: path, err: err}); err != nil {
-				return err
-			}
-			continue
+			return b.refuse(refusal{res: b.gwRes, path: specPath(list).Append(diag.Keyed("name", name)), err: err})
 		}
-		b.routers[l.Name] = r
+		b.routers[name] = r
+		return nil
+	}
+	topics := func(sep byte) func([]router.Route) (snapshot.Router, error) {
+		return func(rs []router.Route) (snapshot.Router, error) { return router.CompileTopics(sep, rs) }
+	}
+	for _, l := range b.gw.Spec.Listeners {
+		compile := func(rs []router.Route) (snapshot.Router, error) { return router.Compile(l.Hostnames, rs) }
+		if hub.TakesDevices(l.Protocol) {
+			compile = topics(routematch.SlashLevels)
+		}
+		if err := add("listeners", l.Name, compile); err != nil {
+			return err
+		}
+	}
+	for _, e := range b.gw.Spec.EventSources {
+		if err := add("eventSources", e.Name, topics(routematch.LevelSeparator(b.brokersOf(&e)))); err != nil {
+			return err
+		}
 	}
 	return nil
 }

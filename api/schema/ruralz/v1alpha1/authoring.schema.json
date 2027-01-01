@@ -7364,7 +7364,7 @@
           "x-ruralz-since": 2
         },
         "listeners": {
-          "description": "Listeners names Gateway listeners; default all.",
+          "description": "Listeners names Gateway listeners; default all that the match fits.",
           "items": {
             "type": "string"
           },

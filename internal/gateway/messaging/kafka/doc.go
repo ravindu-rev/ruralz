@@ -62,7 +62,8 @@
 // what the client does before that. Repeats are bounded by Producer.Repeats for
 // each message, with a pause of 100 milliseconds to a second between two. To wait
 // means up to Connection.ConnectTimeout, and uses up no repeat. A message that a
-// broker may have ends as its last request did, whatever it waits for since then.
+// broker may have ends as its last request did, whatever it waits for since then,
+// and a refusal says that the broker may have it (messaging.Error.Kept).
 //
 //	DUPLICATE_SEQUENCE_NUMBER             stored, and nobody knows where
 //

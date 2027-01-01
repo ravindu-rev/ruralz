@@ -77,8 +77,9 @@ func (m *Manager) putOut(oh *outHeader) {
 //     (httpfield.StripHopByHop), then the forwarding fields of
 //     clientaddr.Rewrite (overwritten from an untrusted peer, appended
 //     behind a trusted proxy) written by oh's clientaddr.Writer, or, for a
-//     Response Cache replay (Outbound.Replay), none at all; a client
-//     without a User-Agent gets none from net/http either;
+//     Response Cache replay (Outbound.Replay) and the message of an event
+//     source (Outbound.Unforwarded), none at all; a client without a
+//     User-Agent gets none from net/http either;
 //   - none of the credentials an internal request carries for its Route's own
 //     Policies (Outbound.Withheld);
 //   - the Outbound's Via entry after the Via entries the client sent
@@ -193,10 +194,11 @@ func (u *Upstream) fields(h, from http.Header, o *snapshot.Outbound, fwd *client
 		}
 	}
 	httpfield.StripHopByHop(h, httpfield.TowardUpstream)
-	if o.Replay {
-		// A replay has no client hop: the forwarding fields the saved
-		// request kept go, and none are added
-		// (docs/architecture/03-data-plane.md "Upstream layer").
+	if o.Replay || o.Unforwarded {
+		// Neither a replay (docs/architecture/03-data-plane.md "Upstream layer")
+		// nor the message of an event source has a client hop: the forwarding
+		// fields that the saved request kept or that a Policy wrote go, and none
+		// are added.
 		fwd.Rewrite(h, clientaddr.Forwarding{})
 		return
 	}

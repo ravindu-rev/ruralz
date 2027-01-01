@@ -259,7 +259,6 @@ func (h *Handler) overload(w http.ResponseWriter, r *http.Request, conn Conn) {
 // active snapshot's plan, under route _unmatched, whose handles live as
 // long as the process.
 func (h *Handler) countBare(r *http.Request, conn Conn, code string) {
-	status := h.statusOf(code)
 	s := emit.Stripe(0)
 	lm := &h.noop.listener
 	if conn != nil {
@@ -272,6 +271,13 @@ func (h *Handler) countBare(r *http.Request, conn Conn, code string) {
 	if _, ok := protocol.Sure(r); ok {
 		proto = emit.ProtoGRPC
 	}
+	h.countRefusal(s, lm, proto, code)
+}
+
+// countRefusal is countBare for a request of protocol proto that came to the listener
+// with the handles lm.
+func (h *Handler) countRefusal(s emit.Stripe, lm *emit.ListenerMetrics, proto int, code string) {
+	status := h.statusOf(code)
 	lm.Requests.Inc(s, proto, status, emit.OriginOf(code, false))
 	h.node.NodeResponses.Inc(s, code)
 	if snap := h.snaps.Active(); snap != nil && snap.Metrics != nil {

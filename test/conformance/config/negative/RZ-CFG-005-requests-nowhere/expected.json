@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 47,
+    "column": 3,
+    "resource": {
+      "kind": "Route",
+      "name": "requests"
+    },
+    "path": [
+      "spec",
+      "listeners"
+    ],
+    "message": "no request reaches this Route: every listener of the Gateway takes the messages of devices, and this Route has no match.topic",
+    "hint": "add an http or https listener"
+  }
+]

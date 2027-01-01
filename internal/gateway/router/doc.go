@@ -1,7 +1,7 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-// Package router is the Router of one listener
+// Package router is the Router of one listener or event source
 // (docs/architecture/03-data-plane.md "Router"): the snapshot.Router that
 // maps a request to exactly one Route, from the data before its body and, for a
 // Route with match.graphql, the operation that the body or the query string
@@ -18,8 +18,7 @@
 // the candidates of a request in the total order of ranks 1 to 8 of
 // "Precedence" whatever the order of its input. Compile also rejects what
 // validation rejects for the listener: invalid criteria (RZ-CFG-005),
-// identical criteria (RZ-CFG-023), and topic criteria, which are about events
-// (RZ-CFG-040).
+// identical criteria (RZ-CFG-023), and match.topic, which takes messages.
 //
 // # Matching
 //
@@ -48,6 +47,20 @@
 // Routes it comes to. A gRPC, gRPC-Web or Connect call in JSON (Operation.Call)
 // goes past such a Route to one with match.grpc and to no other: where the next
 // Route that matches the call has none, matching ends with no Route.
+//
+// # Topics
+//
+// CompileTopics builds the Router of an event source or of an mqtt or mqtts listener
+// from its Routes, which all have match.topic (docs/architecture/07-multi-protocol.md
+// "Routes of an event source"): a trie over the levels of the topics, then headers and
+// when. It matches the path of a message (routematch.TopicPath), whose levels are
+// between the separators of the protocol, in the order of "Precedence": at the first
+// level that differs a literal comes before a {name} and that before a {name...}. What
+// the names stand for is request.pathParams, as for a template. A walk comes to each
+// node of the trie once, so a topic of any length costs no more than the Routes that
+// there are.
+//
+// # Cost
 //
 // Match allocates nothing when params has room for MaxParams captures,
 // except to decode a percent-encoded capture, to join a repeated header

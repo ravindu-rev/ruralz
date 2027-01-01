@@ -228,6 +228,9 @@ func (p *publication) settle(actx context.Context, err error) *messaging.Error {
 	if p.o.Reached != nil && messaging.Reached(err) {
 		p.o.Reached.Store(true)
 	}
+	if p.o.Taken != nil && messaging.Taken(err) {
+		p.o.Taken.Store(true)
+	}
 	if p.left = resilience.Canceled(actx); p.left {
 		p.kind, p.why = resilience.KindTimeout, context.Cause(actx)
 		return nil
@@ -289,7 +292,7 @@ func (p *publication) end() (*snapshot.UpstreamResponse, error) {
 	}
 	le := &LegError{Upstream: u.name, Attempts: o.Attempts, Kind: o.Kind, Err: o.Err(p.why)}
 	if resilience.SelectCode(o) == resilience.CodeRefused {
-		le.Detail = p.detail
+		le.Detail, le.Final = p.detail, p.final
 	}
 	return nil, le
 }

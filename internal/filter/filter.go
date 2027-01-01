@@ -381,7 +381,11 @@ type Message interface {
 	// Header is the live header map; edits are seen by later Policies.
 	Header() http.Header
 	// Body returns the whole body when the Phase is a gate for it;
-	// ErrNotAvailable otherwise; nil for an empty body.
+	// ErrNotAvailable otherwise; nil for an empty body. It is read only, since
+	// the value of a message of a broker is the message's own, which the next
+	// attempt needs as it came
+	// (docs/architecture/07-multi-protocol.md "A message as a request"): what
+	// a Filter puts in its place is written into memory of the Filter's own.
 	Body(ctx context.Context) ([]byte, error)
 	// SetBody replaces the body with one that is there already: it reserves
 	// what b takes, its spare capacity included, from the buffer budget
@@ -893,6 +897,19 @@ type Signer interface {
 // block: State Store writes go to the post-commit queue.
 type Finisher interface {
 	Finish(ctx context.Context, x Exchange)
+}
+
+// Withdrawer is implemented by Filters that take something for a request which
+// goes back when the request leaves no trace, such as the tokens of a Rate Limit.
+// Such a request is an attempt of a message of an event source that found
+// something which it needs away or full: the message waits and comes again as if
+// the attempt had not been
+// (docs/architecture/07-multi-protocol.md "How a message ends"). The executor
+// calls Withdraw for every Filter that implements it and ran in at least one Phase
+// of the request, in request order and before any Finish. No Filter runs in onLog
+// then, so one that settles there settles here. Like Finish it must not block.
+type Withdrawer interface {
+	Withdraw(ctx context.Context, x Exchange)
 }
 
 // Invalidator is implemented by Filters that act after every request on

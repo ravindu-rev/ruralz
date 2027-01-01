@@ -75,6 +75,23 @@ func sharing(u *v1alpha1.Upstream) {
 	u.Spec.WebSocket = &v1alpha1.UpstreamWebSocket{Mode: &mode}
 }
 
+// devices gives g an mqtt listener name whose devices sign in by Policy, or by
+// none when it is "".
+func devices(g *v1alpha1.Gateway, name, policy string) {
+	l := v1alpha1.Listener{Name: name, Protocol: v1alpha1.ListenerProtocolMQTT}
+	if policy != "" {
+		l.MQTT = &v1alpha1.ListenerMQTT{Authentication: policy}
+	}
+	g.Spec.Listeners = append(g.Spec.Listeners, l)
+}
+
+// messages has rt take the messages of a topic, from the event sources named or,
+// without one, from devices.
+func messages(rt *v1alpha1.Route, sources ...string) *v1alpha1.Route {
+	rt.Spec.Match.Topic, rt.Spec.EventSources = "orders", sources
+	return rt
+}
+
 // policy adds a Policy of typ with a typed config (nil for the type's
 // zero config); mods edit the spec before the registry defaults are
 // materialized.
@@ -157,8 +174,9 @@ func headerRespCfg(value string) *v1alpha1.TransformResponseConfig {
 	}}
 }
 
-func transformRespCfg(body string) *v1alpha1.TransformResponseConfig {
-	return &v1alpha1.TransformResponseConfig{Body: body}
+// transformRespCfg is a transform.response config that reads the body.
+func transformRespCfg() *v1alpha1.TransformResponseConfig {
+	return &v1alpha1.TransformResponseConfig{Body: "response.body"}
 }
 
 func sigV4Cfg(payload v1alpha1.SigV4Payload) *v1alpha1.AuthUpstreamSigV4Config {

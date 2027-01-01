@@ -212,9 +212,20 @@ func statusClasses() []string { return []string{"1xx", "2xx", "3xx", "4xx", "5xx
 // messages are requests of that protocol.
 func ConnectionProtocols() []string { return []string{"http1", "http2", "http3", ProtocolMQTT} }
 
-// ProtocolMQTT is the protocol value of what comes in at an mqtt or mqtts
-// listener, which has no other.
-const ProtocolMQTT = "mqtt"
+// Protocol values of messages. What comes in at an mqtt or mqtts listener is of
+// mqtt alone, and an event source has the protocol of its broker.
+const (
+	ProtocolMQTT  = "mqtt"
+	ProtocolKafka = "kafka"
+	ProtocolNATS  = "nats"
+)
+
+// RequestProtocols returns, in label order, the protocol values of a request:
+// those of the connection that it came over, then those of a session, then those of
+// the messages that only a broker sends.
+func RequestProtocols() []string {
+	return slices.Concat(ConnectionProtocols(), SessionProtocols(), []string{ProtocolKafka, ProtocolNATS})
+}
 
 // MQTTVersions returns the version values of ruralz_mqtt_connections and
 // ruralz_mqtt_connects_total in label order: the versions of MQTT that a
@@ -387,7 +398,7 @@ func gatewayFamilies() []Family {
 	lis := Label{Name: "listener"}
 	proto := Label{Name: "protocol", Values: ConnectionProtocols()}
 	session := Label{Name: proto.Name, Values: SessionProtocols()}
-	reqProto := Label{Name: proto.Name, Values: slices.Concat(proto.Values, session.Values)}
+	reqProto := Label{Name: proto.Name, Values: RequestProtocols()}
 	version := Label{Name: "version", Values: MQTTVersions()}
 	sc := Label{Name: "status_class", Values: statusClasses()}
 	ph := phaseLabel()
@@ -850,6 +861,11 @@ const (
 	SpanUpstreamPrefix = "ruralz.upstream."
 )
 
+// SpanProcess begins the name of the span of an attempt of a message that is a request,
+// "process <route>", and is its whole name without a Route
+// (docs/architecture/10-observability.md "Span model").
+const SpanProcess = "process"
+
 // SpanRolloutBatch names the span of one batch of a Rollout: the spans of
 // Ruralz Control are outside the registered names.
 const SpanRolloutBatch = "rollout batch"
@@ -922,14 +938,16 @@ const (
 
 // Span attribute keys of the OpenTelemetry conventions for messaging, on the span of an
 // attempt to send a message to a broker, beside the system and the operation that
-// emit.UpstreamAttrs.Messaging gives it: the topic or the subject, the ID of the message,
-// and the partition and the offset at which a Kafka broker has it. Neither its key nor its
-// value is on a span.
+// emit.UpstreamAttrs.Messaging gives it, and on that of an attempt of a message that is a
+// request (emit.MessageAttrs): the topic or the subject, the ID of the message, and the
+// partition and the offset at which a Kafka broker has it; on the latter also the consumer
+// group of the event source. Neither its key nor its value is on a span.
 const (
-	AttrMessagingDestination = "messaging.destination.name"
-	AttrMessagingMessageID   = "messaging.message.id"
-	AttrMessagingPartition   = "messaging.destination.partition.id"
-	AttrMessagingOffset      = "messaging.kafka.offset"
+	AttrMessagingDestination   = "messaging.destination.name"
+	AttrMessagingMessageID     = "messaging.message.id"
+	AttrMessagingPartition     = "messaging.destination.partition.id"
+	AttrMessagingOffset        = "messaging.kafka.offset"
+	AttrMessagingConsumerGroup = "messaging.consumer.group.name"
 )
 
 // EventStreamEnded names the event on the span of an onChunk Policy whose

@@ -677,6 +677,13 @@ func TestAdmitNamesAndErrors(t *testing.T) {
 		{Routes: []string{"_overflow"}},
 		{Listeners: []string{"a", "a"}},
 		{Listeners: []string{"a"}, DeviceListeners: []string{"b"}},
+		{Listeners: []string{"a"}, EventSources: []emit.EventSourceShape{{Name: "b", Protocol: emit.ProtoKafka}}},
+		{Listeners: []string{"a"}, EventSources: []emit.EventSourceShape{{Name: "a", Protocol: emit.ProtoKafka}, {Name: "a", Protocol: emit.ProtoNATS}}},
+		{Listeners: []string{"a"}, DeviceListeners: []string{"a"}, EventSources: []emit.EventSourceShape{{Name: "a", Protocol: emit.ProtoMQTT}}},
+		{Listeners: []string{"a"}, EventSources: []emit.EventSourceShape{{Name: "a", Protocol: emit.ProtoHTTP1}}},
+		{Listeners: []string{"a"}, EventSources: []emit.EventSourceShape{{Name: "a", Protocol: emit.ProtoSSE}}},
+		{Listeners: []string{"a"}, EventSources: []emit.EventSourceShape{{Name: "a", Protocol: emit.NumRequestProtocols}}},
+		{Listeners: []string{"a"}, EventSources: []emit.EventSourceShape{{Name: "a", Protocol: -1}}},
 		{Upstreams: []string{"_x"}},
 		{Policies: []emit.PolicyShape{{Name: "p"}, {Name: "p"}}},
 	}
@@ -835,8 +842,12 @@ func randomShape(rng *rand.Rand, n int) emit.Shape {
 		Upstreams: names("u", rng.IntN(n+1)),
 	}
 	for _, name := range s.Listeners {
-		if rng.IntN(3) == 0 {
+		switch rng.IntN(3) {
+		case 0:
 			s.DeviceListeners = append(s.DeviceListeners, name)
+		case 1:
+			p := []int{emit.ProtoMQTT, emit.ProtoKafka, emit.ProtoNATS}[rng.IntN(3)]
+			s.EventSources = append(s.EventSources, emit.EventSourceShape{Name: name, Protocol: p})
 		}
 	}
 	for _, name := range s.Routes {
@@ -940,8 +951,9 @@ func permute(rng *rand.Rand, s emit.Shape) emit.Shape {
 		Listeners: shuffle(s.Listeners), Routes: shuffle(s.Routes), Upstreams: shuffle(s.Upstreams),
 		DeviceListeners: shuffle(s.DeviceListeners),
 		CachedRoutes:    shuffle(s.CachedRoutes), GatedRoutes: shuffle(s.GatedRoutes), Mirrors: slices.Clone(s.Mirrors),
-		Brokers: slices.Clone(s.Brokers),
+		Brokers: slices.Clone(s.Brokers), EventSources: slices.Clone(s.EventSources),
 	}
+	rng.Shuffle(len(o.EventSources), func(i, j int) { o.EventSources[i], o.EventSources[j] = o.EventSources[j], o.EventSources[i] })
 	rng.Shuffle(len(o.Mirrors), func(i, j int) { o.Mirrors[i], o.Mirrors[j] = o.Mirrors[j], o.Mirrors[i] })
 	rng.Shuffle(len(o.Brokers), func(i, j int) { o.Brokers[i], o.Brokers[j] = o.Brokers[j], o.Brokers[i] })
 	calls := func(in []emit.AICallShape) []emit.AICallShape {
@@ -991,7 +1003,7 @@ func decisionString(units []unit) string {
 func planSignature(p *Plan) string {
 	var b strings.Builder
 	for _, e := range p.entries {
-		fmt.Fprintf(&b, "%s|%q|%d\n", e.g.fam.cat.Name, e.g.key.res, e.g.key.phase)
+		fmt.Fprintf(&b, "%s|%q|%d|%d\n", e.g.fam.cat.Name, e.g.key.res, e.g.key.phase, e.g.key.kind)
 	}
 	for i, n := range p.folded {
 		if n > 0 {

@@ -1,0 +1,140 @@
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: empty}
+spec:
+  match: {topic: ""}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: open-brace}
+spec:
+  match: {topic: "orders.{event"}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: beside-text}
+spec:
+  match: {topic: "orders.v{version}"}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: no-name}
+spec:
+  match: {topic: "orders.{1st}"}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: name-twice}
+spec:
+  match: {topic: "orders.{event}.{event}"}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: rest-first}
+spec:
+  match: {topic: "orders.{event...}.done"}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: kafka-space}
+spec:
+  match: {topic: "orders created"}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: kafka-slash}
+spec:
+  match: {topic: "orders/{event}"}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: kafka-long}
+spec:
+  match: {topic: "ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo.{event}"}
+  eventSources: [orders]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: nats-star}
+spec:
+  match: {topic: "stock.*"}
+  eventSources: [stock]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: nats-rest}
+spec:
+  match: {topic: "stock.>"}
+  eventSources: [stock]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: nats-empty-token}
+spec:
+  match: {topic: "stock..{event}"}
+  eventSources: [stock]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: mqtt-plus}
+spec:
+  match: {topic: "meters/+/state"}
+  eventSources: [meters]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: mqtt-hash}
+spec:
+  match: {topic: "devices/#"}
+  listeners: [devices]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: mqtt-parent}
+spec:
+  match: {topic: "devices/../state"}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: mqtt-backslash}
+spec:
+  match: {topic: "devices\\state"}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: mqtt-control}
+spec:
+  match: {topic: "devices\tstate"}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: sources-of-both}
+spec:
+  match: {topic: "orders+stock.{event}"}
+  eventSources: [stock, orders]
+  upstreams: [{name: orders}]

@@ -15,7 +15,6 @@ spec:
       - {name: condition, route: condition, description: A tool., inputSchema: {type: object}}
       - {name: grpc-calls, route: grpc-calls, description: A tool., inputSchema: {type: object}}
       - {name: graphql-operations, route: graphql-operations, description: A tool., inputSchema: {type: object}}
-      - {name: event-topic, route: event-topic, description: A tool., inputSchema: {type: object}}
       - {name: mcp-server, route: mcp, description: A tool., inputSchema: {type: object}}
       - {name: redirect, route: redirect, description: A tool., inputSchema: {type: object}}
       - {name: supergraph, route: supergraph, description: A tool., inputSchema: {type: object}}
@@ -109,13 +108,6 @@ metadata: {name: graphql-operations}
 spec:
   match: {hosts: [api.shop.example], path: {exact: /graphql-operations}, methods: [POST], graphql: {operationName: Products}}
   upstreams: [{name: products}]
----
-apiVersion: ruralz/v1beta1
-kind: Route
-metadata: {name: event-topic}
-spec:
-  match: {hosts: [api.shop.example], path: {exact: /event-topic}, methods: [POST], topic: orders}
-  upstreams: [{name: orders}]
 ---
 apiVersion: ruralz/v1beta1
 kind: Route

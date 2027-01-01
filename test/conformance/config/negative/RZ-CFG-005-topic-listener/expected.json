@@ -1,0 +1,41 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 42,
+    "column": 24,
+    "resource": {
+      "kind": "Route",
+      "name": "messages"
+    },
+    "path": [
+      "spec",
+      "listeners",
+      {
+        "item": "http"
+      }
+    ],
+    "message": "listener \"http\" has protocol http, and a Route with match.topic takes messages, which come over mqtt and mqtts listeners",
+    "hint": "name the event sources of a broker in eventSources"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 52,
+    "column": 15,
+    "resource": {
+      "kind": "Route",
+      "name": "requests"
+    },
+    "path": [
+      "spec",
+      "listeners",
+      {
+        "item": "devices"
+      }
+    ],
+    "message": "listener \"devices\" has protocol mqtt, which takes the messages of devices, and this Route has no match.topic"
+  }
+]

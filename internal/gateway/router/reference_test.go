@@ -553,12 +553,12 @@ func checkReference(t *testing.T, progs map[string]expr.Program, data []byte) {
 	}
 }
 
-// compileWhens compiles whenSources once.
-func compileWhens(tb testing.TB) map[string]expr.Program {
+// compileWhens compiles each match.when source once.
+func compileWhens(tb testing.TB, sources ...string) map[string]expr.Program {
 	tb.Helper()
 	b := celtest.Compiler(tb).NewBuilder(nil, expr.InputCaps{})
 	progs := map[string]expr.Program{}
-	for _, src := range whenSources() {
+	for _, src := range sources {
 		prg, iss := b.Compile(celtest.At(expr.PlaceRouteMatchWhen), src)
 		if prg == nil {
 			tb.Fatalf("compile %q: %+v", src, iss)
@@ -572,7 +572,7 @@ func compileWhens(tb testing.TB) map[string]expr.Program {
 // generated listeners; the inputs come from a fixed seed, so every run
 // checks the same cases.
 func TestMatchesReference(t *testing.T) {
-	progs := compileWhens(t)
+	progs := compileWhens(t, whenSources()...)
 	rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: a fixed seed makes every run check the same cases; nothing is secret.
 	data := make([]byte, 256)
 	for range 5000 {

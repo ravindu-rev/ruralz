@@ -544,11 +544,12 @@ func (p *publisher) unpack(b *batch) []*record {
 	b.part.batch = nil
 	var again []*record
 	for _, r := range b.records {
-		r.batch = nil
 		if r.left || b.maybe && !b.part.void {
 			p.fail(r, r.why)
+			r.batch = nil
 			continue
 		}
+		r.batch = nil
 		again = append(again, r)
 	}
 	if b.maybe {

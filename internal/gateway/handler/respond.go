@@ -48,9 +48,14 @@ const (
 // is answered with a problem document of its own. Every write is bound by the
 // connection deadlines, not by the request context, and those of a stream by
 // their write window besides. An answer of GraphQL goes out in an event stream to a
-// client that takes nothing else (replyEvents).
+// client that takes nothing else (replyEvents). The answer to a message goes nowhere
+// (conclude).
 func (st *state) commit(ctx context.Context) {
 	reply := st.x.Reply()
+	if st.msg != nil {
+		st.conclude(&reply)
+		return
+	}
 	st.varyReply(&reply)
 	gen := st.replyEvents(&reply)
 	if gen == nil {
@@ -131,6 +136,8 @@ func (st *state) writeHead(reply *snapshot.Reply, doc bool) (end string) {
 	st.replyHead(hdr, reply, now)
 	status := st.status
 	switch {
+	case st.msg != nil:
+		// The header section of an answer to nobody says nothing of its body.
 	case doc:
 		st.problemBody(hdr, reply.Code, reply.Detail, status)
 	case bodyAllowed(st.r.Method, status):
@@ -263,8 +270,12 @@ func (st *state) problemHead(hdr http.Header, code string, status int) {
 // problemBody prepares the problem document of code in st.scratch, in the shape
 // that the clients of the Route expect of its API where they do
 // (snapshot.Problems), and sets its Content-Type, Cache-Control and
-// Content-Length.
+// Content-Length. A message has nobody to read one.
 func (st *state) problemBody(hdr http.Header, code, detail string, status int) {
+	if st.msg != nil {
+		st.scratch = st.scratch[:0]
+		return
+	}
 	if of, ok := st.decoder().(snapshot.Problems); ok {
 		extra, doc := of.Problem(st.x.Exchange(), st.problemOf(code, detail, status))
 		maps.Copy(hdr, extra)

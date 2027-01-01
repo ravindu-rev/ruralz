@@ -1,0 +1,23 @@
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: mixed}
+spec:
+  match: {topic: "{event}"}
+  eventSources: [stock, orders, meters]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: mixed-too}
+spec:
+  match: {topic: "{other}"}
+  eventSources: [meters, stock]
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: one-separator}
+spec:
+  match: {topic: "{event...}"}
+  eventSources: [orders, stock]
+  upstreams: [{name: orders}]

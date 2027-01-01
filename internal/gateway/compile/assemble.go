@@ -87,6 +87,7 @@ func (b *build) compile(ctx context.Context) (diag.List, error) {
 	if b.listeners, err = b.compileListeners(); err != nil {
 		return nil, err
 	}
+	b.eventSources = b.compileEventSources()
 	if b.digests, err = b.consumerDigests(); err != nil {
 		return nil, err
 	}
@@ -225,7 +226,7 @@ func (b *build) result() *Compiled {
 	res = append(res, b.opened.graphs...)
 	res = append(res, b.closers()...)
 	s := &snapshot.Snapshot{
-		Revision: b.v.Revision, Validated: b.v, Gateway: b.gateway, Listeners: b.listeners,
+		Revision: b.v.Revision, Validated: b.v, Gateway: b.gateway, Listeners: b.listeners, EventSources: b.eventSources,
 		Routers: b.routers, Routes: b.routes, Documents: b.matchDocuments(), Consumers: b.consumers, ConsumerDigests: b.digests,
 		Programs: b.builder.Build(),
 		Metrics:  b.plan, LegChains: b.legChains, Legs: b.set, MirrorLegs: b.set,

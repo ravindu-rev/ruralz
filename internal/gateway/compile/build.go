@@ -157,6 +157,7 @@ type build struct {
 	routers       map[string]snapshot.Router
 	legChains     map[string]*snapshot.LegChain
 	listeners     []*snapshot.Listener
+	eventSources  map[string]*snapshot.EventSource
 	digests       map[string]snapshot.Digest
 	gateway       snapshot.Gateway
 	upstreamConns int
@@ -343,7 +344,8 @@ func readsResponseBody(r expr.Refs) bool { return r.ResponseBody }
 func readsEstimate(r expr.Refs) bool { return r.InputTokens }
 
 // shape returns what metric admission needs from the Revision: every
-// listener, those that take devices once more, and every Route, and only the
+// listener, those that take devices once more, every event source with the
+// protocol of its messages, and every Route, and only the
 // Upstreams and Policies some Route reaches or some listener signs its devices
 // in with, each Policy with the scopes and Phases it runs in; an Upstream of a
 // message broker gets the label sets of one; a Route
@@ -365,6 +367,11 @@ func (b *build) shape() emit.Shape {
 		if hub.TakesDevices(l.Protocol) {
 			s.DeviceListeners = append(s.DeviceListeners, l.Name)
 		}
+	}
+	for i := range b.gw.Spec.EventSources {
+		e := &b.gw.Spec.EventSources[i]
+		s.Listeners = append(s.Listeners, e.Name)
+		s.EventSources = append(s.EventSources, emit.EventSourceShape{Name: e.Name, Protocol: protocolLabel(b.brokersOf(e))})
 	}
 	for _, rt := range b.b.Routes() {
 		s.Routes = append(s.Routes, rt.Metadata.Name)

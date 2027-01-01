@@ -226,7 +226,8 @@ func (b *held) Hold() (value []byte, release func(), err error) {
 
 // TestPublishAnswers checks the answer of each way in which a message can end, and what the
 // client and a quota hear of it: the code, the reason of a refusal in fixed words, never in
-// those of the broker, and whether a broker may have the message.
+// those of the broker, and whether the message reached a broker. Whoever would send the
+// message again hears whether a broker may have it, and whether it refused it for good.
 func TestPublishAnswers(t *testing.T) {
 	said := errors.New("secret words of the broker")
 	refused := func(r messaging.Reason) func(*brokers) {
@@ -242,6 +243,9 @@ func TestPublishAnswers(t *testing.T) {
 		kind           string
 		attempts       int
 		reached        bool
+		// left says that the message reached a broker that refused it, and has nothing of
+		// it, and final that it did so for good.
+		left, final bool
 	}{
 		{name: "confirmed", attempts: 1, reached: true},
 		{name: "acks none", mods: []func(*v1alpha1.UpstreamSpec){func(s *v1alpha1.UpstreamSpec) { s.Messaging.Acks = ptr(v1alpha1.MessagingAcksNone) }}, before: func(f *brokers) { f.b.Mute(true) }, attempts: 1, reached: true},
@@ -257,13 +261,34 @@ func TestPublishAnswers(t *testing.T) {
 			before: func(f *brokers) { f.b.Stop(nil) }, during: func(f *brokers) { f.pass(2 * time.Second) }, code: "RZ-UP-003", kind: "timeout", attempts: 1,
 		},
 		{name: "no confirmation in time", before: func(f *brokers) { f.b.Mute(true) }, during: func(f *brokers) { f.pass(15 * time.Second) }, code: "RZ-UP-003", kind: "timeout", attempts: 1, reached: true},
-		{name: "refused for now", before: refused(messaging.ReasonReplicas), code: "RZ-UP-013", detail: "too few replicas are in sync", kind: "refused", attempts: 1, reached: true},
-		{name: "refused for good", before: refused(messaging.ReasonUnknownTopic), code: "RZ-UP-013", detail: "the broker has no such topic", kind: "refused", attempts: 1, reached: true},
+		{name: "refused for now", before: refused(messaging.ReasonReplicas), code: "RZ-UP-013", detail: "too few replicas are in sync", kind: "refused", attempts: 1, reached: true, left: true},
+		{
+			name: "refused for now and stored all the same",
+			before: func(f *brokers) {
+				f.b.Answer(func(*messaging.Message) error {
+					return &messaging.Error{Kind: resilience.KindRefused, Reason: messaging.ReasonReplicas, Kept: true, Err: said}
+				})
+			},
+			code: "RZ-UP-013", detail: "too few replicas are in sync", kind: "refused", attempts: 1, reached: true,
+		},
+		{name: "refused for good", before: refused(messaging.ReasonUnknownTopic), code: "RZ-UP-013", detail: "the broker has no such topic", kind: "refused", attempts: 1, reached: true, left: true, final: true},
 		{
 			name: "retries without an answer", mods: []func(*v1alpha1.UpstreamSpec){attemptsOf(1)},
 			before: func(f *brokers) { f.b.Stop(nil) }, during: func(f *brokers) { f.pass(time.Second); f.pass(time.Second) }, code: "RZ-UP-007", kind: "connect", attempts: 2,
 		},
-		{name: "retries that are refused", mods: []func(*v1alpha1.UpstreamSpec){attemptsOf(2)}, before: refused(messaging.ReasonQuota), code: "RZ-UP-013", detail: "a quota of the broker is used up", kind: "refused", attempts: 3, reached: true},
+		{name: "retries that are refused", mods: []func(*v1alpha1.UpstreamSpec){attemptsOf(2)}, before: refused(messaging.ReasonQuota), code: "RZ-UP-013", detail: "a quota of the broker is used up", kind: "refused", attempts: 3, reached: true, left: true},
+		{
+			name: "a try without an answer before one that is refused", mods: []func(*v1alpha1.UpstreamSpec){attemptsOf(1)},
+			before: func(f *brokers) {
+				f.b.Answer(func(*messaging.Message) error {
+					if len(f.b.Received()) == 1 {
+						return &messaging.Error{Kind: resilience.KindReset, Err: said}
+					}
+					return messaging.Refused(messaging.ReasonQuota, said)
+				})
+			},
+			code: "RZ-UP-013", detail: "a quota of the broker is used up", kind: "refused", attempts: 2, reached: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newBrokers(t)
@@ -272,7 +297,7 @@ func TestPublishAnswers(t *testing.T) {
 				tc.before(f)
 			}
 			o, _ := f.order("value", nil)
-			o.Reached = new(atomic.Bool)
+			o.Reached, o.Taken = new(atomic.Bool), new(atomic.Bool)
 			got := f.start(t.Context(), u, o)
 			if tc.during != nil {
 				if tc.reached {
@@ -290,12 +315,15 @@ func TestPublishAnswers(t *testing.T) {
 				if !errors.As(r.err, &le) || codeOf(r.err) != tc.code || le.Detail != tc.detail || le.Attempts != tc.attempts || tc.kind != "" && le.Kind.String() != tc.kind || le.Upstream != events {
 					t.Fatalf("Leg = %#v (%v); want %s, detail %q, kind %q after %d attempts", le, r.err, tc.code, tc.detail, tc.kind, tc.attempts)
 				}
+				if le.Final != tc.final {
+					t.Errorf("Final = %t, want %t", le.Final, tc.final)
+				}
 				if strings.Contains(r.err.Error(), "secret words") {
 					t.Errorf("the error %q has the words of the broker", r.err)
 				}
 			}
-			if o.Reached.Load() != tc.reached {
-				t.Errorf("Reached = %t, want %t", o.Reached.Load(), tc.reached)
+			if o.Reached.Load() != tc.reached || o.Taken.Load() != (tc.reached && !tc.left) {
+				t.Errorf("Reached = %t and Taken = %t, want %t and %t", o.Reached.Load(), o.Taken.Load(), tc.reached, tc.reached && !tc.left)
 			}
 			if st := f.brokerStatus(); st.Unconfirmed != 0 {
 				t.Errorf("%d messages wait after the leg", st.Unconfirmed)

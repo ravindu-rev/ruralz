@@ -1,0 +1,1 @@
+routes.yaml:5:3 error RZ-CFG-005 Route/requests spec.listeners: no request reaches this Route: every listener of the Gateway takes the messages of devices, and this Route has no match.topic (add an http or https listener)

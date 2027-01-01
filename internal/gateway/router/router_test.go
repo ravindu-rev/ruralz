@@ -603,7 +603,7 @@ func TestCompileRejects(t *testing.T) {
 		{"header name with a space", nil, route(v1alpha1.RouteMatch{Headers: []v1alpha1.HeaderMatch{{Name: "x y", Exact: "a"}}}), "RZ-CFG-005"},
 		{"grpc without a service", nil, route(v1alpha1.RouteMatch{GRPC: &v1alpha1.GRPCMatch{Method: "Get"}}), "RZ-CFG-005"},
 		{"graphql with an unknown type", nil, route(v1alpha1.RouteMatch{GraphQL: &v1alpha1.GraphQLMatch{OperationType: "Query"}}), "RZ-CFG-005"},
-		{"topic", nil, route(v1alpha1.RouteMatch{Topic: "orders"}), "RZ-CFG-040"},
+		{"topic", nil, route(v1alpha1.RouteMatch{Topic: "orders"}), "RZ-CFG-005"},
 		{"listener hostname", []string{"api example"}, nil, "RZ-CFG-005"},
 		{"identical criteria", nil, []Route{
 			{Name: "b", Match: &v1alpha1.RouteMatch{Path: exactPath("/v1/orders")}},

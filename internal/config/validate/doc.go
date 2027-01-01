@@ -13,9 +13,10 @@
 //
 //   - RZ-CFG-009: every x-ruralz-ref field names a resource of the kind
 //     it implies; a name another kind holds is a wrong-kind target. A
-//     Route's spec.listeners name listeners of the Gateway, and a quota or
-//     ai.token-budget config.consumerQuota names a quota some Consumer
-//     defines with unit requests, or tokens or currency.
+//     Route's spec.listeners and spec.eventSources name listeners and event
+//     sources of the Gateway, and a quota or ai.token-budget
+//     config.consumerQuota names a quota some Consumer defines with unit
+//     requests, or tokens or currency.
 //   - RZ-CFG-005, rules the schema cannot state that a Node would
 //     otherwise refuse or ignore at activation: listener ports distinct
 //     and apart from the admin port; an https or mqtts listener with tls
@@ -26,12 +27,20 @@
 //     seconds from 1s to 65535s, and no auth.mtls that signs devices in
 //     without TLS; a set limits.maxChunkBytes of at least 32 KiB and within
 //     the share of limits.maxBufferedBytes that streams may hold; listener
-//     hostnames and
-//     Route match.hosts in the exact or one leading "*." form; exactly one
+//     hostnames and Route match.hosts in the exact or one leading "*." form;
+//     a match.topic in the form by which the Router compares levels
+//     (internal/routematch), which a message of its protocol can have
+//     (internal/brokermsg), beside headers and when alone; eventSources or
+//     listeners on such a Route, never both, and no eventSources on any
+//     other; event sources with one separator between levels, listeners that
+//     take what the Route matches, messages or requests, and at least one of
+//     them; exactly one
 //     answer to a Route's requests, of upstreams, composition, redirect,
 //     graphql.supergraph and an ai.mcp Policy it attaches; one protocol
 //     across upstreams, an ai Upstream as the only entry, and steps to http
-//     and ai Upstreams; match.grpc with grpc or http upstreams only,
+//     and ai Upstreams; for messages only http, kafka, nats and mqtt upstreams
+//     and steps to http ones, and no redirect and no graphql; match.grpc with
+//     grpc or http upstreams only,
 //     match.graphql on no Route of gRPC calls or WebSocket sessions, and
 //     graphql.operation to a supergraph or graphql upstreams, its target a
 //     dot path;
@@ -103,9 +112,9 @@
 //     candidate or of an ai.semantic-cache or ai.guardrail Policy in the
 //     effective chain of a Route that reaches the model, that processes
 //     data in none of them.
-//   - RZ-CFG-060: an ai.mcp tool whose Route a request cannot match on its
-//     host, path and method alone, that is not on every listener of the MCP
-//     Route, whose host the hostnames of one leave out, or that neither http
+//   - RZ-CFG-060: an ai.mcp tool whose Route takes messages, or that a request
+//     cannot match on its host, path and method alone, that is not on every
+//     listener of the MCP Route, whose host the hostnames of one leave out, or that neither http
 //     or grpc Upstreams, nor a composition, nor a fixed GraphQL operation answer;
 //     one of a Route that transcodes whose requests no google.api.http rule takes,
 //     or the rule of a method that streams or that takes no JSON object; and one of a
@@ -150,7 +159,7 @@
 //   - RZ-CFG-021: a Plugin's configSchema that compiles, and the config
 //     of each plugin Policy that satisfies it (Options.ConfigSchemas).
 //   - RZ-CFG-023: two Routes with equal routematch.MatchKey on a common
-//     listener.
+//     listener or event source.
 //   - RZ-CFG-041: one secret used with two destinations.
 //   - RZ-CFG-052: Plugin pools that can never fit the Node Plugin memory
 //     cap: a limits.memoryBytes above its pool's share, or warm minimums,

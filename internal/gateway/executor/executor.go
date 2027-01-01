@@ -20,8 +20,9 @@
 // onRequestBody and onRoute, the Run as snapshot.Outbound.Hooks while the
 // Forwarder runs its legs, Run.Response for onResponse, Run.Chunks for the
 // onChunk Policies of a stream, Run.Log for onLog and Finish, then
-// Run.Release. Generated responses carry an RZ code and no body; the handler
-// writes their problem documents.
+// Run.Release. Run.Withdraw takes the place of Run.Log for an attempt of a message that
+// leaves no trace. Generated responses carry an RZ code and no body; the handler writes
+// their problem documents.
 //
 // An operation that a session carries has a Run of its own over the chain of the
 // session's Route: Run.Admit in place of onRequestHeaders, then onRequestBody, its
@@ -336,6 +337,16 @@ func (e *Executor) finish(ctx context.Context, p *snapshot.Policy, f filter.Fini
 		}
 	}()
 	f.Finish(ctx, x)
+}
+
+// withdraw calls Withdrawer.Withdraw, recovering a panic.
+func (e *Executor) withdraw(ctx context.Context, p *snapshot.Policy, w filter.Withdrawer, x filter.Exchange) {
+	defer func() {
+		if v := recover(); v != nil {
+			e.logPanic(ctx, p, phase.OnLog, v)
+		}
+	}()
+	w.Withdraw(ctx, x)
 }
 
 // invalidate calls Invalidator.Invalidate, recovering a panic.

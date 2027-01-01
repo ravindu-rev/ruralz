@@ -9,7 +9,7 @@ package v1alpha1
 // other choice is RZ-CFG-005.
 // +ruralz:atMostOneOf=upstreams,composition,redirect
 type RouteSpec struct {
-	// Listeners names Gateway listeners; default all.
+	// Listeners names Gateway listeners; default all that the match fits.
 	// +ruralz:list=set
 	Listeners []string `json:"listeners,omitempty"`
 	// Match selects requests; every criterion must hold.

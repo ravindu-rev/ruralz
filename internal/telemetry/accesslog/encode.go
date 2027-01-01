@@ -184,6 +184,11 @@ func (e *entry) appendLine(dst, nodeMember []byte) []byte {
 		dst = appendKey(dst, "messages_out")
 		dst = strconv.AppendInt(dst, e.messagesOut, 10)
 	}
+	dst = e.appendField(dst, fieldMessagePosition)
+	if e.attempt > 0 {
+		dst = appendKey(dst, "message_attempt")
+		dst = strconv.AppendInt(dst, int64(e.attempt), 10)
+	}
 	if !e.gatewaySkip {
 		dst = appendKey(dst, "gateway_duration")
 		dst = appendSeconds(dst, e.gateway)

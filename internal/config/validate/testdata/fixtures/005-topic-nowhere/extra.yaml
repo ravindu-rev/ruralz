@@ -1,0 +1,21 @@
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: from-nowhere}
+spec:
+  match: {topic: "orders/{event}"}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: from-nowhere-too}
+spec:
+  match: {topic: "orders/{order}"}
+  upstreams: [{name: orders}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: from-orders}
+spec:
+  match: {topic: "orders.{event}"}
+  eventSources: [orders]
+  upstreams: [{name: orders}]

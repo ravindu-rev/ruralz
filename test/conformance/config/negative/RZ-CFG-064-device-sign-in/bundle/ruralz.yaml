@@ -1,0 +1,78 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+    - name: devices
+      protocol: mqtt
+      port: 1883
+      mqtt: {authentication: device-token}
+    - name: meters
+      protocol: mqtt
+      port: 1884
+      mqtt: {authentication: meter-login}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: device-token
+spec:
+  type: auth.jwt
+  config:
+    issuers:
+      - issuer: https://auth.shop.example
+        jwksUrl: https://auth.shop.example/.well-known/jwks.json
+        audiences: [devices]
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: meter-login
+spec:
+  type: auth.basic
+  config: {}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: caller-key
+spec:
+  type: auth.api-key
+  config: {}
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: one-listener
+spec:
+  match: {topic: "devices/{device}"}
+  listeners: [devices]
+  upstreams:
+    - name: orders
+  policies:
+    - name: caller-key
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: two-listeners
+spec:
+  match: {topic: "meters/{meter}"}
+  listeners: [devices, meters]
+  upstreams:
+    - name: orders
+  policies:
+    - name: device-token

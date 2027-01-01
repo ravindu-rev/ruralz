@@ -143,8 +143,15 @@ func (c *checker) locate(r *hub.Resource, path diag.Path) diag.Location {
 }
 
 // route reports a Route whose effective chain runs no Policy of Filter
-// class auth in its client leg.
+// class auth in its client leg. A Route with match.topic has nobody to ask for
+// a credential: a message of an event source comes from no client, and the
+// device of any other has signed in with its connection
+// (docs/architecture/07-multi-protocol.md "Routes of an event source" and
+// "MQTT listeners").
 func (c *checker) route(r *hub.Resource) {
+	if rt, ok := hub.Object[v1alpha1.Route](r); ok && rt.Spec.Match.Topic != "" {
+		return
+	}
 	chain := c.v.Chains[r.Name]
 	if chain != nil {
 		for _, entries := range chain.Client {

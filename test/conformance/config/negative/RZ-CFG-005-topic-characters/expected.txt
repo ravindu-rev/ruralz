@@ -1,0 +1,3 @@
+ruralz.yaml:55:18 error RZ-CFG-005 Route/of-kafka spec.match.topic: topic "orders created" takes no message of protocol kafka: a topic of Kafka holds only ASCII letters, digits, ., _ and -
+ruralz.yaml:65:18 error RZ-CFG-005 Route/of-devices spec.match.topic: topic "devices/+/state" takes no message of protocol mqtt: a message goes to one topic of MQTT, so + and # are not in it (write {name} for one level and {name...} for all that are left)
+ruralz.yaml:75:18 error RZ-CFG-005 Route/of-no-path spec.match.topic: topic "devices/../state": level 2 ".." has what the path of no message can have (dot segment)

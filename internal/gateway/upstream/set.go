@@ -286,6 +286,10 @@ func (nopTracer) StartServer(ctx context.Context, _ *emit.Decision, _ string, _ 
 	return ctx, nopSpan{}
 }
 
+func (nopTracer) StartMessage(ctx context.Context, _ *emit.Decision, _ emit.MessageAttrs) (context.Context, emit.Span) {
+	return ctx, nopSpan{}
+}
+
 func (nopTracer) StartRouteMatch(ctx context.Context) (context.Context, emit.Span) {
 	return ctx, nopSpan{}
 }

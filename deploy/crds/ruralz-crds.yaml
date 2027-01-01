@@ -7112,7 +7112,7 @@ spec:
                     - message: "at least one of supergraph, operation is required"
                       rule: "has(self.supergraph) || has(self.operation)"
                 listeners:
-                  description: "Listeners names Gateway listeners; default all."
+                  description: "Listeners names Gateway listeners; default all that the match fits."
                   items:
                     type: string
                   type: array
@@ -7599,7 +7599,7 @@ spec:
                     - message: "at least one of supergraph, operation is required"
                       rule: "has(self.supergraph) || has(self.operation)"
                 listeners:
-                  description: "Listeners names Gateway listeners; default all."
+                  description: "Listeners names Gateway listeners; default all that the match fits."
                   items:
                     type: string
                   type: array

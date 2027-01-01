@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 25,
+    "column": 3,
+    "resource": {
+      "kind": "Route",
+      "name": "messages"
+    },
+    "path": [
+      "spec",
+      "eventSources"
+    ],
+    "message": "no message reaches this Route: it names no event source, and the Gateway has no mqtt or mqtts listener",
+    "hint": "name the event sources that it takes its messages from in eventSources"
+  }
+]

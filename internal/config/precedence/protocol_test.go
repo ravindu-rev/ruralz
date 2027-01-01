@@ -258,7 +258,7 @@ func streamPolicies(b *builder) (unfit []string, needs map[string]string) {
 	b.policy("authz-head", v1alpha1.PolicyTypeAuthzCEL, authzCfg("auth.ok"))
 	b.policy("sign", v1alpha1.PolicyTypeAuthJWTSign, nil)
 	b.policy("t-rhead", v1alpha1.PolicyTypeTransformResponse, headerRespCfg("auth.claims.sub"))
-	b.policy("t-resp-body", v1alpha1.PolicyTypeTransformResponse, transformRespCfg("response.body"))
+	b.policy("t-resp-body", v1alpha1.PolicyTypeTransformResponse, transformRespCfg())
 	b.policy("t-resp-value", v1alpha1.PolicyTypeTransformResponse, headerRespCfg("response.body.id"))
 	when := func(src string) func(*v1alpha1.PolicySpec) { return func(p *v1alpha1.PolicySpec) { p.When = src } }
 	b.policy("t-resp-when", v1alpha1.PolicyTypeTransformResponse, headerRespCfg("auth.claims.sub"), when("response.body.ok"))
@@ -525,7 +525,7 @@ func TestMessageRoutes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, got := runFit(t, func(b *builder) {
-				b.policy("reply", v1alpha1.PolicyTypeTransformResponse, transformRespCfg("response.body"), slot("reply"))
+				b.policy("reply", v1alpha1.PolicyTypeTransformResponse, transformRespCfg(), slot("reply"))
 				b.policy("fields", v1alpha1.PolicyTypeTransformResponse, headerRespCfg("auth.claims.sub"), slot("reply"))
 				b.speaking(v1alpha1.UpstreamProtocolKafka, "events")
 				b.speaking(v1alpha1.UpstreamProtocolKafka, "later")
@@ -766,7 +766,7 @@ func TestProtocolLocations(t *testing.T) {
 	b.policy("t-gw", v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
 	b.policy("t-own", v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
 	b.policy("t-up", v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
-	b.policy("t-reply", v1alpha1.PolicyTypeTransformResponse, transformRespCfg("response.body"))
+	b.policy("t-reply", v1alpha1.PolicyTypeTransformResponse, transformRespCfg())
 	b.gateway("other", "t-gw")
 	b.speaking(v1alpha1.UpstreamProtocolGRPC, "calls", "other-up", "t-up")
 	b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws", "t-up")

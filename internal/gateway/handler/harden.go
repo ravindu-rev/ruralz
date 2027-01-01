@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
+	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 )
@@ -31,14 +32,14 @@ const fieldLineOverhead = 32
 // RZ-RT-001 for OPTIONS *).
 func (st *state) harden() string {
 	r := st.r
+	if m := st.msg; m != nil && m.cut {
+		// It has more than a Node reads of the header section of any request.
+		return codeHeaderTooLarge
+	}
 	if r.Method == http.MethodConnect {
 		return codeNoRoute
 	}
-	limit := st.snap.Gateway.Limits.MaxRequestHeaderBytes
-	if limit <= 0 || limit > listener.MaxHeaderBytes {
-		limit = listener.MaxHeaderBytes
-	}
-	if size, lines := fieldListSize(r, st.scheme); size+st.pageSize > limit || lines+st.pageLines > MaxFieldLines {
+	if size, lines := fieldListSize(r, st.scheme); size+st.pageSize > headerLimit(st.snap) || lines+st.pageLines > MaxFieldLines {
 		return codeHeaderTooLarge
 	}
 	if conflictingFraming(r) {
@@ -57,6 +58,15 @@ func (st *state) harden() string {
 	return st.pathCode
 }
 
+// headerLimit returns the largest header block that a request may have with
+// snap: limits.maxRequestHeaderBytes, which the process ceiling bounds.
+func headerLimit(snap *snapshot.Snapshot) int64 {
+	if n := snap.Gateway.Limits.MaxRequestHeaderBytes; n > 0 && n < listener.MaxHeaderBytes {
+		return n
+	}
+	return listener.MaxHeaderBytes
+}
+
 // fieldListSize returns the size request hardening counts for r, the same
 // for every protocol: RFC 9113's field-list size, each field line's name
 // and value plus 32 bytes, with :method, :scheme, :authority and :path
@@ -68,8 +78,7 @@ func fieldListSize(r *http.Request, scheme string) (size int64, lines int) {
 	if r.URL.RawQuery != "" || r.URL.ForceQuery {
 		target += 1 + len(r.URL.RawQuery)
 	}
-	size = int64(len(":method")+len(r.Method)+len(":scheme")+len(scheme)+
-		len(":authority")+len(r.Host)+len(":path")+target) + 4*fieldLineOverhead
+	size = targetSize(r.Method, scheme, r.Host, target)
 	for k, vs := range r.Header {
 		s, n := fieldSize(k, vs)
 		size, lines = size+s, lines+n
@@ -77,13 +86,25 @@ func fieldListSize(r *http.Request, scheme string) (size int64, lines int) {
 	return size, lines
 }
 
+// targetSize returns what the request target adds to the size, whose path
+// and query have target bytes.
+func targetSize(method, scheme, authority string, target int) int64 {
+	return lineSize(":method", len(method)) + lineSize(":scheme", len(scheme)) +
+		lineSize(":authority", len(authority)) + lineSize(":path", target)
+}
+
 // fieldSize returns what the field name with these lines adds to the size and to the
 // number of lines.
 func fieldSize(name string, values []string) (size int64, lines int) {
 	for _, v := range values {
-		size += int64(len(name) + len(v) + fieldLineOverhead)
+		size += lineSize(name, len(v))
 	}
 	return size, len(values)
+}
+
+// lineSize returns what one field line with a value of this many bytes adds to the size.
+func lineSize(name string, value int) int64 {
+	return int64(len(name)+value) + fieldLineOverhead
 }
 
 // conflictingFraming reports framing that request hardening refuses and

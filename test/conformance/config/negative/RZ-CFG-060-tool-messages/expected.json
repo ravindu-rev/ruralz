@@ -1,0 +1,31 @@
+[
+  {
+    "code": "RZ-CFG-060",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 44,
+    "column": 16,
+    "resource": {
+      "kind": "Policy",
+      "name": "shop-tools"
+    },
+    "path": [
+      "spec",
+      "config",
+      "tools",
+      {
+        "name": "created"
+      },
+      "route"
+    ],
+    "message": "Route \"messages\" cannot serve a tool: match.topic takes messages, and a call is an HTTP request",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 63,
+        "column": 18,
+        "message": "declared in"
+      }
+    ]
+  }
+]

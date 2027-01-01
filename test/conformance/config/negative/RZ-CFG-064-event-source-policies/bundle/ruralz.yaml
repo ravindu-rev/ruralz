@@ -1,0 +1,385 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+  eventSources:
+    - name: orders
+      upstream: shop-kafka
+      topics: [orders.created]
+      group: shop
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: shop-kafka
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "kafka.shop.svc:9092"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Consumer
+metadata:
+  name: partner
+spec:
+  credentials:
+    apiKeys:
+      - {name: primary, hash: "sha256:d1bec0f9342e5607570b2636ed0256023b13be7d7d4bb45e1bed3cfee80dc1b6"}
+  quotas:
+    - {name: daily, unit: requests, limit: 1000, window: 24h}
+    - {name: tokens, unit: tokens, limit: 1000, window: 24h}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-api-key
+spec:
+  type: auth.api-key
+  config: {}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-basic
+spec:
+  type: auth.basic
+  config: {}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-jwt
+spec:
+  type: auth.jwt
+  config: {issuers: [{issuer: "https://auth.shop.example", jwksUrl: "https://auth.shop.example/.well-known/jwks.json", audiences: [shop]}]}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-mtls
+spec:
+  type: auth.mtls
+  config: {caCertificate: {secretRef: {provider: file, name: /etc/ruralz/tls/ca.crt}}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-quota
+spec:
+  type: quota
+  config: {consumerQuota: daily}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-ip
+spec:
+  type: authz.ip
+  config: {allow: ["10.0.0.0/8"]}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-geoip
+spec:
+  type: authz.geoip
+  config: {deny: [AQ]}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-cors
+spec:
+  type: cors
+  config: {allowOrigins: ["https://www.shop.example"]}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-cache
+spec:
+  type: cache
+  config: {}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-sign
+spec:
+  type: auth.jwt-sign
+  config: {paths: [$.token], signingKey: {secretRef: {provider: file, name: /etc/ruralz/sign.pem}}, algorithm: ES256}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-reply
+spec:
+  type: transform.response
+  config: {set: [{target: header, name: x-seen, valueExpression: "\"yes\""}]}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-tools
+spec:
+  type: ai.mcp
+  config:
+    serverName: shop
+    tools:
+      - name: list
+        route: list
+        description: List the orders.
+        inputSchema: {type: object}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-budget
+spec:
+  type: ai.token-budget
+  config: {consumerQuota: tokens}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-documents
+spec:
+  type: validation.graphql
+  config: {maxDepth: 5}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-guardrail
+spec:
+  type: ai.guardrail
+  config: {detectors: [{name: words, denyList: [secret]}]}
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: p-answers
+spec:
+  type: ai.semantic-cache
+  config: {embedding: {provider: embeddings, model: nomic-embed-text, dimensions: 768}}
+---
+apiVersion: ruralz/v1alpha1
+kind: AIProvider
+metadata:
+  name: embeddings
+spec:
+  dialect: ollama
+  baseUrl: https://embeddings.shop.svc:11434
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: list
+spec:
+  match: {hosts: [api.shop.example], path: {exact: /orders}, methods: [GET]}
+  upstreams:
+    - name: orders
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: api-key
+spec:
+  match: {topic: "api-key.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-api-key
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: basic
+spec:
+  match: {topic: "basic.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-basic
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: jwt
+spec:
+  match: {topic: "jwt.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-jwt
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: mtls
+spec:
+  match: {topic: "mtls.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-mtls
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: quota
+spec:
+  match: {topic: "quota.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-quota
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: ip
+spec:
+  match: {topic: "ip.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-ip
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: geoip
+spec:
+  match: {topic: "geoip.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-geoip
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: cors
+spec:
+  match: {topic: "cors.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-cors
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: cache
+spec:
+  match: {topic: "cache.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-cache
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: sign
+spec:
+  match: {topic: "sign.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-sign
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: reply
+spec:
+  match: {topic: "reply.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-reply
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: budget
+spec:
+  match: {topic: "budget.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-budget
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: documents
+spec:
+  match: {topic: "documents.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-documents
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: guardrail
+spec:
+  match: {topic: "guardrail.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-guardrail
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: answers
+spec:
+  match: {topic: "answers.{event}"}
+  eventSources: [orders]
+  upstreams:
+    - name: orders
+  policies:
+    - name: p-answers
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: tools
+spec:
+  match: {topic: "tools.{event}"}
+  eventSources: [orders]
+  policies:
+    - name: p-tools

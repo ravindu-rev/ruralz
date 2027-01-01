@@ -1,0 +1,2 @@
+ruralz.yaml:65:10 error RZ-CFG-023 Route/orders-again spec.match: match criteria are identical to those of Route "orders" on event source "orders" (give one of the Routes a distinguishing criterion or other event sources) (first declared in ruralz.yaml:55:10)
+ruralz.yaml:84:10 error RZ-CFG-023 Route/devices-again spec.match: match criteria are identical to those of Route "devices" on listener "devices" (give one of the Routes a distinguishing criterion or other listeners) (first declared in ruralz.yaml:75:10)

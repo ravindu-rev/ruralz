@@ -44,6 +44,8 @@ const (
 //     the body; Buffered returns the bytes for GetBody;
 //   - a message (PrepareMessage), which is gated too: the readers of Open hand
 //     it over whole (Message), and its bytes stay as they are for good;
+//   - lent (Lend), which is gated too: the bytes and their reservation are the
+//     lender's, and nobody ever writes into them;
 //   - streamed: replayable only while no byte has been read and no read is
 //     in progress; a second Open after that is
 //     snapshot.ErrNotReplayable; the stream is cut at its limit with
@@ -65,11 +67,12 @@ type Request struct {
 	mu   sync.RWMutex // guards the fields below against stale readers
 	gen  uint64       // bumped by Reset, Replace and Set*; never reset
 	mode uint8
-	// message is set for a gated body that is one message of a call.
-	message bool
+	// message is set for a gated body that is one message of a call, and lent for
+	// one that is the lender's.
+	message, lent bool
 
-	// Gated: cur is the body (the gate's bytes, or a rewritten body whose
-	// reservation acct holds); gate owns the gate reservation until the
+	// Gated: cur is the body (the gate's bytes, the lender's, or a rewritten body
+	// whose reservation acct holds); gate owns the gate reservation until the
 	// body is replaced.
 	cur  []byte
 	gate *Buffer
@@ -167,6 +170,27 @@ func (q *Request) PrepareMessage(ctx context.Context, body io.Reader, declared, 
 	return nil
 }
 
+// Lend sets q up, in the place of Prepare, for a body that is in memory and that
+// somebody else has reserved, such as the value of a message of a broker
+// (docs/architecture/07-multi-protocol.md "A message as a request"). Whoever lends b
+// never changes it, and has it reserved until Reset. q reads it in place, without a
+// copy and without a reservation, and reserves from bud only what takes its place
+// (Replace) and what somebody reads for longer (Hold). b over limit is ErrTooLarge,
+// with q left empty.
+func (q *Request) Lend(b []byte, limit int64, bud *Budget, s emit.Stripe) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.clearLocked()
+	q.bud, q.stripe = bud, s
+	if err := CheckDeclared(int64(len(b)), limit); err != nil {
+		return err
+	}
+	if len(b) > 0 {
+		q.mode, q.lent, q.cur, q.sent = modeGated, true, slices.Clip(b), int64(len(b))
+	}
+	return nil
+}
+
 // SetGated makes g the body; q owns g and releases it on Reset or when the
 // body is replaced. Without a budget from Prepare, q takes g's budget and
 // stripe for Replace.
@@ -206,7 +230,8 @@ func (q *Request) SetStream(body io.Reader, declared, limit int64) {
 // back the slice it got from Message.Body, unchanged, truncated, emptied or
 // edited in place): the released gate's array goes back to the budget's
 // pool, where the next gate on the Node overwrites it, so such a b is
-// copied first and q keeps only the copy. An empty b (nil, or a zero-length
+// copied first and q keeps only the copy. Of a lent body, whose reservation
+// ends with the request, it is a copy as well. An empty b (nil, or a zero-length
 // slice wherever it points, whose capacity may reach into the gate) is
 // replaced by a fresh empty slice with no capacity.
 func (q *Request) Replace(b []byte) error {
@@ -227,7 +252,7 @@ func (q *Request) ReplaceReserved(b []byte, held int64, from *Account) error {
 
 // replaceLocked makes b the body, of which held bytes are charged to from.
 func (q *Request) replaceLocked(b []byte, held int64, from *Account) error {
-	size, shared := int64(cap(b)), q.gate != nil && overlaps(b, q.gate.b)
+	size, shared := int64(cap(b)), q.gate != nil && overlaps(b, q.gate.b) || q.lent && overlaps(b, q.cur)
 	switch {
 	case len(b) == 0:
 		b, size = []byte{}, 0
@@ -279,11 +304,13 @@ func (q *Request) Reset() {
 // clearLocked empties q and invalidates its readers.
 func (q *Request) clearLocked() {
 	q.gen++
-	q.mode, q.message, q.cur, q.sent, q.declared = modeEmpty, false, nil, 0, 0
 	if q.hold != nil {
-		q.hold.take(q.gate, &q.acct)
+		if !q.lent {
+			q.hold.take(q.gate, &q.acct)
+		}
 		q.hold = nil
 	}
+	q.mode, q.message, q.lent, q.cur, q.sent, q.declared = modeEmpty, false, false, nil, 0, 0
 	if q.gate != nil {
 		q.gate.Release()
 		q.gate = nil

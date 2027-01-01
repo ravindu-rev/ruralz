@@ -41,7 +41,10 @@ func TestLabelIndexes(t *testing.T) {
 		index map[int]string
 		num   int
 	}{
-		{catalog.HTTPListenerRequestsTotal, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2", ProtoHTTP3: "http3", ProtoMQTT: "mqtt", ProtoSSE: "sse", ProtoWebSocket: "websocket", ProtoGRPC: "grpc", ProtoGraphQL: "graphql"}, NumRequestProtocols},
+		{catalog.HTTPListenerRequestsTotal, "protocol", map[int]string{
+			ProtoHTTP1: "http1", ProtoHTTP2: "http2", ProtoHTTP3: "http3", ProtoMQTT: "mqtt",
+			ProtoSSE: "sse", ProtoWebSocket: "websocket", ProtoGRPC: "grpc", ProtoGraphQL: "graphql", ProtoKafka: "kafka", ProtoNATS: "nats",
+		}, NumRequestProtocols},
 		{catalog.ListenerOpenConnections, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2", ProtoHTTP3: "http3", ProtoMQTT: "mqtt"}, NumProtocols},
 		{catalog.MQTTConnections, "version", map[int]string{MQTT311: "3.1.1", MQTT5: "5.0"}, NumMQTTVersions},
 		{catalog.MQTTConnectsTotal, "version", map[int]string{MQTT311: "3.1.1", MQTT5: "5.0"}, NumMQTTVersions},
@@ -104,7 +107,7 @@ func TestSessionIndexes(t *testing.T) {
 		handles[i].name = v
 		m.Sessions[i] = &handles[i]
 	}
-	for i := NumProtocols; i < NumRequestProtocols; i++ {
+	for _, i := range []int{ProtoSSE, ProtoWebSocket, ProtoGRPC, ProtoGraphQL} {
 		if got := m.Session(i).(*namedHistogram).name; got != requests[i] {
 			t.Errorf("Session(%d) records %q, want %q", i, got, requests[i])
 		}

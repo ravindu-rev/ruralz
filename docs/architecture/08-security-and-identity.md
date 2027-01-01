@@ -566,6 +566,8 @@ For both, a `deny` match refuses; otherwise a non-empty `allow` refuses every ad
 
 The forwarding fields of a trusted proxy also say which scheme and host the client used: `proto` and `host` of the `Forwarded` element that gave `source.ip`, else the first value of `X-Forwarded-Proto` and of `X-Forwarded-Host`. They decide which pages are of the Node's own origin where a `cors` Policy or the Node itself judges a WebSocket handshake ([Pages of other origins](07-multi-protocol.md#pages-of-other-origins)), and a tool call of an `ai.mcp` Policy carries the scheme on in `X-Forwarded-Proto` ([Internal requests](03-data-plane.md#upstream-layer)).
 
+The request of a [message](07-multi-protocol.md#a-message-as-a-request), Planned (M4: Event ingress), takes no forwarding field from the message, since anybody who may write to the topic could have set it. `source.ip` of a device's message is the peer of its connection, with the address that `proxyProtocol` gives, and `trustedProxies` changes nothing in it. Toward the Upstream `X-Forwarded-For` has this address and `X-Forwarded-Proto` is `mqtt` or `mqtts`; there is no `X-Forwarded-Host`, since a device asks for no host. The message of an event source came from no client, so its request has none of these fields. One that a Policy of the Route has written goes no further either, and one of an Upstream-scope Policy does, as on every request.
+
 ## Consumers and tiers
 
 A `Consumer` is a Bundle caller identity with credentials, a Tier, Quotas and tags ([Configuration model](02-configuration-model.md#consumer)); authentication binds at most one, readable as `consumer`.

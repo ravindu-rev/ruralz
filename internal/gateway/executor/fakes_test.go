@@ -470,6 +470,10 @@ func (*fakeTracer) StartServer(ctx context.Context, _ *emit.Decision, _ string, 
 	return ctx, &fakeSpan{}
 }
 
+func (*fakeTracer) StartMessage(ctx context.Context, _ *emit.Decision, _ emit.MessageAttrs) (context.Context, emit.Span) {
+	return ctx, &fakeSpan{}
+}
+
 func (*fakeTracer) StartRouteMatch(ctx context.Context) (context.Context, emit.Span) {
 	return ctx, &fakeSpan{}
 }

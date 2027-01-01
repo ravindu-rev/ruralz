@@ -77,6 +77,8 @@ type Processor struct {
 
 	// texts are those of the spans that are ending.
 	texts texts
+	// waiting counts the spans that have ended and wait for the end of their attempt.
+	waiting atomic.Int64
 
 	batchSize int
 	interval  time.Duration
@@ -189,6 +191,28 @@ func (p *Processor) OnEnd(s sdktrace.ReadOnlySpan) {
 	default:
 		p.dropFull.Add(st, 1)
 		releaseText(s)
+	}
+}
+
+// hold takes a place for an ended span that waits for the end of its attempt, and reports
+// whether there was one: as many spans may wait as the queue holds.
+func (p *Processor) hold() bool {
+	if p.waiting.Add(1) > int64(cap(p.queue)) {
+		p.waiting.Add(-1)
+		return false
+	}
+	return true
+}
+
+// unhold gives the places of n spans back.
+func (p *Processor) unhold(n int) { p.waiting.Add(-int64(n)) }
+
+// lose counts n spans that found no place, as OnEnd does with those that find the queue
+// full.
+func (p *Processor) lose(n uint64) {
+	if n > 0 {
+		p.spans.Add(0, n)
+		p.dropFull.Add(0, n)
 	}
 }
 

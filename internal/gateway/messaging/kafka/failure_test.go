@@ -22,7 +22,8 @@ import (
 )
 
 // TestProduceCodes checks how a message ends, and after how many requests, when
-// every broker answers it with the same error code.
+// every broker answers it with the same error code, and whether a refusal says that the
+// broker may have the message.
 func TestProduceCodes(t *testing.T) {
 	const repeats = 2
 	type end struct {
@@ -30,10 +31,17 @@ func TestProduceCodes(t *testing.T) {
 		reason messaging.Reason
 		// requests is how many go out; 0 is as many as the connectTimeout allows.
 		requests int
+		// kept says that the broker may have the message all the same.
+		kept bool
 	}
-	refused := func(reason messaging.Reason, requests int) end { return end{resilience.KindRefused, reason, requests} }
+	refused := func(reason messaging.Reason, requests int) end {
+		return end{resilience.KindRefused, reason, requests, false}
+	}
+	stored := func(reason messaging.Reason, requests int) end {
+		return end{resilience.KindRefused, reason, requests, true}
+	}
 	want := map[*kerr.Error]end{
-		kerr.DuplicateSequenceNumber: {resilience.KindNone, messaging.ReasonNone, 1},
+		kerr.DuplicateSequenceNumber: {resilience.KindNone, messaging.ReasonNone, 1, false},
 
 		kerr.MessageTooLarge:    refused(messaging.ReasonTooLarge, 1),
 		kerr.RecordListTooLarge: refused(messaging.ReasonTooLarge, 1),
@@ -55,23 +63,23 @@ func TestProduceCodes(t *testing.T) {
 		kerr.InvalidTopicException:              refused(messaging.ReasonNotAllowed, 1),
 
 		kerr.NotEnoughReplicas:            refused(messaging.ReasonReplicas, 1+repeats),
-		kerr.NotEnoughReplicasAfterAppend: refused(messaging.ReasonReplicas, 1+repeats),
+		kerr.NotEnoughReplicasAfterAppend: stored(messaging.ReasonReplicas, 1+repeats),
 		kerr.ThrottlingQuotaExceeded:      refused(messaging.ReasonQuota, 1+repeats),
-		kerr.RequestTimedOut:              {resilience.KindTimeout, messaging.ReasonNone, 1 + repeats},
-		kerr.NetworkException:             {resilience.KindReset, messaging.ReasonNone, 1 + repeats},
+		kerr.RequestTimedOut:              {resilience.KindTimeout, messaging.ReasonNone, 1 + repeats, false},
+		kerr.NetworkException:             {resilience.KindReset, messaging.ReasonNone, 1 + repeats, false},
 
-		kerr.UnknownTopicOrPartition:     refused(messaging.ReasonBusy, 0),
-		kerr.UnknownTopicID:              refused(messaging.ReasonBusy, 0),
-		kerr.InconsistentTopicID:         refused(messaging.ReasonBusy, 0),
-		kerr.LeaderNotAvailable:          refused(messaging.ReasonBusy, 0),
-		kerr.NotLeaderForPartition:       refused(messaging.ReasonBusy, 0),
-		kerr.BrokerNotAvailable:          refused(messaging.ReasonBusy, 0),
-		kerr.ReplicaNotAvailable:         refused(messaging.ReasonBusy, 0),
-		kerr.ListenerNotFound:            refused(messaging.ReasonBusy, 0),
-		kerr.FencedLeaderEpoch:           refused(messaging.ReasonBusy, 0),
-		kerr.UnknownLeaderEpoch:          refused(messaging.ReasonBusy, 0),
-		kerr.PreferredLeaderNotAvailable: refused(messaging.ReasonBusy, 0),
-		kerr.EligibleLeadersNotAvailable: refused(messaging.ReasonBusy, 0),
+		kerr.UnknownTopicOrPartition:     stored(messaging.ReasonBusy, 0),
+		kerr.UnknownTopicID:              stored(messaging.ReasonBusy, 0),
+		kerr.InconsistentTopicID:         stored(messaging.ReasonBusy, 0),
+		kerr.LeaderNotAvailable:          stored(messaging.ReasonBusy, 0),
+		kerr.NotLeaderForPartition:       stored(messaging.ReasonBusy, 0),
+		kerr.BrokerNotAvailable:          stored(messaging.ReasonBusy, 0),
+		kerr.ReplicaNotAvailable:         stored(messaging.ReasonBusy, 0),
+		kerr.ListenerNotFound:            stored(messaging.ReasonBusy, 0),
+		kerr.FencedLeaderEpoch:           stored(messaging.ReasonBusy, 0),
+		kerr.UnknownLeaderEpoch:          stored(messaging.ReasonBusy, 0),
+		kerr.PreferredLeaderNotAvailable: stored(messaging.ReasonBusy, 0),
+		kerr.EligibleLeadersNotAvailable: stored(messaging.ReasonBusy, 0),
 
 		kerr.OutOfOrderSequenceNumber: refused(messaging.ReasonBusy, freeRestarts+1+repeats),
 		kerr.UnknownProducerID:        refused(messaging.ReasonBusy, freeRestarts+1+repeats),
@@ -93,7 +101,7 @@ func TestProduceCodes(t *testing.T) {
 		t.Run(code.Message, func(t *testing.T) {
 			w, ok := want[code]
 			if !ok {
-				w = refused(messaging.ReasonBusy, 1+repeats)
+				w = stored(messaging.ReasonBusy, 1+repeats)
 			}
 			if named := slices.Contains(named, code.Message); named != ok {
 				t.Errorf("the package documentation names the code: %v, want %v", named, ok)
@@ -109,6 +117,9 @@ func TestProduceCodes(t *testing.T) {
 					}
 				} else {
 					r.failed(s, w.kind, w.reason)
+					if known := (*messaging.Error)(nil); errors.As(s.err, &known) && known.Kept != w.kept {
+						t.Errorf("Publish = %v, where the broker may have the message: %t, want %t", s.err, known.Kept, w.kept)
+					}
 				}
 				n := fault.Hits()
 				switch {
@@ -205,6 +216,43 @@ func TestLostConnections(t *testing.T) {
 		}
 		r.wantStates("connected")
 	})
+}
+
+// TestRefusedAfterALostRequest checks a message whose first request got no answer and
+// whose next ones the broker refuses, because too few replicas are in sync. That refusal
+// says nothing of the first request, with which the broker may have stored the message.
+func TestRefusedAfterALostRequest(t *testing.T) {
+	for _, lost := range []bool{true, false} {
+		t.Run(fmt.Sprintf("lost=%t", lost), func(t *testing.T) {
+			bubble(t, 1, topics(1, "orders"), func(t *testing.T, r *rig) {
+				n := 0
+				r.cluster.ControlKey(int16(kmsg.Produce), func(req kmsg.Request) (kmsg.Response, error, bool) {
+					r.cluster.KeepControl()
+					if n++; n == 1 && lost {
+						return nil, errors.New("gone"), true
+					}
+					asked, resp := req.(*kmsg.ProduceRequest), req.ResponseKind().(*kmsg.ProduceResponse)
+					for _, topic := range asked.Topics {
+						said := kmsg.ProduceResponseTopic{Topic: topic.Topic, TopicID: topic.TopicID}
+						for _, part := range topic.Partitions {
+							said.Partitions = append(said.Partitions, kmsg.ProduceResponseTopicPartition{Partition: part.Partition, ErrorCode: kerr.NotEnoughReplicas.Code, BaseOffset: -1})
+						}
+						resp.Topics = append(resp.Topics, said)
+					}
+					return resp, nil, true
+				})
+				r.open()
+				s := r.send("orders", "", "v")
+				r.failed(s, resilience.KindRefused, messaging.ReasonReplicas)
+				if n != 1+r.set.Repeats {
+					t.Errorf("%d requests, want %d", n, 1+r.set.Repeats)
+				}
+				if messaging.Taken(s.err) != lost {
+					t.Errorf("Publish = %v, and the broker may have the message: %t, want %t", s.err, messaging.Taken(s.err), lost)
+				}
+			})
+		})
+	}
 }
 
 // TestTimeouts checks how long a message waits for a broker that does not answer

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
@@ -24,20 +25,30 @@ func typedResource(k v1alpha1.Kind, name string, obj any, line int) *hub.Resourc
 	}
 }
 
-// effectiveListeners is the oracle's listener set of a Route: its named
-// listeners the Gateway has (any name without a Gateway), every Gateway
-// listener without a list, and nil for "every listener" without a
-// Gateway.
-func effectiveListeners(rt *v1alpha1.Route, gw []string, hasGateway bool) (set []string, all bool) {
-	if len(rt.Spec.Listeners) == 0 {
-		if hasGateway {
-			return gw, false
+// effectivePlaces is the oracle's set of what a Route is on: the event sources
+// that a Route with a topic names and the Gateway has, or the listeners that take
+// what it matches, messages for a topic and requests for any other, which are
+// those it names, or all of them without a list. Without a Gateway every named
+// listener counts, and a Route without a list is on "every listener" (all).
+func effectivePlaces(rt *v1alpha1.Route, gw *v1alpha1.Gateway) (set []string, all bool) {
+	messages := rt.Spec.Match.Topic != ""
+	if messages && len(rt.Spec.EventSources) > 0 {
+		for _, name := range rt.Spec.EventSources {
+			if gw != nil && slices.ContainsFunc(gw.Spec.EventSources, func(s v1alpha1.EventSource) bool { return s.Name == name }) {
+				set = append(set, "event source "+name)
+			}
 		}
-		return nil, true
+		return set, false
 	}
-	for _, l := range rt.Spec.Listeners {
-		if !hasGateway || slices.Contains(gw, l) {
-			set = append(set, l)
+	if gw == nil {
+		for _, name := range rt.Spec.Listeners {
+			set = append(set, "listener "+name)
+		}
+		return set, len(rt.Spec.Listeners) == 0
+	}
+	for _, l := range gw.Spec.Listeners {
+		if (l.Protocol == "mqtt" || l.Protocol == "mqtts") == messages && (len(rt.Spec.Listeners) == 0 || slices.Contains(rt.Spec.Listeners, l.Name)) {
+			set = append(set, "listener "+l.Name)
 		}
 	}
 	return set, false
@@ -45,8 +56,9 @@ func effectiveListeners(rt *v1alpha1.Route, gw []string, hasGateway bool) (set [
 
 // TestCheckMatchesMatchesOracle: on generated Bundles, with and without a
 // Gateway, checkMatches reports exactly the Routes the quadratic
-// definition reports (equal routematch.MatchKey, a common effective
-// listener), each against the earliest such Route, in one linear pass.
+// definition reports (equal routematch.MatchKey, a common listener that takes
+// what they match or a common event source), each against the earliest such Route,
+// in one linear pass.
 func TestCheckMatchesMatchesOracle(t *testing.T) {
 	rng := rand.New(rand.NewPCG(3, 4)) //nolint:gosec // G404: a fixed seed makes the generated Bundles the same on every run.
 	matches := []v1alpha1.RouteMatch{
@@ -55,18 +67,35 @@ func TestCheckMatchesMatchesOracle(t *testing.T) {
 		{Hosts: []string{"x.example"}, Path: &v1alpha1.PathMatch{Prefix: "/a"}},
 		{Hosts: []string{"X.Example."}, Path: &v1alpha1.PathMatch{Prefix: "/a"}},
 		{Methods: []string{"GET"}},
+		{Topic: "a/{b}"},
+		{Topic: "a/{c}"},
+		{Topic: "a/{c...}"},
 	}
-	names := []string{"a", "b", "c", "zz"}
-	gwListeners := []string{"a", "b", "c"}
+	// A name that a listener and an event source have is two places.
+	names, sources := []string{"a", "b", "c", "zz"}, []string{"a", "s", "zz"}
+	protocols := []v1alpha1.ListenerProtocol{"http", "https", "mqtt", "mqtts"}
+	some := func(from []string) (out []string) {
+		for _, n := range from {
+			if rng.IntN(3) == 0 {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
 	v := newValidator(t, nil)
-	reported := 0
-	for round := range 400 {
-		hasGateway := round%2 == 0
-		var rs []*hub.Resource
-		if hasGateway {
-			gw := &v1alpha1.Gateway{Spec: v1alpha1.GatewaySpec{}}
-			for _, l := range gwListeners {
-				gw.Spec.Listeners = append(gw.Spec.Listeners, v1alpha1.Listener{Name: l, Protocol: "http", Port: 1})
+	reported := map[string]int{}
+	for round := range 800 {
+		var (
+			gw *v1alpha1.Gateway
+			rs []*hub.Resource
+		)
+		if round%2 == 0 {
+			gw = &v1alpha1.Gateway{}
+			for _, l := range names[:3] {
+				gw.Spec.Listeners = append(gw.Spec.Listeners, v1alpha1.Listener{Name: l, Protocol: protocols[rng.IntN(len(protocols))], Port: 1})
+			}
+			for _, s := range sources[:2] {
+				gw.Spec.EventSources = append(gw.Spec.EventSources, v1alpha1.EventSource{Name: s, Upstream: "broker"})
 			}
 			rs = append(rs, typedResource(v1alpha1.KindGateway, "edge", gw, 1000))
 		}
@@ -74,11 +103,8 @@ func TestCheckMatchesMatchesOracle(t *testing.T) {
 		routes := make([]*v1alpha1.Route, n)
 		for i := range n {
 			rt := &v1alpha1.Route{Spec: v1alpha1.RouteSpec{Match: matches[rng.IntN(len(matches))]}}
-			for _, l := range names {
-				if rng.IntN(3) == 0 {
-					rt.Spec.Listeners = append(rt.Spec.Listeners, l)
-				}
-			}
+			rt.Spec.Listeners = some(names)
+			rt.Spec.EventSources = some(sources)
 			routes[i] = rt
 			rs = append(rs, typedResource(v1alpha1.KindRoute, fmt.Sprintf("r%02d", i), rt, i+1))
 		}
@@ -93,13 +119,17 @@ func TestCheckMatchesMatchesOracle(t *testing.T) {
 		}
 		for _, d := range k.list() {
 			got[d.Line-1] = d.Related[0].Line - 1
-			reported++
+			for _, kind := range []string{"event source", "listener"} {
+				if strings.Contains(d.Message, " on "+kind+" ") {
+					reported[kind]++
+				}
+			}
 		}
 		want := make([]int, n)
 		for i := range n {
 			want[i] = -1
 			ci := routematch.CriteriaOf(&routes[i].Spec.Match)
-			si, alli := effectiveListeners(routes[i], gwListeners, hasGateway)
+			si, alli := effectivePlaces(routes[i], gw)
 			if !alli && len(si) == 0 {
 				continue
 			}
@@ -108,7 +138,7 @@ func TestCheckMatchesMatchesOracle(t *testing.T) {
 				if routematch.MatchKey(&ci) != routematch.MatchKey(&cj) {
 					continue
 				}
-				sj, allj := effectiveListeners(routes[j], gwListeners, hasGateway)
+				sj, allj := effectivePlaces(routes[j], gw)
 				shared := alli && (allj || len(sj) > 0) || allj && len(si) > 0
 				for _, l := range si {
 					shared = shared || slices.Contains(sj, l)
@@ -120,10 +150,10 @@ func TestCheckMatchesMatchesOracle(t *testing.T) {
 			}
 		}
 		if !slices.Equal(got, want) {
-			t.Fatalf("round %d (gateway %v): checkMatches reports %v, the oracle %v", round, hasGateway, got, want)
+			t.Fatalf("round %d (Gateway %v): checkMatches reports %v, the oracle %v", round, gw != nil, got, want)
 		}
 	}
-	if reported == 0 {
-		t.Fatal("no generated Bundle had identical criteria; the generator tests nothing")
+	if reported["event source"] == 0 || reported["listener"] == 0 {
+		t.Fatalf("findings by kind of place = %v: the generator tests only a part", reported)
 	}
 }

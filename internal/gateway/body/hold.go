@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
 // errStreamed is returned by Hold for a body that is not in memory.
@@ -17,7 +18,8 @@ var errStreamed = errors.New("body: a streamed request body cannot be held")
 var _ snapshot.BodyHolder = (*Request)(nil)
 
 // hold is the memory of one gated body that somebody still reads when its Request
-// has let go of it: the last one to read it gives it back.
+// has let go of it: the last one to read it gives it back. Of a lent body it is a
+// reservation alone, which is there while anybody reads it.
 type hold struct {
 	mu      sync.Mutex
 	readers int
@@ -27,7 +29,9 @@ type hold struct {
 
 // Hold implements snapshot.BodyHolder. The array of a gate serves no other body, and
 // its place stays reserved, until the last release, whatever becomes of q: its Reset,
-// another body in the place of this one, and the next request that uses q.
+// another body in the place of this one, and the next request that uses q. The
+// reservation of a lent body is the lender's and ends with the request, so it gets one
+// of its own here, which all who hold it share.
 func (q *Request) Hold() (b []byte, release func(), err error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -41,15 +45,31 @@ func (q *Request) Hold() (b []byte, release func(), err error) {
 	if q.hold == nil {
 		q.hold = new(hold)
 	}
-	return slices.Clip(q.cur), q.hold.enter(), nil
+	size := int64(0)
+	if q.lent {
+		size = int64(len(q.cur))
+	}
+	release, err = q.hold.enter(size, q.bud, q.stripe)
+	if err != nil {
+		return nil, nil, err
+	}
+	return slices.Clip(q.cur), release, nil
 }
 
-// enter adds somebody who reads the body until they call leave.
-func (h *hold) enter() (leave func()) {
+// enter adds somebody who reads the body until they call leave. The first one to read
+// a lent body of size bytes has them reserved from bud; the size is 0 for a body that
+// its Request has reserved.
+func (h *hold) enter(size int64, bud *Budget, s emit.Stripe) (leave func(), err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if size > 0 && h.readers == 0 {
+		h.acct.Bind(bud, Gate, s)
+		if err := h.acct.Reserve(size); err != nil {
+			return nil, err
+		}
+	}
 	h.readers++
-	return sync.OnceFunc(h.leave)
+	return sync.OnceFunc(h.leave), nil
 }
 
 // leave gives the memory back with the last reader, once the Request has let go of it.

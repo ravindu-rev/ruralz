@@ -1,0 +1,5 @@
+ruralz.yaml:94:7 error RZ-CFG-005 Route/calls spec.upstreams[name=calls]: Upstream "calls" has protocol grpc, and the messages that match.topic takes go to http, kafka, nats and mqtt Upstreams (declared in ruralz.yaml:33:1)
+ruralz.yaml:104:7 error RZ-CFG-005 Route/graph spec.upstreams[name=graph]: Upstream "graph" has protocol graphql, and the messages that match.topic takes go to http, kafka, nats and mqtt Upstreams (declared in ruralz.yaml:42:1)
+ruralz.yaml:114:7 error RZ-CFG-005 Route/sessions spec.upstreams[name=sessions]: Upstream "sessions" has protocol websocket, and the messages that match.topic takes go to http, kafka, nats and mqtt Upstreams (declared in ruralz.yaml:51:1)
+ruralz.yaml:124:7 error RZ-CFG-005 Route/models spec.upstreams[name=models]: Upstream "models" has protocol ai, and the messages that match.topic takes go to http, kafka, nats and mqtt Upstreams (declared in ruralz.yaml:60:1)
+ruralz.yaml:140:19 error RZ-CFG-005 Route/step spec.composition.steps[name=answer].upstream: step "answer" calls Upstream "models" of protocol ai, and a step of a Route with match.topic calls an http Upstream (declared in ruralz.yaml:60:1)

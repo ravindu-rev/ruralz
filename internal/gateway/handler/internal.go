@@ -86,24 +86,27 @@ func (st *state) internal(ctx context.Context, q *filter.InternalRequest) (*filt
 func (st *state) serveInternal(ctx context.Context, w http.ResponseWriter, r *http.Request) (whole bool) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	whole = true
-	defer func() {
-		v := recover()
-		if v == nil {
-			return
-		}
-		if err, ok := v.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
-			panic(v)
-		}
-		whole = false
-	}()
+	defer func() { whole = !aborted(recover()) }()
 	c := st.caller
 	st.begin(w, r, c.conn, st.h.clk.Now(), cancel)
 	defer st.release()
 	defer st.recoverFault(ctx)
 	st.snap = c.snap
 	st.handle(ctx)
-	return whole
+	return true
+}
+
+// aborted takes what recover returned at the end of a request that no server of net/http
+// runs, and reports whether the request was aborted: it is over, and the one who runs it
+// goes on. Any other panic passes on.
+func aborted(v any) bool {
+	if v == nil {
+		return false
+	}
+	if err, ok := v.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+		return true
+	}
+	panic(v)
 }
 
 // decide makes the sampling decision of the request: a client's from its

@@ -33,7 +33,11 @@
 // A subprotocol that is the credential of a page leaves the header section before
 // anything reads that, for the auth Policies of a WebSocket handshake alone
 // (docs/architecture/08-security-and-identity.md "Credentials of a page that opens a
-// WebSocket"). Before routing, in order: CONNECT is 404 RZ-RT-001; a header block over
+// WebSocket"). Request hardening looks at the request before the sampling decision, the
+// span, the Router, a Phase or an expression does, since a CEL program that is cheap for
+// every request within the limits runs without counting its cost (internal/cel). A request
+// that it refuses is read by nothing but the condition and the fields of its access record.
+// Before routing, in order: CONNECT is 404 RZ-RT-001; a header block over
 // the snapshot's limits.maxRequestHeaderBytes or MaxFieldLines is 431
 // RZ-RT-002, counted as RFC 9113's field-list size for every protocol, the
 // request target included; conflicting framing net/http let through (a
@@ -216,6 +220,39 @@
 //     gateway-added time of the client's request.
 //   - It starts no other internal request.
 //   - A fault in it is answered 500 RZ-RT-025 to the Filter alone.
+//
+// # Messages
+//
+// Run is one attempt of a message that an event source took from its broker, or that an
+// MQTT device published (docs/architecture/07-multi-protocol.md "A message as a request").
+// The message becomes a request (message.load), which takes the same path as one of a
+// client, on the goroutine of its caller. The rest is what sets it apart:
+//
+//   - It has no connection: its stripe is one of those that connections get
+//     (retire.Holder.ConnStripe), and there are no deadlines of client I/O, no pre-routing
+//     limiter, no Early Hints and no share of the long-lived operations.
+//   - Its pin comes before its in-flight unit, since the snapshot says first whether the
+//     message may still run as it is (ingress.Arrival.Fits). Neither has to be waited for.
+//   - As much of its header section is read as net/http reads of a client's: 256 KiB and
+//     500 values. More is 431 RZ-RT-002, as is a header block over the limits of the
+//     snapshot, and what an access record tells of such a message is bounded as for a client.
+//   - Its body is the value of the message where the caller has it, which is neither copied
+//     nor reserved a second time (exchange.Request.LendBody).
+//   - The identity of a device that signed in is there before the first Phase, and the chain
+//     has no Policy that would ask for it again (docs/architecture/07-multi-protocol.md
+//     "MQTT listeners").
+//   - Nobody gets its answer. The body is read to its end within the Route timeout and
+//     dropped, an event stream too, so that the connection to the Upstream can be used
+//     again. One that breaks off or does not end in time is no answer.
+//   - How it ended (ingress.Ending) is settled with the status and the code of the answer
+//     that a client would have got, and with what the legs said: whether an Upstream may
+//     have the message, whether a broker refused it for good, and how long the Upstream
+//     wants to be left alone.
+//   - An attempt of an event source's message that found no room, or no Upstream, is none:
+//     the message waits. Its Policies give back what they took, and no onLog, request
+//     metric, count of a Rollout, access record, /tap event or span is left (withdraw). Since
+//     only the end tells, the copies for mirrors and the child spans wait for it.
+//   - A fault in it ends it with 500 RZ-RT-025 and goes no further.
 //
 // # The response
 //

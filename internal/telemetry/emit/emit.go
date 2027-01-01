@@ -63,7 +63,8 @@ type Exemplar struct {
 // index into the handle arrays below; Num* is the array length.
 
 // Protocols of a connection: http1, http2, http3, and mqtt for that of a
-// device (catalog.ConnectionProtocols).
+// device (catalog.ConnectionProtocols). A message counts under mqtt too, whether
+// a device or an MQTT broker has sent it.
 const (
 	ProtoHTTP1 = iota
 	ProtoHTTP2
@@ -80,9 +81,17 @@ const (
 	ProtoWebSocket
 	ProtoGRPC
 	ProtoGraphQL
-	NumRequestProtocols
 	// NumSessionProtocols is how many protocols sessions have.
-	NumSessionProtocols = NumRequestProtocols - NumProtocols
+	NumSessionProtocols = iota
+)
+
+// Protocols of a message that comes from a broker: kafka, nats. Nobody has a
+// connection of these to a listener, so they follow those of the sessions.
+const (
+	ProtoKafka = iota + NumProtocols + NumSessionProtocols
+	ProtoNATS
+	// NumRequestProtocols is how many protocols a request can count under.
+	NumRequestProtocols
 )
 
 // Origins: upstream, node, dependency.
@@ -357,12 +366,13 @@ const (
 )
 
 // ListenerRequests counts ruralz_http_listener_requests_total; protocol is
-// a connection's or a session's.
+// a connection's, a session's or a message's.
 type ListenerRequests interface {
 	Inc(s Stripe, protocol int, status int, origin int)
 }
 
-// ListenerMetrics are one listener's handles.
+// ListenerMetrics are the handles of one value of the label listener: a listener
+// or an event source.
 type ListenerMetrics struct {
 	Requests        ListenerRequests
 	GatewayDuration Histogram
@@ -566,6 +576,8 @@ type NodeMetrics struct {
 
 // Shape is what admission needs from a compiled Revision.
 type Shape struct {
+	// Listeners are the listeners of the Gateway and its event sources, no two
+	// with one name.
 	Listeners []string
 	Routes    []string
 	Upstreams []string
@@ -575,6 +587,10 @@ type Shape struct {
 	// label sets of mqtt alone, which no other listener has, and only they have
 	// those of ListenerMetrics.Devices.
 	DeviceListeners []string
+	// EventSources are those of Listeners that are event sources. Of the families
+	// with the label protocol each has the label sets of its own protocol alone, and it
+	// has none about the connections of clients, since the Node connects to its broker.
+	EventSources []EventSourceShape
 	// CachedRoutes are the names (a subset of Routes) of the Routes whose
 	// effective chain holds a cache Policy at any scope. Only these get
 	// ruralz_cache_requests_total and ruralz_cache_revalidations_total
@@ -605,6 +621,13 @@ type Shape struct {
 	Mirrors []MirrorShape
 	// AI are the AI Routes and what they call; empty without any.
 	AI AIShape
+}
+
+// EventSourceShape names an event source for admission.
+type EventSourceShape struct {
+	Name string
+	// Protocol is the protocol of its messages: ProtoKafka, ProtoNATS or ProtoMQTT.
+	Protocol int
 }
 
 // BrokerShape names the Upstream of a message broker for admission.
@@ -746,6 +769,35 @@ type UpstreamAttrs struct {
 	Messaging string
 }
 
+// MessageAttrs are the attributes of the CONSUMER span of an attempt of a message that
+// is a request, known at its start (docs/architecture/10-observability.md "Span model").
+type MessageAttrs struct {
+	// Listener is the event source or the MQTT listener that the message came from, and
+	// System its messaging system: kafka, nats or mqtt.
+	Listener, System string
+	// Topic is the topic or the subject, and ID the ID of the message, "" without one.
+	Topic, ID string
+	// Group is the consumer group of an event source, "" for the message of a device.
+	Group string
+	// Partition and Offset are where Kafka has the message; Partition is "" for every
+	// other system.
+	Partition string
+	Offset    int64
+	// Tentative says that the attempt may turn out to be none, so the spans below this
+	// one wait until it has ended (MessageSpan).
+	Tentative bool
+}
+
+// MessageSpan is the span of a sampled attempt of a message. Where the attempt is
+// Tentative, the spans below it, which end before it does, are exported once End says
+// that it was an attempt.
+type MessageSpan interface {
+	Span
+	// Discard takes the place of End for a tentative attempt that was none: neither
+	// this span nor any below it is exported, and nothing counts them.
+	Discard()
+}
+
 // Tracer makes the per-request trace decision and starts spans. Span names
 // are precomputed at compile time (catalog.FilterSpanName).
 type Tracer interface {
@@ -763,6 +815,10 @@ type Tracer interface {
 	// allocates nothing.
 	DecideChild(parent, d *Decision)
 	StartServer(ctx context.Context, d *Decision, method string, a ServerAttrs) (context.Context, Span)
+	// StartMessage starts the CONSUMER span of an attempt of a message that is a
+	// request, which takes the place of the server span. It is a MessageSpan while the
+	// spans of sampled requests are exported.
+	StartMessage(ctx context.Context, d *Decision, a MessageAttrs) (context.Context, Span)
 	StartRouteMatch(ctx context.Context) (context.Context, Span)
 	StartFilter(ctx context.Context, spanName string, a FilterAttrs) (context.Context, Span)
 	StartUpstream(ctx context.Context, spanName string, a UpstreamAttrs) (context.Context, Span)
@@ -798,7 +854,10 @@ func (noopExcluder) Leave(time.Time) {}
 // never views of pooled buffers; the writer truncates and encodes. Messages
 // is true for a stream or session whose messages were counted, MessagesIn
 // those the client sent and MessagesOut those it got; the record of any
-// other request holds no counts.
+// other request holds no counts. MessagePosition is where the broker of an event
+// source has the message that the request stands for, "" where it says no place, and
+// MessageAttempt which attempt of the message this is, from 1 and zero for every other
+// request.
 type AccessRecord struct {
 	Start                                time.Time
 	TraceID                              [16]byte
@@ -813,6 +872,8 @@ type AccessRecord struct {
 	RequestBytes, ResponseBytes          int64
 	Messages                             bool
 	MessagesIn, MessagesOut              int64
+	MessagePosition                      string
+	MessageAttempt                       int
 	GatewayDuration                      time.Duration
 	GatewayDurationSkipped               bool
 	UpstreamDuration, StateStoreDuration time.Duration

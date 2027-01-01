@@ -36,7 +36,8 @@ type Start struct {
 	Time time.Time
 	// Listener is the listener name.
 	Listener string
-	// Scheme is "http" or "https".
+	// Scheme is "http" or "https", and for a message the protocol that brought it
+	// (docs/architecture/07-multi-protocol.md "A message as a request").
 	Scheme string
 	// Path is the one normalized path (routematch.NormalizePath).
 	Path string
@@ -45,6 +46,12 @@ type Start struct {
 	Source filter.Source
 	// TLS is the connection's TLS state; nil on cleartext.
 	TLS *filter.ConnTLS
+	// Identity is who sends the request where that was known before it: the device that
+	// published a message, as it signed in when it connected
+	// (docs/architecture/07-multi-protocol.md "MQTT listeners"). It is recorded as
+	// filter.Exchange.SetIdentity does, before the Router reads the request. nil for a
+	// request that the Policies of its Route authenticate.
+	Identity *filter.Identity
 	// Stripe is the request's metric stripe.
 	Stripe emit.Stripe
 	// Limits are the pinned snapshot's effective limits.
@@ -157,7 +164,7 @@ type Request struct {
 	replies body.Account
 
 	// The request body, its beginning when that was read before the Route was
-	// known (ReadPrefix), whether PrepareBody or GateBody gated it for the
+	// known (ReadPrefix), whether PrepareBody, GateBody or LendBody gated it for the
 	// Policies, and its decoded view.
 	reqBody body.Request
 	prefix  *body.Prefix
@@ -223,8 +230,9 @@ var (
 
 // Begin starts x for r, whose Body and ContentLength PrepareBody reads
 // later. It builds the pre-route activation (request without body, source,
-// the Node's region, now), binds the buffer account and resets the
-// gateway-added timer. Until PrepareBody, the request body is empty.
+// the Node's region, now, and consumer and auth of a sender who is known
+// already), binds the buffer account and resets the gateway-added timer. Until
+// PrepareBody or LendBody, the request body is empty.
 func (x *Request) Begin(r *http.Request, s *Start) {
 	x.hreq = r
 	x.traceID = s.TraceID
@@ -255,6 +263,9 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 	}
 	x.srcView = expr.Source{IP: s.Source.IP, Port: int(s.Source.Port), TLSVersion: tlsVersion(s.TLS)}
 	x.vars = expr.Vars{Request: &x.req, Source: &x.srcView, Region: x.pool.region, Now: s.Time.UTC()}
+	if s.Identity != nil {
+		_ = x.setIdentity(s.Identity) // The first one of a request never fails.
+	}
 	x.match = snapshot.MatchRequest{Host: r.Host, Path: s.Path, Method: r.Method, Header: x.hdr, Vars: &x.vars}
 	x.timer.Reset(s.Time)
 
@@ -443,6 +454,22 @@ func (x *Request) GateBody(ctx context.Context, b []byte) error {
 	return x.strictJSON()
 }
 
+// LendBody makes b the request body in the place of PrepareBody: the value of a
+// message, which the caller has reserved and nobody ever changes, and which is read in
+// place (body.Request.Lend). It is whole in memory on every Route, so a leg can send it
+// again on each. The Policies of a Route that does not gate the body see no more of it
+// than of a streamed one. b over limits.maxRequestBodyBytes is filter.ErrTooLarge, which
+// body.Code maps with body.SideRequest, and b is held to strict JSON as in PrepareBody.
+func (x *Request) LendBody(b []byte) error {
+	x.invalidateRequestView()
+	x.gated = false
+	if err := x.reqBody.Lend(b, x.limits.MaxRequestBodyBytes, x.pool.budget, x.stripe); err != nil {
+		return err
+	}
+	x.gated = x.route != nil && x.route.Body.RequestGate
+	return x.strictJSON()
+}
+
 // FixBody has the request body stay what it is, a stream of messages: no Policy
 // puts a body of its own in its place.
 func (x *Request) FixBody() { x.fixed = true }
@@ -621,7 +648,7 @@ func (x *Request) requestPhase() bool {
 }
 
 // gatedRequest returns the gated request body (nil when empty); ok is
-// false when neither PrepareBody nor GateBody gated it.
+// false when none of PrepareBody, GateBody and LendBody gated it.
 func (x *Request) gatedRequest() (b []byte, ok bool) {
 	if !x.gated {
 		return nil, false
