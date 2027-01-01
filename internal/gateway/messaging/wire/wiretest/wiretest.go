@@ -85,6 +85,9 @@ func (n *Names) Last() string {
 type States struct {
 	// clk goes on while a test waits; nil for a client on the time of day.
 	clk *clocktest.Fake
+	// steady is held while clk moves, and by an attempt that begins, which so never
+	// begins in the middle of that.
+	steady sync.Mutex
 
 	mu   sync.Mutex
 	all  []messaging.State
@@ -113,9 +116,11 @@ type attempt struct {
 func (s *States) dial(dial func(ctx context.Context, network, address string) (net.Conn, error)) func(ctx context.Context, network, address string) (net.Conn, error) {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		a := &attempt{s: s}
+		s.steady.Lock()
 		s.mu.Lock()
 		s.attempts[a] = struct{}{}
 		s.mu.Unlock()
+		s.steady.Unlock()
 		conn, err := dial(ctx, network, address)
 		if err != nil {
 			a.over()
@@ -153,7 +158,7 @@ func (s *States) Await(t *testing.T, what string, ok func(messaging.State) bool)
 	t.Helper()
 	for deadline := time.After(Patience); ; {
 		s.mu.Lock()
-		told, trying := s.told, len(s.attempts) > 0
+		told := s.told
 		if n := len(s.all); n > 0 && ok(s.all[n-1]) {
 			st := s.all[n-1]
 			s.mu.Unlock()
@@ -163,12 +168,26 @@ func (s *States) Await(t *testing.T, what string, ok func(messaging.State) bool)
 		select {
 		case <-told:
 		case <-time.After(5 * time.Millisecond):
-			if s.clk != nil && !trying {
-				s.clk.Advance(time.Second)
-			}
+			s.pass(told)
 		case <-deadline:
 			t.Fatalf("the client never said that it is %s; it said %v", what, s.All())
 		}
+	}
+}
+
+// pass lets a second pass, unless the client is in an attempt or has told a state since
+// it made told: what it has begun in that state counts from the time as it is.
+func (s *States) pass(told chan struct{}) {
+	if s.clk == nil {
+		return
+	}
+	s.steady.Lock()
+	defer s.steady.Unlock()
+	s.mu.Lock()
+	still := len(s.attempts) > 0 || s.told != told
+	s.mu.Unlock()
+	if !still {
+		s.clk.Advance(time.Second)
 	}
 }
 
