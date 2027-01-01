@@ -103,10 +103,10 @@ func (d projectDecoder) checkABI(root *tree.Node, p *Project) {
 	}
 }
 
-// readModule is the Compile of a project whose filter is built already: it returns the
-// file that module names, which no symbolic link leads out of the project. One past the
-// limit of a Plugin artifact comes as so much more that the check refuses it.
-func readModule(_ context.Context, _ command.IO, p *Project) ([]byte, error) {
+// readModule returns the module of a project whose filter is built already, the file that
+// module names, which no symbolic link leads out of the project. One past the limit of a
+// Plugin artifact comes as so much more that the check refuses it.
+func readModule(p *Project) ([]byte, error) {
 	f, err := os.OpenInRoot(p.Dir, filepath.FromSlash(p.Module))
 	if err != nil {
 		return nil, command.NoResultf("cannot read the module of %s: %w", p.Name, err)

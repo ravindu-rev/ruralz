@@ -109,7 +109,7 @@ type Project struct {
 
 // ModulePath is where build writes the project's module:
 // build/<name>.wasm under its directory.
-func (p *Project) ModulePath() string { return filepath.Join(p.Dir, "build", p.Name+".wasm") }
+func (p *Project) ModulePath() string { return p.outputPath(p.Name + ".wasm") }
 
 // nameRE is an RFC 1123 label, the form a Plugin's metadata.name and the
 // project's module and crate names share.

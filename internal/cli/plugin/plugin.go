@@ -373,17 +373,24 @@ type built struct {
 }
 
 // build compiles p and checks its module as a Node's activation does,
-// writing it to p.ModulePath(). A compile that fails, and a module the
-// check refuses, print why and exit 1; a missing toolchain exits 2.
+// writing it to p.ModulePath(), and the script of a TypeScript Plugin beside
+// it. A compile that fails, and a module the check refuses, print why and
+// exit 1; a missing toolchain exits 2.
 func build(ctx context.Context, sio command.IO, o Options, p *Project) (built, error) {
-	compile := o.Compile
+	var module, script []byte
+	var err error
 	switch {
 	case p.Module != "":
-		compile = readModule
-	case compile == nil:
-		compile = runToolchain
+		module, err = readModule(p)
+	case o.Compile != nil:
+		module, err = o.Compile(ctx, sio, p)
+	case p.Language == LanguageTypeScript:
+		var out typescript.Output
+		out, err = typescript.Build(ctx, typescript.Project{Dir: p.Dir, Capabilities: p.Spec.Capabilities, Stderr: sio.Stderr})
+		module, script = out.Module, out.Script
+	default:
+		module, err = runToolchain(ctx, sio, p)
 	}
-	module, err := compile(ctx, sio, p)
 	if err != nil {
 		var exit *command.ExitError
 		if errors.As(err, &exit) {
@@ -392,11 +399,14 @@ func build(ctx context.Context, sio command.IO, o Options, p *Project) (built, e
 		_, _ = fmt.Fprintf(sio.Stderr, "ruralz plugin: the %s build of %s failed: %v\n", p.Language, p.Name, err)
 		return built{}, command.Negative()
 	}
-	if err := os.MkdirAll(filepath.Dir(p.ModulePath()), 0o750); err != nil {
-		return built{}, command.NoResultf("ruralz plugin: %w", err)
+	if script != nil {
+		// The positions of the script's errors are in this file.
+		if err := p.write(typescript.ScriptName, script); err != nil {
+			return built{}, err
+		}
 	}
-	if err := os.WriteFile(p.ModulePath(), module, 0o600); err != nil {
-		return built{}, command.NoResultf("ruralz plugin: %w", err)
+	if err := p.write(filepath.Base(p.ModulePath()), module); err != nil {
+		return built{}, err
 	}
 	info, err := pluginhost.Inspect(module)
 	if err == nil {
@@ -412,8 +422,9 @@ func build(ctx context.Context, sio command.IO, o Options, p *Project) (built, e
 	return built{module: module, digest: "sha256:" + hex.EncodeToString(sum[:]), info: info}, nil
 }
 
-// runToolchain compiles p with its language's toolchain on PATH, which
-// writes its output to the standard error; a missing toolchain exits 2.
+// runToolchain compiles p, whose language is not TypeScript, with that
+// language's toolchain on PATH, which writes its output to the standard error;
+// a missing toolchain exits 2.
 func runToolchain(ctx context.Context, sio command.IO, p *Project) ([]byte, error) {
 	switch p.Language {
 	case LanguageGo:
@@ -449,20 +460,6 @@ func runToolchain(ctx context.Context, sio command.IO, p *Project) ([]byte, erro
 			return nil, fmt.Errorf("cargo wrote no %s: the crate's name must be the Plugin's: %w", mod, err)
 		}
 		return b, nil
-	case LanguageTypeScript:
-		out, err := typescript.Build(ctx, typescript.Project{Dir: p.Dir, Capabilities: p.Spec.Capabilities, Stderr: sio.Stderr})
-		if err != nil {
-			return nil, err
-		}
-		// The positions of the script's errors are in this file.
-		script := filepath.Join(filepath.Dir(p.ModulePath()), typescript.ScriptName)
-		if err := os.MkdirAll(filepath.Dir(script), 0o750); err != nil {
-			return nil, command.NoResultf("ruralz plugin: %w", err)
-		}
-		if err := os.WriteFile(script, out.Script, 0o600); err != nil {
-			return nil, command.NoResultf("ruralz plugin: %w", err)
-		}
-		return out.Module, nil
 	case LanguageCSharp:
 		noteExperiment(sio, p.Language)
 		return csharp.Build(ctx, csharp.Project{
@@ -473,13 +470,16 @@ func runToolchain(ctx context.Context, sio command.IO, p *Project) ([]byte, erro
 }
 
 // buildGo compiles the Go package in p's directory with compiler, whose build
-// command is args, under the environment with env added. It writes the module
-// to p.ModulePath() and returns it.
+// command is args, under the environment with env added, and returns the
+// module. The compiler writes it into a temporary folder, which is gone when
+// the command ends: in the project it would follow a link that is there.
 func buildGo(ctx context.Context, sio command.IO, p *Project, env []string, compiler string, args ...string) ([]byte, error) {
-	if err := os.MkdirAll(filepath.Dir(p.ModulePath()), 0o750); err != nil {
+	dir, err := os.MkdirTemp("", "ruralz-plugin-")
+	if err != nil {
 		return nil, command.NoResultf("ruralz plugin: %w", err)
 	}
-	out, err := filepath.Abs(p.ModulePath())
+	defer func() { _ = os.RemoveAll(dir) }()
+	out, err := filepath.Abs(filepath.Join(dir, filepath.Base(p.ModulePath())))
 	if err != nil {
 		return nil, command.NoResultf("ruralz plugin: %w", err)
 	}
