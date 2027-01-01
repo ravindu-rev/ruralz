@@ -191,6 +191,34 @@ func TestInputCaps(t *testing.T) {
 	}
 }
 
+// TestInputCapsOfAPlugin: a Plugin that may write header fields of the client's
+// request writes as many as it has time for, so no bound holds for that request.
+func TestInputCapsOfAPlugin(t *testing.T) {
+	const writes = "  capabilities: [request.headers.write]\n"
+	for _, tc := range []struct {
+		name, phase, capabilities string
+		route, upstream           string // the Policies of the Route and of its Upstream
+		want                      int64
+	}{
+		{name: "in onRequestHeaders", phase: "onRequestHeaders", capabilities: writes, route: attach("edit"), want: -1},
+		{name: "in onRequestBody", phase: "onRequestBody", capabilities: writes, route: attach("edit"), want: -1},
+		{name: "without the capability", phase: "onRequestHeaders", route: attach("edit")},
+		{name: "on the Upstream leg", phase: "onUpstreamRequest", capabilities: writes, upstream: attach("edit")},
+		{name: "on no Route", phase: "onRequestHeaders", capabilities: writes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.mustCompile(h.validate(
+				gateway(""), upstreamDoc("orders", "127.0.0.1:9001", tc.upstream), routeDoc("a", "/a", "orders", tc.route),
+				pluginDoc("editor", tc.phase, tc.capabilities), pluginPolicyDoc("edit", "editor"),
+			), nil)
+			if caps, _ := h.cel.lastCaps(t); caps.AddedHeaderBytes != tc.want {
+				t.Errorf("AddedHeaderBytes = %d, want %d", caps.AddedHeaderBytes, tc.want)
+			}
+		})
+	}
+}
+
 // TestListeners covers the compiled listeners: in name order, each with
 // its protocol, port, PROXY protocol, hostnames and metric handles; an
 // https listener with its TLS settings: the minimum version (1.3 unless

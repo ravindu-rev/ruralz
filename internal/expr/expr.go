@@ -422,7 +422,8 @@ type InputCaps struct {
 	// query and headers, keys, values and entry counts alike, in bytes or
 	// entries. It is the snapshot's effective
 	// limits.maxRequestHeaderBytes, above which RZ-RT-002 refuses the
-	// request before any expression runs, and to which the request of a
+	// request before any expression but accessLog.when runs, whose request
+	// counts as unbounded for that, and to which the request of a
 	// message is cut for its dead letter; that count includes the request
 	// target, the HTTP/1.1 request line or the HTTP/2 and HTTP/3
 	// pseudo-header fields, so the one limit bounds the method, host, path
@@ -442,7 +443,8 @@ type InputCaps struct {
 	// rewritten path may hold plus 4 bytes, and for a config that may
 	// rewrite the body the Content-Type and Content-Length lines a new body
 	// takes. A negative value leaves the request's fields unbounded, for a
-	// snapshot with an edit no bound covers.
+	// snapshot with an edit no bound covers: a Plugin may write as many
+	// header fields as it has time for.
 	AddedHeaderBytes int64
 	// ClaimsBytes bounds auth.claims: every string, map and list of a
 	// verified token's payload, in bytes or entries. auth.jwt decodes a

@@ -100,6 +100,8 @@ func TestTrackingFollowsTheCaps(t *testing.T) {
 		{"when first evaluated in onUpstreamRequest", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnUpstreamRequest}, headerLiteral, caps, true},
 		{"when first evaluated in onRequestHeaders", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnRequestHeaders}, headerLiteral, caps, false},
 		{"retryOn, over the attempt's request", at(expr.PlaceRetryOn), headerLiteral, caps, true},
+		{"accessLog.when, over a request of any size", at(expr.PlaceAccessLogWhen), headerLiteral, caps, true},
+		{"accessLog.when, over the response alone", at(expr.PlaceAccessLogWhen), `response.status >= 400 || response.code != ""`, caps, false},
 	}
 	c := newCompiler(t)
 	for _, tt := range tests {
@@ -135,11 +137,11 @@ func TestCapOf(t *testing.T) {
 		},
 	}
 	tests := []struct {
-		path   string
-		client bool
-		caps   expr.InputCaps
-		want   uint64
-		capped bool
+		path    string
+		bounded bool
+		caps    expr.InputCaps
+		want    uint64
+		capped  bool
 	}{
 		{"request.method", true, caps, 1024, true},
 		{"request.scheme", true, caps, 1024, true},
@@ -188,19 +190,20 @@ func TestCapOf(t *testing.T) {
 		{"consumer.tags", true, expr.InputCaps{Consumers: expr.ConsumerCaps{Known: true, Tags: -1}}, 0, false},
 	}
 	for _, tt := range tests {
-		e := cappedEstimator{caps: tt.caps, clientRequest: tt.client}
+		e := cappedEstimator{caps: tt.caps, boundedRequest: tt.bounded}
 		got, ok := e.capOf(strings.Split(tt.path, "."))
 		if got != tt.want || ok != tt.capped {
-			t.Errorf("capOf(%s, client %v) = %d, %v; want %d, %v", tt.path, tt.client, got, ok, tt.want, tt.capped)
+			t.Errorf("capOf(%s, bounded %v) = %d, %v; want %d, %v", tt.path, tt.bounded, got, ok, tt.want, tt.capped)
 		}
 	}
 }
 
-// TestClientRequestSites checks which sites read the client request, whose
-// header block the caps bound: the client-leg places, and not the
-// outgoing request of an Upstream-scope Policy, an upstream-leg
-// Policy.spec.when or an Upstream field.
-func TestClientRequestSites(t *testing.T) {
+// TestBoundedRequestSites checks at which sites the caps bound the request: at the
+// client-leg places, whose request is within the header limit, and not at those
+// that read the outgoing request, an Upstream-scope Policy, an upstream-leg
+// Policy.spec.when or an Upstream field, nor in accessLog.when, which judges a
+// request that was refused for its size too.
+func TestBoundedRequestSites(t *testing.T) {
 	tests := []struct {
 		site expr.Site
 		want bool
@@ -209,7 +212,7 @@ func TestClientRequestSites(t *testing.T) {
 		{at(expr.PlaceRouteMatchWhen), true},
 		{expr.Site{Place: expr.PlaceRateLimitKey, Scope: phase.ScopeGateway}, true},
 		{routeSite(expr.PlaceHeadersResponseValue), true},
-		{at(expr.PlaceAccessLogWhen), true},
+		{at(expr.PlaceAccessLogWhen), false},
 		{sequential(expr.PlaceStepPathExpression), true},
 		{expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnRequestBody}, true},
 		{expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnResponse}, true},
@@ -233,8 +236,8 @@ func TestClientRequestSites(t *testing.T) {
 		if !ok {
 			t.Fatalf("resolve(%+v) failed", tt.site)
 		}
-		if se.clientRequest != tt.want {
-			t.Errorf("site %+v reads the client request: %v, want %v", tt.site, se.clientRequest, tt.want)
+		if se.boundedRequest != tt.want {
+			t.Errorf("site %+v reads a bounded request: %v, want %v", tt.site, se.boundedRequest, tt.want)
 		}
 	}
 }

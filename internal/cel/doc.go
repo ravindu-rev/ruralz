@@ -78,8 +78,9 @@
 // (expr.InputCaps, passed to NewBuilder), decides runtime tracking: the
 // client request's fields at the header cap, which counts the request
 // target, plus Policy edits, the claims and the Route and Consumer fields
-// at their caps, and every other value, such as a body or a field of a call
-// result, unbounded. A program whose bound under the caps stays within
+// at their caps, and every other value, such as a body, a field of a call
+// result or the request that accessLog.when reads, which may be one that
+// was refused for its size, unbounded. A program whose bound under the caps stays within
 // 1,000,000 units cannot reach the cost limit and evaluates without cost
 // tracking; any other one evaluates under that limit (target). A program
 // is reused across snapshots only under equal caps.

@@ -202,7 +202,7 @@ func TestEstimatorsAnswerElementNodes(t *testing.T) {
 	nominal := nominalEstimator{elements: map[string]bool{
 		elementKey([]string{"request", "body", "items", "@items"}): true,
 	}}
-	capped := cappedEstimator{caps: exampleCaps(), clientRequest: true}
+	capped := cappedEstimator{caps: exampleCaps(), boundedRequest: true}
 	tests := []struct {
 		path         string
 		typ          *types.Type

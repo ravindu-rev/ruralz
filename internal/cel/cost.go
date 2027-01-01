@@ -107,9 +107,9 @@ func (nominalEstimator) EstimateCallCost(string, string, *cost.AstNode, []cost.A
 // With the zero caps every input is unbounded.
 type cappedEstimator struct {
 	caps expr.InputCaps
-	// clientRequest reports that request is the client request, whose
-	// header block the caps bound (siteEnv.clientRequest).
-	clientRequest bool
+	// boundedRequest reports that the caps bound request
+	// (siteEnv.boundedRequest).
+	boundedRequest bool
 }
 
 // EstimateSize implements cost.Estimator. Objects, types and null have
@@ -141,7 +141,7 @@ func (e cappedEstimator) capOf(path []string) (uint64, bool) {
 	case "request":
 		switch path[1] {
 		case "method", "scheme", "host", "path", "pathParams", "rawPathParams", "query", "headers":
-			if !e.clientRequest || c.RequestHeaderBytes <= 0 || c.AddedHeaderBytes < 0 {
+			if !e.boundedRequest || c.RequestHeaderBytes <= 0 || c.AddedHeaderBytes < 0 {
 				return 0, false
 			}
 			return uint64(c.RequestHeaderBytes) + uint64(c.AddedHeaderBytes), true

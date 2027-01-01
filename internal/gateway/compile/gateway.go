@@ -141,7 +141,8 @@ func (b *build) prepare() {
 // expression reads them (expr.InputCaps.AddedHeaderBytes): over the
 // Route's effective chain, the request side of each headers Policy
 // (header.AddedRequestBytes) and each transform.request Policy
-// (request.AddedRequestBytes).
+// (request.AddedRequestBytes). It is -1, for no bound, where a Plugin may write
+// header fields of that request.
 func (b *build) addedHeaderBytes() int64 {
 	var most int64
 	for _, ch := range b.v.Chains {
@@ -154,6 +155,9 @@ func (b *build) addedHeaderBytes() int64 {
 			if r == nil {
 				continue
 			}
+			if b.writesRequest(r) {
+				return -1
+			}
 			switch cfg := r.res.Config.(type) {
 			case *v1alpha1.HeadersConfig:
 				sum += header.AddedRequestBytes(cfg)
@@ -164,6 +168,17 @@ func (b *build) addedHeaderBytes() int64 {
 		most = max(most, sum)
 	}
 	return most
+}
+
+// writesRequest reports whether a, of a client leg, runs a Plugin that may write
+// header fields of the client's request.
+func (b *build) writesRequest(a *attachment) bool {
+	if a.pol.Spec.Type != v1alpha1.PolicyTypePlugin ||
+		!a.key.phases.Has(phase.OnRequestHeaders) && !a.key.phases.Has(phase.OnRequestBody) {
+		return false
+	}
+	p, ok := b.b.Plugin(a.pol.Spec.Plugin)
+	return ok && slices.Contains(p.Spec.Capabilities, v1alpha1.CapabilityRequestHeadersWrite)
 }
 
 // compileGateway compiles the Node-wide settings of the Revision: the

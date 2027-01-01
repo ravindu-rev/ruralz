@@ -275,6 +275,44 @@ func TestAccessLogWhenOnPreRouting(t *testing.T) {
 	}
 }
 
+// TestAccessLogWhenOfALargeRequest checks that accessLog.when keeps its cost limit over
+// a request that was refused for its size, of which it reads more than any other
+// expression of the Revision can: passing that limit is a runtime error, which writes
+// the record.
+func TestAccessLogWhenOfALargeRequest(t *testing.T) {
+	// It costs 0.01 units for each byte of the header times each of the text.
+	src := `request.headers["x-large"].contains("` + strings.Repeat("z", 450) + `")`
+	when, iss := celtest.Compiler(t).NewBuilder(nil, celtest.Caps(nil)).Compile(celtest.At(expr.PlaceAccessLogWhen), src)
+	if when == nil {
+		t.Fatalf("accessLog.when: %+v", iss)
+	}
+	for _, tt := range []struct {
+		name            string
+		size            int
+		status          int
+		records, errors int64
+	}{
+		{"within the limit of the Revision", 60 << 10, http.StatusNotFound, 0, 0},
+		{"over it", 250 << 10, http.StatusRequestHeaderFieldsTooLarge, 1, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			k := newKit(t)
+			k.publish(handlertest.Spec{AccessLogWhen: when})
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://api.example/", http.NoBody)
+			r.Header.Set("X-Large", strings.Repeat("a", tt.size))
+			if w := k.do(r); w.Code != tt.status {
+				t.Errorf("status %d, want %d", w.Code, tt.status)
+			}
+			if n := int64(len(k.alog.Records())); n != tt.records {
+				t.Errorf("records = %d, want %d", n, tt.records)
+			}
+			if n := k.node.CELErrors.Value(); n != tt.errors {
+				t.Errorf("access log CEL errors = %d, want %d", n, tt.errors)
+			}
+		})
+	}
+}
+
 // TestAccessRecordFields checks the record fields the handler fills: the
 // server span context and sampling, the TLS version, the request body
 // bytes, the gateway-added and Upstream durations, and an exemplar on the

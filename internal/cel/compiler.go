@@ -222,7 +222,7 @@ func (cc *compiled) tracked(caps expr.InputCaps) (bool, error) {
 // cappedBound returns the most an evaluation of cc can cost with its
 // inputs within caps: cel-go's estimate under the capped estimator.
 func (cc *compiled) cappedBound(caps expr.InputCaps) (uint64, error) {
-	est, err := cc.env.EstimateCost(cc.ast, cappedEstimator{caps: caps, clientRequest: cc.se.clientRequest})
+	est, err := cc.env.EstimateCost(cc.ast, cappedEstimator{caps: caps, boundedRequest: cc.se.boundedRequest})
 	if err != nil {
 		return 0, err
 	}
