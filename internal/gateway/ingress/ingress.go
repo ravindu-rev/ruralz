@@ -72,6 +72,10 @@ func (m *Message) ID() string {
 // what is done and to leave the group (target).
 const LeaveTime = 2 * time.Second
 
+// MaxMessageBytes is the size of the largest message that a consumer of JetStream
+// or MQTT reads (target). No server of NATS takes a larger one.
+const MaxMessageBytes = 64 << 20
+
 // Consumer reads the topics of one event source, in the group that the Nodes
 // with that source share.
 type Consumer interface {
@@ -80,6 +84,12 @@ type Consumer interface {
 	// waits no longer, and ends the context of Work. Then it confirms what is
 	// done, leaves the group, so that the others get the messages at once, and
 	// closes its connections, all within LeaveTime.
+	//
+	// A consumer of MQTT first works off what its broker still has for it, since
+	// some brokers give that to nobody else. It ends its subscriptions, and Work
+	// gets every message that comes until the broker has no more. So there Stop
+	// closes, and no further message comes to Work, only once ctx ends, or once
+	// Work pauses at a message or gives one back.
 	Close(ctx context.Context)
 }
 
@@ -118,14 +128,16 @@ type Subscription struct {
 	MaxFetchBytes int64
 	// MaxValueBytes and MaxHeaderBytes are the largest value and the largest
 	// header section that a request takes. They say how much a consumer asks a
-	// broker for at a time. A larger message comes to Work all the same, alone,
-	// since only Work can say what becomes of it. A consumer of MQTT cannot ask
-	// for one alone: it reads past a message that has more than both and 64 KiB,
-	// and nobody gets it.
+	// broker for at a time. A larger message comes to Work all the same, one at a
+	// time, since only Work can say what becomes of it.
 	MaxValueBytes, MaxHeaderBytes int64
 
 	// Work does what each message asks for.
 	Work Work
+	// Dropped says that the consumer read past a message with more than
+	// MaxMessageBytes, so that nobody gets it. Only a broker of MQTT sends one.
+	// Dropped returns at once.
+	Dropped func(topic string, size int64)
 }
 
 // Work works on a message for as long as it takes, and reports whether it is
@@ -134,8 +146,10 @@ type Subscription struct {
 //
 // The consumer calls Work on a goroutine of its own for each message, for as
 // many at a time as Subscription says, and for those of one partition of Kafka
-// in their order. JetStream takes a message back at any time. For the others
-// Work returns false only once Delivery.Stop is closed.
+// in their order. JetStream takes a message back at any time. So does MQTT, but
+// only by the end of the connection: the consumer then closes Stop of the other
+// messages and connects anew. For Kafka Work returns false only once
+// Delivery.Stop is closed.
 //
 // ctx ends when the consumer cannot wait for Work any longer, which then returns
 // at once.
@@ -145,11 +159,11 @@ type Work func(ctx context.Context, d *Delivery) (done bool)
 type Delivery struct {
 	*Message
 
-	// Stop is closed when the consumer wants the message back: it closes, the
-	// partition goes to another Node, or the broker may have given the message to
-	// another Node already. Work then begins no further attempt. One that is
-	// under way goes on to its end, and a message that it is done with is still
-	// confirmed where that is possible.
+	// Stop is closed when the consumer wants the message back: it closes, as
+	// Consumer.Close says, the partition goes to another Node, or the broker may
+	// have given the message to another Node already. Work then begins no further
+	// attempt. One that is under way goes on to its end, and a message that it is
+	// done with is still confirmed where that is possible.
 	Stop <-chan struct{}
 
 	// Pause says that the source stops at this message, or goes on. Work calls it
