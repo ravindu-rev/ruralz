@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -361,19 +362,37 @@ func TestReleasePlanned(t *testing.T) {
 	}
 }
 
-// marked returns what a release serves once it has reached the first marker that
-// the types still have, and what the refusal of that marker says.
-func marked(t *testing.T) (milestone.Serving, string) {
+// markedCopy returns the directory of a copy of the sources of v in which one
+// field, and nothing else, has a marker, of the last milestone; what a release
+// serves that has reached it; and what the refusal of the marker says. So no
+// test needs the types of a version to have a marker left.
+func markedCopy(t *testing.T, v version) (dir string, reached milestone.Serving, refusal string) {
 	t.Helper()
-	rows, err := plannedTable(realInput(t), milestone.Released())
+	files, err := sourceFiles(sourceDir(v))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) == 0 {
-		t.Fatal("no type has a marker left to refuse")
+	const field = "\tAdmin *Admin `json:\"admin,omitempty\"`\n"
+	marker := fmt.Sprintf("// +ruralz:planned=M%d", milestone.Last)
+	markers := regexp.MustCompile(`(?m)^[ \t]*// \+ruralz:planned=.*\n`)
+	dir = t.TempDir()
+	marked := 0
+	for _, f := range files {
+		src, err := os.ReadFile(f) //nolint:gosec // Test reads the sources of a version.
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := markers.ReplaceAllString(string(src), "")
+		marked += strings.Count(text, field)
+		text = strings.ReplaceAll(text, field, "\t"+marker+"\n"+field)
+		if err := os.WriteFile(filepath.Join(dir, filepath.Base(f)), []byte(text), 0o600); err != nil { //nolint:gosec // Test writes into its own directory.
+			t.Fatal(err)
+		}
 	}
-	first := slices.MinFunc(rows, func(a, b feature) int { return milestone.Compare(a.planned, b.planned) }).planned.Milestone
-	return milestone.Serving{Release: first}, fmt.Sprintf("after the release's own (M%d)", first)
+	if marked != 1 {
+		t.Fatalf("the sources of %s have the field to mark %d times, want once", v.apiVersion, marked)
+	}
+	return dir, milestone.Serving{Release: milestone.Last}, fmt.Sprintf("GatewaySpec.Admin: %s: want a milestone after the release's own (M%d)", strings.TrimPrefix(marker, "// "), milestone.Last)
 }
 
 // TestPlannedPathsResolve checks every row of the committed table against
