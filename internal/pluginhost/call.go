@@ -47,6 +47,9 @@ type call struct {
 	reqCtx context.Context
 
 	hostCalls int
+	// worked is how much guest memory the call's Host Functions went through
+	// since one of them last looked at the deadline.
+	worked int
 	// sticky is the first sticky error (ERR_PHASE, ERR_BUDGET,
 	// ERR_DENIED), 0 when none: the call then fails with RZ-PLG-006.
 	sticky    int32
@@ -115,6 +118,18 @@ func startTimer(clk clock.Clock, d time.Duration, cancel context.CancelFunc) *ca
 func (t *callTimer) expire() {
 	t.fired.Store(true)
 	t.cancel()
+}
+
+// over reports whether the deadline is past. It goes by the clock too and then
+// does what the timer is about to do, whose own goroutine may still wait for a
+// processor.
+func (t *callTimer) over() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.t != nil && t.clk.Since(t.started) >= t.remaining {
+		t.expire()
+	}
+	return t.fired.Load()
 }
 
 // pause stops the timer, keeping the time left; false when it already

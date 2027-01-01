@@ -20,12 +20,9 @@ import (
 // at 4 KiB, a call drops what passes 16 KiB, and a Policy drops what passes
 // 1 MiB per second, a line counting for at least 256 bytes of both; each is
 // counted by what became of it, and known credentials are redacted. msg holds
-// at most logMessageBytes+1 bytes of a message of total bytes.
+// the first logMessageBytes, at most, of a message of total bytes.
 func (c *call) guestLog(level int32, msg []byte, total uint64) {
 	truncated := total > logMessageBytes
-	if len(msg) > logMessageBytes {
-		msg = msg[:logMessageBytes]
-	}
 	size := max(len(msg), logLineBytes)
 	if c.logBytes+size > logCallBytes || !c.b.logs.admit(size) {
 		c.b.tel.guestLog(c.stripe(), emit.GuestLogDropped)

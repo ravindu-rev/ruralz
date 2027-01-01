@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"hash"
-	"io"
 	"math/big"
 
 	"github.com/tetratelabs/wazero/api"
@@ -309,42 +308,58 @@ func leftPad(b []byte, n int) []byte {
 	return append(make([]byte, n-len(b)), b...)
 }
 
-// sign returns the JWS signature (RFC 7518) of msg: PKCS #1 v1.5 or PSS
-// with a salt as long as the hash for RS and PS, the fixed-size r and s
-// for ES, Ed25519 for EdDSA.
-func (k *hostKey) sign(rand io.Reader, msg []byte) ([]byte, error) {
+// sign returns the JWS signature (RFC 7518) of msg, guest memory of c: PKCS
+// #1 v1.5 or PSS with a salt as long as the hash for RS and PS, the
+// fixed-size r and s for ES, Ed25519 for EdDSA.
+func (k *hostKey) sign(c *call, msg []byte) ([]byte, error) {
 	h, _ := jwaHash(k.alg)
+	rand := c.e.rand
 	switch k.alg[:2] {
 	case "Ed":
+		c.readAhead(msg)
 		return k.signer.Sign(rand, msg, crypto.Hash(0))
 	case "PS":
-		return k.signer.Sign(rand, digest(h, msg), &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: h})
+		return k.signer.Sign(rand, c.sum(h.New(), msg), &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: h})
 	case "ES":
 		priv, ok := k.signer.(*ecdsa.PrivateKey)
 		if !ok {
 			return nil, errKey
 		}
-		r, s, err := ecdsa.Sign(rand, priv, digest(h, msg))
+		r, s, err := ecdsa.Sign(rand, priv, c.sum(h.New(), msg))
 		if err != nil {
 			return nil, err
 		}
 		size := (priv.Curve.Params().BitSize + 7) / 8
 		return append(leftPad(r.Bytes(), size), leftPad(s.Bytes(), size)...), nil
 	default:
-		return k.signer.Sign(rand, digest(h, msg), h)
+		return k.signer.Sign(rand, c.sum(h.New(), msg), h)
 	}
 }
 
-// verify checks a JWS signature of msg.
-func (k *hostKey) verify(msg, sig []byte) bool {
+// readAhead goes through msg in pieces before Ed25519 does so in one step, twice
+// to sign and once to verify, which no deadline ends: a msg too long for the
+// deadline ends the call here. One of a single piece has no need of that.
+func (c *call) readAhead(msg []byte) {
+	if len(msg) > stepBytes {
+		c.sum(sha512.New(), msg)
+	}
+	c.work(len(msg))
+}
+
+// verify checks a JWS signature of msg, guest memory of c.
+func (k *hostKey) verify(c *call, msg, sig []byte) bool {
 	h, _ := jwaHash(k.alg)
 	switch k.alg[:2] {
 	case "Ed":
 		pub, ok := k.public.(ed25519.PublicKey)
-		return ok && ed25519.Verify(pub, msg, sig)
+		if !ok {
+			return false
+		}
+		c.readAhead(msg)
+		return ed25519.Verify(pub, msg, sig)
 	case "PS":
 		pub, ok := k.public.(*rsa.PublicKey)
-		return ok && rsa.VerifyPSS(pub, h, digest(h, msg), sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: h}) == nil
+		return ok && rsa.VerifyPSS(pub, h, c.sum(h.New(), msg), sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: h}) == nil
 	case "ES":
 		pub, ok := k.public.(*ecdsa.PublicKey)
 		if !ok {
@@ -356,26 +371,17 @@ func (k *hostKey) verify(msg, sig []byte) bool {
 		}
 		r := new(big.Int).SetBytes(sig[:size])
 		s := new(big.Int).SetBytes(sig[size:])
-		return ecdsa.Verify(pub, digest(h, msg), r, s)
+		return ecdsa.Verify(pub, c.sum(h.New(), msg), r, s)
 	default:
 		pub, ok := k.public.(*rsa.PublicKey)
-		return ok && rsa.VerifyPKCS1v15(pub, h, digest(h, msg), sig) == nil
+		return ok && rsa.VerifyPKCS1v15(pub, h, c.sum(h.New(), msg), sig) == nil
 	}
 }
 
-// mac returns the HMAC of msg under the key's hash.
-func (k *hostKey) mac(msg []byte) []byte {
+// mac returns the HMAC of msg, guest memory of c, under the key's hash.
+func (k *hostKey) mac(c *call, msg []byte) []byte {
 	h, _ := jwaHash(k.alg)
-	m := hmac.New(h.New, k.secret)
-	m.Write(msg)
-	return m.Sum(nil)
-}
-
-// digest hashes msg with h.
-func digest(h crypto.Hash, msg []byte) []byte {
-	d := h.New()
-	d.Write(msg)
-	return d.Sum(nil)
+	return c.sum(hmac.New(h.New, k.secret), msg)
 }
 
 // algHash returns the hash constructor of a crypto_digest or crypto_hmac
@@ -394,7 +400,7 @@ func algHash(alg int32) (func() hash.Hash, bool) {
 }
 
 // hostCryptoDigest is crypto_digest(alg, in, o, c).
-func hostCryptoDigest(_ *call, m api.Memory, stack []uint64) int32 {
+func hostCryptoDigest(c *call, m api.Memory, stack []uint64) int32 {
 	alg := s32(stack)
 	in := view(m, u32(stack, 1), u32(stack, 2))
 	o, n := u32(stack, 3), u32(stack, 4)
@@ -403,14 +409,13 @@ func hostCryptoDigest(_ *call, m api.Memory, stack []uint64) int32 {
 	if !ok {
 		return errInvalid
 	}
-	h := newHash()
-	h.Write(in)
-	return output(m, o, n, h.Sum(nil))
+	return output(c, m, o, n, c.sum(newHash(), in))
 }
 
 // hostCryptoHMAC is crypto_hmac(alg, key, in, o, c), over a key the guest
-// holds.
-func hostCryptoHMAC(_ *call, m api.Memory, stack []uint64) int32 {
+// holds. The hash of a key longer than a block of the hash stands for it, as
+// HMAC has it (RFC 2104 section 2).
+func hostCryptoHMAC(c *call, m api.Memory, stack []uint64) int32 {
 	alg := s32(stack)
 	key := view(m, u32(stack, 1), u32(stack, 2))
 	in := view(m, u32(stack, 3), u32(stack, 4))
@@ -420,9 +425,10 @@ func hostCryptoHMAC(_ *call, m api.Memory, stack []uint64) int32 {
 	if !ok {
 		return errInvalid
 	}
-	h := hmac.New(newHash, key)
-	h.Write(in)
-	return output(m, o, n, h.Sum(nil))
+	if h := newHash(); len(key) > h.BlockSize() {
+		key = c.sum(h, key)
+	}
+	return output(c, m, o, n, c.sum(hmac.New(newHash, key), in))
 }
 
 // key returns the host-held key of handle for op: ERR_INVALID for an
@@ -449,11 +455,11 @@ func hostCryptoKeySign(c *call, m api.Memory, stack []uint64) int32 {
 	if k == nil {
 		return code
 	}
-	sig, err := k.sign(c.e.rand, in)
+	sig, err := k.sign(c, in)
 	if err != nil {
 		return errInvalid
 	}
-	return output(m, o, n, sig)
+	return output(c, m, o, n, sig)
 }
 
 // hostCryptoKeyVerify is crypto_key_verify(key, in, sig): 0 for a valid
@@ -465,7 +471,7 @@ func hostCryptoKeyVerify(c *call, m api.Memory, stack []uint64) int32 {
 	if k == nil {
 		return code
 	}
-	if !k.verify(in, sig) {
+	if !k.verify(c, in, sig) {
 		return errInvalid
 	}
 	return 0
@@ -480,5 +486,5 @@ func hostCryptoKeyHMAC(c *call, m api.Memory, stack []uint64) int32 {
 	if k == nil {
 		return code
 	}
-	return output(m, o, n, k.mac(in))
+	return output(c, m, o, n, k.mac(c, in))
 }

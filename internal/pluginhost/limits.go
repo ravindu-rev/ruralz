@@ -23,6 +23,9 @@ const (
 	// callBudget is the Host Function calls one Phase call may make; the
 	// next one returns ERR_BUDGET.
 	callBudget = 1000
+	// stepBytes is the most guest memory that the Host Functions of a call go
+	// through between two looks at its deadline.
+	stepBytes = 1 << 20
 	// poolWait is the longest a Phase call waits for an idle instance.
 	poolWait = time.Millisecond
 	// poolShare and statePoolShare are a pool's share of the Node cap, in

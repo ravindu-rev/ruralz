@@ -132,7 +132,8 @@ func wasiClockTime(c *call, m api.Memory, stack []uint64) int32 {
 }
 
 // wasiFdWrite is fd_write: to fd 1 or 2, the iovecs' bytes are one guest
-// log line (info for stdout, error for stderr); any other fd is EBADF.
+// log line (info for stdout, error for stderr), of which it reads what a line
+// holds; any other fd is EBADF.
 func wasiFdWrite(c *call, m api.Memory, stack []uint64) int32 {
 	fd, iovs, n, out := u32(stack, 0), u32(stack, 1), u32(stack, 2), u32(stack, 3)
 	if fd != 1 && fd != 2 {
@@ -149,10 +150,9 @@ func wasiFdWrite(c *call, m api.Memory, stack []uint64) int32 {
 		l := binary.LittleEndian.Uint32(table[i*8+4:])
 		checkRange(m, p, l)
 		total += uint64(l)
-		if len(line) < logMessageBytes+1 {
-			chunk := view(m, p, min(l, uint32(logMessageBytes+1-len(line)))) //nolint:gosec // G115: the remaining room is below the message cap.
-			line = append(line, chunk...)
-		}
+		piece := view(m, p, min(l, uint32(logMessageBytes-len(line)))) //nolint:gosec // G115: a line is no longer than a message.
+		c.work(8 + len(piece))
+		line = append(line, piece...)
 	}
 	checkRange(m, out, 4)
 	level := levelInfo
@@ -168,7 +168,7 @@ func wasiFdWrite(c *call, m api.Memory, stack []uint64) int32 {
 func wasiRandom(c *call, m api.Memory, stack []uint64) int32 {
 	buf, n := u32(stack, 0), u32(stack, 1)
 	checkRange(m, buf, n)
-	c.e.randomBytes(view(m, buf, n))
+	c.random(view(m, buf, n))
 	return wasiSuccess
 }
 

@@ -185,8 +185,12 @@ func gate(f hostFunc) api.GoModuleFunc {
 	}
 }
 
-// enter runs f for c after the checks.
+// enter runs f for c after the checks, and ends a call past its deadline: a
+// guest without a loop goes from one Host Function to the next uninterrupted.
 func (c *call) enter(f hostFunc, m api.Memory, stack []uint64) int32 {
+	if c.timer != nil && c.timer.fired.Load() {
+		panic(errOverdue)
+	}
 	c.hostCalls++
 	if c.hostCalls > callBudget {
 		return c.stick(errBudget, "the call made more than the Host Function call budget")
@@ -250,13 +254,23 @@ func text(m api.Memory, p, n uint32, most int) string {
 
 // kept returns a copy of b, a view of guest memory, that outlives the call, and how
 // many bytes of the buffer budget it holds: they are reserved before the copy is
-// made. The error is the budget's, which has no room for it.
+// made, and given back when the deadline ends it. The error is the budget's, which
+// has no room for it.
 func (c *call) kept(b []byte) ([]byte, int64, error) {
 	held := jsonval.AllocSize(int64(len(b)), false)
 	if err := c.x.Reserve(held); err != nil {
 		return nil, 0, err
 	}
-	return append([]byte{}, b...), held, nil
+	whole := false
+	defer func() {
+		if !whole {
+			c.x.Release(held)
+		}
+	}()
+	out := make([]byte, len(b))
+	c.copyBytes(out, b)
+	whole = true
+	return out, held, nil
 }
 
 // checkRange traps the guest when [o, o+n) is outside memory m.
@@ -269,8 +283,9 @@ func checkRange(m api.Memory, o, n uint32) {
 // output writes v to the guest buffer (o, cap) and returns len(v): above
 // cap nothing is written, so the guest retries with a larger buffer. The
 // whole buffer must lie in memory, written or not.
-func output[T string | []byte](m api.Memory, o, capacity uint32, v T) int32 {
+func output[T string | []byte](c *call, m api.Memory, o, capacity uint32, v T) int32 {
 	checkRange(m, o, capacity)
+	c.work(len(v))
 	if len(v) <= int(capacity) {
 		copy(view(m, o, uint32(len(v))), v) //nolint:gosec // G115: v is no longer than the buffer.
 	}
@@ -279,12 +294,11 @@ func output[T string | []byte](m api.Memory, o, capacity uint32, v T) int32 {
 
 // partial writes as much of v as fits in (o, cap) and returns the bytes
 // written: body and chunk reads, which stream through a fixed buffer.
-func partial(m api.Memory, o, capacity uint32, v []byte) int32 {
+func (c *call) partial(m api.Memory, o, capacity uint32, v []byte) int32 {
 	checkRange(m, o, capacity)
-	n := min(len(v), int(capacity))
-	if n > 0 && !m.Write(o, v[:n]) {
-		panic(errOutOfBounds)
-	}
+	buf := view(m, o, capacity)
+	n := min(len(v), len(buf))
+	c.copyBytes(buf, v[:n])
 	return lenResult(n)
 }
 

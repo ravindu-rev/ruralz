@@ -229,13 +229,6 @@ func (e *Engine) manage(ctx context.Context) {
 	}
 }
 
-// randomBytes fills b from the host random source.
-func (e *Engine) randomBytes(b []byte) {
-	if _, err := io.ReadFull(e.rand, b); err != nil {
-		panic(fmt.Errorf("pluginhost: host random source: %w", err))
-	}
-}
-
 // compilerSupported reports whether wazero's compiler runs on this
 // platform: amd64 and arm64, the production platforms. Without it no
 // Plugin activates.
