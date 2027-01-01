@@ -90,8 +90,8 @@ const (
 	ReasonNotAllowed
 	// ReasonTooLarge is a message over a limit of the broker.
 	ReasonTooLarge
-	// ReasonUnsupported is a broker without the quality of service or the
-	// retained messages that it is asked for.
+	// ReasonUnsupported is a broker without what the message needs: its quality of
+	// service, retained messages, its compression or record headers.
 	ReasonUnsupported
 	// ReasonInvalid is a message that the broker takes for invalid.
 	ReasonInvalid
@@ -140,7 +140,7 @@ func (r Reason) String() string {
 	case ReasonTooLarge:
 		return "the message is larger than the broker takes"
 	case ReasonUnsupported:
-		return "the broker has no such quality of service or no retained messages"
+		return "the broker does not support what the message needs"
 	case ReasonInvalid:
 		return "the broker takes no such message"
 	case ReasonReplicas:

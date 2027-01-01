@@ -107,9 +107,9 @@ type Producer struct {
 	Stream string
 	// Retain is the Retain flag of MQTT.
 	Retain bool
-	// Repeats, RequestTimeout and Timeout are for Kafka, whose library repeats a
-	// batch itself: how often at most, how long a broker has for one request,
-	// and how long a record may take in all. Zero timeouts are none.
+	// Repeats, RequestTimeout and Timeout are for Kafka, whose client repeats a
+	// batch itself: how often at most for each message, how long a broker has for
+	// one request, and how long a record may take in all. Zero timeouts are none.
 	Repeats                 int
 	RequestTimeout, Timeout time.Duration
 }

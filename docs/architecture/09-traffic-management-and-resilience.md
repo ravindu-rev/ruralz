@@ -143,7 +143,7 @@ The defaults follow. A static default is a schema default; a computed default, t
 | `Upstream.spec.timeout` | The Route's `timeout` (target) |
 | `retries.perTryTimeout` | Leg time left divided by (retries left + 1) (target) |
 | `retries.attempts` | 1 retry |
-| `retries.retryOn` | By the [method of the leg](#retries): GET, HEAD, OPTIONS, PUT, DELETE: `connect` or `reset` errors, or 503; other methods: `connect` errors. Of a `nats` or `mqtt` Upstream, whatever the method: `connect`, `reset`, `timeout` or `refused` errors; a `kafka` Upstream takes none, since [its client library repeats](07-multi-protocol.md#attempts-and-duplicates); both Planned (M4: Event publishing) |
+| `retries.retryOn` | By the [method of the leg](#retries): GET, HEAD, OPTIONS, PUT, DELETE: `connect` or `reset` errors, or 503; other methods: `connect` errors. Of a `nats` or `mqtt` Upstream, whatever the method: `connect`, `reset`, `timeout` or `refused` errors; a `kafka` Upstream takes none, since [its client repeats](07-multi-protocol.md#attempts-and-duplicates); both Planned (M4: Event publishing) |
 | `retries.backoff`; `retries.budget` | `base` 25 ms, `max` 250 ms; `percent` 20, `min` 3 (target); both Planned (M4: Traffic and Plugins) |
 | `retries.hedgeDelay` | None, so there are no [hedges](#hedging); Planned (M4: Traffic and Plugins) |
 | `circuitBreaker.failureWhen` | `error != null \|\| response.status in [502, 503, 504]` |
@@ -167,7 +167,7 @@ Before each retry the leg waits a random time between none and a bound, or a `Re
 
 Each retry reruns `onUpstreamRequest` and the transport-time signing hook, so a request-signing Policy signs every retry anew at its own time ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). A retried response gives back its in-flight slot when the retry is decided and is drained (up to 64 KiB, within the leg deadline) when the retry attempt runs; if that attempt cannot start, the leg returns it unchanged. A leg whose last attempt got a response returns it unchanged, else the [code selection rule](#error-codes-this-document-owns) applies.
 
-`backoff` and the [retry budget](#retry-budget) hold wherever the Node itself repeats: for the requests to `http`, `grpc` and `graphql` Upstreams, the dial of a WebSocket session or of a [shared connection](07-multi-protocol.md#shared-connections), the candidates of an `ai` Upstream, and the messages to `nats` and `mqtt` ones, Planned (M4: Event publishing). The client library of a `kafka` Upstream repeats by [rules of its own](07-multi-protocol.md#attempts-and-duplicates), so either field with another value than the default is RZ-CFG-005 there.
+`backoff` and the [retry budget](#retry-budget) hold wherever the Node itself repeats: for the requests to `http`, `grpc` and `graphql` Upstreams, the dial of a WebSocket session or of a [shared connection](07-multi-protocol.md#shared-connections), the candidates of an `ai` Upstream, and the messages to `nats` and `mqtt` ones, Planned (M4: Event publishing). The client of a `kafka` Upstream repeats by [rules of its own](07-multi-protocol.md#attempts-and-duplicates), so either field with another value than the default is RZ-CFG-005 there.
 
 An `ai` Upstream applies `retries` to each candidate of an `AIModel` apart, and `retryOn` decides only over connection errors and server errors: after any other failure of a provider the same candidate gets no retry ([Provider Fallback](06-ai-llm-gateway.md#provider-fallback)).
 

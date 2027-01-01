@@ -102,15 +102,16 @@ linters:
             - k8s.io/apimachinery
             - k8s.io/client-go
             - k8s.io/klog/v2
-            # M4 modules; each has a Tech stack catalog row. The nats and paho
-            # rules below confine the clients of message brokers, and natsserver
-            # the server that their tests embed and what signs its JWTs.
+            # M4 modules; each has a Tech stack catalog row. The kafka, nats and
+            # paho rules below confine the clients of message brokers, and
+            # natsserver the server that their tests embed and what signs its JWTs.
             - github.com/eclipse/paho.golang/packets
             - github.com/eclipse/paho.golang/paho
             - github.com/nats-io/jwt/v2
             - github.com/nats-io/nats-server/v2
             - github.com/nats-io/nats.go
             - github.com/nats-io/nkeys
+            - github.com/twmb/franz-go
         banned:
           list-mode: lax
           files: ["$all"]
@@ -190,6 +191,11 @@ linters:
           deny:
             - pkg: github.com/quic-go
               desc: quic-go breaks its API on minor releases, so the HTTP/3 listener and the Upstream transport alone wrap it (ADR-0009)
+        kafka:
+          files: ["$all", "!**/internal/gateway/messaging/kafka/**", "!**/test/integration/kafka/**"]
+          deny:
+            - pkg: github.com/twmb/franz-go
+              desc: franz-go is wrapped by internal/gateway/messaging/kafka, and its suite reads back what that published (ADR-0013)
         nats:
           files: ["$all", "!**/internal/gateway/messaging/nats/**", "!**/test/integration/nats/**"]
           deny:
@@ -282,10 +288,10 @@ linters:
             - pkg: github.com/cedar-policy/cedar-go
               desc: cedar-go is confined to internal/filter/authz/cedar and its check
         awssigner:
-          files: ["$all", "!**/internal/filter/auth/upstreamsigv4/**", "!**/internal/control/signer/awskms/**"]
+          files: ["$all", "!**/internal/filter/auth/upstreamsigv4/**", "!**/internal/gateway/messaging/kafka/**", "!**/internal/control/signer/awskms/**"]
           deny:
             - pkg: github.com/aws
-              desc: aws-sdk-go-v2 is confined to the auth.upstream-sigv4 Filter, which only ruralzd links, and Ruralz Control's aws-kms signer
+              desc: aws-sdk-go-v2 is confined to the auth.upstream-sigv4 Filter and the Kafka client, which only ruralzd links, and Ruralz Control's aws-kms signer
         gcpsigner:
           files: ["$all", "!**/internal/control/signer/gcpkms/**"]
           deny:
@@ -298,15 +304,16 @@ linters:
           deny:
             - pkg: github.com/Azure/azure-sdk-for-go
               desc: the Azure SDK is confined to Ruralz Control's azure-key-vault signer
-        # The Filter imports the signer and its credential type alone, so
-        # aws-sdk-go-v2 links no service client, credential chain or
-        # smithy-go package beyond the signer's own.
+        # The Filter and the Kafka client import the signer and its credential
+        # type alone, so aws-sdk-go-v2 links no service client, credential
+        # chain or smithy-go package beyond the signer's own.
         awspackages:
           list-mode: strict
-          files: ["**/internal/filter/auth/upstreamsigv4/**"]
+          files: ["**/internal/filter/auth/upstreamsigv4/**", "**/internal/gateway/messaging/kafka/**"]
           allow:
             - $gostd
             - github.com/ravindu-rev/ruralz
+            - github.com/twmb/franz-go
             - github.com/aws/aws-sdk-go-v2/aws$
             - github.com/aws/aws-sdk-go-v2/aws/signer/v4$
         jwxpackages:

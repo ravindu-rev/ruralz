@@ -7,12 +7,12 @@
 # request run what it runs:
 #   make lint dco supply-chain test integration console
 # make integration needs a local redis-server, and Docker for the container
-# kinds of the State Store, the OCI registry and the Autobahn test suite. make
-# lint, test, supply-chain and integration, and make generate and the release
-# targets, also need rustup, which installs the toolchain that the
-# rust-toolchain.toml of each Cargo workspace, and of the TypeScript PDK's
-# engine, pins; the Plugin ABI suite skips a PDK whose toolchain is missing
-# unless RURALZ_TEST_PDK_TOOLCHAINS=required, as in CI.
+# kinds of the State Store, the message brokers, the OCI registry and the
+# Autobahn test suite. make lint, test, supply-chain and integration, and make
+# generate and the release targets, also need rustup, which installs the
+# toolchain that the rust-toolchain.toml of each Cargo workspace, and of the
+# TypeScript PDK's engine, pins; the Plugin ABI suite skips a PDK whose
+# toolchain is missing unless RURALZ_TEST_PDK_TOOLCHAINS=required, as in CI.
 
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -142,8 +142,9 @@ UNIT_TIMEOUT ?= 30m
 
 # make integration. RURALZ_TEST_STATESTORE (process, container or
 # process,container) and RURALZ_TEST_REDIS_SERVER select the State Store
-# flavors, the container one with the OCI registry and the Autobahn test suite
-# (docs/engineering/03-testing-and-quality-strategy.md, "Integration tests").
+# flavors, the container one with the message brokers, the OCI registry and the
+# Autobahn test suite (docs/engineering/03-testing-and-quality-strategy.md,
+# "Integration tests").
 # RURALZ_TEST_KUBERNETES=apiserver adds the official API servers of Kubernetes,
 # which make kubernetes then installs, to the Helm chart suite and the golden
 # tests of the CRDs ("API servers of Kubernetes" there).

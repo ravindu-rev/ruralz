@@ -1781,11 +1781,11 @@ A NATS server never says that no stream takes a subject, only that nobody listen
 
 | | Kafka, `acks: all` | Kafka, `acks: leader` or `none` | NATS and MQTT |
 |---|---|---|---|
-| Who repeats | The client library, a batch at a time ([source](https://github.com/twmb/franz-go/blob/master/docs/producing-and-consuming.md)) | The client library | The Node, as for any other Upstream |
-| `retries.attempts` | Bounds the repeats of a batch | The same | Bounds the retries of the leg |
+| Who repeats | The Kafka client of the Node, a batch at a time | The same | The Node, as for any other Upstream |
+| `retries.attempts` | Bounds the repeats of each message | The same | Bounds the retries of the leg |
 | `retries.perTryTimeout` | The time a broker has for one produce request | The same | The time of one attempt |
 | `retries.retryOn` | RZ-CFG-005 | RZ-CFG-005 | By default `connect`, `reset`, `timeout` and `refused` errors |
-| `retries.backoff` and `retries.budget`, Planned (M4: Traffic and Plugins) | RZ-CFG-005 with another value than the default, since the client library knows itself when to send again | The same | As for any other Upstream ([Retries](09-traffic-management-and-resilience.md#retries)) |
+| `retries.backoff` and `retries.budget`, Planned (M4: Traffic and Plugins) | RZ-CFG-005 with another value than the default, since the client repeats at a pace of its own, 100 ms to 1 s apart (target) | The same | As for any other Upstream ([Retries](09-traffic-management-and-resilience.md#retries)) |
 | `retries.hedgeDelay`, Planned (M4: Traffic and Plugins) | RZ-CFG-005, since a [hedge](09-traffic-management-and-resilience.md#hedging) could publish the message twice | The same | The same |
 | `onUpstreamRequest` | Once | Once | In every attempt |
 | Duplicates by repeats | None: the producer is idempotent | Possible | JetStream drops the second message by its ID; elsewhere the consumer has to |
@@ -1795,7 +1795,9 @@ A message ID says which messages are the same one. It is the result of `messagin
 
 A client that got a 502 or a 504 and sends its request again publishes a second message. Where `messageId` takes an ID that the client sends, as in `'"idempotency-key" in request.headers ? request.headers["idempotency-key"] : ""'`, both have one, so the stream or the consumer can tell. A stream has one such window for all its publishers, so a client that may choose any ID can have the message of another one dropped: `consumer.name + ":"` before it keeps them apart. On a Route that passes the messages of an [event source](#topic-ingress) on to a broker, `messageId: request.headers["ruralz-message-id"]` keeps the ID of a message that is tried twice.
 
-The answer never waits for a client library beyond the deadline of the leg. A record that Kafka's client may already have written cannot be taken back, so it stays there until the client knows how it ended, and its bytes stay reserved in `limits.maxBufferedBytes` until then.
+A Kafka message uses up no repeat while its partition has no leader or gets another one. It waits for the leader up to `connectTimeout`, and then it is refused for now. With `acks: all` a message that the old leader may have stored goes to the next one as it is, even where any partition would do for it, so that no other partition gets it a second time.
+
+The answer never waits for a client beyond the deadline of the leg. A record that a Kafka broker may have cannot be taken back, so it stays in its batch until the broker has answered, or until nobody waits for a message of that batch any more and the request under way has ended, which takes `retries.perTryTimeout` at most (30 s without one, target) and no longer than the leg may. Its bytes stay reserved in `limits.maxBufferedBytes` until then.
 
 ### Message options
 
@@ -1884,8 +1886,11 @@ The client certificate of the Upstream's `tls` is one way to sign in. `messaging
 
 | Protocol | On the topics or subjects of the messages | Elsewhere |
 |---|---|---|
+| `kafka` | `Write`, which includes `Describe` | None from Kafka 2.8 on. An older broker asks for `IdempotentWrite` on the Cluster with `acks: all` |
 | `nats` | Publish | With `acks: all`, subscribe to `_INBOX.ruralz.>`, where the confirmations come |
 | `mqtt` | Write, and with `messaging.retain` the right to retain, where the broker has one of its own | None: the Node reads no topic and subscribes to none |
+
+In Kafka the user of a client certificate is its whole subject, such as `User:CN=node-1,O=Example`, unless `ssl.principal.mapping.rules` of the broker change it.
 
 `auth.upstream-oauth2` and `auth.upstream-sigv4` Policies sign HTTP requests, so on a broker Upstream they are RZ-CFG-064.
 
@@ -1895,10 +1900,12 @@ A Node has one client for each broker Upstream, whatever Routes publish to it. I
 
 - **Hot Reload.** A client goes on over Hot Reloads as long as the addresses, `tls`, `credentials` and producer settings of its Upstream stay the same. Else the new client takes the new messages, and the old one ends once its messages are confirmed, at the latest with the grace period of its snapshot.
 - **Drain.** The clients close after the last request has ended.
-- **Buffer.** Messages wait for no batch: the Node sets no linger, and records that come while a batch is on its way go out with the next one ([source](https://raw.githubusercontent.com/twmb/franz-go/master/CHANGELOG.md)). At most 1,024 messages of an Upstream (target) wait for their confirmation, each within `limits.maxBufferedBytes`. The next one is refused without waiting, so a broker that stopped answering holds no more of the Node than that.
+- **Buffer.** Messages wait for no batch: each broker of a Kafka cluster has one request at a time, and records that come meanwhile go out together with the next one. At most 1,024 messages of an Upstream (target) wait for their confirmation, each within `limits.maxBufferedBytes`. The next one is refused without waiting, so a broker that stopped answering holds no more of the Node than that.
 - **Nothing outlives a request.** While a Node is not connected it queues nothing for later, so a client that got an error knows that its message does not follow after all, but for the Kafka record above. An MQTT session begins and ends with its connection and has no Will, so a broker keeps nothing for a Node that is gone.
 - **What a broker allows.** An MQTT broker says how many messages may wait for their PUBACK (Receive Maximum). The Node has no more of them under way, and the next ones wait for a place within their deadline. A message that is over the Maximum Packet Size of the broker or the `max_payload` of a NATS server, or that needs a QoS or a retained message that the broker does not have, is refused for good without being sent.
 - **A broker that is gone.** The Node pings a NATS server and an MQTT broker every 15 s (target), and ends the connection when nothing at all comes for 15 s after a ping. Where the Server Keep Alive of an MQTT broker is below 30 s, both times are half of it.
+- **A Kafka cluster.** The Node is connected to it while one of its brokers answers, and asks one every 10 s (target) which brokers there are. A broker that is away alone raises no `broker_unreachable` and holds back only the messages for the partitions that it leads: one that any partition will do for goes to another broker, and one with a key follows as soon as another broker leads its partition. A cluster that refuses connections is away at once, and one that says nothing at all after 15 s (target) and the time of the connections that the Node then tries.
+- **Bounds toward Kafka.** A request has up to 1 MiB of records or one larger record, and an answer up to 32 MiB. A sign-in has 10 s, and a question about the cluster 5 s. The Node remembers 1,000 topics, and 1,000 names that no topic has, for 5 minutes after the last message, and a topic that a broker refused for good is refused without a request for the next 5 s (all target).
 - **A broker that leaves.** A NATS server says so some time before it closes its connections (lame duck mode). The Node then connects to another one, sends the next messages there, and leaves the first after the last message that is under way at it, so none fails. An MQTT broker says so (reason code 0x8B) and closes at once: the Node goes to the next Endpoint without a pause, and the messages under way end with a `reset` error.
 - **A broker that names another one.** An MQTT broker can tell a client to use another server (0x9C, 0x9D). The Node does not follow, since it connects to the Endpoints of the Upstream alone; the process log says which server the broker named.
 - **What a broker sends.** A client that publishes gets little more than confirmations, so the Node takes no line and no message of a NATS server and no packet of an MQTT broker over 64 KiB (target) there, and ends a connection that brings one. It keeps the addresses of 64 servers (target) that a NATS cluster tells, and at most 256 bytes of a broker's own words for the process log.
