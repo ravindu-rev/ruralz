@@ -5,7 +5,7 @@ metadata:
 spec:
   match:
     hosts: ["api.shop.example"]
-    path: {template: "/v1/orders/{order}/events"}
+    path: {exact: /v1/order-events}
     methods: [POST]
   policies:
     - name: partner-key                 # names the Consumer
@@ -23,8 +23,9 @@ spec:
   config:
     schema:
       type: object
-      required: [state]
+      required: [orderId, state]        # the message has the order as its key
       additionalProperties: false
       properties:
+        orderId: {type: integer, minimum: 1}
         state: {enum: [packed, shipped, delivered, returned]}
         note: {type: string, maxLength: 500}

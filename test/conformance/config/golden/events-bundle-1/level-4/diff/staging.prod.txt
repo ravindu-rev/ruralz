@@ -1,0 +1,3 @@
+ruralz bundle diff: rev-8323eff31241 -> rev-8323eff31241 (environment: staging -> prod)
+
+0 resources changed: 0 added, 0 removed, 0 modified; 0 Route chains changed; impact: none

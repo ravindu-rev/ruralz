@@ -152,6 +152,10 @@ type build struct {
 	// (compileModels).
 	ai *modelSet
 
+	// bodyReaders are the broker Upstreams whose messages take a text from the body of
+	// the request, by name (upstreamConfigs).
+	bodyReaders map[string]bool
+
 	// compile fills these.
 	set           *upstream.Set
 	sharers       sharers

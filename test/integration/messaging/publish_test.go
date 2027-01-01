@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ func TestPublish(t *testing.T) {
 				test func(t *testing.T, b *broker)
 			}{
 				{"what a request becomes", testMessages},
+				{"what its own value says", testOwnValue},
 				{"a topic that the broker does not take", testRefused},
 				{"a confirmation that is lost", testLostConfirmation},
 				{"a broker that says nothing", testSilentBroker},
@@ -94,6 +96,43 @@ func testMessages(t *testing.T, b *broker) {
 		}
 	}
 	r.expect("one byte more than a message takes", r.still(r.post(0, "events", strings.Repeat("x", 1025))), http.StatusRequestEntityTooLarge, "RZ-RT-003")
+}
+
+// testOwnValue: a message has the topic, the key, the header and the ID that the JSON of
+// its value gives, whether a client or a device sends it, and the value stays as it came. A
+// value without the members, or one that says two things, is no message, and the Node
+// keeps nothing of any value.
+func testOwnValue(t *testing.T, b *broker) {
+	r := newRig(t, b, options{own: true, devices: true})
+	got := b.topic(t, "named")
+	// The value of these is no JSON, so the topic is that of the path.
+	r.published("named", got)
+	asJSON := []string{"Content-Type", "application/json"}
+	order := func(id int) string {
+		return fmt.Sprintf(`{"topic": "named", "orderId": %d, "tenant": "acme"}`, id)
+	}
+	came := func(what string, id int) {
+		t.Helper()
+		want := message{topic: "named", value: order(id), id: fmt.Sprint("order-", id), headers: map[string]string{"tenant": "acme"}}
+		if b.protocol == "kafka" {
+			want.key = strconv.Itoa(id)
+		}
+		m := receive(t, got)
+		delete(m.headers, "traceparent")
+		if !reflect.DeepEqual(m, want) {
+			t.Errorf("%s: there came %+v, want %+v", what, m, want)
+		}
+	}
+	r.expect("an order", r.still(r.post(0, "elsewhere", order(4711), asJSON...)), http.StatusAccepted, "")
+	came("an order", 4711)
+	r.hears("the order of a device", r.says(r.device(), "events/elsewhere", order(4712)), told{})
+	came("the order of a device", 4712)
+	r.expect("an event without an order", r.still(r.post(0, "named", `{"topic": "named"}`, asJSON...)), http.StatusBadGateway, "RZ-RT-015")
+	r.expect("an event with two orders", r.still(r.post(0, "named", `{"topic": "named", "orderId": 1, "orderId": 2, "tenant": "acme"}`, asJSON...)), http.StatusBadRequest, "RZ-RT-028")
+	if others := r.published("named", got); len(others) > 0 {
+		t.Errorf("there came %+v as well", others)
+	}
+	r.pass("no byte of a value to be held", func() bool { return r.metric("ruralz_node_buffered_bytes") == 0 })
 }
 
 // testRefused: what the broker refuses for good is an answer of its own, and the next

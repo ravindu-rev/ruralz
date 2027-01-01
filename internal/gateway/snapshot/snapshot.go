@@ -523,11 +523,11 @@ type BodyNeeds struct {
 	// stream (Chunks), so that the legs ask for a response the Node can read
 	// (Outbound.Readable).
 	Readable bool
-	// StrictJSON is set when a CEL field of the Route, or a Policy on its
-	// client leg or on an Upstream leg, reads the JSON of the request body: a
-	// body that claims to be JSON and is not strict JSON is refused before a
-	// Policy reads it, 400 RZ-RT-028 (docs/architecture/03-data-plane.md
-	// "Transform Policies").
+	// StrictJSON is set when a CEL field of the Route, one of messaging of its
+	// broker Upstream, or a Policy on its client leg or on an Upstream leg reads
+	// the JSON of the request body: a body that claims to be JSON and is not strict
+	// JSON is refused before a Policy reads it, 400 RZ-RT-028
+	// (docs/architecture/03-data-plane.md "Transform Policies").
 	StrictJSON bool
 	// DecodedJSON takes the place of StrictJSON on a Route whose Decoder refuses
 	// such a body itself, in the words of its protocol.
@@ -538,9 +538,9 @@ type BodyNeeds struct {
 	ResponseJSON bool
 }
 
-// RequestJSON reports whether a CEL field or a Policy of the Route reads the JSON of the
-// request body. Where nothing does, a body that is whole for another reason is not
-// decoded for CEL.
+// RequestJSON reports whether a CEL field of the Route or of its broker Upstream, or a
+// Policy, reads the JSON of the request body. Where nothing does, a body that is whole
+// for another reason is not decoded for CEL.
 func (n BodyNeeds) RequestJSON() bool { return n.StrictJSON || n.DecodedJSON }
 
 // Chain is a Route's compiled Filter Chain, built from hub.Chain.

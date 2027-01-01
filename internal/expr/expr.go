@@ -624,6 +624,19 @@ type Value interface {
 	Native() (any, error)
 }
 
+// Null is the Value of JSON null, which a body is for an expression where the Node
+// does not read it as JSON (docs/architecture/03-data-plane.md "Transform Policies").
+type Null struct{}
+
+// IsNull implements Value.
+func (Null) IsNull() bool { return true }
+
+// AppendBody implements Value.
+func (Null) AppendBody(dst []byte) ([]byte, error) { return append(dst, "null"...), nil }
+
+// Native implements Value.
+func (Null) Native() (any, error) { return nil, nil }
+
 // Tree is implemented by a Value backed by a decoded JSON tree that never
 // changes once built, such as a decoded body or verified JWT claims. Tree returns
 // that tree (map[string]any, []any, string, json.Number, bool or nil) for reading

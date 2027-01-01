@@ -75,6 +75,9 @@ type options struct {
 	once bool
 	// most is messaging.maxValueBytes, 1Ki for "".
 	most string
+	// own has a message take its topic, key, header tenant and ID from the JSON of its
+	// own value. One that is no JSON has the topic of its path and none of the others.
+	own bool
 	// devices has the Nodes take messages of devices for the same Upstream, on the
 	// topic events/<topic>.
 	devices bool
@@ -232,8 +235,17 @@ func (r *rig) bundle(o options) []byte {
 		"messageId: '\"idempotency-key\" in request.headers ? request.headers[\"idempotency-key\"] : \"\"'",
 		"maxValueBytes: " + cmp.Or(o.most, "1Ki"),
 	}
+	key := `"x-key" in request.headers ? request.headers["x-key"] : ""`
+	if o.own {
+		messaging = []string{
+			"topicExpression: 'request.body == null ? request.pathParams.topic : string(request.body.topic)'",
+			"headers: {tenant: 'request.body == null ? \"\" : string(request.body.tenant)'}",
+			"messageId: 'request.body == null ? \"\" : \"order-\" + string(request.body.orderId)'",
+		}
+		key = `request.body == null ? "" : string(request.body.orderId)`
+	}
 	if r.b.protocol == "kafka" {
-		messaging = append(messaging, "key: '\"x-key\" in request.headers ? request.headers[\"x-key\"] : \"\"'")
+		messaging = append(messaging, fmt.Sprintf("key: '%s'", key))
 	}
 	listener, resources := "", ""
 	if o.devices {

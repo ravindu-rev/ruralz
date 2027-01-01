@@ -129,10 +129,12 @@ func sameFinding(a, b diag.Diagnostic) bool { return bytes.Equal(a.AppendText(ni
 // with its compiled hashKey, retryOn, failureWhen and expressions of messaging and
 // its metric handles, checked as the Upstream layer would compile it
 // (upstream.Manager.Check): for an ai Upstream that of each candidate of its models
-// (candidateConfigs). ok is false when it recorded a refusal, here or before
-// (compileModels), which leaves the Upstream set uncompiled.
+// (candidateConfigs). It notes the Upstreams whose messages read the body of a request
+// (bodyReaders). ok is false when it recorded a refusal, here or before (compileModels),
+// which leaves the Upstream set uncompiled.
 func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
 	ok = len(b.findings) == 0
+	b.bodyReaders = map[string]bool{}
 	for _, name := range b.upstreams {
 		res, _ := b.b.Get(hub.ID{Kind: v1alpha1.KindUpstream, Name: name})
 		u, isUp := hub.Object[v1alpha1.Upstream](res)
@@ -165,6 +167,8 @@ func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
 		}
 		if m := u.Spec.Messaging; m != nil {
 			cfg.Messaging = messagingOf(m, program)
+			cfg.Messaging.MaxBodyBytes = b.limits.MaxRequestBodyBytes
+			b.bodyReaders[name] = cfg.Messaging.ReadsBody()
 		}
 		if err != nil {
 			return nil, false, err

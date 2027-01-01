@@ -323,7 +323,7 @@ func (r *run) bodyFailed(ctx context.Context, i int, err error) {
 // Policies").
 func (r *run) decodeForSteps(i int) error {
 	st, res := &r.c.steps[i], &r.res[i]
-	res.celBody = nullBody{}
+	res.celBody = expr.Null{}
 	dec := r.c.e.dec
 	if len(res.data) == 0 || !jsonBody(res.header) || dec == nil {
 		return nil
@@ -500,16 +500,3 @@ func (r *run) generated(g *filter.Response, partial bool) *filter.Response {
 // (jsonval.IsJSONBody); a Content-Type that names more than one media type is
 // ambiguous.
 func jsonBody(h http.Header) bool { return jsonval.IsJSONBody(h) }
-
-// nullBody is JSON null, what a later step reads as the body of a step
-// whose body is not JSON.
-type nullBody struct{}
-
-// IsNull reports true.
-func (nullBody) IsNull() bool { return true }
-
-// AppendBody appends null.
-func (nullBody) AppendBody(dst []byte) ([]byte, error) { return append(dst, "null"...), nil }
-
-// Native returns nil, JSON null.
-func (nullBody) Native() (any, error) { return nil, nil }

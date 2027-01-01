@@ -97,6 +97,43 @@ func TestBrokerRoute(t *testing.T) {
 	}
 }
 
+// TestBrokerBody covers the expressions of messaging that read request.body: each of them has
+// every Route that names its Upstream, alone or beside others, hold a JSON body to strict
+// JSON. A Route whose Upstreams read anything else of a request does not.
+func TestBrokerBody(t *testing.T) {
+	h := brokerHarness(t, openFor(messagingtest.NewBroker().Open))
+	docs := []string{gateway("")}
+	want := map[string]bool{}
+	route := func(name string, strict bool, upstreams ...string) {
+		want[name] = strict
+		spec := "  match:\n    path:\n      prefix: /" + name + "\n  upstreams:\n"
+		for _, u := range upstreams {
+			spec += "    - {name: " + u + ", weight: 1}\n"
+		}
+		docs = append(docs, doc("Route", name, spec))
+	}
+	for _, tt := range []struct {
+		name, messaging string
+		strict          bool
+	}{
+		{"topic", "    topicExpression: string(request.body.topic)\n", true},
+		{"key", "    topic: a\n    key: string(request.body.id)\n", true},
+		{"header", "    topic: a\n    headers: {a: '\"a\"', b: string(request.body.id)}\n", true},
+		{"id", "    topic: a\n    messageId: string(request.body.id)\n", true},
+		{"plain", "    topic: a\n    key: request.path\n", false},
+	} {
+		docs = append(docs, brokerDoc(tt.name, "kafka", tt.messaging, ""))
+		route("to-"+tt.name, tt.strict, tt.name)
+	}
+	route("to-both", true, "plain", "key")
+	s := h.mustCompile(h.validate(docs...), nil).Snapshot
+	for name, strict := range want {
+		if got, body := routeOf(t, s, name).Body, (snapshot.BodyNeeds{RequestGate: true, StrictJSON: strict}); got != body {
+			t.Errorf("%s: Body = %+v, want %+v", name, got, body)
+		}
+	}
+}
+
 // TestBrokerProtocols covers the other protocols of brokers, and an Upstream that no Route
 // reaches, which has no client.
 func TestBrokerProtocols(t *testing.T) {

@@ -31,6 +31,16 @@ type Messaging struct {
 	Topic, Key, MessageID expr.Program
 	// Headers are those of messaging.headers by the name of the header.
 	Headers map[string]expr.Program
+	// MaxBodyBytes is limits.maxRequestBodyBytes, which bounds the values that an
+	// expression reads in request.body.
+	MaxBodyBytes int64
+}
+
+// ReadsBody reports whether one of the expressions reads request.body, for which a body
+// of a client that says it is JSON has to be strict JSON (snapshot.BodyNeeds.StrictJSON).
+func (m *Messaging) ReadsBody() bool {
+	reads := func(p expr.Program) bool { return p != nil && p.Refs().RequestBody }
+	return reads(m.Topic) || reads(m.Key) || reads(m.MessageID) || slices.ContainsFunc(slices.Collect(maps.Values(m.Headers)), reads)
 }
 
 // way is how a client gets to the brokers of an Upstream and signs in there, whether
@@ -76,6 +86,10 @@ type messageTexts struct {
 	topicExpr, keyExpr, id expr.Program
 	// headers are sorted by name.
 	headers []headerExpr
+	// readsBody is set where one of the expressions reads request.body, and maxBody is
+	// Messaging.MaxBodyBytes.
+	readsBody bool
+	maxBody   int64
 }
 
 // headerExpr is one entry of messaging.headers.
@@ -206,6 +220,7 @@ func textsOf(topic string, x *Messaging) messageTexts {
 		return t
 	}
 	t.topicExpr, t.keyExpr, t.id = x.Topic, x.Key, x.MessageID
+	t.readsBody, t.maxBody = x.ReadsBody(), x.MaxBodyBytes
 	for _, name := range slices.Sorted(maps.Keys(x.Headers)) {
 		t.headers = append(t.headers, headerExpr{name: name, value: x.Headers[name]})
 	}

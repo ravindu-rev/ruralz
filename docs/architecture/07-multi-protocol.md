@@ -1761,12 +1761,20 @@ One connection carries the messages of many requests, and a broker may end it at
 
 What a client sends can open further levels in a computed topic: with `'"devices/" + request.pathParams.id'` an `id` of `7%2Fconfig` publishes to `devices/7/config`. An `authz.cel` Policy such as `request.pathParams.id.matches("^[a-z0-9-]+$")` on the Route SHOULD check it first.
 
+*The value in an expression.* `request.body` is the JSON of the value, so that an event can give its key itself: `key: string(request.body.orderId)`. A member has whatever type it came with. `string` makes text of a number, and without it a result that is no text fails.
+
+- **Null.** As for a [`transform.request`](03-data-plane.md#transform-policies) Policy of the Upstream, it is null for a value without bytes, in a content coding or without a JSON media type.
+- **Missing members.** An expression that reads a member which the value does not have fails, and null has none. A `validation.json-schema` Policy on the Route that requires the member refuses such a value first, with 400 `RZ-RT-009`. Where a message without the member is right, the expression says what it gives then, as `'request.body != null && "orderId" in request.body ? string(request.body.orderId) : ""'` gives no key.
+- **Strict JSON.** A Route whose Upstream reads `request.body` refuses a client's body that says it is JSON and is not [strict JSON](03-data-plane.md#transform-policies) with 400 `RZ-RT-028`, before any Policy. Over such a body that a Policy wrote, the expression fails.
+- **Memory.** The Node decodes the value only where an expression reads it, and then once for all of them, within the [limit of decoded values](02-configuration-model.md#body-buffering-and-limits). The values are part of `limits.maxBufferedBytes` until the texts of the message are written.
+
 *Answers.* The problem document of a refusal says in fixed words what was wrong; the broker's own words stand in the process log alone.
 
 | What happens | The client gets |
 |---|---|
 | The broker confirmed the message as `messaging.acks` asks | 202 without a body, with what `headers` Policies add |
-| The value is larger than `messaging.maxValueBytes` | 413 `RZ-RT-003` |
+| The value is larger than `messaging.maxValueBytes`, or has more JSON values than an expression may read | 413 `RZ-RT-003` |
+| The Node has no room for the JSON values that an expression reads | 503 `RZ-RT-004` |
 | 1,024 messages for this Upstream (target) wait on the Node for their confirmation | 503 `RZ-UP-012`, at once |
 | No connection to a broker within `connectTimeout` | 502 `RZ-UP-001`, or `RZ-UP-002` where TLS fails |
 | The connection ends before the confirmation comes | 502 `RZ-UP-004` |
@@ -1819,6 +1827,8 @@ A field with a value other than its default that the protocol has no use for is 
 | `partitioner` | `key-hash` | `key-hash` gives a key the partition that Kafka's own clients give it, and spreads records without one batch by batch; `round-robin` takes the partitions in turn, whatever the key | No use | No use |
 | `stream` | None | No use | The stream that has to store the message, else it is refused; not beside `acks: none`, which tells of no refusal | No use |
 | `retain` | `false` | No use | No use | The Retain flag |
+
+`topicExpression`, `key`, `messageId` and each value of `headers` are CEL over the request, [with its body](#publishing-from-http).
 
 With `acks: none` a 202 says that the message was sent, and nothing of what became of it.
 
@@ -1874,7 +1884,7 @@ The client certificate of the Upstream's `tls` is one way to sign in. `messaging
 | `credentials` | Protocols | How the Node signs in |
 |---|---|---|
 | `basic` | All | User name and password: SASL for Kafka, by the `mechanism` `plain`, `scram-sha-256` or `scram-sha-512`, which is required there and RZ-CFG-005 elsewhere; the CONNECT of NATS and MQTT |
-| `oauth2` | `kafka` | SASL OAUTHBEARER with an access token, obtained and refreshed by the fields and rules of [`auth.upstream-oauth2`](08-security-and-identity.md#upstream-authentication) |
+| `oauth2` | `kafka` | SASL OAUTHBEARER with an access token, obtained and refreshed by the fields and rules of [`auth.upstream-oauth2`](08-security-and-identity.md#upstream-authentication), and with the SASL `extensions` that stand beside these fields |
 | `sigv4` | `kafka` | SASL AWS_MSK_IAM of Amazon MSK, with the credential sources of [`auth.upstream-sigv4`](08-security-and-identity.md#upstream-authentication) |
 | `token` | `nats` | The token of the server |
 | `nkey` | `nats` | The seed of an NKey signs the server's challenge and never leaves the Node |
@@ -1883,6 +1893,8 @@ The client certificate of the Upstream's `tls` is one way to sign in. `messaging
 - **Cleartext.** Credentials beside an Upstream without `tls` are RZ-CFG-037, unless every Endpoint is a loopback address: one in 127.0.0.0/8, its IPv4-mapped form included, `::1`, or the name `localhost`. For such an Upstream the Node connects to loopback addresses only, judged by the address that a name resolves to, also where a broker tells it another one, as a Kafka broker that announces its host name does. Any other connection fails with error kind `connect` before a byte is sent, and the process log says why.
 - **Other brokers of the cluster.** Kafka and NATS tell a Node the addresses of further brokers, and it connects to those with the same settings and credentials. Under TLS each has to show a certificate for its own name, or for `tls.sni` where that is set. Without TLS the Node gives its credentials to none of the servers that NATS tells, but for those on a loopback address, and with TLS it believes no address that a server told before TLS began.
 - **Secrets.** A password goes without the line end that a file often has after it, and a token or the seed of an NKey without the white space around it. A credentials file is taken as it is.
+- **Extensions.** `oauth2.extensions` is a map of SASL extensions, which tell a broker more than the access token does ([source](https://cwiki.apache.org/confluence/display/KAFKA/KIP-342%3A+Add+support+for+Custom+SASL+extensions+in+OAuthBearer+authentication)). Confluent Cloud reads two: `logicalCluster`, the ID of the Kafka cluster, and `identityPoolId`, the ID of an identity pool, or of several with commas between them ([source](https://docs.confluent.io/cloud/current/security/authenticate/workload-identities/identity-providers/oauth/identity-pools.html)). The Node sends them in the order of their names at each sign-in, also where the broker asks for another one on an open connection ([source](https://cwiki.apache.org/confluence/display/KAFKA/KIP-368%3A+Allow+SASL+Connections+to+Periodically+Re-Authenticate)).
+- **What an extension can be.** An Upstream has at most 16 (target). A name is letters of the alphabet other than `auth`, which stands for the token, and a value has 1 to 1,024 bytes (target) of printable ASCII, tab, CR and LF ([source](https://www.rfc-editor.org/rfc/rfc7628#section-3.1)) ([source](https://github.com/apache/kafka/blob/4.4.0/clients/src/main/java/org/apache/kafka/common/security/oauthbearer/internals/OAuthBearerClientInitialResponse.java)). Anything else is RZ-CFG-005. Extensions are no secrets: they stand in the Bundle as they are and take no `secretRef`, and the Node writes their values neither to the process log nor to a metric or `/debug/upstreams`.
 - **Rotation.** A new value of a secret, those of `tls` too, opens a new connection beside the old one. It takes the messages once it is signed in or the old one is lost, and the old one ends once its messages are confirmed. So a value that the broker does not know yet costs no message. A further value replaces one that is still trying.
 - **Refusals.** A refused sign-in is tried again from 1 s to 60 s apart (target), so a wrong password locks no account at the pace of the requests. An MQTT broker without MQTT 5, and a NATS server where the Node may not subscribe to the answers that it waits for, count as brokers that refuse it.
 - **Permissions.** The user of a Node needs those of this table to publish, and no others:
@@ -2044,6 +2056,7 @@ A dead letter has the key, the value and the headers of the message as they came
 
 - **Its Upstream** decides on the topic, and its `key`, `headers` and `messageId` go before those of the message. Without a `messageId`, or with one that is empty, the message keeps its ID. The Upstream needs a topic, no `acks: none` and, where `messaging.topic` names it, one that the source does not read itself at an Endpoint that both Upstreams have, else RZ-CFG-005. For a topic that `topicExpression` gives, the Node checks the same for each letter: one that came back would be poison again without an end.
 - **Its expressions** read the request of the message as it came, whatever a Policy made of it, with the Route and the `request.pathParams` that the current Revision has for it. A message without a Route has an empty `route.name`.
+- **Its `request.body`** is the JSON of the value, and null [as for any message](#publishing-from-http). It is null as well for what a Node refuses as the body of a request: a value over `limits.maxRequestBodyBytes`, one with too many JSON values, and one that is not strict JSON. An expression that reads a member of null fails, so it SHOULD give something else then.
 - **No more than a request.** They and the `match.when` of the Routes never read more than `limits.maxRequestHeaderBytes` and 256 header fields (target), so that no message has a Node compute more than a request can. The path comes first, then the four `ruralz-*` fields, `Content-Type` and the headers of the message in their order. What does not fit is left out. Without its path a message has no Route and an empty `request.path`. The letter itself has all of it.
 - **Another protocol.** Headers that the protocol of the Upstream cannot carry are left out, and toward NATS those that begin with `Nats-`, which are orders to the server. The Content Type property of MQTT 5 becomes the header `content-type`, and the other way round. A key goes to Kafka alone. Of an earlier dead letter of the message, the `ruralz-dead-letter-*` headers go.
 - **On its way** no Policy runs on it, and it has no in-flight unit, no span and no access log record. It has the `retries`, the `circuitBreaker` and the `timeout` of its Upstream, or 15 s (target).
@@ -2365,7 +2378,7 @@ A connection keeps the limits that held when the device came, which its CONNACK 
 `examples/events-bundle/` lets the partners of a shop report what happens to an order. Each report becomes a message on the topic `shop.order-events` of a Kafka cluster, which any number of services can read:
 
 - **What gets in.** A schema checks each report first, so the topic has nothing else. The value is the report as it came.
-- **Order.** The number of the order is the key of the message, so the reports of one order stay in the order in which they came.
+- **Order.** Each report names its order, whose number the message has as its key. So the reports of one order stay in the order in which they came, and the schema refuses one that names none.
 - **A report that comes twice.** A partner that got no answer sends its report again with the same `Idempotency-Key`. Both messages then have one ID, by which a reader drops the second one. The name of the partner stands before it, so nobody can use up the IDs of another partner.
 - **Who sent it.** The header `partner` says whose key it was, whatever the report claims.
 
@@ -2398,7 +2411,7 @@ metadata:
 spec:
   match:
     hosts: ["api.shop.example"]
-    path: {template: "/v1/orders/{order}/events"}
+    path: {exact: /v1/order-events}
     methods: [POST]
   policies:
     - name: partner-key                 # names the Consumer
@@ -2416,9 +2429,10 @@ spec:
   config:
     schema:
       type: object
-      required: [state]
+      required: [orderId, state]        # the message has the order as its key
       additionalProperties: false
       properties:
+        orderId: {type: integer, minimum: 1}
         state: {enum: [packed, shipped, delivered, returned]}
         note: {type: string, maxLength: 500}
 ```
@@ -2439,7 +2453,7 @@ spec:
     caCertificate: {secretRef: {provider: file, name: /etc/ruralz/kafka/ca.crt}}
   messaging:
     topic: shop.order-events
-    key: request.pathParams.order       # the events of one order stay in their order
+    key: string(request.body.orderId)   # the events of one order stay in their order
     headers:
       content-type: '"application/json"'
       partner: consumer.name            # by its key, not by what it says
@@ -2483,32 +2497,43 @@ cases:
   - name: refuses a partner without a key
     request:
       method: POST
-      path: /v1/orders/4711/events
+      path: /v1/order-events
       headers: {host: api.shop.example}
-      json: {state: shipped}
+      json: {orderId: 4711, state: shipped}
     expect:
       status: 401
       json: {code: RZ-AUTH-001}
   - name: refuses what is no event of an order
     request:
       method: POST
-      path: /v1/orders/4711/events
+      path: /v1/order-events
       headers:
         host: api.shop.example
         x-api-key: {file: ./parcel-service.key}   # read at run time, never inlined
-      json: {state: lost}
+      json: {orderId: 4711, state: lost}
+    expect:
+      status: 400
+      json: {code: RZ-RT-009}
+  - name: refuses an event that names no order
+    request:
+      method: POST
+      path: /v1/order-events
+      headers:
+        host: api.shop.example
+        x-api-key: {file: ./parcel-service.key}
+      json: {state: shipped}
     expect:
       status: 400
       json: {code: RZ-RT-009}
   - name: publishes an event
     request:
       method: POST
-      path: /v1/orders/4711/events
+      path: /v1/order-events
       headers:
         host: api.shop.example
         x-api-key: {file: ./parcel-service.key}
         idempotency-key: tour-17
-      json: {state: shipped}
+      json: {orderId: 4711, state: shipped}
     expect:
       status: 202
 ```

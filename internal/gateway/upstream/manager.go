@@ -20,6 +20,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/egress"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
@@ -80,6 +81,9 @@ type Options struct {
 	// grpc Upstream takes its memory while the transport holds it; nil charges it
 	// nowhere.
 	Bodies *body.Budget
+	// Decoder decodes the value of a message for the expressions of messaging that read
+	// request.body; nil treats every value as not JSON.
+	Decoder Decoder
 	// Brokers opens the client of a message broker, for each broker protocol that
 	// the Node has one for. An Upstream of another protocol is not served.
 	Brokers map[v1alpha1.UpstreamProtocol]messaging.Open
@@ -98,6 +102,14 @@ type Options struct {
 	// Grace is how long a retired snapshot may still serve, and so the client of a
 	// broker that it leaves; 0 means 30 s.
 	Grace time.Duration
+}
+
+// Decoder decodes one JSON body for CEL; expr.Compiler implements it. Past limit it
+// fails with expr.ErrTooLarge. It reserves from b what it takes before it takes it, held
+// is what v keeps of that, and an error of b ends the decode as it is. After any other
+// error an expression that reads v fails.
+type Decoder interface {
+	DecodeJSON(data []byte, limit int64, b expr.Budget) (v expr.Value, held int64, err error)
 }
 
 // maxRefreshes bounds the new Endpoint sources a Compile resolves at a
@@ -144,8 +156,9 @@ type Manager struct {
 	// traceProbe holds httptrace's client trace key, so an attempt
 	// context can answer that key itself (attemptRecord.Value).
 	traceProbe context.Context
-	// What the clients of message brokers take from Options, and those of them that
-	// end.
+	// What the clients of message brokers and their messages take from Options, and
+	// those clients that end.
+	decoder       Decoder
 	brokers       map[v1alpha1.UpstreamProtocol]messaging.Open
 	credentials   *upstreamcred.Registry
 	credentialTLS *tls.Config
@@ -187,6 +200,7 @@ func NewManager(o Options) *Manager {
 		runtimes: map[runtimeKey]*runtime{},
 		shares:   map[string]*shared{},
 
+		decoder:       o.Decoder,
 		brokers:       o.Brokers,
 		credentials:   o.Credentials,
 		credentialTLS: o.CredentialTLS,

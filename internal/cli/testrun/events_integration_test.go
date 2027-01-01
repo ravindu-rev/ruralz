@@ -62,7 +62,7 @@ func TestEventsCases(t *testing.T) {
 	write(t, dir, "ca.pem", string(ca.CertPEM))
 	overrides := write(t, dir, "overrides.yaml", "file:/etc/ruralz/kafka/ca.crt: ca.pem\n")
 	code, stdout, stderr := runCases(t, []string{"RURALZ_SECRET_KAFKA_PASSWORD=" + password}, bundle, "--secret-overrides", overrides, cases)
-	if code != command.ExitOK || !strings.Contains(stdout, "3/3 cases passed\n") {
+	if code != command.ExitOK || !strings.Contains(stdout, "4/4 cases passed\n") {
 		t.Fatalf("exit %d, want 0 with every case passed\n--- stdout ---\n%s\n--- stderr ---\n%s", code, stdout, stderr)
 	}
 
@@ -96,7 +96,7 @@ func TestEventsCases(t *testing.T) {
 	}
 	delete(headers, "traceparent")
 	want := map[string]string{"content-type": "application/json", "partner": service, "ruralz-message-id": service + ":tour-17"}
-	if string(event.Key) != "4711" || string(event.Value) != `{"state":"shipped"}` || !maps.Equal(headers, want) {
+	if string(event.Key) != "4711" || string(event.Value) != `{"orderId":4711,"state":"shipped"}` || !maps.Equal(headers, want) {
 		t.Errorf("the event has the key %q, the value %q and the headers %v, want %v", event.Key, event.Value, headers, want)
 	}
 }

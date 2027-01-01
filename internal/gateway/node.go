@@ -416,10 +416,11 @@ func (n *node) remoteProviders(cfg *resolver.Config) error {
 // The clients of message brokers sign in with what the registry of the
 // auth.upstream-* Policies fetches, and name the Node to the broker. One that
 // takes no more messages has the grace period of a retired snapshot to end
-// (docs/architecture/07-multi-protocol.md "Connections to brokers").
-func (n *node) upstreamOptions(guard *egress.Guard) upstream.Options {
+// (docs/architecture/07-multi-protocol.md "Connections to brokers"). dec decodes the
+// bodies that the expressions of their messages read.
+func (n *node) upstreamOptions(guard *egress.Guard, dec upstream.Decoder) upstream.Options {
 	o := upstream.Options{
-		Clock: n.clk, Guard: guard, Status: n.rt, Tracer: n.rt.Tracer(), Bodies: n.budget, EndpointSlicesUnavailable: n.noKube,
+		Clock: n.clk, Guard: guard, Status: n.rt, Tracer: n.rt.Tracer(), Bodies: n.budget, Decoder: dec, EndpointSlicesUnavailable: n.noKube,
 		Brokers: n.p.brokers, Credentials: n.credentials(), NodeID: func() string { return n.id().String() },
 		Log: n.rt.Logger(componentUpstream), Grace: retire.DefaultGrace,
 	}
@@ -530,7 +531,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	})
 	n.onClose("state stores", func() { _ = n.stores.Close(context.WithoutCancel(ctx)) })
 	n.budget = body.NewBudget(body.DefaultMaxBufferedBytes, nm.BufferedBytes)
-	n.ups = upstream.NewManager(n.upstreamOptions(guard))
+	n.ups = upstream.NewManager(n.upstreamOptions(guard, celc))
 	n.units = admission.NewUnits(admission.DefaultUnits)
 	n.conns = admission.NewConnLimiter(admission.DefaultConnections)
 	engine := composition.New(composition.Deps{

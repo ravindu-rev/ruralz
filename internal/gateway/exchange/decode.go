@@ -39,7 +39,7 @@ func (v *decoded) cel() expr.Value {
 	case v.err != nil:
 		return nil
 	case v.val == nil:
-		return nullBody{}
+		return expr.Null{}
 	default:
 		return v.val
 	}
@@ -69,19 +69,6 @@ type sharedDecoded struct {
 	// text is the JSON form v was decoded from, for a body that is a message.
 	text shown
 }
-
-// nullBody is JSON null, the CEL value of a body that is not JSON
-// (docs/architecture/03-data-plane.md "Transform Policies").
-type nullBody struct{}
-
-// IsNull reports true.
-func (nullBody) IsNull() bool { return true }
-
-// AppendBody appends null.
-func (nullBody) AppendBody(dst []byte) ([]byte, error) { return append(dst, "null"...), nil }
-
-// Native returns nil, JSON null.
-func (nullBody) Native() (any, error) { return nil, nil }
 
 // view returns the decoded view of b, a body under the header h that arrived
 // under rawLimit: of the body itself, or of its text, which goes to text, when it

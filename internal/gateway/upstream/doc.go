@@ -287,8 +287,10 @@
 // is the body of the gate, without a copy, and the client may read it after the leg and
 // the request have ended (snapshot.BodyHolder). So the message keeps its place among the
 // 1,024 of the Upstream that may wait for a confirmation, and its memory in the buffer
-// budget, until the client lets go of it (outgoing). The answer is a 202 without
-// content, or a *LegError with the code of the same selection rule.
+// budget, until the client lets go of it (outgoing). Where the expressions of messaging
+// read request.body, the leg decodes the value once for them (Options.Decoder), and the
+// memory of the decoded values goes back as soon as the message has its texts. The answer
+// is a 202 without content, or a *LegError with the code of the same selection rule.
 //
 // Times come from the injected clock.Clock and randomness from the
 // injected source, so tests run on clocktest.Fake. The package logs what

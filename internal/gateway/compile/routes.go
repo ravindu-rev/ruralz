@@ -296,13 +296,16 @@ func (b *build) bodyNeeds(ch *hub.Chain, gate bool) snapshot.BodyNeeds {
 }
 
 // readsRequest reports whether anything on a Route, resource res with chain ch,
-// reads the JSON of the request body: a CEL field of the Route reads
-// request.body, or a Policy on its client leg or on an Upstream leg reads the
-// body (attachment.readsRequest). What they read and what the Upstream reads must
-// be one value under each name, so the body has to be strict JSON then
-// (docs/architecture/03-data-plane.md "Transform Policies").
+// reads the JSON of the request body: a CEL field of the Route, or one of messaging of
+// a broker Upstream in its upstreams, reads request.body, or a Policy on its client leg
+// or on an Upstream leg reads the body (attachment.readsRequest). What they read and
+// what the Upstream reads must be one value under each name, so the body has to be
+// strict JSON then (docs/architecture/03-data-plane.md "Transform Policies").
 func (b *build) readsRequest(res *hub.Resource, ch *hub.Chain) bool {
 	if b.reads(*res.ResourceID(), func(u *hub.CELUse) (expr.Site, bool) { return u.Site, true }, readsRequestBody) {
+		return true
+	}
+	if rt, ok := hub.Object[v1alpha1.Route](res); ok && slices.ContainsFunc(rt.Spec.Upstreams, func(to v1alpha1.RouteUpstream) bool { return b.bodyReaders[to.Name] }) {
 		return true
 	}
 	if ch == nil {

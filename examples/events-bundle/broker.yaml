@@ -11,7 +11,7 @@ spec:
     caCertificate: {secretRef: {provider: file, name: /etc/ruralz/kafka/ca.crt}}
   messaging:
     topic: shop.order-events
-    key: request.pathParams.order       # the events of one order stay in their order
+    key: string(request.body.orderId)   # the events of one order stay in their order
     headers:
       content-type: '"application/json"'
       partner: consumer.name            # by its key, not by what it says

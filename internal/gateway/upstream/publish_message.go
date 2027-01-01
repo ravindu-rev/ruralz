@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/jsonval"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
@@ -38,6 +40,8 @@ const failedExpression = "the expression fails for this request"
 var (
 	// errValue is a value over messaging.maxValueBytes.
 	errValue = errors.New("upstream: the value of the message is over messaging.maxValueBytes")
+	// errValues is a value that decodes to more than an expression may read.
+	errValues = errors.New("upstream: the value of the message holds more JSON values than limits.maxRequestBodyBytes allows")
 	// errStreamed is a request body that is not in memory, which the gate of every
 	// Route to a broker Upstream rules out.
 	errStreamed = errors.New("upstream: the value of a message is not in memory")
@@ -177,6 +181,7 @@ func (p *publication) write() error {
 	v := p.base()
 	if l != nil {
 		g.Value, g.Null, g.value = l.Message.Value, l.Message.Null, l.Hold()
+		v.Request = viewOf(v.Request)
 	} else if err := p.take(v); err != nil {
 		return err
 	}
@@ -200,9 +205,20 @@ func (p *publication) write() error {
 	return nil
 }
 
+// viewOf returns a copy of what the expressions read of the request of a dead letter, which
+// decode gives a body.
+func viewOf(of *expr.Request) *expr.Request {
+	r := &expr.Request{}
+	if of != nil {
+		r.Method, r.Scheme, r.Host, r.Path, r.PathParams, r.Header = of.Method, of.Scheme, of.Host, of.Path, of.PathParams, of.Header
+		r.SetRawQuery(of.RawQuery())
+	}
+	return r
+}
+
 // take makes the body of the request that the Policies left the value of the message, and
-// that request the one that v has for the expressions of messaging. The body, which is
-// whole in memory, is not among what they read.
+// that request the one that v has for the expressions of messaging. Those that read its
+// body get it from decode.
 func (p *publication) take(v *expr.Vars) error {
 	req := p.view.Request
 	h, ok := req.Body.(snapshot.BodyHolder)
@@ -230,13 +246,68 @@ func (p *publication) take(v *expr.Vars) error {
 	return nil
 }
 
+// decode gives r, the request of the message, the value of the message as the request.body
+// that the expressions of messaging read: null where the Node does not read it as JSON, so
+// for an empty value, one in a content coding and one without a JSON media type
+// (docs/architecture/03-data-plane.md "Transform Policies"). One that says it is JSON and is
+// not strict JSON, which a Policy of the Upstream has written, fails each expression that
+// reads it. The values take their memory from held.
+//
+// A dead letter may have what no request can have. Its body is null as well where a request
+// would be refused for it: over limits.maxRequestBodyBytes, with too many values, or not
+// strict JSON (docs/architecture/07-multi-protocol.md "How a message ends").
+func (p *publication) decode(r *expr.Request, held *body.Account) error {
+	m, value, limit := p.u.rt.m, p.msg.Value, p.u.broker.texts.maxBody
+	r.Body = expr.Null{}
+	if len(value) == 0 || m.decoder == nil || !jsonval.IsJSONBody(r.Header) {
+		return nil
+	}
+	if p.letter != nil && int64(len(value)) > limit {
+		return nil
+	}
+	if limit <= 0 {
+		// To the decoder no limit is one of 0.
+		return p.unsent(codeRequestTooLarge, errValues, "")
+	}
+	var b expr.Budget
+	if m.bodies != nil {
+		held.Bind(m.bodies, body.Gate, p.o.Stripe)
+		b = held
+	}
+	v, _, err := m.decoder.DecodeJSON(value, body.DecodedCap(limit), b)
+	switch {
+	case err == nil:
+		r.Body = v
+	case errors.Is(err, body.ErrBudget):
+		return p.unsent(body.CodeBudget, err, "")
+	case p.letter != nil:
+	case errors.Is(err, expr.ErrTooLarge):
+		return p.unsent(codeRequestTooLarge, fmt.Errorf("%w: %w", errValues, err), "")
+	default:
+		r.Body = v
+	}
+	return nil
+}
+
 // texts writes the topic, the key, the headers and the ID of the message, and returns
 // how many bytes the request made of them. What the configuration or the Node gives is
-// not among them.
+// not among them. Where an expression reads the body, all of them read the values of one
+// decode, whose memory goes back when texts returns. So the message keeps copies of what
+// they give.
 func (p *publication) texts(v *expr.Vars) (room int64, err error) {
 	g, t, protocol := p.msg, &p.u.broker.texts, p.u.broker.protocol
+	if t.readsBody {
+		var held body.Account
+		defer held.ReleaseAll()
+		if err := p.decode(v.Request, &held); err != nil {
+			return 0, err
+		}
+	}
 	computed := func(x expr.Program, field string, counter int, check func(string) error) (string, error) {
 		s, err := p.text(x, v, field, counter, check)
+		if t.readsBody {
+			s = strings.Clone(s)
+		}
 		room += int64(len(s))
 		return s, err
 	}

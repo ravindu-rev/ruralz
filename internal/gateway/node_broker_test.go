@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/brokermsg"
+	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -51,8 +52,9 @@ func TestProcessClientsOfBrokers(t *testing.T) {
 // TestNodeUpstreamOptions: the clients of message brokers sign in with what the registry
 // fetches that the Node's Filters run, over its egress guard and its trust roots, and under
 // its identity; they have the grace period of a retired snapshot to end, and the values of
-// their messages count in its buffer budget. The Node has a client for the protocols that
-// its process gives it one for, and serves no other.
+// their messages count in its buffer budget. The expressions of a message read a body that the
+// CEL compiler of the Node decodes. The Node has a client for the protocols that its process
+// gives it one for, and serves no other.
 func TestNodeUpstreamOptions(t *testing.T) {
 	clk := clocktest.New(epoch())
 	filters, err := builtintest.New(builtin.Options{Clock: clk})
@@ -77,11 +79,12 @@ func TestNodeUpstreamOptions(t *testing.T) {
 			brokers: map[v1alpha1.UpstreamProtocol]messaging.Open{v1alpha1.UpstreamProtocolNATS: messagingtest.NewBroker().Open},
 		},
 	}
-	o := n.upstreamOptions(guard)
+	celc := celtest.Compiler(t)
+	o := n.upstreamOptions(guard, celc)
 	if o.Credentials == nil || !slices.Contains(filters.Components(), filter.Component(o.Credentials)) {
 		t.Error("the clients of brokers have no registry of credentials that the Node runs")
 	}
-	if o.Guard != guard || o.NodeID() != n.nodeID.String() || o.Clock != n.clk || o.Bodies != n.budget || o.Grace != retire.DefaultGrace || o.Log == nil {
+	if o.Guard != guard || o.NodeID() != n.nodeID.String() || o.Clock != n.clk || o.Bodies != n.budget || o.Decoder != upstream.Decoder(celc) || o.Grace != retire.DefaultGrace || o.Log == nil {
 		t.Errorf("the Upstreams take %+v of the Node", o)
 	}
 	if o.CredentialTLS == nil || o.CredentialTLS.RootCAs != n.p.roots {
@@ -94,7 +97,7 @@ func TestNodeUpstreamOptions(t *testing.T) {
 		}
 	}
 	n.p.roots = nil
-	if o := n.upstreamOptions(guard); o.CredentialTLS != nil {
+	if o := n.upstreamOptions(guard, celc); o.CredentialTLS != nil {
 		t.Errorf("a Node with the system roots gives %+v", o.CredentialTLS)
 	}
 }
