@@ -43,8 +43,8 @@ func (r *replica) openNotifier(ctx context.Context) time.Duration {
 // notifyReady tells the service manager that the replica serves its
 // ports: READY=1 with the readiness as STATUS=, whether or not the Control
 // Store loaded, so a start never waits for a quorum or a database. STATUS=
-// follows until it loaded, and WATCHDOG=1 every half interval while the admin
-// server and the Control Store answer.
+// follows until the replica was ready, and WATCHDOG=1 every half interval while
+// the admin server and the Control Store answer.
 func (r *replica) notifyReady(ctx context.Context, watchdog time.Duration) error {
 	if !r.notifier.Enabled() {
 		return nil
@@ -60,30 +60,28 @@ func (r *replica) notifyReady(ctx context.Context, watchdog time.Duration) error
 		return fmt.Errorf("watchdog: %w", err)
 	}
 	r.deliver(ctx, "READY=1", r.notifier.Ready)
-	r.wg.Go(func() { r.followLoading(r.ctx) })
+	r.wg.Go(func() { r.followStart(r.ctx) })
 	r.wg.Go(func() { _ = wd.Run(r.ctx) })
 	return nil
 }
 
-// followLoading keeps STATUS= at what the replica waits for, looking every
-// ReportInterval, until the Control Store loaded and the replica serves from
-// it.
-func (r *replica) followLoading(ctx context.Context) {
+// followStart keeps STATUS= at what the replica waits for, looking every
+// ReportInterval, until the Control Store loaded, the replica serves from it and
+// 8090 and 8091 have their certificates.
+func (r *replica) followStart(ctx context.Context) {
 	t := r.clk.NewTimer(controlstore.ReportInterval)
 	defer t.Stop()
-	begun, loaded := (<-chan struct{})(r.begun), r.store.Ready()
-	for begun != nil || loaded != nil {
-		select {
-		case <-begun:
-			begun = nil
-		case <-loaded:
-			loaded = nil
-		case <-t.C():
-			t.Reset(controlstore.ReportInterval)
-		case <-ctx.Done():
-			return
+	for _, done := range []<-chan struct{}{r.begun, r.store.Ready(), r.creds.api.issued, r.creds.server.issued} {
+		for waits := true; waits; r.syncStatus(ctx) {
+			select {
+			case <-done:
+				waits = false
+			case <-t.C():
+				t.Reset(controlstore.ReportInterval)
+			case <-ctx.Done():
+				return
+			}
 		}
-		r.syncStatus(ctx)
 	}
 }
 

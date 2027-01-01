@@ -94,6 +94,8 @@ func TestOnPostgres(t *testing.T) {
 		{"TestNoRestoreHoldByDefault", TestNoRestoreHoldByDefault},
 		{"TestServiceAccountsOfTheOwnCluster", TestServiceAccountsOfTheOwnCluster},
 		{"TestServiceAccountEnrollment", TestServiceAccountEnrollment},
+		{"TestReadyWithItsCertificates", TestReadyWithItsCertificates},
+		{"TestNotifyCertificates", TestNotifyCertificates},
 		{"TestNotifyServiceManager", TestNotifyServiceManager},
 		{"TestNotifyRetired", TestNotifyRetired},
 		{"TestNotifyFailure", TestNotifyFailure},

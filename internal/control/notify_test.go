@@ -180,16 +180,16 @@ func (n *node) fail() *replica {
 }
 
 // TestNotifyServiceManager: a replica started by systemd sends READY=1
-// with its readiness once its ports serve, loaded or not, then STATUS=
-// once the Control Store loaded, WATCHDOG=1 as soon as the admin server
-// and the Control Store answered and every half interval after, and
-// STOPPING=1 when a signal stops it.
+// with its readiness once its ports serve, ready or not, then STATUS=
+// once the Control Store loaded and 8090 and 8091 have their certificates,
+// WATCHDOG=1 as soon as the admin server and the Control Store answered and
+// every half interval after, and STOPPING=1 when a signal stops it.
 func TestNotifyServiceManager(t *testing.T) {
 	h, m := newHarness(t), newManager(t)
 	n := h.managed(m)
 	n.start()
 	ready, status, ok := strings.Cut(m.next(), "\n")
-	if ready != "READY=1" || !ok || (status != "STATUS=ready" && !strings.HasPrefix(status, "STATUS=not ready: "+reasonLoading)) {
+	if ready != "READY=1" || !ok || (status != "STATUS=ready" && !strings.HasPrefix(status, "STATUS=not ready: "+reasonLoading) && status != "STATUS=not ready: "+adminapi.ReasonListenersUnbound+" "+noCertificates) {
 		t.Fatalf("the first notification = %q and %q, want READY=1 with the readiness", ready, status)
 	}
 	if code, body := n.admin(t, "/healthz", false); code != 200 {

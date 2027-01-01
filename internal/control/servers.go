@@ -179,10 +179,11 @@ func (r *replica) adminMux() http.Handler {
 }
 
 // readiness is the replica's /readyz state: ready once the Control Store
-// loaded and the replica serves from it, 8090 and 8091 are bound and the
-// replica neither drains nor halted; never not ready because of a lost quorum
-// or staleness, or because a database that held the Control Store when it
-// loaded went away.
+// loaded and the replica serves from it, 8090 and 8091 are bound and have their
+// certificates, and the replica neither drains nor halted; never not ready
+// because of a lost quorum or staleness, or because a database that held the
+// Control Store when it loaded went away. A certificate that the leader issued
+// once is in the data directory, so a later start waits for no leader.
 func (r *replica) readiness() adminapi.Readyz {
 	var reasons []adminapi.ReadyReason
 	if !r.up.Load() || !isClosed(r.store.Ready()) {
@@ -197,6 +198,8 @@ func (r *replica) readiness() adminapi.Readyz {
 			unbound.Detail = detailRetired
 		}
 		reasons = append(reasons, unbound)
+	} else if waits := r.creds.unissued(); waits != "" && r.up.Load() {
+		reasons = append(reasons, adminapi.ReadyReason{Reason: adminapi.ReasonListenersUnbound, Detail: waits})
 	}
 	if r.draining.Load() {
 		reasons = append(reasons, adminapi.ReadyReason{Reason: adminapi.ReasonDraining})

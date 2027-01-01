@@ -16,6 +16,8 @@ import (
 	"log/slog"
 	"net"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -52,9 +54,9 @@ type credential struct {
 	// renewed.
 	supplied bool
 	// host is the name its certificate has when that is not the replica's
-	// own, and issued is closed once there is one; the 8093 credential alone
-	// has both.
-	host   string
+	// own; the 8093 credential alone has one.
+	host string
+	// issued is closed once there is a certificate.
 	issued chan struct{}
 	once   sync.Once
 	// others are names that its certificate is to have beside the replica's
@@ -62,6 +64,11 @@ type credential struct {
 	// one lacks some of them: it serves until the leader issues another.
 	others  []string
 	unnamed atomic.Bool
+}
+
+// newCredential returns a credential without a certificate.
+func newCredential(kind replicadir.Kind) *credential {
+	return &credential{kind: kind, issued: make(chan struct{})}
 }
 
 // apiNames returns what the 8090 certificate of a replica at this address
@@ -108,11 +115,14 @@ func (c *credential) set(key *ecdsa.PrivateKey, chain []*x509.Certificate) {
 	for _, x := range chain {
 		cert.Certificate = append(cert.Certificate, x.Raw)
 	}
-	c.cur.Store(cert)
 	c.unnamed.Store(c.lacks(chain) != "")
-	if c.issued != nil {
-		c.once.Do(func() { close(c.issued) })
-	}
+	c.serve(cert)
+}
+
+// serve has the handshakes use cert from now on.
+func (c *credential) serve(cert *tls.Certificate) {
+	c.cur.Store(cert)
+	c.once.Do(func() { close(c.issued) })
 }
 
 // credentials are a replica's credentials and the CA pools that verify
@@ -134,15 +144,13 @@ type credentials struct {
 // name that the 8093 certificate has, "" on a replica that serves no
 // conversion webhook, and names are the other names of the 8090 certificate.
 func loadCredentials(dir replicadir.Dir, cfg *config.Config, webhookHost string, names ...string) (*credentials, error) {
-	c := &credentials{
-		dir: dir, server: &credential{kind: replicadir.Server},
-		api: &credential{kind: replicadir.API, others: names},
-	}
+	c := &credentials{dir: dir, server: newCredential(replicadir.Server), api: newCredential(replicadir.API)}
+	c.api.others = names
 	if err := c.load(c.server); err != nil {
 		return nil, err
 	}
 	if cfg.ControlStore.Driver != config.DriverPostgres {
-		c.peer = &credential{kind: replicadir.Peer}
+		c.peer = newCredential(replicadir.Peer)
 		if err := c.load(c.peer); err != nil {
 			return nil, err
 		}
@@ -153,12 +161,13 @@ func loadCredentials(dir replicadir.Dir, cfg *config.Config, webhookHost string,
 			return nil, fmt.Errorf("api.tlsCertFile and api.tlsKeyFile: %w", err)
 		}
 		c.api.supplied = true
-		c.api.cur.Store(&pair)
+		c.api.serve(&pair)
 	} else if err := c.load(c.api); err != nil {
 		return nil, err
 	}
 	if webhookHost != "" {
-		c.webhook = &credential{kind: replicadir.Webhook, host: webhookHost, issued: make(chan struct{})}
+		c.webhook = newCredential(replicadir.Webhook)
+		c.webhook.host = webhookHost
 		if err := c.load(c.webhook); err != nil {
 			return nil, err
 		}
@@ -233,6 +242,24 @@ func (p peerSource) Certificate() (*tls.Certificate, error) { return p.c.peer.ge
 
 // PeerCAs returns the peer CA pool.
 func (p peerSource) PeerCAs() *x509.CertPool { return pool(&p.c.peerPool) }
+
+// unissued says which of 8090 and 8091 has no certificate yet, so every
+// handshake there fails; "" once both have one.
+func (c *credentials) unissued() string {
+	var ports []string
+	for _, p := range []struct {
+		port int
+		cred *credential
+	}{{PortAPI, c.api}, {PortStream, c.server}} {
+		if !isClosed(p.cred.issued) {
+			ports = append(ports, strconv.Itoa(p.port))
+		}
+	}
+	if len(ports) == 0 {
+		return ""
+	}
+	return "the leader has issued no certificate for " + strings.Join(ports, " and ") + " yet"
+}
 
 // renewAt returns when a leaf falls due, at two thirds of its validity.
 func renewAt(leaf *x509.Certificate) time.Time {

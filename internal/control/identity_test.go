@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/pki"
@@ -135,41 +134,12 @@ func TestFirstServeStartsAgain(t *testing.T) {
 // start checked it, the first serve issues no certificate, so the next
 // serve still counts as the first and stores the credential.
 func TestFirstServeWaitsForItsBootstrapCredential(t *testing.T) {
-	h := newHarness(t)
-	cred, err := access.NewBootstrapCredential(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(t.TempDir(), "credential")
-	writeCredential := func() {
-		t.Helper()
-		if err := os.WriteFile(file, []byte(cred+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeCredential()
-	n := h.newNode("bootstrap:\n  adminCredentialFile: " + file + "\n")
-	n.env[EnvAdvertise] = n.advertise()
-	o := n.options()
-	bind := o.Listen
-	o.Listen = func(ctx context.Context, port int, loopback bool) (net.Listener, error) {
-		_ = os.Remove(file)
-		return bind(ctx, port, loopback)
-	}
-	r, err := start(context.Background(), o, n.out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	n.r, n.sigs, n.exit = r, make(chan os.Signal, 4), make(chan int, 1)
-	go func() { n.exit <- r.serve(context.Background(), n.sigs) }()
-	waitFor(t, "the CAs to wait for the credential", func() bool {
-		return strings.Contains(n.out.String(), "the bootstrap credential is not stored yet")
-	})
+	n, cred, put := newHarness(t).withoutCredential("")
 	if n.issued() {
 		t.Error("the replica holds certificates before its bootstrap credential is stored")
 	}
 	n.stop()
-	writeCredential()
+	put()
 	n.start()
 	waitFor(t, "the first serve to finish", func() bool {
 		has, err := n.r.access.HasBootstrap()
