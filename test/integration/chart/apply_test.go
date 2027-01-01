@@ -223,6 +223,9 @@ func testServerSideApply(t *testing.T, r apiserver.Release, namespace, version s
 	}
 	// Into the entry of these lists another client writes the change.
 	changed := map[string]struct{ spec, change string }{
+		"Gateway.spec.eventSources": {
+			`{listeners: [{name: a, protocol: http, port: 80}], eventSources: [{name: a, upstream: orders, topics: [orders], group: shop, attempts: 1}]}`, `{attempts: 2}`,
+		},
 		"Upstream.spec.endpoints": {`{protocol: http, endpoints: [{address: "orders:80", weight: 1}]}`, `{weight: 2}`},
 		"Consumer.spec.quotas":    {`{credentials: {oauthClients: [{clientId: shop}]}, quotas: [{name: a, unit: requests, limit: 1, window: 1m}]}`, `{limit: 2}`},
 		"AIProvider.spec.pricing.models": {
