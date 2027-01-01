@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -194,39 +193,6 @@ func checkCrate(ctx context.Context, data []byte, d crateDeps) (due bool, reason
 	return false, fmt.Sprintf("crates.io holds %s %s already, with the same content", rustPDKCrate, version), nil, nil
 }
 
-// identityToken requests the workflow job's OIDC identity token for
-// crates.io from GitHub Actions, which serves it to jobs with id-token:
-// write.
-func (d crateDeps) identityToken(ctx context.Context) (string, error) {
-	endpoint, bearer := d.getenv("ACTIONS_ID_TOKEN_REQUEST_URL"), d.getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
-	if endpoint == "" || bearer == "" {
-		return "", errors.New("no workflow identity: publishing needs a GitHub Actions job with id-token: write")
-	}
-	u, err := url.Parse(endpoint)
-	if err != nil {
-		return "", fmt.Errorf("ACTIONS_ID_TOKEN_REQUEST_URL: %w", err)
-	}
-	q := u.Query()
-	q.Set("audience", cratesIOAudience)
-	u.RawQuery = q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+bearer)
-	data, status, err := registryDo(d.client, req)
-	if err != nil {
-		return "", err
-	}
-	var t struct {
-		Value string `json:"value"`
-	}
-	if status != http.StatusOK || json.Unmarshal(data, &t) != nil || t.Value == "" {
-		return "", fmt.Errorf("the identity token request answered %d %s without a token", status, http.StatusText(status))
-	}
-	return t.Value, nil
-}
-
 // tokens calls the trusted publishing endpoint of crates.io, which
 // exchanges an identity token for a publishing token (PUT) and revokes one
 // (DELETE).
@@ -264,7 +230,7 @@ func (d crateDeps) tokens(ctx context.Context, method, bearer string, body []byt
 // may publish the crates trusting this workflow and expires in half an
 // hour.
 func (d crateDeps) publishingToken(ctx context.Context) (string, error) {
-	jwt, err := d.identityToken(ctx)
+	jwt, err := identityToken(ctx, d.client, d.getenv, cratesIOAudience)
 	if err != nil {
 		return "", err
 	}

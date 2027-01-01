@@ -9,8 +9,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin/csharp"
 )
 
 // TestArtifactPath names a crate's module as cargo writes it.
@@ -73,6 +76,69 @@ func TestTypeScriptPDK(t *testing.T) {
 	if err := TypeScriptPDK(dir, "ruralz-absent-program"); !errors.Is(err, ErrNoToolchain) || !strings.HasSuffix(err.Error(), ": ruralz-absent-program is not on PATH") {
 		t.Errorf("without a program: %v", err)
 	}
+}
+
+// TestCSharpPDK: a platform that the compiler does not run on, a dotnet that is
+// not on PATH and a checkout in which make pdk-dotnet has not left the PDK or the
+// WASI SDK are a missing toolchain, which names what is missing. A build writes
+// below the checkout alone and has no feed to reach.
+func TestCSharpPDK(t *testing.T) {
+	root, path, other := t.TempDir(), t.TempDir(), t.TempDir()
+	for _, name := range []string{"PATH", "DOTNET_CLI_HOME", "WASI_SDK_PATH"} {
+		t.Setenv(name, "")
+	}
+	missing := func(want string) {
+		t.Helper()
+		if env, err := CSharpPDK(root); !errors.Is(err, ErrNoToolchain) || !strings.Contains(err.Error(), want) {
+			t.Errorf("CSharpPDK = %v, %v, want a missing toolchain: %s", env, err, want)
+		}
+	}
+	if err := csharp.CheckPlatform(runtime.GOOS, runtime.GOARCH); err != nil {
+		missing(err.Error())
+		return
+	}
+	missing("dotnet is not on PATH")
+	program := "dotnet"
+	if runtime.GOOS == "windows" {
+		program += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(path, program), nil, 0o700); err != nil { //nolint:gosec // G306: a program.
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", path)
+	missing("make pdk-dotnet has not built the C# PDK")
+	built := filepath.Join(root, "sdk", "dotnet", "bin")
+	if err := os.MkdirAll(filepath.Join(built, "packages", "ruralz.pdk", csharp.Version), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	missing("make pdk-dotnet has not installed the WASI SDK")
+
+	want := func(vars map[string]string) {
+		t.Helper()
+		env, err := CSharpPDK(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, value := range vars {
+			if env[name] != value {
+				t.Errorf("%s = %q, want %q", name, env[name], value)
+			}
+		}
+	}
+	const nowhere = "http://127.0.0.1:9"
+	// The process's own WASI SDK and home stay where the checkout has none.
+	t.Setenv("WASI_SDK_PATH", other)
+	t.Setenv("DOTNET_CLI_HOME", other)
+	want(map[string]string{
+		"NUGET_PACKAGES": filepath.Join(built, "packages"), "NuGetAudit": "false", "http_proxy": nowhere, "https_proxy": nowhere,
+		"WASI_SDK_PATH": "", "DOTNET_CLI_HOME": "",
+	})
+	wasi := filepath.Join(root, "bin", "dotnet-wasi-sdk")
+	if err := os.MkdirAll(wasi, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOTNET_CLI_HOME", "")
+	want(map[string]string{"WASI_SDK_PATH": wasi, "DOTNET_CLI_HOME": filepath.Join(built, "home")})
 }
 
 // recorder is a testing.TB that records a skip or failure and stops the

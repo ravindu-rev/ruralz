@@ -207,3 +207,46 @@ func writeTSDoc(g *protogen.GeneratedFile, indent string, lines []string) {
 		g.P(indent, " */")
 	}
 }
+
+// writeCSharp writes the C# PDK's constants: an enum per proto enum, all in
+// the namespace of the package, where the Host Functions that take them are.
+func writeCSharp(g *protogen.GeneratedFile, enums []enum) {
+	g.P("// ", header)
+	g.P()
+	g.P("// The constants of Plugin ABI v1, ruralz.plugin.v1: the Host Function")
+	g.P("// results and the numbered arguments, generated from the proto package of")
+	g.P("// the same name so that a guest carries no protobuf runtime. No message of")
+	g.P("// that package crosses the ABI.")
+	g.P("namespace Ruralz.Pdk;")
+	for _, e := range enums {
+		g.P()
+		writeCSharpDoc(g, "", e.comment)
+		g.P("public enum ", e.name)
+		g.P("{")
+		for i, v := range e.values {
+			if i > 0 {
+				g.P()
+			}
+			writeCSharpDoc(g, "    ", v.comment)
+			g.P("    ", camel(v.suffix, nil), " = ", fmt.Sprint(v.number), ",")
+		}
+		g.P("}")
+	}
+}
+
+// writeCSharpDoc writes lines as the summary of an XML documentation comment,
+// on one line when there is one.
+func writeCSharpDoc(g *protogen.GeneratedFile, indent string, lines []string) {
+	escape := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	switch len(lines) {
+	case 0:
+	case 1:
+		g.P(indent, "/// <summary>", escape.Replace(lines[0]), "</summary>")
+	default:
+		g.P(indent, "/// <summary>")
+		for _, l := range lines {
+			g.P(strings.TrimRight(indent+"/// "+escape.Replace(l), " "))
+		}
+		g.P(indent, "/// </summary>")
+	}
+}

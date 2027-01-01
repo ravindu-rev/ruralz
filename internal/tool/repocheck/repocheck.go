@@ -229,14 +229,14 @@ func checkWiring(fset *token.FileSet, rel string, f *ast.File) []finding {
 	return out
 }
 
-// checkLicenseHeaders covers the files goheader does not: proto, Rust and
-// TypeScript.
+// checkLicenseHeaders covers the files goheader does not: proto, Rust,
+// TypeScript and C#.
 func checkLicenseHeaders(r *repo) ([]finding, error) {
 	copyright := regexp.MustCompile(`Copyright [0-9]{4} \S`)
 	var out []finding
 	for _, rel := range r.files {
 		switch path.Ext(rel) {
-		case ".proto", ".rs", ".ts", ".tsx", ".mts", ".cts":
+		case ".proto", ".rs", ".ts", ".tsx", ".mts", ".cts", ".cs":
 		default:
 			continue
 		}

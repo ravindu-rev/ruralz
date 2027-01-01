@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin/csharp"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
@@ -35,13 +36,16 @@ const (
 	LanguageGo         = "go"
 	LanguageRust       = "rust"
 	LanguageTypeScript = "typescript"
+	LanguageCSharp     = "csharp"
 )
 
 // language is a PDK language, with the item that delivers it: the zero Item
-// for one that every build serves.
+// for one that every build serves. A notice is what the commands say of a
+// language whose PDK is experimental.
 type language struct {
 	name    string
 	planned milestone.Item
+	notice  string
 }
 
 // languages returns the PDK languages, in the order messages list them.
@@ -50,7 +54,7 @@ func languages() []language {
 		{name: LanguageRust},
 		{name: LanguageGo},
 		{name: LanguageTypeScript, planned: milestone.Item{Milestone: 3}},
-		{name: "csharp", planned: milestone.Item{Milestone: 4, Track: milestone.TrafficPlugins}},
+		{name: LanguageCSharp, planned: milestone.Item{Milestone: 4, Track: milestone.TrafficPlugins}, notice: csharp.Notice},
 	}
 }
 
@@ -79,6 +83,16 @@ func (o Options) served() string {
 	}
 	last := len(names) - 1
 	return strings.Join(names[:last], ", ") + " or " + names[last]
+}
+
+// noteExperiment says on the standard error that the PDK of a language is
+// experimental, where it is.
+func noteExperiment(sio command.IO, name string) {
+	for _, l := range languages() {
+		if l.name == name && l.notice != "" {
+			_, _ = fmt.Fprintf(sio.Stderr, "ruralz plugin: %s\n", l.notice)
+		}
+	}
 }
 
 // Project is a Plugin project: its directory, name, language and the

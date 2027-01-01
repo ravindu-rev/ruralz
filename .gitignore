@@ -19,6 +19,9 @@ target/
 # TypeScript PDK: the compiled package and its engine (make pdk-typescript)
 /sdk/typescript/dist/
 
+# C# PDK: the output of its builds (make pdk-dotnet)
+/sdk/dotnet/bin/
+
 # Dependencies of Ruralz Console, the TypeScript PDK and its Plugins
 node_modules/
 

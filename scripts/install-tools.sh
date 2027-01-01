@@ -4,7 +4,7 @@
 #
 # Installs the pinned CI tools into bin/ (`make tools`), or only the tools
 # named as arguments. Tools never enter go.mod: release binaries and
-# archives are checked against a pinned SHA-256 before anything is
+# archives are checked against a pinned digest before anything is
 # installed, and govulncheck and the protoc plugins are built with
 # `go install`, which the Go checksum database verifies
 # (docs/engineering/02-repository-layout-and-conventions.md,
@@ -44,6 +44,18 @@
 #                  which the engine does not link. Its version is that of
 #                  sdk/typescript/engine/wasi-sdk-version, since another
 #                  compiler makes another engine
+#   dotnet         make pdk-dotnet: the .NET SDK that sdk/dotnet/global.json
+#                  pins (bin/dotnet-<version>/, run through the bin/dotnet
+#                  wrapper), which builds the C# PDK and the Plugins of its
+#                  tests
+#   nuget-packages make pdk-dotnet: every NuGet package that a build of the C#
+#                  PDK or of a Plugin restores (bin/nuget-packages/), the
+#                  compiler NativeAOT-LLVM among them, so that no build asks a
+#                  feed
+#   dotnet-wasi-sdk
+#                  make pdk-dotnet: the WASI SDK that this compiler links a
+#                  Plugin with, and its C library (bin/dotnet-wasi-sdk/), at
+#                  the version that sdk/dotnet/build/Ruralz.Pdk.targets names
 #   helm           make lint and make integration: the lint and the render
 #                  tests of the chart in deploy/helm/; the release: the audit
 #                  of the packaged chart
@@ -59,14 +71,17 @@
 # Pins cover linux and darwin on amd64 and arm64, but for h2spec, which is
 # released for amd64 alone, and h3spec, for linux on amd64 and darwin on
 # arm64: elsewhere nothing is installed, and the protocol suite skips their
-# cases. The SHA-256 values come from each release's checksums file; the
+# cases. Nor is the dotnet-wasi-sdk on darwin, where the compiler that needs it
+# does not run. The SHA-256 values come from each release's checksums file; the
 # releases of shellcheck, TinyGo, the WASI SDK and h3spec have none, so their
 # values are the digests GitHub records for the release assets, read when the
 # version was pinned, pnpm's are those of the packages that matched the SHA-512
 # integrity the npm registry signs then, those of Kubernetes of the archives that
 # matched the SHA-512 of their project's index (envtest-releases.yaml of
 # kubernetes-sigs/controller-tools) then, and h2spec's, which nobody publishes,
-# those of the archives read when the version was pinned.
+# those of the archives read when the version was pinned, as are those of the
+# NuGet packages. Of the .NET SDK, Microsoft's index of its releases
+# (releases.json of dotnet/core) has the SHA-512, which is its pin.
 # TOOLS_BIN overrides the install directory (default bin/).
 set -euo pipefail
 
@@ -88,7 +103,8 @@ H3SPEC_VERSION=0.1.15
 # The oldest version that the chart's kubeVersion takes, and the newest one.
 KUBERNETES_VERSIONS="1.30.0 1.38.0"
 
-# pin <tool> <os>-<arch> prints the SHA-256 of that tool's release asset.
+# pin <tool> <os>-<arch> prints the digest of that tool's release asset, its
+# SHA-256 or, where the release states that one alone, its SHA-512.
 pin() {
   case "$1 $2" in
     "golangci-lint linux-amd64") echo 9b7fe6a6bf6334b98decf8d86b11415ea7889afdabdd1959fdce23af2a9ebcea ;;
@@ -135,6 +151,12 @@ pin() {
     "wasi-sdk linux-arm64") echo 9f80f1cf1a9fcbcd205a9ac1f0a73b3e979b1f21a91838969429a4fd6401c76d ;;
     "wasi-sdk darwin-amd64") echo 6499bc021cfe4d9130505ea54e3fa2334c994db8839051fb400eefbbe55f3b52 ;;
     "wasi-sdk darwin-arm64") echo 257b6c4cf1fa06006418c59e7c53a5ccf7d7020a8f18698ddef5550c17db3109 ;;
+    "dotnet linux-amd64") echo 51c8b999af9e8dd9998c9edc5944e19a90788862068acd38694e098889054ce8c23d4f0c5cccfa16bf187d044562359e5ee69a9f8ad0bbe913ba90311fbce25b ;;
+    "dotnet linux-arm64") echo 58ace73ced6b4360754689a686bdfb8a317f4da6cb8bb416dbc7d0ba9f47e43e3c09f5eb1f1a1cfaacbd10df9558da4882bf2a5e195d6ab56a02c1f9f76102ed ;;
+    "dotnet darwin-amd64") echo 33401b4a2da8554e3306db6072ea8569d9fcc608509c271e0aa4b39e7cc432da3631f14e7e1e2445d67d72550d18ce44a8bbd2382a756867ad2edab6b1c963c0 ;;
+    "dotnet darwin-arm64") echo 69f64eb00dc045398755c440b152225d544301a345a146a16e86a56a0c52b7c94b2c331520e976dbb821f18d31930aafbd25bb85961e3517e0665414ce0cbcff ;;
+    "dotnet-wasi-sdk linux-amd64") echo 87d1d1a2879d139cdc624b968efad3d4a97b8078cdff95e63ac88ecafd1a0171 ;;
+    "dotnet-wasi-sdk linux-arm64") echo 052ad773397dc9e5aa99fb4cfef694175e6b1e81bb2ad1d3c8e7b3fc81441b7c ;;
     "helm linux-amd64") echo 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656 ;;
     "helm linux-arm64") echo 4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637 ;;
     "helm darwin-amd64") echo 5507653dc84c6df03802241446486777b421737ea15cf16f5bc59db8b31244fe ;;
@@ -159,14 +181,33 @@ pin() {
   esac
 }
 
+# nuget_packages lists the packages that the builds with the .NET SDK restore,
+# one in a line: where it comes from, its id in lower case, its version and the
+# SHA-256 of its file. The compiler is on the feed of the .NET team's experiments
+# and not on nuget.org. A lock file holds its packages for every platform that
+# has the compiler, so each is needed on all of them.
+nuget_packages() {
+  cat <<'PACKAGES'
+experimental microsoft.dotnet.ilcompiler.llvm 10.0.0-rc.1.26357.1 6ca70d24df29e16588b8c7c320717825c9e78634ba523c3b7f416119ff335991
+experimental runtime.linux-arm64.microsoft.dotnet.ilcompiler.llvm 10.0.0-rc.1.26357.1 317d25f453b41e13b1e24dce4302bf12b1310f0ddd9c8e305c5e4c9456680ccd
+experimental runtime.linux-x64.microsoft.dotnet.ilcompiler.llvm 10.0.0-rc.1.26357.1 d5ecbf4efc3cd6756e9cbef17ab83764f9770c0a5f35de4fed787e5507f8ecc8
+experimental runtime.wasi-wasm.microsoft.dotnet.ilcompiler.llvm 10.0.0-rc.1.26357.1 af38fad03fa6584df3afe69ed348a8615aaf98ec6881154d8061375f23e3b1d5
+experimental runtime.win-x64.microsoft.dotnet.ilcompiler.llvm 10.0.0-rc.1.26357.1 9b0f21f9a711d071b13a55ea2d94a8ac126ab0bdc43d4d994e8f0462d6bffd79
+nuget.org microsoft.net.illink.tasks 10.0.12 37aa984da51fdc01cc7d57a8647893392f3539cdd5a1d32ce4982be5309bc08b
+PACKAGES
+}
+
 root=$(cd "$(dirname "$0")/.." && pwd)
 bin=${TOOLS_BIN:-$root/bin}
 mkdir -p "$bin"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-sha256() {
-  if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
+# digest <file> <want> prints the digest of file by the hash that the digest
+# want is of, which its length tells: SHA-256, or SHA-512.
+digest() {
+  local bits=$((${#2} * 4))
+  if command -v "sha${bits}sum" >/dev/null; then "sha${bits}sum" "$1" | cut -d' ' -f1; else shasum -a "$bits" "$1" | cut -d' ' -f1; fi
 }
 
 # The host platform as <os>-<arch>, without needing Go.
@@ -185,11 +226,11 @@ platform() {
   echo "$os-$arch"
 }
 
-# fetch <url> <sha256> <file> downloads url to file and checks its digest.
+# fetch <url> <digest> <file> downloads url to file and checks its digest.
 fetch() {
   curl -fsSL --retry 3 -o "$3" "$1"
   local got
-  got=$(sha256 "$3")
+  got=$(digest "$3" "$2")
   if [[ "$got" != "$2" ]]; then
     echo "install-tools: checksum mismatch for $1: got $got, want $2" >&2
     exit 1
@@ -211,7 +252,8 @@ current() {
     pnpm) "$bin/$1" --version 2>&1 | grep -qx "$2" ;;
     helm) "$bin/$1" version --template '{{.Version}}' 2>/dev/null | grep -qx "v$2" ;;
     scorecard) "$bin/$1" version 2>&1 | grep -q "^GitVersion: *v$2\$" ;;
-    wasi-sdk) [[ -x "$bin/$1/bin/clang" && -f "$bin/$1/go.mod" ]] && head -n 1 "$bin/$1/VERSION" | grep -Eqx "${2//./\\.}(\+.*)?" ;;
+    wasi-sdk | dotnet-wasi-sdk) [[ -x "$bin/$1/bin/clang" && -f "$bin/$1/go.mod" ]] && head -n 1 "$bin/$1/VERSION" | grep -Eqx "${2//./\\.}(\+.*)?" ;;
+    dotnet) "$bin/$1" --list-sdks 2>/dev/null | grep -q "^$2 \[" && [[ -f "$bin/$1-$2/go.mod" ]] ;;
     h2spec) "$bin/$1" --version 2>&1 | grep -q "^Version: $2 " ;;
     h3spec) "$bin/$1" -v 2>&1 | grep -qx "h3spec $2" ;;
     kubernetes-*)
@@ -412,6 +454,91 @@ install_wasi_sdk() {
   echo "installed wasi-sdk $version"
 }
 
+# install_dotnet installs the .NET SDK as bin/dotnet-<version>/, with a go.mod of
+# its own like TinyGo's tree, and bin/dotnet, a wrapper that runs it with the
+# runtime beside it. It sends no telemetry, asks no feed for the newest manifests
+# of workloads, adds nothing to the PATH of the user and makes no certificate,
+# each of which the SDK does by default, and it needs no ICU library, since
+# nothing that it builds here depends on a culture.
+install_dotnet() {
+  local version plat want tmp tree
+  version=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$root/sdk/dotnet/global.json")
+  current dotnet "$version" && return
+  plat=$(platform)
+  want=$(pin dotnet "$plat")
+  tmp="$work/dotnet"
+  tree="$tmp/dotnet-$version"
+  mkdir -p "$tree"
+  # Its release assets name the systems linux and osx and the architectures x64
+  # and arm64.
+  plat=${plat/darwin/osx}
+  fetch "https://builds.dotnet.microsoft.com/dotnet/Sdk/$version/dotnet-sdk-$version-${plat/amd64/x64}.tar.gz" "$want" "$tmp/archive.tar.gz"
+  tar -xzf "$tmp/archive.tar.gz" -C "$tree"
+  printf 'module dotnet\n' >"$tree/go.mod"
+  rm -rf "$bin"/dotnet-[0-9]*/
+  mv "$tree" "$bin/"
+  cat >"$tmp/wrapper" <<WRAPPER
+#!/bin/sh
+root=\$(cd "\$(dirname "\$0")" && pwd)/dotnet-$version
+export DOTNET_ROOT="\$root" DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 \\
+  DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=true \\
+  DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false DOTNET_GENERATE_ASPNET_CERTIFICATE=false
+exec "\$root/dotnet" "\$@"
+WRAPPER
+  install -m 0755 "$tmp/wrapper" "$bin/dotnet"
+  echo "installed dotnet $version"
+}
+
+# install_nuget_packages installs every package of nuget_packages, each checked
+# against its pin, into bin/nuget-packages/, which NuGet takes as a source, and
+# removes every other file there.
+install_nuget_packages() {
+  local source id version want file feed tmp="$work/nuget-packages" dir="$bin/nuget-packages" listed=" go.mod "
+  mkdir -p "$tmp" "$dir"
+  while read -r source id version want; do
+    file="$id.$version.nupkg"
+    listed+="$file "
+    [[ -f "$dir/$file" && "$(digest "$dir/$file" "$want")" == "$want" ]] && continue
+    case "$source" in
+      nuget.org) feed=https://api.nuget.org/v3-flatcontainer ;;
+      experimental) feed=https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-experimental/nuget/v3/flat2 ;;
+    esac
+    fetch "$feed/$id/$version/$file" "$want" "$tmp/$file"
+    mv "$tmp/$file" "$dir/$file"
+    echo "installed $id $version"
+  done < <(nuget_packages)
+  for file in "$dir"/*; do
+    [[ "$listed" == *" ${file##*/} "* ]] || rm -rf "$file"
+  done
+  printf 'module nuget-packages\n' >"$dir/go.mod"
+}
+
+# install_dotnet_wasi_sdk installs the WASI SDK that the compiler of C# Plugins
+# links with, as bin/dotnet-wasi-sdk/: the whole release, whose C library a
+# Plugin links. Its version is the one that the build files of the C# PDK ask
+# for. Like TinyGo's tree it gets a go.mod of its own. The compiler runs on no
+# Mac, so nothing is installed there.
+install_dotnet_wasi_sdk() {
+  local version plat want tmp
+  plat=$(platform)
+  if [[ "$plat" == darwin-* ]]; then
+    echo "install-tools: no dotnet-wasi-sdk for $plat: the compiler of C# Plugins does not run on macOS"
+    return
+  fi
+  version=$(sed -n 's:^ *<RuralzWasiSdkVersion>\(.*\)</RuralzWasiSdkVersion>$:\1:p' "$root/sdk/dotnet/build/Ruralz.Pdk.targets")
+  current dotnet-wasi-sdk "$version" && return
+  want=$(pin dotnet-wasi-sdk "$plat")
+  tmp="$work/dotnet-wasi-sdk"
+  mkdir -p "$tmp/tree"
+  plat=${plat/amd64/x86_64}
+  fetch "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${version%.0}/wasi-sdk-$version-${plat#*-}-${plat%-*}.tar.gz" "$want" "$tmp/archive.tar.gz"
+  tar -xzf "$tmp/archive.tar.gz" -C "$tmp/tree" --strip-components=1
+  printf 'module dotnet-wasi-sdk\n' >"$tmp/tree/go.mod"
+  rm -rf "$bin/dotnet-wasi-sdk"
+  mv "$tmp/tree" "$bin/dotnet-wasi-sdk"
+  echo "installed dotnet-wasi-sdk $version"
+}
+
 install_helm() {
   local plat
   plat=$(platform)
@@ -520,8 +647,10 @@ install_govulncheck() {
 }
 
 # With no arguments install the tools of `make tools` (make lint, generate,
-# supply-chain, integration, pdk-typescript and console); otherwise only the
-# named ones.
+# supply-chain, integration, pdk-typescript and console), but not the .NET SDK,
+# the packages and the WASI SDK of make pdk-dotnet, some 450 MB to download, nor
+# the API servers of make kubernetes, which those targets install; otherwise only
+# the named ones.
 tools=("$@")
 (( ${#tools[@]} )) || tools=(golangci-lint govulncheck actionlint shellcheck buf protoc-gen-go protoc-gen-connect-go promtool tinygo node pnpm wasi-sdk helm h2spec h3spec)
 for tool in "${tools[@]}"; do
@@ -540,6 +669,9 @@ for tool in "${tools[@]}"; do
     node) install_node ;;
     pnpm) install_pnpm ;;
     wasi-sdk) install_wasi_sdk ;;
+    dotnet) install_dotnet ;;
+    nuget-packages) install_nuget_packages ;;
+    dotnet-wasi-sdk) install_dotnet_wasi_sdk ;;
     helm) install_helm ;;
     scorecard) install_scorecard ;;
     h2spec) install_h2spec ;;

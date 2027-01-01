@@ -73,14 +73,16 @@ func TestBadRepo(t *testing.T) {
 		`pkg/p/p.go:6: public package imports "github.com/example/thirdparty"`,
 		`pkg/p/p.go:7: public package imports "github.com/ravindu-rev/ruralz/internal/errcode"`,
 		"console/app.ts:1: missing license header",
-		// A generated Rust file (gen.rs) needs none.
+		// A generated file (gen.rs, Abi.g.cs) needs none.
 		"sdk/rust/src/lib.rs:1: missing license header",
+		"sdk/dotnet/src/Plugin.cs:1: missing license header",
 		// The Go PDK, sdk/go, carries its legal files; sdk/doc is no package.
 		"sdk/rust/LICENSE: differs from the repository LICENSE; run make generate",
 		"sdk/rust/NOTICE: does not start with the repository NOTICE; run make generate",
 		"sdk/rust/THIRD_PARTY_LICENSES: missing: the published PDK carries it; run make generate",
 		"sdk/third/THIRD_PARTY_LICENSES: is not what depgate writes; run make generate",
 		"sdk/typescript/LICENSE: missing: the published PDK carries it; run make generate",
+		"sdk/dotnet/NOTICE: missing: the published PDK carries it; run make generate",
 		// Checks (a) to (c); names_test.go and the catalog raise nothing.
 		`internal/telemetry/names.go:5: metric name "ruralz_http_requests_total": use the internal/telemetry/catalog constant`,
 		`internal/telemetry/names.go:7: span name "ruralz.filter.x"`,

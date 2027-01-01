@@ -16,9 +16,10 @@ import (
 )
 
 // makeFixture is a small repository with the real Makefile, whose recipes
-// run stand-ins for go, cargo, docker, cosign, syft, scorecard, node, npm and
-// pnpm that log their command lines. One whose command line holds the variable
-// FAIL fails.
+// run stand-ins for go, cargo, docker, cosign, syft, scorecard, node, npm, pnpm
+// and dotnet that log their command lines. One whose command line holds the
+// variable FAIL fails. The machine is a Linux one, or the one that the variable
+// UNAME names.
 type makeFixture struct {
 	t *testing.T
 	// root is the repository, at commit, and bin the stand-ins' directory;
@@ -40,8 +41,13 @@ func newMakeFixture(t *testing.T) *makeFixture {
 	for _, tool := range []string{"go", "cargo", "docker"} {
 		f.standIn(tool)
 	}
+	uname := filepath.Join(f.bin, "uname")
+	writeFile(t, uname, "#!/bin/sh\necho \"${UNAME:-Linux}\"\n")
+	if err := os.Chmod(uname, 0o700); err != nil { //nolint:gosec // The stand-in must be executable.
+		t.Fatal(err)
+	}
 	writeFile(t, filepath.Join(f.root, "Makefile"), readRepo(t, "Makefile")+f.console())
-	writeFile(t, filepath.Join(f.root, ".gitignore"), "/dist/\n/bin/\n/log\n/sdk/typescript/dist/\n")
+	writeFile(t, filepath.Join(f.root, ".gitignore"), "/dist/\n/bin/\n/log\n/dotnet-env\n/sdk/typescript/dist/\n/sdk/dotnet/bin/\n")
 	writeFile(t, filepath.Join(f.root, "LICENSE"), "license\n")
 	writeFile(t, filepath.Join(f.root, "go.mod"), "module m\n")
 	writeFile(t, filepath.Join(f.root, "go.sum"), "")
@@ -49,6 +55,8 @@ func newMakeFixture(t *testing.T) *makeFixture {
 	writeFile(t, filepath.Join(f.root, "sdk", "rust", "Cargo.toml"), "[package]\n")
 	writeFile(t, filepath.Join(f.root, "sdk", "typescript", "package.json"), "{}\n")
 	writeFile(t, filepath.Join(f.root, "sdk", "typescript", "engine", "wasi-sdk-version"), "35.0\n")
+	writeFile(t, filepath.Join(f.root, "sdk", "dotnet", "global.json"), "{}\n")
+	writeFile(t, filepath.Join(f.root, "sdk", "dotnet", "build", "Ruralz.Pdk.targets"), "<Project />\n")
 	// deploy/grafana, and its committed copy in the Helm chart.
 	for _, dir := range []string{"deploy/grafana", chartSource + "/files/grafana"} {
 		writeFile(t, filepath.Join(f.root, filepath.FromSlash(dir), "dashboards", "nodes.json"), "{}\n")
@@ -61,6 +69,7 @@ for tool; do
 	case "$tool" in
 	node) names="node npm" ;;
 	wasi-sdk) names="wasi-sdk/bin/clang" ;;
+	nuget-packages | dotnet-wasi-sdk) names="$tool/go.mod" ;;
 	*) names=$tool ;;
 	esac
 	for name in $names; do mkdir -p "$(dirname "bin/$name")"; cp "`+filepath.Join(f.bin, "go")+`" "bin/$name"; done
@@ -125,7 +134,8 @@ case "$line" in
 "go run ./internal/tool/releasekit push-chart "*) echo ghcr.io/ravindu-rev/charts/ruralz@sha256:chart ;;
 "go run ./internal/tool/releasekit package "*) mkdir -p "$out"; echo a >"$out/a.tar.gz"; echo z >"$out/z.zip" ;;
 "go run ./internal/tool/releasekit checksums "*) cd "$dir" && sha256sum a.tar.gz z.zip >SHA256SUMS ;;
-"go run ./internal/tool/releasekit pdk-package "*) mkdir -p "$out"; echo c >"$out/ruralz-pdk-1.0.0.crate"; echo n >"$out/ruralz-pdk-1.0.0.tgz" ;;
+"go run ./internal/tool/releasekit pack-nuget "*) mkdir -p "$out"; echo p >"$out/Ruralz.Pdk.0.1.0.nupkg" ;;
+"go run ./internal/tool/releasekit pdk-package "*) mkdir -p "$out"; echo c >"$out/ruralz-pdk-1.0.0.crate"; echo n >"$out/ruralz-pdk-1.0.0.tgz"; echo p >"$out/Ruralz.Pdk.0.1.0.nupkg" ;;
 "scorecard "*) [[ -n "${NO_RESULT:-}" ]] || echo '{}' >"$out" ;;
 "cargo metadata "*) echo '{}' ;;
 "go run ./internal/tool/depgate "*)
@@ -138,6 +148,10 @@ case "$line" in
 "pnpm --dir sdk/typescript exec tsc") mkdir -p "$ROOT/sdk/typescript/dist"; echo js >"$ROOT/sdk/typescript/dist/index.js" ;;
 "npm pack "*) echo n >"$pack/ruralz-pdk-1.0.0.tgz"; line="$line in ${PWD#"$ROOT"/}" ;;
 "node --test") line="$line in ${PWD#"$ROOT"/}" ;;
+"dotnet "*)
+	line="$line in ${PWD#"$ROOT"/}"
+	[[ "$line" != "dotnet publish "* ]] || { mkdir -p bin; echo module >bin/package-test.wasm; }
+	env | grep -E '^(DOTNET|NUGET|WASI)_' | sort >>"$ROOT/dotnet-env" ;;
 "pnpm "*) echo '{}' ;;
 esac
 [[ -z "$last" ]] || echo '{}' >"$last"
@@ -193,7 +207,7 @@ func TestMakefileNamesTheArtifacts(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"IMAGES": strings.Join(images, " "), "IMAGE_REGISTRY": imageRegistry, "IMAGE_PLATFORMS": strings.Join(imagePlatforms(), " "),
-		"CHART": chartSource, "GO_PDK": goPDKDir, "RUST_PDK": rustPDKDir, "TS_PDK": typeScriptPDKDir, "SCORECARD_REPO": strings.TrimPrefix(repoURL, "https://"),
+		"CHART": chartSource, "GO_PDK": goPDKDir, "RUST_PDK": rustPDKDir, "TS_PDK": typeScriptPDKDir, "CS_PDK": csharpPDKDir, "SCORECARD_REPO": strings.TrimPrefix(repoURL, "https://"),
 	} {
 		m := regexp.MustCompile(`(?m)^` + name + ` := (.*)$`).FindStringSubmatch(makefile)
 		if m == nil || m[1] != want {
@@ -412,13 +426,13 @@ func TestMakeReleaseParts(t *testing.T) {
 	got, _ := f.make(true, []string{"NO_DOCKER=1", "GH_TOKEN=t"}, "release-dry-run")
 	var steps []string
 	for _, c := range got {
-		if command, ok := strings.CutPrefix(c, "go run ./internal/tool/"); ok && !strings.Contains(c, "depgate -gomod") && !strings.Contains(c, "depgate -cargo") {
+		if command, ok := strings.CutPrefix(c, "go run ./internal/tool/"); ok && !regexp.MustCompile(`depgate -(gomod|cargo|nuget)`).MatchString(c) {
 			steps = append(steps, strings.Join(strings.Fields(command)[:2], " "))
 		}
 	}
 	wantCommands(t, steps, []string{
 		"depgate -notices", "releasekit chart", "releasekit scorecard", "releasekit package", "releasekit notes", "releasekit checksums", "releasekit verify",
-		"releasekit pdk-package",
+		"releasekit pack-nuget", "releasekit pdk-package",
 	})
 }
 
@@ -504,6 +518,28 @@ func buildPDKTypeScript() []string {
 	}
 }
 
+// buildPDKDotnet are the commands of make pdk-dotnet.
+func buildPDKDotnet() []string {
+	const (
+		white   = " --folder --verify-no-changes --exclude bin in sdk/dotnet"
+		release = " --configuration Release --disable-build-servers"
+	)
+	return []string{
+		"dotnet format whitespace ." + white,
+		"dotnet format whitespace ../../test/conformance/plugin/testdata/csharp" + white,
+		"dotnet build src/Ruralz.Pdk" + release + " in sdk/dotnet",
+		"dotnet build test" + release + " in sdk/dotnet",
+		"dotnet bin/out/Ruralz.Pdk.Tests/Release/net10.0/Ruralz.Pdk.Tests.dll in sdk/dotnet",
+		"go run ./internal/tool/releasekit pack-nuget -out sdk/dotnet/bin/package",
+		"dotnet publish package-test" + release + " -p:RuralzModulePath=sdk/dotnet/bin/package-test.wasm in sdk/dotnet",
+	}
+}
+
+// buildPDKs are the commands of make integration before the tests.
+func buildPDKs() []string {
+	return append(buildPDKTypeScript(), buildPDKDotnet()...)
+}
+
 // TestMakePDKTypeScript: make pdk-typescript builds the TypeScript PDK with
 // the pinned tools into a dist/ that holds nothing of an earlier build, and
 // tests what it built. The integration tests, some of which skip without it,
@@ -525,9 +561,49 @@ func TestMakePDKTypeScript(t *testing.T) {
 	}
 
 	got, _ = f.make(true, nil, "integration")
-	wantCommands(t, got, append(buildPDKTypeScript(), integrationTests("")))
+	wantCommands(t, got, append(buildPDKs(), integrationTests("")))
 	got, _ = f.make(false, []string{"FAIL=cargo clippy"}, "integration")
 	wantCommands(t, got, buildPDKTypeScript()[:3])
+}
+
+// TestMakePDKDotnet: make pdk-dotnet builds, tests and packages the C# PDK with
+// the pinned tools, takes nothing of an earlier build but the packages of others
+// that it unpacked, and builds a Plugin from the package. Every dotnet keeps its
+// home and its packages in the output, sends no telemetry, asks no feed for the
+// manifests of workloads, and changes neither the PATH nor the certificates of
+// the user. On macOS, where the compiler does not run, there is no Plugin. The
+// integration tests do not run when a step fails.
+func TestMakePDKDotnet(t *testing.T) {
+	f := newMakeFixture(t)
+	bin := filepath.Join(f.root, "sdk", "dotnet", "bin")
+	for _, name := range []string{"obj/old", "out/old", "package/Ruralz.Pdk.0.0.9.nupkg", "packages/ruralz.pdk/0.1.0/old", "packages/other/1.0.0/kept"} {
+		writeFile(t, filepath.Join(bin, filepath.FromSlash(name)), "an earlier build\n")
+	}
+	got, out := f.make(true, nil, "pdk-dotnet")
+	wantCommands(t, got, buildPDKDotnet())
+	if !strings.Contains(out, "pdk-dotnet: a Plugin is 7 bytes before ruralz plugin build links it\n") {
+		t.Errorf("the size of a Plugin goes unsaid: %s", out)
+	}
+	if got, want := filesBelow(t, bin), []string{"package/Ruralz.Pdk.0.1.0.nupkg", "package-test.wasm", "packages/other/1.0.0/kept"}; !slices.Equal(got, want) {
+		t.Errorf("bin/ holds %q, want %q", got, want)
+	}
+	environment := strings.Fields(strings.ReplaceAll(string(readBack(t, filepath.Join(f.root, "dotnet-env"))), f.root+"/", ""))
+	slices.Sort(environment)
+	if want := []string{
+		"DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false", "DOTNET_CLI_HOME=sdk/dotnet/bin/home", "DOTNET_CLI_TELEMETRY_OPTOUT=1",
+		"DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=true", "DOTNET_GENERATE_ASPNET_CERTIFICATE=false", "DOTNET_NOLOGO=1",
+		"NUGET_PACKAGES=sdk/dotnet/bin/packages", "WASI_SDK_PATH=bin/dotnet-wasi-sdk",
+	}; !slices.Equal(slices.Compact(environment), want) {
+		t.Errorf("dotnet runs with %q, want %q", slices.Compact(environment), want)
+	}
+
+	got, out = f.make(true, []string{"UNAME=Darwin"}, "pdk-dotnet")
+	wantCommands(t, got, buildPDKDotnet()[:6])
+	if !strings.Contains(out, "pdk-dotnet: skip the Plugin: its compiler does not run on macOS\n") {
+		t.Errorf("a Plugin that is left out gives no reason: %s", out)
+	}
+	got, _ = f.make(false, []string{"FAIL=Ruralz.Pdk.Tests.dll"}, "integration")
+	wantCommands(t, got, append(buildPDKTypeScript(), buildPDKDotnet()[:5]...))
 }
 
 // TestMakeTest: each half of the unit tests runs alone, as the jobs of the PR
@@ -556,19 +632,19 @@ func integrationTests(more string) string {
 func TestMakeIntegration(t *testing.T) {
 	f := newMakeFixture(t)
 	got, _ := f.make(true, nil, "integration")
-	wantCommands(t, got, append(buildPDKTypeScript(), integrationTests("")))
+	wantCommands(t, got, append(buildPDKs(), integrationTests("")))
 	got, _ = f.make(true, nil, "integration", "TEST_FLAGS=-run X")
-	wantCommands(t, got, append(buildPDKTypeScript(), integrationTests("-run X ")))
+	wantCommands(t, got, append(buildPDKs(), integrationTests("-run X ")))
 	for _, tags := range []string{"-tags netgo,osusergo -f", "-tags integration,netgo,osusergo -f"} {
 		got, _ := f.make(false, []string{"FAIL=go list " + tags}, "integration")
-		wantCommands(t, got, buildPDKTypeScript())
+		wantCommands(t, got, buildPDKs())
 	}
 	servers := filepath.Join(f.root, "bin", "kubernetes")
 	if _, err := os.Stat(servers); err == nil {
 		t.Error("make integration installs the API servers of Kubernetes unasked")
 	}
 	got, _ = f.make(true, []string{"RURALZ_TEST_KUBERNETES=apiserver"}, "integration")
-	wantCommands(t, got, append(buildPDKTypeScript(), integrationTests("")))
+	wantCommands(t, got, append(buildPDKs(), integrationTests("")))
 	if _, err := os.Stat(servers); err != nil {
 		t.Errorf("make integration with RURALZ_TEST_KUBERNETES: %v", err)
 	}
@@ -585,7 +661,7 @@ func TestMakeReleased(t *testing.T) {
 	released := filepath.Join(f.root, "dist", "released")
 	writeFile(t, filepath.Join(released, "ruralzd"), "an earlier build\n")
 	got, out := f.make(true, nil, "integration")
-	wantCommands(t, got, append(buildPDKTypeScript(), integrationTests("")))
+	wantCommands(t, got, append(buildPDKs(), integrationTests("")))
 	if _, err := os.Stat(released); !os.IsNotExist(err) || !strings.Contains(out, "released: skip: "+no) {
 		t.Errorf("without a release: %v, %s", err, out)
 	}
@@ -614,7 +690,7 @@ func TestMakeReleased(t *testing.T) {
 	for at, want := range map[string]string{"v0.11": "v0.10.1", "v0.10.1": "v0.10.0", "v0.10.0": "v0.9.0"} {
 		gitIn(t, f.root, "checkout", "--quiet", "--detach", at)
 		got, _ := f.make(true, []string{"CI=true"}, "integration")
-		wantCommands(t, got, append(buildPDKTypeScript(),
+		wantCommands(t, got, append(buildPDKs(),
 			build(want, "ruralzd", "ruralz_testclock"), build(want, "ruralz-control", "ruralz_testclock"), build(want, "ruralz", ""),
 			integrationTests("")+" with dist/released"))
 		if got, want := filesBelow(t, released), []string{
@@ -644,6 +720,7 @@ func TestMakeSupplyChain(t *testing.T) {
 		"go run ./internal/tool/depgate -gomod sdk/go -check sdk/go",
 		pdkMetadata, "go run ./internal/tool/depgate -cargo - -check sdk/rust",
 		engineMetadata, "go run ./internal/tool/depgate -cargo - -npm sdk/typescript -check sdk/typescript",
+		"go run ./internal/tool/depgate -nuget sdk/dotnet -check sdk/dotnet",
 	}
 	const next = "go run ./internal/tool/releasekit pdk-next"
 	got, _ := f.make(true, nil, "supply-chain")
@@ -664,10 +741,10 @@ func TestMakeSupplyChain(t *testing.T) {
 // they are committed.
 func TestMakeGenerate(t *testing.T) {
 	f := newMakeFixture(t)
-	if _, out := f.make(false, nil, "generate"); !strings.Contains(out, "untracked generated files: sdk/go/LICENSE") {
+	if _, out := f.make(false, nil, "generate"); !strings.Contains(out, "untracked generated files: sdk/dotnet/LICENSE") {
 		t.Errorf("new legal files pass uncommitted: %s", out)
 	}
-	for _, dir := range []string{goPDKDir, rustPDKDir, typeScriptPDKDir} {
+	for _, dir := range []string{goPDKDir, rustPDKDir, typeScriptPDKDir, csharpPDKDir} {
 		for name, want := range map[string]string{licenseMember: "license\n", noticeMember: "notice\n", thirdPartyMember: "texts\n"} {
 			if got := string(readBack(t, filepath.Join(f.root, dir, name))); got != want {
 				t.Errorf("%s/%s is %q, want %q", dir, name, got, want)
@@ -680,6 +757,7 @@ func TestMakeGenerate(t *testing.T) {
 		"go run ./internal/tool/depgate -gomod sdk/go -notices dist/pdk-notices/go",
 		pdkMetadata, "go run ./internal/tool/depgate -cargo - -notices dist/pdk-notices/rust",
 		engineMetadata, "go run ./internal/tool/depgate -cargo - -npm sdk/typescript -notices dist/pdk-notices/typescript",
+		"go run ./internal/tool/depgate -nuget sdk/dotnet -notices dist/pdk-notices/dotnet",
 	}; len(got) < len(want) || !slices.Equal(inPipeOrder(got)[len(got)-len(want):], want) {
 		t.Errorf("commands %q do not end with %q", got, want)
 	}
@@ -710,10 +788,10 @@ func TestMakeGenerate(t *testing.T) {
 
 // TestMakeReleasePDK: the pdk part gates what each PDK ships against its
 // committed legal files, lets cargo build the crate from its package, builds
-// the TypeScript PDK anew and lets npm pack it, and audits the three packages.
-// A release packages committed files only and asks crates.io about the crate
-// and npm about the npm package; neither publishes. An unknown part is
-// refused.
+// the TypeScript PDK anew and lets npm pack it, builds and packages the C# PDK
+// anew, and audits the four packages. A release packages committed files only
+// and asks crates.io about the crate, npm about the npm package and nuget.org
+// about the NuGet package; neither publishes. An unknown part is refused.
 func TestMakeReleasePDK(t *testing.T) {
 	f := newMakeFixture(t)
 	steps := func(dirty string) []string {
@@ -721,10 +799,13 @@ func TestMakeReleasePDK(t *testing.T) {
 			"go run ./internal/tool/depgate -gomod sdk/go -check sdk/go",
 			pdkMetadata, "go run ./internal/tool/depgate -cargo - -check sdk/rust",
 			engineMetadata, "go run ./internal/tool/depgate -cargo - -npm sdk/typescript -check sdk/typescript",
+			"go run ./internal/tool/depgate -nuget sdk/dotnet -check sdk/dotnet",
 			"cargo package --locked " + dirty + "--all-features --target wasm32-unknown-unknown --target-dir dist/crate",
 		}, buildPDKTypeScript(), []string{
 			"npm pack --ignore-scripts --no-update-notifier --pack-destination dist/npm in sdk/typescript",
-			"go run ./internal/tool/releasekit pdk-package -version 0.2.0 -commit " + f.commit + " -crate dist/crate/package/ruralz-pdk-1.0.0.crate -npm dist/npm/ruralz-pdk-1.0.0.tgz -out dist/pdk",
+		}, buildPDKDotnet(), []string{
+			"go run ./internal/tool/releasekit pdk-package -version 0.2.0 -commit " + f.commit + " -crate dist/crate/package/ruralz-pdk-1.0.0.crate -npm dist/npm/ruralz-pdk-1.0.0.tgz" +
+				" -nuget sdk/dotnet/bin/package/Ruralz.Pdk.0.1.0.nupkg -out dist/pdk",
 		})
 	}
 	// An earlier build's package of another version is never taken for this
@@ -736,11 +817,23 @@ func TestMakeReleasePDK(t *testing.T) {
 	wantCommands(t, inPipeOrder(got), append(steps(""),
 		"go run ./internal/tool/releasekit publish-crate -check -crate dist/pdk/ruralz-pdk-1.0.0.crate",
 		"go run ./internal/tool/releasekit publish-npm -check -package dist/pdk/ruralz-pdk-1.0.0.tgz",
+		"go run ./internal/tool/releasekit publish-nuget -check -package dist/pdk/Ruralz.Pdk.0.1.0.nupkg",
 	))
 
 	for _, target := range []string{"release", "release-dry-run"} {
 		if got, out := f.make(false, nil, target, "RELEASE_PART=crate"); len(got) != 0 || !strings.Contains(out, "RELEASE_PART=crate is not image, chart, scorecard, package or pdk") {
 			t.Errorf("%s with an unknown part ran %q: %s", target, got, out)
 		}
+	}
+}
+
+// TestMakeClean: make clean removes what the builds of the PDKs and of Ruralz
+// Console wrote, puts the placeholder page back, and leaves the installed tools.
+func TestMakeClean(t *testing.T) {
+	f := newMakeFixture(t)
+	f.make(true, nil, "pdk-typescript", "pdk-dotnet", "console")
+	f.make(true, nil, "clean")
+	if got, want := strings.Fields(strings.ReplaceAll(gitIn(t, f.root, "status", "--porcelain", "--ignored"), "!! ", "")), []string{"bin/", "dotnet-env"}; !slices.Equal(got, want) {
+		t.Errorf("make clean leaves %q, want %q", got, want)
 	}
 }

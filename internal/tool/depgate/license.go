@@ -17,7 +17,8 @@ import (
 
 // licenseTexts are the legal texts of software that ships without them, each
 // component's in a directory of its own, as its project publishes them:
-// moduleTexts, nativeReviews and rustLibraries name them.
+// moduleTexts, nativeReviews, rustLibraries, compilerLibraries and
+// wasiLibraries name them.
 //
 //go:embed licenses
 var licenseTexts embed.FS

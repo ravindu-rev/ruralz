@@ -524,6 +524,9 @@ type options struct {
 	// gomod, when set, is the directory of a Go PDK's module; the run gates
 	// that PDK instead of the Go binaries.
 	gomod string
+	// nuget, when set, is the package directory of a NuGet PDK; the run gates
+	// what a Plugin built with that PDK links instead of the Go binaries.
+	nuget string
 	// pnpm, when set, names the `pnpm licenses list --prod --json` output
 	// of Ruralz Console, "-" for standard input; the run gates its
 	// packages too, and ruralz-control, which embeds the Console, lists
@@ -548,6 +551,9 @@ func run(ctx context.Context, o options) (findings, summary []string, err error)
 	}
 	if o.gomod != "" {
 		return runGoModule(ctx, o)
+	}
+	if o.nuget != "" {
+		return runNuGet(o)
 	}
 	if o.list == nil {
 		o.list = goList

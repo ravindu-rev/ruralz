@@ -9,15 +9,16 @@
 // # Projects
 //
 // A Plugin project is a directory with plugin.yaml, format
-// ruralz.plugin-project.v1: the Plugin's name, its PDK language, go, rust
-// or typescript, and its spec without the image (abi, phases, capabilities,
-// configSchema, limits). init writes one from the language's scaffold,
-// pinning the PDK version this CLI ships with. build compiles it, with the
-// tinygo on PATH for Go (wasip1, c-shared), the cargo on PATH for Rust
-// (wasm32-unknown-unknown) or the node on PATH for TypeScript (package
-// typescript), into build/<name>.wasm, then checks the module as a Node's
-// activation does (pluginhost.CheckModule) and prints the Phases it exports
-// and the Capabilities its imports request (pluginhost.Inspect). test builds
+// ruralz.plugin-project.v1: the Plugin's name, its PDK language, go, rust,
+// typescript or csharp, and its spec without the image (abi, phases,
+// capabilities, configSchema, limits). init writes one from the language's
+// scaffold, pinning the PDK version this CLI ships with. build compiles it,
+// with the tinygo on PATH for Go (wasip1, c-shared), the cargo on PATH for Rust
+// (wasm32-unknown-unknown), the node on PATH for TypeScript (package
+// typescript) or the dotnet on PATH for C# (package csharp), into
+// build/<name>.wasm, then checks the module as a Node's activation does
+// (pluginhost.CheckModule) and prints the Phases it exports and the
+// Capabilities its imports request (pluginhost.Inspect). test builds
 // and runs the project's tests/*.yaml cases on the in-process harness
 // (cases.go). push builds, signs and publishes the module (push.go);
 // inspect reads a published one (inspect.go).
@@ -40,10 +41,12 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"text/template"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin/csharp"
 	"github.com/ravindu-rev/ruralz/internal/cli/plugin/typescript"
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
@@ -56,7 +59,7 @@ import (
 // tag sdk/go/<GoPDKVersion>, the ruralz-pdk crate's version and that of the
 // npm package @ruralz/pdk, held equal to sdk/go/pdk.Version,
 // sdk/rust/Cargo.toml and sdk/typescript/package.json by the package's
-// tests.
+// tests. Package csharp holds those of the C# PDK.
 const (
 	GoPDKVersion         = "v1.0.0"
 	RustPDKVersion       = "1.0.0"
@@ -96,7 +99,7 @@ type Options struct {
 	// delivers; nil is milestone.Current().Serves.
 	Serves func(milestone.Item) bool
 	// Compile replaces the toolchain run of build, test and push, building
-	// p's module; nil runs tinygo, cargo or node. Tests set it.
+	// p's module; nil runs tinygo, cargo, node or dotnet. Tests set it.
 	Compile func(ctx context.Context, sio command.IO, p *Project) ([]byte, error)
 	// Registry is the base of every registry connection, its root CAs and
 	// transport; the credentials and user agent come from the command.
@@ -189,14 +192,17 @@ type initCommand struct {
 // Flags binds --language.
 func (c *initCommand) Flags(f *command.Flags) {
 	usage := "The PDK language: " + c.opts.served()
-	var later []string
+	var notes []string
 	for _, l := range languages() {
-		if !c.opts.servesItem(l.planned) {
-			later = append(later, l.name+" "+l.planned.Tag())
+		switch {
+		case !c.opts.servesItem(l.planned):
+			notes = append(notes, l.name+" "+l.planned.Tag())
+		case l.notice != "":
+			notes = append(notes, l.name+" is experimental")
 		}
 	}
-	if len(later) > 0 {
-		usage += " (" + strings.Join(later, ", ") + ")"
+	if len(notes) > 0 {
+		usage += " (" + strings.Join(notes, ", ") + ")"
 	}
 	f.String(&c.language, "language", "LANGUAGE", "", usage, command.CompleteNone)
 }
@@ -228,6 +234,7 @@ func (c *initCommand) Run(_ context.Context, sio command.IO, args []string) erro
 		"Name": name, "GoPDKVersion": GoPDKVersion, "GoPDKSum": goPDKSum, "GoPDKModSum": goPDKModSum,
 		"RustPDKVersion": RustPDKVersion, "RustToolchain": rustToolchain,
 		"TypeScriptPDKVersion": TypeScriptPDKVersion, "EsbuildVersion": esbuildVersion, "TypeScriptVersion": typescriptVersion,
+		"CSharpPDKVersion": csharp.Version, "CSharpPDKContentHash": csharp.ContentHash, "DotNetSDKVersion": csharp.SDKVersion,
 	}
 	root := path.Join("scaffold", c.language)
 	var written []string
@@ -236,8 +243,11 @@ func (c *initCommand) Run(_ context.Context, sio command.IO, args []string) erro
 			return err
 		}
 		rel := strings.TrimSuffix(strings.TrimPrefix(p, root+"/"), ".tmpl")
-		if rel == "gitignore" {
+		switch rel {
+		case "gitignore":
 			rel = ".gitignore"
+		case "project.csproj":
+			rel = name + ".csproj"
 		}
 		text, err := scaffolds.ReadFile(p)
 		if err != nil {
@@ -267,11 +277,22 @@ func (c *initCommand) Run(_ context.Context, sio command.IO, args []string) erro
 	for _, w := range written {
 		_, _ = fmt.Fprintf(sio.Stdout, "created %s\n", filepath.ToSlash(w))
 	}
+	noteExperiment(sio, c.language)
 	return nil
 }
 
 // buildHelp returns the paragraph of ruralz plugin build --help.
 func buildHelp(o Options) string {
+	if ok, _ := o.serves(LanguageCSharp); ok {
+		return `Compiles the Plugin project DIR into DIR/build/<name>.wasm, with the tinygo
+on PATH for Go, the cargo on PATH for Rust, the node on PATH for TypeScript,
+whose packages it installs when some are missing, or the dotnet on PATH and
+the WASI SDK of WASI_SDK_PATH for C#, which is experimental and does not
+build on macOS. Then it checks the module as a Node's activation does: its
+structure, Phase exports equal to phases and imports within capabilities.
+Prints the module's digest, the Phases it exports and the Capabilities its
+imports request; exits 1 when the compile or the check fails.`
+	}
 	if ok, _ := o.serves(LanguageTypeScript); ok {
 		return `Compiles the Plugin project DIR into DIR/build/<name>.wasm, with the tinygo
 on PATH for Go, the cargo on PATH for Rust or the node on PATH for
@@ -430,6 +451,11 @@ func runToolchain(ctx context.Context, sio command.IO, p *Project) ([]byte, erro
 			return nil, command.NoResultf("ruralz plugin: %w", err)
 		}
 		return out.Module, nil
+	case LanguageCSharp:
+		noteExperiment(sio, p.Language)
+		return csharp.Build(ctx, csharp.Project{
+			Dir: p.Dir, Capabilities: p.Spec.Capabilities, GOOS: sio.GOOS, GOARCH: runtime.GOARCH, Environ: sio.Environ, Stderr: sio.Stderr,
+		})
 	}
 	return nil, command.NoResultf("ruralz plugin: language %q", p.Language)
 }

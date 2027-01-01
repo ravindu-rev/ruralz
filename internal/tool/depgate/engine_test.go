@@ -294,16 +294,15 @@ func TestOwnCrates(t *testing.T) {
 	}
 }
 
-// TestReviews: everything the reviews name passes G2 with a source and a
-// license text that classify knows or that is Unicode's, the texts of a Go
-// module are of its reviewed license, and every directory of licenses/ is in
-// use.
+// TestReviews: everything the reviews name passes G2 of its ecosystem with a
+// source and license texts, the texts of a Go module are of its reviewed
+// license, every directory of licenses/ is in use, and each of its texts is of
+// a license that classify knows, or one of the named others.
 func TestReviews(t *testing.T) {
-	pol := realPolicy(t, ecosystemCargo)
 	used := map[string]bool{}
-	check := func(where string, b bundledSoftware) {
+	check := func(ecosystem, where string, b bundledSoftware) {
 		t.Helper()
-		if _, finding := checkPackage(pol, spdxPackage{Name: b.name, Version: b.version, Declared: b.license}); finding != "" {
+		if _, finding := checkPackage(realPolicy(t, ecosystem), spdxPackage{Name: b.name, Version: b.version, Declared: b.license}); finding != "" {
 			t.Errorf("%s: %s: %s", where, b.name, finding)
 		}
 		if b.name == "" || b.version == "" || b.source == "" && b.dir == "" || b.texts == "" && b.dir == "" {
@@ -314,12 +313,21 @@ func TestReviews(t *testing.T) {
 	for crate, review := range nativeReviews() {
 		used[review.texts] = true
 		for _, b := range review.bundled {
-			check(crate, b)
+			check(ecosystemCargo, crate, b)
 		}
 	}
-	for version, libraries := range rustLibraries() {
-		for _, b := range libraries {
-			check("Rust "+version, b)
+	for _, toolchain := range []struct {
+		ecosystem, name string
+		libraries       map[string][]bundledSoftware
+	}{
+		{ecosystemCargo, "Rust ", rustLibraries()},
+		{ecosystemNuGet, compilerPackage + " ", compilerLibraries()},
+		{ecosystemNuGet, "WASI SDK ", wasiLibraries()},
+	} {
+		for version, libraries := range toolchain.libraries {
+			for _, b := range libraries {
+				check(toolchain.ecosystem, toolchain.name+version, b)
+			}
 		}
 	}
 	for module, dir := range moduleTexts() {
@@ -328,6 +336,13 @@ func TestReviews(t *testing.T) {
 		if err != nil || !slices.ContainsFunc(texts, func(x legalText) bool { return classify(x.Text) == licenseOverrides()[module] }) {
 			t.Errorf("licenses/%s holds no text of the license of %s, %q: %v", dir, module, licenseOverrides()[module], err)
 		}
+	}
+	// Texts that classify does not know, by what they begin with.
+	others := map[string]string{
+		"quickjs-ng/LICENSE-UNICODE":     "UNICODE LICENSE V3\n",
+		"rust/LICENSE-UNICODE":           "UNICODE LICENSE V3\n",
+		"dlmalloc-c/LICENSE":             "This is a version (aka dlmalloc) of malloc/free/realloc written by\nDoug Lea and released to the public domain, ",
+		"dotnet/THIRD-PARTY-NOTICES.TXT": ".NET Runtime uses third-party libraries or other resources that may be\ndistributed under licenses different than the .NET Runtime software.\n",
 	}
 	entries, err := licenseTexts.ReadDir("licenses")
 	if err != nil {
@@ -342,10 +357,16 @@ func TestReviews(t *testing.T) {
 			t.Errorf("licenses/%s: %d texts, %v", e.Name(), len(texts), err)
 		}
 		for _, x := range texts {
-			if x.Kind != kindLicense || classify(x.Text) != "MIT" && !strings.HasPrefix(x.Text, "UNICODE LICENSE V3\n") {
-				t.Errorf("licenses/%s/%s is a %s of %s", e.Name(), x.Rel, x.Kind, classify(x.Text))
+			name := e.Name() + "/" + x.Rel
+			start, other := others[name]
+			delete(others, name)
+			if x.Kind != kindLicense || other && !strings.HasPrefix(x.Text, start) || !other && !slices.Contains(allowedLicenses(), classify(x.Text)) {
+				t.Errorf("licenses/%s is a %s of %s", name, x.Kind, classify(x.Text))
 			}
 		}
+	}
+	for name := range others {
+		t.Errorf("licenses/%s is missing", name)
 	}
 }
 

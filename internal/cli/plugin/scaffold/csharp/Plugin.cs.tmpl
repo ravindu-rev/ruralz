@@ -1,0 +1,15 @@
+// {{.Name}}: a Ruralz Plugin built with the C# PDK, which is experimental.
+
+using System.Text.Json;
+using Ruralz.Pdk;
+
+/// <summary>The Plugin, with one method for each Phase of plugin.yaml.</summary>
+[Plugin]
+static class Plugin
+{
+    /// <summary>Takes the Policy's config; returning false refuses it.</summary>
+    internal static bool Configure(JsonElement config) => true;
+
+    /// <summary>Runs in onRequestHeaders.</summary>
+    internal static PhaseResult OnRequestHeaders() => PhaseResult.Continue;
+}

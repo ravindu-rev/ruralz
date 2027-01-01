@@ -182,8 +182,8 @@ func TestRunMainFlagsOfPDKs(t *testing.T) {
 	}{
 		{[]string{"-cargo", "-", "-gomod", "sdk/go"}, "depgate: -cargo and -gomod gate different artifacts; give one of them"},
 		{[]string{"-cargo", "-", "-gomod", "sdk/go", "-pnpm", "-"}, "depgate: -cargo and -gomod and -pnpm gate different artifacts; give one of them"},
-		{[]string{"-check", "sdk/go"}, "depgate: -check compares the committed notices of a PDK; give -gomod or -cargo with it"},
-		{[]string{"-check", "sdk/go", "-pnpm", "-"}, "depgate: -check compares the committed notices of a PDK; give -gomod or -cargo with it"},
+		{[]string{"-check", "sdk/go"}, "depgate: -check compares the committed notices of a PDK; give -gomod, -cargo or -nuget with it"},
+		{[]string{"-check", "sdk/go", "-pnpm", "-"}, "depgate: -check compares the committed notices of a PDK; give -gomod, -cargo or -nuget with it"},
 		{[]string{"-check", "sdk/go", "-gomod", "sdk/go", "-notices", "n"}, "depgate: -check compares the notices that -notices writes; give one of them"},
 	} {
 		var stderr bytes.Buffer

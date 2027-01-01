@@ -18,6 +18,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/cli/ociclient"
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin/csharp"
 	"github.com/ravindu-rev/ruralz/internal/cli/plugin/typescript"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	pluginv1 "github.com/ravindu-rev/ruralz/internal/gen/proto/ruralz/plugin/v1"
@@ -159,7 +160,8 @@ func artifactConfig(p *Project, b built, pdk string) ([]byte, error) {
 
 // pdkVersion returns the PDK version the project builds with: the Go PDK
 // module's version its go.mod requires, the ruralz-pdk version its
-// Cargo.lock resolved, or the @ruralz/pdk version its packages hold.
+// Cargo.lock resolved, the @ruralz/pdk version its packages hold, or the
+// Ruralz.Pdk version its packages.lock.json resolved.
 func pdkVersion(p *Project) (string, error) {
 	switch p.Language {
 	case LanguageGo:
@@ -223,6 +225,8 @@ func pdkVersion(p *Project) (string, error) {
 		return "", fmt.Errorf("%s resolves no %s", filepath.Join(p.Dir, "Cargo.lock"), rustPDKCrate)
 	case LanguageTypeScript:
 		return typescript.PDKVersion(p.Dir)
+	case LanguageCSharp:
+		return csharp.PDKVersion(p.Dir)
 	}
 	return "", fmt.Errorf("language %q", p.Language)
 }

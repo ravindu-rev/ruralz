@@ -21,9 +21,10 @@ const (
 )
 
 // pdkManifests are the manifests that make a directory of sdk/ a package
-// published on its own: a Go module, a crate or an npm package.
+// published on its own, as path.Match patterns: a Go module, a crate, an npm
+// package or a NuGet package.
 func pdkManifests() []string {
-	return []string{"Cargo.toml", "go.mod", "package.json"}
+	return []string{"Cargo.toml", "go.mod", "package.json", "*.nuspec"}
 }
 
 // pdkDirs returns the directories directly under sdk/ that hold such a
@@ -33,7 +34,11 @@ func pdkDirs(r *repo) []string {
 	for _, f := range r.files {
 		dir, name := path.Split(f)
 		dir = strings.TrimSuffix(dir, "/")
-		if path.Dir(dir) == "sdk" && slices.Contains(pdkManifests(), name) && !slices.Contains(out, dir) {
+		manifest := slices.ContainsFunc(pdkManifests(), func(pattern string) bool {
+			ok, err := path.Match(pattern, name)
+			return ok && err == nil
+		})
+		if path.Dir(dir) == "sdk" && manifest && !slices.Contains(out, dir) {
 			out = append(out, dir)
 		}
 	}
@@ -42,7 +47,7 @@ func pdkDirs(r *repo) []string {
 
 // checkPDKs verifies that every PDK directory carries the legal files of
 // its published package: a Go module is fetched as the tagged directory, and
-// a crate and an npm package hold the files their manifest includes, none of
+// a crate, an npm package and a NuGet package hold the files of theirs, none of
 // them with anything from the repository root. LICENSE is the repository's,
 // NOTICE starts with the repository's, and depgate -check holds NOTICE and
 // THIRD_PARTY_LICENSES to what the package ships.

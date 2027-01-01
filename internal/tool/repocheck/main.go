@@ -10,7 +10,7 @@
 //   - no file imports "C";
 //   - every RZ-<AREA>-<NNN> string literal is registered in internal/errcode;
 //   - pkg/ and api/schema import only the standard library and pkg/;
-//   - proto, Rust and TypeScript files carry the license header;
+//   - proto, Rust, TypeScript and C# files carry the license header;
 //   - every PDK directory under sdk/ carries the LICENSE, NOTICE and
 //     THIRD_PARTY_LICENSES of its published package;
 //   - the no-license-check scan (ADR-0002, SM-1) finds no denylisted

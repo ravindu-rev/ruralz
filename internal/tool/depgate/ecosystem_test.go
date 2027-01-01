@@ -74,21 +74,35 @@ func realPolicy(t *testing.T, ecosystem string) spdxPolicy {
 }
 
 // TestEcosystemPolicy: the G2 list admits the same licenses in every
-// ecosystem; Unicode-3.0 is the Cargo addendum's (ADR-0002) and admitted
-// for no npm package; MPL-2.0 needs a named exception in both.
+// ecosystem; what an addendum admits (ADR-0002), it admits in its own
+// ecosystem alone, a license with an exception not without it; MPL-2.0 needs a
+// named exception in each.
 func TestEcosystemPolicy(t *testing.T) {
-	cargo, npm := realPolicy(t, ecosystemCargo), realPolicy(t, ecosystemNPM)
-	for _, id := range []string{"apache-2.0", "mit", "bsd-2-clause", "bsd-3-clause", "isc"} {
-		if !cargo.admitted[id] || !npm.admitted[id] {
-			t.Errorf("%s is not admitted in both ecosystems", id)
+	policies := map[string]spdxPolicy{}
+	for _, eco := range []string{ecosystemCargo, ecosystemNPM, ecosystemNuGet} {
+		policies[eco] = realPolicy(t, eco)
+		for _, id := range []string{"apache-2.0", "mit", "bsd-2-clause", "bsd-3-clause", "isc"} {
+			if !policies[eco].admitted[id] {
+				t.Errorf("%s does not admit %s", eco, id)
+			}
+		}
+		if policies[eco].admitted["mpl-2.0"] || policies[eco].admitted["edl-1.0"] {
+			t.Errorf("%s admits MPL-2.0 or EDL-1.0 without an exception or election", eco)
 		}
 	}
-	if !cargo.admitted["unicode-3.0"] || npm.admitted["unicode-3.0"] {
-		t.Errorf("Unicode-3.0 admitted: cargo %v, npm %v; want the Cargo addendum only", cargo.admitted["unicode-3.0"], npm.admitted["unicode-3.0"])
-	}
-	for _, p := range []spdxPolicy{cargo, npm} {
-		if p.admitted["mpl-2.0"] || p.admitted["edl-1.0"] {
-			t.Errorf("%s admits MPL-2.0 or EDL-1.0 without an exception or election", p.ecosystem)
+	for term, want := range map[string]string{
+		"Unicode-3.0":                    ecosystemCargo,
+		"Apache-2.0 WITH LLVM-exception": ecosystemNuGet,
+		"CC0-1.0":                        ecosystemNuGet,
+	} {
+		key, err := spdxTermKey(term)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for eco, p := range policies {
+			if p.admitted[key] != (eco == want) {
+				t.Errorf("%s admits %s: %v; the addendum of %s alone names it", eco, term, p.admitted[key], want)
+			}
 		}
 	}
 }
@@ -121,12 +135,17 @@ func TestNewSPDXPolicyKeys(t *testing.T) {
 // TestPolicyTablesHoldNoCopyleft guards the tables of policy.go: every
 // addendum entry is one license term, and none is a copyleft or
 // source-available license, nor MPL-2.0, which only named exceptions admit
-// (ADR-0002); every crate and npm package election is one term and every
-// override a valid SPDX expression.
+// (ADR-0002); every election of an ecosystem is one term and every override a
+// valid SPDX expression.
 func TestPolicyTablesHoldNoCopyleft(t *testing.T) {
+	ecosystems := []string{ecosystemCargo, ecosystemNPM, ecosystemNuGet}
+	ofEcosystem := func(k string) bool {
+		eco, _, ok := strings.Cut(k, ":")
+		return ok && slices.Contains(ecosystems, eco)
+	}
 	denied := []string{"gpl", "agpl", "lgpl", "sspl", "busl", "bsl-1.1", "elastic", "rsal", "epl", "eupl", "cddl", "osl", "mpl", "cc-by-sa", "cc-by-nc", "commons-clause", "polyform", "unlicensed"}
 	for eco, terms := range licenseAddenda() {
-		if eco != ecosystemCargo && eco != ecosystemNPM {
+		if !slices.Contains(ecosystems, eco) {
 			t.Errorf("addendum of unknown ecosystem %q", eco)
 		}
 		for _, term := range terms {
@@ -143,20 +162,20 @@ func TestPolicyTablesHoldNoCopyleft(t *testing.T) {
 		}
 	}
 	for k, term := range licenseElections() {
-		if strings.HasPrefix(k, ecosystemCargo+":") || strings.HasPrefix(k, ecosystemNPM+":") {
+		if ofEcosystem(k) {
 			if _, err := spdxTermKey(term); err != nil {
 				t.Errorf("election %s = %q: %v", k, term, err)
 			}
 		}
 	}
 	for k, expr := range licenseOverrides() {
-		if strings.HasPrefix(k, ecosystemCargo+":") || strings.HasPrefix(k, ecosystemNPM+":") {
+		if ofEcosystem(k) {
 			if _, err := parseSPDX(expr, false); err != nil {
 				t.Errorf("override %s = %q: %v", k, expr, err)
 			}
 		}
 	}
-	for _, eco := range []string{ecosystemCargo, ecosystemNPM} {
+	for _, eco := range ecosystems {
 		if _, err := ecosystemPolicy(eco); err != nil {
 			t.Errorf("ecosystemPolicy(%s): %v", eco, err)
 		}

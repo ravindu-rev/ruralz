@@ -49,15 +49,18 @@ func allowedLicenses() []string {
 
 // licenseAddenda are the per-ecosystem addenda to allowedLicenses (ADR-0002,
 // "Non-Go license gate"): license terms that the SPDX expression of a
-// crate a Rust PDK ships ("cargo") or of an npm package Ruralz Console
-// ships ("npm") may resolve to besides the G2 list. An entry is a license
-// identifier, or "<license> WITH <exception>" for that pair; copyleft and
-// source-available licenses never qualify, and MPL-2.0 only through
-// mplExceptions.
+// crate a Rust PDK ships ("cargo"), of an npm package Ruralz Console ships
+// ("npm") or of what a C# Plugin links ("nuget") may resolve to besides the
+// G2 list. An entry is a license identifier, or "<license> WITH
+// <exception>" for that pair; copyleft and source-available licenses never
+// qualify, and MPL-2.0 only through mplExceptions.
 func licenseAddenda() map[string][]string {
 	return map[string][]string{
 		ecosystemCargo: {"Unicode-3.0"},
 		ecosystemNPM:   nil,
+		// The C++ libraries of LLVM, and the C library's allocator, which its
+		// author gave to the public domain.
+		ecosystemNuGet: {"Apache-2.0 WITH LLVM-exception", "CC0-1.0"},
 	}
 }
 
@@ -203,6 +206,49 @@ func rustLibraries() map[string][]bundledSoftware {
 			{
 				name: "dlmalloc", version: "0.2.14", license: "MIT OR Apache-2.0",
 				source: "https://static.crates.io/crates/dlmalloc/0.2.14/download", texts: "dlmalloc",
+			},
+		},
+	}
+}
+
+// compilerLibraries are the reviews of what the compiler of a C# Plugin links
+// into it, by the version of the package compilerPackage: the runtime and the
+// libraries of .NET, under the license that the package declares. The notices
+// of .NET name what these hold of others, which a Plugin links in part.
+func compilerLibraries() map[string][]bundledSoftware {
+	return map[string][]bundledSoftware{
+		"10.0.0-rc.1.26357.1": {
+			{
+				name: ".NET runtime and libraries", version: "10.0.0-rc.1.26357.1", license: "MIT",
+				source: "https://github.com/dotnet/runtimelab at commit 9954350a58ede8b8eaaeb24112ca4f1e78cc527c", texts: "dotnet",
+			},
+		},
+	}
+}
+
+// wasiLibraries are the reviews of what a WASI SDK links into a C# Plugin, by
+// its version: of wasi-libc the project's own functions, musl's, those of
+// cloudlibc and the allocator, and of LLVM the libraries of C++ and the
+// functions that its compiler calls.
+func wasiLibraries() map[string][]bundledSoftware {
+	const libc = "https://github.com/WebAssembly/wasi-libc at commit ac020b86fd44bafe60aa4fa12f407d16e3731329"
+	return map[string][]bundledSoftware{
+		"29.0": {
+			{
+				name: "wasi-libc", version: "wasi-sdk-29", license: "(Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) AND MIT",
+				source: libc, texts: "wasi-libc",
+			},
+			{
+				name: "cloudlibc", version: "wasi-sdk-29", license: "BSD-2-Clause",
+				source: libc + " (libc-bottom-half/cloudlibc/)", texts: "cloudlibc",
+			},
+			{
+				name: "dlmalloc", version: "2.8.6", license: "CC0-1.0",
+				source: libc + " (dlmalloc/)", texts: "dlmalloc-c",
+			},
+			{
+				name: "LLVM libc++, libc++abi and compiler-rt", version: "21.1.4", license: "Apache-2.0 WITH LLVM-exception",
+				source: "https://github.com/llvm/llvm-project at commit 222fc11f2b8f25f6a0f4976272ef1bb7bf49521d", texts: "llvm",
 			},
 		},
 	}

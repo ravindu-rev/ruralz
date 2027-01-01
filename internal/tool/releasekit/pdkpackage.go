@@ -28,10 +28,14 @@ type pdkPackageOptions struct {
 	// version and commit are the product version and full commit the PDKs
 	// are packaged at; a release X.Y.Z takes only what the commit holds.
 	version, commit string
-	// crate is the .crate file `cargo package` wrote of the Rust PDK, and
-	// npm the .tgz file `npm pack` wrote of the TypeScript PDK; an empty one
-	// packages the others alone, which only a development build may.
-	crate, npm string
+	// crate is the .crate file `cargo package` wrote of the Rust PDK, npm the
+	// .tgz file `npm pack` wrote of the TypeScript PDK, and nuget the .nupkg
+	// file `releasekit pack-nuget` wrote of the C# PDK; an empty one packages
+	// the others alone, which only a development build may.
+	crate, npm, nuget string
+	// nugetPinned is the content hash that `ruralz plugin init` writes into the
+	// lock file of a C# project.
+	nugetPinned string
 	// out receives the packages; absent or empty.
 	out string
 }
@@ -50,6 +54,9 @@ type pdkPackages struct {
 	// NPM is the file name of the TypeScript PDK's package and NPMIntegrity
 	// its digest, the integrity npm lists; both are empty without one.
 	NPM, NPMIntegrity string
+	// NuGet is the file name of the C# PDK's package and NuGetHash its digest,
+	// the content hash of a lock file; both are empty without one.
+	NuGet, NuGetHash string
 }
 
 // hash1 is Go's "h1:" checksum of named files, which go.sum lists: the
@@ -367,8 +374,9 @@ func crateVCSProblems(data []byte, o pdkPackageOptions) []string {
 
 // runPDKPackage packages the PDKs into o.out without publishing them, the
 // Go PDK as a module proxy's file tree below go/, the Rust PDK as the crate
-// cargo packaged and the TypeScript PDK as the package npm packed, and audits
-// every package against the repository
+// cargo packaged, the TypeScript PDK as the package npm packed and the C# PDK
+// as the package that pack-nuget wrote, and audits every package against the
+// repository
 // (docs/engineering/04-release-versioning-and-compatibility.md, "Packaging
 // and audit"). A release's packages hold only what its commit does.
 func runPDKPackage(ctx context.Context, o pdkPackageOptions, git gitRunner) (pdkPackages, error) {
@@ -388,7 +396,7 @@ func runPDKPackage(ctx context.Context, o pdkPackageOptions, git gitRunner) (pdk
 		return p, err
 	}
 	if versionKind(o.version) == kindRelease {
-		files, err := uncommitted(ctx, git, o.root, o.commit, goPDKDir, rustPDKDir, typeScriptPDKDir, engineWorkspace, engineLock)
+		files, err := uncommitted(ctx, git, o.root, o.commit, goPDKDir, rustPDKDir, typeScriptPDKDir, engineWorkspace, engineLock, csharpPDKDir)
 		if err != nil {
 			return p, err
 		}
@@ -408,7 +416,11 @@ func runPDKPackage(ctx context.Context, o pdkPackageOptions, git gitRunner) (pdk
 	if err != nil {
 		return p, err
 	}
-	findings = append(findings, npmFindings...)
+	nuget, nugetPackage, nugetFindings, err := packageNuGet(ctx, o, git, repo)
+	if err != nil {
+		return p, err
+	}
+	findings = slices.Concat(findings, npmFindings, nugetFindings)
 	if err := ensureEmptyDir(o.out); err != nil {
 		return p, err
 	}
@@ -431,6 +443,12 @@ func runPDKPackage(ctx context.Context, o pdkPackageOptions, git gitRunner) (pdk
 	if npm != nil {
 		p.NPM, p.NPMIntegrity = npmName, integrity(npm)
 		if err := os.WriteFile(filepath.Join(o.out, p.NPM), npm, 0o600); err != nil {
+			return p, err
+		}
+	}
+	if nuget != nil {
+		p.NuGet, p.NuGetHash = nugetPackage.fileName(), nugetPackage.ContentHash
+		if err := os.WriteFile(filepath.Join(o.out, p.NuGet), nuget, 0o600); err != nil {
 			return p, err
 		}
 	}

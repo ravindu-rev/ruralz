@@ -44,8 +44,9 @@ func workflowJobs(t *testing.T, file string) map[string]string {
 // none has the workflow's contents: read, as the one that measures the
 // OpenSSF Scorecard, and the one that decides the version also reads the runs
 // of the PR pipeline. A PDK is published by the release workflow alone, whose
-// file crates.io and npm trust, before the release that pins it, and no job
-// reads a stored secret.
+// file crates.io, npm and nuget.org trust, before the release that pins it, and
+// no job reads a stored secret. Only the jobs that ask nuget.org for the C# PDK
+// and publish it there know whose trusted publishing policy takes it.
 func TestReleaseWorkflowJobs(t *testing.T) {
 	type job struct{ needs, permissions string }
 	for file, want := range map[string]map[string]job{
@@ -56,7 +57,8 @@ func TestReleaseWorkflowJobs(t *testing.T) {
 			"tag":     {"[version, build]", "contents: write"},
 			"crate":   {"[version, build, tag]", "contents: read, id-token: write"},
 			"npm":     {"[version, build, tag]", "contents: read, id-token: write"},
-			"publish": {"[version, build, tag, crate, npm]", "contents: write, packages: write"},
+			"nuget":   {"[version, build, tag]", "contents: read, id-token: write"},
+			"publish": {"[version, build, tag, crate, npm, nuget]", "contents: write, packages: write"},
 		},
 		releaseBuildWorkflow: {
 			"image":           {"", "contents: read, id-token: write, packages: write"},
@@ -85,10 +87,13 @@ func TestReleaseWorkflowJobs(t *testing.T) {
 			if got != want[name] {
 				t.Errorf("%s: job %s has %+v, want %+v", file, name, got, want[name])
 			}
-			for command, publisher := range map[string]string{"publish-crate": "crate", "publish-npm": "npm"} {
+			for command, publisher := range map[string]string{"publish-crate": "crate", "publish-npm": "npm", "publish-nuget": "nuget"} {
 				if publishes := strings.Contains(text, command); publishes != (name == publisher) {
 					t.Errorf("%s: job %s runs %s: %v", file, name, command, publishes)
 				}
+			}
+			if knows := strings.Contains(text, "\n      "+nugetUser+": ${{ vars."+nugetUser+" }}\n"); knows != (name == "nuget" || name == "pdk") {
+				t.Errorf("%s: job %s has %s: %v", file, name, nugetUser, knows)
 			}
 			if pushes := strings.Contains(text, "push_tag "); pushes != (name == "tag") {
 				t.Errorf("%s: job %s pushes tags: %v", file, name, pushes)
@@ -98,7 +103,7 @@ func TestReleaseWorkflowJobs(t *testing.T) {
 		if !strings.Contains(workflow, "\npermissions:\n  contents: read\n\n") {
 			t.Errorf("%s: the workflow's own permissions are not contents: read", file)
 		}
-		for _, secret := range []string{"secrets.", "CARGO_REGISTRY_TOKEN", "NODE_AUTH_TOKEN", "NPM_TOKEN"} {
+		for _, secret := range []string{"secrets.", "CARGO_REGISTRY_TOKEN", "NODE_AUTH_TOKEN", "NPM_TOKEN", "NUGET_TOKEN", "NUGET_API_KEY"} {
 			if strings.Contains(workflow, secret) {
 				t.Errorf("%s names %s: a release uses the run's own identity alone", file, secret)
 			}

@@ -1,0 +1,16 @@
+<!-- Copyright 2027 Revington -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+<!--
+  The order of its sources is an input of the C# compiler, and a file system
+  lists a directory in an order of its own. So a project of the package names its
+  sources in order, and one that forgets a source does not build.
+-->
+<Project>
+  <Target Name="_RuralzCheckSources" BeforeTargets="CoreCompile" Condition="'$(EnableDefaultCompileItems)' == 'false'">
+    <ItemGroup>
+      <_RuralzSource Include="**/*.cs" Exclude="@(Compile)" />
+    </ItemGroup>
+    <Error Condition="'@(_RuralzSource)' != ''" Text="$(MSBuildProjectFile) does not name @(_RuralzSource, ', ')" />
+  </Target>
+</Project>

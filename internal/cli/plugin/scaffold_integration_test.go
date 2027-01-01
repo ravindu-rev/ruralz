@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin/csharp"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 	"github.com/ravindu-rev/ruralz/internal/testkit/ociregistry"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pluginbuild"
@@ -50,6 +51,7 @@ func TestScaffoldsPassUnchanged(t *testing.T) {
 		{language: LanguageGo, tool: "tinygo", serve: serveGoPDK},
 		{language: LanguageRust, tool: "cargo", serve: serveRustPDK},
 		{language: LanguageTypeScript, tool: "node", o: serving(3), serve: serveTypeScriptPDK},
+		{language: LanguageCSharp, tool: "dotnet", o: serving(4), serve: serveCSharpPDK},
 	} {
 		t.Run(tc.language, func(t *testing.T) {
 			if _, err := exec.LookPath(tc.tool); err != nil {
@@ -234,6 +236,34 @@ func serveTypeScriptPDK(t *testing.T, _ string) {
 	t.Setenv("npm_config_registry", url+"/")
 }
 
+// serveCSharpPDK makes the packages that make pdk-dotnet left the only ones that
+// the .NET SDK can build with, as no feed is in reach. The C# PDK among them is
+// the audited package of a release.
+func serveCSharpPDK(t *testing.T, _ string) {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("..", "..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := pluginbuild.CSharpPDK(root)
+	pluginbuild.Check(t, err)
+	file := csharp.PDK + "." + csharp.Version + ".nupkg"
+	audited, err := os.ReadFile(filepath.Join(packagePDKs(t, "-nuget", filepath.Join(root, "sdk", "dotnet", "bin", "package", file)), file)) //nolint:gosec // G304: a file this test made.
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := os.ReadFile(filepath.Join(env["NUGET_PACKAGES"], strings.ToLower(csharp.PDK), csharp.Version, strings.ToLower(file)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(restored, audited) {
+		t.Fatal("make pdk-dotnet restored another package than the one that it packed")
+	}
+	for name, value := range env {
+		t.Setenv(name, value)
+	}
+}
+
 // npmPackage packs the installed npm package in dir again.
 func npmPackage(t *testing.T, dir string) []byte {
 	t.Helper()
@@ -298,7 +328,7 @@ func readTarGz(t *testing.T, archive []byte) map[string][]byte {
 // packagePDKs runs the release's packaging and audit of the PDKs on this
 // checkout, as it is, and returns the directory of the packages: the Go
 // PDK's module proxy tree go/ and the audited file that flags give it of
-// another PDK, -crate or -npm.
+// another PDK, -crate, -npm or -nuget.
 func packagePDKs(t *testing.T, flags ...string) string {
 	t.Helper()
 	root := filepath.Join("..", "..", "..")

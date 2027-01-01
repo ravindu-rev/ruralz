@@ -42,6 +42,7 @@ HELM := $(BIN)/helm
 SCORECARD := $(BIN)/scorecard
 H2SPEC := $(BIN)/h2spec
 H3SPEC := $(BIN)/h3spec
+DOTNET := $(BIN)/dotnet
 
 # The Go PDK, a module of its own.
 GO_PDK := sdk/go
@@ -67,6 +68,14 @@ TS_ENGINE := $(TS_PDK)/engine
 TS_ENGINE_TARGET := wasm32-unknown-unknown
 # What the TypeScript PDK ships, for depgate: the crates its engine links.
 TS_PDK_METADATA = (cd $(TS_ENGINE) && cargo metadata --locked --format-version 1 --filter-platform $(TS_ENGINE_TARGET))
+
+# The C# PDK, a NuGet package. depgate reads what a Plugin built with it links
+# from the package's own files. CS_PACKAGES holds every other package that a
+# build of it or of a Plugin restores, and CS_WASI_SDK what the compiler of a
+# Plugin links with.
+CS_PDK := sdk/dotnet
+CS_PACKAGES := $(BIN)/nuget-packages
+CS_WASI_SDK := $(BIN)/dotnet-wasi-sdk
 
 BINARIES := ruralzd ruralz-control ruralz-control-kube ruralz
 # Production platforms of every binary, and the extra CLI platforms (ADR-0001).
@@ -114,8 +123,8 @@ export BREAKING_MAIN
 # with buf generate's output; PROTO_GENERATED matches the generated files
 # in them, whose stale copies make generate reports with the other
 # generated trees, and leaves out the hand-written tests beside them.
-PROTO_OUT := internal/gen/proto sdk/go/abi sdk/rust/src/abi sdk/typescript/src/abi
-PROTO_GENERATED := 'internal/gen/proto/*.pb.go' 'internal/gen/proto/*.connect.go' 'sdk/go/abi/*.go' 'sdk/rust/src/abi/*.rs' 'sdk/typescript/src/abi/*.ts'
+PROTO_OUT := internal/gen/proto sdk/go/abi sdk/rust/src/abi sdk/typescript/src/abi sdk/dotnet/src/Ruralz.Pdk/Abi
+PROTO_GENERATED := 'internal/gen/proto/*.pb.go' 'internal/gen/proto/*.connect.go' 'sdk/go/abi/*.go' 'sdk/rust/src/abi/*.rs' 'sdk/typescript/src/abi/*.ts' 'sdk/dotnet/src/Ruralz.Pdk/Abi/*.cs'
 
 # The Helm chart (docs/operations/01-deployment-topologies.md, "T4"): its
 # copy of deploy/grafana, which Helm needs inside the chart and make
@@ -198,7 +207,7 @@ export NOTES_FROM NOTES_TO
 TEST_FLAGS ?=
 
 .PHONY: help tools kubernetes lint fmt dco generate build test test-race test-nocgo \
-	supply-chain integration released pdk-typescript console release-dry-run release release-binaries release-image \
+	supply-chain integration released pdk-typescript pdk-dotnet console release-dry-run release release-binaries release-image \
 	release-chart release-scorecard release-package release-pdk clean
 
 help: ## List targets
@@ -258,6 +267,18 @@ $(PNPM): scripts/install-tools.sh
 $(WASI_SDK)/bin/clang: scripts/install-tools.sh $(TS_ENGINE)/wasi-sdk-version
 	bash scripts/install-tools.sh wasi-sdk
 
+# The tools of make pdk-dotnet, some 450 MB to download, which make tools leaves
+# out too. On macOS, where the compiler of C# Plugins does not run, the last rule
+# installs nothing and succeeds.
+$(DOTNET): scripts/install-tools.sh $(CS_PDK)/global.json
+	bash scripts/install-tools.sh dotnet
+
+$(CS_PACKAGES)/go.mod: scripts/install-tools.sh
+	bash scripts/install-tools.sh nuget-packages
+
+$(CS_WASI_SDK)/go.mod: scripts/install-tools.sh $(CS_PDK)/build/Ruralz.Pdk.targets
+	bash scripts/install-tools.sh dotnet-wasi-sdk
+
 $(HELM): scripts/install-tools.sh
 	bash scripts/install-tools.sh helm
 
@@ -311,7 +332,7 @@ dco: ## DCO sign-off of every non-merge commit of DCO_RANGE (default origin/main
 # each Plugin PDK publishes, the repository's LICENSE and depgate's NOTICE
 # and THIRD_PARTY_LICENSES, whose stale copies the unit tests and make
 # supply-chain fail on.
-PDK_LEGAL := $(foreach pdk,$(GO_PDK) $(RUST_PDK) $(TS_PDK),$(addprefix $(pdk)/,LICENSE NOTICE THIRD_PARTY_LICENSES))
+PDK_LEGAL := $(foreach pdk,$(GO_PDK) $(RUST_PDK) $(TS_PDK) $(CS_PDK),$(addprefix $(pdk)/,LICENSE NOTICE THIRD_PARTY_LICENSES))
 GENERATED := api/schema/ruralz deploy/crds internal/config/registry/planned_gen.go deploy/grafana $(CHART_GRAFANA) console/src/api/schema.gen.ts $(PROTO_GENERATED) $(PDK_LEGAL)
 
 generate: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## Regenerate the JSON Schema, CRDs, served-feature table, alert rules and dashboards, the chart's copy of deploy/grafana, Ruralz Console's REST types, the protobuf code and the legal files of the Plugin PDKs, and fail where they differ from the index
@@ -323,9 +344,11 @@ generate: $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) ## 
 	go run ./internal/tool/depgate -gomod $(GO_PDK) -notices $(DIST)/pdk-notices/go
 	$(RUST_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -notices $(DIST)/pdk-notices/rust
 	$(TS_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -npm $(TS_PDK) -notices $(DIST)/pdk-notices/typescript
+	go run ./internal/tool/depgate -nuget $(CS_PDK) -notices $(DIST)/pdk-notices/dotnet
 	cp LICENSE $(DIST)/pdk-notices/go/NOTICE $(DIST)/pdk-notices/go/THIRD_PARTY_LICENSES $(GO_PDK)/
 	cp LICENSE $(DIST)/pdk-notices/rust/NOTICE $(DIST)/pdk-notices/rust/THIRD_PARTY_LICENSES $(RUST_PDK)/
 	cp LICENSE $(DIST)/pdk-notices/typescript/NOTICE $(DIST)/pdk-notices/typescript/THIRD_PARTY_LICENSES $(TS_PDK)/
+	cp LICENSE $(DIST)/pdk-notices/dotnet/NOTICE $(DIST)/pdk-notices/dotnet/THIRD_PARTY_LICENSES $(CS_PDK)/
 	git diff --exit-code -- $(GENERATED) || { echo "generated files are stale: commit the output of 'make generate'" >&2; exit 1; }
 	untracked=$$(git ls-files --others --exclude-standard -- $(GENERATED)); \
 	if [[ -n "$$untracked" ]]; then echo "untracked generated files: $$untracked" >&2; exit 1; fi
@@ -360,7 +383,7 @@ test-nocgo: ## The tests in the shipped CGO_ENABLED=0 configuration, of the modu
 # releasekit pdk-next reads the whole history and every tag, which a
 # contributor's shallow clone lacks, so it is skipped there; in CI a shallow
 # clone fails.
-supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and the Go PDK, then depgate: licenses (G2), crypto (G3), the Raft, jwx, AWS SDK and MaxMind DB reader denylists of the binaries that must not link them, no test support in a binary, advisory floors; then the modules and crates the Plugin PDKs ship, against the legal files they publish, and releasekit pdk-next: a changed PDK raises its version
+supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and the Go PDK, then depgate: licenses (G2), crypto (G3), the Raft, jwx, AWS SDK and MaxMind DB reader denylists of the binaries that must not link them, no test support in a binary, advisory floors; then the modules and crates the Plugin PDKs ship and what a C# Plugin links, against the legal files they publish, and releasekit pdk-next: a changed PDK raises its version
 	go mod verify
 	$(GOVULNCHECK) ./...
 	go run ./internal/tool/depgate
@@ -369,19 +392,21 @@ supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and 
 	go run ./internal/tool/depgate -gomod $(GO_PDK) -check $(GO_PDK)
 	$(RUST_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -check $(RUST_PDK)
 	$(TS_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -npm $(TS_PDK) -check $(TS_PDK)
+	go run ./internal/tool/depgate -nuget $(CS_PDK) -check $(CS_PDK)
 	if [[ -z "$${CI:-}" && $$(git rev-parse --is-shallow-repository) == true ]]; then \
 		echo "supply-chain: skip releasekit pdk-next: a shallow clone lacks the release tags (git fetch --unshallow --tags)"; \
 	else \
 		go run ./internal/tool/releasekit pdk-next; \
 	fi
 
-# The promtool, tinygo, node, npm, helm, scorecard, h2spec and h3spec of bin/
-# come first on PATH, for the alert rule tests, the conformance guests of the
-# Go PDK and of the TypeScript PDK, which pdk-typescript builds, the packages
-# npm makes and publishes, the chart's render tests, the test that releasekit
-# reads what Scorecard writes and the protocol suite's external cases, and so do
-# the directories of the API servers that RURALZ_TEST_KUBERNETES asks for.
-integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2SPEC) $(H3SPEC) $(if $(RURALZ_TEST_KUBERNETES),kubernetes) pdk-typescript released ## make pdk-typescript and make released, then the tests of every package with some behind the tag integration: the conformance suites (the Plugin ABI suite building each PDK's guests, the protocol suite running h2spec and h3spec), the State Store, CLI and Node suites, the topology suite with its upgrade from the previous release, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
+# The promtool, tinygo, node, npm, dotnet, helm, scorecard, h2spec and h3spec of
+# bin/ come first on PATH, for the alert rule tests, the conformance guests of the
+# Go PDK, of the TypeScript PDK, which pdk-typescript builds, and of the C# PDK,
+# which pdk-dotnet does, the packages npm makes and publishes, the chart's render
+# tests, the test that releasekit reads what Scorecard writes and the protocol
+# suite's external cases, and so do the directories of the API servers that
+# RURALZ_TEST_KUBERNETES asks for.
+integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2SPEC) $(H3SPEC) $(if $(RURALZ_TEST_KUBERNETES),kubernetes) pdk-typescript pdk-dotnet released ## make pdk-typescript, make pdk-dotnet and make released, then the tests of every package with some behind the tag integration: the conformance suites (the Plugin ABI suite building each PDK's guests, the protocol suite running h2spec and h3spec), the State Store, CLI and Node suites, the topology suite with its upgrade from the previous release, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
 	if [[ -d "$(RELEASED_DIR)" ]]; then export RURALZ_TEST_RELEASED_DIR="$(RELEASED_DIR)"; fi; \
 	export CGO_ENABLED=1; \
 	without=$$(go list -tags netgo,osusergo -f '$(TEST_FILES)' ./...); \
@@ -435,6 +460,32 @@ pdk-typescript: $(NODE) $(PNPM) $(WASI_SDK)/bin/clang ## The TypeScript PDK: the
 	install -m 0644 $(DIST)/engine/$(TS_ENGINE_TARGET)/release/engine.wasm $(TS_PDK)/dist/engine.wasm
 	echo "pdk-typescript: the engine is $$(($$(wc -c <$(TS_PDK)/dist/engine.wasm))) bytes"
 	cd $(TS_PDK) && $(NODE) --test
+
+# The C# PDK (docs/engineering/02-repository-layout-and-conventions.md, "C# PDK
+# toolchain"): the assemblies of its library and of its source generator, the
+# package that releasekit makes of them, and a Plugin that is built from that
+# package alone. No build asks a feed: a package comes from CS_PACKAGES or is the
+# PDK's own. All output stays in $(CS_PDK)/bin: what the builds write, the home
+# of the .NET SDK, and in packages/ every package that a Plugin restores, which
+# the CLI's tests and the conformance suite build their Plugins with. The check
+# of the white space covers the C# guests of the Plugin ABI suite too.
+CS_BUILT := $(CURDIR)/$(CS_PDK)/bin
+RUN_DOTNET := DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=true \
+	DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false DOTNET_GENERATE_ASPNET_CERTIFICATE=false \
+	DOTNET_CLI_HOME="$(CS_BUILT)/home" NUGET_PACKAGES="$(CS_BUILT)/packages" WASI_SDK_PATH="$(CS_WASI_SDK)" $(DOTNET)
+CS_RELEASE := --configuration Release --disable-build-servers
+CS_FORMATTED := . ../../test/conformance/plugin/testdata/csharp
+
+pdk-dotnet: $(DOTNET) $(CS_PACKAGES)/go.mod $(CS_WASI_SDK)/go.mod ## The C# PDK: the check of its white space, the build of its library, source generator and tests with the pinned .NET SDK and packages, the tests, the package into sdk/dotnet/bin/package/, whose digest is the one that the CLI pins, and a Plugin built from it, except on macOS, where its compiler does not run
+	rm -rf $(addprefix $(CS_PDK)/bin/,obj out package packages/ruralz.pdk)
+	for dir in $(CS_FORMATTED); do (cd $(CS_PDK) && $(RUN_DOTNET) format whitespace $$dir --folder --verify-no-changes --exclude bin); done
+	cd $(CS_PDK) && $(RUN_DOTNET) build src/Ruralz.Pdk $(CS_RELEASE)
+	cd $(CS_PDK) && $(RUN_DOTNET) build test $(CS_RELEASE)
+	cd $(CS_PDK) && $(RUN_DOTNET) bin/out/Ruralz.Pdk.Tests/Release/net10.0/Ruralz.Pdk.Tests.dll
+	go run ./internal/tool/releasekit pack-nuget -out $(CS_PDK)/bin/package
+	if [[ "$$(uname -s)" == Darwin ]]; then echo "pdk-dotnet: skip the Plugin: its compiler does not run on macOS"; exit 0; fi; \
+	(cd $(CS_PDK) && $(RUN_DOTNET) publish package-test $(CS_RELEASE) -p:RuralzModulePath="$(CS_BUILT)/package-test.wasm"); \
+	echo "pdk-dotnet: a Plugin is $$(($$(wc -c <$(CS_PDK)/bin/package-test.wasm))) bytes before ruralz plugin build links it"
 
 # Ruralz Console (docs/engineering/02-repository-layout-and-conventions.md,
 # "Ruralz Console toolchain"). The pinned Node.js of bin/ comes first on
@@ -495,12 +546,13 @@ console: $(NODE) $(PNPM) ## Ruralz Console: the frozen pnpm install, the license
 #   pdk      depgate over what each Plugin PDK ships, against the legal
 #            files it publishes; cargo package of the Rust PDK, which
 #            builds the crate from the package alone; make pdk-typescript
-#            and npm pack of the TypeScript PDK; releasekit pdk-package,
-#            which packages the Go PDK as the module proxy serves it and
-#            audits the three packages in PDK_DIR. release takes only
-#            committed files and also asks crates.io and npm whether they
-#            can take the crate and the npm package; neither publishes
-#            anything.
+#            and npm pack of the TypeScript PDK; make pdk-dotnet, which
+#            packages the C# PDK; releasekit pdk-package, which packages the
+#            Go PDK as the module proxy serves it and audits the four
+#            packages in PDK_DIR. release takes only committed files and also
+#            asks crates.io, npm and nuget.org whether they can take the
+#            crate, the npm package and the NuGet package; neither target
+#            publishes anything.
 # Before package, $(DIST)/<os>_<arch>/ holds ruralzd and ruralz-control for
 # linux/amd64, linux/arm64, darwin/arm64 and darwin/amd64 (development
 # only), ruralz for those and windows/amd64 (ruralz.exe), and for linux
@@ -511,7 +563,7 @@ release-dry-run: ## The release without publishing or signing: binaries, notices
 	case "$(RELEASE_PART)" in "" | image | chart | scorecard | package | pdk) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image, chart, scorecard, package or pdk" >&2; exit 2 ;; esac
 	$(MAKE) --no-print-directory -j1 $(release_parts) RELEASE_MODE=dry-run
 
-release: ## The release build of release-build.yml: the dry run's steps with the images and the Helm chart pushed untagged by digest, cosign signing their digests and SHA256SUMS, a second audit and the answers of crates.io and npm on the PDKs' packages; RELEASE_PART as for release-dry-run
+release: ## The release build of release-build.yml: the dry run's steps with the images and the Helm chart pushed untagged by digest, cosign signing their digests and SHA256SUMS, a second audit and the answers of crates.io, npm and nuget.org on the PDKs' packages; RELEASE_PART as for release-dry-run
 	case "$(RELEASE_PART)" in "" | image | chart | scorecard | package | pdk) ;; *) echo "release: RELEASE_PART=$(RELEASE_PART) is not image, chart, scorecard, package or pdk" >&2; exit 2 ;; esac
 	$(MAKE) --no-print-directory -j1 $(release_parts) RELEASE_MODE=release
 
@@ -657,25 +709,28 @@ release-package:
 # packages the PDKs as the checkout holds them, a release only what its
 # commit holds. The Go PDK's package is a module proxy: GOPROXY can name
 # file://$(PDK_DIR)/go. npm packs what make pdk-typescript just built, and
-# runs no script of the package.
+# runs no script of the package. make pdk-dotnet packages the C# PDK itself.
 release-pdk:
 	rm -rf $(PDK_DIR) $(DIST)/crate $(DIST)/npm
 	go run ./internal/tool/depgate -gomod $(GO_PDK) -check $(GO_PDK)
 	$(RUST_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -check $(RUST_PDK)
 	$(TS_PDK_METADATA) | go run ./internal/tool/depgate -cargo - -npm $(TS_PDK) -check $(TS_PDK)
+	go run ./internal/tool/depgate -nuget $(CS_PDK) -check $(CS_PDK)
 	dirty=--allow-dirty; if [[ "$(RELEASE_MODE)" == release ]]; then dirty=; fi; \
 	cd $(RUST_PDK) && cargo package --locked $$dirty --all-features --target $(firstword $(RUST_TARGETS)) --target-dir $(DIST)/crate
 	$(MAKE) --no-print-directory pdk-typescript
 	mkdir -p $(DIST)/npm
 	cd $(TS_PDK) && $(NPM) pack --ignore-scripts --no-update-notifier --pack-destination $(DIST)/npm
-	crates=($(DIST)/crate/package/*.crate); packages=($(DIST)/npm/*.tgz); \
-	go run ./internal/tool/releasekit pdk-package -version $(VERSION) -commit $(COMMIT) -crate "$${crates[0]}" -npm "$${packages[0]}" -out $(PDK_DIR)
+	$(MAKE) --no-print-directory pdk-dotnet
+	crates=($(DIST)/crate/package/*.crate); npms=($(DIST)/npm/*.tgz); nugets=($(CS_PDK)/bin/package/*.nupkg); \
+	go run ./internal/tool/releasekit pdk-package -version $(VERSION) -commit $(COMMIT) -crate "$${crates[0]}" -npm "$${npms[0]}" -nuget "$${nugets[0]}" -out $(PDK_DIR)
 	if [[ "$(RELEASE_MODE)" == release ]]; then \
-		crates=($(PDK_DIR)/*.crate); packages=($(PDK_DIR)/*.tgz); \
+		crates=($(PDK_DIR)/*.crate); npms=($(PDK_DIR)/*.tgz); nugets=($(PDK_DIR)/*.nupkg); \
 		go run ./internal/tool/releasekit publish-crate -check -crate "$${crates[0]}"; \
-		go run ./internal/tool/releasekit publish-npm -check -package "$${packages[0]}"; \
+		go run ./internal/tool/releasekit publish-npm -check -package "$${npms[0]}"; \
+		go run ./internal/tool/releasekit publish-nuget -check -package "$${nugets[0]}"; \
 	fi
 
-clean: ## Remove build output, the TypeScript PDK's and Ruralz Console's included, whose placeholder page it puts back
-	rm -rf $(DIST) $(TS_PDK)/dist internal/console/dist/assets
+clean: ## Remove build output, that of the TypeScript PDK, of the C# PDK and of Ruralz Console included, whose placeholder page it puts back
+	rm -rf $(DIST) $(TS_PDK)/dist $(CS_PDK)/bin internal/console/dist/assets
 	git checkout --quiet -- internal/console/dist/index.html

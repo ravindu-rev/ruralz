@@ -6,23 +6,29 @@
 // "Conformance suites" and "Integration tests"): a Go PDK guest with
 // TinyGo, as a WASI reactor; the cdylibs of a Rust PDK Cargo workspace with
 // cargo for a wasm32 target, offline and from the workspace's Cargo.lock;
-// and TypeScript PDK projects as ruralz plugin build builds them, with the
-// PDK, the esbuild and the TypeScript of a checkout's sdk/typescript. A
-// toolchain that is missing is ErrNoToolchain, on which a suite skips unless
-// EnvToolchains is "required", as in CI.
+// TypeScript PDK projects as ruralz plugin build builds them, with the PDK, the
+// esbuild and the TypeScript of a checkout's sdk/typescript; and C# PDK projects
+// as it builds them too, with the .NET SDK on PATH and the packages below a
+// checkout's sdk/dotnet, which no feed adds to. A toolchain that is missing is
+// ErrNoToolchain, on which a suite skips unless EnvToolchains is "required", as
+// in CI.
 package pluginbuild
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"text/template"
 
+	"github.com/ravindu-rev/ruralz/internal/cli/plugin/csharp"
 	"github.com/ravindu-rev/ruralz/internal/cli/plugin/typescript"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -31,8 +37,8 @@ import (
 // guests instead of skipping them: CI sets it to "required".
 const EnvToolchains = "RURALZ_TEST_PDK_TOOLCHAINS"
 
-// ErrNoToolchain reports a missing toolchain: a program that is not on PATH,
-// or a TypeScript PDK that is not built.
+// ErrNoToolchain reports a missing toolchain: a program that is not on PATH or
+// does not run on this platform, or a PDK that a make target has not built.
 var ErrNoToolchain = errors.New("pluginbuild: no PDK toolchain")
 
 // Required reports whether EnvToolchains is "required".
@@ -165,4 +171,114 @@ func TypeScript(ctx context.Context, pdk, dir, work string, guests ...TypeScript
 		out[g.Name] = built.Module
 	}
 	return out, nil
+}
+
+// CSharpPDK checks the toolchain of C# Plugins: their compiler runs on this
+// platform, dotnet is on PATH, and root, a checkout, holds the PDK and the WASI
+// SDK as make pdk-dotnet leaves them; the process may name another WASI SDK. It
+// returns the variables of the environment in which the .NET SDK builds with
+// them: what it writes stays below the checkout, and it reaches no feed.
+func CSharpPDK(root string) (map[string]string, error) {
+	if err := csharp.CheckPlatform(runtime.GOOS, runtime.GOARCH); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNoToolchain, err)
+	}
+	if _, err := exec.LookPath("dotnet"); err != nil {
+		return nil, fmt.Errorf("%w: dotnet is not on PATH", ErrNoToolchain)
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	built := filepath.Join(root, "sdk", "dotnet", "bin")
+	packages := filepath.Join(built, "packages")
+	if _, err := os.Stat(filepath.Join(packages, strings.ToLower(csharp.PDK), csharp.Version)); err != nil {
+		return nil, fmt.Errorf("%w: make pdk-dotnet has not built the C# PDK: %w", ErrNoToolchain, err)
+	}
+	// A port that nothing listens on is the proxy of every request.
+	const nowhere = "http://127.0.0.1:9"
+	env := map[string]string{
+		"NUGET_PACKAGES": packages,
+		"NuGetAudit":     "false",
+		"http_proxy":     nowhere,
+		"https_proxy":    nowhere,
+	}
+	if os.Getenv("DOTNET_CLI_HOME") == "" {
+		env["DOTNET_CLI_HOME"] = filepath.Join(built, "home")
+	}
+	wasi := filepath.Join(root, "bin", "dotnet-wasi-sdk")
+	switch _, err := os.Stat(wasi); {
+	case err == nil:
+		env["WASI_SDK_PATH"] = wasi
+	case os.Getenv("WASI_SDK_PATH") == "":
+		return nil, fmt.Errorf("%w: make pdk-dotnet has not installed the WASI SDK: %w", ErrNoToolchain, err)
+	}
+	return env, nil
+}
+
+// CSharpGuest is a C# Plugin to build: its name, the directory of its sources,
+// Name where it is empty, and the Capabilities the Plugin declares.
+type CSharpGuest struct {
+	Name, Dir    string
+	Capabilities []v1alpha1.Capability
+}
+
+// CSharp builds guests, whose directories are under dir, as ruralz plugin build
+// builds a project, and returns the module of each by name. root is the checkout,
+// as CSharpPDK checks it. The projects are built in work, an empty directory:
+// each is the guest's directory and the files with which ruralz plugin init pins
+// the .NET SDK and every package.
+func CSharp(ctx context.Context, root, dir, work string, guests ...CSharpGuest) (map[string][]byte, error) {
+	vars, err := CSharpPDK(root)
+	if err != nil {
+		return nil, err
+	}
+	environ := os.Environ()
+	for name, value := range vars {
+		environ = append(environ, name+"="+value)
+	}
+	out := make(map[string][]byte, len(guests))
+	for _, g := range guests {
+		project := filepath.Join(work, g.Name)
+		if err := os.CopyFS(project, os.DirFS(filepath.Join(dir, cmp.Or(g.Dir, g.Name)))); err != nil {
+			return nil, err
+		}
+		if err := pinCSharp(root, project, g.Name); err != nil {
+			return nil, err
+		}
+		var log bytes.Buffer
+		module, err := csharp.Build(ctx, csharp.Project{
+			Dir: project, Capabilities: g.Capabilities, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Environ: environ, Stderr: &log,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("the C# project %s: %w\n%s", g.Name, err, bytes.TrimSpace(log.Bytes()))
+		}
+		out[g.Name] = module
+	}
+	return out, nil
+}
+
+// pinCSharp writes the files of the scaffold of root that pin what the C#
+// project in dir builds with: all but its source and what only the CLI reads.
+func pinCSharp(root, dir, name string) error {
+	scaffold := filepath.Join(root, "internal", "cli", "plugin", "scaffold", "csharp")
+	data := map[string]string{
+		"Name": name, "CSharpPDKVersion": csharp.Version, "CSharpPDKContentHash": csharp.ContentHash, "DotNetSDKVersion": csharp.SDKVersion,
+	}
+	for from, to := range map[string]string{
+		"global.json.tmpl": "global.json", "nuget.config.tmpl": "nuget.config",
+		"packages.lock.json.tmpl": "packages.lock.json", "project.csproj.tmpl": name + ".csproj",
+	} {
+		t, err := template.New(from).Option("missingkey=error").ParseFiles(filepath.Join(scaffold, from))
+		if err != nil {
+			return err
+		}
+		var text bytes.Buffer
+		if err := t.Execute(&text, data); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, to), text.Bytes(), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
