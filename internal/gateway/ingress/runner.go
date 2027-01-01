@@ -113,7 +113,7 @@ func (e *Ending) Result() Result {
 			return Superseded
 		}
 		return answered(e.Status)
-	case "RZ-RT-007", "RZ-RT-011", "RZ-RT-014", "RZ-RT-016", "RZ-RT-025", "RZ-UP-009":
+	case "RZ-RT-007", "RZ-RT-011", "RZ-RT-014", "RZ-RT-016", "RZ-RT-025", "RZ-UP-009", "RZ-AI-008", "RZ-AI-009", "RZ-AI-013":
 		return Failed
 	case "RZ-UP-011":
 		return answered(e.Answer)
@@ -124,7 +124,7 @@ func (e *Ending) Result() Result {
 	case "RZ-RT-004", "RZ-RT-005", "RZ-RL-001", "RZ-RL-002", "RZ-RL-003",
 		"RZ-PLG-004", "RZ-PLG-005", "RZ-PLG-009", "RZ-PLG-010",
 		"RZ-UP-001", "RZ-UP-002", "RZ-UP-003", "RZ-UP-004", "RZ-UP-005", "RZ-UP-006", "RZ-UP-007", "RZ-UP-008", "RZ-UP-012",
-		"RZ-AUTH-020":
+		"RZ-AUTH-020", "RZ-AI-004", "RZ-AI-005", "RZ-AI-006":
 	default:
 		if !strings.HasPrefix(e.Code, "RZ-STS-") {
 			return Poison

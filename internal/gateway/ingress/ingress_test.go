@@ -62,11 +62,14 @@ func TestResultOfEveryCode(t *testing.T) {
 		"RZ-PLG-006": poison, "RZ-PLG-007": poison, "RZ-PLG-008": poison, "RZ-PLG-009": outage, "RZ-PLG-010": outage,
 		"RZ-PLG-011": poison,
 		"RZ-STS-001": outage, "RZ-STS-002": outage, "RZ-STS-003": outage, "RZ-STS-004": outage, "RZ-STS-005": outage,
+		"RZ-AI-001": poison, "RZ-AI-002": poison, "RZ-AI-003": poison, "RZ-AI-004": outage, "RZ-AI-005": outage,
+		"RZ-AI-006": outage, "RZ-AI-007": poison, "RZ-AI-008": again, "RZ-AI-009": again, "RZ-AI-010": poison,
+		"RZ-AI-011": poison, "RZ-AI-012": poison, "RZ-AI-013": again, "RZ-AI-014": poison, "RZ-AI-015": poison,
 	}
 	seen := 0
 	for _, c := range errcode.All() {
 		switch c.Area {
-		case errcode.AreaRT, errcode.AreaUP, errcode.AreaAUTH, errcode.AreaRL, errcode.AreaPLG, errcode.AreaSTS:
+		case errcode.AreaRT, errcode.AreaUP, errcode.AreaAUTH, errcode.AreaRL, errcode.AreaPLG, errcode.AreaSTS, errcode.AreaAI:
 		default:
 			continue
 		}
