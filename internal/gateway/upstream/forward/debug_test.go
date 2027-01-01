@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
@@ -74,6 +76,14 @@ func sampleStatus() ([]upstream.Status, adminapi.Upstreams) {
 			},
 			Panic: true,
 		},
+		{
+			Name: "metering", Live: true, RetryOriginals: 2, RetryRetries: 1,
+			Broker: &upstream.BrokerStatus{Connected: true, Unconfirmed: 3},
+		},
+		{
+			Name: "invoices", Live: true, Breaker: resilience.BreakerStats{WindowLegs: 1, WindowFailures: 1, ConsecutiveFailures: 1},
+			Broker: &upstream.BrokerStatus{Kind: "refused", Reason: "the broker refused the sign-in of the Node"},
+		},
 	}
 	want := adminapi.Upstreams{Upstreams: []adminapi.UpstreamInfo{
 		{
@@ -106,6 +116,21 @@ func sampleStatus() ([]upstream.Status, adminapi.Upstreams) {
 			},
 		},
 		{
+			Name:      "invoices",
+			Source:    adminapi.SourceInfo{Type: adminapi.SourceStatic},
+			Breaker:   adminapi.BreakerInfo{State: adminapi.BreakerClosed, WindowLegs: 1, WindowFailures: 1, ConsecutiveFailures: 1},
+			Balancers: []adminapi.BalancerInfo{}, Endpoints: []adminapi.EndpointInfo{},
+			Broker: &adminapi.BrokerInfo{ErrorKind: str("refused"), Reason: str("the broker refused the sign-in of the Node")},
+		},
+		{
+			Name:        "metering",
+			Source:      adminapi.SourceInfo{Type: adminapi.SourceStatic},
+			Breaker:     adminapi.BreakerInfo{State: adminapi.BreakerClosed},
+			RetryBudget: adminapi.RetryBudgetInfo{Originals: 2, Retries: 1},
+			Balancers:   []adminapi.BalancerInfo{}, Endpoints: []adminapi.EndpointInfo{},
+			Broker: &adminapi.BrokerInfo{Connected: true, Unconfirmed: 3},
+		},
+		{
 			Name:    "orders",
 			Source:  adminapi.SourceInfo{Type: adminapi.SourceStatic},
 			Breaker: adminapi.BreakerInfo{State: adminapi.BreakerHalfOpen, OpenedAt: str("2026-09-26T11:58:00Z")},
@@ -122,8 +147,8 @@ func sampleStatus() ([]upstream.Status, adminapi.Upstreams) {
 // upstream.Manager.Status (docs/architecture/03-data-plane.md "Admin
 // endpoints"): only the runtimes a live snapshot holds, in name order;
 // every member of the source, breaker, bulkhead, retry budget, panic mode,
-// balancers and Endpoints; times in RFC 3339 UTC and null when unset; the
-// refresh error's text or null; lists [] when empty.
+// balancers, Endpoints and message brokers; times in RFC 3339 UTC and null
+// when unset; the refresh error's text or null; lists [] when empty.
 func TestDebug(t *testing.T) {
 	st, want := sampleStatus()
 	got := Debug(st)
@@ -263,4 +288,45 @@ func TestDebugLiveManager(t *testing.T) {
 	if _, raw := fx.debugBody(); raw != `{"upstreams":[]}` {
 		t.Errorf("body after the snapshot closed = %s, want no Upstream", raw)
 	}
+}
+
+// TestDebugMessageBrokers checks /debug/upstreams over a real Manager whose Upstreams are
+// message brokers: whether the Node is connected to one, and the error kind and the fixed
+// words that say why not, never what the broker said; how many messages wait for their
+// confirmation; and the circuit breaker and the retry budget.
+func TestDebugMessageBrokers(t *testing.T) {
+	up, away, closed := messagingtest.NewBroker(), messagingtest.NewBroker(), messagingtest.NewBroker()
+	up.Mute(true)
+	away.Stop(nil)
+	closed.RefuseSignIn(errors.New("no user gateway at broker-7"))
+	fx := newFixture(t, brokers(map[v1alpha1.UpstreamProtocol]messaging.Open{
+		v1alpha1.UpstreamProtocolKafka: up.Open, v1alpha1.UpstreamProtocolNATS: away.Open, v1alpha1.UpstreamProtocolMQTT: closed.Open,
+	}))
+	s := fx.activate(newBrokerUpstream("a", v1alpha1.UpstreamProtocolKafka), newBrokerUpstream("b", v1alpha1.UpstreamProtocolNATS),
+		newBrokerUpstream("c", v1alpha1.UpstreamProtocolMQTT))
+	info := func(name string, b adminapi.BrokerInfo) adminapi.UpstreamInfo {
+		return adminapi.UpstreamInfo{
+			Name: name, Source: adminapi.SourceInfo{Type: adminapi.SourceStatic}, Breaker: adminapi.BreakerInfo{State: adminapi.BreakerClosed},
+			Balancers: []adminapi.BalancerInfo{}, Endpoints: []adminapi.EndpointInfo{}, Broker: &b,
+		}
+	}
+	want := []adminapi.UpstreamInfo{
+		info("a", adminapi.BrokerInfo{Connected: true}),
+		info("b", adminapi.BrokerInfo{ErrorKind: ptr("connect")}),
+		info("c", adminapi.BrokerInfo{ErrorKind: ptr("refused"), Reason: ptr("the broker refused the sign-in of the Node")}),
+	}
+	check := func(when string) {
+		t.Helper()
+		if body, raw := fx.debugBody(); !reflect.DeepEqual(body.Upstreams, want) {
+			wb, _ := json.Marshal(want)
+			t.Errorf("%s: body =\n%s\nwant\n%s", when, raw, wb)
+		}
+	}
+	check("without a message")
+	leave := fx.publish(up, s, "a", 2)
+	want[0].RetryBudget.Originals, want[0].Broker.Unconfirmed = 2, 2
+	check("with two messages that wait")
+	leave()
+	want[0].RetryBudget.Originals, want[0].Broker.Unconfirmed = 0, 0
+	check("once their clients left")
 }

@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 22,
+    "column": 7,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "headers"
+    ],
+    "message": "messaging.headers has 65 entries, and a message has at most 64 of them"
+  }
+]

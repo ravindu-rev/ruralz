@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
@@ -34,6 +35,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/problem"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // epoch is the fake clock's start for tests that never touch a socket.
@@ -79,8 +81,10 @@ type kitOptions struct {
 	mirrors bool
 	// wall, when set, is the handler's wall clock, apart from its clock.
 	wall *clocktest.Fake
-	// env is the environment of a Node that serves a Bundle (newServed).
-	env map[string]string
+	// env is the environment of a Node that serves a Bundle (newServed), and
+	// brokers are its clients of message brokers by protocol.
+	env     map[string]string
+	brokers map[v1alpha1.UpstreamProtocol]messaging.Open
 }
 
 // newKit returns a kit whose connection comes from 192.0.2.10:40000 on the

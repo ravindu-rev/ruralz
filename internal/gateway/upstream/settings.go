@@ -29,7 +29,8 @@ const (
 	// without hashKey.
 	codeSchema = "RZ-CFG-005"
 	// codeUnserved is a feature this Node release does not serve: a
-	// protocol other than http, websocket, grpc and graphql.
+	// protocol other than http, websocket, grpc and graphql, and than that of a
+	// broker for which the Node has a client.
 	codeUnserved = "RZ-CFG-040"
 )
 
@@ -62,6 +63,9 @@ type Config struct {
 	// FailureWhen is the compiled circuitBreaker.failureWhen; nil runs the
 	// native form of expr.DefaultFailureWhen, held equal the same way.
 	FailureWhen expr.Program
+	// Messaging are the compiled expressions of messaging; nil for an Upstream
+	// without any.
+	Messaging *Messaging
 	// Metrics are the Upstream's handles from the Revision's admission
 	// plan (emit.Plan.Upstream); nil records nothing.
 	Metrics *emit.UpstreamMetrics
@@ -99,7 +103,13 @@ type settings struct {
 	// protocol, httpVersion, whether WebSocket sessions share a connection, TLS
 	// settings, connection bounds and Endpoint).
 	poolKey string
+	// broker is set for an Upstream with a broker's protocol (parseBroker), which has
+	// only name, runtime, protocol, res, tls and conn beside it.
+	broker *brokerSettings
 }
+
+// key returns the key of the Upstream's runtime.
+func (st *settings) key() runtimeKey { return runtimeKey{name: st.runtime, broker: st.broker != nil} }
 
 // connBounds are the per-connection bounds of an Upstream's pools
 // (docs/architecture/09-traffic-management-and-resilience.md "Deadlines"
@@ -116,17 +126,26 @@ type connBounds struct {
 	ping      time.Duration
 }
 
-// Check reports whether Manager.Compile can serve c with secrets, without
-// creating a runtime, a source or a pool: the settings Compile converts
-// (RZ-CFG-040 for an unserved feature, RZ-CFG-005 for a shape validation
-// rejects first) and the TLS client configuration it builds from secrets
-// (the tlsconf codes, RZ-CFG-026 for a certificate or key that does not
-// load). The snapshot compiler checks every Upstream so it reports each
-// one Compile would refuse, not only the first.
-func Check(c *Config, secrets secret.Store) error {
-	st, err := parseSettings(c)
+// Check reports whether Compile can serve c with secrets, without creating a
+// runtime, a source, a pool or the client of a broker: the settings Compile
+// converts (RZ-CFG-040 for an unserved feature, RZ-CFG-005 for a shape
+// validation rejects first), the TLS client configuration it builds from
+// secrets (the tlsconf codes, RZ-CFG-026 for a certificate or key that does
+// not load) and the credentials for a broker. The snapshot compiler checks
+// every Upstream so it reports each one Compile would refuse, not only the
+// first.
+func (m *Manager) Check(c *Config, secrets secret.Store) error {
+	st, err := m.parse(c)
 	if err != nil {
 		return err
+	}
+	if st.broker != nil {
+		a, err := m.lend(&st, secrets, nil)
+		if err != nil {
+			return fmt.Errorf("upstream %q: %w", st.name, err)
+		}
+		a.close()
+		return nil
 	}
 	if st.tls == nil {
 		return nil

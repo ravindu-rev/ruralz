@@ -1,0 +1,13 @@
+extra.yaml:9:124 error RZ-CFG-005 Upstream/kafka-basic-untold spec.messaging.credentials.basic.mechanism: messaging.credentials.basic needs a mechanism with protocol kafka, whose brokers check a password by SASL (set the one that the brokers offer: plain, scram-sha-256 or scram-sha-512)
+extra.yaml:14:122 error RZ-CFG-005 Upstream/kafka-jwt spec.messaging.credentials.jwt: messaging.credentials.jwt applies to protocol nats only, and this Upstream has protocol kafka
+extra.yaml:19:123 error RZ-CFG-005 Upstream/kafka-nkey spec.messaging.credentials.nkey: messaging.credentials.nkey applies to protocol nats only, and this Upstream has protocol kafka
+extra.yaml:34:124 error RZ-CFG-005 Upstream/kafka-token spec.messaging.credentials.token: messaging.credentials.token applies to protocol nats only, and this Upstream has protocol kafka
+extra.yaml:44:216 error RZ-CFG-005 Upstream/mqtt-basic-sasl spec.messaging.credentials.basic.mechanism: messaging.credentials.basic.mechanism applies to protocol kafka only, and this Upstream has protocol mqtt
+extra.yaml:49:120 error RZ-CFG-005 Upstream/mqtt-jwt spec.messaging.credentials.jwt: messaging.credentials.jwt applies to protocol nats only, and this Upstream has protocol mqtt
+extra.yaml:54:121 error RZ-CFG-005 Upstream/mqtt-nkey spec.messaging.credentials.nkey: messaging.credentials.nkey applies to protocol nats only, and this Upstream has protocol mqtt
+extra.yaml:59:123 error RZ-CFG-005 Upstream/mqtt-oauth2 spec.messaging.credentials.oauth2: messaging.credentials.oauth2 applies to protocol kafka only, and this Upstream has protocol mqtt
+extra.yaml:64:122 error RZ-CFG-005 Upstream/mqtt-sigv4 spec.messaging.credentials.sigv4: messaging.credentials.sigv4 applies to protocol kafka only, and this Upstream has protocol mqtt
+extra.yaml:69:122 error RZ-CFG-005 Upstream/mqtt-token spec.messaging.credentials.token: messaging.credentials.token applies to protocol nats only, and this Upstream has protocol mqtt
+extra.yaml:79:216 error RZ-CFG-005 Upstream/nats-basic-sasl spec.messaging.credentials.basic.mechanism: messaging.credentials.basic.mechanism applies to protocol kafka only, and this Upstream has protocol nats
+extra.yaml:94:123 error RZ-CFG-005 Upstream/nats-oauth2 spec.messaging.credentials.oauth2: messaging.credentials.oauth2 applies to protocol kafka only, and this Upstream has protocol nats
+extra.yaml:99:122 error RZ-CFG-005 Upstream/nats-sigv4 spec.messaging.credentials.sigv4: messaging.credentials.sigv4 applies to protocol kafka only, and this Upstream has protocol nats

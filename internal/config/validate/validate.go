@@ -26,8 +26,8 @@ import (
 
 // RZ codes stage H raises; every one is registered in internal/errcode and
 // defined in docs/architecture/02-configuration-model.md. RZ-CFG-035 and
-// RZ-CFG-036 come from internal/identity and RZ-CFG-037 from the injected
-// Policy checks, under the same codes.
+// RZ-CFG-036 come from internal/identity, and RZ-CFG-037 also from the
+// injected Policy checks, under the same codes.
 const (
 	// CodeLimit is RZ-CFG-001: input schemas of ai.mcp tools that pass the
 	// size the canonical form may have.
@@ -55,6 +55,10 @@ const (
 	// that an ai Upstream with ai.surface openai serves with a candidate of
 	// dialect anthropic. Stage K raises it for one that a Token Budget reaches.
 	CodeOutputCap = "RZ-CFG-034"
+	// CodeCleartext is RZ-CFG-037: messaging.credentials that would reach a
+	// broker in cleartext over a network. The injected Policy checks raise it
+	// for a URL that is not https.
+	CodeCleartext = "RZ-CFG-037"
 	// CodeDestination is RZ-CFG-041: one secretRef used with two
 	// destinations (secret-to-destination binding).
 	CodeDestination = "RZ-CFG-041"
@@ -118,9 +122,9 @@ type Options struct {
 	// imports internal/filter. A type without a check is absent. Run calls
 	// a check on every Policy of its type whose config is decoded, and the
 	// checks of auth.upstream-sigv4 and auth.upstream-oauth2 on every
-	// AIProvider with credentials of that kind too, from up to workers
-	// goroutines at once, so a check must be safe for concurrent use. New
-	// copies the map.
+	// AIProvider, and every Upstream of protocol kafka, with credentials of that
+	// kind too, from up to workers goroutines at once, so a check must be safe
+	// for concurrent use. New copies the map.
 	Checks hub.Checks
 	// ConfigSchemas compiles Plugin configSchemas, and the body schemas that
 	// inputSchemaFrom of an ai.mcp tool merges: each binary passes

@@ -54,13 +54,14 @@ func packageFiles(t *testing.T, tests bool) []sourceFile {
 }
 
 // TestImportsAllowed pins the package's imports: the standard library plus
-// config/hub, config/registry, config/diag, config/tree, phase, expr and
-// v1alpha1, and no third-party module.
+// config/hub, config/registry, config/diag, config/tree, phase, expr,
+// brokermsg, which names the protocols of message brokers, and v1alpha1, and no
+// third-party module.
 func TestImportsAllowed(t *testing.T) {
 	const module = "github.com/ravindu-rev/ruralz/"
 	allowed := []string{
 		"internal/config/hub", "internal/config/registry", "internal/config/diag", "internal/config/tree",
-		"internal/phase", "internal/expr", "pkg/config/v1alpha1",
+		"internal/phase", "internal/expr", "internal/brokermsg", "pkg/config/v1alpha1",
 	}
 	for _, f := range packageFiles(t, false) {
 		for _, imp := range f.Imports {

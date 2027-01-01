@@ -46,8 +46,9 @@ type record struct {
 	part  *partition
 	batch *batch
 
-	// tries is how many requests with it have failed, and why how the last one
-	// did.
+	// seen says that a request with it went out. tries is how many of those have
+	// failed, and why how the last one did.
+	seen  bool
 	tries int
 	why   *messaging.Error
 
@@ -106,6 +107,13 @@ func (ns numbers) after(n int) numbers {
 		ns.first = int32((int64(ns.first) + int64(n)) & math.MaxInt32)
 	}
 	return ns
+}
+
+// went notes that a request with b went out.
+func (b *batch) went() {
+	for _, r := range b.records {
+		r.seen = true
+	}
 }
 
 // waited reports whether anybody still waits for a message of b.

@@ -33,6 +33,9 @@ const UnmatchedRoute = "_unmatched"
 // onLogPhase is the Phase name that creates no span.
 const onLogPhase = "onLog"
 
+// operationSend is messaging.operation.name of an attempt to send a message.
+const operationSend = "send"
+
 // Attribute buffer sizes per span kind: the most attributes each kind
 // sets. Every attribute is collected in the buffer and handed to the
 // SDK in one call at End, so the SDK allocates the span's attribute
@@ -304,8 +307,9 @@ func (s *span) filterStart(a *emit.FilterAttrs) {
 }
 
 // upstreamStart buffers the ruralz.upstream.<name> start attributes:
-// the attempt, the Endpoint's server.address and server.port, and the
-// composition step when the leg is one.
+// the attempt, the Endpoint's server.address and server.port, the
+// composition step when the leg is one, and the system and the operation of
+// one that sends a message to a broker.
 func (s *span) upstreamStart(a *emit.UpstreamAttrs) {
 	if a.Attempt > 0 {
 		s.put(attribute.Int(catalog.AttrAttempt, a.Attempt))
@@ -323,6 +327,11 @@ func (s *span) upstreamStart(a *emit.UpstreamAttrs) {
 	}
 	if a.Step != "" {
 		s.put(attribute.String(catalog.AttrCompStep, a.Step))
+	}
+	if a.Messaging != "" {
+		s.put(semconv.MessagingSystemKey.String(a.Messaging))
+		s.put(semconv.MessagingOperationNameKey.String(operationSend))
+		s.put(semconv.MessagingOperationTypeSend)
 	}
 }
 

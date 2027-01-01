@@ -5,7 +5,9 @@ package precedence
 
 import (
 	"fmt"
+	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/phase"
@@ -19,7 +21,13 @@ import (
 // nothing to cache, and an ai.* type reads the one decoded request of its
 // Route. The upgrade that begins a session and the header section that begins
 // a call are a request like any other but for its body, so a transform.request
-// that reads none runs on both.
+// that reads none runs on both. A message to a broker is a request with its
+// body, which every Policy can read, and the confirmation that answers it is a
+// response without one.
+
+// upstreamAuthPrefix starts the Policy types that sign the requests of a Node
+// to an Upstream.
+const upstreamAuthPrefix = "auth.upstream-"
 
 // MethodOracle reads the descriptor sets that Upstream.spec.grpc.descriptors
 // pins, which tell whether a method takes and returns one message each.
@@ -39,8 +47,9 @@ type fit struct {
 	protocol v1alpha1.UpstreamProtocol
 	// request is set when the Policy reads the request body whole, and
 	// response when it reads that of the client response, which no Policy
-	// does at Upstream scope. Both stay false in a Bundle that carries no
-	// stream (state.streams), where nothing reads them.
+	// does at Upstream scope. Both stay false in a Bundle whose requests and
+	// responses all have a body to read (state.gates), where nothing reads
+	// them.
 	request, response bool
 }
 
@@ -52,8 +61,9 @@ type served struct {
 	// Route has a supergraph.
 	ai, graphql bool
 	// websocket names the first Upstream of spec.upstreams with protocol
-	// websocket.
-	websocket string
+	// websocket, and broker the first one of a message broker, to which the
+	// Route publishes.
+	websocket, broker string
 	// direct counts the legs, the first ones, that spec.upstreams names:
 	// the only ones a call of a match.grpc Route goes to. It is 0 with a
 	// supergraph.
@@ -77,6 +87,9 @@ func (v *served) add(name string, p v1alpha1.UpstreamProtocol, direct bool) {
 			v.websocket = name
 		}
 	default:
+		if direct && v.broker == "" && brokermsg.IsBroker(p) {
+			v.broker = name
+		}
 	}
 }
 
@@ -159,12 +172,22 @@ func (s *state) streamOf(w *worker, rt *v1alpha1.Route, v served, legs []hub.Leg
 // that runs in onRequestBody but a transform.request, whose config decides.
 func clientNeed(it *attached) string {
 	switch {
-	case it.entry.Type == v1alpha1.PolicyTypeCache:
-		return "needs a response to cache"
 	case it.entry.Phases.Has(phase.OnRequestBody) && it.entry.Type != v1alpha1.PolicyTypeTransformRequest:
 		return "needs onRequestBody"
 	case it.fit.request:
 		return "needs the whole request body"
+	default:
+		return answerNeed(it)
+	}
+}
+
+// answerNeed names what the client-leg entry it needs of a response that the
+// confirmation of a message never has, or "": something to cache, or a body to
+// read whole.
+func answerNeed(it *attached) string {
+	switch {
+	case it.entry.Type == v1alpha1.PolicyTypeCache:
+		return "needs a response to cache"
 	case it.fit.response:
 		return "needs the whole response body"
 	default:
@@ -184,6 +207,12 @@ func legNeed(it *attached, grpc bool) string {
 	default:
 		return ""
 	}
+}
+
+// confirmed ends the message of a finding on a Policy that needs what no
+// answer of the broker Upstream name has.
+func confirmed(name string) string {
+	return fmt.Sprintf("which no message to Upstream %q gets: its broker answers with a confirmation, which has no body", name)
 }
 
 // checkProtocol offers to w, one per Policy, the Policies in the chain of
@@ -208,7 +237,7 @@ func (s *state) checkProtocol(w *worker, res *hub.Resource, rt *v1alpha1.Route, 
 		if it.entry.Type == v1alpha1.PolicyTypeAIMCP {
 			continue
 		}
-		code, msg, hint := misfit(it, composed, str)
+		code, msg, hint := misfit(it, composed, str, v.broker)
 		if p := it.fit.protocol; p != "" && v.lacks(p) {
 			code, msg, hint = CodeProtocol, lacking(&it.entry, p), ""
 		}
@@ -219,8 +248,8 @@ func (s *state) checkProtocol(w *worker, res *hub.Resource, rt *v1alpha1.Route, 
 			})
 		}
 	}
-	if composed != nil || str != nil {
-		s.checkInherited(w, res, composed, str, fate)
+	if composed != nil || str != nil || v.broker != "" {
+		s.checkInherited(w, res, composed, str, v.broker, fate)
 	}
 	if str != nil && str.grpc {
 		s.checkLegs(w, res, str, legs)
@@ -229,7 +258,7 @@ func (s *state) checkProtocol(w *worker, res *hub.Resource, rt *v1alpha1.Route, 
 
 // checkInherited is checkProtocol for the Gateway Policies that fate leaves
 // in the chain.
-func (s *state) checkInherited(w *worker, res *hub.Resource, composed *v1alpha1.Composition, str *stream, fate map[int]removal) {
+func (s *state) checkInherited(w *worker, res *hub.Resource, composed *v1alpha1.Composition, str *stream, broker string, fate map[int]removal) {
 	var excluded *listLoc
 	for _, j := range s.gatewayFit {
 		w.charge(siteFitGateway, 1)
@@ -237,7 +266,7 @@ func (s *state) checkInherited(w *worker, res *hub.Resource, composed *v1alpha1.
 			continue
 		}
 		it := &s.gateway.items[j]
-		code, msg, hint := misfit(it, composed, str)
+		code, msg, hint := misfit(it, composed, str, broker)
 		if code == "" {
 			continue
 		}
@@ -326,11 +355,40 @@ func (s *state) checkSessions(w *worker, res *hub.Resource, items []attached, sh
 	}
 }
 
+// checkMessages offers to w the Policies of the broker Upstream res that no
+// message can run, each at its PolicyRef, whichever Routes reach it. An
+// auth.upstream-* one signs an HTTP request, and a Node signs in to a broker
+// with messaging.credentials
+// (docs/architecture/07-multi-protocol.md "Signing in to brokers"); and the
+// confirmation of a message has no body for onUpstreamResponseBody.
+func (s *state) checkMessages(w *worker, res *hub.Resource, items []attached) {
+	for i := range items {
+		w.charge(siteMessageItem, 1)
+		it := &items[i]
+		msg, hint := "", ""
+		switch {
+		case strings.HasPrefix(string(it.entry.Type), upstreamAuthPrefix):
+			msg = fmt.Sprintf("signs HTTP requests, and Upstream %q takes messages", res.Name)
+			hint = "set spec.messaging.credentials, with which a Node signs in to its brokers"
+		case it.entry.Phases.Has(phase.OnUpstreamResponseBody):
+			msg = "needs onUpstreamResponseBody, " + confirmed(res.Name)
+		default:
+			continue
+		}
+		if w.admits(it.entry.Ref, CodeProtocol) {
+			w.offer(diag.Diagnostic{
+				Code: CodeProtocol, Severity: diag.SeverityError, Location: it.entry.Ref, Resource: res.ResourceID(),
+				Path: entryPath(fieldPolicies, it.entry.Policy), Message: policyText(&it.entry) + " " + msg, Hint: hint,
+			})
+		}
+	}
+}
+
 // misfit returns the finding of the client-leg entry it on a Route whose
-// composition, when set, calls an ai Upstream and whose requests, with str
-// set, are streams: its code, "" when the Route can run it, its message and
-// its hint.
-func misfit(it *attached, composed *v1alpha1.Composition, str *stream) (code, msg, hint string) {
+// composition, when set, calls an ai Upstream, whose requests, with str set,
+// are streams, and which publishes to the Upstream broker, if any: its code,
+// "" when the Route can run it, its message and its hint.
+func misfit(it *attached, composed *v1alpha1.Composition, str *stream, broker string) (code, msg, hint string) {
 	if composed != nil && it.fit.protocol == v1alpha1.UpstreamProtocolAI {
 		if it.entry.Type != v1alpha1.PolicyTypeAITokenBudget {
 			return CodeComposition, policyText(&it.entry) + " reads the one decoded request of its Route, and a composition sends one per ai step", ""
@@ -343,6 +401,11 @@ func misfit(it *attached, composed *v1alpha1.Composition, str *stream) (code, ms
 	if str != nil {
 		if need := clientNeed(it); need != "" {
 			return CodeProtocol, policyText(&it.entry) + " " + need + ", " + str.why(), str.hint()
+		}
+	}
+	if broker != "" {
+		if need := answerNeed(it); need != "" {
+			return CodeProtocol, policyText(&it.entry) + " " + need + ", " + confirmed(broker), ""
 		}
 	}
 	return "", "", ""

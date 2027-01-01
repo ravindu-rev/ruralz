@@ -29,7 +29,8 @@ func fixedShape() emit.Shape {
 	return emit.Shape{
 		Listeners: []string{"http", "https"},
 		Routes:    []string{"orders", "stock", "users"},
-		Upstreams: []string{"orders-v1", "stock-v1"},
+		Upstreams: []string{"orders-v1", "stock-v1", "order-events"},
+		Brokers:   []emit.BrokerShape{{Upstream: "order-events", Fetches: true}},
 		Policies: []emit.PolicyShape{
 			{Name: "cors-default", Type: "cors", Scopes: phase.Scopes(phase.ScopeGateway), Phases: phase.Of(phase.OnRequestHeaders, phase.OnResponse), Gateway: true},
 			{Name: "jwt-default", Type: "auth.jwt", Scopes: phase.Scopes(phase.ScopeGateway), Phases: phase.Of(phase.OnRequestHeaders), Codes: []string{"RZ-AUTH-001"}, Gateway: true},

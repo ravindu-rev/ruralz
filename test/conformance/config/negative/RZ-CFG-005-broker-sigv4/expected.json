@@ -1,0 +1,21 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 26,
+    "column": 18,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "credentials",
+      "sigv4",
+      "roleArn"
+    ],
+    "message": "messaging.credentials.sigv4.roleArn is not taken by source instance-metadata"
+  }
+]

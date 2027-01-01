@@ -20,9 +20,9 @@ var errSlow = errors.New("the broker did not answer in time")
 
 // Deliver sends the parts of a message, which hold keeps until they are written,
 // and waits for answer, or without one until they are written. It returns what
-// answer says, the cause of ctx, an error of kind reset when the connection
-// ends, or ErrUnsent when it ends before the message had its turn. taken says
-// that the broker may have the message.
+// answer says, the cause of ctx or an error of kind reset when the connection
+// ends. Before the message had its turn the one is messaging.Unsent, and the other
+// ErrUnsent. taken says that the broker may have the message.
 func (c *Conn) Deliver(ctx context.Context, hold *Hold, answer <-chan error, parts ...[]byte) (taken bool, err error) {
 	hold.Add()
 	f := c.Send(hold.Done, parts...)
@@ -48,8 +48,10 @@ func (c *Conn) Deliver(ctx context.Context, hold *Hold, answer <-chan error, par
 	default:
 	}
 	switch {
+	case ctx.Err() != nil && !taken:
+		return false, messaging.Unsent(context.Cause(ctx))
 	case ctx.Err() != nil:
-		return taken, context.Cause(ctx)
+		return true, context.Cause(ctx)
 	case !taken:
 		return false, ErrUnsent
 	}

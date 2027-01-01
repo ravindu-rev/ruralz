@@ -86,9 +86,19 @@ func providerSite() site {
 	return site{path: diag.Path{diag.Field("spec"), diag.Field("credentials"), diag.Field("oauth2")}, name: "credentials.oauth2"}
 }
 
+// brokerSite is the site of an Upstream's messaging.credentials.oauth2, which
+// takes the fields of a Policy's config under the same rules too
+// (docs/architecture/07-multi-protocol.md "Signing in to brokers").
+func brokerSite() site {
+	return site{
+		path: diag.Path{diag.Field("spec"), diag.Field("messaging"), diag.Field("credentials"), diag.Field("oauth2")},
+		name: "messaging.credentials.oauth2",
+	}
+}
+
 // settings are the fetch parameters of one config. They are comparable:
-// with the name of the Policy or the AIProvider they key a Registry entry,
-// so a config change gets a new token.
+// with the name of the Policy, the AIProvider or the Upstream they key a
+// Registry entry, so a config change gets a new token.
 type settings struct {
 	// grant is config.grantType.
 	grant grant
@@ -339,10 +349,12 @@ var _ hub.PolicyCheck = Check
 // not an absolute https URL, RZ-CFG-005 for every other rule, exactly as
 // the Factory refuses them on a Node. On an AIProvider with
 // credentials.oauth2, which takes the same fields, it reports the same
-// rules at spec.credentials.oauth2, as Factory.Tokens refuses them. A
+// rules at spec.credentials.oauth2, as Factory.Tokens refuses them, and on an
+// Upstream with messaging.credentials.oauth2 at
+// spec.messaging.credentials.oauth2, as Factory.BrokerTokens does. A
 // missing field is reported at its path, which loc maps to the nearest
 // authored ancestor. It reads no file or network. A resource that holds
-// neither yields nothing.
+// none of them yields nothing.
 func Check(r *hub.Resource, loc func(diag.Path) diag.Location, add func(diag.Diagnostic)) {
 	if r == nil || add == nil {
 		return
@@ -369,14 +381,18 @@ func Check(r *hub.Resource, loc func(diag.Path) diag.Location, add func(diag.Dia
 }
 
 // configOf returns the config r holds and its site: the decoded config of
-// an auth.upstream-oauth2 Policy, or the credentials.oauth2 of an
-// AIProvider; nil for any other resource.
+// an auth.upstream-oauth2 Policy, the credentials.oauth2 of an AIProvider or
+// the messaging.credentials.oauth2 of an Upstream; nil for any other
+// resource.
 func configOf(r *hub.Resource) (*v1alpha1.AuthUpstreamOAuth2Config, site) {
 	if cfg, ok := r.Config.(*v1alpha1.AuthUpstreamOAuth2Config); ok && cfg != nil {
 		return cfg, policySite()
 	}
 	if p, ok := hub.Object[v1alpha1.AIProvider](r); ok && p != nil && p.Spec.Credentials != nil {
 		return p.Spec.Credentials.OAuth2, providerSite()
+	}
+	if u, ok := hub.Object[v1alpha1.Upstream](r); ok && u != nil && u.Spec.Messaging != nil && u.Spec.Messaging.Credentials != nil {
+		return u.Spec.Messaging.Credentials.OAuth2, brokerSite()
 	}
 	return nil, site{}
 }

@@ -74,6 +74,13 @@ func ParseHostPort(address string) (HostPort, error) {
 	return HostPort{Host: h, Port: port}, nil
 }
 
+// Loopback reports whether p names the loopback interface without asking DNS: an
+// address in 127.0.0.0/8, an IPv4-mapped one included, the address ::1, or the name
+// localhost in any letter case. A resolver may send any other name elsewhere.
+func (p HostPort) Loopback() bool {
+	return p.Addr.IsLoopback() || strings.EqualFold(p.Host, "localhost")
+}
+
 // CanonicalHost returns the comparison form of a host as a URL names it or
 // a Redis topology announces it, the key of the State Store zone maps
 // (Gateway spec.stateStore.zones and spec.stateStore.cache.zones,

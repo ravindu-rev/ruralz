@@ -369,16 +369,27 @@ func (n *node) remoteProviders(cfg *resolver.Config) error {
 	return nil
 }
 
-// upstreams returns the Upstream manager, whose dials go through guard.
+// upstreamOptions are what the Upstream manager takes of the Node. Its dials go
+// through guard.
+//
 // Service discovery
 // (docs/architecture/09-traffic-management-and-resilience.md) of type
 // kubernetes watches EndpointSlices on the in-cluster API client of the Pod
 // the Node runs in; without one, as outside a Pod, its Upstreams are empty
 // and stale with the reason.
-func (n *node) upstreams(guard *egress.Guard) *upstream.Manager {
+//
+// The clients of message brokers sign in with what the registry of the
+// auth.upstream-* Policies fetches, and name the Node to the broker. One that
+// takes no more messages has the grace period of a retired snapshot to end
+// (docs/architecture/07-multi-protocol.md "Connections to brokers").
+func (n *node) upstreamOptions(guard *egress.Guard) upstream.Options {
 	o := upstream.Options{
 		Clock: n.clk, Guard: guard, Status: n.rt, Tracer: n.rt.Tracer(), Bodies: n.budget, EndpointSlicesUnavailable: n.noKube,
-		Log: n.rt.Logger(componentUpstream),
+		Brokers: n.p.brokers, Credentials: n.credentials(), NodeID: func() string { return n.id().String() },
+		Log: n.rt.Logger(componentUpstream), Grace: retire.DefaultGrace,
+	}
+	if n.p.roots != nil {
+		o.CredentialTLS = tlsconf.Client(n.p.roots)
 	}
 	if n.kube != nil {
 		slices, err := n.kube.EndpointSlices()
@@ -388,7 +399,7 @@ func (n *node) upstreams(guard *egress.Guard) *upstream.Manager {
 			o.EndpointSlices = slices
 		}
 	}
-	return upstream.NewManager(o)
+	return o
 }
 
 // takeLock takes the data-directory lock, or finds a live holder: then the
@@ -484,7 +495,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	})
 	n.onClose(func() { _ = n.stores.Close(context.WithoutCancel(ctx)) })
 	n.budget = body.NewBudget(body.DefaultMaxBufferedBytes, nm.BufferedBytes)
-	n.ups = n.upstreams(guard)
+	n.ups = upstream.NewManager(n.upstreamOptions(guard))
 	n.units = admission.NewUnits(admission.DefaultUnits)
 	n.conns = admission.NewConnLimiter(admission.DefaultConnections)
 	engine := composition.New(composition.Deps{
@@ -622,11 +633,14 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 }
 
 // buildDrain builds the Drain and what it stops after the deadline, in this
-// order: the Filter Components and the admin server with the open requests,
-// then the State Store manager and the telemetry runtime, which have the last
-// writes of the Node. An admin request may hang, so the admin server comes
-// after the Components, which need a moment to end. The State Store may be slow,
-// so it has a share of its own and cannot take that of telemetry.
+// order: the Filter Components, the admin server and the clients of message
+// brokers with the open requests, then the State Store manager and the telemetry
+// runtime, which have the last writes of the Node. An admin request may hang, so
+// the admin server comes after the Components, which need a moment to end. The
+// clients of brokers close by themselves once the last snapshot is freed, each
+// when its last message is confirmed: nothing but the wait for them is left to do,
+// so it comes last. The State Store may be slow, so it has a share of its own and
+// cannot take that of telemetry.
 func (n *node) buildDrain(ctx context.Context) *refusal {
 	loopCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	n.loopCtx, n.stop = loopCtx, stop
@@ -640,6 +654,7 @@ func (n *node) buildDrain(ctx context.Context) *refusal {
 			return n.components.wait(ctx)
 		}},
 		{Name: "admin server", Run: n.stopAdmin},
+		{Name: "message brokers", Run: n.ups.AwaitBrokers},
 	}
 	steps := []drain.Step{
 		{Name: "state store", Run: n.stores.Close, Bound: drain.StoreBound},

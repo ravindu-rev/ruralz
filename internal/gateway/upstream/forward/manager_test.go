@@ -4,11 +4,16 @@
 package forward
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -36,7 +41,8 @@ func openBreaker(t *testing.T, s *upstream.Set, name string) {
 
 // TestForwardRealRefusals checks the pick again over real Upstream legs:
 // an open breaker (503 RZ-UP-005), a full bulkhead with no pending room
-// (503 RZ-UP-006) and an empty Endpoint set (503 RZ-UP-008) each refuse
+// (503 RZ-UP-006), an empty Endpoint set (503 RZ-UP-008) and a message
+// broker that has 1,024 messages to confirm (503 RZ-UP-012) each refuse
 // the picked entry's leg before any attempt; the request then runs a leg
 // to the other entry, which answers, and only that leg's Phases ran.
 func TestForwardRealRefusals(t *testing.T) {
@@ -117,6 +123,56 @@ func TestForwardRealRefusals(t *testing.T) {
 			t.Errorf("leg Phases began for %v, want [b]", got)
 		}
 	})
+	t.Run("no place for a message", func(t *testing.T) {
+		busy, other := messagingtest.NewBroker(), messagingtest.NewBroker()
+		fx := newFixture(t, brokers(map[v1alpha1.UpstreamProtocol]messaging.Open{
+			v1alpha1.UpstreamProtocolNATS: busy.Open, v1alpha1.UpstreamProtocolMQTT: other.Open,
+		}))
+		s := fx.activate(newBrokerUpstream("a", v1alpha1.UpstreamProtocolNATS), newBrokerUpstream("b", v1alpha1.UpstreamProtocolMQTT))
+		f, err := New("orders", []v1alpha1.RouteUpstream{entry("a", 1), entry("b", 0)}, s, noDraw{t})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The clients of 1,024 requests have left, and the broker of a has not confirmed
+		// one of their messages.
+		busy.Mute(true)
+		busy.Keep(true)
+		fx.publish(busy, s, "a", 1024)()
+		h := &hooks{}
+		r, err := f.Forward(t.Context(), outbound(h))
+		if err != nil || r.Status != http.StatusAccepted || r.Upstream != "b" {
+			t.Fatalf("Forward with 1,024 messages to confirm = %+v, %v; want 202 from b", r, err)
+		}
+		if n, m := len(busy.Received()), len(other.Received()); n != 1024 || m != 1 {
+			t.Errorf("the brokers have %d and %d messages, want 1,024 and 1", n, m)
+		}
+		if got := h.list(); !slices.Equal(got, []string{"b"}) {
+			t.Errorf("leg Phases began for %v, want [b]", got)
+		}
+	})
+}
+
+// publish starts n legs to the broker Upstream name of s, which end with leave, and returns
+// once b, which confirms nothing, has the message of each.
+func (f *fixture) publish(b *messagingtest.Broker, s *upstream.Set, name string, n int) (leave func()) {
+	f.t.Helper()
+	u, ok := s.Upstream(name)
+	if !ok {
+		f.t.Fatalf("Upstream %q not compiled", name)
+	}
+	ctx, cancel := context.WithCancel(f.t.Context())
+	var legs sync.WaitGroup
+	for range n {
+		legs.Go(func() { _, _ = u.Leg(ctx, outbound(nil), upstream.Target{}) })
+	}
+	leave = func() { cancel(); legs.Wait() }
+	f.t.Cleanup(leave)
+	for end := time.Now().Add(30 * time.Second); len(b.Received()) < n; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			f.t.Fatalf("the broker has %d messages after 30 s, want %d", len(b.Received()), n)
+		}
+	}
+	return leave
 }
 
 // TestForwardRealLastRefusal checks that a request whose every entry is

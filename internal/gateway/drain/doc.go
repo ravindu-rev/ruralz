@@ -57,8 +57,9 @@
 //	            counts the connections left and the requests ended
 //	25 to 27 s  the retirer closes once the last request is over, then the
 //	            listeners, then the parts of [Config].Stops: the Node-wide
-//	            Components and the admin server. The connections still open
-//	            1.5 s after the deadline close under their requests
+//	            Components, the admin server and the clients of message
+//	            brokers. The connections still open 1.5 s after the deadline
+//	            close under their requests
 //	25 to 29 s  once that is over, at 27 s at the latest, the steps of
 //	            [Config].Steps in order: first the last writes to the State
 //	            Store, those of the post-commit queue, for 2 s at most

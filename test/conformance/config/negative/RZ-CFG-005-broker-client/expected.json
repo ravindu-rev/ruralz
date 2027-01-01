@@ -1,0 +1,88 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 19,
+    "column": 15,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "endpoints",
+      {
+        "address": "kafka-0.shop.svc:9092"
+      },
+      "weight"
+    ],
+    "message": "weight has no use with protocol kafka, whose client connects to the brokers and balances over them itself"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 22,
+    "column": 5,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "loadBalancing"
+    ],
+    "message": "loadBalancing has no use with protocol kafka, whose client connects to the brokers and balances over them itself"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 24,
+    "column": 5,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "healthCheck"
+    ],
+    "message": "healthCheck has no use with protocol kafka, whose client watches its connections itself"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 26,
+    "column": 21,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "circuitBreaker",
+      "maxConnections"
+    ],
+    "message": "circuitBreaker.maxConnections has no use with protocol kafka, whose client connects to the brokers and balances over them itself"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 27,
+    "column": 25,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "circuitBreaker",
+      "maxPendingRequests"
+    ],
+    "message": "circuitBreaker.maxPendingRequests has no use with protocol kafka, whose client connects to the brokers and balances over them itself"
+  }
+]

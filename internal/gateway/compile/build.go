@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
@@ -332,7 +333,8 @@ func readsEstimate(r expr.Refs) bool { return r.InputTokens }
 
 // shape returns what metric admission needs from the Revision: every
 // listener and Route, and only the Upstreams and Policies some Route
-// reaches, each Policy with the scopes and Phases it runs in; a Route
+// reaches, each Policy with the scopes and Phases it runs in; an Upstream of a
+// message broker gets the label sets of one; a Route
 // whose chain holds a cache Policy gets the Response Cache label sets, one
 // that gates a response body for a Policy the count of buffered event
 // streams, one with GraphQL sessions those of their operations, each mirror
@@ -341,6 +343,11 @@ func readsEstimate(r expr.Refs) bool { return r.InputTokens }
 // that something calls those of the credentials that the Node fetches for it.
 func (b *build) shape() emit.Shape {
 	s := emit.Shape{Upstreams: slices.Clone(b.upstreams), AI: b.aiShape()}
+	for _, name := range b.upstreams {
+		if u, ok := b.b.Upstream(name); ok && brokermsg.IsBroker(u.Spec.Protocol) {
+			s.Brokers = append(s.Brokers, emit.BrokerShape{Upstream: name, Fetches: upstream.Fetched(u.Spec.Messaging)})
+		}
+	}
 	for _, l := range b.gw.Spec.Listeners {
 		s.Listeners = append(s.Listeners, l.Name)
 	}

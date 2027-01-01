@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 20,
+    "column": 12,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "topic"
+    ],
+    "message": "messaging.topic \"devices/+/state\": a message goes to one topic of MQTT, so + and # are not in it"
+  }
+]

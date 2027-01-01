@@ -46,7 +46,8 @@
 // replans the budget; one per Service that kubernetes discovery follows;
 // one rebuild goroutine per balancer whose rebuild is due
 // (balance.Balancer.NextRebuild: at most every 10 s), at most 8 building
-// per Node (balance.BuildGate); and the Prober.
+// per Node (balance.BuildGate); one per client of a message broker that ends
+// (see "Brokers"); and the Prober.
 //
 // # Connection pools
 //
@@ -255,10 +256,37 @@
 // the attempt. The rest of the loop is the same, and the hooks, the attempt
 // numbers and the deadline may span the legs of several candidates.
 //
+// # Brokers
+//
+// An Upstream with protocol kafka, nats or mqtt
+// (docs/architecture/07-multi-protocol.md "Kafka, NATS JetStream and MQTT") has a
+// runtime without Endpoints, health, balancers, pools and bulkhead: beside the
+// breaker and the retry budget that every runtime has, it holds clients of the
+// brokers (broker). A client has its own connections and picks among the addresses
+// itself (messaging.Publisher, which Options.Brokers opens). One client publishes for
+// all snapshots whose addresses, tls, credentials, producer settings and timeouts are
+// equal (link), and other settings have a client of their own. It is opened when a Set
+// is compiled and ends with the last Set that shares it: Run closes it on a goroutine of
+// its own once its messages are confirmed, at the latest when the grace period of that
+// snapshot is over. A new value of a secret or of a certificate, as the newest snapshot
+// has it, opens a second client beside the first, which takes the messages once it is
+// connected or the first one is not.
+//
+// A leg to such an Upstream (Upstream.publish) is a loop of its own over the same
+// resilience.Leg. The first attempt makes one message of the request as the
+// onUpstreamRequest Policies leave it, and every attempt sends that message. Its value
+// is the body of the gate, without a copy, and the client may read it after the leg and
+// the request have ended (snapshot.BodyHolder). So the message keeps its place among the
+// 1,024 of the Upstream that may wait for a confirmation, and its memory in the buffer
+// budget, until the client lets go of it (outgoing). The answer is a 202 without
+// content, or a *LegError with the code of the same selection rule.
+//
 // Times come from the injected clock.Clock and randomness from the
-// injected source, so tests run on clocktest.Fake. The package logs one
-// thing, the recovered fault of a hedge whose leg goes on without it: errors
-// reach the caller, telemetry and /debug/upstreams (Manager.Status, whose
-// Live runtimes internal/gateway/upstream/forward turns into the endpoint's
-// body).
+// injected source, so tests run on clocktest.Fake. The package logs what
+// concerns brokers: the state of each connection and the messages that they refuse,
+// since their own words go nowhere else, and the connections that the Node does not
+// open to keep credentials from the network. It also logs the recovered fault of a
+// hedge whose leg goes on without it. All other errors reach the caller, telemetry and
+// /debug/upstreams (Manager.Status, whose Live runtimes
+// internal/gateway/upstream/forward turns into the endpoint's body).
 package upstream

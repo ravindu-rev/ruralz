@@ -251,8 +251,10 @@ Before, Kubernetes    preStop sleep hook: 5 s                                   
                       connections, spread uniformly                                     (target)
 25 s                  Drain deadline, 20 s after stop-accepting: remaining work ends
                       with RZ-RT-016 through the Data plane ending protocol             (target)
-25 to 27 s            the last requests end and the admin server stops, 2 s at most;
-                      the connections still open 1.5 s after the deadline close         (target)
+25 to 27 s            the last requests end, the admin server stops and the clients
+                      of message brokers close once their messages are confirmed
+                      (Planned (M4: Event publishing)), 2 s at most; the connections
+                      still open 1.5 s after the deadline close                         (target)
 25 to 29 s            once that is over, at 27 s at the latest: the last writes to the
                       State Store, those of the post-commit queue, 2 s at most          (target)
 25 to 30 s            once those are over, at 29 s at the latest whatever the State
@@ -266,7 +268,7 @@ The Drain sends one GOAWAY per HTTP/2 connection, not the RFC 9113 pair ([source
 
 The Node keeps a registry of its long-lived streams and sessions, hijacked connections included, since a GOAWAY ends none of them. At stop-accepting the Drain gives each a uniformly random time within the jitter window, and one that opens later a time within what is left of it. A stream told to go away ends behind the chunk in hand, in the words of its protocol. A model's completion and a gRPC call end by themselves and are not told, and a Drain that a second signal sends to its deadline tells none.
 
-What still runs at the deadline cannot take the time of the Node's last writes, such as Quota settlements, access records and spans. After 1.5 s (target) the Node closes the client connections still open, so a request whose client takes nothing ends there and still leaves its own records. After 2 s (target) the last writes begin whatever still runs, such as an admin request that hangs.
+What still runs at the deadline cannot take the time of the Node's last writes, such as Quota settlements, access records and spans. After 1.5 s (target) the Node closes the client connections still open, so a request whose client takes nothing ends there and still leaves its own records. After 2 s (target) the last writes begin whatever still runs, such as an admin request that hangs or a message that its broker does not confirm.
 
 A State Store that is slow or does not answer cannot take the time of the last telemetry. The post-commit queue has 1.9 s (target) for its writes, then the Node drops what is left and counts it in `ruralz_state_writes_dropped_total`. At 2 s (target) telemetry begins whatever the State Store still does, so it also reports these drops.
 

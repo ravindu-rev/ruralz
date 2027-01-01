@@ -1,0 +1,7 @@
+extra.yaml:4:91 error RZ-CFG-005 Upstream/kafka-empty spec.messaging.topic: messaging.topic "": it is empty
+extra.yaml:9:91 error RZ-CFG-005 Upstream/kafka-slash spec.messaging.topic: messaging.topic "orders/created": a topic of Kafka holds only ASCII letters, digits, ., _ and -
+extra.yaml:29:89 error RZ-CFG-005 Upstream/mqtt-wildcard spec.messaging.topic: messaging.topic "devices/+/state": a message goes to one topic of MQTT, so + and # are not in it
+extra.yaml:39:89 error RZ-CFG-005 Upstream/nats-space spec.messaging.topic: messaging.topic "orders created": a subject of NATS is UTF-8 without white space and control characters
+extra.yaml:49:89 error RZ-CFG-005 Upstream/nats-wildcard spec.messaging.topic: messaging.topic "orders.*": a message goes to one subject of NATS, so * and > are not in it
+extra.yaml:69:7 error RZ-CFG-005 Upstream/events-without-messaging spec.messaging: Route "without-messaging-a" publishes to this Upstream, which says no topic for its messages (set messaging.topic or messaging.topicExpression) (published to in extra.yaml:95:15)
+extra.yaml:74:81 error RZ-CFG-005 Upstream/events-without-topic spec.messaging: Route "without-topic" publishes to this Upstream, which says no topic for its messages (set messaging.topic or messaging.topicExpression) (published to in extra.yaml:109:15)

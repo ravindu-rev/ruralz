@@ -62,6 +62,50 @@ func TestParseHostPort(t *testing.T) {
 	}
 }
 
+// TestLoopback: every form of a loopback address names the loopback interface, and
+// so does localhost, but no other name and no address that only holds a loopback one.
+func TestLoopback(t *testing.T) {
+	for in, want := range map[string]bool{
+		"127.0.0.1:9092":             true,
+		"127.255.255.254:9092":       true,
+		"[::1]:9092":                 true,
+		"[0:0:0:0:0:0:0:1]:9092":     true,
+		"[::1%lo]:9092":              true,
+		"[::ffff:127.0.0.1]:9092":    true,
+		"[::ffff:7f00:2]:9092":       true,
+		"localhost:9092":             true,
+		"LocalHost:9092":             true,
+		"126.255.255.255:9092":       false,
+		"128.0.0.1:9092":             false,
+		"0.0.0.0:9092":               false,
+		"10.0.0.1:9092":              false,
+		"192.168.1.5:9092":           false,
+		"[::]:9092":                  false,
+		"[::2]:9092":                 false,
+		"[::127.0.0.1]:9092":         false,
+		"[64:ff9b::127.0.0.1]:9092":  false,
+		"[::ffff:10.0.0.1]:9092":     false,
+		"[fe80::1]:9092":             false,
+		"localhost.:9092":            false,
+		"localhost.localdomain:9092": false,
+		"kafka.localhost:9092":       false,
+		"127.0.0.1.example:9092":     false,
+		"broker.internal:9092":       false,
+	} {
+		p, err := ParseHostPort(in)
+		if err != nil {
+			t.Errorf("ParseHostPort(%q) = %v", in, err)
+			continue
+		}
+		if got := p.Loopback(); got != want {
+			t.Errorf("Loopback of %s = %t, want %t", in, got, want)
+		}
+	}
+	if (HostPort{}).Loopback() {
+		t.Error("no address at all names the loopback interface")
+	}
+}
+
 // TestCheckNameAndPortName: dns discovery's service is a DNS name and its
 // named port an SRV service name.
 func TestCheckNameAndPortName(t *testing.T) {

@@ -117,10 +117,13 @@ type metrics struct {
 	degraded [emit.NumUpDegraded]*gauge
 	cel      [emit.NumCELFields]*counter
 	pool     [emit.NumPoolStates]*gauge
+	// unconfirmed, age and fetches are those of a broker Upstream.
+	unconfirmed, age *gauge
+	fetches          [emit.NumRefreshFailureReasons]*counter
 }
 
 func newMetrics() *metrics {
-	x := &metrics{attempts: &attempts{}, duration: &histogram{}, retries: &counter{}, budget: &counter{}, healthy: &gauge{}}
+	x := &metrics{attempts: &attempts{}, duration: &histogram{}, retries: &counter{}, budget: &counter{}, healthy: &gauge{}, unconfirmed: &gauge{}, age: &gauge{}}
 	x.m = &emit.UpstreamMetrics{
 		Attempts:             x.attempts,
 		AttemptDuration:      x.duration,
@@ -128,6 +131,12 @@ func newMetrics() *metrics {
 		RetryBudgetExhausted: x.budget,
 		HealthyEndpoints:     x.healthy,
 		ProbesSkipped:        &counter{},
+		Unconfirmed:          x.unconfirmed,
+		Credential:           &emit.CredentialMetrics{Age: x.age},
+	}
+	for i := range x.fetches {
+		x.fetches[i] = &counter{}
+		x.m.Credential.Failures[i] = x.fetches[i]
 	}
 	for i := range x.hedges {
 		x.hedges[i] = &counter{}

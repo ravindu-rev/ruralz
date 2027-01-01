@@ -299,20 +299,21 @@ func TestWithdrawn(t *testing.T) {
 		waits := r.publish(ctx, message("orders", "", "waits for its turn"))
 		time.Sleep(time.Millisecond)
 		cancel(gone)
-		if err := waits.end(); err != gone { //nolint:errorlint // the cause itself, not an error that wraps it
-			t.Errorf("Publish = %v, want the cause of its context", err)
+		if err := waits.end(); !errors.Is(err, gone) || messaging.Reached(err) {
+			t.Errorf("Publish = %v, want the cause of its context for a message that no broker has", err)
 		}
 		r.net.hush(false)
 		if err := first.end(); err != nil {
 			t.Fatal(err)
 		}
 		r.net.cut("", true)
+		r.settled()
 		ctx, cancel = context.WithCancelCause(t.Context())
 		waits = r.publish(ctx, message("orders", "", "waits for a broker"))
 		time.Sleep(time.Second)
 		cancel(gone)
-		if err := waits.end(); err != gone { //nolint:errorlint // the cause itself, not an error that wraps it
-			t.Errorf("Publish = %v, want the cause of its context", err)
+		if err := waits.end(); !errors.Is(err, gone) || messaging.Reached(err) {
+			t.Errorf("Publish = %v, want the cause of its context for a message that no broker has", err)
 		}
 		r.net.cut("", false)
 		time.Sleep(time.Minute)

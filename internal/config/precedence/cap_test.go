@@ -210,6 +210,17 @@ func capCases() []capCase {
 			}
 			return b.bundle(), nil
 		}},
+		{"Upstream lists: no message runs it", CodeProtocol, func(n int) (*hub.Bundle, *tree.FileTable) {
+			b := newBuilder()
+			ps := names("t", 4)
+			for _, p := range ps {
+				b.policy(p, v1alpha1.PolicyTypeTransformResponse, headerRespCfg("auth.claims.sub"))
+			}
+			for _, u := range names("up", (n+3)/4) {
+				b.speaking(v1alpha1.UpstreamProtocolNATS, u, ps...)
+			}
+			return b.bundle(), nil
+		}},
 		{"Route Upstreams: no gRPC stream runs their Policies", CodeProtocol, func(n int) (*hub.Bundle, *tree.FileTable) {
 			b := newBuilder()
 			ps := names("t", 4)
@@ -246,7 +257,8 @@ func capCases() []capCase {
 }
 
 // TestDiagnosticCap covers the diagnostic cap of stage I for every
-// producer: the Gateway list, every Upstream list (sessions included),
+// producer: the Gateway list, every Upstream list (sessions and messages
+// included),
 // every Route (scope, slot, exclusion, replacement, guardrail, its own,
 // inherited and Upstream Policies its protocol cannot run, and a
 // composition with an ai Upstream) and CheckPolicies. For each

@@ -77,7 +77,8 @@ func encodeReference(sm []metricdata.ScopeMetrics) string {
 }
 
 // goldenRegistry records a fixed workload: two listeners, three Routes of
-// which one folds by the retiring ceiling, two Upstreams, the five Gateway
+// which one folds by the retiring ceiling, two Upstreams and one of a message
+// broker, the five Gateway
 // Policies of the configuration model worked example, an AI Route with a
 // Semantic Cache, a Token Budget and a guardrail, an MCP Server, and Node-wide
 // families.
@@ -89,7 +90,8 @@ func goldenRegistry(t testing.TB) *Registry {
 	shape := emit.Shape{
 		Listeners: []string{"public", "internal"},
 		Routes:    []string{"orders", "users", "legacy"},
-		Upstreams: []string{"orders-svc", "users-svc"},
+		Upstreams: []string{"orders-svc", "users-svc", "order-events"},
+		Brokers:   []emit.BrokerShape{{Upstream: "order-events", Fetches: true}},
 		Policies: append(gatewayPolicies(), emit.PolicyShape{
 			Name: "tenant-default", Type: "plugin", Plugin: "tenant", Phases: phases(phase.OnRequestHeaders), Gateway: true,
 		}, emit.PolicyShape{
@@ -163,6 +165,14 @@ func goldenRegistry(t testing.TB) *Registry {
 	up.BreakerState[emit.BreakerClosed].Set(1)
 	up.HealthyEndpoints.Set(3)
 	up.PoolConnections[emit.PoolIdle].Set(4)
+	events := p2.Upstream("order-events")
+	events.Attempts.Inc(0, 202, emit.ErrNone)
+	events.Attempts.Inc(0, 0, emit.ErrRefused)
+	events.CELErrors[emit.CELKey].Add(0, 1)
+	events.PoolConnections[emit.PoolActive].Set(3)
+	events.Unconfirmed.Set(2)
+	events.Credential.Age.Set(45)
+	events.Credential.Failures[emit.RefreshTimeout].Add(0, 1)
 	jwt := p2.Policy("jwt-default")
 	jwt.Duration[phase.OnRequestHeaders].Record(0, 40_000)
 	jwt.Auth.Allow(0)

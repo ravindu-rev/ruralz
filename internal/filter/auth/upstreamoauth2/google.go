@@ -67,12 +67,12 @@ const (
 // Failures of the Google sources; fixed messages that never echo a
 // response, a key or a token.
 var (
-	errBadKey       = upstreamcred.Failure(emit.AIRefreshSecret, errors.New("config.serviceAccountKey does not hold a usable service-account key"))
+	errBadKey       = upstreamcred.Failure(emit.RefreshSecret, errors.New("config.serviceAccountKey does not hold a usable service-account key"))
 	errNoIDToken    = invalid("token response has no ID token")
 	errIDTokenChars = invalid("token response ID token is not visible ASCII")
 	errIssuedType   = invalid("token exchange issued a token that is not an access token")
-	errSign         = upstreamcred.Failure(emit.AIRefreshSecret, errors.New("signing the jwt-bearer assertion failed"))
-	errNoSubject    = upstreamcred.Failure(emit.AIRefreshSecret, errors.New("config.subjectToken resolved to an empty token"))
+	errSign         = upstreamcred.Failure(emit.RefreshSecret, errors.New("signing the jwt-bearer assertion failed"))
+	errNoSubject    = upstreamcred.Failure(emit.RefreshSecret, errors.New("config.subjectToken resolved to an empty token"))
 )
 
 // assertionHeader is the JOSE header of a jwt-bearer assertion.

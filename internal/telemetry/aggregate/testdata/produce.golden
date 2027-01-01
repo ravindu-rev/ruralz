@@ -525,6 +525,16 @@ ruralz_upstream_attempts_total{error="timeout",status_class="5xx",upstream="_ove
 ruralz_upstream_attempts_total{error="reset",status_class="5xx",upstream="_overflow"} 0 start=0s
 ruralz_upstream_attempts_total{error="tls",status_class="5xx",upstream="_overflow"} 0 start=0s
 ruralz_upstream_attempts_total{error="refused",status_class="5xx",upstream="_overflow"} 0 start=0s
+ruralz_upstream_attempts_total{error="none",status_class="1xx",upstream="order-events"} 0 start=0s
+ruralz_upstream_attempts_total{error="none",status_class="2xx",upstream="order-events"} 1 start=0s
+ruralz_upstream_attempts_total{error="none",status_class="3xx",upstream="order-events"} 0 start=0s
+ruralz_upstream_attempts_total{error="none",status_class="4xx",upstream="order-events"} 0 start=0s
+ruralz_upstream_attempts_total{error="none",status_class="5xx",upstream="order-events"} 0 start=0s
+ruralz_upstream_attempts_total{error="connect",status_class="5xx",upstream="order-events"} 0 start=0s
+ruralz_upstream_attempts_total{error="timeout",status_class="5xx",upstream="order-events"} 0 start=0s
+ruralz_upstream_attempts_total{error="reset",status_class="5xx",upstream="order-events"} 0 start=0s
+ruralz_upstream_attempts_total{error="tls",status_class="5xx",upstream="order-events"} 0 start=0s
+ruralz_upstream_attempts_total{error="refused",status_class="5xx",upstream="order-events"} 1 start=0s
 ruralz_upstream_attempts_total{error="none",status_class="1xx",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_attempts_total{error="none",status_class="2xx",upstream="orders-svc"} 1 start=0s
 ruralz_upstream_attempts_total{error="none",status_class="3xx",upstream="orders-svc"} 0 start=0s
@@ -547,14 +557,17 @@ ruralz_upstream_attempts_total{error="tls",status_class="5xx",upstream="users-sv
 ruralz_upstream_attempts_total{error="refused",status_class="5xx",upstream="users-svc"} 0 start=0s
 # ruralz_upstream_attempt_duration_seconds histogram s bounds=[0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 2.5 5 10 60] cumulative=true
 ruralz_upstream_attempt_duration_seconds{upstream="_overflow"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
+ruralz_upstream_attempt_duration_seconds{upstream="order-events"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_upstream_attempt_duration_seconds{upstream="orders-svc"} count=1 sum=0.0009 buckets=[1 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 ruralz_upstream_attempt_duration_seconds{upstream="users-svc"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
 # ruralz_upstream_retries_total counter {retries} monotonic=true cumulative=true
 ruralz_upstream_retries_total{upstream="_overflow"} 0 start=0s
+ruralz_upstream_retries_total{upstream="order-events"} 0 start=0s
 ruralz_upstream_retries_total{upstream="orders-svc"} 1 start=0s
 ruralz_upstream_retries_total{upstream="users-svc"} 0 start=0s
 # ruralz_upstream_retry_budget_exhausted_total counter {retries} monotonic=true cumulative=true
 ruralz_upstream_retry_budget_exhausted_total{upstream="_overflow"} 0 start=0s
+ruralz_upstream_retry_budget_exhausted_total{upstream="order-events"} 0 start=0s
 ruralz_upstream_retry_budget_exhausted_total{upstream="orders-svc"} 0 start=0s
 ruralz_upstream_retry_budget_exhausted_total{upstream="users-svc"} 0 start=0s
 # ruralz_upstream_hedges_total counter {hedges} monotonic=true cumulative=true
@@ -568,6 +581,9 @@ ruralz_upstream_hedges_total{result="lost",upstream="users-svc"} 0 start=0s
 ruralz_upstream_breaker_state_info{state="closed",upstream="_overflow"} 0 start=0s
 ruralz_upstream_breaker_state_info{state="open",upstream="_overflow"} 0 start=0s
 ruralz_upstream_breaker_state_info{state="half_open",upstream="_overflow"} 0 start=0s
+ruralz_upstream_breaker_state_info{state="closed",upstream="order-events"} 0 start=0s
+ruralz_upstream_breaker_state_info{state="open",upstream="order-events"} 0 start=0s
+ruralz_upstream_breaker_state_info{state="half_open",upstream="order-events"} 0 start=0s
 ruralz_upstream_breaker_state_info{state="closed",upstream="orders-svc"} 1 start=0s
 ruralz_upstream_breaker_state_info{state="open",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_breaker_state_info{state="half_open",upstream="orders-svc"} 0 start=0s
@@ -593,32 +609,80 @@ ruralz_upstream_probes_skipped_total{upstream="users-svc"} 0 start=0s
 ruralz_upstream_degraded_info{reason="panic",upstream="_overflow"} 0 start=0s
 ruralz_upstream_degraded_info{reason="discovery_stale",upstream="_overflow"} 0 start=0s
 ruralz_upstream_degraded_info{reason="balancer_budget",upstream="_overflow"} 0 start=0s
+ruralz_upstream_degraded_info{reason="broker_unreachable",upstream="_overflow"} 0 start=0s
+ruralz_upstream_degraded_info{reason="panic",upstream="order-events"} 0 start=0s
+ruralz_upstream_degraded_info{reason="discovery_stale",upstream="order-events"} 0 start=0s
+ruralz_upstream_degraded_info{reason="balancer_budget",upstream="order-events"} 0 start=0s
+ruralz_upstream_degraded_info{reason="broker_unreachable",upstream="order-events"} 0 start=0s
 ruralz_upstream_degraded_info{reason="panic",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_degraded_info{reason="discovery_stale",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_degraded_info{reason="balancer_budget",upstream="orders-svc"} 0 start=0s
+ruralz_upstream_degraded_info{reason="broker_unreachable",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_degraded_info{reason="panic",upstream="users-svc"} 0 start=0s
 ruralz_upstream_degraded_info{reason="discovery_stale",upstream="users-svc"} 0 start=0s
 ruralz_upstream_degraded_info{reason="balancer_budget",upstream="users-svc"} 0 start=0s
+ruralz_upstream_degraded_info{reason="broker_unreachable",upstream="users-svc"} 0 start=0s
 # ruralz_upstream_cel_errors_total counter {errors} monotonic=true cumulative=true
 ruralz_upstream_cel_errors_total{field="hashKey",upstream="_overflow"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="retryOn",upstream="_overflow"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="failureWhen",upstream="_overflow"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="when",upstream="_overflow"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="topicExpression",upstream="_overflow"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="key",upstream="_overflow"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="headers",upstream="_overflow"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="messageId",upstream="_overflow"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="hashKey",upstream="order-events"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="retryOn",upstream="order-events"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="failureWhen",upstream="order-events"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="when",upstream="order-events"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="topicExpression",upstream="order-events"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="key",upstream="order-events"} 1 start=0s
+ruralz_upstream_cel_errors_total{field="headers",upstream="order-events"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="messageId",upstream="order-events"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="hashKey",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="retryOn",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="failureWhen",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="when",upstream="orders-svc"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="topicExpression",upstream="orders-svc"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="key",upstream="orders-svc"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="headers",upstream="orders-svc"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="messageId",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="hashKey",upstream="users-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="retryOn",upstream="users-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="failureWhen",upstream="users-svc"} 0 start=0s
 ruralz_upstream_cel_errors_total{field="when",upstream="users-svc"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="topicExpression",upstream="users-svc"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="key",upstream="users-svc"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="headers",upstream="users-svc"} 0 start=0s
+ruralz_upstream_cel_errors_total{field="messageId",upstream="users-svc"} 0 start=0s
 # ruralz_upstream_pool_connections gauge {connections}
 ruralz_upstream_pool_connections{state="idle",upstream="_overflow"} 0 start=0s
 ruralz_upstream_pool_connections{state="active",upstream="_overflow"} 0 start=0s
+ruralz_upstream_pool_connections{state="idle",upstream="order-events"} 0 start=0s
+ruralz_upstream_pool_connections{state="active",upstream="order-events"} 3 start=0s
 ruralz_upstream_pool_connections{state="idle",upstream="orders-svc"} 4 start=0s
 ruralz_upstream_pool_connections{state="active",upstream="orders-svc"} 0 start=0s
 ruralz_upstream_pool_connections{state="idle",upstream="users-svc"} 0 start=0s
 ruralz_upstream_pool_connections{state="active",upstream="users-svc"} 0 start=0s
+# ruralz_upstream_unconfirmed_messages gauge {messages}
+ruralz_upstream_unconfirmed_messages{upstream="_overflow"} 0 start=0s
+ruralz_upstream_unconfirmed_messages{upstream="order-events"} 2 start=0s
+# ruralz_upstream_token_age_seconds gauge s
+ruralz_upstream_token_age_seconds{upstream="_overflow"} 0 start=0s
+ruralz_upstream_token_age_seconds{upstream="order-events"} 45 start=0s
+# ruralz_upstream_token_refresh_failures_total counter {failures} monotonic=true cumulative=true
+ruralz_upstream_token_refresh_failures_total{reason="secret",upstream="_overflow"} 0 start=0s
+ruralz_upstream_token_refresh_failures_total{reason="connect",upstream="_overflow"} 0 start=0s
+ruralz_upstream_token_refresh_failures_total{reason="timeout",upstream="_overflow"} 0 start=0s
+ruralz_upstream_token_refresh_failures_total{reason="denied",upstream="_overflow"} 0 start=0s
+ruralz_upstream_token_refresh_failures_total{reason="unavailable",upstream="_overflow"} 0 start=0s
+ruralz_upstream_token_refresh_failures_total{reason="invalid",upstream="_overflow"} 0 start=0s
+ruralz_upstream_token_refresh_failures_total{reason="secret",upstream="order-events"} 0 start=0s
+ruralz_upstream_token_refresh_failures_total{reason="connect",upstream="order-events"} 0 start=0s
+ruralz_upstream_token_refresh_failures_total{reason="timeout",upstream="order-events"} 1 start=0s
+ruralz_upstream_token_refresh_failures_total{reason="denied",upstream="order-events"} 0 start=0s
+ruralz_upstream_token_refresh_failures_total{reason="unavailable",upstream="order-events"} 0 start=0s
+ruralz_upstream_token_refresh_failures_total{reason="invalid",upstream="order-events"} 0 start=0s
 # ruralz_state_call_duration_seconds histogram s bounds=[1e-05 2.5e-05 5e-05 0.0001 0.00015 0.00025 0.0005 0.001 0.0025 0.005 0.01 0.025 0.1] cumulative=true
 ruralz_state_call_duration_seconds{op="gcra",zone="same"} count=1 sum=0.0007 buckets=[0 0 0 0 0 0 0 1 0 0 0 0 0 0] start=0s
 ruralz_state_call_duration_seconds{op="gcra",zone="cross"} count=0 sum=0 buckets=[0 0 0 0 0 0 0 0 0 0 0 0 0 0] start=0s
@@ -876,6 +940,7 @@ ruralz_node_degraded_info{reason="revocation_file_stale"} 0 start=0s
 ruralz_node_degraded_info{reason="detached"} 0 start=0s
 ruralz_node_degraded_info{reason="state_store_memory_multi_node"} 0 start=0s
 ruralz_node_degraded_info{reason="node_count_unknown"} 0 start=0s
+ruralz_node_degraded_info{reason="broker_unreachable"} 0 start=0s
 # ruralz_node_buffered_bytes gauge By
 ruralz_node_buffered_bytes{} 0 start=0s
 # ruralz_node_revocation_mark_age_seconds gauge s
@@ -935,6 +1000,9 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_probes_skipped_to
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_degraded_info"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_cel_errors_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_pool_connections"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_unconfirmed_messages"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_token_age_seconds"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_token_refresh_failures_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_mirrors_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_call_duration_seconds"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_plugin_call_overhead_seconds"} 0 start=0s
@@ -972,7 +1040,7 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_rpc_errors_total"} 
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_tool_duration_seconds"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_tool_errors_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 3373 start=0s
+ruralz_telemetry_series{state="live"} 3453 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s

@@ -113,7 +113,7 @@ type Tracer struct {
 
 	unsampledRoot, unsampledParent emit.Counter
 
-	serverOpts, internalOpts, clientOpts []trace.SpanStartOption
+	serverOpts, internalOpts, clientOpts, producerOpts []trace.SpanStartOption
 }
 
 var _ emit.Tracer = (*Tracer)(nil)
@@ -153,6 +153,7 @@ func New(o Options) (*Tracer, error) {
 		serverOpts:      []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindServer)},
 		internalOpts:    []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindInternal)},
 		clientOpts:      []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindClient)},
+		producerOpts:    []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindProducer)},
 	}
 	t.proc = NewProcessor(ProcessorOptions{
 		Clock:              c,
@@ -329,15 +330,19 @@ func (t *Tracer) StartFilter(ctx context.Context, spanName string, a emit.Filter
 	return sctx, s
 }
 
-// StartUpstream starts ruralz.upstream.<name> (CLIENT) for one leg attempt
-// under the span in ctx; spanName is precomputed per snapshot
-// (catalog.UpstreamSpanName). Inject with the returned context names this
-// span as the Upstream's parent.
+// StartUpstream starts ruralz.upstream.<name> for one leg attempt under the
+// span in ctx, of kind CLIENT, or PRODUCER where the attempt sends a message to
+// a broker; spanName is precomputed per snapshot (catalog.UpstreamSpanName).
+// Inject with the returned context names this span as the Upstream's parent.
 func (t *Tracer) StartUpstream(ctx context.Context, spanName string, a emit.UpstreamAttrs) (context.Context, emit.Span) {
 	if !trace.SpanFromContext(ctx).IsRecording() {
 		return ctx, noopSpan{}
 	}
-	sctx, s := t.start(ctx, spanName, kindUpstream, t.clientOpts)
+	opts := t.clientOpts
+	if a.Messaging != "" {
+		opts = t.producerOpts
+	}
+	sctx, s := t.start(ctx, spanName, kindUpstream, opts)
 	s.upstreamStart(&a)
 	return sctx, s
 }
@@ -363,7 +368,8 @@ func (t *Tracer) start(ctx context.Context, name string, k spanKind, opts []trac
 }
 
 // Inject replaces the client's traceparent and tracestate on an outgoing
-// Upstream leg: traceparent carries d's trace ID, the span in ctx as
+// Upstream leg, whose header fields become the headers of its message where
+// it goes to a broker: traceparent carries d's trace ID, the span in ctx as
 // parent (the attempt's ruralz.upstream.<name> span when spans exist) or
 // else d's server span ID, and flags 01 when sampled or 00; tracestate is
 // d's validated value, set only when non-empty. Baggage is never added. A
@@ -390,37 +396,6 @@ func (t *Tracer) Inject(ctx context.Context, d *emit.Decision, h http.Header) {
 		// The outgoing header already holds exactly this value.
 	default:
 		h[HeaderTracestate] = []string{d.TraceState}
-	}
-}
-
-// Carrier is the header abstraction of the non-HTTP legs (gRPC metadata in
-// M3; Kafka, NATS and MQTT 5 headers in M4); keys are KeyTraceparent and
-// KeyTracestate. Get serves the M3 counterpart of Decide that extracts
-// from a carrier (a DecideCarrier); Set and Delete serve InjectCarrier.
-type Carrier interface {
-	// Get returns the value of key, "" when absent.
-	Get(key string) string
-	// Set replaces the value of key.
-	Set(key, value string)
-	// Delete removes key.
-	Delete(key string)
-}
-
-// InjectCarrier is Inject for a non-HTTP leg; a nil c is left alone. It
-// has no caller yet.
-func (t *Tracer) InjectCarrier(ctx context.Context, d *emit.Decision, c Carrier) {
-	if c == nil {
-		return
-	}
-	c.Delete(KeyTraceparent)
-	c.Delete(KeyTracestate)
-	if d == nil {
-		return
-	}
-	var buf [TraceparentLen]byte
-	c.Set(KeyTraceparent, string(AppendTraceparent(buf[:0], d.TraceID, parentID(ctx, d), d.Sampled)))
-	if d.TraceState != "" {
-		c.Set(KeyTracestate, d.TraceState)
 	}
 }
 

@@ -41,6 +41,9 @@ type runtime struct {
 	name    string
 	tracker *health.Tracker
 	res     *resilience.Runtime
+	// broker is set for an Upstream with a broker's protocol, which has none of
+	// tracker, target, provider, table, balancers and tls.
+	broker *broker
 	// shared holds the gauges of an Upstream with several runtimes, and parts
 	// what this one adds to them; nil for the only runtime of an Upstream.
 	shared *shared
@@ -101,6 +104,11 @@ type balancerEntry struct {
 // activation (SetPolicy), when the Upstream they probe through is active.
 func newRuntime(m *Manager, st *settings) *runtime {
 	rt := &runtime{m: m, name: st.runtime, table: &table{}, tls: map[string]*tlsEntry{}}
+	if st.broker != nil {
+		rt.broker = newBroker(rt)
+		rt.res = resilience.NewRuntime(m.clk, m.rand, rt.onBreaker)
+		return rt
+	}
 	rt.tracker = health.NewTracker(health.Config{
 		Upstream:       st.runtime,
 		Clock:          m.clk,
@@ -112,6 +120,9 @@ func newRuntime(m *Manager, st *settings) *runtime {
 	m.prober.Attach(rt.tracker, rt.probe)
 	return rt
 }
+
+// key returns the key of rt in Manager.runtimes.
+func (rt *runtime) key() runtimeKey { return runtimeKey{name: rt.name, broker: rt.broker != nil} }
 
 // publishLocked makes ds the Endpoint set: a new table reusing the state
 // of identities that remain, the health Tracker's list, then every
@@ -299,6 +310,13 @@ func (rt *runtime) shutdownLocked() {
 // handles, which then receive the current breaker state, degraded reasons
 // and pool counts.
 func (rt *runtime) activate(u *Upstream) {
+	if rt.broker != nil {
+		rt.broker.activate(u)
+		rt.statusMu.Lock()
+		defer rt.statusMu.Unlock()
+		rt.tellLocked(u.metrics)
+		return
+	}
 	rt.mu.Lock()
 	var replaced discovery.Provider
 	if u.pending != nil {
@@ -337,6 +355,11 @@ func (rt *runtime) activate(u *Upstream) {
 	}
 	setGauge(m.Degraded[emit.UpDegradedPanic], rt.panicOn)
 	setGauge(m.Degraded[emit.UpDegradedBalancerBudget], rt.budgetOn)
+	rt.tellLocked(m)
+}
+
+// tellLocked gives m the breaker state and the pool counts. rt.statusMu is held.
+func (rt *runtime) tellLocked(m *emit.UpstreamMetrics) {
 	state := rt.res.Breaker().State()
 	for s := range m.BreakerState {
 		setGauge(m.BreakerState[s], s == int(state))
@@ -350,6 +373,10 @@ func (rt *runtime) activate(u *Upstream) {
 // runtimes that a newly activated snapshot has for that name write from now
 // on. Requests on older snapshots still end on rt.
 func (rt *runtime) silence() {
+	if rt.broker != nil {
+		rt.broker.silence()
+		return
+	}
 	rt.metrics.Store(nil)
 	rt.tracker.SetMetrics(nil)
 	rt.mu.Lock()

@@ -678,7 +678,11 @@ func (n *notes) noting(who string) func(context.Context, phase.Phase, filter.Exc
 		case phase.OnUpstreamRequest:
 			text += " " + x.Leg().Request.Method + " " + x.Leg().Request.Header.Get("Upgrade")
 		case phase.OnUpstreamResponseHeaders:
-			text += " " + strconv.Itoa(x.Leg().Response.StatusCode)
+			if r := x.Leg().Response; r != nil {
+				text += " " + strconv.Itoa(r.StatusCode)
+			} else {
+				text += " " + x.Leg().ErrorKind
+			}
 		case phase.OnResponse:
 			text += " " + strconv.Itoa(x.Message().Status())
 		case phase.OnChunk:

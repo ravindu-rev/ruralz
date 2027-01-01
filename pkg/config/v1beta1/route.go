@@ -38,7 +38,7 @@ type RouteSpec struct {
 	// Redirect answers every request with a redirect after the onRequestHeaders Policies, instead of forwarding it; at most one of upstreams, composition, redirect and graphql.supergraph is set.
 	// +ruralz:impact=routing
 	Redirect *RouteRedirect `json:"redirect,omitempty"`
-	// Mirrors send a copy of a sampled share of the requests to other Upstreams and discard their responses; valid only beside upstreams, to Upstreams of the same protocol, and never on a Route to ai or websocket Upstreams (RZ-CFG-005).
+	// Mirrors send a copy of a sampled share of the requests to other Upstreams and discard their responses; valid only beside upstreams, to Upstreams of the same protocol, and only on a Route to http, grpc or graphql Upstreams (RZ-CFG-005).
 	// +ruralz:list=map,key=upstream
 	// +ruralz:impact=routing,traffic
 	Mirrors []RouteMirror `json:"mirrors,omitempty"`

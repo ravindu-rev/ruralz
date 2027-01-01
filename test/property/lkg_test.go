@@ -422,15 +422,17 @@ func lkgBundle(n int, kind lkgKind, secret string) map[string][]byte {
 		return map[string][]byte{"ruralz.yaml": []byte("apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: [unclosed\n")}
 	}
 	ann := fmt.Sprintf("{property.ruralz.test/render: %q}", strconv.Itoa(n))
-	protocol, upstream := "http", "u"
+	// What the protocol adds to the Upstream keeps the Bundle valid, so that
+	// the serve check alone refuses it.
+	protocol, messaging, upstream := "http", "", "u"
 	if kind == srcUnserved {
-		protocol = "kafka"
+		protocol, messaging = "kafka", "  messaging: {topic: renders}\n"
 	}
 	if kind == srcRef {
 		upstream = "missing"
 	}
 	docs := "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {name: edge, annotations: " + ann + "}\nspec:\n  listeners:\n    - {name: http, protocol: http, port: 8080}\n" +
-		"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: u}\nspec:\n  protocol: " + protocol + "\n  endpoints: [{address: \"127.0.0.1:9\"}]\n" +
+		"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: u}\nspec:\n  protocol: " + protocol + "\n  endpoints: [{address: \"127.0.0.1:9\"}]\n" + messaging +
 		"---\napiVersion: ruralz/v1beta1\nkind: Route\nmetadata: {name: r}\nspec:\n  match: {path: {prefix: /}}\n  upstreams: [{name: " + upstream + "}]\n"
 	if kind == srcSecret {
 		docs += "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata: {name: oauth}\nspec:\n  type: auth.upstream-oauth2\n" +

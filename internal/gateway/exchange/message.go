@@ -292,7 +292,7 @@ func (m *legRequestMessage) SetReservedBody(_ context.Context, b []byte, held in
 	if l == nil {
 		return filter.ErrNotAvailable
 	}
-	return l.setRequestBody(b, held)
+	return l.setRequestBody((*legHandle)(m), b, held)
 }
 
 // Decoded returns the decoded body of this attempt's request in

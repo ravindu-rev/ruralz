@@ -1,0 +1,14 @@
+extra.yaml:14:109 error RZ-CFG-005 Upstream/kafka-empty spec.messaging.maxValueBytes: messaging.maxValueBytes 0 is below 1 byte
+extra.yaml:19:114 error RZ-CFG-005 Upstream/kafka-others spec.messaging.stream: messaging.stream applies to protocol nats only, and this Upstream has protocol kafka
+extra.yaml:19:130 error RZ-CFG-005 Upstream/kafka-others spec.messaging.retain: messaging.retain applies to protocol mqtt only, and this Upstream has protocol kafka
+extra.yaml:34:97 error RZ-CFG-005 Upstream/mqtt-others spec.messaging.key: messaging.key applies to protocol kafka only, and this Upstream has protocol mqtt
+extra.yaml:34:118 error RZ-CFG-005 Upstream/mqtt-others spec.messaging.acks: messaging.acks leader applies to protocol kafka only, and this Upstream has protocol mqtt
+extra.yaml:34:139 error RZ-CFG-005 Upstream/mqtt-others spec.messaging.compression: messaging.compression applies to protocol kafka only, and this Upstream has protocol mqtt
+extra.yaml:34:158 error RZ-CFG-005 Upstream/mqtt-others spec.messaging.partitioner: messaging.partitioner applies to protocol kafka only, and this Upstream has protocol mqtt
+extra.yaml:34:179 error RZ-CFG-005 Upstream/mqtt-others spec.messaging.stream: messaging.stream applies to protocol nats only, and this Upstream has protocol mqtt
+extra.yaml:54:97 error RZ-CFG-005 Upstream/nats-others spec.messaging.key: messaging.key applies to protocol kafka only, and this Upstream has protocol nats
+extra.yaml:54:118 error RZ-CFG-005 Upstream/nats-others spec.messaging.acks: messaging.acks leader applies to protocol kafka only, and this Upstream has protocol nats
+extra.yaml:54:139 error RZ-CFG-005 Upstream/nats-others spec.messaging.compression: messaging.compression applies to protocol kafka only, and this Upstream has protocol nats
+extra.yaml:54:157 error RZ-CFG-005 Upstream/nats-others spec.messaging.partitioner: messaging.partitioner applies to protocol kafka only, and this Upstream has protocol nats
+extra.yaml:54:178 error RZ-CFG-005 Upstream/nats-others spec.messaging.retain: messaging.retain applies to protocol mqtt only, and this Upstream has protocol nats
+extra.yaml:59:112 error RZ-CFG-005 Upstream/nats-stream-untold spec.messaging.stream: messaging.stream names the stream that has to store a message, and with acks none nobody tells whether it did (remove stream, or use acks all) (acks set in extra.yaml:59:98)

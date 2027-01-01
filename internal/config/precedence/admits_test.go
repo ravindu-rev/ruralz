@@ -173,6 +173,13 @@ func TestAdmitsAtEverySite(t *testing.T) {
 				positionList(files, b.rs[len(b.rs)-1], "upstreams", fieldPolicies, []string{"t"})
 			}
 		}},
+		{"checkMessages", CodeProtocol, func(b *builder, files *tree.FileTable) {
+			b.policy("oa", v1alpha1.PolicyTypeAuthUpstreamOAuth2, nil)
+			for _, u := range names("u", n) {
+				b.speaking(v1alpha1.UpstreamProtocolKafka, u, "oa")
+				positionList(files, b.rs[len(b.rs)-1], "upstreams", fieldPolicies, []string{"oa"})
+			}
+		}},
 		{"checkPolicies", CodeFailureMode, func(b *builder, files *tree.FileTable) {
 			for _, p := range names("jwt", n) {
 				b.policy(p, v1alpha1.PolicyTypeAuthJWT, nil, failOpen)

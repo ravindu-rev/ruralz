@@ -1,0 +1,49 @@
+[
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 29,
+    "column": 3,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "excludePolicies",
+      {
+        "name": "reply"
+      }
+    ],
+    "message": "Gateway Policy \"reply\" (transform.response) needs the whole response body, which no message to Upstream \"events\" gets: its broker answers with a confirmation, which has no body",
+    "hint": "name \"reply\" in spec.excludePolicies",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 11,
+        "column": 7,
+        "message": "attached at"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 35,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "answers"
+      }
+    ],
+    "message": "Policy \"answers\" (cache) needs a response to cache, which no message to Upstream \"events\" gets: its broker answers with a confirmation, which has no body"
+  }
+]

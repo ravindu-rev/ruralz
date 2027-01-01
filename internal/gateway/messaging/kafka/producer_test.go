@@ -629,29 +629,40 @@ func TestLeaderMoves(t *testing.T) {
 }
 
 // TestCallerGoes checks that each way in which a message can wait ends when its
-// caller goes, and that nothing of it is left.
+// caller goes, that the error says whether a broker has seen the message, and that
+// nothing of it is left.
 func TestCallerGoes(t *testing.T) {
 	bubble(t, 1, topics(1, "orders"), func(t *testing.T, r *rig) {
 		r.set.Acks = v1alpha1.MessagingAcksAll
 		r.open()
 		r.must("orders", "", "v")
+		var refusals *kfake.FaultHandle
 		for _, tc := range []struct {
 			name    string
 			topic   string
 			prepare func()
 			after   func()
+			seen    bool
 		}{
-			{"a topic", "absent", func() {}, func() {}},
-			{"its answer", "orders", func() { r.net.hush(true) }, func() { r.net.hush(false) }},
-			{"a broker", "orders", func() { r.net.cut("", true) }, func() { r.net.cut("", false) }},
-			{"a connection", "orders", func() { r.net.cut("", true); time.Sleep(time.Minute) }, func() { r.net.cut("", false) }},
+			{"a topic", "absent", func() {}, func() {}, false},
+			{"its answer", "orders", func() { r.net.hush(true) }, func() { r.net.hush(false) }, true},
+			{"its turn", "orders", func() {
+				r.net.hush(true)
+				r.publish(t.Context(), message("orders", "", "before"))
+				r.settled()
+			}, func() { r.net.hush(false) }, false},
+			{"another try", "orders", func() {
+				refusals = r.cluster.Fault(kfake.Fault{Keys: []kmsg.Key{kmsg.Produce}, Err: kerr.NotEnoughReplicas, Count: -1})
+			}, func() { refusals.Remove() }, true},
+			{"a broker", "orders", func() { r.net.cut("", true); r.settled() }, func() { r.net.cut("", false) }, false},
+			{"a connection", "orders", func() { r.net.cut("", true); time.Sleep(time.Minute) }, func() { r.net.cut("", false) }, false},
 		} {
 			tc.prepare()
 			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 			s := r.publish(ctx, message(tc.topic, "", "v"))
 			<-s.ended
-			if s.err != context.DeadlineExceeded || s.took != 50*time.Millisecond { //nolint:errorlint // the cause itself, not an error that wraps it
-				t.Errorf("waiting for %s, Publish = %v after %v, want the cause of its context at once", tc.name, s.err, s.took)
+			if !errors.Is(s.err, context.DeadlineExceeded) || messaging.Reached(s.err) != tc.seen || s.took != 50*time.Millisecond {
+				t.Errorf("waiting for %s, Publish = %v after %v, want the cause of its context at once, seen by a broker: %t", tc.name, s.err, s.took, tc.seen)
 			}
 			cancel()
 			tc.after()

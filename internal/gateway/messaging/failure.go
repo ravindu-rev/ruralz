@@ -56,14 +56,47 @@ func Refused(reason Reason, cause error) *Error {
 	return &Error{Kind: resilience.KindRefused, Reason: reason, Err: cause}
 }
 
+// unsent is why the context of a publish ended whose message never went out.
+type unsent struct{ cause error }
+
+func (e *unsent) Error() string { return "the message has not gone out: " + e.cause.Error() }
+func (e *unsent) Unwrap() error { return e.cause }
+
+// Unsent returns cause, for which the context of a publish ended, as the error of a
+// message that has not gone out and that will not: no broker has it.
+func Unsent(cause error) error { return &unsent{cause} }
+
+// Reached reports whether a broker may have the message whose publish ended with
+// err, nil for one that was confirmed. Nobody has a message that found no
+// connection, or none that was signed in, or that is Unsent.
+func Reached(err error) bool {
+	var (
+		never *unsent
+		known *Error
+	)
+	switch {
+	case errors.As(err, &never):
+		return false
+	case errors.As(err, &known):
+		return known.Kind != resilience.KindConnect && known.Kind != resilience.KindTLS && known.Reason != ReasonSignIn
+	}
+	return true
+}
+
 // Failed returns the error for a message that failed with cause at stage: an
-// *Error that cause holds already, the cause of ctx when ctx has ended, or an
-// *Error with the kind that the cause says. It returns nil without a cause.
+// error of Unsent, or an *Error, that cause holds already, the cause of ctx when
+// ctx has ended, or an *Error with the kind that the cause says. It returns nil
+// without a cause.
 func Failed(ctx context.Context, cause error, stage resilience.Stage) error {
-	var known *Error
+	var (
+		never *unsent
+		known *Error
+	)
 	switch {
 	case cause == nil:
 		return nil
+	case errors.As(cause, &never):
+		return never
 	case errors.As(cause, &known):
 		return known
 	case ctx.Err() != nil:

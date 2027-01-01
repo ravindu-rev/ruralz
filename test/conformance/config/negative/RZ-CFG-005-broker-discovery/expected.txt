@@ -1,0 +1,1 @@
+ruralz.yaml:18:5 error RZ-CFG-005 Upstream/events spec.discovery: discovery has no use with protocol kafka, whose client learns the brokers of a cluster from one of them (name some of them in endpoints)

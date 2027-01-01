@@ -81,6 +81,7 @@ func TestTimeoutsOf(t *testing.T) {
 		{v1alpha1.UpstreamProtocolGraphQL, false, nil, short, long},
 		{v1alpha1.UpstreamProtocolWebSocket, false, nil, long, long},
 		{v1alpha1.UpstreamProtocolAI, true, nil, long, long},
+		{v1alpha1.UpstreamProtocolKafka, false, nil, short, short},
 		{v1alpha1.UpstreamProtocolHTTP, true, nil, long, long},
 		{v1alpha1.UpstreamProtocolHTTP, true, d(0), long, long},
 		{v1alpha1.UpstreamProtocolGRPC, false, d(0), short, long},
@@ -102,7 +103,7 @@ func TestTimeoutsOf(t *testing.T) {
 func TestServingOfNothing(t *testing.T) {
 	b := &build{}
 	for _, p := range []v1alpha1.UpstreamProtocol{
-		v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolGraphQL, v1alpha1.UpstreamProtocolKafka,
+		v1alpha1.UpstreamProtocolHTTP, v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolGraphQL, "other",
 	} {
 		if sv, r := b.servingOf(t.Context(), &v1alpha1.Route{}, nil, p); sv != (serving{}) || r != nil {
 			t.Errorf("servingOf an empty %s Route = %+v, %v, want nothing", p, sv, r)

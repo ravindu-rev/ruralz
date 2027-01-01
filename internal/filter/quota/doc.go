@@ -43,8 +43,9 @@
 // In onLog the charging Policy returns its reservation when the request
 // ends refunded (filter.Final.Refunds): a later Filter rejected it, or no
 // attempt reached an Upstream and the request did not end served, as for
-// a Node rejection before any attempt or an Upstream every attempt failed
-// to connect to or to finish TLS with; a cache hit is charged. The refund
+// a Node rejection before any attempt, an Upstream every attempt failed
+// to connect to or to finish TLS with, or a message broker that never took
+// the message; a cache hit is charged. The refund
 // goes to the post-commit queue's settle class with the Policy's
 // stateStoreTimeout; a dropped refund only over-charges.
 //

@@ -1,0 +1,59 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-all}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topic: t, key: consumer.name, acks: leader, maxValueBytes: 1, compression: zstd, partitioner: round-robin}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-defaults}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topic: t, acks: all, maxValueBytes: 1Mi, compression: none, partitioner: key-hash, retain: false}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-empty}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topic: t, maxValueBytes: 0}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-others}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topic: t, acks: none, stream: ORDERS, retain: true}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt-all}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], messaging: {topic: t, acks: none, retain: true}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt-defaults}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], messaging: {topic: t, acks: all, maxValueBytes: 1Mi, compression: none, partitioner: key-hash, retain: false}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt-others}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], messaging: {topic: t, key: consumer.name, acks: leader, compression: gzip, partitioner: round-robin, stream: ORDERS}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-all}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: t, stream: ORDERS}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-core}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: t, acks: none}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-defaults}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: t, acks: all, maxValueBytes: 1Mi, compression: none, partitioner: key-hash, retain: false}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-others}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: t, key: consumer.name, acks: leader, compression: lz4, partitioner: round-robin, retain: true}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-stream-untold}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: t, acks: none, stream: ORDERS}}

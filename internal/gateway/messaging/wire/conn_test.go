@@ -403,6 +403,9 @@ func TestDeliver(t *testing.T) {
 			if !tc.ok(got.err) || got.taken != tc.taken {
 				t.Errorf("Deliver = %v, %v; want taken %v", got.taken, got.err, tc.taken)
 			}
+			if errors.Is(got.err, gone) && messaging.Reached(got.err) != tc.taken {
+				t.Errorf("Deliver = %v, want an error that says whether the broker may have the message: %v", got.err, tc.taken)
+			}
 			if released.n.Load() != 0 {
 				t.Error("the message was released while its publish goes on")
 			}

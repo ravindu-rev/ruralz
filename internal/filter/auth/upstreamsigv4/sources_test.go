@@ -97,10 +97,10 @@ func (g *recGauge) Set(v int64)                   { g.v.Store(v); g.sets.Add(1) 
 func (c *recCounter) Add(_ emit.Stripe, n uint64) { c.n.Add(n) }
 
 // recReasons records the failed fetches of each reason.
-type recReasons [emit.NumAIRefreshFailureReasons]recCounter
+type recReasons [emit.NumRefreshFailureReasons]recCounter
 
 // handles returns the counters for a Holder.
-func (r *recReasons) handles() (out [emit.NumAIRefreshFailureReasons]emit.Counter) {
+func (r *recReasons) handles() (out [emit.NumRefreshFailureReasons]emit.Counter) {
 	for i := range r {
 		out[i] = &r[i]
 	}
@@ -110,7 +110,7 @@ func (r *recReasons) handles() (out [emit.NumAIRefreshFailureReasons]emit.Counte
 // only fails unless one failed fetch counts, for reason.
 func (r *recReasons) only(t *testing.T, reason int) {
 	t.Helper()
-	for i, name := range catalog.AIRefreshFailureReasons() {
+	for i, name := range catalog.RefreshFailureReasons() {
 		want := uint64(0)
 		if i == reason {
 			want = 1

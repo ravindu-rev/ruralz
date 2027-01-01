@@ -52,6 +52,18 @@ func (it modelItem) unfitClient() bool {
 	return it.typ == v1alpha1.PolicyTypeCache || it.request || it.response
 }
 
+// unfitAnswer reports whether the client-leg item needs more of a response
+// than the confirmation of a message has: it caches it or reads its body whole.
+func (it modelItem) unfitAnswer() bool {
+	return it.typ == v1alpha1.PolicyTypeCache || it.response
+}
+
+// unfitMessage reports whether no message to a broker can run the item of its
+// Upstream: it signs an HTTP request or reads the body of a response.
+func (it modelItem) unfitMessage() bool {
+	return strings.HasPrefix(string(it.typ), "auth.upstream-") || it.set.Has(phase.OnUpstreamResponseBody)
+}
+
 // unfitLeg reports whether no session or, with grpc set, no gRPC stream can
 // run the item of an Upstream: it reads a body whole, which for the
 // signature of a payload the empty body of an upgrade is.
@@ -149,9 +161,9 @@ func modelOf(t *testing.T, b *hub.Bundle) *precedenceModel {
 			m.add(CodeFailureMode, v1alpha1.KindPolicy, res.Name, specPath("failureMode", ""))
 		}
 	}
-	// Every list is checked once, whether or not a Route reaches it, and
-	// that of a websocket Upstream for what no session can run, or none that
-	// shares its connection.
+	// Every list is checked once, whether or not a Route reaches it, that of
+	// a websocket Upstream for what no session can run, or none that shares
+	// its connection, and that of a broker's for what no message can.
 	var gwRes *hub.Resource
 	var gw []modelItem
 	ups := map[string][]modelItem{}
@@ -170,6 +182,9 @@ func modelOf(t *testing.T, b *hub.Bundle) *precedenceModel {
 			for _, it := range ups[res.Name] {
 				shared := u.Spec.WebSocket != nil && *u.Spec.WebSocket.Mode == v1alpha1.WebSocketModeMultiplex
 				if u.Spec.Protocol == v1alpha1.UpstreamProtocolWebSocket && (it.unfitLeg(false) || shared && it.set.Has(phase.OnChunk)) {
+					m.add(CodeProtocol, v1alpha1.KindUpstream, res.Name, specPath(fieldPolicies, it.name))
+				}
+				if slices.Contains(brokerProtocols(), u.Spec.Protocol) && it.unfitMessage() {
 					m.add(CodeProtocol, v1alpha1.KindUpstream, res.Name, specPath(fieldPolicies, it.name))
 				}
 			}
@@ -245,6 +260,15 @@ func modelStream(b *hub.Bundle, rt *v1alpha1.Route) (session, grpc bool) {
 		}
 	}
 	return session, grpc && !session
+}
+
+// modelPublishes reports whether rt publishes its requests: an Upstream of
+// spec.upstreams is one of a message broker.
+func modelPublishes(b *hub.Bundle, rt *v1alpha1.Route) bool {
+	return !modelSupergraph(rt) && slices.ContainsFunc(rt.Spec.Upstreams, func(u v1alpha1.RouteUpstream) bool {
+		up, ok := modelUpstream(b, u.Name)
+		return ok && slices.Contains(brokerProtocols(), up.Spec.Protocol)
+	})
 }
 
 // modelEntryAt is the location positionAll gives entry i of the list
@@ -408,11 +432,13 @@ func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwRes *hu
 	}
 	// Protocol rules, one finding per Policy: a Route Policy of a type that
 	// reads one protocol, but ai.mcp, where the Route serves another; an
-	// ai.* Policy a composition that calls an ai Upstream cannot run; and
-	// on a stream one that caches or reads a body whole. An inherited one
-	// is the Route's to exclude, and one of a grpc Upstream is at the
-	// Route's entry for it.
+	// ai.* Policy a composition that calls an ai Upstream cannot run; on a
+	// stream one that caches or reads a body whole; and where the Route
+	// publishes one that caches or reads the response body whole. An
+	// inherited one is the Route's to exclude, and one of a grpc Upstream is
+	// at the Route's entry for it.
 	session, grpc := modelStream(m.b, rt)
+	publishes := modelPublishes(m.b, rt)
 	composed := func(it modelItem) bool {
 		return rt.Spec.Composition != nil && protocols[v1alpha1.UpstreamProtocolAI] && it.protocol == v1alpha1.UpstreamProtocolAI &&
 			(it.typ != v1alpha1.PolicyTypeAITokenBudget || rt.Spec.Composition.Mode != v1alpha1.CompositionModeAggregate)
@@ -426,6 +452,8 @@ func (m *precedenceModel) route(res *hub.Resource, rt *v1alpha1.Route, gwRes *hu
 		case composed(it):
 			code = CodeComposition
 		case (session || grpc) && it.unfitClient():
+			code = CodeProtocol
+		case publishes && it.unfitAnswer():
 			code = CodeProtocol
 		default:
 		}

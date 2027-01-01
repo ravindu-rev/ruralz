@@ -753,6 +753,10 @@ func unserved(rt *snapshot.Route) bool {
 		// A fixed operation is the Bundle's, so its Route has a Forwarder and
 		// nothing to decode.
 		return rt.Decoder == nil && rt.Upgrade == nil && rt.Forward == nil
+	case v1alpha1.UpstreamProtocolKafka, v1alpha1.UpstreamProtocolNATS, v1alpha1.UpstreamProtocolMQTT:
+		// The client speaks plain HTTP, and each request of it becomes a
+		// message.
+		return rt.Forward == nil
 	default:
 		return rt.Decoder == nil && rt.Transcoder == nil && rt.Upgrade == nil && rt.Calls == nil
 	}

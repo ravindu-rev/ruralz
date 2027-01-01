@@ -150,6 +150,9 @@ const (
 	UpstreamDegradedInfo                = "ruralz_upstream_degraded_info"
 	UpstreamCELErrorsTotal              = "ruralz_upstream_cel_errors_total"
 	UpstreamPoolConnections             = "ruralz_upstream_pool_connections"
+	UpstreamUnconfirmedMessages         = "ruralz_upstream_unconfirmed_messages"
+	UpstreamSignInAgeSeconds            = "ruralz_upstream_token_age_seconds"
+	UpstreamRefreshFailuresTotal        = "ruralz_upstream_token_refresh_failures_total"
 	UpstreamMirrorsTotal                = "ruralz_upstream_mirrors_total"
 	StateCallDurationSeconds            = "ruralz_state_call_duration_seconds"
 	StateCallsTotal                     = "ruralz_state_calls_total"
@@ -376,9 +379,12 @@ func gatewayFamilies() []Family {
 		{UpstreamEjectionsTotal, Counter, BoundsNone, "{ejections}", []Label{up, {Name: "reason", Values: []string{"passive", "active"}}}, ClassUpstream, false},
 		{UpstreamHealthyEndpoints, Gauge, BoundsNone, "{endpoints}", []Label{up}, ClassUpstream, false},
 		{UpstreamProbesSkippedTotal, Counter, BoundsNone, "{probes}", []Label{up}, ClassUpstream, false},
-		{UpstreamDegradedInfo, Gauge, BoundsNone, "1", []Label{up, {Name: "reason", Values: []string{"panic", "discovery_stale", "balancer_budget"}}}, ClassUpstream, false},
-		{UpstreamCELErrorsTotal, Counter, BoundsNone, "{errors}", []Label{up, {Name: "field", Values: []string{"hashKey", "retryOn", "failureWhen", "when"}}}, ClassUpstream, false},
+		{UpstreamDegradedInfo, Gauge, BoundsNone, "1", []Label{up, {Name: "reason", Values: []string{"panic", "discovery_stale", "balancer_budget", "broker_unreachable"}}}, ClassUpstream, false},
+		{UpstreamCELErrorsTotal, Counter, BoundsNone, "{errors}", []Label{up, {Name: "field", Values: []string{"hashKey", "retryOn", "failureWhen", "when", "topicExpression", "key", "headers", "messageId"}}}, ClassUpstream, false},
 		{UpstreamPoolConnections, Gauge, BoundsNone, "{connections}", []Label{up, {Name: "state", Values: []string{"idle", "active"}}}, ClassUpstream, false},
+		{UpstreamUnconfirmedMessages, Gauge, BoundsNone, "{messages}", []Label{up}, ClassUpstream, false},
+		{UpstreamSignInAgeSeconds, Gauge, BoundsNone, "s", []Label{up}, ClassUpstream, false},
+		{UpstreamRefreshFailuresTotal, Counter, BoundsNone, "{failures}", []Label{up, {Name: "reason", Values: RefreshFailureReasons()}}, ClassUpstream, false},
 		{UpstreamMirrorsTotal, Counter, BoundsNone, "{mirrors}", []Label{route, up, {Name: "result", Values: MirrorResults()}}, ClassRoute, false},
 		{StateCallDurationSeconds, Histogram, BoundsFast, "s", []Label{{Name: "op", Values: Ops()}, {Name: "zone", Values: Zones()}}, ClassListener, true},
 		{StateCallsTotal, Counter, BoundsNone, "{calls}", []Label{{Name: "op", Values: Ops()}, {Name: "result", Values: []string{"ok", "error", "timeout", "skipped"}}}, ClassListener, true},
@@ -727,6 +733,9 @@ const (
 	ReasonDetached
 	ReasonStateStoreMemoryMultiNode
 	ReasonNodeCountUnknown
+	// ReasonBrokerUnreachable is raised for the Upstream of a message broker
+	// (docs/architecture/07-multi-protocol.md "Connections to brokers").
+	ReasonBrokerUnreachable
 	NumReasons
 )
 
@@ -750,6 +759,7 @@ func ReasonNames() []string {
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off",
 		"plugin_signature_off", "oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
 		"revocation_file_stale", "detached", "state_store_memory_multi_node", "node_count_unknown",
+		"broker_unreachable",
 	}
 }
 
@@ -852,6 +862,18 @@ const RPCSystemGRPC = "grpc"
 const (
 	AttrGraphQLOperationType = "graphql.operation.type"
 	AttrGraphQLOperationName = "graphql.operation.name"
+)
+
+// Span attribute keys of the OpenTelemetry conventions for messaging, on the span of an
+// attempt to send a message to a broker, beside the system and the operation that
+// emit.UpstreamAttrs.Messaging gives it: the topic or the subject, the ID of the message,
+// and the partition and the offset at which a Kafka broker has it. Neither its key nor its
+// value is on a span.
+const (
+	AttrMessagingDestination = "messaging.destination.name"
+	AttrMessagingMessageID   = "messaging.message.id"
+	AttrMessagingPartition   = "messaging.destination.partition.id"
+	AttrMessagingOffset      = "messaging.kafka.offset"
 )
 
 // EventStreamEnded names the event on the span of an onChunk Policy whose

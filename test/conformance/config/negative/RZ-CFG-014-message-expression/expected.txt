@@ -1,0 +1,2 @@
+ruralz.yaml:20:35 error RZ-CFG-014 Upstream/events spec.messaging.topicExpression: CEL Upstream.spec.messaging.topicExpression: undeclared reference to 'response' (Upstream.spec.messaging.topicExpression has request, source, route, consumer, auth, now)
+ruralz.yaml:21:10 error RZ-CFG-014 Upstream/events spec.messaging.key: CEL Upstream.spec.messaging.key: expression has type bool, want string (convert it with string(...))

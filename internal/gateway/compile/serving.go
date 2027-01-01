@@ -34,15 +34,15 @@ type serving struct {
 	transcoder snapshot.Transcoder
 	upgrade    snapshot.Server
 	calls      snapshot.Server
-	// gate is set when a composition gates the client request body, and mutates when
-	// every request runs a mutation of the Bundle.
+	// gate is set when a composition gates the client request body, or the Upstreams are
+	// message brokers, and mutates when every request runs a mutation of the Bundle.
 	gate, mutates bool
 }
 
 // gatesRequest reports whether what the Route serves with needs the client
-// request body whole: its composition does, its Decoder, which reads the
-// request before the first onRequestBody Policy, or its Transcoder, which makes a
-// message of it behind the last one.
+// request body whole: its composition does, a broker Upstream, whose message it is, its
+// Decoder, which reads the request before the first onRequestBody Policy, or its
+// Transcoder, which makes a message of it behind the last one.
 func (s serving) gatesRequest() bool { return s.gate || s.decoder != nil || s.transcoder != nil }
 
 // protocolOf returns the protocol of a Route's upstreams, which validation
@@ -111,9 +111,23 @@ func (b *build) servingOf(ctx context.Context, rt *v1alpha1.Route, res *hub.Reso
 		return b.modelServing(rt), nil
 	case v1alpha1.UpstreamProtocolGraphQL:
 		return b.graphQLServing(rt, res)
+	case v1alpha1.UpstreamProtocolKafka, v1alpha1.UpstreamProtocolNATS, v1alpha1.UpstreamProtocolMQTT:
+		return b.brokerServing(rt, res)
 	default:
 		return serving{}, nil
 	}
+}
+
+// brokerServing returns the serving of a Route to broker Upstreams: the forwarder of its
+// upstreams, whose legs publish one message each. The value of a message is the request
+// body, which the gate takes whole before the first leg
+// (docs/architecture/07-multi-protocol.md "Publishing from HTTP").
+func (b *build) brokerServing(rt *v1alpha1.Route, res *hub.Resource) (serving, *refusal) {
+	f, r := b.forwarderOf(rt, res)
+	if r != nil {
+		return serving{}, r
+	}
+	return serving{forward: f, gate: true}, nil
 }
 
 // webSocketServing returns the serving of a Route to websocket Upstreams: a

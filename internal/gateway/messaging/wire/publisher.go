@@ -18,8 +18,9 @@ import (
 // Session is a connection on which the client is signed in.
 type Session interface {
 	// Publish sends m over the connection and returns once it is confirmed, an
-	// *messaging.Error, the cause of ctx, or ErrUnsent. What reads m after it has
-	// returned holds it with hold.
+	// *messaging.Error, the cause of ctx, which is messaging.Unsent for a message
+	// that did not go out, or ErrUnsent. What reads m after it has returned holds it
+	// with hold.
 	Publish(ctx context.Context, m *messaging.Message, hold *Hold) error
 	// Why returns why the connection has ended, and nil before.
 	Why() *messaging.Error

@@ -370,6 +370,8 @@ func noopUpstreamMetrics() *emit.UpstreamMetrics {
 		RetryBudgetExhausted: noopCounter{},
 		HealthyEndpoints:     noopGauge{},
 		ProbesSkipped:        noopCounter{},
+		Unconfirmed:          noopGauge{},
+		Credential:           emit.NoopCredential(),
 	}
 	for i := range m.Hedges {
 		m.Hedges[i] = noopCounter{}

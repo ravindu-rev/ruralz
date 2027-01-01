@@ -182,8 +182,8 @@ func TestReceiveMaximum(t *testing.T) {
 	second := wiretest.Published(t, c, order("2"))
 	wiretest.Soon(t, b.publishes, "a message")
 	cancel(gone)
-	if err := <-first; !errors.Is(err, gone) {
-		t.Errorf("Publish = %v, want the cause of its context", err)
+	if err := <-first; !errors.Is(err, gone) || !messaging.Reached(err) {
+		t.Errorf("Publish = %v, want the cause of its context for a message that the broker may have", err)
 	}
 
 	// The broker has two messages still, so this one waits, until its context
@@ -202,8 +202,8 @@ func TestReceiveMaximum(t *testing.T) {
 	case <-time.After(5 * time.Millisecond):
 	}
 	cancel(gone)
-	if err := <-third; !errors.Is(err, gone) {
-		t.Errorf("Publish = %v, want the cause of its context", err)
+	if err := <-third; !errors.Is(err, gone) || messaging.Reached(err) {
+		t.Errorf("Publish = %v, want the cause of its context for a message that is unsent", err)
 	}
 
 	fourth := wiretest.Published(t, c, order("4"))

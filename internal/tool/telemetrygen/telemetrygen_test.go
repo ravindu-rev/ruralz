@@ -843,7 +843,7 @@ func TestPromtoolFixtureCoverage(t *testing.T) {
 	for _, c := range catalog.AIAttemptErrorClasses() {
 		want = append(want, `ruralz_ai_failed_attempts_total{instance="n1",provider="anthropic-prod",model="claude-sonnet-4-5",error_class="`+c+`"}'`+"\n        values: '0x40'")
 	}
-	for _, r := range catalog.AIRefreshFailureReasons() {
+	for _, r := range catalog.RefreshFailureReasons() {
 		want = append(want, `ruralz_ai_provider_refresh_failures_total{instance="n1",provider="openai-prod",reason="`+r+`"}'`+"\n        values: '0x40'")
 	}
 	for _, r := range catalog.AISemanticCacheSkipReasons() {

@@ -1,0 +1,92 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: events}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topic: t}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: events-copy}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topic: t}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: stock-events}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {topic: t}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: device-events}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], messaging: {topic: t}}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: call}
+spec:
+  match: {grpc: {service: shop.v1.Cart}}
+  upstreams: [{name: events}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: copied}
+spec:
+  match: {path: {prefix: /copied}}
+  upstreams: [{name: events}]
+  mirrors: [{upstream: events-copy}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: copied-to-a-broker}
+spec:
+  match: {path: {prefix: /copied-to-a-broker}}
+  upstreams: [{name: orders}]
+  mirrors: [{upstream: device-events}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: mixed-brokers}
+spec:
+  match: {path: {prefix: /mixed-brokers}}
+  upstreams: [{name: events}, {name: stock-events}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: mixed-with-http}
+spec:
+  match: {path: {prefix: /mixed-with-http}}
+  upstreams: [{name: orders}, {name: device-events}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: operation}
+spec:
+  match: {path: {prefix: /operation}, graphql: {operationType: mutation}}
+  upstreams: [{name: stock-events}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: fixed-operation}
+spec:
+  match: {path: {prefix: /fixed-operation}}
+  upstreams: [{name: device-events}]
+  graphql: {operation: {document: "{ orders { id } }"}}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: split}
+spec:
+  match: {path: {prefix: /split}}
+  upstreams: [{name: events, weight: 90}, {name: events-copy, weight: 10}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: step}
+spec:
+  match: {path: {prefix: /step}}
+  composition: {mode: sequential, steps: [{name: order, upstream: events, path: /orders}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: subgraph}
+spec:
+  match: {path: {prefix: /subgraph}}
+  graphql: {supergraph: {file: supergraph.graphql, digest: "sha256:e04bceaf835317ff75eca9ee121e1e4b6e78e6a65606ce53cc824b97f613f058"}, subgraphs: [{name: products, upstream: stock-events}]}

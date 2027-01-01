@@ -47,19 +47,22 @@ var (
 	errNotAWS    = errors.New("the credential registry entry holds no AWS credentials")
 )
 
-// Names messages give the two places a credential source is configured: the
-// config of an auth.upstream-sigv4 Policy and the credentials.sigv4 of an
-// AIProvider, whose fields have the same names.
+// Names messages give the places a credential source is configured: the
+// config of an auth.upstream-sigv4 Policy, the credentials.sigv4 of an
+// AIProvider and the messaging.credentials.sigv4 of an Upstream, whose fields
+// have the same names.
 const (
 	policyConfig   = "config"
 	providerConfig = "credentials.sigv4"
+	brokerConfig   = "messaging.credentials.sigv4"
 )
 
 // Sources builds the credential source of each auth.upstream-sigv4 Policy
-// (Factory.Credentials is Sources.For) and the Signer of each bedrock
-// AIProvider (Sources.Signer): static keys read from the Revision's secret
-// table, and the keyless web-identity and instance-metadata credentials,
-// which the upstream credential registry fetches and refreshes.
+// (Factory.Credentials is Sources.For), the Signer of each bedrock
+// AIProvider (Sources.Signer) and the Keys of each Upstream of a message broker
+// that takes AWS credentials (Sources.BrokerKeys): static keys read from the
+// Revision's secret table, and the keyless web-identity and instance-metadata
+// credentials, which the upstream credential registry fetches and refreshes.
 type Sources struct {
 	// Registry holds the keyless credentials; the keyless sources need
 	// it.
@@ -81,8 +84,8 @@ type Sources struct {
 }
 
 // keyless are the fetch parameters of a keyless source: with the name of
-// the Policy or the AIProvider they key its registry entry, so a changed
-// parameter fetches anew.
+// the Policy, the AIProvider or the Upstream they key its registry entry, so a
+// changed parameter fetches anew.
 type keyless struct {
 	source v1alpha1.SigV4Credentials
 	// endpoint is the regional STS endpoint (web-identity) or the IMDSv2

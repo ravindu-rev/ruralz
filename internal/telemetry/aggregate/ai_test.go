@@ -319,14 +319,14 @@ func TestAIRecords(t *testing.T) {
 
 	add("the age of a token", func(pl *Plan) { pl.AICredential("openai-prod").Age.Set(90) },
 		map[string]float64{`ruralz_ai_provider_token_age_seconds{provider="openai-prod"}`: 90})
-	for i, name := range catalog.AIRefreshFailureReasons() {
+	for i, name := range catalog.RefreshFailureReasons() {
 		add("a failed fetch of a token: "+name, func(pl *Plan) { pl.AICredential("anthropic-prod").Failures[i].Add(0, 1) },
 			map[string]float64{fmt.Sprintf(`ruralz_ai_provider_refresh_failures_total{provider="anthropic-prod",reason=%q}`, name): 1})
 	}
 	add("the credentials of an AIProvider that the Node fetches none for", func(pl *Plan) {
 		for _, name := range []string{"ollama-local", "other", ""} {
 			pl.AICredential(name).Age.Set(90)
-			pl.AICredential(name).Failures[emit.AIRefreshSecret].Add(0, 1)
+			pl.AICredential(name).Failures[emit.RefreshSecret].Add(0, 1)
 		}
 	}, nil)
 
@@ -573,7 +573,7 @@ func TestAIFolding(t *testing.T) {
 		pl.AIModel("chat", "support-chat").Fallback(0, backup, cheap, emit.AIErrorConnect)
 		pl.Route("chat").AI.Lookup(0, usage.CacheHit)
 		for _, name := range []string{"anthropic-prod", "openai-prod"} {
-			pl.AICredential(name).Failures[emit.AIRefreshDenied].Add(0, 1)
+			pl.AICredential(name).Failures[emit.RefreshDenied].Add(0, 1)
 			pl.AICredential(name).Age.Set(90)
 		}
 		shop := pl.Policy("shop").AI.MCP
@@ -864,7 +864,7 @@ func TestAIRetiringFolds(t *testing.T) {
 		old.Route("chat").AI.Lookup(0, usage.CacheMiss)
 		old.Policy("moderate").AI.Decided(0, usage.Guardrail{Phase: phase.OnChunk, Action: usage.GuardrailFlag})
 		old.Policy("shop").AI.MCP.Tools[getOrder].Duration.Record(0, 1)
-		old.AICredential("openai-prod").Failures[emit.AIRefreshTimeout].Add(0, 1)
+		old.AICredential("openai-prod").Failures[emit.RefreshTimeout].Add(0, 1)
 		old.AICredential("openai-prod").Age.Set(90)
 	}
 	record()
@@ -1259,7 +1259,7 @@ func TestAIRecordingZeroAllocs(t *testing.T) {
 				route.AI.StoreSkipped[emit.AISkipMemory].Add(1, 1)
 				guard.AI.Decided(1, usage.Guardrail{Phase: phase.OnChunk, Action: usage.GuardrailBlock})
 				credential.Age.Set(90)
-				credential.Failures[emit.AIRefreshDenied].Add(1, 1)
+				credential.Failures[emit.RefreshDenied].Add(1, 1)
 			}); n != 0 {
 				t.Errorf("%v allocations per request, want 0", n)
 			}

@@ -167,6 +167,9 @@ const (
 // of it, and what it returns is made the client's afterwards, whether it came
 // from the Upstream or from a Policy of the leg. A request that cannot be made
 // for this Upstream ends the leg before any attempt.
+//
+// A leg to a broker Upstream sends the request as one message (publish), and takes
+// nothing of t.
 func (u *Upstream) Leg(ctx context.Context, o *snapshot.Outbound, t Target) (*snapshot.UpstreamResponse, error) {
 	if o == nil || o.X == nil {
 		return nil, errNoExchange
@@ -174,6 +177,9 @@ func (u *Upstream) Leg(ctx context.Context, o *snapshot.Outbound, t Target) (*sn
 	m := u.rt.m
 	if !o.Deadline.IsZero() && !m.clk.Now().Before(o.Deadline) {
 		return nil, &LegError{Upstream: u.name, Kind: resilience.KindTimeout, Err: errcode.Wrap(resilience.CodeRouteTimeout, errRouteTimeout)}
+	}
+	if u.broker != nil {
+		return u.publish(ctx, o)
 	}
 	ls := m.getLeg()
 	defer m.putLeg(ls)

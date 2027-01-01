@@ -472,6 +472,7 @@ func (p *publisher) unanswered(s *sender, why *messaging.Error, went bool) {
 			// The library sent nothing, as the broker had told what it knows.
 			p.refuse(b, why)
 		case went:
+			b.went()
 			b.maybe = true
 			p.failed(b, why)
 		default:
@@ -508,6 +509,7 @@ func (p *publisher) answered(s *sender, resp *kmsg.ProduceResponse) {
 	}
 	for _, b := range s.batches {
 		b.on = false
+		b.went()
 		switch x := told[place{b.part.topic.name, b.part.id}]; {
 		case p.set.Acks == v1alpha1.MessagingAcksNone:
 			p.take(b, -1)

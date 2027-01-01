@@ -125,4 +125,15 @@
 // ruralz_ai_provider_token_age_seconds and
 // ruralz_ai_provider_refresh_failures_total, which counts a failed fetch by its
 // reason.
+//
+// # Message brokers
+//
+// The Upstream of a message broker that takes AWS credentials, such as Amazon
+// MSK, may hold messaging.credentials.sigv4 with the same fields
+// (docs/architecture/07-multi-protocol.md "Signing in to brokers").
+// Sources.BrokerKeys gives it the credentials of its source, with which the
+// client of the broker signs each sign-in itself. Keyless ones have a registry
+// entry of the Upstream's own; their metrics are
+// ruralz_upstream_token_age_seconds and
+// ruralz_upstream_token_refresh_failures_total.
 package upstreamsigv4

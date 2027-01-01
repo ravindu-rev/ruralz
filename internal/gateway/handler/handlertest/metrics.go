@@ -436,7 +436,7 @@ func (p *Plan) UpstreamHandles(name string) *UpstreamHandles {
 func (*Plan) Policy(string) *emit.PolicyMetrics { return nil }
 
 // AICredential implements emit.Plan; no handle is readable.
-func (*Plan) AICredential(string) *emit.AICredentialMetrics { return emit.NoopAICredential() }
+func (*Plan) AICredential(string) *emit.CredentialMetrics { return emit.NoopCredential() }
 
 // AIModel implements emit.Plan.
 func (p *Plan) AIModel(route, aimodel string) *emit.AIModelMetrics {

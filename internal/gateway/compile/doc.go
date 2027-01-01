@@ -19,7 +19,9 @@
 // kinds, fields and enum values of the served-feature table
 // (registry.Registry.CheckFeatures, generated from the +ruralz:planned
 // markers) present with a value other than their default, and the Policy
-// types the Policy type registry does not serve (CheckServed).
+// types the Policy type registry does not serve (CheckServed). An Upstream
+// whose message broker the Node has no client for (upstream.Options.Brokers) is
+// refused alike.
 //
 // # Pinned images and policy artifacts (step 1)
 //
@@ -79,7 +81,8 @@
 // needs: the request body is gated when a client Policy gates it (an
 // onRequestBody Policy, a transform.request whose config needs the body),
 // when an Upstream-scope transform.request needs it, or when its composition,
-// its Decoder or its Transcoder does; a JSON body is decoded for CEL, and has to be
+// its Decoder, its Transcoder or a broker Upstream does, whose message has the body
+// as its value; a JSON body is decoded for CEL, and has to be
 // strict JSON, where a CEL field of the Route reads request.body, or a Policy on its
 // client leg or on an Upstream leg reads the body, in a CEL field or by what its
 // Filter says (filter.JSONReader), and where the Route has a Decoder, that one refuses
@@ -115,7 +118,8 @@
 // fallbacks and the conditions that fail.
 //
 // Every refusal of the compile is a finding: each Filter a Factory
-// refuses, each Upstream the Upstream layer refuses (upstream.Check), each
+// refuses, each Upstream the Upstream layer refuses (upstream.Manager.Check) or
+// whose message broker takes no settings such as its own (upstream.RefusedError), each
 // AIProvider that no attempt could reach or authenticate to, each Router,
 // forwarder and composition, and each compiled CEL field (RZ-CFG-014,
 // RZ-CFG-015).
@@ -180,7 +184,9 @@
 // activation warnings (a Revision that attaches cache or ai.semantic-cache and
 // a limit Policy type on a redis State Store without stateStore.cache; the
 // balancer budget's fallbacks) and the summed circuitBreaker.maxConnections of
-// its Upstreams. Activate, at the snapshot swap, switches the Node's Upstream
+// its Upstreams. The clients of its message brokers connect from the compile on, so
+// that they can be connected by the time it serves. Activate, at the snapshot swap,
+// switches the Node's Upstream
 // runtimes and secret resolver to it; Discard releases one that is never
 // published. A rejected compile, a canceled one and one that panics close every
 // Filter, Upstream set, Credential, routing.Set, supergraph and State Store

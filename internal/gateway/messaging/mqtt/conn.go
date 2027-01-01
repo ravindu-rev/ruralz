@@ -190,12 +190,12 @@ type flight struct {
 }
 
 // begin waits for a place and returns the ID of the next message, and where its
-// answer comes.
+// answer comes. Nothing of a message without a place goes out.
 func (f *flight) begin(ctx context.Context, done <-chan struct{}) (uint16, chan error, error) {
 	select {
 	case f.places <- struct{}{}:
 	case <-ctx.Done():
-		return 0, nil, context.Cause(ctx)
+		return 0, nil, messaging.Unsent(context.Cause(ctx))
 	case <-done:
 		return 0, nil, wire.ErrUnsent
 	}

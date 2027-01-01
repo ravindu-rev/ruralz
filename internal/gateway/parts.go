@@ -67,18 +67,24 @@ func (n *node) modelDeps(guard *egress.Guard) (compile.ModelDeps, error) {
 		return compile.ModelDeps{}, err
 	}
 	d := compile.ModelDeps{
-		Credentials: credential.Factory{Guard: guard, NodeID: func() string { return n.id().String() }, Clock: n.clk},
+		Credentials: credential.Factory{Registry: n.credentials(), Guard: guard, NodeID: func() string { return n.id().String() }, Clock: n.clk},
 		Keeper:      keeper, Budget: n.budget,
 	}
 	if n.p.roots != nil {
 		d.Credentials.TLS = tlsconf.Client(n.p.roots)
 	}
+	return d, nil
+}
+
+// credentials returns the registry of the access tokens and the keyless AWS
+// credentials that the Node fetches, which runs among the Components of the Filters.
+func (n *node) credentials() *upstreamcred.Registry {
 	for _, c := range n.filters.Components() {
 		if r, ok := c.(*upstreamcred.Registry); ok {
-			d.Credentials.Registry = r
+			return r
 		}
 	}
-	return d, nil
+	return nil
 }
 
 // budgetPart is the Node buffer budget as an activation switches it: right

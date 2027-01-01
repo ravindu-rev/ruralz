@@ -1,0 +1,1 @@
+ruralz.yaml:21:20 error RZ-CFG-005 Upstream/events spec.messaging.maxValueBytes: messaging.maxValueBytes 0 is below 1 byte

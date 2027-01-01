@@ -27,7 +27,7 @@ type Upstreams struct {
 
 // UpstreamInfo is one Upstream runtime on the Node: its Endpoint source,
 // circuit breaker, bulkhead, retry budget, panic mode, balancer structures
-// and Endpoints.
+// and Endpoints, and its message brokers in the place of most of them.
 type UpstreamInfo struct {
 	// Name is the Upstream's metadata.name.
 	Name string `json:"name"`
@@ -50,6 +50,27 @@ type UpstreamInfo struct {
 	Balancers []BalancerInfo `json:"balancers"`
 	// Endpoints are the current Endpoints in identity order.
 	Endpoints []EndpointInfo `json:"endpoints"`
+	// Broker is the connection to the message brokers of an Upstream with the
+	// protocol kafka, nats or mqtt, and null for any other. The client of the
+	// brokers chooses one of them by itself, so such an Upstream has no
+	// bulkhead, panic mode, balancers or Endpoints here.
+	Broker *BrokerInfo `json:"broker"`
+}
+
+// BrokerInfo is the connection of a Node to the message brokers of an Upstream.
+type BrokerInfo struct {
+	// Connected reports that a message goes out at once.
+	Connected bool `json:"connected"`
+	// ErrorKind is the error kind of what keeps the Node from a connection, such
+	// as connect, tls or refused; null while it is connected and before its
+	// first try has ended.
+	ErrorKind *string `json:"errorKind"`
+	// Reason says in fixed words why the broker refused; null unless ErrorKind
+	// is refused.
+	Reason *string `json:"reason"`
+	// Unconfirmed counts the messages that wait for the confirmation of a
+	// broker.
+	Unconfirmed int64 `json:"unconfirmed"`
 }
 
 // SourceInfo is the refresh state of an Upstream's Endpoint source.

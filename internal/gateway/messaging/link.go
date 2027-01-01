@@ -122,7 +122,8 @@ func (l *Link) set(s State) {
 }
 
 // Wait returns nil once the client is connected. After most it returns the
-// *Error that keeps it from that, and when ctx ends first the cause of ctx.
+// *Error that keeps it from that, and when ctx ends first the cause of ctx, for a
+// message that is Unsent.
 func (l *Link) Wait(ctx context.Context, most time.Duration) error {
 	l.mu.Lock()
 	up, connected, closed := l.up, l.state.Connected, l.isClosed()
@@ -141,7 +142,7 @@ func (l *Link) Wait(ctx context.Context, most time.Duration) error {
 	case <-up:
 		return nil
 	case <-ctx.Done():
-		return context.Cause(ctx)
+		return Unsent(context.Cause(ctx))
 	case <-t.C():
 	}
 	switch s := l.State(); {

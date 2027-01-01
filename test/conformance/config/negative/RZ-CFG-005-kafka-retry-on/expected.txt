@@ -1,0 +1,1 @@
+ruralz.yaml:21:14 error RZ-CFG-005 Upstream/events spec.retries.retryOn: retries.retryOn has no use with protocol kafka, whose client knows itself what it has to send again (retries.attempts bounds how often it does)

@@ -1,0 +1,1 @@
+ruralz.yaml:20:5 error RZ-CFG-005 Upstream/events spec.messaging: messaging applies to protocol kafka, nats or mqtt only, and this Upstream has protocol http

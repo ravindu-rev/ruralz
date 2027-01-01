@@ -59,6 +59,7 @@ func Run(t *testing.T, bench func(t *testing.T) *Bench) {
 		{"many messages at a time arrive once each", arrivesOnce},
 		{"a client opens while the broker is away", opensWithoutBroker},
 		{"a message goes out on the connection that it waited for", waitsForConnection},
+		{"a message that nobody waits for any more never goes out", givesUpWaiting},
 		{"a broken connection ends the messages under way", breaks},
 		{"the end of its context ends a publish", ends},
 		{"a refused sign-in is no broker that is away", refusesSignIn},
@@ -310,6 +311,36 @@ func waitsForConnection(t *testing.T, b *Bench) {
 	}
 }
 
+// givesUpWaiting holds a client to what the error says of a message whose context ended
+// while it waited for a connection: no broker has it, and none gets it later.
+func givesUpWaiting(t *testing.T, b *Bench) {
+	b.Stop()
+	b.Producer.ConnectTimeout = time.Hour
+	c := open(t, b)
+	c.await(t, "away", func(s messaging.State) bool { return s.Err != nil })
+	at := b.Clock.Now().Add(time.Hour)
+	gone := errors.New("the client of the Node went away")
+	ctx, leave := context.WithCancelCause(t.Context())
+	p := c.publish(ctx, b.message("left"))
+	most, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	if err := b.Clock.BlockUntilDue(most, at); err != nil {
+		t.Fatal("the message does not wait for a connection")
+	}
+	leave(gone)
+	if err := p.end(t); !errors.Is(err, gone) || messaging.Reached(err) {
+		t.Errorf("Publish = %v, want the cause of its context for a message that is unsent", err)
+	}
+	b.Start()
+	c.connected(t)
+	if err := c.publish(t.Context(), b.message("next")).end(t); err != nil {
+		t.Fatalf("Publish once the broker is back = %v", err)
+	}
+	if got := b.arrived(t, 1); len(got) != 1 || string(got[0].Value) != "next" {
+		t.Errorf("arrived %q, want only the message that somebody waited for", got)
+	}
+}
+
 func breaks(t *testing.T, b *Bench) {
 	c := open(t, b)
 	c.connected(t)
@@ -347,8 +378,8 @@ func ends(t *testing.T, b *Bench) {
 	b.arrived(t, 1)
 	cancel(gone)
 	wait(t, p.ended, "the publish outlives its context")
-	if !errors.Is(p.err, gone) {
-		t.Errorf("Publish = %v, want the cause of its context", p.err)
+	if !errors.Is(p.err, gone) || !messaging.Reached(p.err) {
+		t.Errorf("Publish = %v, want the cause of its context for a message that the broker has", p.err)
 	}
 	b.Mute(false)
 	c.Close(t.Context())

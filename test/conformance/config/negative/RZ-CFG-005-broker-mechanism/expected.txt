@@ -1,0 +1,1 @@
+ruralz.yaml:24:9 error RZ-CFG-005 Upstream/events spec.messaging.credentials.basic.mechanism: messaging.credentials.basic needs a mechanism with protocol kafka, whose brokers check a password by SASL (set the one that the brokers offer: plain, scram-sha-256 or scram-sha-512)

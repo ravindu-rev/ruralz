@@ -1,0 +1,104 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-basic}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], tls: {}, messaging: {topic: t, credentials: {basic: {username: ruralz, password: {secretRef: {provider: env, name: RURALZ_SECRET_K1}}, mechanism: scram-sha-512}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-basic-untold}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], tls: {}, messaging: {topic: t, credentials: {basic: {username: ruralz, password: {secretRef: {provider: env, name: RURALZ_SECRET_K2}}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-jwt}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], tls: {}, messaging: {topic: t, credentials: {jwt: {secretRef: {provider: env, name: RURALZ_SECRET_K3}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-nkey}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], tls: {}, messaging: {topic: t, credentials: {nkey: {secretRef: {provider: env, name: RURALZ_SECRET_K4}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-oauth2}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], tls: {}, messaging: {topic: t, credentials: {oauth2: {tokenUrl: https://auth.shop.example/oauth2/token, clientId: ruralz, clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_K5}}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-sigv4}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], tls: {}, messaging: {topic: t, credentials: {sigv4: {region: eu-central-1, source: instance-metadata}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: kafka-token}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], tls: {}, messaging: {topic: t, credentials: {token: {secretRef: {provider: env, name: RURALZ_SECRET_K6}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt-basic}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], tls: {}, messaging: {topic: t, credentials: {basic: {username: ruralz, password: {secretRef: {provider: env, name: RURALZ_SECRET_M1}}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt-basic-sasl}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], tls: {}, messaging: {topic: t, credentials: {basic: {username: ruralz, password: {secretRef: {provider: env, name: RURALZ_SECRET_M2}}, mechanism: plain}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt-jwt}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], tls: {}, messaging: {topic: t, credentials: {jwt: {secretRef: {provider: env, name: RURALZ_SECRET_M3}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt-nkey}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], tls: {}, messaging: {topic: t, credentials: {nkey: {secretRef: {provider: env, name: RURALZ_SECRET_M4}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt-oauth2}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], tls: {}, messaging: {topic: t, credentials: {oauth2: {tokenUrl: https://auth.shop.example/oauth2/token, clientId: ruralz, clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_K5}}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt-sigv4}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], tls: {}, messaging: {topic: t, credentials: {sigv4: {region: eu-central-1, source: instance-metadata}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mqtt-token}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], tls: {}, messaging: {topic: t, credentials: {token: {secretRef: {provider: env, name: RURALZ_SECRET_M6}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-basic}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], tls: {}, messaging: {topic: t, credentials: {basic: {username: ruralz, password: {secretRef: {provider: env, name: RURALZ_SECRET_N1}}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-basic-sasl}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], tls: {}, messaging: {topic: t, credentials: {basic: {username: ruralz, password: {secretRef: {provider: env, name: RURALZ_SECRET_N2}}, mechanism: scram-sha-256}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-jwt}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], tls: {}, messaging: {topic: t, credentials: {jwt: {secretRef: {provider: env, name: RURALZ_SECRET_N3}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-nkey}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], tls: {}, messaging: {topic: t, credentials: {nkey: {secretRef: {provider: env, name: RURALZ_SECRET_N4}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-oauth2}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], tls: {}, messaging: {topic: t, credentials: {oauth2: {tokenUrl: https://auth.shop.example/oauth2/token, clientId: ruralz, clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_K5}}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-sigv4}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], tls: {}, messaging: {topic: t, credentials: {sigv4: {region: eu-central-1, source: instance-metadata}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: nats-token}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], tls: {}, messaging: {topic: t, credentials: {token: {secretRef: {provider: env, name: RURALZ_SECRET_N6}}}}}

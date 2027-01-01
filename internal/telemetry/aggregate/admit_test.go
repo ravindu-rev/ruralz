@@ -589,6 +589,69 @@ func TestRouteMirrors(t *testing.T) {
 	}
 }
 
+// TestBrokerUpstreams: the Upstream of a message broker has a count of messages without
+// confirmation and, where the Node fetches its credentials, their age and the failed
+// fetches by reason, and it has nothing of a balancer, of health checks or of hedges. Any other
+// Upstream has those alone. A broker that is not an Upstream and one named twice are
+// refused.
+func TestBrokerUpstreams(t *testing.T) {
+	r, clk := newTestRegistry(t, nil)
+	pl, bind := admitBind(t, r, emit.Shape{
+		Upstreams: []string{"web", "orders", "events"},
+		Brokers:   []emit.BrokerShape{{Upstream: "orders", Fetches: true}, {Upstream: "events"}},
+	})
+	defer bind.Release()
+	for _, name := range []string{"web", "orders", "events"} {
+		u := pl.Upstream(name)
+		u.Attempts.Inc(0, 0, emit.ErrRefused)
+		u.CELErrors[emit.CELTopicExpression].Add(0, 2)
+		u.CELErrors[emit.CELMessageID].Add(0, 1)
+		u.Degraded[emit.UpDegradedBrokerUnreachable].Set(1)
+		u.Unconfirmed.Set(7)
+		u.Credential.Age.Set(90)
+		u.Credential.Failures[emit.RefreshDenied].Add(0, 3)
+		u.Ejections[emit.EjectActive].Add(0, 1)
+		u.HealthyEndpoints.Set(4)
+		u.ProbesSkipped.Add(0, 1)
+		u.Hedges[emit.HedgeWon].Add(0, 5)
+	}
+	pts := collectNow(t, r, clk)
+	for _, tc := range []struct {
+		family, labels string
+		web            bool
+		orders, events bool
+		want           float64
+	}{
+		{catalog.UpstreamAttemptsTotal, `error="refused",status_class="5xx",`, true, true, true, 1},
+		{catalog.UpstreamCELErrorsTotal, `field="topicExpression",`, true, true, true, 2},
+		{catalog.UpstreamCELErrorsTotal, `field="messageId",`, true, true, true, 1},
+		{catalog.UpstreamDegradedInfo, `reason="broker_unreachable",`, true, true, true, 1},
+		{catalog.UpstreamUnconfirmedMessages, "", false, true, true, 7},
+		{catalog.UpstreamSignInAgeSeconds, "", false, true, false, 90},
+		{catalog.UpstreamRefreshFailuresTotal, `reason="denied",`, false, true, false, 3},
+		{catalog.UpstreamEjectionsTotal, `reason="active",`, true, false, false, 1},
+		{catalog.UpstreamHealthyEndpoints, "", true, false, false, 4},
+		{catalog.UpstreamProbesSkippedTotal, "", true, false, false, 1},
+		{catalog.UpstreamHedgesTotal, `result="won",`, true, false, false, 5},
+	} {
+		for name, has := range map[string]bool{"web": tc.web, "orders": tc.orders, "events": tc.events} {
+			key := fmt.Sprintf(`%s{%supstream=%q}`, tc.family, tc.labels, name)
+			if p, ok := pts[key]; ok != has || ok && p.value != tc.want {
+				t.Errorf("%s = %v (exported %v), want %v (%v)", key, p.value, ok, tc.want, has)
+			}
+		}
+	}
+	for _, s := range []emit.Shape{
+		{Upstreams: []string{"a"}, Brokers: []emit.BrokerShape{{Upstream: "b"}}},
+		{Upstreams: []string{"a"}, Brokers: []emit.BrokerShape{{Upstream: ""}}},
+		{Upstreams: []string{"a"}, Brokers: []emit.BrokerShape{{Upstream: "a"}, {Upstream: "a", Fetches: true}}},
+	} {
+		if _, err := r.Admit(s); !errors.Is(err, ErrShape) {
+			t.Errorf("Admit(%+v) err = %v, want ErrShape", s, err)
+		}
+	}
+}
+
 // Unknown names record nothing; reserved, empty and duplicate names are
 // rejected.
 func TestAdmitNamesAndErrors(t *testing.T) {
@@ -777,6 +840,11 @@ func randomShape(rng *rand.Rand, n int) emit.Shape {
 			s.Mirrors = append(s.Mirrors, emit.MirrorShape{Route: name, Upstream: up})
 		}
 	}
+	for _, name := range s.Upstreams {
+		if rng.IntN(3) == 0 {
+			s.Brokers = append(s.Brokers, emit.BrokerShape{Upstream: name, Fetches: rng.IntN(2) == 0})
+		}
+	}
 	for _, name := range names("p", rng.IntN(n+1)) {
 		p := emit.PolicyShape{
 			Name:    name,
@@ -861,8 +929,10 @@ func permute(rng *rand.Rand, s emit.Shape) emit.Shape {
 	o := emit.Shape{
 		Listeners: shuffle(s.Listeners), Routes: shuffle(s.Routes), Upstreams: shuffle(s.Upstreams),
 		CachedRoutes: shuffle(s.CachedRoutes), GatedRoutes: shuffle(s.GatedRoutes), Mirrors: slices.Clone(s.Mirrors),
+		Brokers: slices.Clone(s.Brokers),
 	}
 	rng.Shuffle(len(o.Mirrors), func(i, j int) { o.Mirrors[i], o.Mirrors[j] = o.Mirrors[j], o.Mirrors[i] })
+	rng.Shuffle(len(o.Brokers), func(i, j int) { o.Brokers[i], o.Brokers[j] = o.Brokers[j], o.Brokers[i] })
 	calls := func(in []emit.AICallShape) []emit.AICallShape {
 		out := slices.Clone(in)
 		rng.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })

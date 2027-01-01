@@ -17,7 +17,9 @@ import (
 
 // sampleUpstreams is the value of testdata/upstreams.json: a dns
 // Upstream with an open breaker, a stale source, a ring and two Endpoints,
-// and a static one half-open without Endpoints.
+// one of a message broker that refuses the sign-in of the Node, one of a
+// broker that it is connected to, and a static one half-open without
+// Endpoints.
 func sampleUpstreams() Upstreams {
 	return Upstreams{Upstreams: []UpstreamInfo{
 		{
@@ -47,6 +49,21 @@ func sampleUpstreams() Upstreams {
 					InFlight: 3, Addresses: []string{"10.0.0.8:8080"},
 				},
 			},
+		},
+		{
+			Name:        "invoices",
+			Source:      SourceInfo{Type: SourceStatic},
+			Breaker:     BreakerInfo{State: BreakerClosed, WindowLegs: 2, WindowFailures: 2, ConsecutiveFailures: 2},
+			RetryBudget: RetryBudgetInfo{Originals: 1, Retries: 1},
+			Balancers:   []BalancerInfo{}, Endpoints: []EndpointInfo{},
+			Broker: &BrokerInfo{ErrorKind: ptr("refused"), Reason: ptr("the broker refused the sign-in of the Node"), Unconfirmed: 1},
+		},
+		{
+			Name:      "metering",
+			Source:    SourceInfo{Type: SourceStatic},
+			Breaker:   BreakerInfo{State: BreakerClosed},
+			Balancers: []BalancerInfo{}, Endpoints: []EndpointInfo{},
+			Broker: &BrokerInfo{Connected: true, Unconfirmed: 1024},
 		},
 		{
 			Name:    "orders",
@@ -128,11 +145,17 @@ func member(t *testing.T, obj json.RawMessage, name string) json.RawMessage {
 // first returns the first element of a JSON array.
 func first(t *testing.T, arr json.RawMessage) json.RawMessage {
 	t.Helper()
+	return item(t, arr, 0)
+}
+
+// item returns the element i of a JSON array.
+func item(t *testing.T, arr json.RawMessage, i int) json.RawMessage {
+	t.Helper()
 	var items []json.RawMessage
-	if err := json.Unmarshal(arr, &items); err != nil || len(items) == 0 {
-		t.Fatalf("%s is not a non-empty array: %v", arr, err)
+	if err := json.Unmarshal(arr, &items); err != nil || len(items) <= i {
+		t.Fatalf("%s is not an array of more than %d elements: %v", arr, i, err)
 	}
-	return items[0]
+	return items[i]
 }
 
 // TestUpstreamsMemberOrder holds every object of the body to the members
@@ -140,13 +163,17 @@ func first(t *testing.T, arr json.RawMessage) json.RawMessage {
 func TestUpstreamsMemberOrder(t *testing.T) {
 	doc := json.RawMessage(golden(t, "upstreams.json"))
 	up := first(t, member(t, doc, "upstreams"))
+	messages := item(t, member(t, doc, "upstreams"), 1)
+	members := []string{"name", "source", "breaker", "inFlight", "pending", "retryBudget", "panic", "balancers", "endpoints", "broker"}
 	tests := []struct {
 		name string
 		obj  json.RawMessage
 		want []string
 	}{
 		{"body", doc, []string{"upstreams"}},
-		{"upstream", up, []string{"name", "source", "breaker", "inFlight", "pending", "retryBudget", "panic", "balancers", "endpoints"}},
+		{"upstream", up, members},
+		{"upstream of a message broker", messages, members},
+		{"broker", member(t, messages, "broker"), []string{"connected", "errorKind", "reason", "unconfirmed"}},
 		{"source", member(t, up, "source"), []string{"type", "lastRefresh", "stale", "failures", "error"}},
 		{"breaker", member(t, up, "breaker"), []string{"state", "openedAt", "openUntil", "windowLegs", "windowFailures", "consecutiveFailures"}},
 		{"retryBudget", member(t, up, "retryBudget"), []string{"originals", "retries"}},
@@ -163,8 +190,9 @@ func TestUpstreamsMemberOrder(t *testing.T) {
 	}
 }
 
-// TestUpstreamsNullsAndEmptyLists checks that unset times and a missing
-// refresh error are null, never omitted, and that empty lists are [].
+// TestUpstreamsNullsAndEmptyLists checks that unset times, a missing
+// refresh error and what an Upstream has no message broker for are null,
+// never omitted, and that empty lists are [].
 func TestUpstreamsNullsAndEmptyLists(t *testing.T) {
 	b, err := json.Marshal(UpstreamInfo{
 		Name:      "orders",
@@ -191,6 +219,7 @@ func TestUpstreamsNullsAndEmptyLists(t *testing.T) {
 		{"endpoints[0].ejectedUntil", member(t, ep, "ejectedUntil"), "null"},
 		{"endpoints[0].addresses", member(t, ep, "addresses"), "[]"},
 		{"endpoints[0].inFlight", member(t, ep, "inFlight"), "0"},
+		{"broker", member(t, up, "broker"), "null"},
 	} {
 		if string(tc.got) != tc.want {
 			t.Errorf("%s = %s, want %s", tc.name, tc.got, tc.want)
@@ -200,8 +229,11 @@ func TestUpstreamsNullsAndEmptyLists(t *testing.T) {
 	if err := json.Unmarshal(b, &back); err != nil {
 		t.Fatal(err)
 	}
-	if back.Source.LastRefresh != nil || back.Source.Error != nil || back.Breaker.OpenedAt != nil || back.Endpoints[0].EjectedUntil != nil {
+	if back.Source.LastRefresh != nil || back.Source.Error != nil || back.Breaker.OpenedAt != nil || back.Endpoints[0].EjectedUntil != nil || back.Broker != nil {
 		t.Errorf("decoded nulls = %+v, want nil pointers", back)
+	}
+	if b, err = json.Marshal(BrokerInfo{}); err != nil || string(b) != `{"connected":false,"errorKind":null,"reason":null,"unconfirmed":0}` {
+		t.Errorf("a broker before the first try = %s, %v, want its error kind and its reason null", b, err)
 	}
 }
 

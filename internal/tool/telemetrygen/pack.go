@@ -146,7 +146,7 @@ func upstreamsDashboard() dashboardDef {
 	sel := `{upstream=~"$upstream"}`
 	return dashboardDef{
 		uid: "ruralz-upstreams", title: dashUpstreams,
-		description: "Attempts, retries, hedges, circuit breakers, Endpoints, ejections and connection pools of the selected Upstreams.",
+		description: "Attempts, retries, hedges, circuit breakers, Endpoints, ejections and connection pools of the selected Upstreams, and the messages and sign-ins of those that are message brokers.",
 		vars:        []queryVar{{name: "upstream", label: "Upstream", metric: catalog.UpstreamAttemptDurationSeconds + "_count"}},
 		panels: []panelDef{
 			ts("Attempts by status class", unitOps,
@@ -179,6 +179,15 @@ func upstreamsDashboard() dashboardDef {
 			ts("Mirrors by result", unitOps,
 				q(`sum by (route, upstream, result) (rate(ruralz_upstream_mirrors_total`+sel+rateWindow+`))`, "{{route}} to {{upstream}} {{result}}")).
 				withDescription("Copies of Route requests sent to the selected Upstreams as mirrors: sent got a response, which was discarded; dropped past maxInFlight or for want of a body copy; failed got no response."),
+			ts("Messages that no broker has confirmed", unitShort,
+				q(`max by (instance, upstream) (ruralz_upstream_unconfirmed_messages`+sel+`)`, "{{instance}} {{upstream}}")).
+				withDescription("A Node holds at most 1,024 of them for each Upstream and answers RZ-UP-012 beyond.").withWidth(gridColumns / 3),
+			ts("Age of the credentials for message brokers", unitSeconds,
+				q(`max by (upstream) (ruralz_upstream_token_age_seconds`+sel+`)`, "{{upstream}}")).
+				withDescription("The access token or the keyless AWS credentials of the last sign-in. A Node fetches the next ones at two thirds of their lifetime.").withWidth(gridColumns / 3),
+			ts("Failed fetches of credentials for message brokers", unitShort,
+				q(`sum by (upstream, reason) (increase(ruralz_upstream_token_refresh_failures_total`+sel+rateWindow+`)) > 0`, "{{upstream}} {{reason}}")).
+				withDescription("A Node signs in with the credentials it holds until they expire.").withWidth(gridColumns / 3),
 		},
 	}
 }

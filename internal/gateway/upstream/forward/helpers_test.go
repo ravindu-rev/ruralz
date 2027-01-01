@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/filtertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
@@ -249,10 +250,28 @@ type fixture struct {
 	m   *upstream.Manager
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t *testing.T, mods ...func(*upstream.Options)) *fixture {
 	t.Helper()
 	clk := clocktest.New(epoch())
-	return &fixture{t: t, clk: clk, m: upstream.NewManager(upstream.Options{Clock: clk, Resolver: discoverytest.NoNames{}, Rand: lowSource{}, Dial: dial})}
+	o := upstream.Options{Clock: clk, Resolver: discoverytest.NoNames{}, Rand: lowSource{}, Dial: dial}
+	for _, mod := range mods {
+		mod(&o)
+	}
+	return &fixture{t: t, clk: clk, m: upstream.NewManager(o)}
+}
+
+// brokers gives the Manager a client for the message brokers of each protocol of open.
+func brokers(open map[v1alpha1.UpstreamProtocol]messaging.Open) func(*upstream.Options) {
+	return func(o *upstream.Options) { o.Brokers = open }
+}
+
+// newBrokerUpstream returns an Upstream of protocol p that publishes to the topic orders,
+// without retries.
+func newBrokerUpstream(name string, p v1alpha1.UpstreamProtocol) *v1alpha1.Upstream {
+	u := newUpstream(name, "127.0.0.1:9092")
+	u.Spec.Protocol = p
+	u.Spec.Messaging = &v1alpha1.Messaging{Topic: "orders"}
+	return u
 }
 
 // compile compiles the Upstreams into a Set that closes at cleanup; it is

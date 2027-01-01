@@ -157,8 +157,9 @@ func genBundle(data []byte) *hub.Bundle {
 // Policies of the types these rules single out, each added to one list; the
 // protocol of each Upstream of us and the descriptors of a grpc one; on
 // each Route match.grpc, a supergraph over any of upstreams, and mode:
-// aggregate of its composition; and whether the clients of each websocket
-// Upstream share connections.
+// aggregate of its composition; whether the clients of each websocket
+// Upstream share connections; and, for each Upstream without a protocol,
+// whether it is one of a message broker.
 func genProtocols(g *gen, b *builder, gw *v1alpha1.Gateway, us []*v1alpha1.Upstream, routes []*v1alpha1.Route, upstreams []string) {
 	lists := []*[]v1alpha1.PolicyRef{&gw.Spec.Policies}
 	for _, rt := range routes {
@@ -223,6 +224,11 @@ func genProtocols(g *gen, b *builder, gw *v1alpha1.Gateway, us []*v1alpha1.Upstr
 	for _, u := range us {
 		if u.Spec.Protocol == v1alpha1.UpstreamProtocolWebSocket && g.flip() {
 			sharing(u)
+		}
+	}
+	for _, u := range us {
+		if u.Spec.Protocol == "" {
+			u.Spec.Protocol = append([]v1alpha1.UpstreamProtocol{"", ""}, brokerProtocols()...)[g.next(5)]
 		}
 	}
 }
@@ -547,6 +553,9 @@ func fuzzSeeds(tb testing.TB) [][]byte {
 		// A transform.request that reads no body on a Route whose requests
 		// are sessions, which is no finding.
 		"67b39092699249c559370de580ab8b48ade7c82b1a964926833410512ab1ca343b1be4a4b501babf5e6fc3b5bb4a843e74951c25c684c57b5ca03db48e0dd2c2eb21d1e2665ab77c748994aefee6aa0b9161ce51353a",
+		// A Gateway Policy that reads the response body whole on a Route that
+		// publishes to a message broker.
+		"a154df314b4860468f7d26aa018cd26123912c48d0d20dcdf05343b6babdd6c84b9f682c33bf62227801a9cb5fba9d53c45b4b77264ccd3ec970c302a4dfcbcbc1136ea263ec6bef51bb125068ea456ebb66264bbc2984632bd668d6aa9f370fa39906c63e8ff8ae0b0663cc00291712a2d2732a88cb586c822053c8fa12",
 	} {
 		seed, err := hex.DecodeString(h)
 		if err != nil {
@@ -570,6 +579,13 @@ func lawsOf(t *testing.T, b *hub.Bundle, chains map[string]*hub.Chain, ds diag.L
 		}
 		if d.Code == CodeProtocol && strings.Contains(d.Message, "needs onChunk") {
 			got["064: messages on a shared connection"] = true
+		}
+		if d.Code == CodeProtocol && d.Resource.Kind == string(v1alpha1.KindUpstream) {
+			for law, part := range map[string]string{"064: a signature for HTTP at a broker": "signs HTTP requests", "064: a body at a broker": "onUpstreamResponseBody, which no message"} {
+				if strings.Contains(d.Message, part) {
+					got[law] = true
+				}
+			}
 		}
 		// RZ-CFG-018 on an Upstream that a Route reaches, for a Policy
 		// that would run there: the leg must still hold one per slot.
@@ -712,9 +728,13 @@ func protocolLaws(b *hub.Bundle, rt *v1alpha1.Route, c *hub.Chain, ds diag.List)
 	reg := registry.New()
 	protocols, all := modelServes(b, rt)
 	session, grpc := modelStream(b, rt)
-	kind := "session"
-	if grpc {
+	kind := "message"
+	switch {
+	case session:
+		kind = "session"
+	case grpc:
 		kind = "gRPC stream"
+	default:
 	}
 	for _, d := range ds {
 		if d.Code != CodeProtocol || d.Resource.Kind != string(v1alpha1.KindRoute) || d.Resource.Name != c.Route || d.Path[1].Name == fieldUpstreams {
@@ -740,6 +760,9 @@ func protocolLaws(b *hub.Bundle, rt *v1alpha1.Route, c *hub.Chain, ds diag.List)
 		}) {
 			got["chain: a transform on the upgrade of a session"] = true
 		}
+	}
+	if modelPublishes(b, rt) && !session && !grpc && len(c.Client[phase.OnRequestBody]) > 0 {
+		got["chain: a request body on the way to a broker"] = true
 	}
 	for p := range phase.Count {
 		for _, e := range c.Client[p] {
@@ -876,6 +899,8 @@ func TestFuzzSeedsCoverLaws(t *testing.T) {
 		"chain: Gateway Policy joins for its protocol", "chain: Route Policy beside a missing Upstream",
 		"leg: subgraph", "064: messages on a shared connection", "leg: messages on a WebSocket connection of one client",
 		"chain: a transform on the upgrade of a session",
+		"064: message at policies", "064: message at excludePolicies", "064: a signature for HTTP at a broker", "064: a body at a broker",
+		"chain: a request body on the way to a broker",
 	}
 	for p := range phase.Count {
 		if p.ClientLeg() {
@@ -885,8 +910,8 @@ func TestFuzzSeedsCoverLaws(t *testing.T) {
 			laws = append(laws, orderLaw("leg", p))
 		}
 	}
-	if len(laws) != 61 {
-		t.Errorf("%d laws, want 61 (22 findings and inputs, 2 sharing, 3 related locations, 4 repeated names, 20 of protocols, 6 client and 4 leg order laws)", len(laws))
+	if len(laws) != 66 {
+		t.Errorf("%d laws, want 66 (22 findings and inputs, 2 sharing, 3 related locations, 4 repeated names, 25 of protocols, 6 client and 4 leg order laws)", len(laws))
 	}
 	for _, law := range laws {
 		if !covered[law] {

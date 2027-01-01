@@ -1,0 +1,41 @@
+[
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 20,
+    "column": 7,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "events-token"
+      }
+    ],
+    "message": "Policy \"events-token\" (auth.upstream-oauth2) signs HTTP requests, and Upstream \"events\" takes messages",
+    "hint": "set spec.messaging.credentials, with which a Node signs in to its brokers"
+  },
+  {
+    "code": "RZ-CFG-064",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 21,
+    "column": 7,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "policies",
+      {
+        "name": "events-reply"
+      }
+    ],
+    "message": "Policy \"events-reply\" (transform.response) needs onUpstreamResponseBody, which no message to Upstream \"events\" gets: its broker answers with a confirmation, which has no body"
+  }
+]

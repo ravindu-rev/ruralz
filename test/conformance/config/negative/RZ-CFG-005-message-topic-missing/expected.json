@@ -1,0 +1,27 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 20,
+    "column": 5,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging"
+    ],
+    "message": "Route \"orders\" publishes to this Upstream, which says no topic for its messages",
+    "hint": "set messaging.topic or messaging.topicExpression",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 31,
+        "column": 7,
+        "message": "published to in"
+      }
+    ]
+  }
+]

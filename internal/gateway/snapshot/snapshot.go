@@ -732,7 +732,8 @@ type Outbound struct {
 	Transcoded Transcoding
 	// Reached, when set, records that an attempt of the request reached an
 	// Upstream: the transport gave it a connection, connected and past
-	// TLS, so the Upstream may have served it. Composition steps share the
+	// TLS, so the Upstream may have served it, or a message broker may have
+	// the message. Composition steps share the
 	// pointer, so it holds for the whole request
 	// (filter.Final.UpstreamReached).
 	Reached *atomic.Bool
@@ -851,6 +852,21 @@ type RequestBody interface {
 	// Buffered returns the gated bytes, or nil for a streamed body; the
 	// Upstream layer sets http.Request.GetBody only when it is non-nil.
 	Buffered() []byte
+}
+
+// BodyHolder is a body in memory that may be read for longer than its request lasts, as
+// the client of a message broker does that still has the value of a message to send when
+// nobody waits for its confirmation any more
+// (docs/architecture/07-multi-protocol.md "Connections to brokers"). A gated RequestBody
+// is one. Where the Body of an outgoing request is one, what a Policy of the Upstream
+// puts in its place (filter.Message.SetBody) is one too.
+type BodyHolder interface {
+	// Hold returns the whole body without a copy, nil for one of no bytes. The bytes
+	// stay as they are, and keep their place in limits.maxBufferedBytes, until release is
+	// called, once, from any goroutine and after the request as well. For the Body of
+	// an outgoing request it is called at most once, while its leg goes on. The error
+	// is filter.ErrBudget when limits.maxBufferedBytes has no room for it.
+	Hold() (b []byte, release func(), err error)
 }
 
 // LegHooks run upstream-leg Phases; the executor implements them over the

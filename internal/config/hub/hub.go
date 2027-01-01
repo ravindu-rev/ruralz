@@ -364,8 +364,9 @@ const DestinationStateStore = "state-store"
 // start when unknown). It never resolves secrets, compiles CEL (stage J
 // does) or opens a connection. The checks of auth.upstream-sigv4 and
 // auth.upstream-oauth2 also run on an AIProvider with credentials.sigv4 or
-// credentials.oauth2, which share their fields, and report at paths under
-// spec.credentials there.
+// credentials.oauth2 and on an Upstream with messaging.credentials.sigv4 or
+// messaging.credentials.oauth2, which share their fields, and report at paths
+// under spec.credentials and spec.messaging.credentials there.
 type PolicyCheck func(r *Resource, loc func(diag.Path) diag.Location, add func(diag.Diagnostic))
 
 // ConfigSchemas compiles the JSON Schema documents that stage H reads beside

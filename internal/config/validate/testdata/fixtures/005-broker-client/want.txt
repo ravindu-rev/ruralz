@@ -1,0 +1,16 @@
+extra.yaml:4:87 error RZ-CFG-005 Upstream/balanced spec.loadBalancing: loadBalancing has no use with protocol kafka, whose client connects to the brokers and balances over them itself
+extra.yaml:9:103 error RZ-CFG-005 Upstream/breaker spec.circuitBreaker.maxConnections: circuitBreaker.maxConnections has no use with protocol mqtt, whose client connects to the brokers and balances over them itself
+extra.yaml:9:126 error RZ-CFG-005 Upstream/breaker spec.circuitBreaker.maxPendingRequests: circuitBreaker.maxPendingRequests has no use with protocol mqtt, whose client connects to the brokers and balances over them itself
+extra.yaml:19:36 error RZ-CFG-005 Upstream/discovered spec.discovery: discovery has no use with protocol kafka, whose client learns the brokers of a cluster from one of them (name some of them in endpoints)
+extra.yaml:24:7 error RZ-CFG-005 Upstream/empty spec.endpoints: an Upstream of protocol mqtt needs endpoints, the addresses of its brokers
+extra.yaml:29:85 error RZ-CFG-005 Upstream/hashed spec.loadBalancing: loadBalancing has no use with protocol nats, whose client connects to the brokers and balances over them itself
+extra.yaml:34:83 error RZ-CFG-005 Upstream/pinged spec.healthCheck: healthCheck has no use with protocol mqtt, whose client watches its connections itself
+extra.yaml:39:85 error RZ-CFG-005 Upstream/probed spec.healthCheck: healthCheck has no use with protocol kafka, whose client watches its connections itself
+extra.yaml:44:83 error RZ-CFG-005 Upstream/probed-by-default spec.healthCheck: healthCheck has no use with protocol nats, whose client watches its connections itself
+extra.yaml:49:123 error RZ-CFG-005 Upstream/repeated spec.retries.retryOn: retries.retryOn has no use with protocol kafka, whose client knows itself what it has to send again (retries.attempts bounds how often it does)
+extra.yaml:59:83 error RZ-CFG-005 Upstream/stalled spec.healthCheck: healthCheck has no use with protocol mqtt, whose client watches its connections itself
+extra.yaml:64:83 error RZ-CFG-005 Upstream/versioned spec.httpVersion: httpVersion applies to protocol http or graphql only, and this Upstream has protocol mqtt
+extra.yaml:69:83 error RZ-CFG-005 Upstream/watched spec.healthCheck: healthCheck has no use with protocol nats, whose client watches its connections itself
+extra.yaml:74:85 error RZ-CFG-005 Upstream/watched-longer spec.healthCheck: healthCheck has no use with protocol kafka, whose client watches its connections itself
+extra.yaml:79:78 error RZ-CFG-005 Upstream/weighted spec.endpoints[address=nats-0.shop.svc:4222].weight: weight has no use with protocol nats, whose client connects to the brokers and balances over them itself
+extra.yaml:79:159 error RZ-CFG-005 Upstream/weighted spec.endpoints[address=nats-2.shop.svc:4222].weight: weight has no use with protocol nats, whose client connects to the brokers and balances over them itself

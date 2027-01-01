@@ -473,6 +473,15 @@ func TestWorkCharged(t *testing.T) {
 			b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws", hs...)
 			return b.bundle()
 		}, nil, exact(func(n int) int { return n })},
+		{"checkMessages: every entry of a broker Upstream", siteMessageItem, false, func(n int) *hub.Bundle {
+			b := newBuilder()
+			hs := sh.names("h", n)
+			for _, h := range hs {
+				b.policy(h, v1alpha1.PolicyTypeHeaders, headersCfg(true, false))
+			}
+			b.speaking(v1alpha1.UpstreamProtocolKafka, "events", hs...)
+			return b.bundle()
+		}, nil, exact(func(n int) int { return n })},
 		{"legs: every leg built", siteLeg, false, func(n int) *hub.Bundle { return upstreams(n, false) }, nil, exact(func(n int) int { return n })},
 		{"client: every kept entry counted", siteKeptIn, false, func(n int) *hub.Bundle { return sh.quotaRoute(n, nil) }, nil, exact(func(n int) int { return n })},
 		{"client: every kept entry placed in class order", siteKeptOrder, false, func(n int) *hub.Bundle { return sh.quotaRoute(n, nil) }, nil, exact(func(n int) int { return n })},

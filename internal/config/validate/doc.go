@@ -54,7 +54,12 @@
 //     they say; the Upstream fields only some protocols use, and an
 //     httpVersion its protocol and tls allow; websocket.claims and
 //     websocket.subprotocols beside mode multiplex only, each of the latter a
-//     token that a client may offer; a Policy filterClass the
+//     token that a client may offer; messaging on a kafka, nats or mqtt
+//     Upstream only, which has endpoints and sets nothing that its client does
+//     itself, with fields that its protocol has a use for, a topic and header
+//     names that its messages can have (internal/brokermsg), credentials by
+//     which a Node signs in to its brokers, and a topic or topicExpression where
+//     a Route publishes to it; a Policy filterClass the
 //     registry accepts; a Consumer quota window of at least 1s in whole
 //     seconds and an amount a budget can count (internal/ai/price); the
 //     file of pinned content as a path below the Bundle root; the
@@ -117,6 +122,8 @@
 //     x-ruralz-key declarations that name a JWA algorithm the host offers
 //     with operations its keys support, and x-ruralz-validations where
 //     the host runs them.
+//   - RZ-CFG-037: an Upstream with messaging.credentials, without tls and with
+//     an Endpoint that is no address of the loopback interface.
 //   - RZ-CFG-012: a literal in a plugin Policy config field its Plugin's
 //     configSchema marks x-ruralz-secret or x-ruralz-key
 //     (internal/pluginhost/configschema).
@@ -126,8 +133,8 @@
 //   - The injected offline check of each Policy type (Options.Checks),
 //     such as RZ-CFG-037 for a jwksUrl or tokenUrl that is not https. The
 //     checks of auth.upstream-sigv4 and auth.upstream-oauth2 hold the
-//     credentials of an AIProvider, which share their fields, to the same
-//     rules.
+//     credentials of an AIProvider and the messaging.credentials of an
+//     Upstream, which share their fields, to the same rules.
 //
 // Then across resources, in the calling goroutine:
 //

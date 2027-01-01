@@ -120,8 +120,9 @@ type Config struct {
 	// none. nil leaves the count out.
 	Connections func() int64
 	// Stops run in order once the requests have ended, within EndBound like
-	// them: the Node-wide Components, and the admin server's shutdown, whose
-	// requests may be as slow to end as any other.
+	// them: the Node-wide Components, the admin server's shutdown, whose
+	// requests may be as slow to end as any other, and the end of the clients of
+	// message brokers, which may have a message without its confirmation.
 	Stops []Step
 	// Steps run in order after them, within the exit bound, and begin at
 	// EndBound at the latest: the post-commit queue flush, then the telemetry

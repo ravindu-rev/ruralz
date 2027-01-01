@@ -1,0 +1,37 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: events
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "broker.shop.svc:9092"
+  tls: {}
+  messaging:
+    topic: orders
+    credentials:
+      sigv4:
+        region: us-east-1
+        source: instance-metadata
+        roleArn: arn:aws:iam::123456789012:role/gateway
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match:
+    path: {prefix: /orders}
+    methods: [POST]
+  upstreams:
+    - name: events

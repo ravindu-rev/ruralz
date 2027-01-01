@@ -124,6 +124,14 @@ func wireUpstream(m *emit.UpstreamMetrics, name string, hs handleSet) {
 		for i := range m.PoolConnections {
 			m.PoolConnections[i] = hs.gauge(i)
 		}
+	case catalog.UpstreamUnconfirmedMessages:
+		m.Unconfirmed = hs.gauge(0)
+	case catalog.UpstreamSignInAgeSeconds:
+		m.Credential.Age = hs.gauge(0)
+	case catalog.UpstreamRefreshFailuresTotal:
+		for i := range m.Credential.Failures {
+			m.Credential.Failures[i] = hs.counter(i)
+		}
 	}
 }
 

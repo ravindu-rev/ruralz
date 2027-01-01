@@ -1,0 +1,28 @@
+[
+  {
+    "code": "RZ-CFG-041",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 58,
+    "column": 31,
+    "resource": {
+      "kind": "Policy",
+      "name": "billing-token"
+    },
+    "path": [
+      "spec",
+      "config",
+      "clientSecret"
+    ],
+    "message": "secretRef \"env:RURALZ_SECRET_SHARED\" has destination \"https://auth.shop.example:443\" here and \"brokers:broker.shop.svc:1883\" at Upstream/events spec.messaging.credentials.basic.password",
+    "hint": "one secret is sent to one destination; use a separate secret for each",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 25,
+        "column": 31,
+        "message": "first used in"
+      }
+    ]
+  }
+]

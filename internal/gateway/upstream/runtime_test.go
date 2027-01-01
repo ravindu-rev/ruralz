@@ -174,7 +174,7 @@ func TestCompileRejects(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
-			if err := Check(&Config{Upstream: tc.u}, secretStore{}); codeOf(err) != tc.code {
+			if err := f.m.Check(&Config{Upstream: tc.u}, secretStore{}); codeOf(err) != tc.code {
 				t.Errorf("Check = %v, want %s", err, tc.code)
 			}
 			ok := newUpstream("fine", "10.0.0.1:80")
@@ -197,13 +197,13 @@ func TestCompileRejects(t *testing.T) {
 // cleartext Upstream, one whose TLS CA bundle loads, and those of the
 // protocols whose requests are HTTP requests.
 func TestCheckPasses(t *testing.T) {
-	srv := newTLSServer(t, status(http.StatusOK, ""))
+	f, srv := newFixture(t), newTLSServer(t, status(http.StatusOK, ""))
 	secure := newUpstream("secure", srv.addr)
 	secure.Spec.TLS = &v1alpha1.UpstreamTLS{CACertificate: &v1alpha1.SecretValue{SecretRef: v1alpha1.SecretRef{Provider: v1alpha1.SecretProviderFile, Name: caRef().Name}}}
 	sockets, calls, graphql := newUpstream("sockets", "10.0.0.1:80"), newUpstream("calls", "10.0.0.1:80"), newUpstream("graphql", "10.0.0.1:80")
 	sockets.Spec.Protocol, calls.Spec.Protocol, graphql.Spec.Protocol = v1alpha1.UpstreamProtocolWebSocket, v1alpha1.UpstreamProtocolGRPC, v1alpha1.UpstreamProtocolGraphQL
 	for _, c := range []Config{{Upstream: newUpstream("plain", "10.0.0.1:80")}, {Upstream: secure}, {Upstream: sockets}, {Upstream: calls}, {Upstream: graphql}} {
-		if err := Check(&c, caStore(srv.Server)); err != nil {
+		if err := f.m.Check(&c, caStore(srv.Server)); err != nil {
 			t.Errorf("Check(%s) = %v, want nil", c.Upstream.Metadata.Name, err)
 		}
 	}

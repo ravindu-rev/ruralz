@@ -70,7 +70,8 @@ type Publisher interface {
 	// nothing for later: a message that it could not send is not sent.
 	//
 	// The error is an *Error, or the cause of ctx when ctx ended first, and then
-	// the broker may have the message all the same.
+	// the broker may have the message all the same. For a message that has not gone
+	// out, and that will not, it is that cause as Unsent returns it.
 	//
 	// Publish calls release exactly once, whatever happens, when the client
 	// reads m no longer. That may be after it has returned, and on another
@@ -119,9 +120,10 @@ type Connection struct {
 	// Addresses are the Endpoints of the Upstream, each host:port.
 	Addresses []string
 	// Dial connects to an address by TCP, one of Addresses or one that a broker
-	// told, within ConnectTimeout. It refuses what the egress guard refuses, and
-	// the connection counts as one of the Upstream until it is closed the first
-	// time. Clients open no connection in another way.
+	// told, within ConnectTimeout. It refuses what the egress guard refuses and,
+	// where a client signs in without TLS, every address that is no loopback
+	// address. The connection counts as one of the Upstream until it is closed the
+	// first time. Clients open no connection in another way.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
 	// TLS returns the settings for a connection to host, which is an address
 	// without its port. They follow the rotation of the certificates, so a client

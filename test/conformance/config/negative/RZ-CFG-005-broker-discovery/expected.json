@@ -1,0 +1,19 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 18,
+    "column": 5,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "discovery"
+    ],
+    "message": "discovery has no use with protocol kafka, whose client learns the brokers of a cluster from one of them",
+    "hint": "name some of them in endpoints"
+  }
+]

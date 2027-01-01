@@ -15,8 +15,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
 )
 
-// source obtains the tokens of one Policy's fetch parameters: the
-// upstreamcred.Source of its entry in the upstream credential registry.
+// source obtains the tokens of one set of fetch parameters: the
+// upstreamcred.Source of their entry in the upstream credential registry.
 type source struct {
 	key settings
 	// form is the client credentials request body; client the

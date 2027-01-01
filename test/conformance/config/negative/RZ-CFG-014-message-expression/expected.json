@@ -1,0 +1,38 @@
+[
+  {
+    "code": "RZ-CFG-014",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 20,
+    "column": 35,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "topicExpression"
+    ],
+    "message": "CEL Upstream.spec.messaging.topicExpression: undeclared reference to 'response'",
+    "hint": "Upstream.spec.messaging.topicExpression has request, source, route, consumer, auth, now"
+  },
+  {
+    "code": "RZ-CFG-014",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 21,
+    "column": 10,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "key"
+    ],
+    "message": "CEL Upstream.spec.messaging.key: expression has type bool, want string",
+    "hint": "convert it with string(...)"
+  }
+]

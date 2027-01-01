@@ -298,8 +298,8 @@ func TestWait(t *testing.T) {
 	w = waiting(ctx)
 	armed(t, clk)
 	cancel(gone)
-	if err := got(w); !errors.Is(err, gone) {
-		t.Errorf("Wait = %v, want the cause of its context", err)
+	if err := got(w); !errors.Is(err, gone) || Reached(err) {
+		t.Errorf("Wait = %v, want the cause of its context for a message that is unsent", err)
 	}
 	// With a connection, and at once while there is one.
 	w = waiting(t.Context())
@@ -384,8 +384,13 @@ func TestFailed(t *testing.T) {
 	if err := Failed(ended, errors.Join(errors.New("publish"), known), resilience.StageExchange); !errors.Is(err, known) || errors.Is(err, gone) {
 		t.Errorf("Failed = %v, want the answer of the broker though the context ended", err)
 	}
-	if err := Failed(ended, errors.New("EOF"), resilience.StageExchange); !errors.Is(err, gone) || errors.As(err, &e) {
-		t.Errorf("Failed = %v, want the cause of the context", err)
+	if err := Failed(ended, errors.New("EOF"), resilience.StageExchange); !errors.Is(err, gone) || errors.As(err, &e) || !Reached(err) {
+		t.Errorf("Failed = %v, want the cause of the context for a message that may have gone out", err)
+	}
+	for _, why := range []error{gone, &Error{Kind: resilience.KindTimeout, Err: gone}} {
+		if err := Failed(ended, errors.Join(errors.New("publish"), Unsent(why)), resilience.StageExchange); !errors.Is(err, why) || Reached(err) {
+			t.Errorf("Failed = %v, want %v for a message that is unsent", err, why)
+		}
 	}
 	for stage, want := range map[resilience.Stage]resilience.Kind{
 		resilience.StageDial: resilience.KindConnect, resilience.StageTLS: resilience.KindTLS, resilience.StageExchange: resilience.KindReset,
@@ -393,5 +398,34 @@ func TestFailed(t *testing.T) {
 		if err := Failed(t.Context(), errors.New("EOF"), stage); !errors.As(err, &e) || e.Kind != want || !strings.HasSuffix(err.Error(), "EOF") {
 			t.Errorf("Failed at stage %d = %v, want kind %v", stage, err, want)
 		}
+	}
+}
+
+// TestReached checks which errors say that no broker can have the message.
+func TestReached(t *testing.T) {
+	t.Parallel()
+	gone := errors.New("the client went away")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"confirmed", nil, true},
+		{"no connection", &Error{Kind: resilience.KindConnect, Err: errNoAnswer}, false},
+		{"no TLS", &Error{Kind: resilience.KindTLS, Err: gone}, false},
+		{"a refused sign-in", Refused(ReasonSignIn, nil), false},
+		{"a refused message", Refused(ReasonQuota, nil), true},
+		{"a connection that ended", &Error{Kind: resilience.KindReset, Err: gone}, true},
+		{"no answer in time", &Error{Kind: resilience.KindTimeout, Err: gone}, true},
+		{"a context that ended", gone, true},
+		{"a context that ended before the message went out", Unsent(gone), false},
+		{"a context that ended for no answer in time before the message went out", Unsent(&Error{Kind: resilience.KindTimeout, Err: gone}), false},
+	} {
+		if got := Reached(tc.err); got != tc.want {
+			t.Errorf("Reached of %s = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+	if err := Unsent(gone); !errors.Is(err, gone) || err.Error() != "the message has not gone out: the client went away" {
+		t.Errorf("Unsent = %q, want the cause and what it says", err)
 	}
 }

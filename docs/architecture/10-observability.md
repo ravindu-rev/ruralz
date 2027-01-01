@@ -127,7 +127,7 @@ ratio:   [0.5, 0.75, 0.9, 0.95, 0.98, 0.99, 1, 1.01, 1.02, 1.05, 1.1, 1.25, 1.5]
 
 ### Ruralz Gateway metrics
 
-The `ruralz_ingress_*` metrics are Planned (M4: Event ingress), and `ruralz_upstream_unconfirmed_messages` is Planned (M4: Event publishing). A CI check fails when a `ruralz_*` name or a `ruralz_node_degraded_info` reason under `docs/architecture/` is missing from this catalog.
+The `ruralz_ingress_*` metrics are Planned (M4: Event ingress), and `ruralz_upstream_unconfirmed_messages`, `ruralz_upstream_token_age_seconds` and `ruralz_upstream_token_refresh_failures_total` are Planned (M4: Event publishing). A CI check fails when a `ruralz_*` name or a `ruralz_node_degraded_info` reason under `docs/architecture/` is missing from this catalog.
 
 | Metric | Type | Unit | Labels | Meaning or values |
 |---|---|---|---|---|
@@ -161,15 +161,17 @@ The `ruralz_ingress_*` metrics are Planned (M4: Event ingress), and `ruralz_upst
 | `ruralz_upstream_attempts_total` | Counter | attempts | `upstream`, `status_class`, `error` | none, connect, timeout, reset, tls, and of a broker refused (Planned (M4: Event publishing)); attempts the caller canceled are not counted, nor is one that lost to the other of a [hedged](09-traffic-management-and-resilience.md#hedging) leg; a bulkhead wait that expired counts as timeout |
 | `ruralz_upstream_attempt_duration_seconds` | Histogram, request | seconds | `upstream` | Connect to last byte |
 | `ruralz_upstream_retries_total`, `ruralz_upstream_retry_budget_exhausted_total` | Counter | retries | `upstream` | Made, [hedges](09-traffic-management-and-resilience.md#hedging) among them; skipped |
-| `ruralz_upstream_hedges_total` | Counter | hedges | `upstream`, `result` | Planned (M4: Traffic and Plugins); won, lost: each [hedge](09-traffic-management-and-resilience.md#hedging) that went out, won where its leg took the answer of the hedge |
+| `ruralz_upstream_hedges_total` | Counter | hedges | `upstream`, `result` | Planned (M4: Traffic and Plugins); won, lost: each [hedge](09-traffic-management-and-resilience.md#hedging) that went out, won where its leg took the answer of the hedge; no label set for the Upstream of a broker |
 | `ruralz_upstream_breaker_state_info` | Gauge | info | `upstream`, `state` | closed, open, half_open |
-| `ruralz_upstream_ejections_total` | Counter | ejections | `upstream`, `reason` | passive, active |
+| `ruralz_upstream_ejections_total` | Counter | ejections | `upstream`, `reason` | passive, active. This metric and the next two have no label set for the Upstream of a broker, among whose addresses no balancer chooses |
 | `ruralz_upstream_healthy_endpoints` | Gauge | endpoints | `upstream` | Eligible Endpoints |
 | `ruralz_upstream_probes_skipped_total` | Counter | probes | `upstream` | Active health probes skipped for lack of probe slots |
 | `ruralz_upstream_degraded_info` | Gauge | info | `upstream`, `reason` | panic, discovery_stale, balancer_budget, and broker_unreachable (Planned (M4: Event publishing)) |
-| `ruralz_upstream_cel_errors_total` | Counter | errors | `upstream`, `field` | hashKey, retryOn, failureWhen; when: the condition of a candidate of an `AIModel`, which the request then passes over ([Model routing](06-ai-llm-gateway.md#model-routing)) |
-| `ruralz_upstream_pool_connections` | Gauge | connections | `upstream`, `state` | idle, active |
-| `ruralz_upstream_unconfirmed_messages` | Gauge | messages | `upstream` | Messages that wait for the confirmation of a broker, at most 1,024 for each Upstream (target) ([Connections to brokers](07-multi-protocol.md#connections-to-brokers)) |
+| `ruralz_upstream_cel_errors_total` | Counter | errors | `upstream`, `field` | hashKey, retryOn, failureWhen; when: the condition of a candidate of an `AIModel`, which the request then passes over ([Model routing](06-ai-llm-gateway.md#model-routing)); topicExpression, key, headers, messageId: an expression of a [message](07-multi-protocol.md#publishing-from-http) that fails, or whose result the message cannot take, and so ends its request (Planned (M4: Event publishing)) |
+| `ruralz_upstream_pool_connections` | Gauge | connections | `upstream`, `state` | idle, active; every connection to a broker counts as active (Planned (M4: Event publishing)) |
+| `ruralz_upstream_unconfirmed_messages` | Gauge | messages | `upstream` | Messages that wait for the confirmation of a broker, at most 1,024 for each Upstream (target) ([Connections to brokers](07-multi-protocol.md#connections-to-brokers)); only the Upstream of a broker has the label set |
+| `ruralz_upstream_token_age_seconds` | Gauge | seconds | `upstream` | Age of the access token or the keyless AWS credentials that the last sign-in at a broker used; only an Upstream whose credentials the Node fetches has the label set |
+| `ruralz_upstream_token_refresh_failures_total` | Counter | failures | `upstream`, `reason` | Failed fetches of these: secret, connect, timeout, denied, unavailable, invalid |
 | `ruralz_upstream_mirrors_total` | Counter | mirrors | `route`, `upstream`, `result` | sent, dropped, failed: each sampled copy of a Route's request to a mirror Upstream ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) |
 | `ruralz_state_call_duration_seconds` | Histogram, fast | seconds | `op`, `zone` | SLI of SLO-GW-5, `zone="same"` calls only |
 | `ruralz_state_calls_total` | Counter | calls | `op`, `result` | ok, error, timeout, skipped |
@@ -305,7 +307,7 @@ A sampled request has a server span `<method> <route>` (`_OTHER` for methods out
 - Children follow pack 8.12 order; upstream-scoped Policies are children of their leg's span.
 - The spans of the two attempts of a [hedged](09-traffic-management-and-resilience.md#hedging) leg overlap, Planned (M4: Traffic and Plugins). That of the hedge has `ruralz.upstream.hedge` true, and that of the attempt that lost ends where it was canceled, with neither a status nor an error.
 - `headers` and `transform` run, and create spans, only in the Phases their config uses ([Configuration model](02-configuration-model.md#worked-example)).
-- The span of an attempt that sends a message to a broker is of kind PRODUCER, Planned (M4: Event publishing), and the one in place of the server span for an attempt of a [message that is a request](07-multi-protocol.md#a-message-as-a-request) is `process <route>`, of kind CONSUMER, Planned (M4: Event ingress). Both have the attributes of the messaging conventions ([source](https://github.com/open-telemetry/semantic-conventions/blob/v1.43.0/docs/messaging/messaging-spans.md)) instead of those for HTTP: `messaging.system`, which is `kafka`, `nats` or `mqtt`; `messaging.operation.name` and `messaging.operation.type`, `send` or `process`; `messaging.destination.name`, the topic or subject; `messaging.message.id`; for Kafka `messaging.destination.partition.id` and `messaging.kafka.offset`; and for an event source `messaging.consumer.group.name`. Neither the key nor the value of a message is on a span.
+- The span of an attempt that sends a message to a broker is of kind PRODUCER, Planned (M4: Event publishing), and the one in place of the server span for an attempt of a [message that is a request](07-multi-protocol.md#a-message-as-a-request) is `process <route>`, of kind CONSUMER, Planned (M4: Event ingress). The first names no server, since the client of the brokers chooses one by itself. Both have the attributes of the messaging conventions ([source](https://github.com/open-telemetry/semantic-conventions/blob/v1.43.0/docs/messaging/messaging-spans.md)) instead of those for HTTP: `messaging.system`, which is `kafka`, `nats` or `mqtt`; `messaging.operation.name` and `messaging.operation.type`, `send` or `process`; `messaging.destination.name`, the topic or subject; `messaging.message.id`; for Kafka `messaging.destination.partition.id` and `messaging.kafka.offset`; and for an event source `messaging.consumer.group.name`. Neither the key nor the value of a message is on a span.
 - The server span of a gRPC, gRPC-Web or Connect call and the spans of its attempts also carry `rpc.system.name` `grpc`, the full `rpc.method` and `rpc.response.status_code`, the name of the gRPC status. That status may come behind the response headers of a 200, so the span's status goes by it: Error on the server span for `UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`, `INTERNAL`, `UNAVAILABLE` and `DATA_LOSS`, and on the span of an attempt for every status but `OK`, with the name as `error.type` ([source](https://github.com/open-telemetry/semantic-conventions/blob/v1.43.0/docs/rpc/grpc.md)). Where a Route [transcodes](07-multi-protocol.md#httpjson-transcoding-and-reflection), each span is that of what was sent: a request that becomes a call has these attributes on the spans of its attempts alone, and a call that becomes a request on its server span alone.
 - The server span of a GraphQL request also carries `graphql.operation.type`, which is `query`, `mutation` or `subscription`, and `graphql.operation.name`, left out for an anonymous operation ([source](https://opentelemetry.io/docs/specs/semconv/graphql/graphql-spans/)). They tell of the operation that the client sent, or named by the hash of a [persisted query](07-multi-protocol.md#depth-complexity-and-persisted-queries), whatever a Policy makes of it, and also of one that the Node then refuses. The document, its variables and every other name in it stand in no signal, and no metric has the type or the name as a label.
 - An operation of a [GraphQL session](07-multi-protocol.md#operations-of-a-session) has no server span of its own, and that of the session names none, since a session can have many. So the span of each attempt that the operation causes at an Upstream carries both attributes: of a query, of a mutation, of the request that opens a subscription, and of each request to a [subgraph](07-multi-protocol.md#subgraph-requests), those for the events of a subscription included. The attempts of a GraphQL request carry neither, since its server span does.
@@ -409,7 +411,7 @@ The request goroutine evaluates `when` and copies every field, truncated, into a
 | `client_address` | `source.ip` after trusted-proxy handling, the address without a port, empty when unknown; masking is OQ-observability-7 |
 | `user_agent`, `tls_version` | `User-Agent` cut at 256 bytes (target), flagged in `truncated`; TLS version `1.2` or `1.3`, as CEL `source.tlsVersion`, empty on cleartext |
 | `consumer`, `tier`, `auth_method` | When authenticated |
-| `upstream`, `endpoint`, `attempts` | Last upstream leg, with a [hedge](09-traffic-management-and-resilience.md#hedging) among its `attempts` and the `endpoint` of the attempt whose result it took; for a composition, the last step in list order that ran, and for a GraphQL operation on a supergraph the last request of its plan that ran. A session of GraphQL operations names the leg that answered last, whichever operation it was of. A WebSocket session that found its [shared connection](07-multi-protocol.md#shared-connections) open records one attempt, which no attempt metric or span has |
+| `upstream`, `endpoint`, `attempts` | Last upstream leg, with a [hedge](09-traffic-management-and-resilience.md#hedging) among its `attempts` and the `endpoint` of the attempt whose result it took; for a composition, the last step in list order that ran, and for a GraphQL operation on a supergraph the last request of its plan that ran. A session of GraphQL operations names the leg that answered last, whichever operation it was of. A WebSocket session that found its [shared connection](07-multi-protocol.md#shared-connections) open records one attempt, which no attempt metric or span has. A message to a broker has no `endpoint`, since the client of the brokers chooses one by itself, Planned (M4: Event publishing) |
 | `short_circuit`, `failure_modes` | Policy and Phase that responded (among composition steps, the first in request order), for a [hedge](09-traffic-management-and-resilience.md#hedging) only where that was the answer of its leg; undecided Policies with `failureMode` applied, upstream-leg Policies and those of the operations on a GraphQL session included, at most 8 (target), a longer list flagged in `truncated` |
 | `cache` | Response Cache or Semantic Cache result the cache Policy recorded: for `cache`, the `result` of `ruralz_cache_requests_total`, empty for a method other than GET and HEAD and for a request that runs a fixed GraphQL mutation; for `ai.semantic-cache` that of `ruralz_ai_semantic_cache_requests_total`; empty when none ran |
 | `messages_in`, `messages_out` | Messages of a session or stream that came from the client and that came for it, those a Policy took out included; absent for an event stream no `onChunk` Policy reads, whose events the Node never tells apart, but for the results of a GraphQL operation, which it always does. For a session of GraphQL operations, the messages that the client sent and those that it got |
@@ -596,7 +598,7 @@ Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the He
 | Ruralz Gateway overview | Rate, errors by origin, gateway-added latency, degraded states |
 | Route detail | Per-Route rate, errors, duration, exemplars; Response Cache results, revalidations, hit ratio (`hit` and `stale`) and origin offload (`hit`, `stale` and `coalesced`), each over every result but `bypass`; the operations of GraphQL sessions by result and their duration by type |
 | Policies and Filter Chain | Duration, short-circuits, failures, auth |
-| Upstreams and resilience | Attempts, retries, hedges by result, breakers, Endpoints, ejections, pools, mirrors by result |
+| Upstreams and resilience | Attempts, retries, hedges by result, breakers, Endpoints, ejections, pools, mirrors by result; messages without a confirmation, age and failed fetches of the credentials of message brokers |
 | State Store, Rate Limits and Quotas | Round trips, breaker, fail-open, dropped writes, dropped Response Cache revalidations |
 | Node runtime and configuration | Runtime, buffers, activations, snapshots, revocation mark age, cleartext hops |
 | Telemetry health | Drops, capped traces, folded and retiring series |
@@ -729,7 +731,7 @@ Tools use the admin ports ([Data plane](03-data-plane.md#admin-endpoints)) or th
 | `requestId` lookup | Access log records by trace ID, then the sampled trace |
 | `ruralz dev tap` over `/tap` | Live sampled, redacted request metadata |
 | `/debug/pprof/` | CPU, heap, goroutine, mutex and block profiles |
-| `/debug/snapshots`, `/debug/upstreams` | Pinned snapshots; Endpoint health and breakers |
+| `/debug/snapshots`, `/debug/upstreams` | Pinned snapshots; Endpoint health, breakers and connections to message brokers |
 | `ruralz node dump`, `ruralz bundle diff` | The active Revision without secrets; its diff from a Bundle |
 | `ruralz bundle render --effective --route` | The resolved Filter Chain and its expected spans |
 | `ruralz node list`, `ruralz rollout status` | Digests per Node; batches, NACK codes, lagging Nodes |
@@ -825,11 +827,11 @@ A CI test of 1,000 Hot Reloads, each renaming every Route, MUST keep `ruralz_tel
 
 The table counts the worst case of one Revision (hypothesis):
 
-- 1,000 Routes, 400 with a Response Cache and 600 that each serve one `AIModel`, 100 of those with a Semantic Cache; 300 Upstreams;
+- 1,000 Routes, 400 with a Response Cache and 600 that each serve one `AIModel`, 100 of those with a Semantic Cache; 300 Upstreams, 50 of them of brokers that the Node signs in to with a token that it fetches;
 - 50 `AIModel`s of two candidates with a price, no model twice, at two `AIProvider`s whose tokens the Node fetches, and four Tiers;
 - 320 Policy and Phase pairs: 50 `plugin` Policies in one Phase, 25 Policies each of `auth.jwt`, `ratelimit`, `quota`, `ai.token-budget` and `ai.guardrail` in every Phase of their type, and 10 `ai.mcp` Policies of 20 tools each in both of theirs.
 
-It is about 79,700 series per Node (hypothesis):
+It is about 81,300 series per Node (hypothesis):
 
 | Families | Series |
 |---|---|
@@ -837,9 +839,9 @@ It is about 79,700 series per Node (hypothesis):
 | Filter, upstream attempt, MCP tool, Plugin and AI histograms | 5,120; 4,800; 3,200; 2,400; 6,400 (hypothesis) |
 | AI token and cost counters at their limits; other AI counters | 12,000; 3,919 (hypothesis) |
 | Cache counters; Plugin guest events; guest logs | 5,100; 800; 150 (hypothesis) |
-| Upstream-scoped; Policy-scoped; listeners, enumerations and `_overflow` sets | 9,000; 2,915; 2,850 (hypothesis) |
+| Upstream-scoped; Policy-scoped; listeners, enumerations and `_overflow` sets | 10,600; 2,915; 2,900 (hypothesis) |
 
-With the Route histogram at its limit it is about 95,700 (hypothesis): about 9.6 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12). The table has no Route with [GraphQL sessions](07-multi-protocol.md#operations-of-a-session): each of these adds the 52 series of their operations.
+With the Route histogram at its limit it is about 97,300 (hypothesis): about 9.7 million series per 100-Node Cluster, at most 12.5 million with every retiring ceiling full (hypothesis). Beyond the limits, traces and logs carry per-Route detail (OQ-observability-10, OQ-observability-12). The table has no Route with [GraphQL sessions](07-multi-protocol.md#operations-of-a-session): each of these adds the 52 series of their operations.
 
 ## Open questions
 

@@ -74,6 +74,9 @@ type Request struct {
 	cur  []byte
 	gate *Buffer
 	acct Account
+	// hold has those who read the body for longer than q has it (Hold), nil while
+	// nobody asked to.
+	hold *hold
 	// sent is how much the client sent of a gated body, whatever became of it.
 	sent int64
 
@@ -263,8 +266,9 @@ func overlaps(b, a []byte) bool {
 	return pb < pa+uintptr(cap(a)) && pa < pb+uintptr(len(b))
 }
 
-// Reset returns every reservation, detaches the client stream and makes
-// every reader opened so far stale; q is then empty and ready for reuse.
+// Reset returns every reservation, but for that of a body which somebody holds
+// (Hold), detaches the client stream and makes every reader opened so far stale; q
+// is then empty and ready for reuse.
 func (q *Request) Reset() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -276,6 +280,10 @@ func (q *Request) Reset() {
 func (q *Request) clearLocked() {
 	q.gen++
 	q.mode, q.message, q.cur, q.sent, q.declared = modeEmpty, false, nil, 0, 0
+	if q.hold != nil {
+		q.hold.take(q.gate, &q.acct)
+		q.hold = nil
+	}
 	if q.gate != nil {
 		q.gate.Release()
 		q.gate = nil

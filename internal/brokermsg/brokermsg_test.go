@@ -17,6 +17,19 @@ const (
 	mqtt  = v1alpha1.UpstreamProtocolMQTT
 )
 
+func TestIsBroker(t *testing.T) {
+	t.Parallel()
+	for protocol, want := range map[v1alpha1.UpstreamProtocol]bool{
+		kafka: true, nats: true, mqtt: true, "": false,
+		v1alpha1.UpstreamProtocolHTTP: false, v1alpha1.UpstreamProtocolGRPC: false, v1alpha1.UpstreamProtocolAI: false,
+		v1alpha1.UpstreamProtocolGraphQL: false, v1alpha1.UpstreamProtocolWebSocket: false,
+	} {
+		if got := IsBroker(protocol); got != want {
+			t.Errorf("IsBroker(%q) = %t, want %t", protocol, got, want)
+		}
+	}
+}
+
 func TestCheckTopic(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

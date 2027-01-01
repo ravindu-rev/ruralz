@@ -4,8 +4,8 @@
 package upstream
 
 import (
-	"cmp"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,7 +20,9 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/egress"
+	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/balance"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/health"
@@ -77,9 +79,24 @@ type Options struct {
 	// grpc Upstream takes its memory while the transport holds it; nil charges it
 	// nowhere.
 	Bodies *body.Budget
-	// Log is the process log, which has the recovered fault of a hedge whose leg goes
-	// on without it; nil logs nothing.
+	// Brokers opens the client of a message broker, for each broker protocol that
+	// the Node has one for. An Upstream of another protocol is not served.
+	Brokers map[v1alpha1.UpstreamProtocol]messaging.Open
+	// Credentials holds the access tokens and the keyless AWS credentials that the
+	// clients of brokers sign in with. CredentialTLS trusts the servers that they
+	// come from; nil trusts the system roots.
+	Credentials   *upstreamcred.Registry
+	CredentialTLS *tls.Config
+	// NodeID returns node.id, which a broker sees in the name of a client; nil gives
+	// none.
+	NodeID func() string
+	// Log is the process log, which tells of the connections to brokers and of what
+	// they refuse, and has the recovered fault of a hedge whose leg goes on without it;
+	// nil logs nothing.
 	Log *slog.Logger
+	// Grace is how long a retired snapshot may still serve, and so the client of a
+	// broker that it leaves; 0 means 30 s.
+	Grace time.Duration
 }
 
 // maxRefreshes bounds the new Endpoint sources a Compile resolves at a
@@ -90,8 +107,8 @@ const maxRefreshes = 8
 // the Node's lifetime: Compile builds a snapshot's Set over them, Activate
 // switches them to it, and Close releases them. Run drives the background
 // work: the active Endpoint sources, the EndpointSlice watches they share,
-// the balancer rebuilds (at most 8 at a time) and the active health
-// checks.
+// the balancer rebuilds (at most 8 at a time), the active health checks and the
+// end of the clients of message brokers.
 type Manager struct {
 	clk  clock.Clock
 	rand rand.Source
@@ -123,7 +140,15 @@ type Manager struct {
 	// traceProbe holds httptrace's client trace key, so an attempt
 	// context can answer that key itself (attemptRecord.Value).
 	traceProbe context.Context
-	log        *slog.Logger
+	// What the clients of message brokers take from Options, and those of them that
+	// end.
+	brokers       map[v1alpha1.UpstreamProtocol]messaging.Open
+	credentials   *upstreamcred.Registry
+	credentialTLS *tls.Config
+	nodeID        func() string
+	log           *slog.Logger
+	grace         time.Duration
+	ends          ends
 	// compileMu serializes Compile calls, which resolve new sources
 	// without holding mu.
 	compileMu sync.Mutex
@@ -132,7 +157,7 @@ type Manager struct {
 	// it is taken before any runtime's mutex and never held across a DNS
 	// lookup or a Kubernetes API request.
 	mu       sync.Mutex
-	runtimes map[string]*runtime
+	runtimes map[runtimeKey]*runtime
 	// shares holds the gauges of the Upstreams whose runtimes have names of
 	// their own (Config.Runtime), by the Upstream's name.
 	shares map[string]*shared
@@ -155,15 +180,25 @@ func NewManager(o Options) *Manager {
 		bodies:   o.Bodies,
 		gate:     balance.NewBuildGate(balance.MaxConcurrentBuilds),
 		wake:     make(chan struct{}, 1),
-		runtimes: map[string]*runtime{},
+		runtimes: map[runtimeKey]*runtime{},
 		shares:   map[string]*shared{},
-		log:      o.Log,
+
+		brokers:       o.Brokers,
+		credentials:   o.Credentials,
+		credentialTLS: o.CredentialTLS,
+		nodeID:        o.NodeID,
+		log:           o.Log,
+		grace:         o.Grace,
+		ends:          ends{fewer: make(chan struct{})},
 	}
 	if m.clk == nil {
 		m.clk = clock.Real()
 	}
 	if m.log == nil {
 		m.log = slog.New(slog.DiscardHandler)
+	}
+	if m.grace <= 0 {
+		m.grace = defaultGrace
 	}
 	if m.tracer == nil {
 		m.tracer = nopTracer{}
@@ -177,18 +212,22 @@ func NewManager(o Options) *Manager {
 	return m
 }
 
-// dialFunc returns the dial function of the pools: Options.Dial when set,
-// else the egress guard's dialer. That dialer has no timeout of its own:
-// discovery.Dial bounds the dial of all an Endpoint's addresses by
-// Upstream.spec.connectTimeout on the Manager's clock, and a second bound,
-// on the real clock, would cut a dial while a commanded clock stands still
+// dialFunc returns the dial function of the pools: dialThrough the egress
+// guard of the Node.
+func (m *Manager) dialFunc() discovery.DialFunc { return m.dialThrough(m.guard) }
+
+// dialThrough returns Options.Dial when set, else the dialer of guard. That
+// dialer has no timeout of its own: discovery.Dial bounds the dial of all an
+// Endpoint's addresses by Upstream.spec.connectTimeout on the Manager's
+// clock, and a second bound, on the real clock, would cut a dial while a
+// commanded clock stands still
 // (docs/engineering/03-testing-and-quality-strategy.md "Hermetic rule
 // scope").
-func (m *Manager) dialFunc() discovery.DialFunc {
+func (m *Manager) dialThrough(guard *egress.Guard) discovery.DialFunc {
 	if m.dial != nil {
 		return m.dial
 	}
-	d := m.guard.Dialer(0)
+	d := guard.Dialer(0)
 	d.Timeout = 0
 	return d.DialContext
 }
@@ -211,13 +250,17 @@ func (m *Manager) poke() {
 // Run serves until ctx ends: the active Endpoint source of every runtime
 // (one goroutine each), the EndpointSlice watches (one goroutine for each
 // Service), the balancer rebuilds when due (one goroutine per balancer at
-// most, 8 building at a time per Node) and the Prober. It returns after
-// every goroutine it started has stopped.
+// most, 8 building at a time per Node), the end of each client of a message
+// broker that another one replaced (one goroutine each) and the Prober. It
+// returns after every goroutine it started has stopped.
 func (m *Manager) Run(ctx context.Context) error {
 	if !m.running.CompareAndSwap(false, true) {
 		return ErrRunning
 	}
 	defer m.running.Store(false)
+	m.ends.run(true)
+	defer m.sweep()
+	defer m.ends.run(false)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	// Run started no hedge, but nobody else waits for those that outlast their legs.
@@ -238,6 +281,7 @@ func (m *Manager) Run(ctx context.Context) error {
 	}()
 	for {
 		m.syncSources(ctx, &wg, runs)
+		m.endBrokers(ctx, &wg)
 		next, ok := m.rebuild(ctx, &wg)
 		var due <-chan time.Time
 		if ok {
@@ -365,12 +409,14 @@ type Input struct {
 // with the live snapshots), its TLS entry and pools, a new Endpoint source
 // when the Revision changed it (resolved now and switched in at
 // activation), and its balancer, planned against the Node's balancer
-// budget. A Set that is never activated must still be closed.
+// budget; for a broker Upstream, the client of its broker, which connects from
+// here on. A Set that is never activated must still be closed. The Upstreams
+// whose settings no client takes are each a RefusedError.
 func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 	sts := make([]settings, len(in.Upstreams))
 	seen := make(map[string]bool, len(in.Upstreams))
 	for i := range in.Upstreams {
-		st, err := parseSettings(&in.Upstreams[i])
+		st, err := m.parse(&in.Upstreams[i])
 		if err != nil {
 			return nil, err
 		}
@@ -383,15 +429,21 @@ func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 	m.compileMu.Lock()
 	defer m.compileMu.Unlock()
 	s := &Set{m: m, ups: make(map[string]*Upstream, len(sts)), fwd: newForwarding(in.TrustedProxies)}
-	m.mu.Lock()
-	for i := range sts {
-		if err := m.prepareLocked(s, &sts[i], &in.Upstreams[i], in.Secrets); err != nil {
-			s.releaseLocked()
-			m.mu.Unlock()
-			return nil, err
-		}
+	if err := m.build(ctx, s, sts, &in); err != nil {
+		_ = s.Close()
+		return nil, err
 	}
-	m.mu.Unlock()
+	return s, nil
+}
+
+// build fills s with the Upstreams of in, whose settings are sts.
+func (m *Manager) build(ctx context.Context, s *Set, sts []settings, in *Input) error {
+	if err := m.prepare(s, sts, in); err != nil {
+		return err
+	}
+	if err := s.openBrokers(); err != nil {
+		return err
+	}
 	refreshPending(ctx, s)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -407,6 +459,9 @@ func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 	}
 	plan := m.planLocked(s)
 	for _, u := range s.sorted() {
+		if u.broker != nil {
+			continue
+		}
 		v, fallback := plan.VirtualNodes(u.rt.name)
 		u.rt.mu.Lock()
 		b, err := u.rt.balancerLocked(u.alg, v, fallback)
@@ -416,12 +471,23 @@ func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 		}
 		u.rt.mu.Unlock()
 		if err != nil {
-			s.releaseLocked()
-			return nil, err
+			return err
 		}
 	}
 	s.plan = plan
-	return s, nil
+	return nil
+}
+
+// prepare runs prepareLocked for each Upstream.
+func (m *Manager) prepare(s *Set, sts []settings, in *Input) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range sts {
+		if err := m.prepareLocked(s, &sts[i], &in.Upstreams[i], in.Secrets); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // refreshPending resolves the new sources of s, at most maxRefreshes at a
@@ -446,13 +512,14 @@ func refreshPending(ctx context.Context, s *Set) {
 
 // prepareLocked compiles one Upstream into s: its runtime reference, TLS
 // entry and, when needed, a new Endpoint source, which Compile resolves
+// next, or for a broker Upstream the link of its client, which Compile opens
 // next. m.mu is held.
 func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.Store) error {
-	rt := m.runtimes[st.runtime]
+	rt := m.runtimes[st.key()]
 	fresh := rt == nil
 	if fresh {
 		rt = newRuntime(m, st)
-		m.runtimes[st.runtime] = rt
+		m.runtimes[st.key()] = rt
 		if st.runtime != st.name {
 			sh := m.shares[st.name]
 			if sh == nil {
@@ -481,6 +548,8 @@ func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.
 		handles:  handles,
 		metrics:  handles,
 		spanName: catalog.UpstreamSpanName(st.name),
+		secured:  st.tls != nil,
+		broker:   st.broker,
 	}
 	u.repeatable = c.Repeatable
 	if rt.shared != nil {
@@ -490,6 +559,12 @@ func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.
 	rt.refs++
 	rt.mu.Unlock()
 	s.ups[st.runtime] = u
+	if st.broker != nil {
+		if err := rt.broker.join(u, st, secrets); err != nil {
+			return fmt.Errorf("upstream %q: %w", st.name, err)
+		}
+		return nil
+	}
 
 	var err error
 	if u.tls, err = rt.tlsEntry(st, st.poolKey, secrets); err == nil && st.sockets != nil {
@@ -615,7 +690,7 @@ func (m *Manager) Status() []Status {
 		rts = append(rts, entry{rt: rt, live: rt.live > 0})
 	}
 	m.mu.Unlock()
-	slices.SortFunc(rts, func(a, b entry) int { return cmp.Compare(a.rt.name, b.rt.name) })
+	slices.SortFunc(rts, func(a, b entry) int { return a.rt.key().compare(b.rt.key()) })
 	out := make([]Status, 0, len(rts))
 	for _, e := range rts {
 		st := e.rt.status()

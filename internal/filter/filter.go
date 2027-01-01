@@ -543,11 +543,14 @@ type Final struct {
 	RejectedAfter bool
 	// UpstreamReached is true when some attempt of the request reached an
 	// Upstream: it connected and finished TLS, so the Upstream may have
-	// served it. It is false when no attempt was made, as for a Node
-	// rejection before any attempt (RZ-RT-003, RZ-RT-004, RZ-RT-007,
-	// RZ-RT-014, RZ-RT-016) or an Upstream that took none (RZ-UP-005,
-	// RZ-UP-006, RZ-UP-008), and when every attempt failed to connect or
-	// to finish TLS (RZ-UP-001, RZ-UP-002). A quota Policy refunds a
+	// served it, and an attempt to publish reached a broker once it had a
+	// connection that was signed in. It is false when no attempt was made,
+	// as for a Node rejection before any attempt (RZ-RT-003, RZ-RT-004,
+	// RZ-RT-007, RZ-RT-014, RZ-RT-016, and RZ-RT-015 of a message whose
+	// expression failed) or an Upstream that took none (RZ-UP-005,
+	// RZ-UP-006, RZ-UP-008, RZ-UP-012), and when every attempt failed to
+	// connect or to finish TLS (RZ-UP-001, RZ-UP-002) or the broker refused
+	// the sign-in of the Node (RZ-UP-013). A quota Policy refunds a
 	// request no attempt reached unless a Filter served it
 	// (docs/architecture/09-traffic-management-and-resilience.md
 	// "Quotas"). The request handler sets it with Status and Code.

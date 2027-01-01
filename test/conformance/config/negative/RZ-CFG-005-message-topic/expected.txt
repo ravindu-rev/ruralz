@@ -1,0 +1,1 @@
+ruralz.yaml:20:12 error RZ-CFG-005 Upstream/events spec.messaging.topic: messaging.topic "devices/+/state": a message goes to one topic of MQTT, so + and # are not in it

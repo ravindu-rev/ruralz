@@ -1,0 +1,1 @@
+ruralz.yaml:23:7 error RZ-CFG-037 Upstream/events spec.messaging.credentials: messaging.credentials would go to endpoint "10.1.2.3:4222" in cleartext, since this Upstream has no tls (set tls; tls: {} verifies the brokers against the system roots) (endpoint set in ruralz.yaml:19:7)

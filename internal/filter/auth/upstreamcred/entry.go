@@ -19,7 +19,7 @@ import (
 )
 
 // MsgFetchFailed is the warning each failed fetch logs, with the name of
-// the Policy or the AIProvider and the failure.
+// the Policy, the AIProvider or the Upstream and the failure.
 const MsgFetchFailed = "upstream credential fetch failed"
 
 // Failures of Get and of fetches; their messages carry no secret.
@@ -35,22 +35,24 @@ var (
 	// ErrClosed is a miss of an entry whose last Lease closed.
 	ErrClosed = errors.New("credential registry entry closed")
 	// ErrExpired is a credential that expired before its fetch returned.
-	ErrExpired = Failure(emit.AIRefreshInvalid, errors.New("credential expired before its response arrived"))
+	ErrExpired = Failure(emit.RefreshInvalid, errors.New("credential expired before its response arrived"))
 	// ErrPanic is a fetch whose Source panicked.
-	ErrPanic = Failure(emit.AIRefreshInvalid, errors.New("credential fetch panicked"))
+	ErrPanic = Failure(emit.RefreshInvalid, errors.New("credential fetch panicked"))
 )
 
-// Key identifies an entry: one per Policy or AIProvider and fetch
-// parameters, so one single-flight fetch per Policy or AIProvider and
-// Node.
+// Key identifies an entry: one per Policy, AIProvider or Upstream and fetch
+// parameters, so one single-flight fetch per Policy, AIProvider or Upstream
+// and Node. One of the three names is set, so a Policy, an AIProvider and an
+// Upstream of one name never share an entry.
 type Key struct {
 	// Policy is the name of the upstream-auth Policy that sends the
-	// credential, "" when an AIProvider does.
+	// credential.
 	Policy string
-	// Provider is the name of the AIProvider whose credentials obtain it,
-	// "" when a Policy does, so a Policy and an AIProvider of one name
-	// never share an entry.
+	// Provider is the name of the AIProvider whose credentials obtain it.
 	Provider string
+	// Upstream is the name of the Upstream whose messaging.credentials
+	// obtain it, which the Node signs in to a message broker with.
+	Upstream string
 	// Params are the fetch parameters of the Policy's type: a comparable
 	// value of a type the type's package owns, so the entries of two
 	// types never meet.
@@ -61,13 +63,17 @@ type Key struct {
 
 // logAttrs returns the log attributes that name the entry's holder.
 func (k Key) logAttrs() []slog.Attr {
-	if k.Provider != "" {
+	switch {
+	case k.Provider != "":
 		return []slog.Attr{
 			slog.String(catalog.KeyResourceKind, string(v1alpha1.KindAIProvider)),
 			slog.String(catalog.KeyResourceName, k.Provider),
 		}
+	case k.Upstream != "":
+		return []slog.Attr{slog.String(catalog.KeyUpstream, k.Upstream)}
+	default:
+		return []slog.Attr{slog.String(catalog.KeyPolicy, k.Policy)}
 	}
-	return []slog.Attr{slog.String(catalog.KeyPolicy, k.Policy)}
 }
 
 // Credential is one obtained credential. It never prints: String,
@@ -114,9 +120,9 @@ type Holder struct {
 	Log     *slog.Logger
 	Age     emit.Gauge
 	// Failures counts each failed fetch, and Reasons those of each
-	// emit.AIRefresh* reason.
+	// emit.Refresh* reason.
 	Failures emit.Counter
-	Reasons  [emit.NumAIRefreshFailureReasons]emit.Counter
+	Reasons  [emit.NumRefreshFailureReasons]emit.Counter
 }
 
 // holder is a Lease's Holder with every handle set.
@@ -125,7 +131,7 @@ type holder struct {
 	log      *slog.Logger
 	age      emit.Gauge
 	failures emit.Counter
-	reasons  [emit.NumAIRefreshFailureReasons]emit.Counter
+	reasons  [emit.NumRefreshFailureReasons]emit.Counter
 }
 
 // setAge records a credential age in whole seconds.
@@ -160,7 +166,8 @@ func (f *flight) settle(c *Credential, err error) {
 	close(f.done)
 }
 
-// entry is the credential state of one Policy or AIProvider on this Node.
+// entry is the credential state of one Policy, AIProvider or Upstream on this
+// Node.
 type entry struct {
 	reg *Registry
 	key Key

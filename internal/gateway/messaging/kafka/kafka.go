@@ -411,8 +411,9 @@ func (p *publisher) why(r *record, now time.Time) error {
 }
 
 // quit ends r with what why returns, unless that is nil or r has ended already. A
-// message that is in no batch never goes out then. One in a batch stays there
-// until the batch ends, and a batch that nobody waits for does not go again.
+// message that is in no batch never goes out then, and no broker has it. One in a
+// batch stays there until the batch ends, and a batch that nobody waits for does
+// not go again.
 func (p *publisher) quit(r *record, why func(now time.Time) error) {
 	p.mu.Lock()
 	defer p.unlock()
@@ -422,6 +423,9 @@ func (p *publisher) quit(r *record, why func(now time.Time) error) {
 	err := why(p.clk.Now())
 	if err == nil {
 		return
+	}
+	if r.batch == nil && !r.seen && messaging.Reached(err) {
+		err = messaging.Unsent(err)
 	}
 	p.leave(r, err)
 	switch b := r.batch; {

@@ -627,7 +627,7 @@ func TestEndedFetchFailsWithCause(t *testing.T) {
 			}
 			wantN, wantW, wantR := uint64(0), 0, (&recReasons{}).values()
 			if tc.failed {
-				wantN, wantW, wantR = 1, 1, only(emit.AIRefreshTimeout)
+				wantN, wantW, wantR = 1, 1, only(emit.RefreshTimeout)
 			}
 			logs := string(h.logs.Bytes())
 			if n, w := failures.n.Load(), strings.Count(logs, MsgFetchFailed); n != wantN || w != wantW {

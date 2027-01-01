@@ -97,6 +97,9 @@ func TestLegRequestBodyPerAttempt(t *testing.T) {
 	if got := readAll(t, out1.Body); got != `{"b":22}` || out1.ContentLength != 8 || out1.Header.Get("Content-Length") != "8" {
 		t.Errorf("outgoing body %q, length %d", got, out1.ContentLength)
 	}
+	if _, ok := out1.Body.(snapshot.BodyHolder); ok {
+		t.Error("the body of a request for HTTP can be held, want the reader that net/http knows to be in memory")
+	}
 	rb, err := out1.GetBody()
 	if err != nil || readAll(t, rb) != `{"b":22}` {
 		t.Errorf("GetBody() = %v", err)

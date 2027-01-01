@@ -16,8 +16,8 @@ import (
 )
 
 // Registry returns the registry of a build that serves what s says. Its
-// served-feature table has the protocols kafka and nats and the messaging of an
-// Upstream, which the Event publishing track of M4 delivers: a build of M3
+// served-feature table has the protocols kafka, nats and mqtt and the messaging
+// of an Upstream, which the Event publishing track of M4 delivers: a build of M3
 // serves none of them, and one of M4 all. The Policy types are those of every
 // registry.
 func Registry(s milestone.Serving) *registry.Registry {
@@ -26,5 +26,6 @@ func Registry(s milestone.Serving) *registry.Registry {
 		{Kind: v1alpha1.KindUpstream, Path: "spec.messaging", Planned: events},
 		{Kind: v1alpha1.KindUpstream, Path: "spec.protocol", Value: "kafka", Planned: events},
 		{Kind: v1alpha1.KindUpstream, Path: "spec.protocol", Value: "nats", Planned: events},
+		{Kind: v1alpha1.KindUpstream, Path: "spec.protocol", Value: "mqtt", Planned: events},
 	}, s)
 }

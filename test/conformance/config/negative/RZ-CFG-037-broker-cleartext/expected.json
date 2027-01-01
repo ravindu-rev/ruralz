@@ -1,0 +1,28 @@
+[
+  {
+    "code": "RZ-CFG-037",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 23,
+    "column": 7,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "credentials"
+    ],
+    "message": "messaging.credentials would go to endpoint \"10.1.2.3:4222\" in cleartext, since this Upstream has no tls",
+    "hint": "set tls; tls: {} verifies the brokers against the system roots",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 19,
+        "column": 7,
+        "message": "endpoint set in"
+      }
+    ]
+  }
+]

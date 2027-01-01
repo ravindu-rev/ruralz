@@ -1,0 +1,1 @@
+ruralz.yaml:42:5 error RZ-CFG-005 Route/orders spec.mirrors: mirrors copy what a Route sends to http, grpc or graphql Upstreams, and Upstream "events" has protocol kafka (remove mirrors) (declared in ruralz.yaml:10:1)

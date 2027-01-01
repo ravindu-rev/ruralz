@@ -87,7 +87,10 @@ func TestDispatch(t *testing.T) {
 		{"transcoded upgrade", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolGRPC, Transcoder: transcoder, Forward: forward, Body: gated}, http11, "websocket", 400, codeWebSocket, nil, false},
 		{"ai request", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolAI, Decoder: decoder, Forward: forward, Body: gated}, http11, "", 200, "", []string{"decoder", "forward"}, true},
 		{"ai upgrade", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolAI, Decoder: decoder, Forward: forward, Body: gated}, http11, "websocket", 400, codeWebSocket, nil, false},
-		{"unserved protocol", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolKafka, Forward: forward}, http11, "", 500, codeFault, nil, false},
+		{"published request", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolKafka, Forward: forward, Body: gated}, http11, "", 200, "", []string{"forward"}, true},
+		{"published upgrade", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolNATS, Forward: forward, Body: gated}, http11, "websocket", 400, codeWebSocket, nil, false},
+		{"message that nothing publishes", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolMQTT}, http11, "", 500, codeFault, nil, false},
+		{"unserved protocol", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolAI, Forward: forward}, http11, "", 500, codeFault, nil, false},
 		{"unserved protocol upgrade", handlertest.Route{Protocol: v1alpha1.UpstreamProtocolWebSocket}, http11, "websocket", 500, codeFault, nil, false},
 		{"nothing to forward", handlertest.Route{}, http11, "", 500, codeFault, nil, true},
 	}

@@ -59,7 +59,11 @@
 // reads a body whole. A stream is a session with a websocket Upstream, or a
 // call of a match.grpc Route unless the descriptors of each grpc Upstream
 // prove every matched method unary (Options.Methods). A transform.request
-// that reads no body runs on both. In the chain of a composition that calls
+// that reads no body runs on both. A Route that publishes to a message broker
+// has a request body and an answer without one, so a cache Policy and one
+// that reads the response body whole are findings there, and on the broker's
+// Upstream every auth.upstream-* Policy and one that runs in
+// onUpstreamResponseBody. In the chain of a composition that calls
 // an ai Upstream, an ai.* Policy other than ai.token-budget, and that one
 // outside mode: aggregate, is RZ-CFG-005
 // (docs/architecture/06-ai-llm-gateway.md "Several models in one Route").
@@ -154,8 +158,9 @@ type Options struct {
 	Body registry.BodyOracle
 	// Refs tells whether a CEL field of a transform.request or
 	// transform.response reads the body the Policy acts on, which makes it
-	// a gate that no stream can run (RZ-CFG-064). Resolve asks it only in
-	// a Bundle with a websocket Upstream or a Route with match.grpc. Every
+	// a gate that no stream, or no answer of a message broker, can run
+	// (RZ-CFG-064). Resolve asks it only in a Bundle with a websocket
+	// Upstream or one of a message broker, or a Route with match.grpc. Every
 	// binary passes its CEL compiler (expr.Compiler implements
 	// registry.CELRefs). When Refs is nil and such a field must be asked,
 	// Resolve fails with registry.ErrNoCELRefs. Resolve calls it as it
@@ -425,7 +430,7 @@ func (r *Resolver) checkPolicies(w *worker, b *hub.Bundle, files *tree.FileTable
 // programming error that earlier stages exclude: a Policy type the
 // registry does not list (registry.ErrUnknownType), an authz.cel rule
 // without Options.Body (registry.ErrNoBodyOracle), a transform's CEL field
-// that decides whether a stream can run it without Options.Refs
+// that decides whether a protocol can run it without Options.Refs
 // (registry.ErrNoCELRefs) or a hub.Resource.Config whose type is not the
 // Policy type's config type.
 func (r *Resolver) Resolve(ctx context.Context, b *hub.Bundle, files *tree.FileTable, workers int) (map[string]*hub.Chain, diag.List, error) {

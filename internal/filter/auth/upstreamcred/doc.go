@@ -6,18 +6,20 @@
 // authentication"): the Node-wide filter.Component from which the
 // upstream-auth Policy types obtain the credentials they fetch, the tokens
 // of auth.upstream-oauth2 and the keyless credentials of
-// auth.upstream-sigv4, and AIProviders those of their credentials.oauth2
-// and credentials.sigv4. Each type brings a Source, which obtains one
-// credential; the Registry decides when to fetch, shares the result and
-// keeps it fresh, under one set of rules.
+// auth.upstream-sigv4, AIProviders those of their credentials.oauth2 and
+// credentials.sigv4, and Upstreams those that a Node signs in to a message
+// broker with, messaging.credentials.oauth2 and messaging.credentials.sigv4.
+// Each type brings a Source, which obtains one credential; the Registry
+// decides when to fetch, shares the result and keeps it fresh, under one set
+// of rules.
 //
 // # Entries
 //
-// The Registry holds one entry per Policy or AIProvider and fetch
+// The Registry holds one entry per Policy, AIProvider or Upstream and fetch
 // parameters (Key). Filters built for the same Policy and parameters, such
 // as those of consecutive snapshots, share the entry and its credential, as
-// the snapshots' credentials of one AIProvider do, and changed parameters
-// get another entry, which fetches anew. A Filter holds its entry through a
+// the snapshots' credentials of one AIProvider or Upstream do, and changed
+// parameters get another entry, which fetches anew. A Filter holds its entry through a
 // Lease (Acquire); the newest Lease lends the secret table
 // the entry's fetches read, so a fetch reads the secrets of the newest
 // snapshot. The last Close of an entry's Leases closes it: its refresh is
@@ -66,8 +68,8 @@
 // credential in whole seconds, after each fetch and, when it changed, on
 // the request path; each failed fetch adds one to the failures counter and
 // to the counter of its reason, and logs one warning, MsgFetchFailed, with
-// the name of the Policy or the AIProvider and the failure, never a
-// credential. A Source gives the reason of what it knows of (Failure): a
+// the name of the Policy, the AIProvider or the Upstream and the failure,
+// never a credential. A Source gives the reason of what it knows of (Failure): a
 // secret it cannot use, an answer other than 200 (ReasonOfStatus) and one
 // that holds no credential; the Registry finds that of a request without an
 // answer. A Credential prints as secret.Redacted.

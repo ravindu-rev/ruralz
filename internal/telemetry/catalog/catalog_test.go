@@ -98,9 +98,12 @@ func m1Families() []family {
 		{UpstreamEjectionsTotal, Counter, BoundsNone, "{ejections}", []string{"upstream", "reason=passive|active"}, U, false},
 		{UpstreamHealthyEndpoints, Gauge, BoundsNone, "{endpoints}", []string{"upstream"}, U, false},
 		{UpstreamProbesSkippedTotal, Counter, BoundsNone, "{probes}", []string{"upstream"}, U, false},
-		{UpstreamDegradedInfo, Gauge, BoundsNone, "1", []string{"upstream", "reason=panic|discovery_stale|balancer_budget"}, U, false},
-		{UpstreamCELErrorsTotal, Counter, BoundsNone, "{errors}", []string{"upstream", "field=hashKey|retryOn|failureWhen|when"}, U, false},
+		{UpstreamDegradedInfo, Gauge, BoundsNone, "1", []string{"upstream", "reason=panic|discovery_stale|balancer_budget|broker_unreachable"}, U, false},
+		{UpstreamCELErrorsTotal, Counter, BoundsNone, "{errors}", []string{"upstream", "field=hashKey|retryOn|failureWhen|when|topicExpression|key|headers|messageId"}, U, false},
 		{UpstreamPoolConnections, Gauge, BoundsNone, "{connections}", []string{"upstream", "state=idle|active"}, U, false},
+		{UpstreamUnconfirmedMessages, Gauge, BoundsNone, "{messages}", []string{"upstream"}, U, false},
+		{UpstreamSignInAgeSeconds, Gauge, BoundsNone, "s", []string{"upstream"}, U, false},
+		{UpstreamRefreshFailuresTotal, Counter, BoundsNone, "{failures}", []string{"upstream", "reason=secret|connect|timeout|denied|unavailable|invalid"}, U, false},
 		{UpstreamMirrorsTotal, Counter, BoundsNone, "{mirrors}", []string{"route", "upstream", "result=sent|dropped|failed"}, R, false},
 		{StateCallDurationSeconds, Histogram, BoundsFast, "s", []string{"op=" + ops, "zone=same|cross|unknown"}, L, true},
 		{StateCallsTotal, Counter, BoundsNone, "{calls}", []string{"op=" + ops, "result=ok|error|timeout|skipped"}, L, true},
@@ -364,7 +367,8 @@ func TestReasons(t *testing.T) {
 	// The M1 degraded reasons plus semantic_cache_unsupported, crl_stale
 	// and cache_revalidation_saturated, then the authz.geoip database's
 	// geoip_database_stale, the Plugin host's reasons, the artifact
-	// signing reasons, the revocation list's and those of Control mode.
+	// signing reasons, the revocation list's, those of Control mode and that of a
+	// message broker.
 	want := []string{
 		"lkg_boot", "lkg_write_failed", "state_store_memory_fallback", "state_store_unauthenticated",
 		"state_store_breaker_open", "state_store_eviction_policy", "semantic_cache_unsupported",
@@ -375,6 +379,7 @@ func TestReasons(t *testing.T) {
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off", "plugin_signature_off",
 		"oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
 		"revocation_file_stale", "detached", "state_store_memory_multi_node", "node_count_unknown",
+		"broker_unreachable",
 	}
 	if !slices.Equal(ReasonNames(), want) {
 		t.Fatalf("ReasonNames = %v", ReasonNames())
@@ -398,6 +403,7 @@ func TestReasons(t *testing.T) {
 		ReasonGeoIPDatabaseStale.String() != "geoip_database_stale" || ReasonDetached.String() != "detached" ||
 		ReasonStateStoreMemoryMultiNode.String() != "state_store_memory_multi_node" ||
 		ReasonNodeCountUnknown.String() != "node_count_unknown" ||
+		ReasonBrokerUnreachable.String() != "broker_unreachable" ||
 		ReasonSemanticCacheUnsupported.String() != "semantic_cache_unsupported" {
 		t.Error("named reasons do not match their constants")
 	}

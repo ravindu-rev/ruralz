@@ -1,0 +1,1 @@
+ruralz.yaml:34:7 error RZ-CFG-005 Route/orders spec.graphql.operation: graphql.operation goes to graphql Upstreams or a supergraph, and Upstream "events" has protocol mqtt (declared in ruralz.yaml:10:1)

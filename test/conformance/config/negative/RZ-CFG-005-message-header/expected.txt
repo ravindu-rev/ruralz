@@ -1,0 +1,3 @@
+ruralz.yaml:22:19 error RZ-CFG-005 Upstream/events spec.messaging.headers["order id"]: messaging.headers "order id": the name of a header is a token of RFC 9110: ASCII letters, digits and !#$%&'*+-.^_`|~
+ruralz.yaml:24:16 error RZ-CFG-005 Upstream/events spec.messaging.headers.partner: messaging.headers "partner" and "Partner" differ in letter case alone, and so name one header ("Partner" set in ruralz.yaml:23:16)
+ruralz.yaml:25:20 error RZ-CFG-005 Upstream/events spec.messaging.headers.traceparent: messaging.headers "traceparent": the Node writes this header itself

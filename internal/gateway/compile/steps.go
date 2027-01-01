@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
@@ -37,22 +39,38 @@ func Serve(pl *pipeline.Pipeline, v *hub.Validated, files *tree.FileTable) (diag
 
 // serve is the serve check, step 7 of the validation gate: every resource
 // of v, whether a Route reaches it or not, against what the release serves
-// (pipeline.Pipeline.Unserved, which ruralz warns from) and, on a Node in
-// FIPS 140-3 mode, against what that mode excludes. It returns every
-// RZ-CFG-040 finding, sorted.
+// (pipeline.Pipeline.Unserved, which ruralz warns from), against the message
+// brokers that the Node has clients for and, on a Node in FIPS 140-3 mode,
+// against what that mode excludes. It returns every RZ-CFG-040 finding, sorted.
 func (c *Compiler) serve(v *hub.Validated, loc locator) (diag.List, error) {
 	out, err := c.d.Pipeline.Unserved(v.Bundle, loc.files)
-	if err != nil || !c.d.FIPS {
+	if err != nil {
 		return out, err
 	}
+	refused := func(r *hub.Resource, path diag.Path) bool {
+		return slices.ContainsFunc(out, func(d diag.Diagnostic) bool {
+			return d.Resource != nil && *d.Resource == *r.ResourceID() && d.Path.String() == path.String()
+		})
+	}
 	for _, r := range v.Bundle.Resources() {
-		for _, path := range http3Fields(r) {
-			out = append(out, loc.finding(registry.CodeUnserved, r, path, errFIPS))
+		if u, ok := hub.Object[v1alpha1.Upstream](r); ok && u != nil {
+			protocol, path := u.Spec.Protocol, specPath("protocol")
+			if brokermsg.IsBroker(protocol) && !c.d.Upstreams.HasClient(protocol) && !refused(r, path) {
+				out = append(out, loc.finding(registry.CodeUnserved, r, path, fmt.Errorf("%w %s", errNoClient, protocol)))
+			}
+		}
+		if c.d.FIPS {
+			for _, path := range http3Fields(r) {
+				out = append(out, loc.finding(registry.CodeUnserved, r, path, errFIPS))
+			}
 		}
 	}
 	out.Sort()
 	return out, nil
 }
+
+// errNoClient is the finding of an Upstream whose message broker the Node cannot talk to.
+var errNoClient = errors.New("this build has no client for the protocol")
 
 // errFIPS is the finding of a field that asks for HTTP/3 on a Node in FIPS
 // 140-3 mode: quic-go protects the first packets of a connection outside

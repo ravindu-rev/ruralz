@@ -4,8 +4,10 @@
 package tlsconf
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"sync"
@@ -45,7 +47,9 @@ type ClientSpec struct {
 // the failed half's current Store value, the failed half is registered
 // again (renewable, rewatch), so secret_rotation_failed clears with the
 // pair. The owner (the Upstream runtime or the telemetry runtime) calls
-// Close when it drops the configuration.
+// Close when it drops the configuration. An owner whose connections last, and
+// keep what they were opened with, is told when new ones would differ
+// (OnRotate).
 type ClientConfig struct {
 	cur     atomic.Pointer[tls.Config]
 	pair    atomic.Pointer[tls.Certificate]
@@ -59,6 +63,10 @@ type ClientConfig struct {
 	ready, closed          bool
 	stops                  []func()
 	cert, key              half // the watches of the client pair's halves
+	// bundle is the published CA bundle: a hash of the last caVal that parsed.
+	bundle [sha256.Size]byte
+	// onRotate is told of a rotation that changed the fingerprint (OnRotate).
+	onRotate func()
 }
 
 // Upstream builds the TLS configuration of an Upstream with a tls block:
@@ -185,10 +193,18 @@ const (
 // rewatch).
 func (c *ClientConfig) rotate(s slot, v secret.Value) error {
 	c.mu.Lock()
+	before := c.fingerprintLocked()
 	renew, err := c.rotateLocked(s, v)
+	tell := c.onRotate
+	if c.closed || !c.ready || c.fingerprintLocked() == before {
+		tell = nil
+	}
 	c.mu.Unlock()
 	if renew != nil {
 		rewatch(&c.mu, &c.closed, &c.stops, c.secrets, renew)
+	}
+	if tell != nil {
+		tell()
 	}
 	return err
 }
@@ -252,11 +268,12 @@ func (c *ClientConfig) buildLocked(s slot) error {
 	case slotCA:
 		var roots *x509.CertPool
 		if c.spec.CACertificate != nil {
-			pool, err := parseCertPool(c.caVal.Reveal())
+			bundle := c.caVal.Reveal()
+			pool, err := parseCertPool(bundle)
 			if err != nil {
 				return fmt.Errorf("tls.caCertificate: %w", err)
 			}
-			roots = pool
+			roots, c.bundle = pool, sha256.Sum256(bundle)
 		}
 		cfg := Client(roots)
 		cfg.ServerName = c.spec.SNI
@@ -303,6 +320,40 @@ func (c *ClientConfig) ForHost(host string) *tls.Config {
 		cfg.ServerName = serverName(host)
 	}
 	return cfg
+}
+
+// Fingerprint stands for what new connections trust and present: the CA bundle
+// and the client certificate chain. Two configurations of equal ClientSpecs with
+// equal fingerprints open the same connections. It tells no secret.
+func (c *ClientConfig) Fingerprint() [sha256.Size]byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.fingerprintLocked()
+}
+
+// fingerprintLocked is Fingerprint. Callers hold c.mu.
+func (c *ClientConfig) fingerprintLocked() [sha256.Size]byte {
+	h := sha256.New()
+	_, _ = h.Write(c.bundle[:])
+	if p := c.pair.Load(); p != nil {
+		for _, der := range p.Certificate {
+			_, _ = h.Write(binary.BigEndian.AppendUint64(nil, uint64(len(der))))
+			_, _ = h.Write(der)
+		}
+	}
+	return [sha256.Size]byte(h.Sum(nil))
+}
+
+// OnRotate has fn called after each rotation that changed the fingerprint, in
+// the place of the function that an earlier call gave. It is for who holds a
+// connection that lasts: that one keeps what it was opened with, so the rotation
+// reaches the server only with another one. fn runs on the goroutine of the
+// secret's watch without a lock of c, and must not block. Close ends the calls,
+// but for one that is under way.
+func (c *ClientConfig) OnRotate(fn func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onRotate = fn
 }
 
 // Close stops following rotations; the last configuration stays usable.

@@ -57,6 +57,8 @@ type normShape struct {
 	// those with a response body gate (Shape.GatedRoutes) and sessions those with
 	// GraphQL sessions (Shape.SessionRoutes).
 	cached, gated, sessions map[string]bool
+	// brokers are the Upstreams of message brokers (Shape.Brokers) by name.
+	brokers map[string]emit.BrokerShape
 	// mirrors are the Route mirrors (Shape.Mirrors), sorted by Route, then
 	// Upstream.
 	mirrors []emit.MirrorShape
@@ -67,8 +69,8 @@ type normShape struct {
 // Policy's codes, and rejects empty, reserved and duplicate names, a
 // plugin Policy without a Plugin and another one with it, a tool of a Policy
 // that is no MCP Server, a marked Route (cached, gated or with sessions) that is
-// not a Route and a mirror of a Route that is not a Route, so any permutation of a
-// Shape admits identically. A marked Route may repeat (a Route with cache Policies
+// not a Route, a broker that is not an Upstream or stands there twice and a mirror
+// of a Route that is not a Route, so any permutation of a Shape admits identically. A marked Route may repeat (a Route with cache Policies
 // at two scopes): it is marked once, as Policy codes are deduplicated. The tools
 // of a Policy keep their order, which their handles have.
 func normalize(s emit.Shape) (normShape, error) {
@@ -90,6 +92,9 @@ func normalize(s emit.Shape) (normShape, error) {
 		return n, err
 	}
 	if n.upstreams, err = sortedNames("Upstream", s.Upstreams); err != nil {
+		return n, err
+	}
+	if n.brokers, err = brokersByName(s.Brokers, n.upstreams); err != nil {
 		return n, err
 	}
 	if n.mirrors, err = sortedMirrors(s.Mirrors, n.routes); err != nil {
@@ -177,6 +182,40 @@ func (n *normShape) records(f *family, name string) bool {
 	default:
 		return true
 	}
+}
+
+// upstreamRecords reports whether the Upstream named name records family f: what comes
+// of a balancer, a health check or a hedge only one that is not of a message broker, the messages
+// without confirmation only one that is, those of its credentials only one whose
+// credentials the Node fetches, and every other one always.
+func (n *normShape) upstreamRecords(f *family, name string) bool {
+	b, broker := n.brokers[name]
+	switch f.cat.Name {
+	case catalog.UpstreamEjectionsTotal, catalog.UpstreamHealthyEndpoints, catalog.UpstreamProbesSkippedTotal, catalog.UpstreamHedgesTotal:
+		return !broker
+	case catalog.UpstreamUnconfirmedMessages:
+		return broker
+	case catalog.UpstreamSignInAgeSeconds, catalog.UpstreamRefreshFailuresTotal:
+		return b.Fetches
+	default:
+		return true
+	}
+}
+
+// brokersByName returns the Upstreams of message brokers by name, each one of upstreams
+// (sorted).
+func brokersByName(in []emit.BrokerShape, upstreams []string) (map[string]emit.BrokerShape, error) {
+	out := make(map[string]emit.BrokerShape, len(in))
+	for _, b := range in {
+		if _, ok := slices.BinarySearch(upstreams, b.Upstream); !ok {
+			return nil, fmt.Errorf("%w: broker Upstream %q is not an Upstream", ErrShape, b.Upstream)
+		}
+		if _, ok := out[b.Upstream]; ok {
+			return nil, fmt.Errorf("%w: duplicate broker Upstream %q", ErrShape, b.Upstream)
+		}
+		out[b.Upstream] = b
+	}
+	return out, nil
 }
 
 func sortedNames(kind string, in []string) ([]string, error) {
@@ -292,7 +331,7 @@ func (r *Registry) decide(n normShape) []unit {
 	units = r.decideResources(b, units, roleRoute, n.routes, n.records, b.lim.StripedRoutes)
 	units = r.decideMirrors(b, units, n.mirrors)
 	units = r.decideCalls(b, units, &n.ai)
-	return r.decideResources(b, units, roleUpstream, n.upstreams, nil, b.lim.StripedUpstreams)
+	return r.decideResources(b, units, roleUpstream, n.upstreams, n.upstreamRecords, b.lim.StripedUpstreams)
 }
 
 // decideMirrors appends the units of the Route mirror families, one per
@@ -646,7 +685,7 @@ func (p *Plan) AIModel(route, aimodel string) *emit.AIModelMetrics { return p.ai
 // AICredential implements emit.Plan: the handles of the credentials that the
 // Node fetches for the AIProvider provider. One the Shape does not name in
 // emit.AIShape.Credentials records nothing.
-func (p *Plan) AICredential(provider string) *emit.AICredentialMetrics {
+func (p *Plan) AICredential(provider string) *emit.CredentialMetrics {
 	return p.ai.credential(provider)
 }
 

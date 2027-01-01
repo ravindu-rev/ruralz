@@ -60,6 +60,16 @@ var (
 	errReserved  = errors.New("the Node writes this header itself")
 )
 
+// IsBroker reports whether an Upstream of protocol is a message broker.
+func IsBroker(protocol v1alpha1.UpstreamProtocol) bool {
+	switch protocol {
+	case v1alpha1.UpstreamProtocolKafka, v1alpha1.UpstreamProtocolNATS, v1alpha1.UpstreamProtocolMQTT:
+		return true
+	default:
+		return false
+	}
+}
+
 // CheckTopic returns the rule that name breaks as the topic or subject that
 // messages of protocol go to, or nil.
 func CheckTopic(protocol v1alpha1.UpstreamProtocol, name string) error {

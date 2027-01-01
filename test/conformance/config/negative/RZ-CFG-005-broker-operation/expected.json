@@ -1,0 +1,27 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 34,
+    "column": 7,
+    "resource": {
+      "kind": "Route",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "graphql",
+      "operation"
+    ],
+    "message": "graphql.operation goes to graphql Upstreams or a supergraph, and Upstream \"events\" has protocol mqtt",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 10,
+        "column": 1,
+        "message": "declared in"
+      }
+    ]
+  }
+]

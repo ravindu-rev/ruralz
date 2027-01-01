@@ -1,0 +1,64 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 22,
+    "column": 19,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "headers",
+      "order id"
+    ],
+    "message": "messaging.headers \"order id\": the name of a header is a token of RFC 9110: ASCII letters, digits and !#$%&'*+-.^_`|~"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 24,
+    "column": 16,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "headers",
+      "partner"
+    ],
+    "message": "messaging.headers \"partner\" and \"Partner\" differ in letter case alone, and so name one header",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 23,
+        "column": 16,
+        "message": "\"Partner\" set in"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 25,
+    "column": 20,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "headers",
+      "traceparent"
+    ],
+    "message": "messaging.headers \"traceparent\": the Node writes this header itself"
+  }
+]

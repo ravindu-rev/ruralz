@@ -37,6 +37,9 @@ type Status struct {
 	Panic bool
 	// Endpoints are the current Endpoints in identity order.
 	Endpoints []EndpointStatus
+	// Broker is set for an Upstream with a broker's protocol, which has none of
+	// Source, Balancers, InFlight, Pending, Panic and Endpoints.
+	Broker *BrokerStatus
 }
 
 // EndpointStatus is one Endpoint's state.
@@ -53,6 +56,12 @@ type EndpointStatus struct {
 // status reads the runtime's state.
 func (rt *runtime) status() Status {
 	st := Status{Name: rt.name}
+	st.Breaker = rt.res.Breaker().Stats()
+	st.RetryOriginals, st.RetryRetries = rt.res.Budget().InFlight()
+	if rt.broker != nil {
+		st.Broker = rt.broker.status()
+		return st
+	}
 	rt.mu.Lock()
 	tab := rt.table
 	if rt.provider != nil {
@@ -62,9 +71,7 @@ func (rt *runtime) status() Status {
 		st.Balancers = append(st.Balancers, b.bal.Info())
 	}
 	rt.mu.Unlock()
-	st.Breaker = rt.res.Breaker().Stats()
 	st.InFlight, st.Pending = rt.res.Bulkhead().InFlight(), rt.res.Bulkhead().Pending()
-	st.RetryOriginals, st.RetryRetries = rt.res.Budget().InFlight()
 	rt.statusMu.Lock()
 	st.Panic = rt.panicOn
 	rt.statusMu.Unlock()
@@ -117,6 +124,9 @@ func withNoops(m *emit.UpstreamMetrics) *emit.UpstreamMetrics {
 	}
 	if out.HealthyEndpoints == nil {
 		out.HealthyEndpoints = g
+	}
+	if out.Unconfirmed == nil {
+		out.Unconfirmed = g
 	}
 	for i := range out.BreakerState {
 		if out.BreakerState[i] == nil {

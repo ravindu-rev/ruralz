@@ -1,0 +1,87 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 21,
+    "column": 10,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "key"
+    ],
+    "message": "messaging.key applies to protocol kafka only, and this Upstream has protocol nats"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 22,
+    "column": 11,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "acks"
+    ],
+    "message": "messaging.acks leader applies to protocol kafka only, and this Upstream has protocol nats"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 23,
+    "column": 18,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "compression"
+    ],
+    "message": "messaging.compression applies to protocol kafka only, and this Upstream has protocol nats"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 24,
+    "column": 18,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "partitioner"
+    ],
+    "message": "messaging.partitioner applies to protocol kafka only, and this Upstream has protocol nats"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 25,
+    "column": 13,
+    "resource": {
+      "kind": "Upstream",
+      "name": "events"
+    },
+    "path": [
+      "spec",
+      "messaging",
+      "retain"
+    ],
+    "message": "messaging.retain applies to protocol mqtt only, and this Upstream has protocol nats"
+  }
+]

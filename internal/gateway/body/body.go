@@ -24,7 +24,8 @@
 //     the request, and gives the whole body again to the Route.
 //   - Request implements snapshot.RequestBody over the gate or the client
 //     stream. A gate may hold one message of a call, whose readers hand it over
-//     whole (NewMessage, Framed).
+//     whole (NewMessage, Framed). Whoever reads a gated body for longer than the
+//     request lasts holds it (Request.Hold), and has its memory reserved until then.
 //   - Build has a conversion write what it makes of a body within a limit, and
 //     charges the room for it first; Made implements snapshot.RequestBody over such
 //     a body.

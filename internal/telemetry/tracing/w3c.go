@@ -15,7 +15,7 @@ const (
 	HeaderTracestate  = "Tracestate"
 )
 
-// Carrier keys of the W3C fields for non-HTTP legs (lower case).
+// The names of the W3C fields in lower case, as HTTP/2 and message brokers carry them.
 const (
 	KeyTraceparent = "traceparent"
 	KeyTracestate  = "tracestate"

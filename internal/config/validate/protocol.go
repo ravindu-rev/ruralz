@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/pinned"
@@ -271,13 +272,11 @@ func (u *unit) pinned(at diag.Path, c *v1alpha1.PinnedContent) {
 // protocolFields checks the fields of an Upstream that only some protocols
 // use (docs/architecture/02-configuration-model.md "Upstream"), each
 // RZ-CFG-005: a field another protocol would ignore, the TLS that httpVersion
-// h2c excludes and http3 needs, and the settings of a WebSocket session.
+// h2c excludes and http3 needs, and the settings of a WebSocket session. The
+// healthCheck of a message broker is a finding as a whole (brokerClient).
 func (u *unit) protocolFields(sp *v1alpha1.UpstreamSpec) {
 	u.httpVersion(sp)
-	only := func(field, protocols string, path ...diag.PathElem) {
-		u.report(CodeSchema, specPath(path...),
-			field+" applies to protocol "+protocols+" only, and this Upstream has protocol "+string(sp.Protocol), "", nil)
-	}
+	only := func(field, protocols string, path ...diag.PathElem) { u.only(sp, field, protocols, specPath(path...)) }
 	if sp.GRPC != nil {
 		if sp.Protocol != v1alpha1.UpstreamProtocolGRPC && sp.Protocol != v1alpha1.UpstreamProtocolHTTP {
 			only("grpc", "grpc or http", diag.Field("grpc"))
@@ -294,7 +293,7 @@ func (u *unit) protocolFields(sp *v1alpha1.UpstreamSpec) {
 		}
 		u.webSocket(ws)
 	}
-	if sp.HealthCheck != nil && sp.HealthCheck.Active != nil {
+	if sp.HealthCheck != nil && sp.HealthCheck.Active != nil && !brokermsg.IsBroker(sp.Protocol) {
 		a := sp.HealthCheck.Active
 		active := []diag.PathElem{diag.Field("healthCheck"), diag.Field("active")}
 		grpc := sp.Protocol == v1alpha1.UpstreamProtocolGRPC
@@ -306,6 +305,12 @@ func (u *unit) protocolFields(sp *v1alpha1.UpstreamSpec) {
 				"the check of a grpc Upstream is a grpc.health.v1 call, which has no path", "remove path; service names what the check asks about", nil)
 		}
 	}
+}
+
+// only reports a field at path that only Upstreams of protocols use, and sp is of
+// another one.
+func (u *unit) only(sp *v1alpha1.UpstreamSpec, field, protocols string, path diag.Path) {
+	u.report(CodeSchema, path, field+" applies to protocol "+protocols+" only, and this Upstream has protocol "+string(sp.Protocol), "", nil)
 }
 
 // httpVersion checks the HTTP version an Upstream pins: only toward an http

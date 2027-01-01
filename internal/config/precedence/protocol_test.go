@@ -412,6 +412,176 @@ func TestStreamExclusion(t *testing.T) {
 	}
 }
 
+// amend applies mods to the Policy name of b.
+func amend(b *builder, name string, mods ...func(*v1alpha1.PolicySpec)) {
+	for _, r := range b.rs {
+		if p, ok := r.Object.(*v1alpha1.Policy); ok && r.Name == name {
+			for _, mod := range mods {
+				mod(&p.Spec)
+			}
+		}
+	}
+}
+
+// brokerProtocols are the protocols of the Upstreams that take messages.
+func brokerProtocols() []v1alpha1.UpstreamProtocol {
+	return []v1alpha1.UpstreamProtocol{v1alpha1.UpstreamProtocolKafka, v1alpha1.UpstreamProtocolNATS, v1alpha1.UpstreamProtocolMQTT}
+}
+
+// TestMessagePolicies covers the client leg of a Route that publishes to a
+// message broker: a Policy that caches or reads the response body whole is
+// RZ-CFG-064, since the confirmation of a message has no body, at its
+// PolicyRef when the Route attaches it and at spec.excludePolicies when it
+// inherits it. The request has its body, so no Policy that reads that one is a
+// finding, which on a stream it would be.
+func TestMessagePolicies(t *testing.T) {
+	const why = `which no message to Upstream "up" gets: its broker answers with a confirmation, which has no body`
+	unfit := []string{"cache", "sign", "t-resp-body", "t-resp-value", "t-resp-when"}
+	types := map[string]string{
+		"cache": "cache", "sign": "auth.jwt-sign", "t-resp-body": "transform.response", "t-resp-value": "transform.response", "t-resp-when": "transform.response",
+	}
+	for _, protocol := range brokerProtocols() {
+		for _, tc := range []struct {
+			name, field, prefix, hint string
+			inherited                 bool
+			mods                      []func(*v1alpha1.PolicySpec)
+		}{
+			{"own", fieldPolicies, "", "", false, nil},
+			{"inherited", fieldExclude, "Gateway ", " (name %q in spec.excludePolicies)", true, nil},
+			{"inherited and locked", fieldExclude, "Gateway ", " (%q has overridable: false, so no Route can exclude it)", true, []func(*v1alpha1.PolicySpec){locked}},
+		} {
+			t.Run(string(protocol)+"/"+tc.name, func(t *testing.T) {
+				attached := clientPolicies(tc.inherited)
+				var want []string
+				_, got := runFit(t, func(b *builder) {
+					_, needs := streamPolicies(b)
+					b.speaking(protocol, "up")
+					for _, name := range attached {
+						amend(b, name, tc.mods...)
+					}
+					if tc.inherited {
+						b.gateway(attached...)
+						b.route("r", nil, nil, []string{"up"})
+					} else {
+						b.route("r", attached, nil, []string{"up"})
+					}
+					for _, name := range unfit {
+						if !slices.Contains(attached, name) {
+							continue
+						}
+						line := fmt.Sprintf("RZ-CFG-064 Route/r spec.%s[name=%s]: %sPolicy %q (%s) %s, %s", tc.field, name, tc.prefix, name, types[name], needs[name], why)
+						if tc.hint != "" {
+							line += fmt.Sprintf(tc.hint, name)
+						}
+						want = append(want, line)
+					}
+				})
+				// cache beside a Policy that a hit would skip is RZ-CFG-038
+				// on every protocol.
+				got = slices.DeleteFunc(got, func(s string) bool { return strings.HasPrefix(s, "RZ-CFG-038 ") })
+				if !slices.Equal(got, want) {
+					t.Errorf("findings:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+				}
+			})
+		}
+	}
+}
+
+// TestMessageRoutes covers which Routes publish: those that name an Upstream
+// of a message broker in spec.upstreams. One that no longer inherits the
+// Policy, by excluding or replacing it, has nothing to report; an Upstream
+// that only a composition step or a subgraph names, which stage H refuses,
+// makes no Route publish; and beside a websocket Upstream, which stage H
+// refuses too, a Policy is one finding, not two.
+func TestMessageRoutes(t *testing.T) {
+	const answer = `"reply" (transform.response) needs the whole response body, which `
+	const message = answer + `no message to Upstream "events" gets: its broker answers with a confirmation, which has no body`
+	for _, tc := range []struct {
+		name  string
+		route func(b *builder)
+		want  []string
+	}{
+		{"its own Upstream", func(b *builder) { b.route("r", nil, nil, []string{"events"}) }, []string{
+			"RZ-CFG-064 Route/r spec.excludePolicies[name=reply]: Gateway Policy " + message + ` (name "reply" in spec.excludePolicies)`,
+		}},
+		{"the first of two", func(b *builder) { b.route("r", nil, nil, []string{"later", "events"}) }, []string{
+			"RZ-CFG-064 Route/r spec.excludePolicies[name=reply]: Gateway Policy " + strings.Replace(message, "events", "later", 1) + ` (name "reply" in spec.excludePolicies)`,
+		}},
+		{"excluded", func(b *builder) { b.route("r", nil, []string{"reply"}, []string{"events"}) }, nil},
+		{"replaced", func(b *builder) { b.route("r", []string{"fields"}, nil, []string{"events"}) }, nil},
+		{"no Upstream of its own", func(b *builder) { b.route("r", nil, nil, nil) }, nil},
+		{"an http Upstream", func(b *builder) { b.route("r", nil, nil, []string{"web"}) }, nil},
+		{"an unresolved Upstream beside it", func(b *builder) { b.route("r", nil, nil, []string{"ghost", "events"}) }, []string{
+			"RZ-CFG-064 Route/r spec.excludePolicies[name=reply]: Gateway Policy " + message + ` (name "reply" in spec.excludePolicies)`,
+		}},
+		{"a composition step", func(b *builder) {
+			composed(b.route("r", nil, nil, nil), v1alpha1.CompositionModeSequential, "web", "events")
+		}, nil},
+		{"a subgraph", func(b *builder) { federated(b.route("r", nil, nil, nil), "events") }, nil},
+		{"beside a websocket Upstream", func(b *builder) { b.route("r", nil, nil, []string{"events", "ws"}) }, []string{
+			"RZ-CFG-064 Route/r spec.excludePolicies[name=reply]: Gateway Policy " + answer +
+				`a session with websocket Upstream "ws" never has: its messages are chunks (name "reply" in spec.excludePolicies)`,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, got := runFit(t, func(b *builder) {
+				b.policy("reply", v1alpha1.PolicyTypeTransformResponse, transformRespCfg("response.body"), slot("reply"))
+				b.policy("fields", v1alpha1.PolicyTypeTransformResponse, headerRespCfg("auth.claims.sub"), slot("reply"))
+				b.speaking(v1alpha1.UpstreamProtocolKafka, "events")
+				b.speaking(v1alpha1.UpstreamProtocolKafka, "later")
+				b.speaking(v1alpha1.UpstreamProtocolHTTP, "web")
+				b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws")
+				b.gateway("reply")
+				tc.route(b)
+			})
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("findings:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+		})
+	}
+}
+
+// TestBrokerUpstreamPolicies covers the Policies of an Upstream of a message
+// broker: every auth.upstream-* one, whatever it signs, and every one that
+// runs in onUpstreamResponseBody are findings of its own list, once, whatever
+// Routes reach it, and no other is: one that reads the request body computes
+// what the message says, and a headers Policy sees the confirmation.
+func TestBrokerUpstreamPolicies(t *testing.T) {
+	const (
+		signs = `signs HTTP requests, and Upstream "up" takes messages (set spec.messaging.credentials, with which a Node signs in to its brokers)`
+		body  = `needs onUpstreamResponseBody, which no message to Upstream "up" gets: its broker answers with a confirmation, which has no body`
+	)
+	all := []string{"headers", "oauth2", "sigv4", "sigv4-unsigned", "t-head", "t-req-body", "t-resp-body", "t-rhead", "x-pl-chunk", "x-pl-up"}
+	want := []string{
+		`RZ-CFG-064 Upstream/up spec.policies[name=oauth2]: Policy "oauth2" (auth.upstream-oauth2) ` + signs,
+		`RZ-CFG-064 Upstream/up spec.policies[name=sigv4-unsigned]: Policy "sigv4-unsigned" (auth.upstream-sigv4) ` + signs,
+		`RZ-CFG-064 Upstream/up spec.policies[name=sigv4]: Policy "sigv4" (auth.upstream-sigv4) ` + signs,
+		`RZ-CFG-064 Upstream/up spec.policies[name=t-resp-body]: Policy "t-resp-body" (transform.response) ` + body,
+		`RZ-CFG-064 Upstream/up spec.policies[name=t-rhead]: Policy "t-rhead" (transform.response) ` + body,
+		`RZ-CFG-064 Upstream/up spec.policies[name=x-pl-up]: Policy "x-pl-up" (plugin) ` + body,
+	}
+	for _, protocol := range brokerProtocols() {
+		for _, routes := range []int{0, 2} {
+			t.Run(fmt.Sprintf("%s/%d Routes", protocol, routes), func(t *testing.T) {
+				_, got := runFit(t, func(b *builder) {
+					streamPolicies(b)
+					// In one slot they would be findings of their own.
+					for _, name := range []string{"oauth2", "sigv4", "sigv4-unsigned"} {
+						amend(b, name, slot(name))
+					}
+					b.speaking(protocol, "up", all...)
+					for i := range routes {
+						b.route(fmt.Sprintf("r%d", i), nil, nil, []string{"up"})
+					}
+				})
+				if !slices.Equal(got, want) {
+					t.Errorf("findings:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+				}
+			})
+		}
+	}
+}
+
 // TestUpstreamPolicies covers the Policies of an Upstream that carries
 // streams. Those of a websocket Upstream that read a body whole, or run in
 // onUpstreamResponseBody as each transform.response there does, are
@@ -585,7 +755,8 @@ func TestCompositionPolicies(t *testing.T) {
 }
 
 // TestProtocolLocations covers where each protocol finding points: the
-// PolicyRef of the Route or websocket Upstream that attaches the Policy;
+// PolicyRef of the Route, websocket or broker Upstream that attaches the
+// Policy;
 // for an inherited one the Route's spec.excludePolicies, or spec where the
 // Route authors none; for one of a grpc Upstream the Route's entry for the
 // Upstream; and for the last two, the PolicyRef as the related location.
@@ -595,10 +766,13 @@ func TestProtocolLocations(t *testing.T) {
 	b.policy("t-gw", v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
 	b.policy("t-own", v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
 	b.policy("t-up", v1alpha1.PolicyTypeTransformRequest, transformReqCfg("request.body"))
+	b.policy("t-reply", v1alpha1.PolicyTypeTransformResponse, transformRespCfg("response.body"))
 	b.gateway("other", "t-gw")
 	b.speaking(v1alpha1.UpstreamProtocolGRPC, "calls", "other-up", "t-up")
 	b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws", "t-up")
+	b.speaking(v1alpha1.UpstreamProtocolNATS, "events", "other-up", "t-up", "t-reply")
 	b.route("chat", []string{"other-own", "t-own"}, nil, []string{"ws"})
+	b.route("publish", []string{"t-own", "t-reply"}, nil, []string{"events"})
 	grpcCalls(b.route("rpc", nil, []string{"other"}, []string{"a-missing", "calls"}))
 	files := positionAll(b.bundle())
 	// The Route chat authors no spec.excludePolicies.
@@ -620,8 +794,10 @@ func TestProtocolLocations(t *testing.T) {
 	want := []string{
 		"route/chat.yaml:4:3 RZ-CFG-064 spec.excludePolicies[name=t-gw] (attached at gateway/edge.yaml:11:7)",
 		"route/chat.yaml:11:7 RZ-CFG-064 spec.policies[name=t-own]",
+		"route/publish.yaml:11:7 RZ-CFG-064 spec.policies[name=t-reply]",
 		"route/rpc.yaml:999:5 RZ-CFG-064 spec.excludePolicies[name=t-gw] (attached at gateway/edge.yaml:11:7)",
 		"route/rpc.yaml:2001:7 RZ-CFG-064 spec.upstreams[name=calls] (attached at upstream/calls.yaml:11:7)",
+		"upstream/events.yaml:12:7 RZ-CFG-064 spec.policies[name=t-reply]",
 		"upstream/ws.yaml:10:7 RZ-CFG-064 spec.policies[name=t-up]",
 	}
 	if !slices.Equal(got, want) {
@@ -694,11 +870,12 @@ func TestMethodOracle(t *testing.T) {
 	}
 }
 
-// TestRefsNeededOnStreams covers Options.Refs: Resolve asks it only in a
-// Bundle that may carry a stream, a websocket Upstream or a match.grpc
-// Route, and fails without it there, at client and at Upstream scope alike,
-// rather than guess whether a CEL field of a transform reads a body.
-func TestRefsNeededOnStreams(t *testing.T) {
+// TestRefsNeeded covers Options.Refs: Resolve asks it only in a Bundle whose
+// requests or responses may lack a body, which one with a websocket or broker
+// Upstream or a match.grpc Route is, and fails without it there, at client and
+// at Upstream scope alike, rather than guess whether a CEL field of a transform
+// reads a body.
+func TestRefsNeeded(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		build func(b *builder)
@@ -711,6 +888,18 @@ func TestRefsNeededOnStreams(t *testing.T) {
 		{"Route transform.request, a websocket Upstream", func(b *builder) {
 			b.speaking(v1alpha1.UpstreamProtocolWebSocket, "ws")
 			b.route("r", []string{"t-head"}, nil, []string{"ws"})
+		}, true},
+		{"Route transform.response, a kafka Upstream", func(b *builder) {
+			b.speaking(v1alpha1.UpstreamProtocolKafka, "events")
+			b.route("r", []string{"t-rhead"}, nil, []string{"events"})
+		}, true},
+		{"Gateway transform.response, a nats Upstream", func(b *builder) {
+			b.speaking(v1alpha1.UpstreamProtocolNATS, "events")
+			b.gateway("t-rhead")
+		}, true},
+		{"Route transform.response, an mqtt Upstream", func(b *builder) {
+			b.speaking(v1alpha1.UpstreamProtocolMQTT, "events")
+			b.route("r", []string{"t-rhead"}, nil, nil)
 		}, true},
 		{"Route transform.request, a match.grpc Route", func(b *builder) {
 			b.upstream("up")

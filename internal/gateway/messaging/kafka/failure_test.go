@@ -389,8 +389,8 @@ func TestThrottle(t *testing.T) {
 			r.must("orders", "k", "v")
 			s := r.send("orders", "k", "v")
 			r.failed(s, resilience.KindRefused, messaging.ReasonQuota)
-			if s.took != r.set.ConnectTimeout || *n != 1 {
-				t.Errorf("the message waited %v and the client sent %d requests, want %v and 1", s.took, *n, r.set.ConnectTimeout)
+			if s.took != r.set.ConnectTimeout || *n != 1 || messaging.Reached(s.err) {
+				t.Errorf("the message waited %v and the client sent %d requests, want %v and 1, and %v to say that no broker has it", s.took, *n, r.set.ConnectTimeout, s.err)
 			}
 			time.Sleep(time.Minute)
 			r.must("orders", "k", "v")

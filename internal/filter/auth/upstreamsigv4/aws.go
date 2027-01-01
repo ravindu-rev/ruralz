@@ -73,12 +73,12 @@ var (
 
 // tokenFile returns err as the failure of a fetch that has no web identity token
 // to send.
-func tokenFile(err error) error { return upstreamcred.Failure(emit.AIRefreshSecret, err) }
+func tokenFile(err error) error { return upstreamcred.Failure(emit.RefreshSecret, err) }
 
 // invalid returns the failure of a fetch whose response holds no usable
 // credentials.
 func invalid(text string) error {
-	return upstreamcred.Failure(emit.AIRefreshInvalid, errors.New(text))
+	return upstreamcred.Failure(emit.RefreshInvalid, errors.New(text))
 }
 
 // statusError is an answer other than 200.
@@ -103,7 +103,7 @@ func (e *statusError) Error() string {
 func (e *statusError) reason() int {
 	switch e.code {
 	case "IDPCommunicationError", "InternalFailure", "ServiceUnavailable", "Throttling":
-		return emit.AIRefreshUnavailable
+		return emit.RefreshUnavailable
 	default:
 		return upstreamcred.ReasonOfStatus(e.status)
 	}

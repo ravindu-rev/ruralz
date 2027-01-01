@@ -1,0 +1,59 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: loopback}
+spec: {protocol: kafka, endpoints: [{address: "127.0.0.1:9092"}, {address: "127.8.9.10:9092"}, {address: "[::1]:9092"}, {address: "[::ffff:127.0.0.1]:9092"}, {address: "localhost:9092"}, {address: "LocalHost:9093"}], messaging: {topic: t, credentials: {basic: {username: ruralz, password: {secretRef: {provider: env, name: RURALZ_SECRET_C1}}, mechanism: plain}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mapped-address}
+spec: {protocol: kafka, endpoints: [{address: "[::ffff:10.1.2.3]:9092"}], messaging: {topic: t, credentials: {basic: {username: ruralz, password: {secretRef: {provider: env, name: RURALZ_SECRET_C2}}, mechanism: plain}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: mixed-endpoints}
+spec: {protocol: nats, endpoints: [{address: "127.0.0.1:4222"}, {address: "10.1.2.4:4222"}, {address: "10.1.2.5:4222"}], messaging: {topic: t, credentials: {token: {secretRef: {provider: env, name: RURALZ_SECRET_C3}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: name}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}], messaging: {topic: t, credentials: {basic: {username: ruralz, password: {secretRef: {provider: env, name: RURALZ_SECRET_C4}}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: name-below-localhost}
+spec: {protocol: kafka, endpoints: [{address: "kafka.localhost:9092"}], messaging: {topic: t, credentials: {basic: {username: ruralz, password: {secretRef: {provider: env, name: RURALZ_SECRET_C5}}, mechanism: plain}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: name-of-the-root}
+spec: {protocol: kafka, endpoints: [{address: "localhost.:9092"}], messaging: {topic: t, credentials: {basic: {username: ruralz, password: {secretRef: {provider: env, name: RURALZ_SECRET_C6}}, mechanism: plain}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: private-address}
+spec: {protocol: kafka, endpoints: [{address: "10.1.2.3:9092"}], messaging: {topic: t, credentials: {basic: {username: ruralz, password: {secretRef: {provider: env, name: RURALZ_SECRET_C7}}, mechanism: plain}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: read-alone}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}], messaging: {credentials: {nkey: {secretRef: {provider: env, name: RURALZ_SECRET_C8}}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: signs-requests}
+spec: {protocol: kafka, endpoints: [{address: "kafka.shop.svc:9092"}], messaging: {topic: t, credentials: {sigv4: {region: eu-central-1, source: instance-metadata}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: unspecified-address}
+spec: {protocol: kafka, endpoints: [{address: "0.0.0.0:9092"}, {address: "[::]:9092"}], messaging: {topic: t, credentials: {basic: {username: ruralz, password: {secretRef: {provider: env, name: RURALZ_SECRET_C9}}, mechanism: plain}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: with-tls}
+spec: {protocol: kafka, endpoints: [{address: "10.1.2.3:9092"}], messaging: {topic: t, credentials: {basic: {username: ruralz, password: {secretRef: {provider: env, name: RURALZ_SECRET_C10}}, mechanism: plain}}}, tls: {}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: without-credentials}
+spec: {protocol: kafka, endpoints: [{address: "10.1.2.3:9092"}], messaging: {topic: t}}

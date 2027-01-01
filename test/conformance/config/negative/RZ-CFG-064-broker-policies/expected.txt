@@ -1,0 +1,2 @@
+ruralz.yaml:20:7 error RZ-CFG-064 Upstream/events spec.policies[name=events-token]: Policy "events-token" (auth.upstream-oauth2) signs HTTP requests, and Upstream "events" takes messages (set spec.messaging.credentials, with which a Node signs in to its brokers)
+ruralz.yaml:21:7 error RZ-CFG-064 Upstream/events spec.policies[name=events-reply]: Policy "events-reply" (transform.response) needs onUpstreamResponseBody, which no message to Upstream "events" gets: its broker answers with a confirmation, which has no body

@@ -51,8 +51,10 @@ func TestRegistry(t *testing.T) {
 	}{
 		{3, "kafka", []string{"spec.protocol", "spec.messaging"}},
 		{3, "nats", []string{"spec.protocol", "spec.messaging"}},
+		{3, "mqtt", []string{"spec.protocol", "spec.messaging"}},
 		{4, "kafka", nil},
 		{4, "nats", nil},
+		{4, "mqtt", nil},
 	} {
 		if got := check(tt.release, tt.protocol); !slices.Equal(got, tt.want) {
 			t.Errorf("a build of M%d refuses %q of a %s Upstream, want %q", tt.release, got, tt.protocol, tt.want)

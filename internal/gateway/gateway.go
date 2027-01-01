@@ -8,8 +8,9 @@
 // layers": it wires the packages of layers L0 to L6 and injects what an
 // import would climb for, such as the admin server's /metrics,
 // /config/dump, /debug/snapshots, /debug/upstreams and /tap handlers, the
-// State Store drivers' openers, the offline Policy checks
-// (checks.Table()), the built-in Filter tables and the CEL compiler.
+// openers of the State Store drivers and of the clients of message brokers,
+// the offline Policy checks (checks.Table()), the built-in Filter tables and
+// the CEL compiler.
 //
 // # Start
 //
@@ -116,10 +117,11 @@
 // stop signal or an accepted handover, 1 after a failed part. The end of
 // Run's context counts as a stop signal. After the Drain deadline it stops,
 // in order, the Filter Components (once the last snapshot retired) and the
-// admin server, then the State Store manager with its post-commit queue, and
-// the telemetry runtime with its final flush, which wait 2 s at most for what
-// comes before them; Run then stops every remaining goroutine before it
-// returns.
+// admin server, waits for the clients of message brokers, each of which closes
+// once its last message is confirmed, then stops the State Store manager with
+// its post-commit queue, and the telemetry runtime with its final flush, which
+// wait 2 s at most for what comes before them; Run then stops every remaining
+// goroutine before it returns.
 //
 // # Several Nodes in one process
 //
@@ -144,10 +146,15 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/kafka"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/mqtt"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/nats"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/telemetry"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Process exit codes of ruralzd (internal/gateway/setting).
@@ -291,6 +298,10 @@ type process struct {
 	serviceAccountDir string
 	// serving is what the Node serves; nil means milestone.Current().
 	serving *milestone.Serving
+	// brokers opens the clients that publish to message brokers, by the protocol
+	// of their Upstreams. The Node serves no Upstream of a broker protocol that has
+	// none.
+	brokers map[v1alpha1.UpstreamProtocol]messaging.Open
 }
 
 // osProcess returns the process of the ruralzd binary.
@@ -307,6 +318,11 @@ func osProcess() process {
 		libraryErrors:  true,
 		files:          os.DirFS("/"),
 		setMemoryLimit: debug.SetMemoryLimit,
+		brokers: map[v1alpha1.UpstreamProtocol]messaging.Open{
+			v1alpha1.UpstreamProtocolKafka: kafka.Open,
+			v1alpha1.UpstreamProtocolNATS:  nats.Open,
+			v1alpha1.UpstreamProtocolMQTT:  mqtt.Open,
+		},
 	}
 }
 

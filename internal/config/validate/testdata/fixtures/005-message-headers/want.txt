@@ -1,0 +1,13 @@
+extra.yaml:4:113 error RZ-CFG-005 Upstream/cased spec.messaging.headers.Partner: messaging.headers "Partner" and "PARTNER" differ in letter case alone, and so name one header ("PARTNER" set in extra.yaml:4:161)
+extra.yaml:4:137 error RZ-CFG-005 Upstream/cased spec.messaging.headers.partner: messaging.headers "partner" and "PARTNER" differ in letter case alone, and so name one header ("PARTNER" set in extra.yaml:4:161)
+extra.yaml:14:361 error RZ-CFG-005 Upstream/longer spec.messaging.headers.hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh: messaging.headers "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh...": the name of a header has at most 256 bytes
+extra.yaml:24:101 error RZ-CFG-005 Upstream/more spec.messaging.headers: messaging.headers has 65 entries, and a message has at most 64 of them
+extra.yaml:29:117 error RZ-CFG-005 Upstream/names spec.messaging.headers["x partner"]: messaging.headers "x partner": the name of a header is a token of RFC 9110: ASCII letters, digits and !#$%&'*+-.^_`|~
+extra.yaml:29:136 error RZ-CFG-005 Upstream/names spec.messaging.headers[""]: messaging.headers "": the name of a header is a token of RFC 9110: ASCII letters, digits and !#$%&'*+-.^_`|~
+extra.yaml:29:158 error RZ-CFG-005 Upstream/names spec.messaging.headers["x:y"]: messaging.headers "x:y": the name of a header is a token of RFC 9110: ASCII letters, digits and !#$%&'*+-.^_`|~
+extra.yaml:29:184 error RZ-CFG-005 Upstream/names spec.messaging.headers["pärtner"]: messaging.headers "pärtner": the name of a header is a token of RFC 9110: ASCII letters, digits and !#$%&'*+-.^_`|~
+extra.yaml:34:115 error RZ-CFG-005 Upstream/written-by-the-node spec.messaging.headers.TraceParent: messaging.headers "TraceParent": the Node writes this header itself
+extra.yaml:34:142 error RZ-CFG-005 Upstream/written-by-the-node spec.messaging.headers.tracestate: messaging.headers "tracestate": the Node writes this header itself
+extra.yaml:34:176 error RZ-CFG-005 Upstream/written-by-the-node spec.messaging.headers.Ruralz-Message-Id: messaging.headers "Ruralz-Message-Id": the Node writes this header itself
+extra.yaml:34:204 error RZ-CFG-005 Upstream/written-by-the-node spec.messaging.headers.nats-msg-id: messaging.headers "nats-msg-id": the Node writes this header itself
+extra.yaml:34:241 error RZ-CFG-005 Upstream/written-by-the-node spec.messaging.headers.Nats-Expected-Stream: messaging.headers "Nats-Expected-Stream": the Node writes this header itself

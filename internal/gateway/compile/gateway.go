@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/clientaddr"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
@@ -305,7 +306,9 @@ func (b *build) warningsOf() []Warning {
 // connectionsOf returns the summed circuitBreaker.maxConnections of the
 // reached Upstreams, the default 1,024 for one that sets none; for an ai
 // Upstream it bounds the connections of each candidate of its models. The
-// AIProviders that Policies call themselves come on top.
+// AIProviders that Policies call themselves come on top. A broker Upstream adds
+// nothing: its clients have a few connections each, whatever the load
+// (docs/architecture/03-data-plane.md "Bounded resources").
 func (b *build) connectionsOf() int {
 	n := 0
 	if b.ai != nil {
@@ -313,7 +316,7 @@ func (b *build) connectionsOf() int {
 	}
 	for _, name := range b.upstreams {
 		u, ok := b.b.Upstream(name)
-		if !ok {
+		if !ok || brokermsg.IsBroker(u.Spec.Protocol) {
 			continue
 		}
 		c := resilience.DefaultMaxConnections

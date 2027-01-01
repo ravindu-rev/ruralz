@@ -1,0 +1,58 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: events
+spec:
+  protocol: mqtt
+  endpoints:
+    - address: "broker.shop.svc:1883"
+  tls: {}
+  messaging:
+    topic: orders/created
+    credentials:
+      basic:
+        username: gateway
+        password: {secretRef: {provider: env, name: RURALZ_SECRET_SHARED}}
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: billing
+spec:
+  protocol: http
+  endpoints:
+    - address: "billing.shop.svc:8080"
+  policies:
+    - name: billing-token
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match:
+    path: {prefix: /orders}
+    methods: [POST]
+  upstreams:
+    - name: events
+---
+apiVersion: ruralz/v1alpha1
+kind: Policy
+metadata:
+  name: billing-token
+spec:
+  type: auth.upstream-oauth2
+  config:
+    tokenUrl: https://auth.shop.example/token
+    clientId: gateway
+    clientSecret: {secretRef: {provider: env, name: RURALZ_SECRET_SHARED}}

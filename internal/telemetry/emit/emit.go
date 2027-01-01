@@ -251,21 +251,28 @@ const (
 	NumEjectReasons
 )
 
-// Upstream degraded reasons: panic, discovery_stale, balancer_budget.
+// Upstream degraded reasons: panic, discovery_stale, balancer_budget,
+// broker_unreachable.
 const (
 	UpDegradedPanic = iota
 	UpDegradedDiscoveryStale
 	UpDegradedBalancerBudget
+	UpDegradedBrokerUnreachable
 	NumUpDegraded
 )
 
 // CEL fields that a request to an Upstream evaluates: hashKey, retryOn and
-// failureWhen of the Upstream, and when of the candidates of its AIModels.
+// failureWhen of the Upstream, when of the candidates of its AIModels, and
+// topicExpression, key, headers and messageId of the messaging settings of a broker.
 const (
 	CELHashKey = iota
 	CELRetryOn
 	CELFailureWhen
 	CELWhen
+	CELTopicExpression
+	CELKey
+	CELHeaders
+	CELMessageID
 	NumCELFields
 )
 
@@ -493,6 +500,12 @@ type UpstreamMetrics struct {
 	Degraded             [NumUpDegraded]Gauge
 	CELErrors            [NumCELFields]Counter
 	PoolConnections      [NumPoolStates]Gauge
+	// Unconfirmed is ruralz_upstream_unconfirmed_messages, of the Upstream of a message
+	// broker (Shape.Brokers).
+	Unconfirmed Gauge
+	// Credential records what the Node fetches to sign in at the brokers of an Upstream
+	// (BrokerShape.Fetches).
+	Credential *CredentialMetrics
 }
 
 // StateMetrics are the State Store handles, indexed by the StateOp*,
@@ -571,12 +584,28 @@ type Shape struct {
 	// ruralz_graphql_session_operation_duration_seconds; every other Route's
 	// RouteMetrics.Operations holds no-op handles.
 	SessionRoutes []string
+	// Brokers are the Upstreams of a message broker, each one of Upstreams. Only these
+	// get a ruralz_upstream_unconfirmed_messages label set, and they get none of
+	// ruralz_upstream_ejections_total, ruralz_upstream_healthy_endpoints and
+	// ruralz_upstream_probes_skipped_total, since neither a balancer nor a health check
+	// chooses among brokers: those handles are no-ops.
+	Brokers []BrokerShape
 	// Mirrors are the Route mirrors, each named by its Route (one of
 	// Routes) and the Upstream it copies requests to: each gets the label
 	// sets of ruralz_upstream_mirrors_total.
 	Mirrors []MirrorShape
 	// AI are the AI Routes and what they call; empty without any.
 	AI AIShape
+}
+
+// BrokerShape names the Upstream of a message broker for admission.
+type BrokerShape struct {
+	Upstream string
+	// Fetches is set when the Node fetches what it signs in with: an access token or
+	// keyless AWS credentials. Only then does the Upstream get the label sets of
+	// ruralz_upstream_token_age_seconds and ruralz_upstream_token_refresh_failures_total;
+	// the handles of any other one are no-ops.
+	Fetches bool
 }
 
 // MirrorShape names one Route mirror for admission.
@@ -619,7 +648,7 @@ type Plan interface {
 	// AICredential returns the handles of the token or the keyless credentials
 	// that the Node fetches for the AIProvider provider; those of one with an API
 	// key or static keys record nothing.
-	AICredential(provider string) *AICredentialMetrics
+	AICredential(provider string) *CredentialMetrics
 }
 
 // Binding tracks which label sets a snapshot references.
@@ -701,6 +730,11 @@ type UpstreamAttrs struct {
 	Attempt  int
 	Endpoint string
 	Step     string
+	// Messaging is the messaging system, such as "kafka", when the attempt sends a
+	// message to a broker: the span is then of kind PRODUCER and has the attributes of
+	// the messaging conventions (catalog.AttrMessagingDestination and those after it)
+	// instead of those for HTTP.
+	Messaging string
 }
 
 // Tracer makes the per-request trace decision and starts spans. Span names
