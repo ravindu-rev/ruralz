@@ -239,12 +239,14 @@ var (
 // reqState is one request's state of the Policy, pooled by the Filter
 // and kept in the Policy's PolicyState slot from Prepare to Finish.
 type reqState struct {
-	// The applied Consumer quota: its limit, its window or calendar month,
-	// and its RateLimit field's w.
-	limit  int64
-	window time.Duration
-	month  bool
-	w      int64
+	// The applied Consumer quota: its limit, where limited says that it has
+	// one, since a limit of 0 is one too, its window or calendar month, and
+	// its RateLimit field's w.
+	limit   int64
+	limited bool
+	window  time.Duration
+	month   bool
+	w       int64
 	// The request's key digest and cost, and the denial cache tag.
 	digest statestore.Digest
 	cost   int64
@@ -351,8 +353,8 @@ func (flt *Filter) Prepare(_ context.Context, x filter.Exchange, call *statestor
 	}
 	now := flt.clock.Now()
 	st.month = q.Calendar == v1alpha1.QuotaCalendarMonth
-	if q.Limit != nil {
-		st.limit = *q.Limit
+	if q.Limit != nil && *q.Limit >= 0 {
+		st.limit, st.limited = *q.Limit, true
 	}
 	if !st.month && q.Window != nil {
 		st.window = time.Duration(*q.Window)
@@ -484,8 +486,9 @@ func quotaOf(c *expr.Consumer, name string) (v1alpha1.Quota, bool) {
 
 // evaluate evaluates config.key and config.cost once into st: the key
 // digest and the cost. It returns the first runtime error, an
-// invalid-value error for a cost below 1, or for a quota without a limit of
-// at least 1 or without a window of at least 1 ms or a calendar month.
+// invalid-value error for a cost below 1, or for a quota without a limit or
+// without a window of at least 1 ms or a calendar month. A limit of 0 is a
+// limit, which no cost is within.
 func (flt *Filter) evaluate(v *expr.Vars, c *expr.Consumer, st *reqState) error {
 	var first error
 	if flt.keyIsName {
@@ -509,7 +512,7 @@ func (flt *Filter) evaluate(v *expr.Vars, c *expr.Consumer, st *reqState) error 
 	case first != nil:
 	case st.cost < 1:
 		first = errBadCost
-	case st.limit < 1:
+	case !st.limited:
 		first = errNoLimit
 	case !st.month && st.window < time.Millisecond:
 		first = errNoWindow
@@ -640,7 +643,7 @@ var (
 	// errBadCost is a config.cost below 1.
 	errBadCost error = invalidValue("quota: config.cost is below 1")
 	// errNoLimit is a Consumer quota of requests without a limit of at
-	// least 1, which validation refuses.
+	// least 0, which validation refuses.
 	errNoLimit error = invalidValue("quota: the Consumer quota has no limit")
 	// errNoWindow is a Consumer quota with neither a window of at least
 	// 1 ms nor a calendar month, which validation refuses.
