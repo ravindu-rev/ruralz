@@ -8557,7 +8557,7 @@
         },
         "messaging": {
           "$ref": "#/$defs/Messaging",
-          "description": "Messaging says what a request becomes as a message of a kafka, nats or mqtt Upstream, and how a Node signs in to its brokers. Planned (M4: Event publishing)."
+          "description": "Messaging says what a request becomes as a message of a kafka, nats or mqtt Upstream, and how a Node signs in to its brokers."
         },
         "policies": {
           "description": "Policies attaches upstream-leg Policies in authored order.",

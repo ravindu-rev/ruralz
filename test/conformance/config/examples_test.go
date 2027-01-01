@@ -74,6 +74,9 @@ const (
 	// graphQLBundle is the Bundle of a federated graph (multi-protocol
 	// "GraphQL example Bundle").
 	graphQLBundle = "graphql-bundle"
+	// eventsBundle has a Route that publishes to a message broker (multi-protocol
+	// "Events example Bundle").
+	eventsBundle = "events-bundle"
 )
 
 const (
@@ -100,6 +103,7 @@ func exampleSources() []exampleSource {
 		{aiGatewayDoc, "## Model comparison example Bundle", modelComparisonBundle},
 		{multiProtocolDoc, "### HTTP/JSON transcoding and reflection", transcodingBundle},
 		{multiProtocolDoc, "### GraphQL example Bundle", graphQLBundle},
+		{multiProtocolDoc, "### Events example Bundle", eventsBundle},
 	}
 }
 
@@ -978,6 +982,7 @@ func TestProtocolBundlesServed(t *testing.T) {
 		{modelComparisonBundle, []*pipeline.Pipeline{s.node, preview}},
 		{transcodingBundle, []*pipeline.Pipeline{s.node, preview}},
 		{graphQLBundle, []*pipeline.Pipeline{s.node, preview}},
+		{eventsBundle, []*pipeline.Pipeline{s.node, preview}},
 	} {
 		renders := exampleRenders(t, s, tc.bundle)
 		for _, r := range sortedKeys(renders) {

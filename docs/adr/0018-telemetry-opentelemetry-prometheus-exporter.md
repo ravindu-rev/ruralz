@@ -34,7 +34,7 @@ Chosen option: "OpenTelemetry-first with an external producer and the OpenTeleme
 
 | Area | Rule | Planned |
 |---|---|---|
-| Traces | SDK tracer; W3C Trace Context extracted at the server span and injected into every upstream leg; no baggage; unsampled requests create no spans | Planned (M4: Event publishing) for Kafka, NATS and MQTT 5 |
+| Traces | SDK tracer; W3C Trace Context extracted at the server span and injected into every upstream leg, messages to Kafka, NATS and MQTT 5 included; no baggage; unsampled requests create no spans | |
 | Metrics | Ruralz-owned aggregates, not SDK synchronous instruments; one external producer serves the OTLP periodic reader and the `/metrics` exporter from one collection in flight per process | |
 | `/metrics` | The OpenTelemetry Prometheus exporter, registered with `WithRegisterer` on a private `client_golang` registry and fed with `WithProducer`, with translation strategy `UnderscoreEscapingWithoutSuffixes` because the default appends suffixes ([source](https://proxy.golang.org/go.opentelemetry.io/otel/exporters/prometheus/@v/v0.68.0.zip)) ([source](https://proxy.golang.org/github.com/prometheus/otlptranslator/@v/v1.0.0.zip)); one exporter for 9901 and 9902; it MUST expose OpenMetrics exemplars | |
 | Confinement | Only `internal/telemetry` imports `go.opentelemetry.io` and `github.com/prometheus`; the in-process test collector `internal/testkit/otlpsink` is the one exception. `google.golang.org/grpc`, which carries OTLP/gRPC, is confined to `internal/telemetry` too, beside the client of `grpc` Upstreams in `internal/gateway/grpc` and the gRPC servers and clients of tests. The `otel` and `grpc` depguard rules in `.golangci.yml` enforce it | |

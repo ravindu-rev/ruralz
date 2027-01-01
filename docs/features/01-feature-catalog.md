@@ -247,11 +247,11 @@ Ruralz carries protocols natively through `Route` matching and `Upstream.spec.pr
 | Server-Sent Events with per-event Policies | 0.3.0 | SSE responses stream through `onChunk`, where Policies such as `ai.guardrail` act per event | [Multi-protocol: Server-Sent Events](../architecture/07-multi-protocol.md#server-sent-events) |
 | Direct WebSockets | 0.4.0 | `Upgrade: websocket` on a `Route` to a `websocket` Upstream, set up by `Upstream` `websocket`; `onChunk` per message | [Multi-protocol: Backpressure and per-message Policies](../architecture/07-multi-protocol.md#backpressure-and-per-message-policies) |
 | WebSocket multiplexing | 0.4.0 | `Upstream` `websocket.mode: multiplex`: one shared connection per Route and Endpoint per Node, envelope `ruralz.mux.v1` | [Multi-protocol: Multiplexing](../architecture/07-multi-protocol.md#multiplexing) |
-| HTTP publish to Kafka, NATS and MQTT | Planned (M4: Event publishing) | A REST `Route` to a `kafka`, `nats` or `mqtt` Upstream publishes the body as a message | [Multi-protocol: Publishing from HTTP](../architecture/07-multi-protocol.md#publishing-from-http) |
-| Kafka Upstreams | Planned (M4: Event publishing) | `Upstream` `protocol: kafka` with `messaging.topic` or `topicExpression`, a CEL `messaging.key`, and SASL or mutual TLS toward the brokers | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
-| Advanced Kafka options | Planned (M4: Event publishing) | `messaging` `headers`, `messageId`, `acks`, `compression`, `partitioner` and `maxValueBytes`, and `credentials` by SCRAM, OAuth2 or Amazon MSK IAM | [Multi-protocol: Message options](../architecture/07-multi-protocol.md#message-options) |
-| NATS JetStream Upstreams | Planned (M4: Event publishing) | `Upstream` `protocol: nats` with `messaging.topic` as the subject, the confirmation of the stream, its duplicate window by `messaging.messageId`, and sign-in by password, token, NKey or credentials file | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
-| MQTT Upstreams | Planned (M4: Event publishing) | `Upstream` `protocol: mqtt` toward external MQTT 5 brokers, at QoS 1 or 0, with user properties and `retain` | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
+| HTTP publish to Kafka, NATS and MQTT | 0.6.0 | A REST `Route` to a `kafka`, `nats` or `mqtt` Upstream publishes the body as a message | [Multi-protocol: Publishing from HTTP](../architecture/07-multi-protocol.md#publishing-from-http) |
+| Kafka Upstreams | 0.6.0 | `Upstream` `protocol: kafka` with `messaging.topic` or `topicExpression`, a CEL `messaging.key`, and SASL or mutual TLS toward the brokers | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
+| Advanced Kafka options | 0.6.0 | `messaging` `headers`, `messageId`, `acks`, `compression`, `partitioner` and `maxValueBytes`, and `credentials` by SCRAM, OAuth2 or Amazon MSK IAM | [Multi-protocol: Message options](../architecture/07-multi-protocol.md#message-options) |
+| NATS JetStream Upstreams | 0.6.0 | `Upstream` `protocol: nats` with `messaging.topic` as the subject, the confirmation of the stream, its duplicate window by `messaging.messageId`, and sign-in by password, token, NKey or credentials file | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
+| MQTT Upstreams | 0.6.0 | `Upstream` `protocol: mqtt` toward external MQTT 5 brokers, at QoS 1 or 0, with user properties and `retain` | [Multi-protocol: Kafka, NATS JetStream and MQTT](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt) |
 | Topic ingress (async consumers) | Planned (M4: Event ingress) | `Gateway` `eventSources` take the messages of `kafka`, `nats` or `mqtt` Upstreams, and each runs the Filter Chain of the `Route` whose `eventSources` and `match.topic` fit it, with retries, holds, dead letters and pauses | [Multi-protocol: Topic ingress](../architecture/07-multi-protocol.md#topic-ingress) |
 | Embedded MQTT broker mode | Planned (M4: Event ingress) | `Gateway` listeners with `protocol: mqtt` or `mqtts`, on which devices sign in by an `auth.*` Policy and every PUBLISH is a request on the `Route` whose `match.topic` fits it | [Multi-protocol: MQTT listeners](../architecture/07-multi-protocol.md#mqtt-listeners) |
 | SOAP and XML envelope integration | Planned (M5) | `transform.request` `body` builds XML envelopes with CEL string functions and `contentType: text/xml` for an `http` Upstream; reading XML responses needs a decoder (OQ-data-plane-17), a `plugin` Policy meanwhile | [Data plane: Transform Policies](../architecture/03-data-plane.md#transform-policies) |
@@ -290,7 +290,7 @@ Ruralz is OpenTelemetry-first ([ADR-0018](../adr/0018-telemetry-opentelemetry-pr
 |---|---|---|---|
 | OpenTelemetry tracing | 0.1.0 | `Gateway` `telemetry.otlp.endpoint`, `telemetry.otlp.tls` and `traceSampling` | [Observability: Tracing](../architecture/10-observability.md#tracing) |
 | Spans per Filter and upstream leg | 0.1.0 | Spans `ruralz.filter.<name>`, `ruralz.upstream.<name>` and `ruralz.route.match`; per-Route sampling per OQ-observability-5 | [Observability: Span model](../architecture/10-observability.md#span-model) |
-| Trace context propagation | 0.1.0 | `traceparent` and `tracestate` injected into every HTTP and gRPC leg; Kafka, NATS and MQTT 5 legs Planned (M4: Event publishing) | [Observability: Propagation](../architecture/10-observability.md#propagation) |
+| Trace context propagation | 0.1.0 | `traceparent` and `tracestate` injected into every HTTP and gRPC leg and every message to Kafka, NATS or MQTT 5 | [Observability: Propagation](../architecture/10-observability.md#propagation) |
 | Prometheus metrics | 0.1.0 | `/metrics` on admin port 9901 with `ruralz_<component>_<name>_<unit>` metrics labeled by `Route` and `Upstream` | [Observability: Metrics catalog](../architecture/10-observability.md#metrics-catalog) |
 | Structured process logs | 0.1.0 | `slog` JSON lines on stdout at the level from `RURALZ_LOG_LEVEL`; OTLP logs when `Gateway` `telemetry.otlp` is set | [Observability: Process logs](../architecture/10-observability.md#process-logs) |
 | Selectable access logs | 0.1.0 | `Gateway` `telemetry.accessLog.when` selects records written in `onLog`, keyed by `Route`, `Consumer` and `Upstream`; format and destination per OQ-observability-3 | [Observability: Access logs](../architecture/10-observability.md#access-logs) |
@@ -330,7 +330,7 @@ These features are deliberately outside M0 to M5.
 | NTLM authentication toward Upstreams | NTLM authenticates a TCP connection, breaking connection pooling, and needs MD4 and HMAC-MD5, which fail the FIPS build | `auth.upstream-oauth2` or Upstream mTLS |
 | A serverless function invocation protocol | No researched invocation library or `Upstream.spec.protocol` value (OQ-feature-catalog-10) | An `http` `Upstream` to an HTTP-reachable function |
 | AMQP brokers and cloud queues (AMQP consumers and producers, Azure Service Bus, Google Cloud Pub/Sub, Amazon SNS, Amazon SQS) | No researched Go library (OQ-multi-protocol-14, option (a)) | `kafka`, `nats` or `mqtt` Upstreams, or a bridge |
-| Native broker wire-protocol proxying (Kafka, transparent MQTT, NATS client protocol) | A wire proxy would hide messages from the Route and Filter Chain model (P7) | Mediated `kafka`, `nats` and `mqtt` Upstreams, Planned (M4: Event publishing), and MQTT listeners for devices, Planned (M4: Event ingress) |
+| Native broker wire-protocol proxying (Kafka, transparent MQTT, NATS client protocol) | A wire proxy would hide messages from the Route and Filter Chain model (P7) | Mediated `kafka`, `nats` and `mqtt` Upstreams; MQTT listeners for devices are Planned (M4: Event ingress) |
 | Vendor-specific telemetry SDKs and native exporters | OpenTelemetry-first: one OTLP path, with delivery owned by the Collector ([ADR-0018](../adr/0018-telemetry-opentelemetry-prometheus-exporter.md)) | OTLP through the OpenTelemetry Collector |
 | Prebuilt dashboards for tools other than Grafana | Ruralz maintains one dashboard pack; other views are community work | JSON access logs and OTLP signals in any backend |
 | Kubernetes Gateway API conformance | Deferred by [ADR-0016](../adr/0016-kubernetes-helm-and-crds.md) in favor of CRDs that mirror every kind | Ruralz CRDs and the Helm chart |
@@ -348,11 +348,11 @@ Counts of catalog rows per category and status, a release or a milestone still p
 | Routing | 9 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 11 |
 | Authentication and authorization | 9 | 6 | 0 | 0 | 0 | 1 | 0 | 0 | 16 |
 | AI gateway | 0 | 0 | 25 | 0 | 0 | 2 | 0 | 1 | 28 |
-| Services connectivity | 2 | 1 | 1 | 9 | 2 | 0 | 7 | 3 | 25 |
+| Services connectivity | 2 | 1 | 1 | 9 | 2 | 5 | 2 | 3 | 25 |
 | Traffic management | 14 | 1 | 0 | 0 | 0 | 0 | 2 | 0 | 17 |
 | Observability | 10 | 1 | 2 | 0 | 0 | 0 | 0 | 3 | 16 |
 | API governance and monetization | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 4 |
-| Total | 85 | 32 | 29 | 10 | 2 | 3 | 10 | 14 | 185 |
+| Total | 85 | 32 | 29 | 10 | 2 | 8 | 5 | 14 | 185 |
 
 Not planned: 13 features, listed in [Not planned](#not-planned).
 
@@ -365,8 +365,8 @@ flowchart LR
     C --> R3["0.3.0: 29"]
     C --> R4["0.4.0: 10"]
     C --> R5["0.5.0: 2"]
-    C --> R6["0.6.0: 3"]
-    C --> M4["Planned (M4): 10"]
+    C --> R6["0.6.0: 8"]
+    C --> M4["Planned (M4): 5"]
     C --> M5["Planned (M5): 14"]
 ```
 

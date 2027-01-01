@@ -1,0 +1,16 @@
+apiVersion: ruralz/v1beta1
+kind: Consumer
+metadata:
+  name: parcel-service
+spec:
+  credentials:
+    apiKeys:
+      - name: primary                   # SHA-256 of the issued key; the key itself is never stored
+        hash: "sha256:01b633a74f696ddf7e5ff1012bf2563121be70252e41990d91f27a66a34c7b57"
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: partner-key}
+spec:
+  type: auth.api-key
+  config: {header: x-api-key}

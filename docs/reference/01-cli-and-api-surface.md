@@ -286,7 +286,7 @@ What the variables of a fixed GraphQL operation read gives its operation paramet
 
 #### Exports of gRPC methods
 
- REST clients call a Route with HTTP criteria and `grpc` Upstreams by the [HTTP rules](../architecture/07-multi-protocol.md#http-rules) of its descriptors. So `openapi` and `postman` have an operation of the Route for each HTTP method and path that a rule takes and the Route lets through: with the `prefix` `/v1/carts`, for example, `GET /v1/carts/{cartId}` and `POST /v1/carts/{cartId}/items`. Which rule a request has is decided as on a Node, so a method that streams, or that not every Upstream has, gives none. A Route without `match.methods` has a `HEAD` beside each `GET`, and the eight methods of OpenAPI for a rule of every HTTP method.
+REST clients call a Route with HTTP criteria and `grpc` Upstreams by the [HTTP rules](../architecture/07-multi-protocol.md#http-rules) of its descriptors. So `openapi` and `postman` have an operation of the Route for each HTTP method and path that a rule takes and the Route lets through: with the `prefix` `/v1/carts`, for example, `GET /v1/carts/{cartId}` and `POST /v1/carts/{cartId}/items`. Which rule a request has is decided as on a Node, so a method that streams, or that not every Upstream has, gives none. A Route without `match.methods` has a `HEAD` beside each `GET`, and the eight methods of OpenAPI for a rule of every HTTP method.
 
 | Part of an operation | What it is |
 |---|---|

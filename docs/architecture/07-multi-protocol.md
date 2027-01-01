@@ -16,8 +16,8 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 
 | Ingress | `http` | `grpc` | `graphql` | `websocket` | `kafka` | `nats` | `mqtt` | `ai` |
 |---|---|---|---|---|---|---|---|---|
-| REST and plain HTTP over HTTP/1.1, HTTP/2 or h2c | Yes | Yes | Yes | N/A | Planned (M4: Event publishing) | Planned (M4: Event publishing) | Planned (M4: Event publishing) | Yes |
-| REST and plain HTTP over HTTP/3 | Yes | Yes | Yes | N/A | Planned (M4: Event publishing) | Planned (M4: Event publishing) | Planned (M4: Event publishing) | Yes |
+| REST and plain HTTP over HTTP/1.1, HTTP/2 or h2c | Yes | Yes | Yes | N/A | Yes | Yes | Yes | Yes |
+| REST and plain HTTP over HTTP/3 | Yes | Yes | Yes | N/A | Yes | Yes | Yes | Yes |
 | gRPC | Yes | Yes | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
 | gRPC-Web and Connect | Yes | Yes | Not planned | N/A | Not planned | Not planned | Not planned | N/A |
 | GraphQL query and mutation | Not planned | Not planned | Yes | N/A | Not planned | Not planned | Not planned | N/A |
@@ -52,7 +52,7 @@ Rows are client protocols, columns `Upstream.spec.protocol` values; `N/A` pairin
 | Other requests to a `graphql` Upstream or a supergraph | GraphQL pass-through, or with a supergraph the engine, with the client's operation or that of `graphql.operation` | |
 | `ai` Upstream | AI surface decoder ([Surface decoder](06-ai-llm-gateway.md#surface-decoder)) | |
 | No Upstream, an `ai.mcp` Policy | MCP Server ([MCP Server](06-ai-llm-gateway.md#mcp-server)) | |
-| `kafka`, `nats` or `mqtt` Upstream | Publisher | Planned (M4: Event publishing) |
+| `kafka`, `nats` or `mqtt` Upstream | Publisher | |
 | Anything else | HTTP reverse proxy: a response without `Content-Length` or with `text/event-stream` flushes after every Upstream read, trailers follow the body and a 103 Early Hints is relayed ([Streaming](03-data-plane.md#streaming), [Upstream layer](03-data-plane.md#upstream-layer)) | |
 
 A WebSocket upgrade, `Upgrade: websocket`, on a Route that serves no session, such as one whose Upstream protocol is `http`, is rejected after the match and before `onRequestHeaders` with 400 `RZ-RT-023`, and the response Phases run on it as on any generated response. Any other `Upgrade` token, `h2c` included, is dropped with the other hop-by-hop fields, and the request is served as HTTP/1.1. A plain request to a `websocket` Upstream is rejected at the same point with 426 `RZ-RT-030` and `Upgrade: websocket`, a field an HTTP/2 or HTTP/3 client does not get.
@@ -1723,7 +1723,7 @@ A `kafka`, `nats` or `mqtt` Upstream is a message broker. A Node publishes a req
 
 | Aspect | Kafka | NATS JetStream | MQTT |
 |---|---|---|---|
-| Milestone | Publishing Planned (M4: Event publishing), ingress Planned (M4: Event ingress) | The same | The same |
+| Milestone | Ingress Planned (M4: Event ingress) | The same | The same |
 | Use cases | HTTP to a log; topics to HTTP as async agents | The same | External brokers; devices |
 | Library ([ADR-0013](../adr/0013-messaging-client-libraries.md)) | twmb/franz-go | nats.go; the Node speaks the JetStream API itself | paho.golang toward brokers; for devices [Embedded MQTT broker mode](#embedded-mqtt-broker-mode) |
 | Broker | 0.11 or newer, since every record has headers | nats-server 2.9.0 or newer ([source](https://github.com/nats-io/nats.go/blob/main/jetstream/README.md)), 2.10 for an event source with several `topics` | MQTT 5 |
@@ -1738,7 +1738,7 @@ A broker's client balances and connects itself, so a broker Upstream takes no `l
 
 ### Publishing from HTTP
 
-A Route whose `upstreams` are broker Upstreams publishes each request as one message, Planned (M4: Event publishing). Its body is always a gate within `limits.maxRequestBodyBytes`, since a message is written whole.
+A Route whose `upstreams` are broker Upstreams publishes each request as one message. Its body is always a gate within `limits.maxRequestBodyBytes`, since a message is written whole.
 
 | Part of the message | Comes from |
 |---|---|
@@ -2317,6 +2317,165 @@ A [fault](03-data-plane.md#goroutines) of the Node over one device ends the conn
 A connection keeps the limits that held when the device came, which its CONNACK had. Those of a later Revision hold for the next connections and, for the size, also for the request of each message.
 
 `hostnames`, `http3` and `http3AdvertisedPort` have no use on these listeners, and neither has `mqtt` on others: RZ-CFG-005.
+
+### Events example Bundle
+
+`examples/events-bundle/` lets the partners of a shop report what happens to an order. Each report becomes a message on the topic `shop.order-events` of a Kafka cluster, which any number of services can read:
+
+- **What gets in.** A schema checks each report first, so the topic has nothing else. The value is the report as it came.
+- **Order.** The number of the order is the key of the message, so the reports of one order stay in the order in which they came.
+- **A report that comes twice.** A partner that got no answer sends its report again with the same `Idempotency-Key`. Both messages then have one ID, by which a reader drops the second one. The name of the partner stands before it, so nobody can use up the IDs of another partner.
+- **Who sent it.** The header `partner` says whose key it was, whatever the report claims.
+
+It serves as it is once the hash of the partner's key, the network of the load balancer and the addresses of the brokers are the operator's, and each Node has the CA certificate of the brokers and, in `RURALZ_SECRET_KAFKA_PASSWORD`, the password of its user.
+
+`examples/events-bundle/ruralz.yaml`:
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http                    # the load balancer in front of the Nodes ends TLS
+      port: 8080
+  trustedProxies: ["10.0.0.0/8"]        # its network
+  admin:
+    port: 9901
+```
+
+`examples/events-bundle/orders.yaml`:
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: order-events
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {template: "/v1/orders/{order}/events"}
+    methods: [POST]
+  policies:
+    - name: partner-key                 # names the Consumer
+    - name: order-event                 # refuses what is no event of an order
+  upstreams:
+    - name: order-events
+  timeout: 3s
+---
+# What happened to an order. The topic gets it as it came.
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: order-event}
+spec:
+  type: validation.json-schema
+  config:
+    schema:
+      type: object
+      required: [state]
+      additionalProperties: false
+      properties:
+        state: {enum: [packed, shipped, delivered, returned]}
+        note: {type: string, maxLength: 500}
+```
+
+`examples/events-bundle/broker.yaml`:
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: order-events
+spec:
+  protocol: kafka
+  endpoints:                            # bootstrap addresses
+    - address: "kafka-0.shop.svc:9093"
+    - address: "kafka-1.shop.svc:9093"
+  tls:
+    caCertificate: {secretRef: {provider: file, name: /etc/ruralz/kafka/ca.crt}}
+  messaging:
+    topic: shop.order-events
+    key: request.pathParams.order       # the events of one order stay in their order
+    headers:
+      content-type: '"application/json"'
+      partner: consumer.name            # by its key, not by what it says
+    messageId: '"idempotency-key" in request.headers ? consumer.name + ":" + request.headers["idempotency-key"] : ""'
+    credentials:
+      basic:
+        username: ruralz
+        password: {secretRef: {provider: env, name: RURALZ_SECRET_KAFKA_PASSWORD}}
+        mechanism: scram-sha-512
+  retries: {attempts: 2, perTryTimeout: 1s}
+  timeout: 2s
+```
+
+`examples/events-bundle/partners.yaml`:
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Consumer
+metadata:
+  name: parcel-service
+spec:
+  credentials:
+    apiKeys:
+      - name: primary                   # SHA-256 of the issued key; the key itself is never stored
+        hash: "sha256:01b633a74f696ddf7e5ff1012bf2563121be70252e41990d91f27a66a34c7b57"
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: partner-key}
+spec:
+  type: auth.api-key
+  config: {header: x-api-key}
+```
+
+`examples/tests/events.yaml`, its cases for `ruralz test run` ([Test case format](../reference/01-cli-and-api-surface.md#test-case-format)):
+
+```yaml
+format: ruralz.test.v1
+name: events
+cases:
+  - name: refuses a partner without a key
+    request:
+      method: POST
+      path: /v1/orders/4711/events
+      headers: {host: api.shop.example}
+      json: {state: shipped}
+    expect:
+      status: 401
+      json: {code: RZ-AUTH-001}
+  - name: refuses what is no event of an order
+    request:
+      method: POST
+      path: /v1/orders/4711/events
+      headers:
+        host: api.shop.example
+        x-api-key: {file: ./parcel-service.key}   # read at run time, never inlined
+      json: {state: lost}
+    expect:
+      status: 400
+      json: {code: RZ-RT-009}
+  - name: publishes an event
+    request:
+      method: POST
+      path: /v1/orders/4711/events
+      headers:
+        host: api.shop.example
+        x-api-key: {file: ./parcel-service.key}
+        idempotency-key: tour-17
+      json: {state: shipped}
+    expect:
+      status: 202
+```
+
+The last case publishes one event. The cases run from `examples/` with the password in the environment and the key of the partner, whose hash the Bundle holds, in `tests/parcel-service.key`, which Git ignores:
+
+```bash
+ruralz test run --bundle ./events-bundle ./tests/events.yaml
+```
 
 ## Native wire-proxy stance
 

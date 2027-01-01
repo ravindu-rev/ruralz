@@ -32,5 +32,5 @@ Only the latest minor version is supported. Every fix, security fixes included, 
 
 | Version | Supported |
 |---|---|
-| `0.5`, from release `0.5.0`, the latest minor | Yes: bug and security fixes, in the next release |
+| `0.6`, from release `0.6.0`, the latest minor | Yes: bug and security fixes, in the next release |
 | Every older version | No |

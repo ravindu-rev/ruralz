@@ -1,0 +1,30 @@
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: order-events
+spec:
+  match:
+    hosts: ["api.shop.example"]
+    path: {template: "/v1/orders/{order}/events"}
+    methods: [POST]
+  policies:
+    - name: partner-key                 # names the Consumer
+    - name: order-event                 # refuses what is no event of an order
+  upstreams:
+    - name: order-events
+  timeout: 3s
+---
+# What happened to an order. The topic gets it as it came.
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: order-event}
+spec:
+  type: validation.json-schema
+  config:
+    schema:
+      type: object
+      required: [state]
+      additionalProperties: false
+      properties:
+        state: {enum: [packed, shipped, delivered, returned]}
+        note: {type: string, maxLength: 500}

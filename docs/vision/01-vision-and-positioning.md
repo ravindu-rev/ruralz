@@ -59,7 +59,7 @@ Ruralz is an open-source API gateway where every feature, including the control 
 | 1 | WASM plugin system | Sandboxed Plugins on Plugin ABI v1, pulled from OCI by digest and Sigstore-signed ([ADR-0017](../adr/0017-artifact-signing.md)), in any Phase including `onChunk` | [WASM plugin system](../architecture/05-wasm-plugin-system.md) | M2; proxy-wasm adapter Planned (M4: Traffic and Plugins) ([ADR-0005](../adr/0005-plugin-abi-v1.md)) |
 | 2 | AI/LLM gateway | `AIProvider` and `AIModel`, an OpenAI-compatible façade plus native passthrough ([ADR-0014](../adr/0014-ai-api-surface.md)), Token Budgets and Semantic Cache in the State Store | [AI/LLM gateway](../architecture/06-ai-llm-gateway.md) | M3: AI gateway |
 | 3 | built-in control plane + GitOps | Ruralz Control builds and signs Revisions from Git and runs Rollouts over the Control Stream; Ruralz Console, RBAC, audit log, Drift | [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md) | M2 |
-| 4 | multi-protocol native | HTTP/1.1 to HTTP/3, gRPC, GraphQL federation, WebSocket, SSE, Kafka, NATS and MQTT through per-protocol Phase mappings (P7) | [Multi-protocol](../architecture/07-multi-protocol.md) | SSE, gRPC, GraphQL, WebSocket and HTTP/3 M3; Kafka, NATS, MQTT Planned (M4: Event publishing) |
+| 4 | multi-protocol native | HTTP/1.1 to HTTP/3, gRPC, GraphQL federation, WebSocket, SSE, Kafka, NATS and MQTT through per-protocol Phase mappings (P7) | [Multi-protocol](../architecture/07-multi-protocol.md) | SSE, gRPC, GraphQL, WebSocket and HTTP/3 M3; publishing to Kafka, NATS and MQTT M4: Event publishing; ingress Planned (M4: Event ingress) |
 
 ### What is free
 
@@ -76,7 +76,7 @@ Everything is free. The groups below show the breadth; the [Feature Catalog](../
 | AI/LLM gateway | `AIProvider`, `AIModel`, Provider Fallback, Token Budget (`ai.token-budget`), Semantic Cache, cost attribution | M3: AI gateway |
 | Streaming protocols | SSE, gRPC, GraphQL federation, WebSocket, HTTP/3 | SSE, gRPC, GraphQL, WebSocket and HTTP/3 M3 |
 | MCP Server | Tools generated from existing Routes by an `ai.mcp` Policy | M3: AI gateway |
-| Event protocols | Kafka, NATS and MQTT Upstreams and topic ingress | Planned (M4: Event publishing) |
+| Event protocols | Kafka, NATS and MQTT Upstreams; topic ingress and MQTT listeners | M4: Event publishing; ingress Planned (M4: Event ingress) |
 | Enterprise hardening | FIPS build, Ruralz Console SSO/SAML, monetization hooks | Planned (M5) |
 
 ### Open-source model
@@ -163,7 +163,7 @@ Within `M0` to `M5`, Ruralz deliberately does not attempt the following:
 2. **No full API management suite.** A developer portal, API catalog and billing engine are Not planned because they are separate products; monetization hooks (Planned (M5)) and `ruralz bundle export openapi` let portals integrate.
 3. **No Go `plugin` or shared-object loading, and no Lua.** Custom logic is a WASM Plugin or inline CEL ([ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)), avoiding toolchain coupling between custom code and the Ruralz Gateway build.
 4. **No LLM application platform.** Ruralz governs AI traffic; it hosts no models, retrieval pipelines or evaluations.
-5. **No durable event storage.** Kafka, NATS and MQTT Routes (Planned (M4: Event publishing)) mediate and govern traffic; they do not replace a broker.
+5. **No durable event storage.** Kafka, NATS and MQTT Routes mediate and govern traffic; they do not replace a broker.
 6. **No curated WAF rule sets.** Ruralz bundles no OWASP rule set; WAF engines integrate as Plugins.
 7. **No Kubernetes Gateway API conformance**, deferred by [ADR-0016](../adr/0016-kubernetes-helm-and-crds.md); Kubernetes installs use the Helm chart and the CRDs mirroring the kinds.
 8. **No feature or edition tiers.** Every public build, including the FIPS build (Planned (M5)), has the same features (P1), and no capability is limited by Node count.

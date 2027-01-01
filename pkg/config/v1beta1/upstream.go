@@ -16,14 +16,11 @@ const (
 	UpstreamProtocolGraphQL UpstreamProtocol = "graphql"
 	// UpstreamProtocolWebSocket serves WebSocket sessions.
 	UpstreamProtocolWebSocket UpstreamProtocol = "websocket"
-	// UpstreamProtocolKafka publishes to a topic of a Kafka cluster. Planned (M4: Event publishing).
-	// +ruralz:planned=M4:event-publishing
+	// UpstreamProtocolKafka publishes to a topic of a Kafka cluster.
 	UpstreamProtocolKafka UpstreamProtocol = "kafka"
-	// UpstreamProtocolNATS publishes to a subject of a NATS system. Planned (M4: Event publishing).
-	// +ruralz:planned=M4:event-publishing
+	// UpstreamProtocolNATS publishes to a subject of a NATS system.
 	UpstreamProtocolNATS UpstreamProtocol = "nats"
-	// UpstreamProtocolMQTT publishes to a topic of an MQTT broker. Planned (M4: Event publishing).
-	// +ruralz:planned=M4:event-publishing
+	// UpstreamProtocolMQTT publishes to a topic of an MQTT broker.
 	UpstreamProtocolMQTT UpstreamProtocol = "mqtt"
 	// UpstreamProtocolAI serves the models of AIModel resources.
 	UpstreamProtocolAI UpstreamProtocol = "ai"
@@ -92,8 +89,7 @@ type UpstreamSpec struct {
 	// GraphQL says how a graphql Upstream serves subscriptions.
 	// +ruralz:impact=traffic
 	GraphQL *UpstreamGraphQL `json:"graphql,omitempty"`
-	// Messaging says what a request becomes as a message of a kafka, nats or mqtt Upstream, and how a Node signs in to its brokers. Planned (M4: Event publishing).
-	// +ruralz:planned=M4:event-publishing
+	// Messaging says what a request becomes as a message of a kafka, nats or mqtt Upstream, and how a Node signs in to its brokers.
 	Messaging *Messaging `json:"messaging,omitempty"`
 	// AI applies to protocol ai only; its models replace endpoints.
 	// +ruralz:impact=ai

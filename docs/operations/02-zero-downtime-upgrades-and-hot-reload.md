@@ -252,9 +252,9 @@ Before, Kubernetes    preStop sleep hook: 5 s                                   
 25 s                  Drain deadline, 20 s after stop-accepting: remaining work ends
                       with RZ-RT-016 through the Data plane ending protocol             (target)
 25 to 27 s            the last requests end, the admin server stops and the clients
-                      of message brokers close once their messages are confirmed
-                      (Planned (M4: Event publishing)), 2 s at most; the connections
-                      still open 1.5 s after the deadline close                         (target)
+                      of message brokers close once their messages are confirmed,
+                      2 s at most; the connections still open 1.5 s after the
+                      deadline close                                                    (target)
 25 to 29 s            once that is over, at 27 s at the latest: the last writes to the
                       State Store, those of the post-commit queue, 2 s at most          (target)
 25 to 30 s            once those are over, at 29 s at the latest whatever the State

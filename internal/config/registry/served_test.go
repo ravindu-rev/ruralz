@@ -148,17 +148,14 @@ spec:
   endpoints: [{address: up.internal:80}]
   graphql: {subscriptions: sse}
 `, nil},
-		{"messaging", `apiVersion: ruralz/v1beta1
+		{"served messaging", `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: up}
 spec:
   protocol: kafka
   discovery: {type: kubernetes, service: orders, port: broker}
   messaging: {topic: orders}
-`, []string{
-			`gw.yaml:5:13 error RZ-CFG-040 Upstream/up spec.protocol: protocol "kafka" is not served by this release (Planned (M4: Event publishing))`,
-			`gw.yaml:7:14 error RZ-CFG-040 Upstream/up spec.messaging: field "messaging" is not served by this release (Planned (M4: Event publishing))`,
-		}},
+`, nil},
 		{"served kubernetes discovery", `apiVersion: ruralz/v1beta1
 kind: Upstream
 metadata: {name: up}

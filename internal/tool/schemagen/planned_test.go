@@ -334,16 +334,15 @@ func TestCommittedPlannedIsCurrent(t *testing.T) {
 
 // TestReleasePlanned pins the served-feature table of the release to the
 // RZ-CFG-040 row of docs/architecture/02-configuration-model.md "Error
-// codes": publishing to brokers with the event-publishing track; hedging, the
-// budget and backoff of retries and proxy-wasm with traffic-plugins; event
-// sources, match.topic and MQTT listeners with event-ingress. Policy types take
-// theirs from the Policy type registry, so none is a row.
+// codes": hedging, the budget and backoff of retries and proxy-wasm with
+// traffic-plugins; event sources, match.topic and MQTT listeners with
+// event-ingress. Policy types take theirs from the Policy type registry, so
+// none is a row.
 func TestReleasePlanned(t *testing.T) {
 	rows, err := plannedTable(realInput(t), milestone.Released())
 	if err != nil {
 		t.Fatal(err)
 	}
-	publishing := milestone.Item{Milestone: 4, Track: milestone.EventPublishing}
 	plugins := milestone.Item{Milestone: 4, Track: milestone.TrafficPlugins}
 	ingress := milestone.Item{Milestone: 4, Track: milestone.EventIngress}
 	want := []feature{
@@ -354,10 +353,6 @@ func TestReleasePlanned(t *testing.T) {
 		{kind: "Plugin", path: "spec.abi", value: "proxy-wasm", planned: plugins},
 		{kind: "Route", path: "spec.eventSources", planned: ingress},
 		{kind: "Route", path: "spec.match.topic", planned: ingress},
-		{kind: "Upstream", path: "spec.messaging", planned: publishing},
-		{kind: "Upstream", path: "spec.protocol", value: "kafka", planned: publishing},
-		{kind: "Upstream", path: "spec.protocol", value: "mqtt", planned: publishing},
-		{kind: "Upstream", path: "spec.protocol", value: "nats", planned: publishing},
 		{kind: "Upstream", path: "spec.retries.backoff", planned: plugins},
 		{kind: "Upstream", path: "spec.retries.budget", planned: plugins},
 		{kind: "Upstream", path: "spec.retries.hedgeDelay", planned: plugins},

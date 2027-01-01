@@ -349,6 +349,7 @@ func TestExportExamples(t *testing.T) {
 		{"model-comparison-bundle", ""},
 		{"transcoding-bundle", "warning: Route/inventory-grpc: match.grpc has no OpenAPI operation\n"},
 		{"graphql-bundle", "warning: Route/shop-graph: Upstream \"products\" speaks graphql, not http\n"},
+		{"events-bundle", ""},
 	} {
 		dir := filepath.Join(examplesDir, tc.dir)
 		for _, format := range []string{"openapi", "postman", "dot"} {

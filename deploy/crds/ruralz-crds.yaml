@@ -2146,7 +2146,7 @@ spec:
                     - message: "hashKey is required when algorithm is ring-hash"
                       rule: "!(has(self.algorithm) && self.algorithm == 'ring-hash') || has(self.hashKey)"
                 messaging:
-                  description: "Messaging says what a request becomes as a message of a kafka, nats or mqtt Upstream, and how a Node signs in to its brokers. Planned (M4: Event publishing)."
+                  description: "Messaging says what a request becomes as a message of a kafka, nats or mqtt Upstream, and how a Node signs in to its brokers."
                   properties:
                     acks:
                       description: "Acks is what a broker confirms before the client gets its answer: all, leader or none. Default: \"all\"."
@@ -3150,7 +3150,7 @@ spec:
                     - message: "hashKey is required when algorithm is ring-hash"
                       rule: "!(has(self.algorithm) && self.algorithm == 'ring-hash') || has(self.hashKey)"
                 messaging:
-                  description: "Messaging says what a request becomes as a message of a kafka, nats or mqtt Upstream, and how a Node signs in to its brokers. Planned (M4: Event publishing)."
+                  description: "Messaging says what a request becomes as a message of a kafka, nats or mqtt Upstream, and how a Node signs in to its brokers."
                   properties:
                     acks:
                       description: "Acks is what a broker confirms before the client gets its answer: all, leader or none. Default: \"all\"."

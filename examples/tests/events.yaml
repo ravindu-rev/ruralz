@@ -1,0 +1,34 @@
+format: ruralz.test.v1
+name: events
+cases:
+  - name: refuses a partner without a key
+    request:
+      method: POST
+      path: /v1/orders/4711/events
+      headers: {host: api.shop.example}
+      json: {state: shipped}
+    expect:
+      status: 401
+      json: {code: RZ-AUTH-001}
+  - name: refuses what is no event of an order
+    request:
+      method: POST
+      path: /v1/orders/4711/events
+      headers:
+        host: api.shop.example
+        x-api-key: {file: ./parcel-service.key}   # read at run time, never inlined
+      json: {state: lost}
+    expect:
+      status: 400
+      json: {code: RZ-RT-009}
+  - name: publishes an event
+    request:
+      method: POST
+      path: /v1/orders/4711/events
+      headers:
+        host: api.shop.example
+        x-api-key: {file: ./parcel-service.key}
+        idempotency-key: tour-17
+      json: {state: shipped}
+    expect:
+      status: 202

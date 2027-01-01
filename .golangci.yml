@@ -192,10 +192,10 @@ linters:
             - pkg: github.com/quic-go
               desc: quic-go breaks its API on minor releases, so the HTTP/3 listener and the Upstream transport alone wrap it (ADR-0009)
         kafka:
-          files: ["$all", "!**/internal/gateway/messaging/kafka/**", "!**/test/integration/kafka/**", "!**/test/integration/messaging/**"]
+          files: ["$all", "!**/internal/gateway/messaging/kafka/**", "!**/internal/cli/testrun/events_integration_test.go", "!**/test/integration/kafka/**", "!**/test/integration/messaging/**"]
           deny:
             - pkg: github.com/twmb/franz-go
-              desc: franz-go is wrapped by internal/gateway/messaging/kafka, and the suites read back what that published (ADR-0013)
+              desc: franz-go is wrapped by internal/gateway/messaging/kafka, and the suites and the test of the events example read back what that published (ADR-0013)
         nats:
           files: ["$all", "!**/internal/gateway/messaging/nats/**", "!**/test/integration/nats/**", "!**/test/integration/messaging/**"]
           deny:

@@ -1,0 +1,108 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+  trustedProxies:
+    - "10.0.0.0/8"
+  admin:
+    port: 9901
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: order-events
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "kafka-0.shop.svc:9093"
+    - address: "kafka-1.shop.svc:9093"
+  tls:
+    caCertificate:
+      secretRef:
+        provider: file
+        name: /etc/ruralz/kafka/ca.crt
+  messaging:
+    topic: shop.order-events
+    key: request.pathParams.order
+    headers:
+      content-type: "\"application/json\""
+      partner: consumer.name
+    messageId: "\"idempotency-key\" in request.headers ? consumer.name + \":\" + request.headers[\"idempotency-key\"] : \"\""
+    credentials:
+      basic:
+        username: ruralz
+        password:
+          secretRef:
+            provider: env
+            name: RURALZ_SECRET_KAFKA_PASSWORD
+        mechanism: scram-sha-512
+  retries:
+    attempts: 2
+    perTryTimeout: "1s"
+  timeout: "2s"
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata:
+  name: order-event
+spec:
+  type: validation.json-schema
+  config:
+    schema:
+      type: object
+      required:
+        - state
+      additionalProperties: false
+      properties:
+        state:
+          enum:
+            - packed
+            - shipped
+            - delivered
+            - returned
+        note:
+          type: string
+          maxLength: 500
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata:
+  name: partner-key
+spec:
+  type: auth.api-key
+  config:
+    header: x-api-key
+---
+apiVersion: ruralz/v1beta1
+kind: Consumer
+metadata:
+  name: parcel-service
+spec:
+  credentials:
+    apiKeys:
+      - name: primary
+        hash: "sha256:01b633a74f696ddf7e5ff1012bf2563121be70252e41990d91f27a66a34c7b57"
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: order-events
+spec:
+  match:
+    hosts:
+      - api.shop.example
+    path:
+      template: "/v1/orders/{order}/events"
+    methods:
+      - POST
+  policies:
+    - name: partner-key
+    - name: order-event
+  upstreams:
+    - name: order-events
+  timeout: "3s"

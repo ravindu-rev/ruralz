@@ -151,7 +151,7 @@ flowchart TB
 | (1) WASM plugin system | [WASM plugin system](05-wasm-plugin-system.md) | proxy-wasm adapter Planned (M4: Traffic and Plugins) |
 | (2) AI/LLM gateway | [AI/LLM gateway](06-ai-llm-gateway.md) | M3: AI gateway |
 | (3) built-in control plane + GitOps | [Control plane and GitOps](04-control-plane-and-gitops.md) | |
-| (4) multi-protocol native | [Multi-protocol](07-multi-protocol.md) | SSE, gRPC, GraphQL, WebSocket, HTTP/3 M3; Kafka, NATS, MQTT Planned (M4: Event publishing) |
+| (4) multi-protocol native | [Multi-protocol](07-multi-protocol.md) | SSE, gRPC, GraphQL, WebSocket, HTTP/3 M3; publishing to Kafka, NATS and MQTT M4: Event publishing; ingress Planned (M4: Event ingress) |
 
 ## Request lifecycle
 
