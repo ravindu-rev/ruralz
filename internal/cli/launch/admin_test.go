@@ -267,6 +267,9 @@ func TestAdminSendsNothingToAnotherProcess(t *testing.T) {
 		}{
 			{"readyz", func(ctx context.Context, admin *Admin) error { _, err := admin.Readyz(ctx); return err }},
 			{"lastRejected", func(ctx context.Context, admin *Admin) error { _, err := admin.LastRejected(ctx); return err }},
+			{"a message of a case", func(ctx context.Context, admin *Admin) error {
+				return admin.TestMessage(ctx, &adminapi.TestMessage{Source: "orders"}, func(adminapi.TestOutcome) {})
+			}},
 		} {
 			t.Run(tc.name+", "+question.name, func(t *testing.T) {
 				admin, lo, node := followed(t)
@@ -356,6 +359,35 @@ func TestAdminLastRejected(t *testing.T) {
 	node.Reject(nil)
 	if rej, err := admin.LastRejected(t.Context()); rej != nil || err != nil {
 		t.Errorf("LastRejected without one = %+v, %v", rej, err)
+	}
+}
+
+// TestAdminTestMessage: a message of a case goes where the child is, for the
+// operator token, and what the child says of it is told. Nobody else gets it.
+func TestAdminTestMessage(t *testing.T) {
+	const portA, portB = 9901, 9902
+	admin, lo, node := followed(t)
+	admin.follow(given("a", portA))
+	m := &adminapi.TestMessage{Source: "orders", Topic: "orders.created", Value: []byte{0xff}}
+	var told []adminapi.TestOutcome
+	tell := func(o adminapi.TestOutcome) { told = append(told, o) }
+	if err := admin.TestMessage(t.Context(), m, tell); !errors.Is(err, errNotListening) || len(told) != 0 {
+		t.Errorf("before the child listens TestMessage = %v and tells %+v, want %v", err, told, errNotListening)
+	}
+	node.Move(portA)
+	node.Move(portB)
+	lo.Listen(portA, answering(http.StatusOK, `{"attempts":7,"result":"done"}`))
+	if err := admin.TestMessage(t.Context(), m, tell); err != nil {
+		t.Errorf("TestMessage = %v", err)
+	}
+	if want := []adminapi.TestOutcome{{Attempts: 1, Status: http.StatusOK, Result: adminapi.TestDone}}; !slices.Equal(told, want) {
+		t.Errorf("the child says %+v, want %+v", told, want)
+	}
+	if got := node.Messages(); len(got) != 1 || got[0].Source != m.Source || got[0].Topic != m.Topic || string(got[0].Value) != string(m.Value) {
+		t.Errorf("the child got the messages %+v, want %+v", got, *m)
+	}
+	if calls, want := lo.Calls(), []launchtest.Call{{Port: portB, Path: adminclient.PathTestMessages, Token: true}}; !slices.Equal(calls, want) {
+		t.Errorf("the calls were %+v, want %+v", calls, want)
 	}
 }
 

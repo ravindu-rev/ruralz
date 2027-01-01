@@ -253,7 +253,7 @@ L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi
       goroutine{,/faultlog}
       telemetry/catalog    ai{,/estimate,/price,/provider,/usage,/mcpschema,/dialect,/dialect/eventstream}
       ai/dialect/isolation    grpc/{wire,descriptor,httprule,message,transcode,reach,argschema}    gateway/websocket/handshake
-      mqtt/packet    graphql{,/syntax,/lru,/supergraph}
+      mqtt/{client,packet}    graphql{,/syntax,/lru,/supergraph}
       ulid    jsonval    httpfield    sfv    routematch    brokermsg    netaddr    dn    capin    nodecert    relayref
       awspartition    serviceaccount    sockbuf    cgroup    fdlimit    pluginhost/proxywasm    pkg/config/{v1alpha1,v1beta1}
       api/{schema,openapi}    console

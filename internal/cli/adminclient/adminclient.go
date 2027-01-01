@@ -5,8 +5,9 @@
 // Gateway.spec.admin.port, default 9901, shared by every command that
 // calls it: ruralz node dump and the admin sides of ruralz bundle diff
 // read /config/dump, ruralz dev tap streams /tap, the local ruralzd
-// launcher polls /readyz, and ruralz dev run reads the last rejected load
-// from /debug/snapshots (docs/reference/01-cli-and-api-surface.md
+// launcher polls /readyz, ruralz dev run reads the last rejected load
+// from /debug/snapshots, and ruralz test run sends the messages of its
+// cases to /test/messages (docs/reference/01-cli-and-api-surface.md
 // "Admin API conventions" and "Admin API"; the endpoints are
 // docs/architecture/03-data-plane.md "Admin endpoints").
 //
@@ -38,8 +39,9 @@
 //
 // 10 s to connect and finish TLS, 30 s from the established connection to
 // the response headers, and 5 min for a whole call that does not stream,
-// which --timeout replaces, 0 meaning none; a /tap stream has no body
-// deadline. Every deadline runs on the injected clock. An expired deadline
+// which --timeout replaces, 0 meaning none; a /tap stream and the answer of
+// /test/messages, whose lines come as they happen, have no body deadline.
+// Every deadline runs on the injected clock. An expired deadline
 // exits 2, and canceling the context, as Ctrl-C does, ends any wait.
 //
 // # Transport
@@ -52,7 +54,8 @@
 // # Bounds
 //
 // At most 256 MiB of /config/dump, 1 MiB of /debug/snapshots, 64 KiB of a
-// problem document or a /readyz body, and 1 MiB per /tap line, the Node's
+// problem document or a /readyz body, 128 MiB of an answer of /test/messages,
+// which can have a dead letter, and 1 MiB per /tap line, the Node's
 // per-subscriber buffer, which a line enters whole with its newline; a
 // larger body or line exits 2.
 //
@@ -108,6 +111,9 @@ const (
 	PathConfigDump = "/config/dump"
 	// PathTap streams sampled request and response metadata.
 	PathTap = "/tap"
+	// PathTestMessages gives an event source a message. Only the ruralzd that
+	// ruralz test run has launched serves it.
+	PathTestMessages = "/test/messages"
 )
 
 // DefaultURL is the admin base URL without --admin and RURALZ_ADMIN_URL.
@@ -145,6 +151,9 @@ const (
 	MaxProblemBytes = 64 << 10
 	// MaxReadyzBytes bounds a /readyz body.
 	MaxReadyzBytes = 64 << 10
+	// MaxTestAnswerBytes bounds an answer of /test/messages. It has room for a
+	// dead letter with a value of 64 MiB, the most that a test case holds.
+	MaxTestAnswerBytes = 128 << 20
 	// MaxTapLineBytes bounds a /tap line, its newline included: the size
 	// of the Node's per-subscriber buffer, which a line enters whole.
 	MaxTapLineBytes = 1 << 20
@@ -244,12 +253,13 @@ type Client struct {
 
 // limits are the body bounds of a Client; tests lower them.
 type limits struct {
-	dump, snapshots, problem, readyz, tapLine int64
+	dump, snapshots, problem, readyz, testAnswer, tapLine int64
 }
 
 func defaultLimits() limits {
 	return limits{
-		dump: MaxConfigDumpBytes, snapshots: MaxSnapshotsBytes, problem: MaxProblemBytes, readyz: MaxReadyzBytes, tapLine: MaxTapLineBytes,
+		dump: MaxConfigDumpBytes, snapshots: MaxSnapshotsBytes, problem: MaxProblemBytes, readyz: MaxReadyzBytes, testAnswer: MaxTestAnswerBytes,
+		tapLine: MaxTapLineBytes,
 	}
 }
 

@@ -104,7 +104,7 @@ Every command from pack 9 and other documents, plus `ruralz rollout reject`; Fig
 | `ruralz bundle export postman` | Postman collection of those Routes | `[DIR]`, Bundle flags, `--output-file` | |
 | `ruralz bundle export dot` | DOT graph of Routes, Policies, Upstreams | `[DIR]`, Bundle flags, `--route NAME`, `--output-file` | |
 | `ruralz bundle audit` | Security and best-practice findings | `[DIR]`, Bundle flags | |
-| `ruralz test run` | Run request and expected-response cases | `CASES`, `--bundle DIR` or `--target URL`, Bundle flags, `--secret-overrides FILE`, `--memory-state-store`, `--ready-timeout DURATION`, `--ruralzd PATH` | |
+| `ruralz test run` | Run request and expected-response cases | `CASES`, `--bundle DIR` or `--target URL`, Bundle flags, `--secret-overrides FILE`, `--memory-state-store`, `--ready-timeout DURATION`, `--ruralzd PATH` | `mqtt` and `message` cases Planned (M4: Event ingress) |
 | `ruralz rollout start` | Start a revert Rollout, print its ID | `--cluster NAME`, `--revision sha256:DIGEST` | |
 | `ruralz rollout status` | State, batches, ACKs, NACKs, lagging Nodes | `CLUSTER` or `ROLLOUT_ID`, `--wait`, `--timeout DURATION` (default 60m (target)) | |
 | `ruralz rollout pause` | Enter `paused` | `ROLLOUT_ID` | |
@@ -445,17 +445,17 @@ The signatures over the backup and its revocation list, by the online key, verif
 
 | Concern | Rule |
 |---|---|
-| Binary | `--ruralzd PATH` names it and skips the search; otherwise the `ruralzd` beside `ruralz`, else the first on `PATH`, and none exits 2 naming both places. Once it runs, a `holder.json` `version` other than the CLI's own exits 2 |
+| Binary | `--ruralzd PATH` names it and skips the search; otherwise the `ruralzd` beside `ruralz`, else the first on `PATH`, and none exits 2 naming both places. Once it runs, a `holder.json` `version` other than the CLI's own exits 2. For a Bundle with event sources, Planned (M4: Event ingress), that would be too late, since one of another release could have read their topics by then. So `ruralz test run --bundle` runs it with `--help` first, for which a `ruralzd` of every release writes its usage text and starts no Node ([pack section 2](../_meta/foundation-pack.md#2-canonical-names)). When that text does not name `RURALZ_TEST_MESSAGES`, or is not there after 10 s (target), the command exits 2 and launches nothing |
 | Rendering | DIR is rendered for `--env`, or from the process environment, into a private temporary directory of mode 0700. `ruralz dev run` polls every 500 ms (target) DIR, its overlays, `.ruralzignore` files and pinned files included, the `--environments` file, the `--secret-overrides` file and every file it names, and re-renders once a change has settled for 250 ms (target), swapping the file by atomic rename; `ruralzd` Hot Reloads it. Pinned files are copied beside the rendered file before the swap; that file is `bundle.yaml`, so a Bundle that pins a file of that name fails the render with RZ-CFG-063. A render that fails prints its diagnostics to standard error: `ruralzd` keeps its active Revision, and before the first valid render `ruralz dev run` keeps watching and launches `ruralzd` only at the first valid one, while `ruralz test run --bundle` exits 1 |
 | Ports | `ruralz test run --bundle`, and `ruralz dev run --ephemeral-ports`, rewrite every listener `port` and `admin.port` to loopback ports that are free for TCP and UDP, so parallel CI jobs never collide; a port keeps its replacement across re-renders, and an added listener gets a new one. The child binds the rewritten `admin.port` from boot, since a booting Node takes the admin port of the Bundle it loads ([Admin endpoints](../architecture/03-data-plane.md#admin-endpoints)). The mapping prints at readiness and whenever it changes, one line per rewritten port: `<listener>: <port> -> <port>`, then `admin: <port> -> <port>`. Without the rewrite, the CLI test-binds every port before the launch, that of an `http3: true` listener for UDP too, and exits 2 naming a busy one |
 | Secrets | `--secret-overrides FILE` is a YAML or JSON object, read under the [Restricted YAML profile](../architecture/02-configuration-model.md#restricted-yaml-profile), whose keys are `secretRef` `provider:name` pairs and whose values are local file paths, relative to FILE. Each file is copied, mode 0600, into a private `RURALZ_SECRET_ROOT` inside the private directory, and every reference it overrides becomes `provider: file` there ([Secrets](../architecture/08-security-and-identity.md#secrets) rule 5); a reference with `key` keeps it, so its file is a JSON object holding that key, and one without reads the whole file. With overrides, every `file` reference must be overridden: one without an entry fails the render with RZ-CFG-026 at the reference, as a render with an error diagnostic does; an entry that no reference uses warns, and an overrides file that cannot be read or does not have this form exits 2 at start and fails a later render. Without overrides, the CLI's own `RURALZ_SECRET_ROOT` applies. Any other unresolvable reference keeps `/readyz` at 503: exit 2, RZ-CFG-026 |
 | State Store | `--memory-state-store`, a flag of both commands, replaces the Gateway's `stateStore` with `driver: memory`, so a Bundle that names a `redis` State Store runs without its URL or server, on a workstation or in a CI job |
-| Event sources | Planned (M4: Event ingress): the child joins the `group` of each [event source](../architecture/07-multi-protocol.md#topic-ingress) as any Node does, and confirms the messages that its Routes are done with. So render the Bundle for an Environment whose broker holds no messages that others wait for |
+| Event sources | Planned (M4: Event ingress): under `ruralz dev run` the child joins the `group` of each [event source](../architecture/07-multi-protocol.md#topic-ingress) as any Node does, and confirms the messages that its Routes are done with. So render the Bundle for an Environment whose broker holds no messages that others wait for. Under `ruralz test run --bundle` no event source connects to its broker, whatever the releases of `ruralz` and `ruralzd` are: the child gets `RURALZ_TEST_MESSAGES=true`, with which they take the messages of [message cases](#message-cases) alone. The command names them on standard error once the child is ready. A `ruralzd` whose release serves no event source refuses the Bundle with RZ-CFG-040. Brokers that Routes publish to are connected under both commands |
 | Digest | A rewritten file is a test render, reported as `testDigest` beside the unmodified Revision digest; `testDigest` is reported even when nothing was rewritten, equal to it |
-| Environment | The child inherits the CLI's environment, with `RURALZ_CONFIG`, `RURALZ_DATA_DIR`, `RURALZ_ADMIN_TOKEN_FILE` and `RURALZ_BIND_LOOPBACK` set, `RURALZ_SECRET_ROOT` set when overrides exist, `RURALZ_TRUST_POLICY_FILE` set by `ruralz dev run` to its `warn` copy ([Plugin, AI and development verbs](#plugin-ai-and-development-verbs)), `RURALZ_FETCH_ALLOW` set to `127.0.0.0/8,::1` for local mocks when the CLI's environment leaves it unset, and `RURALZ_ADMIN_TLS_DIR` and `RURALZ_ADMIN_METRICS_TOKEN_FILE` removed. `RURALZ_LOG_LEVEL`, `RURALZ_SECRET_*`, `RURALZ_STATE_STORE_URL` and `RURALZ_STATE_STORE_MAC_KEY_FILE` pass through, as does `RURALZ_REGION`. To serve an `AIModel` with `allowedRegions`, run the command with one of those Regions in it, as in `RURALZ_REGION=eu-central-1 ruralz dev run`; without it the child answers each request for the model with 403 `RZ-AI-015`, like any Node without a Region ([Data residency routing](../architecture/06-ai-llm-gateway.md#data-residency-routing)) |
+| Environment | The child inherits the CLI's environment, with `RURALZ_CONFIG`, `RURALZ_DATA_DIR`, `RURALZ_ADMIN_TOKEN_FILE` and `RURALZ_BIND_LOOPBACK` set, `RURALZ_SECRET_ROOT` set when overrides exist, `RURALZ_TRUST_POLICY_FILE` set by `ruralz dev run` to its `warn` copy ([Plugin, AI and development verbs](#plugin-ai-and-development-verbs)), `RURALZ_FETCH_ALLOW` set to `127.0.0.0/8,::1` for local mocks when the CLI's environment leaves it unset, and `RURALZ_ADMIN_TLS_DIR` and `RURALZ_ADMIN_METRICS_TOKEN_FILE` removed. `RURALZ_TEST_MESSAGES`, Planned (M4: Event ingress), is removed too, unless `ruralz test run --bundle` sets it for a Bundle with event sources. `RURALZ_LOG_LEVEL`, `RURALZ_SECRET_*`, `RURALZ_STATE_STORE_URL` and `RURALZ_STATE_STORE_MAC_KEY_FILE` pass through, as does `RURALZ_REGION`. To serve an `AIModel` with `allowedRegions`, run the command with one of those Regions in it, as in `RURALZ_REGION=eu-central-1 ruralz dev run`; without it the child answers each request for the model with 403 `RZ-AI-015`, like any Node without a Region ([Data residency routing](../architecture/06-ai-llm-gateway.md#data-residency-routing)) |
 | Bind address | `RURALZ_BIND_LOOPBACK=true` ([pack section 2](../_meta/foundation-pack.md#2-canonical-names)): every listener and the admin port bind 127.0.0.1 and ::1 only |
 | Node state | A temporary `RURALZ_DATA_DIR`, removed once the child has exited, and a generated operator token in the file that `RURALZ_ADMIN_TOKEN_FILE` names, its path printed for `ruralz dev tap`; admin is plain HTTP on loopback, where the token works |
-| Admin address | The child's admin API listens on the `admin.port` of the test render that the child serves: a change of that port moves it once the child activates the change, and a change that the child refuses leaves it where it is. Another process may have such a port before the child takes it or after the child leaves it. The CLI therefore goes by `admin.json`, in which the child says where it listens, in a data directory that no other user can write to ([Durable and shared state](../architecture/03-data-plane.md#durable-and-shared-state)). For each call it reads that file, connects to the first address there, and reads the file again; when the file is missing or no longer the same, it sends nothing, and the next poll asks again. So no other process is taken for the child, and none gets the generated token, which only the calls for `lastRejected` carry. The readiness wait, the polls after a swap and the printed URLs use this address. The stop asks `/readyz` where the child listened last, since the child removes `admin.json` when its Drain starts |
+| Admin address | The child's admin API listens on the `admin.port` of the test render that the child serves: a change of that port moves it once the child activates the change, and a change that the child refuses leaves it where it is. Another process may have such a port before the child takes it or after the child leaves it. The CLI therefore goes by `admin.json`, in which the child says where it listens, in a data directory that no other user can write to ([Durable and shared state](../architecture/03-data-plane.md#durable-and-shared-state)). For each call it reads that file, connects to the first address there, and reads the file again; when the file is missing or no longer the same, it sends nothing, and the next poll asks again. So no other process is taken for the child, and none gets the generated token, which only the calls for `lastRejected` and those with the messages of cases carry. The readiness wait, the polls after a swap and the printed URLs use this address. The stop asks `/readyz` where the child listened last, since the child removes `admin.json` when its Drain starts |
 | Readiness | The CLI polls the admin port's `/readyz` every 0.5 s (target) until it answers 200. A poll that finds the child not ready also reads `lastRejected` of `/debug/snapshots` ([Admin endpoints](../architecture/03-data-plane.md#admin-endpoints)): when the child refused the Bundle and does not try it again, the command stops the child at once, prints `ruralzd refused the Bundle: <code> <message>`, the load's first error, on standard error and exits 2. A Bundle that the child tries again, such as one whose secret is missing or whose registry does not answer, keeps its wait. So does one with a Plugin whose instances take long to start, which the child's log names after 1 s (target) ([Start](../architecture/05-wasm-plugin-system.md#start)). When `--ready-timeout`, default 30 s (target), counted from the launch, passes first, the CLI prints the last answer's reasons, with the code and the message of such a load unless a reason has that code, or why there was no answer, and exits 2; a child that exits before it is ready exits 2 at once, and so does one that answers 200 without having written `holder.json` |
 | Activation | After each swap the CLI polls `/readyz` every 0.5 s (target) until its `revision` names the new test render. When it names another test render than before, the CLI prints `active rev-<12 hex>`, that render's Revision, then the lines of the readiness block that the change concerns: the `admin` line and each `listener` line whose port in the Bundle or URL is new, the port mapping when it changed, and the `ruralz dev tap` command line when the admin API moved. A poll that does not find the new one also reads `lastRejected` of `/debug/snapshots` ([Admin endpoints](../architecture/03-data-plane.md#admin-endpoints)): a load that the child refused and does not try again prints `rejected, still serving rev-<12 hex>: <code> <message>` at once, the Revision the child still serves and the load's first error. A load that the child tries again, such as one whose secret is missing or whose port is busy, keeps its wait: only when `--ready-timeout` passes first, that line prints, once, with its last error, or without an error when the child has named none. The CLI polls on after that line, so a load that the child activates later prints `active` then. It keeps polling its sources meanwhile, and a swap that a newer one replaces before the child activates it prints neither, as the Node keeps only its newest pending Revision; a load that failed before it had a digest names no swap, so it prints even then. While the child does not serve the newest swap, every change of the sources is swapped in, even one that renders the same file: a change back to the active Bundle prints `active`, and with a corrected secret file the child tries again at once. While the child serves the newest swap, a change that renders the same file is not swapped in, since the child has nothing to load: the CLI copies the secret files again and, when the Bundle has another Revision, as after an edit of a `port` that `--ephemeral-ports` rewrites, prints `active` with these lines at once |
 | Logs | The child's standard output and standard error reach the CLI's standard error, a whole line at a time. When that is a terminal and `--output json` is not set, each JSON log line becomes one short line: its time, level and message, then its other members as `key=value` in record order, without the Node, Revision, trace and span IDs, a string value bare unless it is empty or holds a space, a quote, an equals sign or an unprintable character, which print it quoted; a line that is not JSON passes unchanged. Otherwise both streams pass unchanged |
@@ -704,7 +704,7 @@ cases:
 | `name`, `cases[].name` | Required; reported in results |
 | `cases[].request` | Required: `method`, `path`, `headers` (a string or `{file: PATH}`), optional `body` (string) or `json` |
 | `cases[].expect` | At least one of `status`, `headers` (exact), `json` (subset match), `bodyContains` |
-| `cases[].protocol` | `http` (default), `sse`, `grpc` or `websocket` ([Protocol cases](#protocol-cases)) |
+| `cases[].protocol` | `http` (default), `sse`, `grpc` or `websocket`; `mqtt` and `message`, Planned (M4: Event ingress) ([Protocol cases](#protocol-cases)) |
 | `cases[].repeat` | How many times the case runs, one after another, 1 (default) to 1,000 (target) |
 | `cases[].tls` | Sends the case over TLS, with the fields `sni`, `caCertificate`, `clientCertificate` and `clientKey` of an Upstream's `tls`, each certificate or key as `{file: PATH}` |
 | `cases[].steps` | The messages of a `websocket` case, in order |
@@ -717,7 +717,9 @@ Cases run one at a time, in file and case order, each request and its response w
 
 Only `json` and `bodyContains` read the body, and one larger than 64 MiB (target) fails the case. Each expectation that is not met is a failure of its own, which says where the response differs, what came and what the case expects: `status 503, want 200`, `header content-type missing, want "application/json"` or `json.items[0].sku is "a-1", want "a-2"`.
 
-`--target URL`, an `http` or `https` URL without query or fragment, sends the cases there through the proxy variables and needs no admin access; the launch flags need `--bundle`. `--bundle DIR` launches a local `ruralzd` with every port rewritten ([Local ruralzd launched by the CLI](#local-ruralzd-launched-by-the-cli)) and sends the cases to its first `http` listener in `spec.listeners` order and those with `tls` to its first `https` one; a Bundle without a listener that its cases need exits 2. Each case is a request of a client, so none reaches a Route with `match.topic`, which takes [messages](../architecture/07-multi-protocol.md#a-message-as-a-request) alone. The port mapping prints on standard error at readiness, and the child is stopped at once when the cases ran, so a run waits for no Drain. The command exits 0 when every case passed, 1 when any failed or the render failed, and 2 when it could not run them.
+`--target URL`, an `http` or `https` URL without query or fragment, sends the cases there through the proxy variables and needs no admin access; an `mqtt` or `mqtts` URL takes [device cases](#device-cases) alone, Planned (M4: Event ingress). The launch flags need `--bundle`. `--bundle DIR` launches a local `ruralzd` with every port rewritten ([Local ruralzd launched by the CLI](#local-ruralzd-launched-by-the-cli)) and sends the cases to its first `http` listener in `spec.listeners` order and those with `tls` to its first `https` one; a Bundle without a listener that its cases need exits 2. The port mapping prints on standard error at readiness, and the child is stopped at once when the cases ran, so a run waits for no Drain. The command exits 0 when every case passed, 1 when any failed or the render failed, and 2 when it could not run them.
+
+A request of a client reaches no Route with `match.topic`, which takes [messages](../architecture/07-multi-protocol.md#a-message-as-a-request) alone: those of [device cases](#device-cases) and [message cases](#message-cases), Planned (M4: Event ingress).
 
 ### Protocol cases
 
@@ -764,14 +766,16 @@ cases:
 | `sse` | As `http` | `events`, the first events of the stream, each with any of `event`, `id` and `data`, exact, and `json`, a subset match of the data. The case closes the stream once it has read that many |
 | `websocket` | `path`, `headers` and `subprotocols`, offered in that order. `cases[].steps` then run in order: `send` sends one message, and `expect` awaits one, given as `text`, `json` (a subset match) or, for a binary message, `base64` | `closeCode`, the code the target closes with after the last step, 1000 to 4999. Without it the case closes the session with 1000 |
 
-- `method`, `body` and `json` are for `http` and `sse` only. Without an `expect`, which only an `http` case needs, or without its member, `status` is 200 for `grpc` and `sse` and 101 for `websocket`, and `grpcStatus` is 0 when the expected status is 200.
+Two more protocols send a message in the place of a request, Planned (M4: Event ingress): a case of `mqtt` [is a device](#device-cases) that publishes one, and a case of `message` [hands one to an event source](#message-cases). Each has members of its own.
+
+- `method` is for `http` and `sse` only, `body` and `json` for these two, `mqtt` and `message`. Without an `expect`, which only an `http` case needs, or without its member, `status` is 200 for `grpc` and `sse` and 101 for `websocket`, and `grpcStatus` is 0 when the expected status is 200.
 - An answer with another status than the expected one ends a `grpc`, `sse` or `websocket` case, which then compares only its status and `headers`.
-- The 30 s bound (target) covers each run of a case: a whole call, all events that it awaits or a whole session.
+- The 30 s bound (target) covers each run of a case: a whole call, all events that it awaits, a whole session, or a message with all its attempts.
 - A case holds at most 64 MiB (target) of what the target sends at a time: one event, one message, or the messages that `expect.messages` compares, together. A larger one fails the case. The messages of a session that no step has awaited yet share the same bound, and the target waits with those after them.
 - Each run of a case with `repeat` must meet `expect`. The first that does not ends the case, and its failure names the run: `run 3 of 5: status 429, want 200`.
-- `sni` defaults to the `host` header's name, else to the target's. The server certificate is verified against `caCertificate`, or against the system roots without it, and nothing turns the check off. `clientCertificate` and `clientKey` come together. With `--target`, `tls` needs an `https` URL, else exit 2.
+- `sni` defaults to the `host` header's name, else to the target's, and for an `mqtt` case to the target's. The server certificate is verified against `caCertificate`, or against the system roots without it, and nothing turns the check off. `clientCertificate` and `clientKey` come together. With `--target`, `tls` needs an `https` URL, or an `mqtts` one for `mqtt` cases, else exit 2. A `message` case has no `tls`.
 - Unencrypted `grpc` cases use HTTP/2 with prior knowledge, as an `http` listener serves it.
-- Through an HTTP proxy, `grpc` and `websocket` cases and every case with `tls` take a `CONNECT` tunnel: the protocol they speak and the server they verify are the target's, never the proxy's.
+- Through an HTTP proxy, `grpc` and `websocket` cases and every case with `tls` take a `CONNECT` tunnel: the protocol they speak and the server they verify are the target's, never the proxy's. No proxy is ever between an `mqtt` case and its target.
 
 A `grpc` case makes one call: it sends every message, ends its side of the call and reads the answer, `application/grpc` over HTTP/2, to its end. Metadata whose name ends in `-bin` is base64 in `headers` and `trailers`, as gRPC sends it ([source](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md)). `messages: []` expects a call that returns none, and without `messages` neither their number nor their content is checked. Of compressed messages, which a case asks for with a `grpc-accept-encoding` header, it reads `gzip` alone.
 
@@ -791,6 +795,117 @@ A `websocket` case opens its session over HTTP/1.1. The handshake sets `connecti
 - The first step that fails ends the case: `steps[1].json.type is "error", want "welcome"`, or `steps[1]: the target closed the session with 1008 "policy" before a message came`.
 - After the last step, messages mean nothing to the case. `closeCode` 1005 expects a close frame without a code, and 1006 a connection that ends without a close frame ([source](https://www.rfc-editor.org/rfc/rfc6455#section-7.4.1)).
 - A target may close the session over the message of the last step without reading all of it. With a `closeCode`, its close code then decides.
+
+#### Device cases
+
+An `mqtt` case, Planned (M4: Event ingress), is a device. It connects to an [MQTT listener](../architecture/07-multi-protocol.md#mqtt-listeners), publishes one message, waits for the answer to it and ends the connection with a DISCONNECT:
+
+```yaml
+format: ruralz.test.v1
+name: sensors
+cases:
+  - name: takes the reading of a sensor
+    protocol: mqtt
+    request:
+      topic: sensors/kitchen/temperature
+      clientId: sensor-7
+      username: sensor-7
+      password: {file: ./secrets/sensor-7.key}       # read at run time, never inlined
+      headers: {unit: celsius}
+      json: {celsius: 21.5}
+    expect:
+      reasonCode: 0
+  - name: refuses a sensor with a wrong key
+    protocol: mqtt
+    request: {topic: sensors/kitchen/temperature, username: sensor-7, password: wrong, body: "21.5"}
+    expect: {connectCode: 134, reasonString: RZ-AUTH-002}
+```
+
+| Member of `request` | Meaning |
+|---|---|
+| `topic` | Required: a topic, so neither `+` nor `#` |
+| `qos` | 1 (default) or 0 |
+| `headers` | The User Properties, each a string or `{file: PATH}`. `content-type` is the property Content Type |
+| `body` or `json` | The payload, which is empty without both. `json` sets the Content Type `application/json` unless a header does |
+| `clientId` | The Client Identifier; each run makes up a new one without it |
+| `username`, `password` | The credential of the device; `password` is a string or `{file: PATH}` |
+| `version` | `"5.0"` (default) or `"3.1.1"`, in quotes. A device of MQTT 3.1.1 has no `headers`, and no `password` without a `username` |
+
+`expect` names what the listener does. Without it the case passes when the device is let in and its message succeeds:
+
+| Member of `expect` | The listener | MQTT 5.0 | MQTT 3.1.1 |
+|---|---|---|---|
+| `connectCode` | Answers the CONNECT with this code | 0 (default), 128, 134, 135, 136, 149 or 151 | 0 (default), 3, 4 or 5 |
+| `reasonCode` | Answers a message of QoS 1 with this code | 0 (default), 128, 131, 135, 144 or 151 | Its PUBACK has no code |
+| `disconnectCode` | Ends the connection with this code in place of an answer to the message | 128, 135, 139, 142, 149, 152 or 160 | It sends no DISCONNECT |
+| `closed: true` | Closes the connection without a word | Only beside `connectCode: none`, in place of the CONNACK | In place of an answer to the message, or beside `connectCode: none` |
+| `reasonString` | Gives this reason, which for a refusal of the Node is the `RZ` code; `""` expects none | Beside a code other than 0 | It has none |
+
+- These are all the answers that a listener has for such a device, by the tables of [Embedded MQTT broker mode](../architecture/07-multi-protocol.md#embedded-mqtt-broker-mode) and [MQTT listeners](../architecture/07-multi-protocol.md#mqtt-listeners). Another code is a problem of the case file. The tables have the codes in hexadecimal, and a case may too: `0x86` is 134.
+- A message has one answer, so `reasonCode`, `disconnectCode` and `closed` exclude each other. A device that is not let in publishes nothing, so none of them stands beside another `connectCode` than 0.
+- A message of QoS 0 has no answer. The device sends a PINGREQ after it, and the case passes once the listener has answered that: the message was read and the connection stays. What became of its request, the case does not say.
+- With `--bundle` the device connects to the first `mqtt` listener in `spec.listeners` order, and with `tls` to the first `mqtts` one. That one is at 127.0.0.1, so `sni` names the host of its certificate.
+- `--target mqtt://HOST[:PORT]`, by default port 1883, and `--target mqtts://HOST[:PORT]`, port 8883, take `mqtt` cases alone, and an `http` or `https` target takes none of them: exit 2 before any case runs. Every case for an `mqtts` target goes over TLS, without `tls` verified against the system roots.
+- `password` never prints. A failure that would repeat it shows `{file: PATH}`, or `{password}` for one that stands in the case file.
+- A failure says what the listener did: `connectCode 134 with reasonString "RZ-AUTH-002", want 0`, or `no PUBACK within 30s`.
+
+#### Message cases
+
+A `message` case, Planned (M4: Event ingress), hands a message to an [event source](../architecture/07-multi-protocol.md#topic-ingress) of the Bundle, and expects what becomes of it. It needs `--bundle`: the launched `ruralzd` takes the message in the place of one from the broker, to which it does not connect ([Local ruralzd launched by the CLI](#local-ruralzd-launched-by-the-cli)):
+
+```yaml
+format: ruralz.test.v1
+name: orders
+cases:
+  - name: hands an order to the warehouse
+    protocol: message
+    request:
+      source: orders
+      topic: shop.orders
+      key: "42"
+      id: 0f8e7c
+      json: {id: "42", total: 10}
+    expect:
+      result: done
+      status: 200
+  - name: puts an order without an ID aside
+    protocol: message
+    request: {source: orders, topic: shop.orders, json: {total: 10}}
+    expect:
+      result: dead-letter
+      code: RZ-RT-009
+      attempts: 1
+      deadLetter:
+        topic: shop.orders.dead
+        headers: {ruralz-dead-letter-source: orders}
+        json: {total: 10}
+```
+
+| Member of `request` | Meaning |
+|---|---|
+| `source` | The name of the event source, which may be left out when the Bundle has one |
+| `topic` | Required: a topic or subject that the source reads |
+| `key` | The key of a Kafka record |
+| `id` | The ID that the publisher gave the message: the header `Nats-Msg-Id` for NATS, else `ruralz-message-id` |
+| `time` | The time that Kafka or JetStream has for the message, in RFC 3339; without it the time of the run |
+| `headers` | Headers of the message, or for MQTT its User Properties, each a string or `{file: PATH}`. With MQTT, `content-type` is the property Content Type |
+| `body` or `json` | The value, which is empty without both. `json` sets `content-type: application/json` unless a header does |
+| `"null": true` | A Kafka record without a value, in place of `body` and `json`. YAML needs the quotes |
+
+Without `expect` the case passes when the message is done:
+
+| Member of `expect` | Compares |
+|---|---|
+| `result` | `done` (default): the request succeeded, and the Node would confirm the message. `dead-letter`, `skip` or `pause`: the message is poison, and the source did what its `onPoison.action` says ([How a message ends](../architecture/07-multi-protocol.md#how-a-message-ends)) |
+| `status`, `code` | How the last attempt ended: its status and its `RZ` code, `""` for none |
+| `attempts` | How many attempts the message had; 0 for one that was poison without an attempt |
+| `deadLetter` | Beside `result: dead-letter`, the letter as `onPoison.upstream` would have published it: at least one of `topic`, `key`, `headers`, `json` and `bodyContains`, the last three compared as those of a response |
+
+- The Node treats the message as one that it read from the broker, but for what [Messages of a test run](../architecture/03-data-plane.md#messages-of-a-test-run) lists: 10 ms lie between two attempts (target), a dead letter goes to no broker, and a pause holds up no later case.
+- An unknown source, a topic that the source does not read, and a member or a header for which the protocol of the source has no place are problems of the case file: exit 2 before `ruralzd` starts. So is a `message` case with `--target`.
+- The 30 s bound (target) covers all attempts. When it passes, the failure says what the message was waiting for: `no result within 30s: the message is held back after 0 attempts with status 429 and code RZ-RL-002`.
+- Another result says how the last attempt ended: `result dead-letter with status 400 and code RZ-RT-009 after 1 attempt, want done`. When the dead letter is what failed, a failure of its own says why.
+- The case shows what the Node does with a message, and not whether it gets any: no case connects to the broker, signs in there or finds the topic. An Upstream that a Route publishes to gets the message for real.
 
 ### Worked example: pull request and promotion
 
@@ -829,8 +944,9 @@ ruralz rollout status --control https://control.shop.example:8090 --token-file ~
 | `/debug/event-sources` | GET | Event sources: whether each takes messages, and why not, those at work, held and paused, and the partitions, with the message at which one stands still | Same | Incident response | Planned (M4: Event ingress) |
 | `/config/dump` | GET | Active Revision in `ruralz.canonical.v1` form with its full digest and Last-Known-Good digest; secrets omitted; 503 `RZ-RT-024` before the first activation | Same | `ruralz node dump`, `ruralz bundle diff` | |
 | `/tap` | GET, streaming | Sampled request and response metadata, credentials redacted | Same | `ruralz dev tap` | |
+| `/test/messages` | POST, streaming | What becomes of a message that an event source takes in the place of one from its broker; only on a Node [for tests](../architecture/03-data-plane.md#messages-of-a-test-run), else an unknown path | Same | `ruralz test run --bundle` | Planned (M4: Event ingress) |
 
-Admin paths never change configuration or Node state: a leaked admin token cannot alter routing or drain a Node, but can load a Node via profiles and `/tap`, and heap profiles can hold resolved secrets: guard it like a TLS key.
+Admin paths never change configuration or Node state: a leaked admin token cannot alter routing or drain a Node, but can load a Node via profiles and `/tap`, and heap profiles can hold resolved secrets: guard it like a TLS key. On a Node for tests it can also run messages, which reach the Upstreams of their Routes ([Admin ports](../architecture/08-security-and-identity.md#admin-ports)).
 
 ### Ruralz Control admin API on 9902
 
@@ -838,16 +954,16 @@ Admin paths never change configuration or Node state: a leaked admin token canno
 
 ### Admin API conventions
 
-Responses are JSON except `/metrics` and `/debug/pprof/`, with bodies fixed by [Admin endpoints](../architecture/03-data-plane.md#admin-endpoints); the CLI ignores unknown members. Errors are RFC 9457 problem documents with `code` and `requestId`; an admin 404 carries `RZ-RT-020`, a 405 `RZ-RT-021`, an invalid `/tap` `?sample=` 400 `RZ-RT-022`, and `/config/dump` on a Node with no active Revision 503 `RZ-RT-024`.
+Responses are JSON except `/metrics` and `/debug/pprof/`, with bodies fixed by [Admin endpoints](../architecture/03-data-plane.md#admin-endpoints); the CLI ignores unknown members. Errors are RFC 9457 problem documents with `code` and `requestId`; an admin 404 carries `RZ-RT-020`, a 405 `RZ-RT-021`, an invalid `/tap` `?sample=` 400 `RZ-RT-022`, and `/config/dump` on a Node with no active Revision 503 `RZ-RT-024`. Those of `/test/messages` are in [Messages of a test run](../architecture/03-data-plane.md#messages-of-a-test-run).
 
 The CLI's admin client follows these rules, whichever command calls it:
 
 | Concern | Rule |
 |---|---|
 | Base URL | `--admin` and an admin FROM or TO are `http` or `https` URLs with a host; the port defaults by scheme; userinfo, a query or a fragment exits 2. A path prefix is kept, for a reverse proxy, and admin paths are appended to it |
-| Deadlines | 10 s to connect and finish TLS, and 30 s to the response headers (target). A call that does not stream must complete within 5 min (target), a deadline that `--timeout DURATION` replaces, 0 meaning none; a stream such as `/tap` has no body deadline. An expired deadline exits 2, and Ctrl-C ends any wait |
+| Deadlines | 10 s to connect and finish TLS, and 30 s to the response headers (target). A call that does not stream must complete within 5 min (target), a deadline that `--timeout DURATION` replaces, 0 meaning none; a stream such as `/tap` has no body deadline, and one of `/test/messages` ends with the 30 s of its case (target). An expired deadline exits 2, and Ctrl-C ends any wait |
 | Transport | Direct connections only: proxy variables are ignored, so the loopback test of [Admin API](#admin-api) sees the real peer and no proxy sees a token. No redirect is followed, a 3xx exiting 2 with its `Location`, and no call is retried |
-| Bounds | At most 256 MiB of `/config/dump`, 1 MiB of `/debug/snapshots` and 64 KiB of a problem document or `/readyz` body (target), and 1 MiB per `/tap` line, the size of the Node's per-subscriber buffer; a larger body or line exits 2 |
+| Bounds | At most 256 MiB of `/config/dump`, 1 MiB of `/debug/snapshots` and 64 KiB of a problem document or `/readyz` body (target), and 1 MiB per `/tap` line, the size of the Node's per-subscriber buffer; a larger body or line exits 2. At most 128 MiB of an answer of `/test/messages` (target), past which the case fails |
 | Identity | Each request carries `User-Agent: ruralz/<version>` and a fresh `traceparent` that is not sampled, so the `requestId` of a problem document names the CLI's request |
 | Problems | A problem document prints as one line, `<status> <code> <title>[: <detail>] (requestId <id>)`, and exits 2; with `--output json` the document also goes to standard output as received |
 | Skew | A Node's authenticated responses carry `ruralz-version`, its build version; when the CLI is two or more minor releases newer, outside [version skew](../engineering/04-release-versioning-and-compatibility.md#control-plane-and-data-plane-version-skew) policy, it warns once on standard error |
@@ -965,6 +1081,7 @@ Every surface denies by default; only `/healthz`, `/readyz` and the conversion w
 | Admin `/healthz`, `/readyz` | 9901, 9902 | None | None | Not applicable | |
 | Admin `/metrics` | 9901, 9902 | Metrics or operator token, or client certificate, on every interface including loopback | Read-only | 401 RZ-AUTH-001 or RZ-AUTH-002 | |
 | Admin `/debug/*`, `/config/dump`, `/tap` | 9901 (`/debug/*` also 9902) | Operator token or client certificate; off without an operator token | Read-only | Same | |
+| Admin `/test/messages` | 9901 of a Node [for tests](../architecture/03-data-plane.md#messages-of-a-test-run), on loopback alone | Same | Runs messages on the Routes of its Bundle | Same | Planned (M4: Event ingress) |
 | REST API | 8090 | Session cookie (Ruralz Console) or API token, TLS 1.3 by default | Roles bound globally, per Environment or per Cluster; step-up TOTP for approvals, reverts, trust uploads and Access changes | 401 with `RZ-CP-026` for failed authentication; `RZ-CP-007` for RBAC or separation-of-duties denials; audited | |
 | Forge webhook | 8090 `/api/v1/hooks/git` | Per-source HMAC | Triggers an authenticated fetch only | `RZ-CP-018` | |
 | Control Stream `Enroll` | 8091 | One-time token, or in Kubernetes a projected service account token whose issuer, audience and subject an `enrollment.serviceAccounts[]` entry of Ruralz Control's process configuration admits, over TLS with a pinned server CA (TB-5) | One Cluster: the token's, or the entry's `cluster`; a one-time token is consumed | `RZ-CP-001` (token rejected), `RZ-CP-002` (`node.id` already enrolled), `RZ-CP-004` (no leader, or no anchor set or Cluster yet; retry), `RZ-CP-010` (a Cluster at its Node cap, or a service account token whose issuer's keys cannot be read now; retry); lockout per source address, an IPv6 address by its /64, and the token's Cluster ([Enrollment and mTLS](../architecture/04-control-plane-and-gitops.md#enrollment-and-mtls)) | |

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -39,12 +40,13 @@ type Child struct {
 	killed    bool
 }
 
-// StartOptions configure Start.
+// StartOptions configure Supervisor.Start.
 type StartOptions struct {
-	// Binary is the ruralzd to run.
-	Binary string
-	// Environ is the child's environment (Environ).
+	// Environ is the environment of the CLI, in os.Environ form, which the
+	// child gets with what its Workspace and Settings change (environment).
 	Environ []string
+	// Settings are what this child has in its environment.
+	Settings Settings
 	// Logs receives the child's standard output and standard error.
 	Logs io.Writer
 	// Compact turns each JSON log line into its short form: Logs is a
@@ -52,31 +54,71 @@ type StartOptions struct {
 	Compact bool
 }
 
-// Start runs ruralzd as so describes, with no arguments, in its own
-// process group, so a Ctrl-C at the terminal reaches only the CLI, which
-// forwards it as SIGTERM; it closes o.ExtraFiles, which the child then
-// holds. The child does not end with ctx: the end of ctx, as Ctrl-C, starts
-// its Drain through Terminate, and only Kill sends SIGKILL. A child that
-// cannot start exits 2.
-func Start(ctx context.Context, so StartOptions, o Options) (*Child, error) {
+// Start starts s.Child as so describes. It is the only way to one, so that no
+// child runs without what Settings promise: one with TestMessages must read no
+// topic of its Bundle, while a ruralzd that does not know RURALZ_TEST_MESSAGES
+// would ignore it and read them all. So that is asked first (knows), and one
+// that does not know the setting, or cannot start, exits 2.
+func (s *Supervisor) Start(ctx context.Context, so StartOptions) error {
+	if so.Settings.TestMessages {
+		switch known, err := s.knows(ctx, so.Environ, envTestMessages); {
+		case err != nil:
+			return err
+		case !known:
+			return command.NoResultf("%s does not know %s, so it would read the topics of the Bundle's event sources from their brokers; launch the ruralzd of the same release with --ruralzd PATH",
+				s.bin, envTestMessages)
+		}
+	}
+	child, err := start(ctx, program{
+		binary: s.bin, environ: environment(so.Environ, s.ws, so.Settings), logs: so.Logs, compact: so.Compact, files: s.lo.ExtraFiles,
+	}, s.clock)
+	if err != nil {
+		return err
+	}
+	s.Child = child
+	return nil
+}
+
+// program is a ruralzd for start to run.
+type program struct {
+	binary  string
+	args    []string
+	environ []string
+	// logs and compact are those of StartOptions.
+	logs    io.Writer
+	compact bool
+	// files are the file descriptors from 3 on. start closes them, as the
+	// process holds its own copies then.
+	files []*os.File
+	// leave is how long, in real time, its end waits for what else still writes
+	// to logs once the process itself is gone; 0 is for as long as that does.
+	leave time.Duration
+}
+
+// start runs p in a process group of its own, so a Ctrl-C at the terminal
+// reaches only the CLI, which forwards it as SIGTERM. The process does not end
+// with ctx: the end of ctx, as Ctrl-C, starts its Drain through Terminate, and
+// only Kill sends SIGKILL. One that cannot start exits 2.
+func start(ctx context.Context, p program, clk clock.Clock) (*Child, error) {
 	runCtx, kill := context.WithCancel(context.WithoutCancel(ctx))
-	cmd := exec.CommandContext(runCtx, so.Binary) //nolint:gosec // G204: the ruralzd FindRuralzd chose.
-	cmd.Env = so.Environ
-	c := &Child{cmd: cmd, done: make(chan struct{}), clock: o.timer(), kill: kill}
-	logs := &syncWriter{w: so.Logs}
-	stdout := newLogWriter(logs, so.Compact, c.fail)
-	stderr := newLogWriter(logs, so.Compact, c.fail)
+	cmd := exec.CommandContext(runCtx, p.binary, p.args...) //nolint:gosec // G204: the ruralzd FindRuralzd chose.
+	cmd.Env = p.environ
+	c := &Child{cmd: cmd, done: make(chan struct{}), clock: clk, kill: kill}
+	logs := &syncWriter{w: p.logs}
+	stdout := newLogWriter(logs, p.compact, c.fail)
+	stderr := newLogWriter(logs, p.compact, c.fail)
 	c.logs = []*logWriter{stdout, stderr}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	cmd.ExtraFiles = o.ExtraFiles
+	cmd.ExtraFiles = p.files
 	cmd.SysProcAttr = processGroup()
+	cmd.WaitDelay = p.leave
 	err := cmd.Start()
-	for _, f := range o.ExtraFiles {
+	for _, f := range p.files {
 		_ = f.Close()
 	}
 	if err != nil {
 		kill()
-		return nil, command.NoResultf("start %s: %w", so.Binary, err)
+		return nil, command.NoResultf("start %s: %w", p.binary, err)
 	}
 	c.waits.Go(c.wait)
 	return c, nil

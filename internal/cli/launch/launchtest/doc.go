@@ -8,6 +8,7 @@
 // the other as file descriptor 3 (launch.Options.ExtraFiles) and its clock
 // moves only when the test advances it. Node is the admin API of a ruralzd
 // that no test launches, on a Loopback of the test's own
-// (launch.Options.Dial), which it names in its admin.json. Only tests import
+// (launch.Options.Dial), which it names in its admin.json. Program is a ruralzd
+// that the CLI does start, which only keeps how it was started. Only tests import
 // this package.
 package launchtest

@@ -20,9 +20,7 @@ import (
 type runner struct {
 	sio          command.IO
 	clock        clock.Clock
-	lo           launch.Options
 	ws           *launch.Workspace
-	bin          string
 	src          string
 	environments string
 	overrides    string
@@ -75,12 +73,12 @@ func (r *runner) runChild(ctx context.Context) error {
 	if err := r.sup.Swap(r.renderer, rend); err != nil {
 		return err
 	}
-	if r.sup.Child, err = launch.Start(ctx, launch.StartOptions{
-		Binary:  r.bin,
-		Environ: launch.Environ(r.sio.Environ, r.ws, r.overrides != "", r.ws.TrustPolicyFile()),
-		Logs:    r.sio.Stderr,
-		Compact: r.compact,
-	}, r.lo); err != nil {
+	if err := r.sup.Start(ctx, launch.StartOptions{
+		Environ:  r.sio.Environ,
+		Settings: launch.Settings{SecretRoot: r.overrides != "", TrustPolicy: r.ws.TrustPolicyFile()},
+		Logs:     r.sio.Stderr,
+		Compact:  r.compact,
+	}); err != nil {
 		return err
 	}
 	if err := r.awaitReady(ctx); err != nil {

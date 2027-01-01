@@ -51,7 +51,7 @@ func targetAt(t *testing.T, base string, clk clock.Clock) *target {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tg := newTarget(u, u, clk)
+	tg := newTarget(addresses{plain: u, secure: u, mqtt: u, mqtts: u}, clk, nil)
 	t.Cleanup(tg.close)
 	return tg
 }

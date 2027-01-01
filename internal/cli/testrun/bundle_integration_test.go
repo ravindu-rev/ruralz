@@ -6,7 +6,6 @@
 package testrun
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,7 +15,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -38,14 +36,13 @@ const buildTimeout = 10 * time.Minute
 // between two moves.
 const step = 100 * time.Millisecond
 
-// builtRuralzd holds the ruralzd TestMain built, or took from
+// builtRuralzd holds the ruralzd runTests built, or took from
 // RURALZ_TEST_BIN_DIR.
 var builtRuralzd binaries.Set
 
-// TestMain builds ruralzd once per test binary as the controllable-clock
-// build, and removes it when the tests end.
-func TestMain(m *testing.M) { os.Exit(runTests(m)) }
-
+// runTests builds ruralzd once per test binary as the controllable-clock
+// build that serves the milestone in progress, runs the tests, and removes it
+// when they end.
 func runTests(m *testing.M) int {
 	dir, err := os.MkdirTemp("", "ruralz-test-bin-")
 	if err != nil {
@@ -60,30 +57,12 @@ func runTests(m *testing.M) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
 	defer cancel()
-	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Commands: []string{binaries.Ruralzd}})
+	builtRuralzd, err = binaries.Build(ctx, root, dir, binaries.BuildOptions{TestClock: true, Preview: true, Commands: []string{binaries.Ruralzd}})
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "testrun: %v\n", err)
 		return 2
 	}
 	return m.Run()
-}
-
-// lockedBuffer is a buffer safe for concurrent use.
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.b.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.b.String()
 }
 
 // bundleYAML is a Bundle whose one Route redirects /old to /new.
@@ -175,7 +154,10 @@ func startCases(t *testing.T, mutate func(*Options), environ []string, dir strin
 	node, child := launchtest.CommandSocket(t)
 	ctx, stop := context.WithCancelCause(context.Background())
 	r := &caseRun{t: t, clk: clocktest.New(epoch()), node: node, stop: stop, done: make(chan int, 1), stdout: &lockedBuffer{}, stderr: &lockedBuffer{}}
-	o := Options{Clock: r.clk, Version: launchtest.BinaryVersion(t, builtRuralzd.Ruralzd), Serves: servesRelease}
+	o := Options{Clock: r.clk, Version: launchtest.BinaryVersion(t, builtRuralzd.Ruralzd), Serves: builtRuralzd.Serves}
+	if builtRuralzd.Preview {
+		o.Serving = new(milestone.Preview())
+	}
 	o.Launch.ExtraFiles = []*os.File{child}
 	o.Notify = func(chan<- os.Signal, ...os.Signal) {}
 	o.StopNotify = func(chan<- os.Signal) {}

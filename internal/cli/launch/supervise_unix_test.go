@@ -48,11 +48,14 @@ const (
 	short = "short"
 )
 
-func TestMain(m *testing.M) {
-	if how := os.Getenv(envFakeNode); how != "" {
-		os.Exit(fakeNode(how))
+// actAsNode acts as the fakeNode that the environment asks for, and returns its exit code; ok
+// is false in a process that is none.
+func actAsNode() (code int, ok bool) {
+	how := os.Getenv(envFakeNode)
+	if how == "" {
+		return 0, false
 	}
-	os.Exit(m.Run())
+	return fakeNode(how), true
 }
 
 // fakeNode is a ruralzd with an admin port, which it names in its admin.json and
@@ -166,7 +169,7 @@ func launchFake(t *testing.T, how string, lo Options, sigs <-chan os.Signal, log
 	// A child built for coverage has a place for its counters, without which it
 	// warns on standard error.
 	env := []string{envFakeNode + "=" + how, envDataDir + "=" + ws.DataDir(), "GOCOVERDIR=" + t.TempDir()}
-	if sup.Child, err = Start(t.Context(), StartOptions{Binary: self, Environ: env, Logs: logs}, lo); err != nil {
+	if sup.Child, err = start(t.Context(), program{binary: self, environ: env, logs: logs}, lo.timer()); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

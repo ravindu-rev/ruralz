@@ -339,7 +339,10 @@ func TestAwaitReadyInterrupted(t *testing.T) {
 		}
 		s.node.ServeHTTP(w, r)
 	}))
-	polls, err := s.await(ctx, t, DefaultReadyTimeout, func(int) {})
+	// The clock can move once more, for the next poll, before the wait sees the request.
+	_, err := s.await(ctx, t, DefaultReadyTimeout, func(int) {})
+	calls := s.lo.Calls()
+	polls := len(slices.DeleteFunc(calls, func(c launchtest.Call) bool { return c.Path != adminclient.PathReadyz }))
 	if code := command.Code(ctx, err); code != command.ExitInterrupted || polls != 1 {
 		t.Errorf("AwaitReady = exit %d (%v) after %d polls, want %d after 1", code, err, polls, command.ExitInterrupted)
 	}

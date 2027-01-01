@@ -70,7 +70,7 @@ func newLoop(t *testing.T, content string, asJSON bool, req launch.Request) *loo
 	lo := o.launchOptions()
 	req.Source = writeFile(t, t.TempDir(), "bundle.yaml", content)
 	l.runner = &runner{
-		sio: command.NewIO(l.stdout, l.stderr, nil, epoch, "linux"), clock: l.clk, lo: lo, ws: ws, src: req.Source,
+		sio: command.NewIO(l.stdout, l.stderr, nil, epoch, "linux"), clock: l.clk, ws: ws, src: req.Source,
 		json: asJSON, readyTimeout: launch.DefaultReadyTimeout,
 		out: command.NewLineWriter(l.stdout), errw: command.NewLineWriter(l.stderr),
 		sup:      launch.NewSupervisor(ws, "ruralzd", lo, nil, nil),

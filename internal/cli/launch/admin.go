@@ -110,6 +110,14 @@ func (a *Admin) LastRejected(ctx context.Context) (*adminapi.Rejection, error) {
 	return s.LastRejected, err
 }
 
+// TestMessage gives m to the event source of the child that it names, with the
+// operator token, and calls tell for each line of the answer
+// (adminclient.Client.TestMessage). Only a child with Settings.TestMessages
+// takes it. The end of ctx calls m off.
+func (a *Admin) TestMessage(ctx context.Context, m *adminapi.TestMessage, tell func(adminapi.TestOutcome)) error {
+	return a.call(a.ws.TokenFile(), func(c *adminclient.Client) error { return c.TestMessage(ctx, m, tell) })
+}
+
 // Draining reports whether /readyz shows that the child drains. The child
 // removes its admin.json as its Drain starts and goes on answering, so this
 // asks where it was last. Another process may answer there, which is why the

@@ -84,7 +84,7 @@ func (c *runCommand) runBundle(ctx context.Context, sio command.IO, files []*cas
 		}
 	}()
 	defer sup.ShutdownAtOnce(ctx)
-	return c.launched(ctx, sio, launchParts{errw: errw, sup: sup, renderer: renderer, ws: ws, bin: bin, lo: lo}, files, out)
+	return c.launched(ctx, sio, launchParts{errw: errw, sup: sup, renderer: renderer, ws: ws, lo: lo}, files, out)
 }
 
 // launchParts are the parts of one launch.
@@ -93,7 +93,6 @@ type launchParts struct {
 	sup      *launch.Supervisor
 	renderer *launch.Renderer
 	ws       *launch.Workspace
-	bin      string
 	lo       launch.Options
 }
 
@@ -115,7 +114,11 @@ func (c *runCommand) launched(ctx context.Context, sio command.IO, lp launchPart
 	for _, w := range rend.Warnings {
 		_ = errw.Line(command.Printable(w))
 	}
-	plain, secure, err := listenersFor(files, rend.Listeners, c.opts.serves())
+	sources := eventSources(rend.Bundle)
+	if err := address(files, sources).exit(sio); err != nil {
+		return err
+	}
+	at, err := listenersFor(files, rend.Listeners, c.opts.serves())
 	if err != nil {
 		return err
 	}
@@ -126,11 +129,8 @@ func (c *runCommand) launched(ctx context.Context, sio command.IO, lp launchPart
 	if err := sup.Swap(lp.renderer, rend); err != nil {
 		return err
 	}
-	if sup.Child, err = launch.Start(ctx, launch.StartOptions{
-		Binary:  lp.bin,
-		Environ: launch.Environ(sio.Environ, lp.ws, c.overrides != "", ""),
-		Logs:    sio.Stderr,
-	}, lp.lo); err != nil {
+	settings := c.settings(sources)
+	if err := sup.Start(ctx, launch.StartOptions{Environ: sio.Environ, Settings: settings, Logs: sio.Stderr}); err != nil {
 		return err
 	}
 	if err := sup.AwaitReady(ctx, c.readyTimeout); err != nil {
@@ -139,8 +139,12 @@ func (c *runCommand) launched(ctx context.Context, sio command.IO, lp launchPart
 	for _, line := range rend.Mapping() {
 		_ = errw.Line(line)
 	}
+	if settings.TestMessages {
+		_ = errw.Line(command.Printable("event sources connected to no broker, which take the messages of the cases alone: " + sourceNames(sources)))
+	}
 	out.revision, out.testDigest = rend.Revision.String(), rend.TestDigest.String()
-	t := newTarget(plain, secure, lp.lo.Clock)
+	t := newTarget(at, lp.lo.Clock, lp.lo.Rand)
+	t.deliver = sup.Admin.TestMessage
 	t.pinned = pinnedContent{bundle: c.bundle, data: lp.ws.DataDir()}.sets(ctx, pins)
 	failed, err := t.run(ctx, files, out.report)
 	if err != nil {
@@ -152,35 +156,53 @@ func (c *runCommand) launched(ctx context.Context, sio command.IO, lp launchPart
 	return out.finish(failed)
 }
 
-// listenersFor returns the URLs of the listeners that the cases of files go
-// to: the first http listener for those without tls, and the first https one
-// for those with it, each nil when no case needs it. A Bundle without a
-// listener that a case needs exits 2.
-func listenersFor(files []*caseFile, listeners []launch.Listener, serves func(milestone.Item) bool) (plain, secure *url.URL, err error) {
-	first := func(protocol v1alpha1.ListenerProtocol) (*url.URL, error) {
-		i := slices.IndexFunc(listeners, func(l launch.Listener) bool { return l.Protocol == string(protocol) })
+// settings returns the settings of the child for a Bundle with the event sources
+// sources: wherever there is one, they connect to no broker and take the messages
+// of the cases. What this build of the command serves does not matter, since the
+// ruralzd can be another one, and no message is to be taken from a broker for a
+// test. A ruralzd that serves no event source refuses the Bundle, and one that does
+// not know the setting does not start (launch.Supervisor.Start).
+func (c *runCommand) settings(sources []eventSource) launch.Settings {
+	return launch.Settings{SecretRoot: c.overrides != "", TestMessages: len(sources) > 0}
+}
+
+// listenersFor returns the addresses of the listeners that the cases of files
+// go to: the first http listener for those without tls, and the first https one
+// for those with it, or for mqtt cases the first mqtt and the first mqtts one. A
+// Bundle without a listener that a case needs exits 2. A message case needs none.
+func listenersFor(files []*caseFile, listeners []launch.Listener, serves func(milestone.Item) bool) (addresses, error) {
+	web := func(tls bool) func(*testCase) bool {
+		return func(c *testCase) bool { return c.protocol.web() && (c.tls != nil) == tls }
+	}
+	device := func(tls bool) func(*testCase) bool {
+		return func(c *testCase) bool { return c.protocol == protocolMQTT && (c.tls != nil) == tls }
+	}
+	var at addresses
+	for _, l := range []struct {
+		url      **url.URL
+		protocol v1alpha1.ListenerProtocol
+		needs    func(*testCase) bool
+		missing  error
+	}{
+		{&at.plain, v1alpha1.ListenerProtocolHTTP, web(false), noHTTPListener(serves)},
+		{&at.secure, v1alpha1.ListenerProtocolHTTPS, web(true), command.NoResultf("the Bundle has no https listener to send the cases with tls to")},
+		{&at.mqtt, v1alpha1.ListenerProtocolMQTT, device(false), command.NoResultf("the Bundle has no mqtt listener to send the mqtt cases without tls to")},
+		{&at.mqtts, v1alpha1.ListenerProtocolMQTTS, device(true), command.NoResultf("the Bundle has no mqtts listener to send the mqtt cases with tls to")},
+	} {
+		if !needed(files, l.needs) {
+			continue
+		}
+		i := slices.IndexFunc(listeners, func(have launch.Listener) bool { return have.Protocol == string(l.protocol) })
 		if i < 0 {
-			return nil, nil
+			return addresses{}, l.missing
 		}
-		return url.Parse(listeners[i].URL())
+		u, err := url.Parse(listeners[i].URL())
+		if err != nil {
+			return addresses{}, err
+		}
+		*l.url = u
 	}
-	if needed(files, func(c *testCase) bool { return c.tls == nil }) {
-		if plain, err = first(v1alpha1.ListenerProtocolHTTP); err != nil {
-			return nil, nil, err
-		}
-		if plain == nil {
-			return nil, nil, noHTTPListener(serves)
-		}
-	}
-	if needed(files, func(c *testCase) bool { return c.tls != nil }) {
-		if secure, err = first(v1alpha1.ListenerProtocolHTTPS); err != nil {
-			return nil, nil, err
-		}
-		if secure == nil {
-			return nil, nil, command.NoResultf("the Bundle has no https listener to send the cases with tls to")
-		}
-	}
-	return plain, secure, nil
+	return at, nil
 }
 
 // noHTTPListener is the error of a Bundle without an http listener for the

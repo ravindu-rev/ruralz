@@ -89,6 +89,7 @@ Ruralz treats configuration as code: a Bundle in Git is validated, rendered, dif
 | Configuration audit | 0.2.0 | `ruralz bundle audit` reports findings such as a `Route` without an auth Policy or broad `Plugin` Capabilities, on the rendered Bundle | [CLI and API surface: Bundle audit](../reference/01-cli-and-api-surface.md#bundle-audit) |
 | End-to-end testing | 0.2.0 | `ruralz test run` sends declarative request cases, kept outside the Bundle, to a local `ruralzd` or a URL and checks each `Route` response | [CLI and API surface: Test case format](../reference/01-cli-and-api-surface.md#test-case-format) |
 | End-to-end tests for gRPC, SSE, WebSocket and TLS | 0.3.0 | `ruralz test run` cases with `protocol`, `steps`, `tls` and, for limits, `repeat` | [CLI and API surface: Protocol cases](../reference/01-cli-and-api-surface.md#protocol-cases) |
+| End-to-end tests for MQTT listeners and event sources | Planned (M4: Event ingress) | `ruralz test run` cases that publish a message as a device, or hand one to an event source without its broker, and check what becomes of it | [CLI and API surface: Device cases](../reference/01-cli-and-api-surface.md#device-cases) |
 | Content pinned by digest | 0.4.0 | A gRPC descriptor set, a GraphQL supergraph or a trusted-document list, named by `file` or OCI `image` with its `digest`, travels beside the Revision and is checked against its pin on every Node | [Configuration model: Content pinned by digest](../architecture/02-configuration-model.md#content-pinned-by-digest) |
 | OpenAPI import | 0.2.0 | `ruralz bundle import openapi` generates `Route` and `Upstream` resources from an OpenAPI 3.x document into an ordinary Bundle | [CLI and API surface: OpenAPI import](../reference/01-cli-and-api-surface.md#openapi-import) |
 | OpenAPI export | 0.2.0 | `ruralz bundle export openapi` emits OpenAPI 3.x for a rendered Bundle's HTTP `Route` resources | [CLI and API surface: Bundle exports](../reference/01-cli-and-api-surface.md#bundle-exports) |
@@ -343,7 +344,7 @@ Counts of catalog rows per category and status, a release or a milestone still p
 
 | Category | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | 0.5.0 | 0.6.0 | M4 | M5 | Total |
 |---|---|---|---|---|---|---|---|---|---|
-| CI/CD, GitOps and development tools | 12 | 15 | 1 | 1 | 0 | 0 | 1 | 2 | 32 |
+| CI/CD, GitOps and development tools | 12 | 15 | 1 | 1 | 0 | 0 | 2 | 2 | 33 |
 | Request and response transformation | 16 | 3 | 0 | 0 | 0 | 1 | 0 | 3 | 23 |
 | Security | 10 | 3 | 0 | 0 | 0 | 0 | 0 | 1 | 14 |
 | Routing | 9 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 11 |
@@ -353,7 +354,7 @@ Counts of catalog rows per category and status, a release or a milestone still p
 | Traffic management | 14 | 1 | 0 | 0 | 0 | 1 | 1 | 0 | 17 |
 | Observability | 10 | 1 | 2 | 0 | 0 | 0 | 0 | 3 | 16 |
 | API governance and monetization | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 4 |
-| Total | 85 | 32 | 29 | 10 | 2 | 10 | 4 | 14 | 186 |
+| Total | 85 | 32 | 29 | 10 | 2 | 10 | 5 | 14 | 187 |
 
 Not planned: 13 features, listed in [Not planned](#not-planned).
 
@@ -361,13 +362,13 @@ Not planned: 13 features, listed in [Not planned](#not-planned).
 
 ```mermaid
 flowchart LR
-    C["186 features, all free"] --> R1["0.1.0: 85"]
+    C["187 features, all free"] --> R1["0.1.0: 85"]
     C --> R2["0.2.0: 32"]
     C --> R3["0.3.0: 29"]
     C --> R4["0.4.0: 10"]
     C --> R5["0.5.0: 2"]
     C --> R6["0.6.0: 10"]
-    C --> M4["Planned (M4): 4"]
+    C --> M4["Planned (M4): 5"]
     C --> M5["Planned (M5): 14"]
 ```
 

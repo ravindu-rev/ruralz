@@ -24,6 +24,44 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 
+// recordsOf returns what topic, which has one partition, holds by now. A client with opts reads it.
+func recordsOf(t *testing.T, topic string, opts ...kgo.Opt) []*kgo.Record {
+	t.Helper()
+	cl, err := kgo.NewClient(append(opts, kgo.DefaultProduceTopic(topic), kgo.ConsumeTopics(topic), kgo.ConsumeStartOffset(kgo.NewOffset().AtStart()))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cl.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	// What the topic has before this one came from the cases.
+	if err := cl.ProduceSync(ctx, kgo.StringRecord("the last one")).FirstErr(); err != nil {
+		t.Fatal(err)
+	}
+	var got []*kgo.Record
+	for len(got) == 0 || string(got[len(got)-1].Value) != "the last one" {
+		fetched := cl.PollFetches(ctx)
+		if err := fetched.Err(); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fetched.Records()...)
+	}
+	return got[:len(got)-1]
+}
+
+// kafkaWith starts a Kafka with topic inside the test. It returns the address of its broker and what
+// returns the records that the topic holds by then.
+func kafkaWith(t *testing.T, topic string) (address string, records func() []*kgo.Record) {
+	t.Helper()
+	cluster, err := kfake.NewCluster(kfake.NumBrokers(1), kfake.SeedTopics(1, topic))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cluster.Close)
+	address = cluster.ListenAddrs()[0]
+	return address, func() []*kgo.Record { return recordsOf(t, topic, kgo.SeedBrokers(address)) }
+}
+
 // TestEventsCases checks that the cases beside the example Bundle that publishes to
 // Kafka pass against it, run as docs/architecture/07-multi-protocol.md "Events example
 // Bundle" has an operator run them, and that the topic has the event then. The brokers
@@ -66,29 +104,10 @@ func TestEventsCases(t *testing.T) {
 		t.Fatalf("exit %d, want 0 with every case passed\n--- stdout ---\n%s\n--- stderr ---\n%s", code, stdout, stderr)
 	}
 
-	cl, err := kgo.NewClient(kgo.SeedBrokers(brokers...), kgo.DialTLSConfig(&tls.Config{RootCAs: ca.Pool(), MinVersion: tls.VersionTLS12}),
-		kgo.SASL(scram.Auth{User: user, Pass: password}.AsSha512Mechanism()), kgo.DefaultProduceTopic(topic),
-		kgo.ConsumeTopics(topic), kgo.ConsumeStartOffset(kgo.NewOffset().AtStart()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(cl.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-	// What the topic has before this one came from the cases.
-	if err := cl.ProduceSync(ctx, kgo.StringRecord("the last one")).FirstErr(); err != nil {
-		t.Fatal(err)
-	}
-	var got []*kgo.Record
-	for len(got) == 0 || string(got[len(got)-1].Value) != "the last one" {
-		fetched := cl.PollFetches(ctx)
-		if err := fetched.Err(); err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, fetched.Records()...)
-	}
-	if len(got) != 2 {
-		t.Fatalf("the topic has %d records, want one event", len(got)-1)
+	got := recordsOf(t, topic, kgo.SeedBrokers(brokers...), kgo.DialTLSConfig(&tls.Config{RootCAs: ca.Pool(), MinVersion: tls.VersionTLS12}),
+		kgo.SASL(scram.Auth{User: user, Pass: password}.AsSha512Mechanism()))
+	if len(got) != 1 {
+		t.Fatalf("the topic has %d records, want one event", len(got))
 	}
 	event, headers := got[0], map[string]string{}
 	for _, h := range got[0].Headers {

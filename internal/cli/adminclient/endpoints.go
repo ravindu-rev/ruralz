@@ -25,7 +25,7 @@ import (
 // digest. A Node with no active Revision answers 503 RZ-RT-024, a
 // ProblemError. Checking the document is the caller's.
 func (c *Client) ConfigDump(ctx context.Context) ([]byte, error) {
-	resp, fl, err := c.roundTrip(ctx, c.endpoint(PathConfigDump, ""), false)
+	resp, fl, err := c.roundTrip(ctx, c.endpoint(PathConfigDump, ""), nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +42,7 @@ func (c *Client) ConfigDump(ctx context.Context) ([]byte, error) {
 // Last-Known-Good digests and the last rejected load. Unknown members are
 // ignored.
 func (c *Client) Snapshots(ctx context.Context) (adminapi.Snapshots, error) {
-	resp, fl, err := c.roundTrip(ctx, c.endpoint(PathSnapshots, ""), false)
+	resp, fl, err := c.roundTrip(ctx, c.endpoint(PathSnapshots, ""), nil, false)
 	if err != nil {
 		return adminapi.Snapshots{}, err
 	}
@@ -75,7 +75,7 @@ type Readiness struct {
 // MaxReadyzBytes. A 503 with the /readyz body is an answer, not an
 // error; other statuses and problem documents are errors.
 func (c *Client) Readyz(ctx context.Context) (Readiness, error) {
-	resp, fl, err := c.roundTrip(ctx, c.endpoint(PathReadyz, ""), false)
+	resp, fl, err := c.roundTrip(ctx, c.endpoint(PathReadyz, ""), nil, false)
 	if err != nil {
 		return Readiness{}, err
 	}
@@ -108,6 +108,74 @@ func readyzBody(resp *http.Response) bool {
 	}
 }
 
+// TestMessage gives m to one of the Node's event sources, as ruralz test run
+// does for a case, and calls tell for each line of the answer as it comes: how
+// far m is each time that it has to wait, and at last what became of it. It
+// returns nil only after that last line. The end of ctx calls m off. The
+// connection and header deadlines apply; what the event source does with m
+// has no deadline. A Node that does not take m answers with a ProblemError.
+func (c *Client) TestMessage(ctx context.Context, m *adminapi.TestMessage, tell func(adminapi.TestOutcome)) error {
+	body, err := json.Marshal(m)
+	if err != nil {
+		return command.NoResultf("encode the message: %w", err)
+	}
+	resp, fl, err := c.roundTrip(ctx, c.endpoint(PathTestMessages, ""), body, true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	defer fl.finish()
+	if err := fl.check(ctx, resp, ok200); err != nil {
+		return err
+	}
+	in := &answerReader{r: http.MaxBytesReader(nil, resp.Body, c.limits.testAnswer)}
+	lines := json.NewDecoder(in)
+	for {
+		var o adminapi.TestOutcome
+		if err := lines.Decode(&o); err != nil {
+			return fl.answerFailure(ctx, err, in.err)
+		}
+		tell(o)
+		if o.Result != "" {
+			return nil
+		}
+	}
+}
+
+// answerReader reads r and keeps the error that it ended with, by which a
+// connection that broke is told from a body that does not decode.
+type answerReader struct {
+	r   io.Reader
+	err error
+}
+
+func (a *answerReader) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		a.err = err
+	}
+	return n, err
+}
+
+// answerFailure classifies err, with which an answer of /test/messages did
+// not decode before its last line; read is why it could not be read, nil where
+// it could.
+func (fl *inflight) answerFailure(ctx context.Context, err, read error) error {
+	_, long := errors.AsType[*http.MaxBytesError](read)
+	switch {
+	case ctx.Err() != nil:
+		return canceled(ctx, fl.op)
+	case long:
+		return command.NoResultf("%s: the %s body exceeds %s", fl.op, PathTestMessages, size(fl.c.limits.testAnswer))
+	case read != nil || errors.Is(err, io.ErrUnexpectedEOF):
+		return command.NoResultf("%s: the %s body broke off: %w", fl.op, PathTestMessages, err)
+	case errors.Is(err, io.EOF):
+		return command.NoResultf("%s: the %s body ended without what became of the message", fl.op, PathTestMessages)
+	default:
+		return command.NoResultf("%s: the %s body does not decode: %w", fl.op, PathTestMessages, err)
+	}
+}
+
 // Tap subscribes to the Node's /tap stream with ?sample= set to sample,
 // a rate in (0, 1]. The connection and header deadlines apply; the stream
 // has no deadline. A refused subscription is a ProblemError: 503
@@ -117,7 +185,7 @@ func (c *Client) Tap(ctx context.Context, sample float64) (*TapStream, error) {
 		return nil, command.Usagef("the /tap sample rate %v is not in (0, 1]", sample)
 	}
 	q := "sample=" + strconv.FormatFloat(sample, 'g', -1, 64)
-	resp, fl, err := c.roundTrip(ctx, c.endpoint(PathTap, q), true)
+	resp, fl, err := c.roundTrip(ctx, c.endpoint(PathTap, q), nil, true)
 	if err != nil {
 		return nil, err
 	}

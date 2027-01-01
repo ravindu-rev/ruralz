@@ -38,7 +38,7 @@ var ErrExited = errors.New("ruralzd exited")
 // signal, or without one when no client uses the child, SIGKILL after the
 // exit bound.
 type Supervisor struct {
-	// Child is the launched child, nil before the launch.
+	// Child is the launched child, nil before Start.
 	Child *Child
 	// Admin is the client of the child's admin API, which knows the test renders
 	// that Swap and Refresh gave the child.
@@ -86,15 +86,18 @@ func (s *Supervisor) Refresh(r *Renderer, rend *Render) error {
 }
 
 // Wait waits for t, the child's exit or a stop request.
-func (s *Supervisor) Wait(ctx context.Context, t clock.Timer) Event {
-	var child <-chan struct{}
-	if s.Child != nil {
-		child = s.Child.Done()
+func (s *Supervisor) Wait(ctx context.Context, t clock.Timer) Event { return s.wait(ctx, t, s.Child) }
+
+// wait is Wait for the child c, nil for none.
+func (s *Supervisor) wait(ctx context.Context, t clock.Timer, c *Child) Event {
+	var exited <-chan struct{}
+	if c != nil {
+		exited = c.Done()
 	}
 	select {
 	case <-t.C():
 		return EventTimer
-	case <-child:
+	case <-exited:
 		t.Stop()
 		return EventChild
 	case sig := <-s.sigs:
