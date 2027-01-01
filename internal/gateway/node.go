@@ -542,7 +542,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 		return fail("request handler: %w", err)
 	}
 	n.tracker = readiness.New()
-	n.set, err = listener.New(listener.Options{
+	n.set, err = listener.New(listener.Options{ //nolint:contextcheck // the connections of devices run on the context of the Set, which Close ends.
 		Handler: h, Conns: n.conns, Clock: n.p.wall, ConnStripe: n.retirer.ConnStripe,
 		ErrorLog: rt.ErrorLog(componentListener), Logger: rt.Logger(componentListener), Status: rt,
 		Hosts: n.hosts, Steer: !n.successor,

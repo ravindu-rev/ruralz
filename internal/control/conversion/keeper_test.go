@@ -575,6 +575,9 @@ func TestKeeperTakesOutAWebhookThatIsGone(t *testing.T) {
 		"one that is held back": {edge(), HoldBack, "the API server does not read objects through the webhook of this deployment, which is named again after "},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// What the cluster finds wrong is a failure of this case.
+			defer func(whole *testing.T) { c.t = whole }(c.t)
+			c.t = t
 			b := c.lead(tc.service, c.connector("control", rights()...))
 			b.term.back = c.clock.Now().Add(tc.back)
 			for round := range 2 {
