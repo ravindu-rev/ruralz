@@ -259,6 +259,7 @@ func TestToldAddresses(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := newStage(t)
+			seen := make(chan struct{})
 			s.play("s:1", func(p *peer) {
 				if tc.secured {
 					p = p.secure(strings.Replace(told, "INFO {", `INFO {"tls_required":true,`, 1), tr.Server(false))
@@ -278,6 +279,10 @@ func TestToldAddresses(t *testing.T) {
 					}
 					p.say("PONG")
 				}
+				select { // The connection lasts until the test has seen it.
+				case <-seen:
+				case <-t.Context().Done():
+				}
 			})
 			p := s.Producer("s:1")
 			if tc.signIn {
@@ -290,6 +295,7 @@ func TestToldAddresses(t *testing.T) {
 			_, st := open(t, p)
 			st.Connected(t)
 			s.play("s:1", nil)
+			close(seen)
 			for deadline := time.Now().Add(wiretest.Patience); ; time.Sleep(time.Millisecond) {
 				asked := s.Asked()
 				if n := len(asked); n >= 2+len(tc.want)+1 {
