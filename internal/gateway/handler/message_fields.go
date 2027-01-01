@@ -17,8 +17,8 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// Header fields that the Node alone writes into the request of a message
-// (docs/architecture/07-multi-protocol.md "A message as a request").
+// Header fields that the Node alone writes into the request of a message, and that no other
+// request has (docs/architecture/07-multi-protocol.md "A message as a request").
 const (
 	headerTopic       = "Ruralz-Topic"
 	headerMessageID   = "Ruralz-Message-Id"
@@ -155,12 +155,33 @@ func fromMessage(name string) bool {
 	if n := len(headerForwardedXPrefix); len(name) >= n && strings.EqualFold(name[:n], headerForwardedXPrefix) {
 		return false
 	}
-	for _, own := range [...]string{
-		headerForwarded, headerTopic, headerMessageID, headerMessageKey, headerMessageNull, headerMessageTime, headerClientID,
-	} {
+	return !strings.EqualFold(name, headerForwarded) && !ofMessage(name)
+}
+
+// ofMessage reports whether name is one of the header fields that the Node alone writes, and only
+// into the request of a message: in any letter case, and with "_" in the place of "-", since some
+// services read the two alike.
+func ofMessage(name string) bool {
+	const prefix = "ruralz"
+	if len(name) < len(prefix) || !strings.EqualFold(name[:len(prefix)], prefix) {
+		return false
+	}
+	name = strings.ReplaceAll(name, "_", "-")
+	for _, own := range [...]string{headerTopic, headerMessageID, headerMessageKey, headerMessageNull, headerMessageTime, headerClientID} {
 		if strings.EqualFold(name, own) {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
+}
+
+// dropOfMessage removes from section, the header or the trailer section of a request that is no
+// message, the fields that only a message has. So whoever reads one of them later reads what a
+// Node or a Policy wrote, and never what a client did.
+func dropOfMessage(section http.Header) {
+	for name := range section {
+		if ofMessage(name) {
+			delete(section, name)
+		}
+	}
 }

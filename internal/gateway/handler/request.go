@@ -410,6 +410,9 @@ func (st *state) handle(ctx context.Context) {
 	defer st.lm.Active.Add(st.stripe, -1)
 	st.target()
 	refusal := st.harden()
+	if st.msg == nil {
+		dropOfMessage(r.Header)
+	}
 
 	st.decide()
 	sctx, span := st.startSpan(ctx)
@@ -1047,6 +1050,7 @@ func (st *state) forward(ctx context.Context, rt *snapshot.Route) executor.Respo
 		// was read whole already, so net/http adds none of them back that
 		// a leg would forward.
 		httpfield.StripNamed(st.r.Trailer, st.connOpts)
+		dropOfMessage(st.r.Trailer)
 		o.Trailer = st.r.Trailer
 	}
 	if !snapshot.Composes(rt.Forward) && st.msg == nil {

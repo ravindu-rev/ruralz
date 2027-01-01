@@ -47,8 +47,10 @@
 // absolute-form target whose scheme is not the listener's, and an HTTP/2
 // Host naming another host than :authority are 400 RZ-RT-017; a path
 // NormalizePath refuses is 400 RZ-RT-017, and OPTIONS * is 404 RZ-RT-001
-// (the listener Servers set DisableGeneralOptionsHandler). The Connection
-// field and the end-to-end fields it names are then stripped
+// (the listener Servers set DisableGeneralOptionsHandler). The fields that
+// only the request of a message has leave every other request as soon as it
+// has been counted, a refused one too (dropOfMessage), and the Connection
+// field and the end-to-end fields it names are stripped before routing
 // (httpfield.StripConnectionOptions).
 // The listener's Router fixes the Route inside a ruralz.route.match span:
 // none is 404 RZ-RT-001, a match.when runtime error 500 RZ-RT-006. These
@@ -118,7 +120,8 @@
 // executor's leg hooks, the request's sampling decision, the Route deadline,
 // the client hop's Via entry, the client's request trailers (without the
 // fields the client's Connection field named, which are hop-by-hop in the
-// trailer section too: httpfield.StripNamed) and, on a Route with upstreams
+// trailer section too: httpfield.StripNamed, and without those that only a
+// message has) and, on a Route with upstreams
 // for an HTTP/1.1 or later client, the 103 Early Hints relay, and, on a Route
 // with mirrors when the Node runs a mirror Runner, unless the Decoder found a
 // request for a stream, the request as the snapshot.MirrorSink its first sent

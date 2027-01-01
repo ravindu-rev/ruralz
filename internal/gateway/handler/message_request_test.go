@@ -197,19 +197,32 @@ func spelled(name string) []string {
 	return []string{name, strings.ToLower(name), strings.ToUpper(name), http.CanonicalHeaderKey(name), string(mixed)}
 }
 
+// ofMessages are the fields that only the request of a message has, which the Node writes.
+var ofMessages = []string{"ruralz-topic", "ruralz-message-id", "ruralz-message-key", "ruralz-message-null", "ruralz-message-time", "ruralz-client-id"}
+
+// alike returns name as spelled does, with each "-" and with "_" in the place of all of them and of the last one.
+func alike(name string) []string {
+	last := strings.LastIndex(name, "-")
+	return slices.Concat(spelled(name), spelled(strings.ReplaceAll(name, "-", "_")), spelled(name[:last]+"_"+name[last+1:]))
+}
+
 // TestMessageFieldsLeftOut covers the headers of a message that its request does not have
 // (docs/architecture/07-multi-protocol.md "A message as a request"): those of a hop of HTTP and of its framing,
-// those with which an intermediary tells of a client, those of the Node, in any letter case, and those that HTTP
-// cannot carry. Each is left out alone: what stands beside it stays, in its order.
+// those with which an intermediary tells of a client, those of the Node, in any letter case and also with "_" for
+// "-", and those that HTTP cannot carry. Each is left out alone: what stands beside it stays, in its order.
 func TestMessageFieldsLeftOut(t *testing.T) {
 	type header struct{ name, value string }
 	var left []header
 	for _, name := range []string{
 		"Connection", "Keep-Alive", "Proxy-Connection", "Proxy-Authenticate", "Proxy-Authorization", "TE", "Trailer", "Transfer-Encoding", "Upgrade",
 		"Host", "Content-Length", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port", "X-Forwarded-Prefix", "X-Forwarded-",
-		"ruralz-topic", "ruralz-message-id", "ruralz-message-key", "ruralz-message-null", "ruralz-message-time", "ruralz-client-id",
 	} {
 		for _, s := range spelled(name) {
+			left = append(left, header{s, "x-own"})
+		}
+	}
+	for _, name := range ofMessages {
+		for _, s := range alike(name) {
 			left = append(left, header{s, "x-own"})
 		}
 	}
@@ -232,13 +245,115 @@ func TestMessageFieldsLeftOut(t *testing.T) {
 		}
 	}
 	// Names that only look like those.
-	for _, name := range []string{"X-Connection", "Te-St", "Hosts", "Content-Length-Was", "X-Forwarded", "XForwarded-For", "Ruralz-Topics", "Ruralz-Message-Nulls", "Ruralz-Client", "Ruralz-Dead-Letter-Topic", "Via", "Expect", "Date", "Cookie"} {
+	for _, name := range []string{"X-Connection", "Te-St", "Hosts", "Content-Length-Was", "X-Forwarded", "XForwarded-For", "Ruralz-Topics", "Ruralz_topics", "Ruralz-Message-Nulls", "Ruralz-Client", "Ruralz", "X-Ruralz-Topic", "Ruralz-Dead-Letter-Topic", "Via", "Expect", "Date", "Cookie"} {
 		a := &ingress.Arrival{Message: &ingress.Message{Topic: "t", Headers: headersOf([]string{strings.ToLower(name), "1"})}}
 		h, whole := messageFields(a, 1<<20, MaxFieldLines)
 		if got, want := len(h), 2; got != want || h.Get(name) != "1" || !whole {
 			t.Errorf("a message with the header %s has the fields\n%s", name, fieldsOf(h))
 		}
 	}
+}
+
+// TestOnlyAMessageHasItsFields covers docs/architecture/07-multi-protocol.md "A message as a request": what a client
+// of HTTP sends under the name of a field that only a message has is gone before the Router, an expression or a
+// Policy reads the request, and before the Upstream gets it. What only looks like such a field stays, and a Policy
+// may set one.
+func TestOnlyAMessageHasItsFields(t *testing.T) {
+	// The Policies and the condition of the access log tell of each field that they see.
+	sees := func(answer, other string) string {
+		terms := make([]string, len(ofMessages))
+		for i, name := range ofMessages {
+			terms[i] = `"` + name + `" in request.headers`
+		}
+		return strings.Join(terms, " || ") + answer + other
+	}
+	var byField []string
+	for _, name := range ofMessages {
+		byField = append(byField, resource("Route", "by-"+name, "  match:\n    path: {prefix: /}\n    headers: [{name: "+name+", present: true}]\n  upstreams: [{name: web}]\n"))
+	}
+	n, _ := newIngress(t, nil, func(sent) reply { return reply{status: http.StatusNoContent} })
+	n.apply(nil, slices.Concat(byField, []string{
+		ingressEdge("  telemetry:\n    accessLog:\n      when: '!("+sees("", "")+")'\n", kafkaSource), webWith(""),
+		resource("Route", "plain", "  match:\n    path: {prefix: /}\n  upstreams: [{name: web}]\n"+attached("look")),
+		resource("Route", "set", "  match:\n    path: {exact: /set}\n  upstreams: [{name: web}]\n"+attached("name")),
+		topicRoute("created", "orders.created", kafkaSource, attached("look")),
+		policy("look", v1alpha1.PolicyTypeHeaders, `{"request":{"set":[{"name":"X-Seen","valueExpression":`+strconv.Quote(sees(" ? ", `"yes" : "no"`))+`}]}}`, ""),
+		policy("name", v1alpha1.PolicyTypeHeaders, `{"request":{"set":[{"name":"ruralz-topic","value":"of the Bundle"}]}}`, ""),
+	})...)
+	defer n.resting()()
+
+	// own returns the fields under which the Upstream got something that looks like one of a message.
+	own := func(s sent) []string {
+		var names []string
+		for name, values := range s.header {
+			if strings.HasPrefix(strings.ToLower(name), "ruralz") {
+				names = append(names, name+": "+strings.Join(values, ", "))
+			}
+		}
+		slices.Sort(names)
+		return names
+	}
+	for _, name := range ofMessages {
+		for _, field := range alike(name) {
+			before := len(n.alog.Records())
+			if res := n.do(n.request(http.MethodGet, "/orders.created", "", field, "forged", "X-Kept", "1")); res.Code != http.StatusNoContent {
+				t.Fatalf("a request with the field %s is answered %d %s", field, res.Code, res.Body)
+			}
+			s := n.one()
+			if got := own(s); got != nil || s.header.Get("X-Kept") != "1" || s.header.Get("X-Seen") != "no" {
+				t.Errorf("of a request with the field %s the Upstream gets %q, X-Kept %q and X-Seen %q", field, got, s.header.Get("X-Kept"), s.header.Get("X-Seen"))
+			}
+			if got := n.alog.Records(); len(got) != before+1 || got[before].Route != "plain" {
+				t.Errorf("a request with the field %s has the access records %+v, want one of the Route plain", field, got[before:])
+			}
+		}
+	}
+
+	t.Run("all at once", func(t *testing.T) {
+		var fields []string
+		for _, name := range ofMessages {
+			for _, field := range alike(name) {
+				fields = append(fields, field, "forged")
+			}
+		}
+		n.do(n.request(http.MethodPost, "/orders.created", "x", fields...))
+		if got := own(n.one()); got != nil {
+			t.Errorf("the Upstream gets %q", got)
+		}
+	})
+	t.Run("names that look like them", func(t *testing.T) {
+		n.do(n.request(http.MethodGet, "/", "", "ruralz-topics", "1", "ruralz-client", "2", "ruralz-dead-letter-topic", "3", "ruralz", "4"))
+		if got, want := own(n.one()), []string{"Ruralz-Client: 2", "Ruralz-Dead-Letter-Topic: 3", "Ruralz-Topics: 1", "Ruralz: 4"}; !slices.Equal(got, want) {
+			t.Errorf("the Upstream gets %q, want %q", got, want)
+		}
+	})
+	t.Run("set by a Policy", func(t *testing.T) {
+		n.do(n.request(http.MethodGet, "/set", "", "ruralz-topic", "forged"))
+		if got, want := own(n.one()), []string{"Ruralz-Topic: of the Bundle"}; !slices.Equal(got, want) {
+			t.Errorf("the Upstream gets %q, want %q", got, want)
+		}
+	})
+	t.Run("of a request that is refused", func(t *testing.T) {
+		before := len(n.alog.Records())
+		wantProblem(t, n.do(n.request(http.MethodGet, "/%00", "", "ruralz-topic", "forged")), http.StatusBadRequest, codeRejected)
+		if got := n.alog.Records(); len(got) != before+1 {
+			t.Errorf("%d access records, want one: its condition sees no field of a message", len(got)-before)
+		}
+	})
+	t.Run("of a message", func(t *testing.T) {
+		before := len(n.alog.Records())
+		if got, want := n.arrives(kafkaMessage("v", "ruralz_client_id", "forged")), (ingress.Ending{Status: http.StatusNoContent, Reached: true}); got != want {
+			t.Fatalf("Run() = %+v, want %+v", got, want)
+		}
+		s := n.one()
+		want := []string{"Ruralz-Message-Id: orders.created/3/41", "Ruralz-Message-Key: k-7", "Ruralz-Message-Time: 2026-09-30T08:00:00.12Z", "Ruralz-Topic: orders.created"}
+		if got := own(s); !slices.Equal(got, want) || s.header.Get("X-Seen") != "yes" {
+			t.Errorf("the Upstream gets %q and X-Seen %q, want %q and yes", got, s.header.Get("X-Seen"), want)
+		}
+		if got := len(n.alog.Records()); got != before {
+			t.Errorf("%d access records, want none: their condition sees the fields of the message", got-before)
+		}
+	})
 }
 
 // TestMessageNodeFields covers the fields of the Node and the content type: what a message does not say, and what
