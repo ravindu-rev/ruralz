@@ -246,6 +246,10 @@ func cryptoExceptions() map[string]string {
 		// ruralz-control alone.
 		"github.com/aws/aws-sdk-go-v2/internal/v4a": "accepted outside FIPS builds",
 		"github.com/google/s2a-go":                  "accepted outside FIPS builds",
+		// The curve keys of NATS, X25519 with XSalsa20 and Poly1305, which
+		// no sign-in uses, lie in the package that signs the nonce of a
+		// server with crypto/ed25519.
+		"github.com/nats-io/nkeys": "accepted outside FIPS builds",
 	}
 }
 
@@ -338,5 +342,5 @@ func testingLinkers() []string {
 // links it into both binaries, and the yamlv3 depguard rule confines this
 // module's own imports of it to the YAML profile's tests.
 func testOnlyModules() []string {
-	return []string{"github.com/testcontainers"}
+	return []string{"github.com/testcontainers", "github.com/nats-io/nats-server", "github.com/nats-io/jwt"}
 }

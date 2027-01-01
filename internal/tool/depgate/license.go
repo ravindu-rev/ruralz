@@ -25,7 +25,8 @@ var licenseTexts embed.FS
 // Kinds of legal texts a module ships.
 const (
 	// kindLicense is a license text: LICENSE, COPYING, UNLICENSE or the
-	// British spelling of LICENSE.
+	// British spelling of LICENSE, and the names that the Eclipse Foundation
+	// gives its two, such as epl-v20 and edl-v10.
 	kindLicense = "license"
 	// kindPatents is a patent grant (PATENTS), reproduced with the license
 	// but never classified.
@@ -49,7 +50,7 @@ type legalText struct {
 // legalKind classifies a file name, or returns "" for any other file.
 func legalKind(name string) string {
 	upper := strings.ToUpper(name)
-	for _, prefix := range []string{"LICENSE", "LICENCE", "COPYING", "UNLICENSE"} { //nolint:misspell // LICENCE is a real file name spelling.
+	for _, prefix := range []string{"LICENSE", "LICENCE", "COPYING", "UNLICENSE", "EPL-V", "EDL-V"} { //nolint:misspell // LICENCE is a real file name spelling.
 		if strings.HasPrefix(upper, prefix) {
 			return kindLicense
 		}
@@ -127,22 +128,30 @@ func normalizeText(s string) string {
 	return s + "\n"
 }
 
-// mplSecondaryLicense is MPL-2.0's definition of a Secondary License
-// (section 1.12), the one place its text names GNU licenses, lower-cased
-// and with its spaces collapsed as classify reads it.
-const mplSecondaryLicense = "means either the gnu general public license, version 2.0, the gnu lesser general public license, " +
-	"version 2.1, the gnu affero general public license, version 3.0, or any later versions of those licenses"
+// secondaryLicenses are the definitions of a Secondary License in the texts
+// of MPL-2.0 (section 1.12) and EPL-2.0 (section 1), by the name of the
+// license, lower-cased and with their spaces collapsed as classify reads
+// them. Each is the one place where its text names GNU licenses.
+func secondaryLicenses() map[string]string {
+	return map[string]string{
+		"mozilla public license": "means either the gnu general public license, version 2.0, the gnu lesser general public license, " +
+			"version 2.1, the gnu affero general public license, version 3.0, or any later versions of those licenses",
+		"eclipse public license": "means either the gnu general public license, version 2.0, or any later versions of that license",
+	}
+}
 
 // classify names the license of a license text by distinctive phrases, or
 // returns "unknown". Denied licenses are checked first, so a permissive
-// phrase inside a copyleft text never passes it. An MPL-2.0 text names
-// the GNU licenses only in its Secondary License definition, so that
-// clause is removed before the checks: every MPL-2.0 text would read as
-// AGPL otherwise, while a GNU license text beside it still fails.
+// phrase inside a copyleft text never passes it. An MPL-2.0 or EPL-2.0 text
+// names the GNU licenses only in its Secondary License definition, so that
+// clause is removed before the checks: every such text would read as AGPL or
+// GPL otherwise, while a GNU license text beside it still fails.
 func classify(text string) string {
 	t := strings.Join(strings.Fields(strings.ToLower(text)), " ")
-	if strings.Contains(t, "mozilla public license") {
-		t = strings.ReplaceAll(t, mplSecondaryLicense, "")
+	for name, definition := range secondaryLicenses() {
+		if strings.Contains(t, name) {
+			t = strings.ReplaceAll(t, definition, "")
+		}
 	}
 	has := func(phrases ...string) bool {
 		for _, p := range phrases {
