@@ -300,7 +300,7 @@ func TestTLS(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s, b := wiretest.NewStage(t), newBroker()
-			s.Play(tc.host+":1", func(conn net.Conn) { b.serve(tls.Server(conn, tr.Server(tc.mutual))) })
+			s.PlayTCP(tc.host+":1", func(conn net.Conn) { b.serve(tls.Server(conn, tr.Server(tc.mutual))) })
 			p := s.Producer(tc.host + ":1")
 			p.TLS = tr.Client(tc.shows)
 			p.SignIn.Basic = wiretest.Basic("u", "p")

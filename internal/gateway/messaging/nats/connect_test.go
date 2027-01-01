@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -260,7 +261,8 @@ func TestToldAddresses(t *testing.T) {
 			t.Parallel()
 			s := newStage(t)
 			seen := make(chan struct{})
-			s.play("s:1", func(p *peer) {
+			s.PlayTCP("s:1", func(conn net.Conn) {
+				p := newPeer(conn)
 				if tc.secured {
 					p = p.secure(strings.Replace(told, "INFO {", `INFO {"tls_required":true,`, 1), tr.Server(false))
 				} else {

@@ -89,14 +89,53 @@ type States struct {
 	mu   sync.Mutex
 	all  []messaging.State
 	told chan struct{}
+	// attempts are the connections that the client has opened since, and has not closed:
+	// it is on its way to a broker, which takes as long as the machine needs.
+	attempts map[*attempt]struct{}
 }
 
 func (s *States) tell(st messaging.State) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.all = append(s.all, st)
+	clear(s.attempts)
 	close(s.told)
 	s.told = make(chan struct{})
+}
+
+// attempt is a connection that the client has opened, or is opening.
+type attempt struct {
+	net.Conn
+	s *States
+}
+
+// dial returns dial for the client, whose attempts s then knows.
+func (s *States) dial(dial func(ctx context.Context, network, address string) (net.Conn, error)) func(ctx context.Context, network, address string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		a := &attempt{s: s}
+		s.mu.Lock()
+		s.attempts[a] = struct{}{}
+		s.mu.Unlock()
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			a.over()
+			return nil, err
+		}
+		a.Conn = conn
+		return a, nil
+	}
+}
+
+func (a *attempt) over() {
+	a.s.mu.Lock()
+	defer a.s.mu.Unlock()
+	delete(a.s.attempts, a)
+}
+
+// Close implements net.Conn.
+func (a *attempt) Close() error {
+	a.over()
+	return a.Conn.Close()
 }
 
 // All returns what the client told so far.
@@ -107,12 +146,14 @@ func (s *States) All() []messaging.State {
 }
 
 // Await waits for a state for which ok holds, from the newest one on, and lets
-// the clock go on meanwhile. what says in words what the client should be.
+// the clock go on meanwhile, but for the time of a connection attempt: how long that
+// takes is up to the machine, and a limit on it must not end it here. what says in
+// words what the client should be.
 func (s *States) Await(t *testing.T, what string, ok func(messaging.State) bool) messaging.State {
 	t.Helper()
 	for deadline := time.After(Patience); ; {
 		s.mu.Lock()
-		told := s.told
+		told, trying := s.told, len(s.attempts) > 0
 		if n := len(s.all); n > 0 && ok(s.all[n-1]) {
 			st := s.all[n-1]
 			s.mu.Unlock()
@@ -122,7 +163,7 @@ func (s *States) Await(t *testing.T, what string, ok func(messaging.State) bool)
 		select {
 		case <-told:
 		case <-time.After(5 * time.Millisecond):
-			if s.clk != nil {
+			if s.clk != nil && !trying {
 				s.clk.Advance(time.Second)
 			}
 		case <-deadline:
@@ -146,9 +187,9 @@ func (s *States) Away(t *testing.T) *messaging.Error {
 // Open opens a client with p that is closed at the end of the test.
 func Open(t *testing.T, open messaging.Open, p messaging.Producer) (messaging.Publisher, *States) {
 	t.Helper()
-	s := &States{told: make(chan struct{})}
+	s := &States{told: make(chan struct{}), attempts: map[*attempt]struct{}{}}
 	s.clk, _ = p.Clock.(*clocktest.Fake)
-	p.OnState = s.tell
+	p.OnState, p.Dial = s.tell, s.dial(p.Dial)
 	c, err := open(p)
 	if err != nil {
 		t.Fatalf("Open = %v", err)

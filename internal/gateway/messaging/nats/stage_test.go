@@ -49,23 +49,12 @@ func newPeer(conn net.Conn) *peer { return &peer{conn: conn, from: bufio.NewRead
 
 func (p *peer) say(line string) { _, _ = io.WriteString(p.conn, line+"\r\n") }
 
-// secure says the INFO and starts TLS. The client has sent the beginning of TLS
-// by then, which here waits until somebody reads it.
+// secure says the INFO and starts TLS, before anything was read from p, whose
+// connection is one of PlayTCP.
 func (p *peer) secure(info string, cfg *tls.Config) *peer {
-	if _, err := p.from.Peek(1); err != nil {
-		return p
-	}
 	p.say(info)
-	return newPeer(tls.Server(&peeked{Conn: p.conn, from: p.from}, cfg))
+	return newPeer(tls.Server(p.conn, cfg))
 }
-
-// peeked is a connection of which a reader holds the next bytes.
-type peeked struct {
-	net.Conn
-	from *bufio.Reader
-}
-
-func (p *peeked) Read(b []byte) (int, error) { return p.from.Read(b) }
 
 // next returns the next line of the client and, for a message, what follows it.
 // ok is false once the client has left.
