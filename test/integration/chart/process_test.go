@@ -354,6 +354,7 @@ type member struct {
 	ServerID   string     `json:"serverId"`
 	Address    string     `json:"address"`
 	Membership string     `json:"membership"`
+	Leader     bool       `json:"leader"`
 	LastReport *time.Time `json:"lastReport"`
 }
 

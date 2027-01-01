@@ -41,9 +41,9 @@ const envSocket = "RURALZ_TEST_CHART_POSTGRES_SOCKET"
 // ruralz-control-kube, which reach the database over an encrypted connection
 // with a checked certificate. Every replica serves without a join: one of the
 // three begins the deployment, and the bootstrap Job publishes its
-// fingerprints. One that loses its volume comes back as a new replica without an
-// operator, and the replacement Job removes the member that it was before; and
-// a restart of every pod at once needs nothing.
+// fingerprints. One that loses its volume, whether it leads or not, comes back as
+// a new replica without an operator, and the replacement Job removes the member
+// that it was before; and a restart of every pod at once needs nothing.
 func TestControlPodsOnPostgres(t *testing.T) {
 	inNetworksBeside(t, variants(t),
 		binaries.BuildOptions{Commands: []string{binaries.RuralzControl, binaries.RuralzControlKube}, Preview: true},
@@ -91,30 +91,37 @@ func controlPodsOnPostgres(t *testing.T, v variant, bins binaries.Set) {
 	admin, _ := op.administrators(secret["credential"])
 	admin.signIn()
 	token := op.standingToken(admin)
-	before := op.members(token)
-	lost := set + "-0." + peers
-	equal(t, "addresses of the members", keys(before), []string{lost, set + "-1." + peers, set + "-2." + peers})
+	members := op.members(token)
+	equal(t, "addresses of the members", keys(members), []string{set + "-0." + peers, set + "-1." + peers, set + "-2." + peers})
 
-	// The first replica's Kubernetes node goes, and its volume with it: the
-	// pod created again starts as a new replica beside the member that it was.
-	pods[0].kill()
-	if err := os.RemoveAll(k.claim("data", pods[0].name)); err != nil {
-		t.Fatal(err)
-	}
-	pods[0] = k.replica(control, 0)
-	allServe("after the loss of a volume")
-	var left time.Time
-	eventually(t, "the new replica is a member beside the one before it", func() bool {
+	// lose has the Kubernetes node go of a replica that leads, or of one that does
+	// not, and its volume with it: the pod created again starts as a new replica
+	// beside the member that it was. It returns that member as the leader knows it
+	// then.
+	lose := func(leads bool) member {
+		t.Helper()
 		list, err := op.list(token)
-		if i := slices.IndexFunc(list, func(m member) bool { return m.ServerID == before[lost] }); i >= 0 && list[i].LastReport != nil {
-			left = *list[i].LastReport
+		i := slices.IndexFunc(list, func(m member) bool { return m.Leader == leads })
+		if err != nil || i < 0 {
+			t.Fatalf("no replica whose leader is %v among %+v: %v", leads, list, err)
 		}
-		return err == nil && len(list) == controlReplicas+1 && !left.IsZero()
-	})
-
-	// No pod waits for the Job, so it is not missed while it lacks its token.
-	// With the token it removes the member once that has been silent for long
-	// enough that it runs no more.
+		gone := list[i]
+		i = slices.IndexFunc(pods, func(p *podRun) bool { return gone.Address == p.name+"."+peers })
+		pods[i].kill()
+		if err := os.RemoveAll(k.claim("data", pods[i].name)); err != nil {
+			t.Fatal(err)
+		}
+		pods[i] = k.replica(control, i)
+		allServe("after the loss of a volume")
+		eventually(t, "the new replica is a member beside the one before it", func() bool {
+			list, err := op.list(token)
+			if i := slices.IndexFunc(list, func(m member) bool { return m.ServerID == gone.ServerID }); i >= 0 {
+				gone = list[i]
+			}
+			return err == nil && len(list) == controlReplicas+1
+		})
+		return gone
+	}
 	runs := 0
 	run := func() {
 		t.Helper()
@@ -123,17 +130,39 @@ func controlPodsOnPostgres(t *testing.T, v variant, bins binaries.Set) {
 			t.Errorf("run %d of the replacement Job = %d: %s", runs, code, message)
 		}
 	}
+	// removes runs the Job, which removes the member gone and no other one.
+	removes := func(gone member) {
+		t.Helper()
+		run()
+		after := op.members(token)
+		equal(t, "addresses of the members", keys(after), keys(members))
+		for addr, id := range members {
+			if (after[addr] != id) != (addr == gone.Address) {
+				t.Errorf("the member at %s was %s and is %s", addr, id, after[addr])
+			}
+		}
+		members = after
+	}
+
+	// A replica that does not lead goes. No pod waits for the Job, so it is not missed
+	// while it lacks its token. With the token it removes the member once that has
+	// been silent for long enough that it runs no more.
+	gone := lose(false)
 	run()
 	k.SetData(kubeapi.Secrets, set+"-replacement", map[string]string{"token": token})
-	eventually(t, "the member of the lost volume is silent", func() bool { return time.Since(left) > 30*time.Second })
-	run()
-	after := op.members(token)
-	equal(t, "addresses of the members", keys(after), keys(before))
-	for addr, id := range before {
-		if (after[addr] != id) != (addr == lost) {
-			t.Errorf("the member at %s was %s and is %s", addr, id, after[addr])
-		}
+	if gone.LastReport == nil {
+		t.Fatalf("the leader has no report of the replica that is gone: %+v", gone)
 	}
+	eventually(t, "the member of the lost volume is silent", func() bool { return time.Since(*gone.LastReport) > 30*time.Second })
+	removes(gone)
+
+	// The leader goes, and the reports that it had with it. Its successor never heard
+	// of it, so the Job need not wait.
+	gone = lose(true)
+	if gone.LastReport != nil {
+		t.Errorf("the new leader has a report of the one before it: %+v", gone)
+	}
+	removes(gone)
 
 	// Every pod restarts on its volume at once, as after an outage of the
 	// cluster, and the bootstrap Job of an upgrade finds nothing to do.
@@ -142,7 +171,7 @@ func controlPodsOnPostgres(t *testing.T, v variant, bins binaries.Set) {
 	}
 	pods = k.replicas(control)
 	allServe("after a restart")
-	equal(t, "members after a restart", op.members(token), after)
+	equal(t, "members after a restart", op.members(token), members)
 	if code, message := k.start(bootstrap.Name+"-2", "", bootstrap.Spec.Template, nil).wait(); code != 0 {
 		t.Errorf("the bootstrap Job of an installed release = %d: %s", code, message)
 	}
