@@ -38,6 +38,13 @@ type Gauge interface {
 	Set(v int64)
 }
 
+// OptionalGauge is a gauge handle for a number that at times nobody knows: its series is
+// there from Set to Clear, and not before the first Set.
+type OptionalGauge interface {
+	Set(v int64)
+	Clear()
+}
+
 // Histogram records integers: nanoseconds for duration sets, bytes for the
 // bytes set, millionths for the ratio set.
 type Histogram interface {

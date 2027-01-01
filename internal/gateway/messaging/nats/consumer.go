@@ -230,7 +230,8 @@ func (r *reader) Session(ctx context.Context, c *wire.Consumer[*lease]) error {
 	defer s.end()
 	defer s.beside.Wait()
 	defer cancel()
-	s.timer = r.s.Clock.NewTimer(time.Hour)
+	s.timer, s.turn = r.s.Clock.NewTimer(time.Hour), r.s.Clock.NewTimer(ingress.LagPace)
 	defer s.timer.Stop()
+	defer s.turn.Stop()
 	return s.run(ctx)
 }

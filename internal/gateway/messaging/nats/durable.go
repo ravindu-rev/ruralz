@@ -85,9 +85,17 @@ type durable struct {
 // says is the answer of the JetStream API to a question about a durable
 // consumer.
 type says struct {
-	Created time.Time           `json:"created"`
-	Config  durable             `json:"config"`
-	Error   *jetstream.APIError `json:"error"`
+	Created time.Time `json:"created"`
+	Config  durable   `json:"config"`
+	// Delivered has how many deliveries there have been, Pending is how many
+	// messages nobody has got yet, and AckPending how many are out there without an
+	// acknowledgment.
+	Delivered struct {
+		Consumer uint64 `json:"consumer_seq"`
+	} `json:"delivered"`
+	Pending    uint64              `json:"num_pending"`
+	AckPending uint64              `json:"num_ack_pending"`
+	Error      *jetstream.APIError `json:"error"`
 }
 
 // wanted is the durable consumer that the Nodes with s create. Nothing in it
@@ -203,7 +211,7 @@ func (s *session) look() {
 	// consumer takes this for no message.
 	s.probe, s.unheard = s.token(), false
 	s.publish("$JS.ACK."+s.s.Stream+"."+s.s.Group+".1.0.0.0.0", s.feed.answer(s.probe), []byte(working))
-	s.inquire("$JS.API.CONSUMER.INFO."+s.s.Stream+"."+s.s.Group, nil)
+	s.inquire(s.about(), nil)
 }
 
 // nobodyHears is why the Node looks at the durable consumer again once nobody
@@ -290,6 +298,7 @@ func (s *session) found(a *says) {
 		s.void()
 	}
 	s.born, s.limits = a.Created, a.Config
+	s.tally.hears(a, s.now)
 	// One that does not fit may wait for less time.
 	s.wait = max(a.Config.wait(), shortestWait)
 	if !s.known {

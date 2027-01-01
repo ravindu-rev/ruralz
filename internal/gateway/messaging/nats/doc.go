@@ -119,6 +119,19 @@
 //
 // A message whose headers the library cannot read comes without them.
 //
+// # How many messages wait
+//
+// Lag is what the durable consumer has not delivered yet (num_pending), and what it has
+// delivered without a confirmation (num_ack_pending) to any Node of the group. So all of
+// these say the same number, but for what one of them has not heard yet.
+//
+// A message says in its reply subject how many the consumer has not delivered yet, and the
+// client counts what it gets and confirms itself. Nothing says what the other Nodes have
+// confirmed, so each client asks for both numbers every ingress.LagPace, with the request
+// that looks at the consumer, unless it has just looked. An answer without the numbers is no
+// news of the source. The client says no number while the source takes no messages, and once
+// the last answer with the numbers is older than ingress.LagAge.
+//
 // # Why a source gets no messages
 //
 // This is what the answers of the JetStream API mean to a source, by the error code:

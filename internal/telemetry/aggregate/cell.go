@@ -15,6 +15,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
+// unset is the value of an optional gauge that has none (emit.OptionalGauge). Nobody sets
+// a gauge to it.
+const unset = math.MinInt64
+
 // lineWords is the number of 64-bit words in one 64-byte cache line.
 const lineWords = 8
 

@@ -922,8 +922,8 @@
     {
       "id": 17,
       "type": "timeseries",
-      "title": "Paused partitions of event sources",
-      "description": "A poison message stops its partition, or a whole source of NATS or MQTT, which counts as one.",
+      "title": "Lag of event sources",
+      "description": "Messages at the broker that no Node is done with. The Nodes of a Kafka source each count their own partitions, so they are added up; those of a NATS source all count the whole stream, so the greatest number holds. An MQTT broker never says how many wait, and a source that reads nothing has no number.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -968,6 +968,71 @@
             "uid": "${datasource}"
           },
           "exemplar": false,
+          "expr": "sum by (listener) (ruralz_ingress_lag_messages{protocol=\"kafka\"})",
+          "legendFormat": "{{listener}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "exemplar": false,
+          "expr": "max by (listener) (ruralz_ingress_lag_messages{protocol=\"nats\"})",
+          "legendFormat": "{{listener}}",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Paused partitions of event sources",
+      "description": "A poison message stops its partition, or a whole source of NATS or MQTT, which counts as one.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 64
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "exemplar": false,
           "expr": "sum by (instance, listener) (ruralz_ingress_paused_partitions)",
           "legendFormat": "{{instance}} {{listener}}",
           "refId": "A"
@@ -975,7 +1040,7 @@
       ]
     },
     {
-      "id": 18,
+      "id": 19,
       "type": "timeseries",
       "title": "Messages of event sources that wait",
       "description": "The Node holds them for room, for their Upstream or for the one of their dead letters, and tries again within 10 s.",
@@ -985,8 +1050,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 0,
+        "w": 8,
+        "x": 8,
         "y": 64
       },
       "fieldConfig": {
@@ -1030,7 +1095,7 @@
       ]
     },
     {
-      "id": 19,
+      "id": 20,
       "type": "timeseries",
       "title": "Waits of messages of event sources",
       "description": "given back: a message of JetStream that waited for 60 s goes back to its stream, for a Node with more room.",
@@ -1040,8 +1105,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
+        "w": 8,
+        "x": 16,
         "y": 64
       },
       "fieldConfig": {

@@ -174,6 +174,16 @@ func (m *mill) answer(node int32, req kmsg.Request) kmsg.Response {
 			resp.Topics = append(resp.Topics, topic)
 		}
 		return resp
+	case *kmsg.ListOffsetsRequest:
+		resp := req.ResponseKind().(*kmsg.ListOffsetsResponse)
+		for _, t := range req.Topics {
+			topic := kmsg.ListOffsetsResponseTopic{Topic: t.Topic}
+			for _, p := range t.Partitions {
+				topic.Partitions = append(topic.Partitions, kmsg.ListOffsetsResponseTopicPartition{Partition: p.Partition, Offset: 1 << 62})
+			}
+			resp.Topics = append(resp.Topics, topic)
+		}
+		return resp
 	case *kmsg.HeartbeatRequest, *kmsg.LeaveGroupRequest:
 		return req.ResponseKind()
 	default:

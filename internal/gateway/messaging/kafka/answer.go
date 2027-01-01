@@ -228,6 +228,10 @@ type portion struct {
 	id    [16]byte
 	part  int32
 	code  int16
+	// end is the offset behind the last record of the log that the replicas have,
+	// those of open transactions included (the high watermark); -1 where the broker
+	// does not know it.
+	end int64
 	// rolled is how many transactions follow that were rolled back.
 	rolled int64
 }
@@ -251,7 +255,7 @@ func (in *incoming) each(begin func(p *portion) []rolled, records func(p *portio
 		}
 		for parts := in.length(); parts > 0 && in.err == nil; parts-- {
 			p.part, p.code = in.int32(), in.int16()
-			in.int64() // the high watermark
+			p.end = in.int64()
 			in.int64() // the end of what is not in an open transaction
 			if in.version >= 5 {
 				in.int64() // where the log begins

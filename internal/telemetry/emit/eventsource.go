@@ -10,6 +10,9 @@ type EventSourceMetrics struct {
 	// Messages counts ruralz_ingress_messages_total by the Ingress* result: each
 	// message once, by its end.
 	Messages [NumIngressResults]Counter
+	// Lag is ruralz_ingress_lag_messages, the messages that wait at the broker. Only a
+	// source of Kafka or NATS has it.
+	Lag OptionalGauge
 	// Holds counts ruralz_ingress_holds_total, the messages that began to wait for
 	// room, and Held is ruralz_ingress_held_messages, those that wait now.
 	Holds Counter
@@ -23,7 +26,9 @@ type EventSourceMetrics struct {
 
 // NoopEventSource returns handles of an event source that record nothing.
 func NoopEventSource() *EventSourceMetrics {
-	m := &EventSourceMetrics{Holds: noopAICounter{}, Held: noopAIGauge{}, Paused: noopAIGauge{}, HoldExpiries: noopAICounter{}}
+	m := &EventSourceMetrics{
+		Lag: noopAIGauge{}, Holds: noopAICounter{}, Held: noopAIGauge{}, Paused: noopAIGauge{}, HoldExpiries: noopAICounter{},
+	}
 	for r := range m.Messages {
 		m.Messages[r] = noopAICounter{}
 	}

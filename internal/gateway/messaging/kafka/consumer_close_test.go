@@ -329,15 +329,29 @@ func TestConsumerBounds(t *testing.T) {
 						t.Errorf("%s the consumer has %d goroutines and %d connections, want %d and %d at most", when, g, c, goroutines, connections)
 					}
 				}
-				count("with records at Work", 9+4*leaders+parts, 2*leaders+2)
+				count("with records at Work", 10+4*leaders+parts, 2*leaders+2)
+				// Nobody fetches what Work has had for a while, so the consumer asks how much waits.
+				over, asked := make(chan struct{}), 0
+				r.cluster.ControlKey(int16(kmsg.ListOffsets), func(kmsg.Request) (kmsg.Response, error, bool) {
+					r.cluster.KeepControl()
+					asked++
+					r.cluster.SleepControl(func() { <-over })
+					return nil, nil, false
+				})
+				time.Sleep(2 * ingress.LagPace)
+				count("while it asks how many records wait", 10+5*leaders+parts, 2*leaders+2)
+				if asked != leaders {
+					t.Errorf("%d leaders were asked how many records wait, want %d", asked, leaders)
+				}
+				close(over)
 				m := r.join()
 				r.spread(parts, n, m)
 				m.close(0)
 				r.until("given the partitions back", func() bool { return len(n.parts()) == parts })
-				count("after another Node came and went", 9+4*leaders+parts+1, 2*leaders+3)
+				count("after another Node came and went", 10+4*leaders+parts+1, 2*leaders+3)
 				n.frees()
 				time.Sleep(2*idleTimeout + time.Second)
-				count("three minutes later", 9+4*leaders, leaders+2)
+				count("three minutes later", 10+4*leaders, leaders+2)
 				n.close(time.Second)
 				r.left(n, "closed")
 			})

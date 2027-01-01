@@ -44,6 +44,10 @@ type puppet struct {
 	// panics with.
 	closes, cut bool
 	fault       any
+	// lag is what Lag says where counts is set, and broken what it panics with.
+	lag    int64
+	counts bool
+	broken any
 }
 
 // withPuppets has the rig open puppets from now on.
@@ -104,6 +108,27 @@ func (s *puppets) await(n int) *puppet {
 		}
 	}
 }
+
+// Lag implements ingress.Consumer.
+func (p *puppet) Lag() (messages int64, known bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.broken != nil {
+		panic(p.broken)
+	}
+	return p.lag, p.counts
+}
+
+// knows has the consumer say that so many messages wait at its broker, and less than none
+// that it does not know that.
+func (p *puppet) knows(messages int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lag, p.counts = max(messages, 0), messages >= 0
+}
+
+// Partitions implements ingress.Consumer.
+func (*puppet) Partitions() []ingress.Partition { return nil }
 
 // Close implements ingress.Consumer.
 func (p *puppet) Close(ctx context.Context) {

@@ -531,6 +531,7 @@ func (c *consumer) given(got map[string][]int32, now time.Time) {
 			}
 			f.due = now
 			l := newLane(f, part)
+			l.told = now
 			c.lanes[at] = l
 			c.room.add(l)
 			if l.absent() {

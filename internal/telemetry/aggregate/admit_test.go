@@ -39,6 +39,7 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 			catalog.MQTTConnectsTotal:                   0,
 			catalog.MQTTDisconnectsTotal:                0,
 			catalog.IngressMessagesTotal:                0,
+			catalog.IngressLagMessages:                  0,
 			catalog.IngressHoldsTotal:                   0,
 			catalog.IngressHeldMessages:                 0,
 			catalog.IngressPausedPartitions:             0,

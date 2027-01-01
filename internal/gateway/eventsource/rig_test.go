@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -345,6 +346,18 @@ func (r *rig) expiries() int64 {
 	return r.total(func(m *meter) int64 { return m.expiries.Load() })
 }
 
+// lags has the Engine measure, and returns what the source then has as its lag in each
+// Revision so far, and nothing where it has no series.
+func (r *rig) lags() (all []string) {
+	r.engine.Measure()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, m := range r.metrics {
+		all = append(all, m.lag.String())
+	}
+	return all
+}
+
 // end drains the Engine, and checks that nothing is left of its sources and that there was
 // no fault of the Node but one that the test made.
 func (r *rig) end() {
@@ -377,6 +390,9 @@ func (r *rig) check() {
 	}
 	if down := r.status.down(); len(down) != 0 {
 		r.t.Errorf("the Node is degraded by %v", down)
+	}
+	if lags := r.lags(); strings.Join(lags, "") != "" {
+		r.t.Errorf("the sources have the lags %q", lags)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -435,10 +451,13 @@ func (d *draw) Uint64() uint64 {
 type meter struct {
 	messages                      [emit.NumIngressResults]atomic.Int64
 	holds, held, paused, expiries atomic.Int64
+	lag                           maybe
 }
 
 func (m *meter) handles() *emit.EventSourceMetrics {
-	h := &emit.EventSourceMetrics{Holds: number{&m.holds}, Held: number{&m.held}.gauge(), Paused: number{&m.paused}.gauge(), HoldExpiries: number{&m.expiries}}
+	h := &emit.EventSourceMetrics{
+		Holds: number{&m.holds}, Held: number{&m.held}.gauge(), Paused: number{&m.paused}.gauge(), HoldExpiries: number{&m.expiries}, Lag: &m.lag,
+	}
 	for i := range h.Messages {
 		h.Messages[i] = number{&m.messages[i]}
 	}
@@ -455,6 +474,19 @@ type level struct{ v *atomic.Int64 }
 
 func (l level) Add(_ emit.Stripe, d int64) { l.v.Add(d) }
 func (l level) Set(v int64)                { l.v.Store(v) }
+
+// maybe is an emit.OptionalGauge.
+type maybe struct{ v atomic.Pointer[int64] }
+
+func (m *maybe) Set(v int64) { m.v.Store(&v) }
+func (m *maybe) Clear()      { m.v.Store(nil) }
+
+func (m *maybe) String() string {
+	if v := m.v.Load(); v != nil {
+		return strconv.FormatInt(*v, 10)
+	}
+	return ""
+}
 
 // status is an emit.NodeStatus that keeps event_source_down.
 type status struct {

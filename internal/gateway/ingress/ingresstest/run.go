@@ -107,6 +107,11 @@ func Run(t *testing.T, bench func(t *testing.T) *Bench) {
 		{"a consumer says once what its state is", saysOnce},
 		{"a refused sign-in is no broker that is away", refusesSignIn},
 		{"a consumer waits for a topic that is not there", waitsForTopic},
+		{"a consumer knows how many messages wait", countsWaiting},
+		{"consumers of a group know how many messages wait for them together", countsTogether},
+		{"nobody knows how many messages wait at a broker that is away", countsAnew},
+		{"nobody knows how many messages wait in a topic that is not there", countsNothingHidden},
+		{"a consumer says how far it is in each partition", tellsPartitions},
 	} {
 		t.Run(tc.name, func(t *testing.T) { tc.run(t, bench(t)) })
 	}

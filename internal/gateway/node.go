@@ -579,6 +579,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 		return fail("request handler: %w", err)
 	}
 	n.sources = n.eventSources(h)
+	meter.OnCollect(n.sources.Measure)
 	n.devices, err = device.New(device.Options{
 		Gate: h, Runner: h, Snapshots: n.retirer, Budget: n.budget, Streams: n.streams, Clock: clk,
 		Logger: rt.Logger(componentDevice),

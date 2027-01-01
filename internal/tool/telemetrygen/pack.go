@@ -203,16 +203,20 @@ func upstreamsDashboard() dashboardDef {
 			ts("Messages of event sources by end", unitOps,
 				q(`sum by (listener, result) (rate(ruralz_ingress_messages_total`+rateWindow+`) and on (instance, listener) ruralz_ingress_held_messages)`, "{{listener}} {{result}}")).
 				withDescription("done: a Route took the message; dead_letter: its dead letter is at the Upstream of onPoison; skip: it was poison and is left out; dropped: an MQTT broker sent one that is too large to be read, which nobody gets. A message that goes back to its broker has not ended."),
+			ts("Lag of event sources", unitShort,
+				q(`sum by (listener) (`+catalog.IngressLagMessages+`{protocol="kafka"})`, "{{listener}}"),
+				q(`max by (listener) (`+catalog.IngressLagMessages+`{protocol="nats"})`, "{{listener}}")).
+				withDescription("Messages at the broker that no Node is done with. The Nodes of a Kafka source each count their own partitions, so they are added up; those of a NATS source all count the whole stream, so the greatest number holds. An MQTT broker never says how many wait, and a source that reads nothing has no number."),
 			ts("Paused partitions of event sources", unitShort,
 				q(`sum by (instance, listener) (ruralz_ingress_paused_partitions)`, "{{instance}} {{listener}}")).
-				withDescription("A poison message stops its partition, or a whole source of NATS or MQTT, which counts as one."),
+				withDescription("A poison message stops its partition, or a whole source of NATS or MQTT, which counts as one.").withWidth(gridColumns / 3),
 			ts("Messages of event sources that wait", unitShort,
 				q(`sum by (instance, listener) (ruralz_ingress_held_messages)`, "{{instance}} {{listener}}")).
-				withDescription("The Node holds them for room, for their Upstream or for the one of their dead letters, and tries again within 10 s."),
+				withDescription("The Node holds them for room, for their Upstream or for the one of their dead letters, and tries again within 10 s.").withWidth(gridColumns / 3),
 			ts("Waits of messages of event sources", unitOps,
 				q(`sum by (listener) (rate(ruralz_ingress_holds_total`+rateWindow+`))`, "begun {{listener}}"),
 				q(`sum by (listener) (rate(ruralz_ingress_hold_expiries_total`+rateWindow+`))`, "given back {{listener}}")).
-				withDescription("given back: a message of JetStream that waited for 60 s goes back to its stream, for a Node with more room."),
+				withDescription("given back: a message of JetStream that waited for 60 s goes back to its stream, for a Node with more room.").withWidth(gridColumns / 3),
 		},
 	}
 }

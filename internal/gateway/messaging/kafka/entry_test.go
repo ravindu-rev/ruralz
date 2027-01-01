@@ -5,6 +5,7 @@ package kafka
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"encoding/binary"
 	"hash/crc32"
@@ -141,6 +142,8 @@ type slice struct {
 	code   int16
 	rolled []rolled
 	data   []byte
+	// end is where the log ends; zero stands for 1000.
+	end int64
 }
 
 // idOf is the ID of a topic of a test.
@@ -157,7 +160,7 @@ func answerOf(version int16, parts ...slice) []byte {
 	for _, p := range parts {
 		part := kmsg.NewFetchResponseTopicPartition()
 		part.Partition, part.ErrorCode, part.RecordBatches = p.part, p.code, p.data
-		part.HighWatermark, part.LastStableOffset, part.LogStartOffset = 1000, 1000, 0
+		part.HighWatermark, part.LastStableOffset, part.LogStartOffset = cmp.Or(p.end, 1000), 1000, 0
 		part.CurrentLeader.LeaderID, part.CurrentLeader.LeaderEpoch = 7, 7 // tagged, for who knows them
 		for _, x := range p.rolled {
 			part.AbortedTransactions = append(part.AbortedTransactions, kmsg.FetchResponseTopicPartitionAbortedTransaction{ProducerID: x.producer, FirstOffset: x.first})

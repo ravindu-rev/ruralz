@@ -145,7 +145,7 @@ func (c *consumer) take(ctx context.Context, h *haul, in *incoming) {
 		}
 		x.told = true
 		h.brought = h.brought || p.code != 0
-		if !c.answered(x, p.code) {
+		if !c.answered(x, p.code, p.end) {
 			return nil
 		}
 		to := c.undo(x, p.rolled)
@@ -610,9 +610,9 @@ func (c *consumer) wants(a *ask) bool {
 	return !c.closing && !l.leaving && !l.gone && l.step == reading && l.era == a.era && l.next == a.next
 }
 
-// answered takes the error code of a partition, and returns whether its records are
-// of use.
-func (c *consumer) answered(a *ask, code int16) bool {
+// answered takes the error code of a partition and where its log ends, and returns
+// whether its records are of use.
+func (c *consumer) answered(a *ask, code int16, end int64) bool {
 	c.mu.Lock()
 	defer c.unlock()
 	l := a.l
@@ -623,6 +623,7 @@ func (c *consumer) answered(a *ask, code int16) bool {
 		c.refused(l, code)
 		return false
 	}
+	l.ends(end, c.clk.Now())
 	if l.trouble.why != nil && !l.stuck {
 		l.calm()
 		c.changed = true

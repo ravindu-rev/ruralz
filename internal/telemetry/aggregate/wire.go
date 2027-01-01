@@ -66,6 +66,10 @@ func wireListener(m *emit.ListenerMetrics, name string, k listenerKind, hs handl
 		for r := range ends {
 			ends[r] = hs.counter(protocolIndex(k)*emit.NumIngressResults + r)
 		}
+	case catalog.IngressLagMessages:
+		if i := slices.Index(catalog.LagProtocols(), k.messages()); i >= 0 {
+			m.Source.Lag = hs.gauge(i)
+		}
 	case catalog.IngressHoldsTotal:
 		m.Source.Holds = hs.counter(protocolIndex(k))
 	case catalog.IngressHeldMessages:

@@ -4,6 +4,7 @@
 package nats
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -32,9 +33,10 @@ type jet struct {
 
 	mu sync.Mutex
 	// config is the durable consumer, empty while there is none, and created says
-	// since when. info and creates, when not nil, answer instead when the Node asks
-	// about it or creates it.
+	// since when. counts is what the server says of its messages (countsOf). info and
+	// creates, when not nil, answer instead when the Node asks about it or creates it.
 	config        string
+	counts        string
 	created       time.Time
 	info, creates func(h *host, line string)
 	// probes says that the test itself answers the first request of each look, and
@@ -232,7 +234,7 @@ func (h *host) sync() {
 func (h *host) published(line, subject, payload string) {
 	j := h.j
 	j.mu.Lock()
-	config, created, info, creates, probes, deaf := j.config, j.created, j.info, j.creates, j.probes, j.deaf
+	config, counts, created, info, creates, probes, deaf := j.config, j.counts, j.created, j.info, j.creates, j.probes, j.deaf
 	j.mu.Unlock()
 	switch {
 	case strings.HasPrefix(subject, "$JS.API.CONSUMER.INFO."):
@@ -242,7 +244,7 @@ func (h *host) published(line, subject, payload string) {
 		case config == "":
 			h.reply(line, `{"error":{"code":404,"err_code":10014,"description":"consumer not found"}}`)
 		default:
-			h.reply(line, `{"created":"`+created.Format(time.RFC3339Nano)+`","config":`+config+`}`)
+			h.reply(line, `{"created":"`+created.Format(time.RFC3339Nano)+`"`+counts+`,"config":`+config+`}`)
 		}
 	case strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE.") && creates != nil:
 		creates(h, line)
@@ -252,7 +254,7 @@ func (h *host) published(line, subject, payload string) {
 			j.t.Errorf("the Node creates %s: %v", payload, err)
 		}
 		j.set(func() { j.config, j.created = string(c.Config), j.created.Add(time.Hour); created = j.created })
-		h.reply(line, `{"created":"`+created.Format(time.RFC3339Nano)+`","config":`+string(c.Config)+`}`)
+		h.reply(line, `{"created":"`+created.Format(time.RFC3339Nano)+`"`+counts+`,"config":`+string(c.Config)+`}`)
 	case strings.HasPrefix(subject, "$JS.API.CONSUMER.MSG.NEXT."):
 		a := ask{host: h, reply: replyTo(line)}
 		if err := json.Unmarshal([]byte(payload), &a.pull); err != nil {
@@ -311,19 +313,39 @@ func (a ask) status(text string) { a.send(a.reply, "", "", "NATS/1.0 "+text+"\r\
 func (a ask) give(seq int, body string) { a.again(seq, 1, body) }
 
 // again is give for a message that was delivered before.
-func (a ask) again(seq, delivery int, body string) {
-	a.send(a.reply, "orders.created", fmt.Sprintf("$JS.ACK.ORDERS.billing.%d.%d.%d.%d.0", delivery, seq, seq, wiretest.Epoch().UnixNano()), body)
+func (a ask) again(seq, delivery int, body string) { a.counted(seq, delivery, seq, 0, body) }
+
+// counted is again with the number of this delivery among those of all messages, and with
+// how many messages the server has still to deliver.
+func (a ask) counted(seq, delivery, nth, pending int, body string) {
+	a.send(a.reply, "orders.created", fmt.Sprintf("$JS.ACK.ORDERS.billing.%d.%d.%d.%d.%d", delivery, seq, nth, wiretest.Epoch().UnixNano(), pending), body)
+}
+
+// countsOf is what a server says of the messages of a durable consumer: how many
+// deliveries there have been, how many messages it has still to deliver, and how many are
+// out there without an acknowledgment.
+func countsOf(deliveries, pending, out uint64) string {
+	return fmt.Sprintf(`,"delivered":{"consumer_seq":%d,"stream_seq":1},"num_pending":%d,"num_ack_pending":%d`, deliveries, pending, out)
 }
 
 // confirm answers a word: it has arrived.
 func (w told) confirm() { w.send(w.reply, "", "", "") }
 
 // renew confirms a renewal, and waits until the Node knows that it has the message
-// for the next 6 seconds after it said so.
+// for the next 6 seconds after it said so: one more timer is due then. Another one may
+// be already, such as that of the next question about how many messages wait.
 func (w told) renew() {
 	w.j.t.Helper()
+	clk, until, due := w.j.st.Clock, w.at.Add(6*time.Second), 1
+	for clk.BlockUntilAllDue(wiretest.Canceled(), until, due) == nil {
+		due++
+	}
 	w.confirm()
-	wiretest.Armed(w.j.t, w.j.st.Clock, w.at.Add(6*time.Second).Sub(w.j.st.Clock.Now()))
+	ctx, cancel := context.WithTimeout(w.j.t.Context(), wiretest.Patience)
+	defer cancel()
+	if err := clk.BlockUntilAllDue(ctx, until, due); err != nil {
+		w.j.t.Fatalf("the Node does not know that it has message %d until %v", w.seq, until)
+	}
 }
 
 // nobody says that no durable consumer hears the word.

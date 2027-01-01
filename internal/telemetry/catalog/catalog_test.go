@@ -126,6 +126,7 @@ func m1Families() []family {
 		{GraphQLSessionOperationsTotal, Counter, BoundsNone, "{operations}", []string{"route", "result=completed|refused|failed|canceled"}, R, false},
 		{GraphQLSessionOperationSeconds, Histogram, BoundsControl, "s", []string{"route", "type=query|mutation|subscription"}, R, false},
 		{IngressMessagesTotal, Counter, BoundsNone, "{messages}", []string{"listener", "protocol=kafka|nats|mqtt", "result=accepted|refused|dropped|done|dead_letter|skip"}, L, false},
+		{IngressLagMessages, Gauge, BoundsNone, "{messages}", []string{"listener", "protocol=kafka|nats"}, L, false},
 		{IngressHoldsTotal, Counter, BoundsNone, "{holds}", []string{"listener", "protocol=kafka|nats|mqtt"}, L, false},
 		{IngressHeldMessages, Gauge, BoundsNone, "{messages}", []string{"listener", "protocol=kafka|nats|mqtt"}, L, false},
 		{IngressPausedPartitions, Gauge, BoundsNone, "{partitions}", []string{"listener", "protocol=kafka|nats|mqtt"}, L, false},

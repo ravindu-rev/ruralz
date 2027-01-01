@@ -109,6 +109,39 @@ func TestMove(t *testing.T) {
 	}
 }
 
+// TestBlock has a partition stand still for a reason of its consumer.
+func TestBlock(t *testing.T) {
+	t.Parallel()
+	b := NewBroker(t, Kafka, 2)
+	bench := memoryBench(Kafka, false)(t)
+	bench.Open = b.Open
+	bench.Unconfirmed = func() int { return len(b.Unconfirmed()) }
+	r := open(t, bench)
+	why, since := messaging.Refused(messaging.ReasonDamaged, errors.New("the checksum does not match")), time.Date(2027, 1, 1, 8, 0, 0, 0, time.UTC)
+	b.Publish(0, ingress.Message{Topic: "orders", Value: []byte("at work")})
+	first := r.next(t)
+	b.Block(0, why, since)
+	b.Publish(0, ingress.Message{Topic: "orders", Value: []byte("waits")})
+	b.Publish(1, ingress.Message{Topic: "orders", Value: []byte("beside")})
+	if first.end(true); string(r.next(t).Value) != "beside" {
+		t.Error("the other partition stands still")
+	}
+	r.none(t, "of a partition that stands still")
+	want := ingress.Partition{Topic: "orders", Next: 1, End: 2, Stopped: why, Since: since, Offset: 1}
+	if got := r.Partitions(); len(got) != 2 || got[0] != want || got[1].Stopped != nil {
+		t.Errorf("Partitions = %+v, want %+v first, and another one that goes on", got, want)
+	}
+	b.Stop(nil)
+	if got := r.Partitions(); len(got) != 2 || got[0].End != -1 || got[0].Next != 1 {
+		t.Errorf("Partitions = %+v while the broker is away, want no end", got)
+	}
+	b.Start()
+	b.Block(0, nil, time.Time{})
+	if i := r.next(t); string(i.Value) != "waits" {
+		t.Errorf("Work got %q once the partition goes on", i.Value)
+	}
+}
+
 // recorder is a testing.TB that keeps what a broker finds wrong.
 type recorder struct {
 	testing.TB

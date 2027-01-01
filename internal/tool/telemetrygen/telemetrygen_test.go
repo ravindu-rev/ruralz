@@ -591,11 +591,19 @@ func panelsReading(d dashboardDef, name string) []string {
 func TestIngressPanels(t *testing.T) {
 	upstreams, overview := upstreamsDashboard(), overviewDashboard()
 	for _, name := range []string{
-		catalog.IngressMessagesTotal, catalog.IngressHoldsTotal, catalog.IngressHeldMessages, catalog.IngressPausedPartitions, catalog.IngressHoldExpiriesTotal,
+		catalog.IngressMessagesTotal, catalog.IngressLagMessages, catalog.IngressHoldsTotal, catalog.IngressHeldMessages, catalog.IngressPausedPartitions, catalog.IngressHoldExpiriesTotal,
 	} {
 		if len(panelsReading(upstreams, name)) == 0 {
 			t.Errorf("no panel of the Upstreams dashboard charts %s", name)
 		}
+	}
+	// Each Node has other partitions of Kafka, and every one has the whole stream of NATS.
+	lag := upstreams.panels[slices.IndexFunc(upstreams.panels, func(p panelDef) bool { return p.title == "Lag of event sources" })]
+	if want := []targetDef{
+		q("sum by (listener) ("+catalog.IngressLagMessages+`{protocol="kafka"})`, "{{listener}}"),
+		q("max by (listener) ("+catalog.IngressLagMessages+`{protocol="nats"})`, "{{listener}}"),
+	}; !slices.Equal(lag.targets, want) || lag.unit != unitShort {
+		t.Errorf("the lag is charted as %+v in %s, want %+v", lag.targets, lag.unit, want)
 	}
 	messages := func(of string) string {
 		return "sum by (listener, result) (rate(" + catalog.IngressMessagesTotal + rateWindow + ") and on (instance, listener) " + of + ")"

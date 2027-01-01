@@ -269,6 +269,7 @@ func (c *consumer) live(ctx context.Context) error {
 	start(func(ctx context.Context) { reach.Keep(ctx, c.survey) })
 	start(c.attend)
 	start(c.keepBooks)
+	start(c.count)
 	start(c.beat)
 	select {
 	case <-ctx.Done():
@@ -444,7 +445,7 @@ func (c *consumer) judge(now time.Time) {
 			return
 		}
 		pending = true
-		if !firm(why) && now.Sub(later(since, c.back)) < electionTime {
+		if !c.lasts(why, since, now) {
 			return
 		}
 		if worst == nil || firm(why) && !firm(worst) || firm(why) == firm(worst) && alike(why, c.state.Err) && !alike(worst, c.state.Err) {
@@ -483,11 +484,6 @@ func (c *consumer) judge(now time.Time) {
 		at := l.topic + "/" + strconv.Itoa(int(l.part))
 		meet(at, l.filing.why, l.filing.since)
 		for _, why := range c.blocked(l) {
-			if why.Reason == messaging.ReasonConsumer && now.Sub(later(l.out, c.back)) < electionTime {
-				// The group may be about to take back a partition that its topic has lost.
-				pending = true
-				continue
-			}
 			meet(at, why, l.out)
 		}
 	}
@@ -513,6 +509,14 @@ func (c *consumer) judge(now time.Time) {
 	case !pending && c.group.in && c.node != noNode:
 		c.state = messaging.State{Connected: true}
 	}
+}
+
+// lasts reports whether the state has why, which has been in the way since then: at once
+// where only somebody who runs the brokers can end it, and else once an election would be
+// over, for which the time without any broker does not count. A partition that the topic
+// does not have gets that time too, since the group may be about to take it back.
+func (c *consumer) lasts(why *messaging.Error, since, now time.Time) bool {
+	return firm(why) && !errors.Is(why.Err, errNoPartition) || now.Sub(later(since, c.back)) >= electionTime
 }
 
 // blocked returns what keeps the consumer from the records of l. What its leader has
@@ -681,7 +685,10 @@ func (c *consumer) end(ctx context.Context) {
 	c.net.close()
 	c.press.close()
 	back := false
-	c.with(func() { back = idle() })
+	c.with(func() {
+		back = idle()
+		clear(c.lanes)
+	})
 	if back {
 		// The goroutines of Work have nothing left to do but to end. One whose Work
 		// does not heed the end of its context is not waited for.

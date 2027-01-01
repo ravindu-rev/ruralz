@@ -107,6 +107,11 @@ type session struct {
 	question, probe string
 	looked, unheard bool
 	deaf            int
+	// tally is how many messages wait, counts the token of the last question about
+	// that alone, and turn when to ask the next one.
+	tally  tally
+	counts string
+	turn   clock.Timer
 	// known says that the durable consumer is the one that gave the leases, so that
 	// it can hear of them over this connection.
 	known bool
@@ -156,6 +161,8 @@ func (s *session) run(ctx context.Context) error {
 		case <-s.news:
 		case <-s.c.Changed():
 		case <-s.timer.C():
+		case <-s.turn.C():
+			s.count()
 		case <-s.feed.beat.C():
 			s.feed.ping()
 		case <-s.feed.wire.Done():
@@ -284,6 +291,7 @@ func (s *session) settle() {
 	s.phase, s.due, s.trouble, s.looked, s.deaf = taking, time.Time{}, time.Time{}, false, 0
 	s.up, s.since = true, s.now
 	s.c.Up()
+	s.waits()
 }
 
 // fail takes why no messages come over a connection that lasts. A moment without
@@ -395,6 +403,8 @@ func (s *session) take(m *nats.Msg) {
 			s.hear(m)
 		case s.probe:
 			s.unheard = nobody(m)
+		case s.counts:
+			s.weigh(m)
 		default:
 			s.answered(token, m)
 		}
@@ -451,6 +461,7 @@ func (s *session) deliver(m *nats.Msg) {
 	if err != nil {
 		return // No durable consumer sent it.
 	}
+	s.tally.came(meta)
 	waiting, alone := 0, false
 	if o := s.open; o != nil {
 		if m.Sub == s.feed.pulls {
@@ -464,6 +475,7 @@ func (s *session) deliver(m *nats.Msg) {
 		}
 		waiting = o.left
 	}
+	s.waits()
 	l := &lease{seq: meta.Sequence.Stream, reply: m.Reply, until: s.now.Add(s.wait), share: 1}
 	if was := s.leases.bySeq[l.seq]; was != nil {
 		if was.says != back {
@@ -569,6 +581,10 @@ func (s *session) answered(token string, m *nats.Msg) {
 			s.fail(s.nobodyHears())
 		}
 	case l.says != working:
+		if l.says == done {
+			s.tally.confirmed()
+			s.waits()
+		}
 		s.leases.forget(l)
 	default:
 		l.tries = 0

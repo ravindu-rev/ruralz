@@ -67,6 +67,10 @@ type lane struct {
 	// not take it.
 	done, kept int64
 	filing     trouble
+	// tail is the offset behind the last record of the log, -1 where no leader has said
+	// it, and told when one did so last, or when the Node got the partition.
+	tail int64
+	told time.Time
 
 	// queue are the records that came, and queued their bytes. round changes when
 	// the partition begins at another place, after which the record at Work says
@@ -129,7 +133,7 @@ type item struct {
 func newLane(fd *feed, part int32) *lane {
 	return &lane{
 		spot: spot{topic: fd.name, part: part}, feed: fd, stop: make(chan struct{}),
-		next: -1, seen: -1, checked: -1, stamp: -1, done: -1, kept: -1, huge: -1,
+		next: -1, seen: -1, checked: -1, stamp: -1, done: -1, kept: -1, tail: -1, huge: -1,
 	}
 }
 
@@ -220,7 +224,7 @@ func (l *lane) rewind(end int64) {
 // The queue is empty.
 func (l *lane) restart() {
 	l.round++
-	l.next, l.done, l.kept, l.seen, l.checked, l.stamp = -1, -1, -1, -1, -1, -1
+	l.next, l.done, l.kept, l.tail, l.seen, l.checked, l.stamp = -1, -1, -1, -1, -1, -1, -1
 	l.step, l.quest = seeking, newQuest(seekFirst, -1)
 	l.fresh()
 }

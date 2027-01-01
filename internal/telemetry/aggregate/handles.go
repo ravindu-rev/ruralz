@@ -22,7 +22,7 @@ type counterH struct {
 // Add implements emit.Counter.
 func (h *counterH) Add(s emit.Stripe, n uint64) { h.p.Load().word(s).Add(n) }
 
-// gaugeH is an emit.Gauge.
+// gaugeH is an emit.Gauge, and of an optional family an emit.OptionalGauge.
 type gaugeH struct {
 	p atomic.Pointer[slot]
 	i int
@@ -33,6 +33,9 @@ func (h *gaugeH) Add(s emit.Stripe, d int64) { h.p.Load().word(s).Add(u64(d)) }
 
 // Set implements emit.Gauge.
 func (h *gaugeH) Set(v int64) { h.p.Load().set(v) }
+
+// Clear implements emit.OptionalGauge.
+func (h *gaugeH) Clear() { h.p.Load().set(unset) }
 
 // histH is an emit.Histogram.
 type histH struct {

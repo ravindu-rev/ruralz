@@ -544,6 +544,9 @@ func (noopAIGauge) Add(Stripe, int64) {}
 // Set implements Gauge.
 func (noopAIGauge) Set(int64) {}
 
+// Clear implements OptionalGauge.
+func (noopAIGauge) Clear() {}
+
 // Add implements MoneyCounter.
 func (noopAIMoney) Add(Stripe, price.Cost) {}
 

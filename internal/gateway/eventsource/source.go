@@ -39,6 +39,8 @@ type source struct {
 	stops   stops
 	// unreserved is set while a message goes on without room in the buffer budget.
 	unreserved atomic.Bool
+	// shown is what the last look at the source has left, for everybody else.
+	shown atomic.Pointer[shown]
 
 	// The goroutine of the source alone uses the rest.
 
@@ -60,6 +62,7 @@ type source struct {
 func newSource(e *Engine, name string) *source {
 	s := &source{e: e, name: name, stripe: e.c.Snapshots.ConnStripe(), looks: make(chan struct{}, 1)}
 	s.metrics.Store(emit.NoopEventSource())
+	s.shown.Store(&shown{})
 	s.log = newLines(e.c.Clock, e.c.Log, name, e.work.Fail)
 	return s
 }
@@ -96,6 +99,7 @@ func (s *source) run() {
 func (s *source) quit() {
 	s.leave(&s.next, true)
 	s.leave(&s.cur, true)
+	s.show()
 	for s.letGo(); len(s.leaving) > 0; s.letGo() {
 		<-s.looks
 	}
@@ -122,6 +126,7 @@ func (s *source) wait() {
 // settled is settle with a fault of it recovered, which ends this look at the source and
 // not the source: it has failed as a try to start a consumer does, and the next one follows.
 func (s *source) settled() (over bool) {
+	defer s.show()
 	defer goroutine.Catch(func(f goroutine.Fault) {
 		s.log.fault(f)
 		s.failed(errFault)

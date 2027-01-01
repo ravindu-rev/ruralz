@@ -59,6 +59,10 @@ type Consumer[T any] struct {
 	working  map[*Job[T]]struct{}
 	returned []*Job[T]
 	paused   int
+	// waits is how many messages wait at the broker, which said so at said, zero for
+	// nobody knows.
+	waits int64
+	said  time.Time
 	// drains is what the session said last, leaving says that the source closes,
 	// and closing that Work gets nothing more.
 	drains, leaving, closing bool
@@ -133,7 +137,7 @@ func (c *Consumer[T]) parted() (missed bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	missed = !c.closing || len(c.working) > 0
-	c.drains = false
+	c.drains, c.said = false, time.Time{}
 	c.settle()
 	return missed
 }
@@ -176,8 +180,34 @@ func (c *Consumer[T]) Up() {
 	c.link.Up()
 }
 
-// Down says why the source takes no messages though its connection lasts.
-func (c *Consumer[T]) Down(why *messaging.Error) { c.link.Down(why) }
+// Down says why the source takes no messages though its connection lasts. Nobody knows
+// then how many wait.
+func (c *Consumer[T]) Down(why *messaging.Error) {
+	c.Waits(0, time.Time{})
+	c.link.Down(why)
+}
+
+// Waits says how many messages wait at the broker that no Node of the source is done
+// with, and when the broker said so. That is what Lag returns until Down, or the end of
+// the session. The zero time is that nobody knows it.
+func (c *Consumer[T]) Waits(messages int64, said time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.waits, c.said = messages, said
+}
+
+// Lag implements ingress.Consumer.
+func (c *Consumer[T]) Lag() (messages int64, known bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.leaving || c.said.IsZero() || c.clk.Since(c.said) > ingress.LagAge {
+		return 0, false
+	}
+	return c.waits, true
+}
+
+// Partitions implements ingress.Consumer. No broker of these protocols has any.
+func (*Consumer[T]) Partitions() []ingress.Partition { return nil }
 
 // Go runs f beside the sessions, which alone call Go. f ends with the context of
 // its session, and the consumer waits for it when it closes. A panic in f goes to

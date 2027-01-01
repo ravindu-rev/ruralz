@@ -437,6 +437,25 @@
 // consumer asks for its topics, so that it finds a new one, or a new partition, within that
 // time.
 //
+// # How many records wait
+//
+// Lag is the sum over the partitions of the Node of what Kafka's own tools say: where the
+// log ends (the high watermark), less the offset that the group goes on from once it has
+// committed what is done. So it counts the record at Work, the records of an open
+// transaction, and offsets that have no record, as in a compacted log.
+//
+// Every answer to a fetch has where the log ends. For partitions that nobody fetches from,
+// such as one whose record Work has had for more than 5 seconds, or one at a batch that does
+// not fit, the consumer asks their leaders every ingress.LagPace, with one question for all
+// partitions of a leader and one at a time. That happens beside the fetches, and what a
+// leader makes of the question is no news of the source.
+//
+// The consumer says no number while one of them lacks: when no broker answers, when a topic
+// is not there, until the group has given the Node its partitions and told their positions,
+// and when a leader has not said for ingress.LagAge where a log ends. A partition counts
+// until the Node has given it back, and the Node that has it next gets it only after that,
+// so the numbers of two Nodes never have the same record.
+//
 // # How a source closes
 //
 // A consumer that closes takes no further record and waits for Work until the end of its
@@ -450,9 +469,10 @@
 // A consumer has one connection for the fetches from each broker that leads partitions
 // of the Node, one to the broker that it asks for its topics, and one to the coordinator.
 // For up to three minutes after their last use there are another one to each of those
-// leaders, to the coordinator and to a bootstrap address. It has 9 goroutines and up to
-// four for each of those leaders, one for each record at Work, and up to two for each
-// other request under way.
+// leaders, which stays as long as the consumer asks the leader where a log ends, to the
+// coordinator and to a bootstrap address. It has 10 goroutines and up to four for each of
+// those leaders, one for each record at Work, and up to two for each other request under
+// way.
 //
 // A broker holds a fetch for up to half a second where it has no records. After an answer
 // without any that comes sooner the consumer waits for the rest of that time. What the
@@ -461,5 +481,6 @@
 //
 // Each partition in trouble has its own pace, and one request has the next tries of all
 // that are due within 50 milliseconds. So however many they are, a broker gets no more than
-// 20 requests a second for them, and the coordinator no more than one commit.
+// 20 requests a second for them, and the coordinator no more than one commit. A leader gets
+// one question about the ends of its logs every 10 seconds at most.
 package kafka

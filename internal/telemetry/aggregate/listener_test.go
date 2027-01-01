@@ -92,6 +92,7 @@ func TestDeviceListenerFamilies(t *testing.T) {
 		catalog.MQTTConnectsTotal:                   2 * 5,
 		catalog.MQTTDisconnectsTotal:                11,
 		catalog.IngressMessagesTotal:                3,
+		catalog.IngressLagMessages:                  0,
 		catalog.IngressHoldsTotal:                   0,
 		catalog.IngressHeldMessages:                 0,
 		catalog.IngressPausedPartitions:             0,
@@ -147,16 +148,19 @@ func TestDeviceHandles(t *testing.T) {
 	m.Devices.Messages[emit.IngressDone].Add(0, 1)
 	m.Source.Messages[emit.IngressDone].Add(0, 1)
 	m.Source.Held.Add(0, 1)
+	m.Source.Lag.Set(1)
 	for k := range collectNow(t, r, clk) {
-		if strings.Contains(k, `protocol="http`) || strings.Contains(k, `protocol="sse"`) || strings.Contains(k, `result="done"`) || strings.HasPrefix(k, catalog.IngressHeldMessages) {
+		if strings.Contains(k, `protocol="http`) || strings.Contains(k, `protocol="sse"`) || strings.Contains(k, `result="done"`) ||
+			strings.HasPrefix(k, catalog.IngressHeldMessages) || strings.HasPrefix(k, catalog.IngressLagMessages) {
 			t.Errorf("the listener of devices has %s", k)
 		}
 	}
 }
 
-// An event source has the series of its one protocol, each at 0 from the start, and none that comes of
-// the connections of clients, of their sessions or of devices, whatever somebody records. Only a stream
-// of NATS takes a message back after a hold (docs/architecture/10-observability.md "Metrics").
+// An event source has the series of its one protocol, each at 0 from the start but that of the messages
+// that wait at its broker, and none that comes of the connections of clients, of their sessions or of
+// devices, whatever somebody records. Only a stream of NATS takes a message back after a hold
+// (docs/architecture/10-observability.md "Metrics").
 func TestEventSourceFamilies(t *testing.T) {
 	r, clk := newTestRegistry(t, nil)
 	pl, b := admitBind(t, r, emit.Shape{
@@ -277,6 +281,71 @@ func TestEventSourceHandles(t *testing.T) {
 	}
 }
 
+// How many messages wait at the broker of an event source has a series from the time that somebody knows
+// it, 0 included, until nobody does. No broker of MQTT says it. ruralz_telemetry_series counts a series
+// while it is there, and the metric says how to add up what the Nodes tell
+// (docs/architecture/10-observability.md "Metrics").
+func TestEventSourceLag(t *testing.T) {
+	r, clk := newTestRegistry(t, nil)
+	pl, b := admitBind(t, r, emit.Shape{
+		Listeners: []string{"orders", "events", "bridge"},
+		EventSources: []emit.EventSourceShape{
+			{Name: "orders", Protocol: emit.ProtoKafka}, {Name: "events", Protocol: emit.ProtoNATS}, {Name: "bridge", Protocol: emit.ProtoMQTT},
+		},
+	})
+	defer b.Release()
+	series := 0.0
+	expect := func(when string, want map[string]float64) {
+		t.Helper()
+		pts := collectNow(t, r, clk)
+		got := familySeries(pts, catalog.IngressLagMessages)
+		for k, p := range got {
+			if v, ok := want[k]; !ok || p.value != v || p.kind != "gauge" {
+				t.Errorf("%s: %s is %+v, want %v", when, k, p, want)
+			}
+		}
+		if len(got) != len(want) {
+			t.Errorf("%s: %d series, want %v", when, len(got), want)
+		}
+		live := mustGet(t, pts, catalog.TelemetrySeries+`{state="live"}`).value
+		if series == 0 {
+			series = live
+		}
+		if live != series+float64(len(want)) {
+			t.Errorf("%s: %v series are live, want %v", when, live, series+float64(len(want)))
+		}
+	}
+	const orders, events = catalog.IngressLagMessages + `{listener="orders",protocol="kafka"}`, catalog.IngressLagMessages + `{listener="events",protocol="nats"}`
+	expect("before anybody knows a number", nil)
+	pl.Listener("orders").Source.Lag.Set(0)
+	expect("with an empty topic", map[string]float64{orders: 0})
+	pl.Listener("orders").Source.Lag.Set(12)
+	pl.Listener("events").Source.Lag.Set(3)
+	pl.Listener("bridge").Source.Lag.Set(4)
+	expect("with messages at each broker", map[string]float64{orders: 12, events: 3})
+	pl.Listener("orders").Source.Lag.Clear()
+	pl.Listener("bridge").Source.Lag.Clear()
+	expect("once nobody knows how many wait in the topic", map[string]float64{events: 3})
+	// The next Revision has other handles of the same series.
+	next, b2 := admitBind(t, r, emit.Shape{Listeners: []string{"events"}, EventSources: []emit.EventSourceShape{{Name: "events", Protocol: emit.ProtoNATS}}})
+	defer b2.Release()
+	pl.Listener("events").Source.Lag.Clear()
+	next.Listener("events").Source.Lag.Set(5)
+	if got := mustGet(t, collectNow(t, r, clk), events).value; got != 5 {
+		t.Errorf("%s = %v in the next Revision, want 5", events, got)
+	}
+
+	sm := produce(t, r, clk)
+	defer r.Producer().Release(sm)
+	for _, s := range sm {
+		for _, m := range s.Metrics {
+			if m.Description != catalog.Help(m.Name) || m.Name == catalog.IngressLagMessages && m.Description == "" {
+				t.Errorf("%s has the description %q, want %q", m.Name, m.Description, catalog.Help(m.Name))
+			}
+		}
+	}
+}
+
 // A Revision without an event source takes its series away once the one before is gone, and a handle
 // that somebody still has records nothing that is exported.
 func TestEventSourceGoes(t *testing.T) {
@@ -284,6 +353,7 @@ func TestEventSourceGoes(t *testing.T) {
 	before, b1 := admitBind(t, r, emit.Shape{Listeners: []string{"web", "in"}, EventSources: []emit.EventSourceShape{{Name: "in", Protocol: emit.ProtoNATS}}})
 	gone := before.Listener("in").Source
 	gone.Held.Add(0, 1)
+	gone.Lag.Set(1)
 	_, b2 := admitBind(t, r, emit.Shape{Listeners: []string{"web"}})
 	defer b2.Release()
 	b1.Retire()
@@ -292,6 +362,7 @@ func TestEventSourceGoes(t *testing.T) {
 	}
 	b1.Release()
 	gone.Held.Add(0, -1)
+	gone.Lag.Set(2)
 	gone.Messages[emit.IngressDone].Add(0, 1)
 	for k := range collectNow(t, r, clk) {
 		if strings.Contains(k, `listener="in"`) {
@@ -421,8 +492,9 @@ func TestListenerSeriesAreCounted(t *testing.T) {
 	// Requests, active requests, connections and open connections, and what devices do.
 	const device = 5*3 + 1 + 3 + 1 + 2 + 2*5 + 11 + 3
 	const web = httpRequestSets + 1 + 9 + 3
-	// Requests and active requests, the ends of messages and what waits or is paused, and the histograms
-	// but that of the TLS handshakes.
+	// Requests and active requests, the ends of messages and what the Node holds or is paused at, and the
+	// histograms but that of the TLS handshakes. Brokers of Kafka and NATS say what waits at them, and
+	// those of NATS take messages back.
 	const source = 5*3 + 1 + 4 + 3
 	if want := device + 4*hist; got["devices"] != want {
 		t.Errorf("the listener of devices has %d series, want %d", got["devices"], want)
@@ -430,8 +502,8 @@ func TestListenerSeriesAreCounted(t *testing.T) {
 	if want := web + 4*hist + emit.NumSessionProtocols*hist; got["web"] != want {
 		t.Errorf("the other listener has %d series, want %d", got["web"], want)
 	}
-	if want := source + 3*hist; got["orders"] != want || got["bridge"] != want || got["events"] != want+1 {
-		t.Errorf("the event sources of Kafka, MQTT and NATS have %d, %d and %d series, want %d, %d and one more", got["orders"], got["bridge"], got["events"], want, want)
+	if want := source + 3*hist; got["bridge"] != want || got["orders"] != want+1 || got["events"] != want+2 {
+		t.Errorf("the event sources of MQTT, Kafka and NATS have %d, %d and %d series, want %d, one more and two more", got["bridge"], got["orders"], got["events"], want)
 	}
 
 	text, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "architecture", "10-observability.md"))
@@ -440,7 +512,7 @@ func TestListenerSeriesAreCounted(t *testing.T) {
 	}
 	for _, want := range []string{
 		fmt.Sprintf("[MQTT listener](07-multi-protocol.md#mqtt-listeners): each of these adds %d series.", got["devices"]),
-		fmt.Sprintf("[event source](07-multi-protocol.md#topic-ingress): each of these adds %d series, and one of NATS %d.", got["orders"], got["events"]),
+		fmt.Sprintf("[event source](07-multi-protocol.md#topic-ingress): one of MQTT adds %d series, one of Kafka %d and one of NATS %d.", got["bridge"], got["orders"], got["events"]),
 	} {
 		if !strings.Contains(string(text), want) {
 			t.Errorf("the section Cardinality budget does not say %q", want)

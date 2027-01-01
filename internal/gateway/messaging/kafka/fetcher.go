@@ -421,29 +421,17 @@ func (c *consumer) checked(l *lane, leader, epoch int32, end int64) {
 // asking has the leader say where the records of the lanes are, and where the
 // partitions of the probes end.
 func (c *consumer) asking(f *fetcher, lanes []*lane, probes []*probe) func(context.Context) {
-	req := kmsg.NewPtrListOffsetsRequest()
-	req.ReplicaID, req.IsolationLevel = noNode, readCommitted
-	add := func(at spot, epoch int32, when int64) {
-		part := kmsg.NewListOffsetsRequestTopicPartition()
-		part.Partition, part.CurrentLeaderEpoch, part.Timestamp = at.part, epoch, when
-		i := slices.IndexFunc(req.Topics, func(t kmsg.ListOffsetsRequestTopic) bool { return t.Topic == at.topic })
-		if i < 0 {
-			t := kmsg.NewListOffsetsRequestTopic()
-			t.Topic = at.topic
-			i, req.Topics = len(req.Topics), append(req.Topics, t)
-		}
-		req.Topics[i].Partitions = append(req.Topics[i].Partitions, part)
-	}
+	req := newOffsetsRequest(readCommitted)
 	asked := map[spot]query{}
 	for _, l := range lanes {
 		asked[l.spot] = query{l: l, era: l.era}
-		add(l.spot, l.place().epoch, l.quest.times[len(l.quest.told)])
+		askOffset(req, l.spot, l.place().epoch, l.quest.times[len(l.quest.told)])
 	}
 	ends := map[spot]*probe{}
 	for _, p := range probes {
 		if _, ok := asked[p.spot]; !ok {
 			ends[p.spot] = p
-			add(p.spot, -1, timeOfEnd)
+			askOffset(req, p.spot, -1, timeOfEnd)
 		}
 	}
 	return func(ctx context.Context) {

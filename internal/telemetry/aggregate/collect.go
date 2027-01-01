@@ -317,7 +317,7 @@ func (r *Registry) collect(c *collection, now time.Time) {
 	}
 	for _, f := range r.fams {
 		fd := &c.fams[f.idx]
-		m := metricdata.Metrics{Name: f.cat.Name, Unit: f.cat.Unit}
+		m := metricdata.Metrics{Name: f.cat.Name, Description: catalog.Help(f.cat.Name), Unit: f.cat.Unit}
 		switch {
 		case f.hist:
 			if len(fd.hists) == 0 {
@@ -362,11 +362,16 @@ func (r *Registry) collectGroup(c *collection, fd *famData, g *group, retiring b
 		sc.add(retiring, g.own*histSeries)
 		return
 	case f.gauge:
+		own := g.own
 		for i := range g.n {
 			if !g.has(i) {
 				continue
 			}
 			v := i64(g.slots[i].sum())
+			if f.optional && v == unset {
+				own--
+				continue
+			}
 			if fn := funcs[funcKey{f.idx, i}]; fn != nil && f.role == roleNode {
 				v = fn()
 			}
@@ -374,7 +379,7 @@ func (r *Registry) collectGroup(c *collection, fd *famData, g *group, retiring b
 				Attributes: g.attrs[i], StartTime: g.start, Time: now, Value: v,
 			})
 		}
-		sc.add(retiring, g.own)
+		sc.add(retiring, own)
 		return
 	}
 	for i := range g.n {

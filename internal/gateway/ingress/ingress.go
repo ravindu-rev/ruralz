@@ -83,9 +83,28 @@ const MaxMessageBytes = 64 << 20
 // one over that limit, and nobody misses the rest.
 const MaxHeaders = 4096
 
+const (
+	// LagPace is how often a consumer asks its broker how many messages wait, where
+	// no other answer says so (target).
+	LagPace = 10 * time.Second
+	// LagAge is how old such a number may be (target). Nobody gets an older one.
+	LagAge = 2 * LagPace
+)
+
 // Consumer reads the topics of one event source, in the group that the Nodes
 // with that source share.
 type Consumer interface {
+	// Lag returns how many messages wait at the broker that no Node of the source is
+	// done with: for Kafka those of the partitions that this Node has, and for
+	// JetStream all of them. Nobody knows it where the broker has not said so for
+	// LagAge, as one of MQTT never does, while the consumer has no connection or lacks
+	// a topic, and once it closes. Lag asks no broker, and is safe for concurrent use
+	// at any time.
+	Lag() (messages int64, known bool)
+	// Partitions returns the partitions of Kafka that this Node has, in the order of
+	// their topics and numbers. The other protocols have none. It asks no broker
+	// either, and is as safe as Lag.
+	Partitions() []Partition
 	// Close ends the consumer. It takes no further message, closes Stop of those
 	// that Work has, and waits until Work has returned them all. Once ctx ends it
 	// waits no longer, and ends the context of Work. Then it confirms what is
@@ -98,6 +117,23 @@ type Consumer interface {
 	// closes, and no further message comes to Work, only once ctx ends, once the
 	// connection is lost, or once Work pauses at a message or gives one back.
 	Close(ctx context.Context)
+}
+
+// Partition is a partition of Kafka that a Node has.
+type Partition struct {
+	Topic  string
+	Number int32
+	// Next is the offset of the first message that Work is not done with, from which
+	// the group goes on, and End the one behind the last message that the broker has.
+	// Each is -1 while nobody knows it.
+	Next, End int64
+	// Stopped is why the consumer cannot read on, as its state says it, Since when
+	// that began, and Offset the one of the first message that it cannot get, -1
+	// where nobody knows that. Stopped is nil while nothing is in the way. That Work
+	// pauses at a message is no such reason.
+	Stopped *messaging.Error
+	Since   time.Time
+	Offset  int64
 }
 
 // Open returns a consumer that connects in the background. It goes on trying for

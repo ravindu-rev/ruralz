@@ -170,6 +170,9 @@ type family struct {
 	layout layout
 	hist   bool
 	gauge  bool
+	// optional is set for a gauge whose label sets are exported only while they have a
+	// value (emit.OptionalGauge).
+	optional bool
 	// labels are the labels a group's label sets have in common, which lead
 	// the family's: those that name the listener or the resources they
 	// belong to, one of keyLabels. A Node-wide family has none.
@@ -326,6 +329,9 @@ func specialLayout(name string) (layout, bool) {
 	}
 }
 
+// isOptional reports whether a gauge has a series only while somebody knows its value.
+func isOptional(name string) bool { return name == catalog.IngressLagMessages }
+
 // keyLabels returns the lists of labels that the families of a role can
 // start with, the longest first: what the label sets of a group have in
 // common.
@@ -386,6 +392,7 @@ func newFamily(idx int, c catalog.Family) (*family, error) {
 		cat:      c,
 		hist:     c.Kind == catalog.Histogram,
 		gauge:    c.Kind == catalog.Gauge,
+		optional: isOptional(c.Name),
 		groups:   make(map[groupKey]*group),
 		overflow: make(map[groupKey]*group),
 	}
@@ -553,7 +560,7 @@ func (k listenerKind) has(f *family, i int) bool {
 	switch f.cat.Name {
 	case catalog.MQTTConnections, catalog.MQTTConnectsTotal, catalog.MQTTDisconnectsTotal:
 		return k == deviceListener
-	case catalog.IngressHoldsTotal, catalog.IngressHeldMessages, catalog.IngressPausedPartitions, catalog.IngressHoldExpiriesTotal:
+	case catalog.IngressLagMessages, catalog.IngressHoldsTotal, catalog.IngressHeldMessages, catalog.IngressPausedPartitions, catalog.IngressHoldExpiriesTotal:
 		if !k.isSource() {
 			return false
 		}

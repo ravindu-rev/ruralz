@@ -187,6 +187,15 @@ func (f fixture) shows(t *testing.T, n *testNode, lines ...string) {
 	})
 }
 
+// hides waits until /metrics, which has other lines then, has text nowhere.
+func (f fixture) hides(t *testing.T, n *testNode, text string) {
+	t.Helper()
+	n.eventually("/metrics without "+text, func() bool {
+		_, _, metrics := get(t.Context(), f.adminURL(admin.PathMetrics), true)
+		return strings.Contains(metrics, "\nruralz_") && !strings.Contains(metrics, text)
+	})
+}
+
 // down returns the lines of /metrics that say whether an event source and whether a broker
 // that the Node publishes to degrades it.
 func down(source, broker bool) []string {
@@ -284,6 +293,58 @@ func TestRunReadsEventSources(t *testing.T) {
 			_, _, text := get(t.Context(), f.adminURL(admin.PathUpstreams), true)
 			if err := json.Unmarshal([]byte(text), &body); err != nil || len(body.Upstreams) != 2 || body.Upstreams[0].Name != "events" || body.Upstreams[0].Broker != nil {
 				t.Errorf("/debug/upstreams = %s, want the Upstream that is only read without what it publishes", text)
+			}
+			n.over(b)
+		})
+	}
+}
+
+// TestRunShowsWhatWaits checks ruralz_ingress_lag_messages on a whole Node
+// (docs/architecture/10-observability.md "Ruralz Gateway metrics"). It has the messages that
+// nobody is done with, goes on over a Hot Reload, and has no series while the broker is away,
+// nor for a protocol whose brokers never say how many wait.
+func TestRunShowsWhatWaits(t *testing.T) {
+	for _, k := range []brokerKind{kafkaKind(), natsKind(), mqttKind()} {
+		t.Run(string(k.protocol), func(t *testing.T) {
+			answer := make(chan struct{})
+			up := newTaker(t, func(ctx context.Context, _ string) int {
+				select {
+				case <-answer:
+				case <-ctx.Done():
+				}
+				return http.StatusOK
+			})
+			b, f := ingresstest.NewBroker(t, k.kind, 2), newFixture(t, up.addr)
+			f.read(t, reading{brokerKind: k, sources: k.source("orders", ""), names: "orders"})
+			n := f.startReader(t, b, messagingtest.NewBroker())
+			labels := `{listener="orders",protocol="` + string(k.protocol) + `"`
+			lag := func(messages string) {
+				t.Helper()
+				if k.kind == ingresstest.MQTT {
+					f.shows(t, n, `ruralz_ingress_messages_total`+labels+`,result="done"} 0`)
+					f.hides(t, n, "ruralz_ingress_lag_messages{")
+					return
+				}
+				f.shows(t, n, "ruralz_ingress_lag_messages"+labels+"} "+messages)
+			}
+			lag("0")
+			for _, value := range []string{"first", "second", "third"} {
+				b.Publish(0, k.messageOf("orders", value))
+			}
+			n.still("the first message at its Upstream", func() bool { return len(up.requests()) == 1 })
+			lag("3")
+			f.read(t, reading{brokerKind: k, sources: k.source("orders", ", attempts: 7"), names: "orders"})
+			n.eventually("the next Revision", func() bool { return len(records(n.logs.String(), "revision activated")) == 2 })
+			b.Publish(0, k.messageOf("orders", "fourth"))
+			lag("4")
+			b.Stop(nil)
+			f.hides(t, n, "ruralz_ingress_lag_messages{")
+			b.Start()
+			lag("4")
+			close(answer)
+			n.still("the messages to be confirmed", func() bool { return len(b.Unconfirmed()) == 0 })
+			if k.kind != ingresstest.MQTT {
+				lag("0")
 			}
 			n.over(b)
 		})
@@ -510,10 +571,7 @@ func TestRunReloadsEventSources(t *testing.T) {
 		t.Errorf("the Upstream got %q, want the message once", got)
 	}
 	f.shows(t, n, series("stock", "1"))
-	n.eventually("the series of the first source to go", func() bool {
-		_, _, metrics := get(t.Context(), f.adminURL(admin.PathMetrics), true)
-		return metrics != "" && !strings.Contains(metrics, `listener="orders"`)
-	})
+	f.hides(t, n, `listener="orders"`)
 	n.over(b)
 }
 

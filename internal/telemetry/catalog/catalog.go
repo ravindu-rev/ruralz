@@ -175,6 +175,7 @@ const (
 	GraphQLSessionOperationsTotal       = "ruralz_graphql_session_operations_total"
 	GraphQLSessionOperationSeconds      = "ruralz_graphql_session_operation_duration_seconds"
 	IngressMessagesTotal                = "ruralz_ingress_messages_total"
+	IngressLagMessages                  = "ruralz_ingress_lag_messages"
 	IngressHoldsTotal                   = "ruralz_ingress_holds_total"
 	IngressHeldMessages                 = "ruralz_ingress_held_messages"
 	IngressPausedPartitions             = "ruralz_ingress_paused_partitions"
@@ -266,6 +267,11 @@ func MQTTDisconnectReasons() []string {
 // label order: those of the brokers that an event source reads from, of which
 // devices speak mqtt.
 func MessageProtocols() []string { return []string{ProtocolKafka, ProtocolNATS, ProtocolMQTT} }
+
+// LagProtocols returns, in the same order, those of MessageProtocols whose brokers say how
+// many messages wait at them, the protocol values of ruralz_ingress_lag_messages. No broker
+// of MQTT does.
+func LagProtocols() []string { return []string{ProtocolKafka, ProtocolNATS} }
 
 // IngressResults returns the result values of ruralz_ingress_messages_total in
 // label order: those of DeviceResults and of EventSourceResults.
@@ -406,6 +412,16 @@ func phaseLabel() Label {
 	}}
 }
 
+// Help returns what the reader of the metric called name has to know that its name and its
+// unit do not say: its HELP line in /metrics, and its description in OTLP. It is empty for a
+// metric that needs none.
+func Help(name string) string {
+	if name == IngressLagMessages {
+		return "Messages at the broker that no Node of the event source is done with. For Kafka each Node counts the partitions that it has, so add the Nodes up. For NATS every Node says the same number, so take the greatest."
+	}
+	return ""
+}
+
 // Families returns the metric families (docs/architecture/10-observability.md
 // "Ruralz Gateway metrics", then "AI metrics").
 func Families() []Family { return slices.Concat(gatewayFamilies(), aiFamilies()) }
@@ -491,6 +507,7 @@ func gatewayFamilies() []Family {
 		{GraphQLSessionOperationsTotal, Counter, BoundsNone, "{operations}", []Label{route, {Name: "result", Values: SessionOperationResults()}}, ClassRoute, false},
 		{GraphQLSessionOperationSeconds, Histogram, BoundsControl, "s", []Label{route, {Name: "type", Values: SessionOperationTypes()}}, ClassRoute, false},
 		{IngressMessagesTotal, Counter, BoundsNone, "{messages}", []Label{lis, msgProto, {Name: "result", Values: IngressResults()}}, ClassListener, false},
+		{IngressLagMessages, Gauge, BoundsNone, "{messages}", []Label{lis, {Name: proto.Name, Values: LagProtocols()}}, ClassListener, false},
 		{IngressHoldsTotal, Counter, BoundsNone, "{holds}", []Label{lis, msgProto}, ClassListener, false},
 		{IngressHeldMessages, Gauge, BoundsNone, "{messages}", []Label{lis, msgProto}, ClassListener, false},
 		{IngressPausedPartitions, Gauge, BoundsNone, "{partitions}", []Label{lis, msgProto}, ClassListener, false},

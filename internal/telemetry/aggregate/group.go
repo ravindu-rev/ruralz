@@ -219,6 +219,11 @@ func (r *Registry) newGroup(f *family, s groupSpec) *group {
 		if f.layout == layoutAttempts {
 			g.attempts = &attemptsTarget{none: g.slots[0], errs: g.slots[hot]}
 		}
+		if f.optional {
+			for i := range g.slots {
+				g.slots[i].set(unset)
+			}
+		}
 	}
 	g.col = make([]colState, g.n)
 	switch f.layout {

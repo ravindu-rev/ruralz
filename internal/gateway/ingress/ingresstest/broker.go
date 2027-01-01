@@ -63,17 +63,21 @@ type Broker struct {
 // beside is how much a broker counts of a message beside its value and its headers.
 const beside = 64 << 10
 
-// partition is a partition of Kafka: its next offset, and how many rebalances
-// have moved it.
+// partition is a partition of Kafka: its next offset, how many rebalances have moved
+// it, and why its consumer cannot read on, since when.
 type partition struct {
-	next  int64
-	moves int
+	next    int64
+	moves   int
+	blocked *messaging.Error
+	since   time.Time
 }
 
 // entry is a message that the group has not confirmed.
 type entry struct {
-	message   *ingress.Message
+	message *ingress.Message
+	// partition and offset are where a Kafka has it.
 	partition int
+	offset    int64
 	// chosen is the consumer that an MQTT has it for, and holder the one that works on
 	// it, or has done so and cannot say so.
 	chosen, holder *Consumer
@@ -112,6 +116,7 @@ func (b *Broker) change(f func()) {
 func (b *Broker) Publish(partition int, m ingress.Message) {
 	b.change(func() {
 		b.stored++
+		e := &entry{message: &m, partition: partition}
 		if m.Time.IsZero() && b.kind != MQTT {
 			m.Time = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC).Add(time.Duration(b.stored) * time.Second)
 		}
@@ -121,6 +126,7 @@ func (b *Broker) Publish(partition int, m ingress.Message) {
 			if m.Position == "" {
 				m.Position = fmt.Sprintf("%s/%d/%d", m.Topic, partition, p.next)
 			}
+			e.offset = p.next
 			p.next++
 		case JetStream:
 			if m.Position == "" {
@@ -128,8 +134,15 @@ func (b *Broker) Publish(partition int, m ingress.Message) {
 			}
 		case MQTT:
 		}
-		b.entries = append(b.entries, &entry{message: &m, partition: partition})
+		b.entries = append(b.entries, e)
 	})
+}
+
+// Block has whatever consumer has the partition of a Kafka stand still in front of its
+// next message, for why since then; nil lets it go on. A message that Work has is not
+// concerned.
+func (b *Broker) Block(partition int, why *messaging.Error, since time.Time) {
+	b.change(func() { b.partitions[partition].blocked, b.partitions[partition].since = why, since })
 }
 
 // Stop ends every connection with cause and takes none until Start. A nil cause
@@ -387,17 +400,32 @@ func (b *Broker) confirm(e *entry) {
 	b.entries = slices.DeleteFunc(b.entries, func(other *entry) bool { return other == e })
 }
 
+// first returns the oldest message of a partition, or nil.
+func (b *Broker) first(p int) *entry {
+	if i := slices.IndexFunc(b.entries, func(e *entry) bool { return e.partition == p }); i >= 0 {
+		return b.entries[i]
+	}
+	return nil
+}
+
+// owner returns the consumer that a partition belongs to, or nil.
+func (b *Broker) owner(p int) *Consumer {
+	group := slices.DeleteFunc(slices.Clone(b.consumers), func(c *Consumer) bool { return !c.joined || c.closing })
+	if len(group) == 0 {
+		return nil
+	}
+	return group[(p+b.partitions[p].moves)%len(group)]
+}
+
 // settlePartition hands out the first message of a partition to the consumer
 // that the partition belongs to, once the one that had it has returned it.
 func (b *Broker) settlePartition(p int) {
-	first := slices.IndexFunc(b.entries, func(e *entry) bool { return e.partition == p })
-	group := slices.DeleteFunc(slices.Clone(b.consumers), func(c *Consumer) bool { return !c.joined || c.closing })
-	if first < 0 || len(group) == 0 {
+	e, owner := b.first(p), b.owner(p)
+	if e == nil || owner == nil {
 		return
 	}
-	e, owner := b.entries[first], group[(p+b.partitions[p].moves)%len(group)]
 	switch {
-	case e.holder == nil && owner.connected:
+	case e.holder == nil && owner.connected && b.partitions[p].blocked == nil:
 		owner.take(e)
 	case e.holder != nil && e.holder != owner:
 		e.holder.stop(e)
@@ -514,6 +542,46 @@ func (c *Consumer) back(e *entry, d *delivery, done bool) {
 		e.holder = nil
 	}
 	delete(c.held, e)
+}
+
+// Lag implements ingress.Consumer. The number is that of the broker, so it is never old.
+func (c *Consumer) Lag() (messages int64, known bool) {
+	c.b.mu.Lock()
+	defer c.b.mu.Unlock()
+	if c.b.kind == MQTT || !c.connected || c.closing {
+		return 0, false
+	}
+	for _, e := range c.b.entries {
+		if c.b.kind == JetStream || c.b.owner(e.partition) == c {
+			messages++
+		}
+	}
+	return messages, true
+}
+
+// Partitions implements ingress.Consumer. Nobody knows where a log ends whose broker is
+// away.
+func (c *Consumer) Partitions() (all []ingress.Partition) {
+	c.b.mu.Lock()
+	defer c.b.mu.Unlock()
+	for i := range c.b.partitions {
+		p := &c.b.partitions[i]
+		if c.b.owner(i) != c {
+			continue
+		}
+		x := ingress.Partition{Topic: c.Subscription.Topics[0], Number: int32(i), Next: p.next, End: p.next, Offset: -1}
+		if e := c.b.first(i); e != nil {
+			x.Next = e.offset
+		}
+		if !c.connected {
+			x.End = -1
+		}
+		if p.blocked != nil {
+			x.Stopped, x.Since, x.Offset = p.blocked, p.since, x.Next
+		}
+		all = append(all, x)
+	}
+	return all
 }
 
 // Close implements ingress.Consumer.

@@ -69,6 +69,8 @@ type Engine struct {
 	draining, late bool
 	end            clock.Timer
 	left           chan struct{}
+
+	waiting waiting
 }
 
 // New returns an Engine without a source, which Refresh gives it.

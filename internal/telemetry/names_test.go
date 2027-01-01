@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
 )
@@ -96,6 +97,7 @@ func TestMetricNamesMatchAcrossExports(t *testing.T) {
 	r.Meter().Node().NodeResponses.Inc(0, "RZ-RT-006")
 	plan.Policy("tenant").Plugin.Failures.Inc(0, "RZ-PLG-001")
 	plan.Policy("tenant").Plugin.GuestEvents.Add(0, "seen", 1)
+	plan.Listener("events").Source.Lag.Set(3)
 	applyEndpoint(t, r, cleartext(sink), nil)
 
 	scrapeAfter(t, r)
@@ -114,6 +116,11 @@ func TestMetricNamesMatchAcrossExports(t *testing.T) {
 	}
 	if !slices.Equal(omNames, otlp) {
 		t.Errorf("OpenMetrics and OTLP names differ:\nonly OpenMetrics: %v\nonly OTLP: %v", diff(omNames, otlp), diff(otlp, omNames))
+	}
+	for _, body := range []string{text, om} {
+		if want := "# HELP " + catalog.IngressLagMessages + " " + catalog.Help(catalog.IngressLagMessages) + "\n"; !strings.Contains(body, want) {
+			t.Errorf("/metrics does not have the line %q", want)
+		}
 	}
 	got := strings.Join(otlp, "\n") + "\n"
 	path := filepath.Join("testdata", "metric_names.golden")
