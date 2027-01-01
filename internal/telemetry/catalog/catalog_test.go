@@ -93,6 +93,7 @@ func m1Families() []family {
 		{UpstreamAttemptDurationSeconds, Histogram, BoundsRequest, "s", []string{"upstream"}, U, true},
 		{UpstreamRetriesTotal, Counter, BoundsNone, "{retries}", []string{"upstream"}, U, false},
 		{UpstreamRetryBudgetExhaustedTotal, Counter, BoundsNone, "{retries}", []string{"upstream"}, U, false},
+		{UpstreamHedgesTotal, Counter, BoundsNone, "{hedges}", []string{"upstream", "result=won|lost"}, U, false},
 		{UpstreamBreakerStateInfo, Gauge, BoundsNone, "1", []string{"upstream", "state=closed|open|half_open"}, U, false},
 		{UpstreamEjectionsTotal, Counter, BoundsNone, "{ejections}", []string{"upstream", "reason=passive|active"}, U, false},
 		{UpstreamHealthyEndpoints, Gauge, BoundsNone, "{endpoints}", []string{"upstream"}, U, false},
@@ -525,7 +526,7 @@ func TestSpansAndKeys(t *testing.T) {
 	attrs := []string{
 		AttrRoute, AttrListener, AttrRevision, AttrConsumer, AttrTier, AttrCode, AttrPolicyType, AttrPhase,
 		AttrSemanticCacheResult, AttrSemanticCacheReason,
-		AttrOutcome, AttrFailureMode, AttrStateOp, AttrStateDuration, AttrStateBatch, AttrAttempt, AttrCompStep,
+		AttrOutcome, AttrFailureMode, AttrStateOp, AttrStateDuration, AttrStateBatch, AttrAttempt, AttrHedge, AttrCompStep,
 		AttrCluster, AttrEnvironment, AttrRollout, AttrRolloutBatch, AttrRolloutNodes, AttrNode, AttrOperation,
 		AttrChunkCount, AttrChunkDuration, EventStreamEnded, AttrAICandidate, AttrAIProvider, AttrAICandidates,
 		AttrGuardrailAction, AttrGuardrailDetectors, AttrGuardrailUninspected,

@@ -163,8 +163,10 @@ type Upstream struct {
 	// other.
 	sockets   *webSocket
 	socketTLS *tlsEntry
-	// grpc is set for protocol grpc.
-	grpc    bool
+	// grpc is set for protocol grpc, and repeatable is Config.Repeatable.
+	grpc       bool
+	repeatable func(path string) bool
+
 	alg     balance.Algorithm
 	res     resilience.Config
 	passive health.PassivePolicy

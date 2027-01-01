@@ -848,6 +848,50 @@ func TestChunkSpan(t *testing.T) {
 	}
 }
 
+// TestUpstreamSpanOfAHedge: the span of a hedge carries the mark of one beside
+// what every attempt has, and no other attempt carries it, not even with the
+// value false. Both are children of the server span, and every attribute of a
+// hedged call fits into the span's buffer.
+func TestUpstreamSpanOfAHedge(t *testing.T) {
+	tr, mem := newMemTracer(t, Options{})
+	nm := newOrdersNames()
+	ctx := context.Background()
+	var d emit.Decision
+	tr.Decide(header(HeaderTraceparent, tpSampled), 0, &d)
+	sctx, server := tr.StartServer(ctx, &d, http.MethodGet, emit.ServerAttrs{})
+	_, first := tr.StartUpstream(sctx, nm.orders, emit.UpstreamAttrs{Attempt: 1, Endpoint: "10.0.0.1:8080"})
+	_, hedge := tr.StartUpstream(sctx, nm.inventory, emit.UpstreamAttrs{Attempt: 2, Endpoint: "10.0.0.2:8080", Step: "orders", Hedge: true})
+	if got := cap(hedge.(*span).attrs); got != upstreamAttrs {
+		t.Errorf("the buffer of an upstream span holds %d attributes, want %d", got, upstreamAttrs)
+	}
+	hedge.SetAttr(catalog.AttrRPCSystem, slog.StringValue(catalog.RPCSystemGRPC))
+	hedge.SetAttr(catalog.AttrRPCMethod, slog.StringValue("shop.Orders/Get"))
+	hedge.SetAttr(catalog.AttrRPCStatus, slog.StringValue("UNAVAILABLE"))
+	hedge.End(http.StatusOK, "", "reset")
+	first.End(http.StatusOK, "", "")
+	server.End(http.StatusOK, "", "")
+	spans := flushed(ctx, t, tr, mem)
+	orders, _ := byName(spans, nm.orders)
+	if got, ok := attrs(orders)[catalog.AttrHedge]; ok {
+		t.Errorf("the span of the first attempt says %s = %v", catalog.AttrHedge, got)
+	}
+	inventory, _ := byName(spans, nm.inventory)
+	if inventory.Parent.SpanID() != d.ServerSpanID || !equalAttrs(attrs(inventory), map[attribute.Key]attribute.Value{
+		catalog.AttrAttempt:               attribute.IntValue(2),
+		catalog.AttrHedge:                 attribute.BoolValue(true),
+		semconv.ServerAddressKey:          attribute.StringValue("10.0.0.2"),
+		semconv.ServerPortKey:             attribute.IntValue(8080),
+		catalog.AttrCompStep:              attribute.StringValue("orders"),
+		catalog.AttrRPCSystem:             attribute.StringValue(catalog.RPCSystemGRPC),
+		catalog.AttrRPCMethod:             attribute.StringValue("shop.Orders/Get"),
+		catalog.AttrRPCStatus:             attribute.StringValue("UNAVAILABLE"),
+		semconv.HTTPResponseStatusCodeKey: attribute.IntValue(200),
+		semconv.ErrorTypeKey:              attribute.StringValue("reset"),
+	}) {
+		t.Errorf("the span of the hedge: parent %v attributes %v", inventory.Parent, attrs(inventory))
+	}
+}
+
 // TestIDGenerator checks that only the server span takes the Decision's
 // IDs; children and spans started after the server span ended draw fresh
 // ones; the random source never yields zero IDs.

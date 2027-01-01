@@ -557,6 +557,13 @@ ruralz_upstream_retries_total{upstream="users-svc"} 0 start=0s
 ruralz_upstream_retry_budget_exhausted_total{upstream="_overflow"} 0 start=0s
 ruralz_upstream_retry_budget_exhausted_total{upstream="orders-svc"} 0 start=0s
 ruralz_upstream_retry_budget_exhausted_total{upstream="users-svc"} 0 start=0s
+# ruralz_upstream_hedges_total counter {hedges} monotonic=true cumulative=true
+ruralz_upstream_hedges_total{result="won",upstream="_overflow"} 0 start=0s
+ruralz_upstream_hedges_total{result="lost",upstream="_overflow"} 0 start=0s
+ruralz_upstream_hedges_total{result="won",upstream="orders-svc"} 0 start=0s
+ruralz_upstream_hedges_total{result="lost",upstream="orders-svc"} 0 start=0s
+ruralz_upstream_hedges_total{result="won",upstream="users-svc"} 0 start=0s
+ruralz_upstream_hedges_total{result="lost",upstream="users-svc"} 0 start=0s
 # ruralz_upstream_breaker_state_info gauge 1
 ruralz_upstream_breaker_state_info{state="closed",upstream="_overflow"} 0 start=0s
 ruralz_upstream_breaker_state_info{state="open",upstream="_overflow"} 0 start=0s
@@ -920,6 +927,7 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_attempts_total"} 
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_attempt_duration_seconds"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_retries_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_retry_budget_exhausted_total"} 0 start=0s
+ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_hedges_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_breaker_state_info"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_ejections_total"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_upstream_healthy_endpoints"} 0 start=0s
@@ -964,7 +972,7 @@ ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_rpc_errors_total"} 
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_tool_duration_seconds"} 0 start=0s
 ruralz_telemetry_folded_label_sets{instrument="ruralz_ai_mcp_tool_errors_total"} 0 start=0s
 # ruralz_telemetry_series gauge {series}
-ruralz_telemetry_series{state="live"} 3366 start=0s
+ruralz_telemetry_series{state="live"} 3373 start=0s
 ruralz_telemetry_series{state="retiring"} 10 start=0s
 # ruralz_tap_events_dropped_total counter {events} monotonic=true cumulative=true
 ruralz_tap_events_dropped_total{} 0 start=0s

@@ -288,6 +288,14 @@ func (h *legHandle) RecordFailure(p *snapshot.Policy, ph phase.Phase, mode v1alp
 	}
 }
 
+// DropShortCircuit implements snapshot.RequestState: the response that the last
+// attempt's Policy made went to nobody.
+func (h *legHandle) DropShortCircuit() {
+	if l := h.leg(); l != nil {
+		l.rec.drop()
+	}
+}
+
 // Unread implements snapshot.RequestState.
 func (h *legHandle) Unread() string {
 	if l := h.leg(); l != nil {

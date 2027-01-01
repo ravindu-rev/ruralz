@@ -87,11 +87,13 @@ func (n *node) read(r *http.Request) (*exchange.Request, error) {
 	return x, x.PrepareBody(n.tb.Context())
 }
 
-// sent is the request that a leg got, and whether the Node has to read the answer.
+// sent is the request that a leg got, and whether the Node has to read the answer and
+// may hedge the leg.
 type sent struct {
 	method, query, body string
 	header              http.Header
 	readable            bool
+	idempotency         snapshot.Idempotency
 }
 
 // legs is the Sender behind a PassThrough: it keeps what a leg would send, and answers
@@ -115,7 +117,9 @@ func (l *legs) ForwardTo(_ context.Context, o *snapshot.Outbound, to upstream.Ta
 	if err != nil {
 		l.tb.Fatalf("reading the body: %v", err)
 	}
-	l.got = &sent{method: o.X.Method(), query: o.X.Message().RawQuery(), body: string(b), header: o.X.Header().Clone(), readable: o.Readable}
+	l.got = &sent{
+		method: o.X.Method(), query: o.X.Message().RawQuery(), body: string(b), header: o.X.Header().Clone(), readable: o.Readable, idempotency: o.Idempotency,
+	}
 	return &snapshot.UpstreamResponse{Status: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
 }
 

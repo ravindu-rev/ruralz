@@ -85,7 +85,7 @@
 //
 // # The attempt loop
 //
-// Upstream.Leg runs one leg on the caller's goroutine: a Route deadline
+// Upstream.Leg runs one leg on the caller's goroutine, all but its hedge: a Route deadline
 // already past is RZ-RT-007; an empty set RZ-UP-008 and an open breaker
 // RZ-UP-005 refuse the leg. A leg that speaks another protocol than the client
 // (snapshot.Outbound.Transcoded) asks once, before its first attempt, for the
@@ -181,6 +181,28 @@
 // emit.Tracer.ContextWithSpan, and the span stays open until such a Phase
 // ends.
 //
+// # Hedging
+//
+// With retries.hedgeDelay the first attempt of a leg gets a hedge when it has waited that
+// long for its answer: a second attempt, on an Endpoint that the leg has not tried, if the
+// Upstream may get the request twice at the same time (legState.hedgeable). A hedge waits
+// for nothing: it goes out when a bulkhead slot is free and the attempts, the leg
+// deadline, the breaker and the retry budget allow it, or never. It runs on a goroutine
+// of its own, the only one that a leg starts, and with a pooled state of its own, which
+// has what the leg's has (race).
+//
+// The two round trips overlap, and nothing else does: whoever judges an attempt or runs
+// a Phase of the leg has its turn (race.turn). The first answer that neither retryOn nor
+// a Policy would have repeated is the leg's. It cancels the other attempt, which no
+// metric, no breaker and no health check counts as a failure. An attempt that ends in
+// any other way decides nothing while the other one runs, and once both have ended so,
+// the leg goes on as after one attempt, with the later end as its result.
+//
+// The goroutine of a hedge that has lost may outlast its leg, for as long as the
+// transport takes to end a canceled round trip. It uses nothing of the leg and of the
+// request from then on: a late answer is closed unread, and a transport that asks for the
+// body again gets none (lent). Run returns after the last of them.
+//
 // # Subscriptions
 //
 // A leg that opens a GraphQL subscription (Target.Subscription,
@@ -234,8 +256,9 @@
 // numbers and the deadline may span the legs of several candidates.
 //
 // Times come from the injected clock.Clock and randomness from the
-// injected source, so tests run on clocktest.Fake. The package logs
-// nothing: errors reach the caller, telemetry and /debug/upstreams
-// (Manager.Status, whose Live runtimes internal/gateway/upstream/forward
-// turns into the endpoint's body).
+// injected source, so tests run on clocktest.Fake. The package logs one
+// thing, the recovered fault of a hedge whose leg goes on without it: errors
+// reach the caller, telemetry and /debug/upstreams (Manager.Status, whose
+// Live runtimes internal/gateway/upstream/forward turns into the endpoint's
+// body).
 package upstream

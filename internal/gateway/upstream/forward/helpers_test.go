@@ -197,6 +197,8 @@ func (legRun) OnUpstreamRequest(context.Context, *filter.Leg) *filter.Response {
 
 func (legRun) Sign(context.Context, *filter.Leg) *filter.Response { return nil }
 
+func (legRun) Drop() {}
+
 func (legRun) OnUpstreamResponseHeaders(context.Context, *filter.Leg) (bool, *filter.Response) {
 	return false, nil
 }

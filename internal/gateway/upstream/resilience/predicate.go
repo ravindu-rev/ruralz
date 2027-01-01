@@ -5,10 +5,12 @@ package resilience
 
 import "github.com/ravindu-rev/ruralz/internal/expr"
 
-// retryableMethod reports the methods the default retryOn retries on reset
-// errors and status 503: GET, HEAD, OPTIONS, PUT and DELETE. Methods
+// RepeatableMethod reports the methods whose requests a Node may send twice unless
+// something says otherwise: GET, HEAD, OPTIONS, PUT and DELETE. The default retryOn
+// retries them on reset errors and status 503, and hedging is for them
+// (docs/architecture/09-traffic-management-and-resilience.md "Hedging"). Methods
 // compare as received, case-sensitively, like CEL's "in".
-func retryableMethod(m string) bool {
+func RepeatableMethod(m string) bool {
 	switch m {
 	case "GET", "HEAD", "OPTIONS", "PUT", "DELETE":
 		return true
@@ -25,9 +27,9 @@ func retryableMethod(m string) bool {
 // engine needs a test outside this package (see RetryConfig.RetryOn).
 func DefaultRetryOn(method string, kind Kind, status int) bool {
 	if kind != KindNone {
-		return kind == KindConnect || (kind == KindReset && retryableMethod(method))
+		return kind == KindConnect || (kind == KindReset && RepeatableMethod(method))
 	}
-	return status == 503 && retryableMethod(method)
+	return status == 503 && RepeatableMethod(method)
 }
 
 // DefaultBrokerRetryOn is the default retryOn of a nats or mqtt Upstream,
@@ -132,7 +134,7 @@ func methodIn(v *expr.Vars) tri {
 	if v.Request == nil {
 		return triErr
 	}
-	return triOf(retryableMethod(v.Request.Method))
+	return triOf(RepeatableMethod(v.Request.Method))
 }
 
 // defaultRetryOnVars evaluates expr.DefaultRetryOn natively, with CEL's

@@ -622,6 +622,10 @@ type Outbound struct {
 	// all in memory, and the Policies of an Upstream read them in the place of the
 	// client's (filter.Leg.Body).
 	Own bool
+	// Idempotency says whether the request may be hedged. A Forwarder of GraphQL sets
+	// it by the type of the operation, which the method does not tell. What a
+	// transcoded request was made into has its own (Sent.Idempotency).
+	Idempotency Idempotency
 	// Written has the parameters of the request's query string that Policies
 	// wrote (filter.Message.EditQuery), whatever the client sent, for a
 	// Forwarder that leaves the client's own ones behind
@@ -661,7 +665,7 @@ type Outbound struct {
 	// body; nil forwards none.
 	Trailer http.Header
 	// Replay marks a Response Cache revalidation (internal/gateway/replay):
-	// every leg removes the forwarding fields and adds none.
+	// every leg removes the forwarding fields and adds none, and has no hedge.
 	Replay bool
 	// Readable has every leg ask for a response whose body the Node can read,
 	// since a Policy, the composition engine or a Filter's internal request
@@ -772,6 +776,32 @@ type MessageMemory interface {
 	Release(n int64)
 }
 
+// Idempotency says whether an Upstream may get a request twice at the same time,
+// which is what a hedge does
+// (docs/architecture/09-traffic-management-and-resilience.md "Hedging").
+type Idempotency uint8
+
+const (
+	// IdempotentByMethod leaves it to the method that the leg sends: GET, HEAD,
+	// OPTIONS, PUT and DELETE may come twice, and at a grpc Upstream the call of a
+	// unary method whose descriptor declares an idempotency level.
+	IdempotentByMethod Idempotency = iota
+	// Idempotent is a request that may come twice whatever its method: a GraphQL
+	// query, or what such a call became at an http Upstream.
+	Idempotent
+	// NotIdempotent is one that may not, whatever its method: a GraphQL mutation or
+	// subscription, or what any other call became.
+	NotIdempotent
+)
+
+// IdempotentIf returns Idempotent when ok is true, and NotIdempotent otherwise.
+func IdempotentIf(ok bool) Idempotency {
+	if ok {
+		return Idempotent
+	}
+	return NotIdempotent
+}
+
 // EarlyHints relays an Upstream's 103 Early Hints responses to the client
 // of a plain upstreams leg before its final response
 // (docs/architecture/03-data-plane.md "Upstream layer"); the request
@@ -858,9 +888,11 @@ type LegHooks interface {
 	BeginSubscription(ctx context.Context) *filter.Response
 }
 
-// LegRun is one leg's hooks; its methods are called from the leg's
-// goroutine only. End must be called exactly once, after the leg's last
-// attempt or, when Keep says so, after its response's stream; it runs Finish
+// LegRun is one leg's hooks; its methods are called from one goroutine at a
+// time: the leg's or, while a hedge of its first attempt runs, that of the hedge.
+// The Phases of the two attempts then follow each other in any order, each with the
+// filter.Leg of its own attempt. End must be called exactly once, after the leg's
+// last attempt or, when Keep says so, after its response's stream; it runs Finish
 // for the leg's Filters and releases the leg view.
 type LegRun interface {
 	// Bodiless is LegHooks.BeginSubscription for the onUpstreamResponseBody Policies of
@@ -879,6 +911,10 @@ type LegRun interface {
 	// failure (401 RZ-AUTH-020 for upstream-auth), ends the leg without
 	// retry.
 	Sign(ctx context.Context, leg *filter.Leg) *filter.Response
+	// Drop says that nobody gets the response that OnUpstreamRequest or Sign just
+	// returned: it was made for a hedge, and the first attempt goes on. The Policy
+	// that made it then neither short-circuited nor rejected the request.
+	Drop()
 	// OnUpstreamResponseHeaders runs in reverse order once per attempt that
 	// was sent: with the response headers, or, for an attempt that got none,
 	// with leg.Response nil and leg.ErrorKind set (an attempt the caller
@@ -984,6 +1020,12 @@ type RequestState interface {
 	// Filter metrics labels and /tap.
 	RecordShortCircuit(p *Policy, ph phase.Phase, status int)
 	RecordFailure(p *Policy, ph phase.Phase, mode v1alpha1.FailureMode)
+	// DropShortCircuit takes back what RecordShortCircuit, or the closed failure of
+	// RecordFailure, made of a leg state, whose response nobody gets (LegRun.Drop):
+	// no Policy then short-circuited or rejected the request there. That a Policy
+	// could not decide stays recorded. A no-op on the client state, whose
+	// short-circuit always answers.
+	DropShortCircuit()
 	// OpenStream opens a stream over chain on the Node's buffer budget, with
 	// chunks up to limits.maxChunkBytes (stream.Open), which the caller
 	// closes.

@@ -142,6 +142,7 @@ const (
 	UpstreamAttemptDurationSeconds      = "ruralz_upstream_attempt_duration_seconds"
 	UpstreamRetriesTotal                = "ruralz_upstream_retries_total"
 	UpstreamRetryBudgetExhaustedTotal   = "ruralz_upstream_retry_budget_exhausted_total"
+	UpstreamHedgesTotal                 = "ruralz_upstream_hedges_total"
 	UpstreamBreakerStateInfo            = "ruralz_upstream_breaker_state_info"
 	UpstreamEjectionsTotal              = "ruralz_upstream_ejections_total"
 	UpstreamHealthyEndpoints            = "ruralz_upstream_healthy_endpoints"
@@ -263,6 +264,12 @@ func CacheRevalidationResults() []string { return []string{"refreshed", "ended",
 // (docs/architecture/09-traffic-management-and-resilience.md "Mirroring").
 func MirrorResults() []string { return []string{"sent", "dropped", "failed"} }
 
+// HedgeResults returns the result values of ruralz_upstream_hedges_total in
+// label order: the leg took the answer of the hedge, or it did not, because the
+// first attempt answered or neither of the two got an answer worth taking
+// (docs/architecture/09-traffic-management-and-resilience.md "Hedging").
+func HedgeResults() []string { return []string{"won", "lost"} }
+
 // SessionOperationResults returns the result values of
 // ruralz_graphql_session_operations_total in label order: the operation came to
 // its end, the errors of its services included; it was refused before a leg of it
@@ -364,6 +371,7 @@ func gatewayFamilies() []Family {
 		{UpstreamAttemptDurationSeconds, Histogram, BoundsRequest, "s", []Label{up}, ClassUpstream, true},
 		{UpstreamRetriesTotal, Counter, BoundsNone, "{retries}", []Label{up}, ClassUpstream, false},
 		{UpstreamRetryBudgetExhaustedTotal, Counter, BoundsNone, "{retries}", []Label{up}, ClassUpstream, false},
+		{UpstreamHedgesTotal, Counter, BoundsNone, "{hedges}", []Label{up, {Name: "result", Values: HedgeResults()}}, ClassUpstream, false},
 		{UpstreamBreakerStateInfo, Gauge, BoundsNone, "1", []Label{up, {Name: "state", Values: []string{"closed", "open", "half_open"}}}, ClassUpstream, false},
 		{UpstreamEjectionsTotal, Counter, BoundsNone, "{ejections}", []Label{up, {Name: "reason", Values: []string{"passive", "active"}}}, ClassUpstream, false},
 		{UpstreamHealthyEndpoints, Gauge, BoundsNone, "{endpoints}", []Label{up}, ClassUpstream, false},
@@ -803,6 +811,7 @@ const (
 	AttrStateDuration = "ruralz.state.duration"
 	AttrStateBatch    = "ruralz.state.batch"
 	AttrAttempt       = "ruralz.upstream.attempt"
+	AttrHedge         = "ruralz.upstream.hedge"
 	AttrCompStep      = "ruralz.composition.step"
 	// The span of an onChunk Policy covers a whole stream: the chunks it saw
 	// and the time its calls took.

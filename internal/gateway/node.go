@@ -88,6 +88,7 @@ const (
 	componentHandover    = "handover"
 	componentWatchdog    = "watchdog"
 	componentMirror      = "mirror"
+	componentUpstream    = "upstream"
 	componentRevocation  = "revocation"
 	componentKube        = "kube"
 	// In Control mode only.
@@ -375,7 +376,10 @@ func (n *node) remoteProviders(cfg *resolver.Config) error {
 // the Node runs in; without one, as outside a Pod, its Upstreams are empty
 // and stale with the reason.
 func (n *node) upstreams(guard *egress.Guard) *upstream.Manager {
-	o := upstream.Options{Clock: n.clk, Guard: guard, Status: n.rt, Tracer: n.rt.Tracer(), Bodies: n.budget, EndpointSlicesUnavailable: n.noKube}
+	o := upstream.Options{
+		Clock: n.clk, Guard: guard, Status: n.rt, Tracer: n.rt.Tracer(), Bodies: n.budget, EndpointSlicesUnavailable: n.noKube,
+		Log: n.rt.Logger(componentUpstream),
+	}
 	if n.kube != nil {
 		slices, err := n.kube.EndpointSlices()
 		if err != nil {

@@ -154,6 +154,13 @@ const (
 	NumMirrorResults
 )
 
+// Hedge results: won, lost (catalog.HedgeResults).
+const (
+	HedgeWon = iota
+	HedgeLost
+	NumHedgeResults
+)
+
 // Results of an operation on a GraphQL session: completed, refused, failed,
 // canceled (catalog.SessionOperationResults).
 const (
@@ -478,6 +485,7 @@ type UpstreamMetrics struct {
 	AttemptDuration      Histogram
 	Retries              Counter
 	RetryBudgetExhausted Counter
+	Hedges               [NumHedgeResults]Counter
 	BreakerState         [NumBreakerStates]Gauge
 	Ejections            [NumEjectReasons]Counter
 	HealthyEndpoints     Gauge
@@ -687,6 +695,9 @@ type FilterAttrs struct {
 
 // UpstreamAttrs are the attributes of ruralz.upstream.<name>.
 type UpstreamAttrs struct {
+	// Hedge marks the attempt that a leg sent to another Endpoint while its
+	// first one still waited for its answer.
+	Hedge    bool
 	Attempt  int
 	Endpoint string
 	Step     string

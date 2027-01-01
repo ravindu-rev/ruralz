@@ -348,6 +348,23 @@ func (b *build) descriptorsOf(name string) *transcode.Shared {
 	return shared
 }
 
+// repeatable returns what the descriptors of the grpc Upstream u, called name, say of
+// the calls that it may get twice, nil where there is nobody to ask.
+func (b *build) repeatable(u *v1alpha1.Upstream, name string) func(path string) bool {
+	if u.Spec.Protocol != v1alpha1.UpstreamProtocolGRPC {
+		return nil
+	}
+	shared := b.descriptorsOf(name)
+	if shared == nil {
+		return nil
+	}
+	set := shared.Set()
+	return func(path string) bool {
+		m := set.MethodAt(path)
+		return m != nil && m.Repeatable()
+	}
+}
+
 // wholeMessages reports whether a Policy or a CEL field reads or writes the
 // messages of a match.grpc Route, resource res with chain ch, whole: what
 // validation wants descriptors for that prove every matched method unary

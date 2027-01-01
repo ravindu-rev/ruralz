@@ -146,7 +146,7 @@ func upstreamsDashboard() dashboardDef {
 	sel := `{upstream=~"$upstream"}`
 	return dashboardDef{
 		uid: "ruralz-upstreams", title: dashUpstreams,
-		description: "Attempts, retries, circuit breakers, Endpoints, ejections and connection pools of the selected Upstreams.",
+		description: "Attempts, retries, hedges, circuit breakers, Endpoints, ejections and connection pools of the selected Upstreams.",
 		vars:        []queryVar{{name: "upstream", label: "Upstream", metric: catalog.UpstreamAttemptDurationSeconds + "_count"}},
 		panels: []panelDef{
 			ts("Attempts by status class", unitOps,
@@ -160,6 +160,9 @@ func upstreamsDashboard() dashboardDef {
 			ts("Retries and exhausted retry budgets", unitOps,
 				q(`sum by (upstream) (rate(ruralz_upstream_retries_total`+sel+rateWindow+`))`, "retries {{upstream}}"),
 				q(`sum by (upstream) (rate(ruralz_upstream_retry_budget_exhausted_total`+sel+rateWindow+`))`, "budget exhausted {{upstream}}")),
+			ts("Hedges by result", unitOps,
+				q(`sum by (upstream, result) (rate(ruralz_upstream_hedges_total`+sel+rateWindow+`))`, "{{upstream}} {{result}}")).
+				withDescription("Requests sent to a second Endpoint while the first one had not answered, which the retries count too: won, when the answer of the second one was used; lost, when it was not."),
 			ts("Circuit breakers not closed", unitShort,
 				q(`max by (upstream, state) (ruralz_upstream_breaker_state_info{upstream=~"$upstream",state!="closed"})`, "{{upstream}} {{state}}")),
 			ts("Healthy Endpoints", unitShort,

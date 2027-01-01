@@ -230,7 +230,7 @@ func (f *finisher) fetch(item *resolve.FetchItem) error {
 		return err
 	}
 	asked := f.requests[len(f.requests)-1]
-	s.graph, s.gives, s.entities = asked.graph, keysOf(asked.selects), entity != nil
+	s.graph, s.gives, s.entities, s.mutates = asked.graph, keysOf(asked.selects), entity != nil, asked.on == rootOf(syntax.Mutation)
 	waits := item.Fetch.Dependencies()
 	f.numbers[waits.FetchID] = s.number
 	if s.entities {

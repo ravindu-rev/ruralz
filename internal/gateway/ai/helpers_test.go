@@ -419,6 +419,9 @@ func (h *hooks) OnUpstreamRequest(ctx context.Context, leg *filter.Leg) *filter.
 // Sign implements snapshot.LegRun.
 func (*hooks) Sign(context.Context, *filter.Leg) *filter.Response { return nil }
 
+// Drop implements snapshot.LegRun. No call of an ai Upstream is hedged.
+func (*hooks) Drop() {}
+
 // OnUpstreamResponseHeaders implements snapshot.LegRun.
 func (h *hooks) OnUpstreamResponseHeaders(_ context.Context, leg *filter.Leg) (retry bool, replace *filter.Response) {
 	if h.headers == nil {

@@ -442,6 +442,30 @@ func TestMethodsCarryTheirOptions(t *testing.T) {
 	}
 }
 
+// TestMethodRepeatable: a call may come twice when the method says so, and is unary.
+func TestMethodRepeatable(t *testing.T) {
+	set := parse(t, descriptortest.Compile(t, descriptortest.Source{Name: "s.proto", Text: `
+		syntax = "proto3";
+		package s;
+		message M {}
+		service S {
+			rpc Plain (M) returns (M);
+			rpc Unknown (M) returns (M) { option idempotency_level = IDEMPOTENCY_UNKNOWN; }
+			rpc Read (M) returns (M) { option idempotency_level = NO_SIDE_EFFECTS; }
+			rpc Put (M) returns (M) { option idempotency_level = IDEMPOTENT; }
+			rpc Watch (M) returns (stream M) { option idempotency_level = NO_SIDE_EFFECTS; }
+			rpc Upload (stream M) returns (M) { option idempotency_level = IDEMPOTENT; }
+			rpc Chat (stream M) returns (stream M) { option idempotency_level = IDEMPOTENT; }
+		}
+	`}))
+	want := map[string]bool{"Read": true, "Put": true}
+	for m := range set.Methods() {
+		if got := m.Repeatable(); got != want[m.Name()] {
+			t.Errorf("Repeatable of %s, a %s method with %s, = %t, want %t", m.Name(), m.Kind(), m.Idempotency(), got, want[m.Name()])
+		}
+	}
+}
+
 // methodFile returns a set with one method whose options are the bytes b.
 func methodFile(tb testing.TB, b []byte) []byte {
 	tb.Helper()

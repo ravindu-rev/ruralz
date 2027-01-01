@@ -12,6 +12,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/websocket"
 	gql "github.com/ravindu-rev/ruralz/internal/graphql"
+	"github.com/ravindu-rev/ruralz/internal/graphql/syntax"
 )
 
 // Config is what a PassThrough is made of.
@@ -134,7 +135,8 @@ func (p *PassThrough) answer(ctx context.Context, o *snapshot.Outbound, t *opera
 	t.over(ctx, err)
 }
 
-// settle ends the checks and makes the request what its leg sends, a subscription too.
+// settle ends the checks and makes the request what its leg sends, a subscription too. Of
+// what goes out, the Upstream may get a query twice at the same time, whatever its method.
 func (p *PassThrough) settle(ctx context.Context, o *snapshot.Outbound) error {
 	x := o.X
 	r, err := decoded(o)
@@ -158,45 +160,58 @@ func (p *PassThrough) settle(ctx context.Context, o *snapshot.Outbound) error {
 			return err
 		}
 		defer of.Free()
+		o.Idempotency = idempotencyOf(of.Type())
 		return r.toQuery(ctx, x, of, beside)
 	}
-	return r.sendBody(ctx, x, b, beside)
+	typ, err := r.sendBody(ctx, x, b, beside)
+	o.Idempotency = idempotencyOf(typ)
+	return err
+}
+
+// idempotencyOf returns whether a service may get an operation of the type typ twice at
+// the same time: a query alone.
+func idempotencyOf(typ syntax.OperationType) snapshot.Idempotency {
+	return snapshot.IdempotentIf(typ == syntax.Query)
 }
 
 // sendBody makes a POST of the normalized request b, with beside as its query
-// string. b goes as it is unless a Policy changed it.
-func (r *request) sendBody(ctx context.Context, x filter.Exchange, b []byte, beside string) error {
+// string, and returns the type of its operation. b goes as it is unless a Policy changed
+// it.
+func (r *request) sendBody(ctx context.Context, x filter.Exchange, b []byte, beside string) (syntax.OperationType, error) {
 	m := x.Message()
 	if !r.get {
 		if err := gql.CheckPost(m.Header(), m.RawQuery()); err != nil {
-			return err
+			return "", err
 		}
 	}
+	typ := r.typ
 	if r.changed(b) {
-		if err := r.rewrite(ctx, x, b); err != nil {
-			return err
+		var err error
+		if typ, err = r.rewrite(ctx, x, b); err != nil {
+			return "", err
 		}
 	}
 	m.SetRawQuery(beside)
-	return nil
+	return typ, nil
 }
 
 // rewrite puts the normalized form of the request b, which a Policy wrote, in its
-// place.
-func (r *request) rewrite(ctx context.Context, x filter.Exchange, b []byte) error {
+// place, and returns the type of the operation there.
+func (r *request) rewrite(ctx context.Context, x filter.Exchange, b []byte) (syntax.OperationType, error) {
 	o, err := r.reread(b, x)
 	if err != nil {
-		return err
+		return "", err
 	}
 	normalized, held, err := o.Body(x)
+	typ := o.Type()
 	// Nobody has a part of b any more once that goes.
 	o.Free()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := x.Message().SetReservedBody(ctx, normalized, held); err != nil {
 		x.Release(held)
-		return err
+		return "", err
 	}
-	return nil
+	return typ, nil
 }

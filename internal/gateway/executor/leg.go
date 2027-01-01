@@ -50,7 +50,7 @@ func hasLegPolicies(lc *snapshot.LegChain) bool {
 }
 
 // legRun runs one leg's Phases on its leg state; its methods are called
-// from the leg's goroutine only (snapshot.LegRun).
+// from one goroutine at a time (snapshot.LegRun).
 type legRun struct {
 	cursor
 	run   *Run
@@ -137,6 +137,10 @@ func (l *legRun) sign(ctx context.Context, p *snapshot.Policy, s filter.Signer) 
 	}
 	return l.settle(ctx, p, ph, r, span, l.e.clock.Since(t0), false, "")
 }
+
+// Drop implements snapshot.LegRun: the access record names no Policy for a
+// response that went to nobody, and no Quota is given back for it.
+func (l *legRun) Drop() { l.rs.DropShortCircuit() }
 
 // OnUpstreamResponseHeaders runs onUpstreamResponseHeaders for one attempt,
 // in the compiled (reverse) order. A Filter's Retry skips the rest of the
@@ -283,6 +287,9 @@ func (noLeg) OnUpstreamRequest(context.Context, *filter.Leg) *filter.Response { 
 
 // Sign does nothing: no Policy signs.
 func (noLeg) Sign(context.Context, *filter.Leg) *filter.Response { return nil }
+
+// Drop does nothing: no Policy made a response.
+func (noLeg) Drop() {}
 
 // OnUpstreamResponseHeaders does nothing.
 func (noLeg) OnUpstreamResponseHeaders(context.Context, *filter.Leg) (bool, *filter.Response) {

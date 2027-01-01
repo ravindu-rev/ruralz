@@ -1,0 +1,26 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+# No method of the set declares an idempotency_level.
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: grpc
+  endpoints:
+    - address: "orders-a.shop.svc:9090"
+    - address: "orders-b.shop.svc:9090"
+  grpc:
+    descriptors:
+      file: raw/orders.binpb
+      digest: "sha256:a4e3a3004997902e8c79d71479a27ea2806209af2090efbacf7beab2135b6813"
+  retries:
+    hedgeDelay: 80ms

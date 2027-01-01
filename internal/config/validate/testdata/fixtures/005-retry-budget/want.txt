@@ -1,0 +1,2 @@
+extra.yaml:7:34 error RZ-CFG-005 Upstream/none spec.retries.budget: retries.budget has room for no retry, with percent 0 and min 0, and retries.attempts is 2 (set retries.attempts to 0 for no retries) (attempts set in extra.yaml:7:23)
+extra.yaml:16:21 error RZ-CFG-005 Upstream/none-by-default spec.retries.budget: retries.budget has room for no retry, with percent 0 and min 0, and retries.attempts is 1 by default (set retries.attempts to 0 for no retries)

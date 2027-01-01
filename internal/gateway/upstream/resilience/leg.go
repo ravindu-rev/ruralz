@@ -64,7 +64,8 @@ type Attempt struct {
 // Reason says why a retry decision did or did not retry.
 type Reason uint8
 
-// Retry decision reasons, in the order Leg.Decide checks them.
+// Retry decision reasons, in the order Leg.Decide checks them. Leg.StartHedge
+// answers with them too, where a hedge is the retry.
 const (
 	// ReasonRetry: every condition holds; the leg retries.
 	ReasonRetry Reason = iota
@@ -80,7 +81,7 @@ const (
 	// ReasonRetryAfter: the Upstream's Retry-After is over MaxRetryAfter.
 	ReasonRetryAfter
 	// ReasonDeadline: the leg deadline would pass during the backoff (or
-	// the Retry-After delay).
+	// the Retry-After delay), or has passed when a hedge is due.
 	ReasonDeadline
 	// ReasonBreakerOpen: the Upstream's breaker is open, or half-open and
 	// the leg is not its current probe (Breaker.Admits).
@@ -193,6 +194,10 @@ type Decision struct {
 // A leg that BeginShared starts takes a place on a connection that others share,
 // or opens it when nobody does: it asks the breaker and the retry budget only for
 // what it sends itself, with Admit after StartAttempt.
+//
+// While its first attempt runs, a leg may send the request a second time with
+// StartHedge (docs/architecture/09-traffic-management-and-resilience.md
+// "Hedging"). Two goroutines drive the leg then, and take turns.
 type Leg struct {
 	rt       *Runtime
 	cfg      *Config
@@ -212,9 +217,9 @@ type Leg struct {
 	// waiting is since when the leg waits for its client (Wait).
 	waiting time.Time
 	// pending is true while the attempt StartAttempt last counted may still
-	// be abandoned.
-	pending bool
-	active  bool
+	// be abandoned, and hedging while that StartHedge counted may be.
+	pending, hedging bool
+	active           bool
 }
 
 // Begin starts a leg of an Upstream with runtime rt and the caller's
@@ -286,19 +291,64 @@ func (l *Leg) begin(rt *Runtime, cfg *Config, route time.Time, endpoints int, sh
 // computed now, from the leg time left and the retries left after this
 // attempt.
 func (l *Leg) StartAttempt() (Attempt, Gate) {
-	l.asked = false
+	l.asked, l.hedging = false, false
 	if !l.shared && !l.rt.breaker.Admits(l.permit) {
 		l.gate = GateBreaker
 		l.pending = false
 		return Attempt{}, GateBreaker
 	}
-	l.attempts++
 	l.pending = true
-	now := l.rt.clk.Now()
+	return l.count(l.rt.clk.Now()), GateNone
+}
+
+// count counts one more attempt, which starts now, and returns its timing.
+func (l *Leg) count(now time.Time) Attempt {
+	l.attempts++
 	retriesLeft := l.cfg.Retry.Attempts - (l.attempts - 1)
 	perTry := PerTryTimeout(l.cfg.Retry.PerTryTimeout, l.deadline, now, retriesLeft)
 	deadline := AttemptDeadline(l.deadline, now, perTry)
-	return Attempt{Number: l.attempts, Start: now, PerTry: perTry, Deadline: deadline, Cause: l.cause(deadline)}, GateNone
+	return Attempt{Number: l.attempts, Start: now, PerTry: perTry, Deadline: deadline, Cause: l.cause(deadline)}
+}
+
+// StartHedge starts one more attempt beside the one that runs, and returns its
+// timing with ReasonRetry. It is a retry without a backoff, so it needs a retry
+// left (ReasonAttempts), a leg deadline still ahead (ReasonDeadline), a breaker
+// that admits the leg (ReasonBreakerOpen) and, last, a unit of the retry budget
+// (ReasonBudget), which the leg holds until End. A refused hedge counts nothing
+// and changes nothing for the attempt that runs. A leg that BeginShared started
+// has none (ReasonNotWanted): what it opens is for others too.
+func (l *Leg) StartHedge() (Attempt, Reason) {
+	if !l.active || l.shared {
+		return Attempt{}, ReasonNotWanted
+	}
+	if l.attempts > l.cfg.Retry.Attempts {
+		return Attempt{}, ReasonAttempts
+	}
+	now := l.rt.clk.Now()
+	switch {
+	case !l.deadline.IsZero() && !now.Before(l.deadline):
+		return Attempt{}, ReasonDeadline
+	case !l.rt.breaker.Admits(l.permit):
+		return Attempt{}, ReasonBreakerOpen
+	case !l.rt.budget.TryRetry(&l.cfg.Retry.Budget):
+		return Attempt{}, ReasonBudget
+	}
+	l.retries++
+	l.hedging = true
+	return l.count(now), ReasonRetry
+}
+
+// AbandonHedge uncounts the attempt StartHedge last counted when it was not sent
+// after all, and gives its unit of the retry budget back. A second time, or after
+// Decide or StartAttempt, it changes nothing.
+func (l *Leg) AbandonHedge() {
+	if !l.hedging {
+		return
+	}
+	l.hedging = false
+	l.attempts--
+	l.retries--
+	l.rt.budget.ReturnRetry()
 }
 
 // Admit asks for the attempt StartAttempt last counted, of a leg that BeginShared
@@ -308,7 +358,7 @@ func (l *Leg) StartAttempt() (Attempt, Gate) {
 // leg as its probe. A refused attempt is abandoned, with GateBreaker for the breaker.
 func (l *Leg) Admit() Reason {
 	if l.attempts > 1 {
-		if !l.rt.budget.TryRetry() {
+		if !l.rt.budget.TryRetry(&l.cfg.Retry.Budget) {
 			l.AbandonAttempt(GateNone)
 			return ReasonBudget
 		}
@@ -356,16 +406,17 @@ func (l *Leg) AbandonAttempt(g Gate) {
 // delay, (3) the breaker admitting another attempt of this leg (closed, or
 // half-open with this leg its current probe: Breaker.Admits) and room in
 // the retry budget, (4) any Retry-After at most MaxRetryAfter and ending
-// before the leg deadline. The delay is Backoff for this retry with a
-// fresh draw, or the Retry-After delay when longer. Every retry takes one
+// before the leg deadline. The delay is that of retries.backoff for this retry
+// with a fresh draw, or the Retry-After delay when longer. Every retry takes one
 // retry budget unit, from its backoff start until End; the budget is
 // checked last, so a retry refused for another reason takes nothing. A
 // refused retry ends the leg with the attempt result it has. The breaker
 // can change during the delay, so the retry attempt still passes
 // StartAttempt's breaker gate when it starts. For a leg that BeginShared
-// started, Admit applies (3) in its place.
+// started, Admit applies (3) in its place. A hedge counts as the retry it was: the
+// next one backs off as the second and takes a unit of its own.
 func (l *Leg) Decide(in RetryInput) Decision {
-	l.pending = false // the attempt ran: AbandonAttempt keeps it
+	l.pending, l.hedging = false, false // the attempts ran: abandoning keeps them
 	switch {
 	case !l.active:
 		return Decision{Reason: ReasonNotWanted}
@@ -379,7 +430,7 @@ func (l *Leg) Decide(in RetryInput) Decision {
 		return Decision{Reason: ReasonAttempts}
 	}
 	now := l.rt.clk.Now()
-	delay := Backoff(l.attempts, draw(l.rt.src))
+	delay := l.cfg.Retry.Backoff.Delay(l.attempts, draw(l.rt.src))
 	if in.RetryAfter != "" {
 		if ra, ok := ParseRetryAfter(in.RetryAfter, now); ok {
 			if ra > MaxRetryAfter {
@@ -397,7 +448,7 @@ func (l *Leg) Decide(in RetryInput) Decision {
 	if !l.rt.breaker.Admits(l.permit) {
 		return Decision{Reason: ReasonBreakerOpen}
 	}
-	if !l.rt.budget.TryRetry() {
+	if !l.rt.budget.TryRetry(&l.cfg.Retry.Budget) {
 		return Decision{Reason: ReasonBudget}
 	}
 	l.retries++
@@ -484,8 +535,8 @@ func (l *Leg) Deadline() time.Time { return l.deadline }
 // Start returns when the leg began.
 func (l *Leg) Start() time.Time { return l.start }
 
-// Retries returns the retries Decide or Admit admitted, which is the retry
-// budget units the leg holds until End.
+// Retries returns the retries that Decide, Admit and StartHedge admitted, which is
+// the retry budget units the leg holds until End.
 func (l *Leg) Retries() int { return l.retries }
 
 // Probe reports whether the leg is the breaker's half-open probe.

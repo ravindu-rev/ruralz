@@ -1,0 +1,1 @@
+ruralz.yaml:22:13 error RZ-CFG-005 Upstream/orders spec.retries.budget: retries.budget has room for no retry, with percent 0 and min 0, and retries.attempts is 2 (set retries.attempts to 0 for no retries) (attempts set in ruralz.yaml:21:15)

@@ -153,6 +153,7 @@ func (f *fixed) Leg(ctx context.Context, o *snapshot.Outbound, t upstream.Target
 	own := *o
 	own.X = &outgoing{Exchange: o.X, header: outgoingHeader(o.X.Header(), len(b), accepted)}
 	own.Body, own.Own, own.Trailer = ownBody(b), true, nil
+	own.Idempotency = snapshot.IdempotentIf(!f.operation.Mutates())
 	return f.forward.ForwardTo(ctx, &own, t)
 }
 

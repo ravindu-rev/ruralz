@@ -13,7 +13,11 @@ import (
 func TestDefaultConfig(t *testing.T) {
 	c := DefaultConfig()
 	want := Config{
-		Retry: RetryConfig{Attempts: 1},
+		Retry: RetryConfig{
+			Attempts: 1,
+			Backoff:  BackoffConfig{Base: 25 * time.Millisecond, Max: 250 * time.Millisecond},
+			Budget:   BudgetConfig{Percent: 20, Min: 3},
+		},
 		Breaker: BreakerConfig{
 			ConsecutiveFailures: 5,
 			OpenDuration:        30 * time.Second,
@@ -23,8 +27,8 @@ func TestDefaultConfig(t *testing.T) {
 	if c != want {
 		t.Fatalf("DefaultConfig() = %+v, want %+v", c, want)
 	}
-	if c.Timeout != 0 || c.Retry.PerTryTimeout != 0 || c.Retry.RetryOn != nil || c.Breaker.FailureWhen != nil {
-		t.Fatal("runtime rules (Upstream timeout, perTryTimeout, retryOn, failureWhen) must default to their zero values")
+	if c.Timeout != 0 || c.Retry.PerTryTimeout != 0 || c.Retry.RetryOn != nil || c.Breaker.FailureWhen != nil || c.Retry.HedgeDelay != 0 {
+		t.Fatal("runtime rules (Upstream timeout, perTryTimeout, retryOn, failureWhen) and hedgeDelay must default to their zero values")
 	}
 }
 
@@ -40,8 +44,6 @@ func TestFixedTargets(t *testing.T) {
 		{"Route timeout", DefaultRouteTimeout, 15 * time.Second},
 		{"connectTimeout", DefaultConnectTimeout, time.Second},
 		{"tls.handshakeTimeout", DefaultHandshakeTimeout, 2 * time.Second},
-		{"backoff base", BackoffBase, 25 * time.Millisecond},
-		{"backoff cap", BackoffCap, 250 * time.Millisecond},
 		{"max Retry-After", MaxRetryAfter, 10 * time.Second},
 		{"breaker window", BreakerWindow, 10 * time.Second},
 		{"breaker bucket", BreakerWindow / BreakerBuckets, time.Second},
@@ -55,8 +57,6 @@ func TestFixedTargets(t *testing.T) {
 		name      string
 		got, want int
 	}{
-		{"retry budget minimum", RetryBudgetMin, 3},
-		{"retry budget percent", RetryBudgetPercent, 20},
 		{"breaker minimum legs", BreakerMinimumLegs, 20},
 		{"breaker failure percent", BreakerFailurePercent, 50},
 		{"half-open successes", HalfOpenSuccesses, 3},
@@ -76,6 +76,7 @@ func TestFixedTargets(t *testing.T) {
 // TestNormalize covers the repair of hand-built configurations to the
 // schema ranges and defaults.
 func TestNormalize(t *testing.T) {
+	backoff := DefaultRetryConfig().Backoff
 	tests := []struct {
 		name string
 		in   Config
@@ -89,12 +90,19 @@ func TestNormalize(t *testing.T) {
 		{
 			name: "negative values",
 			in: Config{
-				Timeout:  -time.Second,
-				Retry:    RetryConfig{Attempts: -1, PerTryTimeout: -time.Second},
+				Timeout: -time.Second,
+				Retry: RetryConfig{
+					Attempts:      -1,
+					PerTryTimeout: -time.Second,
+					Backoff:       BackoffConfig{Base: -time.Second, Max: -time.Second},
+					Budget:        BudgetConfig{Percent: -1, Min: -1},
+					HedgeDelay:    -time.Second,
+				},
 				Breaker:  BreakerConfig{ConsecutiveFailures: -1, OpenDuration: -time.Second},
 				Bulkhead: BulkheadConfig{MaxConnections: -1, MaxPendingRequests: -1},
 			},
 			want: Config{
+				Retry:    RetryConfig{Backoff: backoff},
 				Breaker:  BreakerConfig{ConsecutiveFailures: 5},
 				Bulkhead: BulkheadConfig{MaxConnections: 1024},
 			},
@@ -102,10 +110,25 @@ func TestNormalize(t *testing.T) {
 		{
 			name: "zero values allowed by the schema stay",
 			in: Config{
+				Retry:    RetryConfig{Backoff: BackoffConfig{Base: 1, Max: 1}},
 				Breaker:  BreakerConfig{ConsecutiveFailures: 1},
 				Bulkhead: BulkheadConfig{MaxConnections: 1},
 			},
 			want: Config{
+				Retry:    RetryConfig{Backoff: BackoffConfig{Base: 1, Max: 1}},
+				Breaker:  BreakerConfig{ConsecutiveFailures: 1},
+				Bulkhead: BulkheadConfig{MaxConnections: 1},
+			},
+		},
+		{
+			name: "a share of the legs over all of them",
+			in: Config{
+				Retry:    RetryConfig{Backoff: backoff, Budget: BudgetConfig{Percent: 101, Min: 4}, HedgeDelay: time.Second},
+				Breaker:  BreakerConfig{ConsecutiveFailures: 1},
+				Bulkhead: BulkheadConfig{MaxConnections: 1},
+			},
+			want: Config{
+				Retry:    RetryConfig{Backoff: backoff, Budget: BudgetConfig{Percent: 100, Min: 4}, HedgeDelay: time.Second},
 				Breaker:  BreakerConfig{ConsecutiveFailures: 1},
 				Bulkhead: BulkheadConfig{MaxConnections: 1},
 			},
@@ -113,7 +136,11 @@ func TestNormalize(t *testing.T) {
 		{
 			name: "zero consecutive failures",
 			in:   Config{Breaker: BreakerConfig{OpenDuration: time.Second}, Bulkhead: BulkheadConfig{MaxConnections: 2}},
-			want: Config{Breaker: BreakerConfig{ConsecutiveFailures: 5, OpenDuration: time.Second}, Bulkhead: BulkheadConfig{MaxConnections: 2}},
+			want: Config{
+				Retry:    RetryConfig{Backoff: backoff},
+				Breaker:  BreakerConfig{ConsecutiveFailures: 5, OpenDuration: time.Second},
+				Bulkhead: BulkheadConfig{MaxConnections: 2},
+			},
 		},
 	}
 	for _, tt := range tests {

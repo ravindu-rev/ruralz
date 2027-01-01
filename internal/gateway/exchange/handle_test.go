@@ -99,6 +99,11 @@ func TestStaleLegHandleIsInert(t *testing.T) {
 	if span.attr("stale") != "" || mem.rec.nfails != 0 || mem.rec.sc != nil || mem.acct.Charged() != 0 {
 		t.Error("a stale handle reached the new owner's span, records or account")
 	}
+	second.RecordShortCircuit(p, phase.OnUpstreamRequest, http.StatusForbidden)
+	first.DropShortCircuit()
+	if mem.rec.sc != p {
+		t.Error("a stale handle took the new owner's short-circuit back")
+	}
 	second.RecordFailure(p, phase.OnUpstreamRequest, v1alpha1.FailureModeOpen)
 	second.Release()
 	second.Release()

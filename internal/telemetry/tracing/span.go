@@ -310,6 +310,10 @@ func (s *span) upstreamStart(a *emit.UpstreamAttrs) {
 	if a.Attempt > 0 {
 		s.put(attribute.Int(catalog.AttrAttempt, a.Attempt))
 	}
+	if a.Hedge {
+		// Only a hedge has the attribute, and never with the value false.
+		s.put(attribute.Bool(catalog.AttrHedge, true))
+	}
 	if a.Endpoint != "" {
 		host, port := splitEndpoint(a.Endpoint)
 		s.put(semconv.ServerAddressKey.String(host))

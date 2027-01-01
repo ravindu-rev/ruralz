@@ -50,7 +50,8 @@
 //     or #, and a prefix only on a Route matching a path prefix; an
 //     Upstream Endpoint source, and Endpoint
 //     addresses and dns discovery as internal/netaddr parses them for the
-//     Upstream layer; the Upstream fields only some protocols use, and an
+//     Upstream layer; retries whose backoff, budget and hedgeDelay can do what
+//     they say; the Upstream fields only some protocols use, and an
 //     httpVersion its protocol and tls allow; websocket.claims and
 //     websocket.subprotocols beside mode multiplex only, each of the latter a
 //     token that a client may offer; a Policy filterClass the

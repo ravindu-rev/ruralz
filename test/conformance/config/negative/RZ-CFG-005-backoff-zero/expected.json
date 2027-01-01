@@ -1,0 +1,38 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 21,
+    "column": 21,
+    "resource": {
+      "kind": "Upstream",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "backoff",
+      "base"
+    ],
+    "message": "retries.backoff.base is zero, so no retry would wait, however often the wait doubles"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 33,
+    "column": 20,
+    "resource": {
+      "kind": "Upstream",
+      "name": "stock"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "backoff",
+      "max"
+    ],
+    "message": "retries.backoff.max is zero, so no retry would wait"
+  }
+]

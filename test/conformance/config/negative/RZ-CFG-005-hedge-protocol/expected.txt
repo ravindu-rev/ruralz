@@ -1,0 +1,5 @@
+ruralz.yaml:20:25 error RZ-CFG-005 Upstream/updates spec.retries.hedgeDelay: retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol websocket
+ruralz.yaml:51:25 error RZ-CFG-005 Upstream/llm spec.retries.hedgeDelay: retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol ai
+ruralz.yaml:64:25 error RZ-CFG-005 Upstream/events spec.retries.hedgeDelay: retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol kafka
+ruralz.yaml:77:25 error RZ-CFG-005 Upstream/subjects spec.retries.hedgeDelay: retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol nats
+ruralz.yaml:90:25 error RZ-CFG-005 Upstream/devices spec.retries.hedgeDelay: retries.hedgeDelay applies to protocol http, graphql or grpc only, and this Upstream has protocol mqtt

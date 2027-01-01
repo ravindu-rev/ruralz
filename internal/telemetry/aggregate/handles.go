@@ -371,6 +371,9 @@ func noopUpstreamMetrics() *emit.UpstreamMetrics {
 		HealthyEndpoints:     noopGauge{},
 		ProbesSkipped:        noopCounter{},
 	}
+	for i := range m.Hedges {
+		m.Hedges[i] = noopCounter{}
+	}
 	for i := range m.BreakerState {
 		m.BreakerState[i] = noopGauge{}
 	}

@@ -304,6 +304,10 @@ func TestAnswerOutlivesItsLeg(t *testing.T) {
 			}
 			l.RecordShortCircuit(p, phase.OnUpstreamRequest, http.StatusOK)
 		}, size},
+		{"an answer that went to nobody", func(_ *testing.T, l snapshot.RequestState, p *snapshot.Policy) {
+			l.RecordShortCircuit(p, phase.OnUpstreamRequest, http.StatusOK)
+			l.DropShortCircuit()
+		}, 0},
 		{"not answered", func(*testing.T, snapshot.RequestState, *snapshot.Policy) {}, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

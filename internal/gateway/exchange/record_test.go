@@ -160,6 +160,64 @@ func TestLegRecordsMergeAtRelease(t *testing.T) {
 	}
 }
 
+// TestDroppedShortCircuit: an answer of a leg's Policy that went to nobody, as that of
+// a hedge while the first attempt goes on, is no short-circuit of the request and no
+// rejection for Final.RejectedAfter
+// (docs/architecture/09-traffic-management-and-resilience.md "Hedging"). A Policy that
+// could not decide stays listed, a later answer of the same leg counts, and the answer
+// of a request Phase, which the client gets, can not be taken back.
+func TestDroppedShortCircuit(t *testing.T) {
+	quota := testPolicy("quota", 0, phase.ClassAdmission, phase.ScopeRoute, 0)
+	oauth := testPolicy("oauth", 0, phase.ClassUpstreamAuth, phase.ScopeUpstream, 0)
+	sign := testPolicy("sign", 1, phase.ClassTransform, phase.ScopeUpstream, 1)
+	deny := func(s snapshot.RequestState, p *snapshot.Policy) {
+		s.RecordShortCircuit(p, phase.OnUpstreamRequest, http.StatusForbidden)
+	}
+	fail := func(s snapshot.RequestState) {
+		s.RecordFailure(oauth, phase.OnUpstreamRequest, v1alpha1.FailureModeClosed)
+	}
+	for _, tt := range []struct {
+		name string
+		do   func(x *Request, l snapshot.RequestState)
+		// short is the Policy whose answer counts, and fails how many could not decide.
+		short    string
+		fails    int
+		rejected bool
+	}{
+		{"an answer that counts", func(_ *Request, l snapshot.RequestState) { deny(l, oauth) }, "oauth", 0, true},
+		{"an answer for nobody", func(_ *Request, l snapshot.RequestState) { deny(l, oauth); l.DropShortCircuit() }, "", 0, false},
+		{"a failure for nobody", func(_ *Request, l snapshot.RequestState) { fail(l); l.DropShortCircuit() }, "", 1, false},
+		{"another Policy answers a later attempt", func(_ *Request, l snapshot.RequestState) {
+			deny(l, oauth)
+			l.DropShortCircuit()
+			deny(l, sign)
+		}, "sign", 0, true},
+		{"the answer of a request Phase", func(x *Request, _ snapshot.RequestState) {
+			x.RecordShortCircuit(oauth, phase.OnRequestHeaders, http.StatusForbidden)
+			x.DropShortCircuit()
+		}, "oauth", 0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			x := f.begin(serverRequest(http.MethodGet, "/", "", nil))
+			defer f.pool.Put(x)
+			l := x.Leg("orders", "")
+			tt.do(x, l)
+			l.Release()
+			if name, _, _, ok := x.ShortCircuit(); name != tt.short || ok != (tt.short != "") {
+				t.Errorf("ShortCircuit() = %q, %v, want %q", name, ok, tt.short)
+			}
+			if got := len(x.FailureModes()); got != tt.fails {
+				t.Errorf("%d failure modes, want %d", got, tt.fails)
+			}
+			x.Enter(quota, phase.OnLog, nil)
+			if got := x.Exchange().Final().RejectedAfter; got != tt.rejected || x.Rejected() != tt.rejected {
+				t.Errorf("RejectedAfter = %v, Rejected() = %v, want %v", got, x.Rejected(), tt.rejected)
+			}
+		})
+	}
+}
+
 // TestRejectedAfter checks Final.RejectedAfter, which quota refunds read
 // (docs/architecture/09-traffic-management-and-resilience.md "Quotas":
 // refunds after a later Filter rejection, cache hits are charged): true

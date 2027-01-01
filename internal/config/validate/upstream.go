@@ -15,7 +15,7 @@ import (
 // upstream checks the Upstream rules the Upstream layer would otherwise
 // refuse at activation (Traffic management "Service discovery"), each
 // RZ-CFG-005: an Endpoint source, Endpoint addresses, dns and kubernetes
-// discovery, the client TLS pair and the fields that belong to some
+// discovery, the client TLS pair, retries and the fields that belong to some
 // protocols only (protocolFields). The address, name and port rules are
 // internal/netaddr's, which the Upstream layer applies too. ring-hash
 // without hashKey is the schema's (stage F). An Upstream of protocol ai also
@@ -50,6 +50,7 @@ func (u *unit) upstream() {
 	}
 	u.protocolFields(sp)
 	u.aiUpstream(sp)
+	u.retries(up)
 }
 
 // dns checks dns discovery: a service DNS name and a port that is a

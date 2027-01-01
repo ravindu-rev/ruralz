@@ -516,6 +516,43 @@ func TestFilterRetryOnlyInResponseHeaders(t *testing.T) {
 	}
 }
 
+// TestDropTakesTheAnswerOfALegBack: LegRun.Drop takes back what the leg recorded for
+// an answer that went to nobody, and the leg goes on: the Phases of its other attempt
+// run. A leg without Policies has nothing to take back.
+func TestDropTakesTheAnswerOfALegBack(t *testing.T) {
+	h := newHarness(t)
+	p := policy(spec{
+		name: "a", class: phase.ClassUpstreamAuth, scope: phase.ScopeUpstream,
+		phases: []phase.Phase{phase.OnUpstreamRequest, phase.OnUpstreamResponseHeaders},
+		f:      &fakeFilter{name: "a", ev: h.ev, script: map[phase.Phase]result{phase.OnUpstreamRequest: respondWith(403, "")}},
+	})
+	ctx := context.Background()
+	r := h.e.Begin(h.st, chain(nil, map[string][]*snapshot.Policy{"up": {p}}), nil)
+	defer r.Release()
+	l := r.BeginLeg(ctx, "up", "")
+	if resp := l.OnUpstreamRequest(ctx, &filter.Leg{Upstream: "up", Attempt: 2}); got(resp) != "403 " {
+		t.Fatalf("OnUpstreamRequest = %s", got(resp))
+	}
+	l.Drop()
+	if st := h.st.legs[0]; st.drops != 1 || len(st.shorts) != 1 || h.st.drops != 0 {
+		t.Errorf("%d answers of the leg and %d of the request taken back of %d, want 1 and 0 of 1", st.drops, h.st.drops, len(st.shorts))
+	}
+	if again, repl := l.OnUpstreamResponseHeaders(ctx, &filter.Leg{Upstream: "up", Attempt: 1}); again || repl != nil {
+		t.Errorf("OnUpstreamResponseHeaders = %v, %s, want the answer of the first attempt as it is", again, got(repl))
+	}
+	l.End(ctx)
+	if evs := fmt.Sprint(h.ev.list()); evs != "[a.onUpstreamRequest a.onUpstreamResponseHeaders]" {
+		t.Errorf("events %s", evs)
+	}
+
+	none := r.BeginLeg(ctx, "plain", "")
+	none.Drop()
+	none.End(ctx)
+	if h.st.drops != 0 || len(h.st.legs) != 1 {
+		t.Error("a leg without Policies took an answer back")
+	}
+}
+
 func TestAuthRuleEveryAuthPolicySkipped(t *testing.T) {
 	// Security rule 1: a chain with auth-class Policies
 	// whose when skipped every one fails 401 RZ-AUTH-001 with every auth

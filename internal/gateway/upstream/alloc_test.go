@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // cannedTransport answers every attempt with one reused response and
@@ -34,21 +35,23 @@ func (c *cannedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &c.resp, nil
 }
 
-// legAllocs returns the allocations of one pass-through GET leg on a
-// pooled Endpoint, net/http excluded (the canned transport stands in for
+// legAllocs returns the allocations of one pass-through GET leg with the retries r
+// on a pooled Endpoint, net/http excluded (the canned transport stands in for
 // it), on the real clock as in production.
-func legAllocs(t *testing.T) float64 {
+func legAllocs(t *testing.T, r *v1alpha1.Retries) float64 {
 	t.Helper()
-	return testing.AllocsPerRun(200, cannedLeg(t))
+	return testing.AllocsPerRun(200, cannedLeg(t, r))
 }
 
-// cannedLeg returns one pass-through GET leg on a pooled Endpoint whose
-// transport is canned.
-func cannedLeg(t testing.TB) func() {
+// cannedLeg returns one pass-through GET leg with the retries r on a pooled
+// Endpoint whose transport is canned.
+func cannedLeg(t testing.TB, r *v1alpha1.Retries) func() {
 	t.Helper()
 	srv := newServer(t, status(http.StatusOK, "ok"))
 	m := NewManager(Options{Clock: clock.Real(), Rand: lowSource{}, Dial: newDial().dial})
-	s, err := m.Compile(t.Context(), Input{Upstreams: []Config{{Upstream: newUpstream("orders", srv.addr)}}})
+	up := newUpstream("orders", srv.addr)
+	up.Spec.Retries = r
+	s, err := m.Compile(t.Context(), Input{Upstreams: []Config{{Upstream: up}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,12 +60,12 @@ func cannedLeg(t testing.TB) func() {
 	u, _ := s.Upstream("orders")
 	o := outbound(exchange(http.MethodGet, "/v1/orders/42"), nil)
 	o.Deadline = time.Now().Add(time.Hour)
-	r, err := u.Leg(t.Context(), o, Target{})
+	resp, err := u.Leg(t.Context(), o, Target{})
 	if err != nil {
 		t.Fatalf("Leg: %v", err)
 	}
-	_, _ = io.Copy(io.Discard, r.Body)
-	_ = r.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
 	st, ok := u.rt.lookup(srv.addr)
 	if !ok {
 		t.Fatal("no Endpoint state")
@@ -83,15 +86,25 @@ func cannedLeg(t testing.TB) func() {
 
 // TestLegAllocations checks that a pass-through leg allocates no more
 // than maxLegAllocs, the count this implementation reaches, net/http
-// excluded.
+// excluded, and that one whose hedge never comes due allocates as much.
 func TestLegAllocations(t *testing.T) {
 	if raceEnabled {
 		t.Skip("allocation counts are meaningless under -race")
 	}
-	got := legAllocs(t)
-	t.Logf("allocations per leg: %.0f", got)
-	if got > maxLegAllocs {
-		t.Errorf("allocations per leg = %.0f, want at most %d", got, maxLegAllocs)
+	for _, tc := range []struct {
+		name    string
+		retries *v1alpha1.Retries
+	}{
+		{"no hedge", nil},
+		{"a hedge that never comes due", &v1alpha1.Retries{HedgeDelay: dur(time.Hour)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := legAllocs(t, tc.retries)
+			t.Logf("allocations per leg: %.0f", got)
+			if got > maxLegAllocs {
+				t.Errorf("allocations per leg = %.0f, want at most %d", got, maxLegAllocs)
+			}
+		})
 	}
 }
 

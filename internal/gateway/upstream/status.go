@@ -110,6 +110,11 @@ func withNoops(m *emit.UpstreamMetrics) *emit.UpstreamMetrics {
 			*p = c
 		}
 	}
+	for i := range out.Hedges {
+		if out.Hedges[i] == nil {
+			out.Hedges[i] = c
+		}
+	}
 	if out.HealthyEndpoints == nil {
 		out.HealthyEndpoints = g
 	}

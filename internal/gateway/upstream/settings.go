@@ -51,6 +51,10 @@ type Config struct {
 	// HashKey is the compiled loadBalancing.hashKey; required with
 	// ring-hash.
 	HashKey expr.Program
+	// Repeatable says of a method at a grpc Upstream, by its path
+	// "/<service>/<method>", whether the Upstream may get the same call twice, which a
+	// hedge needs: the Upstream's own descriptors tell. nil means that it has none.
+	Repeatable func(path string) bool
 	// RetryOn is the compiled retries.retryOn; nil runs the native form of
 	// expr.DefaultRetryOn (resilience.DefaultRetryOn), which
 	// TestNativeDefaultsEqualCEL holds equal to the compiled default.
@@ -281,9 +285,8 @@ func algorithm(lb *v1alpha1.LoadBalancing) (balance.Algorithm, error) {
 func resilienceConfig(sp *v1alpha1.UpstreamSpec, c *Config) resilience.Config {
 	rc := resilience.DefaultConfig()
 	rc.Timeout = duration(sp.Timeout, 0)
-	if r := sp.Retries; r != nil {
-		rc.Retry.Attempts = count(r.Attempts, rc.Retry.Attempts)
-		rc.Retry.PerTryTimeout = duration(r.PerTryTimeout, 0)
+	if sp.Retries != nil {
+		setRetries(&rc.Retry, sp.Retries)
 	}
 	rc.Retry.RetryOn = c.RetryOn
 	if b := sp.CircuitBreaker; b != nil {
@@ -295,6 +298,23 @@ func resilienceConfig(sp *v1alpha1.UpstreamSpec, c *Config) resilience.Config {
 	rc.Breaker.FailureWhen = c.FailureWhen
 	rc.Normalize()
 	return rc
+}
+
+// setRetries overrides rc, which holds the defaults, with the fields of r that are
+// present. backoff, budget and hedgeDelay take their defaults one by one, so
+// budget: {min: 10} keeps the 20 percent.
+func setRetries(rc *resilience.RetryConfig, r *v1alpha1.Retries) {
+	rc.Attempts = count(r.Attempts, rc.Attempts)
+	rc.PerTryTimeout = duration(r.PerTryTimeout, rc.PerTryTimeout)
+	if b := r.Backoff; b != nil {
+		rc.Backoff.Base = duration(b.Base, rc.Backoff.Base)
+		rc.Backoff.Max = duration(b.Max, rc.Backoff.Max)
+	}
+	if b := r.Budget; b != nil {
+		rc.Budget.Percent = count(b.Percent, rc.Budget.Percent)
+		rc.Budget.Min = count(b.Min, rc.Budget.Min)
+	}
+	rc.HedgeDelay = duration(r.HedgeDelay, rc.HedgeDelay)
 }
 
 // passivePolicy converts healthCheck.passive.

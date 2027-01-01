@@ -1,0 +1,4 @@
+extra.yaml:8:35 error RZ-CFG-005 Upstream/kafka spec.retries.backoff: retries.backoff has no use with protocol kafka, whose client knows itself when to send again (retries.attempts bounds how often it does)
+extra.yaml:8:57 error RZ-CFG-005 Upstream/kafka spec.retries.budget: retries.budget has no use with protocol kafka, whose client sends again without asking the Node (retries.attempts bounds how often it does)
+extra.yaml:17:22 error RZ-CFG-005 Upstream/kafka-others spec.retries.backoff: retries.backoff has no use with protocol kafka, whose client knows itself when to send again (retries.attempts bounds how often it does)
+extra.yaml:17:41 error RZ-CFG-005 Upstream/kafka-others spec.retries.budget: retries.budget has no use with protocol kafka, whose client sends again without asking the Node (retries.attempts bounds how often it does)

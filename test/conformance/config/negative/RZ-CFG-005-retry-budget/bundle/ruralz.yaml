@@ -1,0 +1,22 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders-a.shop.svc:8080"
+    - address: "orders-b.shop.svc:8080"
+  retries:
+    attempts: 2
+    budget: {percent: 0, min: 0}

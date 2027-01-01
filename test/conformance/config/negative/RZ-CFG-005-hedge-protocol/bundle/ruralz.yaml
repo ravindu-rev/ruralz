@@ -1,0 +1,90 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: updates
+spec:
+  protocol: websocket
+  endpoints:
+    - address: "updates-a.shop.svc:8080"
+    - address: "updates-b.shop.svc:8080"
+  retries: {hedgeDelay: 80ms}
+---
+apiVersion: ruralz/v1beta1
+kind: AIProvider
+metadata:
+  name: provider
+spec:
+  dialect: openai
+  credentials:
+    apiKey: {secretRef: {provider: env, name: RURALZ_SECRET_AI}}
+---
+apiVersion: ruralz/v1beta1
+kind: AIModel
+metadata:
+  name: chat
+spec:
+  strategy: fallback
+  candidates:
+    - name: primary
+      provider: provider
+      model: gpt-4.1-mini
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: llm
+spec:
+  protocol: ai
+  ai:
+    models:
+      - name: chat
+  retries: {hedgeDelay: 80ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: events
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "events-a.shop.svc:9092"
+    - address: "events-b.shop.svc:9092"
+  messaging:
+    topic: orders
+  retries: {hedgeDelay: 80ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: subjects
+spec:
+  protocol: nats
+  endpoints:
+    - address: "subjects-a.shop.svc:4222"
+    - address: "subjects-b.shop.svc:4222"
+  messaging:
+    topic: orders
+  retries: {hedgeDelay: 80ms}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: devices
+spec:
+  protocol: mqtt
+  endpoints:
+    - address: "devices-a.shop.svc:1883"
+    - address: "devices-b.shop.svc:1883"
+  messaging:
+    topic: orders
+  retries: {hedgeDelay: 80ms}

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptrace"
@@ -76,6 +77,9 @@ type Options struct {
 	// grpc Upstream takes its memory while the transport holds it; nil charges it
 	// nowhere.
 	Bodies *body.Budget
+	// Log is the process log, which has the recovered fault of a hedge whose leg goes
+	// on without it; nil logs nothing.
+	Log *slog.Logger
 }
 
 // maxRefreshes bounds the new Endpoint sources a Compile resolves at a
@@ -108,6 +112,9 @@ type Manager struct {
 	gate     *balance.BuildGate
 	wake     chan struct{}
 	running  atomic.Bool
+	// hedges counts the hedges that run, each on a goroutine of its own, which its leg
+	// cancels and Run waits for.
+	hedges hedgeCount
 	// legs pools the legs' working state.
 	legs sync.Pool
 	// outs pools the outgoing request headers (outHeader), each reused
@@ -116,6 +123,7 @@ type Manager struct {
 	// traceProbe holds httptrace's client trace key, so an attempt
 	// context can answer that key itself (attemptRecord.Value).
 	traceProbe context.Context
+	log        *slog.Logger
 	// compileMu serializes Compile calls, which resolve new sources
 	// without holding mu.
 	compileMu sync.Mutex
@@ -149,13 +157,18 @@ func NewManager(o Options) *Manager {
 		wake:     make(chan struct{}, 1),
 		runtimes: map[string]*runtime{},
 		shares:   map[string]*shared{},
+		log:      o.Log,
 	}
 	if m.clk == nil {
 		m.clk = clock.Real()
 	}
+	if m.log == nil {
+		m.log = slog.New(slog.DiscardHandler)
+	}
 	if m.tracer == nil {
 		m.tracer = nopTracer{}
 	}
+	m.hedges.none.L = &m.hedges.mu
 	m.services = discovery.NewServices(discovery.ServicesOptions{
 		Slices: o.EndpointSlices, Unavailable: o.EndpointSlicesUnavailable, Clock: m.clk, Rand: m.rand,
 	})
@@ -207,6 +220,8 @@ func (m *Manager) Run(ctx context.Context) error {
 	defer m.running.Store(false)
 	var wg sync.WaitGroup
 	defer wg.Wait()
+	// Run started no hedge, but nobody else waits for those that outlast their legs.
+	defer m.hedges.wait()
 	runs := map[discovery.Provider]context.CancelFunc{}
 	defer func() {
 		for _, stop := range runs {
@@ -467,6 +482,7 @@ func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.
 		metrics:  handles,
 		spanName: catalog.UpstreamSpanName(st.name),
 	}
+	u.repeatable = c.Repeatable
 	if rt.shared != nil {
 		u.metrics = partsOf(handles, rt.parts)
 	}

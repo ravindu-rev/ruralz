@@ -96,6 +96,10 @@ func wireUpstream(m *emit.UpstreamMetrics, name string, hs handleSet) {
 		m.Retries = hs.counter(0)
 	case catalog.UpstreamRetryBudgetExhaustedTotal:
 		m.RetryBudgetExhausted = hs.counter(0)
+	case catalog.UpstreamHedgesTotal:
+		for i := range m.Hedges {
+			m.Hedges[i] = hs.counter(i)
+		}
 	case catalog.UpstreamBreakerStateInfo:
 		for i := range m.BreakerState {
 			m.BreakerState[i] = hs.gauge(i)

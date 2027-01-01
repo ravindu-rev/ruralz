@@ -186,6 +186,8 @@ type attemptView struct {
 	tried []string
 	// maxConns is circuitBreaker.maxConnections of the leg's snapshot.
 	maxConns int
+	// hedge is set for a hedge, which never goes to an Endpoint that the leg has tried.
+	hedge bool
 }
 
 var _ balance.View = (*attemptView)(nil)
@@ -231,12 +233,17 @@ func (v *attemptView) endpointCap(i int) int64 {
 // Grade implements balance.View.
 func (v *attemptView) Grade(i int) balance.Grade {
 	ep := &v.tab.eps[i]
+	tried := v.wasTried(ep.st.identity)
+	if tried && v.hedge {
+		// Any other Endpoint comes before it, whatever its state.
+		return balance.DownAvoided
+	}
 	down, avoid := false, false
 	if j, ok := v.health(i); ok {
 		down = v.hv.Down(j)
 		avoid = v.hv.Avoid(j)
 	}
-	avoid = avoid || v.wasTried(ep.st.identity) || ep.st.inflight.Load() >= v.endpointCap(i)
+	avoid = avoid || tried || ep.st.inflight.Load() >= v.endpointCap(i)
 	return balance.GradeOf(down, avoid)
 }
 

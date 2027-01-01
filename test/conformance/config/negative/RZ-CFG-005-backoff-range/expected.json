@@ -1,0 +1,48 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 21,
+    "column": 21,
+    "resource": {
+      "kind": "Upstream",
+      "name": "orders"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "backoff",
+      "base"
+    ],
+    "message": "retries.backoff.base is 500ms, above retries.backoff.max, which is 400ms",
+    "hint": "raise max or lower base",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 21,
+        "column": 33,
+        "message": "max set in"
+      }
+    ]
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 34,
+    "column": 20,
+    "resource": {
+      "kind": "Upstream",
+      "name": "stock"
+    },
+    "path": [
+      "spec",
+      "retries",
+      "backoff",
+      "max"
+    ],
+    "message": "retries.backoff.max is 10ms, below retries.backoff.base, which is 25ms by default",
+    "hint": "lower base as well"
+  }
+]

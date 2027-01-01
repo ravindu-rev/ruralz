@@ -1,0 +1,7 @@
+extra.yaml:7:29 error RZ-CFG-005 Upstream/base-above-max spec.retries.backoff.base: retries.backoff.base is 500ms, above retries.backoff.max, which is 400ms (raise max or lower base) (max set in extra.yaml:7:41)
+extra.yaml:15:29 error RZ-CFG-005 Upstream/base-above-default-max spec.retries.backoff.base: retries.backoff.base is 251ms, above retries.backoff.max, which is 250ms by default (raise max or lower base)
+extra.yaml:23:28 error RZ-CFG-005 Upstream/max-below-default-base spec.retries.backoff.max: retries.backoff.max is 24ms, below retries.backoff.base, which is 25ms by default (lower base as well)
+extra.yaml:31:29 error RZ-CFG-005 Upstream/no-base spec.retries.backoff.base: retries.backoff.base is zero, so no retry would wait, however often the wait doubles
+extra.yaml:39:41 error RZ-CFG-005 Upstream/no-max spec.retries.backoff.max: retries.backoff.max is zero, so no retry would wait
+extra.yaml:48:29 error RZ-CFG-005 Upstream/neither spec.retries.backoff.base: retries.backoff.base is zero, so no retry would wait, however often the wait doubles
+extra.yaml:48:38 error RZ-CFG-005 Upstream/neither spec.retries.backoff.max: retries.backoff.max is zero, so no retry would wait

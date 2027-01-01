@@ -85,11 +85,11 @@ func (b *Bulkhead) Acquire(ctx context.Context, cfg *BulkheadConfig) error {
 }
 
 // TryAcquire takes a slot only when one is free and no attempt waits for
-// one, never queueing: a mirror leg neither waits for a slot nor takes the
-// pending room the Upstream's own attempts need
-// (docs/architecture/09-traffic-management-and-resilience.md "Mirroring").
-// It reports whether it took a slot; every true must be paired with one
-// Release.
+// one, never queueing: neither a mirror leg nor a hedge waits for a slot or takes
+// the pending room that other attempts need
+// (docs/architecture/09-traffic-management-and-resilience.md "Mirroring" and
+// "Hedging"). It reports whether it took a slot; every true must be paired with
+// one Release.
 func (b *Bulkhead) TryAcquire(cfg *BulkheadConfig) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()

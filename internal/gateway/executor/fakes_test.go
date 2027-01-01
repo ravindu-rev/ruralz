@@ -91,7 +91,9 @@ type fakeState struct {
 	noBudget bool
 	shorts   []shortRec
 	fails    []failRec
-	enters   int
+	// drops counts the short-circuits taken back.
+	drops  int
+	enters int
 	// setLegs counts the attempts that SetLeg got, and ended the nil ones.
 	setLegs, ended int
 	released       bool
@@ -175,6 +177,8 @@ func (s *fakeState) RecordShortCircuit(p *snapshot.Policy, ph phase.Phase, statu
 func (s *fakeState) RecordFailure(p *snapshot.Policy, ph phase.Phase, mode v1alpha1.FailureMode) {
 	s.fails = append(s.fails, failRec{p.Name, ph, mode})
 }
+
+func (s *fakeState) DropShortCircuit() { s.drops++ }
 
 func (s *fakeState) Unread() string { return s.unread }
 
