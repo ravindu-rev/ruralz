@@ -38,7 +38,7 @@ Only the lock holder writes `holder.json`, `admin.json`, `lkg/`, `node-count.jso
 
 ### Goroutines
 
-The goroutine `net/http` or quic-go assigns to each request, HTTP/2 stream or HTTP/3 stream pins the snapshot, matches the Route and runs the Filter Chain synchronously. Every goroutine Ruralz starts recovers panics as cannot decide, a failed step, a failed hedge or an ended stream.
+The goroutine `net/http` or quic-go assigns to each request, HTTP/2 stream or HTTP/3 stream pins the snapshot, matches the Route and runs the Filter Chain synchronously. Every goroutine Ruralz starts recovers panics: as cannot decide, a failed step, a failed hedge or an ended stream; in the client of a message broker or the connection of a device as the end of that connection; and in a background loop as the fatal fault described after the table.
 
 The request goroutine recovers a fault in request handling outside the Filter Chain itself: it logs the panic with its stack and the request's trace ID at error, releases the pin, the in-flight unit and the pooled request state, and answers 500 `RZ-RT-025` with a problem document when nothing was written yet, else aborts with `http.ErrAbortHandler`, which resets the HTTP/2 or HTTP/3 stream or closes the HTTP/1.1 connection. The 500 counts in the request, listener and Node response metrics and ends the server span; `onLog`, the access record and `/tap` do not run on the state a fault left. A request that finds no published snapshot, possible only around shutdown, gets 503 `RZ-RT-016`. A fault in a [hedge](09-traffic-management-and-resilience.md#hedging) that its leg has to wait for, since the first attempt has failed, is the request's fault too.
 
