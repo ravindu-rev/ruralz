@@ -250,14 +250,14 @@ input[8]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-
 input[8]{...:true}	other text, by-reference	by-reference
 input[8].type	by-reference	by-reference
 input[8].id	other text, by-reference, stored ID	by-reference, stored ID
-input[8].summary	text, by-reference	text, by-reference
+input[8].summary	reasoning, by-reference	reasoning, by-reference
 input[8].summary[0]	refused	refused
 input[8].summary[0]{"added_later":...}	other text, by-reference	other text, by-reference
 input[8].summary[0]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
 input[8].summary[0]{...:true}	other text, by-reference	by-reference
 input[8].summary[0].type	other text, by-reference	by-reference
 input[8].summary[0].text	reasoning, by-reference	reasoning, by-reference
-input[8].content	text, by-reference	text, by-reference
+input[8].content	reasoning, by-reference	reasoning, by-reference
 input[8].content[0]	refused	refused
 input[8].content[0]{"added_later":...}	other text, by-reference	other text, by-reference
 input[8].content[0]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference

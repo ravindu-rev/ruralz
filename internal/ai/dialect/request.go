@@ -54,6 +54,9 @@ type Request struct {
 	Tools []Tool
 	// StoredIDs are the IDs of stored provider state the request names.
 	StoredIDs []StoredID
+	// Items are the input items of a Responses request to the façade that have an ID
+	// and are no stored state.
+	Items []Item
 	// InferenceGeo is the value with which the request chooses where the provider runs
 	// the model, or empty.
 	InferenceGeo Span
@@ -75,8 +78,8 @@ type Request struct {
 	usage    place
 	cacheKey place
 	markers  []slot
-	// foreign are the members that the façade takes and openai does not
-	// define, and foreignMarkers the number of markers among them.
+	// foreign are the members and the input items that the façade takes and that
+	// openai does not define, and foreignMarkers the number of markers among them.
 	foreign        []slot
 	foreignMarkers int
 	betas          []beta
@@ -129,13 +132,13 @@ type StoredID struct {
 // keeps the request.
 func (r *Request) Cost() int64 { return r.cost }
 
-// CallCost returns a bound of the memory that a Call takes beside the body that
-// it writes, in bytes, copies that are gone before it returns included: with that
-// body it is all that a Call takes, and once that has returned, what
-// Call.Body takes is all that is left. It is known as soon as the request is,
+// CallCost returns a bound of the memory that a Call takes beside the body and
+// the Echo that it writes, in bytes, copies that are gone before it returns
+// included: with these two it is all that a Call takes, and once that has returned,
+// what they take is all that is left. It is known as soon as the request is,
 // whatever the dialect of the provider, so a caller reserves it from
 // limits.maxBufferedBytes before every Call, and has Attempt.Memory reserve the
-// body. The header fields of a Call and the strings of its Attempt are the
+// other two. The header fields of a Call and the strings of its Attempt are the
 // caller's own and do not count.
 //
 // An edit of the client's own body takes 100 bytes or so for each stored ID,
@@ -146,24 +149,39 @@ func (r *Request) Cost() int64 { return r.cost }
 // times the body for one of nothing but digits, and less than a tenth of it for
 // one of long texts.
 func (r *Request) CallCost() int64 {
-	cuts := int64(len(r.markers) + len(r.foreign) + len(r.capNames) + len(r.betas))
+	cuts := int64(r.cuts())
 	edits := taken((ownEdits+int64(len(r.StoredIDs))+cuts)*editSize) + taken(cuts*slotSize)
+	// The ID that the provider knows is no longer than the one with a tag behind it.
 	for _, id := range r.StoredIDs {
-		// The one that the provider knows is no longer.
 		edits += taken(int64(id.Value.End - id.Value.Start))
 	}
-	return callBase + max(edits, r.size.cost())
+	for i := range r.Items {
+		edits += taken(int64(r.Items[i].value.End - r.Items[i].value.Start))
+	}
+	translation := r.size.cost()
+	if r.Facade && r.API == APIResponses {
+		translation += echoBase
+	}
+	return callBase + max(edits, translation)
 }
 
 const (
 	// callBase is what a Call takes whatever the request is, with the rounding
 	// of the body to whole pages.
 	callBase = 16 << 10
+	// echoBase is the rounding of Call.Echo to whole pages.
+	echoBase = 8 << 10
 	// ownEdits is the number of edits that the Node makes for itself: of the
 	// model, of the cap, which takes two, of include_usage and of
 	// prompt_cache_key.
 	ownEdits = 5
 )
+
+// cuts is the number of places that a Call may take something out of. The ID of an item
+// goes out or gets another one.
+func (r *Request) cuts() int {
+	return len(r.markers) + len(r.foreign) + len(r.capNames) + len(r.betas) + len(r.Items)
+}
 
 // ServerTools returns the names of the server tools the request offers.
 func (r *Request) ServerTools() []string {
@@ -227,6 +245,10 @@ type Attempt struct {
 	Model string
 	// OutputCap is C, from Request.CapOutput.
 	OutputCap *int64
+	// Account is the name of the AIProvider. It says which of Origins are its own, and
+	// goes, as a hash, into the reasoning that the façade gives a client of the
+	// Responses API, which no other account can read.
+	Account string
 	// PromptCacheKey is the prompt_cache_key to send, from
 	// isolation.CacheKey, and "" to leave the client's own.
 	PromptCacheKey string
@@ -234,6 +256,9 @@ type Attempt struct {
 	// in their order, from isolation.Keeper.Resolve; nil leaves them. None is
 	// longer than the client's own, which has a tag behind it.
 	StoredIDs []string
+	// Origins say where each of Request.Items is from, in their order, from
+	// isolation.Keeper.Origins; nil leaves the IDs of all of them.
+	Origins []Origin
 	// DisablePromptCache is cache.prompt.mode: disabled of the AIModel.
 	DisablePromptCache bool
 	// MaxBody bounds the body that Call writes, in bytes, for a caller that has
@@ -245,11 +270,16 @@ type Attempt struct {
 	// What a translation writes is at most 8 times the client's body and 1 KiB,
 	// and for the embeddings of gemini 256 bytes and the name of the model
 	// beside each of at most 2,048 texts. Nearly every one is smaller than the
-	// client's.
+	// client's. It bounds Call.Echo by itself, which is at most that long too.
 	MaxBody int64
+	// MaxEvent is the longest event that a stream may have, in bytes: the
+	// limits.maxChunkBytes of the Gateway. The events of Responses repeat the request,
+	// so the façade refuses to stream one that leaves no room for anything else in them,
+	// before it asks the provider in vain. 0 is no bound.
+	MaxEvent int64
 	// Memory reserves what the body that Call writes takes, once its length is known
-	// and before it is there, and nothing for the body of the client itself. nil is for
-	// a caller that has reserved MaxBody.
+	// and before it is there, and what Call.Echo takes, and nothing for the body of the
+	// client itself. nil is for a caller that has reserved MaxBody for each of them.
 	Memory Memory
 }
 
@@ -288,6 +318,9 @@ type Call struct {
 	// Body is nil for a request without one. It may be the client's own
 	// body, so nothing may change it.
 	Body []byte
+	// Echo is what the answer to a client of the Responses API repeats of its
+	// request, for TranslatorOptions, where the façade has translated that.
+	Echo []byte
 	// DroppedMarkers is the number of explicit Prompt Cache markers the
 	// provider has no use for and that were left out, for
 	// ruralz_ai_cache_markers_dropped_total.
@@ -297,9 +330,9 @@ type Call struct {
 	Format Format
 }
 
-// errStoredIDs reports an Attempt whose StoredIDs are not those of the
-// request.
-var errStoredIDs = errors.New("dialect: the attempt has another number of stored IDs than the request")
+// errStoredIDs reports an Attempt whose StoredIDs or whose Origins are not those of
+// the request.
+var errStoredIDs = errors.New("dialect: the attempt has another number of IDs than the request")
 
 // Call returns the call that sends the request to the provider of a: of a
 // native request the client's own bytes with the edits of
@@ -334,7 +367,7 @@ func (r *Request) Call(header http.Header, a Attempt) (*Call, error) {
 	if !a.DisablePromptCache {
 		c.DroppedMarkers = r.foreignMarkers
 	}
-	cuts := len(r.markers) + len(r.foreign) + len(r.capNames) + len(r.betas)
+	cuts := r.cuts()
 	e := newEditor(r.Body, r.top, ownEdits+len(r.StoredIDs)+cuts, cuts)
 	if err := r.edit(e, a); err != nil {
 		return nil, err
@@ -382,6 +415,9 @@ func (r *Request) edit(e *editor, a Attempt) error {
 				return err
 			}
 		}
+	}
+	if err := r.editItems(e, a); err != nil {
+		return err
 	}
 	if a.DisablePromptCache {
 		for _, m := range r.markers {

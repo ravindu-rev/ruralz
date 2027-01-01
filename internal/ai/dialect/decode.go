@@ -60,16 +60,14 @@ func Decode(d v1alpha1.AIDialect, in Input, o Options) (*Request, error) {
 }
 
 // DecodeFacade decodes a request of an ai Upstream with surface: openai:
-// Chat Completions, embeddings and the model list, as OpenAI defines them,
-// with cache_control on content parts and on the request as an extension
-// (docs/architecture/06-ai-llm-gateway.md "OpenAI-compatible façade").
+// Chat Completions, Responses, embeddings and the model list, as OpenAI
+// defines them, with cache_control on content parts and on the request as an
+// extension (docs/architecture/06-ai-llm-gateway.md "OpenAI-compatible
+// façade").
 func DecodeFacade(in Input, o Options) (*Request, error) {
 	e, err := Match(v1alpha1.AIDialectOpenAI, in.Method, in.Path)
 	if err != nil {
 		return nil, err
-	}
-	if e.API != APIChat {
-		return nil, refuse("path", "names no operation of the façade")
 	}
 	// The API of the façade is that of openai, whatever a model speaks.
 	o.Dialect = nil
@@ -173,7 +171,7 @@ func (d *decoder) request() (*Request, error) {
 	case r.Operation == OpEmbed:
 		r.size.entries = d.x.Entries()
 	default:
-		r.size = measure(d.x)
+		r.size = measure(d.x, r.API)
 	}
 	r.cost = d.cost - d.scratch
 	return r, nil

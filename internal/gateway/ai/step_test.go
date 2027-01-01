@@ -137,7 +137,7 @@ func noRetry() v1alpha1.UpstreamSpec {
 // the client. What they add goes to the provider, and a parameter of the client that they
 // take away is no part of the call.
 func TestStepPolicies(t *testing.T) {
-	const completions, generate = "/v1/chat/completions", "/v1beta/models/chat:generateContent"
+	const completions, responses, generate = "/v1/chat/completions", "/v1/responses", "/v1beta/models/chat:generateContent"
 	contents := request{path: generate, body: `{"contents":[{"parts":[{"text":"Say hello."}]}]}`}
 	asked := func(q request, query string) request {
 		q.query = query
@@ -166,6 +166,9 @@ func TestStepPolicies(t *testing.T) {
 		{"another path", request{path: "/ask", body: chat("")}, func(q *http.Request) { routematch.SetRequestPath(q.URL, completions) }, completions, "", "Say hello."},
 		{"another body", request{body: `{"topic":"bees"}`}, body(strings.Replace(chat(""), "Say hello.", "About bees.", 1)), completions, "", "About bees."},
 		{"a body where the client has none", request{}, body(chat("")), completions, "", "Say hello."},
+		{"nothing of Responses", respond(""), func(*http.Request) {}, responses, "", "Say hello."},
+		{"the path of Responses", request{path: "/ask", body: respond("").body}, func(q *http.Request) { routematch.SetRequestPath(q.URL, responses) }, responses, "", "Say hello."},
+		{"another body of Responses", respond(""), body(strings.Replace(respond("").body, "Say hello.", "About bees.", 1)), responses, "", "About bees."},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g := newRig(t)
@@ -315,7 +318,9 @@ func TestStepAnswerIsWhole(t *testing.T) {
 		}
 	}
 	for _, d := range dialects() {
-		surfaces = append(surfaces, surface{"façade of " + string(d), d, "", request{body: chat("")}})
+		for _, api := range facades() {
+			surfaces = append(surfaces, surface{"façade " + api.name + " of " + string(d), d, "", api.ask(false, "")})
+		}
 	}
 	for _, tt := range surfaces {
 		t.Run(tt.name, func(t *testing.T) {
@@ -348,15 +353,20 @@ func TestStepAnswerIsWhole(t *testing.T) {
 // request alone, as one of an AI Route does. The composition engine answers for it, and
 // has nothing that it could close.
 func TestAFaultOfAStepGivesEverythingBack(t *testing.T) {
+	ask := request{body: chat("")}
 	for _, tt := range []struct {
-		name   string
-		native bool
+		name string
+		// dialect is that of the providers, and q the request of the client.
+		dialect v1alpha1.AIDialect
+		native  bool
+		q       request
 		// policies are what panics at each place, beside the clock.
 		policies func(here func()) *hooks
 	}{
-		{"the façade", false, nil},
-		{"native", true, nil},
-		{"Policies", false, func(here func()) *hooks {
+		{"the façade", v1alpha1.AIDialectOpenAI, false, ask, nil},
+		{"the façade, translated into Responses", v1alpha1.AIDialectAnthropic, false, respond(""), nil},
+		{"native", v1alpha1.AIDialectOpenAI, true, ask, nil},
+		{"Policies", v1alpha1.AIDialectOpenAI, false, ask, func(here func()) *hooks {
 			return &hooks{
 				request: func(leg *filter.Leg) *filter.Response {
 					here()
@@ -383,8 +393,8 @@ func TestAFaultOfAStepGivesEverythingBack(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			g, f := newRig(t), &faults{}
 			g.env.Clock = faultyClock{g.clk, f}
-			g.provider("acme", v1alpha1.AIDialectOpenAI)
-			g.provider("second", v1alpha1.AIDialectOpenAI)
+			g.provider("acme", tt.dialect)
+			g.provider("second", tt.dialect)
 			if err := g.mocks["acme"].SetAnswer(mockai.Generate, mockai.Answer{Failure: mockai.Overloaded}); err != nil {
 				t.Fatal(err)
 			}
@@ -392,12 +402,12 @@ func TestAFaultOfAStepGivesEverythingBack(t *testing.T) {
 			// A slot that a fault keeps leaves none for the next request.
 			of.spec.CircuitBreaker = &v1alpha1.CircuitBreaker{MaxConnections: ptr(int32(1)), MaxPendingRequests: ptr(int32(0))}
 			if tt.native {
-				of.native = v1alpha1.AIDialectOpenAI
+				of.native = tt.dialect
 			}
 			r := g.route(of)
 			tap(r, f.here)
 			for n := 1; ; n++ {
-				q := request{body: chat("")}
+				q := tt.q
 				if f.left = n; tt.policies != nil {
 					q.hooks = tt.policies(f.here)
 				}

@@ -710,7 +710,7 @@ func surfaces() []surface {
 	const chatAnswer = `{"id":"c1","object":"chat.completion","created":1,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"@",` +
 		`"tool_calls":[{"id":"t1","type":"function","function":{"name":"f","arguments":"{\"q\":\"@\"}"}}]},"finish_reason":"tool_calls"}],` +
 		`"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3}}`
-	all := []surface{
+	out := []surface{
 		{name: "the façade", ask: chat, fields: chatFields, answer: chatAnswer, media: sse, stream: chatStream, calls: true},
 		{
 			name: "Chat Completions", dialect: v1alpha1.AIDialectOpenAI,
@@ -812,5 +812,8 @@ func surfaces() []surface {
 			media: lines, stream: ollamaStream,
 		},
 	}
-	return append(all, invoked(all[slices.IndexFunc(all, func(s surface) bool { return s.name == "Messages" })]))
+	named := func(name string) surface {
+		return out[slices.IndexFunc(out, func(s surface) bool { return s.name == name })]
+	}
+	return append(out, responsesAPI(named("Responses")), invoked(named("Messages")))
 }

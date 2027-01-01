@@ -133,6 +133,7 @@ func prompts(tb testing.TB) map[string]generation {
 		"mistral-chat":       {dialect: v1alpha1.AIDialectMistral, path: "/v1/chat/completions"},
 		"ollama-chat":        {dialect: v1alpha1.AIDialectOllama, path: "/api/chat"},
 		"facade-chat":        {dialect: v1alpha1.AIDialectOpenAI, facade: true, path: "/v1/chat/completions"},
+		"facade-responses":   {dialect: v1alpha1.AIDialectOpenAI, facade: true, path: "/v1/responses"},
 	}
 	for name, g := range out {
 		g.body = string(dialectFile(tb, "requests", name+".json"))

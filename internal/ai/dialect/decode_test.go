@@ -45,6 +45,19 @@ func dump(r *Request) string {
 		}
 		line("stored ID %s %q at %s", kind, id.ID, r.Field(id.Value))
 	}
+	for _, item := range r.Items {
+		kind := "item"
+		if item.reasoning {
+			kind = "reasoning"
+		}
+		if item.bare {
+			kind = "bare reasoning"
+		}
+		line("%s %q at %s", kind, item.ID, r.Field(item.value))
+	}
+	for _, s := range r.foreign {
+		line("for the façade alone: %s", r.Raw(s.Span))
+	}
 	dumpContent(&b, &r.Content)
 	return b.String()
 }
@@ -516,10 +529,10 @@ func TestDecodeRefusesBeforeTheBody(t *testing.T) {
 	}
 }
 
-// TestDecodeFacadeRefuses: the façade has the operations of Chat
-// Completions and no other.
+// TestDecodeFacadeRefuses: the façade has the operations of openai and no
+// other.
 func TestDecodeFacadeRefuses(t *testing.T) {
-	for _, path := range []string{responsesPath, messagesPath, geminiPath, "/v1/files"} {
+	for _, path := range []string{messagesPath, geminiPath, "/v1/files", responsesPath + "/resp_1"} {
 		_, err := DecodeFacade(Input{Method: "POST", Path: path, Body: []byte(`{"model":"m"}`)}, Options{})
 		checkRefusal(t, err, "path")
 	}
@@ -577,6 +590,52 @@ func TestDecodeSeesText(t *testing.T) {
 				t.Errorf("the texts are %q", texts(r))
 			}
 		})
+	}
+}
+
+// TestDecodeSeesReasoning: what an item or a part of reasoning says is reasoning, in the
+// list that the API defines for it and in a string that stands there instead.
+func TestDecodeSeesReasoning(t *testing.T) {
+	const thought = "a thought"
+	for _, c := range []struct {
+		name    string
+		dialect v1alpha1.AIDialect
+		path    string
+		typ     string
+		body    string
+		list    string
+	}{
+		{
+			"the text of an item", v1alpha1.AIDialectOpenAI, responsesPath, "reasoning",
+			`{"model":"m","input":[{"type":"reasoning","content":%s},{"role":"user","content":"Well?"}]}`, `[{"type":"reasoning_text","text":"a thought"}]`,
+		},
+		{
+			"the summary of an item", v1alpha1.AIDialectOpenAI, responsesPath, "reasoning",
+			`{"model":"m","input":[{"type":"reasoning","summary":%s},{"role":"user","content":"Well?"}]}`, `[{"type":"summary_text","text":"a thought"}]`,
+		},
+		{
+			"a part of a message", v1alpha1.AIDialectMistral, chatPath, "thinking",
+			`{"model":"m","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":%s},{"type":"text","text":"Well."}]}]}`, `[{"type":"text","text":"a thought"}]`,
+		},
+	} {
+		for _, value := range []string{c.list, `"` + thought + `"`} {
+			r, err := Decode(c.dialect, Input{Method: "POST", Path: c.path, Body: fmt.Appendf(nil, c.body, value)}, Options{})
+			if err != nil {
+				t.Fatalf("%s, %s: %v", c.name, value, err)
+			}
+			if !slices.Contains(texts(r), thought) {
+				t.Errorf("%s, %s: the texts are %q", c.name, value, texts(r))
+			}
+			for _, s := range r.Texts {
+				text, p, want := string(r.TextBytes(nil, s)), r.Parts[s.Part], KindText
+				if text == thought {
+					want = KindReasoning
+				}
+				if p.Kind != want || want == KindReasoning && (p.Type != c.typ || p.Role != RoleAssistant) {
+					t.Errorf("%s, %s: %q is %v of the type %q and the role %v, want %v", c.name, value, text, p.Kind, p.Type, p.Role, want)
+				}
+			}
+		}
 	}
 }
 

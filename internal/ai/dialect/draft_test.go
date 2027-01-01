@@ -103,7 +103,7 @@ func TestDrafts(t *testing.T) {
 		want    string
 	}{
 		{openai, false, "", "Chat Completions generate, Chat Completions embed, Responses generate"},
-		{openai, true, "", "Chat Completions generate, Chat Completions embed"},
+		{openai, true, "", "Chat Completions generate, Chat Completions embed, Responses generate"},
 		{mistral, false, "", "Chat Completions generate, Chat Completions embed"},
 		{anthropic, false, "", "Anthropic Messages generate"},
 		{gemini, false, "", "Gemini generate, Gemini embed"},
@@ -116,7 +116,7 @@ func TestDrafts(t *testing.T) {
 		{openai, false, responsesPath, "Responses generate"},
 		{openai, true, chatPath, "Chat Completions generate"},
 		{openai, true, embedPath, "Chat Completions embed"},
-		{openai, true, responsesPath, ""},
+		{openai, true, responsesPath, "Responses generate"},
 		{mistral, false, chatPath, "Chat Completions generate"},
 		{mistral, false, responsesPath, ""},
 		{anthropic, false, messagesPath, "Anthropic Messages generate"},

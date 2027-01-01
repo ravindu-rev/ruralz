@@ -1,0 +1,152 @@
+gen_ai.system_instructions [
+  {
+    "type": "text",
+    "content": "Answer in one sentence."
+  }
+]
+gen_ai.input.messages [
+  {
+    "role": "system",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Name your files."
+      }
+    ]
+  },
+  {
+    "role": "user",
+    "parts": [
+      {
+        "type": "text",
+        "content": "What is in these?"
+      },
+      {
+        "type": "blob",
+        "modality": "image"
+      },
+      {
+        "type": "blob",
+        "modality": "document"
+      },
+      {
+        "type": "blob",
+        "modality": "audio"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "openai.reasoning"
+      },
+      {
+        "type": "reasoning",
+        "content": "Look at the files."
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "openai.reasoning"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "openai.reasoning"
+      },
+      {
+        "type": "reasoning",
+        "content": "Ask for the weather."
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "openai.reasoning"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "text",
+        "content": "Let me look."
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "text",
+        "content": "One more thing."
+      },
+      {
+        "type": "text",
+        "content": "No more than that."
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "tool_call",
+        "id": "call_1",
+        "name": "look_up",
+        "arguments": {
+          "city": "Oslo"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "parts": [
+      {
+        "type": "tool_call_response",
+        "id": "call_1",
+        "response": "7 degrees"
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "parts": [
+      {
+        "type": "tool_call",
+        "id": "call_2",
+        "name": "shell",
+        "arguments": "ls files"
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "parts": [
+      {
+        "type": "tool_call_response",
+        "id": "call_2",
+        "response": "total 0"
+      }
+    ]
+  },
+  {
+    "role": "unknown",
+    "parts": [
+      {
+        "type": "openai.item_reference"
+      }
+    ]
+  }
+]

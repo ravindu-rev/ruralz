@@ -49,6 +49,8 @@ type Call struct {
 	// order they were made: a response, its output items, a container, an
 	// audio.
 	Stored []string
+	// Signed is what signs the reasoning in the answer, "" for none.
+	Signed string
 	// Outcome says how the answer ended.
 	Outcome Outcome
 }

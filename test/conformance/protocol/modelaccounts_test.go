@@ -21,22 +21,30 @@ import (
 // provider, and behind it the tag of the Node.
 var taggedID = regexp.MustCompile(`^([^~]+)~[A-Za-z0-9_-]{22}$`)
 
-// caseSharedAccount checks that the Consumers of one account of openai cannot reach what the
+// caseSharedAccount runs the cases of callers on one account on both surfaces.
+func caseSharedAccount(t *testing.T, n *dialectNode) {
+	for _, surface := range []string{string(v1alpha1.AIDialectOpenAI), facadeName} {
+		t.Run(surface, func(t *testing.T) { sharedAccount(t, n, surface) })
+	}
+}
+
+// sharedAccount checks that the Consumers of one account of openai cannot reach what the
 // others have left there: each has a key of its own in the Prompt Cache, and an answer that
 // the provider stores can only be named by the one who got it. Where no Policy tells the
-// callers apart, keys and IDs pass as they are.
-func caseSharedAccount(t *testing.T, n *dialectNode) {
+// callers apart, keys and IDs pass as they are. The hosts of the Routes start with surface.
+func sharedAccount(t *testing.T, n *dialectNode, surface string) {
+	t.Helper()
 	const openai = v1alpha1.AIDialectOpenAI
 	// ask sends a request of the Responses API with the members more: as the Consumer who,
 	// or on the Route without a Policy where that is nobody.
 	ask := func(t *testing.T, p proto, who, more string) *response {
 		t.Helper()
 		r := request{
-			Method: http.MethodPost, Target: "/v1/responses", Host: string(openai) + modelsHost, Header: [][2]string{{"Content-Type", "application/json"}},
+			Method: http.MethodPost, Target: "/v1/responses", Host: surface + modelsHost, Header: [][2]string{{"Content-Type", "application/json"}},
 			Body: []byte(`{"model":"openai","input":"Say hello."` + more + `}`),
 		}
 		if who != "" {
-			r.Host, r.Header = string(openai)+callersHost, append(r.Header, [2]string{"X-Api-Key", n.keys[who]})
+			r.Host, r.Header = surface+callersHost, append(r.Header, [2]string{"X-Api-Key", n.keys[who]})
 		}
 		return n.do(t, p, r)
 	}
@@ -111,7 +119,7 @@ func caseSharedAccount(t *testing.T, n *dialectNode) {
 	})
 	t.Run("a caller without a key", func(t *testing.T) {
 		before := n.count(openai)
-		r := n.do(t, h2c, request{Method: http.MethodPost, Target: "/v1/responses", Host: string(openai) + callersHost, Header: [][2]string{{"Content-Type", "application/json"}}, Body: []byte(`{"model":"openai","input":"Say hello."}`)})
+		r := n.do(t, h2c, request{Method: http.MethodPost, Target: "/v1/responses", Host: surface + callersHost, Header: [][2]string{{"Content-Type", "application/json"}}, Body: []byte(`{"model":"openai","input":"Say hello."}`)})
 		if r.Status != http.StatusUnauthorized || n.count(openai) != before {
 			t.Errorf("response %v after %d calls, want 401 and none", r, n.count(openai)-before)
 		}

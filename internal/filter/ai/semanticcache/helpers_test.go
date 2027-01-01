@@ -400,6 +400,7 @@ func apis() []api {
 		contents  = `{"contents":[{"role":"user","parts":[{"text":"%s"}]}]}`
 		messages  = `{"model":"chat","stream":%t,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"%s"}]}`
 		invoked   = `{"anthropic_version":"bedrock-2023-05-31","max_tokens":9,"messages":[{"role":"user","content":"%s"}]}`
+		input     = `{"model":"chat","stream":%t,"input":"%s"}`
 	)
 	// The client of Chat Completions says that it wants the usage only with a stream.
 	completions := func(question string, stream bool) string {
@@ -411,7 +412,7 @@ func apis() []api {
 	return []api{
 		{name: "the façade", path: "/v1/chat/completions", ask: completions, doc: written(completed), streamed: sse},
 		{name: "openai", dialect: v1alpha1.AIDialectOpenAI, path: "/v1/chat/completions", ask: completions, doc: written(completed), streamed: sse},
-		{name: "openai, Responses", dialect: v1alpha1.AIDialectOpenAI, path: "/v1/responses", ask: flagged(`{"model":"chat","stream":%t,"input":"%s"}`), doc: written(responded), streamed: sse},
+		{name: "openai, Responses", dialect: v1alpha1.AIDialectOpenAI, path: "/v1/responses", ask: flagged(input), doc: written(responded), streamed: sse},
 		{name: "anthropic", dialect: v1alpha1.AIDialectAnthropic, ask: flagged(`{"model":"chat","max_tokens":9,"stream":%t,"messages":[{"role":"user","content":"%s"}]}`), doc: written(message), streamed: sse},
 		{name: "gemini", dialect: v1alpha1.AIDialectGemini, ask: pathed(contents), doc: written(generated), streamed: sse},
 		{name: "gemini as an array", dialect: v1alpha1.AIDialectGemini, query: "alt=json", ask: pathed(contents), doc: written(generated), streamed: "application/json"},
@@ -422,6 +423,9 @@ func apis() []api {
 		},
 		{name: "ollama", dialect: v1alpha1.AIDialectOllama, ask: flagged(`{"model":"chat","stream":%t,"messages":[{"role":"user","content":"%s"}]}`), doc: written(chatted), streamed: "application/x-ndjson"},
 		{name: "mistral", dialect: v1alpha1.AIDialectMistral, path: "/v1/chat/completions", ask: flagged(`{"model":"chat","stream":%t,"messages":[{"role":"user","content":"%s"}]}`), doc: written(completed), streamed: sse},
+		{name: "the façade, Responses", path: "/v1/responses", ask: flagged(input), doc: func(answer string) string {
+			return responds(fmt.Sprintf(input, false, "a"), fmt.Sprintf(message, answer))
+		}, streamed: sse},
 	}
 }
 

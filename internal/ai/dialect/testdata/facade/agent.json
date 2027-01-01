@@ -1,0 +1,35 @@
+{
+  "model": "assistant",
+  "instructions": "You help at the \u201cHarbor Caf\u00e9\u201d.",
+  "stream": true,
+  "store": false,
+  "include": ["reasoning.encrypted_content"],
+  "reasoning": {"effort": "low", "summary": "auto"},
+  "input": [
+    {"role": "developer", "content": "Answer in one sentence."},
+    {"role": "user", "content": [
+      {"type": "input_text", "text": "Is this still on the menu,\nand what does it cost?"},
+      {"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo=", "detail": "low"}
+    ]},
+    {"type": "reasoning", "id": "rs_68af4030baa48193b0b43b4c2a176a1a", "summary": [{"type": "summary_text", "text": "**Looking it up**"}], "encrypted_content": "gAAAAABovu04NfMAtSuI1WN8"},
+    {"type": "message", "id": "msg_68af4033c68481938b9d6a14d5d1d9f0", "role": "assistant", "status": "completed", "phase": "commentary", "content": [{"type": "output_text", "text": "Let me look.", "annotations": [], "logprobs": []}]},
+    {"type": "function_call", "id": "fc_68af40337e58819392e935fb404414d0", "call_id": "call_abc", "name": "find_dish", "arguments": "{\"query\": \"apple pie\", \"limit\": 3}", "status": "completed"},
+    {"type": "function_call", "id": "fc_68af4034a3c481939ac0f1ae64c9f0b7", "call_id": "call_def", "name": "get_price", "arguments": "{\"dish\":\"apple pie\"}", "status": "completed"},
+    {"type": "function_call_output", "call_id": "call_def", "output": "4.50 \u20ac"},
+    {"type": "function_call_output", "call_id": "call_abc", "output": [{"type": "input_text", "text": "Apple pie, "}, {"type": "input_text", "text": "every day."}]},
+    {"type": "message", "id": "msg_68af4050ccdc81939c20c8b2c9a5c6f1", "role": "assistant", "status": "completed", "phase": "final_answer", "content": [{"type": "output_text", "text": "Yes, for 4.50 \u20ac.", "annotations": []}]},
+    {"role": "user", "content": "And with cream?"}
+  ],
+  "tools": [
+    {"type": "function", "name": "find_dish", "description": "Looks a dish up.", "strict": false, "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}},
+    {"type": "function", "name": "get_price", "description": null, "strict": null, "parameters": {"type": "object", "properties": {"dish": {"type": "string"}}}}
+  ],
+  "tool_choice": "auto",
+  "parallel_tool_calls": true,
+  "max_output_tokens": 300,
+  "temperature": 0.2,
+  "top_p": 0.95,
+  "metadata": {"table": "7"},
+  "prompt_cache_key": "table-7",
+  "safety_identifier": "guest-12"
+}

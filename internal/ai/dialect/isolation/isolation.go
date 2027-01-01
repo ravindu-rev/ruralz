@@ -9,10 +9,11 @@
 //
 // CacheKey or RandomCacheKey gives an attempt its Attempt.PromptCacheKey.
 // Keeper.Holder says which provider keeps the stored state that a request names,
-// and Keeper.Resolve what that calls it, for Attempt.StoredIDs. Keeper.Tagger
-// gives the Reader or the Scanner of the answer its AnswerOptions.Tag. On a Route
-// without an auth-class Policy nothing tells callers apart, so none of them is
-// called and keys and IDs pass both ways.
+// and Keeper.Resolve what that calls it, for Attempt.StoredIDs. Keeper.Origins says
+// where the items of a conversation are from that the client holds itself, for
+// Attempt.Origins. Keeper.Tagger gives the Reader or the Scanner of the answer its
+// AnswerOptions.Tag. On a Route without an auth-class Policy nothing tells callers apart,
+// so none of them is called and keys and IDs pass both ways.
 //
 // A principal is what internal/identity makes of a verified credential, and ""
 // for a request that has none.
@@ -173,24 +174,12 @@ func (k *Keeper) find(principal string, providers []string, r *dialect.Request, 
 	case k == nil:
 		return refuse(r.StoredIDs[0], reasonNoKey)
 	}
-	signers := make([]*signer, len(providers))
-	for i, name := range providers {
-		signers[i] = k.signer(principal, name)
-	}
+	signers := k.signers(principal, providers)
 	// holder is the position of the provider of the IDs so far.
 	holder := -1
-	find := func(tagged string) (id string, at int) {
-		id, tag, ok := cutTag(tagged)
-		if !ok {
-			return "", -1
-		}
-		if holder >= 0 && signers[holder].matches(id, tag) {
-			return id, holder
-		}
-		return id, slices.IndexFunc(signers, func(s *signer) bool { return s.matches(id, tag) })
-	}
 	for _, stored := range r.StoredIDs {
-		id, at := find(stored.ID)
+		id, tag, _ := cutTag(stored.ID)
+		at := giver(signers, holder, id, tag)
 		switch {
 		case at < 0:
 			return refuse(stored, reasonForeign)
@@ -201,6 +190,58 @@ func (k *Keeper) find(principal string, providers []string, r *dialect.Request, 
 		holder = at
 	}
 	return providers[holder], nil
+}
+
+// Origins returns where each of the Items of r is from: which of the AIProviders with
+// the names providers has given it to principal. An item holds all that it stands for, so
+// none is refused, and the client can go on with a conversation that another provider, or
+// none of these, has answered so far.
+//
+// The caller reserves the list before it asks, jsonval.ListSize[dialect.Origin] of the
+// number of Items. Beside that it takes less than 4 KiB for each of the providers.
+func (k *Keeper) Origins(principal string, providers []string, r *dialect.Request) []dialect.Origin {
+	if len(r.Items) == 0 {
+		return nil
+	}
+	var signers []*signer
+	if k != nil && principal != "" {
+		signers = k.signers(principal, providers)
+	}
+	origins, last := make([]dialect.Origin, len(r.Items)), -1
+	for i := range r.Items {
+		id, tag, ok := cutTag(r.Items[i].ID)
+		if !ok {
+			continue
+		}
+		if at := giver(signers, last, id, tag); at >= 0 {
+			origins[i], last = dialect.Origin{Account: providers[at], ID: id}, at
+		} else {
+			origins[i].Account = dialect.NoAccount
+		}
+	}
+	return origins
+}
+
+// signers returns one for principal and each of the providers.
+func (k *Keeper) signers(principal string, providers []string) []*signer {
+	out := make([]*signer, len(providers))
+	for i, name := range providers {
+		out[i] = k.signer(principal, name)
+	}
+	return out
+}
+
+// giver returns the position of the one of signers that has made the tag of id, and -1
+// for none. It asks the one at last first, unless that is below 0: most of the IDs in a
+// request are of one provider.
+func giver(signers []*signer, last int, id, tag string) int {
+	if tag == "" {
+		return -1
+	}
+	if last >= 0 && signers[last].matches(id, tag) {
+		return last
+	}
+	return slices.IndexFunc(signers, func(s *signer) bool { return s.matches(id, tag) })
 }
 
 // cutTag splits a tagged ID. One that is longer than any that gets a tag has

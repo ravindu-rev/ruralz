@@ -27,7 +27,9 @@ type script struct {
 	vectors map[string][]float64
 	marks   []mark
 	stored  []string
-	serial  int
+	// thoughts are what the account has signed, the newest maxStored of them.
+	thoughts []thought
+	serial   int
 }
 
 // mark flags the inputs of a moderation call that hold a phrase.
@@ -138,8 +140,8 @@ func (s *Server) SetCredentials(c Credentials) error {
 }
 
 // Store makes ids name stored state of the account, as state from before
-// the test does. A call that names an ID the account does not have is
-// refused.
+// the test does, and as signatures of reasoning that it has signed by then. A
+// call that names an ID the account does not have is refused.
 func (s *Server) Store(ids ...string) { s.script.store(ids...) }
 
 // Enqueue answers the next calls of op with answers, one each and in their

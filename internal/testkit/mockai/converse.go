@@ -52,7 +52,7 @@ func (e *encoder) converseStream() {
 			for _, t := range e.a.Thinking {
 				e.piece(change(object{{"reasoningContent", object{{"text", t}}}}))
 			}
-			e.content(change(object{{"reasoningContent", object{{"signature", signature}}}}))
+			e.content(change(object{{"reasoningContent", object{{"signature", e.signature()}}}}))
 		case "tool_use":
 			// Only a tool use announces its block.
 			e.opening(frame("contentBlockStart", object{index, {"start", object{
@@ -83,7 +83,7 @@ func (e *encoder) converseDocument() object {
 		switch b.kind {
 		case "thinking":
 			content = append(content, object{{"reasoningContent", object{{"reasoningText", object{
-				{"text", strings.Join(e.a.Thinking, "")}, {"signature", signature},
+				{"text", strings.Join(e.a.Thinking, "")}, {"signature", e.signature()},
 			}}}}})
 		case "tool_use":
 			input, err := arguments(b.call.Arguments)

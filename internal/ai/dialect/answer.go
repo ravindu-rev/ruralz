@@ -36,11 +36,18 @@ type Format struct {
 	// ask for its usage chunk, which the Node needs all the same.
 	HideUsage bool
 
-	// What a Translator has to know of the request: whether the client offered
-	// functions, as before OpenAI had tools, or wants vectors in base64, and
-	// the model that the provider got.
+	// What a Translator has to know of the request: the API of the client,
+	// whether it offered functions, as before OpenAI had tools, or wants vectors
+	// in base64, and the model that the provider got.
+	client         API
 	legacy, base64 bool
 	model          string
+	// What a client of the Responses API asks for beside the answer: the
+	// reasoning, a summary of it and log probabilities. maker and state are for
+	// the reasoning that the Node seals, as in recall.
+	reasons, summary, logprobs bool
+	maker                      sealName
+	state                      string
 	// texts is how many texts a request for embeddings or for a moderation has.
 	// The answer has one result for each: one that has another number of them says
 	// nothing about some text, and nobody knows of which.
@@ -739,36 +746,51 @@ func openText(x *jsonval.Index, text []byte, b *budget) ([]byte, error) {
 // half a surrogate pair replaced by a character of the same length, so
 // whatever sits in the copy sits at the same place in the text.
 func repair(text []byte) []byte {
-	const replacement = `\ufffd`
 	out := slices.Clone(text)
-	for i := 0; i < len(out); {
-		switch c := out[i]; {
+	mend(out, true)
+	return out
+}
+
+// mend is repair in place, and returns how much of the text is whole. Unless this is the
+// last of it, half a character at the very end stays as it is, for what comes behind it may
+// be the other half.
+func mend(text []byte, last bool) int {
+	const replacement = `\ufffd`
+	for i := 0; i < len(text); {
+		switch c := text[i]; {
 		case c == '\\':
-			unit, ok := hexUnit(out[i:])
-			switch {
-			case !ok:
+			unit, ok := hexUnit(text[i:])
+			if !ok {
 				i += 2
-			case unit < 0xD800 || unit > 0xDFFF:
-				i += len(replacement)
+				continue
+			}
+			next := i + len(replacement)
+			if unit < 0xD800 || unit > 0xDFFF {
+				i = next
+				continue
+			}
+			low, ok := hexUnit(text[next:])
+			switch first := unit < 0xDC00; {
+			case first && ok && low >= 0xDC00 && low <= 0xDFFF:
+				i = next + len(replacement)
+			case first && !last && next == len(text):
+				return i
 			default:
-				low, ok := hexUnit(out[i+len(replacement):])
-				if ok && unit < 0xDC00 && low >= 0xDC00 && low <= 0xDFFF {
-					i += 2 * len(replacement)
-					continue
-				}
-				i += copy(out[i:], replacement)
+				i += copy(text[i:], replacement)
 			}
 		case c < utf8.RuneSelf:
 			i++
+		case !last && !utf8.FullRune(text[i:]):
+			return i
 		default:
-			char, n := utf8.DecodeRune(out[i:])
+			char, n := utf8.DecodeRune(text[i:])
 			if char == utf8.RuneError && n == 1 {
-				out[i] = '?'
+				text[i] = '?'
 			}
 			i += n
 		}
 	}
-	return out
+	return len(text)
 }
 
 // hexUnit returns the UTF-16 code unit of the \u escape that text starts

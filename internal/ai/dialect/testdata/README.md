@@ -68,17 +68,18 @@ What `Request.Call` and the `Translator` make of the requests and the answers of
 
 | File | Content |
 |---|---|
-| `matrix.txt` | One request for each field, each kind of content and each value that the dialects treat apart. The plain request stands first, for the others only what they add to it or take from it, and a refusal with its field where the dialect has no way to say it |
+| `matrix.txt`, `responses.txt` | One request of Chat Completions, or of Responses, for each field, each kind of content and each value that the dialects treat apart. The plain request stands first, for the others only what they add to it or take from it, and a refusal with its field where the dialect has no way to say it. `responses.txt` also has what the answer repeats of each request |
 | `stored.txt` | Input that a provider has stored or would have to fetch, in every spelling of its URL, with its class of uninspected input and what each dialect gets of it |
 | `embeddings.txt` | Requests for embeddings, as path and body |
 | `<name>.calls.txt` | The whole call of every dialect for the request `<name>.json`: method, path, header fields and body |
 | `answers/<name>.<ext>.txt` | What the client gets for the answer `answers/<name>.<ext>`: for each frame the events, whether they commit and what the model wrote, and at the end how the answer ended and what it used. A document is translated as one and as a stream |
+| `responses/<name>.<ext>.txt` | The same for a client of Responses that asks for the reasoning of the model |
 
 | Dialect | Source |
 |---|---|
-| `openai` | <https://github.com/openai/openai-python/tree/main/src/openai/types/chat>, <https://github.com/openai/openai-python/blob/main/src/openai/types/embedding_create_params.py> |
-| `anthropic` | <https://platform.claude.com/docs/en/api/messages/create>, <https://platform.claude.com/docs/en/api/openai-sdk>, <https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons> |
-| `gemini` | <https://ai.google.dev/api/generate-content>, <https://ai.google.dev/api/embeddings>, <https://aistudio.google.com/docs/openai>, <https://aistudio.google.com/docs/function-calling>, <https://aistudio.google.com/docs/thought-signatures>, <https://aistudio.google.com/docs/file-input-methods> |
-| `bedrock` | <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html>, <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStreamOutput.html>, <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_DocumentBlock.html>, <https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html> |
+| `openai` | <https://github.com/openai/openai-python/tree/main/src/openai/types/chat>, <https://github.com/openai/openai-python/tree/main/src/openai/types/responses>, <https://developers.openai.com/api/docs/guides/reasoning>, <https://github.com/openai/openai-python/blob/main/src/openai/types/embedding_create_params.py> |
+| `anthropic` | <https://platform.claude.com/docs/en/api/messages/create>, <https://platform.claude.com/docs/en/api/openai-sdk>, <https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons>, <https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration>, <https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks>, <https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks> |
+| `gemini` | <https://ai.google.dev/api/generate-content>, <https://ai.google.dev/api/embeddings>, <https://aistudio.google.com/docs/openai>, <https://aistudio.google.com/docs/function-calling>, <https://aistudio.google.com/docs/thinking>, <https://aistudio.google.com/docs/thought-signatures>, <https://aistudio.google.com/docs/file-input-methods> |
+| `bedrock` | <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html>, <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStreamOutput.html>, <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_DocumentBlock.html>, <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ToolResultContentBlock.html>, <https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ReasoningTextBlock.html>, <https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-extended-thinking.html>, <https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html> |
 | `mistral` | <https://docs.mistral.ai/openapi.yaml>, <https://github.com/mistralai/mistral-common/blob/main/src/mistral_common/protocol/instruct/validator.py> |
 | `ollama` | <https://docs.ollama.com/api/openai-compatibility>, <https://github.com/ollama/ollama/blob/main/openai/openai.go> |

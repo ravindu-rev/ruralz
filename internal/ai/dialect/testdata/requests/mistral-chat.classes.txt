@@ -21,7 +21,7 @@ messages[0].content[1]{"added_later":...}	other text	other text
 messages[0].content[1]{"added_later":{"items":[...]}}	other text	other text
 messages[0].content[1]{...:true}	other text	-
 messages[0].content[1].type	by-reference	by-reference
-messages[0].content[1].thinking	text	text
+messages[0].content[1].thinking	reasoning	reasoning
 messages[0].content[1].thinking[0]	refused	refused
 messages[0].content[1].thinking[0]{"added_later":...}	other text	other text
 messages[0].content[1].thinking[0]{"added_later":{"items":[...]}}	other text	other text
@@ -126,7 +126,7 @@ messages[2].content[0]{"added_later":...}	other text	other text
 messages[2].content[0]{"added_later":{"items":[...]}}	other text	other text
 messages[2].content[0]{...:true}	other text	-
 messages[2].content[0].type	by-reference	by-reference
-messages[2].content[0].thinking	text	text
+messages[2].content[0].thinking	reasoning	reasoning
 messages[2].content[0].thinking[0]	refused	refused
 messages[2].content[0].thinking[0]{"added_later":...}	other text	other text
 messages[2].content[0].thinking[0]{"added_later":{"items":[...]}}	other text	other text

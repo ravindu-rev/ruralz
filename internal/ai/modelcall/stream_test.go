@@ -110,27 +110,24 @@ func streams() []streamed {
 		`{"type":"message_stop"}`,
 	}
 	anthropicRuns := []string{"think secret", "a secret b secret", `{"q":"secret"}`}
+	responsesFrames := []string{
+		`{"type":"response.created","sequence_number":0,"response":{"id":"r1","object":"response","status":"in_progress","model":"m","output":[]}}`,
+		`{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"m1","type":"message","status":"in_progress","role":"assistant","content":[]}}`,
+		`{"type":"response.output_text.delta","sequence_number":2,"item_id":"m1","output_index":0,"content_index":0,"delta":"a sec"}`,
+		`{"type":"response.output_text.delta","sequence_number":3,"item_id":"m1","output_index":0,"content_index":0,"delta":"ret b secret"}`,
+		`{"type":"response.output_text.done","sequence_number":4,"item_id":"m1","output_index":0,"content_index":0,"text":"a secret b secret"}`,
+		`{"type":"response.output_item.added","sequence_number":5,"output_index":1,"item":{"id":"f1","type":"function_call","call_id":"t1","name":"f","arguments":""}}`,
+		`{"type":"response.function_call_arguments.delta","sequence_number":6,"item_id":"f1","output_index":1,"delta":"{\"q\":\"se"}`,
+		`{"type":"response.function_call_arguments.delta","sequence_number":7,"item_id":"f1","output_index":1,"delta":"cret\"}"}`,
+		`{"type":"response.function_call_arguments.done","sequence_number":8,"item_id":"f1","output_index":1,"arguments":"{\"q\":\"secret\"}"}`,
+		`{"type":"response.completed","sequence_number":9,"response":{"id":"r1","object":"response","status":"completed","model":"m","output":[{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"a secret b secret","annotations":[]}]},{"id":"f1","type":"function_call","call_id":"t1","name":"f","arguments":"{\"q\":\"secret\"}"}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}`,
+	}
+	const input = `{"model":"chat","stream":true,"input":"hello"}`
 	return []streamed{
 		{"the façade", modelcalltest.Request{Body: messages}, sse, chatFrames, chatRuns},
 		{"Chat Completions", modelcalltest.Request{Dialect: v1alpha1.AIDialectOpenAI, Body: messages}, sse, chatFrames, chatRuns},
-		{
-			"Responses",
-			modelcalltest.Request{Dialect: v1alpha1.AIDialectOpenAI, Path: "/v1/responses", Body: `{"model":"chat","stream":true,"input":"hello"}`},
-			sse,
-			[]string{
-				`{"type":"response.created","sequence_number":0,"response":{"id":"r1","object":"response","status":"in_progress","model":"m","output":[]}}`,
-				`{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"id":"m1","type":"message","status":"in_progress","role":"assistant","content":[]}}`,
-				`{"type":"response.output_text.delta","sequence_number":2,"item_id":"m1","output_index":0,"content_index":0,"delta":"a sec"}`,
-				`{"type":"response.output_text.delta","sequence_number":3,"item_id":"m1","output_index":0,"content_index":0,"delta":"ret b secret"}`,
-				`{"type":"response.output_text.done","sequence_number":4,"item_id":"m1","output_index":0,"content_index":0,"text":"a secret b secret"}`,
-				`{"type":"response.output_item.added","sequence_number":5,"output_index":1,"item":{"id":"f1","type":"function_call","call_id":"t1","name":"f","arguments":""}}`,
-				`{"type":"response.function_call_arguments.delta","sequence_number":6,"item_id":"f1","output_index":1,"delta":"{\"q\":\"se"}`,
-				`{"type":"response.function_call_arguments.delta","sequence_number":7,"item_id":"f1","output_index":1,"delta":"cret\"}"}`,
-				`{"type":"response.function_call_arguments.done","sequence_number":8,"item_id":"f1","output_index":1,"arguments":"{\"q\":\"secret\"}"}`,
-				`{"type":"response.completed","sequence_number":9,"response":{"id":"r1","object":"response","status":"completed","model":"m","output":[{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"a secret b secret","annotations":[]}]},{"id":"f1","type":"function_call","call_id":"t1","name":"f","arguments":"{\"q\":\"secret\"}"}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}`,
-			},
-			[]string{"a secret b secret", `{"q":"secret"}`},
-		},
+		{"Responses", modelcalltest.Request{Dialect: v1alpha1.AIDialectOpenAI, Path: "/v1/responses", Body: input}, sse, responsesFrames, chatRuns},
+		{"the façade, Responses", modelcalltest.Request{Path: "/v1/responses", Body: input}, sse, responsesFrames, chatRuns},
 		{
 			"Messages",
 			modelcalltest.Request{Dialect: v1alpha1.AIDialectAnthropic, Body: `{"model":"chat","max_tokens":5,"stream":true,"messages":[{"role":"user","content":"hello"}]}`},
@@ -848,6 +845,14 @@ func TestAnswerDocument(t *testing.T) {
 			modelcalltest.Request{Dialect: v1alpha1.AIDialectOpenAI, Path: "/v1/responses", Body: `{"model":"chat","input":"hello"}`},
 			`{"id":"r1","object":"response","status":"completed","output":[{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"a secret","annotations":[]}]}]}`,
 			[]string{"a secret"},
+		},
+		{
+			"the façade, Responses",
+			modelcalltest.Request{Path: "/v1/responses", Body: `{"model":"chat","input":"hello"}`},
+			`{"id":"r1","object":"response","status":"completed","output":[{"id":"rs1","type":"reasoning","summary":[{"type":"summary_text","text":"think secret"}],"encrypted_content":"c2VjcmV0"},` +
+				`{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"a secret","annotations":[]},{"type":"refusal","refusal":"no secret"}]},` +
+				`{"id":"f1","type":"function_call","call_id":"t1","name":"f","arguments":"{\"q\":\"secret\"}"}]}`,
+			[]string{"think secret", "a secret", "no secret", "f", `{"q":"secret"}`},
 		},
 		{
 			"Messages",

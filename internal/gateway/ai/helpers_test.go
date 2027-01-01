@@ -242,7 +242,7 @@ func (g *rig) provider(name string, d v1alpha1.AIDialect, change ...func(*v1alph
 	// The mock outlives the context of the test, whose end comes before the
 	// cleanups.
 	m, err := mockai.Start(context.WithoutCancel(g.t.Context()), mockai.Config{
-		Dialect: d, TLS: config, Prefix: g.prefix, Credentials: mockai.Credentials{APIKey: providerKey},
+		Dialect: d, TLS: config, Prefix: g.prefix, Credentials: mockai.Credentials{APIKey: providerKey}, Account: name,
 	})
 	if err != nil {
 		g.t.Fatal(err)

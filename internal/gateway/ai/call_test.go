@@ -6,6 +6,7 @@ package ai
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -438,15 +439,19 @@ func TestNothingOfTheClientReachesAProvider(t *testing.T) {
 		})
 	}
 	for _, d := range dialects() {
-		t.Run("façade "+string(d), func(t *testing.T) {
-			g := newRig(t)
-			g.provider("acme", d, allow)
-			r := g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
-			if s := g.send(r, request{header: sent(nil), body: chat("")}); s.status() != http.StatusOK {
-				t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
-			}
-			check(t, g.call("acme", 0))
-		})
+		for _, api := range facades() {
+			t.Run("façade "+string(d)+", "+api.name, func(t *testing.T) {
+				g := newRig(t)
+				g.provider("acme", d, allow)
+				r := g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
+				q := api.ask(false, "")
+				q.header = sent(nil)
+				if s := g.send(r, q); s.status() != http.StatusOK {
+					t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
+				}
+				check(t, g.call("acme", 0))
+			})
+		}
 	}
 	// What a client puts into the query beside the parameters of the operation never gets
 	// as far as a provider.
@@ -678,37 +683,44 @@ func member(t *testing.T, b []byte, name string) string {
 // and one that nobody knows shares its own with no other request
 // (docs/architecture/06-ai-llm-gateway.md "Shared provider accounts").
 func TestPromptCacheKey(t *testing.T) {
-	key := func(t *testing.T, native v1alpha1.AIDialect, isolated bool, d v1alpha1.AIDialect, principal, more string) string {
-		t.Helper()
-		g := newRig(t)
-		g.provider("acme", d)
-		r := g.route(setup{native: native, options: Options{Isolated: isolated}, models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
-		if s := g.send(r, request{principal: principal, body: chat(more)}); s.status() != http.StatusOK {
-			t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
-		}
-		return member(t, g.call("acme", 0).Body, "prompt_cache_key")
-	}
 	const own = `"prompt_cache_key":"mine"`
-	for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectMistral} {
-		for _, native := range []v1alpha1.AIDialect{"", d} {
-			alice, again := key(t, native, true, d, "alice", ""), key(t, native, true, d, "alice", "")
-			mine, bob := key(t, native, true, d, "alice", own), key(t, native, true, d, "bob", own)
-			nobody := key(t, native, true, d, "", own)
-			if alice == "" || alice != again {
-				t.Errorf("%s: alice gets the keys %q and %q, want the same twice", d, alice, again)
+	for _, api := range facades() {
+		key := func(t *testing.T, native v1alpha1.AIDialect, isolated bool, d v1alpha1.AIDialect, principal, more string) string {
+			t.Helper()
+			g := newRig(t)
+			g.provider("acme", d)
+			r := g.route(setup{native: native, options: Options{Isolated: isolated}, models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
+			q := api.ask(false, more)
+			q.principal = principal
+			if s := g.send(r, q); s.status() != http.StatusOK {
+				t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
 			}
-			if all := []string{alice, mine, bob, nobody}; len(slices.Compact(slices.Sorted(slices.Values(all)))) != 4 || slices.Contains(all, "mine") {
-				t.Errorf("%s: the keys %q are not four, or one is that of a client", d, all)
-			}
-			if got := key(t, native, false, d, "", own); got != "mine" {
-				t.Errorf("%s: without an auth-class Policy the key is %q, want that of the client", d, got)
+			return member(t, g.call("acme", 0).Body, "prompt_cache_key")
+		}
+		for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectMistral} {
+			for _, native := range []v1alpha1.AIDialect{"", d} {
+				if native == v1alpha1.AIDialectMistral && api.name == "responses" {
+					continue // it has no such API
+				}
+				alice, again := key(t, native, true, d, "alice", ""), key(t, native, true, d, "alice", "")
+				mine, bob := key(t, native, true, d, "alice", own), key(t, native, true, d, "bob", own)
+				nobody := key(t, native, true, d, "", own)
+				if alice == "" || alice != again {
+					t.Errorf("%s, %s: alice gets the keys %q and %q, want the same twice", api.name, d, alice, again)
+				}
+				if all := []string{alice, mine, bob, nobody}; len(slices.Compact(slices.Sorted(slices.Values(all)))) != 4 || slices.Contains(all, "mine") {
+					t.Errorf("%s, %s: the keys %q are not four, or one is that of a client", api.name, d, all)
+				}
+				if got := key(t, native, false, d, "", own); got != "mine" {
+					t.Errorf("%s, %s: without an auth-class Policy the key is %q, want that of the client", api.name, d, got)
+				}
 			}
 		}
-	}
-	// No other dialect takes one.
-	for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectAnthropic, v1alpha1.AIDialectGemini, v1alpha1.AIDialectBedrock, v1alpha1.AIDialectOllama} {
-		if got := key(t, "", true, d, "alice", own); got != "" {
-			t.Errorf("%s: the provider gets the key %q", d, got)
+		// No other dialect takes one.
+		for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectAnthropic, v1alpha1.AIDialectGemini, v1alpha1.AIDialectBedrock, v1alpha1.AIDialectOllama} {
+			if got := key(t, "", true, d, "alice", own); got != "" {
+				t.Errorf("%s, %s: the provider gets the key %q", api.name, d, got)
+			}
 		}
 	}
 	// A request without a principal gets another key every time.
@@ -757,39 +769,43 @@ func TestStoredState(t *testing.T) {
 		}
 		return ""
 	}
-	for _, stream := range []bool{false, true} {
-		for _, isolated := range []bool{true, false} {
-			g := newRig(t)
-			g.provider("acme", v1alpha1.AIDialectOpenAI)
-			g.provider("second", v1alpha1.AIDialectOpenAI)
-			model := func(providers ...string) *Route {
-				return g.route(setup{native: v1alpha1.AIDialectOpenAI, options: Options{Isolated: isolated}, models: []*modelcall.Model{g.model("chat", capped(), providers...)}})
-			}
-			s := g.send(model("acme"), first(stream))
-			if s.status() != http.StatusOK || s.code() != "" {
-				t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
-			}
-			got := id(t, s.got.String(), stream)
-			own := strings.HasPrefix(got, "resp_") && len(got) == len("resp_000000000000000000000001")
-			if own == isolated {
-				t.Errorf("streamed %v, isolated %v: the client gets the ID %q", stream, isolated, got)
-			}
-			// The candidate that is asked first has not stored the response.
-			order := []string{"acme", "second"}
-			if isolated {
-				order = []string{"second", "acme"}
-			}
-			next := first(false)
-			next.body = `{"model":"chat","previous_response_id":"` + got + `","input":"Go on."}`
-			if s := g.send(model(order...), next); s.status() != http.StatusOK {
-				t.Fatalf("streamed %v, isolated %v: the next turn is answered %d %s: %s", stream, isolated, s.status(), s.code(), s.got.String())
-			}
-			c := g.call("acme", 1)
-			if stored := member(t, c.Body, "previous_response_id"); !strings.HasPrefix(stored, "resp_") || len(stored) != len("resp_000000000000000000000001") {
-				t.Errorf("the provider reads the ID %q, want its own", stored)
-			}
-			if n := len(g.mocks["second"].Calls()); n != 0 {
-				t.Errorf("a provider that does not have the state has got %d calls", n)
+	for _, native := range []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, ""} {
+		for _, stream := range []bool{false, true} {
+			for _, isolated := range []bool{true, false} {
+				t.Run(fmt.Sprintf("surface %q, streamed %v, isolated %v", native, stream, isolated), func(t *testing.T) {
+					g := newRig(t)
+					g.provider("acme", v1alpha1.AIDialectOpenAI)
+					g.provider("second", v1alpha1.AIDialectOpenAI)
+					model := func(providers ...string) *Route {
+						return g.route(setup{native: native, options: Options{Isolated: isolated}, models: []*modelcall.Model{g.model("chat", capped(), providers...)}})
+					}
+					s := g.send(model("acme"), first(stream))
+					if s.status() != http.StatusOK || s.code() != "" {
+						t.Fatalf("answered %d %s: %s", s.status(), s.code(), s.got.String())
+					}
+					got := id(t, s.got.String(), stream)
+					own := strings.HasPrefix(got, "resp_") && len(got) == len("resp_000000000000000000000001")
+					if own == isolated {
+						t.Errorf("the client gets the ID %q", got)
+					}
+					// The candidate that is asked first has not stored the response.
+					order := []string{"acme", "second"}
+					if isolated {
+						order = []string{"second", "acme"}
+					}
+					next := first(false)
+					next.body = `{"model":"chat","previous_response_id":"` + got + `","input":"Go on."}`
+					if s := g.send(model(order...), next); s.status() != http.StatusOK {
+						t.Fatalf("the next turn is answered %d %s: %s", s.status(), s.code(), s.got.String())
+					}
+					c := g.call("acme", 1)
+					if stored := member(t, c.Body, "previous_response_id"); !strings.HasPrefix(stored, "resp_") || len(stored) != len("resp_000000000000000000000001") {
+						t.Errorf("the provider reads the ID %q, want its own", stored)
+					}
+					if n := len(g.mocks["second"].Calls()); n != 0 {
+						t.Errorf("a provider that does not have the state has got %d calls", n)
+					}
+				})
 			}
 		}
 	}

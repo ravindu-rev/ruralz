@@ -64,13 +64,13 @@ type run struct {
 	// off reports that the client has left, or that nobody waits for this call.
 	off func() bool
 
-	// msg is the request, request what the decoder has made of it, ids what the
-	// provider calls the stored state in there, principal who asks, and key the
-	// prompt_cache_key for those providers that take one. id is that of an answer
-	// whose provider gives none.
+	// msg is the request, request what the decoder has made of it, known what the
+	// providers call what that names, principal who asks, and key the prompt_cache_key
+	// for those providers that take one. id is that of an answer whose provider gives
+	// none.
 	msg       message
 	request   *dialect.Request
-	ids       []string
+	known     known
 	principal string
 	key, id   string
 
@@ -82,7 +82,7 @@ type run struct {
 
 	// to is the candidate that is asked and target how it is called. made is the
 	// call for it, of the request madeOf, payload its body, and paid what the account
-	// holds for the bytes of that which are not those of the request.
+	// holds for the bytes of that which are not those of the request, and for its echo.
 	to      *modelcall.Candidate
 	target  *Target
 	made    *dialect.Call
@@ -699,7 +699,7 @@ func (r *run) done() {
 	if d := r.draft; d != nil {
 		// Its request belongs to the step, and not to the exchange.
 		r.call.Forget()
-		if r.draft, r.request, r.ids = nil, nil, nil; d.body != nil {
+		if r.draft, r.request, r.known = nil, nil, (known{}); d.body != nil {
 			d.body.Release()
 		}
 	}

@@ -6,6 +6,7 @@
 package protocol
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"net/http"
@@ -234,57 +235,71 @@ func casePromptCacheFacade(t *testing.T, n *dialectNode) {
 		hour  = `{"type":"ephemeral","ttl":"1h"}`
 		point = `{"mode":"explicit","ttl":"30m"}`
 	)
-	body := `{"model":"%m","max_tokens":9,"cache_control":{"type":"ephemeral"},"messages":[` +
+	chat := chatRequest("%m", "")
+	chat.Body = []byte(`{"model":"%m","max_tokens":9,"cache_control":{"type":"ephemeral"},"messages":[` +
 		`{"role":"system","content":[{"type":"text","text":"Be brief.","cache_control":` + hour + `}]},` +
-		`{"role":"user","content":[{"type":"text","text":"One.","cache_control":` + hour + `,"prompt_cache_breakpoint":` + point + `},{"type":"text","text":"Two."}]}]}`
+		`{"role":"user","content":[{"type":"text","text":"One.","cache_control":` + hour + `,"prompt_cache_breakpoint":` + point + `},{"type":"text","text":"Two."}]}]}`)
+	responses := responsesRequest("%m", "")
+	responses.Body = []byte(`{"model":"%m","max_output_tokens":9,"cache_control":{"type":"ephemeral"},"input":[` +
+		`{"role":"system","content":[{"type":"input_text","text":"Be brief.","cache_control":` + hour + `}]},` +
+		`{"role":"user","content":[{"type":"input_text","text":"One.","cache_control":` + hour + `,"prompt_cache_breakpoint":` + point + `},{"type":"input_text","text":"Two."}]}]}`)
 	for _, d := range spoken() {
 		t.Run(string(d), func(t *testing.T) {
-			eachProto(t, servedProtos(), func(t *testing.T, p proto) {
-				r := chatRequest(string(d), "")
-				r.Body = []byte(strings.Replace(body, "%m", string(d), 1))
-				if got := n.do(t, p, r); got.Status != http.StatusOK {
-					t.Fatalf("response %v, want 200", got)
-				}
-				sent := n.called(t, d).Body
-				var got struct {
-					CacheControl any `json:"cache_control"`
-					System       []map[string]any
-					Messages     []struct{ Content any }
-				}
-				if err := json.Unmarshal(sent, &got); err != nil {
-					t.Fatalf("%v in %s", err, sent)
-				}
-				value := func(text string) (v any) {
-					if err := json.Unmarshal([]byte(text), &v); err != nil {
-						t.Fatal(err)
-					}
-					return v
-				}
-				var system, content, whole any
-				switch d {
-				case v1alpha1.AIDialectAnthropic:
-					system = value(`[{"type":"text","text":"Be brief.","cache_control":` + hour + `}]`)
-					content = value(`[{"type":"text","text":"One.","cache_control":` + hour + `},{"type":"text","text":"Two."}]`)
-					whole = value(`{"type":"ephemeral"}`)
-				case v1alpha1.AIDialectBedrock:
-					system = value(`[{"text":"Be brief."},{"cachePoint":{"type":"default","ttl":"1h"}}]`)
-					content = value(`[{"text":"One."},{"cachePoint":{"type":"default","ttl":"1h"}},{"text":"Two."},{"cachePoint":{"type":"default"}}]`)
-				default:
-					if text := string(sent); strings.Contains(text, "cache_control") || strings.Contains(text, "cachePoint") || strings.Contains(text, `"prompt_cache_breakpoint":`+point) != (d == v1alpha1.AIDialectOpenAI) {
-						t.Errorf("the provider reads %s, want no marker but its own", text)
-					}
-					return
-				}
-				blocks := make([]any, len(got.System))
-				for i, b := range got.System {
-					blocks[i] = b
-				}
-				if len(got.Messages) != 1 || !reflect.DeepEqual(any(blocks), system) || !reflect.DeepEqual(got.Messages[0].Content, content) || !reflect.DeepEqual(got.CacheControl, whole) {
-					t.Errorf("the provider reads %s, want the instructions %v, the content %v and %v for the whole", sent, system, content, whole)
-				}
-			})
+			facadeMarkers(t, n, d, chat, hour, point)
+		})
+		t.Run(string(d)+", Responses", func(t *testing.T) {
+			facadeMarkers(t, n, d, responses, hour, point)
 		})
 	}
+}
+
+// facadeMarkers checks what the provider of dialect d gets of the markers in ask, of which
+// some have the value hour and one has point.
+func facadeMarkers(t *testing.T, n *dialectNode, d v1alpha1.AIDialect, ask request, hour, point string) {
+	t.Helper()
+	ask.Body = bytes.Replace(ask.Body, []byte("%m"), []byte(d), 1)
+	eachProto(t, servedProtos(), func(t *testing.T, p proto) {
+		if got := n.do(t, p, ask); got.Status != http.StatusOK {
+			t.Fatalf("response %v, want 200", got)
+		}
+		sent := n.called(t, d).Body
+		var got struct {
+			CacheControl any `json:"cache_control"`
+			System       []map[string]any
+			Messages     []struct{ Content any }
+		}
+		if err := json.Unmarshal(sent, &got); err != nil {
+			t.Fatalf("%v in %s", err, sent)
+		}
+		value := func(text string) (v any) {
+			if err := json.Unmarshal([]byte(text), &v); err != nil {
+				t.Fatal(err)
+			}
+			return v
+		}
+		var system, content, whole any
+		switch d {
+		case v1alpha1.AIDialectAnthropic:
+			system = value(`[{"type":"text","text":"Be brief.","cache_control":` + hour + `}]`)
+			content = value(`[{"type":"text","text":"One.","cache_control":` + hour + `},{"type":"text","text":"Two."}]`)
+			whole = value(`{"type":"ephemeral"}`)
+		case v1alpha1.AIDialectBedrock:
+			system = value(`[{"text":"Be brief."},{"cachePoint":{"type":"default","ttl":"1h"}}]`)
+			content = value(`[{"text":"One."},{"cachePoint":{"type":"default","ttl":"1h"}},{"text":"Two."},{"cachePoint":{"type":"default"}}]`)
+		default:
+			if text := string(sent); strings.Contains(text, "cache_control") || strings.Contains(text, "cachePoint") || strings.Contains(text, `"prompt_cache_breakpoint":`+point) != (d == v1alpha1.AIDialectOpenAI) {
+				t.Errorf("the provider reads %s, want no marker but its own", text)
+			}
+			return
+		}
+		blocks := make([]any, len(got.System))
+		for i, b := range got.System {
+			blocks[i] = b
+		}
+		if len(got.Messages) != 1 || !reflect.DeepEqual(any(blocks), system) || !reflect.DeepEqual(got.Messages[0].Content, content) || !reflect.DeepEqual(got.CacheControl, whole) {
+			t.Errorf("the provider reads %s, want the instructions %v, the content %v and %v for the whole", sent, system, content, whole)
+		}
+	})
 }
 
 // caseCachedContent checks a Prompt Cache of gemini, which a request names instead of

@@ -20,12 +20,13 @@ import (
 )
 
 // facadeAnswers returns the fixtures of the answers that a call of the façade
-// can get.
+// can get for a client of Chat Completions.
 func facadeAnswers() []answerFixture {
 	var out []answerFixture
 	for _, f := range answerFixtures() {
-		// The façade speaks neither Responses, InvokeModel nor the native API of Ollama,
-		// and asks Gemini for server-sent events, with whole arguments of the calls.
+		// It speaks Responses to an OpenAI for a client of that alone, never InvokeModel or
+		// the native API of Ollama, and asks Gemini for server-sent events, with whole
+		// arguments of the calls.
 		if f.api != APIResponses && f.api != APIInvoke && f.api != APIOllama && f.framing() != FramingArray && !strings.Contains(f.file, "-partial.") {
 			out = append(out, f)
 		}
@@ -56,6 +57,26 @@ func (f answerFixture) asked(stream bool) Format {
 func answerOf(d v1alpha1.AIDialect, stream bool) Format {
 	to := translated(Endpoint{Dialect: d, Operation: OpGenerate})
 	return Format{Dialect: d, API: to.API, Operation: OpGenerate, Stream: stream, model: "provider-model"}
+}
+
+// asking is a client of the façade that waits for an answer: how the provider gives it,
+// and what the Node says of it.
+type asking struct {
+	name   string
+	format Format
+	o      TranslatorOptions
+}
+
+// askings returns a client of every API that the façade translates the answers of the
+// dialect d into.
+func askings(tb testing.TB, d v1alpha1.AIDialect, stream bool) []asking {
+	tb.Helper()
+	fields := ""
+	if stream {
+		fields = asStream
+	}
+	f, o := responding(tb, targetOf(d), weather(reasoned+fields))
+	return []asking{{"Chat Completions", answerOf(d, stream), options()}, {"Responses", f, o}}
 }
 
 // dumpTranslation writes down everything that a client gets for the frames of
@@ -444,7 +465,7 @@ func answers() []answering {
 		o.ID = id
 		t := NewTranslator(answerOf(v1alpha1.AIDialectGemini, false), FramingNone, o)
 		var w writer
-		t.makeID(&w, 0)
+		t.makeID(&w, "call_", 0)
 		return string(w.buf), strings.TrimSuffix(string(w.buf), "0") + "1"
 	}
 	one, two := made("resp-1")
@@ -622,18 +643,67 @@ func TestTranslatedAnswers(t *testing.T) {
 	}
 }
 
+// TestThoughtInAString: a thought that a provider gives as a string, where its API has a
+// list, is no part of the answer. A client of Chat Completions gets nothing of it, and one
+// of Responses has it in the summary that it asks for.
+func TestThoughtInAString(t *testing.T) {
+	const (
+		d        = v1alpha1.AIDialectMistral
+		thinking = `{"type":"thinking","thinking":"a thought"}`
+		text     = `{"type":"text","text":"Well."}`
+		document = `{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":[` + thinking + `,` + text + `]},"finish_reason":"stop"}]}`
+	)
+	stream := []string{
+		`{"id":"x","choices":[{"index":0,"delta":{"role":"assistant","content":[` + thinking + `]},"finish_reason":null}]}`,
+		`{"id":"x","choices":[{"index":0,"delta":{"content":[` + text + `]},"finish_reason":"stop"}]}`,
+		`[DONE]`,
+	}
+	for _, c := range []struct {
+		name     string
+		stream   bool
+		framing  Framing
+		payloads []string
+	}{
+		{"a stream", true, answerOf(d, true).Framing(""), stream},
+		{"a document as a stream", true, FramingNone, []string{document}},
+		{"a document", false, FramingNone, []string{document}},
+	} {
+		for _, a := range askings(t, d, c.stream) {
+			name := a.name + ", " + c.name
+			events, _ := translation(t, a.format, c.framing, a.o, c.payloads...)
+			if a.format.client == APIResponses {
+				checkResponse(t, name, events, "completed", `reasoning "a thought"`, `message "Well."`)
+			} else if got, wrong := readReply(t, events); got.Text != "Well." || len(wrong) > 0 {
+				t.Errorf("%s: the client has the text %q, %q", name, got.Text, wrong)
+			}
+		}
+	}
+}
+
 // TestTranslatorSplits: however a stream is cut into pieces on its way, the
-// client gets the same bytes.
+// client gets the same bytes, through either API of the façade.
 func TestTranslatorSplits(t *testing.T) {
+	type source struct {
+		answerFixture
+		asking
+	}
+	var all []source
 	for _, f := range facadeAnswers() {
+		all = append(all, source{f, asking{"Chat Completions", f.asked(true), options()}})
+	}
+	for _, f := range responsesAnswers() {
+		format, o := responding(t, targetOf(f.dialect), weather(reasoned+asStream))
+		all = append(all, source{f, asking{"Responses", format, o}})
+	}
+	for _, f := range all {
 		if f.framing() == FramingNone {
 			continue
 		}
-		t.Run(f.file, func(t *testing.T) {
+		t.Run(f.file+" for "+f.name, func(t *testing.T) {
 			body := f.body(t)
 			split := func(pieces ...[]byte) [][]byte { return feed(t, NewFramer(f.framing(), 1<<20), pieces...) }
 			got := func(frames [][]byte) string {
-				tr := NewTranslator(f.asked(true), f.framing(), options())
+				tr := NewTranslator(f.asking.format, f.framing(), f.o)
 				var out []byte
 				take := func(events []*Event, err error) {
 					if err != nil {
@@ -783,9 +853,15 @@ func TestReplay(t *testing.T) {
 	}
 }
 
-// TestTranslatorReasons: every reason that a provider gives for the end of an
-// answer has its word in the format of OpenAI, in a stream and in a document.
-func TestTranslatorReasons(t *testing.T) {
+// ending is an answer with one word that ends for a reason of its provider, and want that
+// in the words of Chat Completions.
+type ending struct {
+	dialect      v1alpha1.AIDialect
+	reason, want string
+}
+
+// endings returns one for every reason that a provider gives.
+func endings() []ending {
 	const (
 		anthropic = v1alpha1.AIDialectAnthropic
 		gemini    = v1alpha1.AIDialectGemini
@@ -793,38 +869,7 @@ func TestTranslatorReasons(t *testing.T) {
 		mistral   = v1alpha1.AIDialectMistral
 		ollama    = v1alpha1.AIDialectOllama
 	)
-	// Each writes an answer with one word that ends for the reason.
-	stream := map[v1alpha1.AIDialect]func(reason string) []string{
-		anthropic: func(reason string) []string {
-			return []string{
-				`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"a"}}`,
-				`{"type":"message_delta","delta":{"stop_reason":"` + reason + `"},"usage":{"output_tokens":1}}`, `{"type":"message_stop"}`,
-			}
-		},
-		gemini: func(reason string) []string {
-			return []string{`{"candidates":[{"content":{"parts":[{"text":"a"}]},"finishReason":"` + reason + `"}]}`}
-		},
-		bedrock: func(reason string) []string {
-			return []string{`contentBlockDelta {"contentBlockIndex":0,"delta":{"text":"a"}}`, `messageStop {"stopReason":"` + reason + `"}`, `metadata {}`}
-		},
-		mistral: func(reason string) []string {
-			return []string{`{"choices":[{"delta":{"content":"a"},"finish_reason":"` + reason + `"}]}`, `[DONE]`}
-		},
-		ollama: func(reason string) []string {
-			return []string{`{"choices":[{"delta":{"content":"a"},"finish_reason":null}]}`, `{"choices":[{"delta":{"content":""},"finish_reason":"` + reason + `"}]}`, `[DONE]`}
-		},
-	}
-	document := map[v1alpha1.AIDialect]string{
-		anthropic: `{"content":[{"type":"text","text":"a"}],"stop_reason":"%s"}`,
-		gemini:    `{"candidates":[{"content":{"parts":[{"text":"a"}]},"finishReason":"%s"}]}`,
-		bedrock:   `{"output":{"message":{"content":[{"text":"a"}]}},"stopReason":"%s"}`,
-		mistral:   `{"choices":[{"message":{"content":"a"},"finish_reason":"%s"}]}`,
-		ollama:    `{"choices":[{"message":{"content":"a"},"finish_reason":"%s"}]}`,
-	}
-	for _, c := range []struct {
-		dialect      v1alpha1.AIDialect
-		reason, want string
-	}{
+	return []ending{
 		{anthropic, "end_turn", "stop"},
 		{anthropic, "stop_sequence", "stop"},
 		{anthropic, "max_tokens", "length"},
@@ -853,16 +898,54 @@ func TestTranslatorReasons(t *testing.T) {
 		{ollama, "stop", "stop"},
 		{ollama, "length", "length"},
 		{ollama, "tool_calls", "tool_calls"},
-	} {
+	}
+}
+
+// stream returns the payloads of the answer as a stream.
+func (e ending) stream() []string {
+	switch e.dialect {
+	case v1alpha1.AIDialectAnthropic:
+		return []string{
+			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"a"}}`,
+			`{"type":"message_delta","delta":{"stop_reason":"` + e.reason + `"},"usage":{"output_tokens":1}}`, `{"type":"message_stop"}`,
+		}
+	case v1alpha1.AIDialectGemini:
+		return []string{`{"candidates":[{"content":{"parts":[{"text":"a"}]},"finishReason":"` + e.reason + `"}]}`}
+	case v1alpha1.AIDialectBedrock:
+		return []string{`contentBlockDelta {"contentBlockIndex":0,"delta":{"text":"a"}}`, `messageStop {"stopReason":"` + e.reason + `"}`, `metadata {}`}
+	case v1alpha1.AIDialectMistral:
+		return []string{`{"choices":[{"delta":{"content":"a"},"finish_reason":"` + e.reason + `"}]}`, `[DONE]`}
+	default:
+		return []string{`{"choices":[{"delta":{"content":"a"},"finish_reason":null}]}`, `{"choices":[{"delta":{"content":""},"finish_reason":"` + e.reason + `"}]}`, `[DONE]`}
+	}
+}
+
+// document returns the answer as one document.
+func (e ending) document() string {
+	switch e.dialect {
+	case v1alpha1.AIDialectAnthropic:
+		return `{"content":[{"type":"text","text":"a"}],"stop_reason":"` + e.reason + `"}`
+	case v1alpha1.AIDialectGemini:
+		return `{"candidates":[{"content":{"parts":[{"text":"a"}]},"finishReason":"` + e.reason + `"}]}`
+	case v1alpha1.AIDialectBedrock:
+		return `{"output":{"message":{"content":[{"text":"a"}]}},"stopReason":"` + e.reason + `"}`
+	default:
+		return `{"choices":[{"message":{"content":"a"},"finish_reason":"` + e.reason + `"}]}`
+	}
+}
+
+// TestTranslatorReasons: every reason that a provider gives for the end of an
+// answer has its word in the format of OpenAI, in a stream and in a document.
+func TestTranslatorReasons(t *testing.T) {
+	for _, c := range endings() {
 		f := answerOf(c.dialect, true)
 		f.HideUsage = true
 		want := reply{Head: "chatcmpl-node-1 1767225600 provider-model  ", Text: "a", Finish: c.want}
-		events, _ := translation(t, f, f.Framing(""), options(), stream[c.dialect](c.reason)...)
+		events, _ := translation(t, f, f.Framing(""), options(), c.stream()...)
 		checkReply(t, string(c.dialect)+", a stream that ends with "+c.reason, events, want)
-		doc := fmt.Sprintf(document[c.dialect], c.reason)
-		events, _ = translation(t, f, FramingNone, options(), doc)
+		events, _ = translation(t, f, FramingNone, options(), c.document())
 		checkReply(t, string(c.dialect)+", a document as a stream that ends with "+c.reason, events, want)
-		events, _ = translation(t, answerOf(c.dialect, false), FramingNone, options(), doc)
+		events, _ = translation(t, answerOf(c.dialect, false), FramingNone, options(), c.document())
 		checkReply(t, string(c.dialect)+", a document that ends with "+c.reason, events, want)
 	}
 }
@@ -906,7 +989,9 @@ func TestTranslatorRefusals(t *testing.T) {
 		c.want.Usage = `{"prompt_tokens":4,"completion_tokens":0,"total_tokens":4,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}`
 		events, tr := translation(t, f, f.Framing(""), options(), c.payloads...)
 		checkReply(t, c.name, events, c.want)
-		for _, e := range events {
+		responses := respondTo(t, targetOf(c.dialect), weather(asStream), c.payloads...)
+		checkResponse(t, c.name+", in Responses", responses, "incomplete: content_filter", "usage 4 (0 read, 0 written) + 0 (0 reasoning) = 4")
+		for _, e := range append(events, responses...) {
 			if e.Commits {
 				t.Errorf("%s: %q commits", c.name, e.Body)
 			}
@@ -921,21 +1006,20 @@ func TestTranslatorRefusals(t *testing.T) {
 // it ends has no end for the client either.
 func TestTranslatorBrokenOff(t *testing.T) {
 	for _, a := range answers() {
-		f := answerOf(a.dialect, true)
-		framing := f.Framing("")
-		tr := NewTranslator(f, framing, options())
-		for i, p := range a.stream {
-			if tr.in.Stop != StopNone {
-				break
-			}
-			if _, err := tr.Read(frameOf(t, framing, p)); err != nil {
-				t.Fatal(err)
-			}
-			if tr.in.Stop != StopNone {
-				break
-			}
-			if events, err := tr.Close(); len(events) > 0 || err != nil || tr.Outcome().Complete() {
-				t.Errorf("%s: after event %d the client gets %d events, %v, of a stream that is complete: %v", a.dialect, i, len(events), err, tr.Outcome().Complete())
+		for _, c := range askings(t, a.dialect, true) {
+			framing := c.format.Framing("")
+			tr := NewTranslator(c.format, framing, c.o)
+			for i, p := range a.stream {
+				if _, err := tr.Read(frameOf(t, framing, p)); err != nil {
+					t.Fatal(err)
+				}
+				if tr.in.Stop != StopNone {
+					break
+				}
+				if events, err := tr.Close(); len(events) > 0 || err != nil || tr.Outcome().Complete() {
+					t.Errorf("%s for %s: after event %d the client gets %d events, %v, of a stream that is complete: %v",
+						a.dialect, c.name, i, len(events), err, tr.Outcome().Complete())
+				}
 			}
 		}
 	}
@@ -1032,21 +1116,30 @@ func TestTranslatorFailures(t *testing.T) {
 				t.Errorf("%s, %s: the answer goes on with %d and %d events, %v, %v", c.name, name, len(after), len(end), err, errEnd)
 			}
 		}
-		f := answerOf(c.dialect, true)
-		framing := f.Framing("")
-		tr := NewTranslator(f, framing, options())
-		events, err := tr.Read(frameOf(t, framing, c.payload))
-		check("first", tr, events, err)
-		tr = NewTranslator(f, framing, options())
-		if events, err = tr.Read(frameOf(t, framing, text[c.dialect])); err != nil || len(events) == 0 {
-			t.Fatalf("%s: %d events, %v", c.name, len(events), err)
-		}
-		events, err = tr.Read(frameOf(t, framing, c.payload))
-		check("behind content", tr, events, err)
-		for _, stream := range []bool{false, true} {
-			tr = NewTranslator(answerOf(c.dialect, stream), FramingNone, options())
-			events, err = tr.Read([]byte(c.document))
-			check(fmt.Sprintf("in a document, stream %v", stream), tr, events, err)
+		for _, stream := range []bool{true, false} {
+			all := askings(t, c.dialect, stream)
+			if c.dialect == openai {
+				// What it answers a client of Responses it has written for that itself.
+				all = all[:1]
+			}
+			for _, a := range all {
+				tr := NewTranslator(a.format, FramingNone, a.o)
+				events, err := tr.Read([]byte(c.document))
+				check(fmt.Sprintf("in a document for %s, stream %v", a.name, stream), tr, events, err)
+				if !stream {
+					continue
+				}
+				framing := a.format.Framing("")
+				tr = NewTranslator(a.format, framing, a.o)
+				events, err = tr.Read(frameOf(t, framing, c.payload))
+				check("first for "+a.name, tr, events, err)
+				tr = NewTranslator(a.format, framing, a.o)
+				if events, err = tr.Read(frameOf(t, framing, text[c.dialect])); err != nil || len(events) == 0 {
+					t.Fatalf("%s: %d events, %v", c.name, len(events), err)
+				}
+				events, err = tr.Read(frameOf(t, framing, c.payload))
+				check("behind content for "+a.name, tr, events, err)
+			}
 		}
 	}
 }
@@ -1167,20 +1260,26 @@ func TestTranslatorCalls(t *testing.T) {
 		f.HideUsage = true
 		events, _ := translation(t, f, f.Framing(""), options(), c.payloads...)
 		checkReply(t, "calls "+c.name, events, reply{Head: "chatcmpl-node-1 1767225600 provider-model  ", Calls: c.want, Finish: "tool_calls"})
+		want := []string{"completed"}
+		for _, call := range c.want {
+			want = append(want, fmt.Sprintf("call %s %s %s", call.ID, call.Name, call.Arguments))
+		}
+		checkResponse(t, "calls "+c.name+", in Responses", respondTo(t, targetOf(c.dialect), weather(asStream), c.payloads...), want...)
 	}
 	// More calls that are open at once than a Translator keeps apart.
-	f := answerOf(mistral, true)
-	tr := NewTranslator(f, FramingSSE, options())
-	var err error
-	n := 0
-	for ; err == nil && n <= maxEntries; n++ {
-		_, err = tr.Read(frameOf(t, FramingSSE, chat(fmt.Sprintf(`{"index":%d,"id":"a","function":{"name":"f","arguments":""}}`, n))))
-	}
-	if !errors.Is(err, jsonval.ErrTooLarge) || n < maxEntries {
-		t.Errorf("after %d calls: %v, want %v", n, err, jsonval.ErrTooLarge)
-	}
-	if events, err := tr.Close(); len(events) > 0 || err != nil {
-		t.Errorf("behind that the client gets %d events, %v", len(events), err)
+	for _, a := range askings(t, mistral, true) {
+		tr := NewTranslator(a.format, FramingSSE, a.o)
+		var err error
+		n := 0
+		for ; err == nil && n <= maxEntries; n++ {
+			_, err = tr.Read(frameOf(t, FramingSSE, chat(fmt.Sprintf(`{"index":%d,"id":"a","function":{"name":"f","arguments":""}}`, n))))
+		}
+		if !errors.Is(err, jsonval.ErrTooLarge) || n < maxEntries {
+			t.Errorf("for %s, after %d calls: %v, want %v", a.name, n, err, jsonval.ErrTooLarge)
+		}
+		if events, err := tr.Close(); len(events) > 0 || err != nil {
+			t.Errorf("for %s, behind that the client gets %d events, %v", a.name, len(events), err)
+		}
 	}
 }
 
@@ -1309,42 +1408,55 @@ func TestTranslatorLogprobs(t *testing.T) {
 		dialect          v1alpha1.AIDialect
 		stream, document string
 		want             []string
+		responses        string
 	}{
 		{
 			"Mistral", mistral,
 			`{"choices":[{"delta":{"content":"a b"},"logprobs":{"content":[{"token":"a","logprob":-0.1,"bytes":[97],"top_logprobs":[{"token":"a","logprob":-0.1,"bytes":[97]},{"token":"c","logprob":-2.5}]},{"token":" b","logprob":-1e-3,"bytes":null}]},"finish_reason":"stop"}]}`,
 			`{"choices":[{"message":{"content":"a b"},"logprobs":{"content":[{"token":"a","logprob":-0.1,"bytes":[97],"top_logprobs":[{"token":"a","logprob":-0.1,"bytes":[97]},{"token":"c","logprob":-2.5}]},{"token":" b","logprob":-1e-3,"bytes":null}]},"finish_reason":"stop"}]}`,
 			[]string{`"a" -0.1 [97] | "a" -0.1 [97] | "c" -2.5 []`, `" b" -0.001 []`},
+			` <"a" -0.1 [97] | "a" -0.1 [97] | "c" -2.5 [99]> <" b" -0.001 [32 98]>`,
 		},
 		{
 			"Ollama", ollama,
 			`{"choices":[{"index":0,"delta":{"content":"a b"},"logprobs":{"content":[{"token":"a b"}]},"finish_reason":"stop"}]}`,
 			`{"choices":[{"index":0,"message":{"content":"a b"},"logprobs":{"content":[{"token":"a b","logprob":"x","bytes":"y","top_logprobs":{}}]},"finish_reason":"stop"}]}`,
 			[]string{`"a b" 0 []`},
+			` <"a b" 0 [97 32 98]>`,
 		},
 		{
 			"numbers that OpenAI would not write", ollama,
 			`{"choices":[{"index":0,"delta":{"content":"a b"},"logprobs":{"content":[` + odd + `]},"finish_reason":"stop"}]}`,
 			`{"choices":[{"index":0,"message":{"content":"a b"},"logprobs":{"content":[` + odd + `]},"finish_reason":"stop"}]}`,
 			[]string{`"a" -1 [97 0]`, `"b" -1 []`, `"c" -1 []`, `"d" -1 []`, `"e" -1 []`, `"f" 0 []`},
+			` <"a" -1 [97 0]> <"b" -1 [98]> <"c" -1 [99]> <"d" -1 [100]> <"e" -1 [101]> <"f" 0 []>`,
 		},
 		{
 			"Gemini", gemini,
 			`{"candidates":[{"content":{"parts":[{"text":"a b"}]},"finishReason":"STOP","logprobsResult":{"topCandidates":[{"candidates":[{"token":"a","tokenId":1,"logProbability":-0.1},{"token":"c","tokenId":3,"logProbability":-2.5}]}],"chosenCandidates":[{"token":"a","tokenId":1,"logProbability":-0.1},{"token":" b","tokenId":2,"logProbability":-0.25}],"logProbabilitySum":-0.35}}]}`,
 			`{"candidates":[{"content":{"parts":[{"text":"a b"}]},"finishReason":"STOP","logprobsResult":{"chosenCandidates":[{"token":"a","logProbability":-0.1},{"token":" b","logProbability":-0.25}],"topCandidates":[{"candidates":[{"token":"a","logProbability":-0.1},{"token":"c","logProbability":-2.5}]}]}}]}`,
 			[]string{`"a" -0.1 [] | "a" -0.1 [] | "c" -2.5 []`, `" b" -0.25 []`},
+			` <"a" -0.1 [97] | "a" -0.1 [97] | "c" -2.5 [99]> <" b" -0.25 [32 98]>`,
 		},
 		{
 			"another candidate of Gemini first", gemini,
 			`{"candidates":[{"index":1,"logprobsResult":{"chosenCandidates":[{"token":"x"}]}},{"index":0,"content":{"parts":[{"text":"a b"}]},"finishReason":"STOP","logprobsResult":{"chosenCandidates":[{"token":"a b","logProbability":-1}]}}]}`,
 			`{"candidates":[{"index":1,"logprobsResult":{"chosenCandidates":[{"token":"x"}]}},{"index":0,"content":{"parts":[{"text":"a b"}]},"finishReason":"STOP","logprobsResult":{"chosenCandidates":[{"token":"a b","logProbability":-1}]}}]}`,
 			[]string{`"a b" -1 []`},
+			` <"a b" -1 [97 32 98]>`,
 		},
 		{
 			"none at all", gemini,
 			`{"candidates":[{"content":{"parts":[{"text":"a b"}]},"finishReason":"STOP","logprobsResult":{"chosenCandidates":[]}}]}`,
 			`{"candidates":[{"content":{"parts":[{"text":"a b"}]},"finishReason":"STOP","logprobsResult":{}}]}`,
-			nil,
+			nil, "",
+		},
+		{
+			"a token with a character of several bytes", mistral,
+			`{"choices":[{"delta":{"content":"a b"},"logprobs":{"content":[{"token":"\u00e9\ud83c\udf24","logprob":-1}]},"finish_reason":"stop"}]}`,
+			`{"choices":[{"message":{"content":"a b"},"logprobs":{"content":[{"token":"\u00e9\ud83c\udf24","logprob":-1}]},"finish_reason":"stop"}]}`,
+			[]string{`"é🌤" -1 []`},
+			` <"é🌤" -1 [195 169 240 159 140 164]>`,
 		},
 	} {
 		f := answerOf(c.dialect, true)
@@ -1360,16 +1472,31 @@ func TestTranslatorLogprobs(t *testing.T) {
 		checkReply(t, c.name+", a document as a stream", events, want)
 		events, _ = translation(t, answerOf(c.dialect, false), FramingNone, options(), c.document)
 		checkReply(t, c.name+", a document", events, want)
+
+		// Responses has the bytes of each token, those of its text where the provider gives
+		// none, and the log probabilities for a client that asks for them alone.
+		for fields, want := range map[string]string{
+			`,"include":["message.output_text.logprobs"]`: `message "a b"` + c.responses, `,"top_logprobs":2`: `message "a b"`,
+		} {
+			to := targetOf(c.dialect)
+			checkResponse(t, c.name+", a stream in Responses", respondTo(t, to, weather(fields+asStream), payloads...), "completed", want)
+			checkResponse(t, c.name+", a document as a stream in Responses", respondWith(t, to, weather(fields+asStream), c.document), "completed", want)
+			checkResponse(t, c.name+", a document in Responses", respondWith(t, to, weather(fields), c.document), "completed", want)
+		}
 	}
 	// Those of a thought are of what the client does not get.
-	f := answerOf(ollama, true)
-	events, _ := translation(t, f, FramingSSE, options(),
+	payloads := []string{
 		`{"choices":[{"index":0,"delta":{"content":"","reasoning":"hm"},"logprobs":{"content":[{"token":"hm","logprob":-1}]}}]}`,
 		`{"choices":[{"index":0,"delta":{"content":"a"},"logprobs":{"content":[{"token":"a","logprob":-2}]}}]}`,
-		`{"choices":[{"index":0,"delta":{"content":""},"logprobs":{"content":[{"token":"","logprob":-3}]},"finish_reason":"stop"}]}`, `[DONE]`)
+		`{"choices":[{"index":0,"delta":{"content":""},"logprobs":{"content":[{"token":"","logprob":-3}]},"finish_reason":"stop"}]}`, `[DONE]`,
+	}
+	events, _ := translation(t, answerOf(ollama, true), FramingSSE, options(), payloads...)
 	checkReply(t, "beside a thought", events, reply{
 		Head: "chatcmpl-node-1 1767225600 provider-model  ", Text: "a", Finish: "stop", Tokens: []string{`"a" -2 []`, `"" -3 []`},
 	})
+	body := weather(`,"include":["message.output_text.logprobs"],"reasoning":{"summary":"auto"}` + asStream)
+	checkResponse(t, "beside a thought in Responses", respondTo(t, targetOf(ollama), body, payloads...),
+		"completed", `reasoning "hm"`, `message "a" <"a" -2 [97]> <"" -3 []>`)
 }
 
 // TestTranslatorHalfCharacters: where a provider cuts a character in two between
@@ -1554,10 +1681,11 @@ func TestTranslatorFraming(t *testing.T) {
 			if stream {
 				want = "text/event-stream"
 			}
-			f := answerOf(a.dialect, stream)
-			for _, contentType := range []string{"", "application/json"} {
-				if got := NewTranslator(f, f.Framing(contentType), options()).Framing().String(); got != want {
-					t.Errorf("%s, stream %v: the client gets %s, want %s", a.dialect, stream, got, want)
+			for _, c := range askings(t, a.dialect, stream) {
+				for _, contentType := range []string{"", "application/json"} {
+					if got := NewTranslator(c.format, c.format.Framing(contentType), c.o).Framing().String(); got != want {
+						t.Errorf("%s for %s, stream %v: the client gets %s, want %s", a.dialect, c.name, stream, got, want)
+					}
 				}
 			}
 		}
@@ -1568,32 +1696,35 @@ func TestTranslatorFraming(t *testing.T) {
 // documents ends the answer, and nothing comes after it.
 func TestTranslatorRefusesOtherAnswers(t *testing.T) {
 	for _, a := range answers() {
-		stream := answerOf(a.dialect, true)
-		framing := stream.Framing("")
-		broken := frameOf(t, framing, "event {")
-		if framing == FramingEvents {
-			broken = frameOf(t, framing, "contentBlockDelta {")
-		}
-		for name, c := range map[string]struct {
-			format  Format
-			framing Framing
-			frame   []byte
-			end     string
-		}{
-			"half an event":                  {stream, framing, broken, a.stream[0]},
-			"an empty document":              {answerOf(a.dialect, false), FramingNone, nil, a.document},
-			"an empty document for a stream": {stream, FramingNone, []byte(" \n"), a.document},
-			"a page of HTML":                 {stream, FramingNone, []byte("<html></html>"), a.document},
-			"an array":                       {answerOf(a.dialect, false), FramingNone, []byte("[]"), a.document},
-		} {
-			tr := NewTranslator(c.format, c.framing, options())
-			if events, err := tr.Read(c.frame); !errors.Is(err, ErrMalformed) || len(events) > 0 {
-				t.Errorf("%s, %s: %d events, %v, want %v", a.dialect, name, len(events), err, ErrMalformed)
+		streams, documents := askings(t, a.dialect, true), askings(t, a.dialect, false)
+		for i, stream := range streams {
+			framing := stream.format.Framing("")
+			broken := frameOf(t, framing, "event {")
+			if framing == FramingEvents {
+				broken = frameOf(t, framing, "contentBlockDelta {")
 			}
-			events, err := tr.Read(frameOf(t, c.framing, c.end))
-			end, errEnd := tr.Close()
-			if len(events)+len(end) > 0 || err != nil || errEnd != nil {
-				t.Errorf("%s, %s: behind it the client gets %d and %d events, %v, %v", a.dialect, name, len(events), len(end), err, errEnd)
+			for name, c := range map[string]struct {
+				asking
+				framing Framing
+				frame   []byte
+				end     string
+			}{
+				"half an event":                  {stream, framing, broken, a.stream[0]},
+				"an empty document":              {documents[i], FramingNone, nil, a.document},
+				"an empty document for a stream": {stream, FramingNone, []byte(" \n"), a.document},
+				"a page of HTML":                 {stream, FramingNone, []byte("<html></html>"), a.document},
+				"an array":                       {documents[i], FramingNone, []byte("[]"), a.document},
+			} {
+				name = fmt.Sprintf("%s for %s, %s", a.dialect, c.name, name)
+				tr := NewTranslator(c.format, c.framing, c.o)
+				if events, err := tr.Read(c.frame); !errors.Is(err, ErrMalformed) || len(events) > 0 {
+					t.Errorf("%s: %d events, %v, want %v", name, len(events), err, ErrMalformed)
+				}
+				events, err := tr.Read(frameOf(t, c.framing, c.end))
+				end, errEnd := tr.Close()
+				if len(events)+len(end) > 0 || err != nil || errEnd != nil {
+					t.Errorf("%s: behind it the client gets %d and %d events, %v, %v", name, len(events), len(end), err, errEnd)
+				}
 			}
 		}
 	}

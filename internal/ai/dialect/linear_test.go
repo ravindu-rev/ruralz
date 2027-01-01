@@ -321,7 +321,7 @@ func asked() []blocks {
 		offered = `,"tools":[{"type":"function","function":{"name":"f"}}]`
 		call    = `{"id":"c","type":"function","function":{"name":"f","arguments":"{\"a\":[1]}"}}`
 	)
-	return []blocks{
+	return append(askedItems(), []blocks{
 		{name: "messages", path: chat, before: said, block: hi, after: `]}`},
 		{name: "messages of two speakers", path: chat, before: said, block: hi + `,{"role":"assistant","content":"Hello"}`, after: `]}`},
 		{name: "messages of nothing", path: chat, before: said + hi + ",", block: `{"role":"user"}`, after: `]}`},
@@ -338,7 +338,7 @@ func asked() []blocks {
 		{name: "stop sequences", path: chat, before: said + hi + `],"stop":[`, block: `"END"`, after: `]}`},
 		{name: "schema", path: chat, before: said + hi + `],"response_format":{"type":"json_schema","json_schema":{"name":"n","description":"d","schema":{"oneOf":[`, block: `{"type":"string"}`, after: `]}}}}`},
 		{name: "texts to embed", path: "/v1/embeddings", before: `{"model":"m","input":[`, block: `"Hi"`, after: `]}`},
-	}
+	}...)
 }
 
 // steps are the values of a request that a translation walks over: to read it,
@@ -372,7 +372,7 @@ func encode(t *testing.T, path, body string, to target, limit int64) (s steps, s
 		s.count = f.x.Visits() - s.read
 		return s, len(c.Body), err
 	}
-	f.chat(r.size)
+	f.read(r.size)
 	if s.read = f.x.Visits(); f.err != nil {
 		return s, 0, f.err
 	}
@@ -418,9 +418,11 @@ func TestTranslationStopsAtItsFirstFailure(t *testing.T) {
 	const (
 		n = 1000
 		// The first is refused where it is read, and the second once its
-		// arguments are written.
-		noCall = `{"role":"tool","tool_call_id":"x","content":"y"}`
-		noJSON = `{"role":"assistant","tool_calls":[{"id":"x","type":"function","function":{"name":"f","arguments":"[]"}}]}`
+		// arguments are written. The others are the same in the Responses API.
+		noCall     = `{"role":"tool","tool_call_id":"x","content":"y"}`
+		noJSON     = `{"role":"assistant","tool_calls":[{"id":"x","type":"function","function":{"name":"f","arguments":"[]"}}]}`
+		noCallItem = `{"type":"function_call_output","call_id":"x","output":"y"}`
+		noJSONItem = `{"type":"function_call","call_id":"x","name":"f","arguments":"[]"}`
 	)
 	refused := func(err error) bool {
 		var refusal *Refusal
@@ -442,7 +444,12 @@ func TestTranslationStopsAtItsFirstFailure(t *testing.T) {
 						t.Errorf("a body over its limit: %+v steps with %d blocks, %+v with %d", once, n, twice, 2*n)
 					}
 				}
-				if !strings.HasSuffix(b.before, `"messages":[`) {
+				noCall, noJSON := noCall, noJSON
+				switch {
+				case strings.HasSuffix(b.before, `"messages":[`):
+				case strings.HasSuffix(b.before, `"input":[`) && b.path == responsesPath:
+					noCall, noJSON = noCallItem, noJSONItem
+				default:
 					return
 				}
 				once, _, err := encode(t, b.path, b.body(n, noCall), to, 0)

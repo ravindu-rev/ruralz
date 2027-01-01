@@ -318,6 +318,12 @@ func TestBypass(t *testing.T) {
 	content := func(parts string) modelcalltest.Request {
 		return changed(body(`"`+france+`"`, `[`+parts+`]`))
 	}
+	// items is a question with other items before it.
+	items := func(before string) modelcalltest.Request {
+		r := responses().request(france, false)
+		body(`"`+france+`"`, `[`+before+`,{"role":"user","content":"`+france+`"}]`)(&r)
+		return r
+	}
 	const byName = "consumer.labels[\"team\"]"
 	for _, c := range []struct {
 		name    string
@@ -348,6 +354,8 @@ func TestBypass(t *testing.T) {
 		{name: "an image", request: content(`{"type":"text","text":"What is this?"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}`), reason: "uninspected"},
 		{name: "a server tool", request: modelcalltest.Request{Dialect: v1alpha1.AIDialectOpenAI, Path: "/v1/responses", Body: `{"model":"chat","input":"News?","tools":[{"type":"web_search"}]}`}, reason: "uninspected"},
 		{name: "a tool result", request: changed(body(`]`, `,{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c","content":"21 degrees"}]`)), reason: "tool_result"},
+		{name: "the façade, Responses, with the reasoning of a model", request: items(`{"type":"reasoning","id":"rs_1","summary":[]},{"role":"assistant","content":"Hi."}`), reason: "uninspected"},
+		{name: "the façade, Responses, with a tool result", request: items(`{"type":"function_call","call_id":"c","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"21 degrees"}`), reason: "tool_result"},
 		{name: "a user who says nothing", request: ask(" "), reason: "no_text"},
 		{name: "a question over the limit", request: ask(strings.Repeat("a", MaxText+1)), reason: "length"},
 		{name: "a question that the embedding model finds too long", request: ask(france), prepare: func(fx *fixture) {
@@ -692,24 +700,39 @@ func TestChargeHits(t *testing.T) {
 
 // TestReplayThatDoesNotFit: an entry that the API of the client has no stream for is a
 // miss, and the answer of the model takes its place. The limit on an event has gone down
-// since it was stored.
+// since it was stored. The same answer needs more room in the Responses API, whose last
+// event has all of it beside what it repeats of the request.
 func TestReplayThatDoesNotFit(t *testing.T) {
-	fx := newFixture(t, Options{})
-	flt := fx.build(t, config())
-	fx.learn(t, flt, facade(), france, strings.Repeat("Paris. ", 1000))
-	r := facade().request(france, true)
-	r.Options.Limits = modelcalltest.Limits()
-	r.Options.Limits.Chunk = 256
-	tr := fx.begin(t, flt, r)
-	if got := tr.verdict(); got != "miss replay" {
-		t.Errorf("the Policy says %s, want a miss because of the replay", got)
+	for _, c := range []struct {
+		api   api
+		chunk int64
+		want  string
+	}{
+		{facade(), 256, "miss replay"},
+		{facade(), 7500, "hit"},
+		{responses(), 7500, "miss replay"},
+		{responses(), 32 << 10, "hit"},
+	} {
+		t.Run(fmt.Sprintf("%s, %d bytes", c.api.name, c.chunk), func(t *testing.T) {
+			fx := newFixture(t, Options{})
+			flt := fx.build(t, config())
+			fx.learn(t, flt, c.api, france, strings.Repeat("Paris. ", 1000))
+			limits := modelcalltest.Limits()
+			limits.Chunk = c.chunk
+			r := c.api.request(france, true)
+			r.Options.Limits = limits
+			tr := fx.begin(t, flt, r)
+			if got := tr.verdict(); got != c.want {
+				t.Errorf("the Policy says %s, want %s", got, c.want)
+			}
+			// Whoever asks for no stream gets it all the same.
+			whole := c.api.request(france, false)
+			whole.Options.Limits = limits
+			x := fx.begin(t, flt, whole)
+			x.hit(t)
+			x.end(t)
+		})
 	}
-	// Whoever asks for no stream gets it all the same.
-	whole := facade().request(france, false)
-	whole.Options.Limits = r.Options.Limits
-	x := fx.begin(t, flt, whole)
-	x.hit(t)
-	x.end(t)
 }
 
 // TestExpiry: an entry serves for as long as the ttl of the AIModel says, from the end of

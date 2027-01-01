@@ -32,7 +32,10 @@ func TestGuardrailOfTheClient(t *testing.T) {
 		native v1alpha1.AIDialect
 		q      request
 	}
-	questions := []question{{"chat", openai, named("chat").q}, {"responses", openai, named("responses").q}, {"the façade", "", request{body: chat("")}}}
+	questions := []question{{"chat", openai, named("chat").q}, {"responses", openai, named("responses").q}}
+	for _, api := range facades() {
+		questions = append(questions, question{"the façade, " + api.name, "", api.ask(false, "")})
+	}
 	for _, tc := range []struct {
 		name string
 		// accounts are those of the candidates acme and second.

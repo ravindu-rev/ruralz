@@ -87,12 +87,18 @@ func (r *Reader) Problem(p problem.Problem) []byte {
 	}
 }
 
+// Sent is Reader.Sent for the client of the façade.
+func (t *Translator) Sent(e *Event) { t.sends().Sent(e) }
+
 // Problem is Reader.Problem for the client of the façade.
-func (t *Translator) Problem(p problem.Problem) []byte {
+func (t *Translator) Problem(p problem.Problem) []byte { return t.sends().Problem(p) }
+
+// sends returns the Reader of the stream that the client gets.
+func (t *Translator) sends() *Reader {
 	if t.passes() && !t.whole() {
-		return t.in.Problem(p)
+		return t.in
 	}
-	return t.out.Problem(p)
+	return t.out
 }
 
 // joined returns the frame around doc.

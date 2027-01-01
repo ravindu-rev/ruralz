@@ -33,8 +33,8 @@ type modelRequest struct {
 	request func(model string, header ...[2]string) request
 }
 
-// modelRequests returns a request in every API, and one to the façade in front of every
-// dialect: those whose answer is one document, or with stream those that stream it.
+// modelRequests returns a request in every API, and one in both APIs of the façade in front of
+// every dialect: those whose answer is one document, or with stream those that stream it.
 func modelRequests(stream bool) []modelRequest {
 	var out []modelRequest
 	for _, c := range nativeCalls() {
@@ -55,6 +55,9 @@ func modelRequests(stream bool) []modelRequest {
 		out = append(out, modelRequest{
 			name: "façade in front of " + string(d), api: string(v1alpha1.AIDialectOpenAI), dialect: d, facade: true,
 			request: func(model string, header ...[2]string) request { return chatRequest(model, more, header...) },
+		}, modelRequest{
+			name: "façade of Responses in front of " + string(d), api: responsesAPI, dialect: d, facade: true,
+			request: func(model string, header ...[2]string) request { return responsesRequest(model, more, header...) },
 		})
 	}
 	return out

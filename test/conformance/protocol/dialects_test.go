@@ -130,13 +130,15 @@ func startDialects(t *testing.T) *dialectNode {
 		return s
 	}
 	for d, model := range map[v1alpha1.AIDialect]string{
-		v1alpha1.AIDialectOpenAI: "gpt-of-acme", v1alpha1.AIDialectAnthropic: "claude-of-acme", v1alpha1.AIDialectGemini: "gemini-of-acme",
+		v1alpha1.AIDialectOpenAI: "gpt-of-acme", v1alpha1.AIDialectAnthropic: "claude-of-acme",
+		// From this version on a model refuses its own call without the signature of it.
+		v1alpha1.AIDialectGemini: "gemini-3-of-acme",
 		// The names of Bedrock have characters that a path can hold in two ways.
 		v1alpha1.AIDialectBedrock: "eu.anthropic.claude-of-acme-20260101-v1:0",
 		v1alpha1.AIDialectMistral: "mistral-of-acme", v1alpha1.AIDialectOllama: "llama-of-acme:70b",
 	} {
 		a := &dialectAccount{model: model, auth: mockai.AuthKey, fields: []string{"Authorization"}}
-		cfg := mockai.Config{Dialect: d, TLS: trusted}
+		cfg := mockai.Config{Dialect: d, TLS: trusted, Account: string(d)}
 		switch d {
 		case v1alpha1.AIDialectGemini:
 			a.auth = mockai.AuthToken
@@ -231,14 +233,18 @@ func (n *dialectNode) bundle() []byte {
 	}
 	upstream(facadeName, "openai", "", all...)
 	route(facadeName, facadeName)
-	var steps strings.Builder
-	for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic} {
+	for _, d := range twoModels() {
 		name := string(d)
 		doc("Policy", "choose-"+name, "\n  type: transform.request\n  config:\n    set:\n      - {target: body, name: model, valueExpression: \"'"+name+"'\"}")
 		upstream("ask-"+name, "openai", "\n  policies:\n    - name: choose-"+name, name)
-		steps.WriteString("\n      - {name: " + name + ", upstream: ask-" + name + ", path: \"/v1/chat/completions?\", group: " + name + "}")
 	}
-	doc("Route", "steps", "\n  match:\n    hosts: ["+stepsHost+"]\n    path: {exact: /digest}\n    methods: [POST]\n  composition:\n    mode: aggregate\n    steps:"+steps.String())
+	for _, a := range digestAPIs() {
+		steps := ""
+		for _, d := range twoModels() {
+			steps += "\n      - {name: " + string(d) + ", upstream: ask-" + string(d) + ", path: \"" + a.path + "?\", group: " + string(d) + "}"
+		}
+		doc("Route", a.name, "\n  match:\n    hosts: ["+stepsHost+"]\n    path: {exact: /"+a.name+"}\n    methods: [POST]\n  composition:\n    mode: aggregate\n    steps:"+steps)
+	}
 	b.WriteString(stepDocuments())
 	b.WriteString(pictureDocuments(n))
 	return []byte(b.String())
@@ -532,6 +538,10 @@ func TestDialects(t *testing.T) {
 		{"façade", facadeDoc, caseFacadeCalls},
 		{"tools through the façade", facadeDoc, caseFacadeTools},
 		{"embeddings and models through the façade", facadeDoc, caseFacadeOthers},
+		{"Responses through the façade", facadeDoc, caseResponsesCalls},
+		{"the bytes of openai through the façade", facadeDoc, caseResponsesBytes},
+		{"an agent that holds its conversation", reasoningDoc, caseResponsesAgent},
+		{"what OpenAI alone can answer", facadeDoc, caseResponsesRefused},
 		{"a stream as it comes", modelStreamsDoc, caseStreamWaits},
 		{"a stream that breaks off", modelErrorsDoc, caseStreamBreaks},
 		{"a document that breaks off", modelErrorsDoc, caseDocumentBreaks},
@@ -797,6 +807,9 @@ func capIn(t testing.TB, d v1alpha1.AIDialect, body []byte) string {
 		if err := json.Unmarshal(body, &o); err != nil {
 			t.Fatalf("%v in %s", err, body)
 		}
+		if _, responses := o["input"]; responses {
+			name = "max_output_tokens"
+		}
 		body = o[name]
 	}
 	return string(body)
@@ -963,41 +976,76 @@ func caseFacadeOthers(t *testing.T, n *dialectNode) {
 	})
 }
 
-// caseTwoModels checks a composition whose steps ask a model each, of two providers: one
-// request of the client gets both answers in one document, on every client protocol. A step
-// has no stream, so a request for one is refused.
-func caseTwoModels(t *testing.T, n *dialectNode) {
-	both := []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic}
-	ask := func(more string) request {
-		return request{
-			Method: http.MethodPost, Target: "/digest", Host: stepsHost, Header: append(n.burden(), [2]string{"Content-Type", "application/json"}),
-			Body: []byte(`{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":` + clientCap + more + `}`),
-		}
+// twoModels returns the dialects of the two models of a composition.
+func twoModels() []v1alpha1.AIDialect {
+	return []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic}
+}
+
+// digestAPI is an API of the façade in which the steps of a composition ask two models.
+type digestAPI struct {
+	// name is that of the Route and its path, and path the one of the operation.
+	name, path string
+	// body is the request of the client without its end.
+	body string
+	// read returns the text of an answer of the provider of dialect d.
+	read func(t testing.TB, d v1alpha1.AIDialect, r *response) string
+}
+
+// digestAPIs returns both APIs of the façade that have a completion.
+func digestAPIs() []digestAPI {
+	return []digestAPI{
+		{
+			"digest", "/v1/chat/completions", `{"messages":[{"role":"user","content":"Say hello."}],"max_tokens":` + clientCap,
+			func(t testing.TB, _ v1alpha1.AIDialect, r *response) string { return readChat(t, r, false).text },
+		},
+		{
+			"digest-of-responses", "/v1/responses", `{"input":"Say hello.","max_output_tokens":` + clientCap,
+			func(t testing.TB, d v1alpha1.AIDialect, r *response) string {
+				return readResponse(t, d, r, false).Text()
+			},
+		},
 	}
-	eachProto(t, servedProtos(), func(t *testing.T, p proto) {
-		for _, d := range both {
-			n.enqueue(t, d, mockai.Generate, mockai.Answer{Text: []string{"Hello from " + string(d)}})
-		}
-		r := n.do(t, p, ask(""))
-		var got map[string]json.RawMessage
-		if err := json.Unmarshal(r.Body, &got); err != nil || r.Status != http.StatusOK || len(got) != len(both) {
-			t.Fatalf("response %v (%v), want the answers of two models", r, err)
-		}
-		for _, d := range both {
-			answer := readChat(t, &response{Status: r.Status, Header: r.Header, Body: got[string(d)]}, false)
-			if want := "Hello from " + string(d); answer.text != want {
-				t.Errorf("the client reads %+v of %s, want %q", answer, d, want)
-			}
-			if c := n.called(t, d); c.Model != n.accounts[d].model || capIn(t, d, c.Body) != nodeCap {
-				t.Errorf("the provider is asked for %q with %s, want %q and %s tokens", c.Model, c.Body, n.accounts[d].model, nodeCap)
+}
+
+// caseTwoModels checks a composition whose steps ask a model each, of two providers: one
+// request of the client gets both answers in one document, on every client protocol and in
+// both APIs of the façade. A step has no stream, so a request for one is refused.
+func caseTwoModels(t *testing.T, n *dialectNode) {
+	both := twoModels()
+	for _, a := range digestAPIs() {
+		ask := func(more string) request {
+			return request{
+				Method: http.MethodPost, Target: "/" + a.name, Host: stepsHost, Header: append(n.burden(), [2]string{"Content-Type", "application/json"}),
+				Body: []byte(a.body + more + `}`),
 			}
 		}
-	})
-	t.Run("a stream", func(t *testing.T) {
-		before := n.count(both[0]) + n.count(both[1])
-		wantProblem(t, n.do(t, h2c, ask(`,"stream":true`)), http.StatusBadRequest, "RZ-AI-002")
-		if got := n.count(both[0]) + n.count(both[1]) - before; got != 0 {
-			t.Errorf("the providers have got %d calls", got)
-		}
-	})
+		t.Run(a.name, func(t *testing.T) {
+			eachProto(t, servedProtos(), func(t *testing.T, p proto) {
+				for _, d := range both {
+					n.enqueue(t, d, mockai.Generate, mockai.Answer{Text: []string{"Hello from " + string(d)}})
+				}
+				r := n.do(t, p, ask(""))
+				var got map[string]json.RawMessage
+				if err := json.Unmarshal(r.Body, &got); err != nil || r.Status != http.StatusOK || len(got) != len(both) {
+					t.Fatalf("response %v (%v), want the answers of two models", r, err)
+				}
+				for _, d := range both {
+					answer := a.read(t, d, &response{Status: r.Status, Header: r.Header, Body: got[string(d)]})
+					if want := "Hello from " + string(d); answer != want {
+						t.Errorf("the client reads %q of %s, want %q", answer, d, want)
+					}
+					if c := n.called(t, d); c.Model != n.accounts[d].model || capIn(t, d, c.Body) != nodeCap {
+						t.Errorf("the provider is asked for %q with %s, want %q and %s tokens", c.Model, c.Body, n.accounts[d].model, nodeCap)
+					}
+				}
+			})
+			t.Run("a stream", func(t *testing.T) {
+				before := n.count(both[0]) + n.count(both[1])
+				wantProblem(t, n.do(t, h2c, ask(`,"stream":true`)), http.StatusBadRequest, "RZ-AI-002")
+				if got := n.count(both[0]) + n.count(both[1]) - before; got != 0 {
+					t.Errorf("the providers have got %d calls", got)
+				}
+			})
+		})
+	}
 }

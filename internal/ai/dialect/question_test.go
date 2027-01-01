@@ -54,6 +54,7 @@ func TestQuestionText(t *testing.T) {
 		{"the façade", "facade-chat", `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"A","cache_control":{"type":"ephemeral"}}]}]}`, "A"},
 		{"Responses, a string", "openai-responses", `{"model":"m","instructions":"S","input":"A"}`, "A"},
 		{"Responses, items", "openai-responses", `{"model":"m","input":[{"role":"user","content":"A"},{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"B"}]},{"role":"user","content":[{"type":"input_text","text":"C"},{"type":"input_text","text":"D"}]}]}`, "C\nD"},
+		{"the façade, Responses", "facade-responses", `{"model":"m","instructions":"S","input":[{"role":"user","content":"A"},{"role":"assistant","content":"B"},{"role":"user","content":[{"type":"input_text","text":"C","cache_control":{"type":"ephemeral"}},{"type":"input_text","text":"D"}]}]}`, "C\nD"},
 		{"Messages, a string", "anthropic-messages", `{"model":"m","system":"S","messages":[{"role":"user","content":"A"},{"role":"assistant","content":"{"}]}`, "A"},
 		{"Messages, beside documents and search results", "anthropic-messages", `{"model":"m","messages":[{"role":"user","content":[` +
 			`{"type":"document","title":"T","context":"X","source":{"type":"text","media_type":"text/plain","data":"D"}},` +
@@ -101,6 +102,7 @@ func TestQuestionBypass(t *testing.T) {
 		{"Responses, the turn before", "openai-responses", `{"model":"m","previous_response_id":"resp_1","input":"A"}`, BypassUninspected},
 		{"Responses, a stored prompt", "openai-responses", `{"model":"m","prompt":{"id":"pmpt_1"},"input":"A"}`, BypassUninspected},
 		{"Responses, a server tool", "openai-responses", `{"model":"m","tools":[{"type":"web_search"}],"input":"A"}`, BypassUninspected},
+		{"the façade, Responses, the reasoning of a turn before", "facade-responses", `{"model":"m","input":[{"role":"user","content":"A"},{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"x"},{"role":"assistant","content":"B"},{"role":"user","content":"C"}]}`, BypassUninspected},
 		{"Messages, a server tool", "anthropic-messages", `{"model":"m","tools":[{"type":"web_search_20260209","name":"web_search"}],"messages":[{"role":"user","content":"A"}]}`, BypassUninspected},
 		{"Messages, a PDF", "anthropic-messages", `{"model":"m","messages":[{"role":"user","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"AAAA"}},{"type":"text","text":"A"}]}]}`, BypassUninspected},
 		{"Gemini, cached content", "gemini-generate", `{"cachedContent":"cachedContents/1","contents":[{"parts":[{"text":"A"}]}]}`, BypassUninspected},
@@ -111,6 +113,7 @@ func TestQuestionBypass(t *testing.T) {
 
 		{"Chat, what a tool answered", "openai-chat", `{"model":"m","messages":[{"role":"user","content":"A"},{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"c","content":"21 degrees"}]}`, BypassToolResult},
 		{"Responses, what a tool answered", "openai-responses", `{"model":"m","input":[{"role":"user","content":"A"},{"type":"function_call","call_id":"c","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"21 degrees"}]}`, BypassToolResult},
+		{"the façade, Responses, what a tool answered", "facade-responses", `{"model":"m","input":[{"type":"function_call","call_id":"c","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":[{"type":"input_text","text":"21 degrees"}]},{"role":"user","content":"A"}]}`, BypassToolResult},
 		{"Messages, what a tool answered", "anthropic-messages", `{"model":"m","messages":[{"role":"user","content":"A"},{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"f","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"21 degrees"},{"type":"text","text":"B"}]}]}`, BypassToolResult},
 		{"Messages, a tool without an answer", "anthropic-messages", `{"model":"m","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"f","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t"}]}]}`, BypassToolResult},
 		{"Gemini, what a tool answered", "gemini-generate", `{"contents":[{"role":"user","parts":[{"text":"A"}]},{"role":"model","parts":[{"functionCall":{"name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"name":"f","response":{"a":1}}}]}]}`, BypassToolResult},
@@ -176,6 +179,11 @@ func TestQuestionRestIsTheSame(t *testing.T) {
 		{"the keys of the Prompt Cache and labels", "openai-chat", chat, strings.Replace(chat, `"temperature"`, `"prompt_cache_key":"k","prompt_cache_retention":"24h","prompt_cache_options":{"ttl":"12h"},"metadata":{"trace":"1"},"temperature"`, 1)},
 		{"the façade, a marker of another API", "facade-chat", chat, strings.Replace(chat, `"temperature"`, `"cache_control":{"type":"ephemeral","ttl":"1h"},"temperature"`, 1)},
 		{"Responses, a stream and the cap", "openai-responses", `{"model":"m","input":"A"}`, `{"model":"m","stream":true,"stream_options":{"include_obfuscation":false},"max_output_tokens":5,"input":"B"}`},
+		{
+			"the façade, Responses, a stream, the cap and markers of another API", "facade-responses",
+			`{"model":"m","instructions":"S","input":[{"role":"user","content":[{"type":"input_text","text":"A"}]}]}`,
+			`{"model":"n","stream":true,"stream_options":{"include_obfuscation":false},"max_output_tokens":5,"cache_control":{"type":"ephemeral"},"instructions":"S","input":[{"role":"user","content":[{"type":"input_text","text":"B","cache_control":{"type":"ephemeral","ttl":"1h"}}]}]}`,
+		},
 		{
 			"Messages, a stream, the cap and markers", "anthropic-messages", `{"model":"m","system":[{"type":"text","text":"S"}],"tools":[{"name":"f","input_schema":{}}],"messages":[{"role":"user","content":[{"type":"text","text":"A"}]}]}`,
 			`{"model":"m","max_tokens":7,"stream":true,"cache_control":{"type":"ephemeral"},"system":[{"type":"text","text":"S","cache_control":{"type":"ephemeral","ttl":"1h"}}],"tools":[{"name":"f","input_schema":{},"cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":[{"cache_control":{"type":"ephemeral"},"type":"text","text":"B"}]}]}`,
@@ -269,6 +277,13 @@ func TestQuestionRestDiffers(t *testing.T) {
 			response, with(response, `"metadata":{"a":"b"}`), with(response, `"metadata":{"a":"c"}`), with(response, `"prompt_cache_key":"k"`),
 			with(response, `"user":"ann"`), with(response, `"instructions":"S"`), `{"model":"m","input":[{"role":"user","content":"A"}]}`,
 			`{"model":"m","input":[{"role":"user","content":"A","id":"msg_1"}]}`,
+		}},
+		{"the façade, Responses, which repeats them for every dialect", "facade-responses", []string{
+			response, with(response, `"metadata":{"a":"b"}`), with(response, `"prompt_cache_key":"k"`), with(response, `"user":"ann"`), with(response, `"safety_identifier":"ann"`),
+			with(response, `"instructions":"S"`), with(response, `"temperature":0.5`), with(response, `"text":{"format":{"type":"json_object"}}`),
+			with(response, `"reasoning":{"effort":"low"}`), with(response, `"reasoning":{"effort":"low","summary":"auto"}`), with(response, `"include":["reasoning.encrypted_content"]`),
+			with(response, `"tools":[{"type":"function","name":"f"}]`), with(response, `"tools":[{"type":"function","name":"f"}],"tool_choice":"required"`),
+			with(response, `"parallel_tool_calls":false`), with(response, `"max_tool_calls":2`),
 		}},
 		{"Messages, sources and the user of the client", "anthropic-messages", []string{
 			messages,

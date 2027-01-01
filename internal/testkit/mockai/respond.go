@@ -61,6 +61,7 @@ func (s *Server) respond(q *request, a *Answer, mint, store func(prefix string) 
 		if err != nil {
 			return nil, err
 		}
+		e.sign = s.sign
 		if events, err = e.encode(); err != nil {
 			return nil, err
 		}

@@ -177,7 +177,7 @@ type told struct {
 // AIModel has captureContent: that of its call, on one span alone, and nowhere else. It
 // is that of the attempt whose answer the caller has got, or else of the last one. It has
 // a prompt and, to the letter, what the caller has got of the answer, which these tests
-// can tell of Chat Completions (docs/architecture/10-observability.md "Content capture").
+// can tell of the APIs of OpenAI (docs/architecture/10-observability.md "Content capture").
 func (g *rig) told(server emit.Span, s told) {
 	g.t.Helper()
 	var attempts []*handlertest.Span
@@ -221,7 +221,7 @@ func (g *rig) told(server emit.Span, s told) {
 		g.t.Errorf("the text is on the spans %v of %d attempts, want it on %d alone", shown, len(attempts), want)
 		return
 	}
-	if s.path != "" && s.path != "/v1/chat/completions" {
+	if s.path != "" && s.path != "/v1/chat/completions" && s.path != "/v1/responses" {
 		return
 	}
 	_, _, output, _ := attempts[shown[0]].Texts()
@@ -234,8 +234,8 @@ func (g *rig) told(server emit.Span, s told) {
 	}
 }
 
-// chatText returns what the model says in got, which is as much of a completion or of its
-// stream as a client has got.
+// chatText returns what the model says in got, which is as much of a completion, of a
+// response or of the stream of either as a client has got.
 func chatText(t *testing.T, got string) string {
 	t.Helper()
 	documents := data(got)
@@ -247,6 +247,13 @@ func chatText(t *testing.T, got string) string {
 		type message struct{ Content, Refusal string }
 		var v struct {
 			Choices []struct{ Message, Delta message }
+			// The events of a stream of Responses say in the end once more what the
+			// deltas have said.
+			Type   string
+			Delta  json.RawMessage
+			Output []struct {
+				Content []struct{ Text, Refusal string }
+			}
 		}
 		// A client makes nothing of a part of a document.
 		if json.Unmarshal([]byte(d), &v) != nil {
@@ -254,6 +261,18 @@ func chatText(t *testing.T, got string) string {
 		}
 		for _, c := range v.Choices {
 			text += c.Message.Content + c.Message.Refusal + c.Delta.Content + c.Delta.Refusal
+		}
+		for _, item := range v.Output {
+			for _, part := range item.Content {
+				text += part.Text + part.Refusal
+			}
+		}
+		if v.Type == "response.output_text.delta" || v.Type == "response.refusal.delta" {
+			var delta string
+			if err := json.Unmarshal(v.Delta, &delta); err != nil {
+				t.Errorf("%v in %s", err, d)
+			}
+			text += delta
 		}
 	}
 	return text
@@ -348,6 +367,12 @@ func TestSpansOfAttempts(t *testing.T) {
 		{name: "a translated stream", acme: anthropic, q: stream, want: []map[string]string{
 			asks("acme", "anthropic", "chat", streamed, "true", finish, "[stop]", input, "2", output, "4"),
 		}},
+		{name: "Responses", acme: openai, q: respond(""), want: []map[string]string{asks("acme", "openai", "chat", finish, "[stop]", input, "2", output, "4")}},
+		{
+			name: "a translated stream of Responses that reached its cap", acme: anthropic, q: respond(`"stream":true`),
+			answers: []mockai.Answer{{Text: []string{hello}, Stop: mockai.StopLength, Usage: &ai.Usage{Input: 7, CacheRead: 3, Output: 30}}},
+			want:    []map[string]string{asks("acme", "anthropic", "chat", streamed, "true", finish, "[length]", input, "10", output, "30", catalog.AttrGenAIUsageCacheRead, "3")},
+		},
 		{
 			name: "the native API of another operation", native: gemini, acme: gemini,
 			q:    request{path: "/v1beta/models/chat:generateContent", body: `{"contents":[{"parts":[{"text":"Say hello."}]}]}`},
@@ -608,20 +633,30 @@ func TestCountedBeforeTheLogPolicies(t *testing.T) {
 // TestCostByTier: the cost of a request counts by the Tier of its Consumer, and by no
 // Tier where it has none (docs/architecture/10-observability.md "AI metrics").
 func TestCostByTier(t *testing.T) {
-	g := newRig(t)
-	g.provider("acme", v1alpha1.AIDialectOpenAI, func(s *v1alpha1.AIProviderSpec) {
-		s.Pricing = modelcalltest.Priced(s.Dialect, "acme-model", "USD", "3", "15").Pricing
-	})
-	m := g.model("chat", v1alpha1.AIModelSpec{}, "acme")
-	r := g.route(setup{models: []*modelcall.Model{m}})
-	for _, who := range []*filter.Identity{nil, {Principal: "jwt:someone"}, {Consumer: &expr.Consumer{Name: "acme", Tier: "gold", TierIndex: 2}}} {
-		g.enqueue("acme", mockai.Answer{Text: []string{hello}, Usage: &ai.Usage{Input: 1000, Output: 100}})
-		g.send(r, request{body: chat(""), forward: func(x *filtertest.Exchange) { x.Ident = who }})
-	}
-	h := g.metrics[m].Candidates[0]
-	for tier, want := range []string{"0.009", "0", "0.0045", "0"} {
-		if got := h.Cost[tier].Value().String(); got != want {
-			t.Errorf("the Tier %d costs %s, want %s", tier, got, want)
+	for _, api := range facades() {
+		for _, d := range dialects()[:2] {
+			for _, stream := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, %s, streamed %v", api.name, d, stream), func(t *testing.T) {
+					g := newRig(t)
+					g.provider("acme", d, func(s *v1alpha1.AIProviderSpec) {
+						s.Pricing = modelcalltest.Priced(s.Dialect, "acme-model", "USD", "3", "15").Pricing
+					})
+					m := g.model("chat", limits(v1alpha1.AIModelLimits{MaxOutputTokens: ptr(int64(1000))}), "acme")
+					r := g.route(setup{models: []*modelcall.Model{m}})
+					for _, who := range []*filter.Identity{nil, {Principal: "jwt:someone"}, {Consumer: &expr.Consumer{Name: "acme", Tier: "gold", TierIndex: 2}}} {
+						g.enqueue("acme", mockai.Answer{Text: []string{hello}, Usage: &ai.Usage{Input: 1000, Output: 100}})
+						q := api.ask(stream, "")
+						q.forward = func(x *filtertest.Exchange) { x.Ident = who }
+						g.send(r, q)
+					}
+					h := g.metrics[m].Candidates[0]
+					for tier, want := range []string{"0.009", "0", "0.0045", "0"} {
+						if got := h.Cost[tier].Value().String(); got != want {
+							t.Errorf("the Tier %d costs %s, want %s", tier, got, want)
+						}
+					}
+				})
+			}
 		}
 	}
 }
@@ -675,7 +710,10 @@ func TestEstimateErrors(t *testing.T) {
 // (docs/architecture/06-ai-llm-gateway.md "Prompt Cache").
 func TestDroppedMarkers(t *testing.T) {
 	const marker = `"cache_control":{"type":"ephemeral"}`
-	marked := `{"model":"chat",` + marker + `,"messages":[{"role":"user","content":[{"type":"text","text":"Say hello.",` + marker + `}]}]}`
+	marked := map[string]string{
+		"/v1/chat/completions": `{"model":"chat",` + marker + `,"messages":[{"role":"user","content":[{"type":"text","text":"Say hello.",` + marker + `}]}]}`,
+		"/v1/responses":        `{"model":"chat",` + marker + `,"input":[{"role":"user","content":[{"type":"input_text","text":"Say hello.",` + marker + `}]}]}`,
+	}
 	for name, tt := range map[string]struct {
 		mode v1alpha1.PromptCacheMode
 		want [2]int64
@@ -683,24 +721,31 @@ func TestDroppedMarkers(t *testing.T) {
 		"passed on": {v1alpha1.PromptCacheModePassthrough, [2]int64{2, 0}},
 		"disabled":  {v1alpha1.PromptCacheModeDisabled, [2]int64{0, 0}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			g := newRig(t)
-			g.provider("acme", v1alpha1.AIDialectOpenAI)
-			g.provider("second", v1alpha1.AIDialectAnthropic)
-			g.enqueue("acme", mockai.Answer{Failure: mockai.Overloaded})
-			spec := capped()
-			spec.Cache = &v1alpha1.AIModelCache{Prompt: &v1alpha1.PromptCache{Mode: &tt.mode}}
-			m := g.model("chat", spec, "acme", "second")
-			s := g.send(g.route(setup{models: []*modelcall.Model{m}, spec: noRetry()}), request{body: marked})
-			if got := s.attempts(); !slices.Equal(got, []string{"acme failed", "second reported"}) {
-				t.Fatalf("answered %d %s after %v", s.status(), s.code(), got)
-			}
-			for i, want := range tt.want {
-				if got := g.metrics[m].Candidates[i].MarkersDropped.Value(); got != want {
-					t.Errorf("the candidate %d has lost %d markers, want %d", i+1, got, want)
+		for path, body := range marked {
+			t.Run(name+" "+path, func(t *testing.T) {
+				g := newRig(t)
+				g.provider("acme", v1alpha1.AIDialectOpenAI)
+				g.provider("second", v1alpha1.AIDialectAnthropic)
+				g.enqueue("acme", mockai.Answer{Failure: mockai.Overloaded})
+				spec := capped()
+				spec.Cache = &v1alpha1.AIModelCache{Prompt: &v1alpha1.PromptCache{Mode: &tt.mode}}
+				m := g.model("chat", spec, "acme", "second")
+				s := g.send(g.route(setup{models: []*modelcall.Model{m}, spec: noRetry()}), request{path: path, body: body})
+				if got := s.attempts(); !slices.Equal(got, []string{"acme failed", "second reported"}) {
+					t.Fatalf("answered %d %s after %v", s.status(), s.code(), got)
 				}
-			}
-		})
+				for i, want := range tt.want {
+					if got := g.metrics[m].Candidates[i].MarkersDropped.Value(); got != want {
+						t.Errorf("the candidate %d has lost %d markers, want %d", i+1, got, want)
+					}
+				}
+				for name, want := range map[string]int{"acme": 0, "second": map[v1alpha1.PromptCacheMode]int{v1alpha1.PromptCacheModePassthrough: 2}[tt.mode]} {
+					if got := strings.Count(string(g.call(name, 0).Body), marker); got != want {
+						t.Errorf("the provider %s reads %d markers, want %d", name, got, want)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -738,6 +783,13 @@ func TestTextOfACall(t *testing.T) {
 	}{
 		{name: "an answer", acme: anthropic, want: []string{texts("Say hello.", hello)}},
 		{name: "a stream", acme: anthropic, q: request{body: chat(`"stream":true`)}, want: []string{texts("Say hello.", hello)}},
+		{name: "Responses", acme: anthropic, q: respond(""), want: []string{texts("Say hello.", hello)}},
+		{name: "a stream of Responses", acme: anthropic, q: respond(`"stream":true`), want: []string{texts("Say hello.", hello)}},
+		{name: "a fallback of Responses", acme: anthropic, second: openai, answers: []mockai.Answer{overloaded}, q: respond(`"stream":true`), want: []string{"", texts("Say hello.", hello)}},
+		{
+			name: "Responses whose provider refuses", acme: openai, q: respond(`"stream":true`), answers: []mockai.Answer{{Refusal: []string{"I will", " not."}}},
+			want: []string{texts("Say hello.", "I will not.")},
+		},
 		{name: "a refusal of the model", acme: openai, answers: []mockai.Answer{{Refusal: []string{"I will not."}}}, want: []string{texts("Say hello.", "I will not.")}},
 		{name: "a fallback", acme: anthropic, second: openai, answers: []mockai.Answer{overloaded}, want: []string{"", texts("Say hello.", hello)}},
 		{
@@ -808,12 +860,13 @@ func TestTextOfAStep(t *testing.T) {
 		}},
 		{"nothing of it", func(io.Reader) ([]byte, error) { return nil, nil }},
 	} {
-		for _, worded := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, worded by a Policy %v", tt.name, worded), func(t *testing.T) {
+		for i, worded := range []bool{false, true, false, true} {
+			api := facades()[i/2]
+			t.Run(fmt.Sprintf("%s, %s, worded by a Policy %v", tt.name, api.name, worded), func(t *testing.T) {
 				g := newRig(t)
 				g.provider("acme", v1alpha1.AIDialectAnthropic)
-				q, want := request{body: chat(""), read: tt.read}, hello
-				if worded {
+				q, want := api.ask(false, ""), hello
+				if q.read = tt.read; worded {
 					want = "Goodbye"
 					q.hooks = &hooks{body: func(leg *filter.Leg) *filter.Response {
 						rewrite(t, leg.Response, func(b []byte) []byte { return bytes.ReplaceAll(b, []byte(hello), []byte(want)) })

@@ -188,35 +188,43 @@ func TestStreamFailsBeforeContent(t *testing.T) {
 // wait, and it ends the stream as a failure of the provider.
 func TestStreamStalls(t *testing.T) {
 	const try, route = 5 * time.Second, time.Minute
-	g := newRig(t)
-	m := g.provider("acme", v1alpha1.AIDialectOpenAI)
-	gate := mockai.NewGate()
-	t.Cleanup(gate.Open)
-	g.enqueue("acme", mockai.Answer{Text: []string{"one ", "two "}, Holds: []mockai.Hold{{At: mockai.AfterPiece(1), Gate: gate}}})
-	r := g.route(setup{
-		models: []*modelcall.Model{g.model("chat", capped(), "acme")},
-		spec:   v1alpha1.UpstreamSpec{Timeout: dur(2 * try), Retries: &v1alpha1.Retries{PerTryTimeout: dur(try)}},
-	})
-	s := g.open(r, request{body: chat(`"stream":true`), timeout: route})
-	for !strings.Contains(s.got.String(), "one ") {
-		if _, ok := s.next(); !ok {
-			t.Fatalf("ended with %v: %s", s.over, s.got.String())
+	for _, api := range facades() {
+		for _, d := range dialects()[:2] {
+			t.Run(api.name+", "+string(d), func(t *testing.T) {
+				g := newRig(t)
+				m := g.provider("acme", d)
+				gate := mockai.NewGate()
+				t.Cleanup(gate.Open)
+				g.enqueue("acme", mockai.Answer{Text: []string{"one ", "two "}, Holds: []mockai.Hold{{At: mockai.AfterPiece(1), Gate: gate}}})
+				r := g.route(setup{
+					models: []*modelcall.Model{g.model("chat", capped(), "acme")},
+					spec:   v1alpha1.UpstreamSpec{Timeout: dur(2 * try), Retries: &v1alpha1.Retries{PerTryTimeout: dur(try)}},
+				})
+				q := api.ask(true, "")
+				q.timeout = route
+				s := g.open(r, q)
+				for !strings.Contains(s.got.String(), "one ") {
+					if _, ok := s.next(); !ok {
+						t.Fatalf("ended with %v: %s", s.over, s.got.String())
+					}
+				}
+				g.clk.Advance(3 * try)
+				if err := s.ctx.Err(); err != nil {
+					t.Fatalf("the timeouts of the attempt and of the leg end the stream: %v", err)
+				}
+				g.clk.Advance(route)
+				s.rest()
+				if s.code() != "RZ-AI-009" || !strings.Contains(s.got.String(), "RZ-AI-009") || !slices.Equal(s.attempts(), []string{"acme interrupted"}) {
+					t.Errorf("ended with %q and %v: %s, want RZ-AI-009", s.code(), s.attempts(), s.got.String())
+				}
+				if err := m.WaitEnded(t.Context(), 1); err != nil {
+					t.Fatal(err)
+				}
+				if c := g.call("acme", 0); c.Outcome != mockai.Abandoned {
+					t.Errorf("the provider sees the call %q, want it dropped", c.Outcome)
+				}
+			})
 		}
-	}
-	g.clk.Advance(3 * try)
-	if err := s.ctx.Err(); err != nil {
-		t.Fatalf("the timeouts of the attempt and of the leg end the stream: %v", err)
-	}
-	g.clk.Advance(route)
-	s.rest()
-	if s.code() != "RZ-AI-009" || !strings.Contains(s.got.String(), "RZ-AI-009") || !slices.Equal(s.attempts(), []string{"acme interrupted"}) {
-		t.Errorf("ended with %q and %v: %s, want RZ-AI-009", s.code(), s.attempts(), s.got.String())
-	}
-	if err := m.WaitEnded(t.Context(), 1); err != nil {
-		t.Fatal(err)
-	}
-	if c := g.call("acme", 0); c.Outcome != mockai.Abandoned {
-		t.Errorf("the provider sees the call %q, want it dropped", c.Outcome)
 	}
 }
 
@@ -239,13 +247,9 @@ func TestUsage(t *testing.T) {
 		case o.invokes() && o.stream:
 			places = append(places, mockai.UsageEvery)
 		}
-		surfaces := []bool{true, false}
-		if o.invokes() {
-			surfaces = surfaces[:1] // the façade asks for Converse
-		}
 		for _, at := range places {
-			for _, native := range surfaces {
-				t.Run(fmt.Sprintf("%s, usage %q, native %v", o.name, at, native), func(t *testing.T) {
+			for _, surface := range surfacesOf(o) {
+				t.Run(fmt.Sprintf("%s, usage %q, %s", o.name, at, surface.name), func(t *testing.T) {
 					g := newRig(t)
 					g.provider("acme", o.dialect)
 					answer := mockai.Answer{Text: []string{"one ", "two"}, UsageAt: at}
@@ -258,12 +262,7 @@ func TestUsage(t *testing.T) {
 						answer.Usage, want, settled = &u, u, "acme reported"
 					}
 					g.enqueue("acme", answer)
-					q := setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}}
-					send := request{body: chat(map[bool]string{false: "", true: `"stream":true`}[o.stream])}
-					if native {
-						q.native, send = o.dialect, o.q
-					}
-					s := g.send(g.route(q), send)
+					s := g.send(g.route(setup{native: surface.native, models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), surface.q)
 					if got := s.attempts(); s.code() != "" || !slices.Equal(got, []string{settled}) {
 						t.Fatalf("ended with %q after %v, want %s", s.code(), got, settled)
 					}
@@ -284,10 +283,12 @@ func TestFacadeStreamsCutAnywhere(t *testing.T) {
 		g.provider("acme", d)
 		r := g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
 		for _, size := range []int{1, 13, 4096} {
-			g.enqueue("acme", mockai.Answer{Text: []string{"one \u00e9 ", "two \U0001f600"}, Chunk: size})
-			s := g.send(r, request{body: chat(`"stream":true`)})
-			if got := readChat(t, s.got.String(), true); got.text != "one \u00e9 two \U0001f600" || got.finish != "stop" || s.code() != "" {
-				t.Errorf("%s in pieces of %d bytes: the client reads %+v, ended with %q", d, size, got, s.code())
+			for _, api := range facades() {
+				g.enqueue("acme", mockai.Answer{Text: []string{"one \u00e9 ", "two \U0001f600"}, Chunk: size})
+				s := g.send(r, api.ask(true, ""))
+				if got := api.read(t, s.got.String(), true); got.text != "one \u00e9 two \U0001f600" || got.finish != "stop" || s.code() != "" {
+					t.Errorf("%s, %s in pieces of %d bytes: the client reads %+v, ended with %q", d, api.name, size, got, s.code())
+				}
 			}
 		}
 	}
@@ -360,22 +361,17 @@ func words(n int) []string {
 // "Streaming guard").
 func TestStreamingGuard(t *testing.T) {
 	for _, o := range streams() {
-		for _, native := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, native %v", o.name, native), func(t *testing.T) {
+		for _, surface := range surfacesOf(o) {
+			t.Run(o.name+", "+surface.name, func(t *testing.T) {
 				g := newRig(t)
-				q, send := setup{native: o.dialect}, o.q
 				g.provider("acme", o.dialect)
-				if !native {
-					q.native, send = "", request{body: chat(`"stream":true`)}
-				}
-				q.models = []*modelcall.Model{g.model("chat", capped(), "acme")}
-				r := g.route(q)
+				r := g.route(setup{native: surface.native, models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
 				text := append(words(43), " last") // the 44 tokens that 40 allow
 				g.enqueue("acme", mockai.Answer{Text: text}, mockai.Answer{Text: append(slices.Clone(text), " more", " evermore")})
-				if s := g.send(r, send); s.code() != "" || !strings.Contains(readable(s.got.String()), " last") || !slices.Equal(s.attempts(), []string{"acme reported"}) {
+				if s := g.send(r, surface.q); s.code() != "" || !strings.Contains(readable(s.got.String()), " last") || !slices.Equal(s.attempts(), []string{"acme reported"}) {
 					t.Errorf("44 tokens: ended with %q after %v", s.code(), s.attempts())
 				}
-				s := g.send(r, send)
+				s := g.send(r, surface.q)
 				got := readable(s.got.String())
 				if s.status() != http.StatusOK || s.code() != "RZ-AI-008" || !strings.Contains(got, "RZ-AI-008") {
 					t.Fatalf("45 tokens: answered %d, ended with %q: %s", s.status(), s.code(), got)
@@ -410,22 +406,28 @@ func TestStreamingGuard(t *testing.T) {
 	})
 	t.Run("the first event goes too far", func(t *testing.T) {
 		// The first delta of Messages has text already, and not only the role.
-		g := newRig(t)
-		g.provider("acme", v1alpha1.AIDialectAnthropic)
-		g.provider("second", v1alpha1.AIDialectAnthropic)
-		g.enqueue("acme", mockai.Answer{Text: []string{strings.Join(words(50), "")}})
-		s := g.send(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme", "second")}}), request{body: chat(`"stream":true`)})
-		if s.status() != 502 || s.code() != "RZ-AI-008" || !slices.Equal(s.attempts(), []string{"acme interrupted"}) {
-			t.Errorf("answered %d %s after %v, want 502 RZ-AI-008 and no other attempt", s.status(), s.code(), s.attempts())
+		for _, api := range facades() {
+			g := newRig(t)
+			g.provider("acme", v1alpha1.AIDialectAnthropic)
+			g.provider("second", v1alpha1.AIDialectAnthropic)
+			g.enqueue("acme", mockai.Answer{Text: []string{strings.Join(words(50), "")}})
+			s := g.send(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme", "second")}}), api.ask(true, ""))
+			if s.status() != 502 || s.code() != "RZ-AI-008" || !slices.Equal(s.attempts(), []string{"acme interrupted"}) {
+				t.Errorf("%s: answered %d %s after %v, want 502 RZ-AI-008 and no other attempt", api.name, s.status(), s.code(), s.attempts())
+			}
 		}
 	})
 	t.Run("a document is not held to it", func(t *testing.T) {
-		g := newRig(t)
-		g.provider("acme", v1alpha1.AIDialectOpenAI)
-		g.enqueue("acme", mockai.Answer{Text: words(50)})
-		s := g.send(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), request{body: chat("")})
-		if s.status() != http.StatusOK || s.code() != "" {
-			t.Errorf("answered %d %s, want the answer that is paid for", s.status(), s.code())
+		for _, api := range facades() {
+			for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic} {
+				g := newRig(t)
+				g.provider("acme", d)
+				g.enqueue("acme", mockai.Answer{Text: words(50)})
+				s := g.send(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), api.ask(false, ""))
+				if s.status() != http.StatusOK || s.code() != "" {
+					t.Errorf("%s, %s: answered %d %s, want the answer that is paid for", api.name, d, s.status(), s.code())
+				}
+			}
 		}
 	})
 }
@@ -498,7 +500,8 @@ func TestTooMuchForAStream(t *testing.T) {
 
 // TestDocumentForAStream: a provider that answers a request for a stream with one
 // document answers it all the same: the façade makes a stream of that
-// (docs/architecture/06-ai-llm-gateway.md "Façade answers").
+// (docs/architecture/06-ai-llm-gateway.md "Façade answers", "Façade answers of
+// Responses").
 func TestDocumentForAStream(t *testing.T) {
 	documents := map[v1alpha1.AIDialect]string{
 		v1alpha1.AIDialectOpenAI:    `{"id":"c1","object":"chat.completion","created":7,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"Hello there"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":4,"total_tokens":6}}`,
@@ -507,26 +510,37 @@ func TestDocumentForAStream(t *testing.T) {
 		v1alpha1.AIDialectBedrock:   `{"output":{"message":{"role":"assistant","content":[{"text":"Hello there"}]}},"stopReason":"end_turn","usage":{"inputTokens":2,"outputTokens":4,"totalTokens":6}}`,
 		v1alpha1.AIDialectMistral:   `{"id":"c1","object":"chat.completion","created":7,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"Hello there"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":4,"total_tokens":6}}`,
 	}
-	for d, document := range documents {
-		t.Run(string(d), func(t *testing.T) {
-			g := newRig(t)
-			g.provider("acme", d)
-			g.enqueue("acme", raw(document, "Content-Type", "application/json"))
-			s := g.send(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), request{body: chat(`"stream":true,"stream_options":{"include_usage":true}`)})
-			if s.status() != http.StatusOK || s.code() != "" || !strings.HasPrefix(s.u.Header.Get("Content-Type"), "text/event-stream") {
-				t.Fatalf("answered %d %s as %q", s.status(), s.code(), s.u.Header.Get("Content-Type"))
+	const response = `{"id":"resp_1","object":"response","created_at":7,"status":"completed","model":"m","output":[{"id":"msg_1","type":"message","status":"completed","role":"assistant",` +
+		`"content":[{"type":"output_text","text":"Hello there","annotations":[]}]}],"usage":{"input_tokens":2,"output_tokens":4,"total_tokens":6}}`
+	for _, api := range facades() {
+		for d, document := range documents {
+			more := `"stream_options":{"include_usage":true}`
+			if api.name == "responses" {
+				more = ""
+				if d == v1alpha1.AIDialectOpenAI {
+					document = response
+				}
 			}
-			if v := s.u.Header.Get("Content-Length"); v != "" {
-				t.Errorf("the stream declares the length %s", v)
-			}
-			got := readChat(t, s.got.String(), true)
-			if got.text != "Hello there" || got.finish != "stop" || got.usage == nil || got.usage.Output != 4 {
-				t.Errorf("the client reads %+v in %s", got, s.got.String())
-			}
-			if got := s.attempts(); !slices.Equal(got, []string{"acme reported"}) {
-				t.Errorf("the attempts are %v", got)
-			}
-		})
+			t.Run(api.name+" "+string(d), func(t *testing.T) {
+				g := newRig(t)
+				g.provider("acme", d)
+				g.enqueue("acme", raw(document, "Content-Type", "application/json"))
+				s := g.send(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), api.ask(true, more))
+				if s.status() != http.StatusOK || s.code() != "" || !strings.HasPrefix(s.u.Header.Get("Content-Type"), "text/event-stream") {
+					t.Fatalf("answered %d %s as %q", s.status(), s.code(), s.u.Header.Get("Content-Type"))
+				}
+				if v := s.u.Header.Get("Content-Length"); v != "" {
+					t.Errorf("the stream declares the length %s", v)
+				}
+				got := api.read(t, s.got.String(), true)
+				if got.text != "Hello there" || got.finish != "stop" || got.usage == nil || got.usage.Output != 4 {
+					t.Errorf("the client reads %+v in %s", got, s.got.String())
+				}
+				if got := s.attempts(); !slices.Equal(got, []string{"acme reported"}) {
+					t.Errorf("the attempts are %v", got)
+				}
+			})
+		}
 	}
 }
 
@@ -551,29 +565,33 @@ func TestClientLeavesAStream(t *testing.T) {
 			s.close()
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			g := newRig(t)
-			m := g.provider("acme", v1alpha1.AIDialectOpenAI)
-			gate := mockai.NewGate()
-			t.Cleanup(gate.Open)
-			g.enqueue("acme", mockai.Answer{Text: []string{"one ", "two ", "three "}, Holds: []mockai.Hold{{At: mockai.AfterPiece(2), Gate: gate}}})
-			s := g.open(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), request{body: chat(`"stream":true`)})
-			for !strings.Contains(s.got.String(), "one ") {
-				if _, ok := s.next(); !ok {
-					t.Fatalf("ended with %v", s.over)
-				}
+		for _, api := range facades() {
+			for _, d := range dialects()[:2] {
+				t.Run(tc.name+", "+api.name+", "+string(d), func(t *testing.T) {
+					g := newRig(t)
+					m := g.provider("acme", d)
+					gate := mockai.NewGate()
+					t.Cleanup(gate.Open)
+					g.enqueue("acme", mockai.Answer{Text: []string{"one ", "two ", "three "}, Holds: []mockai.Hold{{At: mockai.AfterPiece(2), Gate: gate}}})
+					s := g.open(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), api.ask(true, ""))
+					for !strings.Contains(s.got.String(), "one ") {
+						if _, ok := s.next(); !ok {
+							t.Fatalf("ended with %v", s.over)
+						}
+					}
+					tc.leave(s)
+					if got := s.attempts(); !slices.Equal(got, []string{"acme disconnect"}) {
+						t.Errorf("the attempts are %v, want one whose client left", got)
+					}
+					if err := m.WaitEnded(t.Context(), 1); err != nil {
+						t.Fatal(err)
+					}
+					if c := g.call("acme", 0); c.Outcome != mockai.Abandoned {
+						t.Errorf("the provider sees the call %q, want it dropped", c.Outcome)
+					}
+				})
 			}
-			tc.leave(s)
-			if got := s.attempts(); !slices.Equal(got, []string{"acme disconnect"}) {
-				t.Errorf("the attempts are %v, want one whose client left", got)
-			}
-			if err := m.WaitEnded(t.Context(), 1); err != nil {
-				t.Fatal(err)
-			}
-			if c := g.call("acme", 0); c.Outcome != mockai.Abandoned {
-				t.Errorf("the provider sees the call %q, want it dropped", c.Outcome)
-			}
-		})
+		}
 	}
 }
 
@@ -581,27 +599,36 @@ func TestClientLeavesAStream(t *testing.T) {
 // Drain, has the attempt settled as interrupted, and tells the client in an event of
 // the API.
 func TestDrainEndsAStream(t *testing.T) {
-	g := newRig(t)
-	g.provider("acme", v1alpha1.AIDialectAnthropic)
-	gate := mockai.NewGate()
-	t.Cleanup(gate.Open)
-	g.enqueue("acme", mockai.Answer{Text: []string{"one ", "two "}, Holds: []mockai.Hold{{At: mockai.AfterPiece(1), Gate: gate}}})
-	s := g.open(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), request{body: chat(`"stream":true`)})
-	for !strings.Contains(s.got.String(), "one ") {
-		if _, ok := s.next(); !ok {
-			t.Fatalf("ended with %v", s.over)
+	for _, api := range facades() {
+		for _, d := range dialects()[:2] {
+			t.Run(api.name+", "+string(d), func(t *testing.T) {
+				g := newRig(t)
+				g.provider("acme", d)
+				gate := mockai.NewGate()
+				t.Cleanup(gate.Open)
+				g.enqueue("acme", mockai.Answer{Text: []string{"one ", "two "}, Holds: []mockai.Hold{{At: mockai.AfterPiece(1), Gate: gate}}})
+				s := g.open(g.route(setup{models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), api.ask(true, ""))
+				for !strings.Contains(s.got.String(), "one ") {
+					if _, ok := s.next(); !ok {
+						t.Fatalf("ended with %v", s.over)
+					}
+				}
+				// The handler asks the Source how the API says it, and for no other event.
+				s.over = errDrained
+				s.goodbye(errDrained)
+				s.close()
+				frames := strings.Split(strings.TrimSuffix(s.got.String(), "\n\n"), "\n\n")
+				if last := frames[len(frames)-1]; !strings.HasPrefix(last, "event: error\n") || !strings.Contains(last, "RZ-UP-009") {
+					t.Errorf("the stream ends with %q, want the problem", last)
+				}
+				if api.name == "responses" {
+					numbered(t, s.got.String())
+				}
+				if got := s.attempts(); !slices.Equal(got, []string{"acme interrupted"}) {
+					t.Errorf("the attempts are %v, want one that broke off", got)
+				}
+			})
 		}
-	}
-	// The handler asks the Source how the API says it, and for no other event.
-	s.over = errDrained
-	s.goodbye(errDrained)
-	s.close()
-	frames := strings.Split(strings.TrimSuffix(s.got.String(), "\n\n"), "\n\n")
-	if last := frames[len(frames)-1]; !strings.HasPrefix(last, "event: error\n") || !strings.Contains(last, "RZ-UP-009") {
-		t.Errorf("the stream ends with %q, want the problem", last)
-	}
-	if got := s.attempts(); !slices.Equal(got, []string{"acme interrupted"}) {
-		t.Errorf("the attempts are %v, want one that broke off", got)
 	}
 }
 
@@ -628,7 +655,7 @@ func heldWhole(t *testing.T, s *session) string {
 // holds it to its last event within limits.maxResponseBodyBytes, and until then
 // another candidate can answer (docs/architecture/06-ai-llm-gateway.md "Streaming").
 func TestHeldStream(t *testing.T) {
-	long := mockai.Answer{Text: slices.Repeat([]string{strings.Repeat("a", 60<<10)}, 20)}
+	long := mockai.Answer{Text: words(10_000)} // more than 1 MiB in its events, and no long one
 	for _, tc := range []struct {
 		name       string
 		acme       mockai.Answer
@@ -641,30 +668,37 @@ func TestHeldStream(t *testing.T) {
 		{"one that reports an error behind content", mockai.Answer{Text: []string{"one ", "two"}, Fault: &mockai.Fault{At: mockai.AfterPiece(1), Kind: mockai.Report, Failure: mockai.Broken}}, []string{"acme interrupted", "second reported"}, 200, "", hello},
 		{"one that is too large", long, []string{"acme oversized"}, 502, "RZ-AI-013", ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			g := newRig(t)
-			g.provider("acme", v1alpha1.AIDialectOpenAI)
-			g.provider("second", v1alpha1.AIDialectOpenAI)
-			g.enqueue("acme", tc.acme)
-			r := g.route(setup{options: Options{HoldStreams: true, HoldDocuments: true}, models: []*modelcall.Model{g.model("chat", v1alpha1.AIModelSpec{}, "acme", "second")}, retryOn: anyFailure})
-			s := g.open(r, request{body: chat(`"stream":true`)})
-			if s.status() != tc.status || s.code() != tc.code {
-				t.Fatalf("answered %d %s, want %d %s", s.status(), s.code(), tc.status, tc.code)
-			}
-			if tc.code == "" {
-				got := heldWhole(t, s)
-				if v := s.u.Header.Get("Content-Length"); v != strconv.Itoa(len(got)) {
-					t.Errorf("the answer of %d bytes declares %s", len(got), v)
+		for _, api := range facades() {
+			for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectMistral} {
+				if d == v1alpha1.AIDialectMistral && tc.acme.Fault != nil {
+					tc.acme.Fault = &mockai.Fault{At: tc.acme.Fault.At, Kind: tc.acme.Fault.Kind} // the one that it documents
 				}
-				if got := readChat(t, got, true); got.text != tc.text {
-					t.Errorf("the Policies read %q, want %q", got.text, tc.text)
-				}
+				t.Run(tc.name+", "+api.name+" "+string(d), func(t *testing.T) {
+					g := newRig(t)
+					g.provider("acme", d)
+					g.provider("second", d)
+					g.enqueue("acme", tc.acme)
+					r := g.route(setup{options: Options{HoldStreams: true, HoldDocuments: true}, models: []*modelcall.Model{g.model("chat", v1alpha1.AIModelSpec{}, "acme", "second")}, retryOn: anyFailure})
+					s := g.open(r, api.ask(true, ""))
+					if s.status() != tc.status || s.code() != tc.code {
+						t.Fatalf("answered %d %s, want %d %s", s.status(), s.code(), tc.status, tc.code)
+					}
+					if tc.code == "" {
+						got := heldWhole(t, s)
+						if v := s.u.Header.Get("Content-Length"); v != strconv.Itoa(len(got)) {
+							t.Errorf("the answer of %d bytes declares %s", len(got), v)
+						}
+						if got := api.read(t, got, true); got.text != tc.text {
+							t.Errorf("the Policies read %q, want %q", got.text, tc.text)
+						}
+					}
+					s.close()
+					if got := s.attempts(); !slices.Equal(got, tc.want) {
+						t.Errorf("the attempts are %v, want %v", got, tc.want)
+					}
+				})
 			}
-			s.close()
-			if got := s.attempts(); !slices.Equal(got, tc.want) {
-				t.Errorf("the attempts are %v, want %v", got, tc.want)
-			}
-		})
+		}
 	}
 	t.Run("the timeout of the Route while the Node holds it", func(t *testing.T) {
 		g := newRig(t)
@@ -703,27 +737,34 @@ func TestHeldDocument(t *testing.T) {
 			{"a document", []string{"one ", "two"}, []string{"acme reported"}, ""},
 			{"one that is too large", []string{strings.Repeat("a", 2<<20)}, []string{"acme oversized"}, "RZ-AI-013"},
 		} {
-			t.Run(fmt.Sprintf("%s, surface %q", tc.name, native), func(t *testing.T) {
-				g := newRig(t)
-				g.provider("acme", v1alpha1.AIDialectOpenAI)
-				g.enqueue("acme", mockai.Answer{Text: tc.text})
-				s := g.open(g.route(setup{native: native, options: Options{HoldDocuments: true}, models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), request{body: chat("")})
-				if s.code() != tc.code || tc.code != "" && s.status() != 502 {
-					t.Fatalf("answered %d %s, want %s", s.status(), s.code(), tc.code)
-				}
-				if tc.code == "" {
-					if a := s.calls.One().Attempts()[0]; a.Settlement != "reported" {
-						t.Errorf("the attempt is settled as %q while the Policies read its answer", a.Settlement)
+			for _, api := range facades() {
+				for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic} {
+					if native != "" && native != d {
+						continue
 					}
-					if got := readChat(t, heldWhole(t, s), false); got.text != "one two" {
-						t.Errorf("the Policies read %+v", got)
-					}
+					t.Run(fmt.Sprintf("%s, surface %q, %s %s", tc.name, native, api.name, d), func(t *testing.T) {
+						g := newRig(t)
+						g.provider("acme", d)
+						g.enqueue("acme", mockai.Answer{Text: tc.text})
+						s := g.open(g.route(setup{native: native, options: Options{HoldDocuments: true}, models: []*modelcall.Model{g.model("chat", capped(), "acme")}}), api.ask(false, ""))
+						if s.code() != tc.code || tc.code != "" && s.status() != 502 {
+							t.Fatalf("answered %d %s, want %s", s.status(), s.code(), tc.code)
+						}
+						if tc.code == "" {
+							if a := s.calls.One().Attempts()[0]; a.Settlement != "reported" {
+								t.Errorf("the attempt is settled as %q while the Policies read its answer", a.Settlement)
+							}
+							if got := api.read(t, heldWhole(t, s), false); got.text != "one two" {
+								t.Errorf("the Policies read %+v", got)
+							}
+						}
+						s.close()
+						if got := s.attempts(); !slices.Equal(got, tc.want) {
+							t.Errorf("the attempts are %v, want %v", got, tc.want)
+						}
+					})
 				}
-				s.close()
-				if got := s.attempts(); !slices.Equal(got, tc.want) {
-					t.Errorf("the attempts are %v, want %v", got, tc.want)
-				}
-			})
+			}
 		}
 	}
 }
@@ -762,15 +803,11 @@ func policy(t *testing.T, f func(*modelcall.Text)) func(filter.Chunk) {
 func TestChunkPolicies(t *testing.T) {
 	for _, o := range streams() {
 		t.Run(o.name, func(t *testing.T) {
-			for _, native := range []bool{true, false} {
+			for _, surface := range surfacesOf(o) {
 				g := newRig(t)
-				q, send := setup{native: o.dialect, options: Options{Chunks: true}}, o.q
+				native, send := surface.native != "", surface.q
 				g.provider("acme", o.dialect)
-				if !native {
-					q.native, send = "", request{body: chat(`"stream":true`)}
-				}
-				q.models = []*modelcall.Model{g.model("chat", capped(), "acme")}
-				r := g.route(q)
+				r := g.route(setup{native: surface.native, options: Options{Chunks: true}, models: []*modelcall.Model{g.model("chat", capped(), "acme")}})
 				var read []string
 				send.chunk = policy(t, func(text *modelcall.Text) {
 					if len(text.Bytes()) > 0 && !text.Repeat && !text.Echo {
@@ -783,15 +820,15 @@ func TestChunkPolicies(t *testing.T) {
 				g.enqueue("acme", mockai.Answer{Text: []string{"a", " secret", " word"}})
 				s := g.send(r, send)
 				if want := []string{"a", " secret", " word"}; !slices.Equal(read, want) {
-					t.Errorf("native %v: the Policy reads %q, want %q", native, read, want)
+					t.Errorf("%s: the Policy reads %q, want %q", surface.name, read, want)
 				}
 				got := readable(s.got.String())
 				if s.code() != "" || !strings.Contains(got, " [redacted]") {
-					t.Errorf("native %v: ended with %q: %s, want the text of the Policy", native, s.code(), got)
+					t.Errorf("%s: ended with %q: %s, want the text of the Policy", surface.name, s.code(), got)
 				}
 				// Responses repeat the text at its end, which is the Policy's to change.
-				if o.name != "responses, streamed" && strings.Contains(got, " secret") {
-					t.Errorf("native %v: the client reads the secret in %s", native, got)
+				if surface.q.path != "/v1/responses" && strings.Contains(got, " secret") {
+					t.Errorf("%s: the client reads the secret in %s", surface.name, got)
 				}
 				if native {
 					framed(t, o, s.u.Header.Get("Content-Type"), s.got.String())
@@ -808,7 +845,7 @@ func TestChunkPolicies(t *testing.T) {
 				g.enqueue("acme", mockai.Answer{Text: []string{"a", " b", " c"}})
 				s = g.send(r, send)
 				if s.code() != "" || !strings.Contains(readable(s.got.String()), " c") {
-					t.Errorf("native %v: without its first event the stream ends with %q: %s", native, s.code(), s.got.String())
+					t.Errorf("%s: without its first event the stream ends with %q: %s", surface.name, s.code(), s.got.String())
 				}
 				if native {
 					framed(t, o, s.u.Header.Get("Content-Type"), s.got.String())
@@ -831,10 +868,10 @@ func TestChunkPolicies(t *testing.T) {
 				g.enqueue("acme", mockai.Answer{Text: []string{"a", " secret", " word"}})
 				s = g.send(r, send)
 				if got := readable(s.got.String()); s.code() != "RZ-AI-010" || !strings.Contains(got, "RZ-AI-010") || strings.Contains(got, " word") {
-					t.Errorf("native %v: a Policy ends the stream with %q: %s", native, s.code(), got)
+					t.Errorf("%s: a Policy ends the stream with %q: %s", surface.name, s.code(), got)
 				}
 				if got := s.attempts(); !slices.Equal(got, []string{"acme interrupted"}) {
-					t.Errorf("native %v: the attempts are %v, want one that a Policy has ended", native, got)
+					t.Errorf("%s: the attempts are %v, want one that a Policy has ended", surface.name, got)
 				}
 			}
 		})

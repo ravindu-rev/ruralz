@@ -66,7 +66,7 @@ func attemptsOf(records []usage.Record) []string {
 	return out
 }
 
-// contentOf returns the text of the completion that answers to the path of names in the
+// contentOf returns the text of the answer of a model that the path of names leads to in the
 // JSON document b, or the document itself where there is none.
 func contentOf(t *testing.T, b []byte, names ...string) string {
 	t.Helper()
@@ -79,11 +79,16 @@ func contentOf(t *testing.T, b []byte, names ...string) string {
 	}
 	var c struct {
 		Choices []struct{ Message struct{ Content string } }
+		Output  []struct{ Content []struct{ Text string } }
 	}
-	if err := json.Unmarshal(b, &c); err != nil || len(c.Choices) != 1 {
+	switch err := json.Unmarshal(b, &c); {
+	case err == nil && len(c.Choices) == 1:
+		return c.Choices[0].Message.Content
+	case err == nil && len(c.Output) == 1 && len(c.Output[0].Content) == 1:
+		return c.Output[0].Content[0].Text
+	default:
 		return string(b)
 	}
-	return c.Choices[0].Message.Content
 }
 
 // prompt is a request of the client that leaves the model to the steps.
@@ -114,33 +119,34 @@ func twoModels(n *modelNode) (docs []string, books *judge) {
 // into one document. Each step has a record of its own, which is settled when the onLog
 // Policies read it, and the access record is that of the last step.
 func TestModelSteps(t *testing.T) {
-	const path = "/v1/chat/completions"
-	n := newModelNode(t, "")
-	docs, books := twoModels(n)
-	n.serve(append(docs, stepRoute("POST", "aggregate", "policies: [{name: books}]",
-		modelStep("first", "quick", path, "group: first"), modelStep("second", "deep", path, "select: [choices], group: second")))...)
-	res := n.do(n.chatRequest(prompt))
-	if first, second := contentOf(t, res.Body.Bytes(), "first"), contentOf(t, res.Body.Bytes(), "second"); res.Code != http.StatusOK || first != "From one." || second != "From two." {
-		t.Fatalf("%d %s, want the merged answers of both", res.Code, res.Body)
-	}
-	if got := n.mocks["one"].Calls(); len(got) != 1 || string(got[0].Body) != `{"messages":[{"role":"user","content":"Say hello."}],"model":"one-model"}` || got[0].Problem != "" {
-		t.Errorf("one has got %+v, want the client's body with its own model", got)
-	}
-	if got := n.mocks["two"].Calls(); len(got) != 1 || got[0].Model != "two-model" || got[0].URI != "/v1/messages" || got[0].Problem != "" {
-		t.Errorf("two has got %+v, want the request in its own API", got)
-	}
-	want := []usage.Record{
-		{Step: "first", AIModel: "quick", Attempts: []usage.Attempt{{Candidate: "one", Provider: "one", Model: "one-model", Settlement: usage.SettlementReported, Usage: ai.Usage{Input: 11, Output: 3}}}},
-		{Step: "second", AIModel: "deep", Attempts: []usage.Attempt{{Candidate: "two", Provider: "two", Model: "two-model", Settlement: usage.SettlementReported, Usage: ai.Usage{Input: 11, Output: 3}}}},
-	}
-	if !slices.EqualFunc(books.records, want, func(a, b usage.Record) bool {
-		return a.Step == b.Step && a.AIModel == b.AIModel && slices.Equal(a.Attempts, b.Attempts)
-	}) {
-		t.Errorf("the records are %+v, want %+v", books.records, want)
-	}
-	if rec := n.record(); rec.Upstream != "deep" || rec.Attempts != 1 || rec.Code != "" || rec.Status != http.StatusOK {
-		t.Errorf("the access record has the Upstream %q with %d attempts, %d %q, want that of the last step", rec.Upstream, rec.Attempts, rec.Status, rec.Code)
-	}
+	eachModelAPI(t, func(t *testing.T, a modelAPI) {
+		n := newModelNode(t, "")
+		docs, books := twoModels(n)
+		n.serve(append(docs, stepRoute("POST", "aggregate", "policies: [{name: books}]",
+			modelStep("first", "quick", a.path, "group: first"), modelStep("second", "deep", a.path, "select: ["+a.answer+"], group: second")))...)
+		res := n.do(a.request(n, a.asking("", "")))
+		if first, second := contentOf(t, res.Body.Bytes(), "first"), contentOf(t, res.Body.Bytes(), "second"); res.Code != http.StatusOK || first != "From one." || second != "From two." {
+			t.Fatalf("%d %s, want the merged answers of both", res.Code, res.Body)
+		}
+		if got := n.mocks["one"].Calls(); len(got) != 1 || string(got[0].Body) != strings.TrimSuffix(a.asking("", ""), "}")+`,"model":"one-model"}` || got[0].URI != a.path || got[0].Problem != "" {
+			t.Errorf("one has got %+v, want the client's body with its own model", got)
+		}
+		if got := n.mocks["two"].Calls(); len(got) != 1 || got[0].Model != "two-model" || got[0].URI != "/v1/messages" || got[0].Problem != "" {
+			t.Errorf("two has got %+v, want the request in its own API", got)
+		}
+		want := []usage.Record{
+			{Step: "first", AIModel: "quick", Attempts: []usage.Attempt{{Candidate: "one", Provider: "one", Model: "one-model", Settlement: usage.SettlementReported, Usage: ai.Usage{Input: 11, Output: 3}}}},
+			{Step: "second", AIModel: "deep", Attempts: []usage.Attempt{{Candidate: "two", Provider: "two", Model: "two-model", Settlement: usage.SettlementReported, Usage: ai.Usage{Input: 11, Output: 3}}}},
+		}
+		if !slices.EqualFunc(books.records, want, func(got, want usage.Record) bool {
+			return got.Step == want.Step && got.AIModel == want.AIModel && slices.Equal(got.Attempts, want.Attempts)
+		}) {
+			t.Errorf("the records are %+v, want %+v", books.records, want)
+		}
+		if rec := n.record(); rec.Upstream != "deep" || rec.Attempts != 1 || rec.Code != "" || rec.Status != http.StatusOK {
+			t.Errorf("the access record has the Upstream %q with %d attempts, %d %q, want that of the last step", rec.Upstream, rec.Attempts, rec.Status, rec.Code)
+		}
+	})
 }
 
 // TestModelStepChoice: which models a composition asks. In a sequence a later step reads
@@ -148,41 +154,43 @@ func TestModelSteps(t *testing.T) {
 // answer of the last step goes to the client as its model call gives it, with the fields
 // of its header that are for a client.
 func TestModelStepChoice(t *testing.T) {
-	const path = "/v1/chat/completions"
-	first := modelStep("first", "quick", path, "")
-	unsure := modelStep("second", "deep", path, `when: "steps.first.body.choices[0].message.content == 'Not sure.'"`)
-	hard := modelStep("hard", "deep", path, `when: "has(request.body.user) && request.body.user == 'expert'"`)
-	for _, tt := range []struct {
-		name, mode string
-		steps      []string
-		body, says string
-		want       string
-		attempts   []string
-	}{
-		{"a later step runs", "sequential", []string{first, unsure}, prompt, "Not sure.", "From two.", []string{"first: one reported", "second: two reported"}},
-		{"a later step does not", "sequential", []string{first, unsure}, prompt, "Sure.", "Sure.", []string{"first: one reported"}},
-		{"the condition holds", "conditional", []string{hard, first}, `{"user":"expert",` + prompt[1:], "Sure.", "From two.", []string{"hard: two reported"}},
-		{"the condition does not hold", "conditional", []string{hard, first}, prompt, "Sure.", "Sure.", []string{"first: one reported"}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			n := newModelNode(t, "")
-			docs, books := twoModels(n)
-			if err := n.mocks["one"].SetAnswer(mockai.Generate, mockai.Answer{Text: []string{tt.says}, Header: http.Header{"X-Request-Id": {"req-1"}, "Openai-Organization": {"org-1"}}}); err != nil {
-				t.Fatal(err)
-			}
-			n.serve(append(docs, stepRoute("POST", tt.mode, "policies: [{name: books}]", tt.steps...))...)
-			res := n.do(n.chatRequest(tt.body))
-			if got := contentOf(t, res.Body.Bytes()); res.Code != http.StatusOK || got != tt.want || res.Header().Get("Content-Type") != "application/json" {
-				t.Errorf("%d %s, want %q", res.Code, res.Body, tt.want)
-			}
-			if h := res.Header(); h.Get("Openai-Organization") != "" || (h.Get("X-Request-Id") == "req-1") != (tt.want == tt.says) {
-				t.Errorf("the header is %v, want that of the answer for a client", h)
-			}
-			if got := attemptsOf(books.records); !slices.Equal(got, tt.attempts) {
-				t.Errorf("the attempts are %q, want %q", got, tt.attempts)
-			}
-		})
-	}
+	eachModelAPI(t, func(t *testing.T, a modelAPI) {
+		first := modelStep("first", "quick", a.path, "")
+		unsure := modelStep("second", "deep", a.path, `when: "steps.first.body.`+a.says+` == 'Not sure.'"`)
+		hard := modelStep("hard", "deep", a.path, `when: "has(request.body.user) && request.body.user == 'expert'"`)
+		ask := a.asking("", "")
+		for _, tt := range []struct {
+			name, mode string
+			steps      []string
+			body, says string
+			want       string
+			attempts   []string
+		}{
+			{"a later step runs", "sequential", []string{first, unsure}, ask, "Not sure.", "From two.", []string{"first: one reported", "second: two reported"}},
+			{"a later step does not", "sequential", []string{first, unsure}, ask, "Sure.", "Sure.", []string{"first: one reported"}},
+			{"the condition holds", "conditional", []string{hard, first}, a.asking("", `"user":"expert"`), "Sure.", "From two.", []string{"hard: two reported"}},
+			{"the condition does not hold", "conditional", []string{hard, first}, ask, "Sure.", "Sure.", []string{"first: one reported"}},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				n := newModelNode(t, "")
+				docs, books := twoModels(n)
+				if err := n.mocks["one"].SetAnswer(mockai.Generate, mockai.Answer{Text: []string{tt.says}, Header: http.Header{"X-Request-Id": {"req-1"}, "Openai-Organization": {"org-1"}}}); err != nil {
+					t.Fatal(err)
+				}
+				n.serve(append(docs, stepRoute("POST", tt.mode, "policies: [{name: books}]", tt.steps...))...)
+				res := n.do(a.request(n, tt.body))
+				if got := contentOf(t, res.Body.Bytes()); res.Code != http.StatusOK || got != tt.want || res.Header().Get("Content-Type") != "application/json" {
+					t.Errorf("%d %s, want %q", res.Code, res.Body, tt.want)
+				}
+				if h := res.Header(); h.Get("Openai-Organization") != "" || (h.Get("X-Request-Id") == "req-1") != (tt.want == tt.says) {
+					t.Errorf("the header is %v, want that of the answer for a client", h)
+				}
+				if got := attemptsOf(books.records); !slices.Equal(got, tt.attempts) {
+					t.Errorf("the attempts are %q, want %q", got, tt.attempts)
+				}
+			})
+		}
+	})
 }
 
 // TestModelStepRefusals: a step refuses what the surface decoder refuses, before a
@@ -191,6 +199,7 @@ func TestModelStepChoice(t *testing.T) {
 func TestModelStepRefusals(t *testing.T) {
 	const contents, blocks = `{"contents":[{"parts":[{"text":"Say hello."}]}]}`, `{"messages":[{"role":"user","content":[{"text":"Say hello."}]}]}`
 	const native, facade = v1alpha1.AISurfaceNative, v1alpha1.AISurfaceOpenAI
+	responses := modelAPIs()[1]
 	for _, tt := range []struct {
 		name       string
 		dialect    v1alpha1.AIDialect
@@ -209,6 +218,10 @@ func TestModelStepRefusals(t *testing.T) {
 		{"stream of InvokeModel", v1alpha1.AIDialectBedrock, native, "/model/chat/invoke-with-response-stream", `{"anthropic_version":"bedrock-2023-05-31","max_tokens":9,"messages":[{"role":"user","content":"Say hello."}]}`, "", "", 400, "RZ-AI-002", "path asks for a stream"},
 		{"stream of ollama", v1alpha1.AIDialectOllama, native, "/api/chat", asking("chat", ""), "", "", 400, "RZ-AI-002", "stream asks for a stream"},
 		{"no body of the API", v1alpha1.AIDialectOpenAI, facade, "/v1/chat/completions", `{"model":"chat","messages":"Say hello."}`, "", "", 400, "RZ-AI-002", "messages"},
+		{"stream of Responses on the façade", v1alpha1.AIDialectAnthropic, facade, responses.path, responses.asking("chat", `"stream":true`), "", "limits: {maxOutputTokens: 40}", 400, "RZ-AI-002", "stream asks for a stream"},
+		{"stream of Responses on the façade, of openai", v1alpha1.AIDialectOpenAI, facade, responses.path, responses.asking("chat", `"stream":true`), "", "", 400, "RZ-AI-002", "stream asks for a stream"},
+		{"no body of Responses", v1alpha1.AIDialectAnthropic, facade, responses.path, `{"model":"chat","input":7}`, "", "limits: {maxOutputTokens: 40}", 400, "RZ-AI-002", "input"},
+		{"a conversation that no provider has", v1alpha1.AIDialectAnthropic, facade, responses.path, responses.asking("chat", `"previous_response_id":"resp_1"`), "", "limits: {maxOutputTokens: 40}", 400, "RZ-AI-002", "previous_response_id"},
 		{"unknown path", v1alpha1.AIDialectOpenAI, facade, "/v1/engines", asking("chat", ""), "", "", 400, "RZ-AI-002", ""},
 		{"query of the client", v1alpha1.AIDialectOpenAI, facade, "/v1/chat/completions", asking("chat", ""), "debug=1", "", 400, "RZ-AI-002", "query has a parameter"},
 		{"unknown model", v1alpha1.AIDialectOpenAI, facade, "/v1/chat/completions", asking("other", ""), "", "", 404, "RZ-AI-001", "model names no model"},
@@ -314,57 +327,59 @@ func TestModelStepWithoutBody(t *testing.T) {
 // the step with that of any step. One that is optional is left out. What the provider was
 // asked for is on the record of the step all the same.
 func TestModelStepFailures(t *testing.T) {
-	const path, long = "/v1/chat/completions", "A long answer that no step of this size can hold."
-	for _, tt := range []struct {
-		name    string
-		dialect v1alpha1.AIDialect
-		answer  mockai.Answer
-		spec    string
-		status  int
-		code    string
-		// after is the Retry-After of the client, which has none where it is "".
-		after   string
-		settled usage.Settlement
-	}{
-		{"broken", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Broken}, "", 502, "RZ-AI-005", "", usage.SettlementFailed},
-		{"broken in a merge", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Broken}, "group: ask", 502, "RZ-AI-005", "", usage.SettlementFailed},
-		{"rate limited", v1alpha1.AIDialectAnthropic, mockai.Answer{Failure: mockai.RateLimited}, "group: ask", 503, "RZ-AI-005", "30", usage.SettlementFailed},
-		{"refused", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Invalid}, "group: ask", 400, "RZ-AI-011", "", usage.SettlementFailed},
-		{"a prompt too long", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.ContextExceeded}, "group: ask", 400, "RZ-AI-011", "", usage.SettlementFailed},
-		{"content policy", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.PolicyRefused}, "group: ask", 400, "RZ-AI-012", "", usage.SettlementFailed},
-		{"cut", v1alpha1.AIDialectOpenAI, mockai.Answer{Fault: &mockai.Fault{At: mockai.BeforeUsage(), Kind: mockai.Cut}}, "", 502, "RZ-AI-005", "", usage.SettlementInterrupted},
-		{"too long", v1alpha1.AIDialectOpenAI, mockai.Answer{Text: []string{long}}, "maxBodyBytes: 64", 502, "RZ-RT-015", "", usage.SettlementOversized},
-		{"too long in a merge", v1alpha1.AIDialectAnthropic, mockai.Answer{Text: []string{long}}, "maxBodyBytes: 64, group: ask", 502, "RZ-RT-015", "", usage.SettlementOversized},
-		{"too long once translated", v1alpha1.AIDialectMistral, mockai.Answer{Text: []string{long}}, "maxBodyBytes: 400", 502, "RZ-RT-015", "", usage.SettlementReported},
-		{"left out", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Broken}, "optional: true, group: ask", 200, "", "", usage.SettlementFailed},
-		{"rate limited and left out", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.RateLimited}, "optional: true, group: ask", 200, "", "", usage.SettlementFailed},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			n := newModelNode(t, "")
-			if err := n.provider("acme", tt.dialect, "").SetAnswer(mockai.Generate, tt.answer); err != nil {
-				t.Fatal(err)
-			}
-			books := &judge{}
-			n.scripts["books"] = books
-			n.serve(aiModel("chat", "limits: {maxOutputTokens: 40}", "acme"), aiUpstream(v1alpha1.AISurfaceOpenAI, "retries: {attempts: 0}", "chat"), bookkeeping(),
-				stepRoute("POST", "sequential", "policies: [{name: books}]", modelStep("ask", "llm", path, tt.spec)))
-			res := n.do(n.chatRequest(asking("chat", "")))
-			if tt.code != "" {
-				wantProblem(t, res, tt.status, tt.code)
-			} else if res.Code != tt.status || res.Body.String() != "{}" || res.Header().Get("Ruralz-Partial") != "true" {
-				t.Errorf("%d %s with the header %v, want an empty merge that says so", res.Code, res.Body, res.Header())
-			}
-			if got := res.Header().Get("Retry-After"); got != tt.after {
-				t.Errorf("Retry-After = %q, want %q", got, tt.after)
-			}
-			if got, want := attemptsOf(books.records), []string{"ask: acme " + string(tt.settled)}; !slices.Equal(got, want) {
-				t.Errorf("the attempts are %q, want %q", got, want)
-			}
-			if rec := n.record(); rec.Status != tt.status || rec.Code != tt.code || rec.Attempts != 1 || rec.Upstream != "llm" {
-				t.Errorf("the access record has %d %q of %q after %d attempts, want %d %q after one", rec.Status, rec.Code, rec.Upstream, rec.Attempts, tt.status, tt.code)
-			}
-		})
-	}
+	const long = "A long answer that no step of this size can hold."
+	eachModelAPI(t, func(t *testing.T, a modelAPI) {
+		for _, tt := range []struct {
+			name    string
+			dialect v1alpha1.AIDialect
+			answer  mockai.Answer
+			spec    string
+			status  int
+			code    string
+			// after is the Retry-After of the client, which has none where it is "".
+			after   string
+			settled usage.Settlement
+		}{
+			{"broken", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Broken}, "", 502, "RZ-AI-005", "", usage.SettlementFailed},
+			{"broken in a merge", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Broken}, "group: ask", 502, "RZ-AI-005", "", usage.SettlementFailed},
+			{"rate limited", v1alpha1.AIDialectAnthropic, mockai.Answer{Failure: mockai.RateLimited}, "group: ask", 503, "RZ-AI-005", "30", usage.SettlementFailed},
+			{"refused", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Invalid}, "group: ask", 400, "RZ-AI-011", "", usage.SettlementFailed},
+			{"a prompt too long", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.ContextExceeded}, "group: ask", 400, "RZ-AI-011", "", usage.SettlementFailed},
+			{"content policy", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.PolicyRefused}, "group: ask", 400, "RZ-AI-012", "", usage.SettlementFailed},
+			{"cut", v1alpha1.AIDialectOpenAI, mockai.Answer{Fault: &mockai.Fault{At: mockai.BeforeUsage(), Kind: mockai.Cut}}, "", 502, "RZ-AI-005", "", usage.SettlementInterrupted},
+			{"too long", v1alpha1.AIDialectOpenAI, mockai.Answer{Text: []string{long}}, "maxBodyBytes: 64", 502, "RZ-RT-015", "", usage.SettlementOversized},
+			{"too long in a merge", v1alpha1.AIDialectAnthropic, mockai.Answer{Text: []string{long}}, "maxBodyBytes: 64, group: ask", 502, "RZ-RT-015", "", usage.SettlementOversized},
+			{"too long once translated", v1alpha1.AIDialectMistral, mockai.Answer{Text: []string{long}}, "maxBodyBytes: 400", 502, "RZ-RT-015", "", usage.SettlementReported},
+			{"left out", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.Broken}, "optional: true, group: ask", 200, "", "", usage.SettlementFailed},
+			{"rate limited and left out", v1alpha1.AIDialectOpenAI, mockai.Answer{Failure: mockai.RateLimited}, "optional: true, group: ask", 200, "", "", usage.SettlementFailed},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				n := newModelNode(t, "")
+				if err := n.provider("acme", tt.dialect, "").SetAnswer(mockai.Generate, tt.answer); err != nil {
+					t.Fatal(err)
+				}
+				books := &judge{}
+				n.scripts["books"] = books
+				n.serve(aiModel("chat", "limits: {maxOutputTokens: 40}", "acme"), aiUpstream(v1alpha1.AISurfaceOpenAI, "retries: {attempts: 0}", "chat"), bookkeeping(),
+					stepRoute("POST", "sequential", "policies: [{name: books}]", modelStep("ask", "llm", a.path, tt.spec)))
+				res := n.do(a.request(n, a.asking("chat", "")))
+				if tt.code != "" {
+					wantProblem(t, res, tt.status, tt.code)
+				} else if res.Code != tt.status || res.Body.String() != "{}" || res.Header().Get("Ruralz-Partial") != "true" {
+					t.Errorf("%d %s with the header %v, want an empty merge that says so", res.Code, res.Body, res.Header())
+				}
+				if got := res.Header().Get("Retry-After"); got != tt.after {
+					t.Errorf("Retry-After = %q, want %q", got, tt.after)
+				}
+				if got, want := attemptsOf(books.records), []string{"ask: acme " + string(tt.settled)}; !slices.Equal(got, want) {
+					t.Errorf("the attempts are %q, want %q", got, want)
+				}
+				if rec := n.record(); rec.Status != tt.status || rec.Code != tt.code || rec.Attempts != 1 || rec.Upstream != "llm" {
+					t.Errorf("the access record has %d %q of %q after %d attempts, want %d %q after one", rec.Status, rec.Code, rec.Upstream, rec.Attempts, tt.status, tt.code)
+				}
+			})
+		}
+	})
 }
 
 // TestModelStepEnds: whatever ends a composition while a step waits for its provider ends
@@ -449,49 +464,53 @@ func TestModelStepAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := newModelNode(t, "", func(d *compile.Deps) { d.Models.Keeper = keeper })
-	acme := n.provider("acme", v1alpha1.AIDialectOpenAI, "")
-	n.scripts["keys"] = filterFunc(func(_ context.Context, _ phase.Phase, x filter.Exchange) filter.Result {
-		if err := x.SetIdentity(&filter.Identity{Method: filter.MethodAPIKey, Policy: "keys", Principal: x.Header().Get("X-Caller")}); err != nil {
-			t.Errorf("SetIdentity: %v", err)
-		}
-		return filter.Next()
-	})
-	n.serve(aiModel("chat", "", "acme"), aiUpstream(v1alpha1.AISurfaceNative, "", "chat"), document("Policy", "keys", "{type: auth.api-key, config: {}}"),
-		stepRoute("POST", "sequential", "policies: [{name: keys}]", modelStep("ask", "llm", "/v1/responses", "")))
-	ask := func(caller, more string) result {
-		return n.do(n.chatRequest(`{"model":"chat","input":"Say hello."`+member(more)+`}`, "X-Caller", caller))
-	}
-	var first struct{ ID string }
-	if res := ask("ann", ""); res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &first) != nil || !strings.Contains(first.ID, "~") {
-		t.Fatalf("%d %s, want an answer whose ID has a tag", res.Code, res.Body)
-	}
-	next := `"previous_response_id":"` + first.ID + `"`
-	wantProblem(t, ask("bob", next), http.StatusBadRequest, "RZ-AI-002")
-	if res := ask("ann", next); res.Code != http.StatusOK {
-		t.Errorf("%d %s, want an answer to the caller that has the state", res.Code, res.Body)
-	}
-	if res := ask("bob", ""); res.Code != http.StatusOK {
-		t.Errorf("%d %s, want an answer to another caller", res.Code, res.Body)
-	}
-	calls := acme.Calls()
-	if len(calls) != 3 {
-		t.Fatalf("the provider has got %d calls, want 3", len(calls))
-	}
-	var sent [3]struct {
-		Key  string `json:"prompt_cache_key"`
-		Last string `json:"previous_response_id"`
-	}
-	for i, c := range calls {
-		if err := json.Unmarshal(c.Body, &sent[i]); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if id, _, _ := strings.Cut(first.ID, "~"); sent[1].Last != id {
-		t.Errorf("the provider reads the ID %q, want %q", sent[1].Last, id)
-	}
-	if ann, bob := sent[0].Key, sent[2].Key; ann == "" || bob == "" || ann == bob || sent[1].Key != ann {
-		t.Errorf("the prompt cache keys are %+v, want one for each caller", sent)
+	for _, surface := range []v1alpha1.AISurface{v1alpha1.AISurfaceNative, v1alpha1.AISurfaceOpenAI} {
+		t.Run(string(surface), func(t *testing.T) {
+			n := newModelNode(t, "", func(d *compile.Deps) { d.Models.Keeper = keeper })
+			acme := n.provider("acme", v1alpha1.AIDialectOpenAI, "")
+			n.scripts["keys"] = filterFunc(func(_ context.Context, _ phase.Phase, x filter.Exchange) filter.Result {
+				if err := x.SetIdentity(&filter.Identity{Method: filter.MethodAPIKey, Policy: "keys", Principal: x.Header().Get("X-Caller")}); err != nil {
+					t.Errorf("SetIdentity: %v", err)
+				}
+				return filter.Next()
+			})
+			n.serve(aiModel("chat", "", "acme"), aiUpstream(surface, "", "chat"), document("Policy", "keys", "{type: auth.api-key, config: {}}"),
+				stepRoute("POST", "sequential", "policies: [{name: keys}]", modelStep("ask", "llm", "/v1/responses", "")))
+			ask := func(caller, more string) result {
+				return n.do(n.chatRequest(`{"model":"chat","input":"Say hello."`+member(more)+`}`, "X-Caller", caller))
+			}
+			var first struct{ ID string }
+			if res := ask("ann", ""); res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &first) != nil || !strings.Contains(first.ID, "~") {
+				t.Fatalf("%d %s, want an answer whose ID has a tag", res.Code, res.Body)
+			}
+			next := `"previous_response_id":"` + first.ID + `"`
+			wantProblem(t, ask("bob", next), http.StatusBadRequest, "RZ-AI-002")
+			if res := ask("ann", next); res.Code != http.StatusOK {
+				t.Errorf("%d %s, want an answer to the caller that has the state", res.Code, res.Body)
+			}
+			if res := ask("bob", ""); res.Code != http.StatusOK {
+				t.Errorf("%d %s, want an answer to another caller", res.Code, res.Body)
+			}
+			calls := acme.Calls()
+			if len(calls) != 3 {
+				t.Fatalf("the provider has got %d calls, want 3", len(calls))
+			}
+			var sent [3]struct {
+				Key  string `json:"prompt_cache_key"`
+				Last string `json:"previous_response_id"`
+			}
+			for i, c := range calls {
+				if err := json.Unmarshal(c.Body, &sent[i]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if id, _, _ := strings.Cut(first.ID, "~"); sent[1].Last != id {
+				t.Errorf("the provider reads the ID %q, want %q", sent[1].Last, id)
+			}
+			if ann, bob := sent[0].Key, sent[2].Key; ann == "" || bob == "" || ann == bob || sent[1].Key != ann {
+				t.Errorf("the prompt cache keys are %+v, want one for each caller", sent)
+			}
+		})
 	}
 }
 

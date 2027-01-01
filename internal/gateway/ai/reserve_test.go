@@ -719,15 +719,6 @@ func changesEvents() func(ctx context.Context, x filter.Exchange) error {
 	})
 }
 
-// replacedBy returns q with a Policy of the Upstream that puts body in the place of its own.
-func replacedBy(q request, body string) request {
-	q.hooks = &hooks{request: func(leg *filter.Leg) *filter.Response {
-		swap(leg.Request, body)
-		return nil
-	}}
-	return q
-}
-
 // keeps is a Policy that changes nothing.
 func keeps(context.Context, filter.Exchange) error { return nil }
 
@@ -1019,7 +1010,7 @@ func TestCallReservesFirst(t *testing.T) {
 	// take all of the last increment that the budget gave out for them.
 	const ofACall = 12 << 10
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
-	for _, c := range slices.Concat(requestCalls(t), answerCalls(), stepCalls()) {
+	for _, c := range slices.Concat(requestCalls(t), answerCalls(), stepCalls(), responsesCalls(t)) {
 		t.Run(c.name, func(t *testing.T) {
 			m := newRig(t).over(256 << 20)
 			m.serves(&c)
@@ -1056,7 +1047,7 @@ func TestCallReservesFirst(t *testing.T) {
 // the client has got anything of an answer or where a stream has to wait for memory, and
 // nothing stays reserved, whether the client waits for that or goes away meanwhile.
 func TestCallWithoutMemory(t *testing.T) {
-	for _, c := range slices.Concat(requestCalls(t), answerCalls(), stepCalls()) {
+	for _, c := range slices.Concat(requestCalls(t), answerCalls(), stepCalls(), responsesCalls(t)) {
 		t.Run(c.name, func(t *testing.T) {
 			m := newRig(t).over(256 << 20)
 			m.serves(&c)

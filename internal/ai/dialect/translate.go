@@ -29,7 +29,7 @@ func (r *Request) translate(header http.Header, a Attempt) (*Call, error) {
 	c := &Call{Method: to.Method(), Header: translatedHeader(to, header, a.Provider.AllowedBetas)}
 	c.Format = Format{
 		Dialect: to.Dialect, API: to.API, Operation: to.Operation, Stream: to.Stream,
-		HideUsage: r.Stream && !r.IncludeUsage, model: a.Model,
+		HideUsage: r.API == APIChat && r.Stream && !r.IncludeUsage, client: r.API, model: a.Model,
 	}
 	var err error
 	switch r.Operation {
@@ -38,7 +38,7 @@ func (r *Request) translate(header http.Header, a Attempt) (*Call, error) {
 	case OpEmbed:
 		err = r.translateEmbeddings(to, a, c)
 	default:
-		err = r.translateChat(to, a, c)
+		err = r.translateBody(to, a, c)
 	}
 	if err != nil {
 		return nil, err
@@ -62,14 +62,14 @@ func translated(to Endpoint) Endpoint {
 	return to
 }
 
-// translateChat writes the body of a Chat Completions request for the
-// operation to.
-func (r *Request) translateChat(to Endpoint, a Attempt, c *Call) error {
+// translateBody writes the body of a request to a model, of Chat Completions or of
+// Responses, for the operation to.
+func (r *Request) translateBody(to Endpoint, a Attempt, c *Call) error {
 	f, err := newForm(r, to, a)
 	if err != nil {
 		return err
 	}
-	if f.chat(r.size); f.err != nil {
+	if f.read(r.size); f.err != nil {
 		return f.err
 	}
 	if c.Body, err = a.body(f.write); err != nil {
@@ -77,6 +77,13 @@ func (r *Request) translateChat(to Endpoint, a Attempt, c *Call) error {
 	}
 	c.Path, c.DroppedMarkers = to.Path(a.Model), f.dropped()
 	c.Format.legacy = f.legacy
+	if r.API == APIResponses {
+		if c.Echo, err = f.echoed(a); err != nil {
+			return err
+		}
+		c.Format.reasons, c.Format.summary, c.Format.logprobs = f.reasons(), f.summary != 0, f.logprobs
+		c.Format.maker, c.Format.state = f.maker, f.state
+	}
 	if to.API == APIGemini && to.Stream {
 		c.Query = "alt=sse"
 	}

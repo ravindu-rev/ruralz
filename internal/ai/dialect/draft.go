@@ -28,9 +28,6 @@ type Draft struct {
 func Drafts(d v1alpha1.AIDialect, facade bool, path string) []Draft {
 	var out []Draft
 	for _, e := range operations(d) {
-		if facade && e.API != APIChat {
-			continue
-		}
 		if path != "" {
 			to, err := Match(d, http.MethodPost, path)
 			if err != nil || to.API != e.API || to.Operation != e.Operation {

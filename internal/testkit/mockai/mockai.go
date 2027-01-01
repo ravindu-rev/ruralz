@@ -23,8 +23,10 @@
 // credential, wherever a client put it; it needs the fields its provider
 // requires, and with mistral no field that provider does not know, nor with
 // bedrock a header field of InvokeModel that the operation does not have; it
-// names only models and stored state the account has. Every refusal has the form
-// of the dialect, and Call.Problem gives its reason. The mock does not hold
+// names only models and stored state the account has, and under
+// Config.Account brings back only reasoning that the account has signed, by
+// the rules of its provider. Every refusal has the form of the dialect, and
+// Call.Problem gives its reason. The mock does not hold
 // an answer to the output cap of its call, since an overlong answer is one a
 // Node has to cut.
 //
@@ -89,6 +91,10 @@ type Config struct {
 	Prefix string
 	// Credentials are what the account takes. Only ollama does without.
 	Credentials Credentials
+	// Account names the account in what signs its reasoning. One that has a name
+	// takes back only reasoning that it has signed itself; one without gives the
+	// same signature to all of it, and checks none.
+	Account string
 	// Models are the provider models of the account, which its model list
 	// names; a call of another one fails as UnknownModel. Without any, every
 	// model exists and the list names mock-model.
@@ -272,6 +278,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	n := s.log.add(&call)
 
 	var stored []string
+	signed := ""
 	store := func(prefix string) string {
 		id := s.script.mint(prefix)
 		stored = append(stored, id)
@@ -284,6 +291,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			why = refuse(Broken, "the scripted answer does not fit the call: %v", err)
 			stored = nil
 			s.log.update(n, func(c *Call) { c.Problem = why.problem })
+		} else {
+			signed = s.signed(q, &a)
 		}
 	}
 	if why != nil {
@@ -292,7 +301,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.script.store(stored...)
-	s.log.update(n, func(c *Call) { c.Stored = stored })
+	s.log.update(n, func(c *Call) { c.Stored, c.Signed = stored, signed })
 
 	outcome, drop := s.perform(w, r, n, resp)
 	s.log.end(n, outcome)
@@ -317,6 +326,9 @@ func (s *Server) admit(r *http.Request, body []byte, size int64, call *Call) (*r
 	}
 	if q == nil {
 		return nil, refuse(UnknownEndpoint, "%s has no endpoint %s %s", d, r.Method, r.URL.EscapedPath())
+	}
+	if s.cfg.Account != "" {
+		q.signedBy = s.script.signedBy
 	}
 	if why := q.read(d, r, body, s.script.known); why != nil {
 		return q, why

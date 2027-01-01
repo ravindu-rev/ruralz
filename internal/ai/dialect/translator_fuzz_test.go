@@ -16,11 +16,12 @@ import (
 )
 
 // translateCounted is Translator.next, or Translator.end without a frame, and
-// checks that it takes no more memory than it counts, beside the documents that
-// TranslatorOptions.MaxBody bounds and what the Translator keeps of open calls.
+// checks that it takes no more memory than it reserves, beside what the Translator
+// keeps of open calls. cost is what the frame has on its budget.
 func translateCounted(tb testing.TB, tr *Translator, frame []byte) (events []*Event, cost int64, err error) {
 	tb.Helper()
-	var b budget
+	all := ledger{most: 1 << 40}
+	b := budget{memory: all.reserve}
 	open := tr.in.entries
 	took := allocated(func() {
 		if frame == nil {
@@ -28,6 +29,7 @@ func translateCounted(tb testing.TB, tr *Translator, frame []byte) (events []*Ev
 		} else {
 			events, err = tr.next(frame, &b)
 		}
+		tr.release()
 	})
 	// Both Readers remember where the arguments of a call stand.
 	calls := max(tr.in.entries-open, 0)
@@ -38,10 +40,7 @@ func translateCounted(tb testing.TB, tr *Translator, frame []byte) (events []*Ev
 			}
 		}
 	}
-	bound := b.cost + fewKiB + 128*int64(calls)
-	if tr.whole() {
-		bound += taken(tr.size)
-	}
+	bound := all.reserved + fewKiB + 128*int64(calls)
 	if tr.in.format.Operation == OpEmbed {
 		// What a Scanner takes for an answer of any size.
 		bound += 2 << 20
@@ -64,9 +63,9 @@ type clientEvents struct {
 
 // checkTranslation translates the frames of an answer, whatever is in them, and
 // checks each event that comes of it.
-func checkTranslation(t *testing.T, format Format, framing Framing, frames [][]byte) (out clientEvents, tr *Translator) {
+func checkTranslation(t *testing.T, format Format, framing Framing, frames [][]byte, o TranslatorOptions) (out clientEvents, tr *Translator) {
 	t.Helper()
-	tr = NewTranslator(format, framing, options())
+	tr = NewTranslator(format, framing, o)
 	native := NewReader(format, framing, AnswerOptions{})
 	redacted := NewReader(tr.out.format, tr.Framing(), AnswerOptions{})
 	out.whole = true
@@ -190,13 +189,13 @@ func FuzzTranslator(f *testing.F) {
 		frames := checkSplits(t, answerFixture{file: map[Framing]string{
 			FramingNone: ".json", FramingSSE: ".sse", FramingEvents: ".events",
 		}[s.framing]}, int(cut), body)
-		got, tr := checkTranslation(t, s.format, s.framing, frames)
+		got, tr := checkTranslation(t, s.format, s.framing, frames, options())
 		first := checkClient(t, got, tr)
 		if s.framing != FramingNone || got.err != nil || len(frames) == 0 {
 			return
 		}
 		s.format.Stream = true
-		again, tr := checkTranslation(t, s.format, s.framing, frames)
+		again, tr := checkTranslation(t, s.format, s.framing, frames, options())
 		if second := checkClient(t, again, tr); s.format.Dialect != v1alpha1.AIDialectOpenAI && !reflect.DeepEqual(first, second) {
 			t.Fatalf("the document says\n%+v, and its chunks\n%+v", first, second)
 		}

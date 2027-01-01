@@ -4,6 +4,7 @@
 package mockai
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -55,6 +56,13 @@ type request struct {
 	container, previous string
 	// invoked is what the header of a call of InvokeModel asks for.
 	invoked
+
+	// signedBy finds the reasoning that the account has signed with a signature, nil for
+	// one that checks none. behind is a hash of the conversation that the answer goes on
+	// with, and sealed asks for the reasoning of Responses encrypted.
+	signedBy func(signature string) (given []thought, known bool)
+	behind   [sha256.Size]byte
+	sealed   bool
 }
 
 // refusal is why the mock does not answer a request as a provider would.
@@ -378,6 +386,9 @@ func (q *request) readGenerate(d v1alpha1.AIDialect, doc map[string]any, known f
 			return refuse(Invalid, "max_tokens: Field required")
 		}
 	default:
+	}
+	if why := q.readReasoning(doc); why != nil {
+		return why
 	}
 	return q.readStored(d, doc, known)
 }

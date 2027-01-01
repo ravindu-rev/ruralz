@@ -17,7 +17,8 @@
 // dialect that all candidates of its models share, and [DecodeFacade] for
 // surface: openai. The [Request] says which AIModel the client names, whether it
 // asks for a stream, its cap on the output, its tools, where it wants the model to
-// run and the stored state that it names, and has every text in its [Content].
+// run, the stored state that it names and, on the façade, the items of a conversation
+// that it brings along with their IDs, and has every text in its [Content].
 // Request.CapOutput makes C of the client's cap and limits.maxOutputTokens.
 //
 // What cannot be decoded is a [Refusal], whose code errcode.CodeOf finds and
@@ -63,6 +64,12 @@
 //     that broke off. Reader.Problem and Translator.Problem write the event that
 //     ends a stream with an error.
 //
+// A Translator writes the answer in the API that the client speaks. That of Responses
+// repeats the request of the client, which no other provider knows, so the Call has an
+// Echo of it. What a model has thought goes to a client of that API and back to the
+// model in a form that says which [Attempt] may read it again
+// (docs/architecture/06-ai-llm-gateway.md "Reasoning in Responses").
+//
 // [AppendModels] answers a request of the façade for the model list, which goes
 // to no provider.
 //
@@ -105,8 +112,8 @@
 // # Shared accounts
 //
 // Package isolation keeps the callers of one AIProvider apart. Its Keeper makes
-// Attempt.StoredIDs of Request.StoredIDs, and AnswerOptions.Tag for the answer,
-// and its CacheKey is the Attempt.PromptCacheKey.
+// Attempt.StoredIDs of Request.StoredIDs, Attempt.Origins of Request.Items, and
+// AnswerOptions.Tag for the answer, and its CacheKey is the Attempt.PromptCacheKey.
 //
 // # Semantic Cache
 //
@@ -142,17 +149,17 @@
 //     is best a multiple of limits.maxRequestBodyBytes, not of the body at hand.
 //   - Request.Call takes Request.CallCost, which is known once the request is
 //     decoded, and Attempt.MaxBody for the body that it writes, whose size
-//     Attempt.Memory reserves once that is known. Of these only
-//     the length of Call.Body is still in use when it has returned. A
-//     translation makes no copy of a text, a document or an image on its way
-//     from one body into the other, so its peak is the new body and the places
-//     of what is in the old one. In multiples of the client's body these are
-//     less than a tenth for a request of long texts or media, some 3 to 5 for
-//     one of many short messages, and never 10. The new body is hardly ever
-//     larger than the client's, and never more than 8 times as large but for 1
-//     KiB and what Attempt says of embeddings. So a request of 10 MiB with one
-//     long document takes some 11 MiB for a call. EmbeddingsCall and
-//     ModerationCall take their body alone, which Attempt.Memory reserves too.
+//     Attempt.Memory reserves once that is known, and for a client of Responses as
+//     much again for Call.Echo. Of these only the lengths of Call.Body and Call.Echo
+//     are still in use when it has returned. A translation makes no copy of a text,
+//     a document or an image on its way from one body into the other, so its peak is
+//     the new body and the places of what is in the old one. In multiples of the
+//     client's body these are less than a tenth for a request of long texts or media,
+//     some 3 to 5 for one of many short messages, and never 10. The new body is
+//     hardly ever larger than the client's, and never more than 8 times as large but
+//     for 1 KiB and what Attempt says of embeddings. So a request of 10 MiB with one
+//     long document takes some 11 MiB for a call. EmbeddingsCall and ModerationCall
+//     take their body alone, which Attempt.Memory reserves too.
 //   - Content.Redact, Content.Rewrite, those of an Event, Event.Late, RedactJSON and
 //     Arguments.Redact take no more than their maxCost, what they
 //     return included. 64 KiB and 4 times the length of the body or the frame
@@ -175,8 +182,11 @@
 //     included, and TranslatorOptions.MaxBody for the client's answer to a
 //     document. For embeddings they take what a Scanner takes instead of
 //     MaxCost. A Translator keeps less than 2 MiB from one frame to the next.
-//     ReadWith and Kept are those of a Reader, as FeedWith and CloseWith of a
-//     Scanner are.
+//     In a stream of Responses each event that comes of a frame takes
+//     TranslatorOptions.MaxEvent and, to read it, MaxCost of its own, and the
+//     Translator keeps what the model has said for the last one, in up to 5 times
+//     MaxEvent, beside the Echo. ReadWith and Kept are those of a Reader, as FeedWith
+//     and CloseWith of a Scanner are.
 //   - Request.Question has a Memory reserve all of what it takes: the text, 24 bytes
 //     for each part of the turn, tool and marker, and 6 KiB.
 //   - An Assembly has no more than AssemblyOptions.MaxCost in use at any time, the

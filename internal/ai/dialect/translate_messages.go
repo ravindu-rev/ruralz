@@ -59,9 +59,7 @@ func (f *form) messagesRequest(w *writer) {
 				})
 			}
 		})
-		if f.x.Is(f.effort, "none") {
-			w.field("thinking").object(func() { w.field("type").string("disabled") })
-		}
+		f.claudeThinking(w)
 		f.cacheControl(w, f.marker)
 	})
 }
@@ -91,6 +89,26 @@ func (f *form) anthropicEffort(write func(string)) {
 		write("low")
 	default:
 		write(effort)
+	}
+}
+
+// claudeThinking writes the member thinking. An effort of none turns it off. A client
+// of the Responses API that asks for an effort or for a summary has it turned on, since
+// some models have it off without the member, and gets a summary only if it asks for one
+// (https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration).
+func (f *form) claudeThinking(w *writer) {
+	switch {
+	case f.x.Is(f.effort, "none"):
+		w.field("thinking").object(func() { w.field("type").string("disabled") })
+	case f.api == APIResponses && (f.effort != 0 || f.summary != 0) && f.adapts():
+		w.field("thinking").object(func() {
+			w.field("type").string("adaptive")
+			if w.field("display"); f.summary != 0 {
+				w.string("summarized")
+			} else {
+				w.string("omitted")
+			}
+		})
 	}
 }
 
@@ -152,7 +170,7 @@ func (f *form) speaks(t *turn) bool {
 		return true
 	}
 	for _, c := range f.piecesOf(t) {
-		if c.kind != pieceText || !f.void(c.value) {
+		if !c.kind.silent() && (c.kind != pieceText || !f.void(c.value)) {
 			return true
 		}
 	}
@@ -171,18 +189,7 @@ func (f *form) messagesTurn(w *writer, t *turn) {
 	}
 	pieces := f.piecesOf(t)
 	for i := 0; f.more(w, i, len(pieces)); i++ {
-		switch c := pieces[i]; c.kind {
-		case pieceText:
-			if !f.void(c.value) {
-				f.messagesText(w, c)
-			}
-		case pieceImage:
-			f.messagesImage(w, c)
-		case pieceFile:
-			f.messagesFile(w, c)
-		default:
-			f.cannot(c.at)
-		}
+		f.messagesPiece(w, pieces[i])
 	}
 	calls := f.callsOf(t)
 	for i := 0; f.more(w, i, len(calls)); i++ {
@@ -196,6 +203,45 @@ func (f *form) messagesTurn(w *writer, t *turn) {
 			f.argumentsOf(w, c, false)
 		})
 	}
+}
+
+// messagesPiece writes the content block that the piece c is, if it is any.
+func (f *form) messagesPiece(w *writer, c piece) {
+	switch c.kind {
+	case pieceText:
+		if !f.void(c.value) {
+			f.messagesText(w, c)
+		}
+	case pieceImage:
+		f.messagesImage(w, c)
+	case pieceFile:
+		f.messagesFile(w, c)
+	case pieceLink:
+		f.messagesLink(w, c)
+	case pieceThought:
+		f.messagesThought(w, c)
+	case pieceKept, pieceForeign, pieceChanged, pieceCut:
+	default:
+		f.cannot(c.at)
+	}
+}
+
+// messagesThought writes a block of reasoning, which has all of it in the signature: the
+// text is for a reader, and a block without one is as good
+// (https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks).
+func (f *form) messagesThought(w *writer, c piece) {
+	s, _ := unseal(f.inside(c.value))
+	w.object(func() {
+		if s.kind == sealRedacted {
+			w.field("type").string("redacted_thinking")
+			w.field("data")
+		} else {
+			w.field("type").string("thinking")
+			w.field("thinking").string("")
+			w.field("signature")
+		}
+		f.signed(w, c.value)
+	})
 }
 
 // messagesText writes a text block.
@@ -214,33 +260,35 @@ func (f *form) cacheControl(w *writer, p jsonval.Pos) {
 	}
 }
 
-// messagesResultOf writes the result of a tool. One marker behind it is as
-// good as several inside of it.
+// messagesResultOf writes the result of a tool, which may show an image or a document
+// (https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls). One
+// marker behind it is as good as several inside of it.
 func (f *form) messagesResultOf(w *writer, t *turn) {
 	pieces := f.piecesOf(t)
-	texts, text, marker := 0, jsonval.Pos(0), jsonval.Pos(0)
+	said, text, marker := 0, jsonval.Pos(0), jsonval.Pos(0)
 	for i := 0; f.more(w, i, len(pieces)); i++ {
-		c := &pieces[i]
-		if !f.void(c.value) {
-			texts, text = texts+1, c.value
+		switch c := &pieces[i]; {
+		case c.kind != pieceText:
+			said, text = said+1, 0
+		case !f.void(c.value):
+			said, text = said+1, c.value
 		}
-		if c.marker != 0 {
-			marker = c.marker
+		if m := pieces[i].marker; m != 0 {
+			marker = m
 		}
 	}
 	w.object(func() {
 		w.field("type").string("tool_result")
 		w.field("tool_use_id")
 		f.callID(w, &f.calls[t.call])
-		if texts == 1 {
+		if said == 1 && text != 0 {
 			w.field("content").raw(f.x.Raw(text))
 		} else {
 			w.someArray("content", func() {
 				for i := 0; f.more(w, i, len(pieces)); i++ {
-					if c := pieces[i]; !f.void(c.value) {
-						c.marker = 0
-						f.messagesText(w, c)
-					}
+					c := pieces[i]
+					c.marker = 0
+					f.messagesPiece(w, c)
 				}
 			})
 		}
@@ -295,6 +343,23 @@ func (f *form) messagesFile(w *writer, c piece) {
 					f.refuse(c.value, "is no text in UTF-8")
 				}
 			})
+		})
+		if !f.blank(c.note) {
+			w.field("title").raw(f.x.Raw(c.note))
+		}
+		f.cacheControl(w, c.marker)
+	})
+}
+
+// messagesLink writes a document block for a file that Anthropic gets from the web
+// (https://platform.claude.com/docs/en/build-with-claude/pdf-support).
+func (f *form) messagesLink(w *writer, c piece) {
+	f.link(c)
+	w.object(func() {
+		w.field("type").string("document")
+		w.field("source").object(func() {
+			w.field("type").string("url")
+			w.field("url").raw(f.x.Raw(c.value))
 		})
 		if !f.blank(c.note) {
 			w.field("title").raw(f.x.Raw(c.note))

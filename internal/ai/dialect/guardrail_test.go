@@ -42,6 +42,7 @@ func guardedRequests() []guarded {
 		{"Chat Completions, streamed", "/v1/chat/completions", chat[:len(chat)-1] + `,"stream":true}`, false},
 		{"Responses", "/v1/responses", responses, false},
 		{"the façade", "/v1/chat/completions", chat, true},
+		{"the façade, Responses", "/v1/responses", responses, true},
 	}
 }
 

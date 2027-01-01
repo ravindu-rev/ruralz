@@ -81,10 +81,17 @@ func apiCalls() []apiCall {
 	}
 	// The façade answers in the words of OpenAI, whatever the dialect behind it.
 	for _, d := range dialects() {
-		body := `{"model":"` + string(d) + `",` + message
-		calls = append(calls,
-			apiCall{name: "facade-" + string(d), dialect: d, facade: true, target: chat, body: body + `}`},
-			apiCall{name: "facade-" + string(d) + "-stream", dialect: d, facade: true, target: chat, body: body + streamed + `}`})
+		model := `{"model":"` + string(d) + `",`
+		for _, call := range []apiCall{
+			{name: "facade-" + string(d), target: chat, body: model + message},
+			{name: "facade-responses-" + string(d), target: "/v1/responses", body: model + `"input":"Say hello."`},
+		} {
+			call.dialect, call.facade = d, true
+			stream := call
+			call.body += `}`
+			stream.name, stream.body = stream.name+"-stream", stream.body+streamed+`}`
+			calls = append(calls, call, stream)
+		}
 	}
 	return calls
 }

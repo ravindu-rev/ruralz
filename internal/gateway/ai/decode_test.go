@@ -68,7 +68,7 @@ func TestDecodeRefuses(t *testing.T) {
 			status: 400, code: "RZ-AI-002", detail: "not strict JSON",
 		},
 		{
-			name: "a path that the façade does not have", q: request{path: "/v1/responses", body: chat("")},
+			name: "a path that the façade does not have", q: request{path: "/v1/completions", body: chat("")},
 			status: 400, code: "RZ-AI-002",
 		},
 		{
@@ -179,6 +179,67 @@ func TestDecodeRefuses(t *testing.T) {
 			name: "stored state on a Node without a key", native: v1alpha1.AIDialectOpenAI, options: Options{Isolated: true}, keyless: true,
 			q:      responses(`,"previous_response_id":"` + tagged(t, "resp_1", "alice", "acme") + `"`),
 			status: 400, code: "RZ-AI-002", field: "previous_response_id", detail: "no key",
+		},
+		// The Responses API of the façade keeps to the same rules.
+		{
+			name: "Responses whose body is not JSON", q: request{path: "/v1/responses", body: `{"model":"chat"`},
+			status: 400, code: "RZ-AI-002",
+		},
+		{
+			name: "Responses for a model of no Upstream", q: request{path: "/v1/responses", body: `{"model":"other","input":"Say hello."}`},
+			status: 404, code: "RZ-AI-001", field: "model", detail: "model names no model of this Route",
+		},
+		{
+			name: "Responses without a model", q: request{path: "/v1/responses", body: `{"input":"Say hello."}`},
+			status: 400, code: "RZ-AI-002", field: "model",
+		},
+		{
+			name: "Responses in the background", q: responses(`,"background":true`),
+			status: 400, code: "RZ-AI-002", field: "background", detail: "background asks for an answer that comes later",
+		},
+		{
+			name: "Responses with another model for images", q: responses(`,"tools":[{"type":"image_generation","model":"image-of-the-client"}]`),
+			status: 400, code: "RZ-AI-002", field: "tools[0].model", detail: "chooses another model",
+		},
+		{
+			name: "Responses with more input than the model takes", spec: limits(v1alpha1.AIModelLimits{MaxInputTokens: ptr(int64(2))}),
+			q: responses(""), status: 400, code: "RZ-AI-003", detail: "more than the 2 tokens",
+		},
+		{
+			name: "Responses with an input by reference under a Token Budget", options: Options{Budgeted: true},
+			q:      request{path: "/v1/responses", body: `{"model":"chat","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.com/a.png"}]}]}`},
+			status: 400, code: "RZ-AI-002", field: "input[0].content[0].image_url",
+		},
+		{
+			name: "Responses with a tool that the provider runs under a Token Budget", options: Options{Budgeted: true},
+			q: responses(`,"tools":[{"type":"web_search"}]`), status: 400, code: "RZ-AI-002", field: "tools[0]",
+		},
+		{
+			name: "stored Responses without a tag", options: Options{Isolated: true}, q: responses(`,"previous_response_id":"resp_1"`),
+			status: 400, code: "RZ-AI-002", field: "previous_response_id", detail: "without the tag",
+		},
+		{
+			name: "stored Responses of another caller", options: Options{Isolated: true},
+			q:      responses(`,"previous_response_id":"` + tagged(t, "resp_1", "mallory", "acme") + `"`),
+			status: 400, code: "RZ-AI-002", field: "previous_response_id", detail: "without the tag",
+		},
+		{
+			name: "stored Responses for nobody", options: Options{Isolated: true},
+			q:      request{path: "/v1/responses", body: `{"model":"chat","input":"hi","previous_response_id":"` + tagged(t, "resp_1", "alice", "acme") + `"}`},
+			status: 400, code: "RZ-AI-002", field: "previous_response_id", detail: "without a principal",
+		},
+		{
+			name: "stored Responses on a Node without a key", options: Options{Isolated: true}, keyless: true,
+			q:      responses(`,"previous_response_id":"` + tagged(t, "resp_1", "alice", "acme") + `"`),
+			status: 400, code: "RZ-AI-002", field: "previous_response_id", detail: "no key",
+		},
+		{
+			name: "a stored item of another caller", options: Options{Isolated: true},
+			q: request{
+				path: "/v1/responses", principal: "alice",
+				body: `{"model":"chat","input":[{"type":"item_reference","id":"` + tagged(t, "msg_1", "mallory", "acme") + `"}]}`,
+			},
+			status: 400, code: "RZ-AI-002", field: "input[0].id", detail: "without the tag",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -673,6 +734,9 @@ func TestDecodeVars(t *testing.T) {
 		{"a larger cap is lowered", facade, request{body: chat(`"max_completion_tokens":9000`)}, expr.AI{Model: "chat", EstimatedInputTokens: -1, MaxOutputTokens: 500}, false},
 		{"a stream", facade, request{body: chat(`"stream":true`)}, expr.AI{Model: "chat", EstimatedInputTokens: -1, MaxOutputTokens: 500, Stream: true}, true},
 		{"no cap at all", facade, request{body: strings.Replace(chat(""), `"chat"`, `"open"`, 1)}, expr.AI{Model: "open", EstimatedInputTokens: -1}, false},
+		{"Responses without a cap of the client", facade, respond(""), expr.AI{Model: "chat", EstimatedInputTokens: -1, MaxOutputTokens: 500}, false},
+		{"Responses with a smaller cap", facade, respond(`"max_output_tokens":20`), expr.AI{Model: "chat", EstimatedInputTokens: -1, MaxOutputTokens: 20}, false},
+		{"a stream of Responses with a larger one", facade, respond(`"max_output_tokens":9000,"stream":true`), expr.AI{Model: "chat", EstimatedInputTokens: -1, MaxOutputTokens: 500, Stream: true}, true},
 		{"embeddings", facade, request{path: "/v1/embeddings", body: `{"model":"open","input":"Some words."}`}, expr.AI{Model: "open", EstimatedInputTokens: -1}, false},
 		{"the model list of the façade", facade, request{method: http.MethodGet, path: "/v1/models"}, expr.AI{}, false},
 		{

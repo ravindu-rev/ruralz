@@ -25,6 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/ai/usage"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/testkit/aiclient"
 	"github.com/ravindu-rev/ruralz/internal/testkit/mockai"
 	"github.com/ravindu-rev/ruralz/internal/testkit/otlpsink"
 	"github.com/ravindu-rev/ruralz/internal/testkit/topology"
@@ -165,7 +166,7 @@ type guardedAPI struct {
 	inputs     []guardedInput
 }
 
-// guardedAPIs returns the APIs of the cases: the façade over every dialect, every
+// guardedAPIs returns the APIs of the cases: both of the façade over every dialect, every
 // native API, and the two framings of a stream that Gemini has.
 func guardedAPIs() []guardedAPI {
 	const (
@@ -195,7 +196,8 @@ func guardedAPIs() []guardedAPI {
 		link = "https://img.example/a.png"
 		// capped is the output cap that a request of the façade needs where the
 		// dialect has no other. It is more than the longest answer of the cases has.
-		capped = `,"max_completion_tokens":100000`
+		capped          = `,"max_completion_tokens":100000`
+		responsesCapped = `,"max_output_tokens":100000`
 	)
 	completions := func(name, upstream string, d v1alpha1.AIDialect, body string, inputs ...guardedInput) guardedAPI {
 		return guardedAPI{
@@ -209,6 +211,26 @@ func guardedAPIs() []guardedAPI {
 			end: guardedPlace{"", "done"}, inputs: inputs,
 		}
 	}
+	// asked returns a request of the Responses API for the input and further members, and
+	// shown the input with an image.
+	asked := func(input, more string) string { return `{"model":"MODEL"` + more + `,"input":` + input + `}` }
+	shown := func(url string) string {
+		return `[{"role":"user","content":[{"type":"input_text","text":"What is this?"},{"type":"input_image","image_url":"` + url + `"}]}]`
+	}
+	const imagePart = "input[0].content[1].image_url"
+	responses := func(name, upstream string, d v1alpha1.AIDialect, more string, inputs ...guardedInput) guardedAPI {
+		return guardedAPI{
+			name: name, upstream: upstream, dialect: d,
+			whole: "/v1/responses", stream: "/v1/responses", media: sse,
+			body: asked("TEXT", more+`,"stream":STREAM`), field: "input",
+			parts: `[{"role":"user","content":[{"type":"input_text","text":ONE},BETWEEN{"type":"input_text","text":TWO}]}]`,
+			other: refusal, partFields: [2]string{"input[0].content[0].text", "input[0].content[1].text"},
+			text:   []guardedPlace{{"", "output.*.content.*.text"}, {"response.output_text.delta", "delta"}},
+			args:   []guardedPlace{{"", "output.*.arguments"}, {"response.function_call_arguments.delta", "delta"}},
+			end:    guardedPlace{"response.completed", "type"},
+			inputs: append([]guardedInput{{inline, imagePart, asked(shown(data), more)}}, inputs...),
+		}
+	}
 	var out []guardedAPI
 	for _, d := range []v1alpha1.AIDialect{
 		v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic, v1alpha1.AIDialectGemini, v1alpha1.AIDialectBedrock,
@@ -218,6 +240,10 @@ func guardedAPIs() []guardedAPI {
 			"facade-"+string(d), guardedFacade, d,
 			said("TEXT", capped+`,"stream":STREAM`),
 			guardedInput{inline, secondPart + ".image_url.url", said(image(data), capped)},
+		), responses(
+			"facade-responses-"+string(d), guardedFacade, d, responsesCapped,
+			// What a model has thought comes back in a form that nobody but its provider reads.
+			guardedInput{reference, "input[1]", asked(`[{"role":"user","content":"What is new?"},{"type":"reasoning","summary":[],"encrypted_content":"c2VhbGVk"},{"role":"user","content":"Go on."}]`, responsesCapped)},
 		))
 	}
 	native := func(d v1alpha1.AIDialect) string { return guardedNative + string(d) }
@@ -235,21 +261,11 @@ func guardedAPIs() []guardedAPI {
 			guardedInput{reference, secondPart + ".image_url.url", said(image(link), "")},
 			guardedInput{server, "tools[0]", said(`"What is new?"`, `,"tools":[{"type":"web_search"}]`)},
 		),
-		guardedAPI{
-			name: "responses", upstream: native(v1alpha1.AIDialectOpenAI), dialect: v1alpha1.AIDialectOpenAI,
-			whole: "/v1/responses", stream: "/v1/responses", media: sse,
-			body: `{"model":"MODEL","stream":STREAM,"input":TEXT}`, field: "input",
-			parts: `[{"role":"user","content":[{"type":"input_text","text":ONE},BETWEEN{"type":"input_text","text":TWO}]}]`,
-			other: refusal, partFields: [2]string{"input[0].content[0].text", "input[0].content[1].text"},
-			text: []guardedPlace{{"", "output.*.content.*.text"}, {"response.output_text.delta", "delta"}},
-			args: []guardedPlace{{"", "output.*.arguments"}, {"response.function_call_arguments.delta", "delta"}},
-			end:  guardedPlace{"response.completed", "type"},
-			inputs: []guardedInput{
-				{inline, "input[0].content[1].image_url", `{"model":"MODEL","input":[{"role":"user","content":[{"type":"input_text","text":"What is this?"},{"type":"input_image","image_url":"` + data + `"}]}]}`},
-				{reference, "input[0].content[1].image_url", `{"model":"MODEL","input":[{"role":"user","content":[{"type":"input_text","text":"What is this?"},{"type":"input_image","image_url":"` + link + `"}]}]}`},
-				{server, "tools[0]", `{"model":"MODEL","input":"What is new?","tools":[{"type":"web_search"}]}`},
-			},
-		},
+		responses(
+			"responses", native(v1alpha1.AIDialectOpenAI), v1alpha1.AIDialectOpenAI, "",
+			guardedInput{reference, imagePart, asked(shown(link), "")},
+			guardedInput{server, "tools[0]", asked(`"What is new?"`, `,"tools":[{"type":"web_search"}]`)},
+		),
 		guardedAPI{
 			name: "messages", upstream: native(v1alpha1.AIDialectAnthropic), dialect: v1alpha1.AIDialectAnthropic,
 			whole: "/v1/messages", stream: "/v1/messages", media: sse,
@@ -979,7 +995,8 @@ func (n *guardedNode) sender(ctx context.Context, t testing.TB, p proto, req req
 // TestGuardrailHeldStreams checks streaming: buffer in every API: the Node reads a
 // stream to its last event before the client gets any of it. It then is the stream
 // that it was, one with markers, or a problem document with a status: RZ-AI-010 for
-// what the last event completes, and RZ-AI-013 past limits.maxResponseBodyBytes. All
+// what the last event completes, RZ-AI-013 past limits.maxResponseBodyBytes, and
+// RZ-RT-013 where an event that the Node makes has no room for the answer in it. All
 // guardrails of the Route read it whole then, and none a second time while it goes
 // out.
 func TestGuardrailHeldStreams(t *testing.T) {
@@ -1015,8 +1032,12 @@ func TestGuardrailHeldStreams(t *testing.T) {
 		}
 		decided(t)
 
-		long := mockai.Answer{Text: slices.Repeat([]string{strings.Repeat("a bird, ", 1<<10)}, 9)}
-		wantGuarded(t, ask("hold", long), http.StatusBadGateway, "RZ-AI-013", "")
+		long, code := mockai.Answer{Text: slices.Repeat([]string{strings.Repeat("a bird, ", 1<<10)}, 9)}, "RZ-AI-013"
+		if a.end.kind == "response.completed" && a.upstream == guardedFacade && a.dialect != v1alpha1.AIDialectOpenAI {
+			// That event has all of the answer, and limits.maxChunkBytes is as low as the other one.
+			code = "RZ-RT-013"
+		}
+		wantGuarded(t, ask("hold", long), http.StatusBadGateway, code, "")
 		decided(t)
 	})
 }
@@ -1130,6 +1151,68 @@ func caseThinking(t *testing.T, n *guardedNode, a guardedAPI) {
 	})
 }
 
+// TestGuardrailSummary checks what redact does to a thinking of Anthropic on the façade, whose
+// client gets it as the summary of a reasoning item, with what its provider has signed in
+// encrypted_content. A detector reads the summary like any other text and leaves a marker in
+// it. The thinking goes back to its provider all the same, which takes it without its text:
+// from a client that gives back what it has read, where the Policy allows what only the
+// provider can read.
+func TestGuardrailSummary(t *testing.T) {
+	t.Parallel()
+	n := startGuarded(t, newTopology(t), guardedOptions{})
+	t.Logf("rule: %s", reasoningDoc)
+	const d = v1alpha1.AIDialectAnthropic
+	apis := guardedAPIs()
+	a := apis[slices.IndexFunc(apis, func(a guardedAPI) bool { return a.name == "facade-responses-"+string(d) })]
+	const thinks = `,"include":["reasoning.encrypted_content"],"reasoning":{"summary":"auto"}`
+	ask := func(chain, more string, input []any) request {
+		b, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.post(chain, a.whole, `{"model":"MODEL","max_output_tokens":100000`+thinks+more+`,"input":`+string(b)+`}`)
+	}
+	question := map[string]any{"role": "user", "content": "What do they call it?"}
+	eachProto(t, servedProtos(), func(t *testing.T, p proto) {
+		calls, decided := n.calls(t, string(d)), n.decided(t)
+		for _, c := range []struct{ chain, more, phase string }{
+			{"redact", "", "onResponse"}, {"redact", `,"stream":true`, "onChunk"}, {"hold-redact", `,"stream":true`, "onResponse"},
+		} {
+			n.answer(t, &a, mockai.Answer{Thinking: []string{"They call it Project ", "NightJar."}, Text: []string{"It ", "sings."}})
+			r := n.do(t, p, ask(c.chain, c.more, []any{question}))
+			got := readResponse(t, d, r, c.more != "")
+			output := aiclient.List(got.Final, "output")
+			if len(output) != 2 || got.Text() != "It sings." {
+				t.Fatalf("%s%s: the client reads %v, want a thinking and a text", c.chain, c.more, got.Final)
+			}
+			thought, _ := output[0].(map[string]any)
+			summary := strings.Join(guardedPlace{"reasoning", "summary.*.text"}.in(thought), "")
+			if want := "They call it " + guardedMark + "."; summary != want {
+				t.Errorf("%s%s: the client reads the summary %q, want %q", c.chain, c.more, summary, want)
+			}
+			wantNothingOf(t, r)
+			decided(t, c.chain+" "+c.phase+" redact")
+			signed := calls()[0].Signed
+
+			// The next turn goes by way of a Policy that allows a reasoning item.
+			r = n.do(t, p, ask("allow", "", append([]any{question}, append(output, map[string]any{"role": "user", "content": "Go on."})...)))
+			if got := readResponse(t, d, r, false).Text(); got != "Hello from the mock" {
+				t.Errorf("%s%s: the client reads %q in the next turn, want the answer of the provider", c.chain, c.more, got)
+			}
+			decided(t)
+			sent := calls()
+			if len(sent) != 1 || signed == "" || !strings.Contains(string(sent[0].Body), `{"type":"thinking","thinking":"","signature":"`+signed+`"}`) {
+				t.Errorf("%s%s: the provider gets %+v, want its thinking without a text and with the signature %q", c.chain, c.more, sent, signed)
+			}
+			wantProblem(t, n.do(t, p, ask("redact", "", append([]any{question}, output...))), http.StatusBadRequest, "RZ-AI-002")
+			if sent = calls(); len(sent) != 0 {
+				t.Errorf("a Policy that does not allow a reasoning item lets %d calls pass", len(sent))
+			}
+			decided(t, "redact onRequestBody block")
+		}
+	})
+}
+
 // TestGuardrailHeldFallback checks how long Provider Fallback applies to a stream
 // that breaks off in the middle: until its last event where a guardrail holds it, so
 // the client gets the answer of the next candidate alone, and until its first content
@@ -1138,16 +1221,20 @@ func TestGuardrailHeldFallback(t *testing.T) {
 	t.Parallel()
 	n := startGuarded(t, newTopology(t), guardedOptions{})
 	t.Logf("rule: %s", guardrailDoc)
-	a := guardedAPIs()[0]
+	apis := guardedAPIs()
 	for _, c := range []struct {
+		// a is an API of the façade.
+		a     guardedAPI
 		chain string
 		want  guardedAnswer
 		calls int
 	}{
-		{"hold", guardedAnswer{text: "The second answer.", ended: true}, 1},
-		{"block", guardedAnswer{text: "The first ", code: "RZ-AI-009"}, 0},
+		{apis[0], "hold", guardedAnswer{text: "The second answer.", ended: true}, 1},
+		{apis[0], "block", guardedAnswer{text: "The first ", code: "RZ-AI-009"}, 0},
+		{apis[1], "hold", guardedAnswer{text: "The second answer.", ended: true}, 1},
+		{apis[1], "block", guardedAnswer{text: "The first ", code: "RZ-AI-009"}, 0},
 	} {
-		t.Run(c.chain, func(t *testing.T) {
+		t.Run(c.a.name+", "+c.chain, func(t *testing.T) {
 			second := n.calls(t, string(v1alpha1.AIDialectMistral))
 			for account, said := range map[v1alpha1.AIDialect]mockai.Answer{
 				v1alpha1.AIDialectOpenAI: {
@@ -1159,9 +1246,9 @@ func TestGuardrailHeldFallback(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			req := a.request(c.chain, "Who answers?", true)
+			req := c.a.request(c.chain, "Who answers?", true)
 			req.Body = bytes.Replace(req.Body, []byte(`"model":"openai"`), []byte(`"model":"`+guardedSpare+`"`), 1)
-			if got := a.streamed(t, n.do(t, h1, req)); got != c.want {
+			if got := c.a.streamed(t, n.do(t, h1, req)); got != c.want {
 				t.Errorf("the client reads %+v, want %+v", got, c.want)
 			}
 			if got := second(); len(got) != c.calls {

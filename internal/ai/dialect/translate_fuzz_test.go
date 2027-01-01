@@ -145,58 +145,66 @@ func FuzzTranslate(f *testing.F) {
 	}
 	all := routes()
 	f.Fuzz(func(t *testing.T, which uint8, vectors bool, body []byte) {
-		to, path := all[int(which)%len(all)], "/v1/chat/completions"
+		path := chatPath
 		if vectors {
-			path = "/v1/embeddings"
+			path = embedPath
 		}
-		before := bytes.Clone(body)
-		var a Attempt
-		r, c, err := facadeCall(path, string(body), to, func(made *Attempt) { a = *made })
-		if !bytes.Equal(body, before) {
-			t.Fatal("the client's body has changed")
-		}
-		if err != nil {
-			var refusal *Refusal
-			if !errors.As(err, &refusal) || refusal.Reason == "" {
-				t.Fatalf("the call fails with %v", err)
-			}
-			return
-		}
-		if !strictJSON(string(c.Body)) && jsonval.Validate(c.Body, jsonval.ScanOptions{MaxDepth: jsonval.MaxDepthLimit}) != nil {
-			t.Fatalf("no strict JSON: %s", c.Body)
-		}
-		checkSize(t, r, a, c)
-		checkMeaning(t, to, r, c)
+		checkCall(t, path, all[int(which)%len(all)], body)
 	})
 }
 
-// checkSize checks how much larger than the client's body the body of c is,
-// and that a call takes its limit to the byte.
+// checkCall sends the request body of the façade to the candidate to, and checks all that
+// a call has to keep to. It returns nil for a request that the dialect has no way to say.
+func checkCall(t *testing.T, path string, to target, body []byte) (*Request, *Call) {
+	t.Helper()
+	before := bytes.Clone(body)
+	var a Attempt
+	r, c, err := facadeCall(path, string(body), to, func(made *Attempt) { a = *made })
+	if !bytes.Equal(body, before) {
+		t.Fatal("the client's body has changed")
+	}
+	if err != nil {
+		var refusal *Refusal
+		if !errors.As(err, &refusal) || refusal.Reason == "" {
+			t.Fatalf("the call fails with %v", err)
+		}
+		return r, nil
+	}
+	if !strictJSON(string(c.Body)) && jsonval.Validate(c.Body, jsonval.ScanOptions{MaxDepth: jsonval.MaxDepthLimit}) != nil {
+		t.Fatalf("no strict JSON: %s", c.Body)
+	}
+	checkSize(t, r, a, c)
+	checkMeaning(t, to, r, c)
+	return r, c
+}
+
+// checkSize checks how much larger than the client's body the body of c is, and what the
+// answer repeats of it, and that a call takes its limit to the byte.
 func checkSize(t *testing.T, r *Request, a Attempt, c *Call) {
 	t.Helper()
 	most := 8*len(r.Body) + 1<<10
 	if r.Operation == OpEmbed && a.Provider.Dialect == v1alpha1.AIDialectGemini {
 		most += maxEmbeddingTexts * (256 + len(a.Model))
 	}
-	if len(c.Body) > most {
-		t.Errorf("%d bytes make %d, more than %d", len(r.Body), len(c.Body), most)
+	if len(c.Body) > most || len(c.Echo) > most {
+		t.Errorf("%d bytes make %d, and the answer repeats %d, more than %d", len(r.Body), len(c.Body), len(c.Echo), most)
 	}
 	checkCost(t, "the body", r, a)
-	a.MaxBody = int64(len(c.Body))
+	a.MaxBody = int64(max(len(c.Body), len(c.Echo)))
 	again, err := r.Call(http.Header{}, a)
 	if err != nil {
 		t.Fatalf("with a limit of its own size: %v", err)
 	}
-	if !bytes.Equal(again.Body, c.Body) || again.DroppedMarkers != c.DroppedMarkers {
+	if !bytes.Equal(again.Body, c.Body) || !bytes.Equal(again.Echo, c.Echo) || again.DroppedMarkers != c.DroppedMarkers {
 		t.Errorf("a second call sends\n%s, not\n%s", again.Body, c.Body)
 	}
 	if &c.Body[0] == &r.Body[0] {
 		return
 	}
-	if cap(again.Body) > len(c.Body) {
-		t.Errorf("a body of %d bytes takes %d", len(c.Body), cap(again.Body))
+	if cap(again.Body) > len(c.Body) || cap(again.Echo) > len(c.Echo) {
+		t.Errorf("a body of %d bytes takes %d, and an echo of %d takes %d", len(c.Body), cap(again.Body), len(c.Echo), cap(again.Echo))
 	}
-	for _, limit := range []int{1, len(c.Body) / 2, len(c.Body) - 1} {
+	for _, limit := range []int{1, len(c.Body) / 2, len(c.Body) - 1, int(a.MaxBody) - 1} {
 		a.MaxBody = int64(limit)
 		var tooLarge *SizeError
 		if _, err = r.Call(http.Header{}, a); !errors.As(err, &tooLarge) || tooLarge.Limit != a.MaxBody || !errors.Is(err, jsonval.ErrTooLarge) {
@@ -301,8 +309,12 @@ func allowed(to target, r *Request) map[string]bool {
 	out := inlineText(func(Part, Text) bool { return true }, r)
 	// The names of fields that hold text and that the Node names itself, the
 	// type of arguments that have none, the member that holds the text of a
-	// result, and the word for no reasoning.
-	for _, s := range []string{"stop", "stop_sequences", "stopSequences", "type", "object", "properties", "description", "output", "thinking", "disabled"} {
+	// result, the words for reasoning, for none of it and for its summary, and the
+	// text that Anthropic gets with a signature of its own.
+	for _, s := range []string{
+		"stop", "stop_sequences", "stopSequences", "type", "object", "properties", "description", "output",
+		"thinking", "disabled", "adaptive", "display", "summarized", "omitted", "",
+	} {
 		out[s] = true
 	}
 	// The IDs of calls in a form that the dialect takes, and those of calls
@@ -367,7 +379,7 @@ func checkMeaning(t *testing.T, to target, r *Request, c *Call) {
 	for _, g := range got {
 		ids += len(g.StoredIDs)
 	}
-	if want := len(r.StoredIDs); ids > 0 && (to.dialect != v1alpha1.AIDialectOpenAI || ids != want) {
+	if want := len(r.StoredIDs) + len(r.Items); ids > 0 && (to.dialect != v1alpha1.AIDialectOpenAI || ids != want) {
 		t.Errorf("the body names %d stored IDs, and the client's %d", ids, want)
 	}
 	known := allowed(to, r)
@@ -389,7 +401,7 @@ func checkMeaning(t *testing.T, to target, r *Request, c *Call) {
 		case KindToolResult:
 			return s.Span != p.ID && s.Span != p.Name
 		case KindSchema:
-			return r.Field(s.Span) != "response_format.json_schema.name"
+			return !has("response_format.json_schema.name text.format.name", []byte(r.Field(s.Span)))
 		default:
 			return false
 		}

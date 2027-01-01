@@ -239,7 +239,7 @@ test  clock/clocktest    filter/filtertest    filter/builtin/builtintest    filt
       pluginhost/pluginhosttest    telemetry/aggregate/aggregatetest    cli/launch/launchtest    cli/restclient/resttest
       testkit/{binaries,proc,pki,faultproxy,canary,promtext,promrules,corpus,allocs,versions}
       testkit/{mockup,mockidp,mockcontrol,mockai,mockgrpc,mockgraph,awssig,otlpsink,loadgen,topology,kubeapi,wspeer}
-      testkit/{gitserver,ociregistry,pluginartifact,pluginbuild,mcpclient,authenticator}
+      testkit/{gitserver,ociregistry,pluginartifact,pluginbuild,mcpclient,aiclient,authenticator}
       test/conformance/{config,protocol,plugin}    test/{property,t5}    test/study/{grpc,graphql}
       test/integration/{cel,telemetry,security,statestore,plugins,control,chart,topologies,nats,mqtt}
 tool  tool/{repocheck,commitcheck,depgate,bufcheck,schemagen,telemetrygen,consolegen,pdkgen,releasekit}

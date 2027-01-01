@@ -1,0 +1,21 @@
+stream false
+frame 0
+	{"id":"resp_6","object":"response","created_at":1790000014,"status":"incomplete","error":null,"incomplete_details":{"reason":"content_filter"},"model":"gpt-6-2026-09-01","output":[],"usage":{"input_tokens":12,"input_tokens_details":{"cached_tokens":0},"output_tokens":0,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":12}}
+end
+content false, ended true, complete true, refused true
+stop policy "content_filter"
+usage final: {Input:12 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}
+
+stream true
+frame 0
+	event: response.created
+	data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_6","object":"response","created_at":1790000014,"status":"in_progress","error":null,"incomplete_details":null,"model":"gpt-6-2026-09-01","output":[],"usage":null}}
+	event: response.in_progress
+	data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_6","object":"response","created_at":1790000014,"status":"in_progress","error":null,"incomplete_details":null,"model":"gpt-6-2026-09-01","output":[],"usage":null}}
+	event: response.incomplete
+	data: {"type":"response.incomplete","sequence_number":2,"response":{"id":"resp_6","object":"response","created_at":1790000014,"status":"incomplete","error":null,"incomplete_details":{"reason":"content_filter"},"model":"gpt-6-2026-09-01","output":[],"usage":{"input_tokens":12,"input_tokens_details":{"cached_tokens":0},"output_tokens":0,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":12}}}
+end
+content false, ended true, complete true, refused true
+stop policy "content_filter"
+usage final: {Input:12 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}
+

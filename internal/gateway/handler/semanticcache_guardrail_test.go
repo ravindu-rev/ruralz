@@ -53,90 +53,91 @@ func eachGuardedAnswer(t *testing.T, f func(t *testing.T, stream bool, streaming
 // reads what the cache answers with as it reads an answer of the model: whole, before the
 // client has any of it.
 func TestSemanticCacheGuardrailPolicy(t *testing.T) {
-	a := facadeAPI()
-	t.Run("an answer that is blocked", func(t *testing.T) {
-		eachGuardedAnswer(t, func(t *testing.T, stream bool, streaming v1alpha1.GuardrailStreaming) {
-			n := newSemanticNode(t)
-			account := n.writes(t, a, "The project is called night", "jar.")
-			n.serve(n.guardedBy(a.surface, v1alpha1.GuardrailActionBlock, streaming)...)
-			for i := range 2 {
-				res := n.do(a.ask(t.Context(), "acme", "What is it called?", stream))
-				if strings.Contains(res.Body.String(), "nightjar") || !strings.Contains(res.Body.String(), "RZ-AI-010") {
-					t.Errorf("the client gets %q, want the refusal of the guardrail", res.Body)
-				}
-				if got, want := n.skipped(), map[string]int64{"blocked": int64(i) + 1}; !maps.Equal(got, want) {
-					t.Errorf("the Route counts the skipped stores %v, want %v", got, want)
-				}
-			}
-			if calls := len(account.Calls()); calls != 2 {
-				t.Errorf("the provider has got %d calls, want one for each request", calls)
-			}
-		})
-	})
-	t.Run("an answer that is redacted", func(t *testing.T) {
-		eachGuardedAnswer(t, func(t *testing.T, stream bool, streaming v1alpha1.GuardrailStreaming) {
-			n := newSemanticNode(t)
-			account := n.writes(t, a, "The project is called night", "jar.")
-			n.serve(n.guardedBy(a.surface, v1alpha1.GuardrailActionRedact, streaming)...)
-			first := n.do(a.ask(t.Context(), "acme", "What is it called?", stream))
-			want := a.said(t, first, stream)
-			if text := fmt.Sprint(want); strings.Contains(text, "nightjar") || !strings.Contains(text, "called "+detect.Marker) {
-				t.Fatalf("the client gets %s, want the redacted answer", text)
-			}
-			if entry := string(n.stored().Entry.Completion); strings.Contains(entry, "nightjar") || !strings.Contains(entry, "called "+detect.Marker) {
-				t.Errorf("the entry is %s, want the answer as the client got it", entry)
-			}
-			for _, again := range []bool{false, true} {
-				hit := n.do(a.ask(t.Context(), "acme", "What is it called?", again))
-				if got := a.said(t, hit, again); !reflect.DeepEqual(got, want) {
-					t.Errorf("stream %t: the hit says\n%v\nwant\n%v", again, got, want)
-				}
-			}
-			if calls := len(account.Calls()); calls != 1 {
-				t.Errorf("the provider has got %d calls, want the first one alone", calls)
-			}
-		})
-	})
-	for _, action := range []v1alpha1.GuardrailAction{v1alpha1.GuardrailActionBlock, v1alpha1.GuardrailActionRedact} {
-		t.Run("a hit under "+string(action), func(t *testing.T) {
+	eachFacade(t, func(t *testing.T, a clientAPI) {
+		t.Run("an answer that is blocked", func(t *testing.T) {
 			eachGuardedAnswer(t, func(t *testing.T, stream bool, streaming v1alpha1.GuardrailStreaming) {
 				n := newSemanticNode(t)
-				account := n.writes(t, a, "The project is called robin.")
-				n.serve(n.guardedBy(a.surface, action, streaming)...)
-				if res := n.do(a.ask(t.Context(), "acme", "What is it called?", stream)); res.Code != http.StatusOK {
-					t.Fatalf("the first answer is %d %s", res.Code, res.Body)
-				}
-				// The partition has the guardrails in it, so no entry holds what they would not
-				// let through: one that somebody has written into the State Store does.
-				changed := *n.stored()
-				changed.Entry.Completion = bytes.ReplaceAll(changed.Entry.Completion, []byte("robin"), []byte("nightjar"))
-				changed.Received = changed.Received.Add(time.Second)
-				w := &statestore.Write{Kind: statestore.OpSemanticSet, Timeout: time.Second, Semantic: &changed}
-				if n.store.vectors.Write(t.Context(), []*statestore.Write{w}); !w.Applied {
-					t.Fatalf("the changed entry ended as %v: %v", changed.Outcome, w.Err)
-				}
-				res := n.do(a.ask(t.Context(), "acme", "What is it called?", stream))
-				if strings.Contains(res.Body.String(), "nightjar") {
-					t.Errorf("the client gets %q, want nothing of what the guardrail looks for", res.Body)
-				}
-				switch text := res.Body.String(); action {
-				case v1alpha1.GuardrailActionBlock:
-					wantAnswer(t, res, http.StatusBadRequest, "RZ-AI-010")
-				default:
-					if res.Code != http.StatusOK || !strings.Contains(fmt.Sprint(a.said(t, res, stream)), "called "+detect.Marker) {
-						t.Errorf("the client gets %d %q, want the redacted answer", res.Code, text)
+				account := n.writes(t, a, "The project is called night", "jar.")
+				n.serve(n.guardedBy(a.surface, v1alpha1.GuardrailActionBlock, streaming)...)
+				for i := range 2 {
+					res := n.do(a.ask(t.Context(), "acme", "What is it called?", stream))
+					if strings.Contains(res.Body.String(), "nightjar") || !strings.Contains(res.Body.String(), "RZ-AI-010") {
+						t.Errorf("the client gets %q, want the refusal of the guardrail", res.Body)
+					}
+					if got, want := n.skipped(), map[string]int64{"blocked": int64(i) + 1}; !maps.Equal(got, want) {
+						t.Errorf("the Route counts the skipped stores %v, want %v", got, want)
 					}
 				}
-				records := n.alog.Records()
-				if last := records[len(records)-1]; last.Cache != "hit" {
-					t.Errorf("the access record has the cache result %q, want hit", last.Cache)
+				if calls := len(account.Calls()); calls != 2 {
+					t.Errorf("the provider has got %d calls, want one for each request", calls)
+				}
+			})
+		})
+		t.Run("an answer that is redacted", func(t *testing.T) {
+			eachGuardedAnswer(t, func(t *testing.T, stream bool, streaming v1alpha1.GuardrailStreaming) {
+				n := newSemanticNode(t)
+				account := n.writes(t, a, "The project is called night", "jar.")
+				n.serve(n.guardedBy(a.surface, v1alpha1.GuardrailActionRedact, streaming)...)
+				first := n.do(a.ask(t.Context(), "acme", "What is it called?", stream))
+				want := a.said(t, first, stream)
+				if text := fmt.Sprint(want); strings.Contains(text, "nightjar") || !strings.Contains(text, "called "+detect.Marker) {
+					t.Fatalf("the client gets %s, want the redacted answer", text)
+				}
+				if entry := string(n.stored().Entry.Completion); strings.Contains(entry, "nightjar") || !strings.Contains(entry, "called "+detect.Marker) {
+					t.Errorf("the entry is %s, want the answer as the client got it", entry)
+				}
+				for _, again := range []bool{false, true} {
+					hit := n.do(a.ask(t.Context(), "acme", "What is it called?", again))
+					if got := a.said(t, hit, again); !reflect.DeepEqual(got, want) {
+						t.Errorf("stream %t: the hit says\n%v\nwant\n%v", again, got, want)
+					}
 				}
 				if calls := len(account.Calls()); calls != 1 {
 					t.Errorf("the provider has got %d calls, want the first one alone", calls)
 				}
 			})
 		})
-	}
+		for _, action := range []v1alpha1.GuardrailAction{v1alpha1.GuardrailActionBlock, v1alpha1.GuardrailActionRedact} {
+			t.Run("a hit under "+string(action), func(t *testing.T) {
+				eachGuardedAnswer(t, func(t *testing.T, stream bool, streaming v1alpha1.GuardrailStreaming) {
+					n := newSemanticNode(t)
+					account := n.writes(t, a, "The project is called robin.")
+					n.serve(n.guardedBy(a.surface, action, streaming)...)
+					if res := n.do(a.ask(t.Context(), "acme", "What is it called?", stream)); res.Code != http.StatusOK {
+						t.Fatalf("the first answer is %d %s", res.Code, res.Body)
+					}
+					// The partition has the guardrails in it, so no entry holds what they would not
+					// let through: one that somebody has written into the State Store does.
+					changed := *n.stored()
+					changed.Entry.Completion = bytes.ReplaceAll(changed.Entry.Completion, []byte("robin"), []byte("nightjar"))
+					changed.Received = changed.Received.Add(time.Second)
+					w := &statestore.Write{Kind: statestore.OpSemanticSet, Timeout: time.Second, Semantic: &changed}
+					if n.store.vectors.Write(t.Context(), []*statestore.Write{w}); !w.Applied {
+						t.Fatalf("the changed entry ended as %v: %v", changed.Outcome, w.Err)
+					}
+					res := n.do(a.ask(t.Context(), "acme", "What is it called?", stream))
+					if strings.Contains(res.Body.String(), "nightjar") {
+						t.Errorf("the client gets %q, want nothing of what the guardrail looks for", res.Body)
+					}
+					switch text := res.Body.String(); action {
+					case v1alpha1.GuardrailActionBlock:
+						wantAnswer(t, res, http.StatusBadRequest, "RZ-AI-010")
+					default:
+						if res.Code != http.StatusOK || !strings.Contains(fmt.Sprint(a.said(t, res, stream)), "called "+detect.Marker) {
+							t.Errorf("the client gets %d %q, want the redacted answer", res.Code, text)
+						}
+					}
+					records := n.alog.Records()
+					if last := records[len(records)-1]; last.Cache != "hit" {
+						t.Errorf("the access record has the cache result %q, want hit", last.Cache)
+					}
+					if calls := len(account.Calls()); calls != 1 {
+						t.Errorf("the provider has got %d calls, want the first one alone", calls)
+					}
+				})
+			})
+		}
+	})
 }
 
 // TestSemanticCacheArgumentsInPieces: the client of a model that streams the arguments of a

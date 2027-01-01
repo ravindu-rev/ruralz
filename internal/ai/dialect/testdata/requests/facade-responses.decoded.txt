@@ -1,0 +1,82 @@
+Responses generate, model "assistant", stream true, usage chunk false
+cap 4000, choices 1, cache key "thread 17" true, extended cache true, 5 markers
+approximate false
+tool function "look_up" at tools[0]
+stored ID returned "msg_2" at input[12].id
+reasoning "rs_1" at input[4].id
+bare reasoning "rs_2" at input[5].id
+item "msg_1" at input[7].id
+item "fc_1" at input[8].id
+item "fco_1" at input[9].id
+item "ctc_1" at input[10].id
+item "ctco_1" at input[11].id
+for the façade alone: "cache_control": {"type": "ephemeral"}
+for the façade alone: "cache_control": {"type": "ephemeral", "ttl": "1h"}
+for the façade alone: "cache_control": {"type": "ephemeral"}
+for the façade alone: {"type": "reasoning", "id": "rs_ruralz_AAAABBBBCCCCDDDD_0", "summary": [{"type": "summary_text", "text": "Look at the files."}], "encrypted_content": "ruralz1:tMMMMMMMMTTTTTTTTc2ln"}
+for the façade alone: {"type": "reasoning", "id": "rs_ruralz_AAAABBBBCCCCDDDD_1", "summary": []}
+for the façade alone: "id": "msg_ruralz_AAAABBBBCCCCDDDD_2"
+for the façade alone: "cache_control": {"type": "ephemeral"}
+-1.0 system text instructions at instructions
+	text "Answer in one sentence."
+0.0 system text input_text at input[0].content[0].text
+	text "Name your files."
+1.0 user text input_text at input[1].content[0].text
+	text "What is in these?"
+1.1 user media (inline-media) input_image at input[1].content[1].image_url
+1.2 user media (inline-media) input_file at input[1].content[2].file_data
+1.3 user media (inline-media) input_audio at input[1].content[3].audio_url
+1.4 user other text filename at input[1].content[2].filename
+	text "menu.pdf"
+2.0 assistant reference (by-reference) reasoning at input[2]
+2.1 assistant reasoning reasoning at input[2].summary[0].text
+	text "Look at the files."
+3.0 assistant reference (by-reference) reasoning at input[3]
+4.0 assistant reference (by-reference) reasoning at input[4]
+4.1 assistant reasoning reasoning at input[4].summary[0].text
+	text "Ask for the weather."
+5.0 assistant reference (by-reference) reasoning at input[5]
+6.0 assistant text output_text at input[6].content[0].text
+	text "Let me look."
+6.1 assistant other text logprobs at input[6].content[0].logprobs, repeats
+7.0 assistant text output_text at input[7].content[0].text
+	text "One more thing."
+7.1 assistant refusal refusal at input[7].content[1].refusal
+	text "No more than that."
+8.0 assistant tool call function_call at input[8].arguments, id "call_1", name "look_up"
+	text "call_1"
+	text "look_up"
+	JSON "{\"city\": \"Oslo\"}"
+9.0 tool tool result input_text at input[9].output[0].text, id "call_1"
+	text "7 degrees"
+	text "call_1"
+10.0 assistant tool call custom_tool_call at input[10].input, id "call_2", name "shell"
+	text "call_2"
+	text "shell"
+	text "ls files"
+11.0 tool tool result text at input[11].output, id "call_2"
+	text "total 0"
+	text "call_2"
+12.0  reference (by-reference) item_reference at input[12]
+-1.1  schema json_schema at text.format
+	text "summary"
+	text "What the files hold"
+	name "type"
+	text "object"
+	name "properties"
+	name "files"
+	name "type"
+	text "integer"
+-1.2  tool definition tool at tools[0]
+	text "look_up"
+	text "Weather of a city"
+	name "type"
+	text "object"
+	name "properties"
+	name "city"
+	name "type"
+	text "string"
+-1.3  other text prompt_cache_key at prompt_cache_key
+	text "thread 17"
+-1.4  other text name at tool_choice.tools[0].name
+	text "look_up"

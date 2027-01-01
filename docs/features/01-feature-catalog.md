@@ -198,6 +198,7 @@ In Ruralz, LLM providers are Upstreams governed by the same Policies, Consumers 
 | Feature | Status | Mechanism | Design |
 |---|---|---|---|
 | Unified OpenAI-compatible API | 0.3.0 | `AIProvider`, `AIModel` and an `Upstream` with `protocol: ai` and `ai.surface: openai`, translating to each provider dialect | [AI/LLM gateway: Unified API](../architecture/06-ai-llm-gateway.md#unified-api) |
+| Responses API of the façade | 0.6.0 | `POST /v1/responses` on `ai.surface: openai`, streamed or not, translated to each provider dialect, with the reasoning of a model in conversations that the client holds itself | [AI/LLM gateway: Façade requests of Responses](../architecture/06-ai-llm-gateway.md#façade-requests-of-responses) |
 | Native provider passthrough | 0.3.0 | `ai.surface` set to a provider's native API; request and response formats pass unchanged while Policies still apply, and `AIProvider` `allowedBetas` lets the beta features an operator lists through | [AI/LLM gateway: Native passthrough](../architecture/06-ai-llm-gateway.md#native-passthrough) |
 | Bedrock InvokeModel passthrough | 0.6.0 | `ai.surface: native` on `POST /model/{modelId}/invoke` and `/invoke-with-response-stream`, with the bodies and the streams of Claude models and the guardrail, latency and tier that a client names in its header | [AI/LLM gateway: InvokeModel](../architecture/06-ai-llm-gateway.md#invokemodel) |
 | OpenAI provider | 0.3.0 | `AIProvider` `dialect: openai` | [AI/LLM gateway: AIProvider, AIModel and dialect translation matrix](../architecture/06-ai-llm-gateway.md#aiprovider-aimodel-and-dialect-translation-matrix) |
@@ -346,12 +347,12 @@ Counts of catalog rows per category and status, a release or a milestone still p
 | Security | 10 | 3 | 0 | 0 | 0 | 0 | 0 | 1 | 14 |
 | Routing | 9 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 11 |
 | Authentication and authorization | 9 | 6 | 0 | 0 | 0 | 1 | 0 | 0 | 16 |
-| AI gateway | 0 | 0 | 25 | 0 | 0 | 1 | 0 | 1 | 27 |
+| AI gateway | 0 | 0 | 25 | 0 | 0 | 2 | 0 | 1 | 28 |
 | Services connectivity | 2 | 1 | 1 | 9 | 2 | 0 | 7 | 3 | 25 |
 | Traffic management | 14 | 1 | 0 | 0 | 0 | 0 | 2 | 0 | 17 |
 | Observability | 10 | 1 | 2 | 0 | 0 | 0 | 0 | 3 | 16 |
 | API governance and monetization | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 4 |
-| Total | 85 | 32 | 29 | 10 | 2 | 2 | 10 | 14 | 184 |
+| Total | 85 | 32 | 29 | 10 | 2 | 3 | 10 | 14 | 185 |
 
 Not planned: 13 features, listed in [Not planned](#not-planned).
 
@@ -359,12 +360,12 @@ Not planned: 13 features, listed in [Not planned](#not-planned).
 
 ```mermaid
 flowchart LR
-    C["184 features, all free"] --> R1["0.1.0: 85"]
+    C["185 features, all free"] --> R1["0.1.0: 85"]
     C --> R2["0.2.0: 32"]
     C --> R3["0.3.0: 29"]
     C --> R4["0.4.0: 10"]
     C --> R5["0.5.0: 2"]
-    C --> R6["0.6.0: 2"]
+    C --> R6["0.6.0: 3"]
     C --> M4["Planned (M4): 10"]
     C --> M5["Planned (M5): 14"]
 ```

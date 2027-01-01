@@ -333,6 +333,7 @@ const (
 	textLinkSize     = 24
 	toolSize         = 40
 	storedIDSize     = 40
+	itemSize         = 88
 	slotSize         = 24
 	capFieldSize     = 56
 	betaSize         = 40

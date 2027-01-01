@@ -1,0 +1,11 @@
+stream true
+frame 0 response.created
+	event: response.created
+	data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_3","object":"response","created_at":1790000012,"status":"in_progress","model":"gpt-6-2026-09-01","output":[]}}
+frame 1 response.failed
+	failure pre_content, status 0, code "server_error"
+end
+content false, ended true, complete true, refused false
+stop error "server_error"
+usage none: {Input:0 CacheRead:0 CacheWrite:0 ExtendedCacheWrite:0 Output:0 Reasoning:0 WebSearches:0 WebFetches:0}
+

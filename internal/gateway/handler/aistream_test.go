@@ -126,86 +126,88 @@ func TestModelStreamEnds(t *testing.T) {
 		},
 	} {
 		for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectAnthropic} {
-			t.Run(tt.name+", "+string(d), func(t *testing.T) {
-				n := newModelNode(t, "")
-				mock, gate := n.provider("acme", d, ""), mockai.NewGate()
-				answer := held(gate, nil)
-				if tt.answer != nil {
-					answer = tt.answer(gate)
-				}
-				if err := mock.SetAnswer(mockai.Generate, answer); err != nil {
-					t.Fatal(err)
-				}
-				books, policies := &judge{}, []string{"books"}
-				n.scripts["books"] = books
-				docs := []string{aiModel("chat", "limits: {maxOutputTokens: 40}", "acme"), aiUpstream(v1alpha1.AISurfaceOpenAI, "", "chat"), bookkeeping()}
-				if tt.chunk != nil {
-					policies = append(policies, "guard")
-					docs = append(docs, document("Policy", "guard", "{type: ai.guardrail, config: {detectors: [{name: none, denyList: [none]}]}}"))
-					n.scripts["guard"] = filterFunc(func(_ context.Context, p phase.Phase, x filter.Exchange) filter.Result {
-						if p != phase.OnChunk {
-							return filter.Next()
-						}
-						return tt.chunk(x.Chunk())
-					})
-				}
-				s := n.serve(append(docs, aiRoute("timeout: 9m", policies...))...)
-				ctx, leave := context.WithCancel(t.Context())
-				defer leave()
-				c := n.liveDo(n.chatRequest(asking("chat", `"stream":true`)).WithContext(ctx))
-				for got := ""; !strings.Contains(got, "hello"); {
-					got = c.next()
-				}
-				tt.end(n, s, gate, leave)
-				got, aborted := c.ends()
+			for _, a := range modelAPIs() {
+				t.Run(tt.name+", "+a.name+", "+string(d), func(t *testing.T) {
+					n := newModelNode(t, "")
+					mock, gate := n.provider("acme", d, ""), mockai.NewGate()
+					answer := held(gate, nil)
+					if tt.answer != nil {
+						answer = tt.answer(gate)
+					}
+					if err := mock.SetAnswer(mockai.Generate, answer); err != nil {
+						t.Fatal(err)
+					}
+					books, policies := &judge{}, []string{"books"}
+					n.scripts["books"] = books
+					docs := []string{aiModel("chat", "limits: {maxOutputTokens: 40}", "acme"), aiUpstream(v1alpha1.AISurfaceOpenAI, "", "chat"), bookkeeping()}
+					if tt.chunk != nil {
+						policies = append(policies, "guard")
+						docs = append(docs, document("Policy", "guard", "{type: ai.guardrail, config: {detectors: [{name: none, denyList: [none]}]}}"))
+						n.scripts["guard"] = filterFunc(func(_ context.Context, p phase.Phase, x filter.Exchange) filter.Result {
+							if p != phase.OnChunk {
+								return filter.Next()
+							}
+							return tt.chunk(x.Chunk())
+						})
+					}
+					s := n.serve(append(docs, aiRoute("timeout: 9m", policies...))...)
+					ctx, leave := context.WithCancel(t.Context())
+					defer leave()
+					c := n.liveDo(a.request(n, a.asking("chat", `"stream":true`)).WithContext(ctx))
+					for got := ""; !strings.Contains(got, "hello"); {
+						got = c.next()
+					}
+					tt.end(n, s, gate, leave)
+					got, aborted := c.ends()
 
-				if err := mock.WaitEnded(t.Context(), 1); err != nil {
-					t.Fatal(err)
-				}
-				if calls := mock.Calls(); calls[0].Outcome != tt.outcome {
-					t.Errorf("the call of the provider ends as %q, want %q", calls[0].Outcome, tt.outcome)
-				}
-				if attempts, want := attemptsOf(books.records), []string{": acme " + string(tt.settled)}; !slices.Equal(attempts, want) {
-					t.Errorf("the onLog Policies read the attempts %q, want %q", attempts, want)
-				}
-				if rec := n.record(); rec.Status != http.StatusOK || rec.Code != tt.code || rec.Attempts != 1 {
-					t.Errorf("the access record has %d %q after %d attempts, want 200 %q after one", rec.Status, rec.Code, rec.Attempts, tt.code)
-				}
-				if aborted != tt.cut {
-					t.Errorf("the response is cut off: %t, want %t", aborted, tt.cut)
-				}
-				switch _, last, failed := strings.Cut(got, "event: error\ndata: "); {
-				case tt.cut:
-					if failed || strings.Contains(got, "[DONE]") {
-						t.Errorf("the client gets %q, want it to stop", got)
+					if err := mock.WaitEnded(t.Context(), 1); err != nil {
+						t.Fatal(err)
 					}
-				case tt.code == "":
-					if failed || !strings.HasSuffix(got, "data: [DONE]\n\n") {
-						t.Errorf("the client gets %q, want the whole answer", got)
+					if calls := mock.Calls(); calls[0].Outcome != tt.outcome {
+						t.Errorf("the call of the provider ends as %q, want %q", calls[0].Outcome, tt.outcome)
 					}
-				default:
-					var doc struct {
-						Code  string
-						Error struct{ Code string }
+					if attempts, want := attemptsOf(books.records), []string{": acme " + string(tt.settled)}; !slices.Equal(attempts, want) {
+						t.Errorf("the onLog Policies read the attempts %q, want %q", attempts, want)
 					}
-					if err := json.Unmarshal([]byte(last), &doc); err != nil || doc.Code != tt.code || doc.Error.Code != tt.code {
-						t.Errorf("the client gets %q (%v), want an error with %s at the end", got, err, tt.code)
+					if rec := n.record(); rec.Status != http.StatusOK || rec.Code != tt.code || rec.Attempts != 1 {
+						t.Errorf("the access record has %d %q after %d attempts, want 200 %q after one", rec.Status, rec.Code, rec.Attempts, tt.code)
 					}
-				}
-			})
+					if aborted != tt.cut {
+						t.Errorf("the response is cut off: %t, want %t", aborted, tt.cut)
+					}
+					switch _, last, failed := strings.Cut(got, "event: error\ndata: "); {
+					case tt.cut:
+						if failed || a.over(got) {
+							t.Errorf("the client gets %q, want it to stop", got)
+						}
+					case tt.code == "":
+						if failed || !a.over(got) {
+							t.Errorf("the client gets %q, want the whole answer", got)
+						}
+					default:
+						var doc struct {
+							Code  string
+							Error struct{ Code string }
+						}
+						if err := json.Unmarshal([]byte(last), &doc); err != nil || doc.Code != tt.code || doc.Error.Code != tt.code {
+							t.Errorf("the client gets %q (%v), want an error with %s at the end", got, err, tt.code)
+						}
+					}
+				})
+			}
 		}
 	}
 }
 
-// underAPolicy gives n the model chat, whose candidates each give one of the answers, and
-// a Policy of the Upstream with the failureMode mode, which calls begins, reads the answer
-// whole and says Howdy for its Hello. It returns what the onLog Policies keep.
-func underAPolicy(n *modelNode, surface v1alpha1.AISurface, mode v1alpha1.FailureMode, begins func(), answers ...mockai.Answer) *judge {
+// underAPolicy gives n the model chat, whose candidates speak d and each give one of the
+// answers, and a Policy of the Upstream with the failureMode mode, which calls begins, reads
+// the answer whole and says Howdy for its Hello. It returns what the onLog Policies keep.
+func underAPolicy(n *modelNode, surface v1alpha1.AISurface, d v1alpha1.AIDialect, mode v1alpha1.FailureMode, begins func(), answers ...mockai.Answer) *judge {
 	n.t.Helper()
 	var names []string
 	for i, answer := range answers {
 		names = append(names, fmt.Sprintf("p%d", i+1))
-		if err := n.provider(names[i], v1alpha1.AIDialectOpenAI, "").SetAnswer(mockai.Generate, answer); err != nil {
+		if err := n.provider(names[i], d, "").SetAnswer(mockai.Generate, answer); err != nil {
 			n.t.Fatal(err)
 		}
 	}
@@ -223,7 +225,7 @@ func underAPolicy(n *modelNode, surface v1alpha1.AISurface, mode v1alpha1.Failur
 		return filter.Next()
 	})
 	n.serve(
-		aiModel("chat", "", names...), aiUpstream(surface, "policies: [{name: reads}], retries: {attempts: 0}", "chat"), bookkeeping(),
+		aiModel("chat", "limits: {maxOutputTokens: 40}", names...), aiUpstream(surface, "policies: [{name: reads}], retries: {attempts: 0}", "chat"), bookkeeping(),
 		document("Policy", "reads", "{type: transform.response, failureMode: "+string(mode)+", config: {remove: [{target: body, name: secret}]}}"),
 		aiRoute("timeout: 9m", "books"),
 	)
@@ -235,23 +237,27 @@ func underAPolicy(n *modelNode, surface v1alpha1.AISurface, mode v1alpha1.Failur
 // answers (docs/architecture/06-ai-llm-gateway.md "Streaming"), whatever the failureMode of
 // that Policy says of an answer that it cannot read. The client gets one that it has read.
 func TestAnswerFailsUnderAPolicy(t *testing.T) {
+	chat, responses := modelAPIs()[0], modelAPIs()[1]
 	for _, tt := range []struct {
 		name    string
 		surface v1alpha1.AISurface
+		dialect v1alpha1.AIDialect
+		api     modelAPI
 		more    string
 		at      mockai.Position
 	}{
-		{"a stream", v1alpha1.AISurfaceOpenAI, `"stream":true`, mockai.AfterPiece(1)},
-		{"a native stream", v1alpha1.AISurfaceNative, `"stream":true`, mockai.AfterPiece(1)},
-		{"a native document", v1alpha1.AISurfaceNative, "", mockai.BeforeUsage()},
+		{"a stream", v1alpha1.AISurfaceOpenAI, v1alpha1.AIDialectOpenAI, chat, `"stream":true`, mockai.AfterPiece(1)},
+		{"a stream of Responses", v1alpha1.AISurfaceOpenAI, v1alpha1.AIDialectAnthropic, responses, `"stream":true`, mockai.AfterPiece(1)},
+		{"a native stream", v1alpha1.AISurfaceNative, v1alpha1.AIDialectOpenAI, chat, `"stream":true`, mockai.AfterPiece(1)},
+		{"a native document", v1alpha1.AISurfaceNative, v1alpha1.AIDialectOpenAI, chat, "", mockai.BeforeUsage()},
 	} {
 		for _, mode := range []v1alpha1.FailureMode{v1alpha1.FailureModeClosed, v1alpha1.FailureModeOpen} {
 			for _, answers := range [][]mockai.Answer{{{}}, {{}, {Text: []string{"Hello", " again"}}}} {
 				t.Run(fmt.Sprintf("%s, failing %s, %d candidates", tt.name, mode, len(answers)), func(t *testing.T) {
 					n := newModelNode(t, "")
 					broken := mockai.Answer{Text: []string{"Hello", " there"}, Fault: &mockai.Fault{At: tt.at, Kind: mockai.Cut}}
-					books := underAPolicy(n, tt.surface, mode, func() {}, append([]mockai.Answer{broken}, answers[1:]...)...)
-					res := n.do(n.chatRequest(asking("chat", tt.more)))
+					books := underAPolicy(n, tt.surface, tt.dialect, mode, func() {}, append([]mockai.Answer{broken}, answers[1:]...)...)
+					res := n.do(tt.api.request(n, tt.api.asking("chat", tt.more)))
 					want, code := []string{": p1 interrupted"}, "RZ-AI-005"
 					if len(answers) == 1 {
 						wantProblem(t, res, http.StatusBadGateway, code)
@@ -277,17 +283,21 @@ func TestAnswerFailsUnderAPolicy(t *testing.T) {
 // an answer is that end, and no failure of the Policy
 // (docs/architecture/09-traffic-management-and-resilience.md "Deadlines").
 func TestTimeoutUnderAPolicy(t *testing.T) {
+	chat, responses := modelAPIs()[0], modelAPIs()[1]
 	for _, tt := range []struct {
 		name    string
 		surface v1alpha1.AISurface
+		dialect v1alpha1.AIDialect
+		api     modelAPI
 		more    string
 		// phase says that the Policy reads the answer as the provider sends it. The Node
 		// holds a document before it runs the Policy.
 		phase bool
 		code  string
 	}{
-		{"a stream", v1alpha1.AISurfaceOpenAI, `"stream":true`, true, "RZ-RT-034"},
-		{"a native document", v1alpha1.AISurfaceNative, "", false, "RZ-UP-003"},
+		{"a stream", v1alpha1.AISurfaceOpenAI, v1alpha1.AIDialectOpenAI, chat, `"stream":true`, true, "RZ-RT-034"},
+		{"a stream of Responses", v1alpha1.AISurfaceOpenAI, v1alpha1.AIDialectAnthropic, responses, `"stream":true`, true, "RZ-RT-034"},
+		{"a native document", v1alpha1.AISurfaceNative, v1alpha1.AIDialectOpenAI, chat, "", false, "RZ-UP-003"},
 	} {
 		for _, mode := range []v1alpha1.FailureMode{v1alpha1.FailureModeClosed, v1alpha1.FailureModeOpen} {
 			t.Run(tt.name+", failing "+string(mode), func(t *testing.T) {
@@ -295,7 +305,7 @@ func TestTimeoutUnderAPolicy(t *testing.T) {
 				gate, begun := mockai.NewGate(), make(chan struct{}, 2)
 				defer gate.Open()
 				waits := mockai.Answer{Text: []string{"Hello", " there"}, Holds: []mockai.Hold{{At: mockai.BeforeUsage(), Gate: gate}}}
-				books := underAPolicy(n, tt.surface, mode, func() { begun <- struct{}{} }, waits, mockai.Answer{})
+				books := underAPolicy(n, tt.surface, tt.dialect, mode, func() { begun <- struct{}{} }, waits, mockai.Answer{})
 				go func() {
 					if tt.phase {
 						select {
@@ -307,7 +317,7 @@ func TestTimeoutUnderAPolicy(t *testing.T) {
 						n.clk.Advance(9 * time.Minute)
 					}
 				}()
-				wantProblem(t, n.do(n.chatRequest(asking("chat", tt.more))), http.StatusGatewayTimeout, tt.code)
+				wantProblem(t, n.do(tt.api.request(n, tt.api.asking("chat", tt.more))), http.StatusGatewayTimeout, tt.code)
 				if got := attemptsOf(books.records); !slices.Equal(got, []string{": p1 interrupted"}) {
 					t.Errorf("the onLog Policies read the attempts %q, want one that was interrupted", got)
 				}

@@ -42,8 +42,8 @@ type replayedAPI struct {
 	media, end string
 }
 
-// replayedAPIs returns the façade in front of another dialect, every native API, and the
-// two framings of a stream that Gemini has.
+// replayedAPIs returns both APIs of the façade in front of another dialect, every native API,
+// and the two framings of a stream that Gemini has.
 func replayedAPIs() []replayedAPI {
 	const (
 		native   = v1alpha1.AISurfaceNative
@@ -58,6 +58,7 @@ func replayedAPIs() []replayedAPI {
 	)
 	return []replayedAPI{
 		{"facade", v1alpha1.AISurfaceOpenAI, v1alpha1.AIDialectAnthropic, chat, chat, `{"model":"facade",` + messages, sse, done},
+		{"facade-responses", v1alpha1.AISurfaceOpenAI, v1alpha1.AIDialectAnthropic, "/v1/responses", "/v1/responses", `{"model":"facade-responses","stream":STREAM,"input":TEXT}`, sse, "response.completed"},
 		{"chat", native, v1alpha1.AIDialectOpenAI, chat, chat, `{"model":"chat",` + messages, sse, done},
 		{"responses", native, v1alpha1.AIDialectOpenAI, "/v1/responses", "/v1/responses", `{"model":"responses","stream":STREAM,"input":TEXT}`, sse, "response.completed"},
 		{"messages", native, v1alpha1.AIDialectAnthropic, "/v1/messages", "/v1/messages", `{"model":"messages","max_tokens":50,` + messages, sse, "message_stop"},

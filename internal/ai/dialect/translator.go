@@ -30,23 +30,35 @@ type TranslatorOptions struct {
 	// MaxBody bounds what the client gets for an answer that the provider gives
 	// as one JSON document and that is translated, in bytes, for a caller that
 	// has reserved so much beside MaxCost. More of it is a SizeError before any
-	// memory is taken for it. 0 is no bound.
+	// memory is taken for it. 0 is no bound. The events of Responses, which say each
+	// text several times, have MaxEvent in its place.
 	MaxBody int64
 	// ID and Created are what the client gets as the ID and the time of an
-	// answer whose provider gives none. Each answer needs an ID of its own: the
-	// IDs of tool calls that have none are made of it.
+	// answer whose provider gives none, and ID is that of every translated answer of
+	// Responses. Each answer needs an ID of its own: the IDs of what is in it and has
+	// none are made of it.
 	ID      string
 	Created time.Time
+	// The rest is for a client of the Responses API. Echo is the Call.Echo, which stays
+	// in use until the answer has ended. MaxEvent bounds each event of a stream, in
+	// bytes, if it is not 0: the limits.maxChunkBytes of the Gateway. The last event has
+	// the whole answer once more, so an answer that is longer is an error that matches
+	// ErrFrameTooLarge. Now says when an answer is whole, for which Created stands
+	// where it is nil.
+	Echo     []byte
+	MaxEvent int64
+	Now      func() time.Time
 }
 
 // Translator turns the answer of a provider into the one that OpenAI gives, for
 // the client of the façade
 // (docs/architecture/06-ai-llm-gateway.md "OpenAI-compatible façade"): Chat
 // Completions, as chunks that end with data: [DONE] or as one document,
-// embeddings and the model list. The client gets the text, the refusal and the
-// calls of its own functions, why the answer ended and what it used. Reasoning,
-// media, citations and the tools that a provider runs itself have no place in
-// that format.
+// Responses, as its events or as one document, embeddings and the model list. The
+// client gets the text, the refusal and the calls of its own functions, why the
+// answer ended and what it used, and in Responses the reasoning that it asks for.
+// Media, citations and the tools that a provider runs itself have no place in
+// what the façade translates.
 //
 // A provider of dialect openai answers in it already, so its frames pass as
 // they are. A document in answer to a request for a stream becomes a stream,
@@ -73,8 +85,12 @@ type Translator struct {
 	calls []openCall
 	given int
 	seed  maphash.Seed
-	// mark is what the IDs of the calls that have none start with.
+	// mark is in the IDs that the Translator makes, behind what OpenAI starts one
+	// with.
 	mark []byte
+	// response is the answer so far for a client of the Responses API whose provider
+	// has another one, and nil for any other.
+	response *response
 }
 
 // openCall is a call of a tool in a stream.
@@ -105,8 +121,15 @@ func NewTranslator(f Format, framing Framing, o TranslatorOptions) *Translator {
 	}
 	o.ID, f.model = strings.ToValidUTF8(o.ID, "?"), strings.ToValidUTF8(f.model, "?")
 	t := &Translator{in: NewReader(f, framing, o.AnswerOptions), o: o, seed: maphash.MakeSeed()}
+	client := APIChat
+	if f.client == APIResponses || f.API == APIResponses {
+		client = APIResponses
+		if !t.passes() {
+			t.response = newResponse(f, o.Echo)
+		}
+	}
 	t.out = NewReader(Format{
-		Dialect: v1alpha1.AIDialectOpenAI, API: APIChat, Operation: f.Operation, Stream: f.Stream,
+		Dialect: v1alpha1.AIDialectOpenAI, API: client, Operation: f.Operation, Stream: f.Stream,
 	}, t.Framing(), AnswerOptions{Tag: o.Tag, StoredIDs: o.StoredIDs, Runs: o.Runs})
 	return t
 }
@@ -155,7 +178,11 @@ func (t *Translator) ReadWith(frame []byte, m Memory) ([]*Event, error) {
 // Kept returns a bound of the memory that the Translator has in use between two
 // frames, in bytes, as Reader.Kept does.
 func (t *Translator) Kept() int64 {
-	return readerBytes + t.in.Kept() + t.out.Kept() + openCallSize*int64(cap(t.calls))
+	kept := readerBytes + t.in.Kept() + t.out.Kept() + openCallSize*int64(cap(t.calls))
+	if t.response != nil {
+		kept += t.response.kept
+	}
+	return kept
 }
 
 // release lets go of the frame that was read, and of what that took for the one
@@ -214,12 +241,25 @@ func (t *Translator) end(b *budget) ([]*Event, error) {
 		return nil, nil
 	}
 	p := passage{budget: b, t: t, e: new(Event)}
-	if t.passes() {
+	switch {
+	case t.response != nil:
+		p.completes()
+	case t.out.format.API == APIResponses:
+		// Its last event says that it ends.
+	case t.passes():
 		p.done()
-	} else {
+	default:
 		p.end()
 	}
-	return p.events, p.err
+	return p.result()
+}
+
+// result returns what the client gets for the frame.
+func (p *passage) result() ([]*Event, error) {
+	if p.err != nil {
+		return nil, p.err
+	}
+	return p.events, nil
 }
 
 // models translates a model list.
@@ -296,6 +336,10 @@ func (t *Translator) answer(frame []byte, b *budget) ([]*Event, error) {
 	p := passage{budget: b, t: t, e: e, commits: e.Commits || t.whole() && stream && t.in.HasContent}
 	t.describe()
 	switch {
+	case t.response != nil:
+		p.respond()
+	case t.out.format.API == APIResponses:
+		p.again()
 	case t.passes():
 		p.replay()
 	case stream:
@@ -303,7 +347,7 @@ func (t *Translator) answer(frame []byte, b *budget) ([]*Event, error) {
 	default:
 		p.document()
 	}
-	return p.events, p.err
+	return p.result()
 }
 
 // describe takes what the frame at hand says of the answer itself. Every chunk
@@ -349,11 +393,7 @@ func (t *Translator) describe() {
 func (t *Translator) head(w *writer, object string) {
 	w.field("id").string(cmp.Or(t.id, t.o.ID))
 	w.field("object").string(object)
-	created := t.created
-	if created == 0 && !t.o.Created.IsZero() {
-		created = t.o.Created.Unix()
-	}
-	w.field("created").int(created)
+	w.field("created").int(t.madeAt())
 	w.field("model").string(cmp.Or(t.model, t.in.format.model))
 	if t.tier != "" {
 		w.field("service_tier").string(t.tier)
@@ -361,6 +401,14 @@ func (t *Translator) head(w *writer, object string) {
 	if t.fingerprint != "" {
 		w.field("system_fingerprint").string(t.fingerprint)
 	}
+}
+
+// madeAt returns when the answer was made, in seconds.
+func (t *Translator) madeAt() int64 {
+	if t.created == 0 && !t.o.Created.IsZero() {
+		return t.o.Created.Unix()
+	}
+	return t.created
 }
 
 // reason returns why the answer ended in the words of OpenAI
@@ -406,18 +454,26 @@ func chatUsage(w *writer, u ai.Usage) {
 	})
 }
 
-// makeID puts the ID of the call with the number index into the string at hand,
-// for a client that needs one where the provider has given none. It is another
-// one in every answer, and has what every dialect takes in an ID.
-func (t *Translator) makeID(w *writer, index int) {
+// makeID puts an ID that starts with start into the string at hand, that of the
+// call or the item with the number index, for a client that needs one where the
+// provider has given none. It is another one in every answer, and has what every
+// dialect takes in an ID.
+func (t *Translator) makeID(w *writer, start string, index int) {
 	if t.mark == nil {
-		sum := sha256.Sum256([]byte(cmp.Or(t.id, t.o.ID)))
-		t.mark = append(t.mark, madeCallID...)
+		id := cmp.Or(t.id, t.o.ID)
+		if t.response != nil {
+			// The IDs of a server need not differ, and a client of Responses may keep the
+			// items of many answers by theirs.
+			id = t.o.ID
+		}
+		sum := sha256.Sum256([]byte(id))
+		t.mark = append(t.mark, madeID...)
 		for _, c := range sum[:16] {
 			t.mark = append(t.mark, alphanumeric[int(c)%len(alphanumeric)])
 		}
 		t.mark = append(t.mark, '_')
 	}
+	put(w, start)
 	put(w, t.mark)
 	var buf [20]byte
 	put(w, strconv.AppendInt(buf[:0], int64(index), 10))
@@ -444,11 +500,13 @@ type passage struct {
 	e       *Event
 	commits bool
 
-	// text, refusal and thought report that the frame has some of it, and
+	// text, refusal, thought and asked report that the frame has some of it or a call, and
 	// speaks that it has at least the field for text.
-	text, refusal, thought, speaks bool
+	text, refusal, thought, asked, speaks bool
 	// calls are what it adds to the calls that the client gets.
 	calls []callDelta
+	// blocks goes through the content of a document.
+	blocks blockCursor
 
 	events []*Event
 	err    error
@@ -456,6 +514,9 @@ type passage struct {
 
 // add makes an event of what write writes.
 func (p *passage) add(write func(w *writer)) {
+	if p.err == nil {
+		p.err = p.take(taken(writerSize))
+	}
 	if p.err != nil {
 		return
 	}
@@ -465,20 +526,25 @@ func (p *passage) add(write func(w *writer)) {
 	} else {
 		frame, p.err = p.written(write)
 	}
+	p.give(frame, p.budget)
+}
+
+// give adds the event that the frame is. What it takes to read that goes on the budget b,
+// which may go on through all events of the frame of the provider.
+func (p *passage) give(frame []byte, b *budget) {
 	if p.err == nil {
 		// The list of events doubles its room when that is full.
-		p.err = p.take(taken(writerSize) + taken(eventSize) + 32)
-	}
-	var e *Event
-	before := p.cost
-	if p.err == nil {
-		e, p.err = p.t.out.next(frame, p.budget)
+		p.err = p.take(taken(eventSize) + 32)
 	}
 	if p.err != nil {
-		p.events = nil
 		return
 	}
-	// The budget goes on through all events of the frame.
+	before := b.cost
+	e, err := p.t.out.next(frame, b)
+	if err != nil {
+		p.err = err
+		return
+	}
 	e.cost -= before
 	e.Commits, e.output = p.commits, nil
 	if len(p.events) == 0 {
@@ -579,12 +645,18 @@ func (p *passage) frame() {
 	if p.t.in.Ended {
 		p.end()
 	}
+	p.unseen()
+}
+
+// unseen adds an event that is not sent for a frame that has none, if the model has
+// written something in it that the client does not get.
+func (p *passage) unseen() {
 	if len(p.events) > 0 || p.err != nil {
 		return
 	}
 	for piece := range p.e.Output() {
 		if len(piece) > 0 {
-			p.events = []*Event{{Commits: p.commits, Hidden: true, output: p.e}}
+			p.events = []*Event{{Commits: p.commits, Hidden: true, output: p.e, sequence: p.t.out.sequence}}
 			return
 		}
 	}
@@ -658,8 +730,9 @@ func (p *passage) message(w *writer) {
 	p.called(w, false)
 }
 
-// gather finds out what there is for the client in the frame.
-func (p *passage) gather() {
+// survey finds out what there is for the client in the frame, and makes room for what
+// that adds to its calls.
+func (p *passage) survey() {
 	calls := 0
 	for i := range p.e.Parts {
 		q := &p.e.Parts[i]
@@ -680,8 +753,14 @@ func (p *passage) gather() {
 		default:
 		}
 	}
+	p.asked = calls > 0
 	// A call may take the place of one that has to be closed first.
-	if p.room(2*calls + len(p.e.over)); p.err != nil {
+	p.room(2*calls + len(p.e.over))
+}
+
+// gather finds out what there is for the client in the frame, and reads its calls.
+func (p *passage) gather() {
+	if p.survey(); p.err != nil {
 		return
 	}
 	for i := range p.e.Parts {
@@ -728,7 +807,9 @@ func (p *passage) call(i int, q *Part) {
 	index := -1
 	if clientCall(q.Type) && (t.given == 0 || !t.in.format.legacy) {
 		// What came before the tools of OpenAI has room for one call.
-		index = t.given
+		if index = t.given; t.response != nil {
+			index = len(t.response.items)
+		}
 	}
 	if t.whole() || t.in.format.API == APIGemini {
 		if index >= 0 {
@@ -798,7 +879,11 @@ func (p *passage) closeCall(block int) {
 	if at < 0 {
 		return
 	}
-	if c := p.t.calls[at]; c.index >= 0 && !c.args {
+	switch c := p.t.calls[at]; {
+	case c.index < 0:
+	case p.t.response != nil:
+		p.ends(c.index)
+	case !c.args:
 		p.calls = append(p.calls, callDelta{part: -1, index: c.index, last: true})
 	}
 	p.t.calls = slices.Delete(p.t.calls, at, at+1)
@@ -860,7 +945,7 @@ func (p *passage) toolCall(w *writer, calls []callDelta, numbered bool) {
 	}
 	q := &p.e.Parts[c.part]
 	if w.field("id"); blank(p.e.Raw(q.ID)) {
-		w.text(func() { p.t.makeID(w, c.index) })
+		w.text(func() { p.t.makeID(w, "call_", c.index) })
 	} else {
 		w.raw(p.raw(q.ID))
 	}
@@ -906,7 +991,7 @@ func (p *passage) function(w *writer, calls []callDelta) {
 // likely reports whether the frame has log probabilities of its text. Those of a
 // frame that has nothing but reasoning are of that.
 func (p *passage) likely() bool {
-	if !p.text && (!p.speaks || p.thought || len(p.calls) > 0) {
+	if !p.text && (!p.speaks || p.thought || p.asked) {
 		return false
 	}
 	return p.t.in.index.First(p.tokens("content", "chosenCandidates")) != jsonval.NoPos
@@ -933,34 +1018,37 @@ func (p *passage) tokens(chat, gemini string) jsonval.Pos {
 }
 
 // logprobs writes the log probabilities of the text
-// (https://github.com/openai/openai-python/blob/main/src/openai/types/chat/chat_completion_token_logprob.py,
-// https://ai.google.dev/api/generate-content#LogprobsResult). Gemini lists the
-// tokens that it has not chosen apart.
+// (https://github.com/openai/openai-python/blob/main/src/openai/types/chat/chat_completion_token_logprob.py).
 func (p *passage) logprobs(w *writer) {
+	w.object(func() {
+		w.field("content").array(func() { p.likelyTokens(w) })
+		w.field("refusal").null()
+	})
+}
+
+// likelyTokens writes the tokens of the text with their log probabilities, the elements of
+// a list (https://ai.google.dev/api/generate-content#LogprobsResult). Gemini lists the
+// tokens that it has not chosen apart.
+func (p *passage) likelyTokens(w *writer) {
 	x := &p.t.in.index
 	others, other := jsonval.NoPos, jsonval.NoPos
 	if p.t.in.format.API == APIGemini {
 		others = p.tokens("", "topCandidates")
 		other = x.First(others)
 	}
-	w.object(func() {
-		w.field("content").array(func() {
-			for _, e := range x.Elements(p.tokens("content", "chosenCandidates")) {
-				top := x.Get(e, "top_logprobs")
-				if others != jsonval.NoPos {
-					top, other = x.Get(other, "candidates"), x.Next(others, other)
-				}
-				w.object(func() {
-					p.logprob(w, e)
-					p.likelies(w.field("top_logprobs"), top)
-				})
-				if w.err != nil {
-					return
-				}
-			}
+	for _, e := range x.Elements(p.tokens("content", "chosenCandidates")) {
+		top := x.Get(e, "top_logprobs")
+		if others != jsonval.NoPos {
+			top, other = x.Get(other, "candidates"), x.Next(others, other)
+		}
+		w.object(func() {
+			p.logprob(w, e)
+			p.likelies(w.field("top_logprobs"), top)
 		})
-		w.field("refusal").null()
-	})
+		if w.err != nil {
+			return
+		}
+	}
 }
 
 // likelies writes the tokens in the list top, which were likely in the place of
@@ -987,15 +1075,17 @@ func (p *passage) logprob(w *writer, e jsonval.Pos) {
 	if _, ok := x.Float(number); !ok {
 		number = jsonval.NoPos
 	}
-	p.member(w, "token", x.Get(e, "token"), jsonval.KindString, `""`)
+	token := x.Get(e, "token")
+	p.member(w, "token", token, jsonval.KindString, `""`)
 	p.member(w, "logprob", number, jsonval.KindNumber, "0")
-	p.octets(w.field("bytes"), x.Get(e, "bytes"))
+	p.octets(w.field("bytes"), x.Get(e, "bytes"), token)
 }
 
-// octets writes the list at v of the bytes that a token stands for, each as an
-// integer, however the provider spells it. A list with anything else in it is
-// none, and a token need not have one.
-func (p *passage) octets(w *writer, v jsonval.Pos) {
+// octets writes the list at v of the bytes that the one at token stands for, each as
+// an integer, however the provider spells it. A list with anything else in it is
+// none, and a token need not have one, but in Responses, where the bytes are those
+// that the token itself has then.
+func (p *passage) octets(w *writer, v, token jsonval.Pos) {
 	x := &p.t.in.index
 	some := x.Kind(v) == jsonval.KindArrayStart
 	for _, e := range x.Elements(v) {
@@ -1004,7 +1094,12 @@ func (p *passage) octets(w *writer, v jsonval.Pos) {
 			break
 		}
 	}
-	if !some {
+	switch {
+	case some:
+	case p.t.response != nil:
+		w.array(func() { p.spelled(w, token) })
+		return
+	default:
 		w.null()
 		return
 	}
@@ -1018,6 +1113,19 @@ func (p *passage) octets(w *writer, v jsonval.Pos) {
 	})
 }
 
+// spelled writes the bytes of the string at token, the elements of a list.
+func (p *passage) spelled(w *writer, token jsonval.Pos) {
+	if p.t.in.index.Kind(token) != jsonval.KindString {
+		return
+	}
+	text := jsonval.Unescaper{Raw: inside(p.at(token))}
+	for piece := text.Next(); piece != nil && w.err == nil; piece = text.Next() {
+		for _, c := range piece {
+			w.int(int64(c))
+		}
+	}
+}
+
 // member writes the member name with the value at v if that is one of the kind,
 // and with without if it is not.
 func (p *passage) member(w *writer, name string, v jsonval.Pos, kind jsonval.Kind, without string) {
@@ -1029,10 +1137,15 @@ func (p *passage) member(w *writer, name string, v jsonval.Pos, kind jsonval.Kin
 	}
 }
 
-// at returns the value or the name at v as the provider has written it.
+// at returns the value or the name at v as the provider has written it, but for a client of
+// the Responses API without half a character in it (response).
 func (p *passage) at(v jsonval.Pos) []byte {
 	t := p.t.in.index.Token(v)
-	return p.raw(Span{t.Offset, t.End})
+	s := Span{t.Offset, t.End}
+	if p.t.response != nil {
+		return p.e.Raw(s)
+	}
+	return p.raw(s)
 }
 
 // replay turns a document of OpenAI into the stream that says the same: each

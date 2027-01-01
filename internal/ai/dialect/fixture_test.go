@@ -42,6 +42,7 @@ func fixtures() []fixture {
 		{"facade-chat", v1alpha1.AIDialectOpenAI, true, "/v1/chat/completions"},
 		{"facade-embeddings", v1alpha1.AIDialectOpenAI, true, "/v1/embeddings"},
 		{"bedrock-invoke", v1alpha1.AIDialectBedrock, false, "/model/assistant/invoke"},
+		{"facade-responses", v1alpha1.AIDialectOpenAI, true, "/v1/responses"},
 	}
 }
 

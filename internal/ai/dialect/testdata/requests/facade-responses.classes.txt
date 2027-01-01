@@ -1,0 +1,291 @@
+field	"project nightjar"	"nightjar"
+{"added_later":...}	other text	other text
+{"added_later":{"items":[...]}}	other text	other text
+{...:true}	other text	-
+cache_control	other text	other text
+cache_control{"added_later":...}	other text	other text
+cache_control{"added_later":{"items":[...]}}	other text	other text
+cache_control{...:true}	other text	-
+cache_control.type	other text	-
+model	model	model
+instructions	text	text
+input	text	text
+input[0]	refused	refused
+input[0]{"added_later":...}	other text	other text
+input[0]{"added_later":{"items":[...]}}	other text	other text
+input[0]{...:true}	other text	-
+input[0].role	other text	other text
+input[0].content	text	text
+input[0].content[0]	refused	refused
+input[0].content[0]{"added_later":...}	other text	other text
+input[0].content[0]{"added_later":{"items":[...]}}	other text	other text
+input[0].content[0]{...:true}	other text	-
+input[0].content[0].type	by-reference	by-reference
+input[0].content[0].text	text	text
+input[0].content[0].cache_control	other text	other text
+input[0].content[0].cache_control{"added_later":...}	other text	other text
+input[0].content[0].cache_control{"added_later":{"items":[...]}}	other text	other text
+input[0].content[0].cache_control{...:true}	other text	-
+input[0].content[0].cache_control.type	other text	-
+input[0].content[0].cache_control.ttl	other text	-
+input[1]	refused	refused
+input[1]{"added_later":...}	other text	other text
+input[1]{"added_later":{"items":[...]}}	other text	other text
+input[1]{...:true}	other text	-
+input[1].type	by-reference	by-reference
+input[1].role	other text	other text
+input[1].content	text	text
+input[1].content[0]	refused	refused
+input[1].content[0]{"added_later":...}	other text	other text
+input[1].content[0]{"added_later":{"items":[...]}}	other text	other text
+input[1].content[0]{...:true}	other text	-
+input[1].content[0].type	by-reference	by-reference
+input[1].content[0].text	text	text
+input[1].content[0].prompt_cache_breakpoint	other text	other text
+input[1].content[0].prompt_cache_breakpoint{"added_later":...}	other text	other text
+input[1].content[0].prompt_cache_breakpoint{"added_later":{"items":[...]}}	other text	other text
+input[1].content[0].prompt_cache_breakpoint{...:true}	other text	-
+input[1].content[0].prompt_cache_breakpoint.mode	other text	-
+input[1].content[0].prompt_cache_breakpoint.ttl	other text	-
+input[1].content[1]	refused	refused
+input[1].content[1]{"added_later":...}	other text	other text
+input[1].content[1]{"added_later":{"items":[...]}}	other text	other text
+input[1].content[1]{...:true}	other text	-
+input[1].content[1].type	by-reference	by-reference
+input[1].content[1].detail	other text	-
+input[1].content[1].image_url	by-reference	by-reference
+input[1].content[1].cache_control	other text	other text
+input[1].content[1].cache_control{"added_later":...}	other text	other text
+input[1].content[1].cache_control{"added_later":{"items":[...]}}	other text	other text
+input[1].content[1].cache_control{...:true}	other text	-
+input[1].content[1].cache_control.type	other text	-
+input[1].content[2]	refused	refused
+input[1].content[2]{"added_later":...}	other text	other text
+input[1].content[2]{"added_later":{"items":[...]}}	other text	other text
+input[1].content[2]{...:true}	other text	-
+input[1].content[2].type	by-reference	by-reference
+input[1].content[2].filename	other text	other text
+input[1].content[2].file_data	inline-media	inline-media
+input[1].content[3]	refused	refused
+input[1].content[3]{"added_later":...}	other text	other text
+input[1].content[3]{"added_later":{"items":[...]}}	other text	other text
+input[1].content[3]{...:true}	other text	-
+input[1].content[3].type	by-reference	by-reference
+input[1].content[3].audio_url	by-reference	by-reference
+input[2]	refused	refused
+input[2]{"added_later":...}	other text, by-reference	other text, by-reference
+input[2]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[2]{...:true}	other text, by-reference	by-reference
+input[2].type	refused	refused
+input[2].id	other text, by-reference	by-reference
+input[2].summary	reasoning, by-reference	reasoning, by-reference
+input[2].summary[0]	refused	refused
+input[2].summary[0]{"added_later":...}	other text, by-reference	other text, by-reference
+input[2].summary[0]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[2].summary[0]{...:true}	other text, by-reference	by-reference
+input[2].summary[0].type	other text, by-reference	by-reference
+input[2].summary[0].text	reasoning, by-reference	reasoning, by-reference
+input[2].encrypted_content	other text, by-reference	by-reference
+input[3]	refused	refused
+input[3]{"added_later":...}	other text, by-reference	other text, by-reference
+input[3]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[3]{...:true}	other text, by-reference	by-reference
+input[3].type	refused	refused
+input[3].id	other text, by-reference, item ID	by-reference, item ID
+input[3].summary	reasoning, by-reference	reasoning, by-reference
+input[4]	refused	refused
+input[4]{"added_later":...}	other text, by-reference	other text, by-reference
+input[4]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[4]{...:true}	other text, by-reference	by-reference
+input[4].type	by-reference	by-reference
+input[4].id	other text, by-reference, item ID	by-reference, item ID
+input[4].summary	reasoning, by-reference	reasoning, by-reference
+input[4].summary[0]	refused	refused
+input[4].summary[0]{"added_later":...}	other text, by-reference	other text, by-reference
+input[4].summary[0]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[4].summary[0]{...:true}	other text, by-reference	by-reference
+input[4].summary[0].type	other text, by-reference	by-reference
+input[4].summary[0].text	reasoning, by-reference	reasoning, by-reference
+input[4].encrypted_content	other text, by-reference	by-reference
+input[4].status	other text, by-reference	by-reference
+input[5]	refused	refused
+input[5]{"added_later":...}	other text, by-reference	other text, by-reference
+input[5]{"added_later":{"items":[...]}}	other text, by-reference	other text, by-reference
+input[5]{...:true}	other text, by-reference	by-reference
+input[5].type	by-reference	by-reference
+input[5].id	other text, by-reference, item ID	by-reference, item ID
+input[5].summary	reasoning, by-reference	reasoning, by-reference
+input[6]	refused	refused
+input[6]{"added_later":...}	other text	other text
+input[6]{"added_later":{"items":[...]}}	other text	other text
+input[6]{...:true}	other text	-
+input[6].type	refused	refused
+input[6].id	other text, item ID	item ID
+input[6].role	other text	other text
+input[6].status	other text	-
+input[6].content	text	text
+input[6].content[0]	refused	refused
+input[6].content[0]{"added_later":...}	other text	other text
+input[6].content[0]{"added_later":{"items":[...]}}	other text	other text
+input[6].content[0]{...:true}	other text	-
+input[6].content[0].type	by-reference	by-reference
+input[6].content[0].text	text	text
+input[6].content[0].annotations	refused	refused
+input[6].content[0].logprobs	other text	other text
+input[7]	refused	refused
+input[7]{"added_later":...}	other text	other text
+input[7]{"added_later":{"items":[...]}}	other text	other text
+input[7]{...:true}	other text	-
+input[7].type	by-reference	by-reference
+input[7].id	other text, item ID	item ID
+input[7].role	other text	other text
+input[7].status	other text	-
+input[7].phase	other text	-
+input[7].content	text	text
+input[7].content[0]	refused	refused
+input[7].content[0]{"added_later":...}	other text	other text
+input[7].content[0]{"added_later":{"items":[...]}}	other text	other text
+input[7].content[0]{...:true}	other text	-
+input[7].content[0].type	by-reference	by-reference
+input[7].content[0].text	text	text
+input[7].content[0].annotations	refused	refused
+input[7].content[1]	refused	refused
+input[7].content[1]{"added_later":...}	other text	other text
+input[7].content[1]{"added_later":{"items":[...]}}	other text	other text
+input[7].content[1]{...:true}	other text	-
+input[7].content[1].type	by-reference	by-reference
+input[7].content[1].refusal	refusal	refusal
+input[8]	refused	refused
+input[8]{"added_later":...}	other text	other text
+input[8]{"added_later":{"items":[...]}}	other text	other text
+input[8]{...:true}	other text	-
+input[8].type	by-reference	by-reference
+input[8].id	other text, item ID	item ID
+input[8].call_id	tool call	tool call
+input[8].name	tool call	tool call
+input[8].arguments	tool call	tool call
+input[8].status	other text	-
+input[8].caller	other text	other text
+input[8].caller{"added_later":...}	other text	other text
+input[8].caller{"added_later":{"items":[...]}}	other text	other text
+input[8].caller{...:true}	other text	-
+input[8].caller.type	other text	-
+input[8].async	other text	other text
+input[9]	refused	refused
+input[9]{"added_later":...}	other text	other text
+input[9]{"added_later":{"items":[...]}}	other text	other text
+input[9]{...:true}	other text	-
+input[9].type	by-reference	by-reference
+input[9].id	other text, item ID	item ID
+input[9].call_id	tool result	tool result
+input[9].output	tool result	tool result
+input[9].output[0]	refused	refused
+input[9].output[0]{"added_later":...}	other text	other text
+input[9].output[0]{"added_later":{"items":[...]}}	other text	other text
+input[9].output[0]{...:true}	other text	-
+input[9].output[0].type	by-reference	by-reference
+input[9].output[0].text	tool result	tool result
+input[9].output[0].cache_control	other text	other text
+input[9].output[0].cache_control{"added_later":...}	other text	other text
+input[9].output[0].cache_control{"added_later":{"items":[...]}}	other text	other text
+input[9].output[0].cache_control{...:true}	other text	-
+input[9].output[0].cache_control.type	other text	-
+input[10]	refused	refused
+input[10]{"added_later":...}	other text	other text
+input[10]{"added_later":{"items":[...]}}	other text	other text
+input[10]{...:true}	other text	-
+input[10].type	by-reference	by-reference
+input[10].id	other text, item ID	item ID
+input[10].call_id	tool call	tool call
+input[10].name	tool call	tool call
+input[10].input	tool call	tool call
+input[11]	refused	refused
+input[11]{"added_later":...}	other text	other text
+input[11]{"added_later":{"items":[...]}}	other text	other text
+input[11]{...:true}	other text	-
+input[11].type	by-reference	by-reference
+input[11].id	other text, item ID	item ID
+input[11].call_id	tool result	tool result
+input[11].output	tool result	tool result
+input[12]	refused	refused
+input[12]{"added_later":...}	by-reference	by-reference
+input[12]{"added_later":{"items":[...]}}	by-reference	by-reference
+input[12]{...:true}	by-reference	by-reference
+input[12].type	by-reference	by-reference
+input[12].id	by-reference, stored ID	by-reference, stored ID
+include	other text	-
+include[0]	other text	-
+max_output_tokens	refused	refused
+parallel_tool_calls	other text	other text
+prompt_cache_key	other text	other text
+reasoning	other text	other text
+reasoning{"added_later":...}	other text	other text
+reasoning{"added_later":{"items":[...]}}	other text	other text
+reasoning{...:true}	other text	-
+reasoning.effort	other text	-
+reasoning.summary	other text	-
+store	other text	other text
+stream	refused	refused
+text	refused	refused
+text{"added_later":...}	other text	other text
+text{"added_later":{"items":[...]}}	other text	other text
+text{...:true}	other text	-
+text.verbosity	other text	-
+text.format	other text	other text
+text.format{"added_later":...}	schema	schema
+text.format{"added_later":{"items":[...]}}	schema	schema
+text.format{...:true}	schema	schema
+text.format.type	other text	-
+text.format.name	schema	schema
+text.format.description	schema	schema
+text.format.strict	schema	schema
+text.format.schema	schema	schema
+text.format.schema{"added_later":...}	schema	schema
+text.format.schema{"added_later":{"items":[...]}}	schema	schema
+text.format.schema{...:true}	schema	schema
+text.format.schema.type	schema	schema
+text.format.schema.properties	schema	schema
+text.format.schema.properties{"added_later":...}	schema	schema
+text.format.schema.properties{"added_later":{"items":[...]}}	schema	schema
+text.format.schema.properties{...:true}	schema	schema
+text.format.schema.properties.files	schema	schema
+text.format.schema.properties.files{"added_later":...}	schema	schema
+text.format.schema.properties.files{"added_later":{"items":[...]}}	schema	schema
+text.format.schema.properties.files{...:true}	schema	schema
+text.format.schema.properties.files.type	schema	schema
+tool_choice	other text	-
+tool_choice{"added_later":...}	other text	other text
+tool_choice{"added_later":{"items":[...]}}	other text	other text
+tool_choice{...:true}	other text	-
+tool_choice.type	other text	-
+tool_choice.mode	other text	-
+tool_choice.tools	other text	other text
+tool_choice.tools[0]	other text	other text
+tool_choice.tools[0]{"added_later":...}	other text	other text
+tool_choice.tools[0]{"added_later":{"items":[...]}}	other text	other text
+tool_choice.tools[0]{...:true}	other text	-
+tool_choice.tools[0].type	other text	-
+tool_choice.tools[0].name	other text	other text
+tools	refused	refused
+tools[0]	refused	refused
+tools[0]{"added_later":...}	tool definition	tool definition
+tools[0]{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0]{...:true}	tool definition	tool definition
+tools[0].type	server-tools	server-tools
+tools[0].name	tool definition	tool definition
+tools[0].description	tool definition	tool definition
+tools[0].parameters	tool definition	tool definition
+tools[0].parameters{"added_later":...}	tool definition	tool definition
+tools[0].parameters{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0].parameters{...:true}	tool definition	tool definition
+tools[0].parameters.type	tool definition	tool definition
+tools[0].parameters.properties	tool definition	tool definition
+tools[0].parameters.properties{"added_later":...}	tool definition	tool definition
+tools[0].parameters.properties{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0].parameters.properties{...:true}	tool definition	tool definition
+tools[0].parameters.properties.city	tool definition	tool definition
+tools[0].parameters.properties.city{"added_later":...}	tool definition	tool definition
+tools[0].parameters.properties.city{"added_later":{"items":[...]}}	tool definition	tool definition
+tools[0].parameters.properties.city{...:true}	tool definition	tool definition
+tools[0].parameters.properties.city.type	tool definition	tool definition
+tools[0].strict	tool definition	tool definition

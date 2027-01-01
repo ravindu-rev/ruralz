@@ -22,12 +22,49 @@ import (
 // client's, for one attempt.
 type own struct {
 	body *body.Buffer
-	// request is what the decoder makes of it, ids what the provider calls the stored
-	// state that it names, and cost what the account holds for both beside its bytes, of
-	// which named is for ids alone.
+	// request is what the decoder makes of it, known what the provider calls what it
+	// names, and cost what the account holds for both beside its bytes, of which named is
+	// for what known.back has.
 	request     *dialect.Request
-	ids         []string
+	known       known
 	cost, named int64
+}
+
+// known is what providers call what a request names, on a Route that tells callers apart
+// (docs/architecture/06-ai-llm-gateway.md "Shared provider accounts").
+type known struct {
+	// ids are the IDs of the stored state, for Attempt.StoredIDs, and origins say where
+	// the items of the conversation are from, for Attempt.Origins.
+	ids     []string
+	origins []dialect.Origin
+	// back are the IDs of both, which an answer may say again, for AnswerOptions.StoredIDs.
+	back []string
+}
+
+// know returns what those providers call what request names, and the memory that this
+// takes, which it reserves from memory.
+func (r *run) know(memory modelcall.Budget, providers []string, request *dialect.Request) (k known, size int64, err error) {
+	stored, items := len(request.StoredIDs), len(request.Items)
+	if size = jsonval.ListSize[string](stored); items > 0 {
+		size += jsonval.ListSize[dialect.Origin](items) + jsonval.ListSize[string](stored+items)
+	}
+	if err = memory.Reserve(size); err != nil {
+		return known{}, 0, err
+	}
+	if _, k.ids, err = r.env.Keeper.Resolve(r.principal, providers, request); err != nil {
+		memory.Release(size)
+		return known{}, 0, err
+	}
+	k.back, k.origins = k.ids, r.env.Keeper.Origins(r.principal, providers, request)
+	if items > 0 {
+		k.back = append(make([]string, 0, stored+items), k.ids...)
+		for i := range k.origins {
+			if id := k.origins[i].ID; id != "" {
+				k.back = append(k.back, id)
+			}
+		}
+	}
+	return k, size, nil
 }
 
 // names returns what the IDs take that a request names which a Policy of the Upstream has
@@ -45,18 +82,18 @@ func (r *run) names() int64 {
 // fatal, but for one that is about the dialect of the candidate alone, which leaves
 // the request to the others.
 func (r *run) prepare(ctx context.Context, q *http.Request) error {
-	request, ids := r.request, r.ids
+	request, k := r.request, &r.known
 	if _, ok := q.Body.(unread); !ok {
 		if err := r.replaced(ctx, q); err != nil {
 			r.fatal = refusal(r.call, err)
 			return err
 		}
-		request, ids = r.own.request, r.own.ids
+		request, k = r.own.request, &r.own.known
 	}
 	if r.made != nil && r.madeOf == request {
 		return nil
 	}
-	err := r.write(request, ids)
+	err := r.write(request, k)
 	switch {
 	case err == nil:
 		r.costs, r.listed = request.Approximate(), request.Operation == dialect.OpModels
@@ -83,46 +120,53 @@ func (r *run) replaced(ctx context.Context, q *http.Request) error {
 	if !r.o.Isolated {
 		return nil
 	}
-	named := jsonval.ListSize[string](len(r.own.request.StoredIDs))
-	if err = r.memory.Reserve(named); err != nil {
+	k, size, err := r.know(&r.memory, []string{r.to.Provider.Name}, r.own.request)
+	if err != nil {
 		return err
 	}
-	r.own.cost += named
+	r.own.known, r.own.cost = k, r.own.cost+size
+	named := jsonval.ListSize[string](cap(k.back))
 	for _, id := range r.own.request.StoredIDs {
 		named += jsonval.StringSize(int64(len(id.ID)))
 	}
+	for i := range r.own.request.Items {
+		named += jsonval.StringSize(int64(len(r.own.request.Items[i].ID)))
+	}
 	r.own.named = named
-	_, r.own.ids, err = r.env.Keeper.Resolve(r.principal, []string{r.to.Provider.Name}, r.own.request)
-	return err
+	return nil
 }
 
-// write makes the call of the candidate out of request, whose stored state the
-// provider knows by ids, within the memory that a request may take
-// (docs/architecture/06-ai-llm-gateway.md "Memory of AI traffic"). Of that the bytes
-// of the new body stay reserved.
-func (r *run) write(request *dialect.Request, ids []string) error {
+// write makes the call of the candidate out of request, whose names are in k, within the
+// memory that a request may take (docs/architecture/06-ai-llm-gateway.md "Memory of AI
+// traffic"). Of that the bytes of the new body stay reserved, and what the answer repeats
+// of the request.
+func (r *run) write(request *dialect.Request, k *known) error {
 	r.unsend()
 	return modelcall.Reserving(&r.memory, func(m dialect.Memory) (kept int64, err error) {
-		made, err := r.callFor(r.to, request, ids, m)
+		made, err := r.callFor(r.to, request, k, m)
 		if err != nil {
 			return 0, err
 		}
-		if !same(made.Body, request.Body) {
-			kept = jsonval.AllocSize(int64(cap(made.Body)), false)
+		if kept = echoed(made); !same(made.Body, request.Body) {
+			kept += jsonval.AllocSize(int64(cap(made.Body)), false)
 		}
 		r.made, r.madeOf, r.payload, r.paid = made, request, newPayload(made.Body), kept
 		return kept, nil
 	})
 }
 
+// echoed returns the memory of what the answer to the call c repeats of its request.
+func echoed(c *dialect.Call) int64 { return jsonval.AllocSize(int64(cap(c.Echo)), false) }
+
 // callFor makes the call of the candidate c out of request, with memory from m.
-func (r *run) callFor(c *modelcall.Candidate, request *dialect.Request, ids []string, m dialect.Memory) (*dialect.Call, error) {
+func (r *run) callFor(c *modelcall.Candidate, request *dialect.Request, k *known, m dialect.Memory) (*dialect.Call, error) {
 	if err := m(request.CallCost()); err != nil {
 		return nil, err
 	}
 	a := dialect.Attempt{
-		Provider: c.Provider.Spec, Model: c.Model, OutputCap: request.CapOutput(r.limit()), StoredIDs: ids,
-		DisablePromptCache: promptCacheOff(r.call.Model().Spec), MaxBody: filter.DecodedLimitFactor * r.env.Limits.RequestBody, Memory: m,
+		Provider: c.Provider.Spec, Account: c.Provider.Name, Model: c.Model, OutputCap: request.CapOutput(r.limit()),
+		StoredIDs: k.ids, Origins: k.origins, DisablePromptCache: promptCacheOff(r.call.Model().Spec),
+		MaxBody: filter.DecodedLimitFactor * r.env.Limits.RequestBody, MaxEvent: r.env.Limits.Chunk, Memory: m,
 	}
 	switch c.Provider.Spec.Dialect {
 	case v1alpha1.AIDialectOpenAI, v1alpha1.AIDialectMistral:
@@ -142,7 +186,7 @@ func (r *run) fits(c *modelcall.Candidate) bool {
 	}
 	r.drop()
 	err := modelcall.Reserving(&r.memory, func(m dialect.Memory) (int64, error) {
-		_, err := r.callFor(c, r.request, r.ids, m)
+		_, err := r.callFor(c, r.request, &r.known, m)
 		return 0, err
 	})
 	var refusal *dialect.Refusal
@@ -171,7 +215,7 @@ func (r *run) unsend() {
 func (r *run) drop() {
 	r.unsend()
 	if o := r.own; o != nil {
-		r.own, o.request, o.ids = nil, nil, nil
+		r.own, o.request, o.known = nil, nil, known{}
 		r.memory.Release(o.cost)
 		o.body.Release()
 	}

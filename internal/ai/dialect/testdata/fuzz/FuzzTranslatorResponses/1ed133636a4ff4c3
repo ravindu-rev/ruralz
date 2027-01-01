@@ -1,0 +1,5 @@
+go test fuzz v1
+byte('\x06')
+uint16(600)
+uint16(0)
+[]byte("data: {\"delta\":{\"signature\":\"\"}}\n\n0")

@@ -16,9 +16,6 @@ import (
 // and the refusals of
 // https://platform.claude.com/docs/en/test-and-evaluate/strengthen-guardrails/handle-streaming-refusals
 
-// signature signs the reasoning of an answer.
-const signature = "bW9jay1zaWduYXR1cmU="
-
 // block is one content block of a message.
 type block struct {
 	kind string
@@ -158,7 +155,7 @@ func (e *encoder) messagesStream() {
 			for _, t := range e.a.Thinking {
 				e.piece(change("thinking_delta", "thinking", t))
 			}
-			e.content(change("signature_delta", "signature", signature))
+			e.content(change("signature_delta", "signature", e.signature()))
 		case "tool_use":
 			for _, a := range b.call.Arguments {
 				e.piece(change("input_json_delta", "partial_json", a))
@@ -197,7 +194,7 @@ func (e *encoder) messagesDocument() object {
 	for _, b := range e.blocks() {
 		switch b.kind {
 		case "thinking":
-			content = append(content, object{{"type", "thinking"}, {"thinking", strings.Join(e.a.Thinking, "")}, {"signature", signature}})
+			content = append(content, object{{"type", "thinking"}, {"thinking", strings.Join(e.a.Thinking, "")}, {"signature", e.signature()}})
 		case "tool_use":
 			input, err := arguments(b.call.Arguments)
 			if err != nil {
