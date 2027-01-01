@@ -220,9 +220,8 @@ max_qos 0
 		t.Run("messages of QoS 0", func(t *testing.T) {
 			clk := clocktest.New(wiretest.Epoch())
 			with := b.source(t, "1883")
-			with.Subscription.Topics, with.Subscription.Clock, with.Clock = []string{"loose/#"}, clk, clk
+			with.Subscription.Topics, with.Subscription.Clock, with.Clock, with.Still = []string{"loose/#"}, clk, clk, true
 			r := reads(t, with, 2)
-			with.Still = true
 			large := strings.Repeat("x", 4<<10)
 			var all []string
 			for n := range 50 {
@@ -274,9 +273,8 @@ max_qos 0
 			clk := clocktest.New(wiretest.Epoch())
 			with := b.source(t, "1883")
 			with.Subscription.Topics, with.Subscription.MaxValueBytes, with.Subscription.MaxHeaderBytes = []string{"poison/#"}, 1<<10, 1<<10
-			with.Subscription.Clock, with.Clock = clk, clk
+			with.Subscription.Clock, with.Clock, with.Still = clk, clk, true
 			r := reads(t, with, 3)
-			with.Still = true
 			id := b.client(t, "$share/orders/poison/#", 1)
 			publish(1, "poison/1", large("1"), large("2"), large("3"), "4")
 			poison := r.Next(t)

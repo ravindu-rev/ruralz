@@ -163,16 +163,25 @@ func (b *broker) listen(t *testing.T, filter string) <-chan *paho.Publish {
 }
 
 // publisher returns what publishes a message with each value to topic, as another
-// program does.
+// program does, and waits until the broker has them all.
 func (b *broker) publisher(t *testing.T) func(qos byte, topic string, values ...string) {
 	t.Helper()
 	c, _ := b.operator(t, "publisher")
+	send := func(qos byte, topic, value string) {
+		t.Helper()
+		if _, err := c.Publish(t.Context(), &paho.Publish{QoS: qos, Topic: topic, Payload: []byte(value)}); err != nil {
+			t.Fatalf("publish %.20q to %s: %v", value, topic, err)
+		}
+	}
 	return func(qos byte, topic string, values ...string) {
 		t.Helper()
 		for _, v := range values {
-			if _, err := c.Publish(t.Context(), &paho.Publish{QoS: qos, Topic: topic, Payload: []byte(v)}); err != nil {
-				t.Fatalf("publish %.20q to %s: %v", v, topic, err)
-			}
+			send(qos, topic, v)
+		}
+		// A message at QoS 0 has no receipt. The broker takes what comes over one connection
+		// in its order, so it has them all once it confirms a later one.
+		if qos == 0 {
+			send(1, "receipts", "")
 		}
 	}
 }

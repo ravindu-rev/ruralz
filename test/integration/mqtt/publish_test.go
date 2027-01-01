@@ -154,16 +154,20 @@ max_qos 0
 		t.Run("Server Keep Alive", func(t *testing.T) {
 			clk := clocktest.New(wiretest.Epoch())
 			p := b.producer(t, "1883")
-			p.Clock = clk
+			// The clock goes on while the client connects, for as long as the broker takes.
+			p.Clock, p.ConnectTimeout = clk, time.Hour
 			c, st := open(t, p)
-			for range 3 {
+			before := strings.Count(said(t.Context(), t, b), "Received PINGREQ from ruralz-")
+			for n := range 3 {
 				wiretest.Due(t, clk, 5*time.Second)
+				// A message that goes out after the ping is confirmed after its answer.
+				b.logs(t, "Received PINGREQ from ruralz-", before+n+1)
 				if err := wiretest.Publish(t, c, &messaging.Message{Topic: "quiet"}); err != nil {
 					t.Fatalf("Publish = %v", err)
 				}
 			}
 			stayed(t, st)
-			if got := strings.Count(said(t.Context(), t, b), "Received PINGREQ from ruralz-"+wiretest.Node); got != 3 {
+			if got := strings.Count(said(t.Context(), t, b), "Received PINGREQ from ruralz-") - before; got != 3 {
 				t.Errorf("the broker got %d pings, want 3", got)
 			}
 		})
