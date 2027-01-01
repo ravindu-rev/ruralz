@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
@@ -25,9 +26,9 @@ import (
 type Bench struct {
 	// Kind is the protocol.
 	Kind Kind
-	// Hand says that the consumer has no broker and gets its messages by hand, as those of
-	// internal/gateway/testmessage do. The fields from Taking on are nil then, and the
-	// partition 1 of a Kafka may be that of another topic.
+	// Hand says that the consumer has no broker and gets its messages by hand (RunByHand).
+	// The fields from Taking on are nil then, and the partition 1 of a Kafka may be that of
+	// another topic.
 	Hand bool
 	// Open is the consumer's.
 	Open ingress.Open
@@ -35,8 +36,9 @@ type Bench struct {
 	// for a group that has no position. Run sets OnState and Work, and for the
 	// protocols that have it MaxInFlight.
 	Subscription ingress.Subscription
-	// Clock is the clock of Subscription. It is nil for one on the time of day, as
-	// with a broker that runs elsewhere, which a Reader can have but not Run.
+	// Clock is the clock of Subscription, in a bubble of testing/synctest. It is nil
+	// outside of one, as with a broker that runs elsewhere, which a Reader can have but
+	// not Run: the time of day passes by itself, and a fake clock the test moves.
 	Clock *clocktest.Fake
 	// Still says that the test moves the Clock itself, until it ends. Else the
 	// time goes on while a Reader waits.
@@ -72,14 +74,44 @@ type Bench struct {
 	Hidden messaging.Reason
 }
 
-// Run runs the tests that every consumer passes, each with a bench of its own. Those of
-// ofBroker are for the consumers that have a broker.
+// Run runs the tests that every consumer passes, each with a bench of its own. Each is in a
+// bubble of testing/synctest, where time passes only once nobody has anything left to do,
+// so how fast the machine is decides nothing. The broker of a bench is in the process, too,
+// and reached in memory.
 func Run(t *testing.T, bench func(t *testing.T) *Bench) {
 	t.Helper()
-	for _, tc := range []struct {
-		name string
-		run  func(t *testing.T, b *Bench)
-	}{
+	each(t, bench, append(ofEvery(), ofBroker()...))
+}
+
+// RunByHand is Run for the consumers that have no broker and get their messages by hand, as
+// those of internal/gateway/testmessage do. It sets Hand of the Bench.
+func RunByHand(t *testing.T, bench func(t *testing.T) *Bench) {
+	t.Helper()
+	each(t, func(t *testing.T) *Bench {
+		b := bench(t)
+		b.Hand = true
+		return b
+	}, ofEvery())
+}
+
+// test is one test of Run.
+type test struct {
+	name string
+	run  func(t *testing.T, b *Bench)
+}
+
+func each(t *testing.T, bench func(t *testing.T) *Bench, tests []test) {
+	t.Helper()
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { tc.run(t, bench(t)) })
+		})
+	}
+}
+
+// ofEvery returns the tests for every consumer.
+func ofEvery() []test {
+	return []test{
 		{"a message arrives whole", arrivesWhole},
 		{"a value of no bytes is not a missing one", arrivesEmpty},
 		{"a message with more headers than a request may have comes with the first ones", arrivesWithHeaders},
@@ -91,10 +123,6 @@ func Run(t *testing.T, bench func(t *testing.T) *Bench) {
 		{"the records of a partition come one after the other", keepsOrder},
 		{"a message that is given back comes again", givesBack},
 		{"a message that is given back ends the connection", givesBackAll},
-		{"a paused message stops the source", ofBroker(pauses)},
-		{"two paused messages stop the source until the last one goes on", ofBroker(pausesAtTwo)},
-		{"a source goes on after a pause at a large message", ofBroker(pausesAtLarge)},
-		{"a group begins at the latest message", ofBroker(beginsAtLatest)},
 		{"consumers of a group share the messages", shares},
 		{"a closing consumer waits for its messages", closes},
 		{"a closing consumer works off what its broker has for it", worksOff},
@@ -107,28 +135,26 @@ func Run(t *testing.T, bench func(t *testing.T) *Bench) {
 		{"a closing consumer does not come back after its connection", closesAlone},
 		{"a closing consumer gives up at the end of its context", givesUp},
 		{"a closed consumer leaves its place to the others", leaves},
-		{"a consumer opens while the broker is away", ofBroker(opensWithoutBroker)},
-		{"a consumer comes back after the broker", ofBroker(comesBack)},
-		{"a consumer says once what its state is", ofBroker(saysOnce)},
-		{"a refused sign-in is no broker that is away", ofBroker(refusesSignIn)},
-		{"a consumer waits for a topic that is not there", ofBroker(waitsForTopic)},
-		{"a consumer knows how many messages wait", ofBroker(countsWaiting)},
-		{"consumers of a group know how many messages wait for them together", ofBroker(countsTogether)},
-		{"nobody knows how many messages wait at a broker that is away", ofBroker(countsAnew)},
-		{"nobody knows how many messages wait in a topic that is not there", ofBroker(countsNothingHidden)},
-		{"a consumer says how far it is in each partition", ofBroker(tellsPartitions)},
-	} {
-		t.Run(tc.name, func(t *testing.T) { tc.run(t, bench(t)) })
 	}
 }
 
-// ofBroker returns run for the benches that have a broker.
-func ofBroker(run func(t *testing.T, b *Bench)) func(t *testing.T, b *Bench) {
-	return func(t *testing.T, b *Bench) {
-		if b.Hand {
-			t.Skip("the consumer has no broker")
-		}
-		run(t, b)
+// ofBroker returns those for the consumers that have a broker.
+func ofBroker() []test {
+	return []test{
+		{"a paused message stops the source", pauses},
+		{"two paused messages stop the source until the last one goes on", pausesAtTwo},
+		{"a source goes on after a pause at a large message", pausesAtLarge},
+		{"a group begins at the latest message", beginsAtLatest},
+		{"a consumer opens while the broker is away", opensWithoutBroker},
+		{"a consumer comes back after the broker", comesBack},
+		{"a consumer says once what its state is", saysOnce},
+		{"a refused sign-in is no broker that is away", refusesSignIn},
+		{"a consumer waits for a topic that is not there", waitsForTopic},
+		{"a consumer knows how many messages wait", countsWaiting},
+		{"consumers of a group know how many messages wait for them together", countsTogether},
+		{"nobody knows how many messages wait at a broker that is away", countsAnew},
+		{"nobody knows how many messages wait in a topic that is not there", countsNothingHidden},
+		{"a consumer says how far it is in each partition", tellsPartitions},
 	}
 }
 
@@ -245,7 +271,7 @@ func (r *reader) pass(t *testing.T, what string, ok func() bool) {
 		case <-told:
 		case <-time.After(5 * time.Millisecond):
 			if r.b.Clock != nil && !r.b.Still {
-				r.b.Clock.Advance(250 * time.Millisecond)
+				r.b.Clock.Pass(250 * time.Millisecond)
 			}
 		case <-over:
 			t.Fatalf("the consumer never was %s", what)
@@ -579,7 +605,7 @@ func confirms(t *testing.T, b *Bench) {
 	r.connected(t)
 	b.publish("1")
 	i := r.next(t)
-	b.Clock.Advance(2 * time.Second)
+	b.Clock.Pass(2 * time.Second)
 	time.Sleep(quiet)
 	if n := b.Unconfirmed(); n != 1 {
 		t.Errorf("%d messages are left to confirm while Work has one", n)
@@ -869,7 +895,7 @@ func one(t *testing.T, readers ...*reader) []*item {
 		}
 		select {
 		case <-time.After(5 * time.Millisecond):
-			readers[0].b.Clock.Advance(250 * time.Millisecond)
+			readers[0].b.Clock.Pass(250 * time.Millisecond)
 		case <-over:
 			t.Fatalf("the consumers have %d and %d messages, want one each", len(working[0]), len(working[1]))
 		}
@@ -1179,7 +1205,7 @@ func saysOnce(t *testing.T, b *Bench) {
 	// Several tries end for the same reason.
 	for range 20 {
 		time.Sleep(time.Millisecond)
-		b.Clock.Advance(250 * time.Millisecond)
+		b.Clock.Pass(250 * time.Millisecond)
 	}
 	b.Start()
 	r.connected(t)

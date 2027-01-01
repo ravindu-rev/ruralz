@@ -18,8 +18,9 @@ import (
 )
 
 // Stage has brokers that the test plays itself, for what no real one does on
-// demand. Their connections hold nothing back, but for those of PlayTCP: what one
-// side writes waits until the other reads it.
+// demand. All of it is in memory, so a test with it can run in a bubble of
+// testing/synctest, where time passes only once nobody has anything left to do. What
+// one side of a connection writes waits until the other reads it, but for PlayTLS.
 type Stage struct {
 	// Clock is the clock of the clients.
 	Clock *clocktest.Fake
@@ -34,7 +35,7 @@ type Stage struct {
 // part is what a broker does with each connection, and how those come about.
 type part struct {
 	script func(conn net.Conn)
-	ends   func(ctx context.Context) (ours, theirs net.Conn, err error)
+	ends   func() (ours, theirs net.Conn)
 }
 
 // NewStage returns a stage on which nobody plays. Its connections end with the
@@ -52,42 +53,20 @@ func NewStage(t *testing.T) *Stage {
 // Play lets script answer each connection to address from now on, and nobody
 // without a script. A connection ends with its script.
 func (s *Stage) Play(address string, script func(conn net.Conn)) {
-	s.cast(address, part{script, pipe})
+	s.cast(address, part{script, net.Pipe})
 }
 
-// PlayTCP is Play over the loopback interface, which a broker with TLS needs: both
-// sides of a handshake may write at once, such as a client that refuses the
-// certificate while the broker still sends. That stands still on a connection that
-// does not take what nobody reads yet.
-func (s *Stage) PlayTCP(address string, script func(conn net.Conn)) {
-	s.cast(address, part{script, loopback})
+// PlayTLS is Play for a broker with TLS, whose connections take what nobody reads
+// yet: both sides of a handshake may write at once, such as a client that refuses the
+// certificate while the broker still sends.
+func (s *Stage) PlayTLS(address string, script func(conn net.Conn)) {
+	s.cast(address, part{script, wide})
 }
 
 func (s *Stage) cast(address string, p part) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.parts[address] = p
-}
-
-func pipe(context.Context) (ours, theirs net.Conn, err error) {
-	ours, theirs = net.Pipe()
-	return ours, theirs, nil
-}
-
-func loopback(ctx context.Context) (ours, theirs net.Conn, err error) {
-	l, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, nil, err
-	}
-	defer func() { _ = l.Close() }()
-	if ours, err = new(net.Dialer).DialContext(ctx, "tcp", l.Addr().String()); err != nil {
-		return nil, nil, err
-	}
-	if theirs, err = l.Accept(); err != nil {
-		_ = ours.Close()
-		return nil, nil, err
-	}
-	return ours, theirs, nil
 }
 
 // Leave ends the connections that are open.
@@ -100,7 +79,7 @@ func (s *Stage) Leave() {
 }
 
 // Dial is the Dial of a messaging.Connection.
-func (s *Stage) Dial(ctx context.Context, network, address string) (net.Conn, error) {
+func (s *Stage) Dial(_ context.Context, network, address string) (net.Conn, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.dialed = append(s.dialed, address)
@@ -108,10 +87,7 @@ func (s *Stage) Dial(ctx context.Context, network, address string) (net.Conn, er
 	if p.script == nil {
 		return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("connection refused")}
 	}
-	ours, theirs, err := p.ends(ctx)
-	if err != nil {
-		return nil, err
-	}
+	ours, theirs := p.ends()
 	s.open[theirs] = struct{}{}
 	s.running.Go(func() { //nolint:contextcheck // The broker is no goroutine of the client, whose labels the context has.
 		defer func() {

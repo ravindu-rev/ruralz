@@ -24,6 +24,7 @@ type stage struct{ *wiretest.Stage }
 
 func newStage(t *testing.T) *stage {
 	t.Helper()
+	fresh()
 	return &stage{wiretest.NewStage(t)}
 }
 
@@ -50,7 +51,7 @@ func newPeer(conn net.Conn) *peer { return &peer{conn: conn, from: bufio.NewRead
 func (p *peer) say(line string) { _, _ = io.WriteString(p.conn, line+"\r\n") }
 
 // secure says the INFO and starts TLS, before anything was read from p, whose
-// connection is one of PlayTCP.
+// connection is one of PlayTLS.
 func (p *peer) secure(info string, cfg *tls.Config) *peer {
 	p.say(info)
 	return newPeer(tls.Server(p.conn, cfg))

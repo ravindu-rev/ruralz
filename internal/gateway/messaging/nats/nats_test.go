@@ -15,12 +15,11 @@ import (
 
 // A client of NATS keeps the rules of every client of a broker.
 func TestPublisher(t *testing.T) {
-	t.Parallel()
 	messagingtest.Run(t, func(t *testing.T) *messagingtest.Bench {
 		g := &guard{}
 		s := run(t, &server.Options{CustomClientAuthentication: g})
-		w := listenAt(t, addressOf(s), "orders.>", stored)
-		d, clk := &door{}, clocktest.New(wiretest.Epoch())
+		w := listenAt(t, s, "orders.>", stored)
+		d, clk := doorTo(s), clocktest.New(wiretest.Epoch())
 		return &messagingtest.Bench{
 			Open:         Open,
 			Producer:     producer(d, clk, addressOf(s)),

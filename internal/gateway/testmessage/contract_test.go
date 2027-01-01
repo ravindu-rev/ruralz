@@ -25,7 +25,7 @@ func TestContract(t *testing.T) {
 	} {
 		t.Run(string(protocol), func(t *testing.T) {
 			t.Parallel()
-			ingresstest.Run(t, func(t *testing.T) *ingresstest.Bench { return byHand(t, protocol, kind) })
+			ingresstest.RunByHand(t, func(t *testing.T) *ingresstest.Bench { return byHand(t, protocol, kind) })
 		})
 	}
 }
@@ -37,7 +37,7 @@ func byHand(t *testing.T, protocol v1alpha1.UpstreamProtocol, kind ingresstest.K
 	var followed sync.WaitGroup
 	t.Cleanup(followed.Wait)
 	return &ingresstest.Bench{
-		Kind: kind, Hand: true, Open: n.desk.Open(protocol), Clock: n.clk, Topic: src.Topics[0],
+		Kind: kind, Open: n.desk.Open(protocol), Clock: n.clk, Topic: src.Topics[0],
 		Subscription: ingress.Subscription{Connection: messaging.Connection{Clock: n.clk}, Source: src.Name, Topics: src.Topics},
 		ContentType:  kind == ingresstest.MQTT,
 		Publish: func(partition int, in *ingress.Message) {

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -119,6 +120,49 @@ func TestNext(t *testing.T) {
 	if at, ok := f.Next(); ok {
 		t.Errorf("Next once every timer stopped = %v", at)
 	}
+}
+
+// TestPass checks that a goroutine which arms its timer again and again, and hands what
+// it does on to another one, has all of it done at each deadline, where Advance is past the
+// last one before the first of them has run.
+func TestPass(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := New(epoch())
+		ticks, seen := make(chan time.Time), []time.Duration(nil)
+		go func() {
+			defer close(ticks)
+			for tm := f.NewTimer(time.Second); ; tm.Reset(time.Second) {
+				if <-tm.C(); f.Since(epoch()) > time.Minute {
+					return
+				}
+				ticks <- f.Now()
+			}
+		}()
+		go func() {
+			for at := range ticks {
+				if late := f.Since(at); late != 0 {
+					t.Errorf("the tick of %v was seen %v later", at, late)
+				}
+				seen = append(seen, at.Sub(epoch()))
+			}
+		}()
+		f.Pass(2500 * time.Millisecond)
+		if want := []time.Duration{time.Second, 2 * time.Second}; !slices.Equal(seen, want) {
+			t.Errorf("ticks at %v, want %v", seen, want)
+		}
+		if got := f.Since(epoch()); got != 2500*time.Millisecond {
+			t.Errorf("%v have passed, want 2.5s", got)
+		}
+		f.Pass(500 * time.Millisecond)
+		if len(seen) != 3 {
+			t.Errorf("ticks at %v, want the third one once its time is there", seen)
+		}
+		f.Pass(-time.Second)
+		if got := f.Since(epoch()); got != 3*time.Second {
+			t.Errorf("a negative Pass moved the time to %v, want 3s", got)
+		}
+		f.Pass(time.Minute)
+	})
 }
 
 func TestEqualDeadlineChannelsAllFire(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"testing"
+	"testing/synctest"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
@@ -56,19 +57,21 @@ func TestAFaultBetweenTwoSessions(t *testing.T) {
 		} {
 			t.Run(client+", "+place, func(t *testing.T) {
 				t.Parallel()
-				faults, sessions := make(chan goroutine.Fault, 2), make(chan struct{}, 2)
-				c := messaging.Connection{
-					Clock: clocktest.New(epoch()), Rand: zero{}, OnFault: func(f goroutine.Fault) { faults <- f },
-				}
-				panics := messagingtest.Hear(&c)
-				with(&c)
-				closes := start(c, func() error { sessions <- struct{}{}; return io.ErrUnexpectedEOF })
-				f := soon(t, faults, "a fault")
-				goroutinetest.Check(t, &f)
-				goroutinetest.Within(t, "Close", func() { closes(t.Context()) })
-				if len(faults) != 0 || panics.Count() != 0 || len(sessions) != 1 {
-					t.Errorf("%d more panics were told, %d others and %d sessions began, want none, none and one", len(faults), panics.Count(), len(sessions))
-				}
+				synctest.Test(t, func(t *testing.T) {
+					faults, sessions := make(chan goroutine.Fault, 2), make(chan struct{}, 2)
+					c := messaging.Connection{
+						Clock: clocktest.New(epoch()), Rand: zero{}, OnFault: func(f goroutine.Fault) { faults <- f },
+					}
+					panics := messagingtest.Hear(&c)
+					with(&c)
+					closes := start(c, func() error { sessions <- struct{}{}; return io.ErrUnexpectedEOF })
+					f := soon(t, faults, "a fault")
+					goroutinetest.Check(t, &f)
+					goroutinetest.Within(t, "Close", func() { closes(t.Context()) })
+					if len(faults) != 0 || panics.Count() != 0 || len(sessions) != 1 {
+						t.Errorf("%d more panics were told, %d others and %d sessions began, want none, none and one", len(faults), panics.Count(), len(sessions))
+					}
+				})
 			})
 		}
 	}
@@ -81,22 +84,24 @@ func TestAFaultOfTheFirstSession(t *testing.T) {
 	for client, start := range clients() {
 		t.Run(client, func(t *testing.T) {
 			t.Parallel()
-			states := make(chan messaging.State, 2)
-			c := messaging.Connection{
-				Clock: clocktest.New(epoch()), Rand: zero{}, OnState: func(s messaging.State) { states <- s },
-				OnFault: func(f goroutine.Fault) { t.Errorf("the client ends with %v", f) },
-			}
-			panics := messagingtest.Hear(&c)
-			closes := start(c, func() error { goroutinetest.Panic(); return nil })
-			s := soon(t, states, "a state")
-			if s.Connected || s.Err.Kind != resilience.KindConnect {
-				t.Errorf("state = %+v, want a connect error", s)
-			}
-			goroutinetest.CheckError(t, s.Err)
-			ctx, cancel := context.WithCancel(t.Context())
-			cancel()
-			goroutinetest.Within(t, "Close", func() { closes(ctx) })
-			panics.Once(t, s)
+			synctest.Test(t, func(t *testing.T) {
+				states := make(chan messaging.State, 2)
+				c := messaging.Connection{
+					Clock: clocktest.New(epoch()), Rand: zero{}, OnState: func(s messaging.State) { states <- s },
+					OnFault: func(f goroutine.Fault) { t.Errorf("the client ends with %v", f) },
+				}
+				panics := messagingtest.Hear(&c)
+				closes := start(c, func() error { goroutinetest.Panic(); return nil })
+				s := soon(t, states, "a state")
+				if s.Connected || s.Err.Kind != resilience.KindConnect {
+					t.Errorf("state = %+v, want a connect error", s)
+				}
+				goroutinetest.CheckError(t, s.Err)
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				goroutinetest.Within(t, "Close", func() { closes(ctx) })
+				panics.Once(t, s)
+			})
 		})
 	}
 }
@@ -105,15 +110,17 @@ func TestAFaultOfTheFirstSession(t *testing.T) {
 // message, is told as any other one. The source waits for no other session then.
 func TestAFaultInOwes(t *testing.T) {
 	t.Parallel()
-	w := newWorker(t)
-	w.mu.Lock()
-	w.broken = true
-	w.mu.Unlock()
-	w.session().end <- io.ErrUnexpectedEOF
-	st := soon(t, w.states, "a state")
-	soon(t, w.closing(t.Context()), "the end of Close")
-	if len(w.sessions) != 0 {
-		t.Error("the source opened another session")
-	}
-	w.panics.Once(t, st)
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorker(t)
+		w.mu.Lock()
+		w.broken = true
+		w.mu.Unlock()
+		w.session().end <- io.ErrUnexpectedEOF
+		st := soon(t, w.states, "a state")
+		soon(t, w.closing(t.Context()), "the end of Close")
+		if len(w.sessions) != 0 {
+			t.Error("the source opened another session")
+		}
+		w.panics.Once(t, st)
+	})
 }

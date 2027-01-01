@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats-server/v2/server"
@@ -71,7 +72,6 @@ func value(s string) secret.Value { return secret.NewValue([]byte(s)) }
 // Each way to sign in works with and without a client certificate beside it, and
 // a server that refuses it says so.
 func TestSignIn(t *testing.T) {
-	t.Parallel()
 	_, public, seed := key(t, nkeys.CreateUser)
 	_, _, wrong := key(t, nkeys.CreateUser)
 	op := newOperator(t)
@@ -115,16 +115,14 @@ func TestSignIn(t *testing.T) {
 				name += " beside a client certificate"
 			}
 			t.Run(name, func(t *testing.T) {
-				t.Parallel()
 				o := &server.Options{}
 				tc.server(o)
 				if mutual {
 					o.TLSConfig, o.TLSVerify, o.TLSTimeout = tr.Server(true), true, wiretest.Patience.Seconds()
 				}
-				s := run(t, o)
+				s := listening(t, o)
 				try := func(in messaging.SignIn) messaging.State {
-					clk := clocktest.New(wiretest.Epoch())
-					p := producer(&door{}, clk, addressOf(s))
+					p := outside(s, clocktest.New(wiretest.Epoch()))
 					if p.SignIn = in; mutual {
 						p.TLS = tr.Client(true)
 					}
@@ -150,7 +148,6 @@ func TestSignIn(t *testing.T) {
 // A seed that no server could take is an error of the configuration. Nobody
 // learns from the error what it was.
 func TestOpenRefusesBrokenSecrets(t *testing.T) {
-	t.Parallel()
 	op := newOperator(t)
 	credentials, seed := op.user(op.account)
 	_, _, account := key(t, nkeys.CreateAccount)
@@ -170,95 +167,97 @@ func TestOpenRefusesBrokenSecrets(t *testing.T) {
 		{"a seed in place of a credentials file", messaging.SignIn{JWT: value(seed)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			p := newStage(t).Producer("s:1")
-			p.SignIn = tc.in
-			c, err := Open(p)
-			if err == nil {
-				c.Close(wiretest.Canceled())
-				t.Fatal("Open takes it")
-			}
-			for _, part := range []string{"s3cret", seed, seed[:12], account, account[:12], token[:40]} {
-				if strings.Contains(err.Error(), part) {
-					t.Errorf("Open = %v, which tells the secret", err)
+			synctest.Test(t, func(t *testing.T) {
+				p := newStage(t).Producer("s:1")
+				p.SignIn = tc.in
+				c, err := Open(p)
+				if err == nil {
+					c.Close(wiretest.Canceled())
+					t.Fatal("Open takes it")
 				}
-			}
+				for _, part := range []string{"s3cret", seed, seed[:12], account, account[:12], token[:40]} {
+					if strings.Contains(err.Error(), part) {
+						t.Errorf("Open = %v, which tells the secret", err)
+					}
+				}
+			})
 		})
 	}
 }
 
 func TestOpenRefusesWhatNoServerCouldTake(t *testing.T) {
-	t.Parallel()
-	s := newStage(t)
-	if _, err := Open(s.Producer()); err == nil {
-		t.Error("Open takes an Upstream without addresses")
-	}
-	p := s.Producer("s:1")
-	p.Acks = "leader"
-	if _, err := Open(p); err == nil {
-		t.Error("Open takes acks that NATS does not have")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := newStage(t)
+		if _, err := Open(s.Producer()); err == nil {
+			t.Error("Open takes an Upstream without addresses")
+		}
+		p := s.Producer("s:1")
+		p.Acks = "leader"
+		if _, err := Open(p); err == nil {
+			t.Error("Open takes acks that NATS does not have")
+		}
+	})
 }
 
 // The client proves that it has the seed by what it signs, and the seed is in
 // nothing that it sends.
 func TestTheSeedStaysHere(t *testing.T) {
-	t.Parallel()
 	op := newOperator(t)
 	credentials, seed := op.user(op.account)
 	pair := must[nkeys.KeyPair](t)(nkeys.FromSeed([]byte(seed)))
 	public := must[string](t)(pair.PublicKey())
 	for name, in := range map[string]messaging.SignIn{"nkey": {NKey: value(seed)}, "jwt": {JWT: value(credentials)}} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s := newStage(t)
-			said := make(chan string, 1)
-			s.play("s:1", func(p *peer) {
-				p.say(strings.Replace(greeting, "INFO {", `INFO {"nonce":"n0nce",`, 1))
-				line, _, _ := p.next()
-				said <- line
-				p.serve(p.ignore)
+			synctest.Test(t, func(t *testing.T) {
+				s := newStage(t)
+				said := make(chan string, 1)
+				s.play("s:1", func(p *peer) {
+					p.say(strings.Replace(greeting, "INFO {", `INFO {"nonce":"n0nce",`, 1))
+					line, _, _ := p.next()
+					said <- line
+					p.serve(p.ignore)
+				})
+				p := s.Producer("s:1")
+				p.SignIn = in
+				_, st := open(t, p)
+				st.Connected(t)
+				line := <-said
+				if strings.Contains(line, seed) || strings.Contains(line, seed[2:20]) {
+					t.Error("the client sends its seed")
+				}
+				var says struct{ NKey, JWT, Sig string }
+				if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "CONNECT ")), &says); err != nil {
+					t.Fatal(err)
+				}
+				signature := must[[]byte](t)(base64.RawURLEncoding.DecodeString(says.Sig))
+				if err := pair.Verify([]byte("n0nce"), signature); err != nil {
+					t.Errorf("the client signs something else than the challenge: %v", err)
+				}
+				if name == "nkey" && says.NKey != public || name == "jwt" && !strings.Contains(credentials, says.JWT) {
+					t.Errorf("the client says %q and %q", says.NKey, says.JWT)
+				}
 			})
-			p := s.Producer("s:1")
-			p.SignIn = in
-			_, st := open(t, p)
-			st.Connected(t)
-			line := <-said
-			if strings.Contains(line, seed) || strings.Contains(line, seed[2:20]) {
-				t.Error("the client sends its seed")
-			}
-			var says struct{ NKey, JWT, Sig string }
-			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "CONNECT ")), &says); err != nil {
-				t.Fatal(err)
-			}
-			signature := must[[]byte](t)(base64.RawURLEncoding.DecodeString(says.Sig))
-			if err := pair.Verify([]byte("n0nce"), signature); err != nil {
-				t.Errorf("the client signs something else than the challenge: %v", err)
-			}
-			if name == "nkey" && says.NKey != public || name == "jwt" && !strings.Contains(credentials, says.JWT) {
-				t.Errorf("the client says %q and %q", says.NKey, says.JWT)
-			}
 		})
 	}
 }
 
 // A server without a challenge knows no NKeys, and no other try helps either.
 func TestAServerWithoutNKeys(t *testing.T) {
-	t.Parallel()
-	_, _, seed := key(t, nkeys.CreateUser)
-	s := newStage(t)
-	s.play("s:1", func(p *peer) { p.say(greeting); p.serve(p.ignore) })
-	p := s.Producer("s:1")
-	p.SignIn.NKey = value(seed)
-	_, st := open(t, p)
-	if got := st.Away(t); !wiretest.Refused(got, messaging.ReasonSignIn) {
-		t.Errorf("state = %v, want a refused sign-in", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		_, _, seed := key(t, nkeys.CreateUser)
+		s := newStage(t)
+		s.play("s:1", func(p *peer) { p.say(greeting); p.serve(p.ignore) })
+		p := s.Producer("s:1")
+		p.SignIn.NKey = value(seed)
+		_, st := open(t, p)
+		if got := st.Away(t); !wiretest.Refused(got, messaging.ReasonSignIn) {
+			t.Errorf("state = %v, want a refused sign-in", got)
+		}
+	})
 }
 
 // What a server says when it ends a connection.
 func TestFarewell(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		text             string
 		before, signedIn resilience.Kind
@@ -277,12 +276,13 @@ func TestFarewell(t *testing.T) {
 		{"something new", resilience.KindConnect, resilience.KindReset, messaging.ReasonNone},
 	} {
 		t.Run(tc.text, func(t *testing.T) {
-			t.Parallel()
-			for signedIn, want := range map[bool]resilience.Kind{false: tc.before, true: tc.signedIn} {
-				if got := farewell(tc.text, signedIn); got.Kind != want || got.Reason != tc.reason || !strings.Contains(got.Error(), tc.text) {
-					t.Errorf("farewell(%v) = %v, want %v %v", signedIn, got, want, tc.reason)
+			synctest.Test(t, func(t *testing.T) {
+				for signedIn, want := range map[bool]resilience.Kind{false: tc.before, true: tc.signedIn} {
+					if got := farewell(tc.text, signedIn); got.Kind != want || got.Reason != tc.reason || !strings.Contains(got.Error(), tc.text) {
+						t.Errorf("farewell(%v) = %v, want %v %v", signedIn, got, want, tc.reason)
+					}
 				}
-			}
+			})
 		})
 	}
 }

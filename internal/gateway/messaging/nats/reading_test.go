@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
@@ -50,7 +51,7 @@ func ordersOf(t *testing.T, with *server.Options, option ...nats.Option) *orders
 		with.CustomClientAuthentication = g
 	}
 	s := run(t, with)
-	nc, err := nats.Connect(s.ClientURL(), option...)
+	nc, err := nats.Connect("", append(option, nats.InProcessServer(s))...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +60,7 @@ func ordersOf(t *testing.T, with *server.Options, option ...nats.Option) *orders
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := &orders{Server: s, t: t, nc: nc, js: js, clk: clocktest.New(wiretest.Epoch()), door: &door{}, guard: g}
+	o := &orders{Server: s, t: t, nc: nc, js: js, clk: clocktest.New(wiretest.Epoch()), door: doorTo(s), guard: g}
 	o.hide(false)
 	return o
 }
@@ -142,7 +143,6 @@ func subscription(clk *clocktest.Fake, d *door, address ...string) ingress.Subsc
 
 // A consumer of NATS keeps the rules of every consumer.
 func TestConsumer(t *testing.T) {
-	t.Parallel()
 	ingresstest.Run(t, func(t *testing.T) *ingresstest.Bench { return newOrders(t).bench() })
 }
 
@@ -150,7 +150,6 @@ func TestConsumer(t *testing.T) {
 // start: from the earliest message everything comes again, and from the latest
 // one what nobody had read is not read.
 func TestAConsumerThatIsDeleted(t *testing.T) {
-	t.Parallel()
 	for name, tc := range map[string]struct {
 		start v1alpha1.EventStart
 		want  []string
@@ -159,39 +158,40 @@ func TestAConsumerThatIsDeleted(t *testing.T) {
 		"from the latest message":   {v1alpha1.EventStartLatest, []string{"4"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			o := newOrders(t)
-			b := o.bench()
-			b.Subscription.Start, b.Subscription.MaxInFlight = tc.start, 2
-			r := ingresstest.Read(t, b)
-			r.Connected(t)
-			o.send("1")
-			r.Next(t).End(true)
-			r.Pass(t, "done with the first message", func() bool { return o.unconfirmed() == 0 })
-			o.send("2", "3")
-			items := r.Some(t, 2)
-			born := o.info().Created
-			o.delete()
-			r.Pass(t, "through with what the consumer gave it", func() bool { return items[0].Stopped() && items[1].Stopped() })
-			r.Pass(t, "at a new consumer", func() bool { i := o.info(); return i != nil && !i.Created.Equal(born) })
-			for _, i := range items {
-				i.End(true) // Nobody is there any more who could hear of it.
-			}
-			o.send("4")
-			var got []string
-			for range tc.want {
-				i := r.Next(t)
-				got = append(got, string(i.Value))
-				i.End(true)
-			}
-			slices.Sort(got)
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("Work gets %v, want %v", got, tc.want)
-			}
-			r.Pass(t, "done", func() bool { return o.unconfirmed() == 0 })
-			if all := r.States(); len(all) != 1 {
-				t.Errorf("the source told %v, want that it is connected all the time", all)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				o := newOrders(t)
+				b := o.bench()
+				b.Subscription.Start, b.Subscription.MaxInFlight = tc.start, 2
+				r := ingresstest.Read(t, b)
+				r.Connected(t)
+				o.send("1")
+				r.Next(t).End(true)
+				r.Pass(t, "done with the first message", func() bool { return o.unconfirmed() == 0 })
+				o.send("2", "3")
+				items := r.Some(t, 2)
+				born := o.info().Created
+				o.delete()
+				r.Pass(t, "through with what the consumer gave it", func() bool { return items[0].Stopped() && items[1].Stopped() })
+				r.Pass(t, "at a new consumer", func() bool { i := o.info(); return i != nil && !i.Created.Equal(born) })
+				for _, i := range items {
+					i.End(true) // Nobody is there any more who could hear of it.
+				}
+				o.send("4")
+				var got []string
+				for range tc.want {
+					i := r.Next(t)
+					got = append(got, string(i.Value))
+					i.End(true)
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("Work gets %v, want %v", got, tc.want)
+				}
+				r.Pass(t, "done", func() bool { return o.unconfirmed() == 0 })
+				if all := r.States(); len(all) != 1 {
+					t.Errorf("the source told %v, want that it is connected all the time", all)
+				}
+			})
 		})
 	}
 }
@@ -199,65 +199,66 @@ func TestAConsumerThatIsDeleted(t *testing.T) {
 // Messages over all bounds of the Node come whole, between others, and so do two
 // headers with one name.
 func TestLargeMessagesOfAServer(t *testing.T) {
-	t.Parallel()
-	o := ordersOf(t, &server.Options{MaxPayload: 6 << 20})
-	b := o.bench()
-	b.Subscription.MaxInFlight, b.Subscription.MaxValueBytes, b.Subscription.MaxHeaderBytes = 3, 1<<10, 1<<10
-	r := ingresstest.Read(t, b)
-	r.Connected(t)
-	sizes := []int{1, 20 << 10, 5 << 20, 0, 70 << 10, 2 << 20, 3}
-	headers := []messaging.Header{{Name: "x-a", Value: "1"}, {Name: "x-a", Value: "2"}, {Name: "x-b", Value: ""}}
-	for i, n := range sizes {
-		o.publish(&ingress.Message{Topic: fmt.Sprintf("orders.%d", i), Value: bytes.Repeat([]byte{byte(i)}, n), Headers: headers})
-	}
-	left := map[string]int{}
-	for i := range sizes {
-		left[fmt.Sprintf("orders.%d", i)] = i
-	}
-	for range sizes {
-		m := r.Next(t)
-		i, ok := left[m.Topic]
-		delete(left, m.Topic)
-		want := bytes.Repeat([]byte{byte(i)}, sizes[i]) //nolint:gosec // G115: a handful.
-		if !ok || !bytes.Equal(m.Value, want) || !slices.Equal(m.Headers, headers) {
-			t.Errorf("Work gets %d bytes of %s with %v, want %d bytes with %v", len(m.Value), m.Topic, m.Headers, sizes[i], headers)
+	synctest.Test(t, func(t *testing.T) {
+		o := ordersOf(t, &server.Options{MaxPayload: 6 << 20})
+		b := o.bench()
+		b.Subscription.MaxInFlight, b.Subscription.MaxValueBytes, b.Subscription.MaxHeaderBytes = 3, 1<<10, 1<<10
+		r := ingresstest.Read(t, b)
+		r.Connected(t)
+		sizes := []int{1, 20 << 10, 5 << 20, 0, 70 << 10, 2 << 20, 3}
+		headers := []messaging.Header{{Name: "x-a", Value: "1"}, {Name: "x-a", Value: "2"}, {Name: "x-b", Value: ""}}
+		for i, n := range sizes {
+			o.publish(&ingress.Message{Topic: fmt.Sprintf("orders.%d", i), Value: bytes.Repeat([]byte{byte(i)}, n), Headers: headers})
 		}
-		m.End(true)
-	}
-	r.Pass(t, "done", func() bool { return o.unconfirmed() == 0 })
+		left := map[string]int{}
+		for i := range sizes {
+			left[fmt.Sprintf("orders.%d", i)] = i
+		}
+		for range sizes {
+			m := r.Next(t)
+			i, ok := left[m.Topic]
+			delete(left, m.Topic)
+			want := bytes.Repeat([]byte{byte(i)}, sizes[i]) //nolint:gosec // G115: a handful.
+			if !ok || !bytes.Equal(m.Value, want) || !slices.Equal(m.Headers, headers) {
+				t.Errorf("Work gets %d bytes of %s with %v, want %d bytes with %v", len(m.Value), m.Topic, m.Headers, sizes[i], headers)
+			}
+			m.End(true)
+		}
+		r.Pass(t, "done", func() bool { return o.unconfirmed() == 0 })
+	})
 }
 
 // A message whose headers the library cannot read comes without them, and the
 // messages after it come as they are.
 func TestHeadersThatNobodyCanRead(t *testing.T) {
-	t.Parallel()
-	o := newOrders(t)
-	r := ingresstest.Read(t, o.bench())
-	r.Connected(t)
-	w := listenAt(t, addressOf(o.Server), "none", nil)
-	for _, tc := range []struct {
-		name, head string
-		want       []messaging.Header
-	}{
-		{"a line without a colon", "NATS/1.0\r\nx-a: 1\r\nx-b\r\n\r\n", nil},
-		{"another protocol", "MQTT/5.0\r\nx-a: 1\r\n\r\n", nil},
-		{"no end", "NATS/1.0\r\nx-a: 1\r\n", nil},
-		{"all that there can be", "NATS/1.0\r\nx-a: 1\r\n\r\n", []messaging.Header{{Name: "x-a", Value: "1"}}},
-	} {
-		w.send(t, fmt.Sprintf("HPUB orders.created %d %d\r\n%s%s\r\n", len(tc.head), len(tc.head)+len(tc.name), tc.head, tc.name))
-		i := r.Next(t)
-		if string(i.Value) != tc.name || !slices.Equal(i.Headers, tc.want) {
-			t.Errorf("Work gets %q with %v, want %q with %v", i.Value, i.Headers, tc.name, tc.want)
+	synctest.Test(t, func(t *testing.T) {
+		o := newOrders(t)
+		r := ingresstest.Read(t, o.bench())
+		r.Connected(t)
+		w := listenAt(t, o.Server, "none", nil)
+		for _, tc := range []struct {
+			name, head string
+			want       []messaging.Header
+		}{
+			{"a line without a colon", "NATS/1.0\r\nx-a: 1\r\nx-b\r\n\r\n", nil},
+			{"another protocol", "MQTT/5.0\r\nx-a: 1\r\n\r\n", nil},
+			{"no end", "NATS/1.0\r\nx-a: 1\r\n", nil},
+			{"all that there can be", "NATS/1.0\r\nx-a: 1\r\n\r\n", []messaging.Header{{Name: "x-a", Value: "1"}}},
+		} {
+			w.send(t, fmt.Sprintf("HPUB orders.created %d %d\r\n%s%s\r\n", len(tc.head), len(tc.head)+len(tc.name), tc.head, tc.name))
+			i := r.Next(t)
+			if string(i.Value) != tc.name || !slices.Equal(i.Headers, tc.want) {
+				t.Errorf("Work gets %q with %v, want %q with %v", i.Value, i.Headers, tc.name, tc.want)
+			}
+			i.End(true)
 		}
-		i.End(true)
-	}
-	r.Pass(t, "done", func() bool { return o.unconfirmed() == 0 })
+		r.Pass(t, "done", func() bool { return o.unconfirmed() == 0 })
+	})
 }
 
 // What the user of a Node has to be allowed is no more than this, and the source
 // names what is missing.
 func TestPermissionsToConsume(t *testing.T) {
-	t.Parallel()
 	const (
 		info   = "$JS.API.CONSUMER.INFO.ORDERS.billing"
 		next   = "$JS.API.CONSUMER.MSG.NEXT.ORDERS.billing"
@@ -297,37 +298,38 @@ func TestPermissionsToConsume(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			allowed := &server.SubjectPermission{Allow: []string{inboxes + ">"}}
-			if tc.deaf {
-				allowed = &server.SubjectPermission{Deny: []string{">"}}
-			}
-			o := ordersOf(t, &server.Options{Users: []*server.User{
-				{Username: "admin", Password: "a"},
-				{Username: "node", Password: "n", Permissions: &server.Permissions{Publish: &server.SubjectPermission{Allow: tc.publish}, Subscribe: allowed}},
-			}}, nats.UserInfo("admin", "a"))
-			if tc.there {
-				o.create(`{"filter_subject":"orders.>","ack_policy":"explicit","ack_wait":30000000000,"max_deliver":-1}`)
-			}
-			b := o.bench()
-			b.Subscription.Topics, b.Subscription.SignIn.Basic = tc.topics, wiretest.Basic("node", "n")
-			r := ingresstest.Read(t, b)
-			if tc.want != messaging.ReasonNone {
-				if why := r.Away(t); !wiretest.Refused(why, tc.want) || !strings.Contains(why.Error(), tc.names) {
-					t.Errorf("state = %v, want %v that names %s", why, tc.want, tc.names)
+			synctest.Test(t, func(t *testing.T) {
+				allowed := &server.SubjectPermission{Allow: []string{inboxes + ">"}}
+				if tc.deaf {
+					allowed = &server.SubjectPermission{Deny: []string{">"}}
 				}
-				return
-			}
-			r.Connected(t)
-			o.send("1", "2")
-			for range 2 {
-				r.Next(t).End(true)
-			}
-			r.Pass(t, "done", func() bool { return o.unconfirmed() == 0 })
-			wiretest.Soon(t, r.Closing(t.Context()), "the end of Close")
-			if all := r.States(); len(all) != 1 {
-				t.Errorf("the source told %v, want that it has all that it needs", all)
-			}
+				o := ordersOf(t, &server.Options{Users: []*server.User{
+					{Username: "admin", Password: "a"},
+					{Username: "node", Password: "n", Permissions: &server.Permissions{Publish: &server.SubjectPermission{Allow: tc.publish}, Subscribe: allowed}},
+				}}, nats.UserInfo("admin", "a"))
+				if tc.there {
+					o.create(`{"filter_subject":"orders.>","ack_policy":"explicit","ack_wait":30000000000,"max_deliver":-1}`)
+				}
+				b := o.bench()
+				b.Subscription.Topics, b.Subscription.SignIn.Basic = tc.topics, wiretest.Basic("node", "n")
+				r := ingresstest.Read(t, b)
+				if tc.want != messaging.ReasonNone {
+					if why := r.Away(t); !wiretest.Refused(why, tc.want) || !strings.Contains(why.Error(), tc.names) {
+						t.Errorf("state = %v, want %v that names %s", why, tc.want, tc.names)
+					}
+					return
+				}
+				r.Connected(t)
+				o.send("1", "2")
+				for range 2 {
+					r.Next(t).End(true)
+				}
+				r.Pass(t, "done", func() bool { return o.unconfirmed() == 0 })
+				wiretest.Soon(t, r.Closing(t.Context()), "the end of Close")
+				if all := r.States(); len(all) != 1 {
+					t.Errorf("the source told %v, want that it has all that it needs", all)
+				}
+			})
 		})
 	}
 }

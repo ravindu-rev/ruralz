@@ -261,11 +261,11 @@ func Armed(t *testing.T, clk *clocktest.Fake, d time.Duration) {
 	}
 }
 
-// Due is Armed, and then lets d pass.
+// Due is Armed, and then lets d pass, in a bubble of testing/synctest.
 func Due(t *testing.T, clk *clocktest.Fake, d time.Duration) {
 	t.Helper()
 	Armed(t, clk, d)
-	clk.Advance(d)
+	clk.Pass(d)
 }
 
 // Soon returns what comes from c. what says in words what it is.

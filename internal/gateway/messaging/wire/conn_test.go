@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
@@ -130,186 +131,204 @@ func TestFramesGoOutWholeAndInOrder(t *testing.T) {
 
 func TestALargeFrameGoesOutWhole(t *testing.T) {
 	t.Parallel()
-	c, broker := pair(t, anything)
-	large := bytes.Repeat([]byte("0123456789abcdef"), 3*turn/16)
-	c.Send(func() {}, []byte("<"), large, []byte(">"))
-	last := c.Send(func() {}, []byte("!"))
-	if got, want := read(t, broker, len(large)+3), "<"+string(large)+">!"; got != want {
-		t.Errorf("the broker got %d bytes that differ from the %d sent", len(got), len(want))
-	}
-	wait(t, last.Sent(), "the last frame is not sent")
+	synctest.Test(t, func(t *testing.T) {
+		c, broker := pair(t, anything)
+		large := bytes.Repeat([]byte("0123456789abcdef"), 3*turn/16)
+		c.Send(func() {}, []byte("<"), large, []byte(">"))
+		last := c.Send(func() {}, []byte("!"))
+		if got, want := read(t, broker, len(large)+3), "<"+string(large)+">!"; got != want {
+			t.Errorf("the broker got %d bytes that differ from the %d sent", len(got), len(want))
+		}
+		wait(t, last.Sent(), "the last frame is not sent")
+	})
 }
 
 func TestWithdraw(t *testing.T) {
 	t.Parallel()
-	c, broker := pair(t, anything)
-	first := newCounter()
-	going := c.Send(first.free, []byte("stuck"))
-	read(t, broker, 1)
-	n := newCounter()
-	waits := c.Send(n.free, []byte("never"))
-	if !c.Withdraw(waits) {
-		t.Error("a frame that had no turn cannot be taken back")
-	}
-	n.once(t, "a frame that was taken back")
-	if c.Withdraw(going) {
-		t.Error("a frame that is going out was taken back")
-	}
-	if first.n.Load() != 0 {
-		t.Error("a frame was freed while the connection reads it")
-	}
-	c.Send(func() {}, []byte("next"))
-	if got := read(t, broker, len("tucknext")); got != "tucknext" {
-		t.Errorf("the broker got %q, want nothing of the frame that was taken back", got)
-	}
-	first.once(t, "the first frame")
-	if c.Withdraw(going) {
-		t.Error("a frame that went out was taken back")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c, broker := pair(t, anything)
+		first := newCounter()
+		going := c.Send(first.free, []byte("stuck"))
+		read(t, broker, 1)
+		n := newCounter()
+		waits := c.Send(n.free, []byte("never"))
+		if !c.Withdraw(waits) {
+			t.Error("a frame that had no turn cannot be taken back")
+		}
+		n.once(t, "a frame that was taken back")
+		if c.Withdraw(going) {
+			t.Error("a frame that is going out was taken back")
+		}
+		if first.n.Load() != 0 {
+			t.Error("a frame was freed while the connection reads it")
+		}
+		c.Send(func() {}, []byte("next"))
+		if got := read(t, broker, len("tucknext")); got != "tucknext" {
+			t.Errorf("the broker got %q, want nothing of the frame that was taken back", got)
+		}
+		first.once(t, "the first frame")
+		if c.Withdraw(going) {
+			t.Error("a frame that went out was taken back")
+		}
+	})
 }
 
 func TestEveryFrameIsFreedWhenTheConnectionEnds(t *testing.T) {
 	t.Parallel()
-	c, broker := pair(t, anything)
-	going := stuck(t, c, broker)
-	waits := newCounter()
-	f := c.Send(waits.free, []byte("waits"))
-	cause := errors.New("cut")
-	c.Fail(cause)
-	c.Wait()
-	going.once(t, "the frame that was going out")
-	waits.once(t, "the frame that waited")
-	if !c.Withdraw(f) {
-		t.Error("a frame that had no turn counts as sent")
-	}
-	waits.once(t, "the frame that waited")
-	late := newCounter()
-	if f := c.Send(late.free, []byte("late")); !c.Withdraw(f) {
-		t.Error("a frame that came after the end counts as sent")
-	}
-	late.once(t, "a frame that came after the end")
-	if _, err := c.Write([]byte("late")); !errors.Is(err, cause) {
-		t.Errorf("Write after the end = %v, want the cause of the end", err)
-	}
-	if err := c.Flush(t.Context()); !errors.Is(err, cause) {
-		t.Errorf("Flush after the end = %v, want the cause of the end", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c, broker := pair(t, anything)
+		going := stuck(t, c, broker)
+		waits := newCounter()
+		f := c.Send(waits.free, []byte("waits"))
+		cause := errors.New("cut")
+		c.Fail(cause)
+		c.Wait()
+		going.once(t, "the frame that was going out")
+		waits.once(t, "the frame that waited")
+		if !c.Withdraw(f) {
+			t.Error("a frame that had no turn counts as sent")
+		}
+		waits.once(t, "the frame that waited")
+		late := newCounter()
+		if f := c.Send(late.free, []byte("late")); !c.Withdraw(f) {
+			t.Error("a frame that came after the end counts as sent")
+		}
+		late.once(t, "a frame that came after the end")
+		if _, err := c.Write([]byte("late")); !errors.Is(err, cause) {
+			t.Errorf("Write after the end = %v, want the cause of the end", err)
+		}
+		if err := c.Flush(t.Context()); !errors.Is(err, cause) {
+			t.Errorf("Flush after the end = %v, want the cause of the end", err)
+		}
+	})
 }
 
 func TestTheFirstCauseOfTheEndCounts(t *testing.T) {
 	t.Parallel()
-	c, _ := pair(t, anything)
-	first := errors.New("first")
-	if c.Err() != nil {
-		t.Fatalf("Err before the end = %v", c.Err())
-	}
-	c.Fail(first)
-	c.Fail(errors.New("second"))
-	_ = c.Close()
-	if !errors.Is(c.Err(), first) {
-		t.Errorf("Err = %v, want the first cause", c.Err())
-	}
-	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, first) {
-		t.Errorf("Read after the end = %v, want the first cause", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := pair(t, anything)
+		first := errors.New("first")
+		if c.Err() != nil {
+			t.Fatalf("Err before the end = %v", c.Err())
+		}
+		c.Fail(first)
+		c.Fail(errors.New("second"))
+		_ = c.Close()
+		if !errors.Is(c.Err(), first) {
+			t.Errorf("Err = %v, want the first cause", c.Err())
+		}
+		if _, err := c.Read(make([]byte, 1)); !errors.Is(err, first) {
+			t.Errorf("Read after the end = %v, want the first cause", err)
+		}
+	})
 }
 
 func TestReadTellsWhenTheBrokerLeaves(t *testing.T) {
 	t.Parallel()
-	c, broker := pair(t, anything)
-	_ = broker.Close()
-	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) || !errors.Is(err, errLeft) {
-		t.Errorf("Read = %v, want that the broker closed the connection", err)
-	}
-	wait(t, c.Done(), "the connection has not ended")
+	synctest.Test(t, func(t *testing.T) {
+		c, broker := pair(t, anything)
+		_ = broker.Close()
+		if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) || !errors.Is(err, errLeft) {
+			t.Errorf("Read = %v, want that the broker closed the connection", err)
+		}
+		wait(t, c.Done(), "the connection has not ended")
+	})
 }
 
 func TestReadChecksWhatTheBrokerSends(t *testing.T) {
 	t.Parallel()
-	bad := errors.New("too much")
-	var seen strings.Builder
-	c, broker := pair(t, func(p []byte) error {
-		seen.Write(p)
-		if strings.Contains(seen.String(), "!") {
-			return bad
+	synctest.Test(t, func(t *testing.T) {
+		bad := errors.New("too much")
+		var seen strings.Builder
+		c, broker := pair(t, func(p []byte) error {
+			seen.Write(p)
+			if strings.Contains(seen.String(), "!") {
+				return bad
+			}
+			return nil
+		})
+		go func() { _, _ = io.WriteString(broker, "ok"); _, _ = io.WriteString(broker, "no!") }()
+		p := make([]byte, 8)
+		if n, err := c.Read(p); err != nil || string(p[:n]) != "ok" {
+			t.Errorf("Read = %q, %v", p[:n], err)
 		}
-		return nil
+		if n, err := c.Read(p); n != 0 || !errors.Is(err, bad) {
+			t.Errorf("Read = %q, %v; want nothing of what the check refuses", p[:n], err)
+		}
+		if !errors.Is(c.Err(), bad) {
+			t.Errorf("Err = %v, want what the check says", c.Err())
+		}
 	})
-	go func() { _, _ = io.WriteString(broker, "ok"); _, _ = io.WriteString(broker, "no!") }()
-	p := make([]byte, 8)
-	if n, err := c.Read(p); err != nil || string(p[:n]) != "ok" {
-		t.Errorf("Read = %q, %v", p[:n], err)
-	}
-	if n, err := c.Read(p); n != 0 || !errors.Is(err, bad) {
-		t.Errorf("Read = %q, %v; want nothing of what the check refuses", p[:n], err)
-	}
-	if !errors.Is(c.Err(), bad) {
-		t.Errorf("Err = %v, want what the check says", c.Err())
-	}
 }
 
 // The library answers the pings of a broker. One that sends them without reading
 // the answers must not make the Node hold more and more of them.
 func TestWriteIsBounded(t *testing.T) {
 	t.Parallel()
-	c, broker := pair(t, anything)
-	stuck(t, c, broker)
-	pong := make([]byte, 1<<10)
-	writes := 0
-	for ; writes < 1<<10; writes++ {
-		if _, err := c.Write(pong); err != nil {
-			if !errors.Is(err, errUnread) {
-				t.Errorf("Write = %v", err)
+	synctest.Test(t, func(t *testing.T) {
+		c, broker := pair(t, anything)
+		stuck(t, c, broker)
+		pong := make([]byte, 1<<10)
+		writes := 0
+		for ; writes < 1<<10; writes++ {
+			if _, err := c.Write(pong); err != nil {
+				if !errors.Is(err, errUnread) {
+					t.Errorf("Write = %v", err)
+				}
+				break
 			}
-			break
 		}
-	}
-	if most := unread/len(pong) + 1; writes != most {
-		t.Errorf("%d writes went through, want %d", writes, most)
-	}
-	wait(t, c.Done(), "the connection goes on")
+		if most := unread/len(pong) + 1; writes != most {
+			t.Errorf("%d writes went through, want %d", writes, most)
+		}
+		wait(t, c.Done(), "the connection goes on")
+	})
 }
 
 // A single write of the library may be as long as it likes, such as a CONNECT
 // with a long password, and room is there again once the broker has read.
 func TestWriteTakesALongPacketAndMakesRoom(t *testing.T) {
 	t.Parallel()
-	c, broker := pair(t, anything)
-	for range 3 {
-		long := strings.Repeat("x", 2*unread)
-		if _, err := io.WriteString(c, long); err != nil {
-			t.Fatalf("Write = %v", err)
+	synctest.Test(t, func(t *testing.T) {
+		c, broker := pair(t, anything)
+		for range 3 {
+			long := strings.Repeat("x", 2*unread)
+			if _, err := io.WriteString(c, long); err != nil {
+				t.Fatalf("Write = %v", err)
+			}
+			if got := read(t, broker, len(long)); got != long {
+				t.Fatal("the broker got something else")
+			}
+			if err := c.Flush(t.Context()); err != nil {
+				t.Fatalf("Flush = %v", err)
+			}
 		}
-		if got := read(t, broker, len(long)); got != long {
-			t.Fatal("the broker got something else")
-		}
-		if err := c.Flush(t.Context()); err != nil {
-			t.Fatalf("Flush = %v", err)
-		}
-	}
+	})
 }
 
 func TestFlush(t *testing.T) {
 	t.Parallel()
-	c, broker := pair(t, anything)
-	stuck(t, c, broker)
-	flushed := make(chan error, 1)
-	go func() { flushed <- c.Flush(t.Context()) }()
-	select {
-	case err := <-flushed:
-		t.Fatalf("Flush = %v before the broker read all", err)
-	case <-time.After(5 * time.Millisecond):
-	}
-	gone := errors.New("no more patience")
-	ctx, cancel := context.WithCancelCause(t.Context())
-	cancel(gone)
-	if err := c.Flush(ctx); !errors.Is(err, gone) {
-		t.Errorf("Flush = %v, want the cause of its context", err)
-	}
-	read(t, broker, len("tuck"))
-	if err := <-flushed; err != nil {
-		t.Errorf("Flush = %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		c, broker := pair(t, anything)
+		stuck(t, c, broker)
+		flushed := make(chan error, 1)
+		go func() { flushed <- c.Flush(t.Context()) }()
+		select {
+		case err := <-flushed:
+			t.Fatalf("Flush = %v before the broker read all", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+		gone := errors.New("no more patience")
+		ctx, cancel := context.WithCancelCause(t.Context())
+		cancel(gone)
+		if err := c.Flush(ctx); !errors.Is(err, gone) {
+			t.Errorf("Flush = %v, want the cause of its context", err)
+		}
+		read(t, broker, len("tuck"))
+		if err := <-flushed; err != nil {
+			t.Errorf("Flush = %v", err)
+		}
+	})
 }
 
 // outer is a connection over another one, as TLS is, whose own farewell waits
@@ -332,18 +351,20 @@ func (o *outer) Close() error {
 
 func TestFailWaitsForNoFarewell(t *testing.T) {
 	t.Parallel()
-	ours, theirs := net.Pipe()
-	defer func() { _ = theirs.Close() }()
-	o := &outer{Conn: ours, waits: make(chan struct{})}
-	c := New(&messaging.Connection{}, o, o, anything)
-	closed := make(chan struct{})
-	go func() { defer close(closed); _ = c.Close() }()
-	wait(t, o.waits, "Close says no farewell")
-	failed := make(chan struct{})
-	go func() { defer close(failed); c.Fail(errors.New("cut")) }()
-	wait(t, failed, "Fail waits for the farewell")
-	wait(t, closed, "Close goes on after the connection is cut")
-	c.Wait()
+	synctest.Test(t, func(t *testing.T) {
+		ours, theirs := net.Pipe()
+		defer func() { _ = theirs.Close() }()
+		o := &outer{Conn: ours, waits: make(chan struct{})}
+		c := New(&messaging.Connection{}, o, o, anything)
+		closed := make(chan struct{})
+		go func() { defer close(closed); _ = c.Close() }()
+		wait(t, o.waits, "Close says no farewell")
+		failed := make(chan struct{})
+		go func() { defer close(failed); c.Fail(errors.New("cut")) }()
+		wait(t, failed, "Fail waits for the farewell")
+		wait(t, closed, "Close goes on after the connection is cut")
+		c.Wait()
+	})
 }
 
 func TestDeliver(t *testing.T) {
@@ -380,45 +401,47 @@ func TestDeliver(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c, broker := pair(t, anything)
-			if tc.waits {
-				stuck(t, c, broker)
-			}
-			ctx, cancel := context.WithCancelCause(t.Context())
-			defer cancel(nil)
-			released := newCounter()
-			hold := NewHold(released.free)
-			var answer chan error
-			if tc.confirmed {
-				answer = make(chan error, 1)
-			}
-			type end struct {
-				taken bool
-				err   error
-			}
-			ended := make(chan end, 1)
-			go func() {
-				taken, err := c.Deliver(ctx, hold, answer, []byte("head "), []byte("value"))
-				ended <- end{taken, err}
-			}()
-			if tc.waits {
-				queued(t, c)
-			} else if got := read(t, broker, len("head value")); got != "head value" {
-				t.Errorf("the broker got %q", got)
-			}
-			tc.then(c, cancel, answer)
-			got := <-ended
-			if !tc.ok(got.err) || got.taken != tc.taken {
-				t.Errorf("Deliver = %v, %v; want taken %v", got.taken, got.err, tc.taken)
-			}
-			if errors.Is(got.err, gone) && messaging.Reached(got.err) != tc.taken {
-				t.Errorf("Deliver = %v, want an error that says whether the broker may have the message: %v", got.err, tc.taken)
-			}
-			if released.n.Load() != 0 {
-				t.Error("the message was released while its publish goes on")
-			}
-			hold.Done()
-			released.once(t, "the message")
+			synctest.Test(t, func(t *testing.T) {
+				c, broker := pair(t, anything)
+				if tc.waits {
+					stuck(t, c, broker)
+				}
+				ctx, cancel := context.WithCancelCause(t.Context())
+				defer cancel(nil)
+				released := newCounter()
+				hold := NewHold(released.free)
+				var answer chan error
+				if tc.confirmed {
+					answer = make(chan error, 1)
+				}
+				type end struct {
+					taken bool
+					err   error
+				}
+				ended := make(chan end, 1)
+				go func() {
+					taken, err := c.Deliver(ctx, hold, answer, []byte("head "), []byte("value"))
+					ended <- end{taken, err}
+				}()
+				if tc.waits {
+					queued(t, c)
+				} else if got := read(t, broker, len("head value")); got != "head value" {
+					t.Errorf("the broker got %q", got)
+				}
+				tc.then(c, cancel, answer)
+				got := <-ended
+				if !tc.ok(got.err) || got.taken != tc.taken {
+					t.Errorf("Deliver = %v, %v; want taken %v", got.taken, got.err, tc.taken)
+				}
+				if errors.Is(got.err, gone) && messaging.Reached(got.err) != tc.taken {
+					t.Errorf("Deliver = %v, want an error that says whether the broker may have the message: %v", got.err, tc.taken)
+				}
+				if released.n.Load() != 0 {
+					t.Error("the message was released while its publish goes on")
+				}
+				hold.Done()
+				released.once(t, "the message")
+			})
 		})
 	}
 }
@@ -443,27 +466,29 @@ func queued(t *testing.T, c *Conn) {
 // publish has ended, and is released as soon as the connection is done with it.
 func TestAMessageIsHeldWhileItIsWritten(t *testing.T) {
 	t.Parallel()
-	c, broker := pair(t, anything)
-	released := newCounter()
-	hold := NewHold(released.free)
-	ctx, cancel := context.WithCancelCause(t.Context())
-	ended := make(chan error, 1)
-	go func() {
-		_, err := c.Deliver(ctx, hold, make(chan error), []byte("value"))
-		hold.Done()
-		ended <- err
-	}()
-	read(t, broker, 1)
-	gone := errors.New("the client went away")
-	cancel(gone)
-	if err := <-ended; !errors.Is(err, gone) {
-		t.Fatalf("Deliver = %v", err)
-	}
-	if released.n.Load() != 0 {
-		t.Error("the message was released while the connection reads it")
-	}
-	read(t, broker, len("alue"))
-	released.once(t, "the message")
+	synctest.Test(t, func(t *testing.T) {
+		c, broker := pair(t, anything)
+		released := newCounter()
+		hold := NewHold(released.free)
+		ctx, cancel := context.WithCancelCause(t.Context())
+		ended := make(chan error, 1)
+		go func() {
+			_, err := c.Deliver(ctx, hold, make(chan error), []byte("value"))
+			hold.Done()
+			ended <- err
+		}()
+		read(t, broker, 1)
+		gone := errors.New("the client went away")
+		cancel(gone)
+		if err := <-ended; !errors.Is(err, gone) {
+			t.Fatalf("Deliver = %v", err)
+		}
+		if released.n.Load() != 0 {
+			t.Error("the message was released while the connection reads it")
+		}
+		read(t, broker, len("alue"))
+		released.once(t, "the message")
+	})
 }
 
 // faulty is a connection with a fault in its code.
@@ -474,21 +499,23 @@ func (faulty) Write([]byte) (int, error) { goroutinetest.Panic(); return 0, nil 
 
 func TestAFaultOfTheConnectionEndsItAlone(t *testing.T) {
 	t.Parallel()
-	ours, theirs := net.Pipe()
-	defer func() { _ = theirs.Close() }()
-	set := &messaging.Connection{}
-	panics := messagingtest.Hear(set)
-	c := New(set, faulty{ours}, ours, anything)
-	n := newCounter()
-	f := c.Send(n.free, []byte("x"))
-	wait(t, c.Done(), "the connection goes on")
-	c.Wait()
-	n.once(t, "the frame")
-	if c.Withdraw(f) {
-		t.Error("a frame that was going out was taken back")
-	}
-	goroutinetest.CheckError(t, c.Err())
-	panics.Once(t, c.Err())
+	synctest.Test(t, func(t *testing.T) {
+		ours, theirs := net.Pipe()
+		defer func() { _ = theirs.Close() }()
+		set := &messaging.Connection{}
+		panics := messagingtest.Hear(set)
+		c := New(set, faulty{ours}, ours, anything)
+		n := newCounter()
+		f := c.Send(n.free, []byte("x"))
+		wait(t, c.Done(), "the connection goes on")
+		c.Wait()
+		n.once(t, "the frame")
+		if c.Withdraw(f) {
+			t.Error("a frame that was going out was taken back")
+		}
+		goroutinetest.CheckError(t, c.Err())
+		panics.Once(t, c.Err())
+	})
 }
 
 // What a broker sends is read and checked on a goroutine of the library, and a
@@ -517,15 +544,17 @@ func TestAFaultBesideTheConnectionEndsItAlone(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ours, broker := net.Pipe()
-			defer func() { _ = broker.Close() }()
-			set := &messaging.Connection{}
-			panics := messagingtest.Hear(set)
-			c := provoke(t, set, ours, broker)
-			wait(t, c.Done(), "the connection goes on")
-			wait(t, c.wrote, "the writer never returned")
-			goroutinetest.CheckError(t, c.Err())
-			panics.Once(t, c.Err())
+			synctest.Test(t, func(t *testing.T) {
+				ours, broker := net.Pipe()
+				defer func() { _ = broker.Close() }()
+				set := &messaging.Connection{}
+				panics := messagingtest.Hear(set)
+				c := provoke(t, set, ours, broker)
+				wait(t, c.Done(), "the connection goes on")
+				wait(t, c.wrote, "the writer never returned")
+				goroutinetest.CheckError(t, c.Err())
+				panics.Once(t, c.Err())
+			})
 		})
 	}
 }
@@ -546,24 +575,26 @@ func TestAFaultAtTheEndOfTheConnection(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			ours, broker := net.Pipe()
-			defer func() { _ = broker.Close() }()
-			defer func() { _ = ours.Close() }()
-			set := &messaging.Connection{}
-			panics := messagingtest.Hear(set)
-			c := New(set, fragile{ours}, ours, anything)
-			err := end(c, errLeft)
-			wait(t, c.Done(), "the connection goes on")
-			wait(t, c.wrote, "the writer never returned")
-			want := errLeft
-			if name == "Close" {
-				want = ErrClosed
-				goroutinetest.CheckError(t, err)
-			}
-			if !errors.Is(c.Err(), want) {
-				t.Errorf("Err = %v, want %v", c.Err(), want)
-			}
-			panics.Once(t, err, c.Err())
+			synctest.Test(t, func(t *testing.T) {
+				ours, broker := net.Pipe()
+				defer func() { _ = broker.Close() }()
+				defer func() { _ = ours.Close() }()
+				set := &messaging.Connection{}
+				panics := messagingtest.Hear(set)
+				c := New(set, fragile{ours}, ours, anything)
+				err := end(c, errLeft)
+				wait(t, c.Done(), "the connection goes on")
+				wait(t, c.wrote, "the writer never returned")
+				want := errLeft
+				if name == "Close" {
+					want = ErrClosed
+					goroutinetest.CheckError(t, err)
+				}
+				if !errors.Is(c.Err(), want) {
+					t.Errorf("Err = %v, want %v", c.Err(), want)
+				}
+				panics.Once(t, err, c.Err())
+			})
 		})
 	}
 }
@@ -580,18 +611,20 @@ func getsNothing(t *testing.T, c *Conn) {
 // that fails at it.
 func TestAFaultLeavesNoFrameBehind(t *testing.T) {
 	t.Parallel()
-	set := &messaging.Connection{}
-	panics := messagingtest.Hear(set)
-	c, broker := pairOf(t, set, anything)
-	first := stuck(t, c, broker)
-	c.Send(goroutinetest.Panic, []byte("x"))
-	last := newCounter()
-	c.Send(last.free, []byte("y"))
-	c.Fail(errLeft)
-	first.once(t, "the first frame")
-	last.once(t, "the last frame")
-	if !errors.Is(c.Err(), errLeft) {
-		t.Errorf("Err = %v, want the first cause", c.Err())
-	}
-	panics.Once(t, c.Err()) // Though the connection had ended for another cause.
+	synctest.Test(t, func(t *testing.T) {
+		set := &messaging.Connection{}
+		panics := messagingtest.Hear(set)
+		c, broker := pairOf(t, set, anything)
+		first := stuck(t, c, broker)
+		c.Send(goroutinetest.Panic, []byte("x"))
+		last := newCounter()
+		c.Send(last.free, []byte("y"))
+		c.Fail(errLeft)
+		first.once(t, "the first frame")
+		last.once(t, "the last frame")
+		if !errors.Is(c.Err(), errLeft) {
+			t.Errorf("Err = %v, want the first cause", c.Err())
+		}
+		panics.Once(t, c.Err()) // Though the connection had ended for another cause.
+	})
 }

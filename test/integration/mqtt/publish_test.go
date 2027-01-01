@@ -159,7 +159,7 @@ max_qos 0
 			c, st := open(t, p)
 			before := strings.Count(said(t.Context(), t, b), "Received PINGREQ from ruralz-")
 			for n := range 3 {
-				wiretest.Due(t, clk, 5*time.Second)
+				pings(t, clk)
 				// A message that goes out after the ping is confirmed after its answer.
 				b.logs(t, "Received PINGREQ from ruralz-", before+n+1)
 				if err := wiretest.Publish(t, c, &messaging.Message{Topic: "quiet"}); err != nil {

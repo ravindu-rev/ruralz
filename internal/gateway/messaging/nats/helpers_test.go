@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,19 +20,49 @@ import (
 	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats-server/v2/server/ats"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest"
 )
 
-// run starts a server with o on a free port of the loopback interface.
+// TestMain starts the clock that the servers of a process have in common. It has a
+// goroutine, for which the bubble whose server came first would wait until all others are
+// through.
+func TestMain(m *testing.M) {
+	ats.Register()
+	m.Run()
+}
+
+// fresh empties the pool in which the library keeps its timers for the whole process, since
+// one of another bubble of testing/synctest is of no use in this one. The second collection
+// takes what the first one leaves. For this pool no test of the package runs beside another.
+func fresh() {
+	runtime.GC()
+	runtime.GC()
+}
+
+// run starts a server with o that has no listener. A door and a tap lead to it in memory, so
+// a test with it can run in a bubble of testing/synctest.
 func run(t *testing.T, o *server.Options) *server.Server {
 	t.Helper()
-	o.Host, o.NoLog, o.NoSigs = "127.0.0.1", true, true
-	if o.Port == 0 {
-		o.Port = server.RANDOM_PORT
-	}
+	o.DontListen = true
+	return start(t, o)
+}
+
+// listening starts a server with o on a free port of the loopback interface, for TLS as a
+// client of another process finds it. No test with it can run in a bubble.
+func listening(t *testing.T, o *server.Options) *server.Server {
+	t.Helper()
+	o.Host, o.Port = "127.0.0.1", server.RANDOM_PORT
+	return start(t, o)
+}
+
+func start(t *testing.T, o *server.Options) *server.Server {
+	t.Helper()
+	fresh()
+	o.NoLog, o.NoSigs = true, true
 	if o.JetStream {
 		o.StoreDir = t.TempDir()
 	}
@@ -50,38 +81,37 @@ func run(t *testing.T, o *server.Options) *server.Server {
 	return s
 }
 
-func addressOf(s *server.Server) string { return s.Addr().String() }
+// addressOf returns the address at which a door finds s.
+func addressOf(s *server.Server) string { return s.Name() + ":4222" }
 
-// door is the way of a client to the servers. It can be shut, which also ends
+// door is the way of a client to the servers of run. It can be shut, which also ends
 // the connections.
 type door struct {
 	mu    sync.Mutex
 	shut  bool
 	conns []net.Conn
-	// to names the address at which a server really is.
-	to map[string]string
+	// to has the servers by their address.
+	to map[string]*server.Server
 }
 
-func (d *door) dial(ctx context.Context, network, address string) (net.Conn, error) {
-	d.mu.Lock()
-	shut, to := d.shut, d.to[address]
-	d.mu.Unlock()
-	if to == "" {
-		to = address
+func doorTo(servers ...*server.Server) *door {
+	d := &door{to: map[string]*server.Server{}}
+	for _, s := range servers {
+		d.to[addressOf(s)] = s
 	}
-	refused := &net.OpError{Op: "dial", Net: network, Err: errors.New("connection refused")}
-	if shut {
-		return nil, refused
-	}
-	c, err := new(net.Dialer).DialContext(ctx, network, to)
-	if err != nil {
-		return nil, err
-	}
+	return d
+}
+
+func (d *door) dial(_ context.Context, network, address string) (net.Conn, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.shut {
-		_ = c.Close()
-		return nil, refused
+	s := d.to[address]
+	if s == nil || d.shut {
+		return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("connection refused")}
+	}
+	c, err := s.InProcessConn()
+	if err != nil {
+		return nil, err
 	}
 	d.conns = append(d.conns, c)
 	return c, nil
@@ -127,10 +157,10 @@ type tap struct {
 	answer func(a *arrival) string
 }
 
-// listenAt returns a tap on subject. A nil answer confirms nothing.
-func listenAt(t *testing.T, address, subject string, answer func(a *arrival) string) *tap {
+// listenAt returns a tap on subject at s. A nil answer confirms nothing.
+func listenAt(t *testing.T, s *server.Server, subject string, answer func(a *arrival) string) *tap {
 	t.Helper()
-	conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", address)
+	conn, err := s.InProcessConn()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,6 +309,13 @@ func producer(d *door, clk *clocktest.Fake, address ...string) messaging.Produce
 	p := wiretest.Producer(clk, d.dial, address...)
 	// Tests let the clock go on while the client connects.
 	p.ConnectTimeout, p.HandshakeTimeout = time.Hour, time.Hour
+	return p
+}
+
+// outside returns the settings of a client of s, which is listening.
+func outside(s *server.Server, clk *clocktest.Fake) messaging.Producer {
+	p := producer(nil, clk, s.Addr().String())
+	p.Dial = new(net.Dialer).DialContext
 	return p
 }
 

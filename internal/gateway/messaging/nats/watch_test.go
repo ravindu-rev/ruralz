@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/nats-io/nats.go"
 )
@@ -38,7 +39,6 @@ func watched(s string, n, largest int) (told []string, err error) {
 }
 
 func TestWatch(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name, says string
 		told       []string
@@ -67,13 +67,14 @@ func TestWatch(t *testing.T) {
 		{"a longer line that never ends", strings.Repeat("x", longestLine+1), nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			for _, n := range []int{1, 7, 1 << 20} {
-				told, err := watched(tc.says, n, 100)
-				if (err == nil) != tc.ok || !slices.Equal(told, tc.told) {
-					t.Errorf("in pieces of %d: told %.200q, %v", n, told, err)
+			synctest.Test(t, func(t *testing.T) {
+				for _, n := range []int{1, 7, 1 << 20} {
+					told, err := watched(tc.says, n, 100)
+					if (err == nil) != tc.ok || !slices.Equal(told, tc.told) {
+						t.Errorf("in pieces of %d: told %.200q, %v", n, told, err)
+					}
 				}
-			}
+			})
 		})
 	}
 }
@@ -81,58 +82,61 @@ func TestWatch(t *testing.T) {
 // The library makes much more of the headers of a message than they have bytes, so a watch
 // ends the connection for too many of them, however large a message may be.
 func TestWatchBoundsTheHeaders(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, line string
-		ok         bool
-	}{
-		{"the largest headers", "HMSG a 1 131072 1000000", true},
-		{"the largest headers, with a reply", "HMSG a 1 b 131072 131072", true},
-		{"larger ones", "HMSG a 1 131073 1000000", false},
-		{"larger ones, with a reply", "HMSG a 1 b 131073 131073", false},
-		{"a reply that looks like a size", "MSG a 1 131073 5", true},
-	} {
-		if _, err := watched(tc.line+"\r\n", 1<<20, largestMessage); (err == nil) != tc.ok {
-			t.Errorf("%s: %v", tc.name, err)
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			name, line string
+			ok         bool
+		}{
+			{"the largest headers", "HMSG a 1 131072 1000000", true},
+			{"the largest headers, with a reply", "HMSG a 1 b 131072 131072", true},
+			{"larger ones", "HMSG a 1 131073 1000000", false},
+			{"larger ones, with a reply", "HMSG a 1 b 131073 131073", false},
+			{"a reply that looks like a size", "MSG a 1 131073 5", true},
+		} {
+			if _, err := watched(tc.line+"\r\n", 1<<20, largestMessage); (err == nil) != tc.ok {
+				t.Errorf("%s: %v", tc.name, err)
+			}
 		}
-	}
+	})
 }
 
 // The package comment says what the library makes at most of the headers of a message,
 // before the client gets it. It is the most where the names are short and all different. No
 // other test runs beside this one, which counts what the process makes room for.
 func TestWhatTheLibraryMakesOfHeaders(t *testing.T) {
-	var letters []byte
-	for b := byte('!'); b < 0xFF; b++ {
-		if b != ':' {
-			letters = append(letters, b)
+	synctest.Test(t, func(t *testing.T) {
+		var letters []byte
+		for b := byte('!'); b < 0xFF; b++ {
+			if b != ':' {
+				letters = append(letters, b)
+			}
 		}
-	}
-	for _, tc := range []struct {
-		name string
-		size int
-		most uint64
-	}{
-		{"as many as a stream takes", math.MaxUint16, 4 << 20},
-		{"as many as the client takes", largestHeaders, 8 << 20},
-	} {
-		block := append(make([]byte, 0, tc.size), "NATS/1.0\r\n"...)
-		names := 0
-		for ; len(block) <= tc.size-len("ab:\n\r\n"); names++ {
-			block = append(block, letters[names/len(letters)], letters[names%len(letters)], ':', '\n')
+		for _, tc := range []struct {
+			name string
+			size int
+			most uint64
+		}{
+			{"as many as a stream takes", math.MaxUint16, 4 << 20},
+			{"as many as the client takes", largestHeaders, 8 << 20},
+		} {
+			block := append(make([]byte, 0, tc.size), "NATS/1.0\r\n"...)
+			names := 0
+			for ; len(block) <= tc.size-len("ab:\n\r\n"); names++ {
+				block = append(block, letters[names/len(letters)], letters[names%len(letters)], ':', '\n')
+			}
+			block = append(block, "\r\n"...)
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			h, err := nats.DecodeHeadersMsg(block)
+			runtime.ReadMemStats(&after)
+			if err != nil || len(h) != names {
+				t.Fatalf("%s: the library reads %d of %d headers, and says %v", tc.name, len(h), names, err)
+			}
+			if n := after.TotalAlloc - before.TotalAlloc; n > tc.most {
+				t.Errorf("%s: the library makes room for %d bytes, want %d at most", tc.name, n, tc.most)
+			}
 		}
-		block = append(block, "\r\n"...)
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		h, err := nats.DecodeHeadersMsg(block)
-		runtime.ReadMemStats(&after)
-		if err != nil || len(h) != names {
-			t.Fatalf("%s: the library reads %d of %d headers, and says %v", tc.name, len(h), names, err)
-		}
-		if n := after.TotalAlloc - before.TotalAlloc; n > tc.most {
-			t.Errorf("%s: the library makes room for %d bytes, want %d at most", tc.name, n, tc.most)
-		}
-	}
+	})
 }
 
 // Whatever a server sends, the watch sees the same in any pieces and never more

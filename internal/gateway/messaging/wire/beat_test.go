@@ -11,6 +11,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
@@ -66,13 +67,13 @@ func (h *heart) listens() {
 // after lets d pass, in which the Beat has to be due exactly at the end.
 func (h *heart) after(d time.Duration) {
 	h.t.Helper()
-	h.clk.Advance(d - 1)
+	h.clk.Pass(d - 1)
 	select {
 	case <-h.C():
 		h.t.Fatalf("the heartbeat is due before %v", d)
 	default:
 	}
-	h.clk.Advance(1)
+	h.clk.Pass(1)
 	select {
 	case <-h.C():
 		h.Next()
@@ -117,105 +118,117 @@ func (h *heart) ends(want error) {
 
 func TestBeatEndsASilentConnection(t *testing.T) {
 	t.Parallel()
-	h := newHeart(t)
-	h.after(Silence)
-	h.pinged()
-	for range 3 {
-		h.says()
+	synctest.Test(t, func(t *testing.T) {
+		h := newHeart(t)
 		h.after(Silence)
 		h.pinged()
-	}
-	if err := h.conn.Err(); err != nil {
-		t.Fatalf("the connection to a broker that answers ended: %v", err)
-	}
-	h.after(Silence)
-	h.ends(errSilent)
+		for range 3 {
+			h.says()
+			h.after(Silence)
+			h.pinged()
+		}
+		if err := h.conn.Err(); err != nil {
+			t.Fatalf("the connection to a broker that answers ended: %v", err)
+		}
+		h.after(Silence)
+		h.ends(errSilent)
+	})
 }
 
 // Whatever a broker says shows that it is there, and it need not wait for the
 // ping.
 func TestBeatCountsAnythingThatTheBrokerSays(t *testing.T) {
 	t.Parallel()
-	h := newHeart(t)
-	h.says()
-	h.after(Silence)
-	h.pinged()
-	h.says()
-	h.says()
-	h.after(Silence)
-	h.pinged()
-	h.after(Silence)
-	h.ends(errSilent)
+	synctest.Test(t, func(t *testing.T) {
+		h := newHeart(t)
+		h.says()
+		h.after(Silence)
+		h.pinged()
+		h.says()
+		h.says()
+		h.after(Silence)
+		h.pinged()
+		h.after(Silence)
+		h.ends(errSilent)
+	})
 }
 
 // A ping goes out behind the messages that came before it. Its broker has the
 // whole time to answer from then on.
 func TestBeatCountsFromWhenThePingWentOut(t *testing.T) {
 	t.Parallel()
-	h := newHeart(t)
-	h.conn.Send(func() {}, bytes.Repeat([]byte("x"), 3*piece))
-	read(t, h.broker, 1)
-	h.after(Silence) // The ping waits from here on.
-	read(t, h.broker, piece)
-	h.after(Silence) // One piece got on.
-	read(t, h.broker, piece)
-	h.after(Silence)
-	h.clk.Advance(Silence - 5*time.Second)
-	read(t, h.broker, piece-1)
-	h.pinged()
-	h.after(5 * time.Second)
-	if err := h.conn.Err(); err != nil {
-		t.Fatalf("the connection ended 5 s after the ping went out: %v", err)
-	}
-	h.after(Silence - 5*time.Second)
-	h.ends(errSilent)
+	synctest.Test(t, func(t *testing.T) {
+		h := newHeart(t)
+		h.conn.Send(func() {}, bytes.Repeat([]byte("x"), 3*piece))
+		read(t, h.broker, 1)
+		h.after(Silence) // The ping waits from here on.
+		read(t, h.broker, piece)
+		h.after(Silence) // One piece got on.
+		read(t, h.broker, piece)
+		h.after(Silence)
+		h.clk.Pass(Silence - 5*time.Second)
+		read(t, h.broker, piece-1)
+		h.pinged()
+		h.after(5 * time.Second)
+		if err := h.conn.Err(); err != nil {
+			t.Fatalf("the connection ended 5 s after the ping went out: %v", err)
+		}
+		h.after(Silence - 5*time.Second)
+		h.ends(errSilent)
+	})
 }
 
 func TestBeatEndsAConnectionThatNobodyReads(t *testing.T) {
 	t.Parallel()
-	h := newHeart(t)
-	stuck(t, h.conn, h.broker)
-	h.after(Silence)
-	h.says() // It speaks and does not listen.
-	h.after(Silence)
-	h.ends(errDeaf)
+	synctest.Test(t, func(t *testing.T) {
+		h := newHeart(t)
+		stuck(t, h.conn, h.broker)
+		h.after(Silence)
+		h.says() // It speaks and does not listen.
+		h.after(Silence)
+		h.ends(errDeaf)
+	})
 }
 
 // A ping that the client sends in another way serves as well. The Beat sends none
 // until its next one is due, and the broker has the same time for an answer.
 func TestBeatTakesAnotherPingForItsOwn(t *testing.T) {
 	t.Parallel()
-	h := newHeart(t)
-	h.clk.Advance(Silence - time.Second)
-	h.Pinged()
-	h.says()
-	h.after(Silence)
-	h.pinged()
-	h.clk.Advance(Silence - time.Second)
-	h.Pinged()
-	h.after(Silence)
-	h.ends(errSilent)
+	synctest.Test(t, func(t *testing.T) {
+		h := newHeart(t)
+		h.clk.Pass(Silence - time.Second)
+		h.Pinged()
+		h.says()
+		h.after(Silence)
+		h.pinged()
+		h.clk.Pass(Silence - time.Second)
+		h.Pinged()
+		h.after(Silence)
+		h.ends(errSilent)
+	})
 }
 
 // The owner of a Beat that counts the pings learns of each one.
 func TestBeatTellsWhetherItPinged(t *testing.T) {
 	t.Parallel()
-	h := newHeart(t)
-	h.clk.Advance(Silence)
-	if !h.Next() {
-		t.Error("Next = false for the first ping")
-	}
-	h.pinged()
-	h.Pinged()
-	h.clk.Advance(Silence - time.Second)
-	if h.Next() {
-		t.Error("Next = true before the broker had its time for an answer")
-	}
-	h.clk.Advance(time.Second)
-	if h.Next() {
-		t.Error("Next = true for a broker that says nothing any more")
-	}
-	h.ends(errSilent)
+	synctest.Test(t, func(t *testing.T) {
+		h := newHeart(t)
+		h.clk.Pass(Silence)
+		if !h.Next() {
+			t.Error("Next = false for the first ping")
+		}
+		h.pinged()
+		h.Pinged()
+		h.clk.Pass(Silence - time.Second)
+		if h.Next() {
+			t.Error("Next = true before the broker had its time for an answer")
+		}
+		h.clk.Pass(time.Second)
+		if h.Next() {
+			t.Error("Next = true for a broker that says nothing any more")
+		}
+		h.ends(errSilent)
+	})
 }
 
 // A library that does not read, since the client has as many messages as it may
@@ -223,39 +236,41 @@ func TestBeatTellsWhetherItPinged(t *testing.T) {
 // pings; once the library reads again, the broker has the whole time to answer.
 func TestBeatWaitsForALibraryThatDoesNotRead(t *testing.T) {
 	t.Parallel()
-	h := newDeafHeart(t)
-	heard := make(chan error)
-	read := func() {
-		go func() {
-			_, err := h.conn.Read(make([]byte, 1))
-			heard <- err
-		}()
-		h.listens()
-	}
-	read()
-	h.after(Silence)
-	h.pinged()
-	if _, err := io.WriteString(h.broker, "!"); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-heard; err != nil {
-		t.Fatal(err)
-	}
-	for range 4 {
+	synctest.Test(t, func(t *testing.T) {
+		h := newDeafHeart(t)
+		heard := make(chan error)
+		read := func() {
+			go func() {
+				_, err := h.conn.Read(make([]byte, 1))
+				heard <- err
+			}()
+			h.listens()
+		}
+		read()
 		h.after(Silence)
 		h.pinged()
-	}
-	read()
-	h.after(Silence)
-	h.pinged()
-	if err := h.conn.Err(); err != nil {
-		t.Fatalf("the connection ended while the client did not listen: %v", err)
-	}
-	h.after(Silence)
-	h.ends(errSilent)
-	if err := <-heard; err == nil {
-		t.Error("the client read something from a connection that had ended")
-	}
+		if _, err := io.WriteString(h.broker, "!"); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-heard; err != nil {
+			t.Fatal(err)
+		}
+		for range 4 {
+			h.after(Silence)
+			h.pinged()
+		}
+		read()
+		h.after(Silence)
+		h.pinged()
+		if err := h.conn.Err(); err != nil {
+			t.Fatalf("the connection ended while the client did not listen: %v", err)
+		}
+		h.after(Silence)
+		h.ends(errSilent)
+		if err := <-heard; err == nil {
+			t.Error("the client read something from a connection that had ended")
+		}
+	})
 }
 
 func TestExchange(t *testing.T) {
@@ -280,7 +295,7 @@ func TestExchange(t *testing.T) {
 			_, panicked := errors.AsType[goroutine.Fault](err)
 			return errors.As(err, &e) && e.Kind == resilience.KindConnect && panicked && !strings.Contains(err.Error(), goroutinetest.Value)
 		}},
-		{"no answer", nil, func(clk *clocktest.Fake, _ context.CancelCauseFunc) { clk.Advance(time.Second) }, func(err error) bool {
+		{"no answer", nil, func(clk *clocktest.Fake, _ context.CancelCauseFunc) { clk.Pass(time.Second) }, func(err error) bool {
 			var e *messaging.Error
 			return errors.As(err, &e) && e.Kind == resilience.KindConnect && errors.Is(err, errSlow)
 		}},
@@ -288,27 +303,29 @@ func TestExchange(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			clk := clocktest.New(epoch())
-			ctx, cancel := context.WithCancelCause(t.Context())
-			defer cancel(nil)
-			cuts := make(chan error, 2)
-			f := tc.f
-			if f == nil {
-				f = func() error {
-					tc.then(clk, cancel)
-					return <-cuts
+			synctest.Test(t, func(t *testing.T) {
+				clk := clocktest.New(epoch())
+				ctx, cancel := context.WithCancelCause(t.Context())
+				defer cancel(nil)
+				cuts := make(chan error, 2)
+				f := tc.f
+				if f == nil {
+					f = func() error {
+						tc.then(clk, cancel)
+						return <-cuts
+					}
 				}
-			}
-			err := Exchange(ctx, &messaging.Connection{ConnectTimeout: time.Second, Clock: clk}, func(cause error) { cuts <- cause }, f)
-			if !tc.ok(err) {
-				t.Errorf("Exchange = %v", err)
-			}
-			if tc.f != nil && len(cuts) > 0 {
-				t.Errorf("Exchange cut a connection that answered: %v", <-cuts)
-			}
-			if n := clk.Pending(); n != 0 {
-				t.Errorf("%d timers stay", n)
-			}
+				err := Exchange(ctx, &messaging.Connection{ConnectTimeout: time.Second, Clock: clk}, func(cause error) { cuts <- cause }, f)
+				if !tc.ok(err) {
+					t.Errorf("Exchange = %v", err)
+				}
+				if tc.f != nil && len(cuts) > 0 {
+					t.Errorf("Exchange cut a connection that answered: %v", <-cuts)
+				}
+				if n := clk.Pending(); n != 0 {
+					t.Errorf("%d timers stay", n)
+				}
+			})
 		})
 	}
 }

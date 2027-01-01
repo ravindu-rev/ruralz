@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
@@ -31,7 +32,6 @@ func newTrust(t *testing.T) *wiretest.Trust {
 // A server says its INFO before TLS or takes TLS from the first byte, and the
 // client gets on with each.
 func TestTLS(t *testing.T) {
-	t.Parallel()
 	tr := newTrust(t)
 	for _, tc := range []struct {
 		name   string
@@ -54,16 +54,14 @@ func TestTLS(t *testing.T) {
 		{"offered to a client without it", false, func(o *server.Options) { o.AllowNonTLS = true }, true, resilience.KindNone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			o := &server.Options{TLSTimeout: wiretest.Patience.Seconds()}
 			o.TLSConfig = tr.Server(false)
 			tc.change(o)
 			if o.TLSVerify {
 				o.TLSConfig = tr.Server(true)
 			}
-			s := run(t, o)
-			clk := clocktest.New(wiretest.Epoch())
-			p := producer(&door{}, clk, addressOf(s))
+			s := listening(t, o)
+			p := outside(s, clocktest.New(wiretest.Epoch()))
 			if !tc.plain {
 				p.TLS = tr.Client(tc.mutual)
 			}
@@ -109,7 +107,6 @@ func listenInside(t *testing.T, s *server.Server, tr *wiretest.Trust, o *server.
 
 // What a server says before its TLS can be anything.
 func TestGreeting(t *testing.T) {
-	t.Parallel()
 	tr := newTrust(t)
 	full := func(err error) bool { return wiretest.Refused(err, messaging.ReasonQuota) }
 	protocol := func(err error) bool { return wiretest.Of(err, resilience.KindConnect) && errors.Is(err, errProtocol) }
@@ -143,20 +140,21 @@ func TestGreeting(t *testing.T) {
 				continue
 			}
 			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				s := newStage(t)
-				s.play("s:1", func(p *peer) {
-					go func() { _, _ = io.Copy(io.Discard, p.conn) }()
-					_, _ = io.WriteString(p.conn, tc.says)
+				synctest.Test(t, func(t *testing.T) {
+					s := newStage(t)
+					s.play("s:1", func(p *peer) {
+						go func() { _, _ = io.Copy(io.Discard, p.conn) }()
+						_, _ = io.WriteString(p.conn, tc.says)
+					})
+					p := s.Producer("s:1")
+					if secured {
+						p.TLS = tr.Client(false)
+					}
+					_, st := open(t, p)
+					if got := st.Away(t); !ok(got) {
+						t.Errorf("state = %v", got)
+					}
 				})
-				p := s.Producer("s:1")
-				if secured {
-					p.TLS = tr.Client(false)
-				}
-				_, st := open(t, p)
-				if got := st.Away(t); !ok(got) {
-					t.Errorf("state = %v", got)
-				}
 			})
 		}
 	}
@@ -164,7 +162,6 @@ func TestGreeting(t *testing.T) {
 
 // A server may fall silent at any point of the way to a connection.
 func TestConnectingIsBounded(t *testing.T) {
-	t.Parallel()
 	tr := newTrust(t)
 	quiet := func(p *peer) { _, _ = io.Copy(io.Discard, p.conn) }
 	for _, tc := range []struct {
@@ -186,62 +183,62 @@ func TestConnectingIsBounded(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			s := newStage(t)
-			s.play("s:1", tc.script)
-			p := s.Producer("s:1")
-			if tc.secured {
-				p.TLS = tr.Client(false)
-			}
-			_, st := open(t, p)
-			wiretest.Armed(t, s.Clock, 5*time.Second)
-			s.Clock.Advance(5*time.Second - 1)
-			time.Sleep(5 * time.Millisecond)
-			if all := st.All(); len(all) > 0 {
-				t.Fatalf("state = %v too early", all)
-			}
-			s.Clock.Advance(1)
-			if got := st.Away(t); got.Kind != tc.want {
-				t.Errorf("state = %v, want an error of kind %v", got, tc.want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				s := newStage(t)
+				s.play("s:1", tc.script)
+				p := s.Producer("s:1")
+				if tc.secured {
+					p.TLS = tr.Client(false)
+				}
+				_, st := open(t, p)
+				wiretest.Armed(t, s.Clock, 5*time.Second)
+				s.Clock.Pass(5*time.Second - 1)
+				time.Sleep(5 * time.Millisecond)
+				if all := st.All(); len(all) > 0 {
+					t.Fatalf("state = %v too early", all)
+				}
+				s.Clock.Pass(1)
+				if got := st.Away(t); got.Kind != tc.want {
+					t.Errorf("state = %v, want an error of kind %v", got, tc.want)
+				}
+			})
 		})
 	}
 }
 
 // The name tells an operator which Node a connection is of.
 func TestConnectionName(t *testing.T) {
-	t.Parallel()
-	s := newStage(t)
-	connects := make(chan string, 1)
-	s.play("s:1", func(p *peer) {
-		p.say(greeting)
-		line, _, _ := p.next()
-		connects <- line
-		p.serve(p.ignore)
+	synctest.Test(t, func(t *testing.T) {
+		s := newStage(t)
+		connects := make(chan string, 1)
+		s.play("s:1", func(p *peer) {
+			p.say(greeting)
+			line, _, _ := p.next()
+			connects <- line
+			p.serve(p.ignore)
+		})
+		open(t, s.Producer("s:1"))
+		var says struct {
+			Name     string `json:"name"`
+			Verbose  bool   `json:"verbose"`
+			Headers  bool   `json:"headers"`
+			NoReply  bool   `json:"no_responders"`
+			User     string `json:"user"`
+			Password string `json:"pass"`
+		}
+		line := <-connects
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "CONNECT ")), &says); err != nil {
+			t.Fatalf("the client says %q: %v", line, err)
+		}
+		if says.Name != "ruralz-"+wiretest.Node || says.Verbose || !says.Headers || !says.NoReply || says.User != "" || says.Password != "" {
+			t.Errorf("the client says %+v", says)
+		}
 	})
-	open(t, s.Producer("s:1"))
-	var says struct {
-		Name     string `json:"name"`
-		Verbose  bool   `json:"verbose"`
-		Headers  bool   `json:"headers"`
-		NoReply  bool   `json:"no_responders"`
-		User     string `json:"user"`
-		Password string `json:"pass"`
-	}
-	line := <-connects
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "CONNECT ")), &says); err != nil {
-		t.Fatalf("the client says %q: %v", line, err)
-	}
-	if says.Name != "ruralz-"+wiretest.Node || says.Verbose || !says.Headers || !says.NoReply || says.User != "" || says.Password != "" {
-		t.Errorf("the client says %+v", says)
-	}
 }
 
 // The client goes to the servers that a cluster tells as well, without TLS only
 // while it shows no credentials or stays on the loopback interface.
 func TestToldAddresses(t *testing.T) {
-	t.Parallel()
-	tr := newTrust(t)
 	const tells = `"connect_urls":["10.0.0.2:4222","127.0.0.1:4333","b.example:4222","nonsense"]`
 	told := strings.Replace(greeting, "INFO {", "INFO {"+tells+",", 1)
 	all := []string{"10.0.0.2:4222", "127.0.0.1:4333", "b.example:4222"}
@@ -258,80 +255,83 @@ func TestToldAddresses(t *testing.T) {
 		{"with TLS", true, true, true, all},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			s := newStage(t)
-			seen := make(chan struct{})
-			s.PlayTCP("s:1", func(conn net.Conn) {
-				p := newPeer(conn)
-				if tc.secured {
-					p = p.secure(strings.Replace(told, "INFO {", `INFO {"tls_required":true,`, 1), tr.Server(false))
-				} else {
-					p.say(told)
-				}
-				for pings := 0; pings < 2; {
-					line, _, ok := p.next()
-					if !ok {
-						return
-					}
-					if line != "PING" {
-						continue
-					}
-					if pings++; tc.late && pings == 2 {
+			synctest.Test(t, func(t *testing.T) {
+				s, tr := newStage(t), newTrust(t)
+				seen := make(chan struct{})
+				s.PlayTLS("s:1", func(conn net.Conn) {
+					p := newPeer(conn)
+					if tc.secured {
+						p = p.secure(strings.Replace(told, "INFO {", `INFO {"tls_required":true,`, 1), tr.Server(false))
+					} else {
 						p.say(told)
 					}
-					p.say("PONG")
+					for pings := 0; pings < 2; {
+						line, _, ok := p.next()
+						if !ok {
+							return
+						}
+						if line != "PING" {
+							continue
+						}
+						if pings++; tc.late && pings == 2 {
+							p.say(told)
+						}
+						p.say("PONG")
+					}
+					select { // The connection lasts until the test has seen it.
+					case <-seen:
+					case <-t.Context().Done():
+					}
+				})
+				p := s.Producer("s:1")
+				if tc.signIn {
+					p.SignIn.Basic = wiretest.Basic("u", "p")
 				}
-				select { // The connection lasts until the test has seen it.
-				case <-seen:
-				case <-t.Context().Done():
+				if tc.secured {
+					secured := tr.Client(false)
+					p.TLS = func(string) *tls.Config { return secured("nats.example") }
+				}
+				_, st := open(t, p)
+				st.Connected(t)
+				s.play("s:1", nil)
+				close(seen)
+				for deadline := time.Now().Add(wiretest.Patience); ; time.Sleep(time.Millisecond) {
+					asked := s.Asked()
+					if n := len(asked); n >= 2+len(tc.want)+1 {
+						round := slices.Clone(asked[1 : 1+len(tc.want)+1])
+						slices.Sort(round)
+						if want := append(slices.Clone(tc.want), "s:1"); !slices.Equal(round, want) {
+							t.Errorf("the client went to %v, want %v", round, want)
+						}
+						return
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("the client went to %v alone", asked)
+					}
+					s.Clock.Pass(time.Second)
 				}
 			})
-			p := s.Producer("s:1")
-			if tc.signIn {
-				p.SignIn.Basic = wiretest.Basic("u", "p")
-			}
-			if tc.secured {
-				secured := tr.Client(false)
-				p.TLS = func(string) *tls.Config { return secured("nats.example") }
-			}
-			_, st := open(t, p)
-			st.Connected(t)
-			s.play("s:1", nil)
-			close(seen)
-			for deadline := time.Now().Add(wiretest.Patience); ; time.Sleep(time.Millisecond) {
-				asked := s.Asked()
-				if n := len(asked); n >= 2+len(tc.want)+1 {
-					round := slices.Clone(asked[1 : 1+len(tc.want)+1])
-					slices.Sort(round)
-					if want := append(slices.Clone(tc.want), "s:1"); !slices.Equal(round, want) {
-						t.Errorf("the client went to %v, want %v", round, want)
-					}
-					return
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("the client went to %v alone", asked)
-				}
-				s.Clock.Advance(time.Second)
-			}
 		})
 	}
 }
 
 // An address of the Upstream that is none at all is no reason to stop.
 func TestAnAddressWithoutAPort(t *testing.T) {
-	t.Parallel()
-	s := newStage(t)
-	_, st := open(t, s.Producer("nats.example"))
-	if got := st.Away(t); got.Kind != resilience.KindConnect || len(s.Asked()) != 0 {
-		t.Errorf("state = %v after %v", got, s.Asked())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		s := newStage(t)
+		_, st := open(t, s.Producer("nats.example"))
+		if got := st.Away(t); got.Kind != resilience.KindConnect || len(s.Asked()) != 0 {
+			t.Errorf("state = %v after %v", got, s.Asked())
+		}
+	})
 }
 
 // Each connection waits for its confirmations at a place that nobody can guess.
 func TestInboxesDiffer(t *testing.T) {
-	t.Parallel()
-	a, b := newInbox(), newInbox()
-	if a == b || !strings.HasPrefix(a, "_INBOX.ruralz.") || !strings.HasSuffix(a, ".") || len(a) != len("_INBOX.ruralz.")+26+1 {
-		t.Errorf("the inboxes are %q and %q", a, b)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		a, b := newInbox(), newInbox()
+		if a == b || !strings.HasPrefix(a, "_INBOX.ruralz.") || !strings.HasSuffix(a, ".") || len(a) != len("_INBOX.ruralz.")+26+1 {
+			t.Errorf("the inboxes are %q and %q", a, b)
+		}
+	})
 }

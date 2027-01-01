@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"testing/synctest"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
@@ -33,98 +34,110 @@ func tries(t *testing.T, r *Ring, outcome map[string]error) ([]string, error) {
 
 func TestRingGoesOnAfterTheLastAddress(t *testing.T) {
 	t.Parallel()
-	away := errors.New("away")
-	r := NewRing([]string{"a", "b", "c"}, fixed(1))
-	// The draw of 1 is the address before the first one.
-	if got, err := tries(t, r, nil); err != nil || !slices.Equal(got, []string{"c"}) {
-		t.Errorf("the first round went to %v, %v", got, err)
-	}
-	if got, err := tries(t, r, map[string]error{"a": away}); err != nil || !slices.Equal(got, []string{"a", "b"}) {
-		t.Errorf("the second round went to %v, %v", got, err)
-	}
-	if got, err := tries(t, r, map[string]error{"a": away, "b": away, "c": away}); !errors.Is(err, away) || !slices.Equal(got, []string{"c", "a", "b"}) {
-		t.Errorf("a round without a success went to %v, %v; want each address once", got, err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		away := errors.New("away")
+		r := NewRing([]string{"a", "b", "c"}, fixed(1))
+		// The draw of 1 is the address before the first one.
+		if got, err := tries(t, r, nil); err != nil || !slices.Equal(got, []string{"c"}) {
+			t.Errorf("the first round went to %v, %v", got, err)
+		}
+		if got, err := tries(t, r, map[string]error{"a": away}); err != nil || !slices.Equal(got, []string{"a", "b"}) {
+			t.Errorf("the second round went to %v, %v", got, err)
+		}
+		if got, err := tries(t, r, map[string]error{"a": away, "b": away, "c": away}); !errors.Is(err, away) || !slices.Equal(got, []string{"c", "a", "b"}) {
+			t.Errorf("a round without a success went to %v, %v; want each address once", got, err)
+		}
+	})
 }
 
 // The Nodes do not all begin with the first address of an Upstream.
 func TestRingBeginsAnywhere(t *testing.T) {
 	t.Parallel()
-	first := map[string]bool{}
-	for draw := range 3 {
-		got, _ := tries(t, NewRing([]string{"a", "b", "c"}, fixed(draw)), nil)
-		first[got[0]] = true
-	}
-	if len(first) != 3 {
-		t.Errorf("the first tries went to %v alone", first)
-	}
-	if got, err := tries(t, NewRing([]string{"a"}, nil), nil); err != nil || !slices.Equal(got, []string{"a"}) {
-		t.Errorf("the ring of one address went to %v, %v", got, err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		first := map[string]bool{}
+		for draw := range 3 {
+			got, _ := tries(t, NewRing([]string{"a", "b", "c"}, fixed(draw)), nil)
+			first[got[0]] = true
+		}
+		if len(first) != 3 {
+			t.Errorf("the first tries went to %v alone", first)
+		}
+		if got, err := tries(t, NewRing([]string{"a"}, nil), nil); err != nil || !slices.Equal(got, []string{"a"}) {
+			t.Errorf("the ring of one address went to %v, %v", got, err)
+		}
+	})
 }
 
 func TestRingLearnsTheAddressesOfACluster(t *testing.T) {
 	t.Parallel()
-	away := errors.New("away")
-	all := map[string]error{"a": away, "b": away, "c": away, "d": away, "e": away}
-	r := NewRing([]string{"a", "b"}, fixed(1))
-	r.Learn([]string{"b", "c", "d", "c"})
-	if got, _ := tries(t, r, all); !slices.Equal(got, []string{"c", "d", "a", "b"}) {
-		t.Errorf("the round went to %v, want each address of the cluster once", got)
-	}
-	r.Learn([]string{"e"})
-	if got, _ := tries(t, r, all); !slices.Equal(got, []string{"e", "a", "b"}) {
-		t.Errorf("the round went to %v, want the newest addresses of the cluster", got)
-	}
-	// The last try went to b, and then to an address that the cluster has no
-	// longer.
-	if got, _ := tries(t, r, map[string]error{}); !slices.Equal(got, []string{"e"}) {
-		t.Errorf("the round went to %v", got)
-	}
-	r.Learn(nil)
-	if got, _ := tries(t, r, all); len(got) != 2 {
-		t.Errorf("the round went to %v, want the addresses of the Upstream", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		away := errors.New("away")
+		all := map[string]error{"a": away, "b": away, "c": away, "d": away, "e": away}
+		r := NewRing([]string{"a", "b"}, fixed(1))
+		r.Learn([]string{"b", "c", "d", "c"})
+		if got, _ := tries(t, r, all); !slices.Equal(got, []string{"c", "d", "a", "b"}) {
+			t.Errorf("the round went to %v, want each address of the cluster once", got)
+		}
+		r.Learn([]string{"e"})
+		if got, _ := tries(t, r, all); !slices.Equal(got, []string{"e", "a", "b"}) {
+			t.Errorf("the round went to %v, want the newest addresses of the cluster", got)
+		}
+		// The last try went to b, and then to an address that the cluster has no
+		// longer.
+		if got, _ := tries(t, r, map[string]error{}); !slices.Equal(got, []string{"e"}) {
+			t.Errorf("the round went to %v", got)
+		}
+		r.Learn(nil)
+		if got, _ := tries(t, r, all); len(got) != 2 {
+			t.Errorf("the round went to %v, want the addresses of the Upstream", got)
+		}
+	})
 }
 
 func TestRingKeepsFewAddresses(t *testing.T) {
 	t.Parallel()
-	many := make([]string, 10*mostTold)
-	away := map[string]error{"own": errors.New("away")}
-	for i := range many {
-		many[i] = fmt.Sprint(i)
-		away[many[i]] = errors.New("away")
-	}
-	r := NewRing([]string{"own"}, nil)
-	r.Learn(many)
-	if got, _ := tries(t, r, away); len(got) != mostTold+1 {
-		t.Errorf("the round went to %d addresses, want %d", len(got), mostTold+1)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		many := make([]string, 10*mostTold)
+		away := map[string]error{"own": errors.New("away")}
+		for i := range many {
+			many[i] = fmt.Sprint(i)
+			away[many[i]] = errors.New("away")
+		}
+		r := NewRing([]string{"own"}, nil)
+		r.Learn(many)
+		if got, _ := tries(t, r, away); len(got) != mostTold+1 {
+			t.Errorf("the round went to %d addresses, want %d", len(got), mostTold+1)
+		}
+	})
 }
 
 func TestRingStopsAtARefusedSignIn(t *testing.T) {
 	t.Parallel()
-	refused := messaging.Refused(messaging.ReasonSignIn, errors.New("wrong password"))
-	r := NewRing([]string{"a", "b", "c"}, fixed(2))
-	got, err := tries(t, r, map[string]error{"a": errors.New("away"), "b": refused})
-	if !errors.Is(err, refused) || !slices.Equal(got, []string{"a", "b"}) {
-		t.Errorf("the round went to %v, %v; want no try after the refused sign-in", got, err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		refused := messaging.Refused(messaging.ReasonSignIn, errors.New("wrong password"))
+		r := NewRing([]string{"a", "b", "c"}, fixed(2))
+		got, err := tries(t, r, map[string]error{"a": errors.New("away"), "b": refused})
+		if !errors.Is(err, refused) || !slices.Equal(got, []string{"a", "b"}) {
+			t.Errorf("the round went to %v, %v; want no try after the refused sign-in", got, err)
+		}
+	})
 }
 
 func TestRingStopsWithItsContext(t *testing.T) {
 	t.Parallel()
-	gone := errors.New("the client is closing")
-	ctx, cancel := context.WithCancelCause(t.Context())
-	n := 0
-	err := NewRing([]string{"a", "b"}, nil).Round(ctx, func(ctx context.Context, _ string) error {
-		n++
-		cancel(gone)
-		return context.Cause(ctx)
+	synctest.Test(t, func(t *testing.T) {
+		gone := errors.New("the client is closing")
+		ctx, cancel := context.WithCancelCause(t.Context())
+		n := 0
+		err := NewRing([]string{"a", "b"}, nil).Round(ctx, func(ctx context.Context, _ string) error {
+			n++
+			cancel(gone)
+			return context.Cause(ctx)
+		})
+		if !errors.Is(err, gone) || n != 1 {
+			t.Errorf("Round = %v after %d tries", err, n)
+		}
 	})
-	if !errors.Is(err, gone) || n != 1 {
-		t.Errorf("Round = %v after %d tries", err, n)
-	}
 }
 
 // What an operator can act on is the error that got furthest, whichever address
@@ -144,12 +157,14 @@ func TestRingTellsTheErrorThatGotFurthest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			for _, order := range [][2]error{{tc.nearer, tc.further}, {tc.further, tc.nearer}} {
-				r := NewRing([]string{"a", "b"}, fixed(1))
-				if _, err := tries(t, r, map[string]error{"a": order[0], "b": order[1]}); err != tc.further { //nolint:errorlint // The very same error.
-					t.Errorf("Round = %v, want %v", err, tc.further)
+			synctest.Test(t, func(t *testing.T) {
+				for _, order := range [][2]error{{tc.nearer, tc.further}, {tc.further, tc.nearer}} {
+					r := NewRing([]string{"a", "b"}, fixed(1))
+					if _, err := tries(t, r, map[string]error{"a": order[0], "b": order[1]}); err != tc.further { //nolint:errorlint // The very same error.
+						t.Errorf("Round = %v, want %v", err, tc.further)
+					}
 				}
-			}
+			})
 		})
 	}
 }

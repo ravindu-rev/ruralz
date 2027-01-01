@@ -6,6 +6,7 @@ package mqtt
 import (
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
@@ -58,18 +59,20 @@ func TestOpenRefusesWhatNoBrokerCouldTake(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			p := wiretest.NewStage(t).Producer("a:1")
-			tc.change(&p)
-			c, err := Open(p)
-			if err == nil {
-				c.Close(wiretest.Canceled())
-			}
-			if (err == nil) != tc.ok {
-				t.Errorf("Open = %v", err)
-			}
-			if err != nil && strings.Contains(err.Error(), "s3cret") {
-				t.Errorf("Open = %v, which tells the password", err)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				p := wiretest.NewStage(t).Producer("a:1")
+				tc.change(&p)
+				c, err := Open(p)
+				if err == nil {
+					c.Close(wiretest.Canceled())
+				}
+				if (err == nil) != tc.ok {
+					t.Errorf("Open = %v", err)
+				}
+				if err != nil && strings.Contains(err.Error(), "s3cret") {
+					t.Errorf("Open = %v, which tells the password", err)
+				}
+			})
 		})
 	}
 }

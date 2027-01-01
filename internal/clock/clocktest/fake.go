@@ -8,6 +8,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"testing/synctest"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -107,6 +108,22 @@ func (f *Fake) Set(t time.Time) {
 		f.mu.Unlock()
 		ft.fire(false, at)
 	}
+}
+
+// Pass is Advance as time passes in a bubble of testing/synctest, in which the
+// caller is: each deadline comes only once every goroutine of the bubble is at
+// rest, and so are they all when Pass returns. A goroutine that a timer woke
+// sees the time that it was woken at, and no time is up for work that takes none.
+func (f *Fake) Pass(d time.Duration) {
+	end := f.Now().Add(max(d, 0))
+	for synctest.Wait(); ; synctest.Wait() {
+		at, armed := f.Next()
+		if !armed || at.After(end) {
+			break
+		}
+		f.Set(at)
+	}
+	f.Set(end)
 }
 
 // Jump moves time forward by d at once, as after a stall: the clock reads

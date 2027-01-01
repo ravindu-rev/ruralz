@@ -52,6 +52,15 @@ func reads(t *testing.T, with *ingresstest.Bench, most int) *ingresstest.Reader 
 	return r
 }
 
+// pings lets the time pass after which a connection that has nothing else to say says that it
+// is there. The broker is another program, so no bubble of testing/synctest knows when it has
+// had its turn: the test moves the clock itself, and no Reader does.
+func pings(t *testing.T, clk *clocktest.Fake) {
+	t.Helper()
+	wiretest.Armed(t, clk, 5*time.Second)
+	clk.Advance(5 * time.Second)
+}
+
 // kept reports an error unless the source told nothing but that it takes messages.
 func kept(t *testing.T, r *ingresstest.Reader) {
 	t.Helper()
@@ -220,7 +229,7 @@ max_qos 0
 		t.Run("messages of QoS 0", func(t *testing.T) {
 			clk := clocktest.New(wiretest.Epoch())
 			with := b.source(t, "1883")
-			with.Subscription.Topics, with.Subscription.Clock, with.Clock, with.Still = []string{"loose/#"}, clk, clk, true
+			with.Subscription.Topics, with.Subscription.Clock = []string{"loose/#"}, clk
 			r := reads(t, with, 2)
 			large := strings.Repeat("x", 4<<10)
 			var all []string
@@ -231,7 +240,7 @@ max_qos 0
 			working := r.Some(t, 2)
 			before := strings.Count(said(t.Context(), t, b), "Received PINGREQ from ruralz-")
 			for n := range 3 {
-				wiretest.Due(t, clk, 5*time.Second)
+				pings(t, clk)
 				b.logs(t, "Received PINGREQ from ruralz-", before+n+1)
 			}
 			r.None(t, "beyond those that the source asked for")
@@ -273,7 +282,7 @@ max_qos 0
 			clk := clocktest.New(wiretest.Epoch())
 			with := b.source(t, "1883")
 			with.Subscription.Topics, with.Subscription.MaxValueBytes, with.Subscription.MaxHeaderBytes = []string{"poison/#"}, 1<<10, 1<<10
-			with.Subscription.Clock, with.Clock, with.Still = clk, clk, true
+			with.Subscription.Clock = clk
 			r := reads(t, with, 3)
 			id := b.client(t, "$share/orders/poison/#", 1)
 			publish(1, "poison/1", large("1"), large("2"), large("3"), "4")
@@ -281,7 +290,7 @@ max_qos 0
 			poison.Pause(true)
 			b.logs(t, "Received UNSUBSCRIBE from "+id, 1)
 			for n := range 3 {
-				wiretest.Due(t, clk, 5*time.Second)
+				pings(t, clk)
 				b.logs(t, "Received PINGREQ from "+id, n+1)
 			}
 			r.None(t, "while the source is paused")

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
@@ -50,7 +51,10 @@ type Bench struct {
 	RefuseSignIn func(refuse bool)
 }
 
-// Run runs the tests that every client passes, each with a bench of its own.
+// Run runs the tests that every client passes, each with a bench of its own. Each is in a
+// bubble of testing/synctest, where time passes only once nobody has anything left to do,
+// so how fast the machine is decides nothing. The broker of a bench is in the process, too,
+// and reached in memory.
 func Run(t *testing.T, bench func(t *testing.T) *Bench) {
 	t.Helper()
 	for _, tc := range []struct {
@@ -72,7 +76,9 @@ func Run(t *testing.T, bench func(t *testing.T) *Bench) {
 		{"a client goes on after a panic at a message", goesOnAfterAPanic},
 		{"a client tells of a panic after which it connects no more", tellsOfAPanic},
 	} {
-		t.Run(tc.name, func(t *testing.T) { tc.run(t, bench(t)) })
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { tc.run(t, bench(t)) })
+		})
 	}
 }
 
@@ -138,7 +144,7 @@ func (c *client) await(t *testing.T, what string, ok func(s messaging.State) boo
 		select {
 		case <-told:
 		case <-time.After(5 * time.Millisecond):
-			c.b.Clock.Advance(time.Second)
+			c.b.Clock.Pass(time.Second)
 		case <-deadline:
 			t.Fatalf("the client never said that it is %s", what)
 		}
@@ -294,7 +300,7 @@ func opensWithoutBroker(t *testing.T, b *Bench) {
 	if err := b.Clock.BlockUntilDue(ctx, at); err != nil {
 		t.Fatal("the message does not wait for a connection")
 	}
-	b.Clock.Advance(b.Producer.ConnectTimeout)
+	b.Clock.Pass(b.Producer.ConnectTimeout)
 	if k, _ := kindOf(p.end(t)); k != resilience.KindConnect {
 		t.Errorf("Publish = %v, want a connect error", p.err)
 	}
@@ -416,7 +422,7 @@ func refusesSignIn(t *testing.T, b *Bench) {
 	if err := b.Clock.BlockUntilDue(ctx, at); err != nil {
 		t.Fatal("the message does not wait for a connection")
 	}
-	b.Clock.Advance(b.Producer.ConnectTimeout)
+	b.Clock.Pass(b.Producer.ConnectTimeout)
 	if k, r := kindOf(p.end(t)); k != resilience.KindRefused || r != messaging.ReasonSignIn {
 		t.Errorf("Publish = %v, want a refused sign-in", p.err)
 	}
@@ -542,7 +548,7 @@ func tellsOfAPanic(t *testing.T, b *Bench) {
 		case <-p.ended:
 			over = true
 		case <-time.After(5 * time.Millisecond):
-			b.Clock.Advance(b.Producer.ConnectTimeout)
+			b.Clock.Pass(b.Producer.ConnectTimeout)
 		case <-deadline:
 			t.Fatal("the publish never ended")
 		}

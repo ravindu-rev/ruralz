@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/eclipse/paho.golang/packets"
 
@@ -92,15 +93,17 @@ func TestWatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			for _, n := range []int{1, 3, 1 << 20} {
-				got, _, err := watched(tc.says, n, forPublisher, 0)
-				if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
-					t.Errorf("in pieces of %d: %v, want %q", n, err, tc.want)
+			synctest.Test(t, func(t *testing.T) {
+				for _, n := range []int{1, 3, 1 << 20} {
+					got, _, err := watched(tc.says, n, forPublisher, 0)
+					if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+						t.Errorf("in pieces of %d: %v, want %q", n, err, tc.want)
+					}
+					if err == nil && !bytes.Equal(got, tc.says) {
+						t.Errorf("in pieces of %d: the library gets %d bytes, want all %d", n, len(got), len(tc.says))
+					}
 				}
-				if err == nil && !bytes.Equal(got, tc.says) {
-					t.Errorf("in pieces of %d: the library gets %d bytes, want all %d", n, len(got), len(tc.says))
-				}
-			}
+			})
 		})
 	}
 }
@@ -109,55 +112,59 @@ func TestWatch(t *testing.T) {
 // messages of QoS 1, so that none of QoS 2 comes.
 func TestWatchTakesWhatItsClientAsksFor(t *testing.T) {
 	t.Parallel()
-	connack := []byte{packets.CONNACK << 4, 3, 0, 0, 0}
-	for _, tc := range []struct {
-		name  string
-		takes kinds
-		want  []byte
-	}{
-		{"forPublisher", forPublisher, []byte{0x40, 0xD0, 0xE0}},
-		{"forConsumer", forConsumer, []byte{0x30, 0x31, 0x32, 0x33, 0x38, 0x39, 0x3A, 0x3B, 0x90, 0xB0, 0xD0, 0xE0}},
-	} {
-		var got []byte
-		for first := range 256 {
-			if _, _, err := watched(append(slices.Clone(connack), byte(first)), 100, tc.takes, 0); err == nil {
-				got = append(got, byte(first))
-			} else if !strings.Contains(err.Error(), fmt.Sprintf("out of place, which begins with 0x%02X", first)) {
-				t.Errorf("%s: a packet that begins with 0x%02X: %v", tc.name, first, err)
+	synctest.Test(t, func(t *testing.T) {
+		connack := []byte{packets.CONNACK << 4, 3, 0, 0, 0}
+		for _, tc := range []struct {
+			name  string
+			takes kinds
+			want  []byte
+		}{
+			{"forPublisher", forPublisher, []byte{0x40, 0xD0, 0xE0}},
+			{"forConsumer", forConsumer, []byte{0x30, 0x31, 0x32, 0x33, 0x38, 0x39, 0x3A, 0x3B, 0x90, 0xB0, 0xD0, 0xE0}},
+		} {
+			var got []byte
+			for first := range 256 {
+				if _, _, err := watched(append(slices.Clone(connack), byte(first)), 100, tc.takes, 0); err == nil {
+					got = append(got, byte(first))
+				} else if !strings.Contains(err.Error(), fmt.Sprintf("out of place, which begins with 0x%02X", first)) {
+					t.Errorf("%s: a packet that begins with 0x%02X: %v", tc.name, first, err)
+				}
+			}
+			if !bytes.Equal(got, tc.want) {
+				t.Errorf("%s takes packets that begin with % X, want % X", tc.name, got, tc.want)
 			}
 		}
-		if !bytes.Equal(got, tc.want) {
-			t.Errorf("%s takes packets that begin with % X, want % X", tc.name, got, tc.want)
-		}
-	}
+	})
 }
 
 // An answer of a broker has as many bytes for a client that consumes as for one that
 // publishes, however large a message may be. The library makes many times as much of some.
 func TestWatchKnowsTheLargestAnswer(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []byte{packets.CONNACK, packets.SUBACK, packets.UNSUBACK, packets.PINGRESP, packets.DISCONNECT} {
-		for _, tc := range []struct {
-			length []byte
-			want   string
-		}{
-			{[]byte{0x7F}, ""},
-			{[]byte{0x80, 0x01}, ""},
-			{[]byte{0xFC, 0xFF, 0x03}, ""},
-			{[]byte{0xFD, 0xFF, 0x03}, "has 65537 bytes, more than 65536"},
-			{[]byte{0xFF, 0xFF, 0xFF, 0x7F}, "has 268435460 bytes, more than 65536"},
-		} {
-			says := append([]byte{kind << 4}, tc.length...)
-			w := &watch{from: bytes.NewReader(says), takes: forConsumer, largest: ingress.MaxMessageBytes, greeted: kind != packets.CONNACK, to: &heard{}}
-			_, err := w.Read(make([]byte, 5))
-			if kind == packets.DISCONNECT && errors.Is(err, io.EOF) {
-				err = nil // The client reads that one by itself.
-			}
-			if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("a packet that begins with % X: %v, want %q", says, err, tc.want)
+	synctest.Test(t, func(t *testing.T) {
+		for _, kind := range []byte{packets.CONNACK, packets.SUBACK, packets.UNSUBACK, packets.PINGRESP, packets.DISCONNECT} {
+			for _, tc := range []struct {
+				length []byte
+				want   string
+			}{
+				{[]byte{0x7F}, ""},
+				{[]byte{0x80, 0x01}, ""},
+				{[]byte{0xFC, 0xFF, 0x03}, ""},
+				{[]byte{0xFD, 0xFF, 0x03}, "has 65537 bytes, more than 65536"},
+				{[]byte{0xFF, 0xFF, 0xFF, 0x7F}, "has 268435460 bytes, more than 65536"},
+			} {
+				says := append([]byte{kind << 4}, tc.length...)
+				w := &watch{from: bytes.NewReader(says), takes: forConsumer, largest: ingress.MaxMessageBytes, greeted: kind != packets.CONNACK, to: &heard{}}
+				_, err := w.Read(make([]byte, 5))
+				if kind == packets.DISCONNECT && errors.Is(err, io.EOF) {
+					err = nil // The client reads that one by itself.
+				}
+				if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("a packet that begins with % X: %v, want %q", says, err, tc.want)
+				}
 			}
 		}
-	}
+	})
 }
 
 // publish returns a PUBLISH whose payload makes it size bytes long.
@@ -182,84 +189,90 @@ func publish(t *testing.T, m packets.Publish, size int) []byte {
 // between the other packets, unless it does not take it.
 func TestWatchHandsOverMessages(t *testing.T) {
 	t.Parallel()
-	const largest = 50
-	connack, pong := []byte{packets.CONNACK << 4, 3, 0, 0, 0}, []byte{packets.PINGRESP << 4, 0}
-	rich := packets.Publish{Topic: "b/é", QoS: 1, PacketID: 0x0203, Retain: true, Duplicate: true, Properties: &packets.Properties{ContentType: "a/b", User: []packets.User{{Key: "k", Value: "v"}}}}
-	says := slices.Concat(
-		connack, publish(t, packets.Publish{Topic: "a", QoS: 1, PacketID: 1}, largest), pong, publish(t, packets.Publish{Topic: "a"}, largest),
-		publish(t, rich, largest+1), publish(t, packets.Publish{Topic: "a"}, largest+1), publish(t, packets.Publish{Topic: "a", QoS: 1}, 8), pong,
-		publish(t, packets.Publish{Topic: strings.Repeat("t", 65535), QoS: 1, PacketID: 7}, 3*windowBytes+65535), []byte{packets.PUBLISH << 4, 4, 0, 1, 'e', 0},
-	)
-	x := func(n int) string { return strings.Repeat("x", n) }
-	plain := func(id uint16, qos byte, topic, value string) string {
-		return fmt.Sprintf("%d of QoS %d: %q with [] of the type %q and %q", id, qos, topic, "", value)
-	}
-	want := []string{
-		"one of QoS 1, large false, taken true", plain(1, 1, "a", x(largest-8)),
-		"one of QoS 0, large false, taken true", plain(0, 0, "a", x(largest-6)),
-		"one of QoS 1, large true, taken true", fmt.Sprintf(`515 of QoS 1: "b/é" with [{"k" "v"}] of the type "a/b" and %q`, x(largest+1-24)),
-		"one of QoS 0, large true, taken false",
-		"one of QoS 1, large false, taken true", plain(0, 1, "a", ""),
-		"one of QoS 1, large true, taken true", plain(7, 1, strings.Repeat("t", 65535), x(3*windowBytes-9)),
-		"one of QoS 0, large false, taken true", plain(0, 0, "e", ""),
-	}
-	for _, n := range []int{1, 3, 7, 1 << 20} {
-		to := &heard{refuses: func(c call) bool { return c.large && c.qos == 0 }}
-		got, err := io.ReadAll(&watch{from: &stream{says, n}, takes: forConsumer, largest: largest, to: to})
-		if err != nil || !bytes.Equal(got, slices.Concat(connack, pong, pong)) {
-			t.Errorf("in pieces of %d: the library gets % X and %v, want nothing of a message", n, got, err)
+	synctest.Test(t, func(t *testing.T) {
+		const largest = 50
+		connack, pong := []byte{packets.CONNACK << 4, 3, 0, 0, 0}, []byte{packets.PINGRESP << 4, 0}
+		rich := packets.Publish{Topic: "b/é", QoS: 1, PacketID: 0x0203, Retain: true, Duplicate: true, Properties: &packets.Properties{ContentType: "a/b", User: []packets.User{{Key: "k", Value: "v"}}}}
+		says := slices.Concat(
+			connack, publish(t, packets.Publish{Topic: "a", QoS: 1, PacketID: 1}, largest), pong, publish(t, packets.Publish{Topic: "a"}, largest),
+			publish(t, rich, largest+1), publish(t, packets.Publish{Topic: "a"}, largest+1), publish(t, packets.Publish{Topic: "a", QoS: 1}, 8), pong,
+			publish(t, packets.Publish{Topic: strings.Repeat("t", 65535), QoS: 1, PacketID: 7}, 3*windowBytes+65535), []byte{packets.PUBLISH << 4, 4, 0, 1, 'e', 0},
+		)
+		x := func(n int) string { return strings.Repeat("x", n) }
+		plain := func(id uint16, qos byte, topic, value string) string {
+			return fmt.Sprintf("%d of QoS %d: %q with [] of the type %q and %q", id, qos, topic, "", value)
 		}
-		if !slices.Equal(to.all, want) {
-			t.Errorf("in pieces of %d: the client gets\n%.100q, want\n%.100q", n, to.all, want)
+		want := []string{
+			"one of QoS 1, large false, taken true", plain(1, 1, "a", x(largest-8)),
+			"one of QoS 0, large false, taken true", plain(0, 0, "a", x(largest-6)),
+			"one of QoS 1, large true, taken true", fmt.Sprintf(`515 of QoS 1: "b/é" with [{"k" "v"}] of the type "a/b" and %q`, x(largest+1-24)),
+			"one of QoS 0, large true, taken false",
+			"one of QoS 1, large false, taken true", plain(0, 1, "a", ""),
+			"one of QoS 1, large true, taken true", plain(7, 1, strings.Repeat("t", 65535), x(3*windowBytes-9)),
+			"one of QoS 0, large false, taken true", plain(0, 0, "e", ""),
 		}
-	}
+		for _, n := range []int{1, 3, 7, 1 << 20} {
+			to := &heard{refuses: func(c call) bool { return c.large && c.qos == 0 }}
+			got, err := io.ReadAll(&watch{from: &stream{says, n}, takes: forConsumer, largest: largest, to: to})
+			if err != nil || !bytes.Equal(got, slices.Concat(connack, pong, pong)) {
+				t.Errorf("in pieces of %d: the library gets % X and %v, want nothing of a message", n, got, err)
+			}
+			if !slices.Equal(to.all, want) {
+				t.Errorf("in pieces of %d: the client gets\n%.100q, want\n%.100q", n, to.all, want)
+			}
+		}
+	})
 }
 
 // The client says whether it has room for a message before anything of that is read
 // but its length.
 func TestWatchAsksBeforeItReads(t *testing.T) {
 	t.Parallel()
-	tail := append([]byte{0, 1, 'a', 0}, make([]byte, windowBytes)...)
-	head := binary.AppendUvarint([]byte{packets.PUBLISH << 4}, uint64(len(tail)))
-	from := bytes.NewReader(slices.Concat(head, tail))
-	to := &heard{refuses: func(call) bool {
-		if from.Len() != len(tail) {
-			t.Errorf("%d bytes are left when the client is asked, want the %d after the length", from.Len(), len(tail))
+	synctest.Test(t, func(t *testing.T) {
+		tail := append([]byte{0, 1, 'a', 0}, make([]byte, windowBytes)...)
+		head := binary.AppendUvarint([]byte{packets.PUBLISH << 4}, uint64(len(tail)))
+		from := bytes.NewReader(slices.Concat(head, tail))
+		to := &heard{refuses: func(call) bool {
+			if from.Len() != len(tail) {
+				t.Errorf("%d bytes are left when the client is asked, want the %d after the length", from.Len(), len(tail))
+			}
+			return false
+		}}
+		if _, err := io.ReadAll(&watch{from: from, takes: forConsumer, largest: 1 << 20, greeted: true, to: to}); err != nil || len(to.all) != 2 {
+			t.Errorf("the client gets %.100q, and %v", to.all, err)
 		}
-		return false
-	}}
-	if _, err := io.ReadAll(&watch{from: from, takes: forConsumer, largest: 1 << 20, greeted: true, to: to}); err != nil || len(to.all) != 2 {
-		t.Errorf("the client gets %.100q, and %v", to.all, err)
-	}
+	})
 }
 
 // A message that ends before its content is none.
 func TestWatchKnowsTheEndOfAMessage(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		says []byte
-		want error
-	}{
-		"nothing":                     {[]byte{0x30, 0}, errShort},
-		"half a length":               {[]byte{0x30, 1, 0}, errShort},
-		"a topic too long":            {append([]byte{0x30, 60, 0, 59}, make([]byte, 58)...), errShort},
-		"no Packet ID":                {append([]byte{0x32, 60, 0, 58}, make([]byte, 58)...), errShort},
-		"half of a Packet ID":         {append([]byte{0x32, 60, 0, 57}, make([]byte, 58)...), errShort},
-		"no properties":               {[]byte{0x30, 3, 0, 1, 'a'}, errShort},
-		"no properties after the ID":  {[]byte{0x32, 5, 0, 1, 'a', 0, 1}, errShort},
-		"half a length of properties": {[]byte{0x30, 4, 0, 1, 'a', 0x80}, errShort},
-		"properties too long":         {[]byte{0x30, 5, 0, 1, 'a', 2, 1}, errShort},
-		"properties without an end":   {[]byte{0x30, 9, 0, 1, 'a', 0x80, 0x80, 0x80, 0x80, 0, 0}, errEndless},
-		"an unknown property":         {[]byte{0x30, 5, 0, 1, 'a', 1, 0x7F}, errProtocol},
-		"half a property":             {[]byte{0x30, 5, 0, 1, 'a', 1, packets.PropContentType}, errShort},
-		"a property of a CONNACK":     {[]byte{0x30, 7, 0, 1, 'a', 3, packets.PropReceiveMaximum, 0, 1}, errProtocol},
-	} {
-		to := &heard{}
-		w := &watch{from: bytes.NewReader(tc.says), takes: forConsumer, largest: 100, greeted: true, to: to}
-		if _, err := w.Read(make([]byte, 100)); !errors.Is(err, tc.want) || len(to.all) != 1 {
-			t.Errorf("%s: %v, want %v; the client gets %q", name, err, tc.want, to.all)
+	synctest.Test(t, func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			says []byte
+			want error
+		}{
+			"nothing":                     {[]byte{0x30, 0}, errShort},
+			"half a length":               {[]byte{0x30, 1, 0}, errShort},
+			"a topic too long":            {append([]byte{0x30, 60, 0, 59}, make([]byte, 58)...), errShort},
+			"no Packet ID":                {append([]byte{0x32, 60, 0, 58}, make([]byte, 58)...), errShort},
+			"half of a Packet ID":         {append([]byte{0x32, 60, 0, 57}, make([]byte, 58)...), errShort},
+			"no properties":               {[]byte{0x30, 3, 0, 1, 'a'}, errShort},
+			"no properties after the ID":  {[]byte{0x32, 5, 0, 1, 'a', 0, 1}, errShort},
+			"half a length of properties": {[]byte{0x30, 4, 0, 1, 'a', 0x80}, errShort},
+			"properties too long":         {[]byte{0x30, 5, 0, 1, 'a', 2, 1}, errShort},
+			"properties without an end":   {[]byte{0x30, 9, 0, 1, 'a', 0x80, 0x80, 0x80, 0x80, 0, 0}, errEndless},
+			"an unknown property":         {[]byte{0x30, 5, 0, 1, 'a', 1, 0x7F}, errProtocol},
+			"half a property":             {[]byte{0x30, 5, 0, 1, 'a', 1, packets.PropContentType}, errShort},
+			"a property of a CONNACK":     {[]byte{0x30, 7, 0, 1, 'a', 3, packets.PropReceiveMaximum, 0, 1}, errProtocol},
+		} {
+			to := &heard{}
+			w := &watch{from: bytes.NewReader(tc.says), takes: forConsumer, largest: 100, greeted: true, to: to}
+			if _, err := w.Read(make([]byte, 100)); !errors.Is(err, tc.want) || len(to.all) != 1 {
+				t.Errorf("%s: %v, want %v; the client gets %q", name, err, tc.want, to.all)
+			}
 		}
-	}
+	})
 }
 
 // zeros has as many bytes as anybody reads.
@@ -293,61 +306,67 @@ func filled(head []byte) io.Reader {
 // with a byte more, and gets what it has to know of it.
 func TestWatchReadsPastOversizeMessages(t *testing.T) {
 	t.Parallel()
-	pong := []byte{packets.PINGRESP << 4, 0}
-	for qos, want := range []string{`0 of QoS 0: "a" with 67108865 bytes`, `7 of QoS 1: "a" with 67108865 bytes`} {
-		to := &heard{}
-		w := &watch{from: io.MultiReader(oneOf(byte(qos), ingress.MaxMessageBytes+1), bytes.NewReader(pong)), takes: forConsumer, largest: 100, greeted: true, to: to}
-		if got, err := io.ReadAll(w); err != nil || !bytes.Equal(got, pong) || !slices.Equal(to.all, []string{want}) {
-			t.Errorf("QoS %d: the library gets % X and %v, and the client %q, want %q alone", qos, got, err, to.all, want)
+	synctest.Test(t, func(t *testing.T) {
+		pong := []byte{packets.PINGRESP << 4, 0}
+		for qos, want := range []string{`0 of QoS 0: "a" with 67108865 bytes`, `7 of QoS 1: "a" with 67108865 bytes`} {
+			to := &heard{}
+			w := &watch{from: io.MultiReader(oneOf(byte(qos), ingress.MaxMessageBytes+1), bytes.NewReader(pong)), takes: forConsumer, largest: 100, greeted: true, to: to}
+			if got, err := io.ReadAll(w); err != nil || !bytes.Equal(got, pong) || !slices.Equal(to.all, []string{want}) {
+				t.Errorf("QoS %d: the library gets % X and %v, and the client %q, want %q alone", qos, got, err, to.all, want)
+			}
 		}
-	}
-	to := &kept{}
-	if _, err := io.ReadAll(reading(oneOf(1, ingress.MaxMessageBytes), to)); err != nil || len(to.all) != 1 || len(to.all[0].Value) != ingress.MaxMessageBytes-11 {
-		t.Errorf("the client gets %d messages, and %v, want one with all of its value", len(to.all), err)
-	}
+		to := &kept{}
+		if _, err := io.ReadAll(reading(oneOf(1, ingress.MaxMessageBytes), to)); err != nil || len(to.all) != 1 || len(to.all[0].Value) != ingress.MaxMessageBytes-11 {
+			t.Errorf("the client gets %d messages, and %v, want one with all of its value", len(to.all), err)
+		}
+	})
 }
 
 // What is read of a message counts, whether the client takes it or not, so that one
 // that comes slowly is seen to get on.
 func TestWatchCountsTheMessagesAlone(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		says []byte
-		want bool
-	}{
-		"an answer to a ping":     {[]byte{packets.PINGRESP << 4, 0}, false},
-		"a SUBACK":                {[]byte{packets.SUBACK << 4, 4, 0, 1, 0, 1}, false},
-		"a message":               {[]byte{0x30, 4, 0, 1, 'a'}, true},
-		"one that nobody gets":    {[]byte{0x32, 6, 0, 1, 'a'}, true},
-		"one that has not begun":  {[]byte{0x30, 4}, false},
-		"a large one that begins": {append([]byte{0x30, 100, 0, 1, 'a'}, make([]byte, 50)...), true},
-	} {
-		w := &watch{from: bytes.NewReader(tc.says), takes: forConsumer, largest: 50, greeted: true, to: &heard{refuses: func(c call) bool { return c.qos > 0 }}}
-		_, _ = io.Copy(io.Discard, w)
-		if got := w.pieces.Load() > 0; got != tc.want {
-			t.Errorf("%s: counted %v, want %v", name, got, tc.want)
+	synctest.Test(t, func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			says []byte
+			want bool
+		}{
+			"an answer to a ping":     {[]byte{packets.PINGRESP << 4, 0}, false},
+			"a SUBACK":                {[]byte{packets.SUBACK << 4, 4, 0, 1, 0, 1}, false},
+			"a message":               {[]byte{0x30, 4, 0, 1, 'a'}, true},
+			"one that nobody gets":    {[]byte{0x32, 6, 0, 1, 'a'}, true},
+			"one that has not begun":  {[]byte{0x30, 4}, false},
+			"a large one that begins": {append([]byte{0x30, 100, 0, 1, 'a'}, make([]byte, 50)...), true},
+		} {
+			w := &watch{from: bytes.NewReader(tc.says), takes: forConsumer, largest: 50, greeted: true, to: &heard{refuses: func(c call) bool { return c.qos > 0 }}}
+			_, _ = io.Copy(io.Discard, w)
+			if got := w.pieces.Load() > 0; got != tc.want {
+				t.Errorf("%s: counted %v, want %v", name, got, tc.want)
+			}
 		}
-	}
+	})
 }
 
 // What a broker says with a reason code is in the error, cut where it is long.
 func TestWhatABrokerSaysIsCut(t *testing.T) {
 	t.Parallel()
-	text := "because " + strings.Repeat("x", 1000)
-	p := &packets.Properties{ReasonString: text, ServerReference: "other " + text}
-	for name, err := range map[string]error{
-		"a PUBACK":     confirmation(&packets.Puback{ReasonCode: 0x80, Properties: p}),
-		"a SUBACK":     ungranted(0x87, strings.Repeat("a/", 1000), text),
-		"a DISCONNECT": parted(&packets.Disconnect{ReasonCode: 0x9C, Properties: p}),
-	} {
-		if s := err.Error(); !strings.Contains(s, "because xxx") || len(s) > 1000 {
-			t.Errorf("%s: an error of %d bytes: %s", name, len(s), s)
+	synctest.Test(t, func(t *testing.T) {
+		text := "because " + strings.Repeat("x", 1000)
+		p := &packets.Properties{ReasonString: text, ServerReference: "other " + text}
+		for name, err := range map[string]error{
+			"a PUBACK":     confirmation(&packets.Puback{ReasonCode: 0x80, Properties: p}),
+			"a SUBACK":     ungranted(0x87, strings.Repeat("a/", 1000), text),
+			"a DISCONNECT": parted(&packets.Disconnect{ReasonCode: 0x9C, Properties: p}),
+		} {
+			if s := err.Error(); !strings.Contains(s, "because xxx") || len(s) > 1000 {
+				t.Errorf("%s: an error of %d bytes: %s", name, len(s), s)
+			}
 		}
-	}
-	var e *messaging.Error
-	if err := confirmation(&packets.Puback{ReasonCode: 0x80}); !errors.As(err, &e) {
-		t.Errorf("confirmation without properties = %v", err)
-	}
+		var e *messaging.Error
+		if err := confirmation(&packets.Puback{ReasonCode: 0x80}); !errors.As(err, &e) {
+			t.Errorf("confirmation without properties = %v", err)
+		}
+	})
 }
 
 // Whatever a broker sends, the watch does the same in any pieces. The library can
