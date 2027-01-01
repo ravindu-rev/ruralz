@@ -11,7 +11,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ravindu-rev/ruralz/internal/ai/provider"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // The fields of the body that InvokeModel takes for a Claude model: those of Anthropic
@@ -96,15 +98,21 @@ func invokeSettings() []string {
 }
 
 // ProviderHeader returns what the function of that name does, and for InvokeModel the
-// header fields of that API too, which the decoder has held to its rules. For any other
-// API they mean nothing.
+// header fields of that API too, which the decoder has held to its rules. A request in the
+// API of OpenAI that names a guardrail has the fields that do so, since no provider gets it
+// but one that runs the guardrail (Suits). To any other request these fields mean nothing.
 func (e Endpoint) ProviderHeader(in http.Header, allowedBetas []string) http.Header {
 	out := ProviderHeader(in, allowedBetas)
-	if e.API == APIInvoke {
-		for _, name := range append(invokeSettings(), headerAccept, headerLabels) {
-			if v := in.Values(name); len(v) > 0 {
-				out[name] = slices.Clone(v)
-			}
+	var more []string
+	switch {
+	case e.API == APIInvoke:
+		more = append(invokeSettings(), headerAccept, headerLabels)
+	case e.namesGuardrail(in):
+		more = guardrailFields()
+	}
+	for _, name := range more {
+		if v := in.Values(name); len(v) > 0 {
+			out[name] = slices.Clone(v)
 		}
 	}
 	return out
@@ -237,12 +245,17 @@ func mayBeClaude(model string) bool {
 	return has(unnamed, typ)
 }
 
-// Suits returns the Refusal of a request that no provider can be asked for with the model
-// that it calls so, or nil. The body of InvokeModel is that of one family of models, and any
-// other API of a native Route is the same for all models of its provider.
-func (r *Request) Suits(model string) error {
-	if r.API == APIInvoke && !mayBeClaude(model) {
+// Suits returns the Refusal of a request that the provider to cannot be asked for with the
+// model that it calls so, or nil. The body of InvokeModel is that of one family of models,
+// and any other API of a native Route is the same for all models of its provider. A guardrail
+// that the client names has to run, which it does at Amazon Bedrock alone.
+func (r *Request) Suits(to *v1alpha1.AIProviderSpec, model string) error {
+	switch {
+	case r.API == APIInvoke && !mayBeClaude(model):
 		return refuse("path", "asks for InvokeModel, which goes with a Claude model alone")
+	case r.guardrail && !provider.RunsGuardrails(to):
+		return refuse("header."+strings.ToLower(headerGuardrail), "names a guardrail, which runs at Amazon Bedrock alone")
+	default:
+		return nil
 	}
-	return nil
 }

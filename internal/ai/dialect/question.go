@@ -390,10 +390,14 @@ func (r *Request) digest(q *Question, in http.Header, list []stretch) error {
 // answers by (ProviderHeader).
 func (r *Request) questionHeader() []string {
 	names := []string{"Anthropic-Version", "Anthropic-Beta", "Openai-Beta"}
-	if r.API == APIInvoke {
+	switch {
+	case r.API == APIInvoke:
 		return append(names, invokeSettings()...)
+	case r.guardrail:
+		return append(names, guardrailFields()...)
+	default:
+		return names
 	}
-	return names
 }
 
 // fieldValues yields the values of a header field that takes a list of words.

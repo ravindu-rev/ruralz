@@ -188,7 +188,7 @@ func newRig(t *testing.T) *rig {
 		node: handlertest.NewNode(),
 	}
 	var d net.Dialer
-	g.manager = upstream.NewManager(upstream.Options{Clock: g.clk, Resolver: discoverytest.NoNames{}, Rand: lowSource{}, Dial: d.DialContext, Tracer: g.spans})
+	g.manager = upstream.NewManager(upstream.Options{Clock: g.clk, Resolver: names{}, Rand: lowSource{}, Dial: d.DialContext, Tracer: g.spans})
 	g.routing = routing.New(routing.Options{Clock: g.clk, Rand: lowSource{}}).NewSet()
 	g.factory = credential.Factory{Registry: upstreamcred.NewRegistry(upstreamcred.Options{Clock: g.clk}), Clock: g.clk}
 	g.env = Env{
@@ -208,11 +208,30 @@ func newRig(t *testing.T) *rig {
 	return g
 }
 
+// bedrockHost is a name of Amazon Bedrock that the mocks of a rig have beside their address.
+const bedrockHost = "bedrock-runtime.eu-west-1.amazonaws.com"
+
+// names is a DNS client that knows bedrockHost alone.
+type names struct{ discoverytest.NoNames }
+
+// LookupIPAddr answers with the address of the mocks.
+func (n names) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, error) {
+	if host != bedrockHost {
+		return n.NoNames.LookupIPAddr(ctx, host)
+	}
+	return []net.IPAddr{{IP: net.IPv4(127, 0, 0, 1)}}, nil
+}
+
+// atBedrock has the Node call the mock of a provider by a name of Amazon Bedrock.
+func atBedrock(s *v1alpha1.AIProviderSpec) {
+	s.BaseURL = strings.Replace(s.BaseURL, "127.0.0.1", bedrockHost, 1)
+}
+
 // provider starts the mock of an account of dialect d and makes the AIProvider name
 // of it.
 func (g *rig) provider(name string, d v1alpha1.AIDialect, change ...func(*v1alpha1.AIProviderSpec)) *mockai.Server {
 	g.t.Helper()
-	leaf, err := g.ca.Server("127.0.0.1")
+	leaf, err := g.ca.Server("127.0.0.1", bedrockHost)
 	if err != nil {
 		g.t.Fatal(err)
 	}

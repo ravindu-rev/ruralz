@@ -80,6 +80,31 @@ func BaseURL(p *v1alpha1.AIProviderSpec) string {
 	}
 }
 
+// RunsGuardrails reports whether the provider p runs a guardrail that the header of a
+// request in the API of OpenAI names. The runtime endpoints of Amazon Bedrock do, and no
+// other server of that API, its mantle endpoints included
+// (https://docs.aws.amazon.com/bedrock/latest/userguide/endpoints.html).
+func RunsGuardrails(p *v1alpha1.AIProviderSpec) bool {
+	u, err := url.Parse(p.BaseURL)
+	return err == nil && p.Dialect == v1alpha1.AIDialectOpenAI && bedrockRuntime(u.Hostname())
+}
+
+// bedrockRuntime reports whether host is a name that AWS gives a runtime endpoint of
+// Bedrock: that of a Region, over IPv4 alone or IPv6 too, FIPS or not, or that of an
+// interface endpoint in a VPC.
+func bedrockRuntime(host string) bool {
+	labels := strings.Split(strings.TrimSuffix(strings.ToLower(host), "."), ".")
+	inside := ""
+	if strings.HasPrefix(labels[0], "vpce-") {
+		labels, inside = labels[1:], "vpce."
+	}
+	if len(labels) < 3 || labels[0] != "bedrock-runtime" && labels[0] != "bedrock-runtime-fips" {
+		return false
+	}
+	domain := strings.Join(labels[2:], ".")
+	return domain == inside+awspartition.Domain(labels[1]) || inside == "" && domain == "api.aws"
+}
+
 // CallURL returns the URL at which the provider of dialect d with the base URL
 // base, one that ParseBaseURL accepts, serves path, the escaped path of an
 // operation of its API, with query, a raw query. The path follows that of base.

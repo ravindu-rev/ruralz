@@ -271,6 +271,7 @@ func TestSuits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	to := &v1alpha1.AIProviderSpec{Dialect: v1alpha1.AIDialectBedrock}
 	for model, want := range map[string]bool{
 		claudeModel:             true,
 		"us." + claudeModel:     true,
@@ -298,9 +299,9 @@ func TestSuits(t *testing.T) {
 		"arn:aws:sagemaker:us-east-1:111122223333:endpoint/abc":          false,
 		"arn:aws:sagemaker:us-east-1:111122223333:provisioned-model/abc": false,
 	} {
-		call, err := r.Call(nil, Attempt{Provider: &v1alpha1.AIProviderSpec{}, Model: model})
+		call, err := r.Call(nil, Attempt{Provider: to, Model: model})
 		if want {
-			if err != nil || call == nil || r.Suits(model) != nil {
+			if err != nil || call == nil || r.Suits(to, model) != nil {
 				t.Errorf("%q is refused: %v", model, err)
 			}
 			continue
@@ -309,8 +310,8 @@ func TestSuits(t *testing.T) {
 			t.Errorf("%q gets a call", model)
 		}
 		checkRefusal(t, err, "path")
-		checkRefusal(t, r.Suits(model), "path")
-		if err := converse.Suits(model); err != nil {
+		checkRefusal(t, r.Suits(to, model), "path")
+		if err := converse.Suits(to, model); err != nil {
 			t.Errorf("Converse with %q: %v", model, err)
 		}
 	}

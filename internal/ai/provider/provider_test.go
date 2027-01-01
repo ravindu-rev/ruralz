@@ -88,3 +88,41 @@ func TestCallURL(t *testing.T) {
 		t.Errorf("CallURL of a path that is no escaped path = %v, want an error", u)
 	}
 }
+
+// TestRunsGuardrails: the runtime endpoints of Amazon Bedrock run the guardrail that a request
+// in the API of OpenAI names, under each name that AWS gives them. A server behind another
+// name, one that only looks like them and a provider of another dialect do not.
+func TestRunsGuardrails(t *testing.T) {
+	for base, want := range map[string]bool{
+		"https://bedrock-runtime.eu-west-1.amazonaws.com/openai":                          true,
+		"https://bedrock-runtime.eu-west-1.amazonaws.com:443/openai":                      true,
+		"https://Bedrock-Runtime.EU-West-1.AmazonAWS.com./openai":                         true,
+		"https://bedrock-runtime-fips.us-gov-west-1.amazonaws.com/openai":                 true,
+		"https://bedrock-runtime.eu-west-1.api.aws/openai":                                true,
+		"https://bedrock-runtime.eusc-de-east-1.amazonaws.eu/openai":                      true,
+		"https://vpce-0a1b-2c3d.bedrock-runtime.eu-west-1.vpce.amazonaws.com/openai":      true,
+		"https://vpce-0a1b-2c3d-eu-west-1a.bedrock-runtime.eu-west-1.vpce.amazonaws.com/": true,
+
+		"":                       false,
+		"https://api.openai.com": false,
+		"https://bedrock-mantle.eu-west-1.api.aws":                                      false,
+		"https://bedrock.eu-west-1.amazonaws.com/openai":                                false,
+		"https://bedrock-runtime.eu-west-1.amazonaws.com.example/openai":                false,
+		"https://bedrock-runtime.eusc-de-east-1.amazonaws.com/openai":                   false,
+		"https://bedrock-runtime.example/openai":                                        false,
+		"https://eu-west-1.amazonaws.com/openai":                                        false,
+		"https://a.bedrock-runtime.eu-west-1.amazonaws.com/openai":                      false,
+		"https://vpce-0a1b-2c3d.bedrock-runtime.eu-west-1.amazonaws.com/openai":         false,
+		"https://vpce-0a1b-2c3d.bedrock-runtime.eu-west-1.vpce.amazonaws.com.example/x": false,
+		"https://[::1]/openai":                                                          false,
+	} {
+		if got := RunsGuardrails(&v1alpha1.AIProviderSpec{Dialect: v1alpha1.AIDialectOpenAI, BaseURL: base}); got != want {
+			t.Errorf("%q runs guardrails: %v, want %v", base, got, want)
+		}
+	}
+	for _, d := range []v1alpha1.AIDialect{v1alpha1.AIDialectBedrock, v1alpha1.AIDialectMistral, v1alpha1.AIDialectAnthropic} {
+		if RunsGuardrails(&v1alpha1.AIProviderSpec{Dialect: d, BaseURL: "https://bedrock-runtime.eu-west-1.amazonaws.com"}) {
+			t.Errorf("a provider of dialect %s runs the guardrail of the API of OpenAI", d)
+		}
+	}
+}

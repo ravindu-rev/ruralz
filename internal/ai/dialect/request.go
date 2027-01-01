@@ -64,6 +64,8 @@ type Request struct {
 	// query is that of the client, which goes to the provider as it came, and alt the
 	// value of its alt.
 	query, alt string
+	// guardrail reports that the header names a guardrail of Bedrock, which has to run.
+	guardrail bool
 
 	cost     int64
 	top      list
@@ -306,15 +308,15 @@ var errStoredIDs = errors.New("dialect: the attempt has another number of stored
 // the provider. OpenAI gets the body of the client then, with those edits.
 //
 // A Refusal says that the provider cannot be asked for this. On the façade, and
-// for a model that Suits refuses, that is so for the one candidate, and another may
-// well be. A SizeError says that the body would be larger than a.MaxBody. With any
-// error there is no Call, nor a part of one.
+// for a provider or a model that Suits refuses, that is so for the one candidate, and
+// another may well be. A SizeError says that the body would be larger than a.MaxBody.
+// With any error there is no Call, nor a part of one.
 func (r *Request) Call(header http.Header, a Attempt) (*Call, error) {
+	if err := r.Suits(a.Provider, a.Model); err != nil {
+		return nil, err
+	}
 	if r.Facade && a.Provider.Dialect != r.Dialect {
 		return r.translate(header, a)
-	}
-	if err := r.Suits(a.Model); err != nil {
-		return nil, err
 	}
 	c := &Call{
 		Method: r.Method(), Path: r.Path(a.Model), Query: r.query,

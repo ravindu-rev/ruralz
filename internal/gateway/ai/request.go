@@ -136,11 +136,12 @@ func (r *run) callFor(c *modelcall.Candidate, request *dialect.Request, ids []st
 }
 
 // fits reports whether the candidate c can take the request of the client. In the client's
-// own dialect that depends on its model alone. For another one the Node makes the call to
-// find out, and keeps nothing of it. Without memory for that, the answer is yes.
+// own dialect that depends on its provider and its model alone. For another one the Node
+// makes the call to find out, and keeps nothing of it. Without memory for that, the answer
+// is yes.
 func (r *run) fits(c *modelcall.Candidate) bool {
 	if !r.request.Facade || c.Provider.Spec.Dialect == r.request.Dialect {
-		return r.request.Suits(c.Model) == nil
+		return r.request.Suits(c.Provider.Spec, c.Model) == nil
 	}
 	r.drop()
 	err := modelcall.Reserving(&r.memory, func(m dialect.Memory) (int64, error) {

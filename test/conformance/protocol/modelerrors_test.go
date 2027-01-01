@@ -173,6 +173,12 @@ func modelErrors(c modelRequest) []modelError {
 		// The other providers refuse a prompt in an answer, which passes.
 		out = append(out, modelError{"a prompt that the provider refuses", ask(model, as), failing(mockai.PolicyRefused), http.StatusBadRequest, "RZ-AI-012", "", nil, "the content policy of the provider refuses the request "})
 	}
+	if c.facade || c.dialect == v1alpha1.AIDialectOpenAI {
+		// Amazon Bedrock runs it, and none of these providers is there.
+		guarded := func(r *request) { r.Header = append(r.Header, [2]string{"X-Amzn-Bedrock-GuardrailIdentifier", "gr1"}) }
+		const field = "header.x-amzn-bedrock-guardrailidentifier"
+		out = append(out, modelError{"a guardrail that the provider does not run", ask(model, guarded), nil, http.StatusBadRequest, "RZ-AI-002", field, nil, field + " names a guardrail"})
+	}
 	if c.facade {
 		// On the other surface the answer passes without the Node holding it.
 		long := &mockai.Answer{Text: []string{strings.Repeat("x", answerLimit)}}

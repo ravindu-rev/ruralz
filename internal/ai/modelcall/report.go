@@ -23,9 +23,9 @@ type Report interface {
 	// is cooling or whose breaker is open.
 	Skipped(call *Call, c *Candidate, err error)
 	// Unfit takes a candidate that call passes over because its dialect cannot express
-	// the request or the API of that does not go with its model, for which err is a
-	// dialect.Refusal. It hears of each once, as its turn comes, and so of none whose turn
-	// never does.
+	// the request, the API of that does not go with its model or its provider does not run
+	// the guardrail that the client names, for which err is a dialect.Refusal. It hears of
+	// each once, as its turn comes, and so of none whose turn never does.
 	Unfit(call *Call, c *Candidate, err error)
 	// Failed takes each attempt that has ended with a Failure, retries of one
 	// candidate included. Its Settlement is SettlementFailed for one that never
