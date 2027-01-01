@@ -14,8 +14,8 @@ import (
 )
 
 // TestParseReleaseTag: a release tag is vX.Y.Z without leading zeros;
-// anything else, a pre-release, build metadata or a Go PDK's tag
-// included, is no release tag.
+// anything else, a pre-release, build metadata, a Go PDK's tag and that of a
+// copy of the compiler included, is no release tag.
 func TestParseReleaseTag(t *testing.T) {
 	good := map[string]releaseVersion{
 		"v0.1.0":   {0, 1, 0},
@@ -28,7 +28,7 @@ func TestParseReleaseTag(t *testing.T) {
 			t.Errorf("parseReleaseTag(%q) = %+v, %t; want %+v", tag, v, ok, want)
 		}
 	}
-	for _, tag := range []string{"0.1.0", "v0.1", "v01.1.0", "v0.01.0", "v0.1.0-rc.1", "v0.1.0+meta", "refs/tags/v0.1.0", "sdk/go/v0.1.0", "v1234567890.0.0", ""} {
+	for _, tag := range []string{"0.1.0", "v0.1", "v01.1.0", "v0.01.0", "v0.1.0-rc.1", "v0.1.0+meta", "refs/tags/v0.1.0", "sdk/go/v0.1.0", "dotnet-compiler-10.0.0-rc.1.26357.1", "dotnet-compiler-10.0.0", "v1234567890.0.0", ""} {
 		if v, ok := parseReleaseTag(tag); ok {
 			t.Errorf("parseReleaseTag(%q) = %+v, want no release tag", tag, v)
 		}

@@ -51,7 +51,11 @@
 #   nuget-packages make pdk-dotnet: every NuGet package that a build of the C#
 #                  PDK or of a Plugin restores (bin/nuget-packages/), the
 #                  compiler NativeAOT-LLVM among them, so that no build asks a
-#                  feed
+#                  feed. What the feed of a package does not give comes from
+#                  the copy of the compiler, a release of this repository
+#                  (docs/engineering/02-repository-layout-and-conventions.md
+#                  "C# PDK toolchain"); make dotnet-compiler-copy: the files of
+#                  that release
 #   dotnet-wasi-sdk
 #                  make pdk-dotnet: the WASI SDK that this compiler links a
 #                  Plugin with, and its C library (bin/dotnet-wasi-sdk/), at
@@ -226,15 +230,27 @@ platform() {
   echo "$os-$arch"
 }
 
-# fetch <url> <digest> <file> downloads url to file and checks its digest.
-fetch() {
-  curl -fsSL --retry 3 -o "$3" "$1"
+# download <url> <digest> <file> downloads url to file and succeeds when the
+# file has that digest. Otherwise it fails and says what url gave: another file,
+# or none. A server that takes longer than 30 s to connect, or that sends next to
+# nothing for a minute, gives none.
+download() {
   local got
+  if ! curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 100 --speed-time 60 -o "$3" "$1"; then
+    echo "install-tools: no file from $1" >&2
+    return 1
+  fi
   got=$(digest "$3" "$2")
   if [[ "$got" != "$2" ]]; then
     echo "install-tools: checksum mismatch for $1: got $got, want $2" >&2
-    exit 1
+    return 1
   fi
+}
+
+# fetch <url> <digest> <file> downloads url, the one source of a file, or ends
+# the script.
+fetch() {
+  download "$@" || exit 1
 }
 
 # current <tool> <version> succeeds when bin/<tool> already reports version.
@@ -491,10 +507,17 @@ WRAPPER
 
 # install_nuget_packages installs every package of nuget_packages, each checked
 # against its pin, into bin/nuget-packages/, which NuGet takes as a source, and
-# removes every other file there.
+# removes every other file there. It asks the feed of a package first and then the
+# copy of the compiler, the release of this repository whose tag names the
+# compiler's version. At the end it says which file came from the copy, since a
+# feed that has lost a package calls for another compiler; GitHub shows that on
+# the page of the run.
 install_nuget_packages() {
-  local source id version want file feed tmp="$work/nuget-packages" dir="$bin/nuget-packages" listed=" go.mod "
+  local source id version want file feed copy url from note="" late="" tmp="$work/nuget-packages" dir="$bin/nuget-packages" listed=" go.mod "
   mkdir -p "$tmp" "$dir"
+  [[ "${GITHUB_ACTIONS:-}" != true ]] || note="::warning title=Package from the copy::"
+  copy=$(nuget_packages | sed -n 's/^[^ ]* microsoft\.dotnet\.ilcompiler\.llvm \([^ ]*\) .*/\1/p')
+  copy="https://github.com/ravindu-rev/ruralz/releases/download/dotnet-compiler-$copy"
   while read -r source id version want; do
     file="$id.$version.nupkg"
     listed+="$file "
@@ -503,7 +526,18 @@ install_nuget_packages() {
       nuget.org) feed=https://api.nuget.org/v3-flatcontainer ;;
       experimental) feed=https://pkgs.dev.azure.com/dnceng/public/_packaging/dotnet-experimental/nuget/v3/flat2 ;;
     esac
-    fetch "$feed/$id/$version/$file" "$want" "$tmp/$file"
+    from=
+    for url in "$feed/$id/$version/$file" "$copy/$file"; do
+      if download "$url" "$want" "$tmp/$file"; then
+        from=$url
+        break
+      fi
+    done
+    if [[ -z "$from" ]]; then
+      echo "install-tools: neither the feed nor the copy gives the pinned $file" >&2
+      exit 1
+    fi
+    [[ "$from" == "$feed/"* ]] || late+="${note}install-tools: $file is not from its feed but from $from"$'\n'
     mv "$tmp/$file" "$dir/$file"
     echo "installed $id $version"
   done < <(nuget_packages)
@@ -511,6 +545,7 @@ install_nuget_packages() {
     [[ "$listed" == *" ${file##*/} "* ]] || rm -rf "$file"
   done
   printf 'module nuget-packages\n' >"$dir/go.mod"
+  printf '%s' "$late" >&2
 }
 
 # install_dotnet_wasi_sdk installs the WASI SDK that the compiler of C# Plugins

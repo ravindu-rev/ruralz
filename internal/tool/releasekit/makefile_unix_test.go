@@ -135,6 +135,7 @@ case "$line" in
 "go run ./internal/tool/releasekit push-chart "*) echo ghcr.io/ravindu-rev/charts/ruralz@sha256:chart ;;
 "go run ./internal/tool/releasekit package "*) mkdir -p "$out"; echo a >"$out/a.tar.gz"; echo z >"$out/z.zip" ;;
 "go run ./internal/tool/releasekit checksums "*) cd "$dir" && sha256sum a.tar.gz z.zip >SHA256SUMS ;;
+"go run ./internal/tool/releasekit compiler-copy "*) mkdir -p "$out"; echo sums >"$out/SHA256SUMS" ;;
 "go run ./internal/tool/releasekit pack-nuget "*) mkdir -p "$out"; echo p >"$out/Ruralz.Pdk.0.1.0.nupkg" ;;
 "go run ./internal/tool/releasekit pdk-package "*) mkdir -p "$out"; echo c >"$out/ruralz-pdk-1.0.0.crate"; echo n >"$out/ruralz-pdk-1.0.0.tgz"; echo p >"$out/Ruralz.Pdk.0.1.0.nupkg" ;;
 "scorecard "*) [[ -n "${NO_RESULT:-}" ]] || echo '{}' >"$out" ;;
@@ -634,6 +635,52 @@ func TestMakePDKDotnet(t *testing.T) {
 	wantCommands(t, got, append(buildPDKTypeScript(), buildPDKDotnet()[:5]...))
 }
 
+// TestMakeDotnetCompilerCopy: make dotnet-compiler-copy installs the pinned
+// packages and has releasekit write the copy of them into a directory that holds
+// nothing of an earlier one. It uploads nothing: the release of the copy is an
+// owner's to make.
+func TestMakeDotnetCompilerCopy(t *testing.T) {
+	f := newMakeFixture(t)
+	f.standIn("gh")
+	copied := filepath.Join(f.root, "dist", "dotnet-compiler")
+	writeFile(t, filepath.Join(copied, "old.nupkg"), "an earlier copy\n")
+	got, _ := f.make(true, nil, "dotnet-compiler-copy")
+	wantCommands(t, got, []string{"go run ./internal/tool/releasekit compiler-copy -packages bin/nuget-packages -out dist/dotnet-compiler"})
+	if got, want := filesBelow(t, copied), []string{"SHA256SUMS"}; !slices.Equal(got, want) {
+		t.Errorf("dist/dotnet-compiler/ holds %q, want %q", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, "bin", "nuget-packages", "go.mod")); err != nil {
+		t.Errorf("the packages are not installed: %v", err)
+	}
+	f.make(false, []string{"FAIL=compiler-copy"}, "dotnet-compiler-copy")
+}
+
+// TestMakeVersion: what make builds without a VERSION has the version that git
+// describes by the last release tag, and never by that of a copy of the
+// compiler, also where this is the newest tag.
+func TestMakeVersion(t *testing.T) {
+	f := newMakeFixture(t)
+	writeFile(t, filepath.Join(f.root, "Makefile"), string(readBack(t, filepath.Join(f.root, "Makefile")))+"\nprint-version:\n\t@echo '$(VERSION)'\n")
+	wantVersion := func(want string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "make", "print-version")
+		cmd.Dir = f.root
+		cmd.Env = []string{"PATH=" + f.path, "HOME=" + t.TempDir()}
+		if out, err := cmd.Output(); err != nil || string(out) != want+"\n" {
+			t.Errorf("the version is %q, %v; want %q", out, err, want)
+		}
+	}
+	f.commitAll()
+	gitIn(t, f.root, "tag", "dotnet-compiler-9.0.0")
+	wantVersion("0.0.0-dev")
+	gitIn(t, f.root, "tag", "-a", "-m", "Ruralz 0.1.0", "v0.1.0")
+	wantVersion("0.1.0")
+	writeFile(t, filepath.Join(f.root, "LICENSE"), "another license\n")
+	f.commitAll()
+	gitIn(t, f.root, "tag", "-a", "-m", "Copy of the C# compiler 10.0.0", "dotnet-compiler-10.0.0")
+	wantVersion("0.1.0-1-g" + gitIn(t, f.root, "rev-parse", "--short", "HEAD"))
+}
+
 // TestMakeTest: each half of the unit tests runs alone, as the jobs of the PR
 // pipeline run it, and make test runs both.
 func TestMakeTest(t *testing.T) {
@@ -698,7 +745,9 @@ func TestMakeIntegration(t *testing.T) {
 // release, the highest release tag besides the commit's own, from the files
 // of that tag and with its version, the servers on the controllable clock,
 // keeps its chart and the values files of its tests, and the integration tests
-// get them. A clone without such a tag has none, which fails in CI.
+// get them. The tags of a candidate and of a copy of the compiler are no
+// release tags. A clone without such a tag has no previous release, which fails
+// in CI.
 func TestMakeReleased(t *testing.T) {
 	f := newMakeFixture(t)
 	const no = "this clone has no release tag before its commit"
@@ -714,7 +763,8 @@ func TestMakeReleased(t *testing.T) {
 	}
 
 	commits := map[string]string{}
-	for _, tag := range []string{"v0.9.0", "v0.10.0", "v0.10.1", "v0.11.0-rc.1", "v0.11"} {
+	const compilerCopy = "dotnet-compiler-10.0.0-rc.1.26357.1"
+	for _, tag := range []string{"v0.9.0", "v0.10.0", "v0.10.1", compilerCopy, "v0.11.0-rc.1", "v0.11"} {
 		for _, name := range []string{"go.mod", chartSource + "/Chart.yaml", "test/integration/chart/testdata/values/defaults.yaml", "deploy/crds/ruralz-crds.yaml"} {
 			writeFile(t, filepath.Join(f.root, filepath.FromSlash(name)), "module "+tag+"\n")
 		}
@@ -731,7 +781,7 @@ func TestMakeReleased(t *testing.T) {
 		return "go build -C dist/released/src -trimpath -tags " + tags + " -ldflags -s -w" + bi + "version=" + strings.TrimPrefix(tag, "v") + bi + "commit=" + commits[tag] + bi + "flavor=default" +
 			" -o dist/released/" + bin + " ./cmd/" + bin
 	}
-	for at, want := range map[string]string{"v0.11": "v0.10.1", "v0.10.1": "v0.10.0", "v0.10.0": "v0.9.0"} {
+	for at, want := range map[string]string{"v0.11": "v0.10.1", compilerCopy: "v0.10.1", "v0.10.1": "v0.10.0", "v0.10.0": "v0.9.0"} {
 		gitIn(t, f.root, "checkout", "--quiet", "--detach", at)
 		got, _ := f.make(true, []string{"CI=true"}, "integration")
 		builds := []string{build(want, "ruralzd", "ruralz_testclock"), build(want, "ruralz-control", "ruralz_testclock"), build(want, "ruralz", "")}

@@ -4,7 +4,9 @@
 // Command releasekit decides, packages, audits and publishes a release
 // (docs/engineering/04-release-versioning-and-compatibility.md, "Release
 // pipeline", "Release artifacts" and "Packaging and audit"), run by
-// release.yml, release-build.yml, `make release-dry-run` and `make release`:
+// release.yml, release-build.yml, `make release-dry-run` and `make release`,
+// and writes the copy of the compiler of C# Plugins for `make
+// dotnet-compiler-copy`:
 //
 //	releasekit next          [-C DIR] [-to REF] [-outputs FILE]
 //	releasekit tested        [-C DIR] [-to REF] [-outputs FILE] [-api URL] [-repo OWNER/NAME]
@@ -25,6 +27,7 @@
 //	releasekit publish-crate [-C DIR] -crate FILE [-check]
 //	releasekit publish-npm   -package FILE [-check]
 //	releasekit publish-nuget [-C DIR] -package FILE [-check]
+//	releasekit compiler-copy [-C DIR] -packages DIR -out DIR
 //
 // next decides what a push of the commit -to to main releases, from the
 // Conventional Commits titles and footers of the non-merge commits since
@@ -198,6 +201,16 @@
 // nuget.org, which scans and signs it first, serves the version with the
 // package's content hash.
 //
+// compiler-copy writes into an absent or empty -out the copy of the compiler of
+// C# Plugins, whose release scripts/install-tools.sh asks for a package that
+// its feed does not give: each package that the script pins, as it installed it
+// in -packages; README.md, which says what they are, where they come from and
+// under which licenses, with the license texts that they lack; and SHA256SUMS
+// over these files. It uploads nothing and prints the tag that an owner gives
+// the release. A package that is not the pinned one, one under another license
+// than MIT and one that nobody has reviewed for the software it holds are
+// findings.
+//
 // The GitHub API root and repository come from GITHUB_API_URL and
 // GITHUB_REPOSITORY (-api and -repo override them), the token from GH_TOKEN
 // or GITHUB_TOKEN; push-chart and tag-image sign in to the registry with
@@ -265,7 +278,7 @@ func (e environ) github(api, repo string) (*github, error) {
 	return newGitHub(api, repo, e.token(), e.client)
 }
 
-const usage = "usage: releasekit next|tested|image|chart|push-chart|scorecard|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pack-nuget|pdk-package|publish-crate|publish-npm|publish-nuget [flags]"
+const usage = "usage: releasekit next|tested|image|chart|push-chart|scorecard|package|sbom|notes|checksums|verify|latest|tag-image|pdk-next|pack-nuget|pdk-package|publish-crate|publish-npm|publish-nuget|compiler-copy [flags]"
 
 // run dispatches a subcommand and returns the exit status.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, env environ) int {
@@ -293,6 +306,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	var pnp publishNPMOptions
 	var pkn packNuGetOptions
 	var pnu publishNuGetOptions
+	var cco compilerCopyOptions
 	var dir, version, api, repo, helm, result string
 	// required flags, in the order a missing one is reported.
 	type flagRef struct {
@@ -396,6 +410,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 		fs.StringVar(&root, "C", ".", "repository root: a checkout of the package's commit")
 		need(flagRef{"package", "audited package file of pdk-package", &pnu.file})
 		fs.BoolVar(&pnu.check, "check", false, "only check what nuget.org holds; publish nothing")
+	case "compiler-copy":
+		fs.StringVar(&root, "C", ".", "repository root")
+		need(flagRef{"packages", "directory into which scripts/install-tools.sh installed the packages it pins", &cco.packages},
+			flagRef{"out", "directory to create for the copy; absent or empty", &cco.out})
 	default:
 		_, _ = fmt.Fprintf(stderr, "releasekit: unknown command %q\n%s\n", cmd, usage)
 		return 2
@@ -566,6 +584,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, env envir
 	case "publish-nuget":
 		pnu.root = root
 		findings, err = runPublishNuGet(ctx, pnu, nugetDeps{getenv: env.getenv, client: env.client, wait: waitFor}, stdout)
+	case "compiler-copy":
+		cco.root = root
+		var tag string
+		if tag, findings, err = runCompilerCopy(cco, compilerReviews()); err == nil && len(findings) == 0 {
+			_, _ = fmt.Fprintf(stdout, "releasekit: wrote the copy of the compiler into %s and uploaded nothing: the release %s of it is an owner's to make\n", filepath.ToSlash(cco.out), tag)
+		}
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "releasekit %s: %v\n", cmd, err)

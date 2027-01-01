@@ -419,7 +419,7 @@ func TestBuildRefuses(t *testing.T) {
 // leads to.
 func TestCopyGuide(t *testing.T) {
 	file, anchor, _ := strings.Cut(strings.TrimPrefix(CopyGuide, "https://github.com/ravindu-rev/ruralz/blob/main/"), "#")
-	b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", filepath.FromSlash(file))) //nolint:gosec // G304: a document of the repository.
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "..", filepath.FromSlash(file)))
 	if err != nil {
 		t.Fatal(err)
 	}

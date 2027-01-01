@@ -92,9 +92,11 @@ func (f *fakeGitHub) env(extra map[string]string) environ {
 }
 
 // sampleReleases are published releases, a draft a failed run left, a
-// pre-release and a release under another tag.
+// pre-release and releases under other tags, one of which, a copy of the
+// compiler, is the newest and so the first that GitHub lists.
 func sampleReleases() []ghRelease {
 	return []ghRelease{
+		{TagName: "dotnet-compiler-10.0.0-rc.1.26357.1"},
 		{TagName: "v0.1.0"},
 		{TagName: "v0.2.0"},
 		{TagName: "v0.3.0", Draft: true},
@@ -123,8 +125,8 @@ func TestPublishedReleases(t *testing.T) {
 	if want := []string{"v0.1.0", "v0.2.0", "v0.1.1"}; !slices.Equal(tags, want) {
 		t.Errorf("publishedReleases = %v, want %v", tags, want)
 	}
-	if f.requests != 3 {
-		t.Errorf("%d requests, want the 3 pages", f.requests)
+	if f.requests != 4 {
+		t.Errorf("%d requests, want the 4 pages", f.requests)
 	}
 	bad, err := newGitHub(f.srv.URL, fakeRepo, "wrong", f.srv.Client())
 	if err != nil {

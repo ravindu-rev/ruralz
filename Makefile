@@ -219,7 +219,7 @@ export NOTES_FROM NOTES_TO
 TEST_FLAGS ?=
 
 .PHONY: help tools kubernetes lint fmt dco generate build test test-race test-nocgo \
-	supply-chain integration integration-suites integration-packages released pdk-typescript pdk-dotnet filters console \
+	supply-chain integration integration-suites integration-packages released pdk-typescript pdk-dotnet dotnet-compiler-copy filters console \
 	release-dry-run release release-binaries release-image release-chart release-scorecard release-package release-pdk clean
 
 help: ## List targets
@@ -514,6 +514,17 @@ pdk-dotnet: $(DOTNET) $(CS_PACKAGES)/go.mod $(CS_WASI_SDK)/go.mod ## The C# PDK:
 	if [[ "$$(uname -s)" == Darwin ]]; then echo "pdk-dotnet: skip the Plugin: its compiler does not run on macOS"; exit 0; fi; \
 	(cd $(CS_PDK) && $(RUN_DOTNET) publish package-test $(CS_RELEASE) -p:RuralzModulePath="$(CS_BUILT)/package-test.wasm"); \
 	echo "pdk-dotnet: a Plugin is $$(($$(wc -c <$(CS_PDK)/bin/package-test.wasm))) bytes before ruralz plugin build links it"
+
+# The copy of the compiler of C# Plugins, which an owner uploads as a release of
+# its own, once for each version of the compiler
+# (docs/engineering/04-release-versioning-and-compatibility.md, "Release
+# runbook"). scripts/install-tools.sh asks that release for a package that its
+# feed does not give.
+CS_COPY := $(DIST)/dotnet-compiler
+
+dotnet-compiler-copy: $(CS_PACKAGES)/go.mod ## The copy of the compiler of C# Plugins, for the release that an owner makes of it: the packages that scripts/install-tools.sh pins, a README.md that says where they come from and under which licenses, and SHA256SUMS, into dist/dotnet-compiler/; uploads nothing
+	rm -rf $(CS_COPY)
+	go run ./internal/tool/releasekit compiler-copy -packages $(CS_PACKAGES) -out $(CS_COPY)
 
 filters: ## The filters of the proxy-wasm corpus: their crates from crates.io, as Cargo.lock pins them, and clippy for each target
 	cd $(FILTERS) && cargo fetch --locked $(addprefix --target ,$(FILTER_TARGETS))

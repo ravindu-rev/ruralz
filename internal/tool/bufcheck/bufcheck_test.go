@@ -178,7 +178,7 @@ func TestReleaseBaselines(t *testing.T) {
 		{"only the two newest lines", []string{"v0.1.3", "v0.2.1", "v0.3.0", "v0.2.0"}, []string{"v0.3.0", "v0.2.1"}},
 		{"a major release", []string{"v0.9.4", "v1.0.0", "v0.9.5"}, []string{"v1.0.0", "v0.9.5"}},
 		{"numeric order", []string{"v0.9.0", "v0.10.0"}, []string{"v0.10.0", "v0.9.0"}},
-		{"only vX.Y.Z tags", []string{"v0.2.0-rc.1", "v1.2", "release-1", "v01.2.3", "v0.1.0", "x", "sdk/go/v0.3.0"}, []string{"v0.1.0"}},
+		{"only vX.Y.Z tags", []string{"v0.2.0-rc.1", "v1.2", "release-1", "v01.2.3", "v0.1.0", "x", "sdk/go/v0.3.0", "dotnet-compiler-10.0.0-rc.1.26357.1"}, []string{"v0.1.0"}},
 		{"numbers too large", []string{"v99999999999999999999.0.0", "v0.1.0"}, []string{"v0.1.0"}},
 	}
 	for _, tt := range tests {

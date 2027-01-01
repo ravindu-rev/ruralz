@@ -438,7 +438,7 @@ func packagePDKs(t *testing.T, flags ...string) string {
 func writeUnder(t *testing.T, dir, name string, data []byte) {
 	t.Helper()
 	path := filepath.Join(dir, filepath.FromSlash(name))
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil { //nolint:gosec // G703: below a folder of the test.
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, data, 0o600); err != nil { //nolint:gosec // G703: below a folder of the test.
