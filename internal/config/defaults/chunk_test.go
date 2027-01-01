@@ -241,11 +241,11 @@ func TestSplittable(t *testing.T) {
 // TestDecodedTypes lists every Go type stage G decodes into, from the
 // kind structs and the registry's config types, so a new kind of type in
 // pkg/config/v1alpha1 gets checked against the chunker: every container
-// is one the chunker splits, the only interface is the empty one, the
-// only embedded struct is TypeMeta with its two strings, and the types
-// with their own UnmarshalJSON are the scalars, which take only short
-// strings or numbers, and the two whose one call is linear in the value
-// (json.RawMessage, JSONSchemaDocument).
+// is one the chunker splits, the only interface is the empty one, a
+// struct embeds no pointer, and the types with their own UnmarshalJSON
+// are the scalars, which take only short strings or numbers, and the two
+// whose one call is linear in the value (json.RawMessage,
+// JSONSchemaDocument).
 func TestDecodedTypes(t *testing.T) {
 	unmarshalers := map[reflect.Type]bool{
 		reflect.TypeFor[v1alpha1.Duration](): true, reflect.TypeFor[v1alpha1.ByteSize](): true,
@@ -290,8 +290,8 @@ func TestDecodedTypes(t *testing.T) {
 		case reflect.Struct:
 			for i := range rt.NumField() {
 				f := rt.Field(i)
-				if f.Anonymous && f.Type != reflect.TypeFor[v1alpha1.TypeMeta]() {
-					t.Errorf("%s: %s embeds %s, whose large members the chunker cannot split", where, rt, f.Type)
+				if f.Anonymous && f.Type.Kind() != reflect.Struct {
+					t.Errorf("%s: %s embeds %s, behind which the chunker cannot split a large member", where, rt, f.Type)
 				}
 				if strings.Contains(f.Tag.Get("json"), ",string") {
 					t.Errorf("%s: %s.%s is a \",string\" field", where, rt, f.Name)
@@ -330,19 +330,31 @@ func TestDecodedTypes(t *testing.T) {
 	if !found[reflect.TypeFor[any]()] {
 		t.Error("no any-valued position is decoded: update the chunker's documentation")
 	}
-	for i := range reflect.TypeFor[v1alpha1.TypeMeta]().NumField() {
-		if f := reflect.TypeFor[v1alpha1.TypeMeta]().Field(i); f.Type.Kind() != reflect.String {
-			t.Errorf("TypeMeta.%s is a %s, not a string", f.Name, f.Type)
-		}
-	}
+}
+
+type chunkDeep struct {
+	Deep []int `json:"deep"`
+	// Name is hidden by the Go name of the outer struct, and encoding/json
+	// does not mind: the two have different JSON names.
+	Name []int `json:"deepName"`
 }
 
 type chunkEmbedded struct {
-	Inner string `json:"inner"`
+	chunkDeep
+	Inner  []int `json:"inner"`
+	Both   []int `json:"both"`
+	Number int   `json:"number,string"`
 }
+
+// ChunkWord is a type that an embedded field is named after.
+type ChunkWord []int
 
 type chunkFixture struct {
 	chunkEmbedded
+	ChunkWord
+	Name []int `json:"name"`
+	// Two structs have a field named both: encoding/json picks the outer one.
+	Both   []int `json:"both"`
 	Plain  []int
 	Tagged []int `json:"tagged"`
 	// Two fields named B: encoding/json picks the tagged one.
@@ -355,26 +367,21 @@ type chunkFixture struct {
 }
 
 // TestMemberTarget covers the fields a large member value is decoded into
-// directly: an exact JSON name of a field of the struct itself, never a
-// promoted, ambiguous (B), ",string", skipped or unexported field, and a
-// new element of a map.
+// directly: an exact JSON name of a field of the struct or of one it embeds,
+// at any depth, never an ambiguous (B, both), ",string", skipped or
+// unexported field, and a new element of a map.
 func TestMemberTarget(t *testing.T) {
-	v := reflect.New(reflect.TypeFor[chunkFixture]()).Elem()
-	for name, want := range map[string]string{
-		"Plain": "Plain", "tagged": "Tagged", "-": "Dash",
-		"plain": "", "inner": "", "B": "", "quoted": "", "Skipped": "", "private": "", "missing": "",
+	var s chunkFixture
+	v := reflect.ValueOf(&s).Elem()
+	for name, want := range map[string]any{
+		"Plain": &s.Plain, "tagged": &s.Tagged, "-": &s.Dash, "name": &s.Name, "ChunkWord": &s.ChunkWord,
+		"inner": &s.Inner, "deep": &s.Deep, "deepName": &s.chunkDeep.Name,
+		"plain": nil, "B": nil, "both": nil, "quoted": nil, "number": nil, "Skipped": nil, "private": nil, "missing": nil,
+		"chunkEmbedded": nil, "chunkDeep": nil, "Name": nil,
 	} {
 		into, ok := memberTarget(v, name)
-		got := ""
-		if ok {
-			for i := range v.NumField() {
-				if v.Field(i).Addr().Pointer() == into.Addr().Pointer() && v.Field(i).Type() == into.Type() {
-					got = v.Type().Field(i).Name
-				}
-			}
-		}
-		if got != want {
-			t.Errorf("memberTarget(%q) = %q, want %q", name, got, want)
+		if ok != (want != nil) || ok && into.Addr().Interface() != want {
+			t.Errorf("memberTarget(%q) = %v, %t, want %v", name, into, ok, want)
 		}
 	}
 	m := reflect.New(reflect.TypeFor[map[string][]int]()).Elem()
@@ -382,8 +389,11 @@ func TestMemberTarget(t *testing.T) {
 		t.Errorf("map member target = %v, %v", into, ok)
 	}
 	// A large value under each kind of field decodes as one call would.
-	src := `{"Plain": [` + ints(40) + `], "tagged": [` + ints(40) + `], "B": [` + ints(40) + `], "quoted": "7", "inner": "x", "-": [` + ints(40) + `], "Skipped": [1]}`
-	n := mustParse(t, src)
+	var members []string
+	for _, name := range []string{"Plain", "tagged", "B", "-", "name", "ChunkWord", "inner", "deep", "deepName", "both"} {
+		members = append(members, `"`+name+`": [`+ints(40)+`]`)
+	}
+	n := mustParse(t, `{`+strings.Join(members, ", ")+`, "quoted": "7", "number": "8", "Skipped": [1]}`)
 	var want, got chunkFixture
 	if err := (*work)(nil).decodeInto([]byte(dump(n)), &want); err != nil {
 		t.Fatal(err)
@@ -395,6 +405,41 @@ func TestMemberTarget(t *testing.T) {
 	if !reflect.DeepEqual(got, want) || got.private != nil {
 		t.Errorf("chunked = %+v\nwant      %+v", got, want)
 	}
+	if len(got.Deep) != 40 || len(got.Inner) != 40 || got.Number != 8 {
+		t.Errorf("the embedded structs hold %+v", got.chunkEmbedded)
+	}
+}
+
+// TestMemberTargetBehindAPointer checks a struct that embeds a pointer: the struct it
+// points to has no place yet, so encoding/json alone decodes a large member of it, and
+// of the struct beside it, whose field of that name the other one may hide.
+func TestMemberTargetBehindAPointer(t *testing.T) {
+	type pointed struct {
+		*ChunkPointed
+		Own []int `json:"own"`
+	}
+	n := mustParse(t, `{"own": [`+ints(40)+`], "far": [`+ints(40)+`]}`)
+	var want, got pointed
+	for _, name := range []string{"own", "far"} {
+		if into, ok := memberTarget(reflect.ValueOf(&got).Elem(), name); ok {
+			t.Errorf("memberTarget(%q) = %v, want none", name, into)
+		}
+	}
+	if err := (*work)(nil).decodeInto([]byte(dump(n)), &want); err != nil {
+		t.Fatal(err)
+	}
+	c := &chunker{w: newWork(), limit: 4, bytes: decodeBytes}
+	if err := c.decode(n, reflect.ValueOf(&got).Elem(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) || got.ChunkPointed == nil || len(got.Far) != 40 || len(got.Own) != 40 {
+		t.Errorf("chunked = %+v\nwant      %+v", got, want)
+	}
+}
+
+// ChunkPointed is a struct that another one embeds by a pointer.
+type ChunkPointed struct {
+	Far []int `json:"far"`
 }
 
 // ints returns "1, 2, ..., n".

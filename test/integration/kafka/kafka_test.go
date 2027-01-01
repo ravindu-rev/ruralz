@@ -194,3 +194,9 @@ func bearer(user string, holds time.Duration, made *atomic.Int64) messaging.Sign
 		return token(user, holds), nil
 	}}
 }
+
+// extended returns in with SASL extensions beside its access token.
+func extended(in messaging.SignIn, extensions map[string]string) messaging.SignIn {
+	in.Extensions = extensions
+	return in
+}

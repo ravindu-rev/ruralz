@@ -447,31 +447,9 @@ func (g *generator) structDef(t reflect.Type) (schema, error) {
 		return nil, fmt.Errorf("no source for type %s", name)
 	}
 	props := schema{}
-	var required []any
-	for i := range t.NumField() {
-		f := t.Field(i)
-		if !f.IsExported() {
-			continue
-		}
-		if f.Anonymous {
-			return nil, fmt.Errorf("%s.%s: embedded fields are only allowed in resource types", name, f.Name)
-		}
-		jsonName, omitempty, err := jsonTag(f)
-		if err != nil {
-			return nil, fmt.Errorf("%s.%s: %w", name, f.Name, err)
-		}
-		fd := info.fields[f.Name]
-		prop, isRequired, err := g.fieldSchema(t, f, fd, base)
-		if err != nil {
-			return nil, fmt.Errorf("%s.%s: %w", name, f.Name, err)
-		}
-		if !isRequired && !omitempty {
-			return nil, fmt.Errorf("%s.%s: optional field needs omitempty", name, f.Name)
-		}
-		props[jsonName] = prop
-		if isRequired {
-			required = append(required, jsonName)
-		}
+	required, err := g.addFields(t, base, props)
+	if err != nil {
+		return nil, err
 	}
 	s := schema{"type": "object", "properties": props}
 	if info.doc.description != "" {
@@ -481,8 +459,19 @@ func (g *generator) structDef(t reflect.Type) (schema, error) {
 		s["required"] = required
 	}
 	open := false
-	var allOf []any
+	allOf, err := g.embeddedRules(t, props)
+	if err != nil {
+		return nil, err
+	}
 	for _, m := range info.doc.markers {
+		rule, isRule, err := g.memberRule(t, m, props)
+		if err != nil {
+			return nil, err
+		}
+		if isRule {
+			allOf = append(allOf, rule)
+			continue
+		}
 		switch m.name {
 		case "policyType":
 		case "planned":
@@ -496,20 +485,6 @@ func (g *generator) structDef(t reflect.Type) (schema, error) {
 				return nil, fmt.Errorf("type %s: minProperties: %w", name, err)
 			}
 			s["minProperties"] = n
-		case "exactlyOneOf", "atMostOneOf", "atLeastOneOf":
-			fields := strings.Split(m.value, ",")
-			for _, fname := range fields {
-				if _, ok := props[fname]; !ok {
-					return nil, fmt.Errorf("type %s: %s names unknown field %q", name, m.name, fname)
-				}
-			}
-			allOf = append(allOf, fieldCombination(m.name, fields))
-		case "requiredIf":
-			rule, err := g.requiredIf(t, m.value, props)
-			if err != nil {
-				return nil, fmt.Errorf("type %s: %w", name, err)
-			}
-			allOf = append(allOf, rule)
 		default:
 			return nil, fmt.Errorf("type %s: marker %s is not allowed on a struct", name, m.name)
 		}
@@ -522,6 +497,111 @@ func (g *generator) structDef(t reflect.Type) (schema, error) {
 	}
 	g.defs[name] = s
 	return ref(name), nil
+}
+
+// addFields adds to props the property of each field of the struct t and returns the
+// names of the required ones. The fields of a struct that t embeds are members of the
+// same object, as encoding/json has them, with the comments and markers of their own
+// declaration. So what embeds a type has its fields without stating them again, and
+// the embedded type has none of the fields beside it.
+func (g *generator) addFields(t reflect.Type, base fieldCtx, props schema) ([]any, error) {
+	info := g.in.source[t.Name()]
+	if info == nil {
+		return nil, fmt.Errorf("no source for type %s", t.Name())
+	}
+	var required []any
+	for i := range t.NumField() {
+		f := t.Field(i)
+		where, fd := t.Name()+"."+f.Name, info.fields[f.Name]
+		if f.Anonymous {
+			if !f.IsExported() || f.Type.Kind() != reflect.Struct || f.Type.PkgPath() != g.pkg || f.Tag != "" {
+				return nil, fmt.Errorf("%s: an embedded field is an exported struct of the schema package, by value and without a tag", where)
+			}
+			if len(fd.markers) > 0 {
+				return nil, fmt.Errorf("%s: marker %s is not allowed on an embedded field", where, fd.markers[0].name)
+			}
+			inner, err := g.addFields(f.Type, base, props)
+			if err != nil {
+				return nil, err
+			}
+			required = append(required, inner...)
+			continue
+		}
+		if !f.IsExported() {
+			continue
+		}
+		jsonName, omitempty, err := jsonTag(f)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", where, err)
+		}
+		if _, twice := props[jsonName]; twice {
+			return nil, fmt.Errorf("%s: two fields of one object have the name %q", where, jsonName)
+		}
+		prop, isRequired, err := g.fieldSchema(t, f, fd, base)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", where, err)
+		}
+		if !isRequired && !omitempty {
+			return nil, fmt.Errorf("%s: optional field needs omitempty", where)
+		}
+		props[jsonName] = prop
+		if isRequired {
+			required = append(required, jsonName)
+		}
+	}
+	return required, nil
+}
+
+// embeddedRules returns the rules between members (memberRule) of the types that the
+// struct t embeds: they hold for the members of t just as well. policyType says whose
+// config a type is, which is nothing that t takes over, and no other marker of an
+// embedded type has a meaning for t.
+func (g *generator) embeddedRules(t reflect.Type, props schema) ([]any, error) {
+	var rules []any
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.Anonymous {
+			continue
+		}
+		inner, err := g.embeddedRules(f.Type, props)
+		if err != nil {
+			return nil, err
+		}
+		rules = append(rules, inner...)
+		for _, m := range g.in.source[f.Type.Name()].docOrZero().markers {
+			switch rule, isRule, err := g.memberRule(f.Type, m, props); {
+			case err != nil:
+				return nil, err
+			case isRule:
+				rules = append(rules, rule)
+			case m.name != "policyType":
+				return nil, fmt.Errorf("type %s: marker %s is not allowed on a type that %s embeds", f.Type.Name(), m.name, t.Name())
+			}
+		}
+	}
+	return rules, nil
+}
+
+// memberRule returns the rule that the type marker m of the struct t states between
+// members of the object with props, and whether m is such a marker.
+func (g *generator) memberRule(t reflect.Type, m marker, props schema) (rule schema, isRule bool, err error) {
+	switch m.name {
+	case "exactlyOneOf", "atMostOneOf", "atLeastOneOf":
+		fields := strings.Split(m.value, ",")
+		for _, fname := range fields {
+			if _, ok := props[fname]; !ok {
+				return nil, false, fmt.Errorf("type %s: %s names unknown field %q", t.Name(), m.name, fname)
+			}
+		}
+		return fieldCombination(m.name, fields), true, nil
+	case "requiredIf":
+		if rule, err = g.requiredIf(t, m.value, props); err != nil {
+			return nil, false, fmt.Errorf("type %s: %w", t.Name(), err)
+		}
+		return rule, true, nil
+	default:
+		return nil, false, nil
+	}
 }
 
 // requiredIf encodes requiredIf=<field>,<member>=<value> on struct t: field
@@ -543,8 +623,7 @@ func (g *generator) requiredIf(t reflect.Type, value string, props schema) (sche
 		}
 	}
 	var constant any = want
-	for i := range t.NumField() {
-		f := t.Field(i)
+	for _, f := range reflect.VisibleFields(t) {
 		if jsonName, _, err := jsonTag(f); err != nil || jsonName != member {
 			continue
 		}

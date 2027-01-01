@@ -237,6 +237,9 @@ func testSignInRefused(t *testing.T, c *cluster) {
 		{"SCRAM-SHA-512", securePort, basic(user, wrong, v1alpha1.MessagingMechanismSCRAMSHA512), nil, resilience.KindRefused, messaging.ReasonSignIn},
 		{"no such user", securePort, basic("nobody", wrong, v1alpha1.MessagingMechanismSCRAMSHA512), nil, resilience.KindRefused, messaging.ReasonSignIn},
 		{"old token", securePort, bearer(user, -time.Minute, &tokens), nil, resilience.KindRefused, messaging.ReasonSignIn},
+		// A Bundle can have neither of these extensions, since no broker reads them.
+		{"extension with a digit in its name", securePort, extended(bearer(user, time.Hour, &tokens), map[string]string{"x1": "v"}), nil, resilience.KindRefused, messaging.ReasonSignIn},
+		{"extension without a value", securePort, extended(bearer(user, time.Hour, &tokens), map[string]string{"x": ""}), nil, resilience.KindRefused, messaging.ReasonSignIn},
 		{"SASL where there is none", mutualPort, basic(user, passwordOf(user), v1alpha1.MessagingMechanismSCRAMSHA512), func(set *messaging.Producer) {
 			trust := set.TLS
 			set.TLS = func(host string) *tls.Config {

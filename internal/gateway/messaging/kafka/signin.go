@@ -47,7 +47,7 @@ func (c *client) mechanism() (sasl.Mechanism, error) {
 	case in.AccessToken != nil:
 		return &guarded{Mechanism: oauth.Oauth(func(ctx context.Context) (oauth.Auth, error) {
 			token, err := in.AccessToken(ctx)
-			return oauth.Auth{Token: token}, err
+			return oauth.Auth{Token: token, Extensions: in.Extensions}, err
 		}), c: c}, nil
 	case in.AWS != nil:
 		return &guarded{Mechanism: &mskIAM{c: c}, c: c}, nil

@@ -107,7 +107,7 @@ func (fa Factory) Tokens(name string, cfg *v1alpha1.AuthUpstreamOAuth2Config, h 
 	return fa.tokens(cfg, providerSite(), upstreamcred.Key{Provider: name}, h)
 }
 
-// BrokerTokens is Tokens for cfg, the messaging.credentials.oauth2 of the
+// BrokerTokens is Tokens for cfg, of the messaging.credentials.oauth2 of the
 // Upstream named upstream, whose token the Node signs in to a message broker
 // with (docs/architecture/07-multi-protocol.md "Signing in to brokers"): in an
 // entry of the Upstream's own, so the Node keeps one token per Upstream.

@@ -184,14 +184,18 @@ type State struct {
 	Err *Error
 }
 
-// SignIn is one way to sign in to a broker: at most one field is set. A client
-// signs in with these values as long as it lives. When a secret gets a new
-// value, a new client takes the place of the old one.
+// SignIn is one way to sign in to a broker: at most one field is set, but for
+// Extensions, which go with AccessToken. A client signs in with these values as
+// long as it lives. When a secret gets a new value, a new client takes the place
+// of the old one.
 type SignIn struct {
 	Basic *Basic
 	// AccessToken returns an OAuth2 access token that is valid now, for SASL
 	// OAUTHBEARER.
 	AccessToken func(ctx context.Context) (string, error)
+	// Extensions are the SASL extensions that a client sends beside each access
+	// token, in the order of their names. Nobody changes them.
+	Extensions map[string]string
 	// AWS returns credentials of AWS that are valid now, for SASL AWS_MSK_IAM.
 	AWS func(ctx context.Context) (AWSCredentials, error)
 	// Token is the token of a NATS server.

@@ -2326,6 +2326,11 @@ spec:
                               required:
                                 - secretRef
                               type: object
+                            extensions:
+                              additionalProperties:
+                                type: string
+                              description: "Extensions are the SASL extensions (RFC 7628) that go to the brokers beside the token at each sign-in, such as logicalCluster and identityPoolId, which Confluent Cloud reads: at most 16. A name is letters of the alphabet and not auth, and a value is 1 to 1024 bytes of printable ASCII, tab, CR and LF. They are no secrets and take no secretRef."
+                              type: object
                             grantType:
                               description: "GrantType is how the token is obtained: client-credentials, jwt-bearer, metadata-server or token-exchange. Default: \"client-credentials\"."
                               enum:
@@ -3329,6 +3334,11 @@ spec:
                                       rule: "!(has(self.provider) && self.provider == 'vault') || has(self.key)"
                               required:
                                 - secretRef
+                              type: object
+                            extensions:
+                              additionalProperties:
+                                type: string
+                              description: "Extensions are the SASL extensions (RFC 7628) that go to the brokers beside the token at each sign-in, such as logicalCluster and identityPoolId, which Confluent Cloud reads: at most 16. A name is letters of the alphabet and not auth, and a value is 1 to 1024 bytes of printable ASCII, tab, CR and LF. They are no secrets and take no secretRef."
                               type: object
                             grantType:
                               description: "GrantType is how the token is obtained: client-credentials, jwt-bearer, metadata-server or token-exchange. Default: \"client-credentials\"."

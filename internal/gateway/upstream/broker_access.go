@@ -85,7 +85,7 @@ func (m *Manager) fill(a *access, st *settings, cm *emit.CredentialMetrics) erro
 	case c == nil:
 	case c.OAuth2 != nil:
 		from := upstreamoauth2.Factory{Registry: m.credentials, Guard: m.guard, TLS: m.credentialTLS}
-		if a.tokens, err = from.BrokerTokens(st.name, c.OAuth2, h); err != nil {
+		if a.tokens, err = from.BrokerTokens(st.name, &c.OAuth2.AuthUpstreamOAuth2Config, h); err != nil {
 			return err
 		}
 	case c.SigV4 != nil:
@@ -256,7 +256,10 @@ func (w *way) signIn(with *material, o owner) messaging.SignIn {
 			Mechanism: c.Basic.Mechanism,
 		}}
 	case c.OAuth2 != nil:
-		return messaging.SignIn{AccessToken: func(ctx context.Context) (string, error) { return o.lent().tokens.AccessToken(ctx) }}
+		return messaging.SignIn{
+			AccessToken: func(ctx context.Context) (string, error) { return o.lent().tokens.AccessToken(ctx) },
+			Extensions:  c.OAuth2.Extensions,
+		}
 	case c.SigV4 != nil:
 		return messaging.SignIn{AWS: w.awsKeys(with, o)}
 	case c.Token != nil:

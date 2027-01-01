@@ -19,6 +19,7 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 
+	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
@@ -67,6 +68,12 @@ func testPublish(t *testing.T, c *cluster) {
 		{
 			"OAUTHBEARER", securePort, bearerUser, bearer(bearerUser, time.Hour, &tokens),
 			v1alpha1.MessagingCompressionNone, 0, v1alpha1.MessagingAcksNone,
+		},
+		{
+			"OAUTHBEARER-extensions", securePort, bearerUser, extended(bearer(bearerUser, time.Hour, &tokens), map[string]string{
+				"logicalCluster": "lkc-1a2b3c", "Auth": "a=b, c\t\r\n", "x": strings.Repeat("~", brokermsg.MaxExtensionValue),
+			}),
+			v1alpha1.MessagingCompressionNone, 0, v1alpha1.MessagingAcksAll,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -245,7 +245,7 @@ func TestDefaultsEqualMarkers(t *testing.T) {
 }
 
 // markerDefaults reads <Type>.<json name> for every +ruralz:default marker
-// in pkg/config/v1alpha1.
+// in pkg/config/v1alpha1. A field is also one of each type that embeds its type.
 func markerDefaults(t *testing.T) []string {
 	t.Helper()
 	files, err := filepath.Glob("../../../pkg/config/v1alpha1/*.go")
@@ -254,7 +254,8 @@ func markerDefaults(t *testing.T) []string {
 	}
 	typeRE := regexp.MustCompile(`^type (\w+) struct`)
 	fieldRE := regexp.MustCompile(`^\s+\w+\s+.*json:"([^",]+)`)
-	var out []string
+	embeddedRE := regexp.MustCompile(`^\t(\w+)$`)
+	fields, embedded := map[string][]string{}, map[string][]string{}
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
@@ -279,13 +280,29 @@ func markerDefaults(t *testing.T) []string {
 				continue
 			}
 			if m := fieldRE.FindStringSubmatch(line); m != nil && pending {
-				out = append(out, typ+"."+m[1])
+				fields[typ] = append(fields[typ], m[1])
+			} else if m := embeddedRE.FindStringSubmatch(line); m != nil {
+				embedded[typ] = append(embedded[typ], m[1])
 			}
 			pending = false
 		}
 		_ = f.Close()
 		if err := sc.Err(); err != nil {
 			t.Fatal(err)
+		}
+	}
+	for typ, inner := range embedded {
+		for _, of := range inner {
+			if len(embedded[of]) > 0 {
+				t.Fatalf("%s embeds %s, which embeds %v: read these too", typ, of, embedded[of])
+			}
+			fields[typ] = append(fields[typ], fields[of]...)
+		}
+	}
+	var out []string
+	for typ, names := range fields {
+		for _, name := range names {
+			out = append(out, typ+"."+name)
 		}
 	}
 	sort.Strings(out)

@@ -49,7 +49,9 @@ func brokerResource(cfg *v1alpha1.AuthUpstreamOAuth2Config) *hub.Resource {
 	return &hub.Resource{
 		ID: tree.ID{Kind: v1alpha1.KindUpstream, Name: testUpstreamName},
 		Object: &v1alpha1.Upstream{Spec: v1alpha1.UpstreamSpec{
-			Protocol: v1alpha1.UpstreamProtocolKafka, Messaging: &v1alpha1.Messaging{Credentials: &v1alpha1.MessagingCredentials{OAuth2: cfg}},
+			Protocol: v1alpha1.UpstreamProtocolKafka, Messaging: &v1alpha1.Messaging{Credentials: &v1alpha1.MessagingCredentials{
+				OAuth2: &v1alpha1.MessagingOAuth2{AuthUpstreamOAuth2Config: *cfg},
+			}},
 		}},
 	}
 }

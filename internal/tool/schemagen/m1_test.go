@@ -119,6 +119,9 @@ func TestDefaults(t *testing.T) {
 		"Messaging.maxValueBytes":                            `1048576`,
 		"Messaging.partitioner":                              `"key-hash"`,
 		"Messaging.retain":                                   `false`,
+		"MessagingOAuth2.grantType":                          `"client-credentials"`,
+		"MessagingOAuth2.subjectTokenType":                   `"urn:ietf:params:oauth:token-type:jwt"`,
+		"MessagingOAuth2.timeout":                            `"2s"`,
 		"PassiveHealthCheck.consecutiveErrors":               `5`,
 		"PassiveHealthCheck.ejectionTime":                    `"30s"`,
 		"PluginLimits.memoryBytes":                           `16777216`,
@@ -373,51 +376,59 @@ func TestImpactClasses(t *testing.T) {
 		"MessagingCredentials.oauth2":                       "security",
 		"MessagingCredentials.sigv4":                        "security",
 		"MessagingCredentials.token":                        "security",
-		"OTLP.tls":                                          "security",
-		"OTLPTLS.caCertificate":                             "security",
-		"OTLPTLS.clientCertificate":                         "security",
-		"OTLPTLS.clientKey":                                 "security",
-		"PinnedContent.digest":                              "security",
-		"PinnedContent.file":                                "security",
-		"PinnedContent.image":                               "security",
-		"PluginSpec.capabilities":                           "plugin,security",
-		"PluginSpec.image":                                  "plugin,security",
-		"PolicySpec.overridable":                            "security",
-		"RouteSpec.composition":                             "routing",
-		"RouteSpec.eventSources":                            "routing",
-		"RouteSpec.graphql":                                 "routing",
-		"RouteSpec.match":                                   "routing",
-		"RouteSpec.mirrors":                                 "routing,traffic",
-		"RouteSpec.redirect":                                "routing",
-		"RouteSpec.timeout":                                 "traffic",
-		"RouteSpec.upstreams":                               "routing",
-		"StateStore.tls":                                    "security",
-		"StateStore.url":                                    "security",
-		"StateStoreCache.tls":                               "security",
-		"StateStoreCache.url":                               "security",
-		"StateStoreTLS.caCertificate":                       "security",
-		"StateStoreTLS.clientCertificate":                   "security",
-		"StateStoreTLS.clientKey":                           "security",
-		"UpstreamSpec.ai":                                   "ai",
-		"UpstreamSpec.circuitBreaker":                       "traffic",
-		"UpstreamSpec.connectTimeout":                       "traffic",
-		"UpstreamSpec.discovery":                            "routing",
-		"UpstreamSpec.endpoints":                            "routing",
-		"UpstreamSpec.graphql":                              "traffic",
-		"UpstreamSpec.grpc":                                 "routing",
-		"UpstreamSpec.healthCheck":                          "traffic",
-		"UpstreamSpec.httpVersion":                          "traffic",
-		"UpstreamSpec.loadBalancing":                        "traffic",
-		"UpstreamSpec.retries":                              "traffic",
-		"UpstreamSpec.timeout":                              "traffic",
-		"UpstreamSpec.tls":                                  "security",
-		"UpstreamSpec.websocket":                            "traffic",
-		"UpstreamTLS.caCertificate":                         "security",
-		"UpstreamTLS.clientCertificate":                     "security",
-		"UpstreamTLS.clientKey":                             "security",
-		"UpstreamWebSocket.claims":                          "security",
-		"ValidationGraphQLConfig.introspection":             "security",
-		"ValidationGraphQLConfig.trustedDocuments":          "security",
+		"MessagingOAuth2.clientSecret":                      "security",
+		"MessagingOAuth2.extensions":                        "security",
+		"MessagingOAuth2.grantType":                         "security",
+		"MessagingOAuth2.serviceAccount":                    "security",
+		"MessagingOAuth2.serviceAccountKey":                 "security",
+		"MessagingOAuth2.subjectToken":                      "security",
+		"MessagingOAuth2.tokenUrl":                          "security",
+		"MessagingOAuth2.workloadIdentityProvider":          "security",
+		"OTLP.tls":                                 "security",
+		"OTLPTLS.caCertificate":                    "security",
+		"OTLPTLS.clientCertificate":                "security",
+		"OTLPTLS.clientKey":                        "security",
+		"PinnedContent.digest":                     "security",
+		"PinnedContent.file":                       "security",
+		"PinnedContent.image":                      "security",
+		"PluginSpec.capabilities":                  "plugin,security",
+		"PluginSpec.image":                         "plugin,security",
+		"PolicySpec.overridable":                   "security",
+		"RouteSpec.composition":                    "routing",
+		"RouteSpec.eventSources":                   "routing",
+		"RouteSpec.graphql":                        "routing",
+		"RouteSpec.match":                          "routing",
+		"RouteSpec.mirrors":                        "routing,traffic",
+		"RouteSpec.redirect":                       "routing",
+		"RouteSpec.timeout":                        "traffic",
+		"RouteSpec.upstreams":                      "routing",
+		"StateStore.tls":                           "security",
+		"StateStore.url":                           "security",
+		"StateStoreCache.tls":                      "security",
+		"StateStoreCache.url":                      "security",
+		"StateStoreTLS.caCertificate":              "security",
+		"StateStoreTLS.clientCertificate":          "security",
+		"StateStoreTLS.clientKey":                  "security",
+		"UpstreamSpec.ai":                          "ai",
+		"UpstreamSpec.circuitBreaker":              "traffic",
+		"UpstreamSpec.connectTimeout":              "traffic",
+		"UpstreamSpec.discovery":                   "routing",
+		"UpstreamSpec.endpoints":                   "routing",
+		"UpstreamSpec.graphql":                     "traffic",
+		"UpstreamSpec.grpc":                        "routing",
+		"UpstreamSpec.healthCheck":                 "traffic",
+		"UpstreamSpec.httpVersion":                 "traffic",
+		"UpstreamSpec.loadBalancing":               "traffic",
+		"UpstreamSpec.retries":                     "traffic",
+		"UpstreamSpec.timeout":                     "traffic",
+		"UpstreamSpec.tls":                         "security",
+		"UpstreamSpec.websocket":                   "traffic",
+		"UpstreamTLS.caCertificate":                "security",
+		"UpstreamTLS.clientCertificate":            "security",
+		"UpstreamTLS.clientKey":                    "security",
+		"UpstreamWebSocket.claims":                 "security",
+		"ValidationGraphQLConfig.introspection":    "security",
+		"ValidationGraphQLConfig.trustedDocuments": "security",
 	}
 	got := map[string]string{}
 	for k, v := range propertyKeyword(t, committed(t, rendered), "x-ruralz-impact") {
@@ -571,12 +582,12 @@ func schemaLevels(t *testing.T, doc map[string]any) map[string]any {
 // TestSchemaLevels checks the schema levels of both apiVersions
 // (docs/architecture/02-configuration-model.md "Schema keywords that drive
 // tooling" and "Version skew"): a field, an enum value or a CEL variable a release
-// shipped keeps the level it shipped at, level 0 being no keyword at all; every one
-// added since carries the level after the released ones, which the next
-// release ships, so the served level, the highest one, is that level; both
-// versions give a level to the same additions; and no field is deprecated,
-// the lifecycle table being empty. ruralz/v1beta1 shipped with 0.5.0, whose
-// fields are its level 0.
+// shipped keeps the level it shipped at, level 0 being no keyword at all, also where
+// another type embeds the one that has it; every one added since carries the level
+// after the released ones, which the next release ships, so the served level, the
+// highest one, is that level; both versions give a level to the same additions; and no
+// field is deprecated, the lifecycle table being empty. ruralz/v1beta1 shipped with
+// 0.5.0, whose fields are its level 0.
 func TestSchemaLevels(t *testing.T) {
 	added := map[string][]string{}
 	for _, c := range []struct {
@@ -590,6 +601,9 @@ func TestSchemaLevels(t *testing.T) {
 		for i, names := range c.released {
 			for _, n := range names {
 				want[n] = i + 1
+				if field, ok := strings.CutPrefix(n, "AuthUpstreamOAuth2Config."); ok {
+					want["MessagingOAuth2."+field] = i + 1 // It embeds the fields.
+				}
 			}
 		}
 		next := len(c.released) + 1

@@ -173,7 +173,8 @@ func (u *unit) messageHeaders(m *v1alpha1.Messaging) {
 // (docs/architecture/07-multi-protocol.md "Signing in to brokers"), each RZ-CFG-005:
 // in a way that the protocol has, with the SASL mechanism of a password for kafka
 // alone, and with oauth2 and sigv4 under the rules of the auth.upstream-* Policy type
-// that shares their fields, whose injected check reads an Upstream too. Credentials
+// that shares their fields, whose injected check reads an Upstream too, and the SASL
+// extensions of oauth2 under rules of their own (extensions). Credentials
 // never cross a network in cleartext, so without tls every Endpoint is an address of
 // the loopback interface (netaddr.HostPort.Loopback), else they are RZ-CFG-037; a Node
 // holds each connection to the same rule.
@@ -204,6 +205,9 @@ func (u *unit) brokerCredentials(sp *v1alpha1.UpstreamSpec, c *v1alpha1.Messagin
 		default:
 		}
 	}
+	if kafka && c.OAuth2 != nil {
+		u.extensions(at.Append(diag.Field("oauth2"), diag.Field("extensions")), c.OAuth2.Extensions)
+	}
 	if b := c.Basic; b != nil {
 		mechanism := at.Append(diag.Field("basic"), diag.Field("mechanism"))
 		switch {
@@ -229,5 +233,20 @@ func (u *unit) brokerCredentials(sp *v1alpha1.UpstreamSpec, c *v1alpha1.Messagin
 				{Location: u.f.path(specPath(diag.Field("endpoints"), diag.Keyed("address", e.Address))), Message: "endpoint set in"},
 			})
 		return
+	}
+}
+
+// extensions checks messaging.credentials.oauth2.extensions at a path: at most
+// brokermsg.MaxExtensions of them, each one that a Kafka broker reads
+// (brokermsg.CheckExtension). A message shows the name of one and never its value.
+func (u *unit) extensions(at diag.Path, all map[string]string) {
+	if n := len(all); n > brokermsg.MaxExtensions {
+		u.report(CodeSchema, at, "messaging.credentials.oauth2.extensions has "+strconv.Itoa(n)+" entries, and a sign-in has at most "+strconv.Itoa(brokermsg.MaxExtensions)+" of them", "", nil)
+	}
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		u.w.charge(1)
+		if err := brokermsg.CheckExtension(name, all[name]); err != nil {
+			u.report(CodeSchema, at.Append(diag.Field(name)), "messaging.credentials.oauth2.extensions "+quote(name)+": "+err.Error(), "", nil)
+		}
 	}
 }

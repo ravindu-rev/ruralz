@@ -209,26 +209,93 @@ func TestAccessToken(t *testing.T) {
 	})
 }
 
-// TestRefusedToken checks a token that the broker refuses, in the two messages
-// that OAUTHBEARER has for that.
-func TestRefusedToken(t *testing.T) {
-	bubble(t, 1, nil, func(t *testing.T, r *rig) {
-		r.takes("OAUTHBEARER", 0, func(got string) (string, *kerr.Error) {
-			if got == "\x01" {
-				return `{"status":"invalid_token"}`, kerr.SaslAuthenticationFailed
+// TestExtensions checks that a client sends its SASL extensions beside the access token
+// in the order of their names, which a map of Go does not keep: at each sign-in on a new
+// connection, and at each one on an open connection.
+func TestExtensions(t *testing.T) {
+	extensions := map[string]string{
+		"logicalCluster": "lkc-1a2b3c", "identityPoolId": "pool-a1,pool-b2", "Zone": "a=b\t~\r\n", "authority": "Bearer x", "a": "1", "b": "2",
+	}
+	const want = "Zone=a=b\t~\r\n\x01a=1\x01authority=Bearer x\x01b=2\x01identityPoolId=pool-a1,pool-b2\x01logicalCluster=lkc-1a2b3c\x01\x01"
+	const minutes = 10
+	for name, run := range map[string]func(r *rig) *network{
+		"a publisher": func(r *rig) *network {
+			r.open()
+			for range minutes {
+				r.must("orders", "", "v")
+				time.Sleep(time.Minute)
 			}
-			return `{"status":"invalid_token"}`, nil
+			r.wantStates("connected")
+			return r.net
+		},
+		"a consumer": func(r *rig) *network {
+			n := r.join()
+			n.connected()
+			time.Sleep(minutes * time.Minute)
+			if got := n.told(); len(got) != 1 {
+				r.t.Errorf("the states are %+v, want one", got)
+			}
+			return n.net
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bubble(t, 1, topics(1, "orders"), func(t *testing.T, r *rig) {
+				var signed, issued atomic.Int64
+				r.takes("OAUTHBEARER", time.Minute, func(first string) (string, *kerr.Error) {
+					signed.Add(1)
+					token, begins := strings.CutPrefix(first, "n,,\x01auth=Bearer token-")
+					if _, got, _ := strings.Cut(token, "\x01"); !begins || got != want {
+						t.Errorf("the client signs in with %q, want a token and then %q", first, want)
+					}
+					return "", nil
+				})
+				r.set.SignIn = messaging.SignIn{
+					AccessToken: func(context.Context) (string, error) { return fmt.Sprint("token-", issued.Add(1)), nil },
+					Extensions:  extensions,
+				}
+				dialed := len(run(r).dialed(brokerAt(0)))
+				if n := int(signed.Load()); n < minutes || n <= dialed {
+					t.Errorf("the client signed in %d times on %d connections in %d minutes, want it again on an open one", n, dialed, minutes)
+				}
+			})
 		})
-		r.set.SignIn.AccessToken = func(context.Context) (string, error) { return "a-token-of-somebody", nil }
-		r.open()
-		s := r.send("orders", "", "v")
-		r.failed(s, resilience.KindRefused, messaging.ReasonSignIn)
-		shows(t, s.err, "a-token-of-somebody")
-		if !strings.Contains(s.err.Error(), "invalid_token") {
-			t.Errorf("Publish = %v, want the words of the broker", s.err)
-		}
-		r.wantStates(messaging.ReasonSignIn.String())
-	})
+	}
+}
+
+// TestRefusedToken checks a token and a SASL extension that the broker refuses, in the
+// two messages that OAUTHBEARER has for that.
+func TestRefusedToken(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer string
+		extensions   map[string]string
+	}{
+		{"the token", `{"status":"invalid_token"}`, nil},
+		{"an extension", `{"status":"invalid_request"}`, map[string]string{"identityPoolId": "the-pool-of-somebody"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bubble(t, 1, nil, func(t *testing.T, r *rig) {
+				r.takes("OAUTHBEARER", 0, func(got string) (string, *kerr.Error) {
+					if got == "\x01" {
+						return tc.answer, kerr.SaslAuthenticationFailed
+					}
+					if strings.Contains(got, "identityPoolId=the-pool-of-somebody\x01") != (tc.extensions != nil) {
+						t.Errorf("the client signs in with %q", got)
+					}
+					return tc.answer, nil
+				})
+				r.set.SignIn.AccessToken = func(context.Context) (string, error) { return "a-token-of-somebody", nil }
+				r.set.SignIn.Extensions = tc.extensions
+				r.open()
+				s := r.send("orders", "", "v")
+				r.failed(s, resilience.KindRefused, messaging.ReasonSignIn)
+				shows(t, s.err, "a-token-of-somebody", "the-pool-of-somebody")
+				if !strings.Contains(s.err.Error(), tc.answer) {
+					t.Errorf("Publish = %v, want the words of the broker", s.err)
+				}
+				r.wantStates(messaging.ReasonSignIn.String())
+			})
+		})
+	}
 }
 
 // awsCredentials are those of the tests.

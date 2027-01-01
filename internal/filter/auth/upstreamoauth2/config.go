@@ -87,7 +87,8 @@ func providerSite() site {
 }
 
 // brokerSite is the site of an Upstream's messaging.credentials.oauth2, which
-// takes the fields of a Policy's config under the same rules too
+// takes the fields of a Policy's config under the same rules too, beside
+// extensions, which say nothing about the token
 // (docs/architecture/07-multi-protocol.md "Signing in to brokers").
 func brokerSite() site {
 	return site{
@@ -392,7 +393,9 @@ func configOf(r *hub.Resource) (*v1alpha1.AuthUpstreamOAuth2Config, site) {
 		return p.Spec.Credentials.OAuth2, providerSite()
 	}
 	if u, ok := hub.Object[v1alpha1.Upstream](r); ok && u != nil && u.Spec.Messaging != nil && u.Spec.Messaging.Credentials != nil {
-		return u.Spec.Messaging.Credentials.OAuth2, brokerSite()
+		if o := u.Spec.Messaging.Credentials.OAuth2; o != nil {
+			return &o.AuthUpstreamOAuth2Config, brokerSite()
+		}
 	}
 	return nil, site{}
 }

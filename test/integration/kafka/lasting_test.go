@@ -27,8 +27,8 @@ import (
 )
 
 // testSignInAgain checks that the client signs in again on its open connections
-// before a sign-in ends, with a new token where it uses one, and that this costs
-// no message: none of them goes out twice.
+// before a sign-in ends, with a new token and the same SASL extensions where it uses
+// those, and that this costs no message: none of them goes out twice.
 func testSignInAgain(t *testing.T, c *cluster) {
 	const topic, bearerUser = "sign-in-again", "bearer-again"
 	c.topic(t, topic, 1, 3)
@@ -40,7 +40,7 @@ func testSignInAgain(t *testing.T, c *cluster) {
 	)
 	for name, in := range map[string]messaging.SignIn{
 		"PLAIN":       basic(plainUser, passwordOf(plainUser), v1alpha1.MessagingMechanismPlain),
-		"OAUTHBEARER": bearer(bearerUser, plainLifetime, &tokens),
+		"OAUTHBEARER": extended(bearer(bearerUser, plainLifetime, &tokens), map[string]string{"logicalCluster": "lkc-1a2b3c"}),
 	} {
 		both.Go(func() {
 			set := c.settings(securePort, in)

@@ -4,11 +4,12 @@
 // Package brokermsg holds the rules for what a message to a Kafka, NATS or
 // MQTT broker can hold: the topic or subject it goes to, the names of its
 // headers and the text in it (docs/architecture/07-multi-protocol.md
-// "Publishing from HTTP" and "Message options"), and for what an event source
-// can read of such a broker ("Topic ingress" there). Validation checks the
-// messaging fields of an Upstream and the event sources of a Gateway by them,
-// and a Node what the expressions of an Upstream give for a request and what a
-// dead letter keeps of a message of another broker.
+// "Publishing from HTTP" and "Message options"), for the SASL extensions of a
+// sign-in ("Signing in to brokers" there), and for what an event source can read
+// of such a broker ("Topic ingress"). Validation checks the messaging fields of
+// an Upstream and the event sources of a Gateway by them, and a Node what the
+// expressions of an Upstream give for a request and what a dead letter keeps of
+// a message of another broker.
 //
 // One connection carries the messages of many requests, and a broker closes it
 // at a message that it cannot read. So the rules are at least as strict as the

@@ -425,7 +425,9 @@ const (
 
 // Messaging configures a kafka, nats or mqtt Upstream. A Route that
 // publishes to one needs topic or topicExpression, and a field that the
-// protocol has no use for is RZ-CFG-005.
+// protocol has no use for is RZ-CFG-005. Its expressions read the request
+// as the Policies of the Upstream left it, with the JSON of its body as
+// request.body, such as string(request.body.orderId).
 // +ruralz:atMostOneOf=topic,topicExpression
 type Messaging struct {
 	// Topic is the topic of Kafka or MQTT, or the subject of NATS, that every message goes to.
@@ -493,7 +495,7 @@ type MessagingCredentials struct {
 	// OAuth2 signs in with an access token by SASL OAUTHBEARER, obtained under the config fields and rules of auth.upstream-oauth2; kafka only.
 	// +ruralz:impact=security
 	// +ruralz:since=4
-	OAuth2 *AuthUpstreamOAuth2Config `json:"oauth2,omitempty"`
+	OAuth2 *MessagingOAuth2 `json:"oauth2,omitempty"`
 	// SigV4 signs in to Amazon MSK by SASL AWS_MSK_IAM; kafka only.
 	// +ruralz:impact=security
 	// +ruralz:since=4
@@ -513,6 +515,17 @@ type MessagingCredentials struct {
 	// +ruralz:impact=security
 	// +ruralz:since=4
 	JWT *SecretValue `json:"jwt,omitempty"`
+}
+
+// MessagingOAuth2 signs a Node in to Kafka brokers with an access token,
+// which it obtains under the config fields and rules of
+// auth.upstream-oauth2.
+type MessagingOAuth2 struct {
+	AuthUpstreamOAuth2Config
+	// Extensions are the SASL extensions (RFC 7628) that go to the brokers beside the token at each sign-in, such as logicalCluster and identityPoolId, which Confluent Cloud reads: at most 16. A name is letters of the alphabet and not auth, and a value is 1 to 1024 bytes of printable ASCII, tab, CR and LF. They are no secrets and take no secretRef.
+	// +ruralz:impact=security
+	// +ruralz:since=4
+	Extensions map[string]string `json:"extensions,omitempty"`
 }
 
 // MessagingMechanism is the SASL mechanism by which a Kafka broker checks a

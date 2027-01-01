@@ -7,21 +7,25 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/egress"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
+	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -275,6 +279,9 @@ func saySignIn(t *testing.T, s *messaging.SignIn) string {
 	if s.AccessToken != nil {
 		out = append(out, "access token")
 	}
+	if s.Extensions != nil {
+		out = append(out, fmt.Sprint(s.Extensions))
+	}
 	return strings.Join(out, ", ")
 }
 
@@ -322,13 +329,20 @@ func TestBrokerSignIn(t *testing.T) {
 	}
 }
 
-// TestBrokerAccessToken checks credentials.oauth2: the client gets the access token alone,
-// which the Node fetches once for all snapshots that share the client, and which outlives the
-// snapshot that it was fetched for. Its age is the gauge of the Upstream.
-func TestBrokerAccessToken(t *testing.T) {
-	n := 0
+// tokenBrokers is newBrokers with an authorization server at the token endpoint of
+// signsIn, whose access tokens are at-1, at-2 and so on.
+type tokenBrokers struct {
+	*brokers
+	url    string
+	store  *turning
+	issued *atomic.Int64
+}
+
+func newTokenBrokers(t *testing.T) *tokenBrokers {
+	t.Helper()
+	tb := &tokenBrokers{store: newTurning(map[string]string{"client": "secret"}), issued: &atomic.Int64{}}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n++
+		n := tb.issued.Add(1)
 		if u, p, ok := r.BasicAuth(); !ok || u != "gateway" || p != "secret" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -344,39 +358,130 @@ func TestBrokerAccessToken(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
 	var reg *upstreamcred.Registry
-	f := newBrokers(t, func(o *Options) {
+	tb.url = srv.URL
+	tb.brokers = newBrokers(t, func(o *Options) {
 		reg = upstreamcred.NewRegistry(upstreamcred.Options{Clock: o.Clock})
 		o.Credentials, o.Guard, o.CredentialTLS = reg, guard, tlsconf.Client(roots)
 	})
 	runRegistry(t, reg)
-	met := newMetrics()
-	c := Config{Metrics: met.m, Upstream: brokerUpstream(kafka, func(s *v1alpha1.UpstreamSpec) {
-		s.Messaging.Credentials = &v1alpha1.MessagingCredentials{OAuth2: &v1alpha1.AuthUpstreamOAuth2Config{
-			TokenURL: ptr(srv.URL), ClientID: ptr("gateway"), ClientSecret: fileValue("client"),
+	return tb
+}
+
+// signsIn has the Node sign in with an access token and these SASL extensions.
+func (tb *tokenBrokers) signsIn(extensions map[string]string) func(*v1alpha1.UpstreamSpec) {
+	return func(s *v1alpha1.UpstreamSpec) {
+		s.Messaging.Credentials = &v1alpha1.MessagingCredentials{OAuth2: &v1alpha1.MessagingOAuth2{
+			AuthUpstreamOAuth2Config: v1alpha1.AuthUpstreamOAuth2Config{TokenURL: ptr(tb.url), ClientID: ptr("gateway"), ClientSecret: fileValue("client")},
+			Extensions:               extensions,
 		}}
-	})}
-	store := newTurning(map[string]string{"client": "secret"})
-	older := f.compile(store, c)
-	client := f.client()
-	token := func() string {
-		t.Helper()
-		got, err := client.Producer.SignIn.AccessToken(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return got
 	}
-	if got := token(); got != "at-1" {
+}
+
+// tokenFor returns the access token with which a client signs in.
+func (tb *tokenBrokers) tokenFor(s *messaging.SignIn) string {
+	tb.t.Helper()
+	got, err := s.AccessToken(tb.t.Context())
+	if err != nil {
+		tb.t.Fatal(err)
+	}
+	return got
+}
+
+// TestBrokerAccessToken checks credentials.oauth2: the client gets the access token alone,
+// which the Node fetches once for all snapshots that share the client, and which outlives the
+// snapshot that it was fetched for. Its age is the gauge of the Upstream.
+func TestBrokerAccessToken(t *testing.T) {
+	f := newTokenBrokers(t)
+	met := newMetrics()
+	c := Config{Metrics: met.m, Upstream: brokerUpstream(kafka, f.signsIn(nil))}
+	older := f.compile(f.store, c)
+	client := f.client()
+	if got := f.tokenFor(&client.Producer.SignIn); got != "at-1" {
 		t.Errorf("the access token is %q, want at-1 alone", got)
 	}
-	f.compile(store, c)
+	f.compile(f.store, c)
 	_ = older.Close()
 	f.clk.Advance(time.Minute)
-	if got := token(); got != "at-1" || n != 1 || f.client() != client {
+	if got, n := f.tokenFor(&client.Producer.SignIn), f.issued.Load(); got != "at-1" || n != 1 || f.client() != client {
 		t.Errorf("after a Hot Reload the token is %q after %d fetches, want the same one", got, n)
 	}
 	if age := met.age.get(); age != 60 {
 		t.Errorf("the age of the token is %d s, want 60", age)
+	}
+}
+
+// TestBrokerExtensions checks credentials.oauth2.extensions: what publishes gets them beside
+// the access token, and so does what reads an event source. Another value is another
+// configuration, which opens another client, and the token stays the one that the Node has.
+func TestBrokerExtensions(t *testing.T) {
+	f := newTokenBrokers(t)
+	f.run()
+	one := map[string]string{"logicalCluster": "lkc-1", "identityPoolId": "pool-a1,pool-b2"}
+	other := map[string]string{"logicalCluster": "lkc-2"}
+	var last *messagingtest.Client
+	var older *Set
+	for _, step := range []struct {
+		name       string
+		extensions map[string]string
+		want       string
+		opens      bool
+	}{
+		{"extensions", one, "access token, map[identityPoolId:pool-a1,pool-b2 logicalCluster:lkc-1]", true},
+		{"the same ones again", maps.Clone(one), "access token, map[identityPoolId:pool-a1,pool-b2 logicalCluster:lkc-1]", false},
+		{"other ones", other, "access token, map[logicalCluster:lkc-2]", true},
+		{"none", nil, "access token", true},
+	} {
+		s := f.compile(f.store, Config{Read: true, Upstream: brokerUpstream(kafka, f.signsIn(step.extensions))})
+		if older != nil {
+			_ = older.Close()
+		}
+		older = s
+		waitFor(t, "one client with "+step.name, func() bool { return f.left() == 1 })
+		c := f.client()
+		if opened := c != last; opened != step.opens {
+			t.Errorf("%s: another client is open %t, want %t", step.name, opened, step.opens)
+		}
+		last = c
+		l, _ := f.lease(f.way(s, events))
+		reads := l.Connection()
+		for who, in := range map[string]*messaging.SignIn{"publishes": &c.Producer.SignIn, "reads": &reads.SignIn} {
+			if got := saySignIn(t, in); got != step.want {
+				t.Errorf("%s: what %s signs in with %s, want %s", step.name, who, got, step.want)
+			}
+			if got := f.tokenFor(in); got != "at-1" {
+				t.Errorf("%s: what %s signs in with the token %s, want the first one", step.name, who, got)
+			}
+		}
+		l.Release()
+	}
+}
+
+// TestBrokerExtensionsStayOutOfSight checks that neither the process log nor
+// /debug/upstreams shows the value of an extension when a broker refuses the sign-in.
+func TestBrokerExtensionsStayOutOfSight(t *testing.T) {
+	f := newTokenBrokers(t)
+	f.signIn = func(p *messaging.Producer) error {
+		if p.SignIn.Extensions["identityPoolId"] != "pool-of-nobody" {
+			t.Errorf("the client signs in with %q", p.SignIn.Extensions)
+		}
+		return errors.New(`{"status":"invalid_request"}`)
+	}
+	f.compile(f.store, Config{Upstream: brokerUpstream(kafka, f.signsIn(map[string]string{"identityPoolId": "pool-of-nobody"}))})
+	said := strings.Join(f.log.take(), "\n")
+	if !strings.Contains(said, "invalid_request") {
+		t.Errorf("the log says %q, want the refusal", said)
+	}
+	status, err := json.Marshal(f.m.Status())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(status), events) {
+		t.Errorf("the status is %s, want the Upstream", status)
+	}
+	for where, text := range map[string]string{"the process log": said, "/debug/upstreams": string(status)} {
+		if strings.Contains(text, "pool-of-nobody") || strings.Contains(text, "identityPoolId") {
+			t.Errorf("%s shows an extension: %s", where, text)
+		}
 	}
 }
 
