@@ -6,6 +6,7 @@ package eventsource
 import (
 	"errors"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
@@ -185,11 +186,25 @@ func (l *lines) sayState(k stateKind, why error, n int) {
 
 // attrsOf returns the attributes of a line about err, which may hold words of a broker.
 func attrsOf(err error) []any {
-	var known *messaging.Error
-	if errors.As(err, &known) {
+	var (
+		known *messaging.Error
+		unfit *unfit
+	)
+	switch {
+	case errors.As(err, &known):
 		return known.LogAttrs()
+	case errors.As(err, &unfit):
+		return []any{slog.String(catalog.KeyReason, unfit.says), slog.String(catalog.KeyError, logsink.Words(err.Error()))}
 	}
 	return []any{slog.String(catalog.KeyError, logsink.Words(err.Error()))}
+}
+
+// placeOf returns the position of a message as a line or a view may have it: what the
+// broker calls the topic or the stream as logsink.Words has the words of another party, and
+// the numbers behind that whole.
+func placeOf(position string) string {
+	name, numbers, _ := strings.Cut(position, "/")
+	return logsink.Words(name) + "/" + numbers
 }
 
 // message says what becomes of m, whose last attempt went as end says. letter is how its
@@ -214,7 +229,7 @@ func messageKindOf(f fate, end *ingress.Ending) messageKind {
 func (l *lines) sayMessage(k messageKind, f messageFacts, n int) {
 	attrs := []any{slog.String(catalog.KeyTopic, logsink.Words(f.topic))}
 	if f.position != "" {
-		attrs = append(attrs, slog.String(catalog.KeyPosition, logsink.Words(f.position)))
+		attrs = append(attrs, slog.String(catalog.KeyPosition, placeOf(f.position)))
 	}
 	if k.code != "" {
 		attrs = append(attrs, slog.String(catalog.KeyCode, k.code))

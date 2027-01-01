@@ -613,7 +613,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 // buildLoader builds the admin server and its sockets, the configuration
 // source, which reaches an OCI registry through guard, sd_notify and the
 // activation loader, which the admin server serves /config/dump and
-// /debug/snapshots from.
+// /debug/snapshots from, as it serves /debug/event-sources from the event sources.
 func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub *tap.Hub, requestID func(*http.Request) string, guard *egress.Guard) *refusal {
 	clk, rt := n.clk, n.rt
 	meter := rt.Meter()
@@ -625,8 +625,8 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 		Auth: n.auth, TLS: n.adminTLS, Readiness: n.tracker, Tap: hub, Metrics: rt.MetricsHandler(),
 		ConfigDump: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { loader.ConfigDump().ServeHTTP(w, r) }),
 		Upstreams:  forward.DebugHandler(n.ups),
-		Snapshots:  func() adminapi.Snapshots { return loader.Snapshots() },
-		RequestID:  requestID, Status: rt, ErrorLog: rt.ErrorLog(componentAdmin), Version: n.version, Clock: clk,
+		Snapshots:  func() adminapi.Snapshots { return loader.Snapshots() }, EventSources: n.sources.View,
+		RequestID: requestID, Status: rt, ErrorLog: rt.ErrorLog(componentAdmin), Version: n.version, Clock: clk,
 	})
 	if err != nil {
 		return fail("admin server: %w", err)

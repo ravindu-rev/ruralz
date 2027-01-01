@@ -162,7 +162,7 @@ func TestServedLettersByTheirBody(t *testing.T) {
 	const kafka = v1alpha1.UpstreamProtocolKafka
 	n, b := newPublishing(t, nil)
 	n.apply(nil, edge(poisoned(kafka)+"  limits: {maxRequestBodyBytes: 64Ki}\n"), read(kafka), resource("Upstream", "web", "  protocol: http\n  endpoints:\n    - address: \"web.example:80\"\n"),
-		brokerUpstream("kafka", "    topic: rejected\n    key: 'request.body == null ? \"\" : string(request.body.orderId)'\n", ""), ofTopic("created", "orders.{event}", ""))
+		brokerUpstream("kafka", "    topic: rejected\n    key: 'request.body == null ? \"\" : string(request.body.orderId)'\n", ""), ofTopic("orders.{event}"))
 	defer n.resting()()
 	for _, tt := range []struct{ name, value, key string }{
 		{"JSON", `{"orderId":"o-7"}`, "o-7"},

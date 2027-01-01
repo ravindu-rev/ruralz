@@ -11,8 +11,8 @@
 // Every endpoint answers GET only: /healthz ({"status":"ok"} while the
 // process responds), /readyz (internal/gateway/readiness), /metrics,
 // /debug/pprof/ (Go runtime profiles), /debug/snapshots, /debug/upstreams,
-// /config/dump and /tap (internal/gateway/tap). Paths compare exactly and
-// are never rewritten. Any other path is a 404 problem document with
+// /debug/event-sources, /config/dump and /tap (internal/gateway/tap). Paths
+// compare exactly and are never rewritten. Any other path is a 404 problem document with
 // RZ-RT-020, and another method on a known path a 405 with RZ-RT-021 and
 // Allow: GET. No endpoint changes configuration or Node state.
 //
@@ -24,8 +24,9 @@
 // The wiring injects what this package would have to import upward
 // (docs/engineering/02-repository-layout-and-conventions.md "Package
 // layers"): the /metrics handler (internal/telemetry), the /config/dump
-// and /debug/upstreams handlers, and the /debug/snapshots view. An
-// endpoint whose handler is not injected is not served (404).
+// and /debug/upstreams handlers, and the /debug/snapshots and
+// /debug/event-sources views. An endpoint whose handler is not injected is
+// not served (404).
 //
 // # Authentication
 //

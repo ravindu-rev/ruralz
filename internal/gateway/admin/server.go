@@ -76,6 +76,9 @@ type Config struct {
 	// Snapshots returns the /debug/snapshots body: retire.Holder.View with
 	// the loader's pending digest and the Last-Known-Good digest.
 	Snapshots func() adminapi.Snapshots
+	// EventSources returns the /debug/event-sources body
+	// (eventsource.Engine.View).
+	EventSources func() adminapi.EventSources
 	// RequestID returns the requestId of the server's problem documents:
 	// RequestID(tracer), the function the Authenticator and the Hub take
 	// too; required.

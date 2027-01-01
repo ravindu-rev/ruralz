@@ -826,6 +826,7 @@ ruralz rollout status --control https://control.shop.example:8090 --token-file ~
 | `/debug/*`: `/debug/pprof/` | GET | Go runtime profiles; mutex and block only during a `?seconds=` request | Operator token or client certificate | Profiling | |
 | `/debug/snapshots` | GET | Snapshots with digests and pin counts, and the last rejected load | Same | Hot Reload debugging, `ruralz dev run`, `ruralz test run --bundle` | |
 | `/debug/upstreams` | GET | Endpoint sets, health, ejections, breaker states and connections to message brokers | Same | Incident response | |
+| `/debug/event-sources` | GET | Event sources: whether each takes messages, and why not, those at work, held and paused, and the partitions, with the message at which one stands still | Same | Incident response | Planned (M4: Event ingress) |
 | `/config/dump` | GET | Active Revision in `ruralz.canonical.v1` form with its full digest and Last-Known-Good digest; secrets omitted; 503 `RZ-RT-024` before the first activation | Same | `ruralz node dump`, `ruralz bundle diff` | |
 | `/tap` | GET, streaming | Sampled request and response metadata, credentials redacted | Same | `ruralz dev tap` | |
 

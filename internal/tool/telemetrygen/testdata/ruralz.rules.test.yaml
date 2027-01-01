@@ -863,7 +863,7 @@ tests:
               protocol: kafka
             exp_annotations:
               dashboard: Upstreams and resilience
-              description: 'The messages behind it wait. The Node tries the message again every minute and with each new Revision; its log names the topic, the position and the code'
+              description: 'The messages behind it wait. The Node tries the message again every minute and with each new Revision; GET /debug/event-sources on its admin port has the message, its position and what its last attempt ended with, and so has its log'
               summary: 'Event source orders of Node n1 is paused at a message that cannot succeed'
       - eval_time: 15m
         alertname: RuralzEventSourcePaused
@@ -875,7 +875,7 @@ tests:
               protocol: kafka
             exp_annotations:
               dashboard: Upstreams and resilience
-              description: 'The messages behind it wait. The Node tries the message again every minute and with each new Revision; its log names the topic, the position and the code'
+              description: 'The messages behind it wait. The Node tries the message again every minute and with each new Revision; GET /debug/event-sources on its admin port has the message, its position and what its last attempt ended with, and so has its log'
               summary: 'Event source orders of Node n1 is paused at a message that cannot succeed'
       - eval_time: 25m
         alertname: RuralzEventSourcePaused

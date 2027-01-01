@@ -17,14 +17,15 @@ import (
 // Admin paths of docs/architecture/03-data-plane.md "Admin endpoints".
 // PathPprof is a prefix: every profile path is under it.
 const (
-	PathHealthz    = "/healthz"
-	PathReadyz     = "/readyz"
-	PathMetrics    = "/metrics"
-	PathPprof      = "/debug/pprof/"
-	PathSnapshots  = "/debug/snapshots"
-	PathUpstreams  = "/debug/upstreams"
-	PathConfigDump = "/config/dump"
-	PathTap        = "/tap"
+	PathHealthz      = "/healthz"
+	PathReadyz       = "/readyz"
+	PathMetrics      = "/metrics"
+	PathPprof        = "/debug/pprof/"
+	PathSnapshots    = "/debug/snapshots"
+	PathUpstreams    = "/debug/upstreams"
+	PathEventSources = "/debug/event-sources"
+	PathConfigDump   = "/config/dump"
+	PathTap          = "/tap"
 )
 
 // Codes of the router's problem documents.
@@ -49,16 +50,10 @@ func (s *Server) buildEndpoints(cfg Config) map[string]http.Handler {
 		m[PathTap] = cfg.Tap
 	}
 	if cfg.Snapshots != nil {
-		snapshots := cfg.Snapshots
-		m[PathSnapshots] = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			body, err := json.Marshal(snapshots())
-			if err != nil {
-				// adminapi.Snapshots holds strings, integers and string
-				// pointers; encoding cannot fail.
-				panic(err)
-			}
-			writeJSON(w, body)
-		})
+		m[PathSnapshots] = view(cfg.Snapshots)
+	}
+	if cfg.EventSources != nil {
+		m[PathEventSources] = view(cfg.EventSources)
 	}
 	for path, h := range map[string]http.Handler{
 		PathMetrics:    cfg.Metrics,
@@ -109,6 +104,20 @@ func serveHealthz(w http.ResponseWriter, _ *http.Request) {
 	setJSONHeaders(w, len(healthzBody))
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, healthzBody)
+}
+
+// view returns the handler of an endpoint whose body is what body returns, a shape of
+// internal/adminapi.
+func view[T any](body func() T) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		b, err := json.Marshal(body())
+		if err != nil {
+			// These shapes hold strings, numbers, booleans, pointers to them and lists;
+			// encoding cannot fail.
+			panic(err)
+		}
+		writeJSON(w, b)
+	})
 }
 
 // writeJSON writes a 200 JSON body.

@@ -99,7 +99,7 @@ func newRig(t *testing.T, kind ingresstest.Kind, change func(*Config)) *rig {
 		t: t, kind: kind, clk: clocktest.New(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)), broker: ingresstest.NewBroker(t, kind, 2),
 		runner: ingresstest.NewRunner(), status: &status{}, log: &logbook{}, draw: &draw{}, budget: body.NewBudget(64<<20, nil),
 		source: snapshot.EventSource{
-			Name: orders, Protocol: v1alpha1.UpstreamProtocolMQTT, Topics: []string{topic}, Group: "ruralz", Attempts: 3,
+			Name: orders, Upstream: "events", Protocol: v1alpha1.UpstreamProtocolMQTT, Topics: []string{topic}, Group: "ruralz", Attempts: 3,
 			OnPoison: v1alpha1.EventPoisonActionPause, DeadLetters: "rejected", MaxInFlight: 1,
 		},
 		limits: snapshot.Limits{MaxRequestBodyBytes: 10 << 20, MaxRequestHeaderBytes: 64 << 10, MaxBufferedBytes: 64 << 20},
@@ -122,7 +122,7 @@ func newRig(t *testing.T, kind ingresstest.Kind, change func(*Config)) *rig {
 	r.opens.Store(&open)
 	opens := ingress.Open(func(s ingress.Subscription) (ingress.Consumer, error) { return (*r.opens.Load())(s) })
 	c := Config{
-		Snapshots: r.snaps, Runner: r.runner, Letters: r.letters, Budget: r.budget, Status: r.status, Clock: r.clk, Rand: r.draw,
+		Snapshots: r.snaps, Runner: pinning{r}, Letters: r.letters, Budget: r.budget, Status: r.status, Clock: r.clk, Rand: r.draw,
 		Log: slog.New(slog.NewJSONHandler(r.log, nil)),
 		Consumers: map[v1alpha1.UpstreamProtocol]ingress.Open{
 			v1alpha1.UpstreamProtocolKafka: opens, v1alpha1.UpstreamProtocolNATS: opens, v1alpha1.UpstreamProtocolMQTT: opens,
@@ -253,15 +253,27 @@ func (r *rig) due(d time.Duration) {
 	r.clk.Advance(d)
 }
 
-// answer has f answer every attempt, unless the active Revision has no place for the
-// message.
+// pinning is the ingress.Runner of a rig. Like that of a Node it takes the Revision before
+// anything else, so before the attempt is one that has begun: a Revision that the test
+// activates after that is none of this attempt.
+type pinning struct{ r *rig }
+
+// pinned is the key of the Revision in the context of an attempt.
+type pinned struct{}
+
+// Run implements ingress.Runner.
+func (p pinning) Run(ctx context.Context, a *ingress.Arrival) ingress.Ending {
+	return p.r.runner.Run(context.WithValue(ctx, pinned{}, p.r.snaps.Active()), a)
+}
+
+// answer has f answer every attempt, unless its Revision has no place for the message.
 func (r *rig) answer(f func(a *ingress.Arrival) ingress.Ending) {
 	r.answerWith(func(_ context.Context, a *ingress.Arrival) ingress.Ending { return f(a) })
 }
 
 func (r *rig) answerWith(f func(ctx context.Context, a *ingress.Arrival) ingress.Ending) {
 	r.runner.Answer(func(ctx context.Context, a *ingress.Arrival) ingress.Ending {
-		if snap := r.snaps.Active(); snap == nil || !a.Fits(snap) {
+		if snap, _ := ctx.Value(pinned{}).(*snapshot.Snapshot); snap == nil || !a.Fits(snap) {
 			return ingress.Ending{Superseded: true}
 		}
 		r.mu.Lock()

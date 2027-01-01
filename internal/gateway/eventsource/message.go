@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/adminapi"
+	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
@@ -29,6 +31,13 @@ const (
 	// longestHold is how long a message of JetStream is held before it goes back, for a
 	// Node that has room for it.
 	longestHold = time.Minute
+)
+
+// Codes of what a message waits for that is held beside an attempt: a fault of the Node, and
+// room in the buffer budget.
+const (
+	codeFault  = "RZ-RT-025"
+	codeNoRoom = "RZ-RT-004"
 )
 
 // failurePace is between the attempts of a message, and holdPace between the tries of one
@@ -65,9 +74,10 @@ type message struct {
 	lacks fate
 
 	// resume ends the count of the source as one that is paused at this message; nil
-	// while it is not. why is what it is paused for.
-	resume func()
-	why    messageKind
+	// while it is not. why is what it is paused for, and pausedAt when that began.
+	resume   func()
+	why      messageKind
+	pausedAt time.Time
 }
 
 // next is what comes after a try of a message. The zero value is another try at once.
@@ -86,6 +96,8 @@ type next struct {
 // gives back what it had.
 func (c *consumer) work(ctx context.Context, d *ingress.Delivery) (done bool) {
 	m := &message{c: c, d: d}
+	c.s.notes.atWork.Add(1)
+	defer c.s.notes.atWork.Add(-1)
 	defer func() {
 		f := goroutine.Recovered(recover())
 		m.leave()
@@ -96,6 +108,8 @@ func (c *consumer) work(ctx context.Context, d *ingress.Delivery) (done bool) {
 		if c.takesBack() {
 			return
 		}
+		c.s.notes.stop(m, halt{cause: adminapi.StoppedFault, since: c.s.e.c.Clock.Now(), end: messageKind{code: codeFault}})
+		defer c.s.notes.goOn(m)
 		select {
 		case <-ctx.Done():
 		case <-d.Stop:
@@ -190,13 +204,13 @@ func (m *message) wait(ctx context.Context, n next, revision <-chan struct{}) bo
 func (m *message) try(ctx context.Context) (n next) {
 	defer goroutine.Catch(func(f goroutine.Fault) {
 		m.c.s.log.fault(f)
-		n = m.hold(true)
+		n = m.hold(codeFault, true)
 	})
 	switch {
 	case m.letter != nil:
 		return m.publish(ctx)
 	case !m.admit(m.cutShort() || m.tooLarge()):
-		return m.hold(true)
+		return m.hold(codeNoRoom, true)
 	case m.cutShort():
 		return m.refuse()
 	default:
@@ -294,7 +308,7 @@ func (m *message) attempt(ctx context.Context) next {
 	case m.stopped(ctx):
 		return next{back: true}
 	case result == ingress.Held:
-		return m.hold(true)
+		return m.hold(end.Code, true)
 	case result == ingress.Superseded:
 		return m.superseded()
 	}
@@ -327,7 +341,7 @@ func (m *message) staysPaused(src *snapshot.EventSource) bool {
 func (m *message) request(ctx context.Context, a *ingress.Arrival) (end ingress.Ending) {
 	defer goroutine.Catch(func(f goroutine.Fault) {
 		m.c.s.log.fault(f)
-		end = ingress.Ending{Status: http.StatusInternalServerError, Code: "RZ-RT-025", Reached: true}
+		end = ingress.Ending{Status: http.StatusInternalServerError, Code: codeFault, Reached: true}
 	})
 	return m.c.s.e.c.Runner.Run(ctx, a)
 }
@@ -388,7 +402,7 @@ func (m *message) publish(ctx context.Context) next {
 		return m.poison(src, m.letter)
 	}
 	if !m.admit(false) {
-		return m.hold(true)
+		return m.hold(codeNoRoom, true)
 	}
 	m.letter.Hold = m.room.hold
 	end := m.c.s.e.c.Letters.Send(ctx, m.letter)
@@ -406,7 +420,8 @@ func (m *message) publish(ctx context.Context) next {
 		return m.pause(letterRefused, &last, &end)
 	}
 	m.tellHold(letterHeld, &m.letter.Ending, &end)
-	return m.hold(false)
+	code, _ := errcode.CodeOf(end.Err)
+	return m.hold(code, false)
 }
 
 // finish ends the message with one of the emit.Event results. A source that was paused at
@@ -421,13 +436,19 @@ func (m *message) finish(result int) next {
 // the next Revision. The log has each cause of a pause once: f, the end of the last attempt
 // and that of its dead letter, which is nil without one.
 func (m *message) pause(f fate, end *ingress.Ending, letter *ingress.LetterEnding) next {
+	s := m.c.s
 	if m.resume == nil {
 		m.d.Pause(true)
-		m.resume, m.why = m.c.s.pause(m.c.reads.protocol), messageKind{}
+		m.resume, m.why, m.pausedAt = s.pause(m.c.reads.protocol), messageKind{}, s.e.c.Clock.Now()
 	}
-	if why := messageKindOf(f, end); m.why != why {
-		m.why = why
-		m.c.s.log.message(f, m, end, letter)
+	h := halt{cause: adminapi.StoppedPoison, since: m.pausedAt, end: messageKindOf(f, end)}
+	if letter != nil {
+		h.cause, h.letter = adminapi.StoppedDeadLetter, letter
+	}
+	s.notes.stop(m, h)
+	if m.why != h.end {
+		m.why = h.end
+		s.log.message(f, m, end, letter)
 	}
 	return next{after: pausedFor, revised: true}
 }
@@ -437,17 +458,26 @@ func (m *message) goOn() {
 	if m.resume == nil {
 		return
 	}
-	m.resume()
-	m.resume = nil
+	m.endPause()
 	m.d.Pause(false)
 	m.c.s.log.message(goesOn, m, &ingress.Ending{}, nil)
 }
 
-// hold has the message wait for room. That is one hold until an attempt is none, whose
-// pauses get longer. With expires a message of JetStream goes back after the longest one,
-// unless the source is paused at it.
-func (m *message) hold(expires bool) next {
+// endPause has the source count as paused at the message no more.
+func (m *message) endPause() {
+	if m.resume != nil {
+		m.resume()
+		m.resume = nil
+		m.c.s.notes.goOn(m)
+	}
+}
+
+// hold has the message wait for what code says. That is one hold until an attempt is none,
+// whose pauses get longer. With expires a message of JetStream goes back after the longest
+// one, unless the source is paused at it.
+func (m *message) hold(code string, expires bool) next {
 	s := m.c.s
+	s.notes.hold(m, code)
 	if m.holds == 0 {
 		metrics := s.metrics.Load()
 		metrics.Holds.Add(m.c.stripe, 1)
@@ -475,16 +505,14 @@ func (m *message) endHold() {
 	if m.holds > 0 {
 		m.holds, m.lacks = 0, 0
 		m.held.Add(m.c.stripe, -1)
+		m.c.s.notes.release(m)
 	}
 }
 
 // leave gives back what the message had, however it ended.
 func (m *message) leave() {
 	m.endHold()
-	if m.resume != nil {
-		m.resume()
-		m.resume = nil
-	}
+	m.endPause()
 	m.empty()
 }
 

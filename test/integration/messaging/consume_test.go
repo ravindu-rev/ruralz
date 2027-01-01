@@ -71,6 +71,8 @@ func TestConsume(t *testing.T) {
 				{"a Drain", testSourceDrain},
 				{"messages that wait while a Node leaves", testWaiting},
 				{"two Nodes", testTwoSources},
+				{"how many messages wait", testLag},
+				{"a view of the source", testView},
 				{"a message for another topic", testForwarded},
 			} {
 				t.Run(tc.name, func(t *testing.T) { tc.test(t, b) })

@@ -5,6 +5,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -47,14 +49,18 @@ func (h *Handler) Send(ctx context.Context, l *ingress.Letter) ingress.LetterEnd
 		letter.Read = src.Topics
 	}
 	final, err := snap.Letters.PublishLetter(ctx, src.DeadLetters, letter)
-	switch {
-	case err == nil:
+	if err == nil {
 		return ingress.LetterEnding{Result: ingress.LetterSent}
-	case final:
-		return ingress.LetterEnding{Result: ingress.LetterRefused, Upstream: src.DeadLetters, Err: err}
-	default:
-		return ingress.LetterEnding{Result: ingress.LetterHeld, Upstream: src.DeadLetters, Err: err}
 	}
+	end := ingress.LetterEnding{Result: ingress.LetterHeld, Upstream: src.DeadLetters, Err: err}
+	if final {
+		end.Result = ingress.LetterRefused
+	}
+	var leg *upstream.LegError
+	if errors.As(err, &leg) {
+		end.Kind, end.Detail = leg.Kind, leg.Detail
+	}
+	return end
 }
 
 // notesOf returns the headers that say what became of the message of l, but for those that

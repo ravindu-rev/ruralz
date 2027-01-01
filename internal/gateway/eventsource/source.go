@@ -37,6 +37,7 @@ type source struct {
 	metrics atomic.Pointer[emit.EventSourceMetrics]
 	log     *lines
 	stops   stops
+	notes   notes
 	// unreserved is set while a message goes on without room in the buffer budget.
 	unreserved atomic.Bool
 	// shown is what the last look at the source has left, for everybody else.
@@ -44,6 +45,8 @@ type source struct {
 
 	// The goroutine of the source alone uses the rest.
 
+	// face is what the newest Revision that has the source says of it.
+	face face
 	// cur is the consumer that counts: the source runs while it takes messages. next is
 	// to take its place, and is there only beside it.
 	cur, next *consumer
@@ -56,14 +59,21 @@ type source struct {
 	again time.Time
 	// down is what event_source_down says of the source.
 	down bool
+	// reads is whether the source takes messages, as it does or does not since then, and why
+	// what keeps it from that, nil where nobody knows.
+	reads bool
+	since time.Time
+	why   error
 }
 
-// newSource returns the source called name of e, which run keeps.
-func newSource(e *Engine, name string) *source {
-	s := &source{e: e, name: name, stripe: e.c.Snapshots.ConnStripe(), looks: make(chan struct{}, 1)}
+// newSource returns the source src of e, which run keeps.
+func newSource(e *Engine, src *snapshot.EventSource) *source {
+	s := &source{
+		e: e, name: src.Name, stripe: e.c.Snapshots.ConnStripe(), looks: make(chan struct{}, 1), face: faceOf(src), since: e.c.Clock.Now(),
+	}
 	s.metrics.Store(emit.NoopEventSource())
-	s.shown.Store(&shown{})
-	s.log = newLines(e.c.Clock, e.c.Log, name, e.work.Fail)
+	s.log = newLines(e.c.Clock, e.c.Log, src.Name, e.work.Fail)
+	s.show()
 	return s
 }
 
@@ -99,6 +109,7 @@ func (s *source) run() {
 func (s *source) quit() {
 	s.leave(&s.next, true)
 	s.leave(&s.cur, true)
+	s.turn(false, nil)
 	s.show()
 	for s.letGo(); len(s.leaving) > 0; s.letGo() {
 		<-s.looks
@@ -152,9 +163,11 @@ func (s *source) settle() (over bool) {
 		s.leave(&s.cur, true)
 		s.cause, s.again = nil, time.Time{}
 		s.setDown(false)
+		s.turn(false, nil)
 		return len(s.leaving) == 0
 	}
 	src := snap.EventSources[s.name]
+	s.face = faceOf(src)
 	s.metrics.Store(src.Metrics)
 	if s.cur != nil && !s.cur.reads.of(src) {
 		// The Revision has no place for the messages of these, and a group that two
@@ -267,10 +280,30 @@ func (s *source) report() {
 	case s.cur != nil && s.cur.takes():
 		s.setDown(false)
 		s.log.takes()
+		s.turn(true, nil)
 	case why != nil:
 		s.setDown(true)
 		s.log.stops(why)
+		s.turn(false, why)
+	case s.down:
+		s.turn(false, s.why)
+	case s.cur == nil:
+		s.turn(false, errClosing)
+	default:
+		s.turn(false, nil)
 	}
+}
+
+// errClosing is why a source takes no messages between two consumers of it. That is no
+// outage, so neither the log nor event_source_down tells it.
+var errClosing = errors.New("what the source read with its old settings has not ended yet")
+
+// turn keeps whether the source takes messages, since when, and why it does not.
+func (s *source) turn(reads bool, why error) {
+	if s.reads != reads {
+		s.reads, s.since = reads, s.e.c.Clock.Now()
+	}
+	s.why = why
 }
 
 // setDown raises event_source_down for the source, or clears it.

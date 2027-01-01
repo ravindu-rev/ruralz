@@ -45,19 +45,19 @@ func TestFieldsOfEventSources(t *testing.T) {
 
 	const latest, earliest = v1alpha1.EventStartLatest, v1alpha1.EventStartEarliest
 	want := map[string]snapshot.EventSource{
-		"kafka-plain": {Protocol: "kafka", Topics: []string{"orders", "refunds"}, Group: "shop", Start: latest, MaxFetchBytes: 16 << 20, Attempts: 5, OnPoison: pause},
-		"kafka-all":   {Protocol: "kafka", Topics: []string{"stock"}, Group: "shop", Start: earliest, MaxFetchBytes: 64 << 10, Attempts: 2, OnPoison: letter, DeadLetters: "nats"},
-		"nats-plain":  {Protocol: "nats", Topics: []string{"orders.>"}, Group: "shop", Stream: "ORDERS", Start: latest, MaxInFlight: 1, Attempts: 5, OnPoison: pause},
-		"nats-all":    {Protocol: "nats", Topics: []string{"stock.a", "stock.b"}, Group: "shop-stock", Stream: "STOCK", Start: earliest, MaxInFlight: 7, Attempts: 5, OnPoison: skip},
-		"mqtt-plain":  {Protocol: "mqtt", Topics: []string{"floors/#"}, Group: "shop", MaxInFlight: 1, Attempts: 5, OnPoison: pause},
-		"mqtt-all":    {Protocol: "mqtt", Topics: []string{"doors/a", "doors/b"}, Group: "shop", MaxInFlight: 9, Attempts: 100, OnPoison: pause},
+		"kafka-plain": {Upstream: "kafka", Protocol: "kafka", Topics: []string{"orders", "refunds"}, Group: "shop", Start: latest, MaxFetchBytes: 16 << 20, Attempts: 5, OnPoison: pause},
+		"kafka-all":   {Upstream: "kafka", Protocol: "kafka", Topics: []string{"stock"}, Group: "shop", Start: earliest, MaxFetchBytes: 64 << 10, Attempts: 2, OnPoison: letter, DeadLetters: "nats"},
+		"nats-plain":  {Upstream: "nats", Protocol: "nats", Topics: []string{"orders.>"}, Group: "shop", Stream: "ORDERS", Start: latest, MaxInFlight: 1, Attempts: 5, OnPoison: pause},
+		"nats-all":    {Upstream: "nats", Protocol: "nats", Topics: []string{"stock.a", "stock.b"}, Group: "shop-stock", Stream: "STOCK", Start: earliest, MaxInFlight: 7, Attempts: 5, OnPoison: skip},
+		"mqtt-plain":  {Upstream: "mqtt", Protocol: "mqtt", Topics: []string{"floors/#"}, Group: "shop", MaxInFlight: 1, Attempts: 5, OnPoison: pause},
+		"mqtt-all":    {Upstream: "mqtt", Protocol: "mqtt", Topics: []string{"doors/a", "doors/b"}, Group: "shop", MaxInFlight: 9, Attempts: 100, OnPoison: pause},
 	}
 	if got, names := slices.Sorted(maps.Keys(s.EventSources)), slices.Sorted(maps.Keys(want)); !slices.Equal(got, names) {
 		t.Fatalf("EventSources = %v, want %v", got, names)
 	}
 	for name, w := range want {
 		got := s.EventSources[name]
-		if got.Name != name || got.Protocol != w.Protocol || !slices.Equal(got.Topics, w.Topics) || got.Group != w.Group || got.Stream != w.Stream || got.Start != w.Start ||
+		if got.Name != name || got.Upstream != w.Upstream || got.Protocol != w.Protocol || !slices.Equal(got.Topics, w.Topics) || got.Group != w.Group || got.Stream != w.Stream || got.Start != w.Start ||
 			got.MaxInFlight != w.MaxInFlight || got.MaxFetchBytes != w.MaxFetchBytes || got.Attempts != w.Attempts || got.OnPoison != w.OnPoison || got.DeadLetters != w.DeadLetters {
 			t.Errorf("%s = %+v, want %+v", name, got, w)
 		}

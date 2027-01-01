@@ -174,9 +174,9 @@ type source struct {
 	// nodes and partitions are how many there are, one for 0.
 	nodes, partitions int
 	// attempts is that of the source, 5 for 0, and poison its onPoison, which pauses for
-	// "".
-	attempts int
-	poison   string
+	// "". fetch is its maxFetchBytes, the default for "".
+	attempts      int
+	poison, fetch string
 	// gateway, route and service are more lines for the specs of the Gateway, of the
 	// Route orders and of its Upstream, and more has further resources.
 	gateway, route, service []string
@@ -228,6 +228,9 @@ func (r *intake) bundle(o source) []byte {
 	}
 	if r.b.protocol == "nats" {
 		from = append(from, "stream: "+o.name)
+	}
+	if o.fetch != "" {
+		from = append(from, "maxFetchBytes: "+o.fetch)
 	}
 	return fmt.Appendf(nil, `apiVersion: ruralz/v1beta1
 kind: Gateway

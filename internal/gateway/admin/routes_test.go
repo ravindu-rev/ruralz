@@ -24,6 +24,10 @@ func TestEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sources, err := json.Marshal(testEventSources())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		path, token string
 		status      int
@@ -35,6 +39,7 @@ func TestEndpoints(t *testing.T) {
 		{PathMetrics, operatorToken, http.StatusOK, "metrics"},
 		{PathSnapshots, operatorToken, http.StatusOK, string(snapshots)},
 		{PathUpstreams, operatorToken, http.StatusOK, "upstreams"},
+		{PathEventSources, operatorToken, http.StatusOK, string(sources)},
 		{PathConfigDump, operatorToken, http.StatusOK, "dump"},
 	} {
 		w := f.do(t, http.MethodGet, tc.path, tc.token)
@@ -127,6 +132,7 @@ func TestMethodNotAllowed(t *testing.T) {
 		{http.MethodDelete, PathConfigDump, operatorToken},
 		{http.MethodPost, PathSnapshots, operatorToken},
 		{http.MethodPatch, PathUpstreams, operatorToken},
+		{http.MethodPost, PathEventSources, operatorToken},
 		{http.MethodPost, PathTap, operatorToken},
 		{http.MethodPost, PathPprof + "symbol", operatorToken},
 		{http.MethodOptions, PathPprof, operatorToken},
@@ -178,7 +184,7 @@ func TestOperatorPathsOffWithoutOperatorToken(t *testing.T) {
 	if w := f.do(t, http.MethodGet, PathMetrics, metricsToken); w.Code != http.StatusOK {
 		t.Fatalf("metrics = %d", w.Code)
 	}
-	for _, path := range []string{PathSnapshots, PathUpstreams, PathConfigDump, PathTap, PathPprof} {
+	for _, path := range []string{PathSnapshots, PathUpstreams, PathEventSources, PathConfigDump, PathTap, PathPprof} {
 		checkProblem(t, f.do(t, http.MethodGet, path, metricsToken), http.StatusUnauthorized, adminauth.CodeInvalid)
 	}
 }
@@ -187,9 +193,9 @@ func TestOperatorPathsOffWithoutOperatorToken(t *testing.T) {
 // wiring did not inject is not served.
 func TestUninjectedEndpointsAre404(t *testing.T) {
 	f := newFixture(t, func(c *Config) {
-		c.Tap, c.Metrics, c.ConfigDump, c.Upstreams, c.Snapshots = nil, nil, nil, nil, nil
+		c.Tap, c.Metrics, c.ConfigDump, c.Upstreams, c.Snapshots, c.EventSources = nil, nil, nil, nil, nil, nil
 	})
-	for _, path := range []string{PathTap, PathMetrics, PathConfigDump, PathUpstreams, PathSnapshots} {
+	for _, path := range []string{PathTap, PathMetrics, PathConfigDump, PathUpstreams, PathSnapshots, PathEventSources} {
 		checkProblem(t, f.do(t, http.MethodGet, path, operatorToken), http.StatusNotFound, CodeNotFound)
 	}
 	if w := f.do(t, http.MethodGet, PathHealthz, ""); w.Code != http.StatusOK {
@@ -240,6 +246,7 @@ func TestVersionOnAuthenticatedResponses(t *testing.T) {
 		{name: "config dump", method: http.MethodGet, path: PathConfigDump, token: operatorToken, want: version},
 		{name: "snapshots", method: http.MethodGet, path: PathSnapshots, token: operatorToken, want: version},
 		{name: "upstreams", method: http.MethodGet, path: PathUpstreams, token: operatorToken, want: version},
+		{name: "event sources", method: http.MethodGet, path: PathEventSources, token: operatorToken, want: version},
 		{name: "profile index", method: http.MethodGet, path: PathPprof, token: operatorToken, want: version},
 		{name: "unknown path 404", method: http.MethodGet, path: "/nope", token: operatorToken, want: version},
 		{name: "method 405", method: http.MethodPost, path: PathConfigDump, token: operatorToken, want: version},

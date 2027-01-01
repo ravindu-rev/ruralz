@@ -23,6 +23,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -169,6 +171,8 @@ func TestLetterSaysWhatIsRead(t *testing.T) {
 // TestLetterResults checks what each end of the leg means for the message.
 func TestLetterResults(t *testing.T) {
 	cause := errors.New("no")
+	away := &upstream.LegError{Upstream: "rejected", Kind: resilience.KindConnect, Err: cause}
+	unmade := fmt.Errorf("snapshot: %w", &upstream.LegError{Upstream: "rejected", Err: cause, Detail: "messaging.key: no"})
 	for _, tc := range []struct {
 		name  string
 		final bool
@@ -178,6 +182,8 @@ func TestLetterResults(t *testing.T) {
 		{"confirmed", false, nil, ingress.LetterEnding{Result: ingress.LetterSent}},
 		{"not now", false, cause, ingress.LetterEnding{Result: ingress.LetterHeld, Upstream: "rejected", Err: cause}},
 		{"never", true, cause, ingress.LetterEnding{Result: ingress.LetterRefused, Upstream: "rejected", Err: cause}},
+		{"with an error kind", false, away, ingress.LetterEnding{Result: ingress.LetterHeld, Upstream: "rejected", Err: away, Kind: resilience.KindConnect}},
+		{"with a detail", true, unmade, ingress.LetterEnding{Result: ingress.LetterRefused, Upstream: "rejected", Err: unmade, Detail: "messaging.key: no"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k := newKit(t)

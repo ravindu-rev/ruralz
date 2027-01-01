@@ -195,7 +195,7 @@ The `ruralz_ingress_*` and `ruralz_mqtt_*` metrics are Planned (M4: Event ingres
 | `ruralz_ingress_lag_messages` | Gauge | messages | `listener`, `protocol` | Messages that [wait at the broker](07-multi-protocol.md#limits-of-an-event-source) of an event source and that no Node of the source is done with. With `kafka` each Node counts the partitions that it has, so a dashboard adds the Nodes up; with `nats` every Node says the same number, so it takes the greatest. No series with `mqtt`, whose brokers do not say how many wait, nor while the source cannot read or the broker has not said a number for 20 s (target) |
 | `ruralz_ingress_holds_total` | Counter | holds | `listener`, `protocol` | Messages of an event source that began to wait for room, by backpressure of the Node or of what is behind it, a dead letter that waits for its Upstream included |
 | `ruralz_ingress_held_messages` | Gauge | messages | `listener`, `protocol` | Messages that wait so now |
-| `ruralz_ingress_paused_partitions` | Gauge | partitions | `listener`, `protocol` | Paused by poison messages, or by dead letters that were refused for good; a source of NATS or MQTT counts as one; `RuralzEventSourcePaused` tickets on it |
+| `ruralz_ingress_paused_partitions` | Gauge | partitions | `listener`, `protocol` | Paused by poison messages, or by dead letters that were refused for good; a source of NATS or MQTT counts as one; `RuralzEventSourcePaused` tickets on it, and [How a message ends](07-multi-protocol.md#how-a-message-ends) tells how to find the message and what to do about it |
 | `ruralz_ingress_hold_expiries_total` | Counter | holds | `listener`, `protocol` | Holds after which a message went back to its JetStream stream, for a Node with more room |
 | `ruralz_config_revision_info` | Gauge | info | `revision`, `role` | active, lkg |
 | `ruralz_config_activations_total` | Counter | activations | `result`, `code` | activated, rejected; a rejected file-mode load counts once with its first error's code, parse and schema stages included, and a load that renders the active digest counts nothing |
@@ -674,7 +674,7 @@ groups:
         for: 5m                                # (target); a message that succeeds at one of the first further tries ends the pause
         labels: {severity: ticket}
         annotations:
-          description: "The messages behind it wait. The Node tries the message again every minute and with each new Revision; its log names the topic, the position and the code"
+          description: "The messages behind it wait. The Node tries the message again every minute and with each new Revision; GET /debug/event-sources on its admin port has the message, its position and what its last attempt ended with, and so has its log"
       - alert: RuralzStateWritesDropped        # State Store, Rate Limits and Quotas
         expr: rate(ruralz_state_writes_dropped_total[5m]) > 0
         for: 10m                               # (target)
@@ -750,6 +750,7 @@ Tools use the admin ports ([Data plane](03-data-plane.md#admin-endpoints)) or th
 | `ruralz dev tap` over `/tap` | Live sampled, redacted request metadata |
 | `/debug/pprof/` | CPU, heap, goroutine, mutex and block profiles |
 | `/debug/snapshots`, `/debug/upstreams` | Pinned snapshots; Endpoint health, breakers and connections to message brokers |
+| `/debug/event-sources` | Whether an event source takes messages, and why not; what its messages wait for, and [the one at which it stands still](07-multi-protocol.md#how-a-message-ends); Planned (M4: Event ingress) |
 | `ruralz node dump`, `ruralz bundle diff` | The active Revision without secrets; its diff from a Bundle |
 | `ruralz bundle render --effective --route` | The resolved Filter Chain and its expected spans |
 | `ruralz node list`, `ruralz rollout status` | Digests per Node; batches, NACK codes, lagging Nodes |

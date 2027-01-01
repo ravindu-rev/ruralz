@@ -4,6 +4,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
@@ -34,9 +36,9 @@ func read(p v1alpha1.UpstreamProtocol) string {
 	return resource("Upstream", "in", "  protocol: "+string(p)+"\n  endpoints:\n    - address: \"in.example:9092\"\n")
 }
 
-// ofTopic returns the Route name for the messages of the event source orders with topic.
-func ofTopic(name, topic, extra string) string {
-	return resource("Route", name, "  eventSources: [orders]\n  match:\n    topic: \""+topic+"\"\n"+extra+"  upstreams:\n    - name: web\n")
+// ofTopic returns the Route created for the messages of the event source orders with topic.
+func ofTopic(topic string) string {
+	return resource("Route", "created", "  eventSources: [orders]\n  match:\n    topic: \""+topic+"\"\n  upstreams:\n    - name: web\n")
 }
 
 // TestServedLetters covers a dead letter from the Bundle to the broker that gets it. The
@@ -96,7 +98,7 @@ func TestServedLetters(t *testing.T) {
 			n, b := newPublishing(t, nil)
 			n.apply(nil, edge(poisoned(tt.from)), read(tt.from), resource("Upstream", "web", "  protocol: http\n  endpoints:\n    - address: \"web.example:80\"\n"),
 				brokerUpstream(string(tt.to), tt.settings, ""),
-				ofTopic("created", map[bool]string{false: "orders.{event}", true: "orders/{event}"}[tt.from == mqtt], ""))
+				ofTopic(map[bool]string{false: "orders.{event}", true: "orders/{event}"}[tt.from == mqtt]))
 			defer n.resting()()
 			got := n.h.Send(t.Context(), &ingress.Letter{
 				Arrival: &ingress.Arrival{
@@ -125,7 +127,7 @@ func TestServedLettersShareTheUpstream(t *testing.T) {
 	const nats = v1alpha1.UpstreamProtocolNATS
 	n, b := newPublishing(t, nil)
 	n.apply(nil, edge(poisoned(nats)), read(nats), resource("Upstream", "web", "  protocol: http\n  endpoints:\n    - address: \"web.example:80\"\n"),
-		brokerUpstream("nats", ordersTopic, ""), brokerRoute(""), ofTopic("created", "orders.{event}", ""))
+		brokerUpstream("nats", ordersTopic, ""), brokerRoute(""), ofTopic("orders.{event}"))
 	defer n.resting()()
 	if res := n.ask("/orders/7", "a request"); res.Code != http.StatusAccepted {
 		t.Fatalf("the request got %d %s", res.Code, res.Body)
@@ -167,7 +169,7 @@ func TestServedLettersDoNotComeBack(t *testing.T) {
 	n, b := newPublishing(t, nil)
 	n.apply(nil, edge(poisoned(nats)), strings.Replace(read(nats), "in.example:9092", "broker.example:9092", 1),
 		resource("Upstream", "web", "  protocol: http\n  endpoints:\n    - address: \"web.example:80\"\n"),
-		brokerUpstream("nats", "    topicExpression: 'request.headers[\"ruralz-topic\"]'\n", ""), ofTopic("created", "orders.{event}", ""))
+		brokerUpstream("nats", "    topicExpression: 'request.headers[\"ruralz-topic\"]'\n", ""), ofTopic("orders.{event}"))
 	defer n.resting()()
 	got := n.h.Send(t.Context(), &ingress.Letter{
 		Arrival: &ingress.Arrival{
@@ -179,7 +181,70 @@ func TestServedLettersDoNotComeBack(t *testing.T) {
 	if code, _ := errcode.CodeOf(got.Err); got.Result != ingress.LetterRefused || got.Upstream != "events" || code != "RZ-RT-015" {
 		t.Errorf("Send = %+v, want a letter that is refused for good with RZ-RT-015", got)
 	}
+	if want := "messaging.topicExpression: the event source of the dead letter reads this topic itself"; got.Detail != want {
+		t.Errorf("the detail is %q, want %q", got.Detail, want)
+	}
 	if ms := b.Received(); len(ms) != 0 {
 		t.Errorf("the broker got %+v", ms)
+	}
+}
+
+// TestServedLettersSayWhy covers a dead letter that its Upstream does not take: the error
+// kind, and the cause in words of the Node alone. What the broker said and what the message
+// has are in neither (docs/architecture/03-data-plane.md "Admin endpoints").
+func TestServedLettersSayWhy(t *testing.T) {
+	const kafka = v1alpha1.UpstreamProtocolKafka
+	words := errors.New("canary, said the broker")
+	for _, tt := range []struct {
+		name, settings string
+		// answer is that of the broker, which confirms the letter without one.
+		answer error
+		code   string
+		want   ingress.LetterEnding
+	}{
+		{
+			"the broker refuses it for good", ordersTopic, messaging.Refused(messaging.ReasonUnknownTopic, words), "RZ-UP-013",
+			ingress.LetterEnding{Result: ingress.LetterRefused, Kind: resilience.KindRefused, Detail: "the broker has no such topic"},
+		},
+		{
+			"the broker refuses it for now", ordersTopic, messaging.Refused(messaging.ReasonQuota, words), "RZ-UP-013",
+			ingress.LetterEnding{Result: ingress.LetterHeld, Kind: resilience.KindRefused, Detail: "a quota of the broker is used up"},
+		},
+		{
+			"no answer comes", ordersTopic, &messaging.Error{Kind: resilience.KindReset, Err: words}, "RZ-UP-004",
+			ingress.LetterEnding{Result: ingress.LetterHeld, Kind: resilience.KindReset},
+		},
+		{
+			"an expression fails", ordersTopic + "    key: 'request.headers[\"canary\"]'\n", nil, "RZ-RT-015",
+			ingress.LetterEnding{Result: ingress.LetterRefused, Detail: "messaging.key: the expression fails for this request"},
+		},
+		{
+			"an expression gives no topic", "    topicExpression: 'request.headers[\"x-topic\"]'\n", nil, "RZ-RT-015",
+			ingress.LetterEnding{Result: ingress.LetterRefused, Detail: "messaging.topicExpression: a topic of Kafka holds only ASCII letters, digits, ., _ and -"},
+		},
+		{"it is over maxValueBytes", ordersTopic + "    maxValueBytes: 4\n", nil, "RZ-RT-003", ingress.LetterEnding{Result: ingress.LetterRefused}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n, b := newPublishing(t, nil)
+			n.apply(nil, edge(poisoned(kafka)), read(kafka), resource("Upstream", "web", "  protocol: http\n  endpoints:\n    - address: \"web.example:80\"\n"),
+				brokerUpstream(string(kafka), tt.settings, "  retries: {attempts: 0}\n"), ofTopic("orders.{event}"))
+			defer n.resting()()
+			defer n.clk.Advance(refusalsLogged)
+			b.Answer(func(*messaging.Message) error { return tt.answer })
+			got := n.h.Send(t.Context(), &ingress.Letter{
+				Arrival: &ingress.Arrival{
+					Message: &ingress.Message{
+						Topic: "orders.created", Value: []byte("canary"), Position: "orders.created/0/5", Headers: []messaging.Header{{Name: "x-topic", Value: "canary topic"}},
+					},
+					Listener: "orders", Scheme: string(kafka), Attempt: 1, Fits: func(s *snapshot.Snapshot) bool { return s.EventSources["orders"] != nil },
+				},
+				Ending: ingress.Ending{Status: http.StatusNotFound}, Hold: func() func() { return func() {} },
+			})
+			code, _ := errcode.CodeOf(got.Err)
+			got.Err, tt.want.Upstream = nil, "events"
+			if got != tt.want || code != tt.code {
+				t.Errorf("Send = %+v with %s, want %+v with %s", got, code, tt.want, tt.code)
+			}
+		})
 	}
 }

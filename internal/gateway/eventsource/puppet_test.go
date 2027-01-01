@@ -44,9 +44,11 @@ type puppet struct {
 	// panics with.
 	closes, cut bool
 	fault       any
-	// lag is what Lag says where counts is set, and broken what it panics with.
+	// lag is what Lag says where counts is set, and parts what Partitions says. broken is
+	// what each of them panics with.
 	lag    int64
 	counts bool
+	parts  []ingress.Partition
 	broken any
 }
 
@@ -128,7 +130,28 @@ func (p *puppet) knows(messages int64) {
 }
 
 // Partitions implements ingress.Consumer.
-func (*puppet) Partitions() []ingress.Partition { return nil }
+func (p *puppet) Partitions() []ingress.Partition {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.broken != nil {
+		panic(p.broken)
+	}
+	return slices.Clone(p.parts)
+}
+
+// has gives the consumer these partitions.
+func (p *puppet) has(parts ...ingress.Partition) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.parts = parts
+}
+
+// mutes has Lag and Partitions panic.
+func (p *puppet) mutes() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.broken = errors.New("no such map")
+}
 
 // Close implements ingress.Consumer.
 func (p *puppet) Close(ctx context.Context) {

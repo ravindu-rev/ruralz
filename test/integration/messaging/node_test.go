@@ -455,9 +455,18 @@ func (r *rig) metric(name string, labels ...string) float64 {
 	return r.metricOf(0, name, labels...)
 }
 
-// metricOf returns the value of a metric of the Node with that number, which collects its
-// metrics once a second.
+// metricOf returns the value of a metric of the Node with that number.
 func (r *rig) metricOf(node int, name string, labels ...string) float64 {
+	r.t.Helper()
+	v, err := r.metrics(node).Value(name, promtext.L(labels...))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return v
+}
+
+// metrics returns those of the Node with that number, which collects them once a second.
+func (r *rig) metrics(node int) promtext.Set {
 	r.t.Helper()
 	r.advance(time.Second)
 	resp, err := r.nodes[node].AdminAs(r.t.Context(), "/metrics", topology.Metrics)
@@ -468,11 +477,7 @@ func (r *rig) metricOf(node int, name string, labels ...string) float64 {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	v, err := set.Value(name, promtext.L(labels...))
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return v
+	return set
 }
 
 // ready reports a first Node that takes no requests.

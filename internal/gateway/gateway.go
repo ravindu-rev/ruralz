@@ -7,8 +7,8 @@
 // docs/engineering/02-repository-layout-and-conventions.md "Package
 // layers": it wires the packages of layers L0 to L6 and injects what an
 // import would climb for, such as the admin server's /metrics,
-// /config/dump, /debug/snapshots, /debug/upstreams and /tap handlers, the
-// openers of the State Store drivers and of the clients that publish to message
+// /config/dump, /debug/snapshots, /debug/upstreams, /debug/event-sources and /tap
+// handlers, the openers of the State Store drivers and of the clients that publish to message
 // brokers and read from them, the offline Policy checks (checks.Table()), the
 // built-in Filter tables and the CEL compiler.
 //

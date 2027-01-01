@@ -279,7 +279,7 @@ func gatewayRules() []alertRule {
 			name: "RuralzEventSourcePaused", severity: severityTicket, forDur: "5m", dashboard: dashUpstreams,
 			expr:    fmt.Sprintf("%s > 0", catalog.IngressPausedPartitions),
 			summary: "Event source {{ $labels.listener }} of Node {{ $labels.instance }} is paused at a message that cannot succeed",
-			about:   "The messages behind it wait. The Node tries the message again every minute and with each new Revision; its log names the topic, the position and the code",
+			about:   "The messages behind it wait. The Node tries the message again every minute and with each new Revision; GET /debug/event-sources on its admin port has the message, its position and what its last attempt ended with, and so has its log",
 		},
 		{
 			name: "RuralzStateWritesDropped", severity: severityTicket, forDur: "10m", dashboard: dashState,

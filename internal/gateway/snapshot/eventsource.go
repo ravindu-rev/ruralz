@@ -14,7 +14,9 @@ import (
 type EventSource struct {
 	// Name is also the value of the label listener for its messages.
 	Name string
-	// Protocol is the one of the source's Upstream: kafka, nats or mqtt.
+	// Upstream names the Upstream that the source reads from, and Protocol is the one of
+	// that: kafka, nats or mqtt.
+	Upstream string
 	Protocol v1alpha1.UpstreamProtocol
 	// Topics are sorted, and none of them is there twice.
 	Topics []string

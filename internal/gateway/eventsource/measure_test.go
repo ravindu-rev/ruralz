@@ -4,7 +4,6 @@
 package eventsource
 
 import (
-	"errors"
 	"slices"
 	"testing"
 
@@ -156,10 +155,7 @@ func TestLagOfSourcesBesideAFault(t *testing.T) {
 		c.knows(7)
 	}
 	r.lag("7", "7")
-	c := all[0]
-	c.mu.Lock()
-	c.broken = errors.New("no such map")
-	c.mu.Unlock()
+	all[0].mutes()
 	got := r.lags()
 	slices.Sort(got)
 	if !slices.Equal(got, []string{"", "7"}) {

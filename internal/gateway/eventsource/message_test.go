@@ -367,7 +367,7 @@ func TestPausedPartition(t *testing.T) {
 	r.await("the second pause", func() bool { return r.paused() == 2 })
 }
 
-// letters returns how a try to publish a dead letter ends.
+// letterEnding returns how a try to publish a dead letter ends.
 func letterEnding(result ingress.LetterResult, err error) ingress.LetterEnding {
 	return ingress.LetterEnding{Result: result, Upstream: "rejected", Err: err}
 }

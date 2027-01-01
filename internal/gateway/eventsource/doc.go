@@ -16,6 +16,9 @@
 //   - The message (message.go) is tried as often as its source says. It waits while the
 //     Node or an Upstream has no room for it, and ends confirmed, as a dead letter,
 //     skipped, or back at its broker.
+//   - Who asks from outside gets what these three leave for that: how many messages wait
+//     at each broker (measure.go), and a view of each source with the message at which it
+//     stands still (view.go). Neither asks a broker, nor makes a message wait.
 //
 // A consumer is an ingress.Consumer of the client of its broker, an attempt is a request
 // that the ingress.Runner runs, and a dead letter a publish by ingress.Letters.

@@ -13,11 +13,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -346,6 +348,96 @@ func TestRunShowsWhatWaits(t *testing.T) {
 			if k.kind != ingresstest.MQTT {
 				lag("0")
 			}
+			n.over(b)
+		})
+	}
+}
+
+// TestRunShowsEventSources checks /debug/event-sources on a whole Node
+// (docs/architecture/03-data-plane.md "Admin endpoints"). It has the event sources of the
+// active Revision: why one takes no messages while its broker is away, and the message at
+// which one stands still, until the Upstream takes that.
+func TestRunShowsEventSources(t *testing.T) {
+	times := regexp.MustCompile(`"since":"2[^"]+Z"`)
+	for _, k := range []brokerKind{kafkaKind(), natsKind(), mqttKind()} {
+		t.Run(string(k.protocol), func(t *testing.T) {
+			var takes atomic.Bool
+			up := newTaker(t, func(context.Context, string) int {
+				if takes.Load() {
+					return http.StatusOK
+				}
+				return http.StatusUnprocessableEntity
+			})
+			b, f := ingresstest.NewBroker(t, k.kind, 1), newFixture(t, up.addr)
+			n := f.launchReader(t, b, messagingtest.NewBroker())
+			n.eventually("/readyz ready", f.ready(t))
+			// shows waits by wait until the body of the endpoint has these sources.
+			shows := func(wait func(string, func() bool), sources ...adminapi.EventSourceInfo) {
+				t.Helper()
+				want, err := json.Marshal(adminapi.EventSources{EventSources: append([]adminapi.EventSourceInfo{}, sources...)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				wait(string(want), func() bool {
+					code, _, text := get(t.Context(), f.adminURL(admin.PathEventSources), true)
+					return code == http.StatusOK && times.ReplaceAllString(strings.TrimSpace(text), `"since":"then"`) == string(want)
+				})
+			}
+			shows(n.still)
+
+			b.Stop(nil)
+			f.read(t, reading{brokerKind: k, sources: k.source("orders", ""), names: "orders"})
+			then, connect, topic := "then", "connect", k.messageOf("orders", "").Topic
+			s := adminapi.EventSourceInfo{
+				Name: "orders", Upstream: "events", Protocol: string(k.protocol), Group: "shop", Since: &then, ErrorKind: &connect, Held: []adminapi.HeldInfo{},
+				Partitions: []adminapi.PartitionInfo{{}},
+			}
+			// at is how far the group is in the one partition of a Kafka.
+			at := func(next, end int64) []adminapi.PartitionInfo {
+				return []adminapi.PartitionInfo{{Topic: &topic, Partition: new(int32), NextOffset: &next, EndOffset: &end}}
+			}
+			switch k.kind {
+			case ingresstest.Kafka:
+				s.Partitions = []adminapi.PartitionInfo{}
+			case ingresstest.JetStream:
+				s.Group = "shop-orders"
+			default:
+			}
+			shows(n.eventually, s)
+
+			b.Start()
+			s.Reading, s.ErrorKind = true, nil
+			if k.kind != ingresstest.MQTT {
+				s.Lag = new(int64)
+			}
+			if k.kind == ingresstest.Kafka {
+				s.Partitions = at(0, 0)
+			}
+			shows(n.eventually, s)
+
+			b.Publish(0, k.messageOf("orders", "an order"))
+			poisoned, one, status := s, int64(1), http.StatusUnprocessableEntity
+			poisoned.AtWork, poisoned.Paused, poisoned.Partitions = 1, 1, []adminapi.PartitionInfo{{Topic: &topic}}
+			why := adminapi.StoppedInfo{Since: &then, Cause: adminapi.StoppedPoison, Status: &status, Attempts: 1}
+			switch position := "orders.created/0/0"; k.kind {
+			case ingresstest.Kafka:
+				poisoned.Lag, poisoned.Partitions, why.Position = &one, at(0, 1), &position
+			case ingresstest.JetStream:
+				position = "events/1"
+				poisoned.Lag, why.Position = &one, &position
+			default:
+			}
+			poisoned.Partitions[0].Stopped = &why
+			shows(n.still, poisoned)
+
+			takes.Store(true)
+			f.read(t, reading{brokerKind: k, sources: k.source("orders", ", attempts: 7"), names: "orders"})
+			if k.kind == ingresstest.Kafka {
+				s.Partitions = at(1, 1)
+			}
+			shows(n.eventually, s)
+			f.write(t, "/")
+			shows(n.eventually)
 			n.over(b)
 		})
 	}

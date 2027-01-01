@@ -573,7 +573,7 @@ func TestRunServesReloadsAndDrains(t *testing.T) {
 	if code, version, body := get(ctx, adminURL+admin.PathConfigDump, true); code != http.StatusOK || version != buildinfo.Get().Version {
 		t.Errorf("GET /config/dump = %d, version %q, want 200 and %q\n%s", code, version, buildinfo.Get().Version, body)
 	}
-	for _, path := range []string{admin.PathSnapshots, admin.PathUpstreams, admin.PathMetrics} {
+	for _, path := range []string{admin.PathSnapshots, admin.PathUpstreams, admin.PathEventSources, admin.PathMetrics} {
 		if code, version, body := get(ctx, adminURL+path, true); code != http.StatusOK || version == "" {
 			t.Errorf("GET %s = %d, version %q\n%s", path, code, version, body)
 		}

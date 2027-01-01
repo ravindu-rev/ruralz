@@ -106,9 +106,9 @@ func (e *Engine) Refresh() {
 	close(e.revised)
 	e.revised = make(chan struct{})
 	if snap := e.c.Snapshots.Active(); snap != nil {
-		for name := range snap.EventSources {
+		for name, src := range snap.EventSources {
 			if e.sources[name] == nil {
-				s := newSource(e, name)
+				s := newSource(e, src)
 				e.sources[name] = s
 				e.work.Go(s.run)
 			}

@@ -3,7 +3,11 @@
 
 package ingress
 
-import "context"
+import (
+	"context"
+
+	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+)
 
 // Letters publishes the poison messages of event sources as dead letters
 // (docs/architecture/07-multi-protocol.md "How a message ends"). It is safe for
@@ -39,6 +43,12 @@ type LetterEnding struct {
 	// may hold words of a broker.
 	Upstream string
 	Err      error
+	// Kind is the error kind of the last attempt to publish the letter, KindNone where
+	// none failed, and Detail says in words of the Node what the broker refused it for or
+	// which setting of the Upstream it could not be made by, "" for everything else.
+	// Neither holds a word of a broker or anything that the message has.
+	Kind   resilience.Kind
+	Detail string
 }
 
 // LetterResult is what becomes of a Letter.

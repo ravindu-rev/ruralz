@@ -5,7 +5,6 @@ package eventsource
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -82,6 +81,16 @@ type consumer struct {
 // errNoRoom is why a source of Kafka does not start without room for what it fetches.
 var errNoRoom = errors.New("limits.maxBufferedBytes has no room for maxFetchBytes")
 
+// unfit is why a consumer does not start with the settings that it has. says tells that in
+// words that never vary, and so hold nothing of a secret, which err may do.
+type unfit struct {
+	says string
+	err  error
+}
+
+func (e *unfit) Error() string { return e.err.Error() }
+func (e *unfit) Unwrap() error { return e.err }
+
 // open starts a consumer of src, which is the source s in the pinned snapshot snap. The
 // client connects in the background.
 func (s *source) open(snap *snapshot.Snapshot, src *snapshot.EventSource, asks asks) (c *consumer, err error) {
@@ -97,14 +106,15 @@ func (s *source) open(snap *snapshot.Snapshot, src *snapshot.EventSource, asks a
 	})
 	open := s.e.c.Consumers[src.Protocol]
 	if open == nil {
-		return nil, fmt.Errorf("the Node has no consumer for the protocol %s", src.Protocol)
+		says := "the Node has no consumer for the protocol " + string(src.Protocol)
+		return nil, &unfit{says, errors.New(says)}
 	}
 	opened.memory.Bind(s.e.c.Budget, body.Gate, opened.stripe)
 	if opened.memory.Reserve(src.MaxFetchBytes) != nil {
 		return nil, errNoRoom
 	}
 	if opened.lease, err = src.Brokers.Lease(func() { s.look(true) }); err != nil {
-		return nil, err
+		return nil, &unfit{"a secret or a certificate of the Upstream has no value that a broker could take", err}
 	}
 	sub := ingress.Subscription{
 		Connection: opened.lease.Connection(), Topics: src.Topics, Group: src.Group, Stream: src.Stream, Start: src.Start,
@@ -114,7 +124,7 @@ func (s *source) open(snap *snapshot.Snapshot, src *snapshot.EventSource, asks a
 	}
 	sub.OnState, sub.OnRecover = opened.onState, s.log.fault
 	if opened.client, err = open(sub); err != nil {
-		return nil, err
+		return nil, &unfit{"the source or its Upstream has settings that no broker could take", err}
 	}
 	return opened, nil
 }

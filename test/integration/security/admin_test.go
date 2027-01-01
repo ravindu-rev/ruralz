@@ -74,7 +74,7 @@ func TestAdminPortCredentials(t *testing.T) {
 	n := nodes[0]
 	admin := n.AdminURL()
 	c := adminClient(t, top, nil)
-	operatorPaths := []string{"/config/dump", "/debug/snapshots", "/debug/upstreams", "/debug/pprof/", "/tap"}
+	operatorPaths := []string{"/config/dump", "/debug/snapshots", "/debug/upstreams", "/debug/event-sources", "/debug/pprof/", "/tap"}
 
 	t.Run("open paths", func(t *testing.T) {
 		for _, p := range []string{"/healthz", "/readyz"} {

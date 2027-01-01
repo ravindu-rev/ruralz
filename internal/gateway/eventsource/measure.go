@@ -12,18 +12,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
-// shown is what a look at a source has left for those that ask from outside. Nobody
-// changes it.
-type shown struct {
-	// cur is the consumer that counts, nil while there is none, and lag the handle for
-	// what waits at its broker.
-	cur *consumer
-	lag emit.OptionalGauge
-}
-
-// show has the others see the source as it is.
-func (s *source) show() { s.shown.Store(&shown{cur: s.cur, lag: s.metrics.Load().Lag}) }
-
 // waiting are the handles of ruralz_ingress_lag_messages that have a value.
 type waiting struct {
 	mu  sync.Mutex
@@ -64,9 +52,6 @@ func (s *source) lagOf(c *consumer) (messages int64, known bool) {
 	if c == nil {
 		return 0, false
 	}
-	defer goroutine.Catch(func(f goroutine.Fault) {
-		messages, known = 0, false
-		s.log.fault(f)
-	})
+	defer goroutine.Catch(s.log.fault)
 	return c.client.Lag()
 }

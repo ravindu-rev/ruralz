@@ -68,8 +68,8 @@ func (b *build) compileEventSources() (map[string]*snapshot.EventSource, error) 
 		}
 		handles := b.plan.Listener(src.Name)
 		s := &snapshot.EventSource{
-			Name: src.Name, Protocol: u.Spec.Protocol, Topics: slices.Compact(slices.Sorted(slices.Values(src.Topics))), Group: src.Group,
-			Stream: src.Stream, Attempts: int(valueOr(src.Attempts, defaultSourceAttempts)), Requests: handles, Metrics: &handles.Source,
+			Name: src.Name, Upstream: src.Upstream, Protocol: u.Spec.Protocol, Topics: slices.Compact(slices.Sorted(slices.Values(src.Topics))),
+			Group: src.Group, Stream: src.Stream, Attempts: int(valueOr(src.Attempts, defaultSourceAttempts)), Requests: handles, Metrics: &handles.Source,
 		}
 		s.OnPoison, s.DeadLetters = poisonOf(src)
 		if to, ok := b.b.Upstream(s.DeadLetters); ok {
