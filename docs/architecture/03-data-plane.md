@@ -103,7 +103,7 @@ The `ruralzd` supervisor treats a part that stops after boot as fatal: a Node-wi
 
 The goroutines that `net/http`, quic-go, grpc-go, rueidis, wazero and other libraries start are theirs, and a panic there that the library does not recover ends the process. On them Ruralz recovers where its code serves a request, and where it opens a connection for the library, to an Upstream or the State Store, which has then failed to open.
 
-Ruralz Control draws the same lines and stops in an order of its own ([Faults](04-control-plane-and-gitops.md#faults)). A command of `ruralz` that panics ends with exit code 2, no result ([Exit codes](../reference/01-cli-and-api-surface.md#exit-codes)).
+Ruralz Control draws the same lines and stops in an order of its own ([Faults](04-control-plane-and-gitops.md#faults)). A command of `ruralz` that panics ends with exit code 2, no result ([Exit codes](../reference/01-cli-and-api-surface.md#exit-codes)). `repocheck` refuses a goroutine of a binary that does not recover ([Ruralz-specific checks](../engineering/02-repository-layout-and-conventions.md#ruralz-specific-checks)).
 
 ### Plugin host
 

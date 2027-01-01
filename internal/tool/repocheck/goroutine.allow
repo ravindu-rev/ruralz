@@ -1,0 +1,8 @@
+# Goroutines that start without a deferred function that recovers a panic
+# (docs/architecture/03-data-plane.md "Goroutines"). Every entry needs maintainer
+# review: "<path> <function> # <reason>", with the function that starts them, such as
+# "serve", or "Conn.serve" for a method. An entry that excuses nothing is a finding.
+internal/clock/commanded.go NewCommanded # Only test builds, with the tag ruralz_testclock, run on this clock.
+internal/clock/commanded.go startCommanded # Only test builds, with the tag ruralz_testclock, run on this clock.
+internal/clock/commanded.go commandedTimer.fire # Only test builds, with the tag ruralz_testclock, run on this clock.
+

@@ -54,7 +54,7 @@ func badCatalog() catalogView {
 // TestBadRepo checks every testdata/bad case, including the telemetry name
 // checks and catalog gates.
 func TestBadRepo(t *testing.T) {
-	findings, err := run(filepath.Join("testdata", "bad"), "allow.txt", badCatalog())
+	findings, err := run(filepath.Join("testdata", "bad"), "allow.txt", "goroutine.allow", badCatalog())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,6 +108,12 @@ func TestBadRepo(t *testing.T) {
 		"docs/architecture/02-other.md:5: degraded reason bogus_reason is not in the degraded states table",
 		"docs/architecture/02-other.md:8: degraded reason fixture_unknown is not in the degraded states table",
 		"internal/console/dist/index.html: not the placeholder page of Ruralz Console",
+		// The goroutines of cmd/worker: not those of a test, nor of a package that no binary
+		// links, nor those that goroutine.allow excuses.
+		"internal/work/work.go:18: starts a goroutine that recovers no panic: start it with internal/goroutine",
+		"internal/work/work.go:20: starts a goroutine that recovers no panic",
+		"internal/work/work.go:21: passes on Go of a sync.WaitGroup",
+		"goroutine.allow:3: Run.gone of internal/work/work.go starts no goroutine without a recover: remove the entry",
 	}
 	for _, w := range want {
 		found := false
@@ -129,7 +135,8 @@ func TestBadRepo(t *testing.T) {
 // TestRepositoryIsClean runs every check, the telemetry catalog gates
 // included, on the repository itself.
 func TestRepositoryIsClean(t *testing.T) {
-	findings, err := run(filepath.Join("..", "..", ".."), filepath.FromSlash("internal/tool/repocheck/nolicensecheck.allow"), linkedCatalog())
+	findings, err := run(filepath.Join("..", "..", ".."), filepath.FromSlash("internal/tool/repocheck/nolicensecheck.allow"),
+		"internal/tool/repocheck/goroutine.allow", linkedCatalog())
 	if err != nil {
 		t.Fatal(err)
 	}

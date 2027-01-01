@@ -24,7 +24,10 @@
 //     reason (the code gate), and every ruralz_* name and degraded reason
 //     under docs/architecture/ is in its catalog (the doc gate);
 //   - the page that stands in for Ruralz Console in internal/console/dist
-//     is the committed placeholder, never a build of the application.
+//     is the committed placeholder, never a build of the application;
+//   - every goroutine of a binary starts with a function that recovers a
+//     panic, mostly through internal/goroutine, outside the reviewed list
+//     goroutine.allow.
 package main
 
 import (
@@ -38,8 +41,10 @@ func main() {
 	root := flag.String("root", ".", "repository root")
 	allow := flag.String("allowlist", filepath.FromSlash("internal/tool/repocheck/nolicensecheck.allow"),
 		"no-license-check allowlist, relative to -root")
+	goroutines := flag.String("goroutines", "internal/tool/repocheck/goroutine.allow",
+		"functions whose goroutines recover no panic, relative to -root")
 	flag.Parse()
-	findings, err := run(*root, *allow, linkedCatalog())
+	findings, err := run(*root, *allow, *goroutines, linkedCatalog())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "repocheck:", err)
 		os.Exit(2)

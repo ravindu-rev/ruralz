@@ -93,7 +93,7 @@ func (r *repo) goFiles() []string {
 	return out
 }
 
-func run(root, allowlist string, cv catalogView) ([]finding, error) {
+func run(root, allowlist, goroutines string, cv catalogView) ([]finding, error) {
 	r, err := loadRepo(root)
 	if err != nil {
 		return nil, err
@@ -102,9 +102,13 @@ func run(root, allowlist string, cv catalogView) ([]finding, error) {
 	if err != nil {
 		return nil, err
 	}
+	starts, err := loadStartAllowlist(r, goroutines)
+	if err != nil {
+		return nil, err
+	}
 	var out []finding
 	for _, check := range []func(*repo) ([]finding, error){
-		checkGo,
+		func(r *repo) ([]finding, error) { return checkGo(r, starts) },
 		checkLicenseHeaders,
 		checkPDKs,
 		func(r *repo) ([]finding, error) { return checkNoLicense(r, allow) },
@@ -122,10 +126,11 @@ func run(root, allowlist string, cv catalogView) ([]finding, error) {
 }
 
 // checkGo runs the checks that parse Go files.
-func checkGo(r *repo) ([]finding, error) {
+func checkGo(r *repo, starts *startAllowlist) ([]finding, error) {
 	var out []finding
 	fset := token.NewFileSet()
 	cmdFiles := map[string][]string{}
+	packages := map[string][]*ast.File{}
 	for _, rel := range r.goFiles() {
 		src, err := r.read(rel)
 		if err != nil {
@@ -141,6 +146,10 @@ func checkGo(r *repo) ([]finding, error) {
 		if !strings.HasPrefix(rel, "internal/errcode/") {
 			out = append(out, checkCodes(fset, rel, f)...)
 		}
+		if !strings.HasSuffix(rel, "_test.go") {
+			importPath := path.Join(modulePath, path.Dir(rel))
+			packages[importPath] = append(packages[importPath], f)
+		}
 		if parts := strings.Split(rel, "/"); len(parts) >= 3 && parts[0] == "cmd" {
 			dir := strings.Join(parts[:2], "/")
 			cmdFiles[dir] = append(cmdFiles[dir], rel)
@@ -152,6 +161,7 @@ func checkGo(r *repo) ([]finding, error) {
 			out = append(out, finding{path: dir, msg: "cmd/<binary> holds only main.go; move logic under internal/"})
 		}
 	}
+	out = append(out, checkGoroutines(fset, packages, starts)...)
 	slices.SortFunc(out, func(a, b finding) int { return strings.Compare(a.String(), b.String()) })
 	return out, nil
 }
