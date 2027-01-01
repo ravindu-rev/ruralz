@@ -974,7 +974,7 @@ func withoutRequest(context.Context) context.Context { return context.Background
 // the instance started the timer, and a period after the end of each tick, so that a
 // slow filter never has two in a row. Another period starts anew.
 func (p *pool) pwTicks(ctx context.Context, pi *pwInstance) {
-	for {
+	for !pi.isLost() {
 		select {
 		case <-pi.retimed: // The period below is the one that this tells of.
 		default:

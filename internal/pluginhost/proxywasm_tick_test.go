@@ -7,9 +7,11 @@ import (
 	"context"
 	"maps"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/phase"
 	ht "github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
@@ -225,6 +227,43 @@ func TestFilterTickFailures(t *testing.T) {
 				t.Errorf("the failures are logged %d times after one that went well, want twice", n)
 			}
 		})
+	}
+}
+
+// timerCounter counts the timers that it makes.
+type timerCounter struct {
+	clock.Clock
+	made atomic.Int64
+}
+
+// NewTimer implements clock.Clock.
+func (c *timerCounter) NewTimer(d time.Duration) clock.Timer {
+	c.made.Add(1)
+	return c.Clock.NewTimer(d)
+}
+
+// TestFilterTicksEndWithTheInstance: an instance that a tick has ended starts its timer
+// no more. Only the one that takes its place has one.
+func TestFilterTicksEndWithTheInstance(t *testing.T) {
+	const period = 250 * time.Millisecond // No other timer of the host runs as long.
+	var clk *timerCounter
+	h := newHarnessWith(t, func(o *Options) {
+		clk = &timerCounter{Clock: o.Clock}
+		o.Clock = clk
+	})
+	f := h.filter(routePlugin(ticking(ht.NewFilter(newest, fnTick), 250, ht.Op(ht.OpUnreachable)), 1), buildOpts{})
+	pi := sole(t, f)
+	h.armed(period, 1)
+	h.clk.Advance(period)
+	eventually(t, "another instance has taken its place", func() bool {
+		all := inService(f)
+		return len(all) == 1 && all[0] != pi
+	})
+	h.armed(period, 1)
+	before := clk.made.Load()
+	f.pool.pwTicks(t.Context(), pi)
+	if n := clk.made.Load() - before; n != 0 {
+		t.Errorf("an instance that has left its pool starts %d timers, want none", n)
 	}
 }
 
