@@ -1,0 +1,42 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  eventSources:
+    - name: orders
+      upstream: shop-kafka
+      topics:
+        - orders.created
+        - orders.cancelled
+      group: shop
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: shop-kafka
+spec:
+  protocol: kafka
+  endpoints:
+    - address: "kafka.shop.svc:9092"
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: warehouse
+spec:
+  protocol: http
+  endpoints:
+    - address: "warehouse.shop.svc:8080"
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match:
+    topic: "orders.{event}"
+  eventSources:
+    - orders
+  upstreams:
+    - name: warehouse

@@ -1,0 +1,2 @@
+routes.yaml:5:3 error RZ-CFG-005 Route/requests spec.listeners: no request reaches this Route: the Gateway has no listener, and this Route has no match.topic (add an http or https listener)
+routes.yaml:12:3 error RZ-CFG-005 Route/devices spec.eventSources: no message reaches this Route: it names no event source, and the Gateway has no mqtt or mqtts listener (name the event sources that it takes its messages from in eventSources)

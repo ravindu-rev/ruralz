@@ -1,0 +1,24 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  trustedProxies: ["10.0.0.0/8"]
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata:
+  name: orders
+spec:
+  protocol: http
+  endpoints:
+    - address: "orders.shop.svc:8080"
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: orders
+spec:
+  match: {path: {prefix: /orders}}
+  upstreams:
+    - name: orders

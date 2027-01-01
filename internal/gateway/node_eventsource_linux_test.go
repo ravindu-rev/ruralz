@@ -124,6 +124,8 @@ type reading struct {
 	// and more are further resources.
 	events string
 	more   []string
+	// alone leaves the listener web out.
+	alone bool
 }
 
 // read replaces the Bundle, atomically, with one whose Route messages sends the messages
@@ -131,9 +133,12 @@ type reading struct {
 // its time runs on the process clock, which these tests move through one.
 func (f fixture) read(t *testing.T, r reading) {
 	t.Helper()
+	listeners := "  listeners:\n    - name: web\n      protocol: http\n      port: " + strconv.Itoa(f.webPort) + "\n"
+	if r.alone {
+		listeners = ""
+	}
 	docs := append([]string{
-		"kind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: " + strconv.Itoa(f.adminPort) +
-			"\n  listeners:\n    - name: web\n      protocol: http\n      port: " + strconv.Itoa(f.webPort) + "\n  eventSources:\n" + r.sources,
+		"kind: Gateway\nmetadata:\n  name: edge\nspec:\n  admin:\n    port: " + strconv.Itoa(f.adminPort) + "\n" + listeners + "  eventSources:\n" + r.sources,
 		"kind: Upstream\nmetadata:\n  name: events\nspec:\n  protocol: " + string(r.protocol) + "\n  endpoints:\n    - address: \"127.0.0.1:4222\"\n" + r.events,
 		"kind: Upstream\nmetadata:\n  name: orders\nspec:\n  protocol: http\n  endpoints:\n    - address: \"" + f.upstream + "\"\n",
 		"kind: Route\nmetadata:\n  name: messages\nspec:\n  eventSources: [" + r.names + "]\n  match:\n    topic: \"{all...}\"\n  timeout: 120s\n  upstreams:\n    - name: orders\n",
@@ -440,6 +445,55 @@ func TestRunShowsEventSources(t *testing.T) {
 			n.over(b)
 		})
 	}
+}
+
+// TestRunWithoutListeners checks the Node of a Gateway that has event sources and no listener
+// (docs/architecture/02-configuration-model.md "Gateway"). It is ready, works off the messages
+// and takes no connection of a client. A Hot Reload can give it a listener and take that away
+// again, which changes nothing for its source, and its Drain ends as any other.
+func TestRunWithoutListeners(t *testing.T) {
+	k := kafkaKind()
+	b, up := ingresstest.NewBroker(t, k.kind, 1), newTaker(t, nil)
+	f := newFixture(t, up.addr)
+	alone := reading{brokerKind: k, sources: k.source("orders", ""), names: "orders", alone: true}
+	f.read(t, alone)
+	n := f.startReader(t, b, messagingtest.NewBroker())
+	consumer := b.Consumers()
+	var want []string
+	works := func(value string) {
+		t.Helper()
+		b.Publish(0, k.messageOf("orders", value))
+		n.still("the message "+value+" to be confirmed", func() bool { return len(b.Unconfirmed()) == 0 })
+		if want = append(want, k.requestOf("orders", value)); !slices.Equal(up.requests(), want) {
+			t.Errorf("the Upstream got %q, want %q", up.requests(), want)
+		}
+	}
+	f.refuses(t, n)
+	works("first")
+
+	f.read(t, reading{brokerKind: k, sources: alone.sources, names: alone.names, more: []string{
+		"kind: Route\nmetadata:\n  name: requests\nspec:\n  match:\n    path: {prefix: /}\n  upstreams:\n    - name: orders\n",
+	}})
+	n.eventually("the new listener to answer", func() bool {
+		code, _ := f.post(t.Context(), "by hand")
+		return code == http.StatusOK
+	})
+	want = append(want, "POST /orders by hand")
+	works("second")
+
+	f.read(t, alone)
+	n.eventually("the listener to be gone", func() bool {
+		code, _ := f.post(t.Context(), "")
+		if code == http.StatusOK {
+			want = append(want, "POST /orders ")
+		}
+		return code == 0
+	})
+	works("third")
+	if now := b.Consumers(); len(now) != 1 || now[0] != consumer[0] {
+		t.Errorf("the broker has %d consumers, want the one of the start", len(now))
+	}
+	n.over(b)
 }
 
 // TestRunDrainsEventSources checks what a Drain means for a message at work

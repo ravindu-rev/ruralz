@@ -611,6 +611,15 @@ func deviceBundle() string {
 	return devices.Replace(helloBundle) + "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: key\nspec:\n  type: auth.api-key\n  config: {}\n"
 }
 
+// topicBundle is helloBundle with a topic in place of its listener.
+func topicBundle() string {
+	return strings.NewReplacer(
+		"  listeners:\n    - name: http\n      protocol: http\n      port: 8080\n",
+		"  eventSources:\n    - name: orders\n      upstream: events\n      topics: [orders]\n      group: shop\n",
+		"  match:\n    path: {prefix: /}\n", "  eventSources: [orders]\n  match:\n    topic: orders\n",
+	).Replace(helloBundle) + "---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata:\n  name: events\nspec:\n  protocol: kafka\n  endpoints:\n    - address: \"127.0.0.1:9092\"\n"
+}
+
 // redisBundle is helloBundle with a redis State Store whose URL is in the
 // variable name.
 func redisBundle(name string) string {
@@ -673,6 +682,12 @@ func TestActiveURLs(t *testing.T) {
 			name: "listeners for devices", req: fixed, before: helloBundle, after: deviceBundle(), loads: true,
 			want: "listener meters: mqtt://127.0.0.1:1883\nlistener sensors: mqtts://127.0.0.1:8883\n",
 		},
+		{
+			name: "topics in place of the last listener, rewritten", req: ephemeral(), before: helloBundle, after: topicBundle(), loads: true,
+			want: "admin: 9901 -> <admin>\n",
+		},
+		{name: "topics in place of the last listener", req: fixed, before: helloBundle, after: topicBundle(), loads: true},
+		{name: "the first listener", req: fixed, before: topicBundle(), after: helloBundle, loads: true, want: "listener http: http://127.0.0.1:8080\n"},
 		{name: "no port, rewritten", req: ephemeral(), before: helloBundle, after: otherBundle("9001"), loads: true},
 		{name: "a listener's port", req: fixed, before: helloBundle, after: httpPort(helloBundle, 8081), loads: true, want: "listener http: http://127.0.0.1:8081\n"},
 		{name: "a new listener", req: fixed, before: helloBundle, after: twoListeners(), loads: true, want: "listener second: http://127.0.0.1:8090\n"},
@@ -735,6 +750,17 @@ func TestActiveWithoutALoadInEvents(t *testing.T) {
 	}
 	if want := []eventPort{{Name: "http", Port: 8081, TestPort: listener}, {Name: "admin", Port: 9901, TestPort: admin}}; !slices.Equal(ev.Ports, want) {
 		t.Errorf("ports %+v, want %+v", ev.Ports, want)
+	}
+}
+
+// TestEventsWithoutListeners: the event of a Gateway that only reads topics has an
+// empty list of listeners, and the port of the admin API alone.
+func TestEventsWithoutListeners(t *testing.T) {
+	l := newLoop(t, helloBundle, true, ephemeral())
+	l.serves(l.change(topicBundle()))
+	out := l.poll(launch.ReadyInterval)
+	if want := `"listeners":[],"ports":[{"name":"admin","port":9901,"testPort":` + strconv.Itoa(l.active.Admin.TestPort) + `}]`; !strings.Contains(out, want) {
+		t.Errorf("the event is %s, want %s in it", out, want)
 	}
 }
 

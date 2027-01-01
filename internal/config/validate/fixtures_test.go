@@ -138,6 +138,8 @@ func TestFixtures(t *testing.T) {
 		{"005-topic-places", "eventSources beside listeners and without match.topic, a listener of HTTP on a Route with match.topic and one of devices on any other; a Route on one listener of devices and one on all of them accepted", []string{CodeSchema}},
 		{"005-topic-nowhere", "Routes with match.topic without eventSources where no listener takes messages, which are equal and yet no finding of RZ-CFG-023, since they are on nothing", []string{CodeSchema}},
 		{"005-requests-nowhere", "a Route for requests where every listener takes messages", []string{CodeSchema}},
+		{"005-requests-no-listener", "a Route for requests and one for the messages of devices on a Gateway that has event sources and no listener", []string{CodeSchema}},
+		{"005-topics-only", "a Gateway without listeners whose Routes take the messages of its event sources alone", nil},
 		{"005-topic-criteria", "each criterion beside match.topic that no message meets, whose own form is then no finding, and header criteria that the Router cannot compile; headers and when accepted", []string{CodeSchema}},
 		{"005-topic-form", "topics that are empty, whose braces are no names of their own, with a name twice or levels behind {name...}, and those that no topic of Kafka, subject of NATS or topic of MQTT can have, or no path", []string{CodeSchema}},
 		{"005-topic-separators", "event sources of one Route whose levels have different separators, which leaves the Route out of RZ-CFG-023; kafka and nats together accepted", []string{CodeSchema}},

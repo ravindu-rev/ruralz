@@ -2867,6 +2867,22 @@
     },
     "GatewaySpec": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "listeners"
+              ]
+            },
+            {
+              "required": [
+                "eventSources"
+              ]
+            }
+          ]
+        }
+      ],
       "description": "GatewaySpec is the spec of a Gateway.",
       "properties": {
         "admin": {
@@ -2899,7 +2915,7 @@
           ]
         },
         "listeners": {
-          "description": "Listeners are the client listeners; at least one.",
+          "description": "Listeners are the client listeners. A Gateway has at least one, unless it has eventSources.",
           "items": {
             "$ref": "#/$defs/Listener"
           },
@@ -2952,9 +2968,6 @@
           }
         }
       },
-      "required": [
-        "listeners"
-      ],
       "type": "object"
     },
     "GraphQLMatch": {

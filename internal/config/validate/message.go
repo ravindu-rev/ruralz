@@ -122,9 +122,12 @@ func (u *unit) places(sp *v1alpha1.RouteSpec, messages bool) {
 	case messages && len(m.devices) == 0:
 		u.report(CodeSchema, sources, "no message reaches this Route: it names no event source, and the Gateway has no mqtt or mqtts listener",
 			"name the event sources that it takes its messages from in eventSources", nil)
-	case !messages && len(u.ix.requestListeners) == 0 && len(m.devices) > 0:
-		u.report(CodeSchema, listeners, "no request reaches this Route: every listener of the Gateway takes the messages of devices, and this Route has no match.topic",
-			"add an http or https listener", nil)
+	case !messages && len(u.ix.requestListeners) == 0 && (len(m.devices) > 0 || u.ix.topicsOnly):
+		why := "every listener of the Gateway takes the messages of devices"
+		if u.ix.topicsOnly {
+			why = "the Gateway has no listener"
+		}
+		u.report(CodeSchema, listeners, "no request reaches this Route: "+why+", and this Route has no match.topic", "add an http or https listener", nil)
 	}
 }
 

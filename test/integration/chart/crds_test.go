@@ -125,6 +125,8 @@ func testDefinitions(t *testing.T, r apiserver.Release, version string) {
 		"a list that lacks an entry":             {"Gateway", "edge", `{listeners: []}`, "have at least 1 item"},
 		"two entries of one key":                 {"Gateway", "edge", `{listeners: [{name: a, protocol: http, port: 80}, {name: a, protocol: http, port: 81}]}`, "Duplicate value"},
 		"fields that exclude each other":         {"Route", "orders", `{match: {path: {prefix: /}}, upstreams: [{name: orders}], redirect: {path: /new}}`, "at most one of "},
+		"a Gateway that takes nothing":           {"Gateway", "edge", `{admin: {port: 9901}}`, "at least one of listeners, eventSources is required"},
+		"a Gateway that says nothing":            {"Gateway", "edge", `{}`, "at least one of listeners, eventSources is required"},
 		"a field that another one asks for":      {"Gateway", "edge", `{listeners: [{name: a, protocol: http, port: 80}], stateStore: {driver: redis}}`, "url is required when driver is redis"},
 		"a name that Ruralz does not take":       {"Upstream", "orders.v1", `{protocol: http}`, "metadata.name in body should match"},
 		"${VAR} in a number":                     {"Gateway", "edge", `{listeners: [{name: a, protocol: http, port: "${PORT}"}]}`, "must be of type integer"},
@@ -135,6 +137,7 @@ func testDefinitions(t *testing.T, r apiserver.Release, version string) {
 	}
 	kept := map[string]struct{ kind, plural, spec string }{
 		"what its author left out":          {"Gateway", "gateways", `{listeners: [{name: a, protocol: http, port: 80}], limits: {}}`},
+		"a Gateway that only reads topics":  {"Gateway", "gateways", `{eventSources: [{name: orders, upstream: kafka, topics: [orders.created], group: shop}]}`},
 		"${VAR} in an unconstrained string": {"Upstream", "upstreams", `{protocol: http, endpoints: [{address: "${HOST}:8080"}]}`},
 		"the config of a Policy":            {"Policy", "policies", `{type: headers, config: {response: {set: [{name: x-a, value: "${A}"}]}, unchecked: [1, {b: [c]}]}}`},
 		"a quoted yes":                      {"Environment", "environments", `{variables: {DEBUG: "yes"}}`},

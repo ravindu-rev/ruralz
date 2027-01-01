@@ -212,7 +212,7 @@ spec:
                   type: object
                   x-kubernetes-map-type: atomic
                 listeners:
-                  description: "Listeners are the client listeners; at least one."
+                  description: "Listeners are the client listeners. A Gateway has at least one, unless it has eventSources."
                   items:
                     description: "Listener is one client listener."
                     properties:
@@ -376,6 +376,7 @@ spec:
                       - message: "mqtt is required when protocol is mqtts"
                         rule: "!(has(self.protocol) && self.protocol == 'mqtts') || has(self.mqtt)"
                   minItems: 1
+                  nullable: true
                   type: array
                   x-kubernetes-list-map-keys:
                     - name
@@ -892,9 +893,10 @@ spec:
                     type: string
                   type: array
                   x-kubernetes-list-type: atomic
-              required:
-                - listeners
               type: object
+              x-kubernetes-validations:
+                - message: "at least one of listeners, eventSources is required"
+                  rule: "has(self.listeners) || has(self.eventSources)"
             status:
               description: "What Ruralz Control made of the object. Only Ruralz Control writes it."
               properties:
@@ -1137,7 +1139,7 @@ spec:
                   type: object
                   x-kubernetes-map-type: atomic
                 listeners:
-                  description: "Listeners are the client listeners; at least one."
+                  description: "Listeners are the client listeners. A Gateway has at least one, unless it has eventSources."
                   items:
                     description: "Listener is one client listener."
                     properties:
@@ -1301,6 +1303,7 @@ spec:
                       - message: "mqtt is required when protocol is mqtts"
                         rule: "!(has(self.protocol) && self.protocol == 'mqtts') || has(self.mqtt)"
                   minItems: 1
+                  nullable: true
                   type: array
                   x-kubernetes-list-map-keys:
                     - name
@@ -1817,9 +1820,10 @@ spec:
                     type: string
                   type: array
                   x-kubernetes-list-type: atomic
-              required:
-                - listeners
               type: object
+              x-kubernetes-validations:
+                - message: "at least one of listeners, eventSources is required"
+                  rule: "has(self.listeners) || has(self.eventSources)"
             status:
               description: "What Ruralz Control made of the object. Only Ruralz Control writes it."
               properties:

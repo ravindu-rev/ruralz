@@ -458,6 +458,12 @@ func ifMember(v any) (member string, value any, ok bool) {
 	return member, value, ok
 }
 
+// What the message of a rule begins with that requires one field of several.
+const (
+	oneOfThese  = "exactly one of "
+	someOfThese = "at least one of "
+)
+
 // presence returns the validation rule of an allOf entry that says which
 // fields go together, one of the forms fieldCombination and requiredIf
 // write, and a message in the words of Ruralz's own schema validation.
@@ -479,7 +485,7 @@ func presence(entry map[string]any) (rule, message string, err error) {
 	switch {
 	case entry["oneOf"] != nil:
 		fields := requiredFields(asList(entry["oneOf"]), 1)
-		message = "exactly one of " + strings.Join(fields, ", ") + " is required"
+		message = oneOfThese + strings.Join(fields, ", ") + " is required"
 		if len(fields) == 2 {
 			rule = has(fields[0]) + " != " + has(fields[1])
 		} else {
@@ -490,7 +496,7 @@ func presence(entry map[string]any) (rule, message string, err error) {
 		}
 	case entry["anyOf"] != nil:
 		fields := requiredFields(asList(entry["anyOf"]), 1)
-		message = "at least one of " + strings.Join(fields, ", ") + " is required"
+		message = someOfThese + strings.Join(fields, ", ") + " is required"
 		terms := make([]string, len(fields))
 		for i, f := range fields {
 			terms[i] = has(f)

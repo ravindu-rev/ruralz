@@ -148,6 +148,9 @@ type bundleIndex struct {
 	requestListeners []string
 	listenerSet      map[string]int
 	listenerNames    *nameSet
+	// topicsOnly is set where the Gateway has event sources and no spec.listeners:
+	// its Nodes read topics and take no connection of a client.
+	topicsOnly bool
 	// messages is where messages come from: the event sources, and the listeners
 	// of devices.
 	messages messageIndex
@@ -333,6 +336,7 @@ func (v *Validator) index(ctx context.Context, b *hub.Bundle, files *tree.FileTa
 	}
 	f := l.newFinder(ix.gateway, w)
 	spec := ix.gw.Spec
+	ix.topicsOnly = len(spec.EventSources) > 0 && f.node(specPath(diag.Field("listeners"))) == nil
 	if a := spec.Admin; a != nil && a.Port != nil {
 		ix.adminPort = gatewaySetting(f, int64(*a.Port), "admin", "port")
 	}

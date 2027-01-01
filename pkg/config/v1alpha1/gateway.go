@@ -4,13 +4,13 @@
 package v1alpha1
 
 // GatewaySpec is the spec of a Gateway.
+// +ruralz:atLeastOneOf=listeners,eventSources
 type GatewaySpec struct {
-	// Listeners are the client listeners; at least one.
-	// +ruralz:required
+	// Listeners are the client listeners. A Gateway has at least one, unless it has eventSources.
 	// +ruralz:minItems=1
 	// +ruralz:list=map,key=name
 	// +ruralz:impact=routing
-	Listeners []Listener `json:"listeners"`
+	Listeners []Listener `json:"listeners,omitempty"`
 	// TrustedProxies are CIDRs whose forwarding headers set source.ip; default empty.
 	// +ruralz:list=set
 	// +ruralz:impact=security

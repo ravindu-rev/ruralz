@@ -135,7 +135,7 @@ Mirrored CRDs cover all ten kinds ([ADR-0016](../adr/0016-kubernetes-helm-and-cr
 | `status` | Rejected | Status subresource with conditions |
 | `Environment`, `Cluster` | Outside the Bundle | Cluster-scoped CRDs read only by Ruralz Control |
 
-Which values merge follows from what a server-side apply does when an author takes away the last thing in one that merges: the API server keeps no `{}` and no `[]` but stores `null` or drops the field ([source](https://github.com/kubernetes/kubernetes/issues/104694)). An empty value and none can differ: `tls: {}` turns TLS on, and an empty `allowedRegions` allows a model no Region where none allows it any. So an object that requires no field and a set are replaced whole, and the API server stores them as their author wrote them. An object that requires a field is never empty and merges. An empty keyed list and an empty map mean the same as none, as does the empty `spec` of an Environment, so these merge, and the CRD lets them be `null`. A value that is replaced whole has one owner: a second field manager that applies another one gets a conflict, as for a scalar.
+Which values merge follows from what a server-side apply does when an author takes away the last thing in one that merges: the API server keeps no `{}` and no `[]` but stores `null` or drops the field ([source](https://github.com/kubernetes/kubernetes/issues/104694)). An empty value and none can differ: `tls: {}` turns TLS on, and an empty `allowedRegions` allows a model no Region where none allows it any. So an object that requires no field and a set are replaced whole, and the API server stores them as their author wrote them. An object that requires a field is never empty and merges, and so does the `spec` of a Gateway, which requires `listeners` or `eventSources`. An empty keyed list and an empty map mean the same as none, as does the empty `spec` of an Environment, so these merge, and the CRD lets them be `null`. A value that is replaced whole has one owner: a second field manager that applies another one gets a conflict, as for a scalar.
 
 Ruralz Control is the only Kubernetes controller in this path: it watches the CRDs, converts and assembles each bound namespace's objects into a Bundle and runs it through the same Revision pipeline as Git; `ruralzd` never reads CRDs (OQ-configuration-model-2). Each Environment, whose Clusters share one Revision, has one primary source, a Git path or one bound namespace ([Deployment topologies](../operations/01-deployment-topologies.md#t4-kubernetes-with-helm-hpa-and-crds)). Mirrored CRDs expose every feature, so Gateway API ([source](https://gateway-api.sigs.k8s.io/implementations/)) is a later adapter.
 
@@ -227,7 +227,7 @@ Listeners, TLS, admin, telemetry, global limits, the State Store connection and 
 ```yaml
 kind: Gateway
 spec:
-  listeners:                       # required, at least one; map keyed by name
+  listeners:                       # at least one, or none beside eventSources; map keyed by name
     - name: https                  # required
       protocol: https              # required: http | https | mqtt | mqtts
       port: 8443                   # required
@@ -304,6 +304,8 @@ Each listener has its own `port`: two listeners on one `port`, or a listener on 
 `mqtt` and `mqtts` listeners, `Planned (M4: Event ingress)`, take the messages that devices publish ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)). `mqtt.authentication` names the Policy that signs their connections in, which needs no other attachment; one of a type other than `auth.jwt`, `auth.api-key`, `auth.basic` and `auth.mtls` is RZ-CFG-020, and `auth.mtls` on an `mqtt` listener, where no device has a client certificate, RZ-CFG-005.
 
 `eventSources`, `Planned (M4: Event ingress)`, are the topics of `kafka`, `nats` and `mqtt` Upstreams that the Nodes read. The Routes that take the messages name the source ([Topic ingress](07-multi-protocol.md#topic-ingress)). A source and a listener cannot share a name, since the metric label `listener` holds both, and two sources cannot share their messages ([Semantic validation](#semantic-validation)). An Upstream that only sources read needs no `messaging`, or only its `credentials`.
+
+A Gateway that only reads topics leaves `listeners` out: its Nodes take no connection but those to the admin port. One without `eventSources` has at least one listener, else it is RZ-CFG-005.
 
 `trustedProxies` and `listeners[].proxyProtocol` feed Security's [Client address](08-security-and-identity.md#ip-filtering-and-geoip) rule, which owns their semantics; a malformed CIDR is RZ-CFG-005, and so is `proxyProtocol: true` beside `http3: true`, since a QUIC connection carries no PROXY protocol header. Every topology that puts Nodes behind a load balancer SHOULD set one or both, or `source.ip` is the balancer's address.
 

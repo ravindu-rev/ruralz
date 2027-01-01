@@ -1989,7 +1989,7 @@ spec:
 | `attempts` | How often a message is tried before it is poison | 5 |
 | `onPoison` | What becomes of a message that can never succeed: `pause`, `dead-letter` or `skip` | `pause` |
 
-A source of NATS or MQTT has at most 1,000 `topics` (target), since one with a wildcard stands for many. Two sources of a Gateway never share their messages, which would go to either of them as the broker sees fit: two with one `group` that read the same topic or topic filter at one broker, or the same `stream`, are RZ-CFG-005. They read one broker where their Upstreams have an Endpoint in common, also through a third Upstream, and sign in with the same credentials and the same client certificate.
+A Gateway that only reads topics needs no `listeners`, and its Routes are then all for messages. A source of NATS or MQTT has at most 1,000 `topics` (target), since one with a wildcard stands for many. Two sources of a Gateway never share their messages, which would go to either of them as the broker sees fit: two with one `group` that read the same topic or topic filter at one broker, or the same `stream`, are RZ-CFG-005. They read one broker where their Upstreams have an Endpoint in common, also through a third Upstream, and sign in with the same credentials and the same client certificate.
 
 Delivery is at least once. A message is confirmed to the broker only after its request succeeded, and one whose Node is lost comes again on another, which for MQTT [depends on the broker](#reading-an-mqtt-broker). The Upstream can tell by `ruralz-message-id`.
 
@@ -2634,7 +2634,7 @@ An RZ-CFG-064 sits at the `PolicyRef` that attaches the Policy, with three excep
 | No effective `auth`-slot Policy but the one that `mqtt.authentication` of every listener of the Route names, and no `cors`, `cache` or `ai.mcp` | Routes with `match.topic` and no `eventSources` | That Policy ran at CONNECT, and the request skips it | RZ-CFG-064 |
 | Not both `eventSources` and `listeners`; `eventSources` only with `match.topic`; beside `match.topic` no criterion but `headers` and `when` | `match.topic` Routes | A message comes from a source or from a listener, and has a topic, headers and no more | RZ-CFG-005 |
 | No `redirect` and no `graphql`, and `upstreams` only to `http`, `kafka`, `nats` and `mqtt` ones | `match.topic` Routes | Nobody follows a redirect or reads an answer | RZ-CFG-005 |
-| `mqtt` and `mqtts` listeners in `listeners` only for `match.topic` Routes, and only those for them; without `listeners`, a listener of its kind for every Route | All Routes | One listener speaks one protocol | RZ-CFG-005 |
+| `mqtt` and `mqtts` listeners in `listeners` only for `match.topic` Routes, and only those for them; without `listeners` and `eventSources` of its own, a listener of its kind for every Route, so that a Gateway without listeners has Routes with `eventSources` alone | All Routes | One listener speaks one protocol, and a Route on none gets nothing | RZ-CFG-005 |
 | `match.topic` in the form that [Routes of an event source](#routes-of-an-event-source) describes, and one level separator for all sources of a Route | `match.topic` Routes | The Router compares level by level | RZ-CFG-005 |
 | No `match.topic` Route as the target of an `ai.mcp` tool | `match.topic` Routes | A call is an HTTP request ([MCP Server](06-ai-llm-gateway.md#mcp-server)) | RZ-CFG-060 |
 | Exactly one of `messaging.topic` and `topicExpression` | Broker Upstreams that a Route publishes to or that take dead letters | A message needs a topic | RZ-CFG-005 |
