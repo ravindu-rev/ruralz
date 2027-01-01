@@ -600,10 +600,13 @@ func TestTextSet(t *testing.T) {
 	if want := strings.Replace(chat, "hello", "two", 1); x.Body(t) != want {
 		t.Errorf("the body is %s, want %s", x.Body(t), want)
 	}
+	if r, err = x.Call.Request(t.Context(), x); err != nil {
+		t.Fatal(err)
+	}
 	texts = r.Texts()
 	for text := range texts.All() {
 		text.Set([]byte("other"))
-		text.Set([]byte("hello"))
+		text.Set([]byte("two"))
 	}
 	if texts.Changed() {
 		t.Error("the same content again is a change")

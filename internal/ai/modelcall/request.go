@@ -129,11 +129,10 @@ func (r *Request) Texts() *Texts {
 			if err != nil || same(body, r.body) {
 				return err
 			}
-			if err := replace(ctx, x, body, held); err != nil {
-				return err
-			}
+			// What the old body reads as goes before the data plane gives its memory back.
 			r.call.dropRequest(x)
-			return nil
+			r.body, r.Decoded, content = nil, nil, nil
+			return replace(ctx, x, body, held)
 		},
 	}
 }

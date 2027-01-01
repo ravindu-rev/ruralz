@@ -297,6 +297,81 @@ func TestLetGo(t *testing.T) {
 	modelcalltest.Aggregate(map[string]modelcall.Share{"a": {}}, "a").LetGo(nil, false)
 }
 
+// replaced is a message that calls at when another body is about to take the place of its
+// own.
+type replaced struct {
+	filter.Message
+	at func()
+}
+
+// SetReservedBody implements filter.Message.
+func (m replaced) SetReservedBody(ctx context.Context, b []byte, held int64) error {
+	m.at()
+	return m.Message.SetReservedBody(ctx, b, held)
+}
+
+// replacing is an Exchange with such a message.
+type replacing struct {
+	*modelcalltest.Exchange
+	m replaced
+}
+
+// Message implements filter.Exchange.
+func (x replacing) Message() filter.Message { return x.m }
+
+// TestApplyLetsGo: the data plane gives the memory back of what a message reads as before
+// another body takes its place, so Texts.Apply, which has made that body, holds nothing of
+// it any more by then.
+func TestApplyLetsGo(t *testing.T) {
+	if modelcall.RaceEnabled {
+		t.Skip("small allocations take more under the race detector")
+	}
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	with := []byte("[X]")
+	for _, m := range messages(t) {
+		t.Run(m.name, func(t *testing.T) {
+			x := m.exchange(t, m.body)
+			x.Calls.LetGo(x, false)
+			x.Calls.LetGo(x, true)
+			before, heap, asked := x.Budget.Reserved, allocs.Watch(), 0
+			y := replacing{x, replaced{x.Msg, func() {
+				asked++
+				x.Calls.LetGo(x, m.contentType != "")
+				heap.Measure(x.Budget.Reserved - before)
+			}}}
+			var texts *modelcall.Texts
+			if m.contentType == "" {
+				r, err := x.Call.Request(t.Context(), y)
+				if err != nil {
+					t.Fatal(err)
+				}
+				texts = r.Texts()
+			} else {
+				a, err := x.Call.Answer(t.Context(), y)
+				if err != nil {
+					t.Fatal(err)
+				}
+				texts = a.Texts()
+			}
+			defer texts.Drop()
+			for text := range texts.All() {
+				if bytes.Contains(text.Bytes(), []byte("secret")) {
+					text.Set(with)
+				}
+			}
+			if err := texts.Apply(t.Context(), y); err != nil || asked != 1 {
+				t.Fatalf("Apply() = %v, which puts %d bodies in", err, asked)
+			}
+			if over := heap.Over; over > 4<<10 {
+				t.Errorf("the heap is %d bytes above what is reserved as the new body takes its place", over)
+			}
+			if all := m.all(t, x); bytes.Contains(all, []byte("secret")) || !bytes.Contains(all, with) {
+				t.Errorf("the message reads as %.200q behind that", all)
+			}
+		})
+	}
+}
+
 // TestChunkMemory: what the Policies of onChunk have made of an event, the pieces that
 // they give out behind their runs included, is reserved until the next event comes, and
 // goes back then: many short ones, and one long text that was held back.
