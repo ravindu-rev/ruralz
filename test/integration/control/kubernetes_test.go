@@ -139,22 +139,27 @@ func (k *kubernetes) resolve(address string) (string, error) {
 	return "", fmt.Errorf("dial tcp %s: connect: connection refused", address)
 }
 
-// resolve returns where an address leads that a replica or an operator dials.
-func (s *site) resolve(address string) (string, error) {
-	if s.kubernetes == nil {
+// resolve returns where an address leads that a replica, a relay or an operator
+// dials.
+func (d *deployment) resolve(address string) (string, error) {
+	switch {
+	case address == peersAddress:
+		return d.peers.address(), nil
+	case d.kubernetes == nil:
 		return address, nil
+	default:
+		return d.kubernetes.resolve(address)
 	}
-	return s.kubernetes.resolve(address)
 }
 
 // dial opens a connection of an operator.
-func (s *site) dial(ctx context.Context, network, address string) (net.Conn, error) {
-	address, err := s.resolve(address) //nolint:contextcheck // the harness asks the pods on the test's context.
+func (d *deployment) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	address, err := d.resolve(address) //nolint:contextcheck // the harness asks the pods on the test's context.
 	if err != nil {
 		return nil, err
 	}
-	var d net.Dialer
-	return d.DialContext(ctx, network, address)
+	var dialer net.Dialer
+	return dialer.DialContext(ctx, network, address)
 }
 
 // documents returns the documents of a YAML file as JSON.

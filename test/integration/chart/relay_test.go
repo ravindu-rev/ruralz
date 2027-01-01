@@ -605,17 +605,19 @@ func TestRelayRestartSettings(t *testing.T) {
 }
 
 // relayFamilies are the metric families of Ruralz Control of which a relay has
-// series: its Control Streams, its Plugin pull relay, its ports and its process
-// configuration (docs/architecture/10-observability.md "Control plane
+// series: its relay feed, its Control Streams, its Plugin pull relay, its ports and
+// its process configuration (docs/architecture/10-observability.md "Control plane
 // observability"). The leader alone counts others, and the rest is of the REST
 // API, of Raft and of the conversion webhook.
 func relayFamilies() []string {
-	return []string{
-		catalog.ControlConfigInfo, catalog.ControlConfigReloadsTotal, catalog.ControlConnectedNodes, catalog.ControlConnections,
-		catalog.ControlConnectionsRefusedTotal, catalog.ControlHeartbeatAggregatesDroppedTotal, catalog.ControlLeaderContactAgeSeconds,
-		catalog.ControlRelayCacheBytes, catalog.ControlRelayFetchesTotal, catalog.ControlRelayRequestsTotal, catalog.ControlRetiredInfo,
-		catalog.ControlStreamReconnectsTotal,
+	leader := catalog.ControlLeaderFamilies()
+	var names []string
+	for _, f := range catalog.ControlFamiliesOf(true) {
+		if !slices.Contains(leader, f.Name) {
+			names = append(names, f.Name)
+		}
 	}
+	return names
 }
 
 // readsServed reports whether the expressions read metrics of Ruralz Control, and

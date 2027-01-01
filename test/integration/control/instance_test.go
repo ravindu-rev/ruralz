@@ -26,12 +26,15 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control"
+	"github.com/ravindu-rev/ruralz/internal/control/regional"
+	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/postgres"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/gateway"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/setting"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
+	"github.com/ravindu-rev/ruralz/internal/pluginhost"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/testkit/promtext"
 )
@@ -41,6 +44,14 @@ const operatorToken = "operator-token-0123456789"
 
 // logTail is how many lines of an instance's log a failed test prints.
 const logTail = 60
+
+// TestMain makes one Plugin engine before the instances of the tests, which share this
+// process. wazero sets its own version on first use, in a variable without a lock, so
+// the engines of two Nodes that start first would race. A ruralzd has one engine.
+func TestMain(m *testing.M) {
+	pluginhost.NewEngine(pluginhost.Options{})
+	os.Exit(m.Run())
+}
 
 // logBuffer is the standard output of an instance: its JSON log.
 type logBuffer struct {
@@ -62,9 +73,9 @@ func (l *logBuffer) String() string {
 	return l.b.String()
 }
 
-// replica is one Ruralz Control replica: what internal/control runs for
-// ruralz-control, with its own data directory, configuration file, ports
-// and network.
+// replica is one Ruralz Control replica, or one regional relay: what
+// internal/control runs for ruralz-control, with its own data directory,
+// configuration file, ports and network.
 type replica struct {
 	d    *deployment
 	name string
@@ -75,7 +86,8 @@ type replica struct {
 	// urlFile holds the connection string of the deployment's database, ""
 	// over Raft.
 	urlFile string
-	// ports are the ports on 127.0.0.1 that stand for the replica's own.
+	// ports are the ports on 127.0.0.1 that stand for the replica's own. A relay
+	// has PortStream and PortAdmin alone.
 	ports map[int]int
 	log   *logBuffer
 	link  *link
@@ -152,6 +164,12 @@ func (r *replica) start(t *testing.T) {
 		Postgres: func(c *postgres.Config) {
 			c.Lease = leaseTime
 			c.Logger = slog.New(elections{Handler: c.Logger.Handler(), elected: &r.elected})
+		},
+		Relay: func(c *regional.StoreConfig) {
+			c.Dial = r.dial
+			if runs.version != "" {
+				c.BinaryVersion = runs.version
+			}
 		},
 		Stream:             r.d.tap.wrap(r),
 		Embedded:           true,
@@ -297,6 +315,16 @@ func (r *replica) metrics() promtext.Set {
 func (r *replica) leads() bool {
 	v, err := r.metrics().Value(catalog.ControlLeaderInfo, nil)
 	return err == nil && v == 1
+}
+
+// id returns the server ID in the data directory.
+func (r *replica) id(t *testing.T) string {
+	t.Helper()
+	id, ok, err := replicadir.Dir{Root: r.dir}.ServerID()
+	if err != nil || !ok {
+		t.Fatalf("the data directory of %s names no server: %v", r.name, err)
+	}
+	return id
 }
 
 // node is one Node: what internal/gateway runs for ruralzd, with its own

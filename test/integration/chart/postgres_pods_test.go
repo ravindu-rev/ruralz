@@ -6,18 +6,12 @@
 package chart
 
 import (
-	"bytes"
-	"context"
-	"crypto/tls"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
-	"net/url"
 	"os"
 	"path"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -28,7 +22,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/kubeapi"
-	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 
 // envSocket tells a subtest the Unix socket of its PostgreSQL server, which runs
@@ -186,73 +179,21 @@ const postgresPort = "5432"
 // keeps in the chart's Secret for it: the connection string and the authority.
 func (k *kubelet) database(socket string) map[string]string {
 	k.t.Helper()
-	ca, err := pki.NewCA(pki.CAOptions{CommonName: "Ruralz Test PostgreSQL CA"})
+	addr := net.JoinHostPort(bridgeAddr, postgresPort)
+	front, err := postgresserver.NewFront(addr)
 	if err != nil {
 		k.t.Fatal(err)
 	}
-	leaf, err := ca.Server(bridgeAddr)
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	conf, err := leaf.ServerTLS(nil)
-	if err != nil {
-		k.t.Fatal(err)
-	}
-	ln, err := (&net.ListenConfig{}).Listen(k.t.Context(), "tcp", net.JoinHostPort(bridgeAddr, postgresPort))
+	ln, err := (&net.ListenConfig{}).Listen(k.t.Context(), "tcp", addr)
 	if err != nil {
 		k.t.Fatal(err)
 	}
 	k.open = append(k.open, ln)
 	ctx := k.t.Context()
-	k.busy.Go(func() {
-		for {
-			client, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			k.busy.Go(func() { encrypted(ctx, client, conf, socket) })
-		}
-	})
+	k.busy.Go(func() { front.Serve(ctx, ln, socket) })
 	const authority = "database-ca.pem"
-	owner := postgresserver.Owner()
 	return map[string]string{
-		path.Base(databaseURL): (&url.URL{
-			Scheme: "postgresql", User: url.UserPassword(owner.Name, owner.Password),
-			Host: net.JoinHostPort(bridgeAddr, postgresPort), Path: "/" + postgresserver.Database,
-			RawQuery: url.Values{"sslmode": {"verify-full"}, "sslrootcert": {path.Dir(databaseURL) + "/" + authority}}.Encode(),
-		}).String() + "\n",
-		authority: string(ca.CertPEM),
+		path.Base(databaseURL): front.URL(path.Dir(databaseURL)+"/"+authority) + "\n",
+		authority:              string(front.CA),
 	}
-}
-
-// encrypted joins a client's connection to one with the PostgreSQL server at
-// socket, until either ends or ctx does. The client has to ask for encryption
-// first, as PostgreSQL's protocol has it: with a message of 8 bytes, its length
-// and a code, which the server answers with an S before the handshake.
-func encrypted(ctx context.Context, client net.Conn, conf *tls.Config, socket string) {
-	defer context.AfterFunc(ctx, func() { _ = client.Close() })()
-	defer func() { _ = client.Close() }()
-	request := make([]byte, 8)
-	if _, err := io.ReadFull(client, request); err != nil || !bytes.Equal(request, []byte{0, 0, 0, 8, 4, 210, 22, 47}) {
-		return
-	}
-	if _, err := client.Write([]byte{'S'}); err != nil {
-		return
-	}
-	pod := tls.Server(client, conf)
-	if err := pod.HandshakeContext(ctx); err != nil {
-		return
-	}
-	server, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	if err != nil {
-		return
-	}
-	var sent sync.WaitGroup
-	sent.Go(func() {
-		_, _ = io.Copy(server, pod)
-		_ = server.Close()
-	})
-	_, _ = io.Copy(pod, server)
-	_ = pod.Close()
-	sent.Wait()
 }

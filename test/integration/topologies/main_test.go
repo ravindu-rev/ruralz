@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
 	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
@@ -41,12 +42,13 @@ const (
 )
 
 // The builds of a test binary: the controllable-clock one that every
-// scenario but the systemd one drives, the release one of that, the ruralzd
-// of the next version of each, and the programs as the release after the
-// previous one. buildDir holds them.
+// scenario but the systemd one drives, the same as a preview build, the release
+// one of the systemd scenario, the ruralzd of the next version of each, and the
+// programs as the release after the previous one. buildDir holds them.
 var (
 	buildDir                    string
 	commanded, released         build
+	commandedPreview            build
 	commandedNext, releasedNext build
 	afterRelease                build
 )
@@ -102,6 +104,20 @@ func scenario(t *testing.T, bound time.Duration) (binaries.Set, bool) {
 	t.Helper()
 	set := commanded.make(t, "commanded", binaries.BuildOptions{TestClock: true, Commands: all()})
 	return set, isolated(t, set, bound)
+}
+
+// previewed is scenario for one of an item that a release does not serve yet,
+// with preview builds of the binaries. beside starts what the scenario needs
+// outside of its namespaces, and returns the environment that tells it of that.
+func previewed(t *testing.T, item milestone.Item, bound time.Duration, beside func() []string) (binaries.Set, bool) {
+	t.Helper()
+	set := commandedPreview.make(t, "commanded-preview", binaries.BuildOptions{TestClock: true, Preview: true, Commands: all()})
+	set.NeedServed(t, item)
+	var env []string
+	if os.Getenv(proc.EnvInNetNS) != "1" {
+		env = beside()
+	}
+	return set, isolated(t, set, bound, env...)
 }
 
 // upgrade is scenario for one that upgrades a Node, to the ruralzd that it

@@ -72,7 +72,13 @@ func (g *registry) settings(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fmt.Sprintf("registries:\n  - host: %s\n    credentialsFile: %s\npluginTrustPolicy:\n  keys: %s\n", g.Host(), g.authFile, keys)
+	return fmt.Sprintf("%spluginTrustPolicy:\n  keys: %s\n", g.reached(), keys)
+}
+
+// reached is the part of the settings with which a replica or a regional relay
+// fetches from the registry.
+func (g *registry) reached() string {
+	return fmt.Sprintf("registries:\n  - host: %s\n    credentialsFile: %s\n", g.Host(), g.authFile)
 }
 
 // The Plugin of the blocked Route: where it lies in a registry, and what it

@@ -144,12 +144,12 @@ func (s *site) close(t *testing.T) {
 		n.ended(t)
 	}
 	for _, d := range s.deployments {
-		for _, r := range d.replicas {
+		for _, r := range d.instances() {
 			if r.running.Load() {
 				r.kill()
 			}
 		}
-		for _, r := range d.replicas {
+		for _, r := range d.instances() {
 			r.ended(t)
 		}
 	}
@@ -161,14 +161,17 @@ func (s *site) close(t *testing.T) {
 		return
 	}
 	for _, d := range s.deployments {
-		for _, r := range d.replicas {
-			t.Logf("the end of the log of replica %s:\n%s", r.name, tail(r.log.String(), logTail))
+		for _, r := range d.instances() {
+			t.Logf("the end of the log of %s:\n%s", r.name, tail(r.log.String(), logTail))
 		}
 	}
 	for _, n := range s.nodes {
 		t.Logf("the end of the log of Node %s:\n%s", n.name, tail(n.log.String(), logTail))
 	}
 }
+
+// instances returns every ruralz-control of the deployment, the relays first.
+func (d *deployment) instances() []*replica { return slices.Concat(d.relays, d.replicas) }
 
 // led reports whether every deployment has a leader that can have one: with
 // more than half of its members running, or, where the Control Store is in a
@@ -211,13 +214,21 @@ func upstream(t *testing.T, name string, status int) *mockup.Server {
 	return u
 }
 
+// peersAddress is how the site's network knows the 8092 of the replicas as one
+// address, which the certificate of none of them names.
+const peersAddress = "control.home.test:8092"
+
 // deployment is one Ruralz Control deployment: its replicas, its accounts
 // and its settings.
 type deployment struct {
 	*site
 	name     string
 	replicas []*replica
-	staff    staff
+	// relays are its regional relays, and peers is the load balancer at
+	// peersAddress: each connection goes to the next replica that runs.
+	relays []*replica
+	peers  *front
+	staff  staff
 	// turn picks the replica the next call of the REST API goes to.
 	turn int
 	// more are lines of the process configuration beside those every
@@ -241,15 +252,7 @@ func (s *site) newDeployment(t *testing.T, name, more string, bundles ...binding
 	d := &deployment{site: s, name: name, more: more, bundles: bundles, kekFile: filepath.Join(s.owner.TempDir(), "kek"), database: s.database}
 	s.database = nil
 	for i := range 3 {
-		dir := s.owner.TempDir()
-		r := &replica{
-			d: d, name: fmt.Sprintf("%s-%d", name, i+1), dir: filepath.Join(dir, "data"), config: filepath.Join(dir, "ruralz-control.yaml"),
-			log: &logBuffer{}, link: newLink(), ports: map[int]int{},
-		}
-		for _, p := range []int{control.PortAPI, control.PortStream, control.PortPeer, control.PortWebhook, control.PortAdmin} {
-			r.ports[p] = proc.FreePort(s.owner)
-		}
-		r.env = map[string]string{control.EnvConfig: r.config, control.EnvDataDir: r.dir, "RURALZ_ADMIN_TOKEN_FILE": s.adminToken}
+		r := d.instance(fmt.Sprintf("%s-%d", name, i+1), control.PortAPI, control.PortStream, control.PortPeer, control.PortWebhook, control.PortAdmin)
 		if s.kubernetes != nil {
 			maps.Copy(r.env, s.kubernetes.Env())
 		}
@@ -258,6 +261,15 @@ func (s *site) newDeployment(t *testing.T, name, more string, bundles ...binding
 		}
 		d.replicas = append(d.replicas, r)
 	}
+	d.peers = newFront(s.owner, 0, func() []string {
+		var out []string
+		for _, r := range d.replicas {
+			if r.running.Load() {
+				out = append(out, r.address(control.PortPeer))
+			}
+		}
+		return out
+	})
 	if s.kubernetes != nil {
 		s.kubernetes.d = d
 	}
@@ -267,6 +279,21 @@ func (s *site) newDeployment(t *testing.T, name, more string, bundles ...binding
 	d.configure(t)
 	s.deployments = append(s.deployments, d)
 	return d
+}
+
+// instance returns a ruralz-control that has ports, with an empty data
+// directory and not started.
+func (d *deployment) instance(name string, ports ...int) *replica {
+	dir := d.owner.TempDir()
+	r := &replica{
+		d: d, name: name, dir: filepath.Join(dir, "data"), config: filepath.Join(dir, "ruralz-control.yaml"),
+		log: &logBuffer{}, link: newLink(), ports: map[int]int{},
+	}
+	for _, p := range ports {
+		r.ports[p] = proc.FreePort(d.owner)
+	}
+	r.env = map[string]string{control.EnvConfig: r.config, control.EnvDataDir: r.dir, "RURALZ_ADMIN_TOKEN_FILE": d.adminToken}
+	return r
 }
 
 // configure writes the process configuration of every replica.

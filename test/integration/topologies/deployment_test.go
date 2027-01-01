@@ -308,9 +308,11 @@ type member struct {
 	Address    string `json:"address"`
 	Membership string `json:"membership"`
 	Leader     bool   `json:"leader"`
+	// Clusters are those of a regional relay.
+	Clusters []string `json:"clusters"`
 }
 
-// members returns the members of the deployment.
+// members returns the members of the deployment, and its regional relays.
 func (d *deployment) members(ctx context.Context) ([]member, error) {
 	var list struct {
 		Replicas []member `json:"replicas"`

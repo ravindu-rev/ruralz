@@ -26,6 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/authenticator"
 )
 
@@ -350,12 +351,18 @@ func (d *deployment) ruralz(t *testing.T, p *person, environment []string, args 
 	}
 	var out, errs bytes.Buffer
 	sio := command.NewIO(&out, &errs, environment, d.clk.Now, "linux")
-	specs := slices.Concat(
-		clicontrol.Specs(clicontrol.Options{Clock: d.clk, Dial: d.dial, Prompt: func(context.Context, string) (string, error) { return totp, nil }}),
+	serving := milestone.Current()
+	if d.runs.serving != nil {
+		serving = *d.runs.serving
+	}
+	specs := command.Serve(slices.Concat(
+		clicontrol.Specs(clicontrol.Options{
+			Clock: d.clk, Dial: d.dial, Prompt: func(context.Context, string) (string, error) { return totp, nil }, Serving: &serving,
+		}),
 		clitrust.Specs(clitrust.Options{Clock: d.clk}),
 		clinode.Specs(clinode.Options{Clock: d.clk}),
 		bundle.Specs(bundle.Options{Clock: d.clk, RegistryCAs: d.registryCAs}),
-	)
+	), serving)
 	d.clk.run(t, "ruralz "+strings.Join(args, " "), func() { code = command.Execute(t.Context(), sio, "ruralz", specs, args) })
 	return code, out.String(), errs.String()
 }

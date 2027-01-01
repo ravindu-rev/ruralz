@@ -185,7 +185,7 @@ func TestT10(t *testing.T) {
 		second = releases(t, "2", atOnce)
 		d.reaches(t, brisk, euWest, second, complete)
 		r.serves(t, realTime, second, nodes...)
-		d.revokes(t, lost, "a till was stolen", euWest)
+		d.revokes(t, lost, euWest)
 		r.revoked(t, lost, nodes...)
 		d.publishes(t, 2, nodes...)
 	})
@@ -291,7 +291,7 @@ func TestT10(t *testing.T) {
 		repo.d = own // which the forge tells from now on
 		third = releases(t, "3", withCanary)
 		own.promotes(t, prod, third, queued)
-		own.revokes(t, lost, "a till was stolen", euWest) // after the backup, so once more
+		own.revokes(t, lost, euWest) // after the backup, so once more
 		r.stays(t, 2*time.Minute, "every Node runs what it ran before", func() error {
 			for _, n := range nodes {
 				doc, status, err := n.Readyz(t.Context())
