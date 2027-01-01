@@ -13,7 +13,6 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/cli/command"
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
-	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost"
@@ -33,15 +32,10 @@ import (
 // there, and a panic says why in the guest log.
 const filterRustTarget = "wasm32-wasip1"
 
-// filterABI returns the item that delivers Plugins of the proxy-wasm ABI, the zero Item
-// once every build serves them: the commands take the ABI when the configuration does.
+// filterABI returns the item that delivers Plugins of the proxy-wasm ABI, the track whose
+// exit has the configuration take them too.
 func filterABI() milestone.Item {
-	for _, f := range registry.Features() {
-		if f.Kind == v1alpha1.KindPlugin && f.Path == "spec.abi" && f.Value == string(v1alpha1.PluginABIProxyWasm) {
-			return f.Planned
-		}
-	}
-	return milestone.Item{}
+	return milestone.Item{Milestone: 4, Track: milestone.TrafficPlugins}
 }
 
 // abi returns m's Plugin ABI, one that the commands take; that of a later release names
