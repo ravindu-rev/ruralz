@@ -13,6 +13,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/adminapi"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/revision"
+	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/readiness"
 	"github.com/ravindu-rev/ruralz/internal/gateway/source"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -133,11 +134,19 @@ func withWarnings(c *candidate, r rejection) rejection {
 }
 
 // deadlineRejection is the transient RZ-CFG-044 of a Revision not ready
-// to publish at the compile deadline; it names no resource.
-func deadlineRejection(digest revision.Digest, deadline time.Duration) rejection {
+// to publish at the compile deadline, which the load or the activation met
+// with err. It names no resource; its message names the Policies whose Filters
+// the compile was still building, such as those whose Plugins take long to
+// start.
+func deadlineRejection(digest revision.Digest, deadline time.Duration, err error) rejection {
+	building := ""
+	var b *compile.BuildingError
+	if errors.As(err, &b) {
+		building = ": it was still building the Filters of " + b.Policies
+	}
 	return rejection{digest: digest, diags: diag.List{{
 		Code: codeDeadline, Severity: diag.SeverityError,
-		Message: fmt.Sprintf("the Revision was not ready to publish within the compile deadline of %v; the active Revision keeps serving", deadline),
+		Message: fmt.Sprintf("the Revision was not ready to publish within the compile deadline of %v%s; the active Revision keeps serving", deadline, building),
 	}}}
 }
 
@@ -365,7 +374,7 @@ func (l *Loader) loadFailed(ctx context.Context, ld source.Load) {
 	var pe *source.PanicError
 	switch {
 	case errors.Is(ld.Err, source.ErrDeadline):
-		r := deadlineRejection(revision.Digest{}, l.deadline)
+		r := deadlineRejection(revision.Digest{}, l.deadline, ld.Err)
 		l.mu.Lock()
 		l.reloadAttempt++
 		l.reloadDue = l.clk.Now().Add(l.backoffLocked(l.reloadAttempt))

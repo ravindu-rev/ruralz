@@ -140,6 +140,31 @@ func TestLastRejected(t *testing.T) {
 	}
 }
 
+// TestCompileDeadlineNamesThePolicies: the message of a Revision that was not
+// ready at the compile deadline says the Filters of which Policies the compile
+// was still building, so that the operator sees which Plugin takes that long to
+// start.
+func TestCompileDeadlineNamesThePolicies(t *testing.T) {
+	r := newRig(t)
+	started := make(chan struct{})
+	r.comp.script(rev("B").Digest, func(ctx context.Context, _ compile.Input) (Compiled, diag.List, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, nil, &compile.BuildingError{Policies: `Policy "waf" (Plugin "coraza")`, Err: ctx.Err()}
+	})
+	r.start()
+	r.booted()
+	r.l.Offer(load(result("B")))
+	<-started
+	r.clk.Advance(CompileDeadline)
+	waitFor(t, "the rejection", func() bool { return r.metrics.rejections("RZ-CFG-044") == 1 })
+	const want = `the Revision was not ready to publish within the compile deadline of 1m0s: it was still building the Filters of ` +
+		`Policy "waf" (Plugin "coraza"); the active Revision keeps serving`
+	if got := r.l.Snapshots().LastRejected; got == nil || got.Code != "RZ-CFG-044" || got.Message != want || got.RetryAt == nil {
+		t.Errorf("lastRejected %+v, want one that is retried with the message %q", got, want)
+	}
+}
+
 // TestLastRejectedOfARetry: each failed try is a rejection of its own, with its
 // time and that of the next try, drawn from the backoff.
 func TestLastRejectedOfARetry(t *testing.T) {

@@ -273,7 +273,7 @@ func (l *Loader) failed(ctx, actx context.Context, c *candidate, ds diag.List, e
 		r = findingsRejection(c.digest, ds)
 		r.passing = errors.Is(err, compile.ErrTransient)
 	case errors.Is(cause, errDeadline):
-		r = deadlineRejection(c.digest, l.deadline)
+		r = deadlineRejection(c.digest, l.deadline, err)
 	case errors.Is(err, context.Canceled) && ctx.Err() != nil:
 		// The loop is ending.
 		return

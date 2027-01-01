@@ -83,6 +83,9 @@ type attachment struct {
 	metrics       *emit.PolicyMetrics
 	// failed is the field and error of a refused build; nil when built.
 	failed *refusal
+	// late is set when the build had not ended by the time the context of the
+	// compile did.
+	late bool
 }
 
 // refusal is one compile error at a field of a resource: a finding when
