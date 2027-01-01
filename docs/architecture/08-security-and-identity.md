@@ -769,7 +769,7 @@ A Node enforces every entry that verifies, also behind a gap. It cannot show tha
 
 Within a `storeEpoch` a mark lowers neither the issue time nor the sequence in force: a replayed older one changes nothing, and the one in force goes on aging. A mark of a later `storeEpoch` begins the feed anew, while the entries held stay enforced until the new feed is complete; one of an earlier `storeEpoch` is refused. `revocationSeq` also falls when an anchor set drops the key that signed entries the Node holds, which stay enforced until Ruralz Control sends them signed anew.
 
-The connection of a device stays signed in only as long as its credential is good: the Node looks at the list again with each packet of the device, and ends the connection of a revoked one ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)), Planned (M4: Event ingress).
+The connection of a device stays signed in only as long as its credential is good: the Node looks at the list again with each packet of the device, every second while a message of it waits, and right before a message or its Will Message runs, and ends the connection of a revoked one ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)), Planned (M4: Event ingress).
 
 A `key` entry takes the key out of the JWKS cache and has the Node fetch the JWKS again at once, honoring `Retry-After`. The key's tokens are refused with RZ-AUTH-004 until the key left the cache and with RZ-AUTH-005 afterwards, since they then name no key the Node holds. A JWKS whose keys are all revoked counts as a failed fetch. Once the entry ends, the Node fetches the JWKS again at once and takes the key back.
 

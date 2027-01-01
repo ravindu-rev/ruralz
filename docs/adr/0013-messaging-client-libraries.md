@@ -1,48 +1,50 @@
 ---
 id: ADR-0013
-title: "Messaging clients: franz-go, nats.go JetStream, paho.golang and embedded mochi-mqtt"
+title: "Messaging clients: franz-go, nats.go JetStream and paho.golang, with Ruralz's own MQTT server"
 status: accepted
 ---
 
-# ADR-0013: Messaging clients: franz-go, nats.go JetStream, paho.golang and embedded mochi-mqtt
+# ADR-0013: Messaging clients: franz-go, nats.go JetStream and paho.golang, with Ruralz's own MQTT server
 
 ## Context and problem statement
 
-Ruralz Gateway (`ruralzd`) mediates event protocols, all Planned (M4: Event publishing): an HTTP Route publishes to a `kafka`, `nats` or `mqtt` Upstream, topic ingress consumes messages and calls Upstreams through a `match.topic` Route (declaration: OQ-multi-protocol-10, OQ-configuration-model-11), and an embedded MQTT broker mode turns each device PUBLISH into a request ([Multi-protocol](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt)). Each message stays inside the Route, Policy and Filter Chain model, and Ruralz stores no events (product non-goal 5, [Vision](../vision/01-vision-and-positioning.md#product-non-goals)).
+Ruralz Gateway (`ruralzd`) carries messages in three ways ([Multi-protocol](../architecture/07-multi-protocol.md#kafka-nats-jetstream-and-mqtt)). An HTTP Route publishes to a `kafka`, `nats` or `mqtt` Upstream, Planned (M4: Event publishing). An event source consumes the topics of such an Upstream, and devices publish to an MQTT listener of the Node itself, both Planned (M4: Event ingress). Each message stays inside the Route, Policy and Filter Chain model, and Ruralz stores no events (product non-goal 5, [Vision](../vision/01-vision-and-positioning.md#product-non-goals)).
 
-Which Go libraries speak Kafka, NATS JetStream and MQTT inside a `CGO_ENABLED=0` binary, and should Ruralz Gateway also proxy broker wire protocols?
+Which Go libraries speak Kafka, NATS JetStream and MQTT inside a `CGO_ENABLED=0` binary, what serves the devices, and should Ruralz Gateway also proxy broker wire protocols?
 
 ## Decision drivers
 
 - **Gates G1 to G3** and criteria S1 to S7 ([Selection criteria](../engineering/01-tech-stack-and-libraries.md#selection-criteria)): pure Go, a G2 license, maintenance.
 - **Protocol completeness (S5)**: current Kafka releases and KIPs, JetStream pull consumers, MQTT 5.
-- **Acknowledged publishing**: the Node answers 202 only after the broker acknowledges, so the client MUST report acknowledgment and buffer limits.
+- **Confirmed publishing**: the Node answers 202 only once the broker confirmed the message, so a client MUST report that and MUST bound what it buffers.
 - **Disposable Nodes (P3, P4)**: rebalancing through the broker, never Node-to-Node traffic, and no session or queue state that outlives a connection.
-- **Per-message governance (P7 exception, OQ-multi-protocol-18)**: each HTTP publish has a Route, and topic ingress and embedded PUBLISH run each message through the request Phases of a `match.topic` Route.
+- **A request for each message** (the exception to P7 of [ADR-0020](0020-per-message-routing.md)): a message that is consumed or that a device publishes runs the request Phases of its Route, and is confirmed only after its request has ended.
+- **Untrusted devices**: what a device sends is untrusted before its sign-in and after it, so its server MUST bound memory and time for each connection as the Node does for HTTP clients ([Bounded resources](../architecture/03-data-plane.md#bounded-resources)).
 
 ## Considered options
 
-1. **franz-go, nats.go `jetstream`, paho.golang `autopaho` and embedded mochi-mqtt, mediation only**: franz-go ([source](https://github.com/twmb/franz-go)), nats.go ([source](https://github.com/nats-io/nats.go/blob/main/jetstream/README.md)), paho.golang ([source](https://github.com/eclipse-paho/paho.golang)), mochi-mqtt ([source](https://github.com/mochi-mqtt/server)).
-2. **IBM/sarama for Kafka** ([source](https://github.com/IBM/sarama)).
-3. **segmentio/kafka-go for Kafka** ([source](https://github.com/segmentio/kafka-go)).
-4. **Legacy JetStream API in the `nats` package** ([source](https://github.com/nats-io/nats.go)).
-5. **paho.mqtt.golang as the MQTT client** ([source](https://github.com/eclipse-paho/paho.mqtt.golang)).
-6. **External MQTT brokers only**, the watch-list fallback ([source](https://pkg.go.dev/github.com/mochi-mqtt/server/v2?tab=versions)).
-7. **Native Kafka wire-protocol proxying**: `ruralzd` speaks the Kafka protocol to clients and forwards to brokers ([source](https://kafka.apache.org/protocol)).
+1. **franz-go, nats.go `jetstream`, paho.golang and Ruralz's own MQTT server, mediation only**: franz-go ([source](https://github.com/twmb/franz-go)), nats.go ([source](https://github.com/nats-io/nats.go/blob/main/jetstream/README.md)), paho.golang ([source](https://github.com/eclipse-paho/paho.golang)), and Ruralz code that serves the devices.
+2. **mochi-mqtt as the embedded MQTT server** ([source](https://github.com/mochi-mqtt/server)).
+3. **External MQTT brokers only**: devices connect to a broker beside Ruralz, and an event source consumes from it.
+4. **IBM/sarama for Kafka** ([source](https://github.com/IBM/sarama)).
+5. **segmentio/kafka-go for Kafka** ([source](https://github.com/segmentio/kafka-go)).
+6. **Legacy JetStream API in the `nats` package** ([source](https://github.com/nats-io/nats.go)).
+7. **paho.mqtt.golang as the MQTT client** ([source](https://github.com/eclipse-paho/paho.mqtt.golang)).
+8. **Native Kafka wire-protocol proxying**: `ruralzd` speaks the Kafka protocol to clients and forwards to brokers ([source](https://kafka.apache.org/protocol)).
 
 ## Decision outcome
 
-Chosen option: "franz-go, nats.go `jetstream`, paho.golang `autopaho` and embedded mochi-mqtt, mediation only", because each covers its protocol most completely among the researched Go libraries (mochi-mqtt is the only researched embedded broker), all four pass G2, and mediation keeps every message on a Route (a P7 exception, OQ-multi-protocol-18). It matches pack section 7's Messaging row, including no native Kafka or MQTT wire-protocol proxying before M4.
+Chosen option: "franz-go, nats.go `jetstream`, paho.golang and Ruralz's own MQTT server, mediation only", because each library covers its protocol most completely among the researched Go libraries and passes G2, because the part of an MQTT server that Ruralz needs is small and has to keep the bounds of the Node, and because mediation keeps every message on a Route. It is the Messaging row of [pack section 7](../_meta/foundation-pack.md#7-technology-decisions-fixed-details-in-docsengineering01-tech-stack-and-librariesmd-and-adrs).
 
 | Concern | Library, floor | Rules | License | Planned |
 |---|---|---|---|---|
-| Kafka | `github.com/twmb/franz-go` v1.22.x | `messaging.key` is the record key; idempotent producer, acknowledgment from all in-sync replicas; `ProducerLinger(0)` on every producer client, since publish Routes await the acknowledgment (mode: OQ-multi-protocol-8) and v1.20.0 made the default linger 10 ms ([source](https://raw.githubusercontent.com/twmb/franz-go/master/CHANGELOG.md)); `MaxBufferedRecords` bounds the producer buffer ([source](https://github.com/twmb/franz-go/blob/master/docs/producing-and-consuming.md)), and each record keeps its `maxBufferedBytes` reservation until franz-go resolves its produce promise, even after its request fails, so the Node budget bounds producer memory; records carry their request context and a delivery timeout of at most the Upstream `timeout` (unresearched; OQ-multi-protocol-8 spike), so each reservation ends within that `timeout`; ingress consumer groups use cooperative-sticky or KIP-848 balancing and commit after settle; revocation abandons unsettled messages uncommitted for redelivery, never blocking past the group timeout | BSD-3-Clause | Planned (M4: Event publishing) |
-| NATS | `github.com/nats-io/nats.go` v1.54.x, `jetstream` package only | Publish awaits the stream `PubAck`; ingress uses a durable pull consumer through `Consume()`, pre-buffering one message per consumer per Node (target); needs nats-server 2.9.0 or newer | Apache-2.0 | Planned (M4: Event publishing) |
-| MQTT client | Repository `eclipse-paho/paho.golang`, module `github.com/eclipse/paho.golang` v0.23.x, `autopaho` | `mqtt` Upstreams; QoS 1 publishes await `PUBACK`; each Node connects with its own client identifier derived from `node.id` and the Upstream name, `CleanStartOnInitialConnection` true, `SessionExpiryInterval` 0 and an in-memory `Queue`, so no session or queue state outlives the connection (P4, pack 8.11; OQ-multi-protocol-8); QoS 1 publishes bypass the `Queue`, failing at once (502 `RZ-UP`) while disconnected, so nothing outlives the request; if autopaho cannot bypass it (unresearched; OQ-multi-protocol-8 spike), the queue is bounded and each entry keeps its `maxBufferedBytes` reservation until sent or dropped; the consume mapping is undecided (OQ-multi-protocol-10) | EPL-2.0 or EDL-1.0; Ruralz elects EDL-1.0 in `NOTICE` | Planned (M4: Event publishing) |
-| MQTT embedded broker | `github.com/mochi-mqtt/server/v2` v2.7.x, core and auth packages only | `OnConnectAuthenticate` and `OnACLCheck` hooks (CONNECT credentials: OQ-multi-protocol-7); PUBLISH enters its Route from a publish hook such as `OnPublish`, and PUBACK timing follows the OQ-multi-protocol-10 spike; no persistent sessions, retained messages, SUBSCRIBE or QoS 2; the inline client never carries client traffic, since it bypasses ACL checks | MIT | Planned (M4: Event ingress) |
-| Wire protocols | None | Kafka wire proxying Not planned in M0 to M5, revisited at M4 (OQ-multi-protocol-11); MQTT native ingress only through the embedded broker; NATS proxying Not planned | Not applicable | Not planned |
+| Kafka | `github.com/twmb/franz-go` v1.22.x | With `acks: all` the producer is idempotent, and the library alone repeats a batch. It sets no linger, since a request waits for its record and v1.20.0 made the default linger 10 ms ([source](https://raw.githubusercontent.com/twmb/franz-go/master/CHANGELOG.md)). A record keeps its `limits.maxBufferedBytes` reservation until the library knows how it ended, even after its request has. Event sources are consumer groups with the cooperative-sticky protocol, and an offset is committed after the request of its record | BSD-3-Clause | Publishing Planned (M4: Event publishing); consuming Planned (M4: Event ingress) |
+| NATS | `github.com/nats-io/nats.go` v1.56.x: the `jetstream` package, and core NATS for `acks: none` | A publish awaits the `PubAck` of the stream, and the Node alone repeats it. Event sources are durable pull consumers with explicit acknowledgment. Needs nats-server 2.9.0 or newer ([source](https://github.com/nats-io/nats.go/blob/main/jetstream/README.md)) | Apache-2.0 | Publishing Planned (M4: Event publishing); consuming Planned (M4: Event ingress) |
+| MQTT client | Repository `eclipse-paho/paho.golang`, module `github.com/eclipse/paho.golang` v0.24.x, package `paho` without `autopaho` | `mqtt` Upstreams and event sources, toward MQTT 5 brokers alone. A publish of QoS 1 awaits its PUBACK. Each connection has a Client Identifier of its own, a clean start and Session Expiry Interval 0, so nothing of it outlives it (P4). The Node itself connects again and queues nothing meanwhile, so it has no use for `autopaho`. Event sources take shared subscriptions | EPL-2.0 or EDL-1.0; Ruralz elects EDL-1.0 in `NOTICE` | Publishing Planned (M4: Event publishing); consuming Planned (M4: Event ingress) |
+| MQTT server for devices | Ruralz code without a library: `internal/gateway/mqtt/packet` reads and writes packets, `internal/gateway/mqtt` serves connections | MQTT 5.0 and 3.1.1, for devices that publish with QoS 0 or 1. There are no subscriptions, retained messages, stored sessions or QoS 2. A PUBACK follows the request of its message. Bounds, times and the departures from the standards are those of [Embedded MQTT broker mode](../architecture/07-multi-protocol.md#embedded-mqtt-broker-mode) | Apache-2.0 | Planned (M4: Event ingress) |
+| Wire protocols | None | No Node proxies the wire protocol of Kafka, produce-only proxying included, of NATS or of MQTT ([Native wire-proxy stance](../architecture/07-multi-protocol.md#native-wire-proxy-stance)) | Not applicable | Not planned |
 
-*Figure 1: messaging libraries in a Node; dashed edges are ingress paths (OQ-multi-protocol-10).*
+*Figure 1: messaging libraries in a Node; dashed edges are ingress paths.*
 
 ```mermaid
 flowchart LR
@@ -52,8 +54,8 @@ flowchart LR
     rt["publish Route and Filter Chain"]
     fz["franz-go"]
     nj["nats.go jetstream"]
-    ph["paho.golang autopaho"]
-    mb["mochi-mqtt core and auth"]
+    ph["paho.golang"]
+    ms["MQTT server (Ruralz code)"]
     ti["match.topic Route and Filter Chain"]
   end
   k["Kafka brokers"]
@@ -70,7 +72,7 @@ flowchart LR
   n -.-> nj
   fz -.-> ti
   nj -.-> ti
-  dev -.-> mb -.-> ti
+  dev -.-> ms -.-> ti
   ti -.-> up
 ```
 
@@ -78,30 +80,45 @@ flowchart LR
 
 - Good, because franz-go covers Kafka 0.8.0 to 4.4, KIP-848 and KIP-932 in pure Go ([source](https://github.com/twmb/franz-go)) ([source](https://raw.githubusercontent.com/twmb/franz-go/master/CHANGELOG.md)), so Nodes join or leave groups without peer coordination (P4).
 - Good, because nats.go's `jetstream` package replaces the legacy API and recommends pull consumers ([source](https://github.com/nats-io/nats.go/blob/main/jetstream/README.md)).
-- Good, because mochi-mqtt passes the Paho interoperability tests and exposes `MaximumPacketSize` and `ReceiveMaximum` ([source](https://pkg.go.dev/github.com/mochi-mqtt/server/v2)), set to at most `maxRequestBodyBytes` and to 16 (target).
+- Good, because the MQTT server holds each PUBACK until the request of its message has ended and still reads on, so `mqtt.receiveMaximum` messages of a device run at a time and a keep alive never waits for an Upstream.
+- Good, because the MQTT server grants memory before it reads a payload and ends a connection by the times of an HTTP client, and links nothing that Ruralz does not use.
 - Good, because every library ships in the single Apache-2.0 build (P1).
-- Bad, because no research shows mochi-mqtt holding a QoS 1 PUBACK until the Upstream call settles without blocking that connection's reads; if it cannot, `ReceiveMaximum` 16 (target) allows one in-flight PUBLISH per connection, and the fallback, PUBACK on receipt (OQ-multi-protocol-10), weakens acknowledgment to Node receipt.
-- Bad, because paho.golang and mochi-mqtt fail S1 ([source](https://pkg.go.dev/github.com/eclipse/paho.golang?tab=versions)) ([source](https://pkg.go.dev/github.com/mochi-mqtt/server/v2?tab=versions)); the [Watch list](../engineering/01-tech-stack-and-libraries.md#watch-list) names fallbacks.
-- Bad, because paho.golang is pre-1.0, MQTT 5 only and ignores the server's inbound Receive Maximum ([source](https://github.com/eclipse-paho/paho.golang)), so `mqtt` Upstreams need an MQTT 5 broker.
-- Bad, because mochi-mqtt's Redis (go-redis v8), Badger and Pebble storage hooks ship in the same module ([source](https://github.com/mochi-mqtt/server)), so only an import rule keeps them out of `ruralzd`.
+- Bad, because Ruralz alone keeps its MQTT server to two standards: no other project finds or repairs its faults, so the tests under [Confirmation](#confirmation) have to.
+- Bad, because a device that subscribes gets nothing. Messages to devices need an external broker or OQ-multi-protocol-19.
+- Bad, because paho.golang is pre-1.0 and had no tag for more than 13 months before the one of 2026-10-28 ([source](https://pkg.go.dev/github.com/eclipse/paho.golang?tab=versions)); the [Watch list](../engineering/01-tech-stack-and-libraries.md#watch-list) names a fallback. It speaks MQTT 5 alone, so `mqtt` Upstreams need an MQTT 5 broker.
+- Bad, because a Kafka record that may have been written cannot be taken back, so in an outage it keeps its memory after its request has failed, for at most 1,024 records of an Upstream (target) ([Connections to brokers](../architecture/07-multi-protocol.md#connections-to-brokers)).
 - Bad, because Kafka and NATS wire-protocol clients cannot connect, and AMQP, Google Cloud Pub/Sub and Amazon SQS stay unsupported (OQ-multi-protocol-14).
-- Bad, because the MQTT consume mapping, broker credentials and `messaging` options stay open (OQ-multi-protocol-8, OQ-multi-protocol-9, OQ-multi-protocol-10), and non-blocking produce and the Kafka delivery timeout await the OQ-multi-protocol-8 spike; until then, records held in a broker outage keep Node-wide `maxBufferedBytes` reservations after their requests fail and can refuse unrelated Routes with 503 `RZ-RT-004`.
 
 ### Confirmation
 
-- **Integration tests**, Planned (M4: Event publishing), in the PR pipeline's `integration` job on testcontainers-go ([Integration tests](../engineering/03-testing-and-quality-strategy.md#integration-tests)): Kafka (KRaft), NATS and Mosquitto modules ([source](https://golang.testcontainers.org/modules/)) assert 202 after the acknowledgment, commit or ack after settle, and embedded broker PUBACK codes. With the Kafka or Mosquitto container paused, publishes end in 503 or 502 (`mqtt`: 502) within the Upstream `timeout`, an `http` Route on the same Node keeps answering 200, and reserved bytes return to zero within that `timeout` after the last publish; two Nodes publishing to one Mosquitto broker see no session-takeover disconnects.
-- **Embedded MQTT broker spike**, Planned (M4: Event ingress), before the broker ships, on held PUBACKs: one connection sends 16 QoS 1 PUBLISHes to a Route whose Upstream answers slowly; it asserts 16 concurrent Upstream calls and a PINGRESP within the keep-alive, else the fallback applies and this ADR is amended.
+- **The MQTT server**, Planned (M4: Event ingress): a test goes through the numbered normative statements of both standards, checks each one that concerns the server and names the reason why each other one has no part. Two [fuzz targets](../engineering/03-testing-and-quality-strategy.md#fuzzing) feed it packets and whole connections. Clients that Ruralz did not write publish to it: paho.golang, and `mosquitto_pub` of Eclipse Mosquitto in both versions ([source](https://mosquitto.org/man/mosquitto_pub-1.html)).
+- **Integration tests**, Planned (M4: Event publishing), in the PR pipeline's `integration` job on testcontainers-go ([Integration tests](../engineering/03-testing-and-quality-strategy.md#integration-tests)): Kafka (KRaft), NATS and Mosquitto modules ([source](https://golang.testcontainers.org/modules/)) assert 202 after the confirmation, and a commit or an acknowledgment after the request of a consumed message. With the container of a broker paused, publishes end in 504 or 503 within the Upstream `timeout`, an `http` Route on the same Node keeps answering 200, and the reserved bytes return to zero once every message has ended. Two Nodes that publish to one Mosquitto broker see no session takeover.
 - **G1 cross-build and G2 license gate**: [Library catalog](../engineering/01-tech-stack-and-libraries.md#library-catalog) rows marked Pending CI are removed if they fail `CGO_ENABLED=0`; paho.golang passes only under EDL-1.0 ([License rules](../engineering/01-tech-stack-and-libraries.md#license-rules)).
+- **Import rules**: depguard confines each library to the package that wraps it, and paho.golang also to the tests of the MQTT server ([Banned imports](../engineering/02-repository-layout-and-conventions.md#banned-imports)).
 - **Quarterly health review** against the [Watch list](../engineering/01-tech-stack-and-libraries.md#watch-list) triggers.
 - **`govulncheck`** on every pull request ([Update policy](../engineering/01-tech-stack-and-libraries.md#update-policy)).
-- **Amendment trigger**, from M4: a pull request adding a broker library, a wire-protocol listener, a mochi-mqtt inline client call, or a mochi-mqtt import beyond core and auth MUST amend this ADR; one touching `NOTICE` keeps the EDL-1.0 election.
+- **Amendment trigger**, from M4: a pull request adding a broker library or a wire-protocol listener, or giving the MQTT server subscriptions, retained messages, stored sessions or QoS 2, MUST amend this ADR; one touching `NOTICE` keeps the EDL-1.0 election.
 
 ## Pros and cons of the options
 
-### franz-go, nats.go `jetstream`, paho.golang `autopaho` and embedded mochi-mqtt, mediation only
+### franz-go, nats.go `jetstream`, paho.golang and Ruralz's own MQTT server, mediation only
 
 - Good, because franz-go claims every non-Java-specific client-facing KIP ([source](https://github.com/twmb/franz-go)) and paho.golang covers MQTT 5 ([source](https://github.com/eclipse-paho/paho.golang)).
-- Bad, because paho.golang's `ACK()` after connection loss is unpredictable ([source](https://github.com/eclipse-paho/paho.golang)).
+- Good, because a server without subscriptions, sessions and retained messages keeps no state beyond its connections, which two packages of Ruralz code hold.
+- Bad, because paho.golang's `Ack()` after connection loss is unpredictable ([source](https://github.com/eclipse-paho/paho.golang)).
+- Bad, because the packets of two protocol versions are Ruralz's to read, write and keep to the standards.
+
+### mochi-mqtt as the embedded MQTT server
+
+- Good, because it is a whole broker in pure Go under MIT, for MQTT 5 and 3.1.1, and passes the Paho interoperability tests ([source](https://pkg.go.dev/github.com/mochi-mqtt/server/v2)).
+- Bad, because it fails S1: its last tag is of 2025-03-01 ([source](https://pkg.go.dev/github.com/mochi-mqtt/server/v2?tab=versions)), and reports of deadlocks and protocol faults stay open ([source](https://github.com/mochi-mqtt/server/issues)).
+- Bad, because its `OnPublish` hook runs on the goroutine that reads the connection, and the PUBACK follows the hook ([source](https://github.com/mochi-mqtt/server/blob/v2.7.9/server.go)). One slow Upstream would hold back every further message and PINGREQ of the device, and a PUBACK before the request has ended would confirm what may fail.
+- Bad, because its module brings storage for Redis, Badger and Pebble ([source](https://github.com/mochi-mqtt/server)) to a Node that stores nothing.
+
+### External MQTT brokers only
+
+- Good, because no Node holds connections of devices, and a broker can send them messages too.
+- Bad, because every deployment with devices runs one more component, which signs them in by its own rules: a message that an event source consumes has no credential, so no Consumer, `quota` or `auth.*` Policy holds for the device ([Routes of an event source](../architecture/07-multi-protocol.md#routes-of-an-event-source)).
 
 ### IBM/sarama for Kafka
 
@@ -120,13 +137,8 @@ flowchart LR
 
 ### paho.mqtt.golang as the MQTT client
 
-- Good, because v1.5.1 (2025-09-16) is newer than paho.golang's last tag ([source](https://pkg.go.dev/github.com/eclipse/paho.mqtt.golang?tab=versions)).
+- Good, because it has reached v1, and v1.5.2 is of 2026-11-24 ([source](https://github.com/eclipse-paho/paho.mqtt.golang/releases)).
 - Bad, because it implements only MQTT 3.1 and 3.1.1 ([source](https://github.com/eclipse-paho/paho.mqtt.golang)), failing S5.
-
-### External MQTT brokers only
-
-- Good, because it removes mochi-mqtt, its S1 failure and connection state.
-- Bad, because device PUBLISHes cross an extra broker hop and wait on the undecided MQTT consume mapping, where, without shared subscriptions, every Node gets each message (OQ-multi-protocol-10).
 
 ### Native Kafka wire-protocol proxying
 
@@ -135,4 +147,4 @@ flowchart LR
 
 ## More information
 
-- Owning document: [Multi-protocol](../architecture/07-multi-protocol.md); catalog rows in [Tech stack and libraries](../engineering/01-tech-stack-and-libraries.md#library-catalog). Revisit at M4 under OQ-multi-protocol-11 or on a watch-list trigger.
+- Owning document: [Multi-protocol](../architecture/07-multi-protocol.md); catalog rows in [Tech stack and libraries](../engineering/01-tech-stack-and-libraries.md#library-catalog). Messages to devices are OQ-multi-protocol-19. Revisit on a watch-list trigger.

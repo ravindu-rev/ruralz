@@ -152,7 +152,7 @@ The full ADR index, with the same columns, is [docs/adr/README.md](adr/README.md
 | [ADR-0008](adr/0008-rate-limiting-local-bucket-and-gcra.md) | Rate limiting: local token bucket plus GCRA in the State Store, fail-open by default | accepted | Traffic Management and Resilience |
 | [ADR-0009](adr/0009-http-stack-net-http-quic-go.md) | HTTP stack: net/http and quic-go, no fasthttp | accepted | Data Plane |
 | [ADR-0012](adr/0012-graphql-engine-graphql-go-tools.md) | GraphQL engine: wundergraph/graphql-go-tools v2 | accepted | Multi-Protocol Support |
-| [ADR-0013](adr/0013-messaging-client-libraries.md) | Messaging clients: franz-go, nats.go JetStream, paho.golang and embedded mochi-mqtt | accepted | Multi-Protocol Support |
+| [ADR-0013](adr/0013-messaging-client-libraries.md) | Messaging clients: franz-go, nats.go JetStream and paho.golang, with Ruralz's own MQTT server | accepted | Multi-Protocol Support |
 | [ADR-0014](adr/0014-ai-api-surface.md) | AI API surface: OpenAI-compatible facade plus native passthrough, provider usage authoritative | accepted | AI/LLM Gateway |
 | [ADR-0015](adr/0015-zero-downtime-upgrades-so-reuseport.md) | Zero-downtime upgrades: SO_REUSEPORT, drain and readiness gating, no socket passing | accepted | Zero-Downtime Upgrades and Hot Reload |
 | [ADR-0016](adr/0016-kubernetes-helm-and-crds.md) | Kubernetes packaging: Helm chart and CRDs mirroring kinds, Gateway API deferred | accepted | Deployment Topologies |

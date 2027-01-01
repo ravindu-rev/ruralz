@@ -2039,18 +2039,83 @@ sequenceDiagram
 
 ### Embedded MQTT broker mode
 
-The embedded broker mode, Planned (M4: Event ingress), runs mochi-mqtt's core and auth packages in `ruralzd`: MQTT 5 and 3.1.1, `OnConnectAuthenticate` and `OnACLCheck` hooks, Paho interoperability ([source](https://pkg.go.dev/github.com/mochi-mqtt/server/v2)). It keeps connection-scoped state only (P4, pack 8.11); the OQ-multi-protocol-10 spike confirms each rule:
+In the embedded broker mode, Planned (M4: Event ingress), `ruralzd` itself is the server that devices connect to. It speaks MQTT 5.0 ([source](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html)) and MQTT 3.1.1 ([source](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html)), and is Ruralz code without a broker library ([ADR-0013](../adr/0013-messaging-client-libraries.md)). Of a broker it has the half that takes messages: devices publish, each message goes to its Route, and no device gets one. This section has the rules of a connection. How a device signs in and what becomes of its messages is in [MQTT listeners](#mqtt-listeners).
 
-| Aspect | Rule |
+**What a device can ask for.** Nothing of a device outlives its connection (P4, [pack section 8.11](../_meta/foundation-pack.md#811-node-durable-state)). The CONNACK of MQTT 5 says so: Session Expiry Interval 0, Maximum QoS 1, Topic Alias Maximum 0, and no retained messages, wildcard subscriptions, Subscription Identifiers or shared subscriptions. It also has the Receive Maximum, the Maximum Packet Size and, for a device that asked for a longer keep alive or for none, the Server Keep Alive. What a device gets that asks for more:
+
+| A device | MQTT 5 | MQTT 3.1.1 |
+|---|---|---|
+| Wants a session that stays | A connection without a session | The same |
+| Subscribes | SUBACK that refuses each filter: 0xA1 with a Subscription Identifier, 0x9E for a shared subscription, 0xA2 for a wildcard, 0x83 for any other. The connection stays | SUBACK with 0x80 for each filter. The connection stays |
+| Unsubscribes | UNSUBACK 0x11, no subscription existed, for each filter | UNSUBACK |
+| Publishes with QoS 2 | DISCONNECT 0x9B, QoS not supported | The connection closes |
+| Publishes a retained message | DISCONNECT 0x9A, retain not supported | The message runs as any other, and nothing is retained |
+| Uses a topic alias | DISCONNECT 0x94, topic alias invalid | There is none |
+| Names an authentication method | CONNACK 0x8C, bad authentication method | There is none |
+| Has no Client Identifier | It gets a ULID, which the CONNACK names | It gets a ULID, but without a clean session return code 2 |
+
+A client of a later version of MQTT gets CONNACK 0x84, one of an earlier version return code 1, and one of another protocol no answer before the connection closes. Where a Drain begins while the sign-in decides, the device gets CONNACK 0x88, server unavailable, or return code 3. Messages to devices are OQ-multi-protocol-19.
+
+**Messages at a time.** The Node reads on while messages of a connection run, so it answers a PINGREQ at once. Up to `mqtt.receiveMaximum` of them run side by side, and the PUBACKs leave in the order in which the messages came, whichever request ends first. A device whose messages have to reach the Upstream in their order needs a listener with `receiveMaximum: 1`. What does not fit the [limits](#mqtt-listeners) of the listener ends here:
+
+| A device sends | MQTT 5 | MQTT 3.1.1 |
+|---|---|---|
+| A message of QoS 1 while `mqtt.receiveMaximum` of them have no PUBACK yet | DISCONNECT 0x93, receive maximum exceeded | It waits on the network until one of them has its PUBACK |
+| Any other message while `mqtt.receiveMaximum` messages run | It waits on the network until one of them has ended | The same |
+| The packet identifier of a message that has no PUBACK yet | PUBACK 0x91, packet identifier in use | With the DUP flag nothing, since that PUBACK is still to come, else the connection closes |
+| A payload above its limit | PUBACK 0x83 with `RZ-RT-003` | PUBACK, and the message is dropped |
+| A packet above the Maximum Packet Size, which is both limits together, or one whose part before the payload is above its own | DISCONNECT 0x95, packet too large, or CONNACK 0x95 for a CONNECT | The connection closes |
+
+A PUBLISH that ends its connection by these rules, and one that the network lost or that stopped halfway, is no message for `ruralz_ingress_messages_total`.
+
+**Memory.** The Node reserves the memory of a message in `limits.maxBufferedBytes` while its payload comes: 32 KiB (target) at first, and then twice as much each time. So the size that a PUBLISH claims takes nothing from others. A message keeps its memory until its request has ended. One without room fails with `RZ-RT-004`, and the rest of it is read and dropped, as is a payload above its limit. Beside its messages a connection holds the part of one packet before its payload, and buffers of 4 KiB for each direction (target).
+
+**Messages that come again.** A message of QoS 1 whose connection ends before its PUBACK may have run or not. The Node keeps nothing of it, so the device sends it again and its request can run twice. A device of MQTT 3.1.1 without a clean session does so by itself as it connects again (MQTT-4.4.0-1). In MQTT 5 the library of a device forgets the message, since no session is present (MQTT-3.2.2-5), and its application publishes it anew.
+
+**A sign-in that ends.** A credential can expire or be revoked while the connection is open, and a device can take its time with a message. The Node therefore looks whether the sign-in still holds:
+
+- with each packet of the device but a DISCONNECT, before it does anything with it;
+- every second (target) while a message waits for its turn or for the rest of its payload;
+- once the whole message is there, right before its request runs;
+- right before the Will Message runs.
+
+Where it does not hold, nothing runs. The memory and the place of the message are free at once, and `ruralz_ingress_messages_total` counts it as refused with QoS 1 and as dropped with QoS 0, as it does every message that comes to a connection on its way out. After a revocation the connection ends at once: requests that run go on to their end, but the device hears no more of them. After an expiry it ends as at a Drain: no further message is taken, and those at work have their answers first. The device hears the reason that [MQTT listeners](#mqtt-listeners) gives for either.
+
+**The Will Message.** With its CONNECT a device can leave a message that says that it is gone. Where the listener takes it, it runs behind all others as the last message of the device, with the Consumer and the claims of the sign-in, and only while that holds:
+
+| The connection ended, since | The Will Message |
 |---|---|
-| State | MQTT 5: Session Expiry Interval 0, Retain Available 0; 3.1.1: clean sessions, retain flags dropped; nothing survives a disconnect; a connection keeps its CONNECT snapshot |
-| SUBSCRIBE, QoS | `OnACLCheck` refuses SUBSCRIBE, so no Node fans out (downlink: OQ-multi-protocol-19); QoS 2 is refused |
-| CONNECT | Proposed (OQ-multi-protocol-18): the Gateway `auth`-slot Policy runs outside any Route's Filter Chain, `route` null in its `when`, as the only credential check (OQ-multi-protocol-7); without one, every CONNECT is refused |
-| PUBLISH | A request on the matching `match.topic` Route, the CONNECT identity bound as Consumer, so `quota` applies; `OnACLCheck` applies `authz.*` |
-| Limits | `MaximumPacketSize` at most `maxRequestBodyBytes` ([source](https://pkg.go.dev/github.com/mochi-mqtt/server/v2)); one in-flight unit per pending PUBLISH, its payload reserved from `maxBufferedBytes`; either refusal (`RZ-RT-005`, `RZ-RT-004`) answers PUBACK 0x97 (MQTT 5) or a close (3.1.1); `ReceiveMaximum` 16 (target), bounded `MaximumClientWritesPending`; connection ceiling: OQ-multi-protocol-10 |
-| Acknowledgment | QoS 1 PUBACK after the Upstream call settles, reason code set in `onResponse`; failed QoS 0 PUBLISHes are dropped and counted |
+| The device sent DISCONNECT 0x00, or any DISCONNECT of MQTT 3.1.1 | Is taken back, as the standards have it |
+| The device sent DISCONNECT with another reason, such as 0x04 | Runs |
+| The network lost it, the keep alive passed, a packet stopped halfway, or the device did not take its answers | Runs |
+| The device connected again | Runs before the new connection has its CONNACK, which waits for that up to 5 s (target) |
+| The Node ended it or was about to: the sign-in does not hold, a new Revision, a Drain, a packet that is not allowed, or a message of MQTT 3.1.1 that has to come again | Is dropped, and counted as dropped |
 
-A message in flight on a lost Node is not resent (at most once). The inline client never carries client traffic, since it bypasses ACL checks ([source](https://github.com/mochi-mqtt/server)).
+At a Drain the device did nothing wrong and connects to another Node, so nobody has to hear that it is gone. A Will Message takes memory of `limits.maxBufferedBytes` as long as the connection lives, and a CONNECT without room for it gets CONNACK 0x97, quota exceeded, or return code 3. One with QoS 2 is refused with CONNACK 0x9B, in MQTT 3.1.1 by a close. A retained one is refused with CONNACK 0x9A, and MQTT 3.1.1 ignores the flag. A Will Delay Interval has no effect, since the session ends with its connection.
+
+**One connection for each device.** A new connection ends the earlier one of the same device with DISCONNECT 0x8E, session taken over, before it gets its CONNACK. A device is its Client Identifier together with its Consumer, or with the name in its credential where the sign-in finds no Consumer, so nobody ends the connection of another by its identifier. The rule holds on one Node alone, since Nodes do not ask each other (P3). Two Nodes can each have a connection of one device, until the older one was silent for one and a half times its keep alive.
+
+**Times.** They run on the Node clock, and are those of an HTTP client to which the same happens ([Bounded resources](03-data-plane.md#bounded-resources)). MQTT 3.1.1 has no DISCONNECT from a server, so there the connection closes without one:
+
+| The Node waits | At most | Then |
+|---|---|---|
+| For the whole CONNECT, the TLS handshake before it included | 10 s (target) | The connection closes |
+| For the next packet | One and a half times the keep alive | DISCONNECT 0x8D, keep alive timeout |
+| For the next byte of a packet that has begun | 10 s (target) | DISCONNECT 0x80, unspecified error |
+| For each 32 KiB of a packet | 30 s (target) | DISCONNECT 0x80, unspecified error |
+| For a device to take an answer | 30 s (target) | The connection closes |
+| For the last packet to leave and the device to close its side | 5 s (target) | The connection closes |
+
+**Departures from the standards.** The Node keeps every normative statement of both that concerns a server which takes messages and sends none, but for these:
+
+| Statement | What the Node does |
+|---|---|
+| MQTT-3.1.2-8 of both: the Will Message is published after every end but a normal DISCONNECT | It drops the Will Message where it ended the connection itself |
+| MQTT-4.13.1-1 of 5.0: a protocol error closes the connection | It answers a SUBSCRIBE that the CONNACK excludes with a SUBACK that refuses it, so that a device which always subscribes goes on to publish |
+| MQTT-3.1.2-4 of 3.1.1: a device without a clean session goes on with its session | It accepts the device and keeps nothing |
+| MQTT-3.1.2-14, MQTT-3.3.4-1 and MQTT-4.3.3-2 of 3.1.1: QoS 2 | It closes the connection. A PUBREL alone gets its PUBCOMP, so that a device can end what it began with another server |
+| MQTT-3.1.2-17, MQTT-3.3.1-5 and MQTT-3.3.1-10 of 3.1.1: retained messages | It ignores the flag |
+| MQTT-4.8.0-2 of 3.1.1: a transient error closes the connection | It drops a message of QoS 0, which the device does not send again either way, and goes on |
 
 ### MQTT listeners
 
@@ -2126,7 +2191,7 @@ MQTT 3.1.1 has no refusal of a message, so closing is the only way to say that i
 |---|---|
 | A new Revision removes the listener, or changes its `tls`, its `mqtt.authentication`, that Policy or the Consumer of the connection | 0x98, administrative action |
 | The token or certificate that signed it in expires | 0xA0, maximum connect time |
-| That credential is [revoked](08-security-and-identity.md#revocation); seen at the next packet of the device | 0x87, not authorized |
+| That credential is [revoked](08-security-and-identity.md#revocation); seen at the next packet of the device, or within a second (target) while a message of it waits | 0x87, not authorized |
 | The Node drains | 0x8B, server shutting down, once the messages at work have their answers |
 
 **Limits.** All of them hold for each Node:

@@ -56,6 +56,7 @@ The request goroutine recovers a fault in request handling outside the Filter Ch
 | Stream pump | One per direction of a WebSocket session, and one, for the messages of the client, of a gRPC call the Node streams | The one in-flight unit of the session or call, which covers both directions |
 | Goodbye of a `grpc` Upstream | One per call that outlasts [its request](07-multi-protocol.md#the-leg-to-a-grpc-upstream), for 5 s at most (target) | The in-flight unit of the request, which stays with the call |
 | Shared WebSocket connection | Three per connection to an Upstream in [multiplexer mode](07-multi-protocol.md#multiplexing): the one that owns it, its reader and its writer | `circuitBreaker.maxConnections`; no in-flight unit |
+| MQTT connection, Planned (M4: Event ingress) | One per connection of a device to an [MQTT listener](07-multi-protocol.md#mqtt-listeners), and one per message of it that runs | `mqtt.maxConnections`, `mqtt.receiveMaximum` |
 | GraphQL session or subscription | Two per session of GraphQL operations and one for each of its operations; one per subscription over Server-Sent Events; three more per subscription whose service is on a socket | The in-flight units of the session and of its operations; the [bounds of a session](07-multi-protocol.md#operations-of-a-session) |
 | Post-commit writer | Fixed pool | Queue capacity ([Scalability and distributed state](11-scalability-and-distributed-state.md)) |
 | Background | Config loader, Control Stream, discovery, health, secret, JWKS, telemetry, admin | Fixed set |

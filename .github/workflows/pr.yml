@@ -35,13 +35,13 @@
 #                which builds the programs of the previous release from its
 #                tag; then the tests of the packages with some behind the tag
 #                integration, since unit has run the same tests of all others,
-#                with a local redis-server, the runner's Docker, every PDK's
-#                toolchain, which the Plugin ABI suite requires, those
-#                programs, which the topology suite upgrades, the pinned Helm,
-#                which renders the chart, the official API servers of the
-#                pinned Kubernetes versions, which take the chart and the CRDs,
-#                and the pinned npm and Scorecard, which the release tooling
-#                runs and reads
+#                with a local redis-server, mosquitto_pub, which publishes to
+#                the MQTT server, the runner's Docker, every PDK's toolchain,
+#                which the Plugin ABI suite requires, those programs, which
+#                the topology suite upgrades, the pinned Helm, which renders
+#                the chart, the official API servers of the pinned Kubernetes
+#                versions, which take the chart and the CRDs, and the pinned
+#                npm and Scorecard, which the release tooling runs and reads
 #   pr           passes only when every job before it passed; the one required
 #                status check
 # Every job but console installs the Rust toolchain
@@ -179,7 +179,8 @@ jobs:
   integration:
     name: integration
     needs: unit
-    # ubuntu-24.04 keeps redis-server 7.0.15 (tech stack CI tooling row).
+    # ubuntu-24.04 keeps redis-server 7.0.15 and mosquitto_pub 2.0.18 (tech
+    # stack CI tooling rows).
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -208,11 +209,11 @@ jobs:
         if: ${{ !inputs.tested }}
         with:
           go-version-file: go.mod
-      - name: Install redis-server
+      - name: Install redis-server and mosquitto_pub
         if: ${{ !inputs.tested }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends redis-server
+          sudo apt-get install -y --no-install-recommends redis-server mosquitto-clients
           # The suites launch their own servers on free ports.
           sudo systemctl disable --now redis-server
           echo "RURALZ_TEST_REDIS_SERVER=$(command -v redis-server)" >>"$GITHUB_ENV"
