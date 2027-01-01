@@ -152,10 +152,11 @@ func TestWorkflowShell(t *testing.T) {
 // TestPRWorkflowJobs: the jobs of the PR pipeline run in the documented
 // order (docs/engineering/02-repository-layout-and-conventions.md, "CI
 // stages"), and pr, the one required check, needs each of them. Together the
-// two jobs of unit run what make test does, and integration has the release
-// tags, without which make released fails there. When a release takes over the
-// tests of its pull request, unit, console and integration leave out each of
-// their steps.
+// two jobs of unit run what make test does, and those of integration what make
+// integration does, whatever becomes of the other one. Integration has the
+// release tags, without which make released fails there. When a release takes
+// over the tests of its pull request, unit, console and integration leave out
+// each of their steps.
 func TestPRWorkflowJobs(t *testing.T) {
 	jobs := workflowJobs(t, prWorkflow)
 	needs := map[string]string{}
@@ -186,17 +187,20 @@ func TestPRWorkflowJobs(t *testing.T) {
 		t.Errorf("the release does not tell %s what releasekit tested found in the runs of %s", prWorkflow, prPipeline)
 	}
 
-	matrix := regexp.MustCompile(`\n        tests: \[(.*)\]\n`).FindStringSubmatch(jobs["unit"])
-	halves := regexp.MustCompile(`(?m)^test: (.*) ## `).FindStringSubmatch(readRepo(t, "Makefile"))
-	if matrix == nil || halves == nil || !strings.Contains(jobs["unit"], "\n      - run: make test-${{ matrix.tests }}\n") {
-		t.Fatalf("unit runs %q of make test's %q", matrix, halves)
-	}
-	var run []string
-	for _, half := range strings.Split(matrix[1], ", ") {
-		run = append(run, "test-"+half)
-	}
-	if !slices.Equal(run, strings.Fields(halves[1])) {
-		t.Errorf("unit runs make %q, want the halves of make test, %q", run, halves[1])
+	for job, target := range map[string]string{"unit": "test", "integration": "integration"} {
+		matrix := regexp.MustCompile(`\n      fail-fast: false\n      matrix:\n        tests: \[(.*)\]\n`).FindStringSubmatch(jobs[job])
+		whole := regexp.MustCompile(`(?m)^` + target + `: (.*) ## `).FindStringSubmatch(readRepo(t, "Makefile"))
+		if matrix == nil || whole == nil || !strings.Contains(jobs[job], "\n      - run: make "+target+"-${{ matrix.tests }}\n") {
+			t.Fatalf("%s runs %q of make %s's %q", job, matrix, target, whole)
+		}
+		var run []string
+		for _, half := range strings.Split(matrix[1], ", ") {
+			run = append(run, target+"-"+half)
+		}
+		halves := slices.DeleteFunc(strings.Fields(whole[1]), func(name string) bool { return !strings.HasPrefix(name, target+"-") })
+		if len(halves) != 2 || !slices.Equal(run, halves) {
+			t.Errorf("%s runs make %q, want the halves of make %s, %q", job, run, target, halves)
+		}
 	}
 	if !strings.Contains(jobs["integration"], "\n          fetch-depth: 0\n") {
 		t.Error("integration checks out without the release tags")

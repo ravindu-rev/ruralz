@@ -124,7 +124,7 @@ case "$line" in
 "go build -C "*) cp "${args[2]}/go.mod" "$out" ;;
 "go list "*)
 	some=some_test.go
-	[[ "$line" != *" integration,"* ]] || { some="$some some_integration_test.go"; echo "m/only [] [only_test.go]"; }
+	[[ "$line" != *" integration,"* ]] || { some="$some some_integration_test.go"; echo "m/only [] [only_test.go]"; echo "m/test/integration/suite [suite_test.go] []"; }
 	echo "m/some [$some] []"; echo "m/none [none_test.go] []"
 	[[ -z "${FAIL:-}" || "$line" != *"$FAIL"* ]]
 	exit ;;
@@ -589,7 +589,7 @@ func TestMakePDKTypeScript(t *testing.T) {
 	}
 
 	got, _ = f.make(true, nil, "integration")
-	wantCommands(t, got, append(beforeIntegration(), integrationTests("")))
+	wantCommands(t, got, append(beforeIntegration(), integrationTests("", "")...))
 	got, _ = f.make(false, []string{"FAIL=cargo clippy"}, "integration")
 	wantCommands(t, got, buildPDKTypeScript()[:3])
 }
@@ -646,23 +646,39 @@ func TestMakeTest(t *testing.T) {
 	}
 }
 
-// integrationTests is the test command that make integration ends with in a
-// fixture, with more flags. The stand-in of go lists one package besides, m/none,
-// which has the same files with the integration tag and without it.
-func integrationTests(more string) string {
-	return "go test -race -shuffle=on -tags integration,netgo,osusergo -timeout 45m " + more + "m/only m/some"
+// integrationTests are the test commands of the two halves of make integration in a
+// fixture, with more flags and what the log adds: the suites of test/integration, then
+// the other packages. The stand-in of go lists one package besides, m/none, which has
+// the same files with the integration tag and without it.
+func integrationTests(more, added string) []string {
+	const test = "go test -race -shuffle=on -tags integration,netgo,osusergo -timeout 45m "
+	return []string{test + more + "m/test/integration/suite" + added, test + more + "m/only m/some" + added}
 }
 
 // TestMakeIntegration: make integration tests the packages with a file that
 // the integration tag adds, whose race tests differ from those of make
 // test-race, and no other. Without the list of packages it tests nothing. The
-// API servers of Kubernetes come only with a run that asks for them.
+// API servers of Kubernetes come only with a run that asks for them. Each half
+// runs alone, as the jobs of the PR pipeline run it, with what its own tests
+// need, and not when that fails.
 func TestMakeIntegration(t *testing.T) {
 	f := newMakeFixture(t)
-	got, _ := f.make(true, nil, "integration")
-	wantCommands(t, got, append(beforeIntegration(), integrationTests("")))
+	suites, packages := integrationTests("", "")[0], integrationTests("", "")[1]
+	got, out := f.make(true, nil, "integration-suites")
+	wantCommands(t, got, append(buildFilters(), suites))
+	if !strings.Contains(out, "released: ") {
+		t.Errorf("the suites do not ask for the previous release: %s", out)
+	}
+	got, _ = f.make(true, nil, "integration-packages")
+	wantCommands(t, got, append(beforeIntegration(), packages))
+	for target, before := range map[string][]string{"integration-suites": nil, "integration-packages": slices.Concat(buildPDKTypeScript(), buildPDKDotnet())} {
+		got, _ := f.make(false, []string{"FAIL=cargo fetch"}, target)
+		wantCommands(t, got, append(before, buildFilters()[0]))
+	}
+	got, _ = f.make(true, nil, "integration")
+	wantCommands(t, got, append(beforeIntegration(), integrationTests("", "")...))
 	got, _ = f.make(true, nil, "integration", "TEST_FLAGS=-run X")
-	wantCommands(t, got, append(beforeIntegration(), integrationTests("-run X ")))
+	wantCommands(t, got, append(beforeIntegration(), integrationTests("-run X ", "")...))
 	for _, tags := range []string{"-tags netgo,osusergo -f", "-tags integration,netgo,osusergo -f"} {
 		got, _ := f.make(false, []string{"FAIL=go list " + tags}, "integration")
 		wantCommands(t, got, beforeIntegration())
@@ -672,7 +688,7 @@ func TestMakeIntegration(t *testing.T) {
 		t.Error("make integration installs the API servers of Kubernetes unasked")
 	}
 	got, _ = f.make(true, []string{"RURALZ_TEST_KUBERNETES=apiserver"}, "integration")
-	wantCommands(t, got, append(beforeIntegration(), integrationTests("")))
+	wantCommands(t, got, append(beforeIntegration(), integrationTests("", "")...))
 	if _, err := os.Stat(servers); err != nil {
 		t.Errorf("make integration with RURALZ_TEST_KUBERNETES: %v", err)
 	}
@@ -689,7 +705,7 @@ func TestMakeReleased(t *testing.T) {
 	released := filepath.Join(f.root, "dist", "released")
 	writeFile(t, filepath.Join(released, "ruralzd"), "an earlier build\n")
 	got, out := f.make(true, nil, "integration")
-	wantCommands(t, got, append(beforeIntegration(), integrationTests("")))
+	wantCommands(t, got, append(beforeIntegration(), integrationTests("", "")...))
 	if _, err := os.Stat(released); !os.IsNotExist(err) || !strings.Contains(out, "released: skip: "+no) {
 		t.Errorf("without a release: %v, %s", err, out)
 	}
@@ -718,9 +734,8 @@ func TestMakeReleased(t *testing.T) {
 	for at, want := range map[string]string{"v0.11": "v0.10.1", "v0.10.1": "v0.10.0", "v0.10.0": "v0.9.0"} {
 		gitIn(t, f.root, "checkout", "--quiet", "--detach", at)
 		got, _ := f.make(true, []string{"CI=true"}, "integration")
-		wantCommands(t, got, append(beforeIntegration(),
-			build(want, "ruralzd", "ruralz_testclock"), build(want, "ruralz-control", "ruralz_testclock"), build(want, "ruralz", ""),
-			integrationTests("")+" with dist/released"))
+		builds := []string{build(want, "ruralzd", "ruralz_testclock"), build(want, "ruralz-control", "ruralz_testclock"), build(want, "ruralz", "")}
+		wantCommands(t, got, slices.Concat(beforeIntegration(), builds, integrationTests("", " with dist/released")))
 		if got, want := filesBelow(t, released), []string{
 			"chart/Chart.yaml", "chart/files/grafana/dashboards/nodes.json", "chart/files/grafana/rules/nodes.rules.yaml",
 			"crds.yaml", "ruralz", "ruralz-control", "ruralzd", "values/defaults.yaml",

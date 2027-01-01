@@ -219,11 +219,11 @@ export NOTES_FROM NOTES_TO
 TEST_FLAGS ?=
 
 .PHONY: help tools kubernetes lint fmt dco generate build test test-race test-nocgo \
-	supply-chain integration released pdk-typescript pdk-dotnet filters console release-dry-run release release-binaries release-image \
-	release-chart release-scorecard release-package release-pdk clean
+	supply-chain integration integration-suites integration-packages released pdk-typescript pdk-dotnet filters console \
+	release-dry-run release release-binaries release-image release-chart release-scorecard release-package release-pdk clean
 
 help: ## List targets
-	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-20s %s\n", $$1, $$2}'
 
 tools: $(GOLANGCI_LINT) $(GOVULNCHECK) $(ACTIONLINT) $(SHELLCHECK) $(BUF) $(PROTOC_GEN_GO) $(PROTOC_GEN_CONNECT_GO) $(PROTOC_GEN_PDK) $(PROMTOOL) $(TINYGO) $(NODE) $(PNPM) $(WASI_SDK)/bin/clang $(HELM) $(H2SPEC) $(H3SPEC) ## Install the pinned, checksum-verified developer tools into bin/
 
@@ -419,12 +419,27 @@ supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and 
 # suite's external cases, and so do the directories of the API servers that
 # RURALZ_TEST_KUBERNETES asks for. The suites build the filters of the
 # proxy-wasm corpus offline, from the crates that filters has fetched.
-integration: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2SPEC) $(H3SPEC) $(if $(RURALZ_TEST_KUBERNETES),kubernetes) pdk-typescript pdk-dotnet filters released ## make pdk-typescript, make pdk-dotnet, make filters and make released, then the tests of every package with some behind the tag integration: the conformance suites (the Plugin ABI suite building each PDK's guests and the filters of the proxy-wasm corpus, the protocol suite running h2spec and h3spec), the State Store, CLI and Node suites, the topology suite with its upgrade from the previous release, the alert rule tests, the cosign interoperability test, the Helm chart suite and the release tooling with the pinned Helm and Scorecard
+# It has two halves that take about the same time, and the PR pipeline runs
+# them in two jobs side by side
+# (docs/engineering/02-repository-layout-and-conventions.md, "CI stages"): the
+# suites of test/integration, and every other package with integration tests.
+# What either half needs is made before the first test.
+integration: pdk-typescript pdk-dotnet filters released integration-suites integration-packages ## make pdk-typescript, make pdk-dotnet, make filters and make released, then the integration tests, make integration-suites and make integration-packages
+
+# The tests of a half: the packages of test/integration for 1, the others for 0.
+define integration_tests
 	if [[ -d "$(RELEASED_DIR)" ]]; then export RURALZ_TEST_RELEASED_DIR="$(RELEASED_DIR)"; fi; \
 	export CGO_ENABLED=1; \
 	without=$$(go list -tags netgo,osusergo -f '$(TEST_FILES)' ./...); \
-	packages=$$(go list -tags integration,netgo,osusergo -f '$(TEST_FILES)' ./... | awk 'NR == FNR { seen[$$0]; next } !($$0 in seen) { print $$1 }' <(echo "$$without") -); \
+	packages=$$(go list -tags integration,netgo,osusergo -f '$(TEST_FILES)' ./... | awk -v suites=$(1) 'NR == FNR { seen[$$0]; next } !($$0 in seen) && ($$1 ~ "/test/integration/") == suites { print $$1 }' <(echo "$$without") -); \
 	PATH="$(BIN):$$PATH" RYUK_RECONNECTION_TIMEOUT=$(INTEGRATION_TIMEOUT) go test -race -shuffle=on -tags integration,netgo,osusergo -timeout $(INTEGRATION_TIMEOUT) $(TEST_FLAGS) $$packages
+endef
+
+integration-suites: $(PROMTOOL) $(TINYGO) $(HELM) $(if $(RURALZ_TEST_KUBERNETES),kubernetes) filters released ## make filters and make released, then the tests of test/integration behind the tag integration: the suites of Nodes, Ruralz Control, the State Store, the message brokers and the example Plugins, the topology suite with its upgrade from the previous release, and the Helm chart suite with the pinned Helm
+	$(call integration_tests,1)
+
+integration-packages: $(PROMTOOL) $(COSIGN) $(TINYGO) $(HELM) $(SCORECARD) $(H2SPEC) $(H3SPEC) $(if $(RURALZ_TEST_KUBERNETES),kubernetes) pdk-typescript pdk-dotnet filters ## make pdk-typescript, make pdk-dotnet and make filters, then the tests of every other package with some behind the tag integration: the conformance suites (the Plugin ABI suite building each PDK's guests and the filters of the proxy-wasm corpus, the protocol suite running h2spec and h3spec), the drivers of the State Store and of the Control Store, the CLI, the alert rule tests, the cosign interoperability test and the release tooling with the pinned Helm and Scorecard
+	$(call integration_tests,0)
 
 # What the topology suite and the Helm chart suite upgrade to the files under
 # test (docs/engineering/03-testing-and-quality-strategy.md, "Topology suite"

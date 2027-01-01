@@ -29,24 +29,26 @@
 #                license gate, tsc, ESLint, Prettier, Vitest, its Vite
 #                build and the Go handler's test over that build, with the
 #                pinned Node.js and pnpm it installs
-#   integration  make integration: make pdk-typescript, which builds the
-#                TypeScript PDK with the pinned Node.js, pnpm and C compiler
-#                for WASM it installs and runs its tests, make pdk-dotnet,
-#                which builds, tests and packages the C# PDK with the pinned
-#                .NET SDK, NuGet packages and WASI SDK it installs, make
-#                filters, which fetches the crates of the proxy-wasm corpus,
-#                and make released, which builds the programs of the previous
-#                release from its tag; then the tests of the packages with some
-#                behind the tag integration, since unit has run the same tests
-#                of all others, with a local redis-server, mosquitto_pub, which
-#                publishes to the MQTT server, the runner's PostgreSQL and its
-#                Docker, every PDK's toolchain and those crates, which the
-#                Plugin ABI suite and the proxy-wasm corpus require, those
-#                programs, which the topology suite upgrades, the pinned Helm,
-#                which renders the chart, the official API servers of the
-#                pinned Kubernetes versions, which take the chart and the CRDs,
-#                and the pinned npm and Scorecard, which the release tooling
-#                runs and reads
+#   integration  make integration in two jobs side by side: make
+#                integration-suites, the tests of test/integration, and make
+#                integration-packages, those of every other package. The first
+#                runs make released, which builds the programs of the previous
+#                release from its tag; the second make pdk-typescript, which
+#                builds the TypeScript PDK with the pinned Node.js, pnpm and C
+#                compiler for WASM it installs and runs its tests, and make
+#                pdk-dotnet, which builds, tests and packages the C# PDK with
+#                the pinned .NET SDK, NuGet packages and WASI SDK it installs;
+#                both make filters, which fetches the crates of the proxy-wasm
+#                corpus. Each tests the packages with some tests behind the tag
+#                integration, since unit has run the same tests of all others,
+#                with a local redis-server, mosquitto_pub, which publishes to
+#                the MQTT server, the runner's PostgreSQL and its Docker, every
+#                PDK's toolchain and those crates, which the Plugin ABI suite
+#                and the proxy-wasm corpus require, those programs, which the
+#                topology suite upgrades, the pinned Helm, which renders the
+#                chart, the official API servers of the pinned Kubernetes
+#                versions, which take the chart and the CRDs, and the pinned
+#                npm and Scorecard, which the release tooling runs and reads
 #   pr           passes only when every job before it passed; the one required
 #                status check
 # Every job but console installs the Rust toolchain
@@ -183,8 +185,12 @@ jobs:
         if: ${{ !inputs.tested }}
 
   integration:
-    name: integration
+    name: integration (${{ matrix.tests }})
     needs: unit
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: [suites, packages]
     # ubuntu-24.04 keeps redis-server 7.0.15 and mosquitto_pub 2.0.18 (tech
     # stack CI tooling rows).
     runs-on: ubuntu-24.04
@@ -201,12 +207,13 @@ jobs:
       RURALZ_TEST_POSTGRES_BIN: /usr/lib/postgresql/16/bin
       # The Plugin ABI suite fails rather than skip a PDK whose toolchain
       # is missing: TinyGo, Node.js and the TypeScript PDK, the .NET SDK and
-      # the C# PDK from make integration, Rust from rustup; and so does the
-      # proxy-wasm corpus without its crates, which make integration fetches.
+      # the C# PDK from make integration-packages, Rust from rustup; and so
+      # does the proxy-wasm corpus without its crates, which make filters
+      # fetches.
       RURALZ_TEST_PDK_TOOLCHAINS: required
       # The Helm chart suite and the golden tests of the CRDs also run on the
       # official API server of each pinned Kubernetes version, which make
-      # integration installs.
+      # kubernetes installs for them.
       RURALZ_TEST_KUBERNETES: apiserver
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -242,7 +249,7 @@ jobs:
           if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      - run: make integration
+      - run: make integration-${{ matrix.tests }}
         if: ${{ !inputs.tested }}
 
   pr:
