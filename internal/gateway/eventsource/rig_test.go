@@ -220,7 +220,7 @@ func (r *rig) await(what string, cond func() bool) {
 	for over := time.After(patience); !cond(); {
 		select {
 		case <-over:
-			r.t.Fatalf("waited in vain for %s", what)
+			r.t.Fatalf("waited in vain for %s\n%s", what, stacks())
 		case <-time.After(time.Millisecond):
 		}
 	}
