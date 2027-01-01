@@ -422,7 +422,8 @@ type InputCaps struct {
 	// query and headers, keys, values and entry counts alike, in bytes or
 	// entries. It is the snapshot's effective
 	// limits.maxRequestHeaderBytes, above which RZ-RT-002 refuses the
-	// request before any expression runs; that count includes the request
+	// request before any expression runs, and to which the request of a
+	// message is cut for its dead letter; that count includes the request
 	// target, the HTTP/1.1 request line or the HTTP/2 and HTTP/3
 	// pseudo-header fields, so the one limit bounds the method, host, path
 	// and query with the header fields

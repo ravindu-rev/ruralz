@@ -31,14 +31,15 @@ func TestRecord(t *testing.T) {
 			{Topic: "orders", Key: []byte("k"), Value: []byte("v"), Headers: []messaging.Header{{Name: "b", Value: "2"}, {Name: "a", Value: ""}, {Name: "b", Value: "ü"}}, ID: "id-1"},
 			{Topic: "orders", Key: []byte{}, Value: nil},
 			{Topic: "orders", Value: []byte{}},
+			{Topic: "orders", Key: []byte("k"), Null: true, Headers: []messaging.Header{{Name: "a", Value: "1"}}, ID: "id-4"},
 		} {
 			if err := r.publish(t.Context(), m).end(); err != nil {
 				t.Fatalf("Publish = %v", err)
 			}
 		}
 		got := r.stored()
-		if len(got) != 3 {
-			t.Fatalf("%d records, want 3", len(got))
+		if len(got) != 4 {
+			t.Fatalf("%d records, want 4", len(got))
 		}
 		first := got[0]
 		if string(first.Key) != "k" || string(first.Value) != "v" || first.Timestamp.UnixMilli() != now {
@@ -59,6 +60,9 @@ func TestRecord(t *testing.T) {
 		}
 		if got[2].Key != nil || got[2].Value == nil {
 			t.Errorf("record = %#v, want no key and an empty value", got[2])
+		}
+		if last := got[3]; last.Value != nil || string(last.Key) != "k" || len(last.Headers) != 2 {
+			t.Errorf("record = %#v, want a key, two headers and no value", last)
 		}
 	})
 }
@@ -225,6 +229,7 @@ func TestRecordSize(t *testing.T) {
 	for _, m := range []*messaging.Message{
 		{},
 		{Key: []byte{}, Value: []byte("v")},
+		{Key: []byte("k"), Null: true, Headers: []messaging.Header{{Name: "a", Value: "b"}}},
 		{Key: bytes.Repeat([]byte("k"), 70_000), Value: bytes.Repeat([]byte("v"), 3<<20), ID: strings.Repeat("i", 9000)},
 		{Headers: []messaging.Header{{Name: "a", Value: "b"}, {Name: strings.Repeat("n", 256), Value: strings.Repeat("v", 20_000)}}, ID: "id"},
 	} {

@@ -66,6 +66,10 @@ type Config struct {
 	// Messaging are the compiled expressions of messaging; nil for an Upstream
 	// without any.
 	Messaging *Messaging
+	// Read is set for a broker Upstream that an event source reads (Set.SourceWay), and
+	// ReadOnly for one that nothing publishes to beside. That one needs no client which
+	// publishes, whether it has a topic or not, so it is never broker_unreachable.
+	Read, ReadOnly bool
 	// Metrics are the Upstream's handles from the Revision's admission
 	// plan (emit.Plan.Upstream); nil records nothing.
 	Metrics *emit.UpstreamMetrics

@@ -1,0 +1,44 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+  eventSources:
+    - name: orders
+      upstream: events
+      topics: ["orders.>", "orders.created", "returns.*.eu", "returns.7.*", "stock.a*"]
+      group: ruralz
+      stream: ORDERS
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: events
+spec:
+  protocol: nats
+  endpoints:
+    - address: "nats.shop.svc:4222"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: hooks
+spec:
+  protocol: http
+  endpoints:
+    - address: "hooks.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: hooks
+spec:
+  match:
+    topic: "{kind}.{name...}"
+  eventSources: [orders]
+  upstreams:
+    - name: hooks

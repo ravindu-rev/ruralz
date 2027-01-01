@@ -51,7 +51,8 @@ type UpstreamInfo struct {
 	// Endpoints are the current Endpoints in identity order.
 	Endpoints []EndpointInfo `json:"endpoints"`
 	// Broker is the connection to the message brokers of an Upstream with the
-	// protocol kafka, nats or mqtt, and null for any other. The client of the
+	// protocol kafka, nats or mqtt, and null for any other, and for one that
+	// nothing publishes to since only event sources read it. The client of the
 	// brokers chooses one of them by itself, so such an Upstream has no
 	// bulkhead, panic mode, balancers or Endpoints here.
 	Broker *BrokerInfo `json:"broker"`

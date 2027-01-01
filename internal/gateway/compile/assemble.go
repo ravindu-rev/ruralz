@@ -87,7 +87,9 @@ func (b *build) compile(ctx context.Context) (diag.List, error) {
 	if b.listeners, err = b.compileListeners(); err != nil {
 		return nil, err
 	}
-	b.eventSources = b.compileEventSources()
+	if b.eventSources, err = b.compileEventSources(); err != nil {
+		return nil, err
+	}
 	if b.digests, err = b.consumerDigests(); err != nil {
 		return nil, err
 	}
@@ -137,7 +139,10 @@ func (b *build) upstreamConfigs() (cfgs []upstream.Config, ok bool, err error) {
 		if !isUp || u == nil {
 			return nil, false, fmt.Errorf("compile: Upstream %q has no typed view", name)
 		}
-		cfg := upstream.Config{Upstream: u, Repeatable: b.repeatable(u, name), Metrics: b.plan.Upstream(name)}
+		published, read := b.read[name]
+		cfg := upstream.Config{
+			Upstream: u, Repeatable: b.repeatable(u, name), Metrics: b.plan.Upstream(name), Read: read, ReadOnly: read && !published,
+		}
 		compiled := true
 		program := func(place expr.PlaceID, src string, path diag.Path) expr.Program {
 			prg, iss := b.builder.Compile(expr.Site{Place: place}, src)
@@ -229,7 +234,7 @@ func (b *build) result() *Compiled {
 		Revision: b.v.Revision, Validated: b.v, Gateway: b.gateway, Listeners: b.listeners, EventSources: b.eventSources,
 		Routers: b.routers, Routes: b.routes, Documents: b.matchDocuments(), Consumers: b.consumers, ConsumerDigests: b.digests,
 		Programs: b.builder.Build(),
-		Metrics:  b.plan, LegChains: b.legChains, Legs: b.set, MirrorLegs: b.set,
+		Metrics:  b.plan, LegChains: b.legChains, Legs: b.set, MirrorLegs: b.set, Letters: b.set,
 		StateStore: hs.Main, CacheStore: hs.Cache, Resources: res,
 		EngineMemoryBytes: b.engineUsage.MemoryBytes, EngineEntities: b.engineUsage.Entities,
 		PluginTimeout: b.pluginTimeout(),

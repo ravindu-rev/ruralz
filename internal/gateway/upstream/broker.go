@@ -5,7 +5,6 @@ package upstream
 
 import (
 	"cmp"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"slices"
@@ -53,7 +52,7 @@ type broker struct {
 	// unconfirmed counts the messages that have a place (enter), those of every
 	// snapshot and client of the Upstream together.
 	unconfirmed atomic.Int64
-	refusals    refusals
+	refusals    *refusals
 
 	// mu guards the fields below and those of the links and their clients. Only the
 	// locks of the Node's status and of Manager.ends are taken while it is held, and
@@ -64,13 +63,13 @@ type broker struct {
 	// its state that the Upstream reports.
 	serving     *link
 	unreachable bool
-	// open counts the clients that are not closed yet.
+	// open counts the clients that are not closed yet, consumers included.
 	open int
 }
 
 // newBroker returns the broker of rt, which no snapshot publishes to yet.
 func newBroker(rt *runtime) *broker {
-	return &broker{rt: rt, refusals: refusals{m: rt.m, name: rt.name}, links: map[string]*link{}}
+	return &broker{rt: rt, refusals: newRefusals(rt.m, rt.name), links: map[string]*link{}}
 }
 
 // link is where the messages of every snapshot go whose settings of an Upstream
@@ -109,13 +108,25 @@ type brokerClient struct {
 	by time.Time
 }
 
+// use gives u, which a snapshot compiles from c with the settings st, what its uses need:
+// a link to publish through, a way for event sources, or both, which have nothing in
+// common but the addresses. Nothing is opened yet. Manager.mu is held.
+func (b *broker) use(u *Upstream, st *settings, c *Config, secrets secret.Store) error {
+	if st.broker.publishes() && !c.ReadOnly {
+		if err := b.join(u, st, secrets); err != nil {
+			return err
+		}
+	}
+	if c.Read {
+		return b.read(u, st, secrets)
+	}
+	return nil
+}
+
 // join adds u, compiled for a snapshot with the settings st, to the snapshots that
 // publish through the link of these settings, and follows the secrets from here on.
 // Nothing is opened yet (link.renew). Manager.mu is held.
 func (b *broker) join(u *Upstream, st *settings, secrets secret.Store) error {
-	if !st.broker.publishes() {
-		return nil
-	}
 	a, err := b.rt.m.lend(st, secrets, u.handles.Credential)
 	if err != nil {
 		return err
@@ -130,7 +141,7 @@ func (b *broker) join(u *Upstream, st *settings, secrets secret.Store) error {
 	l.lender = a
 	b.mu.Unlock()
 	u.link, u.lent = l, a
-	a.follow(l)
+	a.follow(b.rt, func() error { return l.rotated(a) })
 	return nil
 }
 
@@ -240,15 +251,8 @@ func (l *link) open(with material) (*brokerClient, error) {
 	b, m := l.b, l.b.rt.m
 	c := &brokerClient{l: l, with: with, idle: make(chan struct{})}
 	p := l.set.producer
-	p.Addresses = slices.Clone(p.Addresses)
-	p.Dial = l.dial
-	if with.secured {
-		p.TLS = l.tls
-	}
-	p.SignIn = l.signIn(&with)
-	p.Node = m.node()
+	p.Connection = m.connection(&l.set.way, &with, l)
 	p.OnState = c.onState
-	p.Clock, p.Rand = m.clk, m.rand
 	b.mu.Lock()
 	b.open++
 	l.clients++
@@ -289,10 +293,6 @@ func (l *link) closed() {
 	b.rt.m.dropBroker(b.rt)
 	b.rt.m.ends.closed()
 }
-
-// tls implements messaging.Connection.TLS with the certificates as the newest
-// snapshot has them.
-func (l *link) tls(host string) *tls.Config { return l.lent().certs.ForHost(host) }
 
 // onState implements messaging.Connection.OnState. The client may hold a lock of
 // its own, so nothing of it is called here, and a client that lost its place is
@@ -473,9 +473,19 @@ func (s *Set) leaveBrokers(replaced time.Time) {
 		if u.link != nil {
 			u.link.leave(u.lent, until)
 		}
+		if u.sources != nil {
+			u.sources.leave()
+		}
 		s.m.dropBroker(u.rt)
 	}
 	s.m.sweep()
+}
+
+// addOpen adds d to the clients that are not closed yet.
+func (b *broker) addOpen(d int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.open += d
 }
 
 // dropBroker forgets the runtime of a broker Upstream that no snapshot has any
@@ -494,7 +504,7 @@ func (m *Manager) dropBroker(rt *runtime) {
 	rt.mu.Unlock()
 	m.mu.Unlock()
 	if drop {
-		rt.broker.refusals.flush()
+		rt.broker.refusals.Flush()
 	}
 }
 
@@ -509,6 +519,9 @@ func (m *Manager) node() string {
 // BrokerStatus is what a Node has to say about the message brokers of an
 // Upstream.
 type BrokerStatus struct {
+	// NoClient is set where nothing publishes to the Upstream, which only event
+	// sources read, so that it has no connection of its own. The rest is zero then.
+	NoClient bool
 	// State is that of the client that takes the messages. Kind and Reason say why
 	// it has no connection, and are empty before its first try has ended.
 	Connected    bool
@@ -523,6 +536,9 @@ func (b *broker) status() *BrokerStatus {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.serving == nil || b.serving.cur == nil {
+		// The messages to an Upstream that is only read by now still wait for their
+		// confirmations.
+		st.NoClient = len(b.links) == 0 && st.Unconfirmed == 0
 		return st
 	}
 	s := b.serving.cur.state

@@ -1,0 +1,1 @@
+ruralz.yaml:13:35 error RZ-CFG-005 Gateway/edge spec.eventSources[name=devices].topics[item="$share/others/devices/+/alarm"]: topics "$share/others/devices/+/alarm" of event source "devices": the source joins a shared subscription by its group, so none of its topic filters begins with $share/

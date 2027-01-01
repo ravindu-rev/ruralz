@@ -108,10 +108,12 @@ type build struct {
 	opened resources
 
 	// collect fills these. uses are the Revision's CEL expressions that can
-	// run, by the resource that holds them.
+	// run, by the resource that holds them, and read the Upstreams that an event
+	// source reads, with whether anything publishes to them as well.
 	atts      []*attachment
 	byKey     map[attachKey]*attachment
 	upstreams []string
+	read      map[string]bool
 	uses      map[diag.ResourceID][]hub.CELUse
 	// transcodings holds an entry for each Route that makes gRPC calls of its HTTP
 	// requests, by its name, and operations one for each with a fixed GraphQL operation.
@@ -196,10 +198,10 @@ func (c *Compiler) newBuild(in Input) (*build, error) {
 // collect finds what some Route reaches: the attachment of each Policy an
 // effective chain runs, client and upstream legs alike, the indexes of its
 // Semantic Cache, and the Upstreams the Routes name in upstreams, a
-// composition step, a subgraph of their supergraph or a mirror. The Policies
-// that sign the devices of a listener in are reached too. It indexes the
-// CEL expressions of the Revision by their resource, the Routes that transcode and those
-// with a fixed GraphQL operation.
+// composition step, a subgraph of their supergraph or a mirror, with those of the event
+// sources. The Policies that sign the devices of a listener in are reached too. It
+// indexes the CEL expressions of the Revision by their resource, the Routes that
+// transcode and those with a fixed GraphQL operation.
 func (b *build) collect() {
 	b.byKey = map[attachKey]*attachment{}
 	b.uses = map[diag.ResourceID][]hub.CELUse{}
@@ -256,6 +258,7 @@ func (b *build) collect() {
 			}
 		}
 	}
+	b.sourceUpstreams(ups)
 	for _, name := range slices.Sorted(maps.Keys(ups)) {
 		if _, ok := b.b.Upstream(name); ok {
 			b.upstreams = append(b.upstreams, name)
@@ -346,9 +349,9 @@ func readsEstimate(r expr.Refs) bool { return r.InputTokens }
 // shape returns what metric admission needs from the Revision: every
 // listener, those that take devices once more, every event source with the
 // protocol of its messages, and every Route, and only the
-// Upstreams and Policies some Route reaches or some listener signs its devices
-// in with, each Policy with the scopes and Phases it runs in; an Upstream of a
-// message broker gets the label sets of one; a Route
+// Upstreams that some Route or event source reaches and the Policies that some Route
+// runs or some listener signs its devices in with, each Policy with the scopes and
+// Phases it runs in; an Upstream of a message broker gets the label sets of one; a Route
 // whose chain holds a cache Policy gets the Response Cache label sets, one
 // that gates a response body for a Policy the count of buffered event
 // streams, one with GraphQL sessions those of their operations, each mirror

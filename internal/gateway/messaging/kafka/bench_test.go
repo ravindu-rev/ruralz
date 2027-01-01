@@ -377,7 +377,7 @@ func (r *reader) records() []*kgo.Record {
 
 // messageOf returns x as the message that it was.
 func messageOf(x *kgo.Record) messaging.Message {
-	m := messaging.Message{Topic: x.Topic, Key: x.Key, Value: x.Value}
+	m := messaging.Message{Topic: x.Topic, Key: x.Key, Value: x.Value, Null: x.Value == nil}
 	for _, h := range x.Headers {
 		if h.Key == "ruralz-message-id" {
 			m.ID = string(h.Value)

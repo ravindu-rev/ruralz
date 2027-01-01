@@ -27,11 +27,14 @@ var errNoTopic = errors.New("upstream: the Upstream has no topic to publish to")
 
 // publication is one leg to a broker Upstream: the request as one message, sent in
 // one attempt or several (docs/architecture/07-multi-protocol.md "Publishing from
-// HTTP"). It belongs to the goroutine of the leg.
+// HTTP"), or a dead letter. It belongs to the goroutine of the leg.
 type publication struct {
-	u   *Upstream
-	o   *snapshot.Outbound
-	leg resilience.Leg
+	u *Upstream
+	o *snapshot.Outbound
+	// letter is the dead letter, and nil for a request. o then has none of a client and
+	// no Policies.
+	letter *snapshot.Letter
+	leg    resilience.Leg
 	// hooks run the Policies of the Upstream, nil before the first attempt and where
 	// there are none, and view is the leg as they see it.
 	hooks snapshot.LegRun
@@ -62,11 +65,16 @@ type publication struct {
 // until its deadline. The client may still have the message then, which goes on without
 // it: only the place and the memory of the message wait for that.
 func (u *Upstream) publish(ctx context.Context, o *snapshot.Outbound) (*snapshot.UpstreamResponse, error) {
+	return (&publication{u: u, o: o}).run(ctx)
+}
+
+// run runs the leg.
+func (p *publication) run(ctx context.Context) (*snapshot.UpstreamResponse, error) {
+	u := p.u
 	if u.link == nil {
 		return nil, &LegError{Upstream: u.name, Err: errcode.Wrap(codeFault, errNoTopic)}
 	}
-	p := &publication{u: u, o: o}
-	if g := p.leg.Begin(u.rt.res, &u.res, o.Deadline, 1); g != resilience.GateNone {
+	if g := p.leg.Begin(u.rt.res, &u.res, p.o.Deadline, 1); g != resilience.GateNone {
 		return nil, &LegError{Upstream: u.name, Err: g.Err()}
 	}
 	defer p.close(ctx)
@@ -103,7 +111,8 @@ func (p *publication) close(ctx context.Context) {
 
 // attempt runs the attempt a: onUpstreamRequest, the message, which the first one
 // makes, its publish and onUpstreamResponseHeaders. It sleeps the delay of the retry
-// that it asks for.
+// that it asks for. No Policy sees a dead letter, which has no request of its own and the
+// trace context that the message came with.
 func (p *publication) attempt(ctx context.Context, a *resilience.Attempt) (step, *snapshot.UpstreamResponse, error) {
 	u, o, m := p.u, p.o, p.u.rt.m
 	if p.msg == nil {
@@ -121,15 +130,19 @@ func (p *publication) attempt(ctx context.Context, a *resilience.Attempt) (step,
 	// no broker gives one (docs/architecture/10-observability.md "Span model").
 	defer func() { span.End(0, "", errType) }()
 
-	req, carried := p.request(sctx)
-	// As a transport does with the body of each request, whoever put it there.
-	defer func() { _ = p.view.Request.Body.Close() }()
-	if gen := p.onRequest(ctx, sctx, req, a.Number); gen != nil {
-		p.leg.AbandonAttempt(resilience.GateNone)
-		return stepDone, p.generated(gen, resilience.LegNotCounted), nil
+	p.view = &filter.Leg{Upstream: u.name, Attempt: a.Number}
+	var carried []messaging.Header
+	if p.letter == nil {
+		p.view.Request, carried = p.request(sctx)
+		// As a transport does with the body of each request, whoever put it there.
+		defer func() { _ = p.view.Request.Body.Close() }()
+		if gen := p.onRequest(ctx, sctx); gen != nil {
+			p.leg.AbandonAttempt(resilience.GateNone)
+			return stepDone, p.generated(gen, resilience.LegNotCounted), nil
+		}
 	}
 	if !p.msg.ready {
-		if err := p.write(p.view.Request); err != nil {
+		if err := p.write(); err != nil {
 			errType, _ = errcode.CodeOf(err)
 			p.leg.AbandonAttempt(resilience.GateNone)
 			return stepDone, nil, err
@@ -151,7 +164,7 @@ func (p *publication) attempt(ctx context.Context, a *resilience.Attempt) (step,
 		return stepStop, nil, nil
 	}
 	if refused != nil {
-		u.rt.broker.refusals.add(refused)
+		u.rt.broker.refused(refused)
 	}
 	if receipt.Stored {
 		span.SetAttr(catalog.AttrMessagingPartition, slog.StringValue(strconv.Itoa(int(receipt.Partition))))
@@ -178,16 +191,16 @@ func (p *publication) attempt(ctx context.Context, a *resilience.Attempt) (step,
 	return p.next(ctx, v, again), nil, nil
 }
 
-// onRequest runs onUpstreamRequest on req and returns what a Policy answered in the
-// place of the broker.
-func (p *publication) onRequest(ctx, sctx context.Context, req *http.Request, attempt int) *filter.Response {
-	p.view = &filter.Leg{Upstream: p.u.name, Attempt: attempt, Request: req}
+// onRequest runs onUpstreamRequest on the request of the attempt and returns what a Policy
+// answered in the place of the broker.
+func (p *publication) onRequest(ctx, sctx context.Context) *filter.Response {
 	if p.hooks == nil && p.o.Hooks != nil {
 		p.hooks = p.o.Hooks.BeginLeg(ctx, p.u.name, "")
 	}
 	if p.hooks == nil {
 		return nil
 	}
+	req := p.view.Request
 	gen := p.hooks.OnUpstreamRequest(sctx, p.view)
 	if p.view.Request == nil {
 		p.view.Request = req
@@ -324,14 +337,26 @@ func (p *publication) record(start time.Time) {
 	}
 }
 
+// base returns a copy of the variables of the request that the leg is for.
+func (p *publication) base() *expr.Vars {
+	v := &expr.Vars{}
+	var b *expr.Vars
+	if p.letter != nil {
+		b = p.letter.Vars
+	} else {
+		b = p.o.X.Vars()
+	}
+	if b != nil {
+		*v = *b
+	}
+	return v
+}
+
 // vars returns the activation of retryOn and failureWhen for the last attempt: the
 // request of the client, response.status 202 or error.kind, the attempt and the
 // Upstream, which has no Endpoint to name.
 func (p *publication) vars(attempt int) *expr.Vars {
-	v := &expr.Vars{}
-	if b := p.o.X.Vars(); b != nil {
-		*v = *b
-	}
+	v := p.base()
 	v.Response, v.Error = nil, nil
 	if r := p.answer; r != nil {
 		v.Response = &expr.Response{Status: r.StatusCode, Header: r.Header}

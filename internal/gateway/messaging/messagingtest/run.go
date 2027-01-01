@@ -30,7 +30,8 @@ type Bench struct {
 	Clock *clocktest.Fake
 	// Topic is a topic or subject that the broker takes.
 	Topic string
-	// Keys says that a message of the protocol has a key.
+	// Keys says that a message of the protocol has a key, and that it may have no
+	// value.
 	Keys bool
 	// Repeats says that the client sends a message again by itself, so that a
 	// connection that breaks does not end it.
@@ -228,15 +229,19 @@ func arrivesWhole(t *testing.T, b *Bench) {
 	}
 }
 
+// arrivesEmpty checks a message without bytes, and one without a value, which is another
+// one for Kafka alone.
 func arrivesEmpty(t *testing.T, b *Bench) {
 	c := open(t, b)
-	m := b.message("")
-	m.Value = nil
-	if err := c.publish(t.Context(), m).end(t); err != nil {
-		t.Fatalf("Publish = %v", err)
-	}
-	if got := b.arrived(t, 1)[0]; len(got.Value) != 0 || got.ID != m.ID {
-		t.Errorf("arrived %+v, want %+v", got, *m)
+	for i, null := range []bool{false, true} {
+		m := b.message("")
+		m.Value, m.Null = nil, null
+		if err := c.publish(t.Context(), m).end(t); err != nil {
+			t.Fatalf("Publish = %v", err)
+		}
+		if got := b.arrived(t, i+1)[i]; len(got.Value) != 0 || got.ID != m.ID || got.Null != (null && b.Keys) {
+			t.Errorf("arrived %+v, want %+v", got, *m)
+		}
 	}
 }
 
@@ -288,7 +293,7 @@ func opensWithoutBroker(t *testing.T, b *Bench) {
 		t.Fatalf("Publish once the broker is back = %v", err)
 	}
 	if got := b.arrived(t, 1); len(got) != 1 || string(got[0].Value) != "late" {
-		t.Errorf("arrived %q, want only the message that was not told to have failed", got)
+		t.Errorf("arrived %+v, want only the message that was not told to have failed", got)
 	}
 }
 
@@ -337,7 +342,7 @@ func givesUpWaiting(t *testing.T, b *Bench) {
 		t.Fatalf("Publish once the broker is back = %v", err)
 	}
 	if got := b.arrived(t, 1); len(got) != 1 || string(got[0].Value) != "next" {
-		t.Errorf("arrived %q, want only the message that somebody waited for", got)
+		t.Errorf("arrived %+v, want only the message that somebody waited for", got)
 	}
 }
 

@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync/atomic"
 
 	"github.com/ravindu-rev/ruralz/internal/egress"
@@ -39,6 +41,9 @@ type access struct {
 	tokens *upstreamoauth2.Tokens
 	keys   *upstreamsigv4.BrokerKeys
 	stops  []func()
+	// uses counts who has it: the snapshot, and each consumer that goes by it
+	// (sourceWay.Lease). The last one gives back what it holds (close).
+	uses atomic.Int32
 }
 
 // Fetched reports whether what the Node signs in with at the brokers of m has an age: an
@@ -57,6 +62,7 @@ func Fetched(m *v1alpha1.Messaging) bool {
 // RZ-CFG-026 for a secret that the snapshot does not hold.
 func (m *Manager) lend(st *settings, secrets secret.Store, cm *emit.CredentialMetrics) (*access, error) {
 	a := &access{secrets: secrets, refs: st.broker.secrets}
+	a.uses.Store(1)
 	if err := m.fill(a, st, cm); err != nil {
 		a.close()
 		return nil, err
@@ -92,16 +98,16 @@ func (m *Manager) fill(a *access, st *settings, cm *emit.CredentialMetrics) erro
 	return err
 }
 
-// follow has l told of every new value of a secret and of every other certificate.
-func (a *access) follow(l *link) {
-	m := l.b.rt.m
+// follow calls rotated for every new value of a secret and for every other certificate
+// of the Upstream that rt is of, until unfollow.
+func (a *access) follow(rt *runtime, rotated func() error) {
 	for _, r := range a.refs {
-		a.stops = append(a.stops, a.secrets.Watch(r, func(secret.Value) error { return l.rotated(a) }))
+		a.stops = append(a.stops, a.secrets.Watch(r, func(secret.Value) error { return rotated() }))
 	}
 	if a.certs != nil {
 		a.certs.OnRotate(func() {
-			if err := l.rotated(a); err != nil {
-				m.log.Warn(msgBrokerRotation, catalog.KeyUpstream, l.b.rt.name, catalog.KeyError, err.Error())
+			if err := rotated(); err != nil {
+				rt.m.log.Warn(msgBrokerRotation, catalog.KeyUpstream, rt.name, catalog.KeyError, err.Error())
 			}
 		})
 	}
@@ -118,9 +124,25 @@ func (a *access) unfollow() {
 	}
 }
 
-// close gives back what a holds: nobody lends it any more. What a client still reads
-// of it meanwhile is as it was.
+// hold adds one to uses, and reports false when a is given back already.
+func (a *access) hold() bool {
+	for {
+		n := a.uses.Load()
+		if n == 0 {
+			return false
+		}
+		if a.uses.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+}
+
+// close is called once for each of uses, and gives back what a holds with the last one:
+// nobody lends it any more. What a client still reads of it meanwhile is as it was.
 func (a *access) close() {
+	if a.uses.Add(-1) > 0 {
+		return
+	}
 	if a.certs != nil {
 		a.certs.Close()
 	}
@@ -183,10 +205,43 @@ func (w *material) equal(o *material) bool {
 	return true
 }
 
+// owner is whose a connection to a broker is: the link of the clients that publish, or
+// the lease of a consumer.
+type owner interface {
+	// lent returns what the newest snapshot lends.
+	lent() *access
+	// count adds d to the connections that the Upstream has open.
+	count(d int64)
+	// refused logs a connection that the Node does not open, and why.
+	refused(e *messaging.Error)
+}
+
+// connection returns what a client gets to reach the brokers of w, and to sign in there
+// with the values of with. What it opens is o's.
+func (m *Manager) connection(w *way, with *material, o owner) messaging.Connection {
+	c := messaging.Connection{
+		Addresses: slices.Clone(w.addresses),
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			return m.dialBroker(ctx, w, o, network, address)
+		},
+		ConnectTimeout:   w.conn.connect,
+		HandshakeTimeout: w.conn.handshake,
+		SignIn:           w.signIn(with, o),
+		Node:             m.node(),
+		Clock:            m.clk,
+		Rand:             m.rand,
+	}
+	if with.secured {
+		// The certificates as the newest snapshot has them.
+		c.TLS = func(host string) *tls.Config { return o.lent().certs.ForHost(host) }
+	}
+	return c
+}
+
 // signIn returns how a client signs in that is opened with the values of with. A
 // file that holds a secret often ends with a newline, which is no part of it.
-func (l *link) signIn(with *material) messaging.SignIn {
-	c := l.set.credentials
+func (w *way) signIn(with *material, o owner) messaging.SignIn {
+	c := w.credentials
 	switch {
 	case c == nil:
 		return messaging.SignIn{}
@@ -197,9 +252,9 @@ func (l *link) signIn(with *material) messaging.SignIn {
 			Mechanism: c.Basic.Mechanism,
 		}}
 	case c.OAuth2 != nil:
-		return messaging.SignIn{AccessToken: func(ctx context.Context) (string, error) { return l.lent().tokens.AccessToken(ctx) }}
+		return messaging.SignIn{AccessToken: func(ctx context.Context) (string, error) { return o.lent().tokens.AccessToken(ctx) }}
 	case c.SigV4 != nil:
-		return messaging.SignIn{AWS: l.awsKeys(with)}
+		return messaging.SignIn{AWS: w.awsKeys(with, o)}
 	case c.Token != nil:
 		return messaging.SignIn{Token: bare(with.secrets[0])}
 	case c.NKey != nil:
@@ -213,8 +268,8 @@ func (l *link) signIn(with *material) messaging.SignIn {
 
 // awsKeys returns messaging.SignIn.AWS: the static keys of with, or those of the
 // keyless source, fetched and refreshed for the newest snapshot.
-func (l *link) awsKeys(with *material) func(context.Context) (messaging.AWSCredentials, error) {
-	region := l.set.credentials.SigV4.Region
+func (w *way) awsKeys(with *material, o owner) func(context.Context) (messaging.AWSCredentials, error) {
+	region := w.credentials.SigV4.Region
 	of := func(k upstreamsigv4.Credentials) messaging.AWSCredentials {
 		return messaging.AWSCredentials{Region: region, AccessKeyID: k.AccessKeyID, SecretKey: k.SecretAccessKey, SessionToken: k.SessionToken}
 	}
@@ -222,7 +277,7 @@ func (l *link) awsKeys(with *material) func(context.Context) (messaging.AWSCrede
 		return func(context.Context) (messaging.AWSCredentials, error) { return of(fixed), nil }
 	}
 	return func(ctx context.Context) (messaging.AWSCredentials, error) {
-		k, err := l.lent().keys.Credentials(ctx)
+		k, err := o.lent().keys.Credentials(ctx)
 		if err != nil {
 			return messaging.AWSCredentials{}, err
 		}
@@ -230,12 +285,18 @@ func (l *link) awsKeys(with *material) func(context.Context) (messaging.AWSCrede
 	}
 }
 
-// lent returns what the newest snapshot lends.
+// lent implements owner.
 func (l *link) lent() *access {
 	l.b.mu.Lock()
 	defer l.b.mu.Unlock()
 	return l.lender
 }
+
+// count implements owner.
+func (l *link) count(d int64) { l.b.rt.poolAdd(emit.PoolActive, d) }
+
+// refused implements owner.
+func (l *link) refused(e *messaging.Error) { l.b.refused(e) }
 
 // bare returns v without the white space around it.
 func bare(v secret.Value) secret.Value { return secret.NewValue(bytes.TrimSpace(v.Reveal())) }
@@ -244,27 +305,25 @@ func bare(v secret.Value) secret.Value { return secret.NewValue(bytes.TrimSpace(
 // address that is not a loopback one.
 var errCleartext = errors.New("credentials without tls go to loopback addresses only")
 
-// dial implements messaging.Connection.Dial: through the egress guard, whoever
-// named the address, and within connectTimeout on the clock of the Node.
-// Credentials go without TLS to loopback addresses alone, also where a broker on the
-// loopback interface names another broker, or a resolver sends a name elsewhere
+// dialBroker is messaging.Connection.Dial for a connection of o on the way w: through
+// the egress guard, whoever named the address, and within connectTimeout on the clock of
+// the Node. Credentials go without TLS to loopback addresses alone, also where a broker
+// on the loopback interface names another broker, or a resolver sends a name elsewhere
 // (docs/architecture/07-multi-protocol.md "Signing in to brokers"). The connection is
 // an active one of the Upstream until it is closed.
-func (l *link) dial(ctx context.Context, network, address string) (net.Conn, error) {
-	rt := l.b.rt
-	m := rt.m
+func (m *Manager) dialBroker(ctx context.Context, w *way, o owner, network, address string) (net.Conn, error) {
 	guard := m.guard
-	if l.set.cleartext {
+	if w.cleartext {
 		guard = guard.Loopback()
 	}
-	ctx, dl := resilience.WithDeadline(ctx, m.clk, m.clk.Now().Add(l.set.producer.ConnectTimeout), discovery.ErrDialBudget)
+	ctx, dl := resilience.WithDeadline(ctx, m.clk, m.clk.Now().Add(w.conn.connect), discovery.ErrDialBudget)
 	defer dl.Cancel()
 	c, err := m.dialThrough(guard)(ctx, network, address)
 	switch {
 	case err == nil:
 	case errors.Is(err, egress.ErrNotLoopback):
 		refused := &messaging.Error{Kind: resilience.KindConnect, Err: fmt.Errorf("%w: %w", errCleartext, err)}
-		l.b.refusals.add(refused)
+		o.refused(refused)
 		return nil, refused
 	case errors.Is(context.Cause(ctx), discovery.ErrDialBudget):
 		return nil, fmt.Errorf("%w: %w", discovery.ErrDialBudget, err)
@@ -272,15 +331,15 @@ func (l *link) dial(ctx context.Context, network, address string) (net.Conn, err
 		return nil, err
 	}
 	sockbuf.LimitUnsent(c)
-	rt.poolAdd(emit.PoolActive, 1)
-	return &brokerConn{Conn: c, rt: rt}, nil
+	o.count(1)
+	return &brokerConn{Conn: c, of: o}, nil
 }
 
 // brokerConn counts a connection to a broker until it is closed the first time: a
 // TLS handshake that fails closes it once more.
 type brokerConn struct {
 	net.Conn
-	rt   *runtime
+	of   owner
 	gone atomic.Bool
 }
 
@@ -288,7 +347,7 @@ type brokerConn struct {
 func (c *brokerConn) Close() error {
 	err := c.Conn.Close()
 	if c.gone.CompareAndSwap(false, true) {
-		c.rt.poolAdd(emit.PoolActive, -1)
+		c.of.count(-1)
 	}
 	return err
 }

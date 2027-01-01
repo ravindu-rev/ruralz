@@ -31,7 +31,7 @@ var _ StatusSource = (*upstream.Manager)(nil)
 // are RFC 3339 UTC, or nil (null) when unset; a refresh error is its text,
 // nil without one; lists are empty, never nil. An Upstream of a message
 // broker has the addresses of its configuration, a static source, and its
-// connection in the place of Endpoints.
+// connection, if anything publishes to it, in the place of Endpoints.
 func Debug(st []upstream.Status) adminapi.Upstreams {
 	out := adminapi.Upstreams{Upstreams: make([]adminapi.UpstreamInfo, 0, len(st))}
 	for i := range st {
@@ -71,11 +71,13 @@ func upstreamInfo(s *upstream.Status) adminapi.UpstreamInfo {
 	}
 	if b := s.Broker; b != nil {
 		u.Source.Type = adminapi.SourceStatic
-		u.Broker = &adminapi.BrokerInfo{
-			Connected:   b.Connected,
-			ErrorKind:   text(b.Kind),
-			Reason:      text(b.Reason),
-			Unconfirmed: b.Unconfirmed,
+		if !b.NoClient {
+			u.Broker = &adminapi.BrokerInfo{
+				Connected:   b.Connected,
+				ErrorKind:   text(b.Kind),
+				Reason:      text(b.Reason),
+				Unconfirmed: b.Unconfirmed,
+			}
 		}
 	}
 	for _, b := range s.Balancers {

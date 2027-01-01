@@ -490,6 +490,22 @@ func sourceKind(protocol int) (listenerKind, bool) {
 	}
 }
 
+// isSource reports whether k is an event source.
+func (k listenerKind) isSource() bool { return k == kafkaSource || k == natsSource || k == mqttSource }
+
+// results returns how a message may end that comes in at a listener of kind k, some of
+// catalog.IngressResults.
+func (k listenerKind) results() []string {
+	switch {
+	case k == deviceListener:
+		return catalog.DeviceResults()
+	case k.isSource():
+		return catalog.EventSourceResults()
+	default:
+		return nil
+	}
+}
+
 // messages returns the protocol value of the messages that a listener of kind k
 // takes, "" for one that takes requests.
 func (k listenerKind) messages() string {
@@ -529,27 +545,33 @@ func (f *family) listenerSets(k listenerKind) listenerSets {
 }
 
 // has reports whether a listener of kind k has label set i of family f. What
-// devices do is that of a device listener alone, and an event source has no
-// connections of clients. What takes messages has the protocol of these, and every
-// other listener has those of no message.
+// devices do is that of a device listener alone, the messages that wait or stop their
+// source are those of an event source, and that has no connections of clients. What takes
+// messages has the protocol of these, and every other listener has those of no message.
+// The messages of devices do not end as those of an event source do.
 func (k listenerKind) has(f *family, i int) bool {
 	switch f.cat.Name {
-	case catalog.MQTTConnections, catalog.MQTTConnectsTotal, catalog.MQTTDisconnectsTotal, catalog.IngressMessagesTotal:
+	case catalog.MQTTConnections, catalog.MQTTConnectsTotal, catalog.MQTTDisconnectsTotal:
 		return k == deviceListener
+	case catalog.IngressHoldsTotal, catalog.IngressHeldMessages, catalog.IngressPausedPartitions, catalog.IngressHoldExpiriesTotal:
+		if !k.isSource() {
+			return false
+		}
 	case catalog.ListenerOpenConnections, catalog.ListenerConnectionsTotal, catalog.ListenerTLSHandshakeDurationSeconds:
-		if k != requestListener && k != deviceListener {
+		if k.isSource() {
 			return false
 		}
 	}
 	for e, v := range f.labelValues(i) {
-		if f.enums[e].Name != labelProtocol {
-			continue
-		}
-		switch v {
-		case catalog.ProtocolMQTT, catalog.ProtocolKafka, catalog.ProtocolNATS:
-			return v == k.messages()
-		default:
-			return k == requestListener
+		switch f.enums[e].Name {
+		case labelProtocol:
+			if message := v == catalog.ProtocolMQTT || v == catalog.ProtocolKafka || v == catalog.ProtocolNATS; message && v != k.messages() || !message && k != requestListener {
+				return false
+			}
+		case labelResult:
+			if f.cat.Name == catalog.IngressMessagesTotal && !slices.Contains(k.results(), v) {
+				return false
+			}
 		}
 	}
 	return true

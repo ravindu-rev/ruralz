@@ -272,6 +272,13 @@
 // has it, opens a second client beside the first, which takes the messages once it is
 // connected or the first one is not.
 //
+// An Upstream that event sources read (Config.Read) gives their consumers, which are no
+// clients of this package, the same way to its brokers (sourceWay): what it takes to dial,
+// to secure a connection and to sign in. A consumer has a lease on it, with the values that
+// the secrets had when it was made, hears of other ones, and moves on with the lease to the
+// next snapshot whose addresses, tls, credentials and timeouts are equal. One that only
+// event sources read has no client that publishes.
+//
 // A leg to such an Upstream (Upstream.publish) is a loop of its own over the same
 // resilience.Leg. The first attempt makes one message of the request as the
 // onUpstreamRequest Policies leave it, and every attempt sends that message. Its value

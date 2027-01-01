@@ -1,0 +1,3 @@
+extra.yaml:24:17 error RZ-CFG-005 Route/a-path spec.eventSources: eventSources gives a Route messages, which match.topic matches, and this Route has no match.topic
+ruralz.yaml:25:14 error RZ-CFG-005 Gateway/edge spec.eventSources[name=https].name: event source "https" has the name of a listener, and the metrics of both would be one (give it a name that no listener has) (listener declared in ruralz.yaml:10:13)
+ruralz.yaml:26:14 error RZ-CFG-005 Gateway/edge spec.eventSources[name=nobody].name: no Route takes the messages of event source "nobody", so each of them would be poison (name it in eventSources of a Route with match.topic)

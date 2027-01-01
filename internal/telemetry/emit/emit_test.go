@@ -54,7 +54,9 @@ func TestLabelIndexes(t *testing.T) {
 			DisconnectRevoked: "revoked", DisconnectWithdrawn: "withdrawn", DisconnectExpired: "expired", DisconnectSuperseded: "superseded",
 			DisconnectResend: "resend", DisconnectShutdown: "shutdown", DisconnectFault: "fault",
 		}, NumDisconnectReasons},
-		{catalog.IngressMessagesTotal, "result", map[int]string{IngressAccepted: "accepted", IngressRefused: "refused", IngressDropped: "dropped"}, NumIngressResults},
+		{catalog.IngressMessagesTotal, "result", map[int]string{
+			IngressAccepted: "accepted", IngressRefused: "refused", IngressDropped: "dropped", IngressDone: "done", IngressDeadLetter: "dead_letter", IngressSkip: "skip",
+		}, NumIngressResults},
 		{catalog.HTTPListenerRequestsTotal, "origin", map[int]string{OriginUpstream: "upstream", OriginNode: "node", OriginDependency: "dependency"}, NumOrigins},
 		{catalog.ListenerConnectionsTotal, "result", map[int]string{ConnAccepted: "accepted", ConnTLSFailure: "tls_failure", ConnRefused: "refused"}, NumConnResults},
 		{catalog.CacheRequestsTotal, "result", map[int]string{CacheHit: "hit", CacheMiss: "miss", CacheBypass: "bypass", CacheStale: "stale", CacheStaleError: "stale_error", CacheCoalesced: "coalesced"}, NumCacheResults},

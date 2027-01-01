@@ -167,6 +167,40 @@ func TestCheckText(t *testing.T) {
 	}
 }
 
+// TestCarries checks which headers of a message go on to another broker.
+func TestCarries(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		header, value     string
+		kafka, nats, mqtt bool
+	}{
+		{"a header that all have", "Partner", "Zoë, a=b", true, true, true},
+		{"no value", "x-empty", "", true, true, true},
+		{"no name", "", "v", true, false, true},
+		{"every sign of a name", "a!#$%&'()*+,-./09;<=>?@AZ[\\]^_`az{|}~", "v", true, true, true},
+		{"a colon in the name", "a:b", "v", true, false, true},
+		{"a space in the name", "a b", "v", true, false, true},
+		{"a letter beyond ASCII in the name", "größe", "v", true, false, true},
+		{"a tab in the value", "a", "x\ty", true, true, false},
+		{"two lines", "a", "x\r\nNats-Rollup: all", true, false, false},
+		{"LF alone", "a", "x\ny", true, false, false},
+		{"bytes that are no UTF-8", "a", "x\xff\x00", true, true, false},
+		{"a name that is no UTF-8", "a\xff", "v", true, false, false},
+		{"a long value", "a", strings.Repeat("v", 65536), true, true, false},
+		{"an order to a NATS server", "Nats-Rollup", "all", true, false, true},
+		{"one in other letters", "nats-expected-stream", "ORDERS", true, false, true},
+		{"a name that only begins like one", "Nats", "v", true, true, true},
+		{"another name that does", "NatsServer", "v", true, true, true},
+	} {
+		for protocol, want := range map[v1alpha1.UpstreamProtocol]bool{kafka: tc.kafka, nats: tc.nats, mqtt: tc.mqtt, v1alpha1.UpstreamProtocolHTTP: false} {
+			if got := Carries(protocol, tc.header, tc.value); got != want {
+				t.Errorf("%s: Carries(%s) = %t, want %t", tc.name, protocol, got, want)
+			}
+		}
+	}
+}
+
 func TestErrorsNeverQuoteTheText(t *testing.T) {
 	t.Parallel()
 	const text = "orders-of-alice"

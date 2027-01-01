@@ -33,6 +33,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/device"
 	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
+	"github.com/ravindu-rev/ruralz/internal/gateway/eventsource"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
 	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
@@ -91,6 +92,7 @@ const (
 	componentWatchdog    = "watchdog"
 	componentMirror      = "mirror"
 	componentUpstream    = "upstream"
+	componentEventSource = "event_source"
 	componentRevocation  = "revocation"
 	componentKube        = "kube"
 	// In Control mode only.
@@ -154,6 +156,7 @@ type node struct {
 	graphs    *graphql.Engine // what the supergraphs of every Revision share
 	streams   *stream.Registry
 	retirer   *retire.Holder
+	sources   *eventsource.Engine // the event sources of the active snapshot
 	mirrors   *mirror.Runner
 	tracker   *readiness.Tracker
 	devices   *device.Server // the connections of the MQTT listeners
@@ -544,6 +547,7 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("request handler: %w", err)
 	}
+	n.sources = n.eventSources(h)
 	n.devices, err = device.New(device.Options{
 		Gate: h, Runner: h, Snapshots: n.retirer, Budget: n.budget, Streams: n.streams, Clock: clk,
 		Logger: rt.Logger(componentDevice),
@@ -626,7 +630,10 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 		Compiler: reload.CompilerOf(compiler), Holder: n.retirer,
 		Readiness: n.tracker, LKG: n.store, Lock: n.lock.Held,
 		Parts: []reload.Part{
-			reload.ListenerPart(n.set), n.adminSock, reload.TelemetryPart(rt), budgetPart{budget: n.budget}, devicePart{devices: n.devices},
+			reload.ListenerPart(n.set), n.adminSock, reload.TelemetryPart(rt),
+			budgetPart{budget: n.budget},
+			devicePart{devices: n.devices},
+			sourcesPart{engine: n.sources},
 		},
 		Meter: meter, Metrics: &meter.Node().Config, Status: rt, Notifier: n.notifier, RequestID: requestID,
 		Control: n.reloadControl(),
@@ -643,10 +650,11 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 }
 
 // buildDrain builds the Drain and what it stops after the deadline, in this
-// order: the Filter Components, the admin server and the clients of message
-// brokers with the open requests, then the State Store manager and the telemetry
-// runtime, which have the last writes of the Node. An admin request may hang, so
-// the admin server comes after the Components, which need a moment to end. The
+// order: the Filter Components, the admin server, the event sources and the clients
+// of message brokers with the open requests, then the State Store manager and the
+// telemetry runtime, which have the last writes of the Node. An admin request may
+// hang, so the admin server comes after the Components, which need a moment to end.
+// The event sources have been leaving their brokers since the Drain began, and the
 // clients of brokers close by themselves once the last snapshot is freed, each
 // when its last message is confirmed: nothing but the wait for them is left to do,
 // so it comes last. The State Store may be slow, so it has a share of its own and
@@ -664,6 +672,7 @@ func (n *node) buildDrain(ctx context.Context) *refusal {
 			return n.components.wait(ctx)
 		}},
 		{Name: "admin server", Run: n.stopAdmin},
+		{Name: "event sources", Run: n.sources.Wait},
 		{Name: "message brokers", Run: n.ups.AwaitBrokers},
 	}
 	steps := []drain.Step{
@@ -673,7 +682,7 @@ func (n *node) buildDrain(ctx context.Context) *refusal {
 	var err error
 	n.drainer, err = drain.New(drain.Config{
 		Readiness: n.tracker, Listeners: n.set, Retirer: n.retirer, Notifier: n.notifier, Lock: n.lock,
-		StopSource: n.loader.Stop, GoAway: n.goAway,
+		StopSource: n.loader.Stop, Sources: n.sources, GoAway: n.goAway,
 		Connections: n.conns.Open, Stops: stops, Steps: steps, Clock: n.clk, Rand: n.p.rand,
 		Logger: n.rt.Logger(componentDrain),
 	})

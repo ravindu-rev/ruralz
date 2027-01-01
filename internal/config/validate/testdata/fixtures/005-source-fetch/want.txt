@@ -1,0 +1,1 @@
+ruralz.yaml:28:68 error RZ-CFG-005 Gateway/edge spec.eventSources[name=c].maxFetchBytes: with the maxFetchBytes of event source "c" the kafka sources fetch 16777217 bytes, more than the 16777216 bytes that they may take, 25% of limits.maxBufferedBytes (67108864) (lower maxFetchBytes or raise maxBufferedBytes) (maxBufferedBytes set in ruralz.yaml:24:30)

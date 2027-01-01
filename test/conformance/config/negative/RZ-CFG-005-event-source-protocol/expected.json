@@ -1,0 +1,31 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 12,
+    "column": 17,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "eventSources",
+      {
+        "name": "orders"
+      },
+      "upstream"
+    ],
+    "message": "event source \"orders\" reads from Upstream \"hooks\", which has protocol http and is no message broker",
+    "hint": "name an Upstream of protocol kafka, nats or mqtt",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 30,
+        "column": 13,
+        "message": "protocol set in"
+      }
+    ]
+  }
+]

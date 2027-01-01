@@ -125,7 +125,11 @@ func m1Families() []family {
 		{SSEBufferedTotal, Counter, BoundsNone, "{responses}", []string{"route"}, R, false},
 		{GraphQLSessionOperationsTotal, Counter, BoundsNone, "{operations}", []string{"route", "result=completed|refused|failed|canceled"}, R, false},
 		{GraphQLSessionOperationSeconds, Histogram, BoundsControl, "s", []string{"route", "type=query|mutation|subscription"}, R, false},
-		{IngressMessagesTotal, Counter, BoundsNone, "{messages}", []string{"listener", "protocol=mqtt", "result=accepted|refused|dropped"}, L, false},
+		{IngressMessagesTotal, Counter, BoundsNone, "{messages}", []string{"listener", "protocol=kafka|nats|mqtt", "result=accepted|refused|dropped|done|dead_letter|skip"}, L, false},
+		{IngressHoldsTotal, Counter, BoundsNone, "{holds}", []string{"listener", "protocol=kafka|nats|mqtt"}, L, false},
+		{IngressHeldMessages, Gauge, BoundsNone, "{messages}", []string{"listener", "protocol=kafka|nats|mqtt"}, L, false},
+		{IngressPausedPartitions, Gauge, BoundsNone, "{partitions}", []string{"listener", "protocol=kafka|nats|mqtt"}, L, false},
+		{IngressHoldExpiriesTotal, Counter, BoundsNone, "{holds}", []string{"listener", "protocol=nats"}, L, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []string{"revision", "role=active|lkg"}, L, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []string{"result=activated|rejected", "code!"}, L, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []string{"stage=verify|plugin_compile|compile|swap|total", "size_class=le1000|le10000|gt10000"}, L, false},
@@ -371,8 +375,8 @@ func TestReasons(t *testing.T) {
 	// The M1 degraded reasons plus semantic_cache_unsupported, crl_stale
 	// and cache_revalidation_saturated, then the authz.geoip database's
 	// geoip_database_stale, the Plugin host's reasons, the artifact
-	// signing reasons, the revocation list's, those of Control mode and that of a
-	// message broker.
+	// signing reasons, the revocation list's, those of Control mode, that of a
+	// message broker and that of an event source.
 	want := []string{
 		"lkg_boot", "lkg_write_failed", "state_store_memory_fallback", "state_store_unauthenticated",
 		"state_store_breaker_open", "state_store_eviction_policy", "semantic_cache_unsupported",
@@ -383,7 +387,7 @@ func TestReasons(t *testing.T) {
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off", "plugin_signature_off",
 		"oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
 		"revocation_file_stale", "detached", "state_store_memory_multi_node", "node_count_unknown",
-		"broker_unreachable",
+		"broker_unreachable", "event_source_down",
 	}
 	if !slices.Equal(ReasonNames(), want) {
 		t.Fatalf("ReasonNames = %v", ReasonNames())
@@ -407,7 +411,7 @@ func TestReasons(t *testing.T) {
 		ReasonGeoIPDatabaseStale.String() != "geoip_database_stale" || ReasonDetached.String() != "detached" ||
 		ReasonStateStoreMemoryMultiNode.String() != "state_store_memory_multi_node" ||
 		ReasonNodeCountUnknown.String() != "node_count_unknown" ||
-		ReasonBrokerUnreachable.String() != "broker_unreachable" ||
+		ReasonBrokerUnreachable.String() != "broker_unreachable" || ReasonEventSourceDown.String() != "event_source_down" ||
 		ReasonSemanticCacheUnsupported.String() != "semantic_cache_unsupported" {
 		t.Error("named reasons do not match their constants")
 	}
@@ -554,7 +558,8 @@ func TestSpansAndKeys(t *testing.T) {
 		KeyResult,
 		KeyColumn, KeyResourceKind, KeyResourceName, KeyPath, KeyProvider, KeyReference, KeyShard, KeyPolicy,
 		KeyUpstream, KeyListener, KeyReason, KeyPhase, KeyPanicType, KeyStack, KeyErrorType, KeyMetric, KeyCluster,
-		KeyAction, KeyDetectors, KeyUninspected, KeyFunctions, KeyTopic, KeyPartition, KeyOffset, KeyNextOffset,
+		KeyAction, KeyDetectors, KeyUninspected, KeyFunctions, KeyEventSource, KeyTopic, KeyPosition, KeyStatus, KeyAttempts,
+		KeyPartition, KeyOffset, KeyNextOffset,
 	}
 	snake := regexp.MustCompile(`^[a-z]+(_[a-z]+)*$`)
 	seen := map[string]bool{}

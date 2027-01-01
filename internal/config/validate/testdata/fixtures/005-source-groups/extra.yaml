@@ -1,0 +1,58 @@
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: hooks}
+spec: {protocol: http, endpoints: [{address: "hooks.shop.svc:8080"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: k}
+spec: {protocol: kafka, endpoints: [{address: "kafka-1.shop.svc:9092"}, {address: "kafka-2.shop.svc:9092"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: k-too}
+spec: {protocol: kafka, endpoints: [{address: "kafka-3.shop.svc:9092"}, {address: "KAFKA-2.shop.svc:9092"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: k-else}
+spec: {protocol: kafka, endpoints: [{address: "kafka-2.shop.svc:9093"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: k-user}
+spec: {protocol: kafka, endpoints: [{address: "kafka-1.shop.svc:9092"}], tls: {}, messaging: {credentials: {basic: {username: eu, password: {secretRef: {provider: env, name: RURALZ_SECRET_EU}}, mechanism: plain}}}}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: n}
+spec: {protocol: nats, endpoints: [{address: "nats.shop.svc:4222"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Upstream
+metadata: {name: m}
+spec: {protocol: mqtt, endpoints: [{address: "mqtt.shop.svc:1883"}]}
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: of-kafka}
+spec:
+  match: {topic: "k.{topic}"}
+  eventSources: [kafka-a, kafka-b, kafka-other-topics, kafka-other-group, kafka-other-broker, kafka-other-user]
+  upstreams: [{name: hooks}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: of-nats}
+spec:
+  match: {topic: "n.{topic}"}
+  eventSources: [nats-a, nats-b, nats-other-stream, nats-no-stream, nats-no-stream-too, nats-other-group]
+  upstreams: [{name: hooks}]
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata: {name: of-mqtt}
+spec:
+  match: {topic: "m/{topic}"}
+  eventSources: [mqtt-a, mqtt-b, mqtt-other-topics, mqtt-other-group]
+  upstreams: [{name: hooks}]

@@ -172,6 +172,8 @@ type bundleIndex struct {
 	// publishers maps an Upstream of a message broker to the first Route, in
 	// canonical order, that publishes to it: whose upstreams name it.
 	publishers map[string]*hub.Resource
+	// named are the names in the eventSources of Routes.
+	named map[string]struct{}
 	// mcpRoutes maps an ai.mcp Policy to the Routes that attach it, the MCP
 	// Servers of its tools, in canonical order.
 	mcpRoutes map[string][]*hub.Resource
@@ -201,6 +203,7 @@ func (v *Validator) index(ctx context.Context, b *hub.Bundle, files *tree.FileTa
 		quotas:      map[string]map[v1alpha1.QuotaUnit]quotaDecl{},
 		upstreamsOf: map[string][]string{},
 		publishers:  map[string]*hub.Resource{},
+		named:       map[string]struct{}{},
 		mcpRoutes:   map[string][]*hub.Resource{},
 		forwards:    map[string]*forwarding{},
 		fixed:       map[string]*fixedRequest{},
@@ -276,6 +279,10 @@ func (v *Validator) index(ctx context.Context, b *hub.Bundle, files *tree.FileTa
 						ix.mcpRoutes[ref.Name] = append(ix.mcpRoutes[ref.Name], r)
 					}
 				}
+			}
+			for _, name := range rt.Spec.EventSources {
+				w.charge(1)
+				ix.named[name] = struct{}{}
 			}
 			for _, e := range rt.Spec.Upstreams {
 				w.charge(1)

@@ -92,6 +92,10 @@ func TestDeviceListenerFamilies(t *testing.T) {
 		catalog.MQTTConnectsTotal:                   2 * 5,
 		catalog.MQTTDisconnectsTotal:                11,
 		catalog.IngressMessagesTotal:                3,
+		catalog.IngressHoldsTotal:                   0,
+		catalog.IngressHeldMessages:                 0,
+		catalog.IngressPausedPartitions:             0,
+		catalog.IngressHoldExpiriesTotal:            0,
 	} {
 		if got := of(name); len(got) != want {
 			t.Errorf("%s has the %d series %v, want %d", name, len(got), got, want)
@@ -121,7 +125,7 @@ func TestDeviceHandles(t *testing.T) {
 	for i, reason := range catalog.MQTTDisconnectReasons() {
 		m.Devices.Disconnects[i].Add(2, next(catalog.MQTTDisconnectsTotal+`{listener="devices",reason=%q}`, reason))
 	}
-	for i, result := range catalog.IngressResults() {
+	for i, result := range catalog.DeviceResults() {
 		m.Devices.Messages[i].Add(3, next(catalog.IngressMessagesTotal+`{listener="devices",protocol="mqtt",result=%q}`, result))
 	}
 	for res, result := range []string{"accepted", "tls_failure", "refused"} {
@@ -140,16 +144,19 @@ func TestDeviceHandles(t *testing.T) {
 	m.Requests.Inc(0, emit.ProtoHTTP1, 200, emit.OriginUpstream)
 	m.OpenConns[emit.ProtoHTTP2].Add(0, 1)
 	m.Session(emit.ProtoSSE).Record(0, 1)
+	m.Devices.Messages[emit.IngressDone].Add(0, 1)
+	m.Source.Messages[emit.IngressDone].Add(0, 1)
+	m.Source.Held.Add(0, 1)
 	for k := range collectNow(t, r, clk) {
-		if strings.Contains(k, `protocol="http`) || strings.Contains(k, `protocol="sse"`) {
+		if strings.Contains(k, `protocol="http`) || strings.Contains(k, `protocol="sse"`) || strings.Contains(k, `result="done"`) || strings.HasPrefix(k, catalog.IngressHeldMessages) {
 			t.Errorf("the listener of devices has %s", k)
 		}
 	}
 }
 
 // An event source has the series of its one protocol, each at 0 from the start, and none that comes of
-// the connections of clients, of their sessions or of devices, whatever somebody records
-// (docs/architecture/10-observability.md "Metrics").
+// the connections of clients, of their sessions or of devices, whatever somebody records. Only a stream
+// of NATS takes a message back after a hold (docs/architecture/10-observability.md "Metrics").
 func TestEventSourceFamilies(t *testing.T) {
 	r, clk := newTestRegistry(t, nil)
 	pl, b := admitBind(t, r, emit.Shape{
@@ -168,6 +175,15 @@ func TestEventSourceFamilies(t *testing.T) {
 		}
 		for _, family := range []string{catalog.HTTPGatewayDurationSeconds, catalog.HTTPRequestBodyBytes, catalog.HTTPResponseBodyBytes, catalog.HTTPActiveRequests} {
 			want[fmt.Sprintf("%s{listener=%q}", family, name)] = true
+		}
+		for _, result := range []string{"done", "dead_letter", "skip", "dropped"} {
+			want[fmt.Sprintf("%s{listener=%q,protocol=%q,result=%q}", catalog.IngressMessagesTotal, name, protocol, result)] = true
+		}
+		for _, family := range []string{catalog.IngressHoldsTotal, catalog.IngressHeldMessages, catalog.IngressPausedPartitions} {
+			want[fmt.Sprintf("%s{listener=%q,protocol=%q}", family, name, protocol)] = true
+		}
+		if protocol == "nats" {
+			want[fmt.Sprintf("%s{listener=%q,protocol=%q}", catalog.IngressHoldExpiriesTotal, name, protocol)] = true
 		}
 		check := func(pts map[string]point, when string) {
 			t.Helper()
@@ -203,7 +219,10 @@ func TestEventSourceFamilies(t *testing.T) {
 			m.Sessions[p].Record(0, 1)
 		}
 		m.TLSHandshake.Record(0, 1)
-		m.Devices.Messages[emit.IngressAccepted].Add(0, 1)
+		for i := range emit.NumIngressResults {
+			m.Devices.Messages[i].Add(0, 1)
+			m.Source.Messages[i].Add(0, 1)
+		}
 		pts = collectNow(t, r, clk)
 		check(pts, "recorded")
 		if got := mustGet(t, pts, fmt.Sprintf(`%s{listener=%q,origin="upstream",protocol=%q,status_class="2xx"}`, catalog.HTTPListenerRequestsTotal, name, protocol)).value; got != 1 {
@@ -213,6 +232,70 @@ func TestEventSourceFamilies(t *testing.T) {
 	for k := range collectNow(t, r, clk) {
 		if strings.Contains(k, `protocol="kafka"`) && !strings.Contains(k, `"orders"`) || strings.Contains(k, `protocol="nats"`) && !strings.Contains(k, `"events"`) {
 			t.Errorf("%s is exported", k)
+		}
+	}
+}
+
+// Every handle of an event source for its messages records into the series that its index names, by the
+// protocol of the source.
+func TestEventSourceHandles(t *testing.T) {
+	r, clk := newTestRegistry(t, nil)
+	sources := []emit.EventSourceShape{
+		{Name: "orders", Protocol: emit.ProtoKafka}, {Name: "events", Protocol: emit.ProtoNATS}, {Name: "bridge", Protocol: emit.ProtoMQTT},
+	}
+	pl, b := admitBind(t, r, emit.Shape{Listeners: []string{"orders", "events", "bridge"}, EventSources: sources})
+	defer b.Release()
+	want := map[string]float64{}
+	n := 0
+	next := func(format string, args ...any) int {
+		n++
+		want[fmt.Sprintf(format, args...)] = float64(n)
+		return n
+	}
+	for _, src := range sources {
+		protocol := map[int]string{emit.ProtoKafka: "kafka", emit.ProtoNATS: "nats", emit.ProtoMQTT: "mqtt"}[src.Protocol]
+		m := pl.Listener(src.Name).Source
+		for i, result := range map[int]string{emit.IngressDone: "done", emit.IngressDeadLetter: "dead_letter", emit.IngressSkip: "skip", emit.IngressDropped: "dropped"} {
+			m.Messages[i].Add(0, uint64(next(catalog.IngressMessagesTotal+`{listener=%q,protocol=%q,result=%q}`, src.Name, protocol, result))) //nolint:gosec // G115: a handful of series
+		}
+		m.Holds.Add(1, uint64(next(catalog.IngressHoldsTotal+`{listener=%q,protocol=%q}`, src.Name, protocol)))       //nolint:gosec // G115: a handful of series
+		m.Held.Add(2, int64(next(catalog.IngressHeldMessages+`{listener=%q,protocol=%q}`, src.Name, protocol)))       // The stripes add up.
+		m.Paused.Add(3, int64(next(catalog.IngressPausedPartitions+`{listener=%q,protocol=%q}`, src.Name, protocol))) // So do these.
+		m.HoldExpiries.Add(0, uint64(1000+n))
+		if protocol == "nats" {
+			want[fmt.Sprintf(`%s{listener=%q,protocol=%q}`, catalog.IngressHoldExpiriesTotal, src.Name, protocol)] = float64(1000 + n)
+		}
+	}
+	pts := collectNow(t, r, clk)
+	for key, v := range want {
+		if got := mustGet(t, pts, key).value; got != v {
+			t.Errorf("%s = %v, want %v", key, got, v)
+		}
+	}
+	if got := len(familySeries(pts, catalog.IngressHoldExpiriesTotal)); got != 1 {
+		t.Errorf("%d sources count holds after which a message went back, want the one of NATS", got)
+	}
+}
+
+// A Revision without an event source takes its series away once the one before is gone, and a handle
+// that somebody still has records nothing that is exported.
+func TestEventSourceGoes(t *testing.T) {
+	r, clk := newTestRegistry(t, nil)
+	before, b1 := admitBind(t, r, emit.Shape{Listeners: []string{"web", "in"}, EventSources: []emit.EventSourceShape{{Name: "in", Protocol: emit.ProtoNATS}}})
+	gone := before.Listener("in").Source
+	gone.Held.Add(0, 1)
+	_, b2 := admitBind(t, r, emit.Shape{Listeners: []string{"web"}})
+	defer b2.Release()
+	b1.Retire()
+	if got := mustGet(t, collectNow(t, r, clk), catalog.IngressHeldMessages+`{listener="in",protocol="nats"}`).value; got != 1 {
+		t.Errorf("%v messages wait while the Revision with the source retires, want 1", got)
+	}
+	b1.Release()
+	gone.Held.Add(0, -1)
+	gone.Messages[emit.IngressDone].Add(0, 1)
+	for k := range collectNow(t, r, clk) {
+		if strings.Contains(k, `listener="in"`) {
+			t.Errorf("%s outlives the last Revision with the source", k)
 		}
 	}
 }
@@ -322,8 +405,8 @@ func TestEventSourceChangesItsBroker(t *testing.T) {
 func TestListenerSeriesAreCounted(t *testing.T) {
 	r, _ := newTestRegistry(t, nil)
 	s := emit.Shape{
-		Listeners: []string{"web", "devices", "orders"}, DeviceListeners: []string{"devices"},
-		EventSources: []emit.EventSourceShape{{Name: "orders", Protocol: emit.ProtoKafka}},
+		Listeners: []string{"web", "devices", "orders", "events", "bridge"}, DeviceListeners: []string{"devices"},
+		EventSources: []emit.EventSourceShape{{Name: "orders", Protocol: emit.ProtoKafka}, {Name: "events", Protocol: emit.ProtoNATS}, {Name: "bridge", Protocol: emit.ProtoMQTT}},
 	}
 	got := map[string]int{}
 	for _, u := range decideShape(t, r, s) {
@@ -338,16 +421,17 @@ func TestListenerSeriesAreCounted(t *testing.T) {
 	// Requests, active requests, connections and open connections, and what devices do.
 	const device = 5*3 + 1 + 3 + 1 + 2 + 2*5 + 11 + 3
 	const web = httpRequestSets + 1 + 9 + 3
-	// Requests and active requests, and the histograms but that of the TLS handshakes.
-	const source = 5*3 + 1
+	// Requests and active requests, the ends of messages and what waits or is paused, and the histograms
+	// but that of the TLS handshakes.
+	const source = 5*3 + 1 + 4 + 3
 	if want := device + 4*hist; got["devices"] != want {
 		t.Errorf("the listener of devices has %d series, want %d", got["devices"], want)
 	}
 	if want := web + 4*hist + emit.NumSessionProtocols*hist; got["web"] != want {
 		t.Errorf("the other listener has %d series, want %d", got["web"], want)
 	}
-	if want := source + 3*hist; got["orders"] != want {
-		t.Errorf("the event source has %d series, want %d", got["orders"], want)
+	if want := source + 3*hist; got["orders"] != want || got["bridge"] != want || got["events"] != want+1 {
+		t.Errorf("the event sources of Kafka, MQTT and NATS have %d, %d and %d series, want %d, %d and one more", got["orders"], got["bridge"], got["events"], want, want)
 	}
 
 	text, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "architecture", "10-observability.md"))
@@ -356,7 +440,7 @@ func TestListenerSeriesAreCounted(t *testing.T) {
 	}
 	for _, want := range []string{
 		fmt.Sprintf("[MQTT listener](07-multi-protocol.md#mqtt-listeners): each of these adds %d series.", got["devices"]),
-		fmt.Sprintf("[event source](07-multi-protocol.md#topic-ingress): each of these adds %d series.", got["orders"]),
+		fmt.Sprintf("[event source](07-multi-protocol.md#topic-ingress): each of these adds %d series, and one of NATS %d.", got["orders"], got["events"]),
 	} {
 		if !strings.Contains(string(text), want) {
 			t.Errorf("the section Cardinality budget does not say %q", want)

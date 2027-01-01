@@ -756,6 +756,32 @@ func TestBlockUntilDueWaitsForTheTimerDueThen(t *testing.T) {
 	}
 }
 
+// BlockUntilAwaited passes over an AfterFunc timer due at its time, and a timer
+// with a channel due at another one.
+func TestBlockUntilAwaitedWaitsForATimerWithAChannel(t *testing.T) {
+	f := New(epoch())
+	at := epoch().Add(time.Minute)
+	f.AfterFunc(time.Minute, func() {})
+	f.NewTimer(time.Hour)
+	errc := make(chan error, 1)
+	go func() { errc <- f.BlockUntilAwaited(t.Context(), at) }()
+	waitFor(t, "BlockUntilAwaited to block", func() bool { return waiting(f) })
+	select {
+	case err := <-errc:
+		t.Fatalf("BlockUntilAwaited returned %v though no timer with a channel is due at %v", err, at)
+	default:
+	}
+	f.NewTimerAt(at)
+	if err := returned(t, errc); err != nil {
+		t.Fatalf("BlockUntilAwaited = %v, want nil", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := f.BlockUntilAwaited(ctx, at.Add(time.Second)); !errors.Is(err, context.Canceled) {
+		t.Fatalf("BlockUntilAwaited after cancel = %v, want context.Canceled", err)
+	}
+}
+
 // BlockUntilAllDue returns once as many timers are due at its time as it was
 // asked for, however many others are armed.
 func TestBlockUntilAllDueWaitsForEveryTimer(t *testing.T) {

@@ -1,0 +1,30 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+    - name: https
+      protocol: https
+      port: 8443
+      hostnames: ["api.shop.example", "*.shop.example"]
+      tls:
+        certificates:
+          - name: api-shop
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+  stateStore:
+    driver: redis
+    url: {secretRef: {provider: env, name: RURALZ_STATE_STORE_URL}}
+  policies:
+    - name: jwt
+  eventSources:
+    - {name: kafka-wrong, upstream: k, topics: [orders/created, "orders.*", orders.created], group: g1}
+    - {name: nats-wrong, upstream: n, topics: ["orders.a*", "orders.>.x", "orders..x"], group: g1, stream: S}
+    - {name: nats-twice, upstream: n, topics: ["orders.>", returns, orders.created, "*.created", "returns.*.eu", "returns.7.*"], group: g2, stream: S}
+    - {name: nats-apart, upstream: n, topics: ["orders.*.eu", "orders.*.us", "returns.>", returns], group: g3, stream: S}
+    - {name: mqtt-wrong, upstream: m, topics: ["devices/#/x", "devices/a+", "$share/other/devices"], group: g1}
+    - {name: mqtt-fine, upstream: m, topics: ["devices/#", devices, "devices/+/state", "+", "$SYS/#"], group: g2}

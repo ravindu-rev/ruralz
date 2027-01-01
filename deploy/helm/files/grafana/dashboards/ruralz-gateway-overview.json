@@ -796,7 +796,7 @@
             "uid": "${datasource}"
           },
           "exemplar": false,
-          "expr": "sum by (listener, result) (rate(ruralz_ingress_messages_total{protocol=\"mqtt\"}[$__rate_interval]))",
+          "expr": "sum by (listener, result) (rate(ruralz_ingress_messages_total[$__rate_interval]) and on (instance, listener) ruralz_mqtt_connections)",
           "legendFormat": "{{listener}} {{result}}",
           "refId": "A"
         }

@@ -39,7 +39,7 @@ func topicDoc(name, topic, extra string) string {
 }
 
 // ingressDocs returns the Gateway of ingressSpec with the spec lines extra, its Upstreams
-// and Policies, and routes.
+// and Policies, and routes, beside a Route for each event source that none of them names.
 func ingressDocs(extra string, routes ...string) []string {
 	docs := []string{
 		doc("Gateway", "edge", ingressSpec+extra),
@@ -49,7 +49,18 @@ func ingressDocs(extra string, routes ...string) []string {
 	for _, name := range []string{"kafka", "nats", "mqtt"} {
 		docs = append(docs, doc("Upstream", name, "  protocol: "+name+"\n  endpoints: [{address: \"127.0.0.1:9092\"}]\n"))
 	}
-	return append(docs, routes...)
+	docs = append(docs, routes...)
+	for _, name := range []string{"orders", "events", "bridge"} {
+		named := slices.ContainsFunc(routes, func(rt string) bool {
+			_, sources, _ := strings.Cut(rt, "eventSources: [")
+			sources, _, _ = strings.Cut(sources, "]")
+			return slices.Contains(strings.Split(sources, ", "), name)
+		})
+		if !named {
+			docs = append(docs, topicDoc("rest-of-"+name, "{all...}", "  eventSources: ["+name+"]\n"))
+		}
+	}
+	return docs
 }
 
 // matchTopic returns the name of the Route that the Router of the listener or event source
@@ -191,6 +202,8 @@ func TestMessageChain(t *testing.T) {
 	h := brokerHarness(t, openFor(messagingtest.NewBroker().Open))
 	s := h.mustCompile(h.validate(ingressDocs("  policies: [{name: jwt}, {name: hdr}]\n",
 		routeDoc("site", "/", "web", ""), topicDoc("devices", "{all...}", ""),
+		topicDoc("orders", "{all...}", "  eventSources: [orders, events]\n  excludePolicies: [{name: jwt}]\n"),
+		topicDoc("bridge", "{all...}", "  eventSources: [bridge]\n  excludePolicies: [{name: jwt}]\n"),
 		policyDoc("hdr", "headers", `{"request":{"set":[{"name":"x-a","value":"1"}]},"response":{"set":[{"name":"x-b","value":"1"}]}}`, ""),
 	)...), nil).Snapshot
 	site, devices := routeOf(t, s, "site"), routeOf(t, s, "devices")

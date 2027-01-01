@@ -8,9 +8,9 @@
 // layers": it wires the packages of layers L0 to L6 and injects what an
 // import would climb for, such as the admin server's /metrics,
 // /config/dump, /debug/snapshots, /debug/upstreams and /tap handlers, the
-// openers of the State Store drivers and of the clients of message brokers,
-// the offline Policy checks (checks.Table()), the built-in Filter tables and
-// the CEL compiler.
+// openers of the State Store drivers and of the clients that publish to message
+// brokers and read from them, the offline Policy checks (checks.Table()), the
+// built-in Filter tables and the CEL compiler.
 //
 // # Start
 //
@@ -42,8 +42,9 @@
 // state and the snapshot compiler, both with the Node's RURALZ_REGION, the
 // registry of the long-lived streams and sessions, which a retiring snapshot
 // and the Drain ask to end (internal/gateway/stream), the retirer, the
-// request handler with the Response Cache replayer, the client listeners,
-// the readiness tracker, the admin server and its sockets, the /tap hub,
+// request handler with the Response Cache replayer, the event sources, whose
+// messages it takes as requests (internal/gateway/eventsource), the client
+// listeners, the readiness tracker, the admin server and its sockets, the /tap hub,
 // Last-Known-Good, the source watcher, the activation loader, sd_notify
 // with its watchdog, and the Drain. A Control-mode Node
 // (docs/architecture/04-control-plane-and-gitops.md "Control Stream") has
@@ -85,7 +86,8 @@
 // ends the boot. A process that finds a live lock holder is a handover
 // successor (Linux): it binds the admin port of the holder's candidate
 // without listening, boots that candidate with its sockets bound and not
-// listening, then runs the handover gate (internal/gateway/handover). Once
+// listening, then runs the handover gate (internal/gateway/handover). It
+// listens and starts its event sources once the holder accepted it. Once
 // it has taken the lock and sent MAINPID=, it records its admin port and
 // starts its watchdog, with its own interval when its environment enables
 // one, else with the interval its holder's accepted message carried, since
@@ -115,9 +117,11 @@
 //
 // Run returns the Drain's exit code (internal/gateway/drain): 0 after a
 // stop signal or an accepted handover, 1 after a failed part. The end of
-// Run's context counts as a stop signal. After the Drain deadline it stops,
+// Run's context counts as a stop signal. The event sources take no further
+// message from the start of the Drain on. After its deadline it stops,
 // in order, the Filter Components (once the last snapshot retired) and the
-// admin server, waits for the clients of message brokers, each of which closes
+// admin server, waits for the event sources, which have left their brokers by
+// then, and for the clients of message brokers, each of which closes
 // once its last message is confirmed, then stops the State Store manager with
 // its post-commit queue, and the telemetry runtime with its final flush, which
 // wait 2 s at most for what comes before them; Run then stops every remaining
@@ -146,6 +150,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/config/subst"
 	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
+	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/kafka"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/mqtt"
@@ -302,6 +307,10 @@ type process struct {
 	// of their Upstreams. The Node serves no Upstream of a broker protocol that has
 	// none.
 	brokers map[v1alpha1.UpstreamProtocol]messaging.Open
+	// consumers opens the clients that read the event sources from message brokers, by
+	// the protocol of their Upstreams. The Node serves no event source of a protocol
+	// that has none.
+	consumers map[v1alpha1.UpstreamProtocol]ingress.Open
 }
 
 // osProcess returns the process of the ruralzd binary.
@@ -322,6 +331,11 @@ func osProcess() process {
 			v1alpha1.UpstreamProtocolKafka: kafka.Open,
 			v1alpha1.UpstreamProtocolNATS:  nats.Open,
 			v1alpha1.UpstreamProtocolMQTT:  mqtt.Open,
+		},
+		consumers: map[v1alpha1.UpstreamProtocol]ingress.Open{
+			v1alpha1.UpstreamProtocolKafka: kafka.OpenConsumer,
+			v1alpha1.UpstreamProtocolNATS:  nats.OpenConsumer,
+			v1alpha1.UpstreamProtocolMQTT:  mqtt.OpenConsumer,
 		},
 	}
 }

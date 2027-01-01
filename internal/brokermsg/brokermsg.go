@@ -4,9 +4,11 @@
 // Package brokermsg holds the rules for what a message to a Kafka, NATS or
 // MQTT broker can hold: the topic or subject it goes to, the names of its
 // headers and the text in it (docs/architecture/07-multi-protocol.md
-// "Publishing from HTTP" and "Message options"). Validation checks the
-// messaging fields of an Upstream by them, and a Node what their expressions
-// give for a request.
+// "Publishing from HTTP" and "Message options"), and for what an event source
+// can read of such a broker ("Topic ingress" there). Validation checks the
+// messaging fields of an Upstream and the event sources of a Gateway by them,
+// and a Node what the expressions of an Upstream give for a request and what a
+// dead letter keeps of a message of another broker.
 //
 // One connection carries the messages of many requests, and a broker closes it
 // at a message that it cannot read. So the rules are at least as strict as the
@@ -128,6 +130,33 @@ func CheckText(protocol v1alpha1.UpstreamProtocol, text string) error {
 		return checkMQTT(text)
 	}
 	return nil
+}
+
+// Carries reports whether a message of protocol can have the header name with value, as
+// it came in a message of some broker. Kafka takes any bytes, and NATS a name of visible
+// ASCII characters without a colon and a value without a line break. What begins with
+// Nats- is an order to a NATS server, such as to empty the stream, which whoever sent the
+// other message does not give. For MQTT both are texts.
+func Carries(protocol v1alpha1.UpstreamProtocol, name, value string) bool {
+	switch protocol {
+	case v1alpha1.UpstreamProtocolKafka:
+		return true
+	case v1alpha1.UpstreamProtocolNATS:
+		const orders = "nats-"
+		if name == "" || len(name) >= len(orders) && strings.EqualFold(name[:len(orders)], orders) {
+			return false
+		}
+		for i := range len(name) {
+			if c := name[i]; c <= ' ' || c > '~' || c == ':' {
+				return false
+			}
+		}
+		return !strings.ContainsAny(value, "\r\n")
+	case v1alpha1.UpstreamProtocolMQTT:
+		return checkMQTT(name) == nil && checkMQTT(value) == nil
+	default:
+		return false
+	}
 }
 
 func checkKafka(name string) error {

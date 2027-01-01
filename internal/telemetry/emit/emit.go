@@ -385,8 +385,10 @@ type ListenerMetrics struct {
 	// Sessions records ruralz_http_session_duration_seconds; Session
 	// returns the handle of a protocol.
 	Sessions [NumSessionProtocols]Histogram
-	// Devices are for an mqtt or mqtts listener (Shape.DeviceListeners).
+	// Devices are for an mqtt or mqtts listener (Shape.DeviceListeners), and Source is
+	// for an event source (Shape.EventSources).
 	Devices DeviceMetrics
+	Source  EventSourceMetrics
 }
 
 // Session returns the histogram of the sessions of protocol, one of the

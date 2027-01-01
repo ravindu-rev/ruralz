@@ -23,8 +23,8 @@ import (
 // ignore at activation: listener ports, listener TLS and HTTP/3, listener
 // hostnames, what an mqtt listener has, trustedProxies, the OTLP endpoint and client TLS, the chunk
 // cap, the client pairs of stateStore.tls and stateStore.cache.tls, the
-// zone maps stateStore.zones and stateStore.cache.zones, and
-// stateStore.nodes.
+// zone maps stateStore.zones and stateStore.cache.zones,
+// stateStore.nodes, and the event sources.
 func (u *unit) gateway() {
 	g, ok := hub.Object[v1alpha1.Gateway](u.r)
 	if !ok || g == nil {
@@ -47,6 +47,7 @@ func (u *unit) gateway() {
 	if l := g.Spec.Limits; l != nil {
 		u.chunkCap(l)
 	}
+	u.eventSources(g)
 	if s := g.Spec.StateStore; s != nil {
 		base := specPath(diag.Field("stateStore"))
 		// stateStore.tls and stateStore.cache.tls take the client pair rule

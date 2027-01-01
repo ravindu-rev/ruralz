@@ -22,14 +22,6 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// A message holds a list of its User Properties, which takes headerBytes for each beside their text. One of
-// up to fewHeaders is not counted in the buffer budget, as the header section of an HTTP request is not,
-// which has no more field lines than that. A packet has room for many more, and then the list counts.
-const (
-	headerBytes = 32
-	fewHeaders  = 256
-)
-
 // link is the connection of one device. It has a Server of the protocol for itself, whose hooks so know
 // which connection they are told of.
 type link struct {
@@ -232,8 +224,8 @@ func (l *link) Publish(ctx context.Context, m *mqtt.Message) mqtt.Result {
 	for range m.Properties.User() {
 		headers++
 	}
-	if headers > fewHeaders {
-		release, ok := l.Reserve(int64(headers) * headerBytes)
+	if list := messaging.HeaderBytes(headers); list > 0 {
+		release, ok := l.Reserve(list)
 		if !ok {
 			return mqtt.Result{Code: packet.QuotaExceeded, Reason: codeNoMemory}
 		}

@@ -149,6 +149,7 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 		Composition: composition.New(composition.Deps{Clock: n.clk, Budget: n.budget, Units: n.units, Decoder: tools.cel}),
 		GraphQL:     graphql.NewEngine(t.Context(), graphql.EngineConfig{Clock: n.clk, Budget: n.budget, Units: n.units, Logger: slog.New(n.logs)}),
 		Meter:       n.meter, Clock: n.clk, Rand: lowDraws{}, Replayer: replayer,
+		HasConsumer: func(p v1alpha1.UpstreamProtocol) bool { return o.brokers[p] != nil },
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -86,26 +86,6 @@ func TestBrokerLogOfRefusals(t *testing.T) {
 	}
 }
 
-// TestBrokerLogOfWords checks what the log keeps of the words of a broker: one line of at
-// most 256 bytes, without characters that are not for reading and without half a character at
-// its end.
-func TestBrokerLogOfWords(t *testing.T) {
-	for _, tc := range []struct{ name, text, want string }{
-		{"plain", "no such topic", "no such topic"},
-		{"lines and controls", "one\r\n\x1b[31mtwo\x00\tthree  four\n", "one [31mtwo three four"},
-		{"direction and zero width", "a\u202eb\u200bc", "a b c"},
-		{"nothing to read", "\n\r\n", ""},
-		{"long", strings.Repeat("ab", 200), strings.Repeat("ab", 128)},
-		{"long, with a character over the bound", strings.Repeat("a", 255) + "éb", strings.Repeat("a", 255)},
-		{"long, with a space at the bound", strings.Repeat("a", 255) + " b", strings.Repeat("a", 255)},
-		{"not UTF-8", "a\xffb", "a\ufffdb"},
-	} {
-		if got := said(tc.text); got != tc.want {
-			t.Errorf("%s: said(%q) = %q, want %q", tc.name, tc.text, got, tc.want)
-		}
-	}
-}
-
 // TestBrokerWithoutALog checks a Node without a process log, whose Upstreams refuse messages
 // all the same.
 func TestBrokerWithoutALog(t *testing.T) {

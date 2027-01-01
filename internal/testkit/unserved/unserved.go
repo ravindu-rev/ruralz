@@ -16,13 +16,21 @@ import (
 )
 
 // Registry returns the registry of a build that serves what s says. Its
-// served-feature table has the protocols kafka, nats and mqtt and the messaging
-// of an Upstream, which the Event publishing track of M4 delivers: a build of M3
-// serves none of them, and one of M4 all. The Policy types are those of every
-// registry.
+// served-feature table has what two tracks of M4 deliver: with Event publishing
+// the protocols kafka, nats and mqtt and the messaging of an Upstream, and with
+// Event ingress the event sources and the MQTT listeners of a Gateway and the
+// Routes for their messages. A build of M3 serves none of them, and one of M4 all.
+// The Policy types are those of every registry.
 func Registry(s milestone.Serving) *registry.Registry {
 	events := milestone.Item{Milestone: 4, Track: milestone.EventPublishing}
+	ingress := milestone.Item{Milestone: 4, Track: milestone.EventIngress}
 	return registry.NewWith([]registry.Feature{
+		{Kind: v1alpha1.KindGateway, Path: "spec.eventSources", Planned: ingress},
+		{Kind: v1alpha1.KindGateway, Path: "spec.listeners[].mqtt", Planned: ingress},
+		{Kind: v1alpha1.KindGateway, Path: "spec.listeners[].protocol", Value: "mqtt", Planned: ingress},
+		{Kind: v1alpha1.KindGateway, Path: "spec.listeners[].protocol", Value: "mqtts", Planned: ingress},
+		{Kind: v1alpha1.KindRoute, Path: "spec.eventSources", Planned: ingress},
+		{Kind: v1alpha1.KindRoute, Path: "spec.match.topic", Planned: ingress},
 		{Kind: v1alpha1.KindUpstream, Path: "spec.messaging", Planned: events},
 		{Kind: v1alpha1.KindUpstream, Path: "spec.protocol", Value: "kafka", Planned: events},
 		{Kind: v1alpha1.KindUpstream, Path: "spec.protocol", Value: "nats", Planned: events},

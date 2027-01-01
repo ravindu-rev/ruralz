@@ -84,6 +84,7 @@ func sampleStatus() ([]upstream.Status, adminapi.Upstreams) {
 			Name: "invoices", Live: true, Breaker: resilience.BreakerStats{WindowLegs: 1, WindowFailures: 1, ConsecutiveFailures: 1},
 			Broker: &upstream.BrokerStatus{Kind: "refused", Reason: "the broker refused the sign-in of the Node"},
 		},
+		{Name: "readings", Live: true, Broker: &upstream.BrokerStatus{NoClient: true}},
 	}
 	want := adminapi.Upstreams{Upstreams: []adminapi.UpstreamInfo{
 		{
@@ -138,6 +139,12 @@ func sampleStatus() ([]upstream.Status, adminapi.Upstreams) {
 				Algorithm: "least-request", Effective: "least-request", Built: str("2026-09-26T11:00:00Z"),
 			}},
 			Endpoints: []adminapi.EndpointInfo{},
+		},
+		{
+			Name:      "readings",
+			Source:    adminapi.SourceInfo{Type: adminapi.SourceStatic},
+			Breaker:   adminapi.BreakerInfo{State: adminapi.BreakerClosed},
+			Balancers: []adminapi.BalancerInfo{}, Endpoints: []adminapi.EndpointInfo{},
 		},
 	}}
 	return st, want

@@ -60,6 +60,16 @@ type Listeners interface {
 	Close() error
 }
 
+// Sources are the event sources, whose messages come from brokers and not from a client
+// (eventsource.Engine). Its methods return at once.
+type Sources interface {
+	// Drain has them take no further message, for a Drain whose deadline is at by.
+	// The messages that are at work go on until shortly before that.
+	Drain(by time.Time)
+	// End cuts off the messages that are still at work, if any is.
+	End()
+}
+
 // Retirer holds the snapshots requests pin (retire.Holder).
 type Retirer interface {
 	// EndAll ends every pinned request, and every later pin, with reason
@@ -105,6 +115,9 @@ type Config struct {
 	// returns within a second, which the last Heartbeat of a Control-mode
 	// Node may take. nil without a source.
 	StopSource func()
+	// Sources stop taking messages at the Drain's start, so that the Nodes that stay
+	// get them. One of Stops waits for their end. nil on a Node without event sources.
+	Sources Sources
 	// GoAway asks the long-lived streams and sessions to end in the words of
 	// their protocols, each at a random time within window from now
 	// (stream.Registry.Drain). It returns at once and is called right after
@@ -121,8 +134,9 @@ type Config struct {
 	Connections func() int64
 	// Stops run in order once the requests have ended, within EndBound like
 	// them: the Node-wide Components, the admin server's shutdown, whose
-	// requests may be as slow to end as any other, and the end of the clients of
-	// message brokers, which may have a message without its confirmation.
+	// requests may be as slow to end as any other, the event sources, whose
+	// consumers say goodbye to their brokers, and the end of the clients of message
+	// brokers, which may have a message without its confirmation.
 	Stops []Step
 	// Steps run in order after them, within the exit bound, and begin at
 	// EndBound at the latest: the post-commit queue flush, then the telemetry
@@ -149,6 +163,7 @@ type Drainer struct {
 	notifier    Notifier
 	lock        Lock
 	stopSource  func()
+	sources     Sources
 	goAway      func(time.Duration)
 	connections func() int64
 	stops       []Step
@@ -205,6 +220,7 @@ func New(cfg Config) (*Drainer, error) {
 		notifier:    cfg.Notifier,
 		lock:        cfg.Lock,
 		stopSource:  cfg.StopSource,
+		sources:     cfg.Sources,
 		goAway:      cfg.GoAway,
 		connections: cfg.Connections,
 		stops:       slices.Clone(cfg.Stops),
@@ -424,9 +440,10 @@ func (d *Drainer) awaitStart(ctx context.Context) (kind, time.Time, bool) {
 }
 
 // begin runs the Drain's start: a handover's Drain mutes the Notifier
-// first; readiness fails; a stop signal sends STOPPING=1 with
-// STATUS=draining and a failure STATUS=draining; the source stops; the
-// lock, holder.json and admin.json are released.
+// first; readiness fails; the event sources take no further message; a stop
+// signal sends STOPPING=1 with STATUS=draining and a failure
+// STATUS=draining; the source stops; the lock, holder.json and admin.json
+// are released.
 func (d *Drainer) begin(ctx context.Context, k kind, s schedule) {
 	d.mu.Lock()
 	failErr := d.failErr
@@ -446,6 +463,12 @@ func (d *Drainer) begin(ctx context.Context, k kind, s schedule) {
 		d.readiness.Drain()
 		return nil
 	})
+	if d.sources != nil {
+		d.safely(ctx, "event sources", func(context.Context) error {
+			d.sources.Drain(s.deadline)
+			return nil
+		})
+	}
 	if d.notifier != nil {
 		switch k {
 		case kindSignal:
@@ -554,8 +577,9 @@ func (d *Drainer) step(ctx context.Context, s Step, latest time.Time) <-chan str
 	return over
 }
 
-// endWork ends what still runs at the deadline: every shard left shuts down,
-// the requests end with RZ-RT-016, and the retirer and the listeners close.
+// endWork ends what still runs at the deadline: the event sources, whose messages
+// have ended by then unless the deadline came early, every shard left shuts down, the
+// requests end with RZ-RT-016, and the retirer and the listeners close.
 // Where requests are left at EndWindow, the listeners close their connections
 // under them, and the retirer waits on until EndBound, so the last writes of
 // these requests come before the steps too. Then the parts without work stop.
@@ -564,6 +588,12 @@ func (d *Drainer) endWork(ctx context.Context, deadline time.Time) {
 	defer closeWindow()
 	bound, closeBound := d.until(ctx, deadline.Add(EndBound))
 	defer closeBound()
+	if d.sources != nil {
+		d.safely(window, "event sources", func(context.Context) error {
+			d.sources.End()
+			return nil
+		})
+	}
 	d.safely(window, "stop accepting", func(context.Context) error {
 		d.listeners.StopAccepting()
 		for i := range Waves {

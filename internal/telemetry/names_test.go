@@ -20,19 +20,20 @@ import (
 var update = flag.Bool("update", false, "rewrite the golden files under testdata")
 
 // fixedShape is the registry of the name identity gate: two listeners for
-// requests and one for devices, three Routes (one cached, one with GraphQL sessions, one an AI Route with a
-// Semantic Cache), two Upstreams and Policies at each scope, so that every
-// family has a series.
+// requests and one for devices, an event source that reads from NATS, three Routes (one
+// cached, one with GraphQL sessions, one an AI Route with a Semantic Cache), two
+// Upstreams and Policies at each scope, so that every family has a series.
 func fixedShape() emit.Shape {
 	mini := emit.AICallShape{Provider: "openai-prod", Model: "gpt-4.1-mini", Currency: "USD"}
 	claude := emit.AICallShape{Provider: "anthropic-prod", Model: "claude-sonnet-4-5", Currency: "USD"}
 	return emit.Shape{
-		Listeners: []string{"http", "https", "devices"},
+		Listeners: []string{"http", "https", "devices", "events"},
 		Routes:    []string{"orders", "stock", "users"},
 		Upstreams: []string{"orders-v1", "stock-v1", "order-events"},
 		Brokers:   []emit.BrokerShape{{Upstream: "order-events", Fetches: true}},
 
 		DeviceListeners: []string{"devices"},
+		EventSources:    []emit.EventSourceShape{{Name: "events", Protocol: emit.ProtoNATS}},
 		Policies: []emit.PolicyShape{
 			{Name: "cors-default", Type: "cors", Scopes: phase.Scopes(phase.ScopeGateway), Phases: phase.Of(phase.OnRequestHeaders, phase.OnResponse), Gateway: true},
 			{Name: "jwt-default", Type: "auth.jwt", Scopes: phase.Scopes(phase.ScopeGateway), Phases: phase.Of(phase.OnRequestHeaders), Codes: []string{"RZ-AUTH-001"}, Gateway: true},

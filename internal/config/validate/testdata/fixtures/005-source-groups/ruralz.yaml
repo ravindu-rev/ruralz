@@ -1,0 +1,40 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+    - name: https
+      protocol: https
+      port: 8443
+      hostnames: ["api.shop.example", "*.shop.example"]
+      tls:
+        certificates:
+          - name: api-shop
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+  stateStore:
+    driver: redis
+    url: {secretRef: {provider: env, name: RURALZ_STATE_STORE_URL}}
+  policies:
+    - name: jwt
+  eventSources:
+    - {name: kafka-a, upstream: k, topics: [orders, returns], group: g}
+    - {name: kafka-b, upstream: k-too, topics: [returns, stock], group: g}
+    - {name: kafka-other-topics, upstream: k, topics: [prices], group: g}
+    - {name: kafka-other-group, upstream: k, topics: [orders, returns], group: h}
+    - {name: kafka-other-broker, upstream: k-else, topics: [orders, returns], group: g}
+    - {name: kafka-other-user, upstream: k-user, topics: [orders, returns], group: g}
+    - {name: nats-a, upstream: n, topics: ["orders.>"], group: g, stream: S}
+    - {name: nats-b, upstream: n, topics: ["returns.>"], group: g, stream: S}
+    - {name: nats-other-stream, upstream: n, topics: ["orders.>"], group: g, stream: T}
+    - {name: nats-no-stream, upstream: n, topics: ["orders.>"], group: g}
+    - {name: nats-no-stream-too, upstream: n, topics: ["orders.>"], group: g}
+    - {name: nats-other-group, upstream: n, topics: ["orders.>"], group: h, stream: S}
+    - {name: mqtt-a, upstream: m, topics: ["devices/+/state"], group: g}
+    - {name: mqtt-b, upstream: m, topics: ["alarms/#", "devices/+/state"], group: g}
+    - {name: mqtt-other-topics, upstream: m, topics: ["devices/7/state", "devices/#"], group: g}
+    - {name: mqtt-other-group, upstream: m, topics: ["devices/+/state"], group: h}

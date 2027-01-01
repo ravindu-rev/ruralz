@@ -38,11 +38,15 @@ const (
 	NumDisconnectReasons
 )
 
-// Results of a message of a device: accepted, refused, dropped (catalog.IngressResults).
+// Results of a message that comes in: accepted, refused, dropped, done, dead_letter, skip
+// (catalog.IngressResults). A device has the first three, and an event source the last four.
 const (
 	IngressAccepted = iota
 	IngressRefused
 	IngressDropped
+	IngressDone
+	IngressDeadLetter
+	IngressSkip
 	NumIngressResults
 )
 

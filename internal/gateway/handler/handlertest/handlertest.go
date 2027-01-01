@@ -124,6 +124,8 @@ type Spec struct {
 	Legs snapshot.LegRunner
 	// MirrorLegs sends the Routes' mirror legs; nil has none.
 	MirrorLegs snapshot.MirrorLegs
+	// Letters publishes the dead letters of the event sources; nil has none.
+	Letters snapshot.LetterLegs
 	// Rollout counts what the snapshot answers; nil counts nothing.
 	Rollout *rollout.Handle
 	// ConsumerDigests are the Digests of the Consumers, by which an open connection
@@ -201,7 +203,7 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 	if s.StateStore != nil {
 		snap.StateStore = s.StateStore
 	}
-	snap.Validated, snap.Legs, snap.MirrorLegs, snap.Rollout = s.Validated, s.Legs, s.MirrorLegs, s.Rollout
+	snap.Validated, snap.Legs, snap.MirrorLegs, snap.Letters, snap.Rollout = s.Validated, s.Legs, s.MirrorLegs, s.Letters, s.Rollout
 	bound := map[string][]router.Route{}
 	for i := range s.Routes {
 		r := &s.Routes[i]

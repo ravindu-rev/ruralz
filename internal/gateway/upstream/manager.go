@@ -560,7 +560,7 @@ func (m *Manager) prepareLocked(s *Set, st *settings, c *Config, secrets secret.
 	rt.mu.Unlock()
 	s.ups[st.runtime] = u
 	if st.broker != nil {
-		if err := rt.broker.join(u, st, secrets); err != nil {
+		if err := rt.broker.use(u, st, c, secrets); err != nil {
 			return fmt.Errorf("upstream %q: %w", st.name, err)
 		}
 		return nil

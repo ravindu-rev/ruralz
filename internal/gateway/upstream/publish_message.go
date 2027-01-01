@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -40,13 +41,15 @@ var (
 	// errStreamed is a request body that is not in memory, which the gate of every
 	// Route to a broker Upstream rules out.
 	errStreamed = errors.New("upstream: the value of a message is not in memory")
+	// errReturns is a topic for a dead letter that would come back.
+	errReturns = errors.New("the event source of the dead letter reads this topic itself")
 )
 
 // outgoing is the message of one leg, without the trace context, and what it holds: one
-// of the places of its Upstream (broker.enter), the body of the request as its value,
-// and room in limits.maxBufferedBytes for what the request made of its texts. It holds
-// them until its leg has ended and the client has released it in every attempt, which
-// may be after the request.
+// of the places of its Upstream (broker.enter), the body of the request as its value, or
+// what a dead letter is made of, and room in limits.maxBufferedBytes for what the request
+// made of its texts. It holds them until its leg has ended and the client has released it
+// in every attempt, which may be after the request.
 type outgoing struct {
 	messaging.Message
 	// ready is set once the Message is written.
@@ -167,10 +170,41 @@ func (b *payload) Hold() (value []byte, release func(), err error) {
 	return h.Hold()
 }
 
-// write makes the message of the leg from req, the request as the Policies of the
-// Upstream left it in the first attempt. The error is a *LegError.
-func (p *publication) write(req *http.Request) error {
-	u, g, m := p.u, p.msg, p.u.rt.m
+// write makes the message of the leg: of the request as the Policies of the Upstream left
+// it in the first attempt, or of a dead letter. The error is a *LegError.
+func (p *publication) write() error {
+	u, g, m, l := p.u, p.msg, p.u.rt.m, p.letter
+	v := p.base()
+	if l != nil {
+		g.Value, g.Null, g.value = l.Message.Value, l.Message.Null, l.Hold()
+	} else if err := p.take(v); err != nil {
+		return err
+	}
+	if int64(len(g.Value)) > u.broker.producer.MaxValueBytes {
+		return p.unsent(codeRequestTooLarge, errValue, "")
+	}
+	room, err := p.texts(v)
+	if err != nil {
+		return err
+	}
+	if l != nil {
+		room += g.keep(u.broker, l)
+	}
+	if m.bodies != nil {
+		g.texts.Bind(m.bodies, body.Gate, p.o.Stripe)
+		if err := g.texts.Reserve(room); err != nil {
+			return p.unsent(body.CodeBudget, err, "")
+		}
+	}
+	g.ready = true
+	return nil
+}
+
+// take makes the body of the request that the Policies left the value of the message, and
+// that request the one that v has for the expressions of messaging. The body, which is
+// whole in memory, is not among what they read.
+func (p *publication) take(v *expr.Vars) error {
+	req := p.view.Request
 	h, ok := req.Body.(snapshot.BodyHolder)
 	if !ok {
 		return p.unsent(codeFault, errStreamed, "")
@@ -183,31 +217,7 @@ func (p *publication) write(req *http.Request) error {
 		}
 		return p.unsent(code, err, "")
 	}
-	g.Value, g.value = value, release
-	if int64(len(value)) > u.broker.producer.MaxValueBytes {
-		return p.unsent(codeRequestTooLarge, errValue, "")
-	}
-	room, err := p.texts(p.activation(req))
-	if err != nil {
-		return err
-	}
-	if m.bodies != nil {
-		g.texts.Bind(m.bodies, body.Gate, p.o.Stripe)
-		if err := g.texts.Reserve(room); err != nil {
-			return p.unsent(body.CodeBudget, err, "")
-		}
-	}
-	g.ready = true
-	return nil
-}
-
-// activation returns what the expressions of messaging read: the base variables, with
-// req as the request. The body, which is whole in memory, is not among them.
-func (p *publication) activation(req *http.Request) *expr.Vars {
-	v := &expr.Vars{}
-	if b := p.o.X.Vars(); b != nil {
-		*v = *b
-	}
+	p.msg.Value, p.msg.value = value, release
 	r := &expr.Request{Method: req.Method, Header: req.Header}
 	if c := v.Request; c != nil {
 		r.Scheme, r.Host, r.Path, r.PathParams = c.Scheme, c.Host, c.Path, c.PathParams
@@ -217,7 +227,7 @@ func (p *publication) activation(req *http.Request) *expr.Vars {
 		r.SetRawQuery(u.RawQuery)
 	}
 	v.Request = r
-	return v
+	return nil
 }
 
 // texts writes the topic, the key, the headers and the ID of the message, and returns
@@ -233,7 +243,15 @@ func (p *publication) texts(v *expr.Vars) (room int64, err error) {
 	text := func(s string) error { return brokermsg.CheckText(protocol, s) }
 	g.Topic = t.topic
 	if t.topicExpr != nil {
-		topic := func(s string) error { return brokermsg.CheckComputedTopic(protocol, s) }
+		topic := func(s string) error {
+			if err := brokermsg.CheckComputedTopic(protocol, s); err != nil {
+				return err
+			}
+			if l := p.letter; l != nil && slices.ContainsFunc(l.Read, func(read string) bool { return brokermsg.Overlap(protocol, read, s) }) {
+				return errReturns
+			}
+			return nil
+		}
 		if g.Topic, err = computed(t.topicExpr, "topicExpression", emit.CELTopicExpression, topic); err != nil {
 			return 0, err
 		}

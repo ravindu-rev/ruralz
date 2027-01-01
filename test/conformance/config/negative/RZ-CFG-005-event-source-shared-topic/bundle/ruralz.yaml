@@ -1,0 +1,43 @@
+apiVersion: ruralz/v1alpha1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+  eventSources:
+    - name: devices
+      upstream: devices
+      topics: ["devices/+/state", "$share/others/devices/+/alarm"]
+      group: ruralz
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: devices
+spec:
+  protocol: mqtt
+  endpoints:
+    - address: "mqtt.shop.svc:1883"
+---
+apiVersion: ruralz/v1alpha1
+kind: Upstream
+metadata:
+  name: hooks
+spec:
+  protocol: http
+  endpoints:
+    - address: "hooks.shop.svc:8080"
+---
+apiVersion: ruralz/v1alpha1
+kind: Route
+metadata:
+  name: hooks
+spec:
+  match:
+    topic: "devices/{device}/{kind}"
+  eventSources: [devices]
+  upstreams:
+    - name: hooks

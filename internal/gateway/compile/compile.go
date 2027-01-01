@@ -104,6 +104,9 @@ type Deps struct {
 	StateStores StateStores
 	// Upstreams holds the Node's Upstream runtimes. Required.
 	Upstreams *upstream.Manager
+	// HasConsumer reports whether the Node can read from the message brokers of a
+	// protocol for its event sources; nil means from none.
+	HasConsumer func(v1alpha1.UpstreamProtocol) bool
 	// Composition is the composition engine. Required.
 	Composition *composition.Engine
 	// Models are what the calls of AI Routes to LLM providers take of the Node.
@@ -409,7 +412,7 @@ func (c *Compiler) Compile(ctx context.Context, in Input) (*Compiled, diag.List,
 	if ds, err := b.stores(ctx); err != nil || len(ds) > 0 {
 		return nil, ds, err
 	}
-	// Step 10: compile Filters, Upstreams, Routes and Routers.
+	// Step 10: compile Filters, Upstreams, Routes, Routers and event sources.
 	if ds, err := b.compile(ctx); err != nil || len(ds) > 0 {
 		return nil, ds, err
 	}

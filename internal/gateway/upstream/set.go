@@ -201,10 +201,12 @@ type Upstream struct {
 	secured bool
 	// broker is set for protocols kafka, nats and mqtt, which have none of hashKey,
 	// source, tls, bal and pending. link leads to the client that publishes, and lent
-	// is what the snapshot lends it; both are nil for an Upstream without a topic.
-	broker *brokerSettings
-	link   *link
-	lent   *access
+	// is what the snapshot lends it; both are nil for an Upstream that nothing publishes
+	// to. sources is the way of the event sources that read the Upstream, or nil.
+	broker  *brokerSettings
+	link    *link
+	lent    *access
+	sources *sourceWay
 }
 
 // Name returns the Upstream's metadata.name.

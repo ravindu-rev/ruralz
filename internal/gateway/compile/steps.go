@@ -40,8 +40,9 @@ func Serve(pl *pipeline.Pipeline, v *hub.Validated, files *tree.FileTable) (diag
 // serve is the serve check, step 7 of the validation gate: every resource
 // of v, whether a Route reaches it or not, against what the release serves
 // (pipeline.Pipeline.Unserved, which ruralz warns from), against the message
-// brokers that the Node has clients for and, on a Node in FIPS 140-3 mode,
-// against what that mode excludes. It returns every RZ-CFG-040 finding, sorted.
+// brokers that the Node has clients for, and those that it can read from for the event
+// sources, and, on a Node in FIPS 140-3 mode, against what that mode excludes. It returns
+// every RZ-CFG-040 finding, sorted.
 func (c *Compiler) serve(v *hub.Validated, loc locator) (diag.List, error) {
 	out, err := c.d.Pipeline.Unserved(v.Bundle, loc.files)
 	if err != nil {
@@ -59,6 +60,15 @@ func (c *Compiler) serve(v *hub.Validated, loc locator) (diag.List, error) {
 				out = append(out, loc.finding(registry.CodeUnserved, r, path, fmt.Errorf("%w %s", errNoClient, protocol)))
 			}
 		}
+		if gw, ok := hub.Object[v1alpha1.Gateway](r); ok && gw != nil && !refused(r, specPath("eventSources")) {
+			for _, src := range gw.Spec.EventSources {
+				u, ok := v.Bundle.Upstream(src.Upstream)
+				if ok && !c.consumes(u.Spec.Protocol) {
+					path := specPath("eventSources").Append(diag.Keyed("name", src.Name), diag.Field("upstream"))
+					out = append(out, loc.finding(registry.CodeUnserved, r, path, fmt.Errorf("%w %s", errNoConsumer, u.Spec.Protocol)))
+				}
+			}
+		}
 		if c.d.FIPS {
 			for _, path := range http3Fields(r) {
 				out = append(out, loc.finding(registry.CodeUnserved, r, path, errFIPS))
@@ -69,8 +79,17 @@ func (c *Compiler) serve(v *hub.Validated, loc locator) (diag.List, error) {
 	return out, nil
 }
 
-// errNoClient is the finding of an Upstream whose message broker the Node cannot talk to.
-var errNoClient = errors.New("this build has no client for the protocol")
+// consumes reports whether the Node has a consumer for the protocol of an event source.
+func (c *Compiler) consumes(p v1alpha1.UpstreamProtocol) bool {
+	return c.d.HasConsumer != nil && c.d.HasConsumer(p)
+}
+
+// errNoClient is the finding of an Upstream whose message broker the Node cannot talk to,
+// and errNoConsumer that of an event source whose broker it cannot read from.
+var (
+	errNoClient   = errors.New("this build has no client for the protocol")
+	errNoConsumer = errors.New("this build has no consumer for the protocol")
+)
 
 // errFIPS is the finding of a field that asks for HTTP/3 on a Node in FIPS
 // 140-3 mode: quic-go protects the first packets of a connection outside

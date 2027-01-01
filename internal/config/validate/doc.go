@@ -72,7 +72,13 @@
 //     itself, with fields that its protocol has a use for, a topic and header
 //     names that its messages can have (internal/brokermsg), credentials by
 //     which a Node signs in to its brokers, and a topic or topicExpression where
-//     a Route publishes to it; a Policy filterClass the
+//     a Route publishes to it; event sources that each have a name no listener
+//     has, a Route that names them, a kafka, nats or mqtt Upstream, fields and
+//     topics that its protocol has, at most 1,000 of them for a group of nats or
+//     mqtt and no two for one message, messages that no other source of the group
+//     takes, a broker Upstream with a topic for their dead letters that they do
+//     not read themselves, and for the kafka ones together at most a quarter of
+//     limits.maxBufferedBytes; a Policy filterClass the
 //     registry accepts; a Consumer quota window of at least 1s in whole
 //     seconds and an amount a budget can count (internal/ai/price); the
 //     file of pinned content as a path below the Bundle root; the

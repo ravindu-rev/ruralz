@@ -31,7 +31,7 @@ func openFor(open messaging.Open) map[v1alpha1.UpstreamProtocol]messaging.Open {
 }
 
 // brokerHarness returns a harness of a build that serves broker Upstreams, whose Node
-// has the clients of brokers for them.
+// has the clients of brokers for them, and consumers of the same protocols.
 func brokerHarness(t *testing.T, brokers map[v1alpha1.UpstreamProtocol]messaging.Open) *harness {
 	t.Helper()
 	h := newHarnessOf(t, previewToolchain, func(d *Deps) {
@@ -39,6 +39,7 @@ func brokerHarness(t *testing.T, brokers map[v1alpha1.UpstreamProtocol]messaging
 			Clock: d.Clock, Resolver: discoverytest.NoNames{}, Rand: fixedSource{}, Dial: noDial,
 			Brokers: brokers, Credentials: upstreamcred.NewRegistry(upstreamcred.Options{Clock: d.Clock}),
 		})
+		d.HasConsumer = func(p v1alpha1.UpstreamProtocol) bool { return brokers[p] != nil }
 	})
 	h.ups = h.deps.Upstreams
 	return h

@@ -154,6 +154,12 @@ func (r *fakeRetirer) Close(ctx context.Context) error {
 	return r.slow.wait(ctx, "retirer")
 }
 
+// fakeSources records how long its messages have at a Drain. A nil *fakeSources panics.
+type fakeSources struct{ ev *events }
+
+func (s *fakeSources) Drain(by time.Time) { s.ev.add("sources until " + by.Sub(s.ev.start).String()) }
+func (s *fakeSources) End()               { s.ev.add("sources end") }
+
 // captureHandler keeps every record as "LEVEL message key=value ...".
 type captureHandler struct {
 	mu   sync.Mutex

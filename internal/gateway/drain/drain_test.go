@@ -691,6 +691,85 @@ func TestGoAwayPanicDoesNotStopTheDrain(t *testing.T) {
 	}
 }
 
+// TestEventSourcesDrain checks that the event sources hear of the Drain as it starts, with
+// its deadline, and that what is left of their messages ends where the deadline phase
+// begins, before anything else: in time, after a jump, in a Drain that goes straight there,
+// and where the context of Run ends.
+func TestEventSourcesDrain(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		drain func(t *testing.T, r *rig, cancel func())
+		until string
+		// before is what the Drain does before it tells them.
+		before []string
+		end    time.Duration
+	}{
+		{"a stop signal", func(t *testing.T, r *rig, _ func()) {
+			r.d.Signal()
+			r.stepWaves(t, 5*sec, Waves)
+			r.step(t, 25*sec)
+		}, "25s", []string{"readiness"}, 25 * sec},
+		{"a handover", func(t *testing.T, r *rig, _ func()) {
+			r.d.Handover()
+			r.stepWaves(t, 0, Waves)
+			r.step(t, 20*sec)
+		}, "20s", []string{"mute", "readiness"}, 20 * sec},
+		{"a failure", func(t *testing.T, r *rig, _ func()) {
+			r.d.Fail(errors.New("no"))
+			r.stepWaves(t, 5*sec, Waves)
+			r.step(t, 25*sec)
+		}, "25s", []string{"readiness"}, 25 * sec},
+		{"a jump", func(t *testing.T, r *rig, _ func()) {
+			r.d.Signal()
+			r.step(t, 2*sec)
+			r.d.Signal()
+		}, "25s", []string{"readiness"}, 2 * sec},
+		{"a Node that never was ready", func(_ *testing.T, r *rig, _ func()) {
+			r.ready.answered, r.lis.bound = false, false
+			r.d.Signal()
+		}, "0s", []string{"readiness"}, 0},
+		{"the end of Run's context", func(t *testing.T, r *rig, cancel func()) {
+			r.d.Signal()
+			r.step(t, 3*sec)
+			cancel()
+		}, "25s", []string{"readiness"}, 3 * sec},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, func(r *rig, c *Config) { c.Sources = &fakeSources{ev: r.ev} })
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			r.run(ctx)
+			tc.drain(t, r, cancel)
+			r.finished(t)
+			got := r.ev.all()
+			if start := eventsAt(0, append(tc.before, "sources until "+tc.until)...); !slices.Equal(got[:len(start)], start) {
+				t.Errorf("the Drain starts with %q, want %q", got, start)
+			}
+			end := slices.Index(got, eventsAt(tc.end, "sources end")[0])
+			if end < 0 || got[end+1] != eventsAt(tc.end, "stop")[0] || slices.ContainsFunc(got[:end], func(s string) bool { return s == eventsAt(tc.end, "endall")[0] }) {
+				t.Errorf("events %q, want the end of the messages where the deadline phase begins", got)
+			}
+		})
+	}
+}
+
+// TestEventSourcesPanicDoesNotStopTheDrain checks that a fault in the event sources leaves
+// the rest of the Drain as it is, and shows in the exit code.
+func TestEventSourcesPanicDoesNotStopTheDrain(t *testing.T) {
+	r := newRig(t, func(_ *rig, c *Config) { c.Sources = (*fakeSources)(nil) })
+	r.run(t.Context())
+	r.d.Signal()
+	r.d.Signal()
+	if code := r.finished(t); code != setting.ExitRuntime {
+		t.Errorf("exit code = %d, want %d", code, setting.ExitRuntime)
+	}
+	want := eventsAt(0, "readiness", "stopping", "source", "lock")
+	r.wantEvents(t, append(want, deadlineEvents(0)...))
+	if n := r.logs.count("ERROR drain step panicked", "step=event sources"); n != 2 {
+		t.Errorf("%d panic records, want 2", n)
+	}
+}
+
 // TestOptionalPartsMayBeMissing checks a Drainer without Notifier, lock,
 // source, long-lived streams, parts to stop or steps, as in a process that
 // holds no lock.

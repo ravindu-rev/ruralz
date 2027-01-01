@@ -276,6 +276,7 @@ func noopListenerMetrics() *emit.ListenerMetrics {
 		Active:          noopGauge{},
 		TLSHandshake:    noopHist{},
 		Devices:         emit.NoopDevices(),
+		Source:          *emit.NoopEventSource(),
 	}
 	for p := range m.OpenConns {
 		m.OpenConns[p] = noopGauge{}

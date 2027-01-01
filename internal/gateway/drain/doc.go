@@ -38,10 +38,11 @@
 //
 // Offsets from a stop signal (target values):
 //
-//	0 s         readiness fails (/readyz 503 draining); STOPPING=1 and
-//	            STATUS=draining; the source stops, so nothing more
-//	            activates and a pending Revision is dropped; the
-//	            data-directory lock, holder.json and admin.json are released
+//	0 s         readiness fails (/readyz 503 draining); the event sources
+//	            take no further message; STOPPING=1 and STATUS=draining;
+//	            the source stops, so nothing more activates and a pending
+//	            Revision is dropped; the data-directory lock, holder.json
+//	            and admin.json are released
 //	0 to 5 s    accept window, while balancers observe /readyz
 //	5 s         stop accepting: each client listener's dispatching
 //	            listener closes
@@ -51,15 +52,17 @@
 //	            HTTP/1.1 ones close and its busy ones get Connection: close;
 //	            over the same window the long-lived streams and sessions are
 //	            asked to end, each at one uniformly random time
+//	23 s        the messages of event sources that are still at work end, and
+//	            their consumers say goodbye to the brokers
 //	25 s        Drain deadline: every shard left shuts down, and the
 //	            remaining work ends with RZ-RT-016 through the ending
 //	            protocol (retire.Holder.EndAll); the deadline's record
 //	            counts the connections left and the requests ended
 //	25 to 27 s  the retirer closes once the last request is over, then the
 //	            listeners, then the parts of [Config].Stops: the Node-wide
-//	            Components, the admin server and the clients of message
-//	            brokers. The connections still open 1.5 s after the deadline
-//	            close under their requests
+//	            Components, the admin server, the event sources and the
+//	            clients of message brokers. The connections still open 1.5 s
+//	            after the deadline close under their requests
 //	25 to 29 s  once that is over, at 27 s at the latest, the steps of
 //	            [Config].Steps in order: first the last writes to the State
 //	            Store, those of the post-commit queue, for 2 s at most
@@ -99,8 +102,9 @@
 //
 // The Drainer drives the Node's parts through small interfaces:
 // readiness.Tracker ([Readiness]), sdnotify.Notifier ([Notifier]),
-// nodedir.Lock ([Lock]), listener.Set ([Listeners]) and retire.Holder
-// ([Retirer]); the source's stop and the shutdown [Step] values are
+// nodedir.Lock ([Lock]), listener.Set ([Listeners]), eventsource.Engine
+// ([Sources]) and retire.Holder ([Retirer]); the source's stop and the
+// shutdown [Step] values are
 // functions, so the handover can wrap the lock to send released once it is
 // released. Time comes from an injected clock.Clock and the jitter from an
 // injected rand.Source, so the timeline runs in controlled time in tests

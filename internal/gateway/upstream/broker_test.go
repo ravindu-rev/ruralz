@@ -238,11 +238,15 @@ func (s *turning) Watch(r secret.Ref, fn func(secret.Value) error) func() {
 	}
 }
 
-// watchers returns how many watch the file name.
-func (s *turning) watchers(name string) int {
+// watchers returns how many watch a value.
+func (s *turning) watchers() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.watch[fileRef(name)])
+	n := 0
+	for _, ws := range s.watch {
+		n += len(ws)
+	}
+	return n
 }
 
 // turn gives the file name a new value and tells its watchers, whose errors it returns.
@@ -930,7 +934,7 @@ func TestBrokerRotationOfTheNewestSnapshot(t *testing.T) {
 	waitFor(t, "the client with the value of the older", func() bool { return f.left() == 1 && passwordOf(f.client()) == "older" })
 	_ = s.Close()
 	waitFor(t, "the end", func() bool { return f.left() == 0 })
-	if a, b := older.watchers("password"), newer.watchers("password"); a != 0 || b != 0 {
+	if a, b := older.watchers(), newer.watchers(); a != 0 || b != 0 {
 		t.Errorf("%d and %d watch the secrets of snapshots that are gone", a, b)
 	}
 }
@@ -1055,7 +1059,7 @@ func TestBrokerUpstreamWithoutTopic(t *testing.T) {
 	if _, err := f.upstream(s, events).Leg(t.Context(), o, Target{}); codeOf(err) != codeFault {
 		t.Errorf("a leg = %v, want %s", err, codeFault)
 	}
-	if got := f.brokerStatus(); got != (BrokerStatus{}) {
-		t.Errorf("status = %+v, want nothing", got)
+	if got := f.brokerStatus(); got != (BrokerStatus{NoClient: true}) {
+		t.Errorf("status = %+v, want that of an Upstream without a client", got)
 	}
 }

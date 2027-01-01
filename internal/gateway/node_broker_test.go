@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/x509"
 	"io"
+	"maps"
 	"slices"
 	"testing"
 
@@ -27,19 +28,22 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-// TestProcessClientsOfBrokers: the process of the binary has a client for every message
-// broker that an Upstream can name, so no build refuses one for the lack of a client, and
-// none for a protocol that is not published to.
+// TestProcessClientsOfBrokers: the process of the binary has two clients for every message
+// broker that an Upstream can name, one to publish with and one to read its event sources,
+// so no build refuses one for the lack of a client, and none for any other protocol.
 func TestProcessClientsOfBrokers(t *testing.T) {
-	brokers := osProcess().brokers
-	for _, p := range []v1alpha1.UpstreamProtocol{v1alpha1.UpstreamProtocolKafka, v1alpha1.UpstreamProtocolNATS, v1alpha1.UpstreamProtocolMQTT} {
-		if brokers[p] == nil {
-			t.Errorf("the process has no client for %s", p)
+	p := osProcess()
+	for _, protocol := range []v1alpha1.UpstreamProtocol{v1alpha1.UpstreamProtocolKafka, v1alpha1.UpstreamProtocolNATS, v1alpha1.UpstreamProtocolMQTT} {
+		if p.brokers[protocol] == nil {
+			t.Errorf("the process has no client that publishes to %s", protocol)
+		}
+		if p.consumers[protocol] == nil {
+			t.Errorf("the process has no client that reads from %s", protocol)
 		}
 	}
-	for p := range brokers {
-		if !brokermsg.IsBroker(p) {
-			t.Errorf("the process has a client that publishes to %s, which is no message broker", p)
+	for _, protocol := range slices.Concat(slices.Collect(maps.Keys(p.brokers)), slices.Collect(maps.Keys(p.consumers))) {
+		if !brokermsg.IsBroker(protocol) {
+			t.Errorf("the process has a client for %s, which is no message broker", protocol)
 		}
 	}
 }

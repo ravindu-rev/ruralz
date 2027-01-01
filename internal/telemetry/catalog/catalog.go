@@ -175,6 +175,10 @@ const (
 	GraphQLSessionOperationsTotal       = "ruralz_graphql_session_operations_total"
 	GraphQLSessionOperationSeconds      = "ruralz_graphql_session_operation_duration_seconds"
 	IngressMessagesTotal                = "ruralz_ingress_messages_total"
+	IngressHoldsTotal                   = "ruralz_ingress_holds_total"
+	IngressHeldMessages                 = "ruralz_ingress_held_messages"
+	IngressPausedPartitions             = "ruralz_ingress_paused_partitions"
+	IngressHoldExpiriesTotal            = "ruralz_ingress_hold_expiries_total"
 	ConfigRevisionInfo                  = "ruralz_config_revision_info"
 	ConfigActivationsTotal              = "ruralz_config_activations_total"
 	ConfigActivationDurationSeconds     = "ruralz_config_activation_duration_seconds"
@@ -258,12 +262,28 @@ func MQTTDisconnectReasons() []string {
 	}
 }
 
+// MessageProtocols returns the protocol values of the ruralz_ingress families in
+// label order: those of the brokers that an event source reads from, of which
+// devices speak mqtt.
+func MessageProtocols() []string { return []string{ProtocolKafka, ProtocolNATS, ProtocolMQTT} }
+
 // IngressResults returns the result values of ruralz_ingress_messages_total in
-// label order, which say of a message of a device that an Upstream or a Policy
-// accepted it; that it was refused, and the device knows that; or that it was
-// dropped, which the device does not learn
+// label order: those of DeviceResults and of EventSourceResults.
+func IngressResults() []string {
+	return []string{"accepted", "refused", "dropped", "done", "dead_letter", "skip"}
+}
+
+// DeviceResults returns those of IngressResults that say of a message of a device
+// that an Upstream or a Policy accepted it; that it was refused, and the device knows
+// that; or that it was dropped, which the device does not learn
 // (docs/architecture/07-multi-protocol.md "Answers").
-func IngressResults() []string { return []string{"accepted", "refused", "dropped"} }
+func DeviceResults() []string { return []string{"accepted", "refused", "dropped"} }
+
+// EventSourceResults returns those of IngressResults that say of a message of an event
+// source that it was too large to be read, so that nobody gets it; that it is done; or
+// that it was poison, and became a dead letter or was skipped
+// (docs/architecture/07-multi-protocol.md "How a message ends").
+func EventSourceResults() []string { return []string{"dropped", "done", "dead_letter", "skip"} }
 
 // SessionProtocols returns, in label order, the protocol values of the
 // requests that last as long as their client and Upstream talk, which
@@ -399,6 +419,7 @@ func gatewayFamilies() []Family {
 	proto := Label{Name: "protocol", Values: ConnectionProtocols()}
 	session := Label{Name: proto.Name, Values: SessionProtocols()}
 	reqProto := Label{Name: proto.Name, Values: RequestProtocols()}
+	msgProto := Label{Name: proto.Name, Values: MessageProtocols()}
 	version := Label{Name: "version", Values: MQTTVersions()}
 	sc := Label{Name: "status_class", Values: statusClasses()}
 	ph := phaseLabel()
@@ -469,7 +490,11 @@ func gatewayFamilies() []Family {
 		{SSEBufferedTotal, Counter, BoundsNone, "{responses}", []Label{route}, ClassRoute, false},
 		{GraphQLSessionOperationsTotal, Counter, BoundsNone, "{operations}", []Label{route, {Name: "result", Values: SessionOperationResults()}}, ClassRoute, false},
 		{GraphQLSessionOperationSeconds, Histogram, BoundsControl, "s", []Label{route, {Name: "type", Values: SessionOperationTypes()}}, ClassRoute, false},
-		{IngressMessagesTotal, Counter, BoundsNone, "{messages}", []Label{lis, {Name: proto.Name, Values: []string{ProtocolMQTT}}, {Name: "result", Values: IngressResults()}}, ClassListener, false},
+		{IngressMessagesTotal, Counter, BoundsNone, "{messages}", []Label{lis, msgProto, {Name: "result", Values: IngressResults()}}, ClassListener, false},
+		{IngressHoldsTotal, Counter, BoundsNone, "{holds}", []Label{lis, msgProto}, ClassListener, false},
+		{IngressHeldMessages, Gauge, BoundsNone, "{messages}", []Label{lis, msgProto}, ClassListener, false},
+		{IngressPausedPartitions, Gauge, BoundsNone, "{partitions}", []Label{lis, msgProto}, ClassListener, false},
+		{IngressHoldExpiriesTotal, Counter, BoundsNone, "{holds}", []Label{lis, {Name: proto.Name, Values: []string{ProtocolNATS}}}, ClassListener, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []Label{{Name: "revision"}, {Name: "role", Values: []string{"active", "lkg"}}}, ClassListener, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []Label{{Name: "result", Values: []string{"activated", "rejected"}}, code}, ClassListener, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []Label{{Name: "stage", Values: []string{"verify", "plugin_compile", "compile", "swap", "total"}}, {Name: "size_class", Values: []string{"le1000", "le10000", "gt10000"}}}, ClassListener, false},
@@ -803,6 +828,9 @@ const (
 	// ReasonBrokerUnreachable is raised for the Upstream of a message broker
 	// (docs/architecture/07-multi-protocol.md "Connections to brokers").
 	ReasonBrokerUnreachable
+	// ReasonEventSourceDown is raised for an event source that takes no messages
+	// (docs/architecture/07-multi-protocol.md "Limits of an event source").
+	ReasonEventSourceDown
 	NumReasons
 )
 
@@ -826,7 +854,7 @@ func ReasonNames() []string {
 		"plugin_parked_bound_low", "plugin_memlimit", "plugin_compiler_missing", "revision_signature_off",
 		"plugin_signature_off", "oci_sequence_mark_invalid", "revocation_sequence_gap", "revocation_write_failed",
 		"revocation_file_stale", "detached", "state_store_memory_multi_node", "node_count_unknown",
-		"broker_unreachable",
+		"broker_unreachable", "event_source_down",
 	}
 }
 
@@ -1036,9 +1064,15 @@ const (
 	KeyAction      = "action"
 	KeyDetectors   = "detectors"
 	KeyUninspected = "uninspected"
-	// A partition of Kafka: its topic and number, the offset that a consumer was
+	// A message of an event source: where its broker has it, and how often it was tried
+	// with the status of the last time.
+	KeyEventSource = "event_source"
+	KeyTopic       = "topic"
+	KeyPosition    = "position"
+	KeyStatus      = "status"
+	KeyAttempts    = "attempts"
+	// A partition of Kafka beside its topic: its number, the offset that a consumer was
 	// at, and the one at which it goes on.
-	KeyTopic      = "topic"
 	KeyPartition  = "partition"
 	KeyOffset     = "offset"
 	KeyNextOffset = "next_offset"

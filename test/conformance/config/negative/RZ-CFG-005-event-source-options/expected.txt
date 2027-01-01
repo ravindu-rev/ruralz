@@ -1,0 +1,4 @@
+ruralz.yaml:14:14 error RZ-CFG-005 Gateway/edge spec.eventSources[name=devices].group: group "ruralz/devices" of event source "devices": the name of a shared subscription has no /, + and #
+ruralz.yaml:15:15 error RZ-CFG-005 Gateway/edge spec.eventSources[name=devices].stream: stream of an event source applies to protocol nats only, and Upstream "events" has protocol mqtt
+ruralz.yaml:16:14 error RZ-CFG-005 Gateway/edge spec.eventSources[name=devices].start: start of an event source applies to protocol kafka or nats only, and Upstream "events" has protocol mqtt
+ruralz.yaml:17:22 error RZ-CFG-005 Gateway/edge spec.eventSources[name=devices].maxFetchBytes: maxFetchBytes of an event source applies to protocol kafka only, and Upstream "events" has protocol mqtt

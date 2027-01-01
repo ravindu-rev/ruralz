@@ -62,8 +62,8 @@ github.com/ravindu-rev/ruralz
 │   └── ruralz/                  main package of the CLI
 ├── internal/
 │   ├── gateway/                 ruralzd supervisor; snapshot, handler, exchange, executor, stream, router,
-│   │                            listener, device, upstream, grpc, admin, reload, lkg, drain, handover (Package
-│   │                            layers)
+│   │                            listener, device, eventsource, upstream, grpc, admin, reload, lkg, drain,
+│   │                            handover (Package layers)
 │   ├── control/                 ruralz-control's replica: configuration, REST API, Control Stream server, Git and
 │   │                            CRD sources, Revision builds, Rollouts, revocation, keys, backup (Package layers)
 │   ├── chart/                   the Helm chart's helper: init containers volume and join, the Jobs
@@ -216,7 +216,8 @@ L6    gateway/{reload,lkg,source,session,enrollment}    cli/{ai,bundle,launch,de
       control/{gitops,crd,conversion,stream,rest}
 L5    config/pipeline    gateway/{handler,handover,compile}    filter/builtin    filter/builtin/checks
       cli/{node,rollout,envflags}    control/{builder,rollout}
-L4    config/{loader,validate,diff,render,delta}    gateway/{ai,composition,device,drain,graphql,replay}    gateway/upstream/forward
+L4    config/{loader,validate,diff,render,delta}    gateway/{ai,composition,device,drain,eventsource,graphql,replay}
+      gateway/upstream/forward
       cli/{adminclient,ociclient,openapi,trust}    cli/plugin/{csharp,typescript}    control/{definition,revocation}
 L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,convert,precedence,canonical}
       statestore/{memory,redis,manager,postcommit}
@@ -235,12 +236,12 @@ L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    f
       filter/validation/graphql/check
       secret/{resolver,vault}    cel/celtypes    kube    pluginhost/configschema
       telemetry/{aggregate,tracing,genai,logsink,accesslog,auditexport}    statestore/{breaker,keys}    nodedir    revocation
-      gateway/{setting,admission,body,mqtt,ingress}    gateway/listener/h3    gateway/grpc/transport
+      gateway/{setting,admission,body,mqtt,ingress,snapshot}    gateway/listener/h3    gateway/grpc/transport
       gateway/upstream/{balance,discovery,h3,health,resilience}    gateway/messaging{,/wire,/kafka,/nats,/mqtt}
       clientaddr    egress    tlsconf    adminauth    redact    signing    enrolltoken    enrollcred    sdnotify
       controlstream    controlstore/{raft,postgres}    cli/{command,completion,export,audit,wasmlink}
       control/{audit,replicadir,sourcetree,gitsig}    control/signer/{awskms,azurekeyvault,gcpkms,vaulttransit}
-L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/{snapshot,rollout}
+L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/rollout
       gateway/stream{,/sse}    gateway/grpc/{field,protocol}    signed    graphql/{planner,restparam}
       controlstore{,/frame,/contentdir,/backupstream,/upkeep}    portlimit
 L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
@@ -266,7 +267,7 @@ test  clock/clocktest    filter/filtertest    filter/builtin/builtintest    filt
 tool  tool/{repocheck,commitcheck,depgate,bufcheck,schemagen,telemetrygen,consolegen,pdkgen,releasekit}
 ```
 
-Wiring injects what an import would climb for: the admin server's `/metrics`, `/config/dump` and `/debug/upstreams` handlers, the openers of the State Store drivers and of the clients of message brokers, and the pipeline's offline Policy checks (`checks.Table()`) and CEL compiler.
+Wiring injects what an import would climb for: the admin server's `/metrics`, `/config/dump` and `/debug/upstreams` handlers, the openers of the State Store drivers and of the clients of message brokers, those that publish and those that read event sources, and the pipeline's offline Policy checks (`checks.Table()`) and CEL compiler.
 
 `checks.Table()` links into all three binaries, so an offline check never imports a module that `cmd/ruralz` does not link ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)). A Policy type's check lives in its Filter package unless that package links such a module, as `auth.jwt`'s links jwx, `authz.geoip`'s links `maxminddb-golang` and `auth.upstream-sigv4`'s links aws-sdk-go-v2; then it lives in a `check` package beside it, `filter/auth/jwt/check`, `filter/authz/geoip/check` and `filter/auth/upstreamsigv4/check`, which the Filter's Build imports for the same rules. The offline checks of `authz.opa` and `authz.cedar`, which compile their policies with the engines, live in `check` packages too, apart from the Filters that evaluate them, and so do those of the `ai.*` types, in `filter/ai/<type>/check`. So does that of `validation.graphql`. A type the schema admits whose Filter is not served yet keeps its check at its own path until the Filter ships. depgate fails a `cmd/ruralz` build that links jwx, aws-sdk-go-v2 or smithy-go, and a `ruralz` or `ruralz-control` build that links `maxminddb-golang`.
 

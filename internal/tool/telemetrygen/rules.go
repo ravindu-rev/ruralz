@@ -273,6 +273,15 @@ func gatewayRules() []alertRule {
 			summary: "Node {{ $labels.instance }} could not fetch the token or credentials with which Upstream {{ $labels.upstream }} signs in to its message brokers: {{ $labels.reason }}",
 		},
 		{
+			// A message that succeeds at one of the first further tries, a minute
+			// apart, ends the pause by itself. A source that takes no messages for
+			// another reason is a degraded state.
+			name: "RuralzEventSourcePaused", severity: severityTicket, forDur: "5m", dashboard: dashUpstreams,
+			expr:    fmt.Sprintf("%s > 0", catalog.IngressPausedPartitions),
+			summary: "Event source {{ $labels.listener }} of Node {{ $labels.instance }} is paused at a message that cannot succeed",
+			about:   "The messages behind it wait. The Node tries the message again every minute and with each new Revision; its log names the topic, the position and the code",
+		},
+		{
 			name: "RuralzStateWritesDropped", severity: severityTicket, forDur: "10m", dashboard: dashState,
 			expr:    fmt.Sprintf("rate(%s[5m]) > 0", catalog.StateWritesDroppedTotal),
 			summary: "Node {{ $labels.instance }} drops {{ $labels.kind }} State Store writes",

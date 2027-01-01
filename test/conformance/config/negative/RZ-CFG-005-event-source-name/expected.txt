@@ -1,0 +1,2 @@
+ruralz.yaml:11:13 error RZ-CFG-005 Gateway/edge spec.eventSources[name=http].name: event source "http" has the name of a listener, and the metrics of both would be one (give it a name that no listener has) (listener declared in ruralz.yaml:7:13)
+ruralz.yaml:15:13 error RZ-CFG-005 Gateway/edge spec.eventSources[name=returns].name: no Route takes the messages of event source "returns", so each of them would be poison (name it in eventSources of a Route with match.topic)

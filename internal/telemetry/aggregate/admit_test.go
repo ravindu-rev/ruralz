@@ -39,6 +39,10 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 			catalog.MQTTConnectsTotal:                   0,
 			catalog.MQTTDisconnectsTotal:                0,
 			catalog.IngressMessagesTotal:                0,
+			catalog.IngressHoldsTotal:                   0,
+			catalog.IngressHeldMessages:                 0,
+			catalog.IngressPausedPartitions:             0,
+			catalog.IngressHoldExpiriesTotal:            0,
 		}
 		for name, n := range want {
 			got := 0

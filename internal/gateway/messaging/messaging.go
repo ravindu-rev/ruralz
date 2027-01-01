@@ -37,9 +37,13 @@ type Message struct {
 	Topic string
 	// Key is the key of a Kafka record; nil is a record without one.
 	Key []byte
-	// Value is the content. Nil is a value of no bytes, never the null of
-	// Kafka.
+	// Value is the content. Nil is a value of no bytes, and not the null of
+	// Kafka, for which Null asks.
 	Value []byte
+	// Null makes a Kafka record that has no value, such as one that deletes its
+	// key from a compacted topic. Value is empty then, and the others send a
+	// message of no bytes.
+	Null bool
 	// Headers go out in this order: record headers of Kafka, message headers of
 	// NATS and user properties of MQTT, where content-type becomes the property
 	// of that name.
@@ -51,6 +55,17 @@ type Message struct {
 
 // Header is one header of a message.
 type Header struct{ Name, Value string }
+
+// HeaderBytes returns what a list of n headers takes in the buffer budget beside
+// their text: 32 bytes for each (target). One of up to 256 takes nothing there, as
+// the header section of an HTTP request does not, which has no more field lines
+// than that.
+func HeaderBytes(n int) int64 {
+	if n <= 256 {
+		return 0
+	}
+	return int64(n) * 32
+}
 
 // Receipt is where the broker put a message, as far as it says so.
 type Receipt struct {

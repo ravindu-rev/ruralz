@@ -658,7 +658,7 @@ func (p *Plan) wire(u *unit, k int, hs handleSet) {
 	f := u.fam
 	switch u.kind {
 	case roleListener:
-		wireListener(p.listeners[u.res], f.cat.Name, hs)
+		wireListener(p.listeners[u.res], f.cat.Name, u.keys[k].kind, hs)
 	case roleRoute:
 		switch {
 		case f.perMirror():

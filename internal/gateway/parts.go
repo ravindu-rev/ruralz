@@ -19,11 +19,15 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
 	"github.com/ravindu-rev/ruralz/internal/gateway/device"
+	"github.com/ravindu-rev/ruralz/internal/gateway/eventsource"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
+	"github.com/ravindu-rev/ruralz/internal/gateway/handler"
 	"github.com/ravindu-rev/ruralz/internal/gateway/reload"
+	"github.com/ravindu-rev/ruralz/internal/gateway/retire"
 	"github.com/ravindu-rev/ruralz/internal/sdnotify"
 	"github.com/ravindu-rev/ruralz/internal/tlsconf"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // exchangeDeps are what every request of the Node shares: its buffer
@@ -45,7 +49,18 @@ func (n *node) compileDeps(
 		StateStores: n.stores, Upstreams: n.ups, Composition: engine, Meter: n.rt.Meter(), Status: n.rt, Clock: n.clk,
 		Logger: n.rt.Logger(componentCompile), Replayer: replayer, Region: n.s.Region, FIPS: fips140.Enabled(),
 		Models: models, GraphQL: n.graphs,
+		HasConsumer: func(p v1alpha1.UpstreamProtocol) bool { return n.p.consumers[p] != nil },
 	}
+}
+
+// eventSources returns the engine of the event sources. Their messages run through h as
+// the requests of clients do, in the same buffer budget, and h publishes their dead
+// letters.
+func (n *node) eventSources(h *handler.Handler) *eventsource.Engine {
+	return eventsource.New(eventsource.Config{
+		Snapshots: n.retirer, Runner: h, Letters: h, Consumers: n.p.consumers, Budget: n.budget, Status: n.rt,
+		Clock: n.clk, Rand: n.p.rand, Log: n.rt.Logger(componentEventSource), Grace: retire.DefaultGrace,
+	})
 }
 
 // graphEngine returns what the supergraphs of every Revision share. What it runs ends
@@ -115,6 +130,31 @@ func (s budgetSwitch) Commit(context.Context) error {
 
 // Abort keeps the running total.
 func (budgetSwitch) Abort() {}
+
+// sourcesPart brings the event sources in line with each Revision that becomes active.
+// It comes behind budgetPart, since a source of Kafka takes its memory as it starts. A
+// handover successor commits its Parts once the holder accepted it, so it takes no message
+// before, and its sources read beside those of the holder until that one drains
+// (docs/architecture/07-multi-protocol.md "Limits of an event source").
+type sourcesPart struct{ engine *eventsource.Engine }
+
+// Prepare has nothing to ready: the consumers of a source connect beside the activation,
+// and a broker that is away refuses no Revision.
+func (p sourcesPart) Prepare(context.Context, reload.Compiled) (reload.Switch, error) {
+	return sourcesSwitch(p), nil
+}
+
+// sourcesSwitch tells the event sources of the new snapshot.
+type sourcesSwitch struct{ engine *eventsource.Engine }
+
+// Commit returns at once.
+func (s sourcesSwitch) Commit(context.Context) error {
+	s.engine.Refresh() //nolint:contextcheck // the sources end their clients on goroutines of their own, past the activation.
+	return nil
+}
+
+// Abort keeps the sources as they are.
+func (sourcesSwitch) Abort() {}
 
 // devicePart has the Node look at the connections of its MQTT listeners right
 // after an activation: one whose sign-in does not hold by the new snapshot

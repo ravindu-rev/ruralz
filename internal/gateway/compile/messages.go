@@ -4,22 +4,9 @@
 package compile
 
 import (
-	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
-
-// compileEventSources returns the event sources by name, with what the requests of their
-// messages need to know of them
-// (docs/architecture/07-multi-protocol.md "A message as a request").
-func (b *build) compileEventSources() map[string]*snapshot.EventSource {
-	out := make(map[string]*snapshot.EventSource, len(b.gw.Spec.EventSources))
-	for i := range b.gw.Spec.EventSources {
-		e := &b.gw.Spec.EventSources[i]
-		out[e.Name] = &snapshot.EventSource{Name: e.Name, Protocol: b.brokersOf(e), Group: e.Group, Requests: b.plan.Listener(e.Name)}
-	}
-	return out
-}
 
 // brokersOf returns the protocol of the brokers of e, which is that of its Upstream.
 // Validation has found the Upstream, and that it is one of a message broker.

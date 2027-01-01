@@ -33,27 +33,39 @@ type Messaging struct {
 	Headers map[string]expr.Program
 }
 
+// way is how a client gets to the brokers of an Upstream and signs in there, whether
+// it publishes to them or reads from them (docs/architecture/07-multi-protocol.md
+// "Signing in to brokers").
+type way struct {
+	protocol  v1alpha1.UpstreamProtocol
+	addresses []string
+	// conn holds the bounds of a connection, which has no ping.
+	conn        connBounds
+	credentials *v1alpha1.MessagingCredentials
+	// cleartext is set where the credentials go without TLS, and so to loopback
+	// addresses alone (Manager.dialBroker).
+	cleartext bool
+	// secrets are the references of credentials.
+	secrets []secret.Ref
+	// route says which ways are one: those with the same protocol, addresses, tls,
+	// credentials and timeouts. It names secrets by their references alone.
+	route string
+}
+
 // brokerSettings is what a kafka, nats or mqtt Upstream has beside the settings
 // that every Upstream has (docs/architecture/07-multi-protocol.md "Kafka, NATS
 // JetStream and MQTT").
 type brokerSettings struct {
-	open     messaging.Open
-	protocol v1alpha1.UpstreamProtocol
+	way
+	open messaging.Open
 	// texts give the topic, the key, the headers and the ID of a message. They
 	// are no part of key: a client publishes to any topic.
 	texts messageTexts
-	// producer is what a client publishes with, but for the functions of its
-	// Connection, which the link of the client has.
-	producer    messaging.Producer
-	credentials *v1alpha1.MessagingCredentials
-	// cleartext is set where the credentials go without TLS, and so to loopback
-	// addresses alone (link.dial).
-	cleartext bool
-	// secrets are the references of credentials.
-	secrets []secret.Ref
-	// key says which snapshots share a client: those whose addresses, tls,
-	// credentials, producer settings and timeouts are equal. It names secrets by
-	// their references alone.
+	// producer is what a client publishes with, but for its Connection, which is
+	// made for each client (Manager.connection).
+	producer messaging.Producer
+	// key says which snapshots share a client that publishes: those whose way and
+	// whose producer settings are equal.
 	key string
 }
 
@@ -72,8 +84,8 @@ type headerExpr struct {
 	value expr.Program
 }
 
-// publishes reports whether the Upstream has a topic, without which nothing is
-// ever published to it: one that is only an event source.
+// publishes reports whether the Upstream has a topic, without which nothing can be
+// published to it.
 func (b *brokerSettings) publishes() bool { return b.texts.topic != "" || b.texts.topicExpr != nil }
 
 // HasClient reports whether the Node has a client for the message brokers of protocol
@@ -114,7 +126,10 @@ func parseBroker(c *Config, open messaging.Open) (settings, error) {
 	if msg == nil {
 		msg = &v1alpha1.Messaging{}
 	}
-	b := &brokerSettings{open: open, protocol: sp.Protocol, texts: textsOf(msg.Topic, c.Messaging), credentials: msg.Credentials, secrets: secretsOf(msg.Credentials)}
+	b := &brokerSettings{
+		way:  way{protocol: sp.Protocol, credentials: msg.Credentials, secrets: secretsOf(msg.Credentials)},
+		open: open, texts: textsOf(msg.Topic, c.Messaging),
+	}
 	if b.texts.topic != "" && b.texts.topicExpr != nil {
 		return settings{}, errcode.Errorf(codeSchema, "Upstream %q: messaging takes a topic or a topicExpression", name)
 	}
@@ -141,9 +156,9 @@ func parseBroker(c *Config, open messaging.Open) (settings, error) {
 		Stream:        msg.Stream,
 		Retain:        orDefault(msg.Retain, false),
 	}
-	p.ConnectTimeout, p.HandshakeTimeout = st.conn.connect, st.conn.handshake
+	b.conn = st.conn
 	for _, e := range sp.Endpoints {
-		p.Addresses = append(p.Addresses, e.Address)
+		b.addresses = append(b.addresses, e.Address)
 	}
 	if sp.Protocol == v1alpha1.UpstreamProtocolKafka {
 		r := &st.res.Retry
@@ -151,8 +166,7 @@ func parseBroker(c *Config, open messaging.Open) (settings, error) {
 		*r = resilience.RetryConfig{}
 	}
 	st.poolKey = poolKey(sp.Protocol, v1alpha1.UpstreamHTTPVersionAuto, nil, st.tls, st.conn)
-	var err error
-	if b.key, err = b.identity(st.poolKey); err != nil {
+	if err := b.name(st.poolKey); err != nil {
 		return settings{}, fmt.Errorf("upstream %q: %w", name, err)
 	}
 	return st, nil
@@ -170,17 +184,19 @@ func checkLoopback(name string, endpoints []v1alpha1.Endpoint) error {
 	return nil
 }
 
-// identity returns the key of b, of which pool is what the addresses, tls and the
-// bounds of a connection add. The order of the addresses changes no client.
-func (b *brokerSettings) identity(pool string) (string, error) {
-	p := &b.producer
+// name sets route and key of b, where pool stands for the protocol, tls and the bounds
+// of a connection. The order of the addresses changes neither.
+func (b *brokerSettings) name(pool string) error {
 	// The configuration form names secrets and holds none.
 	signIn, err := json.Marshal(b.credentials)
 	if err != nil {
-		return "", fmt.Errorf("messaging.credentials: %w", err)
+		return fmt.Errorf("messaging.credentials: %w", err)
 	}
-	return fmt.Sprintf("%s|%q|%s|%s|%d|%s|%s|%q|%t|%d|%s|%s", pool, slices.Sorted(slices.Values(p.Addresses)), signIn,
-		p.Acks, p.MaxValueBytes, p.Compression, p.Partitioner, p.Stream, p.Retain, p.Repeats, p.RequestTimeout, p.Timeout), nil
+	p := &b.producer
+	b.route = fmt.Sprintf("%s|%q|%s", pool, slices.Sorted(slices.Values(b.addresses)), signIn)
+	b.key = fmt.Sprintf("%s|%s|%d|%s|%s|%q|%t|%d|%s|%s", b.route,
+		p.Acks, p.MaxValueBytes, p.Compression, p.Partitioner, p.Stream, p.Retain, p.Repeats, p.RequestTimeout, p.Timeout)
+	return nil
 }
 
 // textsOf returns where the texts of a message come from.

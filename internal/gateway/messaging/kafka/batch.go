@@ -166,13 +166,15 @@ func (b *batch) encode(c kgo.Compressor) []byte {
 // after the first one.
 func appendRecord(dst []byte, m *messaging.Message, since int64, n int32) []byte {
 	length := func(n int) int { return kbin.VarintLen(int32(n)) + n } //nolint:gosec // G115: maxRecordBytes bounds it.
-	headers := len(m.Headers)
-	size := 1 + kbin.VarlongLen(since) + kbin.VarintLen(n) + length(len(m.Value))
-	if m.Key == nil {
-		size += kbin.VarintLen(-1)
-	} else {
-		size += length(len(m.Key))
+	// orNull is length for a key or a value, which may be null.
+	orNull := func(n int, null bool) int {
+		if null {
+			return kbin.VarintLen(-1)
+		}
+		return length(n)
 	}
+	headers := len(m.Headers)
+	size := 1 + kbin.VarlongLen(since) + kbin.VarintLen(n) + orNull(len(m.Key), m.Key == nil) + orNull(len(m.Value), m.Null)
 	for _, h := range m.Headers {
 		size += length(len(h.Name)) + length(len(h.Value))
 	}
@@ -187,8 +189,12 @@ func appendRecord(dst []byte, m *messaging.Message, since int64, n int32) []byte
 	dst = kbin.AppendVarlong(dst, since)
 	dst = kbin.AppendVarint(dst, n)
 	dst = kbin.AppendVarintBytes(dst, m.Key)
-	dst = kbin.AppendVarint(dst, int32(len(m.Value))) //nolint:gosec // G115: as above. Nil is no null here.
-	dst = append(dst, m.Value...)
+	if m.Null {
+		dst = kbin.AppendVarint(dst, -1)
+	} else {
+		dst = kbin.AppendVarint(dst, int32(len(m.Value))) //nolint:gosec // G115: as above. Nil is no null here.
+		dst = append(dst, m.Value...)
+	}
 	dst = kbin.AppendVarint(dst, int32(headers)) //nolint:gosec // G115: as above.
 	for _, h := range m.Headers {
 		dst = kbin.AppendVarintString(dst, h.Name)

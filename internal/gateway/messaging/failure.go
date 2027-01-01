@@ -6,8 +6,11 @@ package messaging
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
+	"github.com/ravindu-rev/ruralz/internal/telemetry/logsink"
 )
 
 var (
@@ -47,6 +50,20 @@ func (e *Error) Error() string {
 
 // Unwrap returns the cause.
 func (e *Error) Unwrap() error { return e.Err }
+
+// LogAttrs returns the attributes of a line of the process log about e: the error kind,
+// the reason where there is one, and the words of the cause as the log may have them
+// (logsink.Words). Only that log has words of a broker.
+func (e *Error) LogAttrs() []any {
+	attrs := []any{slog.String(catalog.KeyErrorType, e.Kind.String())}
+	if r := e.Reason.String(); r != "" {
+		attrs = append(attrs, slog.String(catalog.KeyReason, r))
+	}
+	if e.Err != nil {
+		attrs = append(attrs, slog.String(catalog.KeyError, logsink.Words(e.Err.Error())))
+	}
+	return attrs
+}
 
 // Final reports whether the same message cannot succeed later. Such an error is
 // the answer of a broker that works: no attempt repeats it, and it is no failure

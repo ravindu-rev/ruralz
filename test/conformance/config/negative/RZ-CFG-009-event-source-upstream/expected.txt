@@ -1,0 +1,2 @@
+ruralz.yaml:12:17 error RZ-CFG-009 Gateway/edge spec.eventSources[name=orders].upstream: Upstream "event" not found (did you mean "events"?)
+ruralz.yaml:15:49 error RZ-CFG-009 Gateway/edge spec.eventSources[name=orders].onPoison.upstream: Upstream "rejected" not found

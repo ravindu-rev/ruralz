@@ -97,6 +97,8 @@ type Snapshot struct {
 	Legs LegRunner
 	// MirrorLegs sends the mirror legs of the Routes' mirrors.
 	MirrorLegs MirrorLegs
+	// Letters publishes the dead letters of the event sources.
+	Letters LetterLegs
 	// StateStore and CacheStore are the retained State Store handles.
 	StateStore, CacheStore StoreHandle
 	// Resources are closed at zero pins unless a newer snapshot shares them.

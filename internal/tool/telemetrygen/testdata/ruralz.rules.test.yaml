@@ -92,6 +92,8 @@ tests:
         values: '0x40'
       - series: 'ruralz_node_degraded_info{instance="n1",reason="broker_unreachable"}'
         values: '0x40'
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="event_source_down"}'
+        values: '0x40'
       - series: 'ruralz_security_cleartext_hops{instance="n1",hop="client"}'
         values: '0x40'
       - series: 'ruralz_security_cleartext_hops{instance="n1",hop="upstream"}'
@@ -308,6 +310,12 @@ tests:
         values: '0x40'
       - series: 'ruralz_upstream_token_refresh_failures_total{instance="n1",upstream="order-events",reason="denied"}'
         values: '0x40'
+      - series: 'ruralz_ingress_paused_partitions{instance="n1",listener="kafka-orders",protocol="kafka"}'
+        values: '0x40'
+      - series: 'ruralz_ingress_paused_partitions{instance="n1",listener="nats-orders",protocol="nats"}'
+        values: '0x40'
+      - series: 'ruralz_ingress_paused_partitions{instance="n1",listener="mqtt-orders",protocol="mqtt"}'
+        values: '0x40'
     alert_rule_test:
       - eval_time: 1m
         alertname: RuralzNodeDegradedPage
@@ -325,6 +333,9 @@ tests:
         alertname: RuralzBrokerCredentialRefresh
         exp_alerts: []
       - eval_time: 1m
+        alertname: RuralzEventSourcePaused
+        exp_alerts: []
+      - eval_time: 1m
         alertname: RuralzStateWritesDropped
         exp_alerts: []
       - eval_time: 1m
@@ -361,6 +372,9 @@ tests:
         alertname: RuralzBrokerCredentialRefresh
         exp_alerts: []
       - eval_time: 20m
+        alertname: RuralzEventSourcePaused
+        exp_alerts: []
+      - eval_time: 20m
         alertname: RuralzStateWritesDropped
         exp_alerts: []
       - eval_time: 20m
@@ -395,6 +409,9 @@ tests:
         exp_alerts: []
       - eval_time: 40m
         alertname: RuralzBrokerCredentialRefresh
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: RuralzEventSourcePaused
         exp_alerts: []
       - eval_time: 40m
         alertname: RuralzStateWritesDropped
@@ -790,6 +807,78 @@ tests:
               summary: 'Node n1 could not fetch the token or credentials with which Upstream order-events signs in to its message brokers: timeout'
       - eval_time: 55m
         alertname: RuralzBrokerCredentialRefresh
+        exp_alerts: []
+
+  # An event source that takes no messages for more than 5 minutes is a degraded
+  # state like any other: a ticket and no page.
+  - name: event source down
+    interval: 1m
+    input_series:
+      - series: 'ruralz_node_degraded_info{instance="n1",reason="event_source_down"}'
+        values: '0 0 1x17 0x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RuralzNodeDegraded
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RuralzNodeDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              reason: event_source_down
+            exp_annotations:
+              dashboard: Ruralz Gateway overview
+              summary: 'Node n1 is degraded: event_source_down'
+      - eval_time: 10m
+        alertname: RuralzNodeDegradedPage
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: RuralzNodeDegraded
+        exp_alerts: []
+
+  # A source that is paused for more than 5 minutes tickets, for each Node and
+  # source, until the message that it is paused at ends. One that goes on at one of
+  # the first further tries does not.
+  - name: paused event sources
+    interval: 1m
+    input_series:
+      - series: 'ruralz_ingress_paused_partitions{instance="n1",listener="orders",protocol="kafka"}'
+        values: '0 0 1x9 2x9 0x20'
+      - series: 'ruralz_ingress_paused_partitions{instance="n2",listener="orders",protocol="kafka"}'
+        values: '0x40'
+      - series: 'ruralz_ingress_paused_partitions{instance="n1",listener="devices",protocol="mqtt"}'
+        values: '0 0 1x3 0x35'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RuralzEventSourcePaused
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: RuralzEventSourcePaused
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              listener: orders
+              protocol: kafka
+            exp_annotations:
+              dashboard: Upstreams and resilience
+              description: 'The messages behind it wait. The Node tries the message again every minute and with each new Revision; its log names the topic, the position and the code'
+              summary: 'Event source orders of Node n1 is paused at a message that cannot succeed'
+      - eval_time: 15m
+        alertname: RuralzEventSourcePaused
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              instance: n1
+              listener: orders
+              protocol: kafka
+            exp_annotations:
+              dashboard: Upstreams and resilience
+              description: 'The messages behind it wait. The Node tries the message again every minute and with each new Revision; its log names the topic, the position and the code'
+              summary: 'Event source orders of Node n1 is paused at a message that cannot succeed'
+      - eval_time: 25m
+        alertname: RuralzEventSourcePaused
         exp_alerts: []
 
   # A failed fetch of the token of an AIProvider tickets, by reason, also when

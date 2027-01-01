@@ -143,7 +143,7 @@ func TestPublishMessage(t *testing.T) {
 			}
 			ms := f.b.Received()
 			if len(ms) != 1 || sayMessage(&ms[0]) != tc.want {
-				t.Fatalf("the broker got %q, want %q", ms, tc.want)
+				t.Fatalf("the broker got %+v, want %q", ms, tc.want)
 			}
 			if gate := q.Buffered(); len(gate) > 0 && &gate[0] != &ms[0].Value[0] {
 				t.Error("the value is a copy of the body")
