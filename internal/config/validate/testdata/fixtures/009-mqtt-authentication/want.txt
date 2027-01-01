@@ -1,0 +1,2 @@
+ruralz.yaml:23:25 error RZ-CFG-009 Gateway/edge spec.listeners[name=unknown].mqtt.authentication: Policy "jwtt" not found (did you mean "jwt"?)
+ruralz.yaml:33:25 error RZ-CFG-009 Gateway/edge spec.listeners[name=wrong-kind].mqtt.authentication: Policy "orders" not found ("orders" is an Upstream, not a Policy) (declared in upstreams.yaml:1:1)

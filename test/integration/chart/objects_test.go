@@ -569,27 +569,49 @@ func TestZoneSpread(t *testing.T) {
 	})
 }
 
-// TestNodeService holds the T4 row "Node Service": UDP 8443 is there with
-// nodes.http3 alone, since not every load balancer serves it beside TCP.
+// TestNodeService holds the T4 row "Node Service": the ports for HTTP/3 and for
+// devices are there with their switches alone.
 func TestNodeService(t *testing.T) {
 	eachValues(t, func(t *testing.T, name string, m manifest) {
 		s := get[*corev1.Service](t, m, release+"-nodes")
 		equal(t, "type", s.Spec.Type, corev1.ServiceTypeLoadBalancer)
 		// source.ip and per-client limits read the client's own address.
 		equal(t, "externalTrafficPolicy", s.Spec.ExternalTrafficPolicy, corev1.ServiceExternalTrafficPolicyLocal)
-		c := container(t, get[*appsv1.StatefulSet](t, m, release+"-nodes").Spec.Template.Spec, "ruralzd")
-		var ports, targets []string
-		for _, p := range s.Spec.Ports {
-			ports = append(ports, fmt.Sprintf("%s %d/%s", p.Name, p.Port, cmp.Or(p.Protocol, corev1.ProtocolTCP)))
-			targets = append(targets, fmt.Sprintf("%s %d/%s", p.Name, targetPort(t, c, p.TargetPort), targetProtocol(c, p.TargetPort)))
-		}
 		want := []string{"http 8080/TCP", "https 8443/TCP"}
 		if name == "large" {
-			want = append(want, "http3 8443/UDP")
+			want = append(want, "http3 8443/UDP", "mqtt 1883/TCP", "mqtts 8883/TCP")
 		}
-		equal(t, "ports", ports, want)
-		equal(t, "pod ports", targets, want)
+		nodePorts(t, m, want...)
 	})
+}
+
+// TestNodePortSwitches holds the same row for each switch by itself: it opens
+// its own port, and no other. UDP 8443 has one since not every load balancer
+// serves it beside TCP, and the ports for devices since few Bundles have a
+// listener for them, and the one of an mqtt listener is cleartext.
+func TestNodePortSwitches(t *testing.T) {
+	for value, port := range map[string]string{
+		"nodes.http3": "http3 8443/UDP", "nodes.mqtt": "mqtt 1883/TCP", "nodes.mqtts": "mqtts 8883/TCP",
+	} {
+		t.Run(value, func(t *testing.T) {
+			nodePorts(t, render(t, "", "--set", value+"=true"), "http 8080/TCP", "https 8443/TCP", port)
+		})
+	}
+}
+
+// nodePorts checks that the Service of the Nodes has the ports of want, each a
+// name with a number and a protocol, and that each leads to the port of the
+// pods that has the same.
+func nodePorts(t *testing.T, m manifest, want ...string) {
+	t.Helper()
+	c := container(t, get[*appsv1.StatefulSet](t, m, release+"-nodes").Spec.Template.Spec, "ruralzd")
+	var ports, targets []string
+	for _, p := range get[*corev1.Service](t, m, release+"-nodes").Spec.Ports {
+		ports = append(ports, fmt.Sprintf("%s %d/%s", p.Name, p.Port, cmp.Or(p.Protocol, corev1.ProtocolTCP)))
+		targets = append(targets, fmt.Sprintf("%s %d/%s", p.Name, targetPort(t, c, p.TargetPort), targetProtocol(c, p.TargetPort)))
+	}
+	equal(t, "ports", ports, want)
+	equal(t, "pod ports", targets, want)
 }
 
 // targetProtocol returns the protocol of the port a named target port reaches.

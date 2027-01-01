@@ -80,7 +80,8 @@ type Answer struct {
 // device for the one that connected, and does not look again.
 type Session interface {
 	// Check returns whether the device may go on by what signed it in: Success, or a failure, such
-	// as NotAuthorized for a credential that was revoked. The connection asks
+	// as NotAuthorized for a credential that was revoked. Where it panics, the connection ends as
+	// Faulted. The connection asks
 	//
 	//   - with every packet but a DISCONNECT, before anything is done with it,
 	//   - every second while a message waits, for its turn or for the rest of its payload,
@@ -98,7 +99,9 @@ type Session interface {
 	// release gives them back, once, from any goroutine. ok is false where there is no room. It
 	// does not wait for some.
 	Reserve(n int64) (release func(), ok bool)
-	// Publish takes a message, and returns what came of it. Nothing of m may be used after that.
+	// Publish takes a message, and returns what came of it. m may not be used after that, and the
+	// memory that Reserve granted for what it holds is given back. Nobody changes what it holds, so
+	// somebody who still reads the payload then may go on.
 	// Up to the receive maximum of calls run at once, for messages that came one after the other.
 	// It returns soon when ctx ends. A device that leaves does not end ctx. The Will Message comes
 	// alone, behind all others.
@@ -187,10 +190,13 @@ const (
 	Denied
 	// TakenOver is another connection of the same Key.
 	TakenOver
-	// Shutdown is a call of Server.Shutdown or Conn.Drain, or the time of Answer.Until.
+	// Shutdown is a call of Server.Drain, Server.Shutdown or Conn.Drain, or the time of Answer.Until.
 	Shutdown
 	// Canceled is the end of the context that Serve has.
 	Canceled
+	// Faulted is a panic that Hooks.Panicked told of: in the Handler, in Session.Check, in a hook, or in
+	// what the server itself does for the connection.
+	Faulted
 )
 
 // left reports whether the device is gone: it or its network ended the connection, or it has a new
@@ -227,6 +233,8 @@ func (c Cause) String() string {
 		return "shutdown"
 	case Canceled:
 		return "canceled"
+	case Faulted:
+		return "faulted"
 	default:
 		return "unknown"
 	}
@@ -284,8 +292,11 @@ type Hooks struct {
 	Message func(v packet.Version, o Outcome, c packet.ReasonCode)
 	// Subscribe tells of a SUBSCRIBE, all of which are refused, with the code of its first filter.
 	Subscribe func(v packet.Version, c packet.ReasonCode)
-	// Panicked tells of a panic in a Handler or a Session, with its stack. It goes no further: the
-	// connection or the message fails with UnspecifiedError.
+	// Panicked tells of a panic, with its stack: in the Handler, in a Session, in another hook, or in
+	// what the server itself does. It goes no further than the connection, which gives back all that it
+	// holds. Where Session.Publish panicked the message fails with UnspecifiedError, and where
+	// Session.Reserve did there is no room for it. Anywhere else the connection ends as Faulted, unless
+	// it was about to end already.
 	Panicked func(value any, stack []byte)
 }
 

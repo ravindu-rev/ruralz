@@ -44,11 +44,14 @@ func nextAcceptRetry(prev time.Duration) time.Duration {
 // Drain"), so a listener bound to 127.0.0.1 and ::1
 // under RURALZ_BIND_LOOPBACK serves both sockets through one group of
 // shards. It feeds one group of shards at a time, a new group after a
-// change of the client-certificate request mode.
+// change of the client-certificate request mode. An mqtt or mqtts listener has no
+// shards: Options.Devices serves each of its connections on a goroutine of its
+// own.
 type endpoint struct {
-	s     *Set
-	key   snapshot.ListenerKey
-	https bool
+	s   *Set
+	key snapshot.ListenerKey
+	// overTLS is set for https and mqtts.
+	overTLS bool
 
 	// socks are the sockets, one per host of the Set in its order; set
 	// before the endpoint starts and fixed after.
@@ -58,9 +61,13 @@ type endpoint struct {
 	bound int
 
 	metrics atomic.Pointer[emit.ListenerMetrics] // the latest snapshot's
-	tls     atomic.Pointer[tlsState]             // https only
-	tlsCfg  *tls.Config                          // https only; reads tls per handshake
-	group   atomic.Pointer[shardGroup]
+	tls     atomic.Pointer[tlsState]             // overTLS only
+	tlsCfg  *tls.Config                          // overTLS only; reads tls per handshake
+	group   atomic.Pointer[shardGroup]           // nil on a listener of devices
+	// mqtt is what a listener of devices serves them with, the latest snapshot's,
+	// nil on one of HTTP, and places its open connections.
+	mqtt   atomic.Pointer[snapshot.ListenerMQTT]
+	places places
 	// quic is the HTTP/3 side of a listener that sets http3, else nil; guarded
 	// by Set.mu.
 	quic *quicEndpoint
@@ -187,8 +194,9 @@ func (ep *endpoint) wait(d time.Duration) bool {
 }
 
 // admit records an accepted connection, wraps it in TLS on https and hands
-// it to a shard. A panic closes the connection only (through its record
-// once there is one, so it leaves the open connections).
+// it to a shard, or to Options.Devices on a listener of devices. A panic closes
+// the connection only (through its record once there is one, so it leaves the open
+// connections).
 func (ep *endpoint) admit(c net.Conn) {
 	s := ep.s
 	var rec *Conn
@@ -202,9 +210,14 @@ func (ep *endpoint) admit(c net.Conn) {
 			s.log.Error("listener connection setup panicked", catalog.KeyListener, ep.key.Name, catalog.KeyError, fmt.Sprint(v))
 		}
 	}()
-	rec = newConn(c, ep.key.Name, ep.metrics.Load(), s.stripe(), s.clk.Now(), ep.https, ep.key.ProxyProtocol)
+	if with := ep.mqtt.Load(); with != nil {
+		rec = newDeviceConn(c, ep.key.Name, ep.metrics.Load(), with, s.stripe(), s.clk.Now(), ep.overTLS, ep.key.ProxyProtocol)
+		ep.serveDevice(rec)
+		return
+	}
+	rec = newConn(c, ep.key.Name, ep.metrics.Load(), s.stripe(), s.clk.Now(), ep.overTLS, ep.key.ProxyProtocol)
 	var nc net.Conn = rec
-	if ep.https {
+	if ep.overTLS {
 		nc = tls.Server(rec, ep.tlsCfg)
 	}
 	ep.deliver(nc)
@@ -230,9 +243,9 @@ func (ep *endpoint) deliver(nc net.Conn) {
 	}
 }
 
-// observe starts, for a TLS connection a Server just took, the goroutine
-// that waits on its handshake: net/http runs the handshake, and both
-// callers of HandshakeContext get its one result.
+// observe starts, for a TLS connection that a Server or Options.Devices just took,
+// the goroutine that waits on its handshake: whoever took it runs the handshake,
+// and both callers of HandshakeContext get its one result.
 func (ep *endpoint) observe(c net.Conn) {
 	tc, ok := c.(*tls.Conn)
 	if !ok {
@@ -248,7 +261,8 @@ func (ep *endpoint) observe(c net.Conn) {
 }
 
 // observeHandshake measures one handshake. It ends with the handshake,
-// which net/http bounds by ReadHeaderTimeout and Server.Close ends.
+// which net/http bounds by ReadHeaderTimeout and Server.Close ends, and
+// Options.Devices by the time that a device has for its CONNECT.
 func (s *Set) observeHandshake(tc *tls.Conn, rec *Conn) {
 	defer s.wg.Done()
 	defer func() {
@@ -256,8 +270,8 @@ func (s *Set) observeHandshake(tc *tls.Conn, rec *Conn) {
 			s.log.Error("listener handshake observer panicked", catalog.KeyListener, rec.listener, catalog.KeyError, fmt.Sprint(v))
 		}
 	}()
-	// A context that is never done: net/http's own call bounds the
-	// handshake, and crypto/tls starts no interrupting goroutine for it.
+	// A context that is never done: the call of whoever serves the connection
+	// bounds the handshake, and crypto/tls starts no interrupting goroutine for it.
 	err := tc.HandshakeContext(context.Background())
 	var alpn string
 	if err == nil {

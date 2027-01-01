@@ -355,12 +355,17 @@ func (r *Registry) collectGroup(c *collection, fd *famData, g *group, retiring b
 	switch {
 	case f.hist:
 		for i := range g.n {
-			fd.hists = append(fd.hists, r.histPoint(c, g, i, now))
+			if g.has(i) {
+				fd.hists = append(fd.hists, r.histPoint(c, g, i, now))
+			}
 		}
-		sc.add(retiring, g.n*histSeries)
+		sc.add(retiring, g.own*histSeries)
 		return
 	case f.gauge:
 		for i := range g.n {
+			if !g.has(i) {
+				continue
+			}
 			v := i64(g.slots[i].sum())
 			if fn := funcs[funcKey{f.idx, i}]; fn != nil && f.role == roleNode {
 				v = fn()
@@ -369,10 +374,13 @@ func (r *Registry) collectGroup(c *collection, fd *famData, g *group, retiring b
 				Attributes: g.attrs[i], StartTime: g.start, Time: now, Value: v,
 			})
 		}
-		sc.add(retiring, g.n)
+		sc.add(retiring, g.own)
 		return
 	}
 	for i := range g.n {
+		if !g.has(i) {
+			continue
+		}
 		var v float64
 		if g.money != nil {
 			v = g.money.read(&g.slots[i])
@@ -381,7 +389,7 @@ func (r *Registry) collectGroup(c *collection, fd *famData, g *group, retiring b
 		}
 		fd.sums = append(fd.sums, metricdata.DataPoint[float64]{Attributes: g.attrs[i], StartTime: g.start, Time: now, Value: v})
 	}
-	sc.add(retiring, g.n)
+	sc.add(retiring, g.own)
 	if g.code == nil {
 		return
 	}

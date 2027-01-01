@@ -80,6 +80,7 @@ const (
 const (
 	labelPhase       = "phase"
 	labelListener    = "listener"
+	labelProtocol    = "protocol"
 	labelStatusClass = "status_class"
 	labelError       = "error"
 	labelCode        = "code"
@@ -182,7 +183,11 @@ type family struct {
 	// layoutStatus, layoutListenerRequests), in catalog order.
 	enums []catalog.Label
 	// n is the number of fixed label sets per group.
-	n      int
+	n int
+	// kinds are the label sets that a listener of each kind has of a listener
+	// family, and byKind says that they differ.
+	kinds  [numListenerKinds]listenerSets
+	byKind bool
 	bounds *histBounds
 	// result is the result enumeration of layoutResultCode families.
 	result []string
@@ -441,7 +446,67 @@ func newFamily(idx int, c catalog.Family) (*family, error) {
 	if isSpecial {
 		f.layout = special
 	}
-	return f, f.checkLayout()
+	if err := f.checkLayout(); err != nil {
+		return nil, err
+	}
+	if f.role == roleListener {
+		for k := range numListenerKinds {
+			f.kinds[k] = f.listenerSets(k)
+			f.byKind = f.byKind || f.kinds[k].lacks != nil
+		}
+	}
+	return f, nil
+}
+
+// listenerKind tells the listeners of a Shape apart by the label sets that they
+// have.
+type listenerKind int8
+
+const (
+	// requestListener is an http or https listener.
+	requestListener listenerKind = iota
+	// deviceListener is an mqtt or mqtts listener (emit.Shape.DeviceListeners).
+	deviceListener
+	numListenerKinds
+)
+
+// listenerSets are the label sets that a listener has of a family: n of them.
+// lacks marks the others, nil where it has all.
+type listenerSets struct {
+	n     int
+	lacks []bool
+}
+
+// listenerSets returns the label sets that a listener of kind k has of f.
+func (f *family) listenerSets(k listenerKind) listenerSets {
+	s := listenerSets{n: f.n}
+	for i := range f.n {
+		if k.has(f, i) {
+			continue
+		}
+		if s.lacks == nil {
+			s.lacks = make([]bool, f.n)
+		}
+		s.lacks[i] = true
+		s.n--
+	}
+	return s
+}
+
+// has reports whether a listener of kind k has label set i of family f. What
+// devices do is that of a device listener alone. Of the protocols, it has mqtt,
+// and every other listener has all others.
+func (k listenerKind) has(f *family, i int) bool {
+	switch f.cat.Name {
+	case catalog.MQTTConnections, catalog.MQTTConnectsTotal, catalog.MQTTDisconnectsTotal:
+		return k == deviceListener
+	}
+	for e, v := range f.labelValues(i) {
+		if f.enums[e].Name == labelProtocol {
+			return (v == catalog.ProtocolMQTT) == (k == deviceListener)
+		}
+	}
+	return true
 }
 
 // checkLayout verifies the label shapes the special layouts rely on.

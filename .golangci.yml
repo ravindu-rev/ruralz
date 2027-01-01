@@ -353,7 +353,7 @@ linters:
             - pkg: github.com/testcontainers
               desc: test tooling, never linked into a binary
         testsupport:
-          files: ["$all", "!$test", "!**/internal/testkit/**", "!**/test/**", "!**/internal/statestore/statestoretest/**", "!**/internal/filter/filtertest/**", "!**/internal/filter/authz/geoip/geoiptest/**", "!**/internal/clock/clocktest/**", "!**/internal/cel/celtest/**", "!**/internal/gateway/handler/handlertest/**", "!**/internal/gateway/messaging/messagingtest/**", "!**/internal/gateway/messaging/wire/wiretest/**", "!**/internal/gateway/ingress/ingresstest/**", "!**/internal/signing/signingtest/**", "!**/internal/pluginhost/pluginhosttest/**", "!**/internal/cli/launch/launchtest/**", "!**/internal/grpc/descriptor/descriptortest/**", "!**/internal/ai/modelcall/modelcalltest/**", "!**/internal/portlimit/portlimittest/**"]
+          files: ["$all", "!$test", "!**/internal/testkit/**", "!**/test/**", "!**/internal/statestore/statestoretest/**", "!**/internal/filter/filtertest/**", "!**/internal/filter/authz/geoip/geoiptest/**", "!**/internal/clock/clocktest/**", "!**/internal/cel/celtest/**", "!**/internal/gateway/handler/handlertest/**", "!**/internal/gateway/messaging/messagingtest/**", "!**/internal/gateway/messaging/wire/wiretest/**", "!**/internal/gateway/ingress/ingresstest/**", "!**/internal/gateway/device/devicetest/**", "!**/internal/signing/signingtest/**", "!**/internal/pluginhost/pluginhosttest/**", "!**/internal/cli/launch/launchtest/**", "!**/internal/grpc/descriptor/descriptortest/**", "!**/internal/ai/modelcall/modelcalltest/**", "!**/internal/portlimit/portlimittest/**"]
           deny:
             - pkg: github.com/ravindu-rev/ruralz/internal/testkit
               desc: test support is imported by tests only
@@ -376,6 +376,8 @@ linters:
             - pkg: github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/gateway/ingress/ingresstest
+              desc: test support is imported by tests only
+            - pkg: github.com/ravindu-rev/ruralz/internal/gateway/device/devicetest
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest
             - pkg: github.com/ravindu-rev/ruralz/internal/signing/signingtest

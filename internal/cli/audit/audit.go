@@ -36,7 +36,7 @@
 //   - cleartext-hop (warning): a cleartext hop, which
 //     docs/architecture/08-security-and-identity.md "Transport security"
 //     makes a degraded state and audit finding: a Gateway listener with
-//     protocol http, an Upstream that is not protocol ai and has no
+//     protocol http or mqtt, an Upstream that is not protocol ai and has no
 //     spec.tls, and a Gateway telemetry.otlp.endpoint with scheme http. An
 //     AIProvider is never one: a Bundle whose baseUrl is not https is
 //     invalid (RZ-CFG-058).

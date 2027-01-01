@@ -54,6 +54,29 @@ func TestShutdown(t *testing.T) {
 	})
 }
 
+// TestServerDrain: every connection of a Server ends as by Conn.Drain, and one that comes later before
+// its CONNECT is read. Nobody waits for either.
+func TestServerDrain(t *testing.T) {
+	each(t, func(_ *testing.T, r *rig, v packet.Version) {
+		end := r.slow("slow")
+		idle, busy := r.open(v, named("idle")), r.open(v, named("busy"))
+		busy.send(message(1, "slow", ""))
+		synctest.Wait()
+		r.srv.Drain(packet.ServerShuttingDown)
+		over := func(d *device, acks ...packet.Packet) {
+			if v == v5 {
+				acks = append(acks, disconnect(packet.ServerShuttingDown, ""))
+			}
+			d.left(acks...)
+		}
+		over(idle)
+		busy.stays()
+		r.dial(v).dropped()
+		end("slow", mqtt.Result{})
+		over(busy, puback(1, 0, ""))
+	})
+}
+
 // TestShutdownTime: messages that still run when the time for a Shutdown is over are canceled, and
 // answered with what their Session makes of that. Shutdown does not wait for it.
 func TestShutdownTime(t *testing.T) {
@@ -316,7 +339,7 @@ func TestWithoutHooks(t *testing.T) {
 // TestWords: what an End and a Message are told as has a word for each value.
 func TestWords(t *testing.T) {
 	var causes, outcomes []string
-	for c := range mqtt.Canceled + 2 {
+	for c := range mqtt.Faulted + 2 {
 		causes = append(causes, c.String())
 	}
 	for o := range mqtt.Dropped + 2 {

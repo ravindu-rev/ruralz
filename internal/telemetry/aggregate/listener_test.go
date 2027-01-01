@@ -5,9 +5,13 @@ package aggregate
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
@@ -45,6 +49,192 @@ func TestGatewayTimerObserve(t *testing.T) {
 	}
 	if got := mustGet(t, pts, catalog.HTTPGatewayDurationSkippedTotal+`{reason="clock_anomaly"}`).value; got != 1 {
 		t.Errorf("skipped = %v", got)
+	}
+}
+
+// A listener of devices has the series of MQTT, each at 0 from the start, and every other listener
+// has all others (docs/architecture/10-observability.md "Metrics").
+func TestDeviceListenerFamilies(t *testing.T) {
+	r, clk := newTestRegistry(t, nil)
+	_, b := admitBind(t, r, emit.Shape{Listeners: []string{"web", "devices"}, DeviceListeners: []string{"devices"}})
+	defer b.Release()
+	pts := collectNow(t, r, clk)
+	of := func(name string) []string {
+		var keys []string
+		for k, p := range familySeries(pts, name) {
+			if !strings.Contains(k, `listener="devices"`) {
+				if strings.Contains(k, `protocol="mqtt"`) || strings.HasPrefix(k, "ruralz_mqtt_") {
+					t.Errorf("the other listener has %s", k)
+				}
+				continue
+			}
+			if p.value != 0 || p.count != 0 {
+				t.Errorf("%s is not at 0: %+v", k, p)
+			}
+			if strings.Contains(k, "protocol=") && !strings.Contains(k, `protocol="mqtt"`) {
+				t.Errorf("the listener of devices has %s", k)
+			}
+			keys = append(keys, k)
+		}
+		return keys
+	}
+	for name, want := range map[string]int{
+		catalog.HTTPListenerRequestsTotal:           5 * 3,
+		catalog.HTTPSessionDurationSeconds:          0,
+		catalog.HTTPGatewayDurationSeconds:          1,
+		catalog.HTTPRequestBodyBytes:                1,
+		catalog.HTTPResponseBodyBytes:               1,
+		catalog.HTTPActiveRequests:                  1,
+		catalog.ListenerOpenConnections:             1,
+		catalog.ListenerConnectionsTotal:            3,
+		catalog.ListenerTLSHandshakeDurationSeconds: 1,
+		catalog.MQTTConnections:                     2,
+		catalog.MQTTConnectsTotal:                   2 * 5,
+		catalog.MQTTDisconnectsTotal:                11,
+		catalog.IngressMessagesTotal:                3,
+	} {
+		if got := of(name); len(got) != want {
+			t.Errorf("%s has the %d series %v, want %d", name, len(got), got, want)
+		}
+	}
+}
+
+// Every handle of a listener for its devices records into the series that its index names.
+func TestDeviceHandles(t *testing.T) {
+	r, clk := newTestRegistry(t, nil)
+	pl, b := admitBind(t, r, emit.Shape{Listeners: []string{"devices"}, DeviceListeners: []string{"devices"}})
+	defer b.Release()
+	m := pl.Listener("devices")
+	want := map[string]float64{}
+	n := uint64(0)
+	next := func(format string, args ...any) uint64 {
+		n++
+		want[fmt.Sprintf(format, args...)] = float64(n)
+		return n
+	}
+	for v, version := range catalog.MQTTVersions() {
+		m.Devices.Connections[v].Add(1, int64(next(catalog.MQTTConnections+`{listener="devices",version=%q}`, version))) //nolint:gosec // G115: a handful of series
+		for res, result := range catalog.MQTTConnectResults() {
+			m.Devices.Connects[v][res].Add(0, next(catalog.MQTTConnectsTotal+`{listener="devices",result=%q,version=%q}`, result, version))
+		}
+	}
+	for i, reason := range catalog.MQTTDisconnectReasons() {
+		m.Devices.Disconnects[i].Add(2, next(catalog.MQTTDisconnectsTotal+`{listener="devices",reason=%q}`, reason))
+	}
+	for i, result := range catalog.IngressResults() {
+		m.Devices.Messages[i].Add(3, next(catalog.IngressMessagesTotal+`{listener="devices",protocol="mqtt",result=%q}`, result))
+	}
+	for res, result := range []string{"accepted", "tls_failure", "refused"} {
+		m.Conns[emit.ProtoMQTT][res].Add(0, next(catalog.ListenerConnectionsTotal+`{listener="devices",protocol="mqtt",result=%q}`, result))
+	}
+	m.OpenConns[emit.ProtoMQTT].Add(0, int64(next(catalog.ListenerOpenConnections+`{listener="devices",protocol="mqtt"}`))) //nolint:gosec // G115: a handful of series
+	m.Requests.Inc(0, emit.ProtoMQTT, 200, emit.OriginUpstream)
+	want[catalog.HTTPListenerRequestsTotal+`{listener="devices",origin="upstream",protocol="mqtt",status_class="2xx"}`] = 1
+	pts := collectNow(t, r, clk)
+	for key, v := range want {
+		if got := mustGet(t, pts, key).value; got != v {
+			t.Errorf("%s = %v, want %v", key, got, v)
+		}
+	}
+	// What no listener of devices has is not there, whatever somebody records.
+	m.Requests.Inc(0, emit.ProtoHTTP1, 200, emit.OriginUpstream)
+	m.OpenConns[emit.ProtoHTTP2].Add(0, 1)
+	m.Session(emit.ProtoSSE).Record(0, 1)
+	for k := range collectNow(t, r, clk) {
+		if strings.Contains(k, `protocol="http`) || strings.Contains(k, `protocol="sse"`) {
+			t.Errorf("the listener of devices has %s", k)
+		}
+	}
+}
+
+// A new Revision can give a name to a listener of the other kind. While the Revision before retires,
+// both kinds are exported, no series twice, and what both have goes on counting.
+func TestListenerChangesItsKind(t *testing.T) {
+	r, clk := newTestRegistry(t, nil)
+	web, b1 := admitBind(t, r, emit.Shape{Listeners: []string{"edge"}})
+	before := web.Listener("edge")
+	before.Conns[emit.ProtoHTTP1][emit.ConnAccepted].Add(0, 4)
+	before.RequestBody.Record(0, 10)
+	devices, b2 := admitBind(t, r, emit.Shape{Listeners: []string{"edge"}, DeviceListeners: []string{"edge"}})
+	b1.Retire()
+	after := devices.Listener("edge")
+	after.Conns[emit.ProtoMQTT][emit.ConnAccepted].Add(0, 2)
+	after.RequestBody.Record(0, 20)
+
+	sm := produce(t, r, clk)
+	seen := map[string]int{}
+	for _, s := range sm {
+		for _, m := range s.Metrics {
+			if d, ok := m.Data.(metricdata.Sum[float64]); ok {
+				for _, dp := range d.DataPoints {
+					seen[seriesKey(m.Name, dp.Attributes)]++
+				}
+			}
+		}
+	}
+	for k, n := range seen {
+		if n != 1 {
+			t.Errorf("%s is exported %d times", k, n)
+		}
+	}
+	pts := flatten(t, sm)
+	r.Producer().Release(sm)
+	for key, want := range map[string]float64{
+		catalog.ListenerConnectionsTotal + `{listener="edge",protocol="http1",result="accepted"}`: 4,
+		catalog.ListenerConnectionsTotal + `{listener="edge",protocol="mqtt",result="accepted"}`:  2,
+	} {
+		if got := mustGet(t, pts, key).value; got != want {
+			t.Errorf("%s = %v, want %v", key, got, want)
+		}
+	}
+	if got := mustGet(t, pts, catalog.HTTPRequestBodyBytes+`{listener="edge"}`).count; got != 2 {
+		t.Errorf("the bodies of both kinds = %d, want 2", got)
+	}
+
+	b1.Release()
+	pts = collectNow(t, r, clk)
+	for k := range pts {
+		if strings.Contains(k, `listener="edge"`) && strings.Contains(k, `protocol="http1"`) {
+			t.Errorf("%s is still there", k)
+		}
+	}
+	if got := mustGet(t, pts, catalog.ListenerConnectionsTotal+`{listener="edge",protocol="mqtt",result="accepted"}`).value; got != 2 {
+		t.Errorf("the connections of the devices = %v, want 2", got)
+	}
+	b2.Release()
+}
+
+// The series of a listener count as many as it exports, which the sum in
+// ruralz_telemetry_series and the budget of a Revision are made of.
+func TestListenerSeriesAreCounted(t *testing.T) {
+	r, _ := newTestRegistry(t, nil)
+	s := emit.Shape{Listeners: []string{"web", "devices"}, DeviceListeners: []string{"devices"}}
+	got := map[string]int{}
+	for _, u := range decideShape(t, r, s) {
+		got[u.res] += u.series
+	}
+	hist := 0
+	for _, f := range r.fams {
+		if f.cat.Name == catalog.HTTPGatewayDurationSeconds {
+			hist = f.seriesPerSet()
+		}
+	}
+	// Requests, active requests, connections and open connections, and what devices do.
+	const device = 5*3 + 1 + 3 + 1 + 2 + 2*5 + 11 + 3
+	const web = httpRequestSets + 1 + 9 + 3
+	if want := device + 4*hist; got["devices"] != want {
+		t.Errorf("the listener of devices has %d series, want %d", got["devices"], want)
+	}
+	if want := web + 4*hist + emit.NumSessionProtocols*hist; got["web"] != want {
+		t.Errorf("the other listener has %d series, want %d", got["web"], want)
+	}
+
+	text, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "architecture", "10-observability.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("[MQTT listener](07-multi-protocol.md#mqtt-listeners): each of these adds %d series.", got["devices"]); !strings.Contains(string(text), want) {
+		t.Errorf("the section Cardinality budget does not say %q", want)
 	}
 }
 

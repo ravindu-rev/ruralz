@@ -1,0 +1,86 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 11,
+    "column": 9,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "listeners",
+      {
+        "name": "http"
+      },
+      "mqtt"
+    ],
+    "message": "listener \"http\" has protocol http, and mqtt configures an mqtt or mqtts listener",
+    "hint": "remove mqtt, or use one of these protocols"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 15,
+    "column": 18,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "listeners",
+      {
+        "name": "devices"
+      },
+      "hostnames"
+    ],
+    "message": "listener \"devices\" has protocol mqtts, and hostnames is for http and https listeners",
+    "hint": "remove hostnames"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 16,
+    "column": 14,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "listeners",
+      {
+        "name": "devices"
+      },
+      "http3"
+    ],
+    "message": "listener \"devices\" has protocol mqtts, and http3 is for https listeners",
+    "hint": "remove http3"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 17,
+    "column": 28,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "listeners",
+      {
+        "name": "devices"
+      },
+      "http3AdvertisedPort"
+    ],
+    "message": "listener \"devices\" has protocol mqtts, and http3AdvertisedPort is for https listeners",
+    "hint": "remove http3AdvertisedPort"
+  }
+]

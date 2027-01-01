@@ -84,6 +84,7 @@ const (
 	protoWebSocket = "websocket"
 	protoGRPC      = "grpc"
 	protoGraphQL   = "graphql"
+	protoMQTT      = "mqtt"
 )
 
 // statusOf returns the status a Node-generated response with code carries
@@ -123,6 +124,8 @@ func protoLabel(i int) string {
 		return protoGRPC
 	case emit.ProtoGraphQL:
 		return protoGraphQL
+	case emit.ProtoMQTT:
+		return protoMQTT
 	default:
 		return protoHTTP1
 	}

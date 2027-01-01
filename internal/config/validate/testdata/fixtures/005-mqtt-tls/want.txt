@@ -1,0 +1,3 @@
+ruralz.yaml:23:9 error RZ-CFG-005 Gateway/edge spec.listeners[name=cleartext].tls: listener "cleartext" has protocol mqtt, which ignores tls (remove tls or use protocol mqtts)
+ruralz.yaml:29:7 error RZ-CFG-005 Gateway/edge spec.listeners[name=no-tls].tls: an mqtts listener needs tls with at least one certificate
+ruralz.yaml:37:27 error RZ-CFG-005 Gateway/edge spec.listeners[name=no-certificate].tls.certificates: an mqtts listener needs at least one tls.certificates entry

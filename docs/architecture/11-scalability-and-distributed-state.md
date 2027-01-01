@@ -80,6 +80,7 @@ Nodes sit behind an L4 load balancer, DNS or anycast, which keeps TLS, ALPN and 
 | UDP 8443 for `http3: true` needs a UDP balancer that keeps sending the packets of one client address and port to one Node | The Node that holds a QUIC connection alone knows it. QUIC connections are lost on upgrade (OQ-system-overview-18), and one whose client moves to another address is lost unless the balancer sends it to the same Node |
 | No stickiness | Any Node serves any request |
 | Balancer idle timeout above the Node's 120 s (target) | The Node closes idle connections first |
+| For an `mqtt` or `mqtts` listener, Planned (M4: Event ingress), a balancer idle timeout above its `mqtt.maxKeepAlive`, 30 minutes by default, or a `maxKeepAlive` below that timeout | A device sends nothing for as long as its keep alive, and one that the balancer forgot learns of it only with its next packet |
 
 Long-lived multiplexed connections pin load to their accepting Node; a maximum connection age is OQ-scalability-and-distributed-state-6.
 

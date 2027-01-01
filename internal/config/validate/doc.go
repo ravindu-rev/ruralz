@@ -18,11 +18,15 @@
 //     defines with unit requests, or tokens or currency.
 //   - RZ-CFG-005, rules the schema cannot state that a Node would
 //     otherwise refuse or ignore at activation: listener ports distinct
-//     and apart from the admin port; an https listener with tls and a
-//     certificate, and no tls on an http listener; http3 on an https
-//     listener only, and http3AdvertisedPort beside it; a set
-//     limits.maxChunkBytes of at least 32 KiB and within the share of
-//     limits.maxBufferedBytes that streams may hold; listener hostnames and
+//     and apart from the admin port; an https or mqtts listener with tls
+//     and a certificate, and no tls on an http or mqtt one; http3 on an
+//     https listener only, and http3AdvertisedPort beside it; mqtt on no
+//     http or https listener, and no hostnames, http3 and
+//     http3AdvertisedPort on the other two, whose maxKeepAlive is in whole
+//     seconds from 1s to 65535s, and no auth.mtls that signs devices in
+//     without TLS; a set limits.maxChunkBytes of at least 32 KiB and within
+//     the share of limits.maxBufferedBytes that streams may hold; listener
+//     hostnames and
 //     Route match.hosts in the exact or one leading "*." form; exactly one
 //     answer to a Route's requests, of upstreams, composition, redirect,
 //     graphql.supergraph and an ai.mcp Policy it attaches; one protocol
@@ -80,6 +84,9 @@
 //     descriptors that are a file; or, for a Route with a fixed GraphQL operation,
 //     variables whose expressions name all that they read of the query and, without
 //     a body schema, of the body (internal/graphql/restparam), no two under one name.
+//   - RZ-CFG-020: an mqtt.authentication that names a Policy of another type
+//     than auth.jwt, auth.api-key, auth.basic and auth.mtls. Stage I raises
+//     the code for a Policy at a scope.
 //   - RZ-CFG-034: an AIModel without limits.maxOutputTokens and with a
 //     candidate of dialect anthropic behind an ai Upstream with ai.surface
 //     openai, the default.

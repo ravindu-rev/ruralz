@@ -122,7 +122,8 @@
 // either. An operation with a body schema also sends content-type
 // application/json and an empty raw JSON body, and one with any content a file
 // that its user picks. The collection variable baseUrl
-// is <protocol>://localhost:<port> of the Gateway's first listener by name.
+// is <protocol>://localhost:<port> of the Gateway's first http or https
+// listener by name, and empty without one.
 //
 // # DOT
 //

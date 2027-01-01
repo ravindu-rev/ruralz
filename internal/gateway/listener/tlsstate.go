@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"slices"
 
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/secret"
@@ -17,7 +18,7 @@ import (
 // refuses; validation catches them first.
 const codeSchema = "RZ-CFG-005"
 
-// tlsState is one https listener's TLS state for one snapshot: the state
+// tlsState is one https or mqtts listener's TLS state for one snapshot: the state
 // every handshake reads (tlsconf.ListenerState) and the settings it was
 // built from, which decide whether the next snapshot carries it over.
 type tlsState struct {
@@ -27,12 +28,13 @@ type tlsState struct {
 	mtls    bool
 }
 
-// newTLSState resolves the listener's certificates from secrets and builds
+// newTLSState resolves the certificates of listener l from secrets and builds
 // its state: an unresolved or unparsable certificate or key is RZ-CFG-026,
 // a missing tls block or an unknown minimum version RZ-CFG-005.
-func newTLSState(t *snapshot.ListenerTLS, secrets secret.Store) (*tlsState, error) {
+func newTLSState(l *snapshot.Listener, secrets secret.Store) (*tlsState, error) {
+	t := l.TLS
 	if t == nil {
-		return nil, errcode.Errorf(codeSchema, "an https listener needs tls")
+		return nil, errcode.Errorf(codeSchema, "an %s listener needs tls", l.Protocol)
 	}
 	minimum, err := minVersion(t.MinVersion)
 	if err != nil {
@@ -46,7 +48,9 @@ func newTLSState(t *snapshot.ListenerTLS, secrets secret.Store) (*tlsState, erro
 	if err != nil {
 		return nil, err
 	}
-	st, err := tlsconf.NewListenerState(tlsconf.ListenerOptions{MinVersion: minimum, Certs: ix, RequestClientCert: t.RequestClientCert})
+	st, err := tlsconf.NewListenerState(tlsconf.ListenerOptions{
+		MinVersion: minimum, Certs: ix, RequestClientCert: t.RequestClientCert, MQTT: hub.TakesDevices(l.Protocol),
+	})
 	if err != nil {
 		ix.Close()
 		return nil, err

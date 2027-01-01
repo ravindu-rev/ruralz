@@ -26,7 +26,7 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 	pts := collectNow(t, r, clk)
 	for _, l := range []string{"admin-b", "public-a"} {
 		want := map[string]int{
-			catalog.HTTPListenerRequestsTotal:           emit.NumRequestProtocols * 5 * 3,
+			catalog.HTTPListenerRequestsTotal:           httpRequestSets,
 			catalog.HTTPSessionDurationSeconds:          emit.NumSessionProtocols,
 			catalog.HTTPGatewayDurationSeconds:          1,
 			catalog.HTTPRequestBodyBytes:                1,
@@ -35,6 +35,10 @@ func TestListenerFamiliesPrecreated(t *testing.T) {
 			catalog.ListenerOpenConnections:             3,
 			catalog.ListenerConnectionsTotal:            9,
 			catalog.ListenerTLSHandshakeDurationSeconds: 1,
+			catalog.MQTTConnections:                     0,
+			catalog.MQTTConnectsTotal:                   0,
+			catalog.MQTTDisconnectsTotal:                0,
+			catalog.IngressMessagesTotal:                0,
 		}
 		for name, n := range want {
 			got := 0
@@ -672,6 +676,7 @@ func TestAdmitNamesAndErrors(t *testing.T) {
 		{Routes: []string{""}},
 		{Routes: []string{"_overflow"}},
 		{Listeners: []string{"a", "a"}},
+		{Listeners: []string{"a"}, DeviceListeners: []string{"b"}},
 		{Upstreams: []string{"_x"}},
 		{Policies: []emit.PolicyShape{{Name: "p"}, {Name: "p"}}},
 	}
@@ -829,6 +834,11 @@ func randomShape(rng *rand.Rand, n int) emit.Shape {
 		Routes:    names("r", rng.IntN(n+1)),
 		Upstreams: names("u", rng.IntN(n+1)),
 	}
+	for _, name := range s.Listeners {
+		if rng.IntN(3) == 0 {
+			s.DeviceListeners = append(s.DeviceListeners, name)
+		}
+	}
 	for _, name := range s.Routes {
 		if rng.IntN(2) == 0 {
 			s.CachedRoutes = append(s.CachedRoutes, name)
@@ -928,7 +938,8 @@ func permute(rng *rand.Rand, s emit.Shape) emit.Shape {
 	}
 	o := emit.Shape{
 		Listeners: shuffle(s.Listeners), Routes: shuffle(s.Routes), Upstreams: shuffle(s.Upstreams),
-		CachedRoutes: shuffle(s.CachedRoutes), GatedRoutes: shuffle(s.GatedRoutes), Mirrors: slices.Clone(s.Mirrors),
+		DeviceListeners: shuffle(s.DeviceListeners),
+		CachedRoutes:    shuffle(s.CachedRoutes), GatedRoutes: shuffle(s.GatedRoutes), Mirrors: slices.Clone(s.Mirrors),
 		Brokers: slices.Clone(s.Brokers),
 	}
 	rng.Shuffle(len(o.Mirrors), func(i, j int) { o.Mirrors[i], o.Mirrors[j] = o.Mirrors[j], o.Mirrors[i] })

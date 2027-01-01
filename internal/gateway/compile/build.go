@@ -42,7 +42,8 @@ func compareKeys(a, b attachKey) int {
 }
 
 // attachment is one Policy at one attachment environment that some
-// Route's effective chain runs, and what the compile built for it.
+// Route's effective chain runs, or that signs the devices of a listener in,
+// and what the compile built for it.
 type attachment struct {
 	key attachKey
 	res *hub.Resource
@@ -153,6 +154,7 @@ type build struct {
 	routers       map[string]snapshot.Router
 	legChains     map[string]*snapshot.LegChain
 	listeners     []*snapshot.Listener
+	digests       map[string]snapshot.Digest
 	gateway       snapshot.Gateway
 	upstreamConns int
 	warnings      []Warning
@@ -190,7 +192,8 @@ func (c *Compiler) newBuild(in Input) (*build, error) {
 // collect finds what some Route reaches: the attachment of each Policy an
 // effective chain runs, client and upstream legs alike, the indexes of its
 // Semantic Cache, and the Upstreams the Routes name in upstreams, a
-// composition step, a subgraph of their supergraph or a mirror. It indexes the
+// composition step, a subgraph of their supergraph or a mirror. The Policies
+// that sign the devices of a listener in are reached too. It indexes the
 // CEL expressions of the Revision by their resource, the Routes that transcode and those
 // with a fixed GraphQL operation.
 func (b *build) collect() {
@@ -199,6 +202,11 @@ func (b *build) collect() {
 	b.transcodings, b.operations = map[string]*transcoding{}, map[string]*operation{}
 	for _, u := range b.v.CEL {
 		b.uses[u.Resource] = append(b.uses[u.Resource], u)
+	}
+	for i := range b.gw.Spec.Listeners {
+		if e, ok := b.signInEntry(&b.gw.Spec.Listeners[i]); ok {
+			b.attach(e)
+		}
 	}
 	ups := map[string]bool{}
 	for _, rt := range b.b.Routes() {
@@ -332,8 +340,9 @@ func readsResponseBody(r expr.Refs) bool { return r.ResponseBody }
 func readsEstimate(r expr.Refs) bool { return r.InputTokens }
 
 // shape returns what metric admission needs from the Revision: every
-// listener and Route, and only the Upstreams and Policies some Route
-// reaches, each Policy with the scopes and Phases it runs in; an Upstream of a
+// listener, those that take devices once more, and every Route, and only the
+// Upstreams and Policies some Route reaches or some listener signs its devices
+// in with, each Policy with the scopes and Phases it runs in; an Upstream of a
 // message broker gets the label sets of one; a Route
 // whose chain holds a cache Policy gets the Response Cache label sets, one
 // that gates a response body for a Policy the count of buffered event
@@ -350,6 +359,9 @@ func (b *build) shape() emit.Shape {
 	}
 	for _, l := range b.gw.Spec.Listeners {
 		s.Listeners = append(s.Listeners, l.Name)
+		if hub.TakesDevices(l.Protocol) {
+			s.DeviceListeners = append(s.DeviceListeners, l.Name)
+		}
 	}
 	for _, rt := range b.b.Routes() {
 		s.Routes = append(s.Routes, rt.Metadata.Name)

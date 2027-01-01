@@ -1,0 +1,7 @@
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: partner-mtls}
+spec:
+  type: auth.mtls
+  config:
+    caCertificate: {secretRef: {provider: file, name: /etc/ruralz/mtls/ca.pem}}

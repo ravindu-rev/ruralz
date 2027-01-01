@@ -1,0 +1,6 @@
+ruralz.yaml:10:13 error RZ-CFG-005 Gateway/edge spec.listeners[name=http].mqtt: listener "http" has protocol http, and mqtt configures an mqtt or mqtts listener (remove mqtt, or use one of these protocols)
+ruralz.yaml:15:13 error RZ-CFG-005 Gateway/edge spec.listeners[name=https].mqtt: listener "https" has protocol https, and mqtt configures an mqtt or mqtts listener (remove mqtt, or use one of these protocols)
+ruralz.yaml:24:18 error RZ-CFG-005 Gateway/edge spec.listeners[name=hostnames].hostnames: listener "hostnames" has protocol mqtt, and hostnames is for http and https listeners (remove hostnames)
+ruralz.yaml:30:14 error RZ-CFG-005 Gateway/edge spec.listeners[name=http3].http3: listener "http3" has protocol mqtts, and http3 is for https listeners (remove http3)
+ruralz.yaml:31:28 error RZ-CFG-005 Gateway/edge spec.listeners[name=http3].http3AdvertisedPort: listener "http3" has protocol mqtts, and http3AdvertisedPort is for https listeners (remove http3AdvertisedPort)
+ruralz.yaml:42:14 error RZ-CFG-005 Gateway/edge spec.listeners[name=http3-off].http3: listener "http3-off" has protocol mqtts, and http3 is for https listeners (remove http3)

@@ -33,6 +33,7 @@ type Filter struct {
 var (
 	_ filter.Filter    = (*Filter)(nil)
 	_ filter.Closer    = (*Filter)(nil)
+	_ filter.Keeper    = (*Filter)(nil)
 	_ auth.Challenger  = (*Filter)(nil)
 	_ auth.IndexHolder = (*Filter)(nil)
 )
@@ -61,12 +62,10 @@ func (r rules) admit(subject string, uris []string) bool {
 	return false
 }
 
-// verdict is the outcome of verifying one connection's client chain for
-// one Filter (one Policy in one snapshot) under one trust state. It is
-// immutable; the connection's filter.ConnCache keeps it under the Filter.
-type verdict struct {
-	ts   *trustState
-	leaf *x509.Certificate
+// chainVerdict is the outcome of verifying one client chain under one trust
+// state, before any rule of a Policy.
+type chainVerdict struct {
+	ts *trustState
 	// code is "" when the chain is accepted, else the RZ-AUTH code of the
 	// rejection.
 	code string
@@ -77,6 +76,15 @@ type verdict struct {
 	// certificate after the verification time, at which the chain is
 	// verified again; zero when the rejection does not depend on time.
 	retry time.Time
+}
+
+// verdict is what one Filter (one Policy in one snapshot) makes of one
+// connection's client chain under one trust state: that of the chain, whose
+// code is also set for a leaf that the Filter refuses. It is immutable; the
+// connection's filter.ConnCache keeps it under the Filter.
+type verdict struct {
+	chainVerdict
+	leaf *x509.Certificate
 	// subject and consumer are the accepted leaf's RFC 4514 subject and
 	// bound Consumer (nil when unbound).
 	subject  string
@@ -108,7 +116,8 @@ func (v *verdict) holds(now time.Time) bool {
 //
 // Otherwise the request identity is set: method mtls, the leaf's RFC 4514
 // subject, the bound Consumer or none. Rejections carry no
-// WWW-Authenticate challenge and never echo certificate content.
+// WWW-Authenticate challenge and never echo certificate content. A device
+// gets a filter.Grant for Keeps too.
 func (f *Filter) Handle(_ context.Context, p phase.Phase, x filter.Exchange) filter.Result {
 	if p != phase.OnRequestHeaders {
 		return filter.Next()
@@ -127,6 +136,9 @@ func (f *Filter) Handle(_ context.Context, p phase.Phase, x filter.Exchange) fil
 	}
 	if leaf := certs[0]; f.revoker.RevokedCert(leaf.RawIssuer, leaf.SerialNumber) {
 		return f.Deny(x, auth.CodeRevoked)
+	}
+	if d := x.Received().Connect; d != nil {
+		d.Grant = grantOf(certs, v)
 	}
 	return f.Authenticated(x, auth.NewMTLSIdentity(f.policy, v.consumer, v.subject))
 }
@@ -151,11 +163,40 @@ func (f *Filter) decide(cache *filter.ConnCache, certs []*x509.Certificate, now 
 	return v
 }
 
-// verify checks a presented chain (leaf first, then the intermediates the
-// client sent) under ts at now.
+// verify checks a presented chain under ts at now, and its leaf by the
+// rules of the Policy and the Consumers.
 func (f *Filter) verify(ts *trustState, certs []*x509.Certificate, now time.Time) *verdict {
 	leaf := certs[0]
-	v := &verdict{ts: ts, leaf: leaf}
+	v := &verdict{chainVerdict: verifyChain(ts, certs, now), leaf: leaf}
+	if v.code != "" {
+		return v
+	}
+	subject := Subject(leaf)
+	c, taken := f.bind(subject, uriSANs(leaf))
+	if !taken {
+		v.code = auth.CodeInvalid
+		return v
+	}
+	v.subject, v.consumer = subject, c
+	return v
+}
+
+// bind judges a leaf with this subject and these URI SANs, whose chain
+// stands: taken is false for one that no rule of config.subjects admits and
+// for one that two Consumers are bound to. c is its Consumer, nil for none.
+func (f *Filter) bind(subject string, uris []string) (c *expr.Consumer, taken bool) {
+	if !f.rules.admit(subject, uris) {
+		return nil, false
+	}
+	c, ambiguous := f.index.Certificate(subject, uris)
+	return c, !ambiguous
+}
+
+// verifyChain checks a presented chain (leaf first, then the intermediates
+// the client sent) under ts at now.
+func verifyChain(ts *trustState, certs []*x509.Certificate, now time.Time) chainVerdict {
+	leaf := certs[0]
+	v := chainVerdict{ts: ts}
 	if !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageClientAuth) {
 		v.code = auth.CodeInvalid
 		return v
@@ -184,17 +225,6 @@ func (f *Filter) verify(ts *trustState, certs []*x509.Certificate, now time.Time
 		v.code = auth.CodeRevoked
 		return v
 	}
-	subject, uris := Subject(leaf), uriSANs(leaf)
-	if !f.rules.admit(subject, uris) {
-		v.code = auth.CodeInvalid
-		return v
-	}
-	c, ambiguous := f.index.Certificate(subject, uris)
-	if ambiguous {
-		v.code = auth.CodeInvalid
-		return v
-	}
-	v.subject, v.consumer = subject, c
 	v.from, v.until = window(chain)
 	return v
 }

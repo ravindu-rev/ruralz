@@ -428,7 +428,7 @@ func TestHandlerPanics(t *testing.T) {
 		} else {
 			d.left()
 		}
-		r.said("connect d", "panicked: no such Consumer", "failed "+v.String()+": denied, Unspecified error")
+		r.said("connect d", "panicked: no such Consumer", "failed "+v.String()+": "+faulted)
 	})
 }
 

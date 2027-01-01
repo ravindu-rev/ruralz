@@ -54,7 +54,8 @@ var ErrPlace = errors.New("pipeline: an x-ruralz-cel field maps to no CEL place"
 // effective chain runs: the Gateway, Route or Upstream whose spec.policies
 // holds it, its position there, its location, the Phases the Policy runs
 // in at its scope, and whether every Route whose chain runs it decodes its
-// request for one ai Upstream (decodesAI), so the Policy may read ai.
+// request for one ai Upstream (decodesAI), so the Policy may read ai. Or it
+// is the mqtt.authentication of a listener (signIns).
 type attachment struct {
 	holder tree.ID
 	index  int
@@ -88,14 +89,44 @@ func decodesAI(b *hub.Bundle, name string) bool {
 	return ok && u.Spec.Protocol == v1alpha1.UpstreamProtocolAI
 }
 
+// signIns calls add for the Policy that signs the devices of a listener in,
+// its mqtt.authentication, of each listener of the Gateway gw that has one of a
+// type that can. It runs as one attached to the Gateway would, in
+// onRequestHeaders alone, and its place is before spec.policies
+// (docs/architecture/07-multi-protocol.md "Sign-in").
+func signIns(b *hub.Bundle, gw *hub.Resource, files *tree.FileTable, add func(policy string, a attachment)) {
+	g, ok := hub.Object[v1alpha1.Gateway](gw)
+	if !ok || g == nil {
+		return
+	}
+	for i, l := range g.Spec.Listeners {
+		if l.MQTT == nil || !hub.TakesDevices(l.Protocol) {
+			continue
+		}
+		p, ok := b.Policy(l.MQTT.Authentication)
+		if !ok || !hub.SignsIn(p.Spec.Type) {
+			continue
+		}
+		at := diag.Path{diag.Field("spec"), diag.Field("listeners"), diag.Keyed("name", l.Name), diag.Field("mqtt"), diag.Field("authentication")}
+		add(p.Metadata.Name, attachment{
+			holder: gw.ID, index: i - len(g.Spec.Listeners), ref: locatePath(files, gw, at),
+			scope: phase.ScopeGateway, phases: phase.Of(phase.OnRequestHeaders),
+		})
+	}
+}
+
 // attachmentsOf returns, by Policy name, the attaching PolicyRefs of every
 // Policy that some Route's effective chain runs, in canonical order: a
-// Gateway PolicyRef once, however many Routes inherit it.
-func attachmentsOf(b *hub.Bundle, chains map[string]*hub.Chain) map[string][]attachment {
+// Gateway PolicyRef once, however many Routes inherit it. A Policy that signs
+// the devices of a listener in runs too, whether a chain has it or not. files
+// locates the field that names it; nil is for a caller that reports none.
+func attachmentsOf(b *hub.Bundle, chains map[string]*hub.Chain, files *tree.FileTable) map[string][]attachment {
 	var gateway tree.ID
+	out := map[string][]attachment{}
 	for _, r := range b.Resources() {
 		if r.Kind == v1alpha1.KindGateway {
 			gateway = r.ID
+			signIns(b, r, files, func(policy string, a attachment) { out[policy] = append(out[policy], a) })
 			break
 		}
 	}
@@ -106,7 +137,6 @@ func attachmentsOf(b *hub.Bundle, chains map[string]*hub.Chain) map[string][]att
 	// seen holds the index of each PolicyRef among its Policy's
 	// attachments.
 	seen := map[key]int{}
-	out := map[string][]attachment{}
 	add := func(e hub.Entry, holder tree.ID, ai bool) {
 		k := key{holder: holder, index: e.Position}
 		if i, ok := seen[k]; ok {
@@ -198,7 +228,7 @@ type celResult struct {
 // order, and an error for ctx or a fault of the release (ErrPlace, or a
 // Policy type the registry does not list).
 func (p *Pipeline) compileCEL(ctx context.Context, b *hub.Bundle, chains map[string]*hub.Chain, files *tree.FileTable, text func(tree.FileID) ([]byte, bool)) ([]hub.CELUse, []diag.List, error) {
-	j := &celStage{p: p, b: b, files: files, text: text, attached: attachmentsOf(b, chains)}
+	j := &celStage{p: p, b: b, files: files, text: text, attached: attachmentsOf(b, chains, files)}
 	j.sites = sites{cel: p.cel, reg: p.reg, cache: &j.cache}
 	rs := b.Resources()
 	out := make([]celResult, len(rs))
@@ -437,10 +467,11 @@ func (j *celStage) single(w *worker, out *celResult, f field, site expr.Site) {
 	out.uses = append(out.uses, f.use(site))
 }
 
-// perAttachment compiles a field of a Policy some Route's chain runs once
-// per site of its attachments, and reports each distinct issue once, with
-// each attaching PolicyRef whose site yields it as a related location in
-// canonical order (configuration model, "Diagnostics and source map").
+// perAttachment compiles a field of a Policy that some Route's chain runs,
+// or that signs devices in, once per site of its attachments, and reports
+// each distinct issue once, with each attaching PolicyRef whose site yields
+// it as a related location in canonical order (configuration model,
+// "Diagnostics and source map").
 func (j *celStage) perAttachment(w *worker, out *celResult, f field, groups []siteGroup, place expr.PlaceID, t v1alpha1.PolicyType) {
 	type found struct {
 		is   expr.Issue
@@ -474,11 +505,11 @@ func (j *celStage) perAttachment(w *worker, out *celResult, f field, groups []si
 	}
 }
 
-// everyScope compiles a field of a Policy no Route's chain runs at every
-// scope its type allows, and reports only the issues every one of those
-// sites raises, so an expression some attachment would accept is never
-// refused (configuration model, "Variables"). Such a field never runs, so
-// it is not listed in hub.Validated.CEL.
+// everyScope compiles a field of a Policy nothing runs at every scope its
+// type allows, and reports only the issues every one of those sites
+// raises, so an expression some attachment would accept is never refused
+// (configuration model, "Variables"). Such a field never runs, so it is not
+// listed in hub.Validated.CEL.
 func (j *celStage) everyScope(w *worker, out *celResult, f field, groups []siteGroup, place expr.PlaceID, t v1alpha1.PolicyType) {
 	var common []expr.Issue
 	result := entryResult(f.r, place, f.path)
@@ -515,13 +546,14 @@ func (j *celStage) everyScope(w *worker, out *celResult, f field, groups []siteG
 }
 
 // groups returns the site groups of Policy r. attached is true when some
-// Route's effective chain runs it: one group per distinct site of its
-// attachments, in the canonical order of their first PolicyRef. Otherwise
-// there is one group per scope its type allows, with the Phases it would
-// run in there (its declared Phases when its config subscribes it to
-// none), on a Route with an ai Upstream, where it may read every variable
-// it could anywhere, and a single group without a scope when no scope
-// allows it, as for a plugin Policy whose Plugin's Phases fit no leg.
+// Route's effective chain runs it, or a listener signs devices in with it:
+// one group per distinct site of its attachments, in the canonical order of
+// their first PolicyRef. Otherwise there is one group per scope its type
+// allows, with the Phases it would run in there (its declared Phases when
+// its config subscribes it to none), on a Route with an ai Upstream, where
+// it may read every variable it could anywhere, and a single group without
+// a scope when no scope allows it, as for a plugin Policy whose Plugin's
+// Phases fit no leg.
 func (j *celStage) groups(r *hub.Resource, p *v1alpha1.Policy) (gs []siteGroup, attached bool, err error) {
 	add := func(scope phase.Scope, phases phase.Set, ai bool, ref *attachment) {
 		first, _ := phases.First()

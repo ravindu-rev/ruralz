@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter"
+	"github.com/ravindu-rev/ruralz/internal/filter/builtin"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admission"
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
@@ -81,10 +82,12 @@ type kitOptions struct {
 	mirrors bool
 	// wall, when set, is the handler's wall clock, apart from its clock.
 	wall *clocktest.Fake
-	// env is the environment of a Node that serves a Bundle (newServed), and
-	// brokers are its clients of message brokers by protocol.
+	// env is the environment of a Node that serves a Bundle (newServed), brokers are
+	// its clients of message brokers by protocol, and filters changes what its Filters
+	// are built with.
 	env     map[string]string
 	brokers map[v1alpha1.UpstreamProtocol]messaging.Open
+	filters func(*builtin.Options)
 }
 
 // newKit returns a kit whose connection comes from 192.0.2.10:40000 on the

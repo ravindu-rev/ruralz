@@ -602,6 +602,15 @@ func tlsBundle() string {
 		"            privateKey: {secretRef: {provider: env, name: RURALZ_SECRET_KEY}}\n", 1)
 }
 
+// deviceBundle is helloBundle with listeners for devices beside the listener http.
+func deviceBundle() string {
+	devices := strings.NewReplacer("    - name: http\n", "    - name: meters\n      protocol: mqtt\n      port: 1883\n      mqtt: {authentication: key}\n"+
+		"    - name: sensors\n      protocol: mqtts\n      port: 8883\n      mqtt: {authentication: key}\n      tls:\n        certificates:\n"+
+		"          - name: main\n            certificate: {secretRef: {provider: env, name: RURALZ_SECRET_CERT}}\n"+
+		"            privateKey: {secretRef: {provider: env, name: RURALZ_SECRET_KEY}}\n    - name: http\n")
+	return devices.Replace(helloBundle) + "---\napiVersion: ruralz/v1beta1\nkind: Policy\nmetadata:\n  name: key\nspec:\n  type: auth.api-key\n  config: {}\n"
+}
+
 // redisBundle is helloBundle with a redis State Store whose URL is in the
 // variable name.
 func redisBundle(name string) string {
@@ -655,6 +664,14 @@ func TestActiveURLs(t *testing.T) {
 		{
 			name: "a listener's protocol, rewritten", req: ephemeral(), before: helloBundle, after: tlsBundle(), loads: true,
 			want: "listener http: https://127.0.0.1:<http>\n",
+		},
+		{
+			name: "listeners for devices, rewritten", req: ephemeral(), before: helloBundle, after: deviceBundle(), loads: true,
+			want: "listener meters: mqtt://127.0.0.1:<meters>\nlistener sensors: mqtts://127.0.0.1:<sensors>\nmeters: 1883 -> <meters>\nsensors: 8883 -> <sensors>\nhttp: 8080 -> <http>\nadmin: 9901 -> <admin>\n",
+		},
+		{
+			name: "listeners for devices", req: fixed, before: helloBundle, after: deviceBundle(), loads: true,
+			want: "listener meters: mqtt://127.0.0.1:1883\nlistener sensors: mqtts://127.0.0.1:8883\n",
 		},
 		{name: "no port, rewritten", req: ephemeral(), before: helloBundle, after: otherBundle("9001"), loads: true},
 		{name: "a listener's port", req: fixed, before: helloBundle, after: httpPort(helloBundle, 8081), loads: true, want: "listener http: http://127.0.0.1:8081\n"},

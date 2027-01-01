@@ -54,7 +54,8 @@
 // what some Route reaches: a Policy that some Route's effective Filter
 // Chain runs, built once per attachment, its (Policy, scope, Phase set),
 // never per Route; an Upstream that some Route names in upstreams, a
-// composition step, graphql.subgraphs or a mirror. The Filters come from the
+// composition step, graphql.subgraphs or a mirror. A Policy that signs the
+// devices of a listener in is reached by that. The Filters come from the
 // injected Filter tables
 // (filter.Registry), each with the attachment's filter.BuildEnv: its
 // CEL sites (pipeline.Pipeline.PolicySite, the sites stage J checked),
@@ -116,6 +117,16 @@
 // snapshot closes its routing.Set last, and the State forgets what no snapshot
 // names. The calls of each Route have a Report of their own, which counts the
 // fallbacks and the conditions that fail.
+//
+// # Listeners of devices
+//
+// An mqtt or mqtts listener gets its limits and the chain that judges a CONNECT
+// (snapshot.ListenerMQTT): the one Policy of mqtt.authentication, attached as one of the
+// Gateway is, in onRequestHeaders. An open connection outlives the snapshot that signed its
+// device in, so the snapshot also says what its listener and its Consumer are, by content
+// (snapshot.Digest): a Revision that leaves both as they were, and whose Policy still takes
+// the credential (filter.Keeper), ends no connection
+// (docs/architecture/07-multi-protocol.md "Life of a connection").
 //
 // Every refusal of the compile is a finding: each Filter a Factory
 // refuses, each Upstream the Upstream layer refuses (upstream.Manager.Check) or

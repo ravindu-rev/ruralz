@@ -1,0 +1,44 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+    - name: https
+      protocol: https
+      port: 8443
+      hostnames: ["api.shop.example", "*.shop.example"]
+      tls:
+        certificates:
+          - name: api-shop
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+    - name: cleartext
+      protocol: mqtt
+      port: 1883
+      tls:
+        certificates:
+          - name: api-shop
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+      mqtt:
+        authentication: jwt
+    - name: no-tls
+      protocol: mqtts
+      port: 8883
+      mqtt:
+        authentication: jwt
+    - name: no-certificate
+      protocol: mqtts
+      port: 8884
+      tls: {certificates: []}
+      mqtt:
+        authentication: jwt
+  stateStore:
+    driver: redis
+    url: {secretRef: {provider: env, name: RURALZ_STATE_STORE_URL}}
+  policies:
+    - name: jwt

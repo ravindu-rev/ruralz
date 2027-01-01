@@ -132,7 +132,7 @@ TLS 1.2 suites are fixed to ECDHE with AES-GCM or ChaCha20-Poly1305. Go 1.26 ena
 
 ### Mutual TLS
 
-A listener requests an unverified client certificate when any of its Routes attaches `auth.mtls`. A Hot Reload changing this mode sends GOAWAY, closes idle connections and sets `Connection: close` on busy HTTP/1.1 ones; an `auth.mtls` Route reached over a connection that requested none, coalesced HTTP/2 or HTTP/3 and cleartext included, returns 421. The Filter verifies the chain against its own anchors, caching per connection, Policy and snapshot while the chain stays valid, so a CA removed by a swap or a rotation stops matching at once and a certificate that expires on an open connection is refused. Values such as `source.clientCertSubject` stay null unless the Route's own `auth.mtls` verified them ([fields](#basic-and-mtls-schemas)).
+A listener requests an unverified client certificate when any of its Routes attaches `auth.mtls`, and an `mqtts` listener, Planned (M4: Event ingress), when its `mqtt.authentication` names such a Policy. A Hot Reload changing this mode sends GOAWAY, closes idle connections and sets `Connection: close` on busy HTTP/1.1 ones; an `auth.mtls` Route reached over a connection that requested none, coalesced HTTP/2 or HTTP/3 and cleartext included, returns 421. The Filter verifies the chain against its own anchors, caching per connection, Policy and snapshot while the chain stays valid, so a CA removed by a swap or a rotation stops matching at once and a certificate that expires on an open connection is refused. Values such as `source.clientCertSubject` stay null unless the Route's own `auth.mtls` verified them ([fields](#basic-and-mtls-schemas)).
 
 ### Certificate rotation
 
@@ -166,7 +166,7 @@ A `when` that errors makes a closed Policy run ([Configuration model](02-configu
 | `auth.basic` | PBKDF2 behind the [throttle](#pre-authentication-throttling) | `credentials.basic` by username ([proposed](#basic-and-mtls-schemas)) | |
 | `auth.mtls` | Chain to `config.caCertificate`, `config.subjects`, `config.crl` | Optional `credentials.certificates` by subject or URI SAN ([proposed](#basic-and-mtls-schemas)) | |
 
-On an `mqtt` or `mqtts` listener, Planned (M4: Event ingress), the four types decide on a connection, once, when a device opens it. Each reads its credential from the CONNECT, or `auth.mtls` the client certificate, and not from the place that its `config` names. A `when` that skips the Policy refuses the connection, by rule 1. The messages of the connection have the identity that it found, and prove nothing again ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)).
+On an `mqtt` or `mqtts` listener, Planned (M4: Event ingress), the four types decide on a connection, once, when a device opens it ([Credentials of a device](#credentials-of-a-device)). A `when` that skips the Policy refuses the connection, by rule 1. The messages of the connection have the identity that it found, and prove nothing again ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)).
 
 ### JWT and OIDC
 
@@ -288,6 +288,21 @@ new WebSocket("wss://api.shop.example/v1/live", ["chat.v2", "ruralz.credential."
 - **One more subprotocol.** A browser ends a connection whose 101 names none of the subprotocols that the page offered ([source](https://websockets.spec.whatwg.org/#websocket-opening-handshake)). So the page offers another one beside its credential, which the Upstream selects, or the Node on a [shared connection](07-multi-protocol.md#shared-connections) and for [GraphQL operations](07-multi-protocol.md#operations-of-a-session).
 - **Other origins.** The rules for [pages of other origins](07-multi-protocol.md#pages-of-other-origins) hold as before. The entry is no credential in their sense, since a browser never adds it by itself: only a page that has it can send it.
 - **Length.** It counts in `limits.maxRequestHeaderBytes` as the field does, and a token is a third longer in it.
+
+### Credentials of a device
+
+The CONNECT of MQTT has a user name and a password, and no header fields. On an `mqtt` or `mqtts` listener, Planned (M4: Event ingress), three types therefore read these, whatever place their `config` names for HTTP. `auth.mtls` decides on the client certificate and reads neither.
+
+| A device sends | `auth.jwt` and `auth.api-key` | `auth.basic` |
+|---|---|---|
+| A password | It is the token or the key, alone, without the name of a scheme, by the same rules, limits and codes as in a field | Beside a user name it is the password, behind the same [throttle](#pre-authentication-throttling). Without one, or with an empty one, the credential is missing: RZ-AUTH-001 |
+| No password, or an empty one | RZ-AUTH-001 | RZ-AUTH-001 |
+| A password that is no UTF-8 | Its bytes count as they are, so a key can match, and a token never does: RZ-AUTH-002 | Its bytes count as they are |
+| A user name | Nobody reads it | It is the username of `credentials.basic`, byte for byte |
+| A user name with a colon | Nobody reads it | RZ-AUTH-002, before any hash. No username has a colon ([source](https://www.rfc-editor.org/rfc/rfc7617.html#section-2)), and the two never stand for another username and another password |
+
+- **It stays here.** No `when`, log, `/tap` event, Plugin, other Policy or Upstream sees a user name or a password, neither at the sign-in nor with a message.
+- **What the Node keeps.** As long as the connection is open, it knows the algorithm, the `kid` and the claims of the token, the digest of the API key, the username with the digest of its hash, or the certificate chain, and no token, key or password. By these it looks at the credential again ([What a Node enforces](#what-a-node-enforces)).
 
 ### Upstream authentication
 
@@ -771,7 +786,12 @@ A Node enforces every entry that verifies, also behind a gap. It cannot show tha
 
 Within a `storeEpoch` a mark lowers neither the issue time nor the sequence in force: a replayed older one changes nothing, and the one in force goes on aging. A mark of a later `storeEpoch` begins the feed anew, while the entries held stay enforced until the new feed is complete; one of an earlier `storeEpoch` is refused. `revocationSeq` also falls when an anchor set drops the key that signed entries the Node holds, which stay enforced until Ruralz Control sends them signed anew.
 
-The connection of a device stays signed in only as long as its credential is good: the Node looks at the list again with each packet of the device, every second while a message of it waits, and right before a message or its Will Message runs, and ends the connection of a revoked one ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)), Planned (M4: Event ingress).
+The connection of a device, Planned (M4: Event ingress), stays signed in only as long as its Policy would still take the credential for the same Consumer. The Node looks at that again with each packet of the device, every second (target) while a message of it waits, and right before a message or its Will Message runs, without a second look at a signature or a password hash. It ends the connection ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)) when
+
+- the list has the credential: the token by its `jti`, subject and `iat` or key, the API key, the username or the certificate;
+- a rotation took the credential away: the secret of the Consumer holds another API key, or the certificate chain does not stand any more under the `caCertificate` and the `crl` that `auth.mtls` has by then, for which the chain is verified once after each rotation;
+- the issuer serves the key no more that signed the token, which the Node sees as it fetches the JWKS again. An issuer whose JWKS the Node cannot fetch ends no connection;
+- a new Revision took it away, such as an API key that its Consumer has no more, or a username with another hash, or binds it to another Consumer.
 
 A `key` entry takes the key out of the JWKS cache and has the Node fetch the JWKS again at once, honoring `Retry-After`. The key's tokens are refused with RZ-AUTH-004 until the key left the cache and with RZ-AUTH-005 afterwards, since they then name no key the Node holds. A JWKS whose keys are all revoked counts as a failed fetch. Once the entry ends, the Node fetches the JWKS again at once and takes the key back.
 

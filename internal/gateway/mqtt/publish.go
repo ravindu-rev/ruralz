@@ -86,7 +86,10 @@ func (c *Conn) publish(ctx context.Context, p *packet.Publish) {
 		c.leaving(p)
 		return
 	}
-	c.running.Go(func() { c.run(ctx, d) })
+	c.running.Go(func() {
+		defer c.contain()
+		c.run(ctx, d)
+	})
 }
 
 // unwanted returns the reason code with which the connection ends over a PUBLISH that asks for what
@@ -208,28 +211,33 @@ func (c *Conn) receive(p *packet.Publish) (payload []byte, free func(), err erro
 		return nil, nil, errNotTaken
 	}
 	defer c.receives(false)
+	// held gives back what was granted so far, unless the whole payload came: over a panic too.
+	var held func()
+	defer func() {
+		if held != nil {
+			c.guard(held)
+		}
+	}()
 	head := size(len(p.Topic)) + size(p.Properties.Size())
 	for {
 		at := len(payload)
 		n := min(at+c.in.Unread(), max(2*at, pieceSize))
 		more, ok := c.reserve(head + size(n))
-		if ok {
-			larger := make([]byte, n)
-			copy(larger, payload)
-			payload = larger
-		}
-		if free != nil {
-			c.guard(free)
-		}
 		if !ok {
 			return nil, nil, nil
 		}
-		free = more
+		larger := make([]byte, n)
+		copy(larger, payload)
+		payload = larger
+		if held != nil {
+			c.guard(held)
+		}
+		held = more
 		if err := c.in.ReadPayload(payload[at:]); err != nil {
-			c.guard(free)
 			return nil, nil, err
 		}
 		if c.in.Unread() == 0 {
+			free, held = held, nil
 			return payload, free, nil
 		}
 	}

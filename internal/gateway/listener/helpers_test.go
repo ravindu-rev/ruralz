@@ -98,6 +98,7 @@ func newFakeMetrics() *fakeMetrics {
 		ResponseBody:    &fakeHistogram{},
 		Active:          &fakeGauge{},
 		TLSHandshake:    f.handshake,
+		Devices:         emit.NoopDevices(),
 	}
 	for p := range f.open {
 		f.open[p] = &fakeGauge{}

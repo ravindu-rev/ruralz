@@ -98,8 +98,16 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 	if err != nil {
 		t.Fatal(err)
 	}
+	var o kitOptions
+	for _, m := range mods {
+		m(&o)
+	}
 	// The Response Cache tells its generations apart by what it draws.
-	table, err := builtintest.New(builtin.Options{Clock: n.clk, Rand: rand.NewPCG(1, 2), CEL: tools.cel})
+	with := builtin.Options{Clock: n.clk, Rand: rand.NewPCG(1, 2), CEL: tools.cel}
+	if o.filters != nil {
+		o.filters(&with)
+	}
+	table, err := builtintest.New(with)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,10 +121,6 @@ func newServed(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, ans
 		factories[typ] = f
 	}
 	n.run(table.Components())
-	var o kitOptions
-	for _, m := range mods {
-		m(&o)
-	}
 	lookup := func(name string) (string, bool) {
 		v, ok := o.env[name]
 		return v, ok

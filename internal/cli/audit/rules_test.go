@@ -81,9 +81,9 @@ func TestRouteWithoutAuthIsResourceLevel(t *testing.T) {
 	}
 }
 
-// TestCleartextHop: http listeners, Upstreams without tls and an http OTLP
-// endpoint are cleartext hops; https and TLS ones are not, nor is an ai
-// Upstream or its AIProvider, which is called over https alone.
+// TestCleartextHop: http and mqtt listeners, Upstreams without tls and an http
+// OTLP endpoint are cleartext hops; https, mqtts and TLS ones are not, nor is an
+// ai Upstream or its AIProvider, which is called over https alone.
 func TestCleartextHop(t *testing.T) {
 	httpGateway := `apiVersion: ruralz/v1beta1
 kind: Gateway
@@ -96,6 +96,26 @@ spec:
       port: 8080
   telemetry:
     otlp: {endpoint: "http://otel.internal:4317"}
+`
+	deviceGateway := `apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: meters
+      protocol: mqtt
+      port: 1883
+      mqtt: {authentication: key}
+    - name: sensors
+      protocol: mqtts
+      port: 8883
+      tls:
+        certificates:
+          - name: main
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/tls.key}}
+      mqtt: {authentication: key}
 `
 	tlsGateway := gateway("  telemetry:\n    otlp: {endpoint: \"https://otel.internal:4317\"}\n")
 	cleartextUpstream := `apiVersion: ruralz/v1beta1
@@ -147,6 +167,13 @@ spec:
 			want: []string{
 				`ruralz.yaml:8:17 warning cleartext-hop Gateway/edge spec.listeners[name=plain].protocol: listener "plain" serves cleartext HTTP`,
 				`ruralz.yaml:11:22 warning cleartext-hop Gateway/edge spec.telemetry.otlp.endpoint: the OTLP endpoint is cleartext http`,
+			},
+		},
+		{
+			name: "an mqtt listener beside an mqtts one",
+			docs: append([]string{deviceGateway, orders()}, apiKey()...),
+			want: []string{
+				`ruralz.yaml:8:17 warning cleartext-hop Gateway/edge spec.listeners[name=meters].protocol: listener "meters" serves cleartext MQTT`,
 			},
 		},
 		{

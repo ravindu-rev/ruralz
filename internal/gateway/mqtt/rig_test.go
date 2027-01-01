@@ -48,15 +48,19 @@ type rig struct {
 	publish func(context.Context, *mqtt.Message) mqtt.Result
 	// unread is how much a device is sent that it does not read.
 	unread int
-	// conn is the connection that the Handler was asked about last.
+	// conn is the connection that the Handler was asked about last, and line the server's end of the one
+	// that was dialed last.
 	conn *mqtt.Conn
+	line *faulty
 	// gone gets an element for each connection that was served to its end, for a test without a bubble.
 	// It is nil in one.
 	gone chan struct{}
 
 	mu sync.Mutex
-	// notes is what the Handler, the Sessions and the hooks were told, in that order.
-	notes []string
+	// notes is what the Handler, the Sessions and the hooks were told, in that order. broken is the hook
+	// that panics the next time, "" for none.
+	notes  []string
+	broken string
 	// room is how much memory there is, held what of it is granted and most the most that was.
 	// asked is every Reserve.
 	room, held, most int64
@@ -131,36 +135,36 @@ func (r *rig) finish() {
 // server returns a server whose Handler, Sessions and hooks take notes.
 func (r *rig) server(clk clock.Clock, shared *mqtt.Sessions) *mqtt.Server {
 	return mqtt.New(mqtt.Config{Clock: clk, Handler: r, Sessions: shared, Hooks: mqtt.Hooks{
-		Opened: func(v packet.Version) {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			r.opened++
-			r.notes = append(r.notes, "opened "+v.String())
-		},
-		Closed: func(v packet.Version, e mqtt.End) {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			r.opened--
-			r.ended++
-			r.notes = append(r.notes, "closed "+v.String()+": "+said(e))
-		},
-		Failed: func(v packet.Version, e mqtt.End) {
-			r.mu.Lock()
-			defer r.mu.Unlock()
-			r.ended++
-			r.notes = append(r.notes, "failed "+v.String()+": "+said(e))
-		},
+		Opened: func(v packet.Version) { r.hook("Opened", "opened "+v.String(), 1, 0) },
+		Closed: func(v packet.Version, e mqtt.End) { r.hook("Closed", "closed "+v.String()+": "+said(e), -1, 1) },
+		Failed: func(v packet.Version, e mqtt.End) { r.hook("Failed", "failed "+v.String()+": "+said(e), 0, 1) },
 		Message: func(v packet.Version, o mqtt.Outcome, c packet.ReasonCode) {
-			r.note(fmt.Sprintf("message %s: %s, %s", v, o, c))
+			r.hook("Message", fmt.Sprintf("message %s: %s, %s", v, o, c), 0, 0)
 		},
-		Subscribe: func(v packet.Version, c packet.ReasonCode) { r.note(fmt.Sprintf("subscribe %s: %s", v, c)) },
+		Subscribe: func(v packet.Version, c packet.ReasonCode) {
+			r.hook("Subscribe", fmt.Sprintf("subscribe %s: %s", v, c), 0, 0)
+		},
 		Panicked: func(value any, stack []byte) {
 			if !strings.Contains(string(stack), "goroutine") {
 				r.t.Errorf("the stack of a panic is %q", stack)
 			}
-			r.note(fmt.Sprintf("panicked: %v", value))
+			r.hook("Panicked", fmt.Sprintf("panicked: %v", value), 0, 0)
 		},
 	}})
+}
+
+// hook takes the note of the hook name, counts how many connections it says opened and ended, and
+// panics if it is broken.
+func (r *rig) hook(name, note string, opened, ended int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.opened += opened
+	r.ended += ended
+	r.notes = append(r.notes, note)
+	if r.broken == name {
+		r.broken = ""
+		panic("in " + name)
+	}
 }
 
 // end counts a connection whose end a hook of the test was told of.
@@ -366,7 +370,8 @@ func (r *rig) dial(v packet.Version) *device {
 	r.mu.Lock()
 	r.servers = append(r.servers, server)
 	r.mu.Unlock()
-	r.serve(server)
+	r.line = &faulty{end: server}
+	r.serve(r.line)
 	return &device{r: r, t: r.t, v: v, conn: conn}
 }
 

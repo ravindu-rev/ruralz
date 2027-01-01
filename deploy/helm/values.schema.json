@@ -817,6 +817,14 @@
           "description": "Whether the Service and the pods have UDP 8443, which carries HTTP/3.",
           "type": "boolean"
         },
+        "mqtt": {
+          "description": "Whether the Service and the pods have TCP 1883, for an mqtt listener, which is cleartext, Planned (M4: Event ingress).",
+          "type": "boolean"
+        },
+        "mqtts": {
+          "description": "Whether the Service and the pods have TCP 8883, for an mqtts listener, Planned (M4: Event ingress).",
+          "type": "boolean"
+        },
         "sysctls": {
           "description": "securityContext.sysctls of the pods: kernel settings that hold for the pod alone.",
           "type": "array",

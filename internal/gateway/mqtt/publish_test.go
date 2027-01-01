@@ -486,7 +486,8 @@ func TestPacketTooLarge(t *testing.T) {
 	}
 }
 
-// TestSessionPanics: a Session that panics fails that one call, and the Node goes on.
+// TestSessionPanics: a Session that panics fails that one call, and the Node goes on. Without the answer of
+// Check nobody knows whether the device may go on, so its connection ends.
 func TestSessionPanics(t *testing.T) {
 	each(t, func(_ *testing.T, r *rig, v packet.Version) {
 		r.publish = func(context.Context, *mqtt.Message) mqtt.Result { panic("in Publish") }
@@ -511,8 +512,9 @@ func TestSessionPanics(t *testing.T) {
 		"End":     {end: func(mqtt.End) { panic("in End") }},
 	} {
 		bubble(t, name, func(_ *testing.T, r *rig) {
+			how := "canceled, Unspecified error"
 			r.srv = mqtt.New(mqtt.Config{Clock: r.clk, Handler: s, Hooks: mqtt.Hooks{
-				Closed:   func(packet.Version, mqtt.End) { r.end() },
+				Closed:   func(_ packet.Version, e mqtt.End) { r.end(); r.note("closed: " + said(e)) },
 				Panicked: func(value any, _ []byte) { r.note(value.(string)) },
 			}})
 			d := r.dial(v5)
@@ -521,6 +523,7 @@ func TestSessionPanics(t *testing.T) {
 			d.send(message(1, "t", "x"))
 			switch name {
 			case "Check":
+				how = faulted
 				d.left(disconnect(packet.UnspecifiedError, ""))
 			case "Reserve":
 				d.want(puback(1, packet.QuotaExceeded, "RZ-RT-004"))
@@ -528,7 +531,7 @@ func TestSessionPanics(t *testing.T) {
 				d.want(puback(1, 0, ""))
 			}
 			r.cancel()
-			r.said("in " + name)
+			r.said("in "+name, "closed: "+how)
 		})
 	}
 }

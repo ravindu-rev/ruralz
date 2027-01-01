@@ -38,6 +38,10 @@ var (
 	_ emit.MoneyCounter     = (*moneyH)(nil)
 )
 
+// httpRequestSets is the number of label sets that an http or https listener has of
+// ruralz_http_listener_requests_total: every request protocol but mqtt, by status class and origin.
+const httpRequestSets = (emit.NumRequestProtocols - 1) * 5 * 3
+
 // epoch is the fake clock's start.
 func epoch() time.Time { return time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC) }
 
@@ -122,15 +126,22 @@ func flatten(t testing.TB, sm []metricdata.ScopeMetrics) map[string]point {
 	return out
 }
 
-// collectNow produces a fresh collection (advancing past the reuse
-// window) and flattens it.
-func collectNow(t testing.TB, r *Registry, clk *clocktest.Fake) map[string]point {
+// produce returns a fresh collection (advancing past the reuse window), which
+// the caller releases.
+func produce(t testing.TB, r *Registry, clk *clocktest.Fake) []metricdata.ScopeMetrics {
 	t.Helper()
 	clk.Advance(ReuseWindow)
 	sm, err := r.Producer().Produce(context.Background())
 	if err != nil {
 		t.Fatalf("Produce: %v", err)
 	}
+	return sm
+}
+
+// collectNow produces a fresh collection and flattens it.
+func collectNow(t testing.TB, r *Registry, clk *clocktest.Fake) map[string]point {
+	t.Helper()
+	sm := produce(t, r, clk)
 	out := flatten(t, sm)
 	r.Producer().Release(sm)
 	return out

@@ -1,0 +1,1 @@
+ruralz.yaml:7:7 error RZ-CFG-005 Gateway/edge spec.listeners[name=devices]: missing required field mqtt

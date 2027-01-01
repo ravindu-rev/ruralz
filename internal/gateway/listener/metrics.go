@@ -21,6 +21,7 @@ func metricsOf(l *snapshot.Listener) *emit.ListenerMetrics {
 		ResponseBody:    nopHistogram{},
 		Active:          nopGauge{},
 		TLSHandshake:    nopHistogram{},
+		Devices:         emit.NoopDevices(),
 	}
 	for i := range m.Sessions {
 		m.Sessions[i] = nopHistogram{}

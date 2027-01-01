@@ -65,6 +65,12 @@ nodes:
   # listener with http3: true. The Service then needs a load balancer that
   # serves TCP and UDP at one address.
   http3: false
+  # Each adds a TCP port to the Service and the pods, for devices that speak
+  # MQTT: mqtt adds 1883, for an mqtt listener, which is cleartext, and mqtts
+  # adds 8883, for an mqtts listener. Both listeners are Planned (M4: Event
+  # ingress).
+  mqtt: false
+  mqtts: false
   # securityContext.sysctls of the pods, each a name and a value, both text:
   # kernel settings that hold for the pod alone, such as net.ipv4.tcp_wmem,
   # which bounds what the kernel holds for a client that went silent.

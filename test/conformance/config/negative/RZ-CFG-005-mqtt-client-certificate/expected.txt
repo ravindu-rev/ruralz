@@ -1,0 +1,1 @@
+ruralz.yaml:11:25 error RZ-CFG-005 Gateway/edge spec.listeners[name=devices].mqtt.authentication: listener "devices" has protocol mqtt, without TLS, so the auth.mtls Policy "device-certificate" never gets a client certificate (use protocol mqtts, or a Policy of type auth.jwt, auth.api-key or auth.basic) (type set in ruralz.yaml:18:9)

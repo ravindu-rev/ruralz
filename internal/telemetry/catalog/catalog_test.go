@@ -30,7 +30,7 @@ type family struct {
 
 const (
 	sc    = "status_class=1xx|2xx|3xx|4xx|5xx"
-	proto = "protocol=http1|http2|http3"
+	proto = "protocol=http1|http2|http3|mqtt"
 	// reqProto are the protocols a request counts under, sessionProto
 	// those of the ones measured as sessions.
 	reqProto     = proto + "|sse|websocket|grpc|graphql"
@@ -73,6 +73,9 @@ func m1Families() []family {
 		{ListenerOpenConnections, Gauge, BoundsNone, "{connections}", []string{"listener", proto}, L, false},
 		{ListenerConnectionsTotal, Counter, BoundsNone, "{connections}", []string{"listener", proto, "result=accepted|tls_failure|refused"}, L, false},
 		{ListenerTLSHandshakeDurationSeconds, Histogram, BoundsRequest, "s", []string{"listener"}, L, false},
+		{MQTTConnections, Gauge, BoundsNone, "{connections}", []string{"listener", "version=3.1.1|5.0"}, L, false},
+		{MQTTConnectsTotal, Counter, BoundsNone, "{connects}", []string{"listener", "version=3.1.1|5.0", "result=accepted|denied|unavailable|invalid|lost"}, L, false},
+		{MQTTDisconnectsTotal, Counter, BoundsNone, "{disconnects}", []string{"listener", "reason=disconnected|lost|invalid|taken_over|revoked|withdrawn|expired|superseded|resend|shutdown|fault"}, L, false},
 		{FilterDurationSeconds, Histogram, BoundsFast, "s", []string{"policy", ph}, P, true},
 		{FilterShortCircuitsTotal, Counter, BoundsNone, "{responses}", []string{"policy", ph, sc}, P, true},
 		{FilterFailuresTotal, Counter, BoundsNone, "{failures}", []string{"policy", ph, "mode=open|closed"}, P, false},
@@ -122,6 +125,7 @@ func m1Families() []family {
 		{SSEBufferedTotal, Counter, BoundsNone, "{responses}", []string{"route"}, R, false},
 		{GraphQLSessionOperationsTotal, Counter, BoundsNone, "{operations}", []string{"route", "result=completed|refused|failed|canceled"}, R, false},
 		{GraphQLSessionOperationSeconds, Histogram, BoundsControl, "s", []string{"route", "type=query|mutation|subscription"}, R, false},
+		{IngressMessagesTotal, Counter, BoundsNone, "{messages}", []string{"listener", "protocol=mqtt", "result=accepted|refused|dropped"}, L, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []string{"revision", "role=active|lkg"}, L, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []string{"result=activated|rejected", "code!"}, L, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []string{"stage=verify|plugin_compile|compile|swap|total", "size_class=le1000|le10000|gt10000"}, L, false},

@@ -8,11 +8,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/cel"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
@@ -21,20 +19,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/discovery/discoverytest"
-	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
-
-// previewToolchain is sharedToolchain for a build that serves the milestone in
-// progress.
-var previewToolchain = sync.OnceValues(func() (*toolchain, error) {
-	c, err := cel.New()
-	if err != nil {
-		return nil, err
-	}
-	return newToolchain(c, milestone.Preview())
-})
 
 // openFor returns open for each broker protocol.
 func openFor(open messaging.Open) map[v1alpha1.UpstreamProtocol]messaging.Open {

@@ -84,7 +84,12 @@ func (b *build) compile(ctx context.Context) (diag.List, error) {
 	}
 	b.invalidators()
 	b.internalRequests()
-	b.listeners = b.compileListeners()
+	if b.listeners, err = b.compileListeners(); err != nil {
+		return nil, err
+	}
+	if b.digests, err = b.consumerDigests(); err != nil {
+		return nil, err
+	}
 	b.warnings = b.warningsOf()
 	b.upstreamConns = b.connectionsOf()
 	return nil, nil
@@ -221,8 +226,9 @@ func (b *build) result() *Compiled {
 	res = append(res, b.closers()...)
 	s := &snapshot.Snapshot{
 		Revision: b.v.Revision, Validated: b.v, Gateway: b.gateway, Listeners: b.listeners,
-		Routers: b.routers, Routes: b.routes, Documents: b.matchDocuments(), Consumers: b.consumers, Programs: b.builder.Build(),
-		Metrics: b.plan, LegChains: b.legChains, Legs: b.set, MirrorLegs: b.set,
+		Routers: b.routers, Routes: b.routes, Documents: b.matchDocuments(), Consumers: b.consumers, ConsumerDigests: b.digests,
+		Programs: b.builder.Build(),
+		Metrics:  b.plan, LegChains: b.legChains, Legs: b.set, MirrorLegs: b.set,
 		StateStore: hs.Main, CacheStore: hs.Cache, Resources: res,
 		EngineMemoryBytes: b.engineUsage.MemoryBytes, EngineEntities: b.engineUsage.Entities,
 		PluginTimeout: b.pluginTimeout(),

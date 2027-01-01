@@ -42,7 +42,9 @@ const (
 // Conn is the connection of one device, for whoever has to end it alone.
 //
 // One goroutine reads it, the one that called Serve, and every message runs in one of its own.
-// Whoever has an answer writes it, one at a time: that is who holds the turn.
+// Whoever has an answer writes it, one at a time: that is who holds the turn. The time limits come from
+// the goroutines of the clock. A panic on any of them ends this connection, and no other
+// (docs/architecture/03-data-plane.md "Goroutines").
 type Conn struct {
 	s *Server
 	// conn is the connection as Serve got it, session its TLS session, nil without one, and base
@@ -71,9 +73,11 @@ type Conn struct {
 	// device waits to hear of.
 	places, window chan struct{}
 
-	// turn has an element while somebody writes, who has out then.
+	// turn has an element while somebody writes, who has out and torn then. torn says that a write did
+	// not come to its end, so nothing may follow it.
 	turn chan struct{}
 	out  []byte
+	torn bool
 
 	// What the CONNECT and its answer said. Only the goroutine of Serve writes it, before the first
 	// message runs.
@@ -144,11 +148,11 @@ func newConn(s *Server, conn net.Conn, l Limits, cancel context.CancelFunc) *Con
 		}
 		in = w.NetConn()
 	}
-	c.reads = limit{clk: s.clk, passed: c.end}
-	c.writes = limit{clk: s.clk, passed: func(e End) { c.end(e); c.cut() }}
-	c.bye = limit{clk: s.clk, passed: func(End) { c.cut() }}
-	c.until = limit{clk: s.clk, passed: func(End) { c.Drain(packet.MaximumConnectTime) }}
-	c.looks = limit{clk: s.clk, passed: func(End) { c.holds() }, every: lookTime}
+	c.reads = limit{c: c, passed: c.end}
+	c.writes = limit{c: c, passed: func(e End) { c.end(e); c.cut() }}
+	c.bye = limit{c: c, passed: func(End) { c.cut() }}
+	c.until = limit{c: c, passed: func(End) { c.Drain(packet.MaximumConnectTime) }}
+	c.looks = limit{c: c, passed: func(End) { c.holds() }, every: lookTime}
 	c.in = packet.NewReader(source{c}, packet.Client, packet.Limits{Packet: c.maxPacket(), Head: l.MaxHeaderBytes})
 	return c
 }
@@ -176,8 +180,8 @@ func (c *Conn) Drain(code packet.ReasonCode) {
 	c.settle()
 }
 
-// interrupt has the read that the connection waits in fail, and every later one.
-func (c *Conn) interrupt() { _ = c.conn.SetReadDeadline(time.Unix(1, 0)) }
+// interrupt has the read that the connection waits in fail, and every later one. It is called under mu.
+func (c *Conn) interrupt() { c.guard(func() { _ = c.conn.SetReadDeadline(time.Unix(1, 0)) }) }
 
 // holds reports whether the device may go on by what signed it in, and has the connection end where
 // it may not. The time of Answer.Until counts from the clock too, since its timer may be late.
@@ -195,10 +199,13 @@ func (c *Conn) holds() bool {
 // expired reports whether the time of Answer.Until has come.
 func (c *Conn) expired() bool { return !c.expires.IsZero() && !c.s.clk.Now().Before(c.expires) }
 
-// check asks the Session whether the device may go on.
+// check asks the Session whether the device may go on. One that panics cannot say, which ends the
+// connection.
 func (c *Conn) check() packet.ReasonCode {
 	code := packet.UnspecifiedError
-	c.guard(func() { code = c.taker.Check() })
+	if !c.guard(func() { code = c.taker.Check() }) {
+		c.fault()
+	}
 	return code
 }
 
@@ -231,6 +238,14 @@ func (s source) Read(b []byte) (int, error) {
 	n, err := c.conn.Read(b)
 	c.piece -= n
 	return n, err
+}
+
+// serve takes what the device sends until the connection ends.
+func (c *Conn) serve(ctx context.Context) {
+	defer c.contain()
+	if c.connect(ctx) {
+		c.read(ctx)
+	}
 }
 
 // read takes the packets that follow the CONNECT, one after the other, until the connection ends.
@@ -309,12 +324,15 @@ func (c *Conn) end(e End) {
 	}
 	c.ended, c.how = true, e
 	close(c.stop)
-	c.bye.set(c.s.clk.Now().Add(goodbyeTime), End{})
 	c.interrupt()
 	if c.abort != nil {
 		c.abort()
 	}
+	c.bye.set(c.s.clk.Now().Add(goodbyeTime), End{})
 }
+
+// fault ends the connection over a panic.
+func (c *Conn) fault() { c.end(End{Cause: Faulted, Code: packet.UnspecifiedError}) }
 
 // broke ends the connection after a read that failed with err.
 func (c *Conn) broke(err error) {
@@ -344,10 +362,18 @@ func (c *Conn) settle() {
 
 // cut closes the network connection at once: below its TLS session, whose goodbye would wait for a
 // device that takes nothing.
-func (c *Conn) cut() { _ = c.base.Close() }
+func (c *Conn) cut() { c.guard(func() { _ = c.base.Close() }) }
+
+// shut closes the network connection with its TLS session.
+func (c *Conn) shut() {
+	if !c.guard(func() { _ = c.conn.Close() }) {
+		c.cut()
+	}
+}
 
 // close ends the connection, which goes no more. What is left of it happens in this order: the last
-// packet to the device, the end of the messages that run, the Will Message, the Session.
+// packet to the device, the end of the messages that run, the Will Message, the Session. A panic ends
+// one step of it alone, so that the others give back what the connection holds.
 func (c *Conn) close(ctx context.Context) {
 	c.reads.stop()
 	c.until.stop()
@@ -355,17 +381,18 @@ func (c *Conn) close(ctx context.Context) {
 	c.mu.Lock()
 	open, e := c.open, c.how
 	c.mu.Unlock()
-	lingers := c.goodbye(open, e)
+	lingers, willed := false, false
+	c.guard(func() { lingers = c.goodbye(open, e) })
 	if !lingers {
-		_ = c.conn.Close()
+		c.shut()
 	}
-	willed := open && c.leftWill(e)
+	c.guard(func() { willed = open && c.leftWill(e) })
 	if !willed {
 		c.leave()
 	}
 	c.running.Wait()
 	if willed {
-		c.publishWill(ctx)
+		c.guard(func() { c.publishWill(ctx) })
 		c.leave()
 	}
 	if c.freeWill != nil {
@@ -374,19 +401,23 @@ func (c *Conn) close(ctx context.Context) {
 	if c.taker != nil {
 		c.guard(func() { c.taker.End(e) })
 	}
-	switch {
-	case open && c.s.hooks.Closed != nil:
-		c.s.hooks.Closed(c.version, e)
-	case !open && c.s.hooks.Failed != nil:
-		c.s.hooks.Failed(c.version, e)
-	}
+	c.guard(func() {
+		switch {
+		case open && c.s.hooks.Closed != nil:
+			c.s.hooks.Closed(c.version, e)
+		case !open && c.s.hooks.Failed != nil:
+			c.s.hooks.Failed(c.version, e)
+		}
+	})
 	if lingers {
 		// What the device still sends is read and dropped until it has closed its side too: the
 		// system would answer bytes that nobody read with a reset, over which the device can lose
 		// the last packet.
-		_ = c.base.SetReadDeadline(time.Time{})
-		_, _ = io.Copy(io.Discard, c.base)
-		_ = c.conn.Close()
+		c.guard(func() {
+			_ = c.base.SetReadDeadline(time.Time{})
+			_, _ = io.Copy(io.Discard, c.base)
+		})
+		c.shut()
 	}
 	c.writes.stop()
 	c.bye.stop()
@@ -400,13 +431,30 @@ func (c *Conn) leave() {
 	close(c.gone)
 }
 
-// guard calls f, which is code of a Handler or a Session. A panic in it ends f alone, so the
-// connection goes on to give back what it holds.
-func (c *Conn) guard(f func()) {
+// contain ends the connection over a panic. Every goroutine that serves it defers a call of it.
+func (c *Conn) contain() {
+	if v := recover(); v != nil {
+		c.panicked(v)
+		c.fault()
+	}
+}
+
+// guard calls f, and reports whether it came to its end. A panic ends f alone.
+func (c *Conn) guard(f func()) (ok bool) {
 	defer func() {
-		if v := recover(); v != nil && c.s.hooks.Panicked != nil {
-			c.s.hooks.Panicked(v, debug.Stack())
+		if v := recover(); v != nil {
+			c.panicked(v)
 		}
 	}()
 	f()
+	return true
+}
+
+// panicked tells of a panic with the value v, for whoever recovered it.
+func (c *Conn) panicked(v any) {
+	// There is nobody to tell of a panic in the hook itself.
+	defer func() { _ = recover() }()
+	if c.s.hooks.Panicked != nil {
+		c.s.hooks.Panicked(v, debug.Stack())
+	}
 }

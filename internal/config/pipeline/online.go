@@ -117,7 +117,7 @@ func (p *Pipeline) onlinePlugins(ctx context.Context, v *hub.Validated) (diag.Li
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	runs := attachmentsOf(v.Bundle, v.Chains)
+	runs := attachmentsOf(v.Bundle, v.Chains, nil)
 	configs := map[string][]hub.PluginConfigCheck{}
 	for _, r := range v.Bundle.Resources() {
 		pol, ok := hub.Object[v1alpha1.Policy](r)

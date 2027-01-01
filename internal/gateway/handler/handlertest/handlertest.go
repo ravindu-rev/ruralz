@@ -121,6 +121,9 @@ type Spec struct {
 	MirrorLegs snapshot.MirrorLegs
 	// Rollout counts what the snapshot answers; nil counts nothing.
 	Rollout *rollout.Handle
+	// ConsumerDigests are the Digests of the Consumers, by which an open connection
+	// of a device knows its own again.
+	ConsumerDigests map[string]snapshot.Digest
 }
 
 // DefaultLimits returns the limits of a Spec that sets none.
@@ -180,6 +183,8 @@ func Snapshot(t testing.TB, s Spec) *snapshot.Snapshot {
 		Metrics:   s.Metrics,
 		LegChains: map[string]*snapshot.LegChain{},
 		Pins:      snapshot.NewPins(1),
+
+		ConsumerDigests: s.ConsumerDigests,
 	}
 	if s.StateStore != nil {
 		snap.StateStore = s.StateStore
@@ -354,6 +359,8 @@ type Conn struct {
 	CertRequested bool
 	// MetricsV are the listener handles at accept.
 	MetricsV *emit.ListenerMetrics
+	// MQTTV is what the listener served devices with then, nil for a listener of HTTP.
+	MQTTV *snapshot.ListenerMQTT
 
 	seq   atomic.Uint32
 	cache filter.ConnCache
@@ -381,6 +388,9 @@ func (c *Conn) ClientCertRequested() bool { return c.CertRequested }
 
 // Metrics returns MetricsV.
 func (c *Conn) Metrics() *emit.ListenerMetrics { return c.MetricsV }
+
+// MQTT returns MQTTV.
+func (c *Conn) MQTT() *snapshot.ListenerMQTT { return c.MQTTV }
 
 // NextRequest numbers the connection's requests from 0.
 func (c *Conn) NextRequest() uint32 { return c.seq.Add(1) - 1 }

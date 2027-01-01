@@ -15,7 +15,8 @@ import (
 // again when it fires. So a connection that is busy arms it once in a while, and not for each
 // packet.
 type limit struct {
-	clk clock.Clock
+	// c is the connection that waits.
+	c *Conn
 	// passed is told how the connection ends when a time is over. It runs under mu on the goroutine
 	// of the clock, so it neither waits nor uses the limit.
 	passed func(End)
@@ -68,7 +69,7 @@ func (l *limit) stop() {
 func (l *limit) arm(t time.Time) {
 	l.at = t
 	if l.timer == nil {
-		l.timer = l.clk.AfterFuncAt(t, l.fire)
+		l.timer = l.c.s.clk.AfterFuncAt(t, l.fire)
 		return
 	}
 	l.timer.ResetAt(t)
@@ -77,9 +78,10 @@ func (l *limit) arm(t time.Time) {
 // fire looks whether the time is over. It waits on for one that is later, and leaves the timer to
 // the next set where there is none.
 func (l *limit) fire() {
+	defer l.c.contain()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now := l.clk.Now()
+	now := l.c.s.clk.Now()
 	if l.at.IsZero() || now.Before(l.at) {
 		// The limit was stopped, or armed again, as the timer fired.
 		return

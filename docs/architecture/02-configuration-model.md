@@ -300,7 +300,7 @@ spec:
 
 Each listener has its own `port`: two listeners on one `port`, or a listener on the admin port (`admin.port`, else its default 9901), are RZ-CFG-005 at stage H. A Node that still meets either at activation refuses the Revision with RZ-CFG-039 ([Data plane](03-data-plane.md#listeners-and-protocols)). An `https` or `mqtts` listener needs `tls` with at least one certificate, and `tls` on an `http` or `mqtt` listener, which ignores it, is RZ-CFG-005 too.
 
-`mqtt` and `mqtts` listeners, `Planned (M4: Event ingress)`, take the messages that devices publish ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)). `mqtt.authentication` names the Policy that signs their connections in, which needs no other attachment; one of a type other than `auth.jwt`, `auth.api-key`, `auth.basic` and `auth.mtls` is RZ-CFG-020.
+`mqtt` and `mqtts` listeners, `Planned (M4: Event ingress)`, take the messages that devices publish ([MQTT listeners](07-multi-protocol.md#mqtt-listeners)). `mqtt.authentication` names the Policy that signs their connections in, which needs no other attachment; one of a type other than `auth.jwt`, `auth.api-key`, `auth.basic` and `auth.mtls` is RZ-CFG-020, and `auth.mtls` on an `mqtt` listener, where no device has a client certificate, RZ-CFG-005.
 
 `eventSources`, `Planned (M4: Event ingress)`, are the topics of `kafka`, `nats` and `mqtt` Upstreams that the Nodes read. The Routes that take the messages name the source ([Topic ingress](07-multi-protocol.md#topic-ingress)). A source and a listener cannot share a name, since the metric label `listener` holds both ([Semantic validation](#semantic-validation)).
 
@@ -1090,7 +1090,7 @@ A Policy reads `ai` only where the one entry of its Route's `upstreams` is an `a
 
 Where any of these fields reads `request.body`, or a Policy of the Route or of an Upstream it names reads the JSON of the request body without CEL, a request whose body has a JSON media type, `application/json` or a `+json` type, and is not strict JSON (valid UTF-8, no member name twice in one object, at most 64 levels deep) gets 400 RZ-RT-028 before a Policy reads it, so CEL, a policy engine and the Upstream never see two different values under one name ([Transform Policies](03-data-plane.md#transform-policies)). The Policies that read it without CEL are an `authz.opa` or `authz.cedar` Policy that decides in `onRequestBody` and a `transform.request` with an operation that edits the JSON body.
 
-Stage J therefore compiles a Policy's fields once per attachment. A Policy that no Route's effective chain runs, because nothing attaches it or because it subscribes to no Phase where it is attached, is compiled at every scope its type allows, each with the first Phase it would run in there, and a finding is reported only when every one of those sites raises it, so an expression that some attachment accepts is never refused.
+Stage J therefore compiles a Policy's fields once per attachment. The `mqtt.authentication` of a listener is one too, Planned (M4: Event ingress): at Gateway scope, in `onRequestHeaders`. A Policy that nothing runs, because nothing attaches it or because it subscribes to no Phase where it is attached, is compiled at every scope its type allows, each with the first Phase it would run in there, and a finding is reported only when every one of those sites raises it, so an expression that some attachment accepts is never refused.
 
 A Response Cache replay evaluates the upstream-leg fields with `request` from the saved request, `route` from the Route it names, `source` empty and `consumer` and `auth` null ([Upstream layer](03-data-plane.md#upstream-layer)).
 
@@ -1174,7 +1174,7 @@ flowchart TD
     D --> E["E. Substitute VAR and VAR:-default: 001, 005, 010 to 013"]
     E --> F["F. Rendered JSON Schema 2020-12 per kind and apiVersion: 005, 006, 012"]
     F --> G["G. Materialize defaults and convert to hub form: 005, 025"]
-    G --> H["H. References, cross-resource rules, pinned files, secret destinations, Plugin configSchemas and pools: 005, 009, 012, 021, 023, 027, 031, 032, 035 to 037, 041, 052, 055 to 063"]
+    G --> H["H. References, cross-resource rules, pinned files, secret destinations, Plugin configSchemas and pools: 005, 009, 012, 020, 021, 023, 027, 031, 032, 035 to 037, 041, 052, 055 to 063"]
     H --> I["I. Compute effective Filter Chains, slots, guardrails, protocol fit: 005, 018 to 020, 029, 038, 064"]
     I --> J["J. Compile CEL, Rego and Cedar, check cost and engine limits, decide configSchema rules: 014, 015, 021, 043, 046, 053, 057"]
     J --> K["K. Check effective-chain rules: 005, 034, 056, 065, 066"]
@@ -1231,7 +1231,7 @@ Figure 3 names the stages that raise each code. Only stage I raises RZ-CFG-018, 
 | RZ-CFG-017 | `Environment` or `Cluster` inside a Bundle |
 | RZ-CFG-018 | Two Policies in one slot at one scope |
 | RZ-CFG-019 | Excluding or replacing an `overridable: false` Policy |
-| RZ-CFG-020 | Policy type or Plugin Phases not allowed at the scope, or an `mqtt.authentication` of a type that signs no connection in |
+| RZ-CFG-020 | Policy type or Plugin Phases not allowed at the scope, raised at stage I, or an `mqtt.authentication` of a type that signs no connection in, raised at stage H |
 | RZ-CFG-021 | Plugin without digest, a `configSchema` the host cannot honor or no Node compiles, or a `config` its Plugin's `configSchema` refuses |
 | RZ-CFG-022 | Promotion cycle |
 | RZ-CFG-023 | Two Routes with identical match criteria |
@@ -1300,7 +1300,8 @@ Every Policy type the schema admits whose `config` rules this document registers
 | `Route` | Explicit step `maxBodyBytes` values that total at most `limits.maxResponseBodyBytes` in list order, reported at the step that passes it, and leave each step without one a share of at least one byte | RZ-CFG-032 |
 | `Route` | No earlier Route, in canonical order, with equal criteria on a common listener or event source: host, method and header sets compare in any order, hosts in lower case without a trailing dot, paths as the Router matches them and topics without the names in braces. A Route without `listeners` is on every listener that its `match` fits, and criteria that break a rule above take no part | RZ-CFG-023 |
 | `Gateway` | A set `limits.maxChunkBytes` of at least 32 KiB (target) and at most the stream share; `limits.maxLongLivedPercent` from 1 to 100. `http3: true` only on an `https` listener, since HTTP/3 has no cleartext form, and not beside `proxyProtocol: true`, and `http3AdvertisedPort` from 1 to 65535 and only beside `http3: true` | RZ-CFG-005 |
-| `Gateway` | `mqtt` only on `mqtt` and `mqtts` listeners, where `hostnames`, `http3` and `http3AdvertisedPort` are not allowed, with a `maxKeepAlive` in whole seconds from 1 s to 65,535 s | RZ-CFG-005 |
+| `Gateway` | `mqtt` only on `mqtt` and `mqtts` listeners, where `hostnames`, `http3` and `http3AdvertisedPort` are not allowed, with a `maxKeepAlive` in whole seconds from 1 s to 65,535 s. An `auth.mtls` Policy in `mqtt.authentication` only on an `mqtts` listener, since without TLS no device has a client certificate | RZ-CFG-005 |
+| `Gateway` | `mqtt.authentication` names a Policy of type `auth.jwt`, `auth.api-key`, `auth.basic` or `auth.mtls` | RZ-CFG-020 |
 | `Gateway` | Each entry of `eventSources`: a name that no listener has, and that at least one Route names; a `kafka`, `nats` or `mqtt` Upstream; `topics` that the protocol knows as topics, subjects or topic filters ([Topic ingress](07-multi-protocol.md#topic-ingress)); a `group` that for `nats` holds only letters, digits, `-` and `_`, and for `mqtt` no `/`, `+` and `#`; `stream` with `nats`, and only there; no `start` other than its default with `mqtt`, no `maxInFlight` other than its default with `kafka`, and no `maxFetchBytes` other than its default with the other two. The `maxFetchBytes` of all `kafka` sources, each at least 1 byte, total at most a quarter of `limits.maxBufferedBytes` (target) | RZ-CFG-005 |
 | `Gateway` | `onPoison.upstream` beside `action: dead-letter` alone, and there a `kafka`, `nats` or `mqtt` Upstream with a `topic` or `topicExpression`, without `acks: none`, and with no `topic` that the source reads itself from the same addresses | RZ-CFG-005 |
 | `Route` | Exactly one of `upstreams` with at least one entry, `composition` and `redirect`. Or none of them with an `ai.mcp` Policy in `policies`, which answers every request itself; a Route that attaches a Policy that does not resolve, and so may be that one, gets the RZ-CFG-009 alone. `graphql.supergraph` as one more of these choices, and the `graphql.operation` rules of [Route](#route), among them that it goes to `graphql.supergraph` or to `graphql` `upstreams`. Stage K checks its `document`, under the limits of the Route's effective chain, and by it the `variables` and the `target`, which also has to fit the types of a supergraph | RZ-CFG-005 |

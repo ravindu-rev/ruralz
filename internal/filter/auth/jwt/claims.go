@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/expr"
+	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/identity"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
 )
@@ -86,29 +87,50 @@ func (c claims) issuedAt() time.Time {
 	if !ok || f < -1e15 || f > 1e15 {
 		return time.Time{}
 	}
+	return unixTime(f)
+}
+
+// unixTime returns the time f seconds after the epoch.
+func unixTime(f float64) time.Time {
 	sec, frac := math.Modf(f)
 	return time.Unix(int64(sec), int64(frac*1e9)).UTC()
 }
 
-// valid checks the registered claims of a verified token at now for an
+// expires returns when the claims, which standing has kept, expire: ClockSkew
+// after exp.
+func (c claims) expires() time.Time {
+	exp, _ := numericDate(c["exp"])
+	return unixTime(exp).Add(ClockSkew)
+}
+
+// standing checks the registered claims of a verified token at now for an
 // issuer accepting audiences: exp is required, not passed by more than
 // ClockSkew and at most MaxExpiry ahead; nbf, when present, is a number
 // not more than ClockSkew ahead; aud, a string or an array, holds one of
-// audiences. iat is not checked. A failure is RZ-AUTH-003.
-func (c claims) valid(audiences []string, now time.Time) bool {
+// audiences. iat is not checked. Anything but filter.Kept is RZ-AUTH-003:
+// filter.Expired for a token with nothing against it but that exp passed,
+// else filter.Withdrawn.
+func (c claims) standing(audiences []string, now time.Time) filter.Standing {
 	t := unixSeconds(now)
 	skew := ClockSkew.Seconds()
 	exp, ok := numericDate(c["exp"])
-	if !ok || t >= exp+skew || exp-t > MaxExpiry.Seconds() {
-		return false
+	if !ok || exp-t > MaxExpiry.Seconds() {
+		return filter.Withdrawn
 	}
 	if v, present := c["nbf"]; present {
 		nbf, ok := numericDate(v)
 		if !ok || t+skew < nbf {
-			return false
+			return filter.Withdrawn
 		}
 	}
-	return audienceMatch(c["aud"], audiences)
+	switch {
+	case !audienceMatch(c["aud"], audiences):
+		return filter.Withdrawn
+	case t >= exp+skew:
+		return filter.Expired
+	default:
+		return filter.Kept
+	}
 }
 
 // audienceMatch reports whether aud, a string or an array of strings,

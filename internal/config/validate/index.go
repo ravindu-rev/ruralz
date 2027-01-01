@@ -142,10 +142,12 @@ type bundleIndex struct {
 	gateway *hub.Resource
 	gw      *v1alpha1.Gateway
 	// listeners are the Gateway's listener names in list order, and
-	// listenerSet their positions.
-	listeners     []string
-	listenerSet   map[string]int
-	listenerNames *nameSet
+	// listenerSet their positions. requestListeners are those of them that
+	// take HTTP requests, and no devices.
+	listeners        []string
+	requestListeners []string
+	listenerSet      map[string]int
+	listenerNames    *nameSet
 	// adminPort, maxSteps and maxResponse are the Gateway's admin.port,
 	// limits.maxCompositionSteps and limits.maxResponseBodyBytes, or
 	// their schema defaults.
@@ -309,6 +311,9 @@ func (v *Validator) index(ctx context.Context, b *hub.Bundle, files *tree.FileTa
 		if _, dup := ix.listenerSet[li.Name]; !dup {
 			ix.listenerSet[li.Name] = i
 			ix.listeners = append(ix.listeners, li.Name)
+			if !hub.TakesDevices(li.Protocol) {
+				ix.requestListeners = append(ix.requestListeners, li.Name)
+			}
 		}
 	}
 	ix.listenerNames = newNameSet(ix.listeners)

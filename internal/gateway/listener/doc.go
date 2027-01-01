@@ -7,7 +7,8 @@
 // listener (internal/gateway/reuseport) and feeds it to [Shards] net/http
 // Server shards that call one http.Handler for every request. An https
 // listener with http3 has a UDP socket on the same port too, whose QUIC
-// connections as many HTTP/3 shards serve through the same http.Handler.
+// connections as many HTTP/3 shards serve through the same http.Handler. The
+// connections of an mqtt or mqtts listener go to [Devices] instead.
 //
 // # Servers
 //
@@ -45,6 +46,21 @@
 // Reload that turns http3 on or off opens or closes it and leaves the TCP
 // sockets as they are.
 //
+// # Devices
+//
+// An mqtt or mqtts listener (docs/architecture/07-multi-protocol.md "MQTT
+// listeners") has the sockets, the ceiling, the PROXY protocol, the record and the
+// TLS of every other, and a Hot Reload, a Drain and a Zero-Downtime Upgrade change,
+// close and steer its sockets in the same way. What differs is who serves a
+// connection: [Devices], on a goroutine for each, and not one of the shards. So the
+// waves of a Drain pass its connections by, and nothing here ends one over a Hot
+// Reload, not even where the listener is gone: Devices sees to both, as it knows what
+// each device signed in with. It gets the connection with its record, which says what
+// the listener served devices with at that time ([Conn.MQTT]).
+//
+// A connection beyond mqtt.maxConnections is closed before its TLS handshake. Its
+// place is free again as soon as one closes. ALPN offers mqtt alone.
+//
 // # Addresses
 //
 // A listener binds every interface with one socket, or one socket per
@@ -67,7 +83,7 @@
 // a slot per accepted connection; at the ceiling the listener holds the
 // connection it accepted until a slot frees), the PROXY protocol v2 reader
 // when the listener sets proxyProtocol (internal/clientaddr), the
-// listener's [Conn] record and, on https, TLS. The handler finds the record with [ConnFrom]: the
+// listener's [Conn] record and, on https and mqtts, TLS. The handler finds the record with [ConnFrom]: the
 // listener name, the connection's stripe, the client-address peer, the
 // per-connection cache of auth.mtls and whether the handshake requested a
 // client certificate.
@@ -92,7 +108,9 @@
 // its first bytes decide counts as http1), tls_failure for a failed
 // handshake, refused for a missing, malformed or late PROXY v2 header.
 // Failures count under http1, the default protocol, and a connection closed
-// locally first counts no failure.
+// locally first counts no failure. Everything of a device counts under mqtt: its
+// connection is accepted with its TLS handshake, or without TLS with its first
+// bytes, and one that finds no place is refused.
 //
 // A QUIC connection takes admission.QUICSlots slots of the ceiling before
 // its handshake and gives them back as it ends. With fewer slots free it is
@@ -126,7 +144,7 @@
 // the previous group down: GOAWAY on HTTP/2, idle connections closed,
 // Connection: close on busy HTTP/1.1 ones. A stopped socket's shards shut
 // down the same way, so their connections finish. Commit also reports the
-// http listeners as cleartext client hops. [Plan.Abort] releases what
+// http and mqtt listeners as cleartext client hops. [Plan.Abort] releases what
 // Prepare bound when the activation fails before the swap.
 //
 // The UDP sockets of http3 are bound and started in the same steps, and
@@ -178,7 +196,7 @@
 // stay open for the ones it has; [Set.ShutdownShard] starts the one
 // Server.Shutdown of shard i of every listener, without waiting, at its
 // jittered time; at the Drain deadline [Set.Shutdown] shuts down every
-// shard left and waits for the connections within its context, then
+// shard left, and [Devices], and waits for the connections within its context, then
 // closes the rest; [Set.Close] ends everything at once and waits for
 // every goroutine the Set started.
 package listener

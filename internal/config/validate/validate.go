@@ -42,6 +42,9 @@ const (
 	// a configSchema the host cannot honor or no Node compiles, or a
 	// plugin Policy config its Plugin's configSchema refuses.
 	CodePlugin = "RZ-CFG-021"
+	// CodeScope is RZ-CFG-020: an mqtt.authentication of a type that signs
+	// no connection in.
+	CodeScope = registry.CodeScope
 	// CodeDuplicateMatch is RZ-CFG-023: two Routes with identical match
 	// criteria on a common listener.
 	CodeDuplicateMatch = "RZ-CFG-023"

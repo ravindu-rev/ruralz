@@ -224,6 +224,59 @@ func TestListenerClientCertMode(t *testing.T) {
 	}
 }
 
+// TestListenerMQTT covers ALPN on an mqtts listener: a device that names mqtt and one that
+// names no protocol are served, one that names mqtt beside another gets mqtt, and a client
+// that names others alone, as a browser does, is refused in the handshake, in TLS 1.3 and 1.2.
+// Its certificates and the request for one of the device are those of an https listener, and
+// it has no HTTP/3 side.
+func TestListenerMQTT(t *testing.T) {
+	f := newListenerFixture(t)
+	for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+		f.set(t, ListenerOptions{MinVersion: Version12, MQTT: true})
+		for _, tt := range []struct {
+			name   string
+			protos []string
+			want   string
+			served bool
+		}{
+			{"mqtt", []string{"mqtt"}, "mqtt", true},
+			{"no protocol", nil, "", true},
+			{"mqtt beside another", []string{"x-amzn-mqtt-ca", "mqtt"}, "mqtt", true},
+			{"HTTP", []string{"h2", "http/1.1"}, "", false},
+			{"HTTP/1.1 alone", []string{"http/1.1"}, "", false},
+			{"another", []string{"amqp"}, "", false},
+		} {
+			c := clientFor(f.ca, "api.example.com")
+			c.MaxVersion, c.NextProtos = version, tt.protos
+			cr, sr := handshake(t, f.server(), c)
+			if (cr.err == nil) != tt.served || (sr.err == nil) != tt.served {
+				t.Errorf("TLS %x, %s: client %v, server %v, want served = %v", version, tt.name, cr.err, sr.err, tt.served)
+				continue
+			}
+			if !tt.served {
+				continue
+			}
+			if cr.state.NegotiatedProtocol != tt.want || cr.state.Version != version {
+				t.Errorf("TLS %x, %s: ALPN %q in version %x, want %q", version, tt.name, cr.state.NegotiatedProtocol, cr.state.Version, tt.want)
+			}
+			if cn := cr.state.PeerCertificates[0].Subject.CommonName; cn != "b-api" {
+				t.Errorf("TLS %x, %s: served %q, want the certificate of the SNI", version, tt.name, cn)
+			}
+		}
+	}
+
+	f.set(t, ListenerOptions{MQTT: true, RequestClientCert: true})
+	if _, sr := handshake(t, f.server(), clientFor(f.ca, "api.example.com")); sr.err != nil || !sr.conn.ClientCertRequested() {
+		t.Errorf("with a client certificate asked for: %v, recorded %v", sr.err, sr.conn.ClientCertRequested())
+	}
+	if f.state.Load().QUICConfig() != nil {
+		t.Error("an mqtts listener has an HTTP/3 side")
+	}
+	if _, err := QUICServer(ServerOptions{State: f.state.Load}).GetConfigForClient(&tls.ClientHelloInfo{}); !errors.Is(err, ErrNoListenerState) {
+		t.Errorf("an HTTP/3 handshake on an mqtts listener = %v, want %v", err, ErrNoListenerState)
+	}
+}
+
 // TestListenerResumption checks that a request-mode listener never
 // resumes a session (which would skip the certificate request), while the
 // default mode does.

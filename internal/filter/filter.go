@@ -159,6 +159,9 @@ type Received struct {
 	// that opens a WebSocket"). The header section has none of them any more. They are no
 	// Credentials, since only a page that has one can send it.
 	PageCredentials []string
+	// Connect is the CONNECT of a device that signs in, nil for a request. No header field
+	// has anything of it.
+	Connect *Connect
 }
 
 // Result is a Filter's answer for one Phase.

@@ -74,6 +74,13 @@ type client struct {
 	told chan *paho.Disconnect
 }
 
+// inOrder is a connection that closes the side that sends, and leaves the other open for the server to close. A
+// client closes it while it still reads, and Windows then drops what was just sent, a DISCONNECT for example.
+type inOrder struct{ *net.TCPConn }
+
+// Close implements net.Conn.
+func (c inOrder) Close() error { return c.CloseWrite() }
+
 // client has a client of paho.golang connect to addr.
 func (r *rig) client(addr string, hello *paho.Connect) *client {
 	r.t.Helper()
@@ -83,7 +90,7 @@ func (r *rig) client(addr string, hello *paho.Connect) *client {
 	}
 	c := &client{conn: conn, told: make(chan *paho.Disconnect, 1)}
 	c.Client = paho.NewClient(paho.ClientConfig{
-		Conn: conn, PacketTimeout: 5 * time.Minute, OnServerDisconnect: func(d *paho.Disconnect) { c.told <- d },
+		Conn: inOrder{conn.(*net.TCPConn)}, PacketTimeout: 5 * time.Minute, OnServerDisconnect: func(d *paho.Disconnect) { c.told <- d },
 	})
 	c.ack, c.err = c.Connect(r.t.Context(), hello)
 	r.t.Cleanup(func() {

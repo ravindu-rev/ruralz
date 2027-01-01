@@ -141,7 +141,8 @@ func (ix *bundleIndex) admits(listener, host string) bool {
 }
 
 // servedOn returns the listeners the Routes routes are on, in the order of
-// the Gateway: a Route without listeners is on every one.
+// the Gateway: a Route without listeners is on every one that takes HTTP
+// requests, as the calls of tools are.
 func (u *unit) servedOn(routes []*hub.Resource) []servedListener {
 	first := map[string]string{}
 	for _, r := range routes {
@@ -151,7 +152,7 @@ func (u *unit) servedOn(routes []*hub.Resource) []servedListener {
 		}
 		on := rt.Spec.Listeners
 		if len(on) == 0 {
-			on = u.ix.listeners
+			on = u.ix.requestListeners
 		}
 		for _, l := range on {
 			u.w.charge(1)
@@ -161,7 +162,7 @@ func (u *unit) servedOn(routes []*hub.Resource) []servedListener {
 		}
 	}
 	var out []servedListener
-	for _, l := range u.ix.listeners {
+	for _, l := range u.ix.requestListeners {
 		if r, ok := first[l]; ok {
 			out = append(out, servedListener{listener: l, route: r})
 		}

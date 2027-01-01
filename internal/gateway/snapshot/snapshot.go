@@ -22,6 +22,7 @@ package snapshot
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net/http"
@@ -69,6 +70,10 @@ type Snapshot struct {
 	Documents graphql.Documents
 	// Consumers are the compiled Consumers by name.
 	Consumers map[string]*expr.Consumer
+	// ConsumerDigests says, by name, what each Consumer is but for its
+	// credentials, for the open connections of devices (ListenerMQTT); nil
+	// without an mqtt or mqtts listener.
+	ConsumerDigests map[string]Digest
 	// Programs is the CEL program set, passed as prev to the next Builder.
 	Programs expr.ProgramSet
 	// Metrics is the admission plan of the Revision.
@@ -177,8 +182,10 @@ type Listener struct {
 	ProxyProtocol bool
 	// Hostnames limits the listener; empty accepts any host.
 	Hostnames []string
-	// TLS is set for https.
+	// TLS is set for https and mqtts.
 	TLS *ListenerTLS
+	// MQTT is set for mqtt and mqtts, whose connections are those of devices.
+	MQTT *ListenerMQTT
 	// HTTP3 serves HTTP/3 on the UDP port of the same number; https only.
 	HTTP3 bool
 	// AltSvc is the Alt-Svc field of every HTTP/1.1 and HTTP/2 response,
@@ -208,10 +215,40 @@ type ListenerTLS struct {
 	MinVersion uint16
 	// Certificates in name order; values come from the secret Store.
 	Certificates []Certificate
-	// RequestClientCert is true when a Route bound to the listener has
-	// auth.mtls in its effective chain.
+	// RequestClientCert is true when a Route bound to the https listener has
+	// auth.mtls in its effective chain, or when that is the Policy that signs
+	// the devices of the mqtts listener in.
 	RequestClientCert bool
 }
+
+// ListenerMQTT is what a listener needs to serve devices
+// (docs/architecture/07-multi-protocol.md "MQTT listeners").
+type ListenerMQTT struct {
+	// MaxConnections bounds the open connections of the listener.
+	MaxConnections int
+	// MaxKeepAlive is the longest keep-alive that the Node accepts.
+	MaxKeepAlive time.Duration
+	// ReceiveMaximum bounds how many messages of one connection run at once.
+	ReceiveMaximum int
+	// SignIn is the chain that judges the CONNECT of a device: the one Policy
+	// that mqtt.authentication names, in onRequestHeaders.
+	SignIn Chain
+	// Keeper is the Filter of that Policy, which judges the sign-in of an open
+	// connection.
+	Keeper filter.Keeper
+	// Digest says what the open connections of the listener go by.
+	Digest Digest
+}
+
+// Digest says what something of a Revision is, by its content: it is another one
+// where the content is, whichever snapshot holds it. An open connection of a device
+// outlives the snapshot of its sign-in, and tells by the digests of a later one
+// whether the sign-in still stands: that of its listener, over the port, the protocol,
+// proxyProtocol, the tls block, the name in mqtt.authentication and the spec of that
+// Policy, and that of its Consumer, over the labels and the spec but for the
+// credentials, which the Policy judges by themselves (filter.Keeper)
+// (docs/architecture/07-multi-protocol.md "Life of a connection").
+type Digest [sha256.Size]byte
 
 // Certificate references one served certificate and key.
 type Certificate struct {

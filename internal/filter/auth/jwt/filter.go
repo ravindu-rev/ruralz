@@ -60,6 +60,7 @@ type Filter struct {
 var (
 	_ filter.Filter    = (*Filter)(nil)
 	_ filter.Closer    = (*Filter)(nil)
+	_ filter.Keeper    = (*Filter)(nil)
 	_ auth.Challenger  = (*Filter)(nil)
 	_ auth.IndexHolder = (*Filter)(nil)
 	_ keySource        = (*jwks.Handle)(nil)
@@ -69,8 +70,8 @@ var (
 // continues in every other Phase. The decision follows Security and
 // identity, Figure 2:
 //
-//   - no Authorization field and no token of a page (auth.Read), or a scheme
-//     other than Bearer: 401 RZ-AUTH-001;
+//   - no Authorization field and no token of a page or of a device
+//     (auth.Read), or a scheme other than Bearer: 401 RZ-AUTH-001;
 //   - more than one Authorization line, a token of a page that cannot be
 //     read, a token that is not a JWS compact token of at most MaxTokenBytes,
 //     an alg other than RS256, PS256, ES256 or EdDSA, a crit header, a
@@ -95,7 +96,8 @@ var (
 // Otherwise the request identity is set: method jwt, the verified claims,
 // the bound Consumer or none. The Authorization field is forwarded
 // upstream unchanged (Security and identity, "Request hardening"); the
-// token of a page is in no field, so no Upstream gets it.
+// token of a page or of a device is in no field, so no Upstream gets it.
+// A device gets a filter.Grant for Keeps too.
 func (f *Filter) Handle(_ context.Context, p phase.Phase, x filter.Exchange) filter.Result {
 	if p != phase.OnRequestHeaders {
 		return filter.Next()
@@ -105,7 +107,7 @@ func (f *Filter) Handle(_ context.Context, p phase.Phase, x filter.Exchange) fil
 		return f.Deny(x, cred.Code)
 	}
 	raw := cred.Value
-	if !cred.Page {
+	if !cred.Bare {
 		var bearer bool
 		if raw, bearer = bearerToken(raw); !bearer {
 			return f.Deny(x, auth.CodeMissing)
@@ -117,12 +119,13 @@ func (f *Filter) Handle(_ context.Context, p phase.Phase, x filter.Exchange) fil
 	if err != nil {
 		return f.Deny(x, auth.CodeInvalid)
 	}
-	return f.verify(x, &t, s)
+	return f.verify(x, &t, s, cred.Connect)
 }
 
 // verify selects the issuer and key of a parsed token, checks its
-// signature, claims and revocation, and binds it.
-func (f *Filter) verify(x filter.Exchange, t *parsed, s *scratch) filter.Result {
+// signature, claims and revocation, and binds it. d is the CONNECT of the
+// device that it is the password of, nil for a request.
+func (f *Filter) verify(x filter.Exchange, t *parsed, s *scratch, d *filter.Connect) filter.Result {
 	iss, _ := t.claims.StringClaim("iss")
 	is := f.issuers[iss]
 	if is == nil {
@@ -135,7 +138,9 @@ func (f *Filter) verify(x filter.Exchange, t *parsed, s *scratch) filter.Result 
 		is.keys.Nudge(now)
 		return f.Undecided(x, auth.CodeNoKeys, errNoKeys)
 	}
-	k, code := f.signer(ks, t, s)
+	k, code := signer(ks, &t.token, func(k *jwks.Key) bool {
+		return f.codec.verifier(t.alg).Verify(k.Public, s.input(t), s.sig) == nil
+	})
 	switch code {
 	case "":
 	case auth.CodeUnknownKID:
@@ -144,7 +149,7 @@ func (f *Filter) verify(x filter.Exchange, t *parsed, s *scratch) filter.Result 
 	default:
 		return f.Deny(x, code)
 	}
-	if !t.claims.valid(is.audiences, now) {
+	if t.claims.standing(is.audiences, now) != filter.Kept {
 		return f.Deny(x, auth.CodeClaims)
 	}
 	sub, _ := t.claims.StringClaim("sub")
@@ -156,23 +161,27 @@ func (f *Filter) verify(x filter.Exchange, t *parsed, s *scratch) filter.Result 
 	if ambiguous {
 		return f.Deny(x, auth.CodeInvalid)
 	}
+	if d != nil {
+		d.Grant = grantOf(t, ks, k, &proof{iss: iss, sub: sub, jti: jti, consumer: auth.NameOf(c)})
+	}
 	return f.Authenticated(x, auth.NewJWTIdentity(f.policy, c, t.claims, iss, sub))
 }
 
-// signer returns the key of ks whose signature check passes for t, or the
-// code of the failure. A token with a kid checks the key of that kid and
-// its algorithm family: none is RZ-AUTH-005. A token without a kid tries
-// every key of its family in document order, so at most jwks.MaxKeys
-// verifications, and the first that verifies wins: no key of the family
-// is RZ-AUTH-005. A key whose JWK names another alg is never used. No key
-// that verifies is RZ-AUTH-002.
-func (f *Filter) signer(ks *jwks.Keys, t *parsed, s *scratch) (*jwks.Key, string) {
+// signer returns the key of ks by which t stands, or the code of the
+// failure; signed says of a key whether the signature of t is of it. A
+// token with a kid has the key of that kid and its algorithm family: none
+// is RZ-AUTH-005. One without a kid tries every key of its family in
+// document order, at most jwks.MaxKeys, and the first that signed it wins:
+// no key of the family is RZ-AUTH-005. A key whose JWK names another alg is
+// never used. No key that signed t is RZ-AUTH-002.
+func signer(ks *jwks.Keys, t *token, signed func(*jwks.Key) bool) (*jwks.Key, string) {
+	fits := func(k *jwks.Key) bool { return (k.Alg == "" || k.Alg == t.alg) && signed(k) }
 	if t.kid != "" {
 		k, ok := ks.Lookup(t.kid, t.family)
 		switch {
 		case !ok:
 			return nil, auth.CodeUnknownKID
-		case f.verifies(k, t, s):
+		case fits(k):
 			return k, ""
 		default:
 			return nil, auth.CodeInvalid
@@ -183,20 +192,11 @@ func (f *Filter) signer(ks *jwks.Keys, t *parsed, s *scratch) (*jwks.Key, string
 		return nil, auth.CodeUnknownKID
 	}
 	for _, k := range keys {
-		if f.verifies(k, t, s) {
+		if fits(k) {
 			return k, ""
 		}
 	}
 	return nil, auth.CodeInvalid
-}
-
-// verifies reports whether k may verify t, its JWK naming no alg or t's,
-// and t's signature verifies with it.
-func (f *Filter) verifies(k *jwks.Key, t *parsed, s *scratch) bool {
-	if k.Alg != "" && k.Alg != t.alg {
-		return false
-	}
-	return f.codec.verifier(t.alg).Verify(k.Public, s.input(t), s.sig) == nil
 }
 
 // recordAge sets ruralz_auth_jwks_age_seconds to the age of the Policy's

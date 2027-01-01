@@ -472,7 +472,7 @@ flowchart LR
 
 | ID | Boundary | Authentication and integrity | Failure posture |
 |---|---|---|---|
-| TB-1 | Client to Ruralz Gateway (8080, 8443) | TLS or QUIC; hashed API keys, JWT, OAuth or mTLS | Authentication fails closed |
+| TB-1 | Client to Ruralz Gateway (8080, 8443), and device to one of its MQTT listeners, Planned (M4: Event ingress) | TLS or QUIC; hashed API keys, JWT, OAuth or mTLS | Authentication fails closed |
 | TB-2 | Filter Chain to Plugin | wazero isolation; declared Capabilities only | Trap fails the call, never the Node |
 | TB-3 | Ruralz Gateway to Upstreams, AIProviders, Vault and the Kubernetes API | TLS or mTLS; credentials via `secretRef`, each sent only to its declared destination (pack 5); Vault and the Kubernetes API only over verified TLS, the Node authenticating to Vault by Kubernetes auth, AppRole or a token file and to the Kubernetes API with a namespace-scoped service account | Breakers, bounded retries, fallback; secret providers and discovery keep their last values |
 | TB-4 | Ruralz Gateway to State Store | TLS and authentication; contents are never configuration; with `RURALZ_STATE_STORE_MAC_KEY_FILE` set, cached entries carry an HMAC checked on read (pack 2) | `failureMode` within the deadline |

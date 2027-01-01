@@ -41,8 +41,17 @@ func TestLabelIndexes(t *testing.T) {
 		index map[int]string
 		num   int
 	}{
-		{catalog.HTTPListenerRequestsTotal, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2", ProtoHTTP3: "http3", ProtoSSE: "sse", ProtoWebSocket: "websocket", ProtoGRPC: "grpc", ProtoGraphQL: "graphql"}, NumRequestProtocols},
-		{catalog.ListenerOpenConnections, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2", ProtoHTTP3: "http3"}, NumProtocols},
+		{catalog.HTTPListenerRequestsTotal, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2", ProtoHTTP3: "http3", ProtoMQTT: "mqtt", ProtoSSE: "sse", ProtoWebSocket: "websocket", ProtoGRPC: "grpc", ProtoGraphQL: "graphql"}, NumRequestProtocols},
+		{catalog.ListenerOpenConnections, "protocol", map[int]string{ProtoHTTP1: "http1", ProtoHTTP2: "http2", ProtoHTTP3: "http3", ProtoMQTT: "mqtt"}, NumProtocols},
+		{catalog.MQTTConnections, "version", map[int]string{MQTT311: "3.1.1", MQTT5: "5.0"}, NumMQTTVersions},
+		{catalog.MQTTConnectsTotal, "version", map[int]string{MQTT311: "3.1.1", MQTT5: "5.0"}, NumMQTTVersions},
+		{catalog.MQTTConnectsTotal, "result", map[int]string{ConnectAccepted: "accepted", ConnectDenied: "denied", ConnectUnavailable: "unavailable", ConnectInvalid: "invalid", ConnectLost: "lost"}, NumConnectResults},
+		{catalog.MQTTDisconnectsTotal, "reason", map[int]string{
+			DisconnectByDevice: "disconnected", DisconnectLost: "lost", DisconnectInvalid: "invalid", DisconnectTakenOver: "taken_over",
+			DisconnectRevoked: "revoked", DisconnectWithdrawn: "withdrawn", DisconnectExpired: "expired", DisconnectSuperseded: "superseded",
+			DisconnectResend: "resend", DisconnectShutdown: "shutdown", DisconnectFault: "fault",
+		}, NumDisconnectReasons},
+		{catalog.IngressMessagesTotal, "result", map[int]string{IngressAccepted: "accepted", IngressRefused: "refused", IngressDropped: "dropped"}, NumIngressResults},
 		{catalog.HTTPListenerRequestsTotal, "origin", map[int]string{OriginUpstream: "upstream", OriginNode: "node", OriginDependency: "dependency"}, NumOrigins},
 		{catalog.ListenerConnectionsTotal, "result", map[int]string{ConnAccepted: "accepted", ConnTLSFailure: "tls_failure", ConnRefused: "refused"}, NumConnResults},
 		{catalog.CacheRequestsTotal, "result", map[int]string{CacheHit: "hit", CacheMiss: "miss", CacheBypass: "bypass", CacheStale: "stale", CacheStaleError: "stale_error", CacheCoalesced: "coalesced"}, NumCacheResults},

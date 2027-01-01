@@ -171,10 +171,15 @@ func (c *checker) gateway(r *hub.Resource) {
 		return
 	}
 	for _, l := range g.Spec.Listeners {
-		if l.Protocol == v1alpha1.ListenerProtocolHTTP {
-			c.add(RuleCleartextHop, r, spec(diag.Field("listeners"), diag.Keyed("name", l.Name), diag.Field("protocol")),
-				"listener "+strconv.Quote(l.Name)+" serves cleartext HTTP")
+		if hub.OverTLS(l.Protocol) {
+			continue
 		}
+		what := "HTTP"
+		if hub.TakesDevices(l.Protocol) {
+			what = "MQTT"
+		}
+		c.add(RuleCleartextHop, r, spec(diag.Field("listeners"), diag.Keyed("name", l.Name), diag.Field("protocol")),
+			"listener "+strconv.Quote(l.Name)+" serves cleartext "+what)
 	}
 	if t := g.Spec.Telemetry; t != nil && t.OTLP != nil && cleartextURL(t.OTLP.Endpoint) {
 		c.add(RuleCleartextHop, r, spec(diag.Field("telemetry"), diag.Field("otlp"), diag.Field("endpoint")),

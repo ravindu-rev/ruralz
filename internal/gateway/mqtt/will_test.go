@@ -70,6 +70,7 @@ func TestWill(t *testing.T) {
 		{"the Consumer is changed", 0, func(r *rig, _ *device) { r.conn.Drain(packet.AdministrativeAction) }, packet.AdministrativeAction, "shutdown", 0x98, nil},
 		{"the Node drains", 0, func(r *rig, _ *device) { r.shutdown(r.t.Context()) }, packet.ServerShuttingDown, "shutdown", 0x8b, nil},
 		{"Serve is canceled", 0, func(r *rig, _ *device) { r.cancel() }, packet.UnspecifiedError, "canceled", 0x80, nil},
+		{"a fault", 0, func(r *rig, d *device) { r.line.breaks("Read"); d.send(&packet.Pingreq{}) }, packet.UnspecifiedError, "faulted", 0x80, []string{"panicked: in Read"}},
 		{"a message has to come again", v311, func(r *rig, d *device) {
 			r.publish = func(context.Context, *mqtt.Message) mqtt.Result { return mqtt.Result{Code: packet.QuotaExceeded} }
 			d.send(message(1, "t", ""))

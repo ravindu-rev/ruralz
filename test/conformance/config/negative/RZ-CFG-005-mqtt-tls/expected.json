@@ -1,0 +1,43 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 11,
+    "column": 9,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "listeners",
+      {
+        "name": "devices"
+      },
+      "tls"
+    ],
+    "message": "listener \"devices\" has protocol mqtt, which ignores tls",
+    "hint": "remove tls or use protocol mqtts"
+  },
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 17,
+    "column": 7,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "listeners",
+      {
+        "name": "devices-tls"
+      },
+      "tls"
+    ],
+    "message": "an mqtts listener needs tls with at least one certificate"
+  }
+]

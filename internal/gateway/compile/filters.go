@@ -87,6 +87,14 @@ func carryOverOf(prev *snapshot.Snapshot) carryOver {
 			add(p)
 		}
 	}
+	for _, l := range prev.Listeners {
+		if l == nil || l.MQTT == nil {
+			continue
+		}
+		for _, p := range l.MQTT.SignIn.Policies {
+			add(p)
+		}
+	}
 	for _, lc := range prev.LegChains {
 		if lc == nil {
 			continue

@@ -62,11 +62,13 @@ type Exemplar struct {
 // Label value indexes. Each enumerated label of catalog.Families is an
 // index into the handle arrays below; Num* is the array length.
 
-// Protocols of a connection: http1, http2, http3.
+// Protocols of a connection: http1, http2, http3, and mqtt for that of a
+// device (catalog.ConnectionProtocols).
 const (
 	ProtoHTTP1 = iota
 	ProtoHTTP2
 	ProtoHTTP3
+	ProtoMQTT
 	NumProtocols
 )
 
@@ -373,6 +375,8 @@ type ListenerMetrics struct {
 	// Sessions records ruralz_http_session_duration_seconds; Session
 	// returns the handle of a protocol.
 	Sessions [NumSessionProtocols]Histogram
+	// Devices are for an mqtt or mqtts listener (Shape.DeviceListeners).
+	Devices DeviceMetrics
 }
 
 // Session returns the histogram of the sessions of protocol, one of the
@@ -566,6 +570,11 @@ type Shape struct {
 	Routes    []string
 	Upstreams []string
 	Policies  []PolicyShape
+	// DeviceListeners are the names (a subset of Listeners) of the mqtt and
+	// mqtts listeners. Of the families with the label protocol they have the
+	// label sets of mqtt alone, which no other listener has, and only they have
+	// those of ListenerMetrics.Devices.
+	DeviceListeners []string
 	// CachedRoutes are the names (a subset of Routes) of the Routes whose
 	// effective chain holds a cache Policy at any scope. Only these get
 	// ruralz_cache_requests_total and ruralz_cache_revalidations_total

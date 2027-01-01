@@ -231,6 +231,20 @@ func TestListenersOfABundle(t *testing.T) {
 		{"cases without tls", []string{plainCase}, []launch.Listener{httpsAt(1), httpAt(2), httpAt(3)}, preview, "http://127.0.0.1:2", "", ""},
 		{"cases with tls", []string{secureCase}, []launch.Listener{httpAt(2), httpsAt(3), httpsAt(4)}, preview, "", "https://127.0.0.1:3", ""},
 		{"both", []string{plainCase, secureCase}, []launch.Listener{httpAt(2), httpsAt(3)}, preview, "http://127.0.0.1:2", "https://127.0.0.1:3", ""},
+		{
+			"listeners for devices first",
+			[]string{plainCase, secureCase},
+			[]launch.Listener{at(v1alpha1.ListenerProtocolMQTT, 1), at(v1alpha1.ListenerProtocolMQTTS, 2), httpAt(3), httpsAt(4)},
+			preview, "http://127.0.0.1:3", "https://127.0.0.1:4",
+			"",
+		},
+		{
+			"listeners for devices alone",
+			[]string{plainCase},
+			[]launch.Listener{at(v1alpha1.ListenerProtocolMQTT, 1), at(v1alpha1.ListenerProtocolMQTTS, 2)},
+			preview, "", "",
+			"the Bundle has no http listener to send the cases without tls to",
+		},
 		{"no http listener", []string{secureCase, plainCase}, []launch.Listener{httpsAt(3)}, preview, "", "", "the Bundle has no http listener to send the cases without tls to"},
 		{
 			"no http listener for a build without tls",

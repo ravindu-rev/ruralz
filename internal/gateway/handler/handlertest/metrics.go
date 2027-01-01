@@ -144,6 +144,39 @@ type Listener struct {
 	Active       *Gauge
 	// Sessions are indexed by protocol, as emit.ListenerMetrics.Session is.
 	Sessions map[int]*Histogram
+	Devices  *DeviceHandles
+}
+
+// DeviceHandles are a listener's readable handles for its devices, with the indexes of
+// emit.DeviceMetrics.
+type DeviceHandles struct {
+	Connections [emit.NumMQTTVersions]*Gauge
+	Connects    [emit.NumMQTTVersions][emit.NumConnectResults]*Counter
+	Disconnects [emit.NumDisconnectReasons]*Counter
+	Messages    [emit.NumIngressResults]*Counter
+}
+
+// NewDevices returns readable handles for the devices of a listener, and what a snapshot holds of
+// them.
+func NewDevices() (*DeviceHandles, emit.DeviceMetrics) {
+	h, m := &DeviceHandles{}, emit.DeviceMetrics{}
+	for v := range h.Connections {
+		h.Connections[v] = &Gauge{}
+		m.Connections[v] = h.Connections[v]
+		for r := range h.Connects[v] {
+			h.Connects[v][r] = &Counter{}
+			m.Connects[v][r] = h.Connects[v][r]
+		}
+	}
+	for r := range h.Disconnects {
+		h.Disconnects[r] = &Counter{}
+		m.Disconnects[r] = h.Disconnects[r]
+	}
+	for r := range h.Messages {
+		h.Messages[r] = &Counter{}
+		m.Messages[r] = h.Messages[r]
+	}
+	return h, m
 }
 
 // NewListener returns readable listener handles.
@@ -153,6 +186,7 @@ func NewListener() *Listener {
 		Requests: l.Requests, GatewayDuration: l.Gateway, RequestBody: l.RequestBody, ResponseBody: l.ResponseBody,
 		Active: l.Active, TLSHandshake: &Histogram{},
 	}
+	l.Devices, l.M.Devices = NewDevices()
 	for p := range l.M.OpenConns {
 		l.M.OpenConns[p] = &Gauge{}
 		for r := range l.M.Conns[p] {

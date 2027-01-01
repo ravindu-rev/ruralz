@@ -44,7 +44,7 @@ func dashboardTitles() []string {
 func overviewDashboard() dashboardDef {
 	return dashboardDef{
 		uid: "ruralz-gateway-overview", title: dashOverview,
-		description: "Request rate, errors by origin, gateway-added latency and degraded states of every Node.",
+		description: "Request rate, errors by origin, gateway-added latency and degraded states of every Node, and the connections to its listeners, with the devices of MQTT listeners.",
 		panels: []panelDef{
 			ts("Requests by status class", unitReqps,
 				q(`sum by (status_class) (rate(ruralz_http_listener_requests_total`+rateWindow+`))`, "{{status_class}}")),
@@ -72,6 +72,18 @@ func overviewDashboard() dashboardDef {
 				q(`sum by (listener, protocol) (ruralz_listener_open_connections)`, "{{listener}} {{protocol}}")),
 			ts("Accepted and refused connections", unitOps,
 				q(`sum by (listener, result) (rate(ruralz_listener_connections_total`+rateWindow+`))`, "{{listener}} {{result}}")),
+			ts("Devices of MQTT listeners", unitShort,
+				q(`sum by (listener, version) (ruralz_mqtt_connections)`, "{{listener}} MQTT {{version}}")).
+				withDescription("The devices that are signed in, by the version of MQTT that they speak."),
+			ts("Sign-ins of devices by result", unitOps,
+				q(`sum by (listener, result) (rate(ruralz_mqtt_connects_total`+rateWindow+`))`, "{{listener}} {{result}}")).
+				withDescription("denied: the Policy of mqtt.authentication refused the device; unavailable: nobody could decide, or the Node had no room; invalid: MQTT does not allow the CONNECT, or it asks for what a Node does not have; lost: the device left or took too long."),
+			ts("Ends of device connections by reason", unitOps,
+				q(`sum by (listener, reason) (rate(ruralz_mqtt_disconnects_total`+rateWindow+`))`, "{{listener}} {{reason}}")).
+				withDescription("revoked, withdrawn, expired and superseded: what signed the device in does not hold any more, since its credential was revoked, is none any more or expired, or since a new Revision changed it. resend: MQTT 3.1.1 can refuse a message in no other way."),
+			ts("Messages of devices by result", unitOps,
+				q(`sum by (listener, result) (rate(ruralz_ingress_messages_total{protocol="mqtt"}`+rateWindow+`))`, "{{listener}} {{result}}")).
+				withDescription("refused: the device knows that the message failed, and may send it again; dropped: it does not learn of it."),
 		},
 	}
 }

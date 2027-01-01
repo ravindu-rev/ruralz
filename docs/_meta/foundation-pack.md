@@ -212,6 +212,7 @@ Every Node dials `ruralz-control:8091` (gRPC `ruralz.control.v1.ControlStream`: 
 |---|---|---|---|
 | 8080 | `ruralzd` | HTTP listener | Consumer credentials per Policy |
 | 8443 TCP and UDP | `ruralzd` | TLS listener; UDP carries HTTP/3 when `http3: true` | TLS or QUIC; Consumer credentials |
+| 1883, and 8883 over TLS | `ruralzd` | `mqtt` and `mqtts` listeners, Planned (M4: Event ingress): the ports that MQTT has for them, which a Bundle names and a Helm value opens | The credential in the CONNECT of each device, or over TLS its certificate, by the Policy that `mqtt.authentication` names |
 | 9901 | `ruralzd` | Admin: `/healthz`, `/readyz`, `/metrics`, `/debug/*`, `/config/dump`, `/tap` | Only `/healthz` and `/readyz` MAY be unauthenticated; binds all interfaces for kubelet probes, or loopback only under `RURALZ_BIND_LOOPBACK` |
 | 8090 | `ruralz-control` | REST API and Ruralz Console | Sessions or tokens, RBAC, audit log |
 | 8091 | `ruralz-control` | Control Stream server; Nodes dial it | mTLS with the per-Node enrollment certificate for every RPC except `Enroll`, which redeems a one-time Enrollment token over server-authenticated TLS with the server CA the token pins |

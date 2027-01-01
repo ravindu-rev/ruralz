@@ -15,6 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/clientaddr"
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
+	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter/header"
@@ -210,13 +211,15 @@ func (b *build) compileGateway() error {
 	return nil
 }
 
-// compileListeners returns the client listeners in name order, an https
-// listener with its TLS settings: the minimum version, the certificates
+// compileListeners returns the client listeners in name order, an https or
+// mqtts listener with its TLS settings: the minimum version, the certificates
 // in name order as secret references, and a client certificate request
-// when a Route bound to it holds auth.mtls in its effective chain. With
-// http3 it also serves HTTP/3, which its Alt-Svc value advertises on
-// http3AdvertisedPort, by default the listener's port.
-func (b *build) compileListeners() []*snapshot.Listener {
+// when a Route bound to the https listener holds auth.mtls in its effective
+// chain, or when that is how the devices of the mqtts listener sign in. With
+// http3 an https listener also serves HTTP/3, which its Alt-Svc value
+// advertises on http3AdvertisedPort, by default the listener's port. One that
+// takes devices gets what it signs them in with (devicesOf).
+func (b *build) compileListeners() ([]*snapshot.Listener, error) {
 	mtls := map[string]bool{}
 	for _, rt := range b.routes {
 		for _, p := range rt.Chain.Policies {
@@ -237,8 +240,16 @@ func (b *build) compileListeners() []*snapshot.Listener {
 		if l.ProxyProtocol != nil {
 			sl.ProxyProtocol = *l.ProxyProtocol
 		}
-		if l.Protocol == v1alpha1.ListenerProtocolHTTPS && l.TLS != nil {
-			t := &snapshot.ListenerTLS{MinVersion: tls.VersionTLS13, RequestClientCert: mtls[l.Name]}
+		certificate := mtls[l.Name]
+		if hub.TakesDevices(l.Protocol) {
+			m, err := b.devicesOf(&l)
+			if err != nil {
+				return nil, err
+			}
+			sl.MQTT, certificate = m, m.SignIn.Policies[0].Type == v1alpha1.PolicyTypeAuthMTLS
+		}
+		if hub.OverTLS(l.Protocol) && l.TLS != nil {
+			t := &snapshot.ListenerTLS{MinVersion: tls.VersionTLS13, RequestClientCert: certificate}
 			if v := l.TLS.MinVersion; v != nil && *v == v1alpha1.TLSVersion12 {
 				t.MinVersion = tls.VersionTLS12
 			}
@@ -249,7 +260,7 @@ func (b *build) compileListeners() []*snapshot.Listener {
 			}
 			slices.SortFunc(t.Certificates, func(x, y snapshot.Certificate) int { return cmp.Compare(x.Name, y.Name) })
 			sl.TLS = t
-			if l.HTTP3 != nil && *l.HTTP3 {
+			if l.Protocol == v1alpha1.ListenerProtocolHTTPS && l.HTTP3 != nil && *l.HTTP3 {
 				port := l.Port
 				if l.HTTP3AdvertisedPort != nil {
 					port = *l.HTTP3AdvertisedPort
@@ -260,7 +271,7 @@ func (b *build) compileListeners() []*snapshot.Listener {
 		out = append(out, sl)
 	}
 	slices.SortFunc(out, func(x, y *snapshot.Listener) int { return cmp.Compare(x.Name, y.Name) })
-	return out
+	return out, nil
 }
 
 // altSvcMaxAge is how many seconds a client may remember that a listener

@@ -101,7 +101,8 @@ type Port struct {
 // Listener is one Gateway listener of a test render.
 type Listener struct {
 	Port
-	// Protocol is http or https.
+	// Protocol is that of the listener, and the scheme of its URL: http, https,
+	// mqtt or mqtts.
 	Protocol string
 	// HTTP3 reports a listener with http3: ruralzd also binds its port for
 	// UDP.
@@ -109,13 +110,7 @@ type Listener struct {
 }
 
 // URL returns the loopback URL ruralzd serves the listener on.
-func (l Listener) URL() string {
-	scheme := "http"
-	if l.Protocol == string(v1alpha1.ListenerProtocolHTTPS) {
-		scheme = "https"
-	}
-	return scheme + "://127.0.0.1:" + strconv.Itoa(l.TestPort)
-}
+func (l Listener) URL() string { return l.Protocol + "://127.0.0.1:" + strconv.Itoa(l.TestPort) }
 
 // Render is one test render, staged in the Workspace until Supervisor.Swap or
 // Supervisor.Refresh, which take its content.

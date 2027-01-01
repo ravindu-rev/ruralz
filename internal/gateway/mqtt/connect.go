@@ -91,7 +91,7 @@ func (c *Conn) accept(ctx context.Context, p *packet.Connect) bool {
 	}
 	answer, ok := c.ask(ctx, connect)
 	if !ok {
-		c.end(*denied(packet.UnspecifiedError, ""))
+		c.fault()
 		return false
 	}
 	if answer.Session == nil {
@@ -152,10 +152,7 @@ func (c *Conn) ask(ctx context.Context, connect *Connect) (answer Answer, ok boo
 	if ended {
 		return Answer{}, true
 	}
-	c.guard(func() {
-		answer = c.s.handler.Connect(ctx, connect)
-		ok = true
-	})
+	ok = c.guard(func() { answer = c.s.handler.Connect(ctx, connect) })
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.abort = nil
@@ -208,16 +205,20 @@ func (c *Conn) welcome(id string, assigned, limited bool, keepAlive uint16) bool
 			p.SetNumber(packet.ServerKeepAlive, uint32(keepAlive))
 		}
 	}
+	sent := false
 	c.turn <- struct{}{}
-	sent := c.write("", func(packet.Properties) packet.Packet { return &packet.Connack{Properties: p} })
-	if sent {
+	c.turned(func() {
+		sent = c.write("", func(packet.Properties) packet.Packet { return &packet.Connack{Properties: p} })
+		if !sent {
+			return
+		}
 		c.mu.Lock()
 		c.open = true
 		c.mu.Unlock()
 		if c.s.hooks.Opened != nil {
 			c.s.hooks.Opened(c.version)
 		}
-	}
-	c.pass()
+	})
+	c.flush()
 	return sent
 }

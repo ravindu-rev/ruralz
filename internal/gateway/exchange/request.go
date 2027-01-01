@@ -55,6 +55,9 @@ type Start struct {
 	Internal func(ctx context.Context, q *filter.InternalRequest) (*filter.InternalResponse, error)
 	// Made marks an internal request itself (filter.Received.Internal).
 	Made bool
+	// Connect is the CONNECT of a device that signs in at an MQTT listener, which its
+	// one Policy judges (filter.Received.Connect); nil for a request.
+	Connect *filter.Connect
 	// StateClock marks the State Store round trips of the request's Policies,
 	// on its legs too; nil is the request's Timer.
 	StateClock emit.Excluder
@@ -116,6 +119,8 @@ type Request struct {
 	// page has the credentials that the script of a page sent with that handshake
 	// (filter.Received.PageCredentials).
 	page []string
+	// connect is the CONNECT of a device (filter.Received.Connect).
+	connect *filter.Connect
 
 	// The CEL activation and the views it points at.
 	vars    expr.Vars
@@ -226,7 +231,7 @@ func (x *Request) Begin(r *http.Request, s *Start) {
 	hex.Encode(x.idHex[:], s.TraceID[:])
 	x.start, x.listener, x.path = s.Time, s.Listener, s.Path
 	x.src, x.tls, x.stripe, x.limits = s.Source, s.TLS, s.Stripe, s.Limits
-	x.internal, x.made = s.Internal, s.Made
+	x.internal, x.made, x.connect = s.Internal, s.Made, s.Connect
 	x.hdr = r.Header
 	x.authorized = len(x.hdr["Authorization"]) > 0
 	if x.hdr == nil {
@@ -485,8 +490,9 @@ func (x *Request) SetFinal(f filter.Final, d time.Duration) {
 // protocol of its Route keeps it out of the Response Cache, whether it runs a
 // mutation of its Route, whether it carried Authorization, whether a Policy of its
 // Route reads the body of the client response (BodyNeeds.ResponseGate and
-// DocumentGate), and whether it is the handshake of a session, with credentials or
-// without, and with those of a page (SetUpgrade).
+// DocumentGate), whether it is the handshake of a session, with credentials or
+// without, and with those of a page (SetUpgrade), and the CONNECT of a device
+// (Start.Connect).
 func (x *Request) received() filter.Received {
 	r := x.hreq
 	if r == nil {
@@ -497,6 +503,7 @@ func (x *Request) received() filter.Received {
 		Mutates: x.route != nil && x.route.Mutates,
 		Whole:   x.route != nil && (x.route.Body.ResponseGate || x.route.Body.DocumentGate),
 		Upgrade: x.upgrade, Credentials: x.credentials, PageCredentials: x.page,
+		Connect: x.connect,
 	}
 	if r.URL != nil {
 		out.RawQuery = r.URL.RawQuery
@@ -752,7 +759,7 @@ func (x *Request) reset() {
 	x.traceID, x.idHex = [16]byte{}, [32]byte{}
 	x.start, x.listener, x.path = time.Time{}, "", ""
 	x.hdr, x.src, x.tls, x.stripe, x.limits, x.hreq = nil, filter.Source{}, nil, 0, snapshot.Limits{}, nil
-	x.internal, x.made, x.uncached, x.upgrade, x.credentials, x.page = nil, false, false, false, false, nil
+	x.internal, x.made, x.uncached, x.upgrade, x.credentials, x.page, x.connect = nil, false, false, false, false, nil, nil
 	x.route, x.budget, x.stateClock, x.callClock = nil, statestore.RequestBudget{}, nil, nil
 	x.vars, x.req, x.srcView, x.auth = expr.Vars{}, expr.Request{}, expr.Source{}, expr.Auth{}
 	x.respV, x.up = expr.Response{}, expr.Upstream{}

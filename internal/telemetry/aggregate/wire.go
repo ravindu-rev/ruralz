@@ -40,6 +40,24 @@ func wireListener(m *emit.ListenerMetrics, name string, hs handleSet) {
 		for p := range m.Sessions {
 			m.Sessions[p] = hs.hist(p)
 		}
+	case catalog.MQTTConnections:
+		for v := range m.Devices.Connections {
+			m.Devices.Connections[v] = hs.gauge(v)
+		}
+	case catalog.MQTTConnectsTotal:
+		for v := range m.Devices.Connects {
+			for r := range m.Devices.Connects[v] {
+				m.Devices.Connects[v][r] = hs.counter(v*emit.NumConnectResults + r)
+			}
+		}
+	case catalog.MQTTDisconnectsTotal:
+		for r := range m.Devices.Disconnects {
+			m.Devices.Disconnects[r] = hs.counter(r)
+		}
+	case catalog.IngressMessagesTotal:
+		for r := range m.Devices.Messages {
+			m.Devices.Messages[r] = hs.counter(r)
+		}
 	}
 }
 

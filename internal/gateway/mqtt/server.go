@@ -23,7 +23,7 @@ type Server struct {
 
 	mu    sync.Mutex
 	conns map[*Conn]struct{}
-	// over is set once Shutdown was called, with the reason code for the devices.
+	// over is set once Drain was called, with the reason code for the devices.
 	over bool
 	code packet.ReasonCode
 }
@@ -55,30 +55,30 @@ func (s *Server) Serve(ctx context.Context, conn net.Conn, l Limits) {
 	cut := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
 		defer close(cut)
+		defer cancel()
+		defer c.contain()
 		c.end(End{Cause: Canceled, Code: packet.UnspecifiedError, Err: context.Cause(ctx)})
 		c.cut()
-		cancel()
 	})
 	defer func() {
 		if !stop() {
 			<-cut
 		}
 	}()
-	if c.connect(messages) {
-		c.read(messages)
-	}
+	c.serve(messages)
 	c.close(messages)
 }
 
-// Shutdown ends every connection with the reason code, such as packet.ServerShuttingDown when the
-// Node drains, and every one that Serve gets from now on. A device hears of it once the messages
-// that run have ended and their answers have left. Those that it sends meanwhile, or whose payload
-// is still on its way, are not taken, so it sends them again elsewhere where it asked for an answer.
-// Its Will Message does not run: it did nothing wrong, and connects again.
-//
-// It returns nil once all connections have ended. When ctx ends first, it cancels the messages that
-// still run, which has their connections end, and returns the error of ctx without waiting for that.
-func (s *Server) Shutdown(ctx context.Context, code packet.ReasonCode) error {
+// Drain has every connection end with the reason code, such as packet.ServerShuttingDown when the
+// Node drains, and every one that Serve gets from now on. It does not wait for that. A device hears
+// of it once the messages that run have ended and their answers have left. Those that it sends
+// meanwhile, or whose payload is still on its way, are not taken, so it sends them again elsewhere
+// where it asked for an answer. Its Will Message does not run: it did nothing wrong, and connects
+// again.
+func (s *Server) Drain(code packet.ReasonCode) { s.drain(code) }
+
+// drain is Drain, and returns the connections that are open.
+func (s *Server) drain(code packet.ReasonCode) []*Conn {
 	s.mu.Lock()
 	s.over, s.code = true, code
 	conns := slices.Collect(maps.Keys(s.conns))
@@ -86,6 +86,14 @@ func (s *Server) Shutdown(ctx context.Context, code packet.ReasonCode) error {
 	for _, c := range conns {
 		c.Drain(code)
 	}
+	return conns
+}
+
+// Shutdown is Drain, and returns nil once all connections have ended. When ctx ends first, it cancels
+// the messages that still run, which has their connections end, and returns the error of ctx without
+// waiting for that.
+func (s *Server) Shutdown(ctx context.Context, code packet.ReasonCode) error {
+	conns := s.drain(code)
 	for _, c := range conns {
 		select {
 		case <-c.done:
@@ -99,7 +107,7 @@ func (s *Server) Shutdown(ctx context.Context, code packet.ReasonCode) error {
 	return nil
 }
 
-// add counts c among the connections that Shutdown ends, and ends it itself where that was called.
+// add counts c among the connections that Drain ends, and ends it itself where that was called.
 func (s *Server) add(c *Conn) {
 	s.mu.Lock()
 	s.conns[c] = struct{}{}

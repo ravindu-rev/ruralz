@@ -51,6 +51,8 @@ type normShape struct {
 	routes    []string
 	upstreams []string
 	policies  []emit.PolicyShape
+	// devices holds the listeners of devices (Shape.DeviceListeners).
+	devices map[string]bool
 	// plugins are the Plugins the plugin Policies name, sorted, each once.
 	plugins []string
 	// cached holds the Routes with a cache Policy (Shape.CachedRoutes), gated
@@ -69,26 +71,30 @@ type normShape struct {
 // Policy's codes, and rejects empty, reserved and duplicate names, a
 // plugin Policy without a Plugin and another one with it, a tool of a Policy
 // that is no MCP Server, a marked Route (cached, gated or with sessions) that is
-// not a Route, a broker that is not an Upstream or stands there twice and a mirror
-// of a Route that is not a Route, so any permutation of a Shape admits identically. A marked Route may repeat (a Route with cache Policies
-// at two scopes): it is marked once, as Policy codes are deduplicated. The tools
-// of a Policy keep their order, which their handles have.
+// not a Route, a listener of devices that is not a listener, a broker that is not
+// an Upstream or stands there twice and a mirror of a Route that is not a Route, so
+// any permutation of a Shape admits identically. A marked Route may repeat (a Route
+// with cache Policies at two scopes): it is marked once, as Policy codes are
+// deduplicated. The tools of a Policy keep their order, which their handles have.
 func normalize(s emit.Shape) (normShape, error) {
 	var n normShape
 	var err error
 	if n.listeners, err = sortedNames("listener", s.Listeners); err != nil {
 		return n, err
 	}
+	if n.devices, err = markedNames("device", "listener", s.DeviceListeners, n.listeners); err != nil {
+		return n, err
+	}
 	if n.routes, err = sortedNames("Route", s.Routes); err != nil {
 		return n, err
 	}
-	if n.cached, err = markedRoutes("cached", s.CachedRoutes, n.routes); err != nil {
+	if n.cached, err = markedNames("cached", "Route", s.CachedRoutes, n.routes); err != nil {
 		return n, err
 	}
-	if n.gated, err = markedRoutes("gated", s.GatedRoutes, n.routes); err != nil {
+	if n.gated, err = markedNames("gated", "Route", s.GatedRoutes, n.routes); err != nil {
 		return n, err
 	}
-	if n.sessions, err = markedRoutes("session", s.SessionRoutes, n.routes); err != nil {
+	if n.sessions, err = markedNames("session", "Route", s.SessionRoutes, n.routes); err != nil {
 		return n, err
 	}
 	if n.upstreams, err = sortedNames("Upstream", s.Upstreams); err != nil {
@@ -151,13 +157,13 @@ func toolLabels(p emit.PolicyShape) ([]string, error) {
 	return out, nil
 }
 
-// markedRoutes returns the set of names, each one of routes (sorted); kind
-// is what they have in common.
-func markedRoutes(kind string, names, routes []string) (map[string]bool, error) {
+// markedNames returns the set of names, each one of all (sorted), which are the
+// names of every what; kind is what those of names have in common.
+func markedNames(kind, what string, names, all []string) (map[string]bool, error) {
 	set := make(map[string]bool, len(names))
 	for _, name := range names {
-		if _, ok := slices.BinarySearch(routes, name); !ok {
-			return nil, fmt.Errorf("%w: %s Route %q is not a Route", ErrShape, kind, name)
+		if _, ok := slices.BinarySearch(all, name); !ok {
+			return nil, fmt.Errorf("%w: %s %s %q is not a %s", ErrShape, kind, what, name, what)
 		}
 		set[name] = true
 	}
@@ -291,7 +297,17 @@ func (r *Registry) decide(n normShape) []unit {
 			if f.role != roleListener {
 				continue
 			}
-			u := unit{fam: f, kind: roleListener, res: l, keys: oneKey(l), fan: f.n, admitted: true}
+			kind := requestListener
+			if n.devices[l] {
+				kind = deviceListener
+			}
+			u := unit{fam: f, kind: roleListener, res: l, keys: oneKey(l), fan: f.kinds[kind].n, admitted: true}
+			if u.fan == 0 {
+				continue
+			}
+			if f.byKind {
+				u.keys[0].kind = kind
+			}
 			u.series = u.fan * f.seriesPerSet()
 			b.revision += u.series
 			b.famSets[f.idx] += u.fan

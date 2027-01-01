@@ -1,0 +1,32 @@
+[
+  {
+    "code": "RZ-CFG-005",
+    "severity": "error",
+    "file": "ruralz.yaml",
+    "line": 11,
+    "column": 25,
+    "resource": {
+      "kind": "Gateway",
+      "name": "edge"
+    },
+    "path": [
+      "spec",
+      "listeners",
+      {
+        "name": "devices"
+      },
+      "mqtt",
+      "authentication"
+    ],
+    "message": "listener \"devices\" has protocol mqtt, without TLS, so the auth.mtls Policy \"device-certificate\" never gets a client certificate",
+    "hint": "use protocol mqtts, or a Policy of type auth.jwt, auth.api-key or auth.basic",
+    "related": [
+      {
+        "file": "ruralz.yaml",
+        "line": 18,
+        "column": 9,
+        "message": "type set in"
+      }
+    ]
+  }
+]

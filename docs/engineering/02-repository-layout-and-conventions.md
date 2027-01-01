@@ -62,7 +62,8 @@ github.com/ravindu-rev/ruralz
 │   └── ruralz/                  main package of the CLI
 ├── internal/
 │   ├── gateway/                 ruralzd supervisor; snapshot, handler, exchange, executor, stream, router,
-│   │                            listener, upstream, grpc, admin, reload, lkg, drain, handover (Package layers)
+│   │                            listener, device, upstream, grpc, admin, reload, lkg, drain, handover (Package
+│   │                            layers)
 │   ├── control/                 ruralz-control's replica: configuration, REST API, Control Stream server, Git and
 │   │                            CRD sources, Revision builds, Rollouts, revocation, keys, backup (Package layers)
 │   ├── chart/                   the Helm chart's helper: init containers volume and join, the Jobs
@@ -215,7 +216,7 @@ L6    gateway/{reload,lkg,source,session,enrollment}    cli/{ai,bundle,launch,de
       control/{gitops,crd,conversion,stream,rest}
 L5    config/pipeline    gateway/{handler,handover,compile}    filter/builtin    filter/builtin/checks
       cli/{node,rollout,envflags}    control/{builder,rollout}
-L4    config/{loader,validate,diff,render,delta}    gateway/{ai,composition,drain,graphql,replay}    gateway/upstream/forward
+L4    config/{loader,validate,diff,render,delta}    gateway/{ai,composition,device,drain,graphql,replay}    gateway/upstream/forward
       cli/{adminclient,ociclient,openapi,trust}    cli/plugin/{csharp,typescript}    control/{definition,revocation}
 L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,convert,precedence,canonical}
       statestore/{memory,redis,manager,postcommit}
@@ -250,7 +251,7 @@ L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
 test  clock/clocktest    filter/filtertest    filter/builtin/builtintest    filter/authz/geoip/geoiptest    cel/celtest
       gateway/handler/handlertest    gateway/messaging/messagingtest    gateway/messaging/wire/wiretest
-      gateway/ingress/ingresstest    grpc/descriptor/descriptortest
+      gateway/ingress/ingresstest    gateway/device/devicetest    grpc/descriptor/descriptortest
       ai/modelcall/modelcalltest
       portlimit/portlimittest
       statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest    signing/signingtest

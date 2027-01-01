@@ -1,0 +1,33 @@
+apiVersion: ruralz/v1beta1
+kind: Gateway
+metadata:
+  name: edge
+spec:
+  listeners:
+    - name: http
+      protocol: http
+      port: 8080
+      mqtt:
+        authentication: device-key
+    - name: devices
+      protocol: mqtts
+      port: 8883
+      hostnames: [devices.shop.example]
+      http3: true
+      http3AdvertisedPort: 443
+      tls:
+        certificates:
+          - name: devices
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls/devices.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls/devices.key}}
+      mqtt:
+        authentication: device-key
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata:
+  name: device-key
+spec:
+  type: auth.api-key
+  config:
+    header: x-device-key

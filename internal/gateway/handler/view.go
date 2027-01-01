@@ -123,7 +123,7 @@ func (n *noopHandles) init() {
 	c, g, hi := noopCounter{}, noopGauge{}, noopHistogram{}
 	n.listener = emit.ListenerMetrics{
 		Requests: noopListenerRequests{}, GatewayDuration: hi, RequestBody: hi, ResponseBody: hi,
-		Active: g, TLSHandshake: hi,
+		Active: g, TLSHandshake: hi, Devices: emit.NoopDevices(),
 	}
 	for p := range n.listener.OpenConns {
 		n.listener.OpenConns[p] = g

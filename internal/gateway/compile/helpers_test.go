@@ -91,6 +91,16 @@ func toolchainOf(s milestone.Serving) (*toolchain, error) {
 	return newToolchainWith(c, s, unserved.Registry(s))
 }
 
+// previewToolchain is sharedToolchain for a build that serves the whole
+// milestone in progress.
+var previewToolchain = sync.OnceValues(func() (*toolchain, error) {
+	c, err := cel.New()
+	if err != nil {
+		return nil, err
+	}
+	return newToolchain(c, milestone.Preview())
+})
+
 // newToolchain returns the pipeline and CEL compiler of a build that serves
 // what s says. It runs no offline checks of the Policy types: the fake
 // Factories decide what a Build refuses.
@@ -698,6 +708,8 @@ func (f *fakeFilter) ReadsRequestJSON() bool { return f.readsJSON }
 func (*fakeFilter) Handle(context.Context, phase.Phase, filter.Exchange) filter.Result {
 	return filter.Result{}
 }
+
+func (*fakeFilter) Keeps(*filter.Grant, time.Time) filter.Standing { return filter.Kept }
 
 func (f *fakeFilter) Close() error {
 	f.closes.Add(1)

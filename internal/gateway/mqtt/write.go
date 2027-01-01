@@ -47,15 +47,21 @@ func (c *Conn) write(reason string, build builder) bool {
 	return c.send(b)
 }
 
-// send writes b, for whoever has the turn.
+// send writes b, for whoever has the turn. Behind a write that did not come to its end it does nothing:
+// the connection ends over that one.
 func (c *Conn) send(b []byte) bool {
+	if c.torn {
+		return false
+	}
 	if cap(b) <= keptBytes {
 		c.out = b[:0]
 	} else {
 		c.out = nil
 	}
 	c.writes.set(c.s.clk.Now().Add(writeTime), End{Cause: Unread, Code: packet.UnspecifiedError})
+	c.torn = true
 	_, err := c.conn.Write(b)
+	c.torn = err != nil
 	c.writes.clear()
 	if err != nil {
 		c.end(End{Cause: Lost, Code: packet.UnspecifiedError, Err: err})
@@ -64,10 +70,11 @@ func (c *Conn) send(b []byte) bool {
 	return true
 }
 
-// pass gives the turn back, and sees to what others left to whoever had it.
-func (c *Conn) pass() {
-	<-c.turn
-	c.flush()
+// turned calls f for whoever has the turn and gives the turn back. It does so over a panic too: the end
+// of the connection waits for the turn.
+func (c *Conn) turned(f func()) {
+	defer func() { <-c.turn }()
+	f()
 }
 
 // reply sends the answer to a packet, once whoever writes is done. It has the reader wait, so a
@@ -78,8 +85,8 @@ func (c *Conn) reply(reason string, build builder) {
 	case <-c.stop:
 		return
 	}
-	c.write(c.wanted(reason), build)
-	c.pass()
+	c.turned(func() { c.write(c.wanted(reason), build) })
+	c.flush()
 }
 
 // wanted returns the reason for an answer to a packet, "" for a device that wants none there
@@ -91,14 +98,13 @@ func (c *Conn) wanted(reason string) string {
 	return reason
 }
 
-// flush writes the answers to messages that are due, unless somebody writes: who has the turn does
-// it then, before anything else.
+// flush writes the answers to messages that are due, unless somebody writes: whoever has the turn does
+// it then, as soon as the turn is back.
 func (c *Conn) flush() {
 	for c.due() {
 		select {
 		case c.turn <- struct{}{}:
-			c.answer()
-			<-c.turn
+			c.turned(c.answer)
 		default:
 			return
 		}
@@ -148,7 +154,7 @@ func (c *Conn) goodbye(open bool, e End) bool {
 	}
 	// The turn is not given back: nothing follows the last packet.
 	c.turn <- struct{}{}
-	if build != nil && !c.write(reason, build) {
+	if c.torn || build != nil && !c.write(reason, build) {
 		return false
 	}
 	if c.session != nil && c.session.CloseWrite() != nil {

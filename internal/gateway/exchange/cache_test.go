@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"io"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -131,6 +132,24 @@ func TestReceivedUpgrade(t *testing.T) {
 	f.pool.Put(x)
 	if x.upgrade {
 		t.Error("the pooled state is still that of a handshake")
+	}
+}
+
+func TestReceivedConnect(t *testing.T) {
+	// Received has the CONNECT of a device that signs in, the very one of its Start, so
+	// whoever runs the Policy finds the Grant there, and the next request of the pooled
+	// state has none.
+	f := newFixture(t)
+	x, s := f.pool.Get(), start("")
+	s.Connect = &filter.Connect{UserName: "meter-7", Password: "k1"}
+	x.Begin(&http.Request{Method: http.MethodConnect, URL: &url.URL{}, Body: http.NoBody}, s)
+	got := x.Exchange().Received().Connect
+	if got != s.Connect {
+		t.Fatalf("Received().Connect = %+v, want the CONNECT of the Start", got)
+	}
+	f.pool.Put(x)
+	if x.connect != nil {
+		t.Error("the pooled state still has the CONNECT of a device")
 	}
 }
 

@@ -79,6 +79,8 @@ func TestRefusedValues(t *testing.T) {
 		{"a number as text", []string{"--set-string", "control.replicas=3"}, "at '/control/replicas': got string, want integer"},
 		{"text as a switch", []string{"--set-string", "control.enabled=true"}, "at '/control/enabled': got string, want boolean"},
 		{"a mapping as the switch of HTTP/3", []string{"--set", "nodes.http3.enabled=true"}, "at '/nodes/http3': got object, want boolean"},
+		{"a port as the switch of MQTT", []string{"--set", "nodes.mqtt=1883"}, "at '/nodes/mqtt': got number, want boolean"},
+		{"a mapping as the switch of MQTT over TLS", []string{"--set", "nodes.mqtts.port=8883"}, "at '/nodes/mqtts': got object, want boolean"},
 		{"text as the switch of the clean-up Job", []string{"--set-string", "control.cleanupJob=false"}, "at '/control/cleanupJob': got string, want boolean"},
 		{"a Region in capitals", []string{"--set", "nodes.region=EU"}, "at '/nodes/region': 'EU' does not match pattern"},
 		{"a Region of 64 characters", []string{"--set", "nodes.region=" + strings.Repeat("r", 64)}, "does not match pattern '^[a-z0-9-]{0,63}$'"},

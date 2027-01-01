@@ -122,6 +122,9 @@ const (
 	ListenerOpenConnections             = "ruralz_listener_open_connections"
 	ListenerConnectionsTotal            = "ruralz_listener_connections_total"
 	ListenerTLSHandshakeDurationSeconds = "ruralz_listener_tls_handshake_duration_seconds"
+	MQTTConnections                     = "ruralz_mqtt_connections"
+	MQTTConnectsTotal                   = "ruralz_mqtt_connects_total"
+	MQTTDisconnectsTotal                = "ruralz_mqtt_disconnects_total"
 	FilterDurationSeconds               = "ruralz_filter_duration_seconds"
 	FilterShortCircuitsTotal            = "ruralz_filter_short_circuits_total"
 	FilterFailuresTotal                 = "ruralz_filter_failures_total"
@@ -171,6 +174,7 @@ const (
 	SSEBufferedTotal                    = "ruralz_sse_buffered_total"
 	GraphQLSessionOperationsTotal       = "ruralz_graphql_session_operations_total"
 	GraphQLSessionOperationSeconds      = "ruralz_graphql_session_operation_duration_seconds"
+	IngressMessagesTotal                = "ruralz_ingress_messages_total"
 	ConfigRevisionInfo                  = "ruralz_config_revision_info"
 	ConfigActivationsTotal              = "ruralz_config_activations_total"
 	ConfigActivationDurationSeconds     = "ruralz_config_activation_duration_seconds"
@@ -202,6 +206,53 @@ const (
 
 // Enumerations used as label values.
 func statusClasses() []string { return []string{"1xx", "2xx", "3xx", "4xx", "5xx"} }
+
+// ConnectionProtocols returns, in label order, the protocol values of the
+// connections of the clients: the HTTP versions, and MQTT for a device, whose
+// messages are requests of that protocol.
+func ConnectionProtocols() []string { return []string{"http1", "http2", "http3", ProtocolMQTT} }
+
+// ProtocolMQTT is the protocol value of what comes in at an mqtt or mqtts
+// listener, which has no other.
+const ProtocolMQTT = "mqtt"
+
+// MQTTVersions returns the version values of ruralz_mqtt_connections and
+// ruralz_mqtt_connects_total in label order: the versions of MQTT that a
+// listener speaks.
+func MQTTVersions() []string { return []string{"3.1.1", "5.0"} }
+
+// MQTTConnectResults returns the result values of ruralz_mqtt_connects_total
+// in label order: the device was told that it is connected; the Policy of
+// mqtt.authentication refused it; nobody could decide, or the Node had no room;
+// its CONNECT is not as MQTT has it, or asks for what there is not; or it left,
+// or was silent, before it had its answer
+// (docs/architecture/07-multi-protocol.md "Sign-in").
+func MQTTConnectResults() []string {
+	return []string{"accepted", "denied", "unavailable", "invalid", "lost"}
+}
+
+// MQTTDisconnectReasons returns the reason values of
+// ruralz_mqtt_disconnects_total in label order. The device ended the connection
+// itself; is gone without a word; sent what it may not send; or connected again.
+// Its credential was revoked; is no credential any more, as after the rotation
+// of a secret; or expired; or a new Revision changed what signed it in. A message
+// has to come again, which MQTT 3.1.1 has no other answer for; the Node drains; or
+// the Node had a fault as it served the connection
+// (docs/architecture/07-multi-protocol.md "Life of a connection").
+func MQTTDisconnectReasons() []string {
+	return []string{
+		"disconnected", "lost", "invalid", "taken_over",
+		"revoked", "withdrawn", "expired", "superseded",
+		"resend", "shutdown", "fault",
+	}
+}
+
+// IngressResults returns the result values of ruralz_ingress_messages_total in
+// label order, which say of a message of a device that an Upstream or a Policy
+// accepted it; that it was refused, and the device knows that; or that it was
+// dropped, which the device does not learn
+// (docs/architecture/07-multi-protocol.md "Answers").
+func IngressResults() []string { return []string{"accepted", "refused", "dropped"} }
 
 // SessionProtocols returns, in label order, the protocol values of the
 // requests that last as long as their client and Upstream talk, which
@@ -334,9 +385,10 @@ func gatewayFamilies() []Family {
 	up := Label{Name: "upstream"}
 	pol := Label{Name: "policy"}
 	lis := Label{Name: "listener"}
-	proto := Label{Name: "protocol", Values: []string{"http1", "http2", "http3"}}
+	proto := Label{Name: "protocol", Values: ConnectionProtocols()}
 	session := Label{Name: proto.Name, Values: SessionProtocols()}
 	reqProto := Label{Name: proto.Name, Values: slices.Concat(proto.Values, session.Values)}
+	version := Label{Name: "version", Values: MQTTVersions()}
 	sc := Label{Name: "status_class", Values: statusClasses()}
 	ph := phaseLabel()
 	code := Label{Name: "code", Code: true}
@@ -354,6 +406,9 @@ func gatewayFamilies() []Family {
 		{ListenerOpenConnections, Gauge, BoundsNone, "{connections}", []Label{lis, proto}, ClassListener, false},
 		{ListenerConnectionsTotal, Counter, BoundsNone, "{connections}", []Label{lis, proto, {Name: "result", Values: []string{"accepted", "tls_failure", "refused"}}}, ClassListener, false},
 		{ListenerTLSHandshakeDurationSeconds, Histogram, BoundsRequest, "s", []Label{lis}, ClassListener, false},
+		{MQTTConnections, Gauge, BoundsNone, "{connections}", []Label{lis, version}, ClassListener, false},
+		{MQTTConnectsTotal, Counter, BoundsNone, "{connects}", []Label{lis, version, {Name: "result", Values: MQTTConnectResults()}}, ClassListener, false},
+		{MQTTDisconnectsTotal, Counter, BoundsNone, "{disconnects}", []Label{lis, {Name: "reason", Values: MQTTDisconnectReasons()}}, ClassListener, false},
 		{FilterDurationSeconds, Histogram, BoundsFast, "s", []Label{pol, ph}, ClassPolicy, true},
 		{FilterShortCircuitsTotal, Counter, BoundsNone, "{responses}", []Label{pol, ph, sc}, ClassPolicy, true},
 		{FilterFailuresTotal, Counter, BoundsNone, "{failures}", []Label{pol, ph, {Name: "mode", Values: []string{"open", "closed"}}}, ClassPolicy, false},
@@ -403,6 +458,7 @@ func gatewayFamilies() []Family {
 		{SSEBufferedTotal, Counter, BoundsNone, "{responses}", []Label{route}, ClassRoute, false},
 		{GraphQLSessionOperationsTotal, Counter, BoundsNone, "{operations}", []Label{route, {Name: "result", Values: SessionOperationResults()}}, ClassRoute, false},
 		{GraphQLSessionOperationSeconds, Histogram, BoundsControl, "s", []Label{route, {Name: "type", Values: SessionOperationTypes()}}, ClassRoute, false},
+		{IngressMessagesTotal, Counter, BoundsNone, "{messages}", []Label{lis, {Name: proto.Name, Values: []string{ProtocolMQTT}}, {Name: "result", Values: IngressResults()}}, ClassListener, false},
 		{ConfigRevisionInfo, Gauge, BoundsNone, "1", []Label{{Name: "revision"}, {Name: "role", Values: []string{"active", "lkg"}}}, ClassListener, false},
 		{ConfigActivationsTotal, Counter, BoundsNone, "{activations}", []Label{{Name: "result", Values: []string{"activated", "rejected"}}, code}, ClassListener, false},
 		{ConfigActivationDurationSeconds, Histogram, BoundsControl, "s", []Label{{Name: "stage", Values: []string{"verify", "plugin_compile", "compile", "swap", "total"}}, {Name: "size_class", Values: []string{"le1000", "le10000", "gt10000"}}}, ClassListener, false},

@@ -20,7 +20,7 @@ var ErrNoListenerState = errors.New("tlsconf: listener has no TLS state")
 // maxUnwrap bounds the NetConn chain walked to find a ClientCertRecorder.
 const maxUnwrap = 8
 
-// ListenerOptions describes one https listener in one snapshot.
+// ListenerOptions describes one https or mqtts listener in one snapshot.
 type ListenerOptions struct {
 	// MinVersion is listeners[].tls.minVersion: "" or "1.3" (default) or
 	// "1.2".
@@ -28,14 +28,19 @@ type ListenerOptions struct {
 	// Certs serves the listener's tls.certificates by SNI.
 	Certs *CertIndex
 	// RequestClientCert is true exactly when some Route bound to the
-	// listener attaches auth.mtls in its effective chain.
+	// https listener attaches auth.mtls in its effective chain, or when the
+	// Policy that signs the devices of the mqtts listener in is one.
 	RequestClientCert bool
+	// MQTT is set for an mqtts listener: devices connect to it, which speak
+	// MQTT and nothing else.
+	MQTT bool
 }
 
 // ListenerState is the immutable TLS state of one listener in one
 // snapshot, with its per-state *tls.Config, and the one of its HTTP/3 side,
-// built once. The listener's Server and QUICServer configurations read the
-// current state per handshake, so a Hot Reload reaches new handshakes only.
+// which an mqtts listener has none of, built once. The listener's Server and
+// QUICServer configurations read the current state per handshake, so a Hot
+// Reload reaches new handshakes only.
 type ListenerState struct {
 	minVersion        uint16
 	certs             *CertIndex
@@ -52,15 +57,18 @@ type ListenerState struct {
 // connection's handshake requests the certificate afresh: a resumed
 // session would skip the request. The configuration of the HTTP/3 side
 // differs in two fields only: TLS 1.3 whatever the minimum version says,
-// because QUIC runs on no older one, and ALPN h3. An unknown MinVersion or
-// a nil Certs is RZ-CFG-005.
+// because QUIC runs on no older one, and ALPN h3. With MQTT the
+// configuration offers mqtt in ALPN and nothing else, so a device that names
+// no protocol is served, and a client that names others alone is refused in
+// the handshake (docs/architecture/07-multi-protocol.md "MQTT listeners"). An
+// unknown MinVersion or a nil Certs is RZ-CFG-005.
 func NewListenerState(o ListenerOptions) (*ListenerState, error) {
 	minVersion, err := ParseMinVersion(o.MinVersion)
 	if err != nil {
 		return nil, err
 	}
 	if o.Certs == nil {
-		return nil, errcode.Errorf(codeSchema, "an https listener needs a certificate index")
+		return nil, errcode.Errorf(codeSchema, "a listener over TLS needs a certificate index")
 	}
 	cfg := &tls.Config{
 		MinVersion:     minVersion,
@@ -74,16 +82,20 @@ func NewListenerState(o ListenerOptions) (*ListenerState, error) {
 		cfg.ClientAuth = tls.RequestClientCert
 		cfg.SessionTicketsDisabled = true
 	}
-	quic := cfg.Clone()
-	quic.MinVersion = tls.VersionTLS13
-	quic.NextProtos = []string{ProtoH3}
-	return &ListenerState{
+	s := &ListenerState{
 		minVersion:        minVersion,
 		certs:             o.Certs,
 		requestClientCert: o.RequestClientCert,
 		cfg:               cfg,
-		quic:              quic,
-	}, nil
+	}
+	if o.MQTT {
+		cfg.NextProtos = []string{ProtoMQTT}
+		return s, nil
+	}
+	s.quic = cfg.Clone()
+	s.quic.MinVersion = tls.VersionTLS13
+	s.quic.NextProtos = []string{ProtoH3}
+	return s, nil
 }
 
 // MinVersion returns the minimum TLS version.
@@ -101,7 +113,8 @@ func (s *ListenerState) Certs() *CertIndex { return s.certs }
 func (s *ListenerState) Config() *tls.Config { return s.cfg }
 
 // QUICConfig returns the per-state configuration returned to HTTP/3
-// handshakes. It is shared: callers must not modify it.
+// handshakes, nil for an mqtts listener. It is shared: callers must not
+// modify it.
 func (s *ListenerState) QUICConfig() *tls.Config { return s.quic }
 
 // ClientCertRecorder is implemented by the listener's connection record:
@@ -151,7 +164,7 @@ func (o ServerOptions) state() (*ListenerState, error) {
 	return nil, ErrNoListenerState
 }
 
-// Server returns the static configuration of an https listener: every
+// Server returns the static configuration of an https or mqtts listener: every
 // handshake reads o.State() in GetConfigForClient, records the request
 // mode on the connection (ClientCertRecorder, found on the connection or
 // through its NetConn chain) and continues with the state's configuration.
@@ -201,6 +214,9 @@ func QUICServer(o ServerOptions) *tls.Config {
 			st, err := o.state()
 			if err != nil {
 				return nil, err
+			}
+			if st.quic == nil {
+				return nil, ErrNoListenerState
 			}
 			if r, ok := hello.Context().Value(recorderKey{}).(ClientCertRecorder); ok {
 				r.SetClientCertRequested(st.requestClientCert)

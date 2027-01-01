@@ -22,6 +22,10 @@
 //     reason, and the network connection closes. The messages that run go on to their end, then the
 //     Will Message follows if it runs, and then the Session hears of it.
 //
+// A panic goes no further than the connection. It fails one message where Session.Publish had it, and
+// ends the connection as Faulted anywhere else. Hooks.Panicked tells of it, and everything that the
+// connection held comes back as at any other end.
+//
 // # What signed the device in
 //
 // A credential can expire or be revoked while the connection is open, and a device can take its time
@@ -41,8 +45,8 @@
 //	The network lost it, the keep alive passed, a packet stalled,  Runs
 //	the device did not read, or it connected again
 //	The Node ended it: Session.Check failed, Answer.Until came,    Is dropped
-//	Drain, Shutdown, a packet that is not allowed, or a message
-//	of 3.1.1 that has to come again
+//	Drain, Shutdown, a packet that is not allowed, a message of
+//	3.1.1 that has to come again, or a panic
 //
 // # What a device can hold
 //
@@ -84,6 +88,7 @@
 //	Another connection of the Key         DISCONNECT 0x8E            The connection closes
 //	Session.Check fails, Drain, Shutdown  DISCONNECT, its code       The connection closes
 //	The time of Answer.Until comes        DISCONNECT 0xA0            The connection closes
+//	A panic, but for one in Publish       DISCONNECT 0x80            The connection closes
 //
 // A message with QoS 0 has no answer: Hooks.Message alone tells what became of it.
 //
