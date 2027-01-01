@@ -60,7 +60,7 @@ type schemaType struct {
 // uploading returns an upload to an operation, with the server that reads it.
 func uploading(body []byte, most int64) (*Server, *request) {
 	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", bytes.NewReader(body))
-	return &Server{held: newBudget("requests with source files", maxHeld, maxHeld)}, &request{r: r, op: Operation{MaxBody: most}}
+	return &Server{held: newBudget("requests with source files", maxHeld, heldShare)}, &request{r: r, op: Operation{MaxBody: most}}
 }
 
 // readPush decodes a push as revisions.push does.

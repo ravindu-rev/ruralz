@@ -600,7 +600,7 @@ Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the He
 | Telemetry health | Drops, capped traces, folded and retiring series |
 | SLO burn rates | Budget remaining and burn rate per SLO |
 | Plugins | Call latency and overhead, pool wait, instances, failures, memory, degraded reasons, guest events and log lines |
-| Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag, retired replicas; Git divergence, Revision builds, Enrollments, REST API, Control Streams, relay; conversion webhook; revocation entries, revoked keys still served |
+| Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag, retired replicas; Git divergence, Revision builds, Enrollments, REST API, Control Streams, connections to the ports, relay; conversion webhook; revocation entries, revoked keys still served |
 | AI gateway | Tokens and Prompt Cache share, cost by `AIModel`, Route and Tier, attempts without a price; duration, time to first token and per output chunk; Provider Fallbacks, candidates that cannot express the request, failures, fetched credentials, lost usage, estimate error; Token Budget, Semantic Cache and guardrail decisions, calls of Policies, degraded reasons, incomplete captures; messages, JSON-RPC errors, tool calls, their duration and failures of MCP Servers |
 
 ### SLO definitions
@@ -752,6 +752,8 @@ Ruralz Control exports signals like a Node, with the same aggregates and limits.
 | `ruralz_control_connected_nodes` | Gauge | nodes | `cluster` | R | Streams to this replica |
 | `ruralz_control_stream_reconnects_total` | Counter | reconnects | `result` | R | accepted, shed |
 | `ruralz_control_heartbeat_aggregates_dropped_total` | Counter | aggregates | none | R | Dropped before forwarding |
+| `ruralz_control_connections` | Gauge | connections | `port` | R | 8090, 8091, 8092, 8093, 9902: the open connections of each [port](04-control-plane-and-gitops.md#port-limits), from before the TLS handshake until they are closed |
+| `ruralz_control_connections_refused_total` | Counter | connections | `port` | R | 8090, 8091, 8092, 9902: closed at once because the port had as many as it takes, or as many without a certificate |
 | `ruralz_control_api_requests_total` | Counter | requests | `operation`, `status_class` | R | Operation registry |
 | `ruralz_control_auth_failures_total` | Counter | events | none | R | Sign-in failures over the cap |
 | `ruralz_control_leader_info` | Gauge | info | none | R | Raft leader or `postgres` lease holder |

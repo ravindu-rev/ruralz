@@ -36,8 +36,10 @@ const (
 	// maxEditBody bounds the files an edit in the Bundle editor changes.
 	maxEditBody = 8 << 20
 	// maxHeld bounds the bodies with source files held at a time, whose
-	// requests hold them until they are answered.
-	maxHeld = 2 * maxPushBody
+	// requests hold them until they are answered, and heldShare those of one
+	// source address, which has room for the longest push.
+	maxHeld   = 2 * heldShare
+	heldShare = maxPushBody
 )
 
 // upload reports whether the operation takes source files or the event of a

@@ -373,14 +373,14 @@ func pluginsDashboard() dashboardDef {
 
 // controlDashboard charts Ruralz Control: its leader and replicas, the
 // Rollouts, Drift and Node count of the selected Clusters, the audit export,
-// the revocation feeds, the REST API, Control Streams, the Plugin pull relay
-// and the conversion webhook. Leader series are read through max, so a former
-// leader's last samples never count twice.
+// the revocation feeds, the REST API, Control Streams, the connections to its
+// ports, the Plugin pull relay and the conversion webhook. Leader series are
+// read through max, so a former leader's last samples never count twice.
 func controlDashboard() dashboardDef {
 	sel := `{cluster=~"$cluster"}`
 	return dashboardDef{
 		uid: "ruralz-control", title: dashControl,
-		description: "Leader and replicas, Rollouts, NACKs, Drift and Node count of the selected Clusters, Revision builds, audit export, revocation feeds, REST API, Control Streams, Plugin pull relay and conversion webhook.",
+		description: "Leader and replicas, Rollouts, NACKs, Drift and Node count of the selected Clusters, Revision builds, audit export, revocation feeds, REST API, Control Streams, connections to the ports, Plugin pull relay and conversion webhook.",
 		vars:        []queryVar{{name: "cluster", label: "Cluster", metric: catalog.ControlClusterNodes}},
 		panels: []panelDef{
 			ts("Leader", unitShort,
@@ -448,6 +448,12 @@ func controlDashboard() dashboardDef {
 			ts("Heartbeat aggregates dropped", unitOps,
 				q(`sum by (instance) (rate(ruralz_control_heartbeat_aggregates_dropped_total`+rateWindow+`))`, "{{instance}}")).
 				withDescription("Aggregates a replica dropped before it could forward them to the leader."),
+			ts("Open connections by port", unitShort,
+				q(`max by (instance, port) (ruralz_control_connections)`, "{{port}} {{instance}}")).
+				withDescription("8090: REST API and Ruralz Console; 8091: Nodes; 8092: other replicas; 8093: conversion webhook; 9902: health, metrics and profiles."),
+			ts("Connections refused at a ceiling", unitOps,
+				q(`sum by (instance, port) (rate(ruralz_control_connections_refused_total`+rateWindow+`))`, "{{port}} {{instance}}")).
+				withDescription("A port with as many connections as it takes closes the next one. The log of the replica says which ceiling it was."),
 			ts("Raft commit time p99", unitSeconds,
 				q(`histogram_quantile(0.99, sum by (le, instance) (rate(ruralz_control_raft_commit_duration_seconds_bucket`+rateWindow+`)))`, "{{instance}}")),
 			ts("Plugin pull relay requests", unitReqps,

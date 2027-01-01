@@ -165,7 +165,7 @@ func unimplemented(w http.ResponseWriter, _ *http.Request) {
 // adminMux is 9902 (docs/architecture/04-control-plane-and-gitops.md
 // "Readiness on port 9902"): /healthz while the process responds,
 // /readyz, /metrics, and the Go profiles under /debug/pprof/, with the
-// authorization of 9901 and, as there, for GET alone, so none reads a body.
+// authorization of 9901, for GET and HEAD alone, so none reads a body.
 func (r *replica) adminMux() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
@@ -353,6 +354,22 @@ func TestForwardPlacesComeBack(t *testing.T) {
 	}
 }
 
+// halves has send send a request whose body is "{}". The first half of it is
+// read once halves returns, and rest sends the second.
+func halves(t *testing.T, send func(body io.Reader)) (rest func()) {
+	t.Helper()
+	body, client := io.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+	go send(body)
+	if _, err := io.WriteString(client, "{"); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		_, _ = io.WriteString(client, "}")
+		_ = client.Close()
+	}
+}
+
 // TestWaitingBodiesHaveABound sheds a request whose body finds no room among
 // those that a follower has read of the requests of its address, or of all,
 // and gives the room back as soon as such a request is over.
@@ -368,16 +385,10 @@ func TestWaitingBodiesHaveABound(t *testing.T) {
 	// begin sends the start of a body, of which end sends the rest.
 	begin := func(address string) (end func()) {
 		t.Helper()
-		body, client := io.Pipe()
-		t.Cleanup(func() { _ = client.Close() })
-		go func() { answers <- from(address, body) }()
-		if _, err := io.WriteString(client, "{"); err != nil {
-			t.Fatal(err)
-		}
+		rest := halves(t, func(body io.Reader) { answers <- from(address, body) })
 		return func() {
 			t.Helper()
-			_, _ = io.WriteString(client, "}")
-			_ = client.Close()
+			rest()
 			got := leader.next(t)
 			if string(got.body) != "{}" {
 				t.Errorf("the leader is sent %q", got.body)
@@ -415,6 +426,47 @@ func TestWaitingBodiesHaveABound(t *testing.T) {
 		t.Errorf("a body that grows over the share of its address: %d %s", a.status, a.body)
 	}
 	nothingHeld(t, follower)
+}
+
+// TestPublicBodiesHaveABound: the leader has the same bound for the bodies of
+// the requests that need no credential, whoever sends them, and serves each
+// once it is there.
+func TestPublicBodiesHaveABound(t *testing.T) {
+	for _, op := range Operations() {
+		if !op.Public || op.upload() {
+			continue
+		}
+		t.Run(op.Name, func(t *testing.T) {
+			leader := newGitRig(t)
+			leader.waiting = newBudget("request bodies", 2*firstRead, firstRead)
+			from := func(address string, body io.Reader) answer {
+				req := asked(t, op.Method, op.Path, "", body)
+				req.RemoteAddr = address
+				return leader.answered(t, req)
+			}
+			served := func(a answer) {
+				t.Helper()
+				if a.status != http.StatusUnauthorized || a.Code != access.CodeAuthentication {
+					t.Errorf("a request whose body has room is answered %d %s", a.status, a.body)
+				}
+			}
+			answers := make(chan answer, 2)
+			first := halves(t, func(body io.Reader) { answers <- from("192.0.2.1:1", body) })
+			if a := from("192.0.2.1:2", strings.NewReader("{}")); !a.shed("no room for more request bodies from one address now") {
+				t.Errorf("a body over the share of its address: %d %s", a.status, a.body)
+			}
+			second := halves(t, func(body io.Reader) { answers <- from("192.0.2.2:1", body) })
+			if a := from("192.0.2.3:1", strings.NewReader("{}")); !a.shed("no room for more request bodies now") {
+				t.Errorf("a body that finds no room: %d %s", a.status, a.body)
+			}
+			first()
+			served(portlimittest.Receive(t, "an answer", answers))
+			served(from("192.0.2.1:3", strings.NewReader("{}")))
+			second()
+			served(portlimittest.Receive(t, "an answer", answers))
+			nothingHeld(t, leader)
+		})
+	}
 }
 
 // TestForwardedBodyIsWhole: the leader has the body that the client sent, and

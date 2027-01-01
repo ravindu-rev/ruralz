@@ -43,6 +43,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/netaddr"
 	"github.com/ravindu-rev/ruralz/internal/portlimit"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -137,8 +138,9 @@ type Server struct {
 	// what other replicas send on.
 	direct, forwarded http.Handler
 	// held counts the bytes of the bodies with source files that requests
-	// hold on the leader, and waiting those of the bodies that a follower
-	// reads before it forwards their requests.
+	// hold on the leader, and waiting those of the bodies that are there whole
+	// before their requests go on: of the calls that a follower forwards, and
+	// of those that need no credential on the leader.
 	held, waiting *budget
 	// calls and uploads count the requests that a follower has with the
 	// leader, uploads those whose body goes on to it as it arrives.
@@ -198,7 +200,7 @@ func New(o Options) (*Server, error) {
 	}
 	s := &Server{
 		o: o, mux: http.NewServeMux(), ops: map[string]Operation{}, requests: map[string][]emit.Counter{},
-		throttle: newThrottle(o.Clock), held: newBudget("requests with source files", maxHeld, maxHeld),
+		throttle: newThrottle(o.Clock), held: newBudget("requests with source files", maxHeld, heldShare),
 		waiting: newBudget("request bodies", maxWaiting, maxWaiting/addressShare),
 		calls:   newBudget("requests to the leader", maxCalls, maxCalls/addressShare),
 		uploads: newBudget("uploads to the leader", maxUploads, maxUploads/addressShare),
@@ -339,6 +341,16 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request, st *state) {
 		return
 	}
 	req := &request{r: r, op: op, source: st.source, id: st.id}
+	if op.Public && !op.upload() {
+		// No credential says who sends it, so its body has the bound of those
+		// that a follower reads.
+		done, err := s.await(r, op, netaddr.SourceOf(st.source))
+		if err != nil {
+			s.problem(w, st.id, 0, err)
+			return
+		}
+		defer done()
+	}
 	if !op.Public {
 		p, err := s.authenticate(r)
 		if err != nil {

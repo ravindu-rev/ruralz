@@ -17,7 +17,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/gitops"
-	"github.com/ravindu-rev/ruralz/internal/controlstream"
+	"github.com/ravindu-rev/ruralz/internal/netaddr"
 	"github.com/ravindu-rev/ruralz/internal/portlimit"
 	"github.com/ravindu-rev/ruralz/internal/portlimit/portlimittest"
 )
@@ -247,27 +247,45 @@ func TestBodyThatNobodyReads(t *testing.T) {
 }
 
 // TestUploadBudget sheds a request with source files when the ones being
-// answered hold all the room for such bodies, and takes it once they do not.
+// answered hold all the room for such bodies, or all that its address may
+// have, and takes it once they do not. A body of unknown length needs the room
+// of the longest.
 func TestUploadBudget(t *testing.T) {
 	r := newGitRig(t)
 	r.define(t)
 	editor := r.token(t, "eve", access.RoleEditor, "")
-	push := func() answer {
-		return r.send(t, http.MethodPost, "/api/v1/revisions", editor, streamed(`{"environment":"dev"}`, nil), nil)
+	push := func(address string) answer {
+		req := asked(t, http.MethodPost, "/api/v1/revisions", editor, streamed(`{"environment":"dev"}`, nil))
+		req.RemoteAddr = address
+		return r.answered(t, req)
 	}
-	const other = "192.0.2.9"
-	if err := r.held.take(other, maxHeld-maxPushBody+1); err != nil {
-		t.Fatal(err)
+	hold := func(from netaddr.Source, n int64) {
+		t.Helper()
+		if err := r.held.take(from, n); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if a := push(); a.status != http.StatusServiceUnavailable || a.Code != controlstream.CodeShed || a.header.Get("Retry-After") == "" {
+	const client, another = "192.0.2.7:52110", "192.0.2.8:52110"
+	hold("192.0.2.9", maxPushBody)
+	hold("192.0.2.10", 1)
+	if a := push(client); !a.shed("no room for more requests with source files now") {
 		t.Errorf("a push without room: %d %s", a.status, a.body)
 	}
-	r.held.give(other, 1)
-	if a := push(); a.status != http.StatusBadRequest {
+	r.held.give("192.0.2.10", 1)
+	if a := push(client); a.status != http.StatusBadRequest {
 		t.Errorf("a push with room: %d %s", a.status, a.body)
 	}
-	if r.held.held != maxHeld-maxPushBody {
-		t.Errorf("the push left %d bytes held, want none of its own", r.held.held-(maxHeld-maxPushBody))
+	if all, _ := r.held.holds(); all != maxPushBody {
+		t.Errorf("the push left %d bytes held, want none of its own", all-maxPushBody)
+	}
+
+	r.held.give("192.0.2.9", maxPushBody)
+	hold("192.0.2.7", 1)
+	if a := push(client); !a.shed("no room for more requests with source files from one address now") {
+		t.Errorf("a push over the share of its address: %d %s", a.status, a.body)
+	}
+	if a := push(another); a.status != http.StatusBadRequest {
+		t.Errorf("a push from another address: %d %s", a.status, a.body)
 	}
 }
 

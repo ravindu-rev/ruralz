@@ -508,7 +508,7 @@ Ruralz Control is off the request path, so its size follows Node count, Revision
 | Tracked Git branches s_git | 0.5 GiB for one branch while it is fetched (target) |
 | Volume per replica | (D_store 7.5 GiB + s_git) / 0.7, so 20 GiB (target) [H] |
 | Audit at the 365-day default retention (target) | Bounded at the 3.6 GiB above; while backups fail, pruning stops and 10 MiB per day fills 70% of the volume after about 614 days (target) [H] |
-| Replica container | 2 vCPU, 4 GiB (target) [H]; the leader renders one Bundle for the Git source and two for requests at a time, and holds at most 192 MiB of pushed and edited files (target) |
+| Replica container | 2 vCPU, 4 GiB (target) [H]; the leader renders one Bundle for the Git source and two for requests at a time, and holds at most 192 MiB of pushed and edited files; each replica holds at most 64 MiB of the other request bodies that it forwards or that need no credential (target) ([Port limits](../architecture/04-control-plane-and-gitops.md#port-limits)) |
 | Enrollment of a 90-Node step | 4.5 s (target) [H] |
 | `${RURALZ_DATA_DIR}` per Node | 2 × (s_rev + s_src) = 34 MiB, and the artifact cache, within 1 GiB (target) [H] |
 

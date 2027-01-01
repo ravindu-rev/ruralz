@@ -86,7 +86,7 @@ flowchart LR
 | T9 | Secret leakage; spoofed or compromised secret provider | All | [Secrets](#secrets) rule 2; verified TLS; least-privilege provider access |
 | T10 | State Store eavesdropping or tampering (poisoned caches, reset limits), cross-user hits | TB-4 | Required credentials, TLS when configured, principal in cache keys; entry MAC ([Secrets](#secrets) rule 9), not on counters; a cache entry never stores a request's `Authorization`, `Proxy-Authorization`, `Cookie` or API-key field, and an entry stored from a request with one is never replayed ([Response caching](09-traffic-management-and-resilience.md#response-caching)) |
 | T11 | Stolen session, insider change | TB-6 | [RBAC](#operator-identity-sso-and-rbac), approvals, audit |
-| T12 | Resource exhaustion | TB-1 | [Request hardening](#request-hardening) |
+| T12 | Resource exhaustion | TB-1, TB-5, TB-6, TB-9, TB-11 | [Request hardening](#request-hardening); on the ports of operators, Nodes and replicas, [Admin endpoints](03-data-plane.md#admin-endpoints) and [Port limits](04-control-plane-and-gitops.md#port-limits) |
 | T13 | Cross-tenant leakage via Semantic Cache, Prompt Cache or provider resources | TB-1, TB-3 | Principal in cache keys; on Routes with an auth-class Policy, a `prompt_cache_key` per principal, and a stored provider ID accepted only with the tag the Node gave it for that principal; provider server tools refused on budgeted Routes ([Shared provider accounts](06-ai-llm-gateway.md#shared-provider-accounts)). Full isolation takes an account per tenant |
 | T14 | Admin exposure, stolen scrape credential, Pod sidecars reading admin paths over shared loopback | TB-9 | [Admin ports](#admin-ports) |
 | T15 | Compromised Git account, forged webhook | TB-7 | Branch protection, HMAC, commit signatures |
@@ -896,7 +896,7 @@ Ports 9901 and 9902 bind all interfaces for kubelet probes, 9901 binding loopbac
 
 A token file is a regular file holding 22 to 4,096 RFC 6750 `b64token` characters after trimming trailing whitespace; any other token file, or a TLS directory without `tls.crt` or `tls.key`, refuses start (exit 2). Token files, unlike the TLS directory, are re-read on change: rotation needs no restart, an invalid file keeps the last valid token, and removing one revokes its token until a valid file returns.
 
-Bearer tokens are compared in constant time over SHA-256 digests and accepted only over TLS or from a loopback peer; without the operator token, `/tap`, `/config/dump` and `/debug/*` are off. Failures are 401 problem documents with RZ-AUTH-001 (no credential) or RZ-AUTH-002 (invalid) and `WWW-Authenticate: Bearer realm="ruralz-admin"`; admin without TLS is a reported cleartext hop. `/tap` and `/config/dump` use is logged with path, peer and credential kind, never the token.
+Bearer tokens are compared in constant time over SHA-256 digests and accepted only over TLS or from a loopback peer; without the operator token, `/tap`, `/config/dump` and `/debug/*` are off. Failures are 401 problem documents with RZ-AUTH-001 (no credential) or RZ-AUTH-002 (invalid) and `WWW-Authenticate: Bearer realm="ruralz-admin"`; admin without TLS is a reported cleartext hop. `/tap` and `/config/dump` use is logged with path, peer and credential kind, never the token. The bounds on the connections of each port, and on the time that one waits for its client, hold with a credential and without one ([Admin endpoints](03-data-plane.md#admin-endpoints), [Port limits](04-control-plane-and-gitops.md#port-limits)).
 
 ### Audit log
 

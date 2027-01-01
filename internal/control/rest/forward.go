@@ -35,8 +35,9 @@ const (
 	// be read before. An upload has its place while its client sends, but none
 	// of those above.
 	maxUploads = 100
-	// maxWaiting is how many bytes a follower holds of the bodies that it reads
-	// before.
+	// maxWaiting is how many bytes a replica holds of the bodies that it reads
+	// before, those of these calls and, when it leads, of the calls that need no
+	// credential.
 	maxWaiting = 64 << 20
 	// addressShare is the part of each bound that the clients of one source
 	// address have at most: a quarter, as a load balancer or a NAT brings many
