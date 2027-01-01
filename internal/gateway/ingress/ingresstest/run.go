@@ -41,6 +41,9 @@ type Bench struct {
 	Topic string
 	// ContentType says that a message has one beside its headers.
 	ContentType bool
+	// Loses says that an MQTT gives nobody else what it has for a consumer that is
+	// gone, as Mosquitto does.
+	Loses bool
 
 	// Publish stores a message at the broker, as another program does that
 	// publishes it: for a Kafka in the partition, 0 or 1. It sets no header of its
@@ -74,17 +77,29 @@ func Run(t *testing.T, bench func(t *testing.T) *Bench) {
 	}{
 		{"a message arrives whole", arrivesWhole},
 		{"a value of no bytes is not a missing one", arrivesEmpty},
+		{"a message with more headers than a request may have comes with the first ones", arrivesWithHeaders},
 		{"a message too large for a request arrives", arrivesLarge},
+		{"messages too large for a request come one at a time", arrivesLargeAlone},
+		{"a message that no consumer reads is dropped", drops},
 		{"a message is confirmed once Work is done with it", confirms},
 		{"Work has as many messages as it asked for", limits},
 		{"the records of a partition come one after the other", keepsOrder},
 		{"a message that is given back comes again", givesBack},
+		{"a message that is given back ends the connection", givesBackAll},
 		{"a paused message stops the source", pauses},
 		{"two paused messages stop the source until the last one goes on", pausesAtTwo},
+		{"a source goes on after a pause at a large message", pausesAtLarge},
 		{"a group begins at the latest message", beginsAtLatest},
 		{"consumers of a group share the messages", shares},
 		{"a closing consumer waits for its messages", closes},
+		{"a closing consumer works off what its broker has for it", worksOff},
+		{"a closing consumer and another one do each message once", handsOver},
 		{"a closing consumer confirms the message that it is paused at", closesPaused},
+		{"a closing consumer that is paused gives the rest back", closesShort(func(_ *testing.T, e *ending) { e.poison.Pause(true) }, nil)},
+		{"a closing consumer that pauses gives the rest back", closesShort(nil, func(_ *testing.T, e *ending) { e.poison.Pause(true) })},
+		{"a closing consumer gives the rest back after a message that Work gives back", closesShort(nil, func(_ *testing.T, e *ending) { e.poison.end(false) })},
+		{"a closing consumer gives the rest back at the end of its context", closesShort(nil, runsOut)},
+		{"a closing consumer does not come back after its connection", closesAlone},
 		{"a closing consumer gives up at the end of its context", givesUp},
 		{"a closed consumer leaves its place to the others", leaves},
 		{"a consumer opens while the broker is away", opensWithoutBroker},
@@ -269,8 +284,39 @@ func (r *reader) none(t *testing.T, when string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.items) > 0 {
-		t.Fatalf("Work got %q %s", r.items[0].Value, when)
+		t.Fatalf("Work got %.40q %s", r.items[0].Value, when)
 	}
+}
+
+// work makes Work return the messages that it has and no test has looked at.
+func (r *reader) work() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, i := range r.items {
+		i.end(true)
+	}
+	r.items = nil
+}
+
+// rest fails the test unless Work gets the messages with the values want, in any
+// order, and no other one. They were those of a consumer that is gone, so nobody
+// gets them where the broker Loses them.
+func (r *reader) rest(t *testing.T, want ...string) {
+	t.Helper()
+	if r.b.Loses {
+		want = nil
+	}
+	var got []*item
+	for range want {
+		i := r.next(t)
+		got = append(got, i)
+		i.end(true)
+	}
+	if values := values(got); !slices.Equal(values, want) {
+		t.Errorf("the other consumer got %q, want %q", values, want)
+	}
+	r.none(t, "that the group has confirmed, or that is lost")
+	r.finished(t)
 }
 
 // finished waits until the group has confirmed every message.
@@ -325,6 +371,19 @@ func values(items []*item) []string {
 	return out
 }
 
+// inOrder returns items in the order of their values: Work gets those that it has
+// beside each other in any order.
+func inOrder(items []*item) []*item {
+	slices.SortFunc(items, func(a, b *item) int { return bytes.Compare(a.Value, b.Value) })
+	return items
+}
+
+// large returns a value that begins with begin and is larger than a request of b takes.
+func (b *Bench) large(begin string) string {
+	b.Subscription.MaxValueBytes, b.Subscription.MaxHeaderBytes = 1<<10, 1<<10
+	return begin + strings.Repeat(".", 2<<10+beside)
+}
+
 func sorted(hs []messaging.Header) []messaging.Header {
 	return slices.SortedFunc(slices.Values(hs), func(a, b messaging.Header) int {
 		return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Value, b.Value))
@@ -360,6 +419,43 @@ func arrivesWhole(t *testing.T, b *Bench) {
 	r.finished(t)
 }
 
+// headers returns n headers in the order of their names. They are short, since a stream of
+// NATS takes 64 KiB of them with a message.
+func headers(n int) []messaging.Header {
+	const letters, each = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", 200
+	all := make([]messaging.Header, n)
+	for i := range all {
+		name, value := i/each, i%len(letters)
+		all[i] = messaging.Header{Name: letters[name : name+1], Value: letters[value : value+1]}
+	}
+	return all
+}
+
+func arrivesWithHeaders(t *testing.T, b *Bench) {
+	b.atATime(1)
+	r := open(t, b)
+	r.connected(t)
+	for _, n := range []int{ingress.MaxHeaders - 1, ingress.MaxHeaders, 10_000} {
+		m := &ingress.Message{Topic: b.Topic, Value: fmt.Append(nil, n), Headers: headers(n)}
+		if b.Kind != JetStream {
+			slices.Reverse(m.Headers) // The others have the order in which the headers came.
+		}
+		if b.ContentType {
+			m.ContentType = "application/json"
+		}
+		b.Publish(0, m)
+		i := r.next(t)
+		if !bytes.Equal(i.Value, m.Value) || i.ContentType != m.ContentType {
+			t.Errorf("arrived %q of the type %q, want %q of %q", i.Value, i.ContentType, m.Value, m.ContentType)
+		}
+		if want := m.Headers[:min(n, ingress.MaxHeaders)]; !slices.Equal(i.Headers, want) {
+			t.Errorf("of %d headers %d arrived, want the first %d of them", n, len(i.Headers), len(want))
+		}
+		i.end(true)
+	}
+	r.finished(t)
+}
+
 func arrivesEmpty(t *testing.T, b *Bench) {
 	b.atATime(1)
 	r := open(t, b)
@@ -382,14 +478,10 @@ func arrivesEmpty(t *testing.T, b *Bench) {
 }
 
 func arrivesLarge(t *testing.T, b *Bench) {
-	if !b.keeps() {
-		t.Skip("nobody can ask the broker for one message alone")
-	}
 	b.atATime(1)
-	b.Subscription.MaxValueBytes = 1 << 10
+	large := b.large("large")
 	r := open(t, b)
 	r.connected(t)
-	large := strings.Repeat("large ", 1<<10)
 	b.publish("before", large, "after")
 	for _, want := range []string{"before", large, "after"} {
 		i := r.next(t)
@@ -399,6 +491,63 @@ func arrivesLarge(t *testing.T, b *Bench) {
 		i.end(true)
 	}
 	r.finished(t)
+}
+
+func arrivesLargeAlone(t *testing.T, b *Bench) {
+	if b.partitioned() {
+		t.Skip("a Kafka has one message of each partition at a time")
+	}
+	b.atATime(4)
+	first, second := b.large("2"), b.large("3")
+	r := open(t, b)
+	r.connected(t)
+	b.publish("1", first, second, "4")
+	working := inOrder(r.some(t, 2))
+	if got := values(working); !slices.Equal(got, []string{"1", first}) {
+		t.Fatalf("Work has messages of %d and %d bytes, want the small one and the first large one", len(got[0]), len(got[1]))
+	}
+	r.none(t, "beside a message that is too large for a request")
+	working[1].end(true)
+	after := inOrder(r.some(t, 2))
+	if got := values(after); !slices.Equal(got, []string{second, "4"}) {
+		t.Errorf("Work got messages of %d and %d bytes once the first large one was done", len(got[0]), len(got[1]))
+	}
+	for _, i := range append(after, working[0]) {
+		i.end(true)
+	}
+	r.finished(t)
+}
+
+func drops(t *testing.T, b *Bench) {
+	if b.keeps() {
+		t.Skip("the broker takes no message that is so large")
+	}
+	type drop struct {
+		topic string
+		size  int64
+	}
+	dropped := make(chan drop, 8)
+	b.Subscription.Dropped = func(topic string, size int64) { dropped <- drop{topic, size} }
+	b.atATime(1)
+	r := open(t, b)
+	r.connected(t)
+	b.publish("before")
+	b.Publish(0, &ingress.Message{Topic: b.Topic, Value: make([]byte, ingress.MaxMessageBytes)})
+	b.publish("after")
+	for _, want := range []string{"before", "after"} {
+		i := r.next(t)
+		if string(i.Value) != want {
+			t.Errorf("arrived a value of %d bytes, want %q", len(i.Value), want)
+		}
+		i.end(true)
+	}
+	r.finished(t)
+	if len(dropped) != 1 {
+		t.Fatalf("the consumer dropped %d messages, want one", len(dropped))
+	}
+	if d := <-dropped; d.topic != b.Topic || d.size <= ingress.MaxMessageBytes || d.size > ingress.MaxMessageBytes+beside {
+		t.Errorf("the consumer dropped %+v, want the topic and the size of the packet", d)
+	}
 }
 
 func confirms(t *testing.T, b *Bench) {
@@ -427,9 +576,8 @@ func limits(t *testing.T, b *Bench) {
 	r := open(t, b)
 	r.connected(t)
 	b.publish("1", "2", "3", "4", "5", "6", "7", "8")
-	working := r.some(t, 3)
 	// A broker of MQTT gives no message for one that is done before an older one.
-	slices.SortFunc(working, func(a, b *item) int { return bytes.Compare(a.Value, b.Value) })
+	working := inOrder(r.some(t, 3))
 	var seen []string
 	for len(working) > 0 {
 		r.none(t, "beyond those that it asked for")
@@ -474,7 +622,7 @@ func keepsOrder(t *testing.T, b *Bench) {
 
 func givesBack(t *testing.T, b *Bench) {
 	if b.Kind != JetStream {
-		t.Skip("the broker takes no message back")
+		t.Skip("the broker takes no message back alone")
 	}
 	b.atATime(1)
 	r := open(t, b)
@@ -487,6 +635,40 @@ func givesBack(t *testing.T, b *Bench) {
 		t.Errorf("%q came again at %q, want the message at %q", again.Value, again.Position, first.Position)
 	}
 	again.end(true)
+	r.finished(t)
+}
+
+func givesBackAll(t *testing.T, b *Bench) {
+	if b.keeps() {
+		t.Skip("the connection has nothing to do with the messages")
+	}
+	b.atATime(2)
+	r := open(t, b)
+	r.connected(t)
+	b.publish("back", "beside", "waits")
+	working := inOrder(r.some(t, 2))
+	other := open(t, b)
+	other.connected(t)
+	working[0].end(false)
+	wait(t, working[1].Stop, "the consumer never wanted the message back that came on the same connection")
+	r.none(t, "of a connection that ends")
+	if got := r.States(); len(got) != 1 {
+		t.Errorf("the consumer told %v before Work was done with the other message", got)
+	}
+	working[1].end(true)
+	r.pass(t, "connected again", func() bool { return len(r.States()) >= 3 })
+	if got := r.States(); len(got) != 3 || got[1].Connected || got[1].Err.Kind != resilience.KindReset || !got[2].Connected {
+		t.Errorf("the consumer told %v, want a connection that ended, and then another one", got)
+	}
+	other.rest(t, "back", "waits")
+	b.publish("1", "2")
+	both := append(r.some(t, 1), other.next(t))
+	if got := values(both); !slices.Equal(got, []string{"1", "2"}) {
+		t.Errorf("the consumers got %q afterwards, want one message each", got)
+	}
+	for _, i := range both {
+		i.end(true)
+	}
 	r.finished(t)
 }
 
@@ -587,6 +769,40 @@ func pausesAtTwo(t *testing.T, b *Bench) {
 	}
 }
 
+func pausesAtLarge(t *testing.T, b *Bench) {
+	if b.partitioned() {
+		t.Skip("a Kafka has one message of each partition at a time")
+	}
+	b.atATime(2)
+	first, second := b.large("1"), b.large("2")
+	r := open(t, b)
+	r.connected(t)
+	b.publish(first, second, "3")
+	poison := r.next(t)
+	poison.Pause(true)
+	if b.Taking != nil {
+		r.pass(t, "without a subscription", func() bool { return !b.Taking() })
+	}
+	r.none(t, "while the source is paused")
+	poison.Pause(false)
+	poison.end(true)
+	rest := inOrder(r.some(t, 2))
+	if got := values(rest); !slices.Equal(got, []string{second, "3"}) {
+		t.Errorf("Work got messages of %d and %d bytes once the source goes on", len(got[0]), len(got[1]))
+	}
+	for _, i := range rest {
+		i.end(true)
+	}
+	r.finished(t)
+	r.connected(t)
+	b.publish("4")
+	r.next(t).end(true)
+	r.finished(t)
+	if got := r.States(); len(got) != 1 {
+		t.Errorf("the consumer told %v, want nothing of a pause", got)
+	}
+}
+
 func beginsAtLatest(t *testing.T, b *Bench) {
 	if !b.keeps() {
 		t.Skip("the broker keeps nothing to begin at")
@@ -658,6 +874,9 @@ func shares(t *testing.T, b *Bench) {
 }
 
 func closes(t *testing.T, b *Bench) {
+	if !b.keeps() {
+		t.Skip("the broker may give nobody else what it has for the consumer")
+	}
 	b.atATime(1)
 	r := open(t, b)
 	r.connected(t)
@@ -673,12 +892,151 @@ func closes(t *testing.T, b *Bench) {
 	r.pass(t, "closed", func() bool { return isClosed(closed) })
 	r.none(t, "after Close")
 	// Before Close returns, the broker knows what is done.
-	want := 0
-	if b.keeps() {
-		want = 1
+	if n := b.Unconfirmed(); n != 1 {
+		t.Errorf("%d messages are left to confirm after Close, want the second one", n)
 	}
-	if n := b.Unconfirmed(); n != want {
-		t.Errorf("%d messages are left to confirm after Close, want %d", n, want)
+}
+
+func worksOff(t *testing.T, b *Bench) {
+	if b.keeps() {
+		t.Skip("the broker gives the others what the consumer leaves")
+	}
+	b.atATime(1)
+	r := open(t, b)
+	r.connected(t)
+	b.publish("1", "2", "3")
+	i := r.next(t)
+	closed := r.closing(t.Context())
+	r.pass(t, "without a subscription", func() bool { return !b.Taking() })
+	for _, want := range []string{"1", "2", "3"} {
+		if want != "1" {
+			i = r.next(t)
+		}
+		if string(i.Value) != want {
+			t.Errorf("Work got %q, want %q", i.Value, want)
+		}
+		time.Sleep(quiet)
+		if i.stopped() || i.ctx.Err() != nil {
+			t.Errorf("a closing consumer wants %q back, which nobody else gets", want)
+		}
+		if isClosed(closed) {
+			t.Errorf("Close does not wait for %q", want)
+		}
+		i.end(true)
+	}
+	r.pass(t, "closed", func() bool { return isClosed(closed) })
+	r.none(t, "after Close")
+	if n := b.Unconfirmed(); n != 0 {
+		t.Errorf("%d messages are left to confirm after Close", n)
+	}
+}
+
+func handsOver(t *testing.T, b *Bench) {
+	if b.keeps() {
+		t.Skip("the broker gives the others what the consumer leaves")
+	}
+	b.atATime(1)
+	r1, r2 := open(t, b), open(t, b)
+	r1.connected(t)
+	r2.connected(t)
+	b.publish("1", "2", "3", "4", "5", "6")
+	first := r1.next(t)
+	closed := r1.closing(t.Context())
+	b.publish("7", "8")
+	first.end(true)
+	r1.pass(t, "closed", func() bool {
+		r1.work()
+		r2.work()
+		return isClosed(closed) && b.Unconfirmed() == 0
+	})
+	if len(r1.all) < 2 {
+		t.Errorf("the closing consumer did %q alone", values(r1.all))
+	}
+	all := values(slices.Concat(r1.all, r2.all))
+	if want := []string{"1", "2", "3", "4", "5", "6", "7", "8"}; !slices.Equal(all, want) {
+		t.Errorf("the consumers did %q, want each message once", all)
+	}
+}
+
+// ending is a consumer that closes while Work has two messages, poison and beside,
+// and the broker has a third one for it.
+type ending struct {
+	poison, beside *item
+	// cancel ends the context of Close.
+	cancel context.CancelFunc
+}
+
+// closesShort returns a test in which something keeps a closing consumer from
+// working off what its broker has for it. It happens before Close, or after it.
+func closesShort(before, after func(t *testing.T, e *ending)) func(t *testing.T, b *Bench) {
+	return func(t *testing.T, b *Bench) {
+		if b.keeps() {
+			t.Skip("a closing consumer gives back what it has in any case")
+		}
+		b.atATime(2)
+		r := open(t, b)
+		r.connected(t)
+		b.publish("poison", "beside", "waits")
+		working := inOrder(r.some(t, 2))
+		other := open(t, b)
+		other.connected(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		e := &ending{beside: working[0], poison: working[1], cancel: cancel}
+		if before != nil {
+			before(t, e)
+		}
+		closed := r.closing(ctx)
+		if after != nil {
+			time.Sleep(quiet)
+			if e.poison.stopped() || e.beside.stopped() {
+				t.Error("the consumer wants a message back that it has time for")
+			}
+			after(t, e)
+		}
+		wait(t, e.beside.Stop, "the closing consumer never wanted its messages back")
+		if !isClosed(ctx.Done()) && e.beside.ctx.Err() != nil {
+			t.Error("Work is cut off though there is time")
+		}
+		e.beside.end(true)
+		e.poison.end(false)
+		r.pass(t, "closed", func() bool { return isClosed(closed) })
+		r.none(t, "after it was to give it back")
+		// The broker knows of what was done.
+		other.rest(t, "poison", "waits")
+	}
+}
+
+// runsOut is what happens to e when Close has no time left.
+func runsOut(t *testing.T, e *ending) {
+	e.cancel()
+	wait(t, e.poison.Stop, "a closing consumer never said that its time is over")
+	wait(t, e.poison.ctx.Done(), "Work is not cut off though Close has no time left")
+}
+
+func closesAlone(t *testing.T, b *Bench) {
+	if b.keeps() {
+		t.Skip("the consumer has to confirm what is done on another connection")
+	}
+	b.atATime(1)
+	r := open(t, b)
+	r.connected(t)
+	b.publish("under way", "waits")
+	i := r.next(t)
+	closed := r.closing(t.Context())
+	r.pass(t, "without a subscription", func() bool { return !b.Taking() })
+	b.Stop()
+	wait(t, i.Stop, "the consumer does not want a message back that it cannot confirm")
+	b.Start()
+	time.Sleep(quiet)
+	if isClosed(closed) || i.ctx.Err() != nil {
+		t.Error("Close does not wait for the message that Work has")
+	}
+	i.end(true)
+	r.pass(t, "closed", func() bool { return isClosed(closed) })
+	r.none(t, "after its connection")
+	if got := r.States(); len(got) != 2 || got[1].Err == nil {
+		t.Errorf("the consumer told %v, want that its connection ended, and no other one", got)
 	}
 }
 
@@ -700,6 +1058,9 @@ func closesPaused(t *testing.T, b *Bench) {
 }
 
 func givesUp(t *testing.T, b *Bench) {
+	if !b.keeps() {
+		t.Skip("the broker has the message no more once the consumer is gone")
+	}
 	b.atATime(1)
 	r := open(t, b)
 	r.connected(t)
@@ -715,9 +1076,6 @@ func givesUp(t *testing.T, b *Bench) {
 	wait(t, i.ctx.Done(), "Work is not cut off though Close has no time left")
 	i.end(false)
 	r.pass(t, "closed", func() bool { return isClosed(closed) })
-	if !b.keeps() {
-		return
-	}
 	next := open(t, b)
 	again := next.next(t)
 	if again.Position != i.Position || string(again.Value) != "cut" {

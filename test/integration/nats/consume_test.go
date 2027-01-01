@@ -9,7 +9,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -399,6 +401,42 @@ func TestLimitsOfASource(t *testing.T) {
 				t.Errorf("Work gets messages of %d bytes, want %d", got, want)
 			}
 			finished(t, r, js, "small")
+			kept(t, r)
+		})
+
+		// A stream takes 65,535 bytes of headers with a message, however large that may be.
+		// Of these the Node reads the first ones, in the order of their names.
+		t.Run("the headers of a message", func(t *testing.T) {
+			with := s.source(t)
+			with.Subscription.Group, with.Subscription.Start = "headers", v1alpha1.EventStartLatest
+			r := reads(t, with, 1)
+			const letters, last = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", "zz"
+			m := natsgo.NewMsg("orders.created")
+			size := len("NATS/1.0\r\n") + len(last+": \r\n") + len("\r\n")
+			var want []messaging.Header
+			for n := range 10_000 {
+				name, value := letters[n/200:n/200+1], letters[n%52:n%52+1]
+				m.Header.Add(name, value)
+				size += len(name + ": " + value + "\r\n")
+				if n < ingress.MaxHeaders {
+					want = append(want, messaging.Header{Name: name, Value: value})
+				}
+			}
+			m.Header.Set(last, strings.Repeat("x", math.MaxUint16-size))
+			if _, err := js.PublishMsg(t.Context(), m); err != nil {
+				t.Fatal(err)
+			}
+			i := r.Next(t)
+			if !slices.Equal(i.Headers, want) {
+				t.Errorf("Work gets %d headers, want the first %d", len(i.Headers), len(want))
+			}
+			i.End(true)
+			m.Header.Set(last, strings.Repeat("x", math.MaxUint16-size+1))
+			var says *jetstream.APIError
+			if _, err := js.PublishMsg(t.Context(), m); !errors.As(err, &says) || says.ErrorCode != 10097 {
+				t.Errorf("the server says %v of one byte more, want the error 10097", err)
+			}
+			finished(t, r, js, "headers")
 			kept(t, r)
 		})
 	})

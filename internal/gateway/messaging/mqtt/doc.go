@@ -90,8 +90,20 @@
 // that is paused ends its subscriptions and keeps its connection, and Work may have
 // nothing any more once that is gone.
 //
-// A source that closes ends its subscriptions, waits for Work, confirms what it is
-// done with, and knows from the answer to a ping that the broker has the last PUBACK.
+// When Work gives a message back, the source ends its subscriptions, wants the other
+// messages back as well, waits for them, confirms those that are done, and ends the
+// connection. Those that come meanwhile go back as well, and Work does not get them. The
+// next connection follows at the pace of messaging.Reconnect. No broker takes a message
+// of QoS 0 back: one that Work does not do is lost, and the connection stays. So Work
+// still gets one of QoS 0 that the client was reading when another message went back.
+//
+// A source that closes ends its subscriptions, too. What the broker has for it then
+// goes to nobody else at some brokers, such as Mosquitto, so Work gets all that comes.
+// The source is done once the broker has answered each UNSUBSCRIBE, Work has nothing,
+// each PUBACK is out, and the broker has answered a ping that went out after the last
+// PUBACK and after the last message: it sends what it has before that answer. The
+// source ends earlier, and wants back what Work has, when its time is over, when it is
+// paused at a message, when Work gives one back, and when the connection ends.
 //
 // # Why a source gets no messages
 //
@@ -107,12 +119,16 @@
 //
 // A broker whose CONNACK has no shared subscriptions or a Maximum QoS of 0 is as one
 // that answers 0x9E, and one without wildcards, or that takes no packet as large as
-// the SUBSCRIBE, as one that answers 0xA2; the client sends these none. An answer that
-// does not come within the ConnectTimeout is an error of kind timeout.
+// the SUBSCRIBE, as one that answers 0xA2; the client sends these none. An answer to a
+// SUBSCRIBE, to an UNSUBSCRIBE or to a ping that the source waits for, as it does before
+// it leaves, is an error of kind timeout when it does not come within the
+// ConnectTimeout. The time runs only while the client reads, and begins anew with each
+// of these answers and each piece of a message.
 //
 // The client ends the connection to a broker that sends more messages of QoS 1 than
-// the Receive Maximum (0x93), and to one that sends such a message without a Packet ID
-// or an answer to nothing (0x82).
+// the Receive Maximum (0x93), and to one that sends such a message without a Packet ID,
+// a message without a topic, or an answer to nothing (0x82), or a message with a Topic
+// Alias (0x94), of which the client allows none.
 //
 // # Bounds
 //
@@ -122,20 +138,33 @@
 // broker has answered it, also when its context has ended.
 //
 // A source says with its own Receive Maximum how many messages Work takes at a time.
-// That does not bound those of QoS 0, which have no PUBACK: the client reads on only
-// once Work has a place for the next one. The broker keeps or drops what comes
-// meanwhile. The pings go out all the same, and their answers wait behind the messages.
+// That does not bound those of QoS 0, which have no PUBACK. So of any message the
+// client reads the length alone, and the rest once Work has a place for it. The broker
+// keeps or drops what comes meanwhile. The pings go out all the same, and their answers
+// wait behind the messages.
 //
-// A packet of the broker has at most 64 KiB for a client that publishes, which says
-// so in its CONNECT. It closes a connection that brings more, or a packet that a
-// client that publishes never gets.
+// The client reads a message through a window of 64 KiB, and makes room for nothing but
+// what Work gets, and for that once: the topic, the Content Type, the value and the first
+// ingress.MaxHeaders of the user properties. It reads past the others, and past any other
+// property, of which it looks for the end alone. So a message that no publisher may send,
+// such as one with a text that is not UTF-8, comes to Work as it is where a broker passes
+// it on. A client that ended the connection for it would get it again and again.
 //
-// A message to a source has at most the largest value and the largest header section
-// of a request, and 64 KiB. The client reads past a larger one, of which it holds 16
-// KiB at a time, and confirms it in its turn with 0x97 (quota exceeded), so that
-// nobody gets it. It does not say how large a message it takes: a broker drops a
-// larger one then, and Mosquitto counts it as one that waits for its PUBACK, so that
-// it sends nothing more after as many as the Receive Maximum.
+// A packet of the broker has at most 64 KiB, but for a message. A client that publishes
+// says so in its CONNECT. The client closes a connection that brings more, or a packet
+// that it has no use for.
+//
+// A message is a large one when its packet has more bytes than the largest value and the
+// largest header section of a request and 64 KiB together. Work gets it whole as well,
+// up to ingress.MaxMessageBytes, and has one of them at a time, whichever connection it
+// came on: the next one waits in the connection, and with it all that comes after it.
+//
+// The client reads past a message that is larger still, of which it holds the topic and
+// the window alone. It tells Subscription.Dropped, and confirms the message in its turn
+// with 0x97 (quota exceeded), so that nobody gets it. It does not say how large a
+// message it takes: a broker drops a larger one then, and Mosquitto counts it as one
+// that waits for its PUBACK, so that it sends nothing more after as many as the Receive
+// Maximum.
 //
 // The client pings a broker every 15 seconds, or twice within the Server Keep
 // Alive where that is shorter than 30 seconds, and ends the connection when it

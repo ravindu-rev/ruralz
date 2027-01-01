@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/eclipse/paho.golang/packets"
-
 	"github.com/ravindu-rev/ruralz/internal/brokermsg"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
@@ -24,9 +22,6 @@ const (
 	// envelope is room beside the value and the headers of a message, for its topic
 	// and the lengths of all of them.
 	envelope = 64 << 10
-	// largestOfAll is the largest packet that MQTT has: the four bytes of a length
-	// say no more.
-	largestOfAll = 5 + 268435455
 	// mostIDs is how many Packet IDs there are.
 	mostIDs = 65535
 )
@@ -93,13 +88,14 @@ func checkFilter(topic, shared string) error {
 	return err
 }
 
-// largest returns the size of the largest packet that s has a use for.
+// largest returns the size of the largest packet with a message that a request may be.
+// A larger one comes alone, if it comes at all.
 func largest(s *ingress.Subscription) int {
 	size := int64(envelope)
 	for _, part := range []int64{s.MaxValueBytes, s.MaxHeaderBytes} {
-		size += min(max(part, 0), largestOfAll)
+		size += min(max(part, 0), ingress.MaxMessageBytes)
 	}
-	return int(min(size, largestOfAll))
+	return int(min(size, ingress.MaxMessageBytes))
 }
 
 // reader is what reads for one event source, and what outlives its connections.
@@ -113,6 +109,9 @@ type reader struct {
 	// refused is why a broker refused one of them the last time; nil once it has
 	// taken them all.
 	refused *messaging.Error
+	// large is the one message in memory that is larger than a request may be: it
+	// begins to come, or Work has it, whatever became of its connection.
+	large *parcel
 }
 
 // Owes implements wire.Reader. A message belongs to the connection that it came on,
@@ -125,9 +124,10 @@ func (*reader) Owes(*wire.Consumer[*parcel]) bool { return false }
 func (r *reader) Session(ctx context.Context, c *wire.Consumer[*parcel]) error {
 	err := r.visit(ctx, c)
 	var why *messaging.Error
-	if c.Closing() || !errors.Is(err, errShutsDown) || !errors.As(err, &why) {
+	if c.Leaving() || !errors.Is(err, errShutsDown) || !errors.As(err, &why) {
 		return err
 	}
+	c.Drains(false)
 	c.Down(why)
 	return r.visit(ctx, c)
 }
@@ -147,16 +147,4 @@ func (r *reader) visit(ctx context.Context, c *wire.Consumer[*parcel]) error {
 	v := &visit{reader: r, c: c, line: l, desk: d, beat: l.beat(), timer: r.s.Clock.NewTimer(forever)}
 	defer v.end(ctx)
 	return v.run(ctx)
-}
-
-// message returns p as Work gets it. MQTT has neither a time nor a position for it.
-func message(p *packets.Publish) *ingress.Message {
-	m := &ingress.Message{Topic: p.Topic, Value: p.Payload, ContentType: p.Properties.ContentType}
-	if m.Value == nil {
-		m.Value = []byte{}
-	}
-	for _, u := range p.Properties.User {
-		m.Headers = append(m.Headers, messaging.Header{Name: u.Key, Value: u.Value})
-	}
-	return m
 }

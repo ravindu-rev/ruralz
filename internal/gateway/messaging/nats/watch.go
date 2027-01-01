@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 )
 
 const (
@@ -18,11 +20,15 @@ const (
 	// largestReply is the largest message that a server may send to a client that
 	// publishes (target). It gets nothing but confirmations.
 	largestReply = 64 << 10
-	// largestMessage is the largest one for a client that consumes: the 64 MiB
-	// that max_payload of a server can be at most, and room for the headers that
-	// the server adds (target). The server at the other end of the connection need
-	// not be the one that took the message, so its own max_payload says nothing.
-	largestMessage = 64<<20 + 64<<10
+	// largestMessage is the largest one for a client that consumes: what max_payload
+	// of a server can be at most, and room for the headers that the server adds
+	// (target). The server at the other end of the connection need not be the one
+	// that took the message, so its own max_payload says nothing.
+	largestMessage = ingress.MaxMessageBytes + 64<<10
+	// largestHeaders is the largest header block of a message (target): the 64 KiB
+	// that a stream takes with one, and as much for the headers that the server
+	// adds. The library makes up to 50 times as much of it, or a little more.
+	largestHeaders = 128 << 10
 )
 
 var (
@@ -31,8 +37,9 @@ var (
 )
 
 // watch follows what a server sends before the library reads it. The library
-// keeps a line until it ends and makes room for a message as large as the server
-// says, so a watch ends the connection when either is over its bound.
+// keeps a line until it ends, and makes room for a message as large as the server
+// says and for many times its headers, so a watch ends the connection when one of
+// these is over its bound.
 type watch struct {
 	// largest is the largest message that may come.
 	largest int
@@ -82,14 +89,20 @@ func (w *watch) see(p []byte) error {
 // read takes one line.
 func (w *watch) read(line string) error {
 	verb, rest, _ := strings.Cut(line, " ")
-	switch strings.ToUpper(verb) {
+	switch verb = strings.ToUpper(verb); verb {
 	case "MSG", "HMSG":
-		size, err := strconv.Atoi(rest[strings.LastIndexByte(rest, ' ')+1:])
-		if err != nil || size < 0 {
-			return fmt.Errorf("%w: %.40q", errProtocol, line)
+		before, size, err := sizeIn(rest)
+		headers := 0
+		if err == nil && verb == "HMSG" {
+			_, headers, err = sizeIn(before)
 		}
-		if size > w.largest {
+		switch {
+		case err != nil:
+			return fmt.Errorf("%w: %.40q", errProtocol, line)
+		case size > w.largest:
 			return fmt.Errorf("a message of the server has %d bytes, more than %d", size, w.largest)
+		case headers > largestHeaders:
+			return fmt.Errorf("a message of the server has %d bytes of headers, more than %d", headers, largestHeaders)
 		}
 		w.rest = size + len("\r\n")
 	case "INFO":
@@ -105,4 +118,13 @@ func (w *watch) read(line string) error {
 		return fmt.Errorf("%w: %.40q", errProtocol, line)
 	}
 	return nil
+}
+
+// sizeIn returns the size that a line ends with, and what is before it.
+func sizeIn(line string) (before string, size int, err error) {
+	at := strings.LastIndexByte(line, ' ')
+	if size, err = strconv.Atoi(line[at+1:]); err == nil && size < 0 {
+		err = errProtocol
+	}
+	return line[:max(at, 0)], size, err
 }

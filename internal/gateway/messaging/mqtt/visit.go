@@ -21,8 +21,8 @@ import (
 )
 
 var (
-	errNoAnswer = errors.New("the broker did not answer a subscription in time")
-	errGaveBack = errors.New("the client gave a message back that it has to keep")
+	errNoAnswer = errors.New("the broker did not answer a subscription or a ping in time")
+	errGaveBack = errors.New("a message goes back to the broker, which takes the end of its connection")
 )
 
 // place is how far the subscriptions of a connection are, which begin and end
@@ -33,20 +33,19 @@ const (
 	// apart has none, and joined has them.
 	apart place = iota
 	joined
-	// joining waits for the answers to the SUBSCRIBEs, and leaving for those to the
+	// joining waits for the answers to the SUBSCRIBEs, and parting for those to the
 	// UNSUBSCRIBEs.
 	joining
-	leaving
+	parting
 )
 
-// parcel is a message of QoS 1 that has no PUBACK yet.
+// parcel is a message that Work has, or that has no PUBACK yet.
 type parcel struct {
-	id uint16
-	// m is the message until Work has it, and job what Work has of it then. back says
-	// that Work has returned it, done that it is done with it, and lost that nobody
-	// can confirm it any more.
-	m                *packets.Publish
-	job              *wire.Job[*parcel]
+	// id is its Packet ID; zero for one of QoS 0, which has no PUBACK.
+	id  uint16
+	job *wire.Job[*parcel]
+	// back says that Work has it no more, done that nobody has to get it again, and
+	// lost that nobody can confirm it any more.
 	back, done, lost bool
 	// code is the reason code of its PUBACK.
 	code byte
@@ -66,68 +65,77 @@ type visit struct {
 	place place
 	// granted are the filters that the broker has taken, and asked has the one of each
 	// packet that it has not answered, by the Packet ID, of which id is the last one.
-	// quiet is since when the broker could have answered, which it cannot while it
-	// sends messages, of which the watch has read so many pieces.
 	granted []string
 	asked   map[uint16]string
 	id      uint16
-	quiet   time.Time
-	pieces  uint64
 	// denied says that this broker refuses a filter, and again when to ask it once
 	// more; tries spreads that.
 	denied bool
 	again  time.Time
 	tries  messaging.Tries
 
-	// order has the messages of QoS 1 as they came. Work has or had the first ones,
-	// of which there are begun, and may have as many as ready. It never gets one that
-	// is too large.
-	order        []*parcel
-	begun, ready int
-	// free is how many more messages Work can have. full says that no message of QoS
-	// 0 has its turn now, so that the library may have stopped reading at one.
-	free int
-	full bool
+	// call is a message that waits for its turn, and behind it all that the broker
+	// sent later; nil while the client reads on. coming is the one that had its turn and
+	// has not come whole yet.
+	call   *call
+	coming *parcel
+	// order has the messages of QoS 1 as they came, until their PUBACK goes out.
+	order []*parcel
 
-	// unproved says that a PUBACK went out after the last ping. The answer to the
-	// ping with the number proof says that the broker has all those before, and pings
-	// counts them.
-	unproved     bool
-	pings, proof uint64
+	// pings counts the pings. The answer to the one with the number acked shows that
+	// the broker has every PUBACK, and the answer to the one with the number came that
+	// it has sent all that it had, once there is no subscription any more. Either is
+	// later than the last ping after a PUBACK, and after a message.
+	pings, acked, came uint64
+	// The client waits for the answer to the ping with the number proof. quiet is
+	// since when the broker could have answered that or a subscription, which it cannot
+	// while it sends messages, of which the watch has read so many pieces.
+	proof  uint64
+	quiet  time.Time
+	pieces uint64
 
-	paused, closing bool
+	paused, leaving, closing bool
+	// returns says that Work gave a message back. The connection ends for that, and no
+	// other message that goes back with it comes to Work.
+	returns bool
 }
 
 // run reads until the connection ends or nothing is left to do.
 func (v *visit) run(ctx context.Context) error {
 	v.quiet = v.s.Clock.Now()
+	v.c.Drains(true)
 	for {
-		if over, err := v.advance(); over || err != nil {
+		over, err := v.advance()
+		if over {
+			v.c.Drains(false) // Only the farewell is left, for which Close has a time.
+		}
+		if over || err != nil {
 			return err
 		}
 		v.arm()
-		loosely := v.desk.loosely
-		if v.full {
-			loosely = nil
-		}
 		select {
 		case <-ctx.Done():
 			return context.Cause(ctx)
 		case <-v.line.wire.Done():
 			return v.line.Why()
+		case c := <-v.desk.calls:
+			if err := v.called(c); err != nil {
+				return err
+			}
+		case m := <-v.desk.arrivals:
+			if err := v.arrived(m); err != nil {
+				return err
+			}
 		case p := <-v.desk.in:
 			if err := v.hear(p); err != nil {
 				return err
 			}
-		case m := <-loosely:
-			// A source that closes drops it: nothing could give it to another Node.
-			v.c.Take(message(m.Packet()), nil)
 		case <-v.desk.news:
 		case <-v.c.Changed():
 		case <-v.timer.C():
 		case <-v.beat.C():
 			if v.beat.Next() {
-				v.pinged()
+				v.pings++
 			}
 		}
 	}
@@ -136,11 +144,13 @@ func (v *visit) run(ctx context.Context) error {
 // end leaves the broker. Nobody can confirm a message of this connection any more,
 // and its broker may give those that have no PUBACK to another Node.
 func (v *visit) end(ctx context.Context) {
-	for _, p := range v.order[:v.begun] {
-		if p.job != nil {
-			p.lost = true
+	for _, p := range v.order {
+		if p.lost = true; p.job != nil {
 			p.job.Stop()
 		}
+	}
+	if v.large != nil && v.large.job == nil {
+		v.large = nil // It never came whole.
 	}
 	v.timer.Stop()
 	v.beat.Stop()
@@ -154,15 +164,29 @@ func (v *visit) breach(code byte, format string, args ...any) error {
 	return wire.Broken(fmt.Errorf(format, args...))
 }
 
-// hear takes a packet of the broker.
+// called takes a message that begins to come.
+func (v *visit) called(c call) error {
+	v.quiet = v.s.Clock.Now()
+	v.call = &c
+	if c.qos == 0 || v.shut() {
+		return nil
+	}
+	return v.counts()
+}
+
+// counts returns an error when the broker sends one more message of QoS 1 than it
+// may.
+func (v *visit) counts() error {
+	if len(v.order) < v.s.MaxInFlight {
+		return nil
+	}
+	return v.breach(packets.DisconnectReceiveMaximumExceeded, "the broker sent more than %d messages without a PUBACK", v.s.MaxInFlight)
+}
+
+// hear takes an answer of the broker.
 func (v *visit) hear(p packets.Packet) error {
 	v.quiet = v.s.Clock.Now()
 	switch p := p.(type) {
-	case *packets.Publish:
-		return v.arrived(&parcel{id: p.PacketID, m: p})
-	case *oversize:
-		// The broker hears in its turn that nobody gets it.
-		return v.arrived(&parcel{id: p.PacketID, back: true, done: true, code: packets.PubackQuotaExceeded})
 	case *packets.Suback:
 		filter, ok := v.answer(joining, p.PacketID)
 		if !ok || len(p.Reasons) != 1 {
@@ -172,25 +196,74 @@ func (v *visit) hear(p packets.Packet) error {
 	case *packets.Unsuback:
 		// A subscription that the broker did not end is replaced by the next
 		// SUBSCRIBE, and what comes until then waits.
-		if _, ok := v.answer(leaving, p.PacketID); !ok {
+		if _, ok := v.answer(parting, p.PacketID); !ok {
 			return v.breach(packets.DisconnectProtocolError, "the broker sent an UNSUBACK that answers nothing")
 		}
 		if len(v.asked) == 0 {
-			v.place, v.granted = apart, nil
+			v.place, v.granted, v.came = apart, nil, v.pings+1
 		}
 	}
 	return nil
 }
 
-// arrived takes a message of QoS 1, which has a place until its PUBACK.
-func (v *visit) arrived(p *parcel) error {
-	if len(v.order) >= v.s.MaxInFlight {
-		return v.breach(packets.DisconnectReceiveMaximumExceeded, "the broker sent more than %d messages without a PUBACK", v.s.MaxInFlight)
+// arrived gives a message to Work, which has room for it.
+//
+// Since its turn Work may have given another message back, and then it does not get this
+// one either: the message goes back with the connection, which waits for nothing but
+// what Work has. One of QoS 0 goes to Work all the same. Nobody else gets it, and the
+// connection does not wait for it.
+func (v *visit) arrived(m *arrival) error {
+	v.quiet, v.came = v.s.Clock.Now(), v.pings+1
+	if m.oversize > 0 {
+		return v.passed(m)
 	}
-	if p.id == 0 {
+	p := v.coming
+	v.coming = nil
+	switch {
+	case m.qos > 0 && m.id == 0:
 		return v.breach(packets.DisconnectProtocolError, "the broker sent a message of QoS 1 without a Packet ID")
+	case m.aliased:
+		return v.breach(packets.DisconnectTopicAliasInvalid, "the broker sent a message with a Topic Alias, of which the client takes none")
+	case m.Topic == "":
+		return v.breach(packets.DisconnectProtocolError, "the broker sent a message without a topic")
 	}
-	v.order = append(v.order, p)
+	if p.id = m.id; p.id > 0 {
+		v.order = append(v.order, p)
+	}
+	if p.id == 0 || !v.returns {
+		// It is nil when the source closes, and Work gets nothing more.
+		p.job = v.c.Take(&m.Message, p)
+	}
+	if p.job == nil {
+		v.gone(p)
+	}
+	return nil
+}
+
+// gone is when Work has p no more, or does not get it. Where it is larger than a request
+// may be, the next one of those can come.
+func (v *visit) gone(p *parcel) {
+	p.back = true
+	if v.large == p {
+		v.large = nil
+	}
+}
+
+// passed takes a message that the client has read past. The broker hears in its turn
+// that nobody gets it.
+func (v *visit) passed(m *arrival) error {
+	if m.qos > 0 {
+		if err := v.counts(); err != nil {
+			return err
+		}
+		if m.id == 0 {
+			return v.breach(packets.DisconnectProtocolError, "the broker sent a message of QoS 1 without a Packet ID")
+		}
+		v.order = append(v.order, &parcel{id: m.id, back: true, done: true, code: packets.PubackQuotaExceeded})
+	}
+	if v.s.Dropped != nil {
+		v.s.Dropped(m.Topic, m.oversize)
+	}
 	return nil
 }
 
@@ -245,53 +318,65 @@ func (v *visit) deny(why *messaging.Error) {
 func (v *visit) advance() (over bool, err error) {
 	pieces := v.line.watch.pieces.Load() // What comes after this look counts for the next one.
 	v.now = v.s.Clock.Now()
-	if v.full || pieces != v.pieces {
-		// The library may have read nothing since, or nothing but messages.
+	if v.call != nil || pieces != v.pieces {
+		// The client has read nothing since, or nothing but messages.
 		v.pieces, v.quiet = pieces, v.now
 	}
 	work := v.c.Look()
-	v.paused, v.closing, v.free = work.Paused, work.Closing, v.s.MaxInFlight-work.Working
+	v.paused, v.leaving, v.closing = work.Paused, work.Leaving, work.Closing
 	if err := v.returned(work.Returned); err != nil {
 		return false, err
 	}
 	v.confirm()
-	if v.closing && work.Working == 0 && v.proven() {
-		return true, nil
-	}
-	if v.denied && len(v.order) == 0 && v.place != joining {
-		// The next broker may not refuse, or this one on another connection.
-		return false, v.refused
+	if over, err := v.through(work.Working); over || err != nil {
+		return over, err
 	}
 	v.settle()
 	if v.refused == nil && (v.place == joined || v.paused) {
 		v.c.Up()
 	}
-	v.begin()
-	v.full = !v.closing && (v.free <= 0 || v.begun < v.ready || v.held())
+	v.turn(work.Working)
 	if v.waits() && v.now.Sub(v.quiet) >= v.s.ConnectTimeout {
 		return false, &messaging.Error{Kind: resilience.KindTimeout, Err: errNoAnswer}
 	}
 	return false, nil
 }
 
+// shut reports whether no message of this connection comes to Work any more.
+func (v *visit) shut() bool { return v.closing || v.returns }
+
 // returned takes the messages that Work has returned, and returns a panic in one of
-// them, which the message is not done with. Work gives a message back only when the
-// client wants that.
+// them, which the message is not done with.
 func (v *visit) returned(jobs []*wire.Job[*parcel]) (err error) {
 	for _, j := range jobs {
+		p := j.Of
+		p.done = j.Done
+		v.gone(p)
 		if j.Err != nil {
 			err = wire.Broken(j.Err)
 		}
-		p := j.Of
-		if p == nil {
-			continue // The broker wants to know nothing of it.
-		}
-		p.back, p.done = true, j.Done
-		if !j.Done && !p.lost && !v.closing && err == nil {
-			err = wire.Broken(errGaveBack)
+		// The broker wants to know nothing of a message of QoS 0.
+		if p.id > 0 && !p.done && !p.lost {
+			v.giveBack()
 		}
 	}
 	return err
+}
+
+// giveBack is when Work gives a message back, or more of them: the broker takes them
+// with the end of the connection alone, and with them the others that it has no
+// PUBACK of.
+func (v *visit) giveBack() {
+	if v.shut() {
+		return // Work has been told to.
+	}
+	v.returns = true
+	v.c.Drains(false)
+	for _, p := range v.order {
+		if p.job != nil {
+			p.job.Stop()
+		}
+	}
 }
 
 // confirm sends the PUBACKs of the messages that Work is done with, in the order in
@@ -306,10 +391,9 @@ func (v *visit) confirm() {
 		}
 	}
 	v.order = slices.Delete(v.order, 0, n)
-	v.begun, v.ready = max(v.begun-n, 0), max(v.ready-n, 0)
 	if len(out) > 0 {
 		v.line.wire.Send(func() {}, out)
-		v.unproved = true
+		v.acked = v.pings + 1
 	}
 }
 
@@ -324,37 +408,62 @@ func puback(id uint16, code byte) []byte {
 	return p
 }
 
-// proven reports whether the broker has all PUBACKs, which it says with the answer
-// to a later ping. It pings where none has gone out since.
-func (v *visit) proven() bool {
-	if v.unproved {
-		v.line.wire.Send(func() {}, []byte{pingreq, 0})
-		v.beat.Pinged()
-		v.pinged()
+// through reports whether the source closes and nothing is left to do, and returns
+// why the connection ends of one that goes on, once nothing is left to do on it: Work
+// gave a message back, or the broker refuses a filter, and the next one may not.
+//
+// What a broker has for a client that leaves it may give to nobody else. So the
+// client ends its subscriptions, and works off what comes until the broker shows that
+// it has no more.
+func (v *visit) through(working int) (over bool, err error) {
+	switch {
+	case v.closing:
+		return working == 0 && v.proven(v.acked), nil
+	case v.returns:
+		if len(v.order) == 0 && v.proven(v.acked) {
+			err = wire.Broken(errGaveBack)
+		}
+		return false, err
+	case v.place != apart || v.call != nil || v.coming != nil || len(v.order) > 0:
+		return false, nil
+	case v.leaving:
+		return working == 0 && v.proven(max(v.acked, v.came)), nil
+	case v.denied && v.proven(max(v.acked, v.came)):
+		return false, v.refused
 	}
-	return v.desk.pongs.Load() >= v.proof
+	return false, nil
 }
 
-// pinged says that a ping went out.
-func (v *visit) pinged() {
-	v.pings++
-	if v.unproved {
-		v.unproved, v.proof = false, v.pings
+// proven reports whether the broker has answered the ping with the number n, or a
+// later one. The ping goes out where it has not yet.
+func (v *visit) proven(n uint64) bool {
+	if v.pings < n {
+		v.line.wire.Send(func() {}, []byte{pingreq, 0})
+		v.beat.Pinged()
+		v.pings++
 	}
+	if v.proof < n {
+		v.proof, v.quiet = n, v.now
+	}
+	return v.desk.pongs.Load() >= n
 }
 
 // settle begins or ends the subscriptions, as the source runs or not. The next
 // packets go out only once the broker has answered the last ones.
 func (v *visit) settle() {
-	wants := !v.paused && !v.closing && !v.now.Before(v.again)
+	wants := v.runs() && !v.now.Before(v.again)
 	switch {
 	case wants && v.place == apart:
 		v.denied = false
 		v.ask(joining, v.filters, subscribe)
 	case !wants && v.place == joined:
-		v.ask(leaving, v.granted, unsubscribe)
+		v.ask(parting, v.granted, unsubscribe)
 	}
 }
+
+// runs reports whether the source takes messages on this connection, unless the
+// broker refuses them.
+func (v *visit) runs() bool { return !v.paused && !v.leaving && !v.returns }
 
 // subscribe returns the SUBSCRIBE of filter. A source gets no message that was there
 // before it, not even after a pause; MQTT has none of those for a shared
@@ -385,33 +494,32 @@ func (v *visit) ask(next place, filters []string, about func(id uint16, filter s
 	v.line.wire.Send(func() {}, out...)
 }
 
-// waits reports whether the broker has to answer within a time.
-func (v *visit) waits() bool { return len(v.asked) > 0 && !v.closing && !v.full }
-
-// held reports whether messages wait that come though the source is paused and has
-// no subscription any more.
-func (v *visit) held() bool { return v.paused && v.place == apart }
-
-// begin gives messages to Work as far as it has room, in the order in which they
-// came.
-func (v *visit) begin() {
-	if !v.held() {
-		v.ready = len(v.order)
+// turn says what becomes of the message that waits for its turn. Work gets it once
+// it has room for it, and has no other one that is larger than a request may be. One
+// that comes though the source is paused and has no subscription any more waits for
+// the end of the pause.
+func (v *visit) turn(working int) {
+	switch {
+	case v.call == nil:
+		return
+	case v.shut():
+		v.desk.turns <- false
+	case working >= v.s.MaxInFlight, v.call.large && v.large != nil, v.paused && v.place == apart:
+		return
+	default:
+		v.coming = &parcel{}
+		if v.call.large {
+			v.large = v.coming
+		}
+		v.desk.turns <- true
 	}
-	for ; v.begun < v.ready; v.begun++ {
-		p := v.order[v.begun]
-		if p.back {
-			continue // It is too large.
-		}
-		if v.free <= 0 {
-			return
-		}
-		if p.job = v.c.Take(message(p.m), p); p.job == nil {
-			return // The source closes.
-		}
-		p.m = nil
-		v.free--
-	}
+	v.call = nil
+}
+
+// waits reports whether the broker has to answer within a time. It cannot while the
+// client reads nothing.
+func (v *visit) waits() bool {
+	return !v.closing && v.call == nil && (len(v.asked) > 0 || v.desk.pongs.Load() < v.proof)
 }
 
 // arm sets the timer to what is due next.
@@ -420,7 +528,7 @@ func (v *visit) arm() {
 	if v.waits() {
 		next = v.quiet.Add(v.s.ConnectTimeout)
 	}
-	if v.again.After(v.now) && v.again.Before(next) && !v.paused && !v.closing {
+	if v.runs() && v.again.After(v.now) && v.again.Before(next) {
 		next = v.again
 	}
 	v.timer.ResetAt(next)

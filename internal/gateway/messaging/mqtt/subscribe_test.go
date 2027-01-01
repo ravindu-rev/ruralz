@@ -4,9 +4,9 @@
 package mqtt
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -69,10 +69,16 @@ func TestReasonsOfASUBACK(t *testing.T) {
 			if code >= firstError && (!strings.Contains(got.Error(), fmt.Sprintf("0x%02X", code)) || !strings.Contains(got.Error(), `"because"`)) {
 				t.Errorf("state = %v, want what the broker said", got)
 			}
-			b.hears(t, "DISCONNECT 0x00")
+			leaves := []string{"DISCONNECT 0x00"}
+			if code < firstError {
+				// The broker has it for a subscription, and may have sent something.
+				leaves = []string{"UNSUBSCRIBE " + shared, "PINGREQ", "DISCONNECT 0x00"}
+			}
+			b.hears(t, leaves...)
 			for _, pause := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
 				wiretest.Due(t, s.Clock, pause)
-				b.hears(t, "SUBSCRIBE "+shared, "DISCONNECT 0x00")
+				b.hears(t, "SUBSCRIBE "+shared)
+				b.hears(t, leaves...)
 			}
 			if all := r.States(); len(all) != 1 {
 				t.Errorf("the consumer told %v, want once that it is refused", all)
@@ -103,7 +109,8 @@ func TestARefusedSourceAsksTheNextBroker(t *testing.T) {
 }
 
 // A source runs with all its topics or not at all, since its state has no words
-// for a part of them. It ends the subscriptions that it has.
+// for a part of them. It ends the subscriptions that it has, and works off what came of
+// them before it ends the connection, since the broker may give that to nobody else.
 func TestOneRefusedTopicOfTwo(t *testing.T) {
 	t.Parallel()
 	const first, second = "$share/orders/a", "$share/orders/b"
@@ -116,9 +123,9 @@ func TestOneRefusedTopicOfTwo(t *testing.T) {
 		early bool
 		ends  []string
 	}{
-		{"refused", packets.SubackNotauthorized, messaging.ReasonNotReadable, false, nil},
+		{"refused", packets.SubackNotauthorized, messaging.ReasonNotReadable, false, []string{"UNSUBSCRIBE " + first}},
 		{"refused, with a message", packets.SubackNotauthorized, messaging.ReasonNotReadable, true, []string{"UNSUBSCRIBE " + first}},
-		{"with QoS 0", packets.SubackGrantedQoS0, messaging.ReasonNoSharing, false, nil},
+		{"with QoS 0", packets.SubackGrantedQoS0, messaging.ReasonNoSharing, false, []string{"UNSUBSCRIBE " + first, "UNSUBSCRIBE " + second}},
 		{"with QoS 0 and a message", packets.SubackGrantedQoS0, messaging.ReasonNoSharing, true, []string{"UNSUBSCRIBE " + first, "UNSUBSCRIBE " + second}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,14 +154,14 @@ func TestOneRefusedTopicOfTwo(t *testing.T) {
 			if got := r.Away(t); !wiretest.Refused(got, tc.want) || !strings.Contains(got.Error(), second) || strings.Contains(got.Error(), first) {
 				t.Errorf("state = %v, want the refused topic", got)
 			}
+			b.hears(t, tc.ends...)
 			if tc.early {
 				// What Work has is confirmed before the connection ends.
-				b.hears(t, tc.ends...)
 				b.quiet(t, "while Work has the message")
 				i.End(true)
 				b.hears(t, "PUBACK 1")
 			}
-			b.hears(t, "DISCONNECT 0x00")
+			b.hears(t, "PINGREQ", "DISCONNECT 0x00")
 		})
 	}
 }
@@ -212,7 +219,7 @@ func TestARefusalWhileWorkHasAMessage(t *testing.T) {
 	third.End(true)
 	b.quiet(t, "while Work has the message before")
 	items[1].End(true)
-	b.hears(t, "PUBACK 2", "PUBACK 3", "DISCONNECT 0x00")
+	b.hears(t, "PUBACK 2", "PUBACK 3", "PINGREQ", "DISCONNECT 0x00")
 	if n := len(s.Asked()); n != 1 {
 		t.Errorf("the consumer connected %d times while Work had messages", n)
 	}
@@ -286,8 +293,8 @@ func TestOneBrokerWithoutSharing(t *testing.T) {
 }
 
 // A broker has to answer a SUBSCRIBE within the time that it has for a connection.
-// Each packet of it shows that it is at work, and the time during which the Node
-// reads nothing does not count.
+// Each message of it shows that it is at work, and the time during which the Node reads
+// nothing does not count.
 func TestNoAnswerToASUBSCRIBE(t *testing.T) {
 	t.Parallel()
 	b := newBroker()
@@ -301,6 +308,7 @@ func TestNoAnswerToASUBSCRIBE(t *testing.T) {
 	p.later(sent(0, 0, "early"))
 	i := r.Next(t)
 	p.later(sent(0, 0, "waits"))
+	wiretest.Armed(t, s.Clock, forever) // The client has come to the message.
 	s.Clock.Advance(time.Minute)
 	b.hears(t, "PINGREQ")
 	r.None(t, "while Work has a message")
@@ -309,10 +317,11 @@ func TestNoAnswerToASUBSCRIBE(t *testing.T) {
 	}
 	i.End(true)
 	i = r.Next(t)
+	wiretest.Armed(t, s.Clock, 5*time.Second)
 	s.Clock.Advance(time.Second)
 	i.End(true)
-	wiretest.Armed(t, s.Clock, 5*time.Second)
-	s.Clock.Advance(5*time.Second - 1)
+	wiretest.Armed(t, s.Clock, 4*time.Second)
+	s.Clock.Advance(4*time.Second - 1)
 	b.quiet(t, "before the time of the broker is over")
 	s.Clock.Advance(1)
 	if got := r.Away(t); got.Kind != resilience.KindTimeout || !errors.Is(got, errNoAnswer) {
@@ -327,11 +336,13 @@ func TestNoAnswerToASUBSCRIBE(t *testing.T) {
 func TestASlowMessageBeforeASUBACK(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		size int
-		want string
+		size  uint32
+		taken bool
+		want  string
 	}{
-		"one that Work gets":    {60 << 10, "PUBACK of nothing: 7"},
-		"one that is too large": {70 << 10, "PUBACK 0x97 of nothing: 7"},
+		"a small one":           {60 << 10, true, "PUBACK of nothing: 7"},
+		"a large one":           {70 << 10, true, "PUBACK of nothing: 7"},
+		"one that nobody takes": {ingress.MaxMessageBytes + 1, false, "PUBACK 0x97 of nothing: 7"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -343,22 +354,21 @@ func TestASlowMessageBeforeASUBACK(t *testing.T) {
 			r := ingresstest.Read(t, strict(s, b, 1))
 			p := wiretest.Soon(t, b.peers, "a connection")
 			b.hears(t, "SUBSCRIBE "+shared)
-			var m bytes.Buffer
-			_, _ = sent(7, 1, strings.Repeat("x", tc.size)).WriteTo(&m)
+			m := oneOf(1, tc.size)
 			wiretest.Armed(t, s.Clock, 5*time.Second)
 			// Not 5 seconds each, or a ping would be due with the last of them.
 			for _, passes := range []time.Duration{6 * time.Second, 5 * time.Second, 5 * time.Second} {
-				p.write(m.Next(100)...)
-				p.write(m.Next(100)...) // The client has the first hundred once it reads on.
+				p.pour(io.LimitReader(m, 100))
+				p.pour(io.LimitReader(m, 100)) // The client has the first hundred once it reads on.
 				s.Clock.Jump(passes)
 				wiretest.Armed(t, s.Clock, 5*time.Second) // It has seen that the message gets on.
 			}
 			if all := r.States(); len(all) != 0 {
 				t.Errorf("the consumer told %v while the message gets on", all)
 			}
-			p.write(m.Bytes()...)
+			p.pour(m)
 			p.say(<-answer)
-			if tc.size < 64<<10 {
+			if tc.taken {
 				r.Next(t).End(true)
 			}
 			r.State(t, "connected", func(st messaging.State) bool { return st.Connected })

@@ -25,8 +25,8 @@ const (
 	// time of day. The client bounds the sign-in on its own clock and ends the
 	// connection then, and the library with it.
 	forever = 24 * time.Hour
-	// largestPacket is the largest packet that a broker may send to a client that
-	// publishes (target). The client tells it in its CONNECT.
+	// largestPacket is the largest packet that a broker may send, but for a message
+	// (target). A client that publishes tells it in its CONNECT.
 	largestPacket = 64 << 10
 	// keepAlive is how long a broker has to keep a connection on which it hears
 	// nothing, unless it asks for another time (target).
@@ -50,27 +50,23 @@ var (
 type dialer struct {
 	*messaging.Connection
 	// takes has the packets that the broker may send, receive is how many messages
-	// of QoS 1 may wait for the PUBACK of the client, and largest is the size of the
-	// largest packet that it reads.
+	// of QoS 1 may wait for the PUBACK of the client, and largest is as in watch.
 	takes   kinds
 	receive uint16
 	largest int
 }
 
-// side is what a client does with what its broker sends. The library calls its
-// methods, each on a goroutine that has to go on soon: agree before it reads on,
-// loose on one of its own, and the others on the one that reads.
+// side is what a client does with what its broker sends. All of it happens on the
+// goroutine of the library that reads, in the order in which it comes: nothing else
+// is read meanwhile.
 type side interface {
 	// agree takes what the broker says in its CONNACK, or returns why the client has
 	// no use for that broker.
 	agree(ack *paho.Connack) error
-	// hear gets each packet that has a Packet ID, and an oversize for a message that
-	// is too large.
+	// A taker gets the messages.
+	taker
+	// hear gets each other packet with a Packet ID.
 	hear(p packets.Packet) error
-	// loose gets each message of QoS 0, and passed returns once the client has
-	// taken the last one: nothing else is read before.
-	loose(m *paho.Publish)
-	passed()
 	// ponged is told of each answer to a ping.
 	ponged()
 }
@@ -84,16 +80,10 @@ func (d *dialer) open(ctx context.Context, address string, l *line, s side) erro
 		return err
 	}
 	l.wire = wire.New(over, over, nil)
-	l.watch = &watch{from: l.wire, takes: d.takes, largest: d.largest, past: func(id uint16) error {
-		return s.hear(&oversize{packets.Publish{PacketID: id}})
-	}}
+	l.watch = &watch{from: l.wire, takes: d.takes, largest: d.largest, to: s}
 	err = wire.Exchange(ctx, d.Connection, l.wire.Fail, func() error {
 		lib := paho.NewClient(paho.ClientConfig{
-			Conn: handed{l.wire, l.watch, s}, Session: book{l.wire, s}, PingHandler: pinger{l.wire, s}, AuthHandler: plain{},
-			OnPublishReceived: []func(paho.PublishReceived) (bool, error){func(m paho.PublishReceived) (bool, error) {
-				wire.Guard(func() { s.loose(m.Packet) }, l.wire.Fail)
-				return true, nil
-			}},
+			Conn: handed{l.wire, l.watch}, Session: book{l.wire, s}, PingHandler: pinger{l.wire, s}, AuthHandler: plain{},
 			PacketTimeout: forever, OnClientError: l.leave,
 		})
 		// The end of ctx ends the connection, and that the library.
@@ -130,8 +120,7 @@ func (d *dialer) hello() *paho.Connect {
 		Properties: &paho.ConnectProperties{ReceiveMaximum: &receive, RequestProblemInfo: true},
 	}
 	if !d.takes.has(packets.PUBLISH) {
-		largest := uint32(d.largest) //nolint:gosec // G115: no packet of MQTT has more than 2^28 bytes.
-		hello.Properties.MaximumPacketSize = &largest
+		hello.Properties.MaximumPacketSize = new(uint32(largestPacket))
 	}
 	if b := d.SignIn.Basic; b != nil {
 		hello.UsernameFlag, hello.Username = true, b.Username
@@ -145,19 +134,11 @@ func (d *dialer) hello() *paho.Connect {
 type handed struct {
 	*wire.Conn
 	watch *watch
-	side  side
 }
 
-// Read implements net.Conn. The library reads on as soon as it has put a message
-// of QoS 0 away for the client, of which it would take as many as come.
+// Read implements net.Conn.
 func (h handed) Read(p []byte) (n int, err error) {
-	wire.Guard(func() {
-		if h.watch.loose {
-			h.watch.loose = false
-			h.side.passed()
-		}
-		n, err = h.watch.Read(p)
-	}, h.Fail)
+	wire.Guard(func() { n, err = h.watch.Read(p) }, h.Fail)
 	if err != nil {
 		h.Fail(err)
 	}
@@ -173,7 +154,7 @@ func (h handed) Close() error {
 	return nil
 }
 
-// book is the session of the library, which keeps nothing: what has a Packet ID
+// book is the session of the library, which keeps nothing: an answer of the broker
 // goes to the client, and what the client sends goes out beneath the library.
 type book struct {
 	over *wire.Conn

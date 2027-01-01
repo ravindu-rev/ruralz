@@ -5,6 +5,7 @@ package nats
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -588,15 +589,24 @@ func TestAPanicInWork(t *testing.T) {
 	j.next()
 }
 
-// No message is larger than a server of NATS can be told to take.
+// No message is larger than a server of NATS can be told to take, and none has more
+// headers than its stream takes.
 func TestAMessageThatNoServerTakes(t *testing.T) {
 	t.Parallel()
-	j := newJet(t, "a:1")
-	r := ingresstest.Read(t, j.bench("a:1"))
-	r.Connected(t)
-	j.host().say("MSG x 1 " + strconv.Itoa(largestMessage+1))
-	if why := r.Away(t); why.Kind != resilience.KindReset {
-		t.Errorf("state = %v, want a connection that ended", why)
+	for name, line := range map[string]string{
+		"a larger one":      "MSG x 1 " + strconv.Itoa(largestMessage+1),
+		"with more headers": fmt.Sprintf("HMSG x 1 %d %d", largestHeaders+1, largestHeaders+1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			j := newJet(t, "a:1")
+			r := ingresstest.Read(t, j.bench("a:1"))
+			r.Connected(t)
+			j.host().say(line)
+			if why := r.Away(t); why.Kind != resilience.KindReset {
+				t.Errorf("state = %v, want a connection that ended", why)
+			}
+		})
 	}
 }
 

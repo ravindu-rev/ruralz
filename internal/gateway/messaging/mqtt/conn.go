@@ -81,12 +81,15 @@ func (c *conn) hear(p packets.Packet) error {
 	return nil
 }
 
-// The broker sends no message to a client that publishes, and its answer to a ping
-// says nothing but that it is there.
+// await implements side: the broker sends no message to a client that publishes.
+func (*conn) await(call) (bool, error) { return false, errNoSession }
 
-func (*conn) loose(*paho.Publish) {}
-func (*conn) passed()             {}
-func (*conn) ponged()             {}
+// arrive implements side.
+func (*conn) arrive(*arrival) error { return errNoSession }
+
+// ponged implements side: the answer to a ping says nothing but that the broker is
+// there.
+func (*conn) ponged() {}
 
 // Publish implements wire.Session.
 func (c *conn) Publish(ctx context.Context, m *messaging.Message, hold *wire.Hold) error {

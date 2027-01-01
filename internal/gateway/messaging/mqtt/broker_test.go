@@ -42,7 +42,7 @@ type peer struct {
 
 	// queue has what goes out in its time, for a client that may not read now.
 	mu    sync.Mutex
-	queue []packets.Packet
+	queue []io.WriterTo
 	more  chan struct{}
 	// gone counts what the client has read of that.
 	gone atomic.Int64
@@ -61,7 +61,7 @@ func newPeer(conn net.Conn) *peer {
 }
 
 // later sends out after what waits already, and returns at once.
-func (p *peer) later(out packets.Packet) {
+func (p *peer) later(out io.WriterTo) {
 	p.mu.Lock()
 	p.queue = append(p.queue, out)
 	p.mu.Unlock()
@@ -117,7 +117,10 @@ func (p *peer) next() packets.Packet {
 	return in.Content
 }
 
-func (p *peer) say(out packets.Packet) { _, _ = out.WriteTo(p.conn) }
+func (p *peer) say(out io.WriterTo) { _, _ = out.WriteTo(p.conn) }
+
+// pour sends what from has.
+func (p *peer) pour(from io.Reader) { _, _ = io.Copy(p.conn, from) }
 
 // write sends bytes as they are.
 func (p *peer) write(b ...byte) { _, _ = p.conn.Write(b) }
@@ -147,10 +150,11 @@ type broker struct {
 
 	mu sync.Mutex
 	// refuse refuses every sign-in, silent answers no ping, and mute confirms no
-	// message until it is over.
-	refuse, silent, mute bool
-	due                  []func()
-	got                  []messaging.Message
+	// message until it is over. loses gives nobody else what a client that is gone has
+	// not confirmed.
+	refuse, silent, mute, loses bool
+	due                         []func()
+	got                         []messaging.Message
 	// letters are the messages of QoS 1 that the consumers have not confirmed, group
 	// the consumers that are connected, and turn whose turn it is among them.
 	letters []*letter
@@ -162,8 +166,10 @@ type broker struct {
 type letter struct {
 	m      *packets.Publish
 	filter string
-	// to has it without a PUBACK; nil while it waits.
-	to *peer
+	// to is the client that gets it, chosen as it came, and sent says that it is on its
+	// way there and has no PUBACK. Else it waits until that client has room.
+	to   *peer
+	sent bool
 }
 
 func newBroker() *broker {
@@ -276,7 +282,7 @@ func (b *broker) subscribe(p *peer, in *packets.Subscribe) {
 }
 
 // unsubscribe answers an UNSUBSCRIBE, and said gets it as in subscribe. What the
-// client has stays with it.
+// broker has for the client still goes to it.
 func (b *broker) unsubscribe(p *peer, in *packets.Unsubscribe) {
 	out := &packets.Unsuback{PacketID: in.PacketID, Properties: &packets.Properties{}, Reasons: make([]byte, len(in.Topics))}
 	answers := b.unsuback == nil || b.unsuback(in, out)
@@ -300,7 +306,7 @@ func (b *broker) confirmed(p *peer, in *packets.Puback) {
 	}
 	b.change(func() {
 		b.letters = slices.DeleteFunc(b.letters, func(l *letter) bool {
-			mine := l.to == p && l.m.PacketID == in.PacketID
+			mine := l.to == p && l.sent && l.m.PacketID == in.PacketID
 			if mine {
 				of = string(l.m.Payload[:min(len(l.m.Payload), 20)])
 				p.room++
@@ -318,61 +324,67 @@ func (p *peer) drops(m *packets.Publish) bool {
 }
 
 // forget ends the session of a client that is gone. Another one of the group gets
-// what it has not confirmed.
+// what it has not confirmed, unless the broker loses that.
 func (b *broker) forget(p *peer) {
 	b.change(func() {
 		b.group = slices.DeleteFunc(b.group, func(other *peer) bool { return other == p })
-		for _, l := range b.letters {
-			if l.to == p {
-				l.to = nil
+		b.letters = slices.DeleteFunc(b.letters, func(l *letter) bool {
+			mine := l.to == p
+			if mine {
+				l.to, l.sent = nil, false
 			}
-		}
+			return mine && b.loses
+		})
 	})
 }
 
-// change runs f, and then gives what waits to the clients of the group, one after
-// the other, as far as they have room. What nobody subscribes to is lost, and so is
-// a message that is larger than the client takes. As at Mosquitto, one of QoS 1 that
-// is lost so takes the room of the client all the same.
+// change runs f, gives what is new to the clients of the group, one after the other,
+// whether they have room or not, and sends them what they have room for. What nobody
+// subscribes to is lost.
 func (b *broker) change(f func()) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	f()
 	b.letters = slices.DeleteFunc(b.letters, func(l *letter) bool {
-		if l.to != nil {
-			return false
-		}
-		subscribed := false
 		for range b.group {
-			p := b.group[b.turn%len(b.group)]
-			b.turn++
-			if !slices.Contains(p.filters, l.filter) {
-				continue
-			}
-			subscribed = true
-			if l.m.QoS == 0 {
-				if !p.drops(l.m) {
-					p.later(l.m)
-				}
-				return true
-			}
-			if p.room > 0 {
-				p.room--
-				if p.drops(l.m) {
-					return true
-				}
-				if p.last++; p.last == 0 {
-					p.last = 1
-				}
-				sent := *l.m
-				sent.PacketID = p.last
-				l.m, l.to = &sent, p
-				p.later(l.m)
+			if l.to != nil {
 				break
 			}
+			if p := b.group[b.turn%len(b.group)]; slices.Contains(p.filters, l.filter) {
+				l.to = p
+			}
+			b.turn++
 		}
-		return !subscribed
+		return l.to == nil || !l.sent && l.goes()
 	})
+}
+
+// goes sends l if its client has room, and reports whether the broker then has it no
+// more. A message that is larger than the client takes is lost. As at Mosquitto, one
+// of QoS 1 that is lost so takes the room of the client all the same.
+func (l *letter) goes() (over bool) {
+	p := l.to
+	switch drops := p.drops(l.m); {
+	case l.m.QoS == 0:
+		if !drops {
+			p.later(l.m)
+		}
+		return true
+	case p.room == 0:
+		return false
+	default:
+		if p.room--; drops {
+			return true
+		}
+	}
+	if p.last++; p.last == 0 {
+		p.last = 1
+	}
+	sent := *l.m
+	sent.PacketID = p.last
+	l.m, l.sent = &sent, true
+	p.later(l.m)
+	return false
 }
 
 // publish sends m as another client does, to the group of the shared subscription

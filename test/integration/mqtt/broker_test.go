@@ -191,6 +191,19 @@ func (b *broker) logs(t *testing.T, text string, n int) string {
 	}
 }
 
+// client returns the Client ID of the source that was the nth to subscribe to filter.
+// The broker has to log all.
+func (b *broker) client(t *testing.T, filter string, n int) string {
+	t.Helper()
+	var ids []string
+	for _, line := range strings.Split(b.logs(t, " 1 "+filter+"\n", n), "\n") {
+		if who, _, found := strings.Cut(line+"\n", " 1 "+filter+"\n"); found {
+			ids = append(ids, who[strings.LastIndex(who, " ")+1:])
+		}
+	}
+	return ids[n-1]
+}
+
 // passwords returns a password file with the password p for each user.
 func passwords(t *testing.T, users ...string) string {
 	t.Helper()

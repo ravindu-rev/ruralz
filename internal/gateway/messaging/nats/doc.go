@@ -161,7 +161,8 @@
 // A line of a server has at most 64 KiB. So has a message of it to a client that
 // publishes, which gets confirmations alone; to one that reads it has at most 64 MiB,
 // as much as a server can be told to take, and 64 KiB for the headers of the server.
-// The client closes a connection that brings more. The library keeps up to 16,384
+// At most 128 KiB of it are headers: the 64 KiB that a stream takes, and those of the
+// server. The client closes a connection that brings more. The library keeps up to 16,384
 // confirmations, or 4 MiB of them, that the client has not read yet. Of the addresses
 // that a cluster tells the client keeps 64, and of the subjects that a stream took the
 // last 1,024 to 2,048.
@@ -171,6 +172,12 @@
 // request, and 4 KiB. A message that is larger comes alone, and another one of those
 // only once Work has returned the first. While the server has not answered what became
 // of 1,024 messages, the client asks for no more.
+//
+// The library makes a list of all headers of a message before the client gets it. That
+// takes some 50 times their bytes for a moment where the names are short and all
+// different: up to 4 MiB for what a stream takes, and 8 MiB for the 128 KiB. Work gets the
+// first ingress.MaxHeaders of them, in the order of their names. A message in Work keeps
+// nothing of the others but their bytes, and its header block once more before the value.
 //
 // The client pings a server every 15 seconds, and ends the connection when it
 // hears nothing for 15 seconds after that.

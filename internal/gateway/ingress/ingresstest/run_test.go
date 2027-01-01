@@ -20,7 +20,7 @@ import (
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
-func memoryBench(kind Kind) func(t *testing.T) *Bench {
+func memoryBench(kind Kind, loses bool) func(t *testing.T) *Bench {
 	return func(t *testing.T) *Bench {
 		b, clk := NewBroker(t, kind, 0), clocktest.New(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
 		bench := &Bench{
@@ -43,8 +43,10 @@ func memoryBench(kind Kind) func(t *testing.T) *Bench {
 				}
 				b.RefuseSignIn(cause)
 			},
-			Hide: b.Hide,
+			Hide:  b.Hide,
+			Loses: loses,
 		}
+		b.Lose(loses)
 		switch kind {
 		case Kafka:
 			b.partitions = make([]partition, 2)
@@ -60,8 +62,13 @@ func memoryBench(kind Kind) func(t *testing.T) *Bench {
 
 func TestBrokerInMemory(t *testing.T) {
 	t.Parallel()
-	for name, kind := range map[string]Kind{"kafka": Kafka, "jetstream": JetStream, "mqtt": MQTT} {
-		t.Run(name, func(t *testing.T) { t.Parallel(); Run(t, memoryBench(kind)) })
+	for name, tc := range map[string]struct {
+		kind  Kind
+		loses bool
+	}{
+		"kafka": {Kafka, false}, "jetstream": {JetStream, false}, "mqtt": {MQTT, false}, "mqtt that loses messages": {MQTT, true},
+	} {
+		t.Run(name, func(t *testing.T) { t.Parallel(); Run(t, memoryBench(tc.kind, tc.loses)) })
 	}
 }
 
@@ -69,7 +76,7 @@ func TestBrokerInMemory(t *testing.T) {
 func TestMove(t *testing.T) {
 	t.Parallel()
 	b := NewBroker(t, Kafka, 2)
-	bench := memoryBench(Kafka)(t)
+	bench := memoryBench(Kafka, false)(t)
 	bench.Open = b.Open
 	bench.Publish = func(p int, m *ingress.Message) { b.Publish(p, *m) }
 	bench.Unconfirmed = func() int { return len(b.Unconfirmed()) }
@@ -115,10 +122,10 @@ func (r *recorder) Errorf(format string, args ...any) {
 	r.said = append(r.said, fmt.Sprintf(format, args...))
 }
 
-// TestGivenBackTooEarly: only JetStream takes a message back before Stop.
+// TestGivenBackTooEarly: a Kafka takes no message back before Stop.
 func TestGivenBackTooEarly(t *testing.T) {
 	t.Parallel()
-	for kind, want := range map[Kind]int{Kafka: 1, JetStream: 0, MQTT: 1} {
+	for kind, want := range map[Kind]int{Kafka: 1, JetStream: 0} {
 		rec := &recorder{TB: t}
 		b := NewBroker(rec, kind, 1)
 		tries := make(chan int, 2)
@@ -150,7 +157,7 @@ func TestGivenBackTooEarly(t *testing.T) {
 func TestBrokerStopsWithCause(t *testing.T) {
 	t.Parallel()
 	b := NewBroker(t, MQTT, 0)
-	bench := memoryBench(MQTT)(t)
+	bench := memoryBench(MQTT, false)(t)
 	bench.Open, bench.Taking = b.Open, b.Taking
 	r := open(t, bench)
 	r.connected(t)

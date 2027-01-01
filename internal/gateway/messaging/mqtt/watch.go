@@ -4,8 +4,8 @@
 package mqtt
 
 import (
+	"bufio"
 	"bytes"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -13,18 +13,18 @@ import (
 
 	"github.com/eclipse/paho.golang/packets"
 
+	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 )
 
 var (
 	errProtocol = errors.New("the broker does not speak MQTT 5")
 	errOld      = errors.New("the broker speaks an older version of MQTT than 5")
-	errEndless  = errors.New("the broker sent a packet whose length has no end")
-	errShort    = errors.New("the broker sent a message that ends before its content")
 )
 
-// scrap is how much of a message that is too large the client holds at a time.
-const scrap = 16 << 10
+// windowBytes is how much the client holds of a message beside what it makes of that: as
+// much as the longest text may have.
+const windowBytes = 64 << 10
 
 // kinds is a set of packets by their type.
 type kinds uint16
@@ -39,22 +39,39 @@ const (
 	forConsumer  = kinds(1<<packets.PUBLISH | 1<<packets.SUBACK | 1<<packets.UNSUBACK | 1<<packets.PINGRESP | 1<<packets.DISCONNECT)
 )
 
+// call is a message that begins to come, which large says that it is larger than a
+// request may be.
+type call struct {
+	qos   byte
+	large bool
+}
+
+// taker gets the messages that a watch reads.
+type taker interface {
+	// await returns once the client has room for a message, of which it holds nothing
+	// before, and reports whether it takes it: else nobody gets it.
+	await(c call) (takes bool, err error)
+	// arrive gets a message that the client has read, or read past.
+	arrive(m *arrival) error
+}
+
 // watch reads what a broker sends, and gives it to the library. The library makes
 // room for a packet as large as its first bytes say, and takes any packet at any
 // time, so a watch ends the connection when a packet is too large or out of place,
 // and after the DISCONNECT of the broker.
 //
-// A message that is too large comes to nobody. The watch reads past it, since the
-// broker does not know what the client takes (see dialer.hello).
+// The library never sees a message: it would read on however many come, make room for
+// each of them more than once, and for a user property of five bytes many times those.
+// The watch reads a message and hands it over by itself, before it reads on.
 type watch struct {
 	from io.Reader
-	// takes is what may come after the CONNACK, which greeted says that it came, and
-	// largest the size of the largest packet.
+	// takes is what may come after the CONNACK, which greeted says that it came.
 	takes   kinds
-	largest int
 	greeted bool
-	// past gets the Packet ID of each message of QoS 1 that is too large.
-	past func(id uint16) error
+	// largest is the size of the largest packet with a message that a request may be. A
+	// message may have as many as ingress.MaxMessageBytes, and is a large one then.
+	largest int
+	to      taker
 	// pieces counts what was read of messages, which shows that a large one gets on.
 	pieces atomic.Uint64
 
@@ -63,10 +80,16 @@ type watch struct {
 	first [5]byte
 	head  []byte
 	rest  int
-	// loose says that the library has read a message of QoS 0. Whoever looks at it
-	// takes it back.
-	loose bool
+	// window has what the client reads next of a message; nil before the first one.
+	window *bufio.Reader
 }
+
+// body is the rest of a message for the window, which so reads no byte of what comes
+// after it.
+type body struct{ *watch }
+
+// Read implements io.Reader.
+func (b body) Read(p []byte) (int, error) { return b.take(p) }
 
 // Read implements io.Reader for the library. It returns bytes of one packet at a
 // time.
@@ -79,11 +102,9 @@ func (w *watch) Read(p []byte) (n int, err error) {
 	if len(w.head) > 0 {
 		n = copy(p, w.head)
 		w.head = w.head[n:]
-	} else {
-		n, err = w.take(p)
+		return n, nil
 	}
-	w.loose = w.kind() == packets.PUBLISH && w.qos() == 0 && len(w.head) == 0 && w.rest == 0
-	return n, err
+	return w.take(p)
 }
 
 // kind returns the type of the packet.
@@ -113,12 +134,11 @@ func (w *watch) next() error {
 	for i, b := range w.first[1:size] {
 		w.rest |= int(b&0x7F) << (7 * i)
 	}
-	large := size+w.rest > w.largest
-	switch {
-	case large && w.kind() == packets.PUBLISH:
-		return w.skip()
-	case large:
-		return fmt.Errorf("a packet of the broker has %d bytes, more than %d", size+w.rest, w.largest)
+	switch all := size + w.rest; {
+	case w.kind() == packets.PUBLISH:
+		return w.message(all)
+	case all > largestPacket:
+		return fmt.Errorf("a packet of the broker has %d bytes, more than %d", all, largestPacket)
 	case !w.greeted && w.rest == 2:
 		// The CONNACK of MQTT 5 has one byte more at least.
 		return messaging.Refused(messaging.ReasonSignIn, errOld)
@@ -145,66 +165,44 @@ func (w *watch) expected() error {
 	return nil
 }
 
-// take reads on in a packet.
+// take reads on in a packet that has not come whole.
 func (w *watch) take(p []byte) (int, error) {
-	if w.rest == 0 {
-		return 0, errShort
-	}
 	n, err := w.from.Read(p[:min(len(p), w.rest)])
 	w.rest -= n
-	if w.kind() == packets.PUBLISH {
+	if n > 0 && w.kind() == packets.PUBLISH {
 		w.pieces.Add(1)
 	}
 	return n, err
 }
 
-// skip reads past a message that is too large: its topic, its Packet ID if it has
-// one, and the rest.
-func (w *watch) skip() error {
-	topic, err := w.number()
-	if err != nil {
-		return err
+// message hands over a message whose packet has size bytes, its fixed header
+// included.
+func (w *watch) message(size int) error {
+	if w.window == nil {
+		w.window = bufio.NewReaderSize(body{w}, windowBytes)
 	}
-	if err := w.drop(int(topic)); err != nil {
-		return err
-	}
-	if w.qos() == 0 {
-		return w.drop(w.rest)
-	}
-	id, err := w.number()
-	if err != nil {
-		return err
-	}
-	if err := w.drop(w.rest); err != nil {
-		return err
-	}
-	return w.past(id)
-}
-
-// number reads two bytes of a packet.
-func (w *watch) number() (uint16, error) {
-	var b [2]byte
-	for n := 0; n < len(b); {
-		got, err := w.take(b[n:])
-		if err != nil {
-			return 0, err
-		}
-		n += got
-	}
-	return binary.BigEndian.Uint16(b[:]), nil
-}
-
-// drop reads past n bytes of a packet.
-func (w *watch) drop(n int) error {
-	p := make([]byte, min(n, scrap))
-	for n > 0 {
-		got, err := w.take(p[:min(n, len(p))])
-		if err != nil {
+	m, p := &arrival{qos: w.qos()}, &part{from: w.window, left: w.rest}
+	if size > ingress.MaxMessageBytes {
+		m.oversize = int64(size)
+		if err := m.begin(p); err != nil {
 			return err
 		}
-		n -= got
+		if err := p.skip(p.left); err != nil {
+			return err
+		}
+		return w.to.arrive(m)
 	}
-	return nil
+	takes, err := w.to.await(call{qos: m.qos, large: size > w.largest})
+	switch {
+	case err != nil:
+		return err
+	case !takes:
+		return p.skip(p.left)
+	}
+	if err := m.read(p); err != nil {
+		return err
+	}
+	return w.to.arrive(m)
 }
 
 // farewell returns why a broker ends the connection with a DISCONNECT, which

@@ -140,49 +140,6 @@ func TestNodesOfOneGroup(t *testing.T) {
 	})
 }
 
-// TestTheMessagesOfALeavingNode: a source that closes confirms what Work has done
-// until then. What it had else, and what waited for it at the broker, comes to no
-// other Node, which Mosquitto would have to see to.
-func TestTheMessagesOfALeavingNode(t *testing.T) {
-	each(t, func(t *testing.T, image string) {
-		b := start(t, image, "log_type all\nlistener 1883\nallow_anonymous true\n", nil, "1883")
-		publish := b.publisher(t)
-		one := reads(t, b.source(t, "1883"), 2)
-		publish(1, "orders/1", "one")
-		first := one.Next(t)
-		two := reads(t, b.source(t, "1883"), 10)
-		// Each gets the next one in its turn, also one that has no place for it.
-		publish(1, "orders/1", "a", "b", "c", "d", "e", "f")
-		taken := inOrder(t, two, 3)
-		second := one.Next(t)
-		closed := one.Closing(t.Context())
-		const left = "Received UNSUBSCRIBE from "
-		_, after, _ := strings.Cut(b.logs(t, left, 1), left)
-		id, _, _ := strings.Cut(after, "\n")
-		first.End(true)
-		second.End(false)
-		wiretest.Soon(t, closed, "an end of Close")
-		publish(1, "orders/1", "last")
-		if got := inOrder(t, two, 1); !slices.Equal(got, []string{"last"}) {
-			t.Errorf("the other Node got %q, want nothing of the one that left", got)
-		}
-		if got := len(taken); got != 3 {
-			t.Errorf("the other Node got %q", taken)
-		}
-		// The last packets of the Node that left are its confirmation, and the ping
-		// that shows that the broker has it.
-		_, log, _ := strings.Cut(b.logs(t, "Received DISCONNECT from "+id, 1), left)
-		for _, packet := range []string{"PUBACK", "PINGREQ", "DISCONNECT"} {
-			_, rest, found := strings.Cut(log, "Received "+packet+" from "+id)
-			if !found {
-				t.Errorf("the broker did not get the %s in its turn:\n%s", packet, log)
-			}
-			log = rest
-		}
-		kept(t, one)
-	})
-}
-
 // TestAPausedSource: a source that stops at a message gives up its subscription and
 // keeps its connection, so that the message can be confirmed, and the other Nodes
 // get what comes meanwhile.
@@ -225,6 +182,7 @@ func TestLimitsOfASource(t *testing.T) {
 log_type all
 max_inflight_messages 20
 max_keepalive 10
+max_packet_size 100000000
 allow_anonymous true
 listener 1883
 listener 1884
@@ -293,20 +251,107 @@ max_qos 0
 			kept(t, r)
 		})
 
-		t.Run("the size of a message", func(t *testing.T) {
+		// 2 KiB for the value and the headers, and 64 KiB for the rest, is what a request
+		// takes. Of the messages that are larger Work has one at a time.
+		large := func(begin string) string { return begin + strings.Repeat("x", 67<<10) }
+		t.Run("large messages", func(t *testing.T) {
 			with := b.source(t, "1883")
 			with.Subscription.Topics, with.Subscription.MaxValueBytes, with.Subscription.MaxHeaderBytes = []string{"large/#"}, 1<<10, 1<<10
+			r := reads(t, with, 3)
+			publish(1, "large/1", large("1"), large("2"), "3")
+			first := r.Next(t)
+			r.None(t, "beside a large message")
+			first.End(true)
+			if got := inOrder(t, r, 2); string(first.Value) != large("1") || !slices.Equal(got, []string{large("2"), "3"}) {
+				t.Errorf("Work got %.9q, and %.9q after it", first.Value, got)
+			}
+			kept(t, r)
+		})
+
+		// The next large message waits in the connection while the source is paused at the
+		// first one, and the answers of the broker behind it. The pings go on.
+		t.Run("a pause at a large message", func(t *testing.T) {
+			clk := clocktest.New(wiretest.Epoch())
+			with := b.source(t, "1883")
+			with.Subscription.Topics, with.Subscription.MaxValueBytes, with.Subscription.MaxHeaderBytes = []string{"poison/#"}, 1<<10, 1<<10
+			with.Subscription.Clock, with.Clock = clk, clk
+			r := reads(t, with, 3)
+			with.Still = true
+			id := b.client(t, "$share/orders/poison/#", 1)
+			publish(1, "poison/1", large("1"), large("2"), large("3"), "4")
+			poison := r.Next(t)
+			poison.Pause(true)
+			b.logs(t, "Received UNSUBSCRIBE from "+id, 1)
+			for n := range 3 {
+				wiretest.Due(t, clk, 5*time.Second)
+				b.logs(t, "Received PINGREQ from "+id, n+1)
+			}
+			r.None(t, "while the source is paused")
+			poison.Pause(false)
+			poison.End(true)
+			r.Next(t).End(true)
+			if got := inOrder(t, r, 2); !slices.Equal(got, []string{large("3"), "4"}) {
+				t.Errorf("Work got %.9q once the source goes on", got)
+			}
+			b.logs(t, "Sending SUBACK to "+id, 2)
+			publish(1, "poison/1", "next")
+			if got := inOrder(t, r, 1); !slices.Equal(got, []string{"next"}) {
+				t.Errorf("Work got %.9q after the pause", got)
+			}
+			kept(t, r)
+		})
+
+		// A packet of 64 MiB is the largest one that comes to Work. The broker hears of
+		// each that is larger, and so does who counts them.
+		t.Run("the largest message", func(t *testing.T) {
+			type drop struct {
+				topic string
+				size  int64
+			}
+			dropped := make(chan drop, 8)
+			with := b.source(t, "1883")
+			with.Subscription.Topics = []string{"huge/#"}
+			with.Subscription.Dropped = func(topic string, size int64) { dropped <- drop{topic, size} }
 			r := reads(t, with, 1)
-			// 2 KiB for the value and the headers, and 64 KiB for the rest. The broker
-			// hears of each that is larger, and has the one place for the next message.
-			large := strings.Repeat("x", 67<<10)
-			publish(1, "large/1", large, large, large, strings.Repeat("y", 65<<10))
+			const fits = ingress.MaxMessageBytes - 1 - 4 - 2 - len("huge/1") - 2 - 1
+			publish(1, "huge/1", strings.Repeat("x", fits), strings.Repeat("x", fits+1), "after")
 			i := r.Next(t)
-			if len(i.Value) != 65<<10 || i.Value[0] != 'y' {
-				t.Errorf("Work got %d bytes that begin with %q, want the message that fits", len(i.Value), i.Value[:1])
+			if len(i.Value) != fits || strings.Trim(string(i.Value), "x") != "" {
+				t.Errorf("Work got %d bytes, want all %d", len(i.Value), fits)
 			}
 			i.End(true)
-			b.logs(t, "RC:151)", 3)
+			if got := inOrder(t, r, 1); got[0] != "after" {
+				t.Errorf("Work got %d bytes, want the message after the one that is too large", len(got[0]))
+			}
+			if got, want := wiretest.Soon(t, dropped, "a dropped message"), (drop{"huge/1", ingress.MaxMessageBytes + 1}); got != want || len(dropped) > 0 {
+				t.Errorf("the source dropped %+v, want %+v", got, want)
+			}
+			b.logs(t, "RC:151)", 1)
+			kept(t, r)
+		})
+
+		// A broker passes on any number of user properties. The Node reads the first ones.
+		t.Run("user properties", func(t *testing.T) {
+			with := b.source(t, "1883")
+			with.Subscription.Topics = []string{"headers/#"}
+			r := reads(t, with, 1)
+			c, _ := b.operator(t, "headers")
+			var all []messaging.Header
+			var user paho.UserProperties
+			for n := range 10_000 {
+				h := messaging.Header{Name: fmt.Sprintf("x-%d", n%7), Value: fmt.Sprint(n)}
+				all, user = append(all, h), append(user, paho.UserProperty{Key: h.Name, Value: h.Value})
+			}
+			for _, n := range []int{ingress.MaxHeaders - 1, ingress.MaxHeaders, len(all)} {
+				if _, err := c.Publish(t.Context(), &paho.Publish{QoS: 1, Topic: "headers/1", Payload: []byte("v"), Properties: &paho.PublishProperties{ContentType: "a/b", User: user[:n]}}); err != nil {
+					t.Fatal(err)
+				}
+				i := r.Next(t)
+				if want := all[:min(n, ingress.MaxHeaders)]; !slices.Equal(i.Headers, want) || i.ContentType != "a/b" || string(i.Value) != "v" {
+					t.Errorf("of %d user properties Work gets %d, want the first %d, with the type %q and the value %q", n, len(i.Headers), len(want), i.ContentType, i.Value)
+				}
+				i.End(true)
+			}
 			kept(t, r)
 		})
 

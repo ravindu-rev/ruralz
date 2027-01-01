@@ -130,7 +130,11 @@ type reader struct {
 // Owes implements wire.Reader.
 func (r *reader) Owes(c *wire.Consumer[*lease]) bool {
 	now := r.s.Clock.Now()
-	_ = r.returned(c.Look().Returned, now) // A source that closes tells nobody of a panic.
+	work := c.Look()
+	_ = r.returned(work.Returned, now) // A source that closes tells nobody of a panic.
+	if work.Working > 0 {
+		return true
+	}
 	for _, l := range r.leases.all() {
 		if l.says == done || now.Before(l.until) {
 			return true
@@ -189,7 +193,7 @@ func (r *reader) cut() {
 	}
 }
 
-// message returns m as Work gets it.
+// message returns m as Work gets it, with its first headers in the order of their names.
 func message(m *nats.Msg, meta *nats.MsgMetadata) *ingress.Message {
 	out := &ingress.Message{
 		Topic: m.Subject, Value: m.Data, Time: meta.Timestamp.UTC(),
@@ -200,6 +204,9 @@ func message(m *nats.Msg, meta *nats.MsgMetadata) *ingress.Message {
 	}
 	for _, name := range slices.Sorted(maps.Keys(m.Header)) {
 		for _, value := range m.Header[name] {
+			if len(out.Headers) == ingress.MaxHeaders {
+				return out
+			}
 			out.Headers = append(out.Headers, messaging.Header{Name: name, Value: value})
 		}
 	}

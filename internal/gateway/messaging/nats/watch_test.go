@@ -6,9 +6,13 @@ package nats
 import (
 	"errors"
 	"fmt"
+	"math"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/nats-io/nats.go"
 )
 
 // watched feeds s to a watch in pieces of n bytes and returns what it told.
@@ -53,6 +57,9 @@ func TestWatch(t *testing.T) {
 		{"a message of more than an int", "MSG a 1 99999999999999999999\r\n", nil, false},
 		{"a message of a negative size", "MSG a 1 -3\r\n", nil, false},
 		{"a message without a size", "MSG\r\n", nil, false},
+		{"headers of a negative size", "HMSG a 1 b -12 14\r\n", nil, false},
+		{"headers without a size", "HMSG 14\r\n", nil, false},
+		{"headers of more than an int", "HMSG a 1 b 99999999999999999999 14\r\n", nil, false},
 		{"another verb", "OOPS\r\n", nil, false},
 		{"an empty line", "\r\n", nil, false},
 		{"the longest line", "INFO " + strings.Repeat("x", longestLine-len("INFO \r\n")) + "\r\n", []string{"info " + strings.Repeat("x", longestLine-len("INFO \r\n"))}, true},
@@ -71,12 +78,70 @@ func TestWatch(t *testing.T) {
 	}
 }
 
+// The library makes much more of the headers of a message than they have bytes, so a watch
+// ends the connection for too many of them, however large a message may be.
+func TestWatchBoundsTheHeaders(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, line string
+		ok         bool
+	}{
+		{"the largest headers", "HMSG a 1 131072 1000000", true},
+		{"the largest headers, with a reply", "HMSG a 1 b 131072 131072", true},
+		{"larger ones", "HMSG a 1 131073 1000000", false},
+		{"larger ones, with a reply", "HMSG a 1 b 131073 131073", false},
+		{"a reply that looks like a size", "MSG a 1 131073 5", true},
+	} {
+		if _, err := watched(tc.line+"\r\n", 1<<20, largestMessage); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}
+
+// The package comment says what the library makes at most of the headers of a message,
+// before the client gets it. It is the most where the names are short and all different. No
+// other test runs beside this one, which counts what the process makes room for.
+func TestWhatTheLibraryMakesOfHeaders(t *testing.T) {
+	var letters []byte
+	for b := byte('!'); b < 0xFF; b++ {
+		if b != ':' {
+			letters = append(letters, b)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		size int
+		most uint64
+	}{
+		{"as many as a stream takes", math.MaxUint16, 4 << 20},
+		{"as many as the client takes", largestHeaders, 8 << 20},
+	} {
+		block := append(make([]byte, 0, tc.size), "NATS/1.0\r\n"...)
+		names := 0
+		for ; len(block) <= tc.size-len("ab:\n\r\n"); names++ {
+			block = append(block, letters[names/len(letters)], letters[names%len(letters)], ':', '\n')
+		}
+		block = append(block, "\r\n"...)
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		h, err := nats.DecodeHeadersMsg(block)
+		runtime.ReadMemStats(&after)
+		if err != nil || len(h) != names {
+			t.Fatalf("%s: the library reads %d of %d headers, and says %v", tc.name, len(h), names, err)
+		}
+		if n := after.TotalAlloc - before.TotalAlloc; n > tc.most {
+			t.Errorf("%s: the library makes room for %d bytes, want %d at most", tc.name, n, tc.most)
+		}
+	}
+}
+
 // Whatever a server sends, the watch sees the same in any pieces and never more
 // than it may hold.
 func FuzzWatch(f *testing.F) {
 	for _, s := range []string{
 		greeting + "\r\nPING\r\n", "MSG a 1 2\r\nhi\r\n", "HMSG a 1 b 12 14\r\nNATS/1.0\r\n\r\nhi\r\n",
 		"-ERR 'Permissions Violation for Publish to \"a\"'\r\n", "MSG a 1 -1\r\n", "MSG a 1 200\r\n", "\n\r\n",
+		"HMSG a 1 200 14\r\n", "HMSG a 1 131073 14\r\n",
 	} {
 		f.Add(s, uint8(1))
 		f.Add(s, uint8(3))

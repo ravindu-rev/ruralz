@@ -27,7 +27,7 @@ func Open(p messaging.Producer) (messaging.Publisher, error) {
 		return nil, err
 	}
 	c := &client{p: p, ring: wire.NewRing(p.Addresses, p.Rand)}
-	c.dialer = dialer{Connection: &c.p.Connection, takes: forPublisher, receive: 1, largest: largestPacket}
+	c.dialer = dialer{Connection: &c.p.Connection, takes: forPublisher, receive: 1}
 	return wire.Start(&c.p.Connection, c.session), nil
 }
 

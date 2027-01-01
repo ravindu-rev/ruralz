@@ -24,10 +24,6 @@ var (
 	errNoRoom     = errors.New("a SUBSCRIBE is larger than the Maximum Packet Size of the broker")
 )
 
-// oversize stands for a message of QoS 1 that is too large for the client, which
-// knows no more of it than the Packet ID.
-type oversize struct{ packets.Publish }
-
 // desk is the side of a client that consumes: it hands what the broker sends to the
 // goroutine of the visit, one after the other.
 type desk struct {
@@ -35,12 +31,13 @@ type desk struct {
 	// filters are the topic filters of the source.
 	filters []string
 
-	// in gets the messages of QoS 1 and the answers of the broker in their order, and
-	// loosely the messages of QoS 0. taken gets a value once the last of those is
-	// handed over.
-	in      chan packets.Packet
-	loosely chan *paho.Publish
-	taken   chan struct{}
+	// in gets the answers of the broker and arrivals its messages, each before the next
+	// one is read, and so in their order. calls gets a message before that, as it begins
+	// to come, and turns then says whether Work gets it. Until then nothing more is read.
+	in       chan packets.Packet
+	arrivals chan *arrival
+	calls    chan call
+	turns    chan bool
 	// pongs counts the answers to pings, and news gets a value with each.
 	pongs atomic.Uint64
 	news  chan struct{}
@@ -48,8 +45,8 @@ type desk struct {
 
 func newDesk(l *line, filters []string) *desk {
 	return &desk{
-		line: l, filters: filters, in: make(chan packets.Packet), loosely: make(chan *paho.Publish),
-		taken: make(chan struct{}, 1), news: make(chan struct{}, 1),
+		line: l, filters: filters, in: make(chan packets.Packet), arrivals: make(chan *arrival),
+		calls: make(chan call), turns: make(chan bool, 1), news: make(chan struct{}, 1),
 	}
 }
 
@@ -76,29 +73,34 @@ func (d *desk) agree(ack *paho.Connack) error {
 	return nil
 }
 
+// await implements side.
+func (d *desk) await(c call) (takes bool, err error) {
+	select {
+	case d.calls <- c:
+	case <-d.line.wire.Done():
+		return false, d.line.wire.Err()
+	}
+	select {
+	case takes = <-d.turns:
+		return takes, nil
+	case <-d.line.wire.Done():
+		return false, d.line.wire.Err()
+	}
+}
+
+// arrive implements side.
+func (d *desk) arrive(m *arrival) error { return hand(d, d.arrivals, m) }
+
 // hear implements side.
-func (d *desk) hear(p packets.Packet) error {
-	select {
-	case d.in <- p:
-	case <-d.line.wire.Done():
-	}
-	return nil
-}
+func (d *desk) hear(p packets.Packet) error { return hand(d, d.in, p) }
 
-// loose implements side.
-func (d *desk) loose(m *paho.Publish) {
+// hand gives the visit what the broker sent, unless the connection ends before.
+func hand[T any](d *desk, to chan<- T, what T) error {
 	select {
-	case d.loosely <- m:
+	case to <- what:
+		return nil
 	case <-d.line.wire.Done():
-	}
-	d.taken <- struct{}{} // The library reads no other message before passed has it.
-}
-
-// passed implements side.
-func (d *desk) passed() {
-	select {
-	case <-d.taken:
-	case <-d.line.wire.Done():
+		return d.line.wire.Err()
 	}
 }
 

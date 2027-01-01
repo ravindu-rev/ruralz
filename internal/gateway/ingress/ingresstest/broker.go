@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,8 +31,10 @@ const (
 	Kafka Kind = iota + 1
 	// JetStream takes a message back at any time.
 	JetStream
-	// MQTT keeps nothing for a group that no consumer is connected of, and takes a
-	// message back only when the connection ends that it went out on.
+	// MQTT chooses the consumer that gets a message as it comes, whether that has room
+	// or not, and keeps nothing for a group without a subscription. It takes a message
+	// back only when the connection ends that it went out on. Then another consumer
+	// gets that, and all that waited there, unless the broker Loses it.
 	MQTT
 )
 
@@ -48,6 +51,7 @@ type Broker struct {
 	away       error
 	signIn     error
 	hidden     bool
+	loses      bool
 	begun      bool
 	partitions []partition
 	stored     int64
@@ -55,6 +59,9 @@ type Broker struct {
 	consumers  []*Consumer
 	turn       int
 }
+
+// beside is how much a broker counts of a message beside its value and its headers.
+const beside = 64 << 10
 
 // partition is a partition of Kafka: its next offset, and how many rebalances
 // have moved it.
@@ -67,8 +74,20 @@ type partition struct {
 type entry struct {
 	message   *ingress.Message
 	partition int
-	// holder is the consumer that works on it, or has done so and cannot say so.
-	holder *Consumer
+	// chosen is the consumer that an MQTT has it for, and holder the one that works on
+	// it, or has done so and cannot say so.
+	chosen, holder *Consumer
+}
+
+// arrives returns the message as a consumer hands it over: with its first headers, which
+// of a JetStream are those with the first names.
+func (e *entry) arrives(from Kind) *ingress.Message {
+	m := *e.message
+	if from == JetStream {
+		m.Headers = slices.SortedStableFunc(slices.Values(m.Headers), func(a, b messaging.Header) int { return strings.Compare(a.Name, b.Name) })
+	}
+	m.Headers = m.Headers[:min(len(m.Headers), ingress.MaxHeaders)]
+	return &m
 }
 
 // NewBroker returns a broker that runs. A Kafka has so many partitions; the
@@ -108,9 +127,6 @@ func (b *Broker) Publish(partition int, m ingress.Message) {
 				m.Position = fmt.Sprintf("events/%d", b.stored)
 			}
 		case MQTT:
-			if !slices.ContainsFunc(b.consumers, (*Consumer).takes) {
-				return
-			}
 		}
 		b.entries = append(b.entries, &entry{message: &m, partition: partition})
 	})
@@ -133,6 +149,10 @@ func (b *Broker) RefuseSignIn(cause error) { b.change(func() { b.signIn = cause 
 
 // Hide takes the topic or the stream away, or brings it back.
 func (b *Broker) Hide(hidden bool) { b.change(func() { b.hidden = hidden }) }
+
+// Lose makes an MQTT lose what it has for a consumer whose connection ends, as
+// Mosquitto does, rather than give it to another one.
+func (b *Broker) Lose(loses bool) { b.change(func() { b.loses = loses }) }
 
 // Move gives a partition of a Kafka to the next consumer of the group, which is
 // the same one when there is no other. The one that has it gets Stop for its
@@ -180,9 +200,11 @@ type Consumer struct {
 	ctx  context.Context
 	cut  context.CancelFunc
 	gone chan struct{}
-	// The lock of the broker guards these.
-	connected, joined, closing bool
-	held                       map[*entry]*delivery
+	// The lock of the broker guards these. late says that the context of Close has
+	// ended, returns that Work gave a message of this connection of an MQTT back, and
+	// over that Work gets nothing more.
+	connected, joined, closing, late, returns, over bool
+	held                                            map[*entry]*delivery
 }
 
 // delivery is a message that Work has, or one that the consumer could not
@@ -209,7 +231,37 @@ func (b *Broker) Taking() bool {
 	return slices.ContainsFunc(b.consumers, (*Consumer).takes)
 }
 
-func (c *Consumer) takes() bool { return c.connected && !c.closing && !c.pauses() }
+// takes reports whether the group has c: whether an MQTT chooses it for a message.
+func (c *Consumer) takes() bool { return c.connected && !c.closing && !c.returns && !c.pauses() }
+
+// room reports whether Work has room for e, which the broker has for c: also when c
+// closes, but not beside another message that is larger than a request takes, if e is
+// one too.
+func (c *Consumer) room(e *entry) bool {
+	if !c.connected || c.over || c.returns || c.pauses() || c.working() >= c.Subscription.MaxInFlight {
+		return false
+	}
+	for other, d := range c.held {
+		if !d.returned && c.large(other) && c.large(e) {
+			return false
+		}
+	}
+	return true
+}
+
+// large reports whether e is larger than a request takes.
+func (c *Consumer) large(e *entry) bool {
+	return e.size() > c.Subscription.MaxValueBytes+c.Subscription.MaxHeaderBytes+beside
+}
+
+// size returns about how large the broker takes e for.
+func (e *entry) size() int64 {
+	size := len(e.message.Topic) + len(e.message.Key) + len(e.message.Value)
+	for _, h := range e.message.Headers {
+		size += len(h.Name) + len(h.Value)
+	}
+	return int64(size)
+}
 
 // pauses reports whether the source stops at a message. That of a Kafka stops
 // one partition alone, which waits for the message in any case.
@@ -231,14 +283,32 @@ func (b *Broker) settle() {
 	why := b.fault()
 	for _, c := range b.consumers {
 		c.connect(why)
+		c.finish()
 	}
 	switch b.kind {
 	case Kafka:
 		for p := range b.partitions {
 			b.settlePartition(p)
 		}
-	case JetStream, MQTT:
+	case JetStream:
 		b.settleQueue()
+	case MQTT:
+		b.settleGroup()
+	}
+}
+
+// finish wants each message back where Work gets nothing more: of a consumer that
+// closes, which one of MQTT does only once the context of Close has ended, the
+// connection is gone, or the source is paused; and of an MQTT when Work gave a message
+// back.
+func (c *Consumer) finish() {
+	if c.closing && (c.b.kind != MQTT || !c.connected || c.late || c.returns || c.pauses()) {
+		c.over = true
+	}
+	if c.over || c.returns {
+		for e := range c.held {
+			c.stop(e)
+		}
 	}
 }
 
@@ -266,11 +336,12 @@ func (c *Consumer) connect(why *messaging.Error) {
 		c.connected = false
 		c.link.Down(why)
 		if c.b.kind == MQTT {
-			for e := range c.held {
-				c.lose(e)
-			}
+			c.leave()
 		}
 		return
+	}
+	if c.b.kind == MQTT && c.closing && !c.connected {
+		return // It has nothing to say on another connection.
 	}
 	if !c.b.begun {
 		c.b.begun = true
@@ -288,15 +359,21 @@ func (c *Consumer) connect(why *messaging.Error) {
 	c.link.Up()
 }
 
-// lose takes a message from c whose connection it went out on has ended.
-func (c *Consumer) lose(e *entry) {
-	d := c.held[e]
-	if d.lost {
-		return
+// leave is the end of a connection to an MQTT, which takes back what c had and what
+// waited for it there.
+func (c *Consumer) leave() {
+	for e, d := range c.held {
+		d.lost = true
+		c.stop(e)
 	}
-	d.lost = true
-	c.stop(e)
-	e.holder = nil
+	c.returns = false
+	c.b.entries = slices.DeleteFunc(c.b.entries, func(e *entry) bool {
+		mine := e.chosen == c
+		if mine {
+			e.chosen, e.holder = nil, nil
+		}
+		return mine && c.b.loses
+	})
 }
 
 func (c *Consumer) stop(e *entry) {
@@ -329,15 +406,11 @@ func (b *Broker) settlePartition(p int) {
 
 // settleQueue hands out what waits, to one consumer after the other.
 func (b *Broker) settleQueue() {
-	if b.kind == MQTT && !slices.ContainsFunc(b.consumers, func(c *Consumer) bool { return c.connected && !c.closing }) {
-		b.entries = slices.DeleteFunc(b.entries, func(e *entry) bool { return e.holder == nil })
-		return
-	}
 	for _, e := range slices.Clone(b.entries) {
 		if e.holder != nil {
 			continue
 		}
-		c := b.next()
+		c := b.next(func(c *Consumer) bool { return c.room(e) })
 		if c == nil {
 			return
 		}
@@ -345,12 +418,52 @@ func (b *Broker) settleQueue() {
 	}
 }
 
-// next returns the consumer whose turn it is among those with room, or nil.
-func (b *Broker) next() *Consumer {
+// settleGroup gives each message to one consumer after the other, and hands out what
+// these have room for, in its order. What nobody takes is lost, and what no consumer
+// reads too, which that one says.
+func (b *Broker) settleGroup() {
+	var again []*Consumer
+	for _, c := range b.consumers {
+		if c.returns && !c.closing && c.working() == 0 {
+			// Only the end of the connection gives a message back.
+			again = append(again, c)
+			c.connected = false
+			c.leave()
+			c.link.Down(&messaging.Error{Kind: resilience.KindReset, Err: errors.New("a message goes back")})
+		}
+	}
+	b.entries = slices.DeleteFunc(b.entries, func(e *entry) bool {
+		if e.chosen == nil {
+			e.chosen = b.next((*Consumer).takes)
+		}
+		return e.chosen == nil
+	})
+	for _, c := range again {
+		c.connect(nil)
+	}
+	waits := map[*Consumer]bool{}
+	for _, e := range slices.Clone(b.entries) {
+		switch c := e.chosen; {
+		case e.holder != nil || waits[c]:
+		case e.size() > ingress.MaxMessageBytes:
+			b.confirm(e)
+			if c.Subscription.Dropped != nil {
+				c.Subscription.Dropped(e.message.Topic, e.size())
+			}
+		case c.room(e):
+			c.take(e)
+		default:
+			waits[c] = true
+		}
+	}
+}
+
+// next returns the consumer whose turn it is among those that ok holds for, or nil.
+func (b *Broker) next(ok func(c *Consumer) bool) *Consumer {
 	for range b.consumers {
 		c := b.consumers[b.turn%len(b.consumers)]
 		b.turn++
-		if c.takes() && c.working() < c.Subscription.MaxInFlight {
+		if ok(c) {
 			return c
 		}
 	}
@@ -373,7 +486,7 @@ func (c *Consumer) take(e *entry) {
 	e.holder, c.held[e] = c, d
 	go func() {
 		done := c.Subscription.Work(c.ctx, &ingress.Delivery{
-			Message: e.message, Stop: d.stop,
+			Message: e.arrives(c.b.kind), Stop: d.stop,
 			Pause: func(paused bool) { c.b.change(func() { d.paused = paused }) },
 		})
 		c.b.change(func() { c.back(e, d, done) })
@@ -391,7 +504,10 @@ func (c *Consumer) back(e *entry, d *delivery, done bool) {
 		return
 	case done:
 		c.b.confirm(e)
-	case c.b.kind != JetStream && !d.stopped:
+	case c.b.kind == MQTT:
+		// It stays with the connection.
+		c.returns = c.returns || !d.stopped
+	case c.b.kind == Kafka && !d.stopped:
 		c.b.t.Errorf("Work gave back the message at %q before Stop", e.message.Position)
 		fallthrough
 	default:
@@ -403,13 +519,7 @@ func (c *Consumer) back(e *entry, d *delivery, done bool) {
 // Close implements ingress.Consumer.
 func (c *Consumer) Close(ctx context.Context) {
 	first := false
-	c.b.change(func() {
-		first = !c.closing
-		c.closing = true
-		for e := range c.held {
-			c.stop(e)
-		}
-	})
+	c.b.change(func() { first, c.closing = !c.closing, true })
 	if !first {
 		<-c.gone
 		return
@@ -419,6 +529,7 @@ func (c *Consumer) Close(ctx context.Context) {
 	c.cut()
 	c.link.Close()
 	c.b.change(func() {
+		c.leave()
 		for e := range c.held {
 			e.holder = nil
 		}
@@ -426,21 +537,27 @@ func (c *Consumer) Close(ctx context.Context) {
 	})
 }
 
-// wait returns once Work has returned every message, the context of which ends
-// with ctx.
+// wait returns once Work has returned every message and gets no other one. The
+// context of Work ends with ctx.
 func (c *Consumer) wait(ctx context.Context) {
 	for over := ctx.Done(); ; {
 		c.b.mu.Lock()
-		working, changed := c.working(), c.b.changed
+		through, changed := c.working() == 0 && (c.over || !c.waits()), c.b.changed
 		c.b.mu.Unlock()
-		if working == 0 {
+		if through {
 			return
 		}
 		select {
 		case <-changed:
 		case <-over:
 			over = nil
+			c.b.change(func() { c.late = true })
 			c.cut()
 		}
 	}
+}
+
+// waits reports whether the broker has a message for c that Work has not got.
+func (c *Consumer) waits() bool {
+	return slices.ContainsFunc(c.b.entries, func(e *entry) bool { return e.chosen == c && e.holder == nil })
 }

@@ -43,6 +43,7 @@ type Message struct {
 	// Headers are the headers of Kafka or NATS or the user properties of MQTT,
 	// names and values as they came. Those of Kafka and MQTT have their order,
 	// and those of NATS the order of their names, since its library keeps none.
+	// They are the first MaxHeaders that the message has.
 	Headers []messaging.Header
 	// ContentType is the property of that name of MQTT 5; empty for the others.
 	ContentType string
@@ -76,6 +77,11 @@ const LeaveTime = 2 * time.Second
 // or MQTT reads (target). No server of NATS takes a larger one.
 const MaxMessageBytes = 64 << 20
 
+// MaxHeaders is how many headers of a message a consumer hands over (target): the
+// first ones. A request takes 256, so Work takes a message with MaxHeaders or more for
+// one over that limit, and nobody misses the rest.
+const MaxHeaders = 4096
+
 // Consumer reads the topics of one event source, in the group that the Nodes
 // with that source share.
 type Consumer interface {
@@ -88,8 +94,8 @@ type Consumer interface {
 	// A consumer of MQTT first works off what its broker still has for it, since
 	// some brokers give that to nobody else. It ends its subscriptions, and Work
 	// gets every message that comes until the broker has no more. So there Stop
-	// closes, and no further message comes to Work, only once ctx ends, or once
-	// Work pauses at a message or gives one back.
+	// closes, and no further message comes to Work, only once ctx ends, once the
+	// connection is lost, or once Work pauses at a message or gives one back.
 	Close(ctx context.Context)
 }
 
@@ -143,6 +149,9 @@ type Subscription struct {
 // Work works on a message for as long as it takes, and reports whether it is
 // done with it. The consumer then confirms the message to the broker. Else it
 // gives the message back, so that it comes again, to this Node or to another.
+//
+// A message with MaxHeaders headers may have had more at the broker. It is over the
+// limits of a request in any case.
 //
 // The consumer calls Work on a goroutine of its own for each message, for as
 // many at a time as Subscription says, and for those of one partition of Kafka

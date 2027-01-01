@@ -22,11 +22,13 @@ type Reader[T any] interface {
 	// messages, gives them to Consumer.Take, and stays. It returns why the
 	// connection ended or why the broker refuses what the source needs, and nil
 	// once the source closes, Work has returned every message, and the broker has
-	// heard all that it has to. When ctx ends nothing of that matters any more:
-	// the session ends its connection at once.
+	// heard all that it has to, and has nothing more for a session that Drains.
+	// When ctx ends nothing of that matters any more: the session ends its
+	// connection at once.
 	Session(ctx context.Context, c *Consumer[T]) error
 	// Owes reports between two sessions whether a source that closes needs
-	// another one, since the broker has still to hear of a message.
+	// another one, since the broker has still to hear of a message, or of one that
+	// Work has.
 	Owes(c *Consumer[T]) bool
 }
 
@@ -55,9 +57,12 @@ type Consumer[T any] struct {
 	working  map[*Job[T]]struct{}
 	returned []*Job[T]
 	paused   int
-	closing  bool
-	// idle is closed once the source closes and Work has nothing any more.
+	// drains is what the session said last, leaving says that the source closes,
+	// and closing that Work gets nothing more.
+	drains, leaving, closing bool
+	// idle is closed once Work gets nothing more and has nothing any more.
 	idle chan struct{}
+	once sync.Once
 }
 
 // Consume returns a Consumer that calls r until it is closed. It pauses between
@@ -95,7 +100,12 @@ func (c *Consumer[T]) keep(ctx context.Context, r Reader[T]) {
 	for {
 		c.since = time.Time{}
 		err := try(func() error { return r.Session(ctx, c) })
-		if ctx.Err() != nil || c.over(r) {
+		missed := c.parted()
+		if ctx.Err() != nil {
+			return
+		}
+		over := c.over(r)
+		if over && (err == nil || !missed) {
 			return
 		}
 		held := time.Duration(0)
@@ -104,18 +114,27 @@ func (c *Consumer[T]) keep(ctx context.Context, r Reader[T]) {
 		}
 		why := messaging.Ended(ctx, err, !c.since.IsZero())
 		c.link.Down(why)
-		if !c.rest(ctx, r, tries.Next(Again(why), held, Draw(c.rand))) {
+		if over || !c.wait(ctx, r, tries.Next(Again(why), held, Draw(c.rand))) {
 			return
 		}
 	}
 }
 
-// over reports whether the source closes and nothing is left to do.
-func (c *Consumer[T]) over(r Reader[T]) bool {
+// parted takes the end of a session, after which there is nothing to work off. It
+// reports whether the source misses the session: not one that closes, once Work has
+// nothing and gets nothing.
+func (c *Consumer[T]) parted() (missed bool) {
 	c.mu.Lock()
-	left := !c.closing || len(c.working) > 0
-	c.mu.Unlock()
-	if left {
+	defer c.mu.Unlock()
+	missed = !c.closing || len(c.working) > 0
+	c.drains = false
+	c.settle()
+	return missed
+}
+
+// over reports whether the source closes and needs no other session.
+func (c *Consumer[T]) over(r Reader[T]) bool {
+	if !c.Leaving() {
 		return false
 	}
 	owes := false
@@ -123,8 +142,8 @@ func (c *Consumer[T]) over(r Reader[T]) bool {
 	return !owes
 }
 
-// rest waits between two sessions and reports whether another one begins.
-func (c *Consumer[T]) rest(ctx context.Context, r Reader[T], pause time.Duration) bool {
+// wait waits between two sessions and reports whether another one begins.
+func (c *Consumer[T]) wait(ctx context.Context, r Reader[T], pause time.Duration) bool {
 	t := c.clk.NewTimer(pause)
 	defer t.Stop()
 	for {
@@ -166,8 +185,10 @@ type Sight[T any] struct {
 	Returned []*Job[T]
 	// Working is how many messages Work has.
 	Working int
-	// Paused says that the source stops at a message, and Closing that it closes.
-	Paused, Closing bool
+	// Paused says that the source stops at a message. Leaving says that it closes,
+	// and Closing that Work gets nothing more, which is the same unless the session
+	// Drains.
+	Paused, Leaving, Closing bool
 }
 
 // Changed gets a value when Look has something new.
@@ -177,16 +198,47 @@ func (c *Consumer[T]) Changed() <-chan struct{} { return c.changed }
 func (c *Consumer[T]) Look() Sight[T] {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	s := Sight[T]{Returned: c.returned, Working: len(c.working), Paused: c.paused > 0, Closing: c.closing}
+	s := Sight[T]{
+		Returned: c.returned, Working: len(c.working),
+		Paused: c.paused > 0, Leaving: c.leaving, Closing: c.closing,
+	}
 	c.returned = nil
 	return s
 }
 
-// Closing reports whether the source closes.
-func (c *Consumer[T]) Closing() bool {
+// Leaving reports whether the source closes.
+func (c *Consumer[T]) Leaving() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.closing
+	return c.leaving
+}
+
+// Drains says whether a source that closes first works off what the broker of this
+// session has for it, since that gives it to nobody else. Work then gets every
+// message that comes and goes on with those that it has, until the session returns
+// nil, or cannot go on. Else, and between two sessions, Close wants each message
+// back at once.
+func (c *Consumer[T]) Drains(on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.drains = on
+	c.settle()
+}
+
+// settle follows a change, under mu. Of a source that closes Work gets nothing more,
+// and each message that it has is wanted back, once there is nothing to work off, or
+// the source is paused, which would last.
+func (c *Consumer[T]) settle() {
+	if c.leaving && !c.closing && (!c.drains || c.paused > 0) {
+		c.closing = true
+		for j := range c.working {
+			j.end()
+		}
+	}
+	if c.closing && len(c.working) == 0 {
+		c.once.Do(func() { close(c.idle) })
+	}
+	c.wake()
 }
 
 func (c *Consumer[T]) wake() {
@@ -227,8 +279,8 @@ func (j *Job[T]) end() {
 	}
 }
 
-// Take gives m to Work, on a goroutine of its own. It returns nil when the
-// source closes, and then Work does not get m.
+// Take gives m to Work, on a goroutine of its own. It returns nil once Work gets
+// nothing more of a source that closes.
 func (c *Consumer[T]) Take(m *ingress.Message, of T) *Job[T] {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -247,14 +299,16 @@ func (c *Consumer[T]) run(j *Job[T], m *ingress.Message) {
 		done = c.work(&ingress.Delivery{Message: m, Stop: j.stop, Pause: func(paused bool) { c.pause(j, paused) }})
 		return nil
 	})
-	defer c.wake()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.hold(j, false)
 	j.Done, j.Err, j.back = done && err == nil, err, true
 	delete(c.working, j)
 	c.returned = append(c.returned, j)
-	c.quiet()
+	if c.leaving && !j.Done && !j.stopped {
+		c.drains = false // Work gives a message back, and would give back the next ones too.
+	}
+	c.settle()
 }
 
 // pause is Delivery.Pause.
@@ -277,32 +331,19 @@ func (c *Consumer[T]) hold(j *Job[T], paused bool) {
 	} else {
 		c.paused--
 	}
-	c.wake()
-}
-
-// quiet closes idle when Work has nothing any more and gets nothing more, under
-// mu.
-func (c *Consumer[T]) quiet() {
-	if c.closing && len(c.working) == 0 {
-		close(c.idle)
-	}
+	c.settle()
 }
 
 // Close implements ingress.Consumer.
 func (c *Consumer[T]) Close(ctx context.Context) {
 	c.mu.Lock()
-	if !c.closing {
-		c.closing = true
-		for j := range c.working {
-			j.end()
-		}
-		c.quiet()
-	}
+	c.leaving = true
+	c.settle()
 	c.mu.Unlock()
-	c.wake()
 	select {
 	case <-c.idle:
 	case <-ctx.Done():
+		c.Drains(false)
 	}
 	late := c.clk.NewTimer(ingress.LeaveTime)
 	defer late.Stop()

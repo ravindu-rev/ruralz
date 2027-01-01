@@ -311,7 +311,7 @@ func TestWorkReturns(t *testing.T) {
 	a, inA := w.take("a")
 	b, inB := w.take("b")
 	c, inC := w.take("panic")
-	if s := w.Look(); s.Working != 3 || len(s.Returned) != 0 || s.Paused || s.Closing {
+	if s := w.Look(); s.Working != 3 || len(s.Returned) != 0 || s.Paused || s.Leaving || s.Closing {
 		t.Errorf("Look = %+v, want three messages in Work", s)
 	}
 	inA.end <- true
@@ -405,7 +405,7 @@ func TestCloseOfAConsumer(t *testing.T) {
 	closed := w.closing(t.Context())
 	soon(t, a.Stop, "the end of a message")
 	soon(t, b.Stop, "the end of a message")
-	if s := w.Look(); !s.Closing || s.Working != 2 {
+	if s := w.Look(); !s.Leaving || !s.Closing || s.Working != 2 {
 		t.Errorf("Look = %+v, want that the source closes", s)
 	}
 	if j := w.Take(&ingress.Message{}, "c"); j != nil {
@@ -496,6 +496,163 @@ func TestCloseBetweenTwoSessions(t *testing.T) {
 		next.end <- nil
 		soon(t, closed, "the end of Close")
 	})
+}
+
+// A source that closes first works off what its broker has, where the session says that
+// it does so. Work keeps what it has and gets more, until the session is through.
+func TestCloseThatDrains(t *testing.T) {
+	t.Parallel()
+	w := newWorker(t)
+	s := w.session()
+	w.Drains(true)
+	_, a := w.take("a")
+	closed := w.closing(t.Context())
+	if s := w.seen("the word that the source closes", func(s Sight[string]) bool { return s.Leaving }); s.Closing || s.Working != 1 {
+		t.Errorf("Look = %+v, want that Work goes on", s)
+	}
+	_, b := w.take("b")
+	a.end <- true
+	w.seen("the first message back", func(s Sight[string]) bool { return s.Working == 1 })
+	if isClosed(a.Stop) || isClosed(b.Stop) {
+		t.Error("the source wants a message back that it has time for")
+	}
+	b.end <- true
+	w.seen("the second message back", func(s Sight[string]) bool { return s.Working == 0 })
+	open(t, closed, "the broker may have more")
+	_, c := w.take("c")
+	c.end <- true
+	w.seen("the last message back", func(s Sight[string]) bool { return s.Working == 0 })
+	if s.end <- nil; s.ctx.Err() != nil {
+		t.Error("the session was ended before its time")
+	}
+	soon(t, closed, "the end of Close")
+	if len(w.states) != 0 {
+		t.Errorf("the consumer told %+v of its end", <-w.states)
+	}
+}
+
+// What keeps a source that closes from working off what its broker has: then it wants
+// each message back at once, and Work gets no other one.
+func TestWhatEndsTheDraining(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		// before happens before Close, and after later. The source has the message a, and
+		// beside it another one.
+		before, after func(w *worker, s *shift, a *work, cancel func())
+		// lost says that the session has ended, which is told.
+		lost bool
+	}{
+		"a pause before":         {before: func(_ *worker, _ *shift, a *work, _ func()) { a.Pause(true) }},
+		"a pause":                {after: func(_ *worker, _ *shift, a *work, _ func()) { a.Pause(true) }},
+		"a message given back":   {after: func(_ *worker, _ *shift, a *work, _ func()) { a.end <- false }},
+		"the end of the context": {after: func(_ *worker, _ *shift, _ *work, cancel func()) { cancel() }},
+		"a word of the session":  {after: func(w *worker, _ *shift, _ *work, _ func()) { w.Drains(false) }},
+		"the end of the session": {after: func(_ *worker, s *shift, _ *work, _ func()) { s.end <- io.ErrUnexpectedEOF }, lost: true},
+		"a fault in Work": {after: func(w *worker, _ *shift, _ *work, _ func()) {
+			_, bad := w.take("panic")
+			bad.end <- true
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorker(t)
+			s := w.session()
+			w.Drains(true)
+			_, a := w.take("a")
+			_, beside := w.take("beside")
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.before != nil {
+				tc.before(w, s, a, cancel)
+			}
+			closed := w.closing(ctx)
+			w.seen("the word that the source closes", func(s Sight[string]) bool { return s.Leaving })
+			if tc.after != nil {
+				open(t, beside.Stop, "nothing is in its way")
+				tc.after(w, s, a, cancel)
+			}
+			soon(t, beside.Stop, "the end of the other message")
+			if j := w.Take(&ingress.Message{}, "late"); j != nil {
+				t.Error("Work gets another message")
+			}
+			if tc.lost {
+				if st := soon(t, w.states, "a state"); st.Connected || st.Err == nil || !errors.Is(st.Err, io.ErrUnexpectedEOF) {
+					t.Errorf("state = %+v, want why the session ended", st)
+				}
+			}
+			open(t, closed, "Work has a message")
+			beside.end <- true
+			select {
+			case a.end <- false:
+			default: // Work has returned it.
+			}
+			if !tc.lost {
+				w.seen("all messages back", func(s Sight[string]) bool { return s.Working == 0 })
+				open(t, closed, "the session has something to say")
+				s.end <- nil
+			}
+			soon(t, closed, "the end of Close")
+			if len(w.sessions) != 0 {
+				t.Error("the source opened another session")
+			}
+			if len(w.states) != 0 {
+				t.Errorf("the consumer told %+v of its end", <-w.states)
+			}
+		})
+	}
+}
+
+// A message that the session wanted back says nothing about the next ones when Work
+// returns it.
+func TestAStoppedMessageWhileTheSourceDrains(t *testing.T) {
+	t.Parallel()
+	w := newWorker(t)
+	s := w.session()
+	w.Drains(true)
+	j, a := w.take("a")
+	_, b := w.take("b")
+	j.Stop()
+	closed := w.closing(t.Context())
+	a.end <- false
+	if s := w.seen("the message back", func(s Sight[string]) bool { return s.Leaving && s.Working == 1 }); s.Closing || isClosed(b.Stop) {
+		t.Errorf("Look = %+v, want that Work goes on", s)
+	}
+	b.end <- true
+	w.seen("the other message back", func(s Sight[string]) bool { return s.Working == 0 })
+	s.end <- nil
+	soon(t, closed, "the end of Close")
+}
+
+// Each session says for itself whether it drains, and between two of them there is
+// nothing to work off.
+func TestEachSessionDrainsForItself(t *testing.T) {
+	t.Parallel()
+	w := newWorker(t)
+	s := w.session()
+	w.Drains(true)
+	_, a := w.take("a")
+	s.end <- io.ErrUnexpectedEOF
+	soon(t, w.states, "a state")
+	s = w.pause(250 * time.Millisecond)
+	if isClosed(a.Stop) {
+		t.Error("the end of a session ends a message of a source that does not close")
+	}
+	closed := w.closing(t.Context())
+	soon(t, a.Stop, "the end of a message")
+	a.end <- true
+	w.seen("the message back", func(s Sight[string]) bool { return s.Working == 0 })
+	s.end <- nil
+	soon(t, closed, "the end of Close")
+
+	w = newWorker(t)
+	s = w.session()
+	w.Drains(true)
+	s.end <- io.ErrUnexpectedEOF
+	soon(t, w.states, "a state")
+	soon(t, w.closing(t.Context()), "the end of Close")
+	if len(w.sessions) != 0 {
+		t.Error("the source opened another session")
+	}
 }
 
 // What a session runs beside itself ends before Close returns, and a panic in it

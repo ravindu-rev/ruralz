@@ -318,7 +318,7 @@ Long-lived connections never migrate, so they end early with a jittered reconnec
 | AI completions over SSE from `ai` Upstreams | Keep flowing: a cut without usage charges the full reservation (pack 8.9) | Keep flowing | Ended; charged per pack 8.9 |
 | gRPC streams | GOAWAY; new calls go elsewhere | Keep flowing | Trailers with `UNAVAILABLE` |
 | Connections of devices on `mqtt` and `mqtts` [listeners](../architecture/07-multi-protocol.md#mqtt-listeners) | Keep flowing; a device that is not signed in yet gets CONNACK 0x88, server unavailable, or on 3.1.1 return code 3 | MQTT 5 DISCONNECT 0x8B, or on 3.1.1 a close, once the messages at work have their answers | The same for those still open, then closed |
-| [Event sources](../architecture/07-multi-protocol.md#limits-of-an-event-source) | Take no more messages; those at work go on | A source whose last message has ended commits its position and leaves its group, so other Nodes go on from there | Ended; a message without a result comes again on another Node |
+| [Event sources](../architecture/07-multi-protocol.md#limits-of-an-event-source) | Take no more messages, but for those that an [MQTT broker still has](../architecture/07-multi-protocol.md#reading-an-mqtt-broker) for the Node; those at work go on | A source whose last message has ended commits its position and leaves its group, so other Nodes go on from there | Ended; a message without a result comes again on another Node |
 | Other requests | Keep flowing until their listener shard shuts down | At their shard's jittered shutdown: GOAWAY on an HTTP/2 or HTTP/3 connection, an idle HTTP/1.1 connection closed, `Connection: close` on a busy one's next response; requests finish | 503 `RZ-RT-016` before commit, else a reset |
 
 ```text
