@@ -165,7 +165,7 @@ A unary message is a gate reserved from `maxBufferedBytes`: over `maxRequestBody
 
 JSON-codec calls to a `grpc` Upstream need descriptors, else `UNIMPLEMENTED`. Half-close and cancellation propagate; balancing picks an Endpoint per call. grpc-go reports a message-less Upstream error as a status, not frames, and the Node presents it to `retryOn` as `response.headers["grpc-status"]`, so `retryOn` can test `response != null && "grpc-status" in response.headers && response.headers["grpc-status"] == "14"`. A call is a POST, so the default `retryOn` repeats it after an error of kind `connect` alone.
 
-With `retries.hedgeDelay`, Planned (M4: Traffic and Plugins), a slow unary call goes to a second Endpoint too, if its method may run twice ([Hedging](09-traffic-management-and-resilience.md#hedging)). The `idempotency_level` of the method says so, `NO_SIDE_EFFECTS` or `IDEMPOTENT`, in the descriptors of the Upstream to which the call goes, whatever those of the Route's other Upstreams say. An attempt lasts until its call has ended, so the first call that ends well is the one that the client gets. The response headers of the first attempt only keep a hedge from going out.
+With `retries.hedgeDelay`, a slow unary call goes to a second Endpoint too, if its method may run twice ([Hedging](09-traffic-management-and-resilience.md#hedging)). The `idempotency_level` of the method says so, `NO_SIDE_EFFECTS` or `IDEMPOTENT`, in the descriptors of the Upstream to which the call goes, whatever those of the Route's other Upstreams say. An attempt lasts until its call has ended, so the first call that ends well is the one that the client gets. The response headers of the first attempt only keep a hedge from going out.
 
 ### The leg to a grpc Upstream
 
@@ -318,7 +318,7 @@ The transcoder takes the request as its request Phases leave it, just before `on
 | Header fields | The metadata of the call, by the rules of [Metadata and status](#metadata-and-status), as `onRoute` leaves them |
 | Policies of the Gateway and the Route | Every type works as on a Route to an `http` Upstream: `cors` answers the preflight, `cache` stores the HTTP response, and the body Policies read and write the client's JSON |
 | `retryOn`, `failureWhen` and passive ejection | `request` is that of the client, so a GET is repeated by default where a call is not; `response.status` is the HTTP status of the gRPC status |
-| [Hedging](09-traffic-management-and-resilience.md#hedging), Planned (M4: Traffic and Plugins) | By the `idempotency_level` of the called method and not by the HTTP method, so a GET that calls a method without one is never hedged |
+| [Hedging](09-traffic-management-and-resilience.md#hedging) | By the `idempotency_level` of the called method and not by the HTTP method, so a GET that calls a method without one is never hedged |
 | `mirrors` | Each gets the call that the first attempt sends ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) |
 | Metrics, access record and spans | The HTTP version of the client and the HTTP status of the response; the spans of the attempts are those of calls ([Span model](10-observability.md#span-model)) |
 
@@ -541,7 +541,7 @@ To its client such a Route is one of calls, in all three protocols and both code
 | Policies of the Gateway and the Route | They work on the call, as [Policies on calls](#policies-on-calls) says |
 | Policies of the Upstream | They work on the messages of the API: the request that the call became, and the response with the events of one that streams. A 2xx that such a Policy answers itself is read as the response of the API, and any other status ends the call by the table above, or with the `grpc-status` that the Policy sets |
 | `retryOn`, `failureWhen` and passive ejection | `response` is that of the API with its own status, and `request` that of the client. A call is a POST, so the default `retryOn` repeats one after an error of kind `connect` alone, and a Connect GET as any GET |
-| [Hedging](09-traffic-management-and-resilience.md#hedging), Planned (M4: Traffic and Plugins) | By the `idempotency_level` of the method that the client calls, whatever HTTP method its rule has |
+| [Hedging](09-traffic-management-and-resilience.md#hedging) | By the `idempotency_level` of the method that the client calls, whatever HTTP method its rule has |
 | `mirrors` | Each gets the request that the first attempt sends, whatever descriptors its Upstream has ([Mirroring](09-traffic-management-and-resilience.md#mirroring)) |
 | Metrics, access record and spans | Those of a call; the spans of the attempts are those of HTTP requests ([Span model](10-observability.md#span-model)) |
 
@@ -841,7 +841,7 @@ Each request of a plan runs on the leg of the subgraph's Upstream like any other
 | Body | One `application/json` object with `query` and, where the plan has any, `variables`, without a content coding. A variable without a value is left out, never null. The client's body and trailers stay behind |
 | Header fields | Those of the client's request as the Policies of the Route left them, `Authorization` included, the same ones for every subgraph. Those about its body, a range or a response that it has stay behind, as for a [fixed operation](#fixed-operations), and `Accept` names both media types of a GraphQL result. A Policy of an Upstream removes what its service must not get |
 | Retries | As for any `POST`, `retryOn` retries only `connect` errors by default. The Upstream of a subgraph that serves no mutation can set it wider |
-| [Hedging](09-traffic-management-and-resilience.md#hedging), Planned (M4: Traffic and Plugins) | Every request that only reads, although it is a `POST`, those for the entities in the result of a mutation too; never one that runs a field of a mutation |
+| [Hedging](09-traffic-management-and-resilience.md#hedging) | Every request that only reads, although it is a `POST`, those for the entities in the result of a mutation too; never one that runs a field of a mutation |
 | In-flight unit | One of its own, beside that of the client's request, from its sending until its answer is read or the operation ends. At a full ceiling the request fails with `RZ-RT-005`, and not the operation |
 | Answer | Its result and its fields for caching count ([Results](#results)). No other header field, no trailer and no 103 of it reaches the client, and none of them waits in memory for the other answers. One that a Policy of the leg makes counts as the subgraph's own, or as [no answer](#errors-in-a-result) when it carries an error code |
 | Telemetry | Spans and metrics of an Upstream call, with the subgraph's name as `ruralz.composition.step`. The access record names the Upstream, Endpoint and attempts of the last request of the plan that ran ([Access logs](10-observability.md#access-logs)) |
@@ -1785,8 +1785,8 @@ A NATS server never says that no stream takes a subject, only that nobody listen
 | `retries.attempts` | Bounds the repeats of each message | The same | Bounds the retries of the leg |
 | `retries.perTryTimeout` | The time a broker has for one produce request | The same | The time of one attempt |
 | `retries.retryOn` | RZ-CFG-005 | RZ-CFG-005 | By default `connect`, `reset`, `timeout` and `refused` errors |
-| `retries.backoff` and `retries.budget`, Planned (M4: Traffic and Plugins) | RZ-CFG-005 with another value than the default, since the client repeats at a pace of its own, 100 ms to 1 s apart (target) | The same | As for any other Upstream ([Retries](09-traffic-management-and-resilience.md#retries)) |
-| `retries.hedgeDelay`, Planned (M4: Traffic and Plugins) | RZ-CFG-005, since a [hedge](09-traffic-management-and-resilience.md#hedging) could publish the message twice | The same | The same |
+| `retries.backoff` and `retries.budget` | RZ-CFG-005 with another value than the default, since the client repeats at a pace of its own, 100 ms to 1 s apart (target) | The same | As for any other Upstream ([Retries](09-traffic-management-and-resilience.md#retries)) |
+| `retries.hedgeDelay` | RZ-CFG-005, since a [hedge](09-traffic-management-and-resilience.md#hedging) could publish the message twice | The same | The same |
 | `onUpstreamRequest` | Once | Once | In every attempt |
 | Duplicates by repeats | None: the producer is idempotent | Possible | JetStream drops the second message by its ID; elsewhere the consumer has to |
 | Order of one key | Kept | Kept unless a repeat duplicates | None promised |

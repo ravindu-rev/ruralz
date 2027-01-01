@@ -14,7 +14,7 @@
       IsPackable is false, no release publishes it.
     -->
     <Version>0.1.0</Version>
-    <IsPackable>false</IsPackable>
+    <IsPackable>true</IsPackable>
   </PropertyGroup>
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>

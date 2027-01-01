@@ -144,8 +144,8 @@ The defaults follow. A static default is a schema default; a computed default, t
 | `retries.perTryTimeout` | Leg time left divided by (retries left + 1) (target) |
 | `retries.attempts` | 1 retry |
 | `retries.retryOn` | By the [method of the leg](#retries): GET, HEAD, OPTIONS, PUT, DELETE: `connect` or `reset` errors, or 503; other methods: `connect` errors. Of a `nats` or `mqtt` Upstream, whatever the method: `connect`, `reset`, `timeout` or `refused` errors; a `kafka` Upstream takes none, since [its client repeats](07-multi-protocol.md#attempts-and-duplicates) |
-| `retries.backoff`; `retries.budget` | `base` 25 ms, `max` 250 ms; `percent` 20, `min` 3 (target); both Planned (M4: Traffic and Plugins) |
-| `retries.hedgeDelay` | None, so there are no [hedges](#hedging); Planned (M4: Traffic and Plugins) |
+| `retries.backoff`; `retries.budget` | `base` 25 ms, `max` 250 ms; `percent` 20, `min` 3 (target) |
+| `retries.hedgeDelay` | None, so there are no [hedges](#hedging) |
 | `circuitBreaker.failureWhen` | `error != null \|\| response.status in [502, 503, 504]` |
 | `circuitBreaker` limits | `maxConnections` 1,024, `maxPendingRequests` 256, `consecutiveFailures` 5, `openDuration` 30 s (target) |
 | `healthCheck.passive` | `consecutiveErrors` 5, `ejectionTime` 30 s (target) |
@@ -163,7 +163,7 @@ OQ-data-plane-10: a fixed 60 s inter-chunk idle limit is recommended (target).
 3. A breaker not open, and retry budget room.
 4. Any Upstream `Retry-After` at most 10 s (target) and ending before the leg deadline.
 
-Before each retry the leg waits a random time between none and a bound, or a `Retry-After` that is longer. `retries.backoff`, Planned (M4: Traffic and Plugins), sets the bound: `base` before the first retry, twice as much before each further one, and never more than `max`, by default 25 ms and 250 ms (target). A `base` or `max` of zero, with which no retry would wait, and a `base` above `max` are RZ-CFG-005.
+Before each retry the leg waits a random time between none and a bound, or a `Retry-After` that is longer. `retries.backoff` sets the bound: `base` before the first retry, twice as much before each further one, and never more than `max`, by default 25 ms and 250 ms (target). A `base` or `max` of zero, with which no retry would wait, and a `base` above `max` are RZ-CFG-005.
 
 Each retry reruns `onUpstreamRequest` and the transport-time signing hook, so a request-signing Policy signs every retry anew at its own time ([Upstream authentication](08-security-and-identity.md#upstream-authentication)). A retried response gives back its in-flight slot when the retry is decided and is drained (up to 64 KiB, within the leg deadline) when the retry attempt runs; if that attempt cannot start, the leg returns it unchanged. A leg whose last attempt got a response returns it unchanged, else the [code selection rule](#error-codes-this-document-owns) applies.
 
@@ -173,13 +173,13 @@ An `ai` Upstream applies `retries` to each candidate of an `AIModel` apart, and 
 
 ### Retry budget
 
-Each Node keeps a retry budget per Upstream, so that retries cannot multiply the load of an Upstream in trouble. Its retries in flight, with their backoff and with [hedges](#hedging), MUST NOT exceed `percent` of its legs in flight, rounded down, or `min` where that is more. `retries.budget`, Planned (M4: Traffic and Plugins), sets the two, by default 20 percent and 3 (target). A retry counts until its leg ends, so a leg alone in flight makes at most `min` retries, whatever `attempts` says.
+Each Node keeps a retry budget per Upstream, so that retries cannot multiply the load of an Upstream in trouble. Its retries in flight, with their backoff and with [hedges](#hedging), MUST NOT exceed `percent` of its legs in flight, rounded down, or `min` where that is more. `retries.budget` sets the two, by default 20 percent and 3 (target). A retry counts until its leg ends, so a leg alone in flight makes at most `min` retries, whatever `attempts` says.
 
 Over budget, the original failure returns, counted in `ruralz_upstream_retry_budget_exhausted_total`. With the defaults, amplification is at most 1.2 times from 15 legs in flight (target). A budget of `percent: 0` and `min: 0` has room for no retry and is RZ-CFG-005, unless `attempts` is 0 as well. After a Hot Reload, new legs decide by the new values, and the budget goes on counting the retries that are in flight.
 
 ### Hedging
 
-A hedge is a second attempt that a leg sends to another Endpoint while its first one still waits for an answer. The leg takes the first good answer of the two, so one slow Endpoint does not hold the request up. `retries.hedgeDelay`, Planned (M4: Traffic and Plugins), says how long the first attempt waits before that; unset, there are no hedges. A leg has at most one hedge, for its first attempt and never for a retry. The hedge is one of the leg's retries: it takes one of its `attempts` and a unit of the [retry budget](#retry-budget).
+A hedge is a second attempt that a leg sends to another Endpoint while its first one still waits for an answer. The leg takes the first good answer of the two, so one slow Endpoint does not hold the request up. `retries.hedgeDelay` says how long the first attempt waits before that; unset, there are no hedges. A leg has at most one hedge, for its first attempt and never for a retry. The hedge is one of the leg's retries: it takes one of its `attempts` and a unit of the [retry budget](#retry-budget).
 
 **Which requests.** The Upstream may work on both attempts at the same time. So only a request that may run twice is hedged, with an empty body or one that is held whole. A background revalidation of the [Response Cache](#response-caching) never is, since no client waits for it:
 
@@ -686,8 +686,8 @@ Every protection is a bounded resource that rejects fast: [Data plane](03-data-p
 | Every Endpoint unhealthy, or none left | Load balancing | Panic mode; an empty set gives 503 `RZ-UP-008` | Open; Closed when empty | OQ-traffic-management-and-resilience-7 |
 | Discovery source down, NXDOMAIN or empty answer | Discovery | Keep the last set, `discovery_stale`; NXDOMAIN until 3 refreshes repeat it (target) | Open | No |
 | Low-traffic Upstream failing | Circuit breaker | Under 20 legs per 10 s per Node (target) the breaker stays closed; ejection, retry budget and `maxPendingRequests` bound it | Closed per failed request | No; the 20-leg guard is fixed |
-| Endpoint slow to answer | Load balancing | No new attempt once it is suspect, after `stallTimeout`; with a `hedgeDelay`, Planned (M4: Traffic and Plugins), a request that may run twice goes to another Endpoint too, and the first good answer counts | Open | `healthCheck.stallTimeout`, `retries.hedgeDelay` |
-| Breaker open, bulkhead full, timeout or retry budget exhausted | Breaker; retries | 503 `RZ-UP-005`, `RZ-UP-006`; else code selection | Closed | `circuitBreaker`, `timeout`, `retries.budget`, Planned (M4: Traffic and Plugins) |
+| Endpoint slow to answer | Load balancing | No new attempt once it is suspect, after `stallTimeout`; with a `hedgeDelay` a request that may run twice goes to another Endpoint too, and the first good answer counts | Open | `healthCheck.stallTimeout`, `retries.hedgeDelay` |
+| Breaker open, bulkhead full, timeout or retry budget exhausted | Breaker; retries | 503 `RZ-UP-005`, `RZ-UP-006`; else code selection | Closed | `circuitBreaker`, `timeout`, `retries.budget` |
 | No broker of a `kafka`, `nats` or `mqtt` Upstream answers | [Publishing](07-multi-protocol.md#publishing-from-http) | 502 `RZ-UP-001` after `connectTimeout`, 503 `RZ-UP-005` once the breaker is open; the Node goes on connecting in the background, reason `broker_unreachable`, and sends nothing later that a client was told has failed | Closed | `connectTimeout`, `circuitBreaker`, `retries` |
 | A broker takes messages and confirms none | Publishing | 504 `RZ-UP-003` at the deadline, then 503 `RZ-UP-012` at once while 1,024 messages of the Upstream wait (target) | Closed | `timeout`, `retries.perTryTimeout` |
 | A broker refuses: too few in-sync replicas, a quota, no permission, the sign-in | Publishing | 502 `RZ-UP-013`; a refusal for now after its retries, one for good at once and without counting for the breaker | Closed | `retryOn`, `failureWhen` |

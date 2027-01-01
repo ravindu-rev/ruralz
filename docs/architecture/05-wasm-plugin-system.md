@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document designs differentiator (1), the WASM plugin system: how Ruralz Gateway runs sandboxed Plugins on wazero under Plugin ABI v1 (`ruralz.plugin.v1`). It fixes Host Functions, Capabilities, limits, packaging, hot-swap, PDKs, the Plugin threat model and the proxy-wasm stance, for Plugin authors, contributors, architects and security engineers. The proxy-wasm adapter is Planned (M4: Traffic and Plugins).
+This document designs differentiator (1), the WASM plugin system: how Ruralz Gateway runs sandboxed Plugins on wazero under Plugin ABI v1 (`ruralz.plugin.v1`). It fixes Host Functions, Capabilities, limits, packaging, hot-swap, PDKs, the Plugin threat model and the proxy-wasm stance, for Plugin authors, contributors, architects and security engineers.
 
 ## Scope and non-goals
 
@@ -318,7 +318,7 @@ Additional rules:
 - `ruralz bundle audit` also reports unused grants, key-like values in plaintext `config`, warm reservations above 50% of the Node cap (target), `state.*` pools with a guaranteed parked bound below 16 (target), and, as errors, `state.*` pools with N below 4 and enforcing Plugins (`response.send`, body or stream writes) set to `open`, which a fault breaker trip bypasses.
 - `ruralz bundle diff` flags `capabilities` and `image` changes, a `credentials.read` grant included, with impact `plugin` and `security` ([Configuration model](02-configuration-model.md#diff-semantics)).
 - `phases` fixes scope (RZ-CFG-020); Upstream-scoped Plugin Policies run only in their upstream leg (pack section 8.12).
-- The runtime of a PDK can link more than its Plugin uses: the engine of the TypeScript PDK links every Host Function, and the runtime of a C# Plugin, Planned (M4: Traffic and Plugins), functions of WASI 0.2. `ruralz plugin build` puts an [import shim](#import-shim) in the place of what the Plugin does not declare, so no Plugin grants a Capability for its runtime's sake.
+- The runtime of a PDK can link more than its Plugin uses: the engine of the TypeScript PDK links every Host Function, and the runtime of a C# Plugin functions of WASI 0.2. `ruralz plugin build` puts an [import shim](#import-shim) in the place of what the Plugin does not declare, so no Plugin grants a Capability for its runtime's sake.
 
 ### Sandbox layers
 
@@ -360,7 +360,7 @@ Publishers sign at `ruralz plugin push` with Sigstore, keyless or with a key, as
 | Command | Role in packaging |
 |---|---|
 | `ruralz plugin init` | Scaffold a PDK project, `plugin.yaml` and tests, pinning this CLI's PDK version |
-| `ruralz plugin build` | Compile with TinyGo or cargo, check the module as activation does, derive Phases and Capabilities; for TypeScript, bundle the script and link it to the PDK's engine behind the [import shim](#import-shim); for C#, Planned (M4: Traffic and Plugins), compile with the .NET SDK and put that shim in the place of the WASI functions its runtime imports; for a [filter of the proxy-wasm ABI](../reference/01-cli-and-api-surface.md#filters-of-the-proxy-wasm-abi), compile it with its SDK or take the module that the project names |
+| `ruralz plugin build` | Compile with TinyGo or cargo, check the module as activation does, derive Phases and Capabilities; for TypeScript, bundle the script and link it to the PDK's engine behind the [import shim](#import-shim); for C#, compile with the .NET SDK and put that shim in the place of the WASI functions its runtime imports; for a [filter of the proxy-wasm ABI](../reference/01-cli-and-api-surface.md#filters-of-the-proxy-wasm-abi), compile it with its SDK or take the module that the project names |
 | `ruralz plugin test` | Run `ruralz.plugintest.v1` cases on the same wazero host and limits as `ruralzd` |
 | `ruralz plugin push` | Publish to an OCI registry with its `ArtifactConfig`, sign, verify, print the digest |
 | `ruralz plugin inspect` | Show ABI, Phases, Capabilities, digest and signatures, flagging a module that disagrees with its `ArtifactConfig`; of a filter also the version of its ABI and the functions it imports that a Node does not serve |
@@ -465,7 +465,7 @@ Each PDK exports the four required functions, so a Plugin author exports only th
 | Rust | `wasm32-unknown-unknown` and `wasm32v1-none`, Rust 1.100.1 | `ruralz-pdk` crate | All, including `onChunk` | | Reference PDK: `no_std` with `alloc` and no dependencies, so no WASI; the `allocator` feature is a size-class allocator over the linear memory, `panic-handler` a panic handler that traps, and the `plugin!` macro emits the required exports, with an optional configure function; Phases are `#[unsafe(no_mangle)]` functions; 16 MiB suggested (hypothesis) |
 | Go / TinyGo | TinyGo, verified at 0.45.0, as a WASI reactor (`-target=wasip1 -buildmode=c-shared`); standard Go is not supported | `github.com/ravindu-rev/ruralz/sdk/go`, its own module | All, including `onChunk` | | Phases are `//go:wasmexport` functions; a package initializer, which `_initialize` runs, registers the configure handler with `pdk.SetConfigure`; the TinyGo runtime imports WASI's clock, random and `fd_write`, so its Plugins, the scaffold included, grant `clock.read`, `random.read` and `log.write`; 32 MiB suggested (hypothesis) |
 | TypeScript | QuickJS-ng for `wasm32-unknown-unknown`, prebuilt; esbuild, which needs Node.js 18 or newer ([source](https://registry.npmjs.org/esbuild/0.28.2)), bundles the script | `@ruralz/pdk`, an npm package | All, including `onChunk` | M3 | An exported function per Phase ([TypeScript PDK](#typescript-pdk)); [import shim](#import-shim), no WASI; 16 MiB suggested (hypothesis), of which an instance starts with 1 MiB or less (hypothesis) |
-| C# (experimental) | .NET 10 for `wasi-wasm`, compiled ahead of time by NativeAOT-LLVM, an experiment of the .NET team ([source](https://github.com/dotnet/runtimelab/tree/feature/NativeAOT-LLVM)) that runs on Windows x64 and on Linux x64 and arm64 | `Ruralz.Pdk`, a NuGet package | All, including `onChunk` | Planned (M4: Traffic and Plugins) | A static class with a method per Phase ([C# PDK](#c-pdk)); [import shim](#import-shim) over WASI 0.2; 16 MiB suggested (hypothesis), of which an instance starts with 15 MiB or less (hypothesis), the most of any PDK |
+| C# (experimental) | .NET 10 for `wasi-wasm`, compiled ahead of time by NativeAOT-LLVM, an experiment of the .NET team ([source](https://github.com/dotnet/runtimelab/tree/feature/NativeAOT-LLVM)) that runs on Windows x64 and on Linux x64 and arm64 | `Ruralz.Pdk`, a NuGet package | All, including `onChunk` | M4: Traffic and Plugins | A static class with a method per Phase ([C# PDK](#c-pdk)); [import shim](#import-shim) over WASI 0.2; 16 MiB suggested (hypothesis), of which an instance starts with 15 MiB or less (hypothesis), the most of any PDK |
 | AssemblyScript, C, Zig | Community PDKs from this specification | None from Ruralz | Any | Not planned | Specification and conformance suite |
 | Python | None selected | None | None | Not planned (OQ-wasm-plugin-system-11) | Revisit after M3 |
 
@@ -501,7 +501,7 @@ A script is interpreted, inside a guest whose loops the runtime interrupts, so c
 
 ### C# PDK
 
-Planned (M4: Traffic and Plugins). The C# PDK compiles a Plugin, together with the part of the .NET runtime that the Plugin uses, into one WebAssembly module. The compiler is NativeAOT-LLVM, an experimental fork of .NET's ahead-of-time compiler ([source](https://github.com/dotnet/runtimelab/tree/feature/NativeAOT-LLVM)). The NuGet package `Ruralz.Pdk` carries the typed calls of the Host Functions, a source generator that writes the exports of Plugin ABI v1, and the build files that set the compiler up for a Node. An author needs the .NET SDK and the WASI SDK in the versions that a project pins ([C# PDK toolchain](../engineering/02-repository-layout-and-conventions.md#c-pdk-toolchain)).
+The C# PDK compiles a Plugin, together with the part of the .NET runtime that the Plugin uses, into one WebAssembly module. The compiler is NativeAOT-LLVM, an experimental fork of .NET's ahead-of-time compiler ([source](https://github.com/dotnet/runtimelab/tree/feature/NativeAOT-LLVM)). The NuGet package `Ruralz.Pdk` carries the typed calls of the Host Functions, a source generator that writes the exports of Plugin ABI v1, and the build files that set the compiler up for a Node. An author needs the .NET SDK and the WASI SDK in the versions that a project pins ([C# PDK toolchain](../engineering/02-repository-layout-and-conventions.md#c-pdk-toolchain)).
 
 **This PDK is experimental**, as its compiler is:
 
@@ -572,7 +572,7 @@ An engine cannot know what a script will call, so the one of the TypeScript PDK 
 - **The linker** is Ruralz code in the CLI. It takes the engine as untrusted input, refuses what is not WebAssembly 2.0, and is a [fuzz target](../engineering/03-testing-and-quality-strategy.md#fuzzing).
 - **Reproducible.** One engine, script and set of Capabilities give the same bytes on every platform, and a bundle names no path of the machine it was made on, so a project built twice from one lockfile has one digest.
 
-**WASI 0.2 of a C# Plugin.** Planned (M4: Traffic and Plugins). The .NET runtime stands on the C library of the WASI SDK, which imports functions of WASI 0.2 ([source](https://github.com/WebAssembly/WASI/tree/v0.2.0/preview2)). A Node has none of them. `ruralz plugin build` puts a function of the module's own in the place of each: it does without the host, or calls the host's WASI shim ([Host Function table](#host-function-table)) where the Plugin declares the Capability for it. The imports of Host Functions stay as the compiler wrote them.
+**WASI 0.2 of a C# Plugin.** The .NET runtime stands on the C library of the WASI SDK, which imports functions of WASI 0.2 ([source](https://github.com/WebAssembly/WASI/tree/v0.2.0/preview2)). A Node has none of them. `ruralz plugin build` puts a function of the module's own in the place of each: it does without the host, or calls the host's WASI shim ([Host Function table](#host-function-table)) where the Plugin declares the Capability for it. The imports of Host Functions stay as the compiler wrote them.
 
 | WASI 0.2 | In the module |
 |---|---|
@@ -616,8 +616,8 @@ The harness is `internal/pluginhost/harness`: it loads a Plugin binary on the Pl
 | Phase cases | Declarative inputs and expected actions, mutations and logs | `ruralz plugin test` |
 | Host fakes | State Store, clock and random source with injectable failures, and State Store latency | `ruralz plugin test` |
 | Limit cases | Traps, deadline, memory, budget and parking match `ruralzd` | `ruralz plugin test` |
-| ABI conformance | Host Function, encoding and WASI tables; the Go/TinyGo, Rust and TypeScript scaffolds, and the C# one, Planned (M4: Traffic and Plugins), activate; a Plugin with only `request.headers.read` cannot read `authorization`; CONTINUE after an advisory error continues, after a sticky one gets `RZ-PLG-006`; a key handle signs, verifies and computes HMACs while no key byte reaches guest memory; secret fields reach only `rz_configure`, and guest logs redact them; no data crosses requests; trap, deadline and memory cases through each PDK's panic and allocation paths; a parked State Store call keeps its deadline | Ruralz CI, `test/conformance/plugin` ([Testing and quality strategy](../engineering/03-testing-and-quality-strategy.md#conformance-suites)) |
-| Filter corpus, Planned (M4: Traffic and Plugins) | Filters written against the published Rust SDK of the proxy-wasm ABI, built for each target of it: they change headers, read a body and answer for it, count in the shared data, hold requests for a timer, and report each value that the host serves | Ruralz CI, `test/conformance/plugin/proxywasm` |
+| ABI conformance | Host Function, encoding and WASI tables; the Go/TinyGo, Rust, TypeScript and C# scaffolds activate; a Plugin with only `request.headers.read` cannot read `authorization`; CONTINUE after an advisory error continues, after a sticky one gets `RZ-PLG-006`; a key handle signs, verifies and computes HMACs while no key byte reaches guest memory; secret fields reach only `rz_configure`, and guest logs redact them; no data crosses requests; trap, deadline and memory cases through each PDK's panic and allocation paths; a parked State Store call keeps its deadline | Ruralz CI, `test/conformance/plugin` ([Testing and quality strategy](../engineering/03-testing-and-quality-strategy.md#conformance-suites)) |
+| Filter corpus | Filters written against the published Rust SDK of the proxy-wasm ABI, built for each target of it: they change headers, read a body and answer for it, count in the shared data, hold requests for a timer, and report each value that the host serves | Ruralz CI, `test/conformance/plugin/proxywasm` |
 | Hot Reload case | A request spanning a swap finishes on the old version; a `state.read` swap at 20,000 requests/s (target) yields no `RZ-PLG-005` | Ruralz CI |
 | Fuzzing | Malformed pointers, lengths, header writes, memory growth past the limit; what a filter passes to the host functions of the proxy-wasm ABI; the engines, scripts and modules that the linker of the [import shim](#import-shim) takes | Ruralz CI |
 | End to end | A Route with the Plugin behind a local `ruralzd` | `ruralz test run` |
@@ -646,11 +646,11 @@ One wazero host-call microbenchmark measured 47.62 ns ([source](https://github.c
 | TypeScript: 1,000 loop steps of a script, each with a `Map` access | 1 ms or less typical (hypothesis) |
 | TypeScript: a 64 KiB JSON body, read and parsed | 3 ms or less typical (hypothesis) |
 | TypeScript: instance creation, the script's evaluation and `rz_configure` included | 3 ms or less typical (hypothesis) |
-| C#, Planned (M4: Traffic and Plugins): header-only Phase with its logic | 10 µs or less typical (hypothesis) |
-| C#, Planned (M4: Traffic and Plugins): 1,000 loop steps, each with a `Dictionary` access | 0.5 ms or less typical (hypothesis) |
-| C#, Planned (M4: Traffic and Plugins): a 64 KiB JSON body, read and parsed | 5 ms or less typical (hypothesis) |
-| C#, Planned (M4: Traffic and Plugins): instance creation, `rz_configure` included | 5 ms or less typical (hypothesis) |
-| Filter of the proxy-wasm ABI, Planned (M4: Traffic and Plugins): instance creation, a web application firewall with a large rule set | 1.5 s typical (hypothesis), 10 s at most (target) |
+| C#: header-only Phase with its logic | 10 µs or less typical (hypothesis) |
+| C#: 1,000 loop steps, each with a `Dictionary` access | 0.5 ms or less typical (hypothesis) |
+| C#: a 64 KiB JSON body, read and parsed | 5 ms or less typical (hypothesis) |
+| C#: instance creation, `rz_configure` included | 5 ms or less typical (hypothesis) |
+| Filter of the proxy-wasm ABI: instance creation, a web application firewall with a large rule set | 1.5 s typical (hypothesis), 10 s at most (target) |
 
 ### Sizing
 
@@ -670,7 +670,7 @@ By Little's law, busy instances per pool ≈ call rate × (guest time + State St
 
 The 2 GiB default cap (target) fits a reference Bundle of 20 pools × 4 busy instances × 16 MiB, 1.25 GiB (hypothesis), plus swap headroom; audit flags the 64 MiB `state.*` Plugin (guaranteed parked bound 12). [Capacity planning](../operations/03-capacity-planning.md) SHOULD budget `onChunk` per stream.
 
-The module of a TypeScript Plugin holds its script and so has a digest of its own: a Node compiles and accounts the engine once per Plugin, about 6.5 MiB of the compiled code limit each (hypothesis). The 512 MiB default (target) fits about 75 of them (hypothesis). A module of a C# Plugin, Planned (M4: Traffic and Plugins), holds its runtime in the same way: 0.8 to 3.2 MB (hypothesis), by what it uses of .NET's library. A small one is accounted at about 5.2 MiB (hypothesis), so the default fits about 95 (hypothesis).
+The module of a TypeScript Plugin holds its script and so has a digest of its own: a Node compiles and accounts the engine once per Plugin, about 6.5 MiB of the compiled code limit each (hypothesis). The 512 MiB default (target) fits about 75 of them (hypothesis). A module of a C# Plugin holds its runtime in the same way: 0.8 to 3.2 MB (hypothesis), by what it uses of .NET's library. A small one is accounted at about 5.2 MiB (hypothesis), so the default fits about 95 (hypothesis).
 
 ## Threat model
 
@@ -707,7 +707,7 @@ This is the Plugin part of the threat model [Security and identity](08-security-
 
 ## proxy-wasm adapter
 
-The adapter, Planned (M4: Traffic and Plugins), runs filters of the proxy-wasm ABI ([source](https://github.com/proxy-wasm/spec)) on the Plugin host. A filter is a Plugin whose `spec.abi` is `proxy-wasm`, and a `plugin` Policy uses it as any other Plugin. What this document says of instances, limits, memory, `RZ-PLG` codes, the fault breaker, `failureMode`, telemetry and the hot-swap holds for a filter too, except where this section says otherwise.
+The adapter runs filters of the proxy-wasm ABI ([source](https://github.com/proxy-wasm/spec)) on the Plugin host. A filter is a Plugin whose `spec.abi` is `proxy-wasm`, and a `plugin` Policy uses it as any other Plugin. What this document says of instances, limits, memory, `RZ-PLG` codes, the fault breaker, `failureMode`, telemetry and the hot-swap holds for a filter too, except where this section says otherwise.
 
 ```yaml
 apiVersion: ruralz/v1beta1
@@ -937,7 +937,7 @@ Each Policy of a filter has an instance of its own to start, and a Node builds t
 
 ## proxy-wasm stance
 
-Decision ([ADR-0005](../adr/0005-plugin-abi-v1.md)): Plugin ABI v1 is the only primary contract, and a proxy-wasm compatibility [adapter](#proxy-wasm-adapter) is Planned (M4: Traffic and Plugins); the proxy-wasm ABI lacks deny-by-default Capabilities, `onChunk` and the one-round-trip rule. The adapter runs filters that exist. What is written for Ruralz uses a PDK:
+Decision ([ADR-0005](../adr/0005-plugin-abi-v1.md)): Plugin ABI v1 is the only primary contract, since the proxy-wasm ABI lacks deny-by-default Capabilities, `onChunk` and the one-round-trip rule. A compatibility [adapter](#proxy-wasm-adapter) runs proxy-wasm filters that exist. What is written for Ruralz uses a PDK:
 
 | | Plugin ABI v1 | A filter through the adapter |
 |---|---|---|

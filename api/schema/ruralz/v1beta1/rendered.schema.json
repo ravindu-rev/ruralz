@@ -5777,17 +5777,17 @@
         },
         "backoff": {
           "$ref": "#/$defs/RetryBackoff",
-          "description": "Backoff bounds the wait before each retry, a random time up to its bound. Planned (M4: Traffic and Plugins).",
+          "description": "Backoff bounds the wait before each retry, a random time up to its bound.",
           "x-ruralz-since": 1
         },
         "budget": {
           "$ref": "#/$defs/RetryBudget",
-          "description": "Budget bounds the retries and hedges in flight to the Upstream on each Node. Planned (M4: Traffic and Plugins).",
+          "description": "Budget bounds the retries and hedges in flight to the Upstream on each Node.",
           "x-ruralz-since": 1
         },
         "hedgeDelay": {
           "$ref": "#/$defs/Duration",
-          "description": "HedgeDelay is how long the first attempt may go without response headers before the Node sends the request to another Endpoint too and takes the answer that comes first; unset, it never does. Only for requests that may be sent twice: http, queries of graphql and the grpc methods whose descriptors call them idempotent. Planned (M4: Traffic and Plugins).",
+          "description": "HedgeDelay is how long the first attempt may go without response headers before the Node sends the request to another Endpoint too and takes the answer that comes first; unset, it never does. Only for requests that may be sent twice: http, queries of graphql and the grpc methods whose descriptors call them idempotent.",
           "x-ruralz-since": 1
         },
         "perTryTimeout": {

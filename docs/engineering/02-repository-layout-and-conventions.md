@@ -130,7 +130,7 @@ github.com/ravindu-rev/ruralz
 | `internal/` | Every non-public Go package; the default home for new code | Feature documents (content); this document (boundaries) | M0 |
 | `pkg/` | Public Go API: the configuration types of each apiVersion, `pkg/config/v1alpha1` and `pkg/config/v1beta1`; product SemVer from `1.0.0` | [Release](04-release-versioning-and-compatibility.md) | M0; `v1beta1` M3 |
 | `api/` | Protos, generated JSON Schema, OpenAPI; the importable `api/schema` package has the same promise as `pkg/` | This document (layout); contract owners (content) | M0 schema; M2 protos and OpenAPI |
-| `sdk/` | Plugin PDKs, each with the `LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES` its published package carries ([Publishing the PDKs](04-release-versioning-and-compatibility.md#publishing-the-pdks)); the Go PDK is its own module, tagged `sdk/go/vX.Y.Z` on its own SemVer; the TypeScript PDK is an npm package with its engine's crate in `engine/` ([TypeScript PDK toolchain](#typescript-pdk-toolchain)); the C# PDK is a NuGet package ([C# PDK toolchain](#c-pdk-toolchain)) | [WASM plugin system](../architecture/05-wasm-plugin-system.md#sdk-matrix) | M2 Go and Rust; M3 TypeScript; C# Planned (M4: Traffic and Plugins) |
+| `sdk/` | Plugin PDKs, each with the `LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES` its published package carries ([Publishing the PDKs](04-release-versioning-and-compatibility.md#publishing-the-pdks)); the Go PDK is its own module, tagged `sdk/go/vX.Y.Z` on its own SemVer; the TypeScript PDK is an npm package with its engine's crate in `engine/` ([TypeScript PDK toolchain](#typescript-pdk-toolchain)); the C# PDK is a NuGet package ([C# PDK toolchain](#c-pdk-toolchain)) | [WASM plugin system](../architecture/05-wasm-plugin-system.md#sdk-matrix) | M2 Go and Rust; M3 TypeScript; M4 C# |
 | `console/` | Ruralz Console source, a React and TypeScript SPA | [Control plane and GitOps](../architecture/04-control-plane-and-gitops.md) (content); this document (toolchain) | M2 |
 | `deploy/` | Dockerfile, systemd units and helper, alert rules and Grafana dashboards; Helm chart, whose `files/grafana/` is a generated copy of `grafana/`, CRDs ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)) | [Deployment topologies](../operations/01-deployment-topologies.md) | M1; M2 chart and CRDs |
 | `test/`, `examples/` | Suites needing built binaries or a State Store, fixtures; example Bundles and, in `examples/tests/`, cases for them that `ruralz test run` takes | [Testing and quality strategy](03-testing-and-quality-strategy.md) | M1 |
@@ -188,7 +188,7 @@ The root of the engine's Cargo workspace is `sdk/Cargo.toml`, above the engine a
 
 ### C# PDK toolchain
 
-The NuGet package of the [C# PDK](../architecture/05-wasm-plugin-system.md#c-pdk), Planned (M4: Traffic and Plugins), holds two assemblies: the library, in `sdk/dotnet/src/Ruralz.Pdk/`, and the source generator that writes a Plugin's exports, in `sdk/dotnet/src/Ruralz.Pdk.Generators/`. Beside them it holds the build files of `sdk/dotnet/build/`, with the C source that the linker adds to every module. `make pdk-dotnet` builds all of it below `sdk/dotnet/bin/`, which Git ignores; the release, the CLI's integration tests and the Plugin ABI suite take the package from there. Each tool has a row with its license in [CI tooling](01-tech-stack-and-libraries.md#ci-tooling).
+The NuGet package of the [C# PDK](../architecture/05-wasm-plugin-system.md#c-pdk) holds two assemblies: the library, in `sdk/dotnet/src/Ruralz.Pdk/`, and the source generator that writes a Plugin's exports, in `sdk/dotnet/src/Ruralz.Pdk.Generators/`. Beside them it holds the build files of `sdk/dotnet/build/`, with the C source that the linker adds to every module. `make pdk-dotnet` builds all of it below `sdk/dotnet/bin/`, which Git ignores; the release, the CLI's integration tests and the Plugin ABI suite take the package from there. Each tool has a row with its license in [CI tooling](01-tech-stack-and-libraries.md#ci-tooling).
 
 | Role | Tool | Rule |
 |---|---|---|
@@ -564,7 +564,7 @@ Markers on a type declaration apply to its definition; markers on a field apply 
 
 ### Release milestone and tracks
 
-`internal/milestone` decides what a release serves. Its constant `Release` (3 in this release) is the newest milestone the release serves, all of it. A milestone can exit per track, as M3 did, so that a release serves some of its items while others stay Planned. A list beside `Release`, `event-publishing` in this release, therefore holds the slugs of the exited tracks of the milestone in progress. The tracks:
+`internal/milestone` decides what a release serves. Its constant `Release` (3 in this release) is the newest milestone the release serves, all of it. A milestone can exit per track, as M3 did, so that a release serves some of its items while others stay Planned. A list beside `Release`, `event-publishing` and `traffic-plugins` in this release, therefore holds the slugs of the exited tracks of the milestone in progress. The tracks:
 
 | Track | Slug | Marker | Document tag |
 |---|---|---|---|
@@ -726,7 +726,7 @@ An admin sets the repository's GitHub settings below in GitHub itself; no code i
 | Releases | Immutable releases: a published release's assets and tag never change |
 | No API | The public visibility and repository link of the packages `ghcr.io/ravindu-rev/ruralzd`, `ghcr.io/ravindu-rev/ruralz-control` and `ghcr.io/ravindu-rev/charts/ruralz`, set by hand after the first push of each ([Release runbook](04-release-versioning-and-compatibility.md#release-runbook)) |
 
-The [Release runbook](04-release-versioning-and-compatibility.md#release-runbook) also holds the settings of the `ruralz-pdk` crate on crates.io, of the `@ruralz/pdk` package on npm and, Planned (M4: Traffic and Plugins), of the `Ruralz.Pdk` package on nuget.org.
+The [Release runbook](04-release-versioning-and-compatibility.md#release-runbook) also holds the settings of the `ruralz-pdk` crate on crates.io, of the `@ruralz/pdk` package on npm and of the `Ruralz.Pdk` package on nuget.org.
 
 ## CI stages
 

@@ -25,11 +25,10 @@ Pack name: **M4** Event protocols + multi-region. M4 completes differentiator (4
 
 ### M4 scope
 
-M4 exits per track, in the order of the table, and three are left: Traffic and Plugins, Event ingress, and Multi-region ([Release milestone and tracks](../engineering/02-repository-layout-and-conventions.md#release-milestone-and-tracks)). A release serves the items of the tracks that have exited, and those of no track once they are built.
+M4 exits per track, in the order of the table, and two are left: Event ingress and Multi-region ([Release milestone and tracks](../engineering/02-repository-layout-and-conventions.md#release-milestone-and-tracks)). A release serves the items of the tracks that have exited, and those of no track once they are built.
 
 | Track | Planned (M4) items |
 |---|---|
-| Traffic and Plugins | Request hedging, `retries.budget` and `retries.backoff` (Traffic management); proxy-wasm adapter on the same host ([ADR-0005](../adr/0005-plugin-abi-v1.md)); C# PDK in `sdk/` |
 | Event ingress | Topic ingress by the event sources of a Gateway, and async agents; `mqtt` and `mqtts` listeners, the embedded MQTT broker mode ([ADR-0020](../adr/0020-per-message-routing.md)); the `ruralz_ingress_*` metrics |
 | Multi-region | Cells across Regions; relay (TB-13): a read-only regional Ruralz Control, peer CA role relay on 8092, server CA on 8091; relay version skew; regional (default), divided and home Region Quota patterns; topology T9 multi-region with Cells; optional `postgres` Control Store |
 | None | The end of `ruralz/v1alpha1` |

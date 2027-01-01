@@ -9,6 +9,10 @@ or by key with the key's ID, and whether it verifies under the plugins policy
 of the trust policy file. A module whose ABI, Phases or Capabilities differ
 from its ArtifactConfig's is named on standard error.
 
+For a filter of the proxy-wasm ABI these are the version of the ABI, the Phases
+that it has a callback for, the Capabilities that its imports could use and
+the functions it imports that a Node does not serve.
+
 Arguments:
   REFERENCE  The Plugin artifact, by tag or digest
 

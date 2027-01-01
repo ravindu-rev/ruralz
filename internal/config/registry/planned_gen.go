@@ -16,11 +16,7 @@ func plannedFeatures() []Feature {
 		{Kind: "Gateway", Path: "spec.listeners[].mqtt", Planned: milestone.Item{Milestone: 4, Track: "event-ingress"}},
 		{Kind: "Gateway", Path: "spec.listeners[].protocol", Value: "mqtt", Planned: milestone.Item{Milestone: 4, Track: "event-ingress"}},
 		{Kind: "Gateway", Path: "spec.listeners[].protocol", Value: "mqtts", Planned: milestone.Item{Milestone: 4, Track: "event-ingress"}},
-		{Kind: "Plugin", Path: "spec.abi", Value: "proxy-wasm", Planned: milestone.Item{Milestone: 4, Track: "traffic-plugins"}},
 		{Kind: "Route", Path: "spec.eventSources", Planned: milestone.Item{Milestone: 4, Track: "event-ingress"}},
 		{Kind: "Route", Path: "spec.match.topic", Planned: milestone.Item{Milestone: 4, Track: "event-ingress"}},
-		{Kind: "Upstream", Path: "spec.retries.backoff", Planned: milestone.Item{Milestone: 4, Track: "traffic-plugins"}},
-		{Kind: "Upstream", Path: "spec.retries.budget", Planned: milestone.Item{Milestone: 4, Track: "traffic-plugins"}},
-		{Kind: "Upstream", Path: "spec.retries.hedgeDelay", Planned: milestone.Item{Milestone: 4, Track: "traffic-plugins"}},
 	}
 }

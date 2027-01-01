@@ -829,7 +829,7 @@ Plugins are a Node's only third-party code, so the sandbox is the whole TB-2 def
 
 | Control | Design |
 |---|---|
-| Isolation | wazero; the host is reachable only through the Host Functions of Plugin ABI v1 or, Planned (M4: Traffic and Plugins), those that the [proxy-wasm adapter](05-wasm-plugin-system.md#proxy-wasm-adapter) serves |
+| Isolation | wazero; the host is reachable only through the Host Functions of Plugin ABI v1 or those that the [proxy-wasm adapter](05-wasm-plugin-system.md#proxy-wasm-adapter) serves |
 | Capabilities | Deny by default; RZ-CFG-050 for imports that request more than `Plugin.spec.capabilities`, and `RZ-PLG-006` for a call of a proxy-wasm filter beyond them |
 | Credential headers | Hidden unless a separate, flagged credential Capability is granted |
 | Memory | `limits.memoryBytes` held by each instance's memory allocator, which refuses a grow past it, since wazero's page limit defaults to 4 GiB ([source](https://github.com/wazero/wazero/blob/main/config.go)); `limits.maxPluginMemoryBytes` caps the Node |

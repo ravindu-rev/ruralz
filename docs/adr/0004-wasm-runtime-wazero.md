@@ -10,7 +10,7 @@ status: accepted
 
 Differentiator (1), the WASM plugin system, runs operator-installed Plugins inside every Node of Ruralz Gateway (`ruralzd`) under Plugin ABI v1 ([ADR-0005](0005-plugin-abi-v1.md)). Principle P6 requires a sandbox with deny-by-default Capabilities and declared limits (`limits.memoryBytes`, `limits.timeout`) in which a faulty Plugin fails only its own Policy ([Vision](../vision/01-vision-and-positioning.md#principles)).
 
-Which WebAssembly runtime executes Plugins in a `CGO_ENABLED=0` static binary ([ADR-0001](0001-implementation-language-go.md)), under an Apache-2.0-compatible license, with enforceable memory and time limits? The proxy-wasm adapter is Planned (M4: Traffic and Plugins).
+Which WebAssembly runtime executes Plugins in a `CGO_ENABLED=0` static binary ([ADR-0001](0001-implementation-language-go.md)), under an Apache-2.0-compatible license, with enforceable memory and time limits?
 
 ## Decision drivers
 
@@ -117,7 +117,7 @@ flowchart LR
 ### mosn proxy-wasm-go-host
 
 - Good, because it would run proxy-wasm filters without new host code.
-- Bad, because it was last pushed in 2024 ([source](https://github.com/mosn/proxy-wasm-go-host)), pins wazero v1.2.1 beside `wasmer-go`, and its original repository is gone ([source](https://github.com/tetratelabs/proxy-wasm-go-host)); the Planned (M4: Traffic and Plugins) adapter is Ruralz code on this runtime instead.
+- Bad, because it was last pushed in 2024 ([source](https://github.com/mosn/proxy-wasm-go-host)), pins wazero v1.2.1 beside `wasmer-go`, and its original repository is gone ([source](https://github.com/tetratelabs/proxy-wasm-go-host)); the adapter is Ruralz code on this runtime instead.
 
 ## More information
 

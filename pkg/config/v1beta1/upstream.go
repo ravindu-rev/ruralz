@@ -281,17 +281,14 @@ type Retries struct {
 	// RetryOn decides whether an attempt is retried; default a method-dependent rule over connect and reset errors and status 503.
 	// +ruralz:cel=request,response,error,attempt,upstream:bool
 	RetryOn string `json:"retryOn,omitempty"`
-	// Backoff bounds the wait before each retry, a random time up to its bound. Planned (M4: Traffic and Plugins).
+	// Backoff bounds the wait before each retry, a random time up to its bound.
 	// +ruralz:since=1
-	// +ruralz:planned=M4:traffic-plugins
 	Backoff *RetryBackoff `json:"backoff,omitempty"`
-	// Budget bounds the retries and hedges in flight to the Upstream on each Node. Planned (M4: Traffic and Plugins).
+	// Budget bounds the retries and hedges in flight to the Upstream on each Node.
 	// +ruralz:since=1
-	// +ruralz:planned=M4:traffic-plugins
 	Budget *RetryBudget `json:"budget,omitempty"`
-	// HedgeDelay is how long the first attempt may go without response headers before the Node sends the request to another Endpoint too and takes the answer that comes first; unset, it never does. Only for requests that may be sent twice: http, queries of graphql and the grpc methods whose descriptors call them idempotent. Planned (M4: Traffic and Plugins).
+	// HedgeDelay is how long the first attempt may go without response headers before the Node sends the request to another Endpoint too and takes the answer that comes first; unset, it never does. Only for requests that may be sent twice: http, queries of graphql and the grpc methods whose descriptors call them idempotent.
 	// +ruralz:since=1
-	// +ruralz:planned=M4:traffic-plugins
 	HedgeDelay *Duration `json:"hedgeDelay,omitempty"`
 }
 

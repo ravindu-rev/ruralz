@@ -134,7 +134,7 @@ plus the streaming hook **`onChunk`**, invoked per SSE event, WebSocket message,
 | License | Apache-2.0 everything; DCO; Revington trademark policy | ADR-0002 |
 | Config | YAML 1.2 + JSON Schema, restricted YAML profile, Kubernetes-style resources, strategic-merge overlays | ADR-0003 |
 | WASM runtime | wazero: repository `github.com/wazero/wazero`, Go module path `github.com/tetratelabs/wazero` (pure Go). | ADR-0004 |
-| Plugin ABI | Custom capability-based Plugin ABI v1 with Extism-style memory/Host Function conventions; proxy-wasm compatibility adapter `Planned (M4: Traffic and Plugins)` | ADR-0005 |
+| Plugin ABI | Custom capability-based Plugin ABI v1 with Extism-style memory/Host Function conventions; proxy-wasm compatibility adapter | ADR-0005 |
 | Control Store | Embedded `hashicorp/raft` with `github.com/hashicorp/raft-boltdb/v2` (v2.4.2 or newer) on `go.etcd.io/bbolt`; mutual-TLS peer transport on 8092; MPL-2.0 modules only as named exceptions: `hashicorp/raft`, `raft-boltdb/v2` and, linked through `go-metrics`, `go-immutable-radix` and `golang-lru` are MPL-2.0, and `bbolt`, `go-msgpack/v2`, `go-hclog` and `go-metrics` are MIT; `postgres` optional behind an interface, Planned (M4: Multi-region). | ADR-0006 |
 | Control Stream | Own gRPC snapshot+delta protocol with xDS-style ACK/NACK, built with `connectrpc.com/connect` in gRPC mode on both ends; protos gated by `buf breaking`; NOT xDS, NOT go-control-plane | ADR-0007 |
 | Rate limiting | Local token bucket per Node at a per-Node ceiling + GCRA in the State Store (single Lua EVAL); fail-open by default with over-admission bounded by N × per-Node ceiling, configurable per Policy (section 8.8) | ADR-0008 |

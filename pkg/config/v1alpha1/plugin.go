@@ -87,9 +87,8 @@ type PluginABI string
 const (
 	// PluginABIV1 is Plugin ABI v1.
 	PluginABIV1 PluginABI = "ruralz.plugin.v1"
-	// PluginABIProxyWasm is the proxy-wasm ABI, versions 0.1.0, 0.2.0 and 0.2.1, which an adapter runs. Planned (M4: Traffic and Plugins).
+	// PluginABIProxyWasm is the proxy-wasm ABI, versions 0.1.0, 0.2.0 and 0.2.1, which an adapter runs.
 	// +ruralz:since=4
-	// +ruralz:planned=M4:traffic-plugins
 	PluginABIProxyWasm PluginABI = "proxy-wasm"
 )
 

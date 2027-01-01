@@ -95,7 +95,7 @@ Ruralz treats configuration as code: a Bundle in Git is validated, rendered, dif
 | OpenAPI document serving | Planned (M5) | Ruralz Gateway serves the exported document for a `Route` set; design per OQ-vision-and-positioning-11, and until then operators publish the exported file | [CLI and API surface: CLI command tree](../reference/01-cli-and-api-surface.md#cli-command-tree) |
 | Postman collection export | 0.2.0 | `ruralz bundle export postman` emits a collection for the same `Route` resources | [CLI and API surface: Bundle exports](../reference/01-cli-and-api-surface.md#bundle-exports) |
 | Graphviz DOT export | 0.2.0 | `ruralz bundle export dot` emits a DOT graph of `Route`, `Policy` and `Upstream` resources | [CLI and API surface: Bundle exports](../reference/01-cli-and-api-surface.md#bundle-exports) |
-| Plugin project scaffolding | 0.2.0 | `ruralz plugin init` scaffolds a `Plugin` project with the Rust, TinyGo or TypeScript PDK; C# Planned (M4: Traffic and Plugins) | [WASM plugin system: SDK matrix](../architecture/05-wasm-plugin-system.md#sdk-matrix) |
+| Plugin project scaffolding | 0.2.0 | `ruralz plugin init` scaffolds a `Plugin` project with the Rust, TinyGo, TypeScript or C# PDK | [WASM plugin system: SDK matrix](../architecture/05-wasm-plugin-system.md#sdk-matrix) |
 | Plugin build, test and publishing | 0.2.0 | `ruralz plugin build` compiles to WASM for Plugin ABI v1; `ruralz plugin test` runs on the same wazero host as `ruralzd`; `ruralz plugin push` publishes and signs; `ruralz plugin inspect` shows ABI, Phases and Capabilities | [WASM plugin system: Plugin commands](../architecture/05-wasm-plugin-system.md#plugin-commands) |
 | Kubernetes CRDs and Helm chart | 0.2.0 | CRDs in `ruralz.io/v1alpha1` and `ruralz.io/v1beta1`, mirroring every kind, and a Helm chart ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)) | [Configuration model: Kubernetes mapping](../architecture/02-configuration-model.md#kubernetes-mapping) |
 
@@ -124,7 +124,7 @@ Ruralz shapes traffic with `Route` composition, CEL ([ADR-0019](../adr/0019-expr
 | Static (mock) responses | 0.2.0 | A `plugin` Policy short-circuits a request Phase with a static response; a built-in type per OQ-feature-catalog-3 | [Data plane: Short-circuit](../architecture/03-data-plane.md#short-circuit) |
 | WASM Plugins in every Phase | 0.2.0 | `Plugin` on Plugin ABI v1, attached by a `plugin` Policy in any Phase, run by wazero with deny-by-default Capabilities; the chunks of `onChunk` come from the streaming protocols and AI streams | [WASM plugin system: Plugin ABI v1](../architecture/05-wasm-plugin-system.md#plugin-abi-v1) |
 | Plugin hot-swap with canary percentage | 0.2.0 | A new `Plugin` digest arrives in a new Revision, compiled once per digest and swapped by Hot Reload, optionally to a canary share of traffic | [WASM plugin system: Hot-swap lifecycle](../architecture/05-wasm-plugin-system.md#hot-swap-lifecycle) |
-| proxy-wasm ABI adapter | Planned (M4: Traffic and Plugins) | An adapter runs modules written against the proxy-wasm ABI inside the Plugin host | [WASM plugin system: proxy-wasm adapter](../architecture/05-wasm-plugin-system.md#proxy-wasm-adapter) |
+| proxy-wasm ABI adapter | 0.6.0 | An adapter runs modules written against the proxy-wasm ABI inside the Plugin host | [WASM plugin system: proxy-wasm adapter](../architecture/05-wasm-plugin-system.md#proxy-wasm-adapter) |
 | JSON Schema response validation | Planned (M5) | `validation.json-schema` extended to response Phases per OQ-feature-catalog-3; a validation-class `plugin` Policy meanwhile | [Configuration model: Policy](../architecture/02-configuration-model.md#policy) |
 | Response compression | Planned (M5) | A `Policy` of a built-in compression type, not yet registered, at `Gateway` or `Route` scope in `onResponse`; type per OQ-feature-catalog-3 | [Data plane: Filter Chain execution](../architecture/03-data-plane.md#filter-chain-execution) |
 | Faster JSON decoding for merges and transforms | Planned (M5) | The JSON decoder behind `composition` merges, `transform.response` and `validation.json-schema` (OQ-feature-catalog-11) | [Data plane: Transform Policies](../architecture/03-data-plane.md#transform-policies) |
@@ -274,12 +274,12 @@ Ruralz rate limiting is a local token bucket at a per-Node ceiling plus GCRA in 
 | Circuit breakers and bulkheads | 0.1.0 | `Upstream` `circuitBreaker` (`consecutiveFailures`, `openDuration`, `maxConnections`) with CEL `failureWhen` over `response.status` and `error`, behind fixed guards: at least 20 legs in a rolling 10 s window, at least 50% of them failed, and 3 probe successes to close (target); an open breaker fails fast with an `RZ-UP` code | [Traffic management and resilience: Circuit breakers](../architecture/09-traffic-management-and-resilience.md#circuit-breakers) |
 | Health checks and outlier detection | 0.1.0 | Active probes and passive ejection per Node on each `Upstream`, with stalled attempts making an Endpoint suspect after `healthCheck.stallTimeout` and HTTP/2 connections closed when a ping goes unanswered for `healthCheck.pingTimeout` | [Traffic management and resilience: Health checking and outlier detection](../architecture/09-traffic-management-and-resilience.md#health-checking-and-outlier-detection) |
 | Granular timeouts | 0.1.0 | `Route` `timeout`, `Upstream` `timeout`, `retries.perTryTimeout`, `connectTimeout`, `tls.handshakeTimeout` and Policy `stateStoreTimeout`, nested per request, leg, attempt, dial and TLS handshake | [Traffic management and resilience: Deadlines](../architecture/09-traffic-management-and-resilience.md#deadlines) |
-| Retries with a retry budget | 0.1.0 | `retries.attempts` and CEL `retryOn` with full-jitter backoff; retries in flight capped at max(3, 20% of the legs in flight) (target); other bounds by `retries.backoff` and `retries.budget`, Planned (M4: Traffic and Plugins) | [Traffic management and resilience: Retries](../architecture/09-traffic-management-and-resilience.md#retries) |
+| Retries with a retry budget | 0.1.0 | `retries.attempts` and CEL `retryOn` with full-jitter backoff; retries in flight capped at max(3, 20% of the legs in flight) (target); other bounds by `retries.backoff` and `retries.budget` | [Traffic management and resilience: Retries](../architecture/09-traffic-management-and-resilience.md#retries) |
 | Load shedding | 0.1.0 | A fixed ceiling of 20,000 in-flight units per Node (target); a request past it gets 503 `RZ-RT-005` at once, never queued | [Data plane: Bounded resources](../architecture/03-data-plane.md#bounded-resources) |
 | IP filtering | 0.1.0 | `authz.ip` by CIDR on `source.ip`, which `Gateway` `trustedProxies` and listener `proxyProtocol` (PROXY protocol v2) derive behind load balancers | [Security and identity: IP filtering and GeoIP](../architecture/08-security-and-identity.md#ip-filtering-and-geoip) |
 | User-agent filtering | 0.1.0 | `authz.cel` `config.rule` matching `request.headers["user-agent"]`; a list beyond the `RZ-CFG-015` cost bound of 10,000 units (target) uses a `plugin` Policy | [Security and identity: Authorization](../architecture/08-security-and-identity.md#authorization) |
 | GeoIP filtering | 0.2.0 | `authz.geoip` by ISO 3166 country from a local MaxMind-format database, read with `github.com/oschwald/maxminddb-golang` from the `RURALZ_GEOIP_DATABASE_FILE` file, which the Node reads again when it changes, keeping the last valid database under `geoip_database_stale`; a `source.country` CEL variable per OQ-security-and-identity-14 | [Security and identity: IP filtering and GeoIP](../architecture/08-security-and-identity.md#ip-filtering-and-geoip) |
-| Request hedging | Planned (M4: Traffic and Plugins) | `retries.hedgeDelay`: a second attempt to another Endpoint once the first has had no answer for that long, and the first good answer counts; for idempotent `http` methods, `graphql` queries and unary `grpc` calls whose descriptors declare an idempotency level, with an empty or buffered body; it spends one of `retries.attempts` and retry budget | [Traffic management and resilience: Hedging](../architecture/09-traffic-management-and-resilience.md#hedging) |
+| Request hedging | 0.6.0 | `retries.hedgeDelay`: a second attempt to another Endpoint once the first has had no answer for that long, and the first good answer counts; for idempotent `http` methods, `graphql` queries and unary `grpc` calls whose descriptors declare an idempotency level, with an empty or buffered body; it spends one of `retries.attempts` and retry budget | [Traffic management and resilience: Hedging](../architecture/09-traffic-management-and-resilience.md#hedging) |
 | Multi-region Cells | Planned (M4: Multi-region) | One `Cluster` and State Store per Region, optionally with a regional Ruralz Control, whose Nodes turn to the home Region's while it is lost; regional or global quotas | [Scalability and distributed state: Multi-region](../architecture/11-scalability-and-distributed-state.md#multi-region) |
 
 ## Observability
@@ -343,16 +343,16 @@ Counts of catalog rows per category and status, a release or a milestone still p
 | Category | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | 0.5.0 | 0.6.0 | M4 | M5 | Total |
 |---|---|---|---|---|---|---|---|---|---|
 | CI/CD, GitOps and development tools | 12 | 15 | 1 | 1 | 0 | 0 | 0 | 2 | 31 |
-| Request and response transformation | 16 | 3 | 0 | 0 | 0 | 0 | 1 | 3 | 23 |
+| Request and response transformation | 16 | 3 | 0 | 0 | 0 | 1 | 0 | 3 | 23 |
 | Security | 10 | 3 | 0 | 0 | 0 | 0 | 0 | 1 | 14 |
 | Routing | 9 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 11 |
 | Authentication and authorization | 9 | 6 | 0 | 0 | 0 | 1 | 0 | 0 | 16 |
 | AI gateway | 0 | 0 | 25 | 0 | 0 | 2 | 0 | 1 | 28 |
 | Services connectivity | 2 | 1 | 1 | 9 | 2 | 5 | 2 | 3 | 25 |
-| Traffic management | 14 | 1 | 0 | 0 | 0 | 0 | 2 | 0 | 17 |
+| Traffic management | 14 | 1 | 0 | 0 | 0 | 1 | 1 | 0 | 17 |
 | Observability | 10 | 1 | 2 | 0 | 0 | 0 | 0 | 3 | 16 |
 | API governance and monetization | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 4 |
-| Total | 85 | 32 | 29 | 10 | 2 | 8 | 5 | 14 | 185 |
+| Total | 85 | 32 | 29 | 10 | 2 | 10 | 3 | 14 | 185 |
 
 Not planned: 13 features, listed in [Not planned](#not-planned).
 
@@ -365,8 +365,8 @@ flowchart LR
     C --> R3["0.3.0: 29"]
     C --> R4["0.4.0: 10"]
     C --> R5["0.5.0: 2"]
-    C --> R6["0.6.0: 8"]
-    C --> M4["Planned (M4): 5"]
+    C --> R6["0.6.0: 10"]
+    C --> M4["Planned (M4): 3"]
     C --> M5["Planned (M5): 14"]
 ```
 
