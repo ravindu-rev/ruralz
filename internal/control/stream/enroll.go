@@ -308,7 +308,7 @@ func (s *Service) claim(ctx context.Context, source string, req *controlv1.Enrol
 	}
 	key := keyOf(source, cluster)
 	if after, ok := s.sources.take(key); !ok {
-		return enrollRequest{}, key, shedError(after, "too many Enroll requests from %s; retry in %s", key.host, after.Round(time.Second))
+		return enrollRequest{}, key, shedError(after, "too many Enroll requests from %s; retry in %s", key.from, after.Round(time.Second))
 	}
 	if !account && out.Token == nil {
 		s.sources.fail(key)
@@ -322,7 +322,7 @@ func (s *Service) claim(ctx context.Context, source string, req *controlv1.Enrol
 	}
 	if account {
 		var err error
-		if out.Account, err = s.account(ctx, key, text); err != nil {
+		if out.Account, err = s.account(ctx, key, source, text); err != nil {
 			return enrollRequest{}, key, err
 		}
 	}
@@ -450,7 +450,7 @@ func (t *term) enroll(ctx context.Context, _ controlstore.PeerIdentity, payload 
 	key := keyOf(req.Source, cluster)
 	if d := t.sources.locked(key); d > 0 {
 		t.s.met.enrolled(resultRejected, 1)
-		return refusalOf(shedError(d, "Enroll is locked for %s for %s after %d rejected tokens", key.host, d.Round(time.Second), lockFailures)), nil
+		return refusalOf(shedError(d, "Enroll is locked for %s for %s after %d rejected tokens", key.from, d.Round(time.Second), lockFailures)), nil
 	}
 	a, err := t.redeem(ctx, req, pub)
 	if err == nil {

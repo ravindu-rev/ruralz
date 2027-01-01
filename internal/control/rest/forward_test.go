@@ -21,6 +21,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
+	"github.com/ravindu-rev/ruralz/internal/netaddr"
 	"github.com/ravindu-rev/ruralz/internal/portlimit"
 	"github.com/ravindu-rev/ruralz/internal/portlimit/portlimittest"
 )
@@ -122,15 +123,15 @@ func (l busyLeader) next(t *testing.T) task {
 	return portlimittest.Receive(t, "a request at the leader", l.tasks)
 }
 
-// holds returns what the requests hold of b now, all of them and by address.
-func (b *budget) holds() (all int64, by map[string]int64) {
+// holds returns what the requests hold of b now, all of them and by source.
+func (b *budget) holds() (all int64, by map[netaddr.Source]int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.held, maps.Clone(b.by)
 }
 
 // nothingHeld waits until the requests of a follower hold no place and no
-// byte, nor an address in the counts.
+// byte, nor a source in the counts.
 func nothingHeld(t *testing.T, r *gitRig) {
 	t.Helper()
 	for _, b := range []*budget{r.calls, r.uploads, r.waiting} {

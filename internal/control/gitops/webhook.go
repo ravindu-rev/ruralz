@@ -22,6 +22,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/netaddr"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -34,7 +35,7 @@ const MaxWebhookBytes = 25 << 20
 
 // The rates of webhook requests (target)
 // (docs/architecture/04-control-plane-and-gitops.md "Change detection and
-// pull request validation"): one address may send hookBurst at once and
+// pull request validation"): one source may send hookBurst at once and
 // hookRate a second in the long run, and all together ten times as many.
 const (
 	hookBurst = 30
@@ -54,7 +55,7 @@ const signingToken = "whsec_"
 // a trigger: nothing of the body is read but its bytes, so a request sent
 // twice costs a fetch and tells nothing. A refused request is RZ-CP-018.
 func (c *Controller) Webhook(ctx context.Context, h http.Header, body io.Reader, address string) error {
-	if !c.hooks.admit(address) {
+	if !c.hooks.admit(netaddr.SourceOf(address)) {
 		return errcode.Errorf(CodeWebhook, "too many webhook requests")
 	}
 	forms := signatures(h)
@@ -190,13 +191,13 @@ func signatures(h http.Header) []signature {
 	return out
 }
 
-// hookLimit limits the webhook requests of each address and of all.
+// hookLimit limits the webhook requests of each source and of all.
 type hookLimit struct {
 	clk clock.Clock
 
 	mu   sync.Mutex
 	all  bucket
-	from map[string]*bucket
+	from map[netaddr.Source]*bucket
 }
 
 // bucket is a token bucket: what it spent of its burst at a time.
@@ -207,7 +208,7 @@ type bucket struct {
 
 // newHookLimit returns limits nothing has used.
 func newHookLimit(clk clock.Clock) *hookLimit {
-	return &hookLimit{clk: clk, from: map[string]*bucket{}}
+	return &hookLimit{clk: clk, from: map[netaddr.Source]*bucket{}}
 }
 
 // refill returns b as it is at now, given back rate a second.
@@ -215,15 +216,15 @@ func (b bucket) refill(now time.Time, rate float64) bucket {
 	return bucket{spent: max(0, b.spent-now.Sub(b.at).Seconds()*rate), at: now}
 }
 
-// admit counts a request from address and reports whether it is within the
-// limits. An address over its own limit uses nothing of the shared one, and
-// a new address is remembered only within it, which bounds how many are.
-func (l *hookLimit) admit(address string) bool {
+// admit counts a request from a source and reports whether it is within the
+// limits. A source over its own limit uses nothing of the shared one, and a
+// new source is remembered only within it, which bounds how many are.
+func (l *hookLimit) admit(from netaddr.Source) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.clk.Now()
 	mine := bucket{at: now}
-	if b := l.from[address]; b != nil {
+	if b := l.from[from]; b != nil {
 		if mine = b.refill(now, hookRate); mine.spent+1 > hookBurst {
 			return false
 		}
@@ -234,7 +235,7 @@ func (l *hookLimit) admit(address string) bool {
 	}
 	all.spent++
 	mine.spent++
-	l.all, l.from[address] = all, &mine
+	l.all, l.from[from] = all, &mine
 	if len(l.from) > 2*hookBurst*hookAll {
 		for a, b := range l.from {
 			if b.refill(now, hookRate).spent == 0 {

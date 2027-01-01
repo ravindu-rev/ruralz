@@ -26,7 +26,7 @@ func (s *Server) gitHook(w http.ResponseWriter, req *request) error {
 	if err != nil {
 		return err
 	}
-	if err := g.Source.Webhook(req.r.Context(), req.r.Header, req.r.Body, addressOf(req.source)); err != nil {
+	if err := g.Source.Webhook(req.r.Context(), req.r.Header, req.r.Body, req.source); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusAccepted)

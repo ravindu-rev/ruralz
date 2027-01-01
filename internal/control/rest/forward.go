@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/netaddr"
 	"github.com/ravindu-rev/ruralz/internal/portlimit"
 )
 
@@ -37,9 +38,9 @@ const (
 	// maxWaiting is how many bytes a follower holds of the bodies that it reads
 	// before.
 	maxWaiting = 64 << 20
-	// addressShare is the part of each bound that one client address has at
-	// most: a quarter, as a load balancer or a NAT brings many clients under
-	// one address.
+	// addressShare is the part of each bound that the clients of one source
+	// address have at most: a quarter, as a load balancer or a NAT brings many
+	// clients under one address.
 	addressShare = 4
 	// maxWholeAnswer is the longest answer that a follower reads whole before
 	// it goes on to the client, no more than net/http holds of one anyway. The
@@ -59,7 +60,7 @@ func hopHeaders() []string {
 // the 8092 ruralz-forward class, with the client address it saw and its
 // span as the parent of the leader's, and copies the leader's answer back.
 func (s *Server) forward(w http.ResponseWriter, r *http.Request, st *state) {
-	leave, err := s.place(r, s.ops[st.name], addressOf(st.source))
+	leave, err := s.place(r, s.ops[st.name], netaddr.SourceOf(st.source))
 	if err != nil {
 		s.problem(w, st.id, 0, err)
 		return
@@ -149,20 +150,20 @@ func (s *Server) forwardFailed(w http.ResponseWriter, st *state, err error) {
 // place has a request take its place among those that this follower has with
 // the leader, or returns why there is none, RZ-CP-010. The caller calls leave
 // once the leader has nothing more to do with the request.
-func (s *Server) place(r *http.Request, op Operation, address string) (leave func(), err error) {
+func (s *Server) place(r *http.Request, op Operation, from netaddr.Source) (leave func(), err error) {
 	places, done := s.uploads, func() {}
 	if !op.upload() {
 		places = s.calls
-		if done, err = s.await(r, op, address); err != nil {
+		if done, err = s.await(r, op, from); err != nil {
 			return nil, err
 		}
 	}
-	if err := places.take(address, 1); err != nil {
+	if err := places.take(from, 1); err != nil {
 		done()
 		return nil, err
 	}
 	return sync.OnceFunc(func() {
-		places.give(address, 1)
+		places.give(from, 1)
 		done()
 	}), nil
 }
@@ -170,14 +171,14 @@ func (s *Server) place(r *http.Request, op Operation, address string) (leave fun
 // await reads the body of r to its end and has r carry what it read. Until the
 // caller calls done these bytes count against maxWaiting, past which a request
 // is shed, RZ-CP-010. Those that a client has only announced do not.
-func (s *Server) await(r *http.Request, op Operation, address string) (done func(), err error) {
+func (s *Server) await(r *http.Request, op Operation, from netaddr.Source) (done func(), err error) {
 	var body []byte
-	done = func() { s.waiting.give(address, int64(cap(body))) }
+	done = func() { s.waiting.give(from, int64(cap(body))) }
 	for r.Body != http.NoBody {
 		if len(body) == cap(body) {
 			// The byte past the longest body is for its end.
 			size := min(max(firstRead, 2*cap(body)), int(op.MaxBody)+1)
-			if err := s.waiting.take(address, int64(size-cap(body))); err != nil {
+			if err := s.waiting.take(from, int64(size-cap(body))); err != nil {
 				done()
 				return nil, err
 			}

@@ -16,6 +16,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/gitops"
 	"github.com/ravindu-rev/ruralz/internal/control/sourcetree"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
+	"github.com/ravindu-rev/ruralz/internal/netaddr"
 	"github.com/ravindu-rev/ruralz/internal/portlimit"
 )
 
@@ -125,11 +126,11 @@ func (s *Server) receive(req *request, member func(dec *json.Decoder, name strin
 	if size < 0 {
 		size = req.op.MaxBody
 	}
-	address := addressOf(req.source)
-	if err := s.held.take(address, size); err != nil {
+	from := netaddr.SourceOf(req.source)
+	if err := s.held.take(from, size); err != nil {
 		return nil, err
 	}
-	done = func() { s.held.give(address, size) }
+	done = func() { s.held.give(from, size) }
 	if err := object(req.r.Body, member); err != nil {
 		done()
 		return nil, err

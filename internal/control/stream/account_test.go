@@ -246,6 +246,40 @@ func TestEnrollServiceAccountRefusals(t *testing.T) {
 	d.leader.counts(refused, catalog.ControlEnrollmentsTotal, resultRejected)
 }
 
+// TestEnrollLockOfANetwork: refused tokens from the addresses of one /64 lock
+// all of it out of the Cluster, which the answer names, and no other network.
+// The log of each refusal and the audit entry of a Node hold its own address.
+func TestEnrollLockOfANetwork(t *testing.T) {
+	a := &accounts{}
+	d := deploy(t, options{accounts: a})
+	r := d.replicas[0]
+	token := a.jwt(prod, "shop/ruralzd", "ruralzd-0")
+	enroll := func(address string) error {
+		_, err := r.s.Enroll(t.Context(), "["+address+"]:40001", d.newcomer(prod).request(token))
+		return err
+	}
+	a.fail(fmt.Errorf("%w: its signature is not of its issuer's key", satoken.ErrRefused))
+	for i := range lockFailures {
+		address := fmt.Sprintf("2001:db8:1:2::%x", i+1)
+		if err := enroll(address); code(err) != controlstream.CodeToken {
+			t.Fatalf("refused token %d: %v", i, err)
+		}
+		if got := r.logs.count("address=" + address + " "); got != 1 {
+			t.Errorf("%d records name the address %s, want that of its refusal", got, address)
+		}
+	}
+	a.fail(nil)
+	if err := enroll("2001:db8:1:2:a:b:c:d"); retryAfter(t, err) != lockWindow || !strings.Contains(err.Error(), "from 2001:db8:1:2::/64;") {
+		t.Errorf("another address of the network: %v", err)
+	}
+	if err := enroll("2001:db8:1:3::1"); err != nil {
+		t.Errorf("an address of another network: %v", err)
+	}
+	if got := d.audits(audit.ActionNodeEnrolled); len(got) != 1 || !strings.HasPrefix(got[0].Source, "[2001:db8:1:3::1]:40001 ") {
+		t.Errorf("the audit log says %+v of the Node that enrolled", got)
+	}
+}
+
 // TestEnrollBeforeTheClusterIsDefined: the Nodes of a Helm release start before
 // the operator uploads an anchor set and defines their Cluster. They are told to
 // ask again, not that their token is refused, which they would not offer again

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
@@ -58,10 +59,11 @@ func (c accountClaim) source(address string) string {
 	return fmt.Sprintf("%s (service account %s%s of %s)", address, c.Account, pod, c.Issuer)
 }
 
-// account verifies the service account token of a request on its source's
-// and Cluster's key. A refused token counts toward the lockout, and why it
-// is refused is only logged; one nobody can judge now does not count.
-func (s *Service) account(ctx context.Context, key sourceKey, token string) (*accountClaim, error) {
+// account verifies the service account token of a request from source on the
+// key of its source and Cluster. A refused token counts toward the lockout, and
+// why it is refused is only logged; one nobody can judge now does not count.
+// The log names the client's own address, also where the key holds more of them.
+func (s *Service) account(ctx context.Context, key sourceKey, source, token string) (*accountClaim, error) {
 	select {
 	case s.verifications <- struct{}{}:
 		defer func() { <-s.verifications }()
@@ -69,15 +71,19 @@ func (s *Service) account(ctx context.Context, key sourceKey, token string) (*ac
 		return nil, shedError(time.Second, "the replica verifies as many service account tokens as it may")
 	}
 	a, err := s.o.Accounts.Verify(ctx, token)
+	address, _, unsplit := net.SplitHostPort(source)
+	if unsplit != nil {
+		address = source
+	}
 	switch {
 	case err == nil:
 		return &accountClaim{Cluster: a.Cluster, Account: a.ServiceAccount, Issuer: a.Issuer, Pod: a.Pod}, nil
 	case errors.Is(err, satoken.ErrRefused):
 		s.sources.fail(key)
-		s.log.WarnContext(ctx, "service account token refused", slog.String(catalog.KeyAddress, key.host), slog.String(catalog.KeyError, err.Error()))
+		s.log.WarnContext(ctx, "service account token refused", slog.String(catalog.KeyAddress, address), slog.String(catalog.KeyError, err.Error()))
 		return nil, errcode.Errorf(controlstream.CodeToken, tokenRefused)
 	default:
-		s.log.WarnContext(ctx, "service account token not verified", slog.String(catalog.KeyAddress, key.host), slog.String(catalog.KeyError, err.Error()))
+		s.log.WarnContext(ctx, "service account token not verified", slog.String(catalog.KeyAddress, address), slog.String(catalog.KeyError, err.Error()))
 		return nil, shedError(satoken.RetryInterval, "the service account token cannot be verified now")
 	}
 }

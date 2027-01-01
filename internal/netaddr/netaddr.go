@@ -9,6 +9,8 @@
 // Service, namespace and port names of kubernetes discovery, the OTLP
 // collector endpoint, and the server hosts of the State Store zone maps
 // (docs/architecture/02-configuration-model.md "Semantic validation").
+// SourceOf names whom the limits per source address of Ruralz Control count
+// (docs/architecture/04-control-plane-and-gitops.md "Port limits").
 //
 // The package is a leaf: it imports only the standard library and keeps
 // no state. Its errors state the rule a value breaks without quoting the

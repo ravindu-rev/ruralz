@@ -5,12 +5,12 @@ package stream
 
 import (
 	"math"
-	"net"
 	"sync"
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
+	"github.com/ravindu-rev/ruralz/internal/netaddr"
 )
 
 // Enroll limits per source address and Cluster (targets), so the Nodes of
@@ -55,21 +55,19 @@ func (b *bucket) take(now time.Time, rate, burst float64) (time.Duration, bool) 
 	return time.Duration(math.Ceil((1 - b.tokens) / rate * float64(time.Second))), false
 }
 
-// sourceKey names whom an Enroll limit counts: the source address without
-// its port, and the Cluster the token names. A Cluster this deployment does
-// not define is no Cluster, so made-up names share one key per address.
+// sourceKey names whom an Enroll limit counts: the source address, an IPv6
+// address by its /64, and the Cluster the token names. A Cluster this
+// deployment does not define is no Cluster, so made-up names share one key per
+// source.
 type sourceKey struct {
-	host, cluster string
+	from    netaddr.Source
+	cluster string
 }
 
 // keyOf returns the key of a connection's remote address and a defined
 // Cluster.
 func keyOf(source, cluster string) sourceKey {
-	host, _, err := net.SplitHostPort(source)
-	if err != nil {
-		host = source
-	}
-	return sourceKey{host: host, cluster: cluster}
+	return sourceKey{from: netaddr.SourceOf(source), cluster: cluster}
 }
 
 // enrollLimits is the rate limit and the lockout of Enroll.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/netaddr"
 )
 
 // Sign-in throttling (targets): 10 failures within 10 minutes for one
@@ -42,9 +43,9 @@ func newThrottle(clk clock.Clock) *throttle {
 }
 
 // keysOf returns the throttle keys of a sign-in: the user and the source
-// address without its port.
+// address, an IPv6 address by its /64.
 func keysOf(user, source string) []string {
-	return []string{"user:" + user, "source:" + addressOf(source)}
+	return []string{"user:" + user, "source:" + string(netaddr.SourceOf(source))}
 }
 
 // locked reports whether any key is locked now.
