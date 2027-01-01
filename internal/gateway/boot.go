@@ -69,6 +69,7 @@ func (n *node) boot(ctx context.Context) {
 	n.loops.goRun("retirer", n.retirer.Run)
 	n.loops.goRun("upstream manager", n.ups.Run)
 	n.loops.goRun("mirror legs", n.mirrors.Run)
+	n.loops.goRun("devices", n.devices.Run)
 	n.loops.goRun("secret resolver", n.res.Run)
 	if n.revocations != nil {
 		n.loops.goRun(n.revocations.Name(), n.revocations.Run)

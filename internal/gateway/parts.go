@@ -6,6 +6,7 @@ package gateway
 import (
 	"context"
 	"crypto/fips140"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/ai/dialect/isolation"
 	"github.com/ravindu-rev/ruralz/internal/egress"
@@ -17,6 +18,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
+	"github.com/ravindu-rev/ruralz/internal/gateway/device"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/graphql"
 	"github.com/ravindu-rev/ruralz/internal/gateway/reload"
@@ -113,6 +115,34 @@ func (s budgetSwitch) Commit(context.Context) error {
 
 // Abort keeps the running total.
 func (budgetSwitch) Abort() {}
+
+// devicePart has the Node look at the connections of its MQTT listeners right
+// after an activation: one whose sign-in does not hold by the new snapshot
+// ends (docs/architecture/07-multi-protocol.md "MQTT listeners"). It stands
+// behind the listeners, so a device that connects again finds the new one.
+type devicePart struct{ devices *device.Server }
+
+// Prepare has nothing to ready; nothing can fail.
+func (p devicePart) Prepare(context.Context, reload.Compiled) (reload.Switch, error) { return p, nil }
+
+// Commit says that another snapshot became current, without waiting for what
+// comes of it.
+func (p devicePart) Commit(context.Context) error {
+	p.devices.Revised()
+	return nil
+}
+
+// Abort leaves the connections alone.
+func (devicePart) Abort() {}
+
+// goAway is what the Drain does right after the listeners stopped accepting
+// connections (drain.Config.GoAway): no further device signs in, and every
+// stream and session of the Node, the connections of devices among them, hears
+// of the Drain at a time of its own within window.
+func (n *node) goAway(window time.Duration) {
+	n.devices.Drain()
+	n.streams.Drain(window)
+}
 
 // adminProbe returns the admin server's watchdog probe over the admin
 // socket the Node serves, which pins the admin TLS certificate when the

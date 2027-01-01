@@ -177,6 +177,12 @@
 // HTTP/3, change it and turn it on and off, a binary upgrade, and the
 // refusal in FIPS 140-3 mode.
 //
+// MQTT listeners: docs/architecture/07-multi-protocol.md "MQTT listeners", in MQTT
+// 3.1.1 and 5.0, with mosquitto_pub, which others made, and with devices that the
+// test plays (internal/gateway/device/devicetest): messages to an http Upstream
+// from devices that sign in with a password, a token and a certificate, Hot
+// Reloads, a binary upgrade and a Drain.
+//
 // Upstream HTTP versions: what each httpVersion gives, without a fallback
 // to another one.
 //

@@ -31,6 +31,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/body"
 	"github.com/ravindu-rev/ruralz/internal/gateway/compile"
 	"github.com/ravindu-rev/ruralz/internal/gateway/composition"
+	"github.com/ravindu-rev/ruralz/internal/gateway/device"
 	"github.com/ravindu-rev/ruralz/internal/gateway/drain"
 	"github.com/ravindu-rev/ruralz/internal/gateway/exchange"
 	"github.com/ravindu-rev/ruralz/internal/gateway/executor"
@@ -80,6 +81,7 @@ const (
 	componentRetire      = "retire"
 	componentCompile     = "compile"
 	componentHandler     = "handler"
+	componentDevice      = "device"
 	componentListener    = "listener"
 	componentLKG         = "lkg"
 	componentSource      = "source"
@@ -154,6 +156,7 @@ type node struct {
 	retirer   *retire.Holder
 	mirrors   *mirror.Runner
 	tracker   *readiness.Tracker
+	devices   *device.Server // the connections of the MQTT listeners
 	set       *listener.Set
 	auth      *adminauth.Authenticator
 	adminTLS  *tls.Config
@@ -541,9 +544,16 @@ func (n *node) buildParts(ctx context.Context) *refusal {
 	if err != nil {
 		return fail("request handler: %w", err)
 	}
+	n.devices, err = device.New(device.Options{
+		Gate: h, Runner: h, Snapshots: n.retirer, Budget: n.budget, Streams: n.streams, Clock: clk,
+		Logger: rt.Logger(componentDevice),
+	})
+	if err != nil {
+		return fail("devices: %w", err)
+	}
 	n.tracker = readiness.New()
 	n.set, err = listener.New(listener.Options{ //nolint:contextcheck // the connections of devices run on the context of the Set, which Close ends.
-		Handler: h, Conns: n.conns, Clock: n.p.wall, ConnStripe: n.retirer.ConnStripe,
+		Handler: h, Devices: n.devices, Conns: n.conns, Clock: n.p.wall, ConnStripe: n.retirer.ConnStripe,
 		ErrorLog: rt.ErrorLog(componentListener), Logger: rt.Logger(componentListener), Status: rt,
 		Hosts: n.hosts, Steer: !n.successor,
 	})
@@ -616,7 +626,7 @@ func (n *node) buildLoader(ctx context.Context, compiler *compile.Compiler, hub 
 		Compiler: reload.CompilerOf(compiler), Holder: n.retirer,
 		Readiness: n.tracker, LKG: n.store, Lock: n.lock.Held,
 		Parts: []reload.Part{
-			reload.ListenerPart(n.set), n.adminSock, reload.TelemetryPart(rt), budgetPart{budget: n.budget},
+			reload.ListenerPart(n.set), n.adminSock, reload.TelemetryPart(rt), budgetPart{budget: n.budget}, devicePart{devices: n.devices},
 		},
 		Meter: meter, Metrics: &meter.Node().Config, Status: rt, Notifier: n.notifier, RequestID: requestID,
 		Control: n.reloadControl(),
@@ -663,7 +673,7 @@ func (n *node) buildDrain(ctx context.Context) *refusal {
 	var err error
 	n.drainer, err = drain.New(drain.Config{
 		Readiness: n.tracker, Listeners: n.set, Retirer: n.retirer, Notifier: n.notifier, Lock: n.lock,
-		StopSource: n.loader.Stop, GoAway: n.streams.Drain,
+		StopSource: n.loader.Stop, GoAway: n.goAway,
 		Connections: n.conns.Open, Stops: stops, Steps: steps, Clock: n.clk, Rand: n.p.rand,
 		Logger: n.rt.Logger(componentDrain),
 	})

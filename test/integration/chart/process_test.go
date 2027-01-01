@@ -8,9 +8,11 @@ package chart
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -26,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -40,6 +43,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/convert"
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
+	"github.com/ravindu-rev/ruralz/internal/gateway/device/devicetest"
+	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/authenticator"
 	"github.com/ravindu-rev/ruralz/internal/testkit/binaries"
@@ -670,7 +675,7 @@ func TestNodePod(t *testing.T) {
 }
 
 func nodePod(t *testing.T, v variant, bins binaries.Set) {
-	node, _, _ := startNode(t, v, bins, "")
+	node, _, _ := startNode(t, v, bins, "", "")
 	proxied(t, &http.Transport{DisableKeepAlives: true}, "http://"+net.JoinHostPort(node.addr.String(), "8080"))
 	node.stop()
 }
@@ -694,7 +699,7 @@ func nodePodHTTP3(t *testing.T, v variant, bins binaries.Set) {
         certificates:
           - name: edge
             certificate: {secretRef: {provider: file, name: /etc/ruralz/tls.crt}}
-            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls.key}}`, "--set", "nodes.http3=true")
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls.key}}`, "", "--set", "nodes.http3=true")
 	c := container(t, node.spec, "ruralzd")
 	ports := map[corev1.Protocol]corev1.ServicePort{}
 	for _, p := range get[*corev1.Service](t, m, release+"-nodes").Spec.Ports {
@@ -718,12 +723,87 @@ func nodePodHTTP3(t *testing.T, v variant, bins binaries.Set) {
 	node.stop()
 }
 
+// TestNodePodMQTT runs a Node of the chart with nodes.mqtt and nodes.mqtts and a
+// listener for each: a device publishes over either port of the Service, and the
+// Upstream takes the message.
+func TestNodePodMQTT(t *testing.T) {
+	inNetworks(t, variants(t), binaries.BuildOptions{Commands: []string{binaries.Ruralzd}, Preview: true}, nodePodMQTT)
+}
+
+func nodePodMQTT(t *testing.T, v variant, bins binaries.Set) {
+	bins.NeedServed(t, milestone.Item{Milestone: 4, Track: milestone.EventIngress})
+	const key = "device-0123456789abcdef"
+	node, m, trust := startNode(t, v, bins, `
+    - name: devices
+      protocol: mqtt
+      port: 1883
+      mqtt: {authentication: device}
+    - name: secure-devices
+      protocol: mqtts
+      port: 8883
+      mqtt: {authentication: device}
+      tls:
+        certificates:
+          - name: edge
+            certificate: {secretRef: {provider: file, name: /etc/ruralz/tls.crt}}
+            privateKey: {secretRef: {provider: file, name: /etc/ruralz/tls.key}}`, fmt.Sprintf(`---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata:
+  name: device
+spec:
+  type: auth.api-key
+  config: {header: x-device-key}
+---
+apiVersion: ruralz/v1beta1
+kind: Consumer
+metadata:
+  name: meter
+spec:
+  credentials:
+    apiKeys:
+      - name: first
+        hash: "sha256:%x"
+---
+apiVersion: ruralz/v1beta1
+kind: Route
+metadata:
+  name: telemetry
+spec:
+  match: {topic: "meters/{meter}"}
+  upstreams:
+    - name: shop
+`, sha256.Sum256([]byte(key))), "--set", "nodes.mqtt=true", "--set", "nodes.mqtts=true")
+	c := container(t, node.spec, "ruralzd")
+	ports := map[string]string{}
+	for _, p := range get[*corev1.Service](t, m, release+"-nodes").Spec.Ports {
+		ports[p.Name] = net.JoinHostPort(node.addr.String(), strconv.Itoa(int(targetPort(t, c, p.TargetPort))))
+	}
+	tcp := &net.Dialer{Timeout: limit}
+	for name, dial := range map[string]func(ctx context.Context, network, addr string) (net.Conn, error){
+		"mqtt": tcp.DialContext, "mqtts": (&tls.Dialer{NetDialer: tcp, Config: trust}).DialContext,
+	} {
+		conn, err := dial(t.Context(), "tcp", ports[name])
+		if err != nil {
+			t.Errorf("no connection to the port %s of the Service: %v", name, err)
+			continue
+		}
+		d := devicetest.New(t, conn, packet.V5)
+		equal(t, "the answer to a device on the port "+name, d.SignIn(devicetest.Secret(key)), "CONNACK 0x00")
+		d.Publish(1, "meters/7", "21.5")
+		equal(t, "the answer to its message", d.Hears(), "PUBACK 1 0x00")
+		d.Leave()
+	}
+	node.stop()
+}
+
 // startNode runs a Node of the chart in file mode, with the chart's values
 // args beside those of file-path, until it is ready. Its Bundle proxies every
-// request to an Upstream of the test and has the YAML of listeners beside the
-// http listener. startNode returns the pod, the rendered chart and what a
-// client needs to trust the certificate of the Secret <release>-nodes-secrets.
-func startNode(t *testing.T, v variant, bins binaries.Set, listeners string, args ...string) (*podRun, manifest, *tls.Config) {
+// request to an Upstream of the test, and has the YAML of listeners beside the
+// http listener and the YAML of more documents behind its own. startNode returns
+// the pod, the rendered chart and what a client needs to trust the certificate
+// of the Secret <release>-nodes-secrets.
+func startNode(t *testing.T, v variant, bins binaries.Set, listeners, documents string, args ...string) (*podRun, manifest, *tls.Config) {
 	t.Helper()
 	k := newKubelet(t, v, map[string][]string{binaries.Ruralzd: {bins.Ruralzd}})
 	upstream := startUpstream(t)
@@ -738,7 +818,7 @@ func startNode(t *testing.T, v variant, bins binaries.Set, listeners string, arg
 	const set = release + "-nodes"
 	files := map[string]string{"tls.crt": string(leaf.ChainPEM), "tls.key": string(leaf.KeyPEM)}
 	k.SetData(kubeapi.Secrets, set+"-secrets", files)
-	k.SetData(kubeapi.Secrets, set+"-files", map[string]string{"bundle.yaml": nodeBundle(upstream.String(), listeners), "state-store-mac-key": randomKey(t)})
+	k.SetData(kubeapi.Secrets, set+"-files", map[string]string{"bundle.yaml": nodeBundle(upstream.String(), listeners) + documents, "state-store-mac-key": randomKey(t)})
 	admin := maps.Clone(files)
 	admin["token"], admin["metrics-token"] = "operator-0123456789abcdef", "metrics-0123456789abcdef"
 	k.SetData(kubeapi.Secrets, set+"-admin", admin)
