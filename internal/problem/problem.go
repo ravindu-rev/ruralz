@@ -82,7 +82,7 @@ func Title(code string, status int) string {
 	case "RZ-RT-014":
 		return "Configuration snapshot retired"
 	case "RZ-RT-015":
-		return "Composition step failed"
+		return "Request or result could not be built"
 	case "RZ-RT-016":
 		return "Node draining"
 	case "RZ-RT-017":
