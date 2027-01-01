@@ -30,15 +30,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest"
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest/redisserver"
-)
-
-// The brokers of the suite (docs/engineering/01-tech-stack-and-libraries.md "CI
-// tooling"): the newest release of each line of Mosquitto that its project
-// maintains, each pinned by the digest of its multi-arch index, its version tag
-// kept beside it. A bump changes the tag and the digest together.
-const (
-	older = "eclipse-mosquitto:2.0.23@sha256:6a332cc7a8dbe011cbc076180cbb76b37c6f0f55809682ea08e7980ef0112ad9"
-	newer = "eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4"
+	"github.com/ravindu-rev/ruralz/internal/testkit/brokerimage"
 )
 
 const (
@@ -53,7 +45,7 @@ const (
 func each(t *testing.T, test func(t *testing.T, image string)) {
 	t.Helper()
 	redisserver.NeedContainers(t)
-	for name, image := range map[string]string{"2.0": older, "2.1": newer} {
+	for name, image := range map[string]string{"2.0": brokerimage.Mosquitto20, "2.1": brokerimage.Mosquitto} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			test(t, image)

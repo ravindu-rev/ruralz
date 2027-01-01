@@ -29,7 +29,7 @@ import (
 // TestKafka runs the client against each release.
 func TestKafka(t *testing.T) {
 	for _, r := range releases() {
-		t.Run(r.version, func(t *testing.T) {
+		t.Run(r.name, func(t *testing.T) {
 			c := startCluster(t, r)
 			for _, tc := range []struct {
 				name string

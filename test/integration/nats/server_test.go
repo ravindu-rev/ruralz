@@ -26,15 +26,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest"
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest/redisserver"
-)
-
-// The servers of the suite (docs/engineering/01-tech-stack-and-libraries.md "CI
-// tooling"): the last release of the oldest line that a Node publishes to, and
-// the newest release, each pinned by the digest of its multi-arch index, its
-// version tag kept beside it. A bump changes the tag and the digest together.
-const (
-	oldest = "nats:2.9.25@sha256:00e8be056a52303b8462161e443d5dca02115cbbed7562da42943857a33bf385"
-	newest = "nats:2.15.4@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d"
+	"github.com/ravindu-rev/ruralz/internal/testkit/brokerimage"
 )
 
 const (
@@ -50,7 +42,7 @@ const (
 func each(t *testing.T, test func(t *testing.T, image string)) {
 	t.Helper()
 	redisserver.NeedContainers(t)
-	for name, image := range map[string]string{"oldest": oldest, "newest": newest} {
+	for name, image := range map[string]string{"oldest": brokerimage.OldestNATS, "newest": brokerimage.NATS} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			test(t, image)

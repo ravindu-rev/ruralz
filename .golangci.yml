@@ -182,7 +182,7 @@ linters:
             - pkg: github.com/coder/websocket
               desc: WebSocket framing is confined to the sessions of internal/gateway/websocket and the cases of internal/cli/testrun
         paho:
-          files: ["$all", "!**/internal/gateway/messaging/mqtt/**", "!**/internal/gateway/mqtt/*_test.go", "!**/test/integration/mqtt/**"]
+          files: ["$all", "!**/internal/gateway/messaging/mqtt/**", "!**/internal/gateway/mqtt/*_test.go", "!**/test/integration/mqtt/**", "!**/test/integration/messaging/**"]
           deny:
             - pkg: github.com/eclipse/paho.golang
               desc: paho.golang is wrapped by internal/gateway/messaging/mqtt; the MQTT server of internal/gateway/mqtt is Ruralz code, and paho.golang the client of its tests (ADR-0013)
@@ -192,12 +192,12 @@ linters:
             - pkg: github.com/quic-go
               desc: quic-go breaks its API on minor releases, so the HTTP/3 listener and the Upstream transport alone wrap it (ADR-0009)
         kafka:
-          files: ["$all", "!**/internal/gateway/messaging/kafka/**", "!**/test/integration/kafka/**"]
+          files: ["$all", "!**/internal/gateway/messaging/kafka/**", "!**/test/integration/kafka/**", "!**/test/integration/messaging/**"]
           deny:
             - pkg: github.com/twmb/franz-go
-              desc: franz-go is wrapped by internal/gateway/messaging/kafka, and its suite reads back what that published (ADR-0013)
+              desc: franz-go is wrapped by internal/gateway/messaging/kafka, and the suites read back what that published (ADR-0013)
         nats:
-          files: ["$all", "!**/internal/gateway/messaging/nats/**", "!**/test/integration/nats/**"]
+          files: ["$all", "!**/internal/gateway/messaging/nats/**", "!**/test/integration/nats/**", "!**/test/integration/messaging/**"]
           deny:
             - pkg: github.com/nats-io
               desc: nats.go is wrapped by internal/gateway/messaging/nats (ADR-0013)

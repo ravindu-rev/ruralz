@@ -23,6 +23,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest/redisserver"
+	"github.com/ravindu-rev/ruralz/internal/testkit/brokerimage"
 )
 
 // cluster is three servers that know each other, each with a name that it tells
@@ -50,7 +51,7 @@ func startCluster(t *testing.T) *cluster {
 		return c.servers[name].PortEndpoint(ctx, port, "")
 	}
 	for _, name := range names {
-		c.servers[name] = start(t, newest, fmt.Sprintf(`
+		c.servers[name] = start(t, brokerimage.NATS, fmt.Sprintf(`
 server_name: %[1]s
 client_advertise: "%[1]s.test:4222"
 jetstream { store_dir: "/data" }

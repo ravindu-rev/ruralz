@@ -26,19 +26,16 @@ import (
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest/redisserver"
+	"github.com/ravindu-rev/ruralz/internal/testkit/brokerimage"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 
 // release is a release of Kafka that the suite runs on, by the official image of
-// the project (docs/engineering/01-tech-stack-and-libraries.md "CI tooling"),
-// pinned by the digest of its multi-arch index, its version tag kept beside it.
-type release struct{ version, image string }
+// the project.
+type release struct{ name, image string }
 
 func releases() []release {
-	return []release{
-		{"4.4.0", "apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f"},
-		{"3.9.2", "apache/kafka:3.9.2@sha256:05b4616e0702ef2729327705d54ad6b50ea70b271c4b730fabd2320789fb7b02"},
-	}
+	return []release{{"newest", brokerimage.Kafka}, {"3.9", brokerimage.Kafka3}}
 }
 
 const (
