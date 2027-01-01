@@ -38,7 +38,6 @@ type access struct {
 	// tokens are those of credentials.oauth2 and keys those of credentials.sigv4.
 	tokens *upstreamoauth2.Tokens
 	keys   *upstreamsigv4.BrokerKeys
-	static bool
 	stops  []func()
 }
 
@@ -88,7 +87,6 @@ func (m *Manager) fill(a *access, st *settings, cm *emit.CredentialMetrics) erro
 		if a.keys, err = from.BrokerKeys(st.name, c.SigV4, h); err != nil {
 			return err
 		}
-		a.static = c.SigV4.Source == v1alpha1.SigV4CredentialsStatic
 	}
 	_, err = a.material()
 	return err
@@ -151,22 +149,21 @@ func (a *access) material() (material, error) {
 	var with material
 	for _, r := range a.refs {
 		if a.secrets == nil {
-			return material{}, errcode.Errorf(codeSecret, "messaging.credentials %s: no secret table", r)
+			return material{}, errcode.Errorf(codeUnresolved, "messaging.credentials %s: no secret table", r)
 		}
 		v, ok := a.secrets.Get(r)
 		if !ok {
-			return material{}, errcode.Errorf(codeSecret, "messaging.credentials %s is not resolved", r)
+			return material{}, errcode.Errorf(codeUnresolved, "messaging.credentials %s is not resolved", r)
 		}
 		with.secrets = append(with.secrets, v)
 	}
 	if a.certs != nil {
 		with.secured, with.certs = true, a.certs.Fingerprint()
 	}
-	if a.static {
-		// Reading static keys waits for nothing.
-		k, err := a.keys.Credentials(context.Background())
+	if a.keys != nil {
+		k, _, err := a.keys.Static()
 		if err != nil {
-			return material{}, errcode.Errorf(codeSecret, "messaging.credentials.sigv4: %w", err)
+			return material{}, errcode.Errorf(codeUnresolved, "messaging.credentials.sigv4: %w", err)
 		}
 		with.keys = k
 	}

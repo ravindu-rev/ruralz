@@ -234,19 +234,18 @@ func TestAnswerOfAPolicyKeepsItsStatus(t *testing.T) {
 // the one result, which a refusal is not. The Policy that refuses has rejected the request,
 // though its client gets a 200, which onLog reads.
 func TestPoliciesOfAnAnswerInEvents(t *testing.T) {
-	const key = "the key of a partner"
 	seen, quota := &notes{}, &charger{}
 	n := talks{
 		edge:  "  telemetry:\n    accessLog:\n      when: 'response.status == 200'\n",
 		route: attached("keys", "client", "calls", "rules"),
-		docs: append(partner(key, 5), pluginPolicy("client", "onRequestBody, onResponse, onChunk, onLog", ""),
+		docs: append(partner(5), pluginPolicy("client", "onRequestBody, onResponse, onChunk, onLog", ""),
 			operationRules("rules", `{maxAliases: 0}`, "")),
 		replace: map[v1alpha1.PolicyType]filter.Factory{
 			v1alpha1.PolicyTypePlugin: plugins{"client": seen.noting("client")}, v1alpha1.PolicyTypeQuota: chargers{quota},
 		},
 	}.open(t)
 	defer n.resting()()
-	wantForm(t, n.ask("/graphql", operation(me, ""), "Accept", eventsOnly, "X-Api-Key", key), http.StatusOK, eventsOnly, inEvents(mine))
+	wantForm(t, n.ask("/graphql", operation(me, ""), "Accept", eventsOnly, "X-Api-Key", partnerKey), http.StatusOK, eventsOnly, inEvents(mine))
 	seen.want(t, "of a result", "client onRequestBody POST application/json "+operation(me, ""), "client onResponse 200", "client onChunk "+mine, "client onLog 200")
 	if got, want := quota.settle(), (filter.Final{Status: http.StatusOK, LegStatus: http.StatusOK, Committed: true, UpstreamReached: true}); len(got) != 1 || got[0] != want {
 		t.Errorf("the quota of a result settles with %+v, want %+v", got, want)
@@ -254,7 +253,7 @@ func TestPoliciesOfAnAnswerInEvents(t *testing.T) {
 
 	const aliased = "query{a:me{id}}"
 	records := len(n.alog.Records())
-	refused := n.ask("/graphql", operation(aliased, ""), "Accept", eventsOnly, "X-Api-Key", key)
+	refused := n.ask("/graphql", operation(aliased, ""), "Accept", eventsOnly, "X-Api-Key", partnerKey)
 	wantForm(t, refused, http.StatusOK, eventsOnly, inEvents(`{"errors":[`+errorAt("the operation has 1 alias, over the limit of 0", 1)+`]}`))
 	seen.want(t, "of a refusal", "client onResponse 400", "client onLog 200 RZ-RT-033")
 	if got, want := quota.settle(), (filter.Final{Status: http.StatusOK, Code: "RZ-RT-033", Committed: true, RejectedAfter: true}); len(got) != 1 || got[0] != want {
@@ -263,7 +262,7 @@ func TestPoliciesOfAnAnswerInEvents(t *testing.T) {
 	if got := len(n.alog.Records()); got != records+1 {
 		t.Errorf("accessLog.when has not taken the refusal, whose client got a 200")
 	}
-	n.ask("/graphql", operation(aliased, ""), "Accept", eventsToo, "X-Api-Key", key)
+	n.ask("/graphql", operation(aliased, ""), "Accept", eventsToo, "X-Api-Key", partnerKey)
 	if got := len(n.alog.Records()); got != records+1 {
 		t.Errorf("accessLog.when has taken the refusal of a client that got a 400")
 	}

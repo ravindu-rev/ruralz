@@ -225,6 +225,11 @@ type staticKeys struct {
 // surrounding white space, as a key file ends with a newline; AWS keys and
 // session tokens hold none.
 func (k *staticKeys) Credentials(context.Context, emit.Excluder) (Credentials, error) {
+	return k.read()
+}
+
+// read returns the keys as the secrets hold them now.
+func (k *staticKeys) read() (Credentials, error) {
 	v, ok := k.secrets.Get(k.key)
 	if !ok {
 		return Credentials{}, fmt.Errorf("%s.%w", k.at, errKeyGone)

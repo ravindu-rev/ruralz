@@ -522,10 +522,9 @@ func TestSessionPersistedQueries(t *testing.T) {
 // own, and settles at its own end with how that was, on a session and over Server-Sent
 // Events.
 func TestSessionQuota(t *testing.T) {
-	const key = "the key of a partner"
 	quota := &charger{}
 	n := talks{
-		route: attached("keys", "calls"), docs: partner(key, 2),
+		route: attached("keys", "calls"), docs: partner(2),
 		replace: map[v1alpha1.PolicyType]filter.Factory{v1alpha1.PolicyTypeQuota: chargers{quota}},
 	}.open(t)
 	defer n.resting()()
@@ -537,7 +536,7 @@ func TestSessionQuota(t *testing.T) {
 		}
 	}
 	served := filter.Final{Status: http.StatusOK, Committed: true, UpstreamReached: true}
-	g := n.meet("X-Api-Key", key)
+	g := n.meet("X-Api-Key", partnerKey)
 	g.tells(begins("a", me))
 	g.hears(gets("a", mine), ended("a"))
 	settled("a query", served)
@@ -574,7 +573,7 @@ func TestSessionQuota(t *testing.T) {
 	settled("the session", filter.Final{Status: http.StatusSwitchingProtocols, Committed: true, UpstreamReached: true})
 
 	n.ups.answer = answer
-	c := n.follow("/graphql", watch, "X-Api-Key", key)
+	c := n.follow("/graphql", watch, "X-Api-Key", partnerKey)
 	p := n.provider()
 	c.began()
 	p.gives(news)

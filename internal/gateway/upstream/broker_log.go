@@ -42,16 +42,15 @@ const (
 // sayState logs that a client of the named Upstream has a connection, or none any
 // more and why. beside is set for one that does not take the messages yet.
 func (m *Manager) sayState(upstream string, s messaging.State, beside bool) {
-	up, down := msgBrokerConnected, msgBrokerNotConnected
-	if beside {
-		up, down = msgBrokerRenewed, msgBrokerNotRenewed
-	}
-	if s.Connected {
-		m.log.Info(up, catalog.KeyUpstream, upstream)
-		return
-	}
-	if s.Err != nil {
-		m.log.Warn(down, attrsOf(upstream, s.Err)...)
+	switch {
+	case s.Connected && beside:
+		m.log.Info(msgBrokerRenewed, catalog.KeyUpstream, upstream)
+	case s.Connected:
+		m.log.Info(msgBrokerConnected, catalog.KeyUpstream, upstream)
+	case s.Err != nil && beside:
+		m.log.Warn(msgBrokerNotRenewed, attrsOf(upstream, s.Err)...)
+	case s.Err != nil:
+		m.log.Warn(msgBrokerNotConnected, attrsOf(upstream, s.Err)...)
 	}
 }
 
@@ -176,9 +175,10 @@ func (r *refusals) flush() {
 // sayLocked logs that n messages or connections were refused, the last one with e.
 // r.mu is held.
 func (r *refusals) sayLocked(e *messaging.Error, n int) {
-	msg := msgBrokerRefuses
+	attrs := append(attrsOf(r.name, e), slog.Int(catalog.KeyCount, n))
 	if e.Kind == resilience.KindConnect {
-		msg = msgBrokerNotDialed
+		r.m.log.Warn(msgBrokerNotDialed, attrs...)
+		return
 	}
-	r.m.log.Warn(msg, append(attrsOf(r.name, e), slog.Int(catalog.KeyCount, n))...)
+	r.m.log.Warn(msgBrokerRefuses, attrs...)
 }

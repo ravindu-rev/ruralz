@@ -259,7 +259,7 @@ func (m *Manager) Run(ctx context.Context) error {
 	}
 	defer m.running.Store(false)
 	m.ends.run(true)
-	defer m.sweep()
+	defer m.sweep() //nolint:contextcheck // what is left closes at once, under a context that has ended.
 	defer m.ends.run(false)
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -430,7 +430,7 @@ func (m *Manager) Compile(ctx context.Context, in Input) (*Set, error) {
 	defer m.compileMu.Unlock()
 	s := &Set{m: m, ups: make(map[string]*Upstream, len(sts)), fwd: newForwarding(in.TrustedProxies)}
 	if err := m.build(ctx, s, sts, &in); err != nil {
-		_ = s.Close()
+		_ = s.Close() //nolint:contextcheck // as sweep in Run.
 		return nil, err
 	}
 	return s, nil

@@ -26,17 +26,17 @@ import (
 
 // newPublishing returns a Node whose clients of message brokers talk to the broker that it
 // returns, and that has no other Upstream to ask.
-func newPublishing(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, mods ...func(*kitOptions)) (*served, *messagingtest.Broker) {
+func newPublishing(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory) (*served, *messagingtest.Broker) {
 	t.Helper()
 	b := messagingtest.NewBroker()
 	n := newServed(t, replace, func(s sent) reply {
 		t.Errorf("an HTTP request went to %s", s.host)
 		return reply{status: http.StatusTeapot}
-	}, append(mods, func(o *kitOptions) {
+	}, func(o *kitOptions) {
 		o.brokers = map[v1alpha1.UpstreamProtocol]messaging.Open{
 			v1alpha1.UpstreamProtocolKafka: b.Open, v1alpha1.UpstreamProtocolNATS: b.Open, v1alpha1.UpstreamProtocolMQTT: b.Open,
 		}
-	})...)
+	})
 	return n, b
 }
 
@@ -206,7 +206,6 @@ func TestPublishedRewrite(t *testing.T) {
 // access record says, and whether a quota keeps its charge, which it does once a broker may
 // have the message.
 func TestPublishedAnswers(t *testing.T) {
-	const key = "the key of a partner"
 	words := errors.New("the broker's own words")
 	refuses := func(r messaging.Reason) func(*testing.T, *served, *messagingtest.Broker) {
 		return func(_ *testing.T, _ *served, b *messagingtest.Broker) {
@@ -282,7 +281,7 @@ func TestPublishedAnswers(t *testing.T) {
 			before: func(t *testing.T, n *served, b *messagingtest.Broker) {
 				b.Answer(func(*messaging.Message) error { return &messaging.Error{Kind: resilience.KindReset, Err: words} })
 				for range 20 {
-					wantProblem(t, n.ask("/orders/7", `{"n":1}`, "X-Api-Key", key), http.StatusBadGateway, "RZ-UP-004")
+					wantProblem(t, n.ask("/orders/7", `{"n":1}`, "X-Api-Key", partnerKey), http.StatusBadGateway, "RZ-UP-004")
 				}
 			},
 			status: 503, code: "RZ-UP-005",
@@ -304,7 +303,7 @@ func TestPublishedAnswers(t *testing.T) {
 			if strings.Contains(tt.settings, " key:") {
 				protocol, upstream = "kafka", ""
 			}
-			n.apply(nil, append(partner(key, 100), edge(""), brokerUpstream(protocol, settings, upstream), brokerRoute(tt.route+attached("keys", "calls")))...)
+			n.apply(nil, append(partner(100), edge(""), brokerUpstream(protocol, settings, upstream), brokerRoute(tt.route+attached("keys", "calls")))...)
 			defer n.resting()()
 			defer n.clk.Advance(refusalsLogged)
 			if tt.before != nil {
@@ -312,7 +311,7 @@ func TestPublishedAnswers(t *testing.T) {
 			}
 			quota.settle()
 			got := make(chan result, 1)
-			go func() { got <- n.ask("/orders/7?note=a%0Ab", `{"n":1}`, "X-Api-Key", key) }()
+			go func() { got <- n.ask("/orders/7?note=a%0Ab", `{"n":1}`, "X-Api-Key", partnerKey) }()
 			if tt.during != nil {
 				tt.during(t, n, b)
 			}
@@ -405,10 +404,10 @@ func TestPublishedBodyLimits(t *testing.T) {
 // once, which a quota refunds. Once the broker has confirmed them the places are free, and
 // nothing is held.
 func TestPublishedPlaces(t *testing.T) {
-	const most, key = 1024, "the key of a partner"
+	const most = 1024
 	quota := &charger{}
 	n, b := newPublishing(t, map[v1alpha1.PolicyType]filter.Factory{v1alpha1.PolicyTypeQuota: chargers{quota}})
-	n.apply(nil, append(partner(key, 10), edge(""), brokerUpstream("kafka", ordersTopic, ""), brokerRoute(attached("keys", "calls")))...)
+	n.apply(nil, append(partner(10), edge(""), brokerUpstream("kafka", ordersTopic, ""), brokerRoute(attached("keys", "calls")))...)
 	defer n.resting()()
 	free := n.budget.Used()
 	b.Mute(true)
@@ -417,9 +416,8 @@ func TestPublishedPlaces(t *testing.T) {
 	defer leave()
 	got := make(chan result, most)
 	for range most {
-		go func() {
-			got <- n.do(n.request(http.MethodPost, "/orders/7", "value", "X-Api-Key", key).WithContext(ctx))
-		}()
+		req := n.request(http.MethodPost, "/orders/7", "value", "X-Api-Key", partnerKey).WithContext(ctx)
+		go func() { got <- n.do(req) }()
 	}
 	waitUntil(t, "1,024 messages", func() bool { return len(b.Received()) == most })
 	held := n.budget.Used() - free
@@ -433,7 +431,7 @@ func TestPublishedPlaces(t *testing.T) {
 		t.Errorf("%d bytes are reserved for messages whose clients left, want the %d from before", now, held)
 	}
 	quota.settle()
-	wantProblem(t, n.ask("/orders/7", "value", "X-Api-Key", key), http.StatusServiceUnavailable, "RZ-UP-012")
+	wantProblem(t, n.ask("/orders/7", "value", "X-Api-Key", partnerKey), http.StatusServiceUnavailable, "RZ-UP-012")
 	if rec := n.last(); rec.Upstream != "events" || rec.Code != "RZ-UP-012" || rec.Attempts != 0 {
 		t.Errorf("record = %+v, want no attempt of events", rec)
 	}
@@ -442,7 +440,7 @@ func TestPublishedPlaces(t *testing.T) {
 	}
 	b.Mute(false)
 	waitUntil(t, "the free memory", func() bool { return n.budget.Used() == free })
-	if res := n.ask("/orders/7", "value", "X-Api-Key", key); res.Code != http.StatusAccepted {
+	if res := n.ask("/orders/7", "value", "X-Api-Key", partnerKey); res.Code != http.StatusAccepted {
 		t.Errorf("answered %d %s with every place free, want 202", res.Code, res.Body)
 	}
 }
@@ -451,7 +449,6 @@ func TestPublishedPlaces(t *testing.T) {
 // message: it gets nothing, its record has neither a status nor a code, and a quota keeps
 // the charge only where a broker may have the message.
 func TestPublishedClientLeaves(t *testing.T) {
-	const key = "the key of a partner"
 	for _, tt := range []struct {
 		name    string
 		before  func(*messagingtest.Broker)
@@ -468,15 +465,14 @@ func TestPublishedClientLeaves(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			quota := &charger{}
 			n, b := newPublishing(t, map[v1alpha1.PolicyType]filter.Factory{v1alpha1.PolicyTypeQuota: chargers{quota}})
-			n.apply(nil, append(partner(key, 10), edge(""), brokerUpstream("nats", ordersTopic, ""), brokerRoute(attached("keys", "calls")))...)
+			n.apply(nil, append(partner(10), edge(""), brokerUpstream("nats", ordersTopic, ""), brokerRoute(attached("keys", "calls")))...)
 			defer n.resting()()
 			tt.before(b)
 			ctx, leave := context.WithCancel(t.Context())
 			defer leave()
 			got := make(chan result, 1)
-			go func() {
-				got <- n.do(n.request(http.MethodPost, "/orders/7", "value", "X-Api-Key", key).WithContext(ctx))
-			}()
+			req := n.request(http.MethodPost, "/orders/7", "value", "X-Api-Key", partnerKey).WithContext(ctx)
+			go func() { got <- n.do(req) }()
 			waitUntil(t, "the message", func() bool { return tt.waits(n, b) })
 			leave()
 			if res := <-got; !res.aborted || res.Body.Len() != 0 {

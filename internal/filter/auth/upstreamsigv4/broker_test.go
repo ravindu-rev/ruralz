@@ -54,14 +54,25 @@ func TestBrokerKeysStatic(t *testing.T) {
 	wantKeys(t, k, exampleKeyID, exampleSecret, exampleToken)
 	secrets.set(keyRef(), "rotated-key")
 	wantKeys(t, k, exampleKeyID, "rotated-key", exampleToken)
+	if c, static, err := k.Static(); err != nil || !static || c.AccessKeyID != exampleKeyID || string(c.SecretAccessKey.Reveal()) != "rotated-key" || string(c.SessionToken.Reveal()) != exampleToken {
+		t.Errorf("Static = %s %q %q, %v, %v; want the keys of Credentials", c.AccessKeyID, c.SecretAccessKey.Reveal(), c.SessionToken.Reveal(), static, err)
+	}
 
+	refused := func(cause error, want string) {
+		t.Helper()
+		_, err := k.Credentials(t.Context())
+		wantAuthError(t, err, cause, want)
+		_, static, err := k.Static()
+		wantAuthError(t, err, cause, want)
+		if !static {
+			t.Error("Static reports static keys as keyless")
+		}
+	}
 	secrets.drop(tokenRef())
-	_, err := k.Credentials(t.Context())
-	wantAuthError(t, err, errTokenGone, "messaging.credentials.sigv4.sessionToken")
+	refused(errTokenGone, "messaging.credentials.sigv4.sessionToken")
 	secrets.set(tokenRef(), exampleToken)
 	secrets.set(keyRef(), " \n")
-	_, err = k.Credentials(t.Context())
-	wantAuthError(t, err, errNoCredentials, "secret access key")
+	refused(errNoCredentials, "secret access key")
 }
 
 // TestBrokerKeysKeyless: the keyless sources serve an Upstream from a registry
@@ -96,6 +107,9 @@ func TestBrokerKeysKeyless(t *testing.T) {
 	}
 
 	imds := brokerKeys(t, h.src, &v1alpha1.AISigV4{Region: "eu-west-1", Source: v1alpha1.SigV4CredentialsInstanceMetadata}, upstreamcred.Holder{})
+	if c, static, err := imds.Static(); static || err != nil || c.AccessKeyID != "" {
+		t.Errorf("Static = %s, %v, %v for a keyless source, want none", c.AccessKeyID, static, err)
+	}
 	wantKeys(t, imds, imdsKeyID, "imds-secret", "imds-token")
 }
 

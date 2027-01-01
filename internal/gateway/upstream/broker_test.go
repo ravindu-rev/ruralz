@@ -117,15 +117,15 @@ func (f *brokers) left() int {
 	return f.m.ends.open
 }
 
-// brokerStatus returns what /debug/upstreams tells of the broker Upstream name.
-func (f *brokers) brokerStatus(name string) BrokerStatus {
+// brokerStatus returns what /debug/upstreams tells of the Upstream events.
+func (f *brokers) brokerStatus() BrokerStatus {
 	f.t.Helper()
 	for _, st := range f.m.Status() {
-		if st.Name == name && st.Broker != nil {
+		if st.Name == events && st.Broker != nil {
 			return *st.Broker
 		}
 	}
-	f.t.Fatalf("no status of the broker Upstream %q", name)
+	f.t.Fatalf("no status of the broker Upstream %q", events)
 	return BrokerStatus{}
 }
 
@@ -609,7 +609,7 @@ func TestBrokerOldClientEnds(t *testing.T) {
 			if err := f.clk.BlockUntilDue(t.Context(), over); err != nil {
 				t.Fatal(err)
 			}
-			if st := f.brokerStatus(events); st.Unconfirmed != 1 || f.left() != 2 || len(f.b.Clients()) != 1 {
+			if st := f.brokerStatus(); st.Unconfirmed != 1 || f.left() != 2 || len(f.b.Clients()) != 1 {
 				t.Fatalf("%d messages wait and %d clients are left, %d of them taking messages; want 1, 2 and 1", st.Unconfirmed, f.left(), len(f.b.Clients()))
 			}
 			if confirmed {
@@ -618,7 +618,7 @@ func TestBrokerOldClientEnds(t *testing.T) {
 				f.clk.Set(over)
 			}
 			waitFor(t, "the end of the first client", func() bool { return f.left() == 1 })
-			if st := f.brokerStatus(events); st.Unconfirmed != 0 {
+			if st := f.brokerStatus(); st.Unconfirmed != 0 {
 				t.Errorf("%d messages wait after the end of their client", st.Unconfirmed)
 			}
 		})
@@ -635,7 +635,7 @@ func TestBrokerLastClientEnds(t *testing.T) {
 	f.kept(f.upstream(old, events))
 	f.compile(nil)
 	_ = old.Close()
-	if st := f.brokerStatus(events); st.Unconfirmed != 1 || met.unconfirmed.get() != 1 {
+	if st := f.brokerStatus(); st.Unconfirmed != 1 || met.unconfirmed.get() != 1 {
 		t.Errorf("%d messages wait and the gauge has %d, want 1 and 1", st.Unconfirmed, met.unconfirmed.get())
 	}
 	f.b.Mute(false)
@@ -841,7 +841,7 @@ func TestBrokerRotationBeforeTheBroker(t *testing.T) {
 			}
 			f.clk.Advance(time.Hour)
 			cs := f.b.Clients()
-			if len(cs) != 2 || cs[0] != old || f.status.held(catalog.ReasonBrokerUnreachable, events) || !f.brokerStatus(events).Connected {
+			if len(cs) != 2 || cs[0] != old || f.status.held(catalog.ReasonBrokerUnreachable, events) || !f.brokerStatus().Connected {
 				t.Fatalf("with a value that the broker refuses it has %d clients, degraded %t", len(cs), f.status.held(catalog.ReasonBrokerUnreachable, events))
 			}
 			o, _ := f.order("with the old value", nil)
@@ -945,8 +945,8 @@ func TestBrokerRotationRefused(t *testing.T) {
 	secrets := newTurning(map[string]string{"password": "good"})
 	f.compile(secrets, Config{Upstream: brokerUpstream(nats, password)})
 	first := f.client()
-	if err := secrets.turn("password", "bad"); !errors.Is(err, cause) || codeOf(err) != codeSecret {
-		t.Errorf("the store hears %v, want %s with the cause", err, codeSecret)
+	if err := secrets.turn("password", "bad"); !errors.Is(err, cause) || codeOf(err) != codeUnresolved {
+		t.Errorf("the store hears %v, want %s with the cause", err, codeUnresolved)
 	}
 	if f.client() != first || f.left() != 1 {
 		t.Error("the client did not stay")
@@ -959,8 +959,8 @@ func TestBrokerRotationRefused(t *testing.T) {
 			Region: "eu-west-1", Source: v1alpha1.SigV4CredentialsStatic, AccessKeyID: "AKIA1", SecretAccessKey: fileValue("aws"),
 		}}
 	})})
-	if err := secrets.turn("aws", " \n"); codeOf(err) != codeSecret || f.left() != 1 {
-		t.Errorf("for an empty key the store hears %v, want %s, and the client stays", err, codeSecret)
+	if err := secrets.turn("aws", " \n"); codeOf(err) != codeUnresolved || f.left() != 1 {
+		t.Errorf("for an empty key the store hears %v, want %s, and the client stays", err, codeUnresolved)
 	}
 }
 
@@ -992,7 +992,7 @@ func TestBrokerUnreachable(t *testing.T) {
 		{"gone for good", func() { f.b.Stop(nil) }, BrokerStatus{Kind: "connect"}, true},
 	} {
 		step.do()
-		if got := f.brokerStatus(events); got != step.want {
+		if got := f.brokerStatus(); got != step.want {
 			t.Errorf("%s: status %+v, want %+v", step.name, got, step.want)
 		}
 		if held, g := f.status.held(catalog.ReasonBrokerUnreachable, events), met.degraded[emit.UpDegradedBrokerUnreachable].get(); held != step.held || (g == 1) != step.held {
@@ -1022,7 +1022,7 @@ func TestBrokerFirstTry(t *testing.T) {
 		}
 	})
 	s := f.compile(nil, Config{Upstream: brokerUpstream(kafka)})
-	if got := f.brokerStatus(events); got != (BrokerStatus{}) || f.status.held(catalog.ReasonBrokerUnreachable, events) {
+	if got := f.brokerStatus(); got != (BrokerStatus{}) || f.status.held(catalog.ReasonBrokerUnreachable, events) {
 		t.Errorf("status during the first try = %+v", got)
 	}
 	tell(messaging.State{Err: &messaging.Error{Kind: resilience.KindConnect}})
@@ -1049,7 +1049,7 @@ func TestBrokerUpstreamWithoutTopic(t *testing.T) {
 	if _, err := f.upstream(s, events).Leg(t.Context(), o, Target{}); codeOf(err) != codeFault {
 		t.Errorf("a leg = %v, want %s", err, codeFault)
 	}
-	if got := f.brokerStatus(events); got != (BrokerStatus{}) {
+	if got := f.brokerStatus(); got != (BrokerStatus{}) {
 		t.Errorf("status = %+v, want nothing", got)
 	}
 }

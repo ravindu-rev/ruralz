@@ -113,7 +113,7 @@ func (c *brokerClient) end(ctx context.Context) {
 	defer c.l.closed()
 	defer func() {
 		if v := recover(); v != nil {
-			rt.m.log.Error(msgBrokerPanic, catalog.KeyUpstream, rt.name,
+			rt.m.log.ErrorContext(ctx, msgBrokerPanic, catalog.KeyUpstream, rt.name,
 				catalog.KeyPanicType, fmt.Sprintf("%T", v), catalog.KeyStack, string(debug.Stack()))
 		}
 	}()

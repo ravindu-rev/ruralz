@@ -49,7 +49,23 @@ func (s Sources) BrokerKeys(upstream string, c *v1alpha1.AISigV4, h upstreamcred
 // obtained, or that lack the access key ID or the secret access key, are an
 // error with RZ-AUTH-020 that carries no secret.
 func (k *BrokerKeys) Credentials(ctx context.Context) (Credentials, error) {
-	c, err := k.src.Credentials(ctx, emit.NoopExcluder())
+	return usable(k.src.Credentials(ctx, emit.NoopExcluder()))
+}
+
+// Static returns static keys as the secrets hold them now, with the errors of
+// Credentials and without a wait. It reports false for the keyless sources,
+// whose credentials have to be fetched.
+func (k *BrokerKeys) Static() (c Credentials, static bool, err error) {
+	s, ok := k.src.(*staticKeys)
+	if !ok {
+		return Credentials{}, false, nil
+	}
+	c, err = usable(s.read())
+	return c, true, err
+}
+
+// usable returns what a source gave, or an error with RZ-AUTH-020.
+func usable(c Credentials, err error) (Credentials, error) {
 	if err != nil {
 		return Credentials{}, errcode.Wrap(CodeUpstreamAuth, fmt.Errorf("credentials: %w", err))
 	}

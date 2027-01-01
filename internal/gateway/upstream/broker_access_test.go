@@ -283,7 +283,7 @@ func saySignIn(t *testing.T, s *messaging.SignIn) string {
 // a file, and a token and a seed without white space around them. A credentials file stays as
 // it is.
 func TestBrokerSignIn(t *testing.T) {
-	secrets := map[string]string{"password": " pass word \r\n", "token": " abc\n", "nkey": "\tSUAB\n", "jwt": "-----BEGIN-----\nx\n", "id": "secret\n", "session": "session"}
+	files := map[string]string{"password": " pass word \r\n", "token": " abc\n", "nkey": "\tSUAB\n", "jwt": "-----BEGIN-----\nx\n", "id": "secret\n", "session": "session"} //nolint:gosec // G101: made up for the test.
 	for _, tc := range []struct {
 		name string
 		c    *v1alpha1.MessagingCredentials
@@ -306,13 +306,13 @@ func TestBrokerSignIn(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newBrokers(t)
-			store := newTurning(secrets)
+			store := newTurning(files)
 			f.compile(store, Config{Upstream: brokerUpstream(kafka, func(s *v1alpha1.UpstreamSpec) { s.Messaging.Credentials = tc.c })})
 			c := f.client()
 			if got := saySignIn(t, &c.Producer.SignIn); got != tc.want {
 				t.Errorf("the client signs in with %s, want %s", got, tc.want)
 			}
-			for name := range secrets {
+			for name := range files {
 				_ = store.turn(name, "another")
 			}
 			if got := saySignIn(t, &c.Producer.SignIn); got != tc.want {
@@ -422,7 +422,9 @@ func runRegistry(t *testing.T, reg *upstreamcred.Registry) {
 	go func() { done <- reg.Run(ctx) }()
 	t.Cleanup(func() {
 		stop()
-		<-done
+		if err := <-done; err != nil {
+			t.Errorf("Run = %v", err)
+		}
 	})
 }
 

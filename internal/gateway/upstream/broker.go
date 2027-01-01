@@ -20,8 +20,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 
-// codeSecret is a secret whose value does not fit its use.
-const codeSecret = "RZ-CFG-026"
+// codeUnresolved is a secret that the snapshot does not hold, or one whose value
+// does not fit its use.
+const codeUnresolved = "RZ-CFG-026"
 
 // maxUnconfirmed is how many messages to one Upstream may wait for their
 // confirmation on a Node (docs/architecture/07-multi-protocol.md "Connections to
@@ -258,7 +259,7 @@ func (l *link) open(with material) (*brokerClient, error) {
 		l.closed()
 		code := codeSchema
 		if len(l.set.secrets) > 0 {
-			code = codeSecret
+			code = codeUnresolved
 		}
 		if _, coded := errcode.CodeOf(err); coded {
 			return nil, err

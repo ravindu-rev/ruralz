@@ -297,7 +297,7 @@ func TestPublishAnswers(t *testing.T) {
 			if o.Reached.Load() != tc.reached {
 				t.Errorf("Reached = %t, want %t", o.Reached.Load(), tc.reached)
 			}
-			if st := f.brokerStatus(events); st.Unconfirmed != 0 {
+			if st := f.brokerStatus(); st.Unconfirmed != 0 {
 				t.Errorf("%d messages wait after the leg", st.Unconfirmed)
 			}
 		})
@@ -387,7 +387,7 @@ func TestPublishPlaces(t *testing.T) {
 	full("with every message still at its client")
 	f.b.Mute(false)
 	waitFor(t, "the free places", func() bool { return met.unconfirmed.get() == 0 })
-	if n := f.brokerStatus(events).Unconfirmed; n != 0 {
+	if n := f.brokerStatus().Unconfirmed; n != 0 {
 		t.Errorf("status has %d messages that wait, want 0", n)
 	}
 }
@@ -437,7 +437,7 @@ func TestPublishClientLeaves(t *testing.T) {
 			if counted != tc.counted {
 				t.Errorf("attempts %v, %d legs at the breaker; counted %t, want %t", met.attempts.list(), stats.WindowLegs, counted, tc.counted)
 			}
-			if n := f.brokerStatus(events).Unconfirmed; n != 0 {
+			if n := f.brokerStatus().Unconfirmed; n != 0 {
 				t.Errorf("%d messages wait for a client that left", n)
 			}
 			if q.Reset(); f.bodies.Used() != 0 {
@@ -486,7 +486,7 @@ func TestPublishReleasedLater(t *testing.T) {
 		t.Error("the message changed after its request")
 	}
 	f.b.Mute(false)
-	waitFor(t, "the release", func() bool { return f.bodies.Used() == 0 && f.brokerStatus(events).Unconfirmed == 0 })
+	waitFor(t, "the release", func() bool { return f.bodies.Used() == 0 && f.brokerStatus().Unconfirmed == 0 })
 }
 
 // TestPublishReleasedAlongside runs messages whose clients let go of them on goroutines of
@@ -516,7 +516,7 @@ func TestPublishReleasedAlongside(t *testing.T) {
 	}
 	f.b.Mute(false)
 	wg.Wait()
-	waitFor(t, "the release", func() bool { return f.bodies.Used() == 0 && f.brokerStatus(events).Unconfirmed == 0 })
+	waitFor(t, "the release", func() bool { return f.bodies.Used() == 0 && f.brokerStatus().Unconfirmed == 0 })
 }
 
 // TestPublishMemory checks a Node without room for the texts that a request makes of its
@@ -532,7 +532,7 @@ func TestPublishMemory(t *testing.T) {
 	if codeOf(err) != "RZ-RT-004" || !errors.As(err, &le) || le.Attempts != 0 || len(f.b.Received()) != 0 {
 		t.Errorf("Leg = %v, want RZ-RT-004 before any attempt", err)
 	}
-	if n := f.brokerStatus(events).Unconfirmed; n != 0 {
+	if n := f.brokerStatus().Unconfirmed; n != 0 {
 		t.Errorf("%d messages wait", n)
 	}
 }
@@ -643,7 +643,7 @@ func TestPublishRetries(t *testing.T) {
 				t.Errorf("Leg = %+v, %v; want %q", r, err, tc.code)
 			}
 			ms := f.b.Received()
-			if len(ms) != tc.attempts || len(met.attempts.list()) != tc.attempts || met.retries.get() != uint64(tc.attempts-1) {
+			if len(ms) != tc.attempts || len(met.attempts.list()) != tc.attempts || met.retries.get() != uint64(tc.attempts-1) { //nolint:gosec // G115: at least one attempt.
 				t.Fatalf("%d messages, attempts %v, %d retries; want %d attempts", len(ms), met.attempts.list(), met.retries.get(), tc.attempts)
 			}
 			for _, m := range ms {
