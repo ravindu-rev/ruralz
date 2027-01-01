@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/upstream/resilience"
 )
@@ -317,6 +318,32 @@ func TestWait(t *testing.T) {
 	link.Close()
 	if err := got(w); !errors.As(err, &e) || e.Kind != resilience.KindConnect || !errors.Is(err, ErrClosed) {
 		t.Errorf("Wait = %v, want ErrClosed", err)
+	}
+}
+
+// lastMoment is a clock on which something happens just as a timer fires.
+type lastMoment struct {
+	*clocktest.Fake
+	happens func()
+}
+
+func (c lastMoment) NewTimer(d time.Duration) clock.Timer {
+	t := c.Fake.NewTimer(d)
+	c.Advance(d)
+	c.happens()
+	return t
+}
+
+// A client that is connected when the time is up is no reason to give up, also
+// when the end of the time is what Wait sees first.
+func TestWaitTakesAConnectionAtTheLastMoment(t *testing.T) {
+	t.Parallel()
+	for range 100 { // Of two things that are ready, Go takes any.
+		var link *Link
+		link = NewLink(&Connection{Clock: lastMoment{newClock(), func() { link.Up() }}})
+		if err := link.Wait(t.Context(), time.Second); err != nil {
+			t.Fatalf("Wait = %v with a connection", err)
+		}
 	}
 }
 

@@ -32,6 +32,14 @@ func (c *Connection) Connect(ctx context.Context, address string) (net.Conn, err
 	if c.TLS == nil {
 		return conn, nil
 	}
+	return c.Secure(ctx, conn, host)
+}
+
+// Secure starts TLS on conn, a connection to host, which is an address without
+// its port. It is for a protocol whose server speaks before TLS begins, as in
+// NATS, and for an Upstream that has TLS. A handshake that fails closes conn.
+// The error is an *Error of kind tls, or the cause of ctx.
+func (c *Connection) Secure(ctx context.Context, conn net.Conn, host string) (net.Conn, error) {
 	secured := tls.Client(conn, c.TLS(host))
 	if err := c.handshake(ctx, secured); err != nil {
 		_ = conn.Close()

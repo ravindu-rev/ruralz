@@ -144,8 +144,11 @@ func (l *Link) Wait(ctx context.Context, most time.Duration) error {
 		return context.Cause(ctx)
 	case <-t.C():
 	}
-	if why := l.State().Err; why != nil {
-		return why
+	switch s := l.State(); {
+	case s.Connected: // It came at the last moment.
+		return nil
+	case s.Err != nil:
+		return s.Err
 	}
 	return &Error{Kind: resilience.KindConnect, Err: errNoAnswer}
 }

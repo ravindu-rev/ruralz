@@ -152,6 +152,24 @@ func TestKindsFromEnvironment(t *testing.T) {
 	})
 }
 
+// TestNeedContainers checks that a suite with images of its own runs where
+// RURALZ_TEST_STATESTORE selects the container flavor, and skips elsewhere.
+func TestNeedContainers(t *testing.T) {
+	for v, runs := range map[string]bool{"container": true, "process,container": true, "process": false, "": false} {
+		t.Run("with "+v, func(t *testing.T) {
+			ran := false
+			t.Cleanup(func() {
+				if ran != runs || t.Skipped() == runs {
+					t.Errorf("the suite ran: %v, and was skipped: %v; want that it runs: %v", ran, t.Skipped(), runs)
+				}
+			})
+			t.Setenv(EnvStateStore, v)
+			NeedContainers(t)
+			ran = true
+		})
+	}
+}
+
 // fakeHost is a machine for the gates.
 func fakeHost(env map[string]string, paths map[string]string, goos string, docker error) (host, *int) {
 	calls := 0

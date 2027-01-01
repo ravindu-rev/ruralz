@@ -102,9 +102,15 @@ linters:
             - k8s.io/apimachinery
             - k8s.io/client-go
             - k8s.io/klog/v2
-            # M4 modules; each has a Tech stack catalog row, and the paho
-            # rule below confines them.
-            - github.com/eclipse/paho.golang
+            # M4 modules; each has a Tech stack catalog row. The nats and paho
+            # rules below confine the clients of message brokers, and natsserver
+            # the server that their tests embed and what signs its JWTs.
+            - github.com/eclipse/paho.golang/packets
+            - github.com/eclipse/paho.golang/paho
+            - github.com/nats-io/jwt/v2
+            - github.com/nats-io/nats-server/v2
+            - github.com/nats-io/nats.go
+            - github.com/nats-io/nkeys
         banned:
           list-mode: lax
           files: ["$all"]
@@ -175,15 +181,27 @@ linters:
             - pkg: github.com/coder/websocket
               desc: WebSocket framing is confined to the sessions of internal/gateway/websocket and the cases of internal/cli/testrun
         paho:
-          files: ["$all", "!**/internal/gateway/mqtt/*_test.go"]
+          files: ["$all", "!**/internal/gateway/messaging/mqtt/**", "!**/internal/gateway/mqtt/*_test.go", "!**/test/integration/mqtt/**"]
           deny:
             - pkg: github.com/eclipse/paho.golang
-              desc: the MQTT server of internal/gateway/mqtt is Ruralz code, and paho.golang the client of its tests (ADR-0013)
+              desc: paho.golang is wrapped by internal/gateway/messaging/mqtt; the MQTT server of internal/gateway/mqtt is Ruralz code, and paho.golang the client of its tests (ADR-0013)
         quic:
           files: ["$all", "!**/internal/gateway/listener/**", "!**/internal/gateway/upstream/**", "!**/internal/testkit/**", "!**/test/conformance/protocol/**", "!**/test/integration/**"]
           deny:
             - pkg: github.com/quic-go
               desc: quic-go breaks its API on minor releases, so the HTTP/3 listener and the Upstream transport alone wrap it (ADR-0009)
+        nats:
+          files: ["$all", "!**/internal/gateway/messaging/nats/**", "!**/test/integration/nats/**"]
+          deny:
+            - pkg: github.com/nats-io
+              desc: nats.go is wrapped by internal/gateway/messaging/nats (ADR-0013)
+        natsserver:
+          files: ["$all", "!$test"]
+          deny:
+            - pkg: github.com/nats-io/nats-server
+              desc: the server of NATS is for tests, never linked into a binary
+            - pkg: github.com/nats-io/jwt
+              desc: a Node has the JWT of its user from a credentials file; tests sign their own
         tokenizer:
           files: ["$all", "!**/internal/ai/estimate/**"]
           deny:
@@ -328,7 +346,7 @@ linters:
             - pkg: github.com/testcontainers
               desc: test tooling, never linked into a binary
         testsupport:
-          files: ["$all", "!$test", "!**/internal/testkit/**", "!**/test/**", "!**/internal/statestore/statestoretest/**", "!**/internal/filter/filtertest/**", "!**/internal/filter/authz/geoip/geoiptest/**", "!**/internal/clock/clocktest/**", "!**/internal/cel/celtest/**", "!**/internal/gateway/handler/handlertest/**", "!**/internal/gateway/messaging/messagingtest/**", "!**/internal/gateway/ingress/ingresstest/**", "!**/internal/signing/signingtest/**", "!**/internal/pluginhost/pluginhosttest/**", "!**/internal/cli/launch/launchtest/**", "!**/internal/grpc/descriptor/descriptortest/**", "!**/internal/ai/modelcall/modelcalltest/**", "!**/internal/portlimit/portlimittest/**"]
+          files: ["$all", "!$test", "!**/internal/testkit/**", "!**/test/**", "!**/internal/statestore/statestoretest/**", "!**/internal/filter/filtertest/**", "!**/internal/filter/authz/geoip/geoiptest/**", "!**/internal/clock/clocktest/**", "!**/internal/cel/celtest/**", "!**/internal/gateway/handler/handlertest/**", "!**/internal/gateway/messaging/messagingtest/**", "!**/internal/gateway/messaging/wire/wiretest/**", "!**/internal/gateway/ingress/ingresstest/**", "!**/internal/signing/signingtest/**", "!**/internal/pluginhost/pluginhosttest/**", "!**/internal/cli/launch/launchtest/**", "!**/internal/grpc/descriptor/descriptortest/**", "!**/internal/ai/modelcall/modelcalltest/**", "!**/internal/portlimit/portlimittest/**"]
           deny:
             - pkg: github.com/ravindu-rev/ruralz/internal/testkit
               desc: test support is imported by tests only
@@ -347,6 +365,8 @@ linters:
             - pkg: github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/gateway/messaging/messagingtest
+              desc: test support is imported by tests only
+            - pkg: github.com/ravindu-rev/ruralz/internal/gateway/messaging/wire/wiretest
               desc: test support is imported by tests only
             - pkg: github.com/ravindu-rev/ruralz/internal/gateway/ingress/ingresstest
               desc: test support is imported by tests only

@@ -216,8 +216,8 @@ L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    f
       filter/validation/graphql/check
       secret/{resolver,vault}    cel/celtypes    kube    pluginhost/configschema
       telemetry/{aggregate,tracing,genai,logsink,accesslog,auditexport}    statestore/{breaker,keys}    nodedir    revocation
-      gateway/{setting,admission,body,mqtt}    gateway/listener/h3    gateway/grpc/transport
-      gateway/upstream/{balance,discovery,h3,health,resilience}    gateway/{messaging,ingress}
+      gateway/{setting,admission,body,mqtt,ingress}    gateway/listener/h3    gateway/grpc/transport
+      gateway/upstream/{balance,discovery,h3,health,resilience}    gateway/messaging{,/wire,/nats,/mqtt}
       clientaddr    egress    tlsconf    adminauth    redact    signing    enrolltoken    enrollcred    sdnotify
       controlstream    controlstore/raft    cli/{command,completion,export,audit,wasmlink}
       control/{audit,replicadir,sourcetree,gitsig}    control/signer/{awskms,azurekeyvault,gcpkms,vaulttransit}
@@ -231,8 +231,8 @@ L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi
       awspartition    serviceaccount    sockbuf    cgroup    fdlimit    pkg/config/{v1alpha1,v1beta1}    api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
 test  clock/clocktest    filter/filtertest    filter/builtin/builtintest    filter/authz/geoip/geoiptest    cel/celtest
-      gateway/handler/handlertest    gateway/messaging/messagingtest    gateway/ingress/ingresstest
-      grpc/descriptor/descriptortest
+      gateway/handler/handlertest    gateway/messaging/messagingtest    gateway/messaging/wire/wiretest
+      gateway/ingress/ingresstest    grpc/descriptor/descriptortest
       ai/modelcall/modelcalltest
       portlimit/portlimittest
       statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest    signing/signingtest
@@ -241,7 +241,7 @@ test  clock/clocktest    filter/filtertest    filter/builtin/builtintest    filt
       testkit/{mockup,mockidp,mockcontrol,mockai,mockgrpc,mockgraph,awssig,otlpsink,loadgen,topology,kubeapi,wspeer}
       testkit/{gitserver,ociregistry,pluginartifact,pluginbuild,mcpclient,authenticator}
       test/conformance/{config,protocol,plugin}    test/{property,t5}    test/study/{grpc,graphql}
-      test/integration/{cel,telemetry,security,statestore,plugins,control,chart,topologies}
+      test/integration/{cel,telemetry,security,statestore,plugins,control,chart,topologies,nats,mqtt}
 tool  tool/{repocheck,commitcheck,depgate,bufcheck,schemagen,telemetrygen,consolegen,pdkgen,releasekit}
 ```
 
@@ -373,12 +373,13 @@ formatters:
 | `github.com/aws` outside `internal/filter/auth/upstreamsigv4` and `internal/control/signer/awskms`; `cloud.google.com/go/kms` and `google.golang.org/api` outside `internal/control/signer/gcpkms`; `github.com/Azure/azure-sdk-for-go` outside `internal/control/signer/azurekeyvault` | Those packages | Each SDK links into one binary through one package: the SigV4 signer into `ruralzd`, the external signers into `ruralz-control` |
 | `github.com/wundergraph` outside `internal/graphql` and `test/study/graphql`; `github.com/99designs/gqlgen`, `github.com/movio/bramble` and `github.com/graphql-go/graphql` anywhere | `internal/graphql/planner`, whose API has no type of the engine | S7 wrapping; the engine reads only what Ruralz wrote and shares nothing between clients ([ADR-0012](../adr/0012-graphql-engine-graphql-go-tools.md)) |
 | `github.com/coder/websocket` outside `internal/gateway/websocket`, `internal/cli/testrun`, `internal/testkit`, `test/conformance/protocol` and `test/study/graphql` | `internal/gateway/websocket` | S7 wrapping: every session of a Node runs on one loop, with one table of close codes and one write bound, those that `internal/gateway/graphql` has with clients and with services included; `ruralz test run` opens the sessions of its `websocket` cases itself, and the others are the peers of tests |
-| `github.com/eclipse/paho.golang` outside the tests of `internal/gateway/mqtt` | `internal/gateway/mqtt` | The MQTT server for devices is Ruralz code, and paho.golang the client of another project that its tests connect with ([ADR-0013](../adr/0013-messaging-client-libraries.md)) |
 | `github.com/go-git` outside `internal/control/gitops` and `internal/testkit/gitserver`; `github.com/ProtonMail/go-crypto` outside `internal/control/gitsig`; `golang.org/x/crypto` outside `internal/testkit/gitserver` and the tests of `internal/control/gitsig` | Those packages | S7 wrapping of Ruralz Control's Git source, its commit signature checks and the tests' Git server; no Ruralz package of a binary imports `golang.org/x/crypto` itself (G3) |
 | `connectrpc.com/connect` outside `internal/controlstream`, the generated `internal/gen/proto`, `internal/gateway/grpc`, `internal/testkit`, `test/conformance/protocol` and `test/study/grpc` | The Control Stream client and server of `internal/controlstream`; the calls of `internal/gateway/grpc` | S7 wrapping of the Control Stream's RPC library ([ADR-0007](../adr/0007-control-stream-protocol.md)), and of the one that writes the answers of gRPC ingress; `cmd/ruralz` links it only with the GraphQL planning set, which never calls it ([Dependency graph](01-tech-stack-and-libraries.md#dependency-graph)) |
 | `github.com/tiktoken-go` outside `internal/ai/estimate` | `internal/ai/estimate` | S7 wrapping; token counts serve only estimates and the streaming guard, never a charge ([ADR-0014](../adr/0014-ai-api-surface.md)) |
 | `golang.org/x/sys` outside `internal/gateway/reuseport`, `internal/gateway/handover`, `internal/testkit/proc`; `golang.org/x/net` outside `test/conformance/protocol` | Standard library | Socket steering, peer credentials, test namespaces; the HTTP/2 `Framer` in tests |
 | `k8s.io/` outside `internal/kube` and `test/integration/chart` | `internal/kube` | S7 wrapping; the Helm chart's suite decodes what it renders into the Kubernetes API types |
+| `github.com/nats-io` outside `internal/gateway/messaging/nats` and `test/integration/nats`; its `nats-server` and `jwt` outside tests | `internal/gateway/messaging` contracts | S7 wrapping ([ADR-0013](../adr/0013-messaging-client-libraries.md)); the server and the JWTs of its users are test tooling, never linked |
+| `github.com/eclipse/paho.golang` outside `internal/gateway/messaging/mqtt`, `test/integration/mqtt` and the tests of `internal/gateway/mqtt`; its `autopaho` anywhere | `internal/gateway/messaging` contracts | S7 wrapping ([ADR-0013](../adr/0013-messaging-client-libraries.md)); the Node reconnects by itself, and `autopaho` links `gorilla/websocket`. The MQTT server for devices is Ruralz code, and paho.golang the client of another project that its tests connect with |
 | `github.com/testcontainers` outside tests and the launchers `internal/statestore/statestoretest/redisserver` and `internal/testkit/ociregistry` | Those launchers | Test tooling, never linked |
 | `encoding/json/v2`, `encoding/json/jsontext` outside the oracle tests of `internal/jsonval` and `internal/config/canonical` | `internal/jsonval` | One strict JSON reader bounds nesting and decoded cost; `jsontext` has no option for either |
 | Any module without a catalog row | Add a row in the same pull request | [Dependency admission](01-tech-stack-and-libraries.md#admission) |

@@ -1770,6 +1770,8 @@ What a client sends can open further levels in a computed topic: with `'"devices
 
 A broker refuses a message **for good** where the same message cannot succeed later: an unknown topic, no stream for the subject or another one than `messaging.stream`, no permission, too large, a broker without the QoS or the retained messages it was asked for. Such a refusal is the answer of a broker that works, so it is never retried and no failure for the circuit breaker. A refusal **for now**, such as too few in-sync replicas or a quota, and a refused sign-in end the attempt with the error kind `refused`, which `retryOn` and `failureWhen` read. Nodes never create a topic or a stream.
 
+A NATS server never says that no stream takes a subject, only that nobody listens there, which is so as well while its stream elects a leader. The Node sends such a message twice more, 250 ms apart (target), before it takes the message for refused: for good, or for now during the first minute (target) where a stream took this subject before.
+
 ### Attempts and duplicates
 
 | | Kafka, `acks: all` | Kafka, `acks: leader` or `none` | NATS and MQTT |
@@ -1868,9 +1870,15 @@ The client certificate of the Upstream's `tls` is one way to sign in. `messaging
 | `jwt` | `nats` | A credentials file: the JWT of a user and the seed of its NKey |
 
 - **Cleartext.** Credentials beside an Upstream without `tls` are RZ-CFG-037, unless every Endpoint is a loopback address.
-- **Other brokers of the cluster.** Kafka and NATS tell a Node the addresses of further brokers, and it connects to those with the same settings and credentials. Under TLS each has to show a certificate for its own name, or for `tls.sni` where that is set.
+- **Other brokers of the cluster.** Kafka and NATS tell a Node the addresses of further brokers, and it connects to those with the same settings and credentials. Under TLS each has to show a certificate for its own name, or for `tls.sni` where that is set. Without TLS the Node gives its credentials to none of the servers that NATS tells, but for those on a loopback address, and with TLS it believes no address that a server told before TLS began.
 - **Rotation.** A new value of a secret, those of `tls` too, opens a new connection beside the old one. It takes the messages once it is signed in or the old one is lost, and the old one ends once its messages are confirmed. So a value that the broker does not know yet costs no message.
-- **Refusals.** A refused sign-in is tried again from 1 s to 60 s apart (target), so a wrong password locks no account at the pace of the requests.
+- **Refusals.** A refused sign-in is tried again from 1 s to 60 s apart (target), so a wrong password locks no account at the pace of the requests. An MQTT broker without MQTT 5, and a NATS server where the Node may not subscribe to its confirmations, count as brokers that refuse it.
+- **Permissions.** The user of a Node needs those of this table to publish, and no others:
+
+| Protocol | On the topics or subjects of the messages | Elsewhere |
+|---|---|---|
+| `nats` | Publish | With `acks: all`, subscribe to `_INBOX.ruralz.>`, where the confirmations come |
+| `mqtt` | Write, and with `messaging.retain` the right to retain, where the broker has one of its own | None: the Node reads no topic and subscribes to none |
 
 `auth.upstream-oauth2` and `auth.upstream-sigv4` Policies sign HTTP requests, so on a broker Upstream they are RZ-CFG-064.
 
@@ -1881,8 +1889,13 @@ A Node has one client for each broker Upstream, whatever Routes publish to it. I
 - **Hot Reload.** A client goes on over Hot Reloads as long as the addresses, `tls`, `credentials` and producer settings of its Upstream stay the same. Else the new client takes the new messages, and the old one ends once its messages are confirmed, at the latest with the grace period of its snapshot.
 - **Drain.** The clients close after the last request has ended.
 - **Buffer.** Messages wait for no batch: the Node sets no linger, and records that come while a batch is on its way go out with the next one ([source](https://raw.githubusercontent.com/twmb/franz-go/master/CHANGELOG.md)). At most 1,024 messages of an Upstream (target) wait for their confirmation, each within `limits.maxBufferedBytes`. The next one is refused without waiting, so a broker that stopped answering holds no more of the Node than that.
-- **Nothing outlives a request.** While a Node is not connected it queues nothing for later, so a client that got an error knows that its message does not follow after all, but for the Kafka record above.
-- **Client IDs.** To an MQTT broker every connection has an ID of its own, `ruralz-<node.id>-<random>`, since a broker ends the older of two connections with one ID, and a Node may have two at a time: for two Upstreams, over a Hot Reload or a rotation, or from both processes of a Zero-Downtime Upgrade. To NATS a connection is called `ruralz-<node.id>`, and to Kafka `client.id` is `ruralz` on every Node, so that one quota can hold for all of them.
+- **Nothing outlives a request.** While a Node is not connected it queues nothing for later, so a client that got an error knows that its message does not follow after all, but for the Kafka record above. An MQTT session begins and ends with its connection and has no Will, so a broker keeps nothing for a Node that is gone.
+- **What a broker allows.** An MQTT broker says how many messages may wait for their PUBACK (Receive Maximum). The Node has no more of them under way, and the next ones wait for a place within their deadline. A message that is over the Maximum Packet Size of the broker or the `max_payload` of a NATS server, or that needs a QoS or a retained message that the broker does not have, is refused for good without being sent.
+- **A broker that is gone.** The Node pings a NATS server and an MQTT broker every 15 s (target), and ends the connection when nothing at all comes for 15 s after a ping. Where the Server Keep Alive of an MQTT broker is below 30 s, both times are half of it.
+- **A broker that leaves.** A NATS server says so some time before it closes its connections (lame duck mode). The Node then connects to another one, sends the next messages there, and leaves the first after the last message that is under way at it, so none fails. An MQTT broker says so (reason code 0x8B) and closes at once: the Node goes to the next Endpoint without a pause, and the messages under way end with a `reset` error.
+- **A broker that names another one.** An MQTT broker can tell a client to use another server (0x9C, 0x9D). The Node does not follow, since it connects to the Endpoints of the Upstream alone; the process log says which server the broker named.
+- **What a broker sends.** A client that publishes gets little more than confirmations, so the Node takes no line and no message of a NATS server and no packet of an MQTT broker over 64 KiB (target) there, and ends a connection that brings one. It keeps the addresses of 64 servers (target) that a NATS cluster tells, and at most 256 bytes of a broker's own words for the process log.
+- **Client IDs.** To an MQTT broker every connection has an ID of its own, `ruralz-<node.id>-<random>`, since a broker ends the older of two connections with one ID, and a Node may have two at a time: for two Upstreams, over a Hot Reload or a rotation, or from both processes of a Zero-Downtime Upgrade. It has 47 characters: a broker that takes only shorter ones refuses the sign-in, and one that assigns an ID itself may do so. To NATS a connection is called `ruralz-<node.id>`, and to Kafka `client.id` is `ruralz` on every Node, so that one quota can hold for all of them.
 
 ### Topic ingress
 

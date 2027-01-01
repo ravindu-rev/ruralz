@@ -161,3 +161,72 @@ func TestConnectBoundsTheHandshake(t *testing.T) {
 	}
 	<-closed
 }
+
+// A server of NATS speaks before TLS begins, so the client starts TLS on a
+// connection that is open.
+func TestSecure(t *testing.T) {
+	t.Parallel()
+	ca, err := pki.NewCA(pki.CAOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := ca.Server("nats.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverTLS, err := leaf.ServerTLS(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientTLS, err := pki.ClientTLS(ca, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := server(t, func(c net.Conn) {
+		_, _ = io.WriteString(c, "first")
+		over := tls.Server(c, serverTLS)
+		_, _ = io.WriteString(over, "second")
+		_ = over.Close()
+	})
+	for _, tc := range []struct {
+		host string
+		want resilience.Kind
+	}{{"nats.example", resilience.KindNone}, {"other.example", resilience.KindTLS}} {
+		t.Run(tc.host, func(t *testing.T) {
+			t.Parallel()
+			c := connection()
+			c.TLS = func(host string) *tls.Config {
+				cfg := clientTLS.Clone()
+				cfg.ServerName = host
+				return cfg
+			}
+			raw, err := c.Dial(t.Context(), "tcp", address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closed := make(chan struct{}, 1)
+			raw = &watched{Conn: raw, closed: closed}
+			defer func() { _ = raw.Close() }()
+			if got, err := io.ReadAll(io.LimitReader(raw, 5)); err != nil || string(got) != "first" {
+				t.Fatalf("read %q, %v", got, err)
+			}
+			conn, err := c.Secure(t.Context(), raw, tc.host)
+			if tc.want != resilience.KindNone {
+				var e *Error
+				if !errors.As(err, &e) || e.Kind != tc.want || conn != nil {
+					t.Errorf("Secure = %v, %v; want an error of kind %v", conn, err, tc.want)
+				}
+				if len(closed) != 1 {
+					t.Error("a handshake that failed leaves the connection open")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Secure = %v", err)
+			}
+			if got, err := io.ReadAll(conn); err != nil || string(got) != "second" {
+				t.Errorf("read %q, %v", got, err)
+			}
+		})
+	}
+}
