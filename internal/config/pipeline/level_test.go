@@ -5,14 +5,20 @@ package pipeline
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/profile"
+	"github.com/ravindu-rev/ruralz/internal/config/revision"
 	"github.com/ravindu-rev/ruralz/internal/config/schemaidx"
 	"github.com/ravindu-rev/ruralz/internal/config/tree"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1beta1"
 )
 
 // mirrored is the tail of a Route that sets a field of schema level 1.
@@ -126,6 +132,155 @@ func TestLevelsOfValues(t *testing.T) {
 		w := newerWalk{r: r, files: files, level: tt.level, max: 10}
 		w.value(r.Root, route)
 		wantTexts(t, fmt.Sprintf("level %d", tt.level), w.ds, tt.want...)
+	}
+}
+
+// inRegion is the match of a Route of one Region, and regionRule the config of
+// an authz.cel Policy that keeps a tenant in its own.
+const (
+	inRegion   = "    when: region == \"eu-west-1\"\n"
+	regionRule = "  config:\n    rule: consumer != null && consumer.labels.region == region\n"
+)
+
+// TestLevelsOfVariables renders expressions that read region, which every
+// expression over a request has from a later level of its field on. Below that
+// level each is RZ-CFG-024 at the expression, whether it stands in a Route, in a
+// Policy that a Route runs or in one that none does, which a Node compiles too;
+// at the level the Revision needs it.
+func TestLevelsOfVariables(t *testing.T) {
+	p := bothVersions(t)
+	files := bundle(map[string]string{
+		"ruralz.yaml": alpha(docs(gatewayDoc, upstreamDoc("orders"))),
+		"p.yaml":      alpha(docs(policyDoc("at-home", "authz.cel", regionRule), policyDoc("idle", "authz.cel", regionRule))),
+		"r.yaml":      alpha(routeWhen("a", "orders", inRegion, "  policies:\n    - name: at-home\n")),
+	})
+	got := run(t, p, files, Request{Levels: map[string]int{v1alpha1.APIVersion: 3}})
+	const why = ": variable region is at schema level 4, and this Bundle is rendered at level 3"
+	wantTexts(t, "level 3", got.Diagnostics,
+		"p.yaml:8:11 error RZ-CFG-024 Policy/at-home spec.config.rule"+why,
+		"p.yaml:17:11 error RZ-CFG-024 Policy/idle spec.config.rule"+why,
+		"r.yaml:8:11 error RZ-CFG-024 Route/a spec.match.when"+why,
+	)
+	if got.Validated != nil {
+		t.Error("a Bundle above the level has a Revision")
+	}
+	for _, levels := range []map[string]int{nil, {v1alpha1.APIVersion: 4}} {
+		got = run(t, p, files, Request{Levels: levels})
+		wantClean(t, fmt.Sprintf("levels %v", levels), got.Diagnostics)
+		if got.Validated == nil || got.Validated.Level != 4 {
+			t.Fatalf("levels %v: %+v, want a Revision that needs level 4", levels, got.Validated)
+		}
+	}
+	again, err := p.FromCanonical(t.Context(), CanonicalRequest{Content: got.Validated.Revision.Content, Digest: got.Validated.Revision.Digest})
+	if err != nil || again.Validated == nil || again.Validated.Level != 4 {
+		t.Errorf("FromCanonical = %+v, %v, want the same level", again, err)
+	}
+	// The Policy that no Route runs needs the level alone too.
+	idle := bundle(map[string]string{
+		"ruralz.yaml": alpha(docs(gatewayDoc, upstreamDoc("orders"), routeDoc("a", "orders", ""), policyDoc("idle", "authz.cel", regionRule))),
+	})
+	if got := run(t, p, idle, Request{}); got.Validated == nil || got.Validated.Level != 4 {
+		t.Errorf("a Revision with a Policy that no Route runs: %+v, want one that needs level 4", got.Validated)
+	}
+}
+
+// TestLevelsOfVariablesCountWhatIsRead checks that a variable raises the level
+// where an expression reads it alone: not as a member, a text or the local of a
+// macro with its name, not in an expression that does not read it, and not in
+// the when of a candidate, which has had region since the field is there.
+func TestLevelsOfVariablesCountWhatIsRead(t *testing.T) {
+	p := bothVersions(t)
+	at := func(when string) fstest.MapFS {
+		return bundle(map[string]string{"ruralz.yaml": alpha(docs(gatewayDoc, upstreamDoc("orders"), routeWhen("a", "orders", "    when: '"+when+"'\n", "")))})
+	}
+	for when, want := range map[string]int{
+		`request.headers["region"] == "x"`:                 0,
+		`request.headers.region == "x"`:                    0,
+		`["eu"].exists(region, region == request.host)`:    0,
+		`request.method == "GET"`:                          0,
+		`["eu"].exists(r, r == region)`:                    4,
+		`region != "" && ["eu"].exists(region, true)`:      4,
+		`request.host == "x" && region.startsWith("eu-")`:  4,
+		`(request.headers["region"] + region).size() > 10`: 4,
+	} {
+		got := run(t, p, at(when), Request{Levels: map[string]int{v1alpha1.APIVersion: 4}})
+		if got.Validated == nil || got.Validated.Level != want {
+			t.Errorf("%s: %+v, %q, want a Revision that needs level %d", when, got.Validated, texts(got.Diagnostics), want)
+		}
+	}
+	candidate := func(when string) *Result {
+		model := strings.Replace(aiFiles("  limits:\n    maxOutputTokens: 100\n"), "      model: gpt\n", "      model: gpt\n"+when, 1)
+		return run(t, p, bundle(map[string]string{"ruralz.yaml": alpha(gatewayDoc), "ai.yaml": alpha(model)}), Request{Levels: map[string]int{v1alpha1.APIVersion: 3}})
+	}
+	without, with := candidate("      when: ai.stream\n"), candidate("      when: region == \"eu-west-1\"\n")
+	wantClean(t, "a candidate of one Region at level 3", with.Diagnostics)
+	if with.Validated.Level != without.Validated.Level {
+		t.Errorf("a candidate of one Region needs level %d, want %d as any with a when", with.Validated.Level, without.Validated.Level)
+	}
+}
+
+// TestLevelsOfVariablesOfAnotherVersion holds an expression of a resource in
+// another apiVersion against the level it has there, and then against the hub's.
+func TestLevelsOfVariablesOfAnotherVersion(t *testing.T) {
+	p := bothVersions(t)
+	files := bundle(map[string]string{
+		"ruralz.yaml": alpha(docs(gatewayDoc, upstreamDoc("orders"))),
+		"r.yaml":      beta(routeWhen("a", "orders", inRegion, "")),
+	})
+	for _, tt := range []struct {
+		alpha, beta int
+		want        []string
+	}{
+		{4, 0, []string{"r.yaml:8:11 error RZ-CFG-024 Route/a spec.match.when: variable region is at schema level 1, and this Bundle is rendered at level 0"}},
+		{3, 0, []string{"r.yaml:8:11 error RZ-CFG-024 Route/a spec.match.when: variable region is at schema level 1, and this Bundle is rendered at level 0"}},
+		{3, 1, []string{"r.yaml:8:11 error RZ-CFG-024 Route/a spec.match.when: variable region is at schema level 4 of ruralz/v1alpha1, the form of every Revision, and this Bundle is rendered at level 3 of it"}},
+		{4, 1, nil},
+	} {
+		got := run(t, p, files, Request{Levels: map[string]int{v1alpha1.APIVersion: tt.alpha, v1beta1.APIVersion: tt.beta}})
+		name := fmt.Sprintf("levels %d and %d", tt.alpha, tt.beta)
+		wantTexts(t, name, got.Diagnostics, tt.want...)
+		if tt.want == nil && got.Validated.Level != 4 {
+			t.Errorf("%s: the Revision needs level %d, want 4, the one of the hub", name, got.Validated.Level)
+		}
+	}
+}
+
+// TestNodeRefusesAnUnknownName hands a Node a Revision of a later release whose
+// expressions read a variable, or call a function, that this one does not have:
+// the Node refuses it with RZ-CFG-024, its NACK, as it does for a field. The
+// same names in a Bundle are RZ-CFG-014, the mistake of its author.
+func TestNodeRefusesAnUnknownName(t *testing.T) {
+	p := bothVersions(t)
+	at := func(when string) fstest.MapFS {
+		return bundle(map[string]string{"ruralz.yaml": alpha(docs(gatewayDoc, upstreamDoc("orders"), routeWhen("a", "orders", "    when: "+when+"\n", "")))})
+	}
+	for _, tt := range []struct{ name, known, later, symbol string }{
+		{"a variable", `region == "zone-1"`, `zonexx == "zone-1"`, "zonexx"},
+		{"a function", `size(region) == 3`, `side(region) == 3`, "side"},
+	} {
+		res := run(t, p, at(tt.known), Request{})
+		wantClean(t, tt.name, res.Diagnostics)
+		known, _ := json.Marshal(tt.known)
+		later, _ := json.Marshal(tt.later)
+		content := bytes.Replace(res.Validated.Revision.Content, known, later, 1)
+		if bytes.Equal(content, res.Validated.Revision.Content) {
+			t.Fatalf("%s: the content %s lacks %s", tt.name, content, known)
+		}
+		got, err := p.FromCanonical(t.Context(), CanonicalRequest{Content: content, Digest: revision.Sum(content)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Validated != nil || len(got.Diagnostics) != 1 {
+			t.Fatalf("%s: %q, want one finding and no Revision", tt.name, texts(got.Diagnostics))
+		}
+		d := got.Diagnostics[0]
+		want := "CEL Route.spec.match.when: undeclared reference to '" + tt.symbol + "', unknown to ruralz/v1alpha1 at schema level 4; the content comes from a newer release"
+		if d.Code != CodeNewer || d.Message != want || d.Hint != "" || d.Path.String() != "spec.match.when" {
+			t.Errorf("%s: %q, want %s with %q", tt.name, texts(got.Diagnostics), CodeNewer, want)
+		}
+		if of := run(t, p, at(tt.later), Request{}); !slices.Equal(codes(of.Diagnostics), []string{CodeCEL}) {
+			t.Errorf("%s in a Bundle: %q, want %s alone", tt.name, texts(of.Diagnostics), CodeCEL)
+		}
 	}
 }
 

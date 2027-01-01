@@ -98,8 +98,8 @@ func (l *lowering) value(n map[string]any, at string, count uint64) (map[string]
 		case "x-ruralz-cel":
 			l.checks.add("The CEL expression compiles to its result type", at,
 				"It reads variables only Ruralz has, such as `request` and `consumer`")
-		case "x-ruralz-since", "x-ruralz-since-values":
-			// Below, the level of the field before those of its values.
+		case "x-ruralz-since", "x-ruralz-since-values", "x-ruralz-since-variables":
+			// Below, the level of the field before those of its values and variables.
 		case "x-ruralz-validations":
 			rules, _ = v.([]any)
 		case "properties", "items", "additionalProperties", "allOf", "anyOf", "x-ruralz-list":
@@ -154,8 +154,9 @@ func (l *lowering) value(n map[string]any, at string, count uint64) (map[string]
 	return out, nil
 }
 
-// since adds the schema levels of the field n and of its enum values to the
-// checks, each only where it is above the level of what stands around it.
+// since adds the schema levels of the field n, of its enum values and of the
+// variables of its expression to the checks, each only where it is above the
+// level of what stands around it.
 func (l *lowering) since(n map[string]any, at string) error {
 	need := func(v any, what string) (int, error) {
 		level, err := strconv.Atoi(fmt.Sprint(v))
@@ -175,10 +176,15 @@ func (l *lowering) since(n map[string]any, at string) error {
 		}
 		l.level = max(l.level, level)
 	}
-	values, _ := n["x-ruralz-since-values"].(map[string]any)
-	for _, value := range sortedKeys(values) {
-		if _, err := need(values[value], "value `"+value+"`"); err != nil {
-			return err
+	for _, of := range [...]struct{ keyword, what string }{
+		{"x-ruralz-since-values", "value"},
+		{"x-ruralz-since-variables", "variable"},
+	} {
+		levels, _ := n[of.keyword].(map[string]any)
+		for _, name := range sortedKeys(levels) {
+			if _, err := need(levels[name], of.what+" `"+name+"`"); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

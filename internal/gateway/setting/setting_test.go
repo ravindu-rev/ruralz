@@ -21,6 +21,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/api/schema"
 	"github.com/ravindu-rev/ruralz/internal/egress"
+	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 	"github.com/ravindu-rev/ruralz/internal/signing"
 )
@@ -396,14 +397,15 @@ func TestLoadExit2(t *testing.T) {
 		{name: "zone non-ASCII", env: good.with(EnvZone, "zoné"), setting: EnvZone, want: ErrZone},
 		{name: "zone long echo bounded", env: good.with(EnvZone, strings.Repeat("Z", 200)), setting: EnvZone, want: ErrZone, msg: `..."`},
 		// RURALZ_REGION: 1 to 63 characters from [a-z0-9-], as an entry of
-		// an AIModel's allowedRegions.
+		// an AIModel's allowedRegions. The longest one is the bound under which
+		// the cost of an expression takes the variable region.
 		{name: "region", env: good.with(EnvRegion, "eu-west-1"), want: nil},
 		{name: "region one character", env: good.with(EnvRegion, "a"), want: nil},
 		{name: "region digits and hyphens", env: good.with(EnvRegion, "-0-"), want: nil},
-		{name: "region 63 characters", env: good.with(EnvRegion, strings.Repeat("r", 63)), want: nil},
+		{name: "region 63 characters", env: good.with(EnvRegion, strings.Repeat("r", expr.MaxRegionBytes)), want: nil},
 		{name: "region empty is unset", env: good.with(EnvRegion, ""), want: nil},
 		{name: "region beside a zone", env: good.with(EnvRegion, "eu", EnvZone, "eu-a"), want: nil},
-		{name: "region 64 characters", env: good.with(EnvRegion, strings.Repeat("r", 64)), setting: EnvRegion, want: ErrRegion, msg: "region must be 1 to 63 characters"},
+		{name: "region 64 characters", env: good.with(EnvRegion, strings.Repeat("r", expr.MaxRegionBytes+1)), setting: EnvRegion, want: ErrRegion, msg: "region must be 1 to 63 characters"},
 		{name: "region uppercase", env: good.with(EnvRegion, "EU"), setting: EnvRegion, want: ErrRegion, msg: `got "EU"`},
 		{name: "region underscore", env: good.with(EnvRegion, "eu_west"), setting: EnvRegion, want: ErrRegion},
 		{name: "region dot", env: good.with(EnvRegion, "eu.west"), setting: EnvRegion, want: ErrRegion},

@@ -157,6 +157,30 @@ func TestSinceOfValues(t *testing.T) {
 	}
 }
 
+func TestSinceOfVariables(t *testing.T) {
+	// A variable that a later level gave to an expression reports it, and raises
+	// the level of the schema like a field; Keywords returns a copy of the map.
+	const cel = `"x-ruralz-cel": {"variables": ["request", "now"], "result": "bool"}`
+	x := mustLoad(t, strings.Replace(synthetic, cel, cel+`, "x-ruralz-since-variables": {"now": 5}`, 1))
+	if x.Level() != 5 {
+		t.Errorf("Level() = %d, want that of the newest variable, 5", x.Level())
+	}
+	rule, _ := thingSpec(t, x).Property("rule")
+	for v, want := range map[string]int{"request": 0, "now": 5, "other": 0} {
+		if got := rule.VariableSince(v); got != want {
+			t.Errorf("VariableSince(%s) = %d, want %d", v, got, want)
+		}
+	}
+	rule.Keywords().SinceVariables["now"] = 9
+	if got := rule.Keywords().SinceVariables; !maps.Equal(got, map[string]int{"now": 5}) {
+		t.Errorf("SinceVariables = %v", got)
+	}
+	before, _ := thingSpec(t, mustLoad(t, synthetic)).Property("rule")
+	if before.VariableSince("now") != 0 || before.Keywords().SinceVariables != nil || (*Node)(nil).VariableSince("now") != 0 {
+		t.Error("a schema without levels of variables reports one")
+	}
+}
+
 func TestValidationsParsed(t *testing.T) {
 	// The index parses x-ruralz-validations and evaluates none.
 	p, _ := thingSpec(t, mustLoad(t, synthetic)).Property("later")
@@ -551,6 +575,10 @@ func TestLoadErrors(t *testing.T) {
 		{"since-values shape", obj(`{"x-ruralz-since-values":["a"]}`), "x-ruralz-since-values must be an object"},
 		{"since-values level", obj(`{"x-ruralz-since-values":{"a":"1"}}`), `the level of "a" must be a non-negative integer`},
 		{"since-values negative", obj(`{"x-ruralz-since-values":{"a":-1}}`), `the level of "a" must be a non-negative integer`},
+		{"since-variables shape", obj(`{"x-ruralz-since-variables":["a"]}`), "x-ruralz-since-variables must be an object"},
+		{"since-variables level", obj(`{"x-ruralz-since-variables":{"a":"1"}}`), `x-ruralz-since-variables: the level of "a" must be a non-negative integer`},
+		{"since-variables negative", obj(`{"x-ruralz-since-variables":{"a":-1}}`), `the level of "a" must be a non-negative integer`},
+		{"since-variables in a branch", obj(`{"anyOf":[{"x-ruralz-since-variables":{"a":1}},{"type":"string"}]}`), "branches may not"},
 		{"validations shape", obj(`{"x-ruralz-validations":{}}`), "must be an array"},
 		{"validation entry", obj(`{"x-ruralz-validations":[1]}`), "a validation is"},
 		{"validation rule", obj(`{"x-ruralz-validations":[{"message":"m"}]}`), "a validation is"},

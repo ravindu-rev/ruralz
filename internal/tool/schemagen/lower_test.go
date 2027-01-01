@@ -344,6 +344,14 @@ func TestControlOnlyChecks(t *testing.T) {
 			[]string{"F.spec.a"},
 		},
 		{
+			"the schema level of a variable",
+			`{"type": "object", "additionalProperties": false, "properties": {
+			  "a": {"type": "object", "x-ruralz-since": 1, "additionalProperties": {"type": "string", "x-ruralz-cel": {"variables": ["request", "region"], "result": "bool"}, "x-ruralz-since-variables": {"region": 2}}},
+			  "b": {"type": "string", "x-ruralz-cel": {"variables": ["request", "region"], "result": "bool"}, "x-ruralz-since": 3, "x-ruralz-since-variables": {"region": 2}}}}`,
+			"Every Node of a target Cluster serves schema level 2 of `ruralz/v1test`, which added the variable `region`", "The API server does not know the schema level of the Nodes",
+			[]string{"F.spec.a{}"},
+		},
+		{
 			"a set, whose values the API server does not compare", `{"type": "array", "items": {"type": "string"}, "x-ruralz-list": {"type": "set"}}`,
 			"No value stands in the list twice", "The API server looks for a repeated value only in a list it merges by value, and this one is replaced whole",
 			[]string{"F.spec"},

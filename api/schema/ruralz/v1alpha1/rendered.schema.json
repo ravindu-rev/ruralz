@@ -615,8 +615,12 @@
               "consumer",
               "auth",
               "now",
-              "ai"
+              "ai",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -803,10 +807,14 @@
               "consumer",
               "auth",
               "now",
-              "ai"
+              "ai",
+              "region"
             ]
           },
-          "x-ruralz-since": 2
+          "x-ruralz-since": 2,
+          "x-ruralz-since-variables": {
+            "region": 4
+          }
         },
         "limits": {
           "description": "Limits are the budgets every request must fit, 1 to 8, in place of consumerQuota.",
@@ -885,8 +893,12 @@
               "now",
               "response",
               "upstream",
-              "duration"
+              "duration",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -1541,8 +1553,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -1888,8 +1904,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -2337,8 +2357,12 @@
               "consumer",
               "auth",
               "now",
-              "steps"
+              "steps",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "rename": {
@@ -2380,8 +2404,12 @@
               "consumer",
               "auth",
               "now",
-              "steps"
+              "steps",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -3036,8 +3064,12 @@
                 "route",
                 "consumer",
                 "auth",
-                "now"
+                "now",
+                "region"
               ]
+            },
+            "x-ruralz-since-variables": {
+              "region": 4
             }
           },
           "description": "Variables maps a variable of the operation to the CEL expression that computes its value.",
@@ -3308,8 +3340,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -3398,8 +3434,12 @@
               "auth",
               "now",
               "response",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -3858,8 +3898,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -4043,7 +4087,8 @@
                 "route",
                 "consumer",
                 "auth",
-                "now"
+                "now",
+                "region"
               ]
             }
           },
@@ -4063,8 +4108,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "maxValueBytes": {
@@ -4088,7 +4137,8 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
           },
           "x-ruralz-since": 4
@@ -4132,7 +4182,8 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
           },
           "x-ruralz-impact": [
@@ -5359,8 +5410,12 @@
               "auth",
               "now",
               "response",
-              "ai"
+              "ai",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -5678,8 +5733,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "key": {
@@ -5695,8 +5754,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -5748,8 +5811,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "window": {
@@ -5780,8 +5847,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "key": {
@@ -5796,8 +5867,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "limits": {
@@ -6146,8 +6221,12 @@
             "variables": [
               "request",
               "source",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -6255,10 +6334,14 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
           },
-          "x-ruralz-since": 1
+          "x-ruralz-since": 1,
+          "x-ruralz-since-variables": {
+            "region": 4
+          }
         },
         "path": {
           "description": "Path replaces the request's path: it starts with /, holds no ? or #, and passes the hardening of the client path with no . or .. segment.",
@@ -7014,8 +7097,12 @@
               "consumer",
               "auth",
               "now",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "contentType": {
@@ -7153,8 +7240,12 @@
               "consumer",
               "auth",
               "now",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },
@@ -7202,8 +7293,12 @@
               "auth",
               "now",
               "response",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         },
         "contentType": {
@@ -7289,8 +7384,12 @@
               "auth",
               "now",
               "response",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 4
           }
         }
       },

@@ -54,7 +54,7 @@ The Node re-runs the [Configuration model](../architecture/02-configuration-mode
 | 2 | Content matches the full `sha256:<64 hex>` digest, a `Delta` after patching | RZ-CFG-027 | Deterministic when reproduced, else transient |
 | 3 | Ruralz Control's signature against Enrollment anchors, or Sigstore on OCI ([ADR-0017](../adr/0017-artifact-signing.md)) | RZ-CFG-033 | Deterministic |
 | 4 | `storeEpoch` and `assignmentSeq` at or above the persisted pair; Environment and Cluster match the `EnrollResponse` | RZ-CFG-033 | Transient for a lower pair, which a stale replica sends; deterministic for a wrong binding |
-| 5 | Every apiVersion served, every field at or below the Node's schema level | RZ-CFG-007, RZ-CFG-024 | Deterministic |
+| 5 | Every apiVersion served, every field, value and variable of an expression at or below the Node's schema level | RZ-CFG-007, RZ-CFG-024 | Deterministic |
 | 6 | Re-validation from reference resolution onward | Any Configuration model code from that stage | Deterministic |
 | 7 | Every resource uses only features this release serves and, on a Node in FIPS 140-3 mode, none uses HTTP/3 ([RZ-CFG-040](../architecture/02-configuration-model.md#error-codes)) | RZ-CFG-040 | Deterministic |
 | 8 | Plugin artifacts fetched by digest and signed; ABI and exported Phases equal `spec.abi` and `spec.phases`, requested Capabilities a subset of `spec.capabilities`, ABI level at or below the Node's ([ADR-0005](../adr/0005-plugin-abi-v1.md)) | RZ-CFG-028, RZ-CFG-033 | Deterministic for a spec mismatch or a registry the egress guard refuses; transient for any other fetch failure or a level above the Node's, not reproducible ([rule 2](../engineering/04-release-versioning-and-compatibility.md#plugin-abi-versioning)) |

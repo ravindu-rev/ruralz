@@ -29,7 +29,7 @@ type Deps struct {
 	Decoder Decoder
 	// Region is the Node's Region, its RURALZ_REGION, which every request and
 	// leg reads as the CEL variable region; empty when unset
-	// (docs/architecture/06-ai-llm-gateway.md "Data residency routing").
+	// (docs/architecture/02-configuration-model.md "Variables").
 	Region string
 }
 
@@ -63,6 +63,10 @@ func NewPool(d Deps) *Pool {
 	p.legs.New = func() any { return &leg{pool: p, attemptN: noAttempt} }
 	return p
 }
+
+// Region returns the Node's Region, the variable region of every Request of p,
+// for an expression that is evaluated without one.
+func (p *Pool) Region() string { return p.region }
 
 // Get returns a reset Request; Begin starts it.
 func (p *Pool) Get() *Request {

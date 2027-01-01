@@ -642,7 +642,7 @@ func (g *generator) fieldSchema(parent reflect.Type, f reflect.StructField, d do
 		}
 	}
 	var impact []string
-	var celSpec schema
+	var celSpec, celLevels schema
 	for _, m := range d.markers {
 		switch m.name {
 		case "required":
@@ -662,6 +662,11 @@ func (g *generator) fieldSchema(parent reflect.Type, f reflect.StructField, d do
 			}
 			celSpec = schema{"variables": toAny(strings.Split(vars, ",")), "result": result}
 			ctx.noSubst = true
+		case "celSince":
+			var err error
+			if celLevels, err = variableLevels(m.value, d); err != nil {
+				return nil, false, err
+			}
 		case "list":
 			if !isSlice {
 				return nil, false, errors.New("+ruralz:list is only for lists")
@@ -747,6 +752,9 @@ func (g *generator) fieldSchema(parent reflect.Type, f reflect.StructField, d do
 		}
 		expression["x-ruralz-cel"] = celSpec
 		expression["minLength"] = 1
+		if celLevels != nil {
+			expression["x-ruralz-since-variables"] = celLevels
+		}
 	}
 	if m, ok := d.get("minProperties"); ok {
 		n, _ := strconv.Atoi(m.value) // checked with the markers above
@@ -772,6 +780,45 @@ func (g *generator) fieldSchema(parent reflect.Type, f reflect.StructField, d do
 		annotations[k] = v
 	}
 	return annotations, isRequired, nil
+}
+
+// variableLevels parses +ruralz:celSince, "<variable>:<level>[,<variable>:<level>...]",
+// of a field with the markers d: the schema level of each variable that a later level
+// gave to an expression the field had before. The variables that came with the field
+// itself have none (docs/architecture/02-configuration-model.md "Schema keywords that
+// drive tooling").
+func variableLevels(value string, d docInfo) (schema, error) {
+	cel, ok := d.get("cel")
+	if !ok {
+		return nil, errors.New("+ruralz:celSince needs +ruralz:cel beside it")
+	}
+	vars, _, _ := strings.Cut(cel.value, ":")
+	field := 0
+	if m, ok := d.get("since"); ok {
+		var err error
+		if field, err = sinceLevel(m); err != nil {
+			return nil, err
+		}
+	}
+	out := schema{}
+	for entry := range strings.SplitSeq(value, ",") {
+		name, level, ok := strings.Cut(entry, ":")
+		n, err := strconv.Atoi(level)
+		if !ok || err != nil || n < 1 {
+			return nil, fmt.Errorf("+ruralz:celSince=%s: want <variable>:<level>, with a level of 1 or more", value)
+		}
+		if !slices.Contains(strings.Split(vars, ","), name) {
+			return nil, fmt.Errorf("+ruralz:celSince=%s: +ruralz:cel gives the field no variable %q", value, name)
+		}
+		if _, twice := out[name]; twice {
+			return nil, fmt.Errorf("+ruralz:celSince=%s names %s twice", value, name)
+		}
+		if n <= field {
+			return nil, fmt.Errorf("+ruralz:celSince=%s: the field came at level %d, and %s with it", value, field, name)
+		}
+		out[name] = n
+	}
+	return out, nil
 }
 
 // impactKeyword parses "<class>[,<class>...]": known classes, ascending and

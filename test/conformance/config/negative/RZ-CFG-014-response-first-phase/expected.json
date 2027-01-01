@@ -14,7 +14,7 @@
       "when"
     ],
     "message": "CEL Policy.spec.when: undeclared reference to 'response'",
-    "hint": "Policy.spec.when has request, source, route, consumer, auth, now",
+    "hint": "Policy.spec.when has request, source, route, consumer, auth, now, region",
     "related": [
       {
         "file": "ruralz.yaml",

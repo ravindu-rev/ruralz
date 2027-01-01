@@ -77,13 +77,15 @@
 // strings. A second estimate, under the snapshot's input caps
 // (expr.InputCaps, passed to NewBuilder), decides runtime tracking: the
 // client request's fields at the header cap, which counts the request
-// target, plus Policy edits, the claims and the Route and Consumer fields
-// at their caps, and every other value, such as a body, a field of a call
-// result or the request that accessLog.when reads, which may be one that
-// was refused for its size, unbounded. A program whose bound under the caps stays within
-// 1,000,000 units cannot reach the cost limit and evaluates without cost
-// tracking; any other one evaluates under that limit (target). A program
-// is reused across snapshots only under equal caps.
+// target, plus Policy edits, the claims, the Route and Consumer fields and
+// the body that a message carries at their caps, region at the longest name
+// of a Region, and every other value, such as the body of a transform, a
+// field of a call result or the request that accessLog.when reads, which may
+// be one that was refused for its size, unbounded. A program whose bound
+// under the caps stays within 1,000,000 units cannot reach the cost limit
+// and evaluates without cost tracking; any other one evaluates under that
+// limit (target). A program is reused across snapshots only under equal
+// caps.
 //
 // Both estimates are cel-go's, under revision 1 of its cost model, pinned
 // in every environment, which charges every unit its runtime charges: a

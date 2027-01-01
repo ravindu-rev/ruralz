@@ -15,7 +15,7 @@
       "topicExpression"
     ],
     "message": "CEL Upstream.spec.messaging.topicExpression: undeclared reference to 'response'",
-    "hint": "Upstream.spec.messaging.topicExpression has request, source, route, consumer, auth, now"
+    "hint": "Upstream.spec.messaging.topicExpression has request, source, route, consumer, auth, now, region"
   },
   {
     "code": "RZ-CFG-014",

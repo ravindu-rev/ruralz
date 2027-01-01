@@ -219,8 +219,8 @@ func (b *builder) fill(n *Node) {
 }
 
 // mergeKeywords adds the keywords of a farther part: the nearest list,
-// reference, CEL spec, since level and levels of enum values win; secret,
-// impact and validations accumulate.
+// reference, CEL spec, since level and levels of enum values and variables
+// win; secret, impact and validations accumulate.
 func mergeKeywords(dst *Keywords, k Keywords) {
 	if dst.List == ListNone {
 		dst.List, dst.ListKey = k.List, k.ListKey
@@ -238,6 +238,9 @@ func mergeKeywords(dst *Keywords, k Keywords) {
 	}
 	if len(dst.SinceValues) == 0 {
 		dst.SinceValues = k.SinceValues
+	}
+	if len(dst.SinceVariables) == 0 {
+		dst.SinceVariables = k.SinceVariables
 	}
 	dst.Validations = append(dst.Validations, k.Validations...)
 }
@@ -633,6 +636,16 @@ func (n *Node) ValueSince(v string) int {
 		return 0
 	}
 	return n.kw.SinceValues[v]
+}
+
+// VariableSince returns the x-ruralz-since-variables level of the CEL variable
+// name, one of the Variables of x-ruralz-cel; 0 for one that the field has had
+// from its own level on.
+func (n *Node) VariableSince(name string) int {
+	if n == nil {
+		return 0
+	}
+	return n.kw.SinceVariables[name]
 }
 
 // Default returns a copy of the default value, in the encoding/json model

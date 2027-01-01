@@ -204,6 +204,12 @@ func TestMetaVocabularyAssertsShapes(t *testing.T) {
 		{`"enum": ["a", "b"], "x-ruralz-since-values": {"b": 0}`, false, "level 0 omits the value"},
 		{`"enum": ["a", "b"], "x-ruralz-since-values": {"b": "2"}`, false, "not an integer"},
 		{`"enum": ["a", "b"], "x-ruralz-since-values": ["b"]`, false, "not an object"},
+		{`"x-ruralz-cel": {"variables": ["request", "now"], "result": "bool"}, "x-ruralz-since-variables": {"now": 2}`, true, ""},
+		{`"x-ruralz-since-variables": {"now": 2}`, false, "no expression beside it"},
+		{`"x-ruralz-cel": {"variables": ["now"], "result": "bool"}, "x-ruralz-since-variables": {}`, false, "no variable"},
+		{`"x-ruralz-cel": {"variables": ["now"], "result": "bool"}, "x-ruralz-since-variables": {"now": 0}`, false, "level 0 omits the variable"},
+		{`"x-ruralz-cel": {"variables": ["now"], "result": "bool"}, "x-ruralz-since-variables": {"now": "2"}`, false, "not an integer"},
+		{`"x-ruralz-cel": {"variables": ["now"], "result": "bool"}, "x-ruralz-since-variables": ["now"]`, false, "not an object"},
 		{`"x-ruralz-validations": [{"rule": "self.a > 0", "message": "m"}]`, true, ""},
 		{`"x-ruralz-validations": [{"message": "m"}]`, false, "no rule"},
 		{`"x-ruralz-validations": {"rule": "x"}`, false, "not an array"},
@@ -335,13 +341,19 @@ func fromRaw(raw map[string]any) keywords {
 		n, _ := strconv.Atoi(string(v))
 		k.since = n
 	}
-	if v, ok := raw["x-ruralz-since-values"].(map[string]any); ok {
-		k.sinceValues = make(map[string]int, len(v))
-		for value, l := range v {
-			n, _ := l.(json.Number)
-			k.sinceValues[value], _ = strconv.Atoi(string(n))
+	levels := func(keyword string) map[string]int {
+		v, ok := raw[keyword].(map[string]any)
+		if !ok {
+			return nil
 		}
+		out := make(map[string]int, len(v))
+		for name, l := range v {
+			n, _ := l.(json.Number)
+			out[name], _ = strconv.Atoi(string(n))
+		}
+		return out
 	}
+	k.sinceValues, k.sinceVariables = levels("x-ruralz-since-values"), levels("x-ruralz-since-variables")
 	if v, ok := raw["x-ruralz-validations"].([]any); ok {
 		for _, e := range v {
 			r, _ := e.(map[string]any)
@@ -353,13 +365,13 @@ func fromRaw(raw map[string]any) keywords {
 	return k
 }
 
-// sameKeywords reports whether two parses agree on all eight keywords.
+// sameKeywords reports whether two parses agree on every keyword.
 func sameKeywords(a, b keywords) bool {
 	return a.ref == b.ref && a.secret == b.secret &&
 		a.celResult == b.celResult && slices.Equal(a.celVariables, b.celVariables) &&
 		a.listType == b.listType && a.listKey == b.listKey &&
 		slices.Equal(a.impact, b.impact) && a.since == b.since && maps.Equal(a.sinceValues, b.sinceValues) &&
-		slices.Equal(a.validations, b.validations)
+		maps.Equal(a.sinceVariables, b.sinceVariables) && slices.Equal(a.validations, b.validations)
 }
 
 // checkParsed compares the vocabulary's parse of one schema object with
@@ -451,13 +463,19 @@ func mergeParsed(dst *keywords, k *keywords) {
 	if dst.since == 0 {
 		dst.since = k.since
 	}
+	if len(dst.sinceValues) == 0 {
+		dst.sinceValues = k.sinceValues
+	}
+	if len(dst.sinceVariables) == 0 {
+		dst.sinceVariables = k.sinceVariables
+	}
 	dst.validations = append(dst.validations, k.validations...)
 }
 
 // checkIndexAgrees compares, for every declared property
 // $defs/<def>/properties/<name> of doc, the keywords schemaidx reports
 // with the vocabulary's parses of the schema objects schemaidx merges
-// there, in both directions and for all seven keywords. It returns the
+// there, in both directions and for every keyword. It returns the
 // number of properties compared.
 func checkIndexAgrees(t *testing.T, doc any, idx *schemaidx.Index, parsed func(string) *keywords) int {
 	t.Helper()
@@ -524,6 +542,10 @@ func checkKeywords(t *testing.T, ptr string, got schemaidx.Keywords, want keywor
 		t.Errorf("%s: schemaidx impact = %q, vocabulary %q", ptr, got.Impact, want.impact)
 	case got.Since != want.since:
 		t.Errorf("%s: schemaidx since = %d, vocabulary %d", ptr, got.Since, want.since)
+	case !maps.Equal(got.SinceValues, want.sinceValues):
+		t.Errorf("%s: schemaidx since of values = %v, vocabulary %v", ptr, got.SinceValues, want.sinceValues)
+	case !maps.Equal(got.SinceVariables, want.sinceVariables):
+		t.Errorf("%s: schemaidx since of variables = %v, vocabulary %v", ptr, got.SinceVariables, want.sinceVariables)
 	case !slices.Equal(vals, want.validations):
 		t.Errorf("%s: schemaidx validations = %+v, vocabulary %+v", ptr, vals, want.validations)
 	default:

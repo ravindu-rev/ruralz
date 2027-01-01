@@ -5,6 +5,7 @@ package cel
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,6 +61,10 @@ func TestTrackingFollowsTheCaps(t *testing.T) {
 	added.AddedHeaderBytes = 16 << 20
 	moreAdded := exampleCaps()
 	moreAdded.AddedHeaderBytes = 128 << 20
+	message := exampleCaps()
+	message.MessageBodyBytes = 1 << 20
+	largeMessage := exampleCaps()
+	largeMessage.MessageBodyBytes = 10 << 20
 	rule := routeSite(expr.PlaceAuthzCELRule)
 	tests := []struct {
 		name    string
@@ -102,6 +107,18 @@ func TestTrackingFollowsTheCaps(t *testing.T) {
 		{"retryOn, over the attempt's request", at(expr.PlaceRetryOn), headerLiteral, caps, true},
 		{"accessLog.when, over a request of any size", at(expr.PlaceAccessLogWhen), headerLiteral, caps, true},
 		{"accessLog.when, over the response alone", at(expr.PlaceAccessLogWhen), `response.status >= 400 || response.code != ""`, caps, false},
+		// A Region has at most 63 bytes, so it needs no cap of the snapshot.
+		{"the Region of the Node, inputs unbounded", at(expr.PlaceCandidateWhen), `region.startsWith("eu-")`, expr.InputCaps{}, false},
+		// An equality reads no more than its shorter side.
+		{"the Region of the Node and a claim, inputs unbounded", rule, `region == auth.claims.region`, expr.InputCaps{}, false},
+		{"the Region of the Node within a claim, at the claims cap", rule, `auth.claims.regions.contains(region)`, caps, false},
+		{"the Region of the Node within a claim, inputs unbounded", rule, `auth.claims.regions.contains(region)`, expr.InputCaps{}, true},
+		// string copies its argument, at 0.1 units for each byte: about 105,000
+		// units for a body of 1 MiB, and 1,049,000 for one of 10 MiB.
+		{"a member of a message, at a body of 1 MiB", at(expr.PlaceMessagingKey), `string(request.body.orderId)`, message, false},
+		{"a member of a message, at a body of 10 MiB", at(expr.PlaceMessagingKey), `string(request.body.orderId)`, largeMessage, true},
+		{"a member of a message, no body cap", at(expr.PlaceMessagingKey), `string(request.body.orderId)`, caps, true},
+		{"a member of a body in a transform", routeSite(expr.PlaceTransformRequestValue), `string(request.body.orderId)`, message, true},
 	}
 	c := newCompiler(t)
 	for _, tt := range tests {
@@ -129,7 +146,7 @@ func TestTrackingFollowsTheCaps(t *testing.T) {
 // other variable.
 func TestCapOf(t *testing.T) {
 	caps := expr.InputCaps{
-		RequestHeaderBytes: 1000, AddedHeaderBytes: 24, ClaimsBytes: 4096,
+		RequestHeaderBytes: 1000, AddedHeaderBytes: 24, MessageBodyBytes: 2048, ClaimsBytes: 4096,
 		Routes: expr.RouteCaps{Known: true, NameBytes: 10, Labels: 11, LabelBytes: 12},
 		Consumers: expr.ConsumerCaps{
 			Known: true, NameBytes: 5, TierBytes: 6, Tags: 3, TagBytes: 7,
@@ -182,6 +199,9 @@ func TestCapOf(t *testing.T) {
 		{"response.headers", true, caps, 0, false},
 		{"steps.order.body", true, caps, 0, false},
 		{"@items", true, caps, 0, false},
+		{"region", true, expr.InputCaps{}, 63, true},
+		{"region", false, caps, 63, true},
+		{"now", true, caps, 0, false},
 		{"request.headers", true, expr.InputCaps{AddedHeaderBytes: 24}, 0, false},
 		{"request.headers", true, expr.InputCaps{RequestHeaderBytes: 1000, AddedHeaderBytes: -1}, 0, false},
 		{"auth.claims", true, expr.InputCaps{}, 0, false},
@@ -194,6 +214,40 @@ func TestCapOf(t *testing.T) {
 		got, ok := e.capOf(strings.Split(tt.path, "."))
 		if got != tt.want || ok != tt.capped {
 			t.Errorf("capOf(%s, bounded %v) = %d, %v; want %d, %v", tt.path, tt.bounded, got, ok, tt.want, tt.capped)
+		}
+	}
+}
+
+// TestCapOfTheBodyOfAMessage checks that the caps bound request.body, whole
+// and in every part, for the expressions of a message alone.
+func TestCapOfTheBodyOfAMessage(t *testing.T) {
+	caps := expr.InputCaps{RequestHeaderBytes: 1000, MessageBodyBytes: 2048}
+	for _, tt := range []struct {
+		path    string
+		bounded bool
+		caps    expr.InputCaps
+		want    uint64
+		capped  bool
+	}{
+		{"request.body", true, caps, 2048, true},
+		{"request.body.orderId", true, caps, 2048, true},
+		{"request.body.lines.@items.sku", true, caps, 2048, true},
+		{"request.body.@keys", true, caps, 2048, true},
+		{"request.body", true, expr.InputCaps{}, 0, false},
+		{"request.body", false, caps, 0, false},
+		{"request.headers", true, caps, 0, false},
+		{"response.body", true, caps, 0, false},
+	} {
+		e := cappedEstimator{caps: tt.caps, boundedBody: tt.bounded}
+		if got, ok := e.capOf(strings.Split(tt.path, ".")); got != tt.want || ok != tt.capped {
+			t.Errorf("capOf(%s, bounded %v) = %d, %v; want %d, %v", tt.path, tt.bounded, got, ok, tt.want, tt.capped)
+		}
+	}
+	messaging := []expr.PlaceID{expr.PlaceMessagingKey, expr.PlaceMessagingTopic, expr.PlaceMessagingHeaders, expr.PlaceMessagingID}
+	for _, p := range expr.Places() {
+		se, ok := resolve(at(p.ID))
+		if want := slices.Contains(messaging, p.ID); !ok || se.boundedBody != want {
+			t.Errorf("%s reads the body of a message: %v, want %v", p.ID, se.boundedBody, want)
 		}
 	}
 }

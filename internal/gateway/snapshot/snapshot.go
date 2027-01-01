@@ -281,7 +281,7 @@ type MatchRequest struct {
 	Path   string
 	Method string
 	Header http.Header
-	// Vars is the pre-route activation (request, source, now) for
+	// Vars is the pre-route activation (request, source, now, region) for
 	// match.when; Match sets its request.pathParams.
 	Vars *expr.Vars
 	// Operation is what the request was found to carry for match.graphql. Only

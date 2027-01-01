@@ -483,7 +483,7 @@ Multi-region is Planned (M4: Multi-region); single-Region Cells work without it.
 | Single Region | One or more Cells and the voters | Exact per-Cell limits |
 | Active-active | One Cell per Region, one Environment, or one per Region for [divided Quotas](#regional-versus-global-quotas), geo steering | R × each limit, or the sum of the shares |
 | Active-standby | A warm Cell in a second Region after DNS failover | Counters start empty: one extra limit per open window (target) |
-| Region-pinned tenants | Consumers steered to a home Region by hostname, [whose Revision alone has them](#regional-versus-global-quotas) | Exact per tenant |
+| Region-pinned tenants | Consumers steered to a home Region by hostname, [which alone serves them](#regional-versus-global-quotas) | Exact per tenant |
 | File-mode Regions | Each Region pulls one signed Revision from an OCI mirror | As active-active |
 
 **Home Region loss.** Voters share the home Region (pack 8.13), so losing it stops Enrollment and Rollouts everywhere (`RZ-CP-004`). Survivors serve their active Revisions but new Nodes stay not ready, so each active-active Region SHOULD be pre-provisioned for R / (R − 1) times its peak share (target): 100% of global peak each with two Regions. Nodes that may be rescheduled MUST keep `${RURALZ_DATA_DIR}` on persistent storage, since an `emptyDir` pod loses its identity and Last-Known-Good (OQ-scalability-and-distributed-state-7).
@@ -537,7 +537,7 @@ A Quota is exact inside one Cell and knows nothing of another one: Regions share
 |---|---|---|---|
 | Regional (default) | Nothing to configure: a shared Revision gives every Region the same `limit` | At most `limit` per Region, so R × `limit` globally (target) | Planned (M4: Multi-region) |
 | Divided | One Environment per Region renders the Consumer quota `limit` from `${VAR}` | At most its share per Region, so the sum of the shares globally (target); shares never borrow | Planned (M4: Multi-region) |
-| Home Region | Region-pinned tenants, whose Consumer and Route only the home Region has | At most `limit`, exact in the home Cell, and nothing in any other (target) | Planned (M4: Multi-region) |
+| Home Region | Region-pinned tenants, which only the home Region serves | At most `limit`, exact in the home Cell, and nothing in any other (target) | Planned (M4: Multi-region) |
 | Leased global budget | A home Region leases allowances to others | Bounded by lease size and refresh | OQ-scalability-and-distributed-state-5 |
 
 Enforcement is per Cell, so R counts Cells: a Region with two of them counts twice. Each quota of a Consumer has a pattern of its own: its requests may be divided while its tokens stay Regional.
@@ -549,7 +549,7 @@ What decides between the three:
 | Choose it when | Every Region may admit a full `limit`, as when it protects what stands behind that Region | The global allowance has to hold, and the clients spread over the Regions as the shares do | The global allowance has to hold and one Region may need all of it, and every client of the tenant can go there |
 | One Region has used up its part | It denies until the window ends; the others still admit theirs | The same: what another share has left stays there | It denies until the window ends, and no other Region admits anything |
 | A Region is lost | Nobody gets its `limit`: each survivor admits its own, whoever comes | Nobody gets its share: each survivor admits its own, also to the Consumers that move there | Its tenants are refused until a new Revision gives them another home, where their counter starts at zero |
-| What to configure | Nothing | An Environment per Region, and a variable for each divided quota | An Environment with an overlay of its own per Region |
+| What to configure | Nothing | An Environment per Region, and a variable for each divided quota | An Environment with an overlay of its own per Region, or an `authz.cel` rule that reads `region` |
 
 **One window in two Regions.** A [window](09-traffic-management-and-resilience.md#quotas) has the same UTC start everywhere, and the clock of its own State Store tells a Region when it is in the next one. Around the end of a window, two clocks that differ leave one Region in the new window and the other still in the old one, each at most its own `limit` in either. A request just before the end of a window and one just after it count in two windows, so a Consumer may spend all of one and then all of the next, in several Regions as in one.
 
@@ -559,7 +559,7 @@ Regions promote separately, so a commit that lowers one share and raises another
 
 **A lost State Store.** A Region whose State Store is away applies the Policy's `failureMode` and tells no other Region: `open` admits [unmetered](#consistency-and-accuracy-bounds), `closed` denies. Once the State Store is back with its data, the Region goes on where it stopped, without what passed unmetered. One that lost its data starts the open window again, one extra `limit` or share (target).
 
-**A tenant in the wrong Region.** DNS brings a tenant to its home Region, and only the configuration keeps its Quota there. A mistake in DNS, or a client that holds on to an old address, takes the tenant to another Region by its own hostname; under a shared Revision it finds its Route and its Consumer there, and may spend another `limit`. For the Quota to stay exact, a tenant MUST be in the Revision of its home Region alone: every Region has an Environment with an overlay of its own, and the Consumer of the tenant and the Route for its hostname are in the overlay of its home Region. The other Regions then have no Route for the hostname (404 `RZ-RT-001`) and no Consumer for the key on any other Route (401 `RZ-AUTH-002`), and count nothing.
+**A tenant in the wrong Region.** DNS brings a tenant to its home Region, and only the configuration keeps its Quota there. A mistake in DNS, or a client that holds on to an old address, takes the tenant to another Region by its own hostname; under a shared Revision it finds its Route and its Consumer there, and may spend another `limit`. For the Quota to stay exact, no other Region may serve the tenant. Where all Regions run one Revision, an `authz.cel` rule that compares `region`, the Region of the Node, with that of the tenant refuses it in every other one (403 `RZ-AUTH-010`) before a Quota counts the request ([A tenant of one Region](08-security-and-identity.md#a-tenant-of-one-region)). Otherwise a tenant MUST be in the Revision of its home Region alone: every Region has an Environment with an overlay of its own, and the Consumer of the tenant and the Route for its hostname are in the overlay of its home Region. The other Regions then have no Route for the hostname (404 `RZ-RT-001`) and no Consumer for the key on any other Route (401 `RZ-AUTH-002`), and count nothing.
 
 An Environment selects one overlay, so what the Regions share stays in the base. `overlays/prod-eu/tenant-globex.yaml`, for an Environment `prod-eu` that sets `overlay: prod-eu`, pins a tenant to that Region:
 

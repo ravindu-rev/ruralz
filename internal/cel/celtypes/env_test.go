@@ -18,7 +18,7 @@ import (
 
 // allVars is every variable with a declared type.
 const allVars = expr.VarsBase | expr.VarResponse | expr.VarError | expr.VarUpstream |
-	expr.VarAttempt | expr.VarSteps | expr.VarDuration | expr.VarAI | expr.VarRegion
+	expr.VarAttempt | expr.VarSteps | expr.VarDuration | expr.VarAI
 
 // testEnv returns a cel-go environment declaring every variable with the
 // Provider, the standard library and the strings and encoders extensions

@@ -444,8 +444,8 @@ type Validated struct {
 	// Revision is the canonical content and its digest.
 	Revision revision.Revision
 	// Level is the lowest schema level of the hub's apiVersion that serves
-	// every field the content writes: a Node that serves less refuses it
-	// (RZ-CFG-024).
+	// every field and value the content writes and every variable that its
+	// expressions read: a Node that serves less refuses it (RZ-CFG-024).
 	Level int
 	// Secrets lists every secretRef use.
 	Secrets []SecretUse

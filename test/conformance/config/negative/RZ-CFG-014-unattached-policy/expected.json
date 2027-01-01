@@ -20,6 +20,6 @@
       "valueExpression"
     ],
     "message": "CEL headers config.request.set[].valueExpression: undeclared reference to 'response'",
-    "hint": "headers config.request.set[].valueExpression has request, source, route, consumer, auth, now"
+    "hint": "headers config.request.set[].valueExpression has request, source, route, consumer, auth, now, region"
   }
 ]

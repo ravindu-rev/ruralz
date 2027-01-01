@@ -13,13 +13,12 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 )
 
-// TestRegionVariable checks the CEL variable region, which the when of an
-// AIModel's candidate reads: the Region of the Node, the same for every
-// request, for a pooled one again and for each of its legs, and empty on a
-// Node without one.
+// TestRegionVariable checks the CEL variable region, which every expression over
+// a request reads: the Region of the Node, the same for every request, for a
+// pooled one again and for each of its legs, and empty on a Node without one.
 func TestRegionVariable(t *testing.T) {
-	inRegion := celtest.Program(t, celtest.At(expr.PlaceCandidateWhen), `region == "eu-central-1"`)
-	hasRegion := celtest.Program(t, celtest.At(expr.PlaceCandidateWhen), `region != ""`)
+	inRegion := celtest.Program(t, celtest.At(expr.PlacePolicyWhen), `region == "eu-central-1"`)
+	hasRegion := celtest.Program(t, celtest.At(expr.PlacePolicyWhen), `region != ""`)
 	for _, c := range []struct {
 		name, region string
 		in, has      bool

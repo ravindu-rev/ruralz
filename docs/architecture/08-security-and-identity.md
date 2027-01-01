@@ -427,6 +427,38 @@ spec:
 
 An `authz.cel` rule runs once per request: in `onRequestBody` when it reads `request.body`, which makes the body a gate, else in `onRequestHeaders`. `true` admits; `false` denies with 403 RZ-AUTH-010; a runtime error, the cost limit included, is 403 RZ-AUTH-015; each decision counts in `ruralz_auth_decisions_total`. Before a body rule runs, a decoded body over its cap is 413 RZ-RT-003 and a spent buffer budget 503 RZ-RT-004, neither a decision. An empty body and one without a JSON media type read as null. A body that has a JSON media type and is not strict JSON never does: the Route refuses a client's with 400 RZ-RT-028 before any Policy runs ([Transform Policies](03-data-plane.md#transform-policies)), and over one that an earlier Policy wrote the rule cannot decide, 403 RZ-AUTH-015. An empty `rule` is RZ-CFG-005.
 
+### A tenant of one Region
+
+An expression reads the Region of the Node that evaluates it as `region`, its `RURALZ_REGION` ([Variables](02-configuration-model.md#variables)). The Nodes of all Regions can therefore run one Revision and still serve a tenant in its own Region alone, wherever DNS or an old address takes its clients. Here a label of the Consumer names that Region, and the Policy is attached where the Consumer is known, beside the Policy that authenticates it:
+
+```yaml
+apiVersion: ruralz/v1beta1
+kind: Consumer
+metadata:
+  name: tenant-initech
+  labels: {home-region: eu-west-1}     # the RURALZ_REGION of the Nodes that serve it
+spec:
+  credentials:
+    apiKeys:
+      - name: primary
+        hash: "sha256:91f1d509bdaccf6b925cd97105f8a65f8b9c271a4e59add9ea6f99d708ed1338"
+---
+apiVersion: ruralz/v1beta1
+kind: Policy
+metadata: {name: authz-home-region}
+spec:
+  type: authz.cel
+  config:
+    rule: '!("home-region" in consumer.labels) || consumer.labels["home-region"] == region'
+```
+
+| Consumer | Node of that Region | Node of another Region | Node without a Region |
+|---|---|---|---|
+| With the label | Admitted | 403 RZ-AUTH-010 | 403 RZ-AUTH-010 |
+| Without it | Admitted | Admitted | Admitted |
+
+`region` is empty on a Node whose `RURALZ_REGION` is unset. No label equals it, so this rule refuses a tenant with a home Region there too. A rule SHOULD therefore name the Region that it admits: `region != "us-east-1"` refuses nobody on a Node without one. Where the token of a tenant has a claim for its Region, the rule is `auth.claims.region == region`. A request without a Consumer leaves the rule undecided, which refuses it too (403 RZ-AUTH-015). Authorization runs before admission, so a refused request counts in no Quota and no Rate Limit of the tenant ([Regional versus global quotas](11-scalability-and-distributed-state.md#regional-versus-global-quotas)).
+
 ### OPA and Cedar schemas
 
 This document authors both engine schemas ([ADR-0019](../adr/0019-expressions-authorization-comprehension-stop.md)), registered in the [Configuration model](02-configuration-model.md#registered-from-feature-documents). Each engine takes its policies inline or from an OCI policy artifact: an OCI reference pinned by digest, which the online stage fetches by digest and verifies as it does Plugin artifacts, under the Plugin trust policy ([Signed Revisions and Plugin artifacts](#signed-revisions-and-plugin-artifacts)). A policy artifact has artifact type `application/vnd.ruralz.policy.v1` and one layer per Rego module, Cedar policy file or JSON document (OPA data, Cedar entities); it is pushed with any OCI client and signed as Plugins are, cosign referrers included. Under the OCI empty config, a Rego module is a layer of media type `application/vnd.ruralz.policy.rego.v1`, a Cedar policy file one of `application/vnd.ruralz.policy.cedar.v1`, and OPA data or Cedar entities one of `application/vnd.ruralz.policy.data.v1+json`, each layer's `org.opencontainers.image.title` annotation naming its file.

@@ -97,19 +97,19 @@ func (nominalEstimator) EstimateCallCost(string, string, *cost.AstNode, []cost.A
 // caps (expr.InputCaps) at their caps and gives no size for any other
 // value, which cel-go then treats as unbounded. An estimate within the
 // runtime limit therefore holds for every input within the caps, and the
-// program needs no cost tracking. Only a value reached from a capped
-// variable field is sized, by the path cel-go gives it
+// program needs no cost tracking. Only region and a value reached from a
+// capped variable field are sized, by the path cel-go gives them
 // (cost.AstNode.Path), which runs from a variable through field
 // selections, indexes and comprehension variables only: a value an
 // expression computes, such as a split element or a field of a call
 // result, has no path and gets no size unless cel-go derives one from
 // sized operands, so no cap is ever applied to data it does not bound.
-// With the zero caps every input is unbounded.
+// With the zero caps every input but region is unbounded.
 type cappedEstimator struct {
 	caps expr.InputCaps
-	// boundedRequest reports that the caps bound request
-	// (siteEnv.boundedRequest).
-	boundedRequest bool
+	// boundedRequest and boundedBody report that the caps bound request and
+	// its body (siteEnv.boundedRequest, siteEnv.boundedBody).
+	boundedRequest, boundedBody bool
 }
 
 // EstimateSize implements cost.Estimator. Objects, types and null have
@@ -133,6 +133,10 @@ func (e cappedEstimator) EstimateSize(n cost.AstNode) *cost.SizeEstimate {
 // variable (cost.AstNode.Path), in bytes for a string and entries for a
 // list or map; false when no cap bounds it.
 func (e cappedEstimator) capOf(path []string) (uint64, bool) {
+	if len(path) == 1 && path[0] == "region" {
+		// The one capped variable that is a value itself and not an object.
+		return expr.MaxRegionBytes, true
+	}
 	if len(path) < 2 {
 		return 0, false
 	}
@@ -145,6 +149,11 @@ func (e cappedEstimator) capOf(path []string) (uint64, bool) {
 				return 0, false
 			}
 			return uint64(c.RequestHeaderBytes) + uint64(c.AddedHeaderBytes), true
+		case "body":
+			if !e.boundedBody || c.MessageBodyBytes <= 0 {
+				return 0, false
+			}
+			return uint64(c.MessageBodyBytes), true
 		default:
 			return 0, false
 		}

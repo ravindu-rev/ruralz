@@ -226,7 +226,8 @@ type LoadBalancing struct {
 	// +ruralz:default=least-request
 	Algorithm *LoadBalancingAlgorithm `json:"algorithm,omitempty"`
 	// HashKey is the ring-hash key; required when algorithm is ring-hash.
-	// +ruralz:cel=request,source,route,consumer,auth,now:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
+	// +ruralz:celSince=region:4
 	HashKey string `json:"hashKey,omitempty"`
 }
 
@@ -430,19 +431,20 @@ type Messaging struct {
 	// Topic is the topic of Kafka or MQTT, or the subject of NATS, that every message goes to.
 	Topic string `json:"topic,omitempty"`
 	// TopicExpression computes the topic or subject of each message instead. A result that is empty, begins with $, or holds a wildcard or another character that the protocol does not allow answers 502.
-	// +ruralz:cel=request,source,route,consumer,auth,now:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
 	// +ruralz:impact=routing
 	// +ruralz:since=4
 	TopicExpression string `json:"topicExpression,omitempty"`
 	// Key computes the record key, and an empty result gives a record without one; kafka only.
-	// +ruralz:cel=request,source,route,consumer,auth,now:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
+	// +ruralz:celSince=region:4
 	Key string `json:"key,omitempty"`
 	// Headers maps the name of a message header to the CEL expression that computes its value, at most 64: record headers of Kafka, message headers of NATS and user properties of MQTT 5, beside the trace context, which the Node writes.
-	// +ruralz:cel=request,source,route,consumer,auth,now:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
 	// +ruralz:since=4
 	Headers map[string]string `json:"headers,omitempty"`
 	// MessageID computes the ID by which a consumer knows a message that came twice; without it, or where its result is empty, the trace ID and the span ID of the request joined with a hyphen. Every attempt of one request has the same: the header Nats-Msg-Id of NATS, by which a stream drops the second one itself, the header ruralz-message-id of Kafka and the user property ruralz-message-id of MQTT 5.
-	// +ruralz:cel=request,source,route,consumer,auth,now:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
 	// +ruralz:since=4
 	MessageID string `json:"messageId,omitempty"`
 	// Acks is what a broker confirms before the client gets its answer: all, leader or none.

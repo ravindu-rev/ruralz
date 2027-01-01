@@ -47,8 +47,8 @@ type rejectCase struct {
 // RZ-CFG-015: code, byte offset, line, code-point column, message and hint.
 func TestCheckRejects(t *testing.T) {
 	match := expr.PlaceRouteMatchWhen
-	matchHint := "Route.spec.match.when has request, source, now"
-	matchVars := expr.VarRequest | expr.VarSource | expr.VarNow
+	matchHint := "Route.spec.match.when has request, source, now, region"
+	matchVars := expr.VarRequest | expr.VarSource | expr.VarNow | expr.VarRegion
 	cases := []rejectCase{
 		{"syntax", at(match), `request.method ==`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 17, Line: 1, Column: 18,
@@ -61,6 +61,7 @@ func TestCheckRejects(t *testing.T) {
 		{"unavailable variable", at(match), `response.status == 200`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 0, Line: 1, Column: 1,
 			Message: "CEL Route.spec.match.when: undeclared reference to 'response'", Hint: matchHint, Declared: matchVars,
+			Undeclared: true,
 		}},
 		{"position on a later line", at(match), "request.method == \"GET\" &&\n  héllo", expr.Issue{
 			Code: "RZ-CFG-014", Offset: 30, Line: 2, Column: 4,
@@ -80,25 +81,30 @@ func TestCheckRejects(t *testing.T) {
 		}},
 		{"bindings are not enabled", at(match), `cel.bind(x, 1, x == 1)`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 0, Line: 1, Column: 1,
-			Message: "CEL Route.spec.match.when: undeclared reference to 'cel'",
+			Message:    "CEL Route.spec.match.when: undeclared reference to 'cel'",
+			Undeclared: true,
 		}},
 		{"math is not enabled", at(match), `math.greatest(1, 2) == 2`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 0, Line: 1, Column: 1,
-			Message: "CEL Route.spec.match.when: undeclared reference to 'math'",
+			Message:    "CEL Route.spec.match.when: undeclared reference to 'math'",
+			Undeclared: true,
 		}},
 		// cel-go names the Go option that would enable optional types; no
 		// option applies to a place, so the message ends at the reference.
 		{"optional types are not enabled", at(match), `optional.of(1) == optional.none()`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 11, Line: 1, Column: 12,
-			Message: "CEL Route.spec.match.when: undeclared reference to 'optional.of'",
+			Message:    "CEL Route.spec.match.when: undeclared reference to 'optional.of'",
+			Undeclared: true,
 		}},
 		{"a near miss of a function of optional types", at(match), `optional.off(1) == 1`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 12, Line: 1, Column: 13,
-			Message: "CEL Route.spec.match.when: undeclared reference to 'optional.off'",
+			Message:    "CEL Route.spec.match.when: undeclared reference to 'optional.off'",
+			Undeclared: true,
 		}},
 		{"a near miss of a variable", at(match), `requst.method == "GET"`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 0, Line: 1, Column: 1,
 			Message: "CEL Route.spec.match.when: undeclared reference to 'requst'", Hint: "did you mean 'request'?",
+			Undeclared: true,
 		}},
 		{"duration literal", at(match), `duration("1x") > duration("1s")`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 9, Line: 1, Column: 10,
@@ -115,12 +121,12 @@ func TestCheckRejects(t *testing.T) {
 		{"request body in a key", at(expr.PlaceRateLimitKey), `request.body.x`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 7, Line: 1, Column: 8,
 			Message: "CEL ratelimit config.key: request.body is not available here",
-			Hint:    "the request body is read only in body Phases and composition",
+			Hint:    "the request body is read only in body Phases, composition, GraphQL operations and messages",
 		}},
 		{"request body presence test", at(expr.PlaceHashKey), `has(request.body) ? "a" : "b"`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 3, Line: 1, Column: 4,
 			Message: "CEL Upstream.spec.loadBalancing.hashKey: request.body is not available here",
-			Hint:    "the request body is read only in body Phases and composition",
+			Hint:    "the request body is read only in body Phases, composition, GraphQL operations and messages",
 		}},
 		{"response body in headers", at(expr.PlaceHeadersResponseValue), `string(response.body.total)`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 15, Line: 1, Column: 16,
@@ -155,17 +161,19 @@ func TestCheckRejects(t *testing.T) {
 		{"request body in when without a gate", expr.Site{Place: expr.PlacePolicyWhen}, `request.body.x == 1`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 7, Line: 1, Column: 8,
 			Message: "CEL Policy.spec.when: request.body is not available here",
-			Hint:    "the request body is read only in body Phases and composition",
+			Hint:    "the request body is read only in body Phases, composition, GraphQL operations and messages",
 		}},
 		{"response in a request-Phase when", expr.Site{Place: expr.PlacePolicyWhen, FirstPhase: phase.OnRequestHeaders}, `response.status == 200`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 0, Line: 1, Column: 1,
-			Message: "CEL Policy.spec.when: undeclared reference to 'response'",
-			Hint:    "Policy.spec.when has request, source, route, consumer, auth, now", Declared: expr.VarsBase,
+			Message:    "CEL Policy.spec.when: undeclared reference to 'response'",
+			Undeclared: true,
+			Hint:       "Policy.spec.when has request, source, route, consumer, auth, now, region", Declared: expr.VarsBase,
 		}},
 		{"upstream outside Upstream scope", expr.Site{Place: expr.PlaceTransformRequestBody, Scope: phase.ScopeRoute}, `upstream.name`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 0, Line: 1, Column: 1,
-			Message: "CEL transform.request config.body: undeclared reference to 'upstream'",
-			Hint:    "transform.request config.body has request, source, route, consumer, auth, now", Declared: expr.VarsBase,
+			Message:    "CEL transform.request config.body: undeclared reference to 'upstream'",
+			Undeclared: true,
+			Hint:       "transform.request config.body has request, source, route, consumer, auth, now, region", Declared: expr.VarsBase,
 		}},
 		{"struct construction", at(match), `ruralz.Request{method: "GET"}.method == "GET"`, expr.Issue{
 			Code: "RZ-CFG-014", Offset: 14, Line: 1, Column: 15,
@@ -216,6 +224,18 @@ func TestCheckRejects(t *testing.T) {
 			Code: "RZ-CFG-014", Offset: -1,
 			Message: "CEL ratelimit config.key: expression has type int, want string",
 			Hint:    "convert it with string(...)",
+		}},
+		{"a count of the body as a message key", at(expr.PlaceMessagingKey), `size(request.body.items)`, expr.Issue{
+			Code: "RZ-CFG-014", Offset: -1,
+			Message: "CEL Upstream.spec.messaging.key: expression has type int, want string",
+			Hint:    "convert it with string(...)",
+		}},
+		{"region where a response is judged", at(expr.PlaceRetryOn), `region == "eu-west-1"`, expr.Issue{
+			Code: "RZ-CFG-014", Offset: 0, Line: 1, Column: 1,
+			Message:    "CEL Upstream.spec.retries.retryOn: undeclared reference to 'region'",
+			Undeclared: true,
+			Hint:       "Upstream.spec.retries.retryOn has request, response, error, upstream, attempt",
+			Declared:   expr.VarRequest | expr.VarResponse | expr.VarError | expr.VarUpstream | expr.VarAttempt,
 		}},
 		{"nested comprehensions", at(expr.PlaceTransformRequestBody), `request.body.items.all(i, i.tags.all(t, t.tags.all(u, u == "x")))`, expr.Issue{
 			Code: "RZ-CFG-015", Offset: -1,
@@ -329,14 +349,38 @@ func TestCheckAccepts(t *testing.T) {
 		{at(expr.PlaceCandidateWhen), `region.startsWith("eu-") && !ai.stream`},
 		{at(expr.PlaceOperationVariables), `{"id": request.pathParams.id, "first": request.body.first}`},
 		{at(expr.PlaceMessagingKey), `consumer.name`},
+		{at(expr.PlaceMessagingKey), `string(request.body.orderId)`},
+		{at(expr.PlaceMessagingKey), `request.body == null ? "" : string(request.body.orderId)`},
 		{at(expr.PlaceMessagingTopic), `"devices." + request.pathParams.id`},
+		{at(expr.PlaceMessagingTopic), `"devices." + string(request.body.device.id)`},
 		{at(expr.PlaceMessagingHeaders), `string(auth.claims.sub)`},
+		{at(expr.PlaceMessagingHeaders), `string(request.body.trace["id"])`},
 		{at(expr.PlaceMessagingID), `request.headers["idempotency-key"]`},
+		{at(expr.PlaceMessagingID), `string(request.body.id)`},
 	}
 	c := newCompiler(t)
 	for _, tc := range cases {
 		if iss := c.Check(tc.site, tc.src); len(iss) != 0 {
 			t.Errorf("Check(%s, %q) = %+v, want none", tc.site.Place, tc.src, iss)
+		}
+	}
+}
+
+// TestRegionOfEveryRequestExpression checks that region, the Region of the
+// Node, is a string in every place that is evaluated over a request with the
+// base variables or in a Route's match, and unknown in the other four: what
+// judges the answer of an attempt, the claims of auth.jwt-sign and the rules of
+// a configSchema.
+func TestRegionOfEveryRequestExpression(t *testing.T) {
+	without := []expr.PlaceID{expr.PlaceRetryOn, expr.PlaceFailureWhen, expr.PlaceJWTSignClaims, expr.PlaceValidationRule}
+	sources := map[expr.Result]string{
+		expr.ResultBool: `region == "eu-west-1"`, expr.ResultString: `region`, expr.ResultInt: `size(region)`, expr.ResultDyn: `{"region": region}`,
+	}
+	c := newCompiler(t)
+	for _, p := range expr.Places() {
+		iss := c.Check(at(p.ID), sources[p.Result])
+		if want := slices.Contains(without, p.ID); want != (len(iss) == 1 && strings.HasSuffix(iss[0].Message, ": undeclared reference to 'region'")) || !want && len(iss) != 0 {
+			t.Errorf("Check(%s, %q) = %+v, want region unknown: %v", p.ID, sources[p.Result], iss, want)
 		}
 	}
 }

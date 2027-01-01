@@ -41,7 +41,7 @@ func (h *Handler) Send(ctx context.Context, l *ingress.Letter) ingress.LetterEnd
 		Message: &messaging.Message{
 			Key: l.Key, Value: l.Value, Null: l.Value == nil && src.Protocol == v1alpha1.UpstreamProtocolKafka, Headers: l.Headers, ID: l.ID(),
 		},
-		ContentType: l.ContentType, Notes: notesOf(l), Vars: letterVars(snap, l, h.clk.Now()), Hold: l.Hold, Stripe: stripe,
+		ContentType: l.ContentType, Notes: notesOf(l), Vars: letterVars(snap, l, h.clk.Now(), h.pool.Region()), Hold: l.Hold, Stripe: stripe,
 	}
 	if src.Returns {
 		letter.Read = src.Topics
@@ -87,7 +87,7 @@ func notesOf(l *ingress.Letter) []messaging.Header {
 // read more than the header block of a request may hold: the path first and then the
 // fields, without what does not fit. A message has no Route where its path alone does not
 // fit, or where no path can have its topic.
-func letterVars(snap *snapshot.Snapshot, l *ingress.Letter, now time.Time) *expr.Vars {
+func letterVars(snap *snapshot.Snapshot, l *ingress.Letter, now time.Time, region string) *expr.Vars {
 	q := &expr.Request{Method: http.MethodPost, Scheme: l.Scheme}
 	room := headerLimit(snap) - targetSize(q.Method, q.Scheme, q.Host, 0)
 	path, code := messagePath(l.Topic, routematch.LevelSeparator(v1alpha1.UpstreamProtocol(l.Scheme)))
@@ -95,7 +95,7 @@ func letterVars(snap *snapshot.Snapshot, l *ingress.Letter, now time.Time) *expr
 		q.Path = path
 	}
 	q.Header, _ = messageFields(l.Message, room-int64(len(q.Path)), MaxFieldLines)
-	v := &expr.Vars{Request: q, Source: &expr.Source{}, Route: &expr.Route{}, Now: now.UTC()}
+	v := &expr.Vars{Request: q, Source: &expr.Source{}, Route: &expr.Route{}, Region: region, Now: now.UTC()}
 	r := snap.Routers[l.Listener]
 	if r == nil || q.Path == "" || code != "" {
 		return v

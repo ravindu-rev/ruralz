@@ -91,7 +91,8 @@ type GraphQLOperation struct {
 	// +ruralz:minLength=1
 	Document string `json:"document"`
 	// Variables maps a variable of the operation to the CEL expression that computes its value.
-	// +ruralz:cel=request,source,route,consumer,auth,now:dyn
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:dyn
+	// +ruralz:celSince=region:1
 	Variables map[string]string `json:"variables,omitempty"`
 	// Target is a dot path into the result's data, by fields that the document selects, with a number or * for the elements of a list, whose value becomes the response body; default all of data.
 	Target string `json:"target,omitempty"`
@@ -166,7 +167,8 @@ type RouteRedirect struct {
 	// +ruralz:default="keep"
 	Query *RedirectQuery `json:"query,omitempty"`
 	// LocationExpression builds the whole Location; it excludes scheme, host, path, prefix and query. A runtime failure or an invalid Location answers 500 RZ-RT-027.
-	// +ruralz:cel=request,source,route,consumer,auth,now:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
+	// +ruralz:celSince=region:1
 	LocationExpression string `json:"locationExpression,omitempty"`
 }
 
@@ -192,7 +194,8 @@ type RouteMatch struct {
 	// +ruralz:planned=M4:event-ingress
 	Topic string `json:"topic,omitempty"`
 	// When is a CEL condition over the request without its body.
-	// +ruralz:cel=request,source,now:bool
+	// +ruralz:cel=request,source,now,region:bool
+	// +ruralz:celSince=region:1
 	When string `json:"when,omitempty"`
 }
 
@@ -307,7 +310,8 @@ type CompositionStep struct {
 	// Path is a literal path starting with / that passes the hardening of the client path, with no . or .. segment; its first ? starts the raw query sent, else the client's query is forwarded.
 	Path string `json:"path,omitempty"`
 	// PathExpression computes the path, under the rules of path; splice decoded captures with url.pathEscape or url.queryEscape, or read request.rawPathParams.
-	// +ruralz:cel=request,source,route,consumer,auth,now,steps:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,steps,region:string
+	// +ruralz:celSince=region:1
 	PathExpression string `json:"pathExpression,omitempty"`
 	// Target is a dot path that unwraps a nested value of the response body first.
 	Target string `json:"target,omitempty"`
@@ -329,6 +333,7 @@ type CompositionStep struct {
 	// +ruralz:default=false
 	Optional *bool `json:"optional,omitempty"`
 	// When runs the step only when true; conditional and sequential modes.
-	// +ruralz:cel=request,source,route,consumer,auth,now,steps:bool
+	// +ruralz:cel=request,source,route,consumer,auth,now,steps,region:bool
+	// +ruralz:celSince=region:1
 	When string `json:"when,omitempty"`
 }

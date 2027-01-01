@@ -299,11 +299,27 @@ func olderPipeline(t *testing.T, level int64) *Pipeline {
 	return newPipeline(t, Options{Serving: &milestone.Serving{Release: 2}, Schemas: set, Views: views})
 }
 
-// dropNewer removes every property and every enum value above level from the
-// schema v, and keeps maxChunkBytes without its level.
+// dropNewer removes every property, every enum value and every variable of an
+// expression above level from the schema v, and keeps maxChunkBytes without its
+// level.
 func dropNewer(v any, level int64) {
 	switch v := v.(type) {
 	case map[string]any:
+		if levels, ok := v["x-ruralz-since-variables"].(map[string]any); ok {
+			cel, _ := v["x-ruralz-cel"].(map[string]any)
+			maps.DeleteFunc(levels, func(name string, since any) bool {
+				l, _ := since.(json.Number)
+				n, err := l.Int64()
+				newer := err == nil && n > level
+				if names, _ := cel["variables"].([]any); newer {
+					cel["variables"] = slices.DeleteFunc(names, func(e any) bool { return e == name })
+				}
+				return newer
+			})
+			if len(levels) == 0 {
+				delete(v, "x-ruralz-since-variables")
+			}
+		}
 		if levels, ok := v["x-ruralz-since-values"].(map[string]any); ok {
 			maps.DeleteFunc(levels, func(value string, since any) bool {
 				l, _ := since.(json.Number)

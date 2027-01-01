@@ -114,7 +114,8 @@ func (b *build) prepare() {
 	routes := b.b.Routes()
 	b.views = make(map[string]*expr.Route, len(routes))
 	caps := expr.InputCaps{
-		RequestHeaderBytes: b.limits.MaxRequestHeaderBytes, AddedHeaderBytes: b.addedHeaderBytes(), ClaimsBytes: claimsBytes,
+		RequestHeaderBytes: b.limits.MaxRequestHeaderBytes, AddedHeaderBytes: b.addedHeaderBytes(),
+		MessageBodyBytes: b.limits.MaxRequestBodyBytes, ClaimsBytes: claimsBytes,
 	}
 	caps.Routes.Add(nil)
 	for _, rt := range routes {

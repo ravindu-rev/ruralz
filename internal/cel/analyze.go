@@ -170,7 +170,7 @@ func (w *walker) selection(e ast.Expr) {
 	case field == "body" && isObject(opType, celtypes.TypeRequest):
 		w.an.refs.RequestBody = true
 		if !w.se.reqBody {
-			w.add(e.ID(), "request.body is not available here", "the request body is read only in body Phases and composition")
+			w.add(e.ID(), "request.body is not available here", "the request body is read only in body Phases, composition, GraphQL operations and messages")
 		}
 	case field == "body" && isObject(opType, celtypes.TypeResponse):
 		w.an.refs.ResponseBody = true

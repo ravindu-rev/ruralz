@@ -143,14 +143,15 @@ func TestGatewaySettings(t *testing.T) {
 // TestInputCaps covers the input caps of the snapshot's CEL Builder: the
 // effective maxRequestHeaderBytes, the most bytes the client-leg headers
 // and transform.request Policies of any one Route add before an
-// expression reads the request, 4 × 16 KiB of claims, and Route and
+// expression reads the request, maxRequestBodyBytes for the body of a
+// message, 4 × 16 KiB of claims, and Route and
 // Consumer caps covering every Route and Consumer, each view prepared for
 // CEL once per snapshot; a first compile builds over no previous program
 // set.
 func TestInputCaps(t *testing.T) {
 	h := newHarness(t)
 	s := h.mustCompile(h.validate(
-		gateway("  limits:\n    maxRequestHeaderBytes: 32Ki\n"+attach("gw-hdr")),
+		gateway("  limits:\n    maxRequestHeaderBytes: 32Ki\n    maxRequestBodyBytes: 3Mi\n"+attach("gw-hdr")),
 		upstreamDoc("orders", "127.0.0.1:9001", attach("up-hdr")),
 		"apiVersion: ruralz/v1beta1\nkind: Route\nmetadata:\n  name: long-route-name\n  labels:\n    team: storefront\n    tier: gold\nspec:\n"+
 			"  match:\n    path:\n      prefix: /a\n  upstreams:\n    - name: orders\n"+attach("hdr", "tr"),
@@ -165,8 +166,9 @@ func TestInputCaps(t *testing.T) {
 	// gw-hdr: x-a, "1"; hdr: x-user computed, x-b "12345"; tr: page at the
 	// query value bound; up-hdr runs on the upstream leg.
 	added := int64(3+1+4) + int64(6+httpfield.MaxComputedValueBytes+4) + int64(3+5+4) + int64(4+httpfield.MaxQueryValueBytes+4)
-	if caps.RequestHeaderBytes != 32<<10 || caps.AddedHeaderBytes != added || caps.ClaimsBytes != 4*16<<10 {
-		t.Errorf("caps = header %d, added %d, claims %d; want %d, %d, %d", caps.RequestHeaderBytes, caps.AddedHeaderBytes, caps.ClaimsBytes, 32<<10, added, 4*16<<10)
+	if caps.RequestHeaderBytes != 32<<10 || caps.AddedHeaderBytes != added || caps.MessageBodyBytes != 3<<20 || caps.ClaimsBytes != 4*16<<10 {
+		t.Errorf("caps = header %d, added %d, body of a message %d, claims %d; want %d, %d, %d, %d",
+			caps.RequestHeaderBytes, caps.AddedHeaderBytes, caps.MessageBodyBytes, caps.ClaimsBytes, 32<<10, added, 3<<20, 4*16<<10)
 	}
 	if r := caps.Routes; !r.Known || r.NameBytes != int64(len("long-route-name")) || r.Labels != 2 || r.LabelBytes != int64(len("storefront")) {
 		t.Errorf("Route caps = %+v", r)
@@ -186,8 +188,9 @@ func TestInputCaps(t *testing.T) {
 
 	h = newHarness(t)
 	h.mustCompile(h.validate(gateway("  limits:\n    maxRequestHeaderBytes: 1Mi\n"), upstreamDoc("up", "127.0.0.1:9000", ""), routeDoc("r", "/", "up", "")), nil)
-	if caps, _ := h.cel.lastCaps(t); caps.RequestHeaderBytes != 256<<10 || caps.AddedHeaderBytes != 0 || !caps.Consumers.Known {
-		t.Errorf("caps = header %d, added %d, consumers %+v; want the 256 KiB ceiling, 0, known without Consumers", caps.RequestHeaderBytes, caps.AddedHeaderBytes, caps.Consumers)
+	if caps, _ := h.cel.lastCaps(t); caps.RequestHeaderBytes != 256<<10 || caps.AddedHeaderBytes != 0 || caps.MessageBodyBytes != 10<<20 || !caps.Consumers.Known {
+		t.Errorf("caps = header %d, added %d, body of a message %d, consumers %+v; want the 256 KiB ceiling, 0, the default of 10 MiB, known without Consumers",
+			caps.RequestHeaderBytes, caps.AddedHeaderBytes, caps.MessageBodyBytes, caps.Consumers)
 	}
 }
 

@@ -45,6 +45,9 @@ type siteEnv struct {
 	// authentication extend beyond those caps, and accessLog.when also judges
 	// a request that was refused for its size.
 	boundedRequest bool
+	// boundedBody reports that expr.InputCaps bounds request.body: it is the
+	// body of a message.
+	boundedBody bool
 }
 
 // resolve returns the environment of site; false for an unknown place.
@@ -99,6 +102,10 @@ func resolve(site expr.Site) (siteEnv, bool) {
 		// A rule that selects request.body moves the Policy to
 		// onRequestBody.
 		se.reqBody = true
+	case expr.PlaceMessagingKey, expr.PlaceMessagingTopic, expr.PlaceMessagingHeaders, expr.PlaceMessagingID:
+		// A message is written once its body is whole.
+		se.reqBody = true
+		se.boundedBody = true
 	case expr.PlaceTransformRequestBody, expr.PlaceTransformRequestValue:
 		se.vars = expr.VarsBase
 		if site.Scope == phase.ScopeUpstream {
@@ -165,7 +172,7 @@ func boundedRequest(site expr.Site) bool {
 func (se siteEnv) key() siteKey {
 	k := siteKey{
 		place: se.place.ID, result: se.result, vars: se.vars, reqBody: se.reqBody, respBody: se.respBody,
-		respCode: se.respCode, boundedRequest: se.boundedRequest,
+		respCode: se.respCode, boundedRequest: se.boundedRequest, boundedBody: se.boundedBody,
 	}
 	if se.composition {
 		k.steps = string(se.mode) + "\x00" + strings.Join(se.earlier, "\x00")
@@ -174,7 +181,7 @@ func (se siteEnv) key() siteKey {
 }
 
 // siteKey identifies an environment, the site checks that apply in it and
-// the request the input caps can bound.
+// what of the request the input caps can bound.
 type siteKey struct {
 	place expr.PlaceID
 	// result keeps a program checked at a narrower result apart from one
@@ -185,6 +192,7 @@ type siteKey struct {
 	reqBody, respBody bool
 	respCode          bool
 	boundedRequest    bool
+	boundedBody       bool
 	// steps holds the composition mode and the earlier step names.
 	steps string
 }

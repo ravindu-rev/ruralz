@@ -112,12 +112,15 @@ const (
 	VarSteps
 	VarDuration
 	VarAI     // the request of an AI Route, once the surface decoder has read it
-	VarRegion // the Node's Region, for the when of a candidate
+	VarRegion // the Region of the Node
 	VarSelf   // the value an x-ruralz-validations rule validates
 )
 
-// VarsBase is request, source, route, consumer, auth and now.
-const VarsBase = VarRequest | VarSource | VarRoute | VarConsumer | VarAuth | VarNow
+// VarsBase is request, source, route, consumer, auth, now and region.
+const VarsBase = VarRequest | VarSource | VarRoute | VarConsumer | VarAuth | VarNow | VarRegion
+
+// MaxRegionBytes is the longest Region of a Node, which region is.
+const MaxRegionBytes = 63
 
 // Names returns the x-ruralz-cel spellings of the variables in v, in
 // declaration order.
@@ -182,7 +185,7 @@ type Place struct {
 func Places() []Place {
 	base := VarsBase
 	out := []Place{
-		{PlaceRouteMatchWhen, ResultBool, VarRequest | VarSource | VarNow, RuleInternalError, "M1"},
+		{PlaceRouteMatchWhen, ResultBool, VarRequest | VarSource | VarNow | VarRegion, RuleInternalError, "M1"},
 		{PlaceRedirectLocation, ResultString, base, RuleRedirectFails, "M2"},
 		{PlaceOperationVariables, ResultDyn, base, RuleOperationFails, "M3"},
 		{PlacePolicyWhen, ResultBool, base | VarResponse | VarAI, RulePolicyWhen, "M1"},
@@ -208,7 +211,7 @@ func Places() []Place {
 		{PlaceAccessLogWhen, ResultBool, base | VarResponse | VarUpstream | VarDuration, RuleWriteEntry, "M1"},
 		{PlaceSemanticCacheKey, ResultString, base | VarAI, RuleCacheBypass, "M3"},
 		{PlaceTokenBudgetKey, ResultString, base | VarAI, RuleFailureMode, "M3"},
-		{PlaceCandidateWhen, ResultBool, base | VarAI | VarRegion, RuleSkipCandidate, "M3"},
+		{PlaceCandidateWhen, ResultBool, base | VarAI, RuleSkipCandidate, "M3"},
 		{PlaceMessagingKey, ResultString, base, RuleBadGateway, "M4"},
 		{PlaceMessagingTopic, ResultString, base, RuleBadGateway, "M4"},
 		{PlaceMessagingHeaders, ResultString, base, RuleBadGateway, "M4"},
@@ -298,6 +301,9 @@ type Issue struct {
 	// not. A caller that finds one issue at several sites lists those that
 	// all of them declare.
 	Declared Var
+	// Undeclared says that the issue is about a name the site does not have: a
+	// variable or a function.
+	Undeclared bool
 }
 
 // DeclaredHint is the hint of an issue about a variable a site of place does
@@ -411,8 +417,9 @@ type ProgramSet interface {
 // runtime cost limit cannot reach it, so it evaluates without cost
 // tracking (docs/architecture/02-configuration-model.md "Limits"). An
 // input without a cap, a zero field or any variable not listed here, such
-// as a body, counts as unbounded; the zero InputCaps tracks every program
-// that could pass the limit with unbounded inputs. The snapshot compiler
+// as the body of a response, counts as unbounded; the zero InputCaps tracks
+// every program that could pass the limit with unbounded inputs. region has
+// the same bound under all caps, MaxRegionBytes. The snapshot compiler
 // fills the caps from the Revision; an undercounted cap could let an
 // untracked evaluation pass the limit, so every field is an upper bound.
 type InputCaps struct {
@@ -446,6 +453,14 @@ type InputCaps struct {
 	// snapshot with an edit no bound covers: a Plugin may write as many
 	// header fields as it has time for.
 	AddedHeaderBytes int64
+	// MessageBodyBytes bounds request.body in the expressions of a message,
+	// Upstream.spec.messaging: every string, list and map of the decoded
+	// JSON, in bytes or entries, none of which is larger than its text. It
+	// is the snapshot's effective limits.maxRequestBodyBytes, which bounds
+	// what a client sends and what a Policy writes, and above which the value
+	// of a dead letter is not read. At every other place request.body counts
+	// as unbounded.
+	MessageBodyBytes int64
 	// ClaimsBytes bounds auth.claims: every string, map and list of a
 	// verified token's payload, in bytes or entries. auth.jwt decodes a
 	// token of at most 16 KiB into at most four times that, so the

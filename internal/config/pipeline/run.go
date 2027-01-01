@@ -49,7 +49,8 @@ type Request struct {
 	// Control, which renders at the levels of its Control Store version
 	// (docs/engineering/04-release-versioning-and-compatibility.md "Ruralz
 	// Control upgrades"). A field above its level is RZ-CFG-024, set to its
-	// default or not, and a document in an apiVersion that Levels leaves
+	// default or not, as is an enum value or a variable of an expression
+	// above it, and a document in an apiVersion that Levels leaves
 	// out is RZ-CFG-007: a release of that Control Store version may not
 	// know it. Nil bounds nothing.
 	Levels map[string]int
@@ -326,23 +327,23 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 	if in.isCanonical {
 		text = canonicalText(rs, in.canonicalText)
 	}
-	uses, jds, err := p.compileCEL(ctx, b, chains, in.files, text)
+	exprs, err := p.compileCEL(ctx, b, chains, in, text)
 	if err != nil {
 		return err
 	}
-	for i, ds := range jds {
+	for i, ds := range exprs.ds {
 		keep.add(stageJ, i, ds)
 	}
 	engines, eds, err := p.compileEngines(ctx, b, chains, in.files)
 	if err != nil {
 		return err
 	}
-	keep.add(stageJ, len(jds), eds)
+	keep.add(stageJ, len(exprs.ds), eds)
 	rds, err := p.pluginRules(ctx, b, in.files, vres.AcceptedConfigs)
 	if err != nil {
 		return err
 	}
-	keep.add(stageJ, len(jds)+1, rds)
+	keep.add(stageJ, len(exprs.ds)+1, rds)
 	if keep.full() {
 		res.stop(keep)
 		return nil
@@ -396,7 +397,9 @@ func (p *Pipeline) finish(ctx context.Context, res *Result, keep *keeper, in inp
 			return nil
 		}
 	}
-	res.Validated = &hub.Validated{Bundle: b, Chains: chains, Revision: rev, Level: level, Secrets: vres.Secrets, CEL: uses, Engines: engines, PinnedFiles: pins.files}
+	res.Validated = &hub.Validated{
+		Bundle: b, Chains: chains, Revision: rev, Level: max(level, exprs.level), Secrets: vres.Secrets, CEL: exprs.uses, Engines: engines, PinnedFiles: pins.files,
+	}
 	res.Rendered = rendered
 	if in.online {
 		ds, unanswered, err := p.online(ctx, res.Validated, in.files, text)

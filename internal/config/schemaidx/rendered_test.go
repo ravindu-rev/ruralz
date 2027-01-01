@@ -188,6 +188,13 @@ func rawKeywords(t *testing.T, ptr string, m map[string]any) (Keywords, any, boo
 		i, _ := n.Int64()
 		k.Since = int(i)
 	}
+	if l, ok := m["x-ruralz-since-variables"].(map[string]any); ok {
+		k.SinceVariables = map[string]int{}
+		for name, v := range l {
+			i, _ := v.(json.Number).Int64()
+			k.SinceVariables[name] = int(i)
+		}
+	}
 	if l, ok := m["x-ruralz-validations"].([]any); ok {
 		for _, v := range l {
 			vm := v.(map[string]any)
@@ -248,7 +255,7 @@ func TestEveryMarkerFound(t *testing.T) {
 		for _, f := range fields {
 			got := f.Node.Keywords()
 			if got.List != want.List || got.ListKey != want.ListKey || got.Ref != want.Ref || got.Since != want.Since ||
-				!reflect.DeepEqual(got.CEL, want.CEL) || !reflect.DeepEqual(got.Validations, want.Validations) ||
+				!reflect.DeepEqual(got.CEL, want.CEL) || !maps.Equal(got.SinceVariables, want.SinceVariables) || !reflect.DeepEqual(got.Validations, want.Validations) ||
 				(want.Secret && !got.Secret) || got.Impact&want.Impact != want.Impact {
 				t.Errorf("%s %s: keywords %+v, want %+v (from %s)", f.Kind, f.Path, got, want, ptr)
 			}
@@ -346,8 +353,8 @@ func TestDefaultsIterator(t *testing.T) {
 }
 
 func TestLevelIsMaxSince(t *testing.T) {
-	// The served level is the maximum x-ruralz-since and
-	// x-ruralz-since-values.
+	// The served level is the maximum x-ruralz-since, x-ruralz-since-values
+	// and x-ruralz-since-variables.
 	want := 0
 	raise := func(v any) {
 		if n, ok := v.(json.Number); ok {
@@ -357,9 +364,11 @@ func TestLevelIsMaxSince(t *testing.T) {
 	}
 	rawSchemas(rawDoc(t), func(_ string, m map[string]any) {
 		raise(m["x-ruralz-since"])
-		values, _ := m["x-ruralz-since-values"].(map[string]any)
-		for _, v := range values {
-			raise(v)
+		for _, k := range []string{"x-ruralz-since-values", "x-ruralz-since-variables"} {
+			levels, _ := m[k].(map[string]any)
+			for _, v := range levels {
+				raise(v)
+			}
 		}
 	})
 	if got := v1(t).Level(); got != want {

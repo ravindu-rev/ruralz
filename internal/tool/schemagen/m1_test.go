@@ -548,8 +548,9 @@ func releasedLevels() [][]string {
 	}
 }
 
-// schemaLevels returns the schema level of every field and enum value of a
-// view that carries one, named as in releasedLevels.
+// schemaLevels returns the schema level of every field, enum value and CEL
+// variable of a view that carries one, named as in releasedLevels; a variable
+// is "Definition.field{variable}".
 func schemaLevels(t *testing.T, doc map[string]any) map[string]any {
 	t.Helper()
 	out := propertyKeyword(t, doc, "x-ruralz-since")
@@ -559,13 +560,18 @@ func schemaLevels(t *testing.T, doc map[string]any) map[string]any {
 			out[name+"="+value] = level
 		}
 	}
+	for field, v := range propertyKeyword(t, doc, "x-ruralz-since-variables") {
+		for variable, level := range v.(map[string]any) {
+			out[field+"{"+variable+"}"] = level
+		}
+	}
 	return out
 }
 
 // TestSchemaLevels checks the schema levels of both apiVersions
 // (docs/architecture/02-configuration-model.md "Schema keywords that drive
-// tooling" and "Version skew"): a field or an enum value a release shipped
-// keeps the level it shipped at, level 0 being no keyword at all; every one
+// tooling" and "Version skew"): a field, an enum value or a CEL variable a release
+// shipped keeps the level it shipped at, level 0 being no keyword at all; every one
 // added since carries the level after the released ones, which the next
 // release ships, so the served level, the highest one, is that level; both
 // versions give a level to the same additions; and no field is deprecated,

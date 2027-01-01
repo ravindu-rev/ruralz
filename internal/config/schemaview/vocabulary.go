@@ -22,16 +22,17 @@ var ErrRemoteReference = errors.New("schemaview: remote references are not allow
 // AssertVocabs activates the vocabulary for every schema.
 const vocabularyURL = "urn:ruralz:vocabulary:x-ruralz"
 
-// vocabularyMeta is the meta-schema of the eight x-ruralz-* keywords
+// vocabularyMeta is the meta-schema of the nine x-ruralz-* keywords
 // (docs/architecture/02-configuration-model.md "Schema keywords that drive
 // tooling"). With AssertVocabs every schema object of a compiled document
 // is validated against it, so a malformed keyword fails compilation, and
-// the vocabulary is closed: a ninth x-ruralz-* keyword is rejected. The
+// the vocabulary is closed: a tenth x-ruralz-* keyword is rejected. The
 // shapes are the documented ones, which the generator's markers produce:
 // x-ruralz-ref names one of the ten kinds (foundation pack section 3),
 // x-ruralz-secret is true, x-ruralz-impact lists distinct classes,
-// x-ruralz-since is at least 1 (omitted for level 0) and
-// x-ruralz-since-values stands beside an enum. They are stricter than what
+// x-ruralz-since is at least 1 (omitted for level 0),
+// x-ruralz-since-values stands beside an enum and x-ruralz-since-variables
+// beside x-ruralz-cel. They are stricter than what
 // internal/config/schemaidx accepts, never looser.
 const vocabularyMeta = `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -40,10 +41,10 @@ const vocabularyMeta = `{
       {"not": {"pattern": "^x-ruralz-"}},
       {"enum": ["x-ruralz-ref", "x-ruralz-secret", "x-ruralz-cel", "x-ruralz-list",
                 "x-ruralz-impact", "x-ruralz-since", "x-ruralz-since-values",
-                "x-ruralz-validations"]}
+                "x-ruralz-since-variables", "x-ruralz-validations"]}
     ]
   },
-  "dependentRequired": {"x-ruralz-since-values": ["enum"]},
+  "dependentRequired": {"x-ruralz-since-values": ["enum"], "x-ruralz-since-variables": ["x-ruralz-cel"]},
   "properties": {
     "x-ruralz-ref": {"enum": ["Gateway", "Route", "Upstream", "Policy", "Plugin", "Consumer",
                               "AIProvider", "AIModel", "Environment", "Cluster"]},
@@ -77,6 +78,11 @@ const vocabularyMeta = `{
     },
     "x-ruralz-since": {"type": "integer", "minimum": 1},
     "x-ruralz-since-values": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {"type": "integer", "minimum": 1}
+    },
+    "x-ruralz-since-variables": {
       "type": "object",
       "minProperties": 1,
       "additionalProperties": {"type": "integer", "minimum": 1}
@@ -126,8 +132,9 @@ type keywords struct {
 	impact []string
 	// since is x-ruralz-since.
 	since int
-	// sinceValues is x-ruralz-since-values.
-	sinceValues map[string]int
+	// sinceValues is x-ruralz-since-values, and sinceVariables
+	// x-ruralz-since-variables.
+	sinceValues, sinceVariables map[string]int
 	// validations are the x-ruralz-validations rules (not evaluated in M1).
 	validations []validation
 }
@@ -219,18 +226,17 @@ func (k *keywords) parse(name string, v any) error {
 		}
 		k.since = n
 	case "x-ruralz-since-values":
-		m, ok := v.(map[string]any)
-		if !ok || len(m) == 0 {
+		levels, ok := levelsByName(v)
+		if !ok {
 			return bad
 		}
-		k.sinceValues = make(map[string]int, len(m))
-		for value, v := range m {
-			n, ok := level(v)
-			if !ok {
-				return bad
-			}
-			k.sinceValues[value] = n
+		k.sinceValues = levels
+	case "x-ruralz-since-variables":
+		levels, ok := levelsByName(v)
+		if !ok {
+			return bad
 		}
+		k.sinceVariables = levels
 	case "x-ruralz-validations":
 		l, ok := v.([]any)
 		if !ok {
@@ -259,6 +265,23 @@ func level(v any) (int, bool) {
 	}
 	i, err := n.Int64()
 	return int(i), err == nil && i >= 1 && i <= 1<<20
+}
+
+// levelsByName converts an object of one schema level or more, by name.
+func levelsByName(v any) (map[string]int, bool) {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) == 0 {
+		return nil, false
+	}
+	out := make(map[string]int, len(m))
+	for name, v := range m {
+		n, ok := level(v)
+		if !ok {
+			return nil, false
+		}
+		out[name] = n
+	}
+	return out, true
 }
 
 // stringArray converts a JSON array of strings.

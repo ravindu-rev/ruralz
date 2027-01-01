@@ -26,17 +26,17 @@ import (
 
 // newPublishing returns a Node whose clients of message brokers talk to the broker that it
 // returns, and that has no other Upstream to ask.
-func newPublishing(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory) (*served, *messagingtest.Broker) {
+func newPublishing(t *testing.T, replace map[v1alpha1.PolicyType]filter.Factory, mods ...func(*kitOptions)) (*served, *messagingtest.Broker) {
 	t.Helper()
 	b := messagingtest.NewBroker()
 	n := newServed(t, replace, func(s sent) reply {
 		t.Errorf("an HTTP request went to %s", s.host)
 		return reply{status: http.StatusTeapot}
-	}, func(o *kitOptions) {
+	}, append(mods, func(o *kitOptions) {
 		o.brokers = map[v1alpha1.UpstreamProtocol]messaging.Open{
 			v1alpha1.UpstreamProtocolKafka: b.Open, v1alpha1.UpstreamProtocolNATS: b.Open, v1alpha1.UpstreamProtocolMQTT: b.Open,
 		}
-	})
+	})...)
 	return n, b
 }
 

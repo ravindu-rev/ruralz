@@ -25,7 +25,7 @@ import (
 
 // noResponse is the message and hint of a Route match.when that reads
 // response, which Route matching does not declare.
-const noResponse = "CEL Route.spec.match.when: undeclared reference to 'response' (Route.spec.match.when has request, source, now)"
+const noResponse = "CEL Route.spec.match.when: undeclared reference to 'response' (Route.spec.match.when has request, source, now, region)"
 
 // TestStageJPositions covers where a CEL finding sits: at the character it
 // names, escapes counted, in a plain scalar, over two lines too, a single-
@@ -64,7 +64,7 @@ func TestStageJPositions(t *testing.T) {
 		},
 		{
 			"block scalar", "r.yaml", routeWhen("r", "orders", "    when: |\n      request.method == \"GET\" &&\n      response.status == 1\n", ""),
-			"r.yaml:8:11 error RZ-CFG-014 Route/r spec.match.when: CEL Route.spec.match.when: undeclared reference to 'response' at 2:1 (Route.spec.match.when has request, source, now)",
+			"r.yaml:8:11 error RZ-CFG-014 Route/r spec.match.when: CEL Route.spec.match.when: undeclared reference to 'response' at 2:1 (Route.spec.match.when has request, source, now, region)",
 		},
 		{
 			"plain over two lines", "r.yaml", routeWhen("r", "orders", "    when: request.method ==\n      response.status\n", ""),
@@ -72,7 +72,7 @@ func TestStageJPositions(t *testing.T) {
 		},
 		{
 			"double-quoted over two lines", "r.yaml", routeWhen("r", "orders", "    when: \"request.method == \\\"GET\\\" &&\n      response.status == 1\"\n", ""),
-			"r.yaml:8:11 error RZ-CFG-014 Route/r spec.match.when: CEL Route.spec.match.when: undeclared reference to 'response' at 1:28 (Route.spec.match.when has request, source, now)",
+			"r.yaml:8:11 error RZ-CFG-014 Route/r spec.match.when: CEL Route.spec.match.when: undeclared reference to 'response' at 1:28 (Route.spec.match.when has request, source, now, region)",
 		},
 		{
 			"issue without a position", "r.yaml", routeWhen("r", "orders", "    when: request.method\n", ""),
@@ -127,8 +127,8 @@ func TestStageJPerAttachment(t *testing.T) {
 		),
 	}), Request{})
 	wantTexts(t, "run", res.Diagnostics,
-		"p.yaml:11:26 error RZ-CFG-014 Policy/tr spec.config.set[0].valueExpression: CEL transform.request config.set[].valueExpression: undeclared reference to 'upstream' (transform.request config.set[].valueExpression has request, source, route, consumer, auth, now) (attached at ruralz.yaml:11:7)",
-		"p.yaml:19:9 error RZ-CFG-014 Policy/rl spec.when: CEL Policy.spec.when: undeclared reference to 'response' (Policy.spec.when has request, source, route, consumer, auth, now) (attached at ruralz.yaml:12:7) (attached at r.yaml:31:7) (attached at r.yaml:43:7)",
+		"p.yaml:11:26 error RZ-CFG-014 Policy/tr spec.config.set[0].valueExpression: CEL transform.request config.set[].valueExpression: undeclared reference to 'upstream' (transform.request config.set[].valueExpression has request, source, route, consumer, auth, now, region) (attached at ruralz.yaml:11:7)",
+		"p.yaml:19:9 error RZ-CFG-014 Policy/rl spec.when: CEL Policy.spec.when: undeclared reference to 'response' (Policy.spec.when has request, source, route, consumer, auth, now, region) (attached at ruralz.yaml:12:7) (attached at r.yaml:31:7) (attached at r.yaml:43:7)",
 	)
 }
 
@@ -153,9 +153,9 @@ func TestStageJEveryScope(t *testing.T) {
 		"r.yaml": routeDoc("a", "orders", "  policies:\n    - name: idle\n    - name: idle-request\n"),
 	}), Request{})
 	wantTexts(t, "run", res.Diagnostics,
-		"p.yaml:19:9 error RZ-CFG-014 Policy/never spec.when: CEL Policy.spec.when: undeclared reference to 'response' (Policy.spec.when has request, source, route, consumer, auth, now)",
-		"p.yaml:31:9 error RZ-CFG-014 Policy/idle spec.when: CEL Policy.spec.when: undeclared reference to 'response' (Policy.spec.when has request, source, route, consumer, auth, now)",
-		"p.yaml:40:16 error RZ-CFG-014 Policy/idle-request spec.when: CEL Policy.spec.when: request.body is not available here (the request body is read only in body Phases and composition)",
+		"p.yaml:19:9 error RZ-CFG-014 Policy/never spec.when: CEL Policy.spec.when: undeclared reference to 'response' (Policy.spec.when has request, source, route, consumer, auth, now, region)",
+		"p.yaml:31:9 error RZ-CFG-014 Policy/idle spec.when: CEL Policy.spec.when: undeclared reference to 'response' (Policy.spec.when has request, source, route, consumer, auth, now, region)",
+		"p.yaml:40:16 error RZ-CFG-014 Policy/idle-request spec.when: CEL Policy.spec.when: request.body is not available here (the request body is read only in body Phases, composition, GraphQL operations and messages)",
 	)
 	if res.Validated != nil {
 		t.Error("a run with findings has a Revision")
@@ -170,7 +170,7 @@ func TestStageJJoinsHints(t *testing.T) {
 	transform := func(name, value string) string {
 		return policyDoc(name, "transform.request", "  config:\n    set:\n      - {target: header, name: x-up, valueExpression: "+value+"}\n")
 	}
-	const lists = "CEL transform.request config.set[].valueExpression: undeclared reference to 'response' (transform.request config.set[].valueExpression has request, source, route, consumer, auth, now)"
+	const lists = "CEL transform.request config.set[].valueExpression: undeclared reference to 'response' (transform.request config.set[].valueExpression has request, source, route, consumer, auth, now, region)"
 	const near = "CEL transform.request config.set[].valueExpression: undeclared reference to 'upstrea' (did you mean 'upstream'?)"
 	res := run(t, newPipeline(t, Options{}), bundle(map[string]string{
 		"ruralz.yaml": gatewayDoc + "  policies:\n    - name: attached\n    - name: attached-near\n",
@@ -582,7 +582,8 @@ func hotKeyWarning(at, i string) string {
 }
 
 // TestStageJHotKey covers RZ-CFG-043: a ratelimit Policy without localOnly
-// whose config.key is absent or whose compiled program reads no variable
+// whose config.key is absent or whose compiled program reads no variable, or
+// none but region, which is one text on every request of a Node,
 // warns at each limits[] entry above 25,000 requests per second, the rate
 // compared exactly, whether a Route's chain runs it or not. A key that
 // reads a variable, now included, localOnly and a rate of exactly 25,000
@@ -601,12 +602,14 @@ func TestStageJHotKey(t *testing.T) {
 		{"absent key", "    limits:\n" + hot, true, []string{hotKeyWarning("9:9", "0")}},
 		{"constant key", "    key: '\"global\"'\n    limits:\n" + hot, true, []string{hotKeyWarning("10:9", "0")}},
 		{"constant expression", "    key: '\"tenant-\" + string(7)'\n    limits:\n" + hot, true, []string{hotKeyWarning("10:9", "0")}},
+		{"the Region of the Node", "    key: '\"tenant-\" + region'\n    limits:\n" + hot, true, []string{hotKeyWarning("10:9", "0")}},
 		{"Policy no chain runs", "    limits:\n" + hot, false, []string{hotKeyWarning("9:9", "0")}},
 		{"only the hot limit", "    limits:\n" + edge + hot, true, []string{hotKeyWarning("11:9", "1")}},
 		{"per millisecond", "    limits:\n      - requests: 26\n        window: 1ms\n", true, []string{hotKeyWarning("9:9", "0")}},
 		{"per minute just above", "    limits:\n      - requests: 1500001\n        window: 1m\n", true, []string{hotKeyWarning("9:9", "0")}},
 		{"exactly 25000 per second", "    limits:\n" + edge + "      - requests: 1500000\n        window: 1m\n", true, nil},
 		{"key reads a variable", "    key: source.ip\n    limits:\n" + hot, true, nil},
+		{"key reads a variable and the Region", "    key: region + source.ip\n    limits:\n" + hot, true, nil},
 		{"key reads now", "    key: string(now.getHours())\n    limits:\n" + hot, true, nil},
 		{"localOnly", "    localOnly: true\n    limits:\n" + hot, true, nil},
 	}

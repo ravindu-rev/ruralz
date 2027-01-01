@@ -170,7 +170,7 @@ Under `postgres`, Planned (M4: Multi-region), the tables of the [database](../ar
 
 ### Binary rollback limit
 
-Once a Revision uses a field above N-1's levels, a Node restarted on N-1 (a Kubernetes image rollback, systemd) boots Last-Known-Good, gets RZ-CFG-024, NACKs and stays not ready; a handover to N-1 is refused. Binary rollback holds only while the active Revision and Last-Known-Good use no N-only field; otherwise first roll out a Revision without one. Ruralz Control flags such Clusters, and operators SHOULD soak N before adopting new fields; Zero-downtime upgrades and hot reload owns the procedure.
+Once a Revision uses a field, a value or a variable of an expression above N-1's levels, a Node restarted on N-1 (a Kubernetes image rollback, systemd) boots Last-Known-Good, gets RZ-CFG-024, NACKs and stays not ready; a handover to N-1 is refused. Binary rollback holds only while the active Revision and Last-Known-Good use no N-only field; otherwise first roll out a Revision without one. Ruralz Control flags such Clusters, and operators SHOULD soak N before adopting new fields; Zero-downtime upgrades and hot reload owns the procedure.
 
 ### Upgrade order
 

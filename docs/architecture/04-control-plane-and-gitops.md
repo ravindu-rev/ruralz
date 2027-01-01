@@ -761,7 +761,7 @@ A fetch takes at most 5 s, both requests included, and reads at most 1 MiB per d
 
 ### Snapshot, delta and version skew
 
-Ruralz Control sends a `Delta` when the change encodes within 1 MiB (target), else a chunked `Snapshot`. No Rollout starts with a field newer than the oldest Node serves (RZ-CFG-024, [Configuration model](02-configuration-model.md#version-skew)).
+Ruralz Control sends a `Delta` when the change encodes within 1 MiB (target), else a chunked `Snapshot`. No Rollout starts with a field, a value or a variable of an expression newer than the oldest Node serves (RZ-CFG-024, [Configuration model](02-configuration-model.md#version-skew)).
 
 The base of a `Delta` is the Revision the Node reports as active, when this deployment recorded it; a `Delta` onto the same Revision has empty `ops` and carries new signatures only. A Node without an active Revision, or with one this deployment does not know, gets a `Snapshot`. So does one whose last `Delta` did not patch to the assigned digest, whose re-hash failed, or whose assignment an `operator` delivers again. Each replica computes a change once per pair of Revisions and shares it among its Nodes.
 

@@ -37,7 +37,7 @@ func keyDoc(name, when string) string {
 func TestStageJListenerSignIn(t *testing.T) {
 	preview := milestone.Preview()
 	p := newPipeline(t, Options{Serving: &preview})
-	const undeclared = "error RZ-CFG-014 Policy/key spec.when: CEL Policy.spec.when: undeclared reference to 'response' (Policy.spec.when has request, source, route, consumer, auth, now)"
+	const undeclared = "error RZ-CFG-014 Policy/key spec.when: CEL Policy.spec.when: undeclared reference to 'response' (Policy.spec.when has request, source, route, consumer, auth, now, region)"
 	files := func(gateway string, docs ...string) map[string]string {
 		f := map[string]string{"ruralz.yaml": gateway, "u.yaml": upstreamDoc("orders")}
 		for i, d := range docs {

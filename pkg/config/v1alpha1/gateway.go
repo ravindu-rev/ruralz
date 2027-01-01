@@ -323,7 +323,8 @@ type OTLPTLS struct {
 // AccessLog configures the access log.
 type AccessLog struct {
 	// When writes an entry only when the expression is true.
-	// +ruralz:cel=request,source,route,consumer,auth,now,response,upstream,duration:bool
+	// +ruralz:cel=request,source,route,consumer,auth,now,response,upstream,duration,region:bool
+	// +ruralz:celSince=region:4
 	When string `json:"when,omitempty"`
 }
 

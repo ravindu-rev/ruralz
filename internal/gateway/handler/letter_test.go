@@ -262,9 +262,10 @@ func TestLetterRequest(t *testing.T) {
 		{"the content type", v1alpha1.UpstreamProtocolMQTT, ingress.Message{Topic: "t", ContentType: "text/csv"}, `request.headers["content-type"]`, "text/csv"},
 		{"nobody", v1alpha1.UpstreamProtocolKafka, ingress.Message{Topic: "t"}, `string(consumer == null) + string(auth == null) + source.ip + route.name`, "truetrue"},
 		{"now", v1alpha1.UpstreamProtocolKafka, ingress.Message{Topic: "t"}, `string(now)`, epoch().Format(time.RFC3339)},
+		{"the Region of the Node", v1alpha1.UpstreamProtocolNATS, ingress.Message{Topic: "t"}, `region`, "eu-west-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			k, box := newKit(t), &mailbox{}
+			k, box := newKit(t, func(o *kitOptions) { o.region = "eu-west-1" }), &mailbox{}
 			k.publish(handlertest.Spec{EventSources: sourceOf(tc.p), Letters: box})
 			if got := k.h.Send(t.Context(), letterOf(tc.p, tc.m)); got.Result != ingress.LetterSent {
 				t.Fatalf("Send = %+v", got)
@@ -457,6 +458,26 @@ func TestLetterMatchWhen(t *testing.T) {
 				t.Errorf("the Route is %q, want %q, and the Router was asked: %v", got, tc.want, router.q != nil)
 			}
 		})
+	}
+}
+
+// TestLetterMatchesInARegion checks that match.when of a Route reads the Region of the Node
+// for a dead letter, as it does for the message before it: a Node of another Region finds no
+// Route for it.
+func TestLetterMatchesInARegion(t *testing.T) {
+	for region, want := range map[string]string{"eu-west-1": "orders", "us-east-1": "", "": ""} {
+		k, box := newKit(t, func(o *kitOptions) { o.region = region }), &mailbox{}
+		snap := handlertest.Snapshot(t, handlertest.Spec{EventSources: sourceOf(v1alpha1.UpstreamProtocolKafka), Letters: box, Routes: []handlertest.Route{route("orders", ok())}})
+		snap.Routers["orders"] = &topicRouter{res: snapshot.MatchResult{Route: 0}, when: celtest.Program(t, celtest.At(expr.PlaceRouteMatchWhen), `region == "eu-west-1"`)}
+		if _, err := k.holder.Publish(snap); err != nil {
+			t.Fatal(err)
+		}
+		if got := k.h.Send(t.Context(), letterOf(v1alpha1.UpstreamProtocolKafka, ingress.Message{Topic: "t"})); got.Result != ingress.LetterSent {
+			t.Fatalf("Send = %+v", got)
+		}
+		if got := box.letters[0].Vars.Route.Name; got != want {
+			t.Errorf("on a Node in %q the Route is %q, want %q", region, got, want)
+		}
 	}
 }
 

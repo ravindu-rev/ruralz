@@ -182,7 +182,7 @@ func knownMarker(name string) (takesValue, ok bool) {
 	switch name {
 	case "required", "secret", "open":
 		return false, true
-	case "ref", "cel", "list", "impact", "since", "validation", "default", "policyType",
+	case "ref", "cel", "celSince", "list", "impact", "since", "validation", "default", "policyType",
 		"minItems", "minimum", "maximum", "pattern", "minLength", "maxLength", "minProperties",
 		"exactlyOneOf", "atMostOneOf", "atLeastOneOf", "requiredIf", "planned":
 		return true, true

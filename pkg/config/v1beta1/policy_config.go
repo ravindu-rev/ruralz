@@ -143,7 +143,8 @@ type CertificateSubject struct {
 type AuthzCELConfig struct {
 	// Rule allows the request when true; it is not empty.
 	// +ruralz:required
-	// +ruralz:cel=request,source,route,consumer,auth,now:bool
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:bool
+	// +ruralz:celSince=region:1
 	Rule string `json:"rule"`
 }
 
@@ -257,7 +258,8 @@ type CountryCode string
 // +ruralz:policyType=ratelimit
 type RateLimitConfig struct {
 	// Key partitions the limit, for example per Consumer; absent, or an empty result, puts every request of the Policy in one partition.
-	// +ruralz:cel=request,source,route,consumer,auth,now:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
+	// +ruralz:celSince=region:1
 	Key string `json:"key,omitempty"`
 	// Limits are the enforced windows, 1 to 8.
 	// +ruralz:required
@@ -266,7 +268,8 @@ type RateLimitConfig struct {
 	Limits []RateLimit `json:"limits"`
 	// Cost is the number of tokens a request takes from every applied limit, at least 1; a runtime error or a smaller value applies failureMode.
 	// +ruralz:default="1"
-	// +ruralz:cel=request,source,route,consumer,auth,now:int
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:int
+	// +ruralz:celSince=region:1
 	Cost *string `json:"cost,omitempty"`
 	// ResponseHeaders selects the RateLimit-Policy and RateLimit response fields the Policy records: ietf records them, none records nothing, though a 429 of the Policy still carries Retry-After.
 	// +ruralz:default=ietf
@@ -304,7 +307,8 @@ type RateLimit struct {
 	// +ruralz:minimum=0
 	Burst *int64 `json:"burst,omitempty"`
 	// When applies the limit only to requests for which it is true; absent, the limit always applies.
-	// +ruralz:cel=request,source,route,consumer,auth,now:bool
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:bool
+	// +ruralz:celSince=region:1
 	When string `json:"when,omitempty"`
 }
 
@@ -316,11 +320,13 @@ type QuotaConfig struct {
 	ConsumerQuota string `json:"consumerQuota"`
 	// Key partitions the quota.
 	// +ruralz:default=consumer.name
-	// +ruralz:cel=request,source,route,consumer,auth,now:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
+	// +ruralz:celSince=region:1
 	Key *string `json:"key,omitempty"`
 	// Cost is the number of units a request reserves, at least 1, and a refund returns; a runtime error or a smaller value applies failureMode, and a cost above the units left in the window is denied, reserving nothing.
 	// +ruralz:default="1"
-	// +ruralz:cel=request,source,route,consumer,auth,now:int
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:int
+	// +ruralz:celSince=region:1
 	Cost *string `json:"cost,omitempty"`
 }
 
@@ -410,7 +416,8 @@ type CORSConfig struct {
 // +ruralz:open
 type CacheConfig struct {
 	// Key partitions entries, for example per Consumer.
-	// +ruralz:cel=request,source,route,consumer,auth,now:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
+	// +ruralz:celSince=region:1
 	Key string `json:"key,omitempty"`
 }
 
@@ -448,7 +455,8 @@ type HeaderRequestSet struct {
 	// Value is a literal value; it may be empty.
 	Value *string `json:"value,omitempty"`
 	// ValueExpression computes the value; it is not empty.
-	// +ruralz:cel=request,source,route,consumer,auth,now:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,region:string
+	// +ruralz:celSince=region:1
 	ValueExpression string `json:"valueExpression,omitempty"`
 }
 
@@ -475,7 +483,8 @@ type HeaderResponseSet struct {
 	// Value is a literal value; it may be empty.
 	Value *string `json:"value,omitempty"`
 	// ValueExpression computes the value; it is not empty.
-	// +ruralz:cel=request,source,route,consumer,auth,now,response,upstream:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,response,upstream,region:string
+	// +ruralz:celSince=region:1
 	ValueExpression string `json:"valueExpression,omitempty"`
 }
 
@@ -530,7 +539,8 @@ const (
 // +ruralz:policyType=transform.request
 type TransformRequestConfig struct {
 	// Body computes the forwarded request body: a top-level string is written as its UTF-8 bytes, bytes as they are, and any other value as JSON. A string under a JSON contentType must be one JSON value.
-	// +ruralz:cel=request,source,route,consumer,auth,now,upstream:dyn
+	// +ruralz:cel=request,source,route,consumer,auth,now,upstream,region:dyn
+	// +ruralz:celSince=region:1
 	Body string `json:"body,omitempty"`
 	// ContentType is the Content-Type set whenever body is set; an RFC 9110 media type, else RZ-CFG-005.
 	// +ruralz:default=application/json
@@ -563,7 +573,8 @@ type TransformRequestSet struct {
 	Name string `json:"name,omitempty"`
 	// ValueExpression computes the value: a string for targets header, query and path, and any value for target body, written there as JSON.
 	// +ruralz:required
-	// +ruralz:cel=request,source,route,consumer,auth,now,upstream:dyn
+	// +ruralz:cel=request,source,route,consumer,auth,now,upstream,region:dyn
+	// +ruralz:celSince=region:1
 	ValueExpression string `json:"valueExpression"`
 }
 
@@ -586,7 +597,8 @@ type TransformRequestRemove struct {
 // +ruralz:policyType=transform.response
 type TransformResponseConfig struct {
 	// Body computes the response body: a top-level string is written as its UTF-8 bytes, bytes as they are, and any other value as JSON. A string under a JSON contentType must be one JSON value.
-	// +ruralz:cel=request,source,route,consumer,auth,now,response,upstream:dyn
+	// +ruralz:cel=request,source,route,consumer,auth,now,response,upstream,region:dyn
+	// +ruralz:celSince=region:1
 	Body string `json:"body,omitempty"`
 	// ContentType is the Content-Type set whenever body is set; an RFC 9110 media type, else RZ-CFG-005.
 	// +ruralz:default=application/json
@@ -615,7 +627,8 @@ type TransformResponseSet struct {
 	Name string `json:"name"`
 	// ValueExpression computes the value: a string for target header, and any value for target body, written there as JSON.
 	// +ruralz:required
-	// +ruralz:cel=request,source,route,consumer,auth,now,response,upstream:dyn
+	// +ruralz:cel=request,source,route,consumer,auth,now,response,upstream,region:dyn
+	// +ruralz:celSince=region:1
 	ValueExpression string `json:"valueExpression"`
 }
 
@@ -810,7 +823,8 @@ type AITokenBudgetConfig struct {
 	// +ruralz:minLength=1
 	ConsumerQuota string `json:"consumerQuota,omitempty"`
 	// Key names the counter a request draws on, for example per tenant; with limits only. Without it every request of the Policy draws on one counter.
-	// +ruralz:cel=request,source,route,consumer,auth,now,ai:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,ai,region:string
+	// +ruralz:celSince=region:1
 	Key string `json:"key,omitempty"`
 	// Limits are the budgets every request must fit, 1 to 8, in place of consumerQuota.
 	// +ruralz:minItems=1
@@ -842,7 +856,8 @@ type TokenBudgetLimit struct {
 // +ruralz:policyType=ai.semantic-cache
 type AISemanticCacheConfig struct {
 	// Key adds a dimension to the partition of an entry, which always holds the Route, the principal and the model.
-	// +ruralz:cel=request,source,route,consumer,auth,now,ai:string
+	// +ruralz:cel=request,source,route,consumer,auth,now,ai,region:string
+	// +ruralz:celSince=region:1
 	Key string `json:"key,omitempty"`
 	// Embedding declares the call that turns a prompt into the vector the cache searches by.
 	// +ruralz:required

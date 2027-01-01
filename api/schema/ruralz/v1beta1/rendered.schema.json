@@ -597,8 +597,12 @@
               "consumer",
               "auth",
               "now",
-              "ai"
+              "ai",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         }
       },
@@ -778,8 +782,12 @@
               "consumer",
               "auth",
               "now",
-              "ai"
+              "ai",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         },
         "limits": {
@@ -858,8 +866,12 @@
               "now",
               "response",
               "upstream",
-              "duration"
+              "duration",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         }
       },
@@ -1493,8 +1505,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         }
       },
@@ -1831,8 +1847,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         }
       },
@@ -2274,8 +2294,12 @@
               "consumer",
               "auth",
               "now",
-              "steps"
+              "steps",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         },
         "rename": {
@@ -2317,8 +2341,12 @@
               "consumer",
               "auth",
               "now",
-              "steps"
+              "steps",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         }
       },
@@ -2969,8 +2997,12 @@
                 "route",
                 "consumer",
                 "auth",
-                "now"
+                "now",
+                "region"
               ]
+            },
+            "x-ruralz-since-variables": {
+              "region": 1
             }
           },
           "description": "Variables maps a variable of the operation to the CEL expression that computes its value.",
@@ -3233,8 +3265,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         }
       },
@@ -3323,8 +3359,12 @@
               "auth",
               "now",
               "response",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         }
       },
@@ -3778,8 +3818,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         }
       },
@@ -3950,7 +3994,8 @@
                 "route",
                 "consumer",
                 "auth",
-                "now"
+                "now",
+                "region"
               ]
             }
           },
@@ -3970,8 +4015,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         },
         "maxValueBytes": {
@@ -3995,7 +4044,8 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
           },
           "x-ruralz-since": 1
@@ -4039,7 +4089,8 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
           },
           "x-ruralz-impact": [
@@ -5258,8 +5309,12 @@
               "auth",
               "now",
               "response",
-              "ai"
+              "ai",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         }
       },
@@ -5568,8 +5623,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         },
         "key": {
@@ -5585,8 +5644,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         }
       },
@@ -5635,8 +5698,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         },
         "window": {
@@ -5667,8 +5734,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         },
         "key": {
@@ -5683,8 +5754,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         },
         "limits": {
@@ -6026,8 +6101,12 @@
             "variables": [
               "request",
               "source",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         }
       },
@@ -6131,8 +6210,12 @@
               "route",
               "consumer",
               "auth",
-              "now"
+              "now",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         },
         "path": {
@@ -6865,8 +6948,12 @@
               "consumer",
               "auth",
               "now",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         },
         "contentType": {
@@ -7004,8 +7091,12 @@
               "consumer",
               "auth",
               "now",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         }
       },
@@ -7053,8 +7144,12 @@
               "auth",
               "now",
               "response",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         },
         "contentType": {
@@ -7140,8 +7235,12 @@
               "auth",
               "now",
               "response",
-              "upstream"
+              "upstream",
+              "region"
             ]
+          },
+          "x-ruralz-since-variables": {
+            "region": 1
           }
         }
       },

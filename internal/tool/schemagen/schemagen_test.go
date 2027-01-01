@@ -170,8 +170,8 @@ func TestKeywords(t *testing.T) {
 		want string
 	}{
 		{[]string{"$defs", "RouteSpec", "properties", "policies", "x-ruralz-list"}, `{"key":"name","type":"orderedMap"}`},
-		{[]string{"$defs", "RouteMatch", "properties", "when", "x-ruralz-cel"}, `{"result":"bool","variables":["request","source","now"]}`},
-		{[]string{"$defs", "RateLimitConfig", "properties", "cost", "x-ruralz-cel"}, `{"result":"int","variables":["request","source","route","consumer","auth","now"]}`},
+		{[]string{"$defs", "RouteMatch", "properties", "when", "x-ruralz-cel"}, `{"result":"bool","variables":["request","source","now","region"]}`},
+		{[]string{"$defs", "RateLimitConfig", "properties", "cost", "x-ruralz-cel"}, `{"result":"int","variables":["request","source","route","consumer","auth","now","region"]}`},
 		{[]string{"$defs", "PolicyRef", "properties", "name", "x-ruralz-ref"}, `"Policy"`},
 		{[]string{"$defs", "Certificate", "properties", "privateKey", "x-ruralz-secret"}, `true`},
 		{[]string{"$defs", "PluginSpec", "properties", "capabilities", "x-ruralz-impact"}, `["plugin","security"]`},
@@ -187,6 +187,10 @@ func TestKeywords(t *testing.T) {
 		{[]string{"$defs", "LoadBalancing", "allOf"}, `[{"if":{"properties":{"algorithm":{"const":"ring-hash"}},"required":["algorithm"]},"then":{"required":["hashKey"]}}]`},
 		// A step's maxBodyBytes is at least 1 byte, as an integer or a quantity.
 		{[]string{"$defs", "CompositionStep", "properties", "maxBodyBytes", "minimum"}, `1`},
+		// A variable of a later schema level than its field says which, in a map beside
+		// the expressions.
+		{[]string{"$defs", "RouteMatch", "properties", "when", "x-ruralz-since-variables"}, `{"region":4}`},
+		{[]string{"$defs", "GraphQLOperation", "properties", "variables", "additionalProperties", "x-ruralz-since-variables"}, `{"region":4}`},
 		// An enum value of a later schema level says which.
 		{[]string{"$defs", "PolicyType", "x-ruralz-since-values"}, `{"ai.mcp":2,"auth.jwt-sign":1,"validation.graphql":2}`},
 	}
@@ -197,6 +201,12 @@ func TestKeywords(t *testing.T) {
 		}
 		if string(got) != c.want {
 			t.Errorf("%v = %s, want %s", c.path, got, c.want)
+		}
+	}
+	// A variable that came with its field has no level of its own.
+	for _, f := range [][2]string{{"AIModelCandidate", "when"}, {"Messaging", "topicExpression"}} {
+		if v, ok := dig(t, s, "$defs", f[0], "properties", f[1]).(map[string]any)["x-ruralz-since-variables"]; ok {
+			t.Errorf("%s.%s: x-ruralz-since-variables = %v, want none", f[0], f[1], v)
 		}
 	}
 	// Closed and open configs.
