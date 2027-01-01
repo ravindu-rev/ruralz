@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -537,5 +538,80 @@ func TestMessageEndsInRealPolicies(t *testing.T) {
 				t.Errorf("the Upstream got %d messages, want one: %t", got, tt.want.Reached)
 			}
 		})
+	}
+}
+
+// TestMessageFieldsReachEveryUpstream covers ruralz-message-null and ruralz-client-id
+// (docs/architecture/07-multi-protocol.md "A message as a request") at an Upstream of each kind: a service of HTTP and
+// the steps of a composition get them as any other field, and the message for a broker has of them what an expression
+// of its Upstream takes.
+func TestMessageFieldsReachEveryUpstream(t *testing.T) {
+	gone := kafkaMessage("", "ruralz-message-null", "forged", "ruralz-client-id", "forged")
+	gone.Value = nil
+	device := deviceMessage("state/7", "on", "ruralz-client-id", "forged", "ruralz-message-null", "forged")
+	const settings = "    topic: events\n    headers:\n" +
+		"      gone: '\"ruralz-message-null\" in request.headers ? request.headers[\"ruralz-message-null\"] : \"\"'\n" +
+		"      device: '\"ruralz-client-id\" in request.headers ? request.headers[\"ruralz-client-id\"] : \"\"'\n"
+	// route returns the Route for the messages of the source from, or of the devices where it is empty.
+	route := func(from, to string) string {
+		sources := ""
+		if from != "" {
+			sources = "  eventSources: [" + from + "]\n"
+		}
+		return resource("Route", "taken", "  match: {topic: \"{all...}\"}\n"+sources+to)
+	}
+	steps := "  composition:\n    mode: aggregate\n    steps:\n      - {name: first, upstream: web, path: /first, group: first}\n      - {name: second, upstream: web, path: /second, group: second}\n"
+	for _, m := range []struct {
+		name, from   string
+		a            *ingress.Arrival
+		null, client []string
+		headers      string
+	}{
+		{"a record without a value", kafkaSource, gone, []string{"true"}, nil, " device: gone:true"},
+		{"a message of a device", "", device, nil, []string{"meter-7"}, " device:meter-7 gone:"},
+	} {
+		for _, to := range []struct {
+			kind, route string
+			legs        int
+		}{
+			{"http", "  upstreams: [{name: web}]\n", 1},
+			{"composition", steps, 2},
+			{"kafka", "  upstreams: [{name: events}]\n", 0},
+			{"nats", "  upstreams: [{name: events}]\n", 0},
+			{"mqtt", "  upstreams: [{name: events}]\n", 0},
+		} {
+			t.Run(m.name+" to "+to.kind, func(t *testing.T) {
+				n, b := newIngress(t, nil, func(sent) reply { return jsonReply(`{"n":1}`) })
+				docs := []string{ingressEdge("")}
+				if m.from != "" {
+					docs[0] = ingressEdge("", m.from)
+				}
+				if to.legs > 0 {
+					docs = append(docs, webWith(once))
+				} else {
+					docs = append(docs, brokerUpstream(to.kind, settings, once))
+				}
+				n.apply(nil, append(docs, route(m.from, to.route))...)
+				defer n.resting()()
+				if got := n.arrives(m.a); got.Result() != ingress.Succeeded {
+					t.Fatalf("Run() = %+v, want that the message succeeds", got)
+				}
+				legs := n.ups.take()
+				for _, s := range legs {
+					if got, want := [][]string{s.header["Ruralz-Message-Null"], s.header["Ruralz-Client-Id"]}, [][]string{m.null, m.client}; !reflect.DeepEqual(got, want) {
+						t.Errorf("%s has the fields %v, want %v", s.uri, got, want)
+					}
+				}
+				if len(legs) != to.legs {
+					t.Errorf("%d requests went out, want %d", len(legs), to.legs)
+				}
+				if to.legs > 0 {
+					return
+				}
+				if got := messageText(t, b); !strings.Contains(got, m.headers+" ") || strings.Contains(got, "forged") {
+					t.Errorf("the broker got %s, want the headers%s", got, m.headers)
+				}
+			})
+		}
 	}
 }

@@ -59,9 +59,10 @@ func TestLineIsTheAdminTapEvent(t *testing.T) {
 }
 
 // TestLineRedactsCredentials checks O4 on /tap: every value of a fixed
-// credential header, of a Revision credential header and of a header
-// whose name contains token, secret, key, password, session or auth reads
-// [REDACTED], in any case; other headers are copied; names are lowercase.
+// credential header, of a Revision credential header, of a header whose
+// name contains token, secret, key, password, session or auth, and of the
+// one with what a device calls itself reads [REDACTED], in any case; other
+// headers are copied; names are lowercase.
 func TestLineRedactsCredentials(t *testing.T) {
 	ev, _ := sparseEvent()
 	ev.Credentials = redact.New("X-Shop-Credential")
@@ -76,6 +77,7 @@ func TestLineRedactsCredentials(t *testing.T) {
 		"X-Password":          {"p1"},
 		"X-Session-Id":        {"42"},
 		"X-Auth-User":         {"alice"},
+		"Ruralz-Client-Id":    {"meter-7"},
 		"Accept":              {"text/plain"},
 	}
 	ev.ResponseHeaders = http.Header{"Set-Cookie": {"sid=2"}, "Content-Type": {"text/plain"}}
@@ -92,6 +94,7 @@ func TestLineRedactsCredentials(t *testing.T) {
 		"x-password":          r,
 		"x-session-id":        r,
 		"x-auth-user":         r,
+		"ruralz-client-id":    r,
 		"accept":              {"text/plain"},
 	}
 	if !reflect.DeepEqual(got.RequestHeaders, wantReq) {
@@ -101,7 +104,7 @@ func TestLineRedactsCredentials(t *testing.T) {
 	if !reflect.DeepEqual(got.ResponseHeaders, wantResp) {
 		t.Errorf("responseHeaders = %v, want %v", got.ResponseHeaders, wantResp)
 	}
-	for _, secret := range []string{"abc.def", "Zm9vOmJhcg", "sid=", "shop-value", "alice"} {
+	for _, secret := range []string{"abc.def", "Zm9vOmJhcg", "sid=", "shop-value", "alice", "meter-7"} {
 		if line := appendLine(nil, &ev); bytes.Contains(line, []byte(secret)) {
 			t.Errorf("line carries %q: %s", secret, line)
 		}

@@ -133,6 +133,30 @@ func TestFixedHeadersAndNilSet(t *testing.T) {
 	}
 }
 
+// TestClientIDIsNoCredential: what a device calls itself is in no signal, and
+// it is no credential, so a Plugin without credentials.read may read it.
+func TestClientIDIsNoCredential(t *testing.T) {
+	for _, set := range []*Set{nil, Default(), New("x-api-key")} {
+		for _, name := range []string{"ruralz-client-id", "Ruralz-Client-Id", "RURALZ-CLIENT-ID"} {
+			if !set.Redacts(name) || set.Credential(name) {
+				t.Errorf("%s is redacted: %t, and a credential: %t; want the first alone", name, set.Redacts(name), set.Credential(name))
+			}
+		}
+		if slices.Contains(set.Names(), ClientID) {
+			t.Errorf("the credential headers %v have %s", set.Names(), ClientID)
+		}
+		for _, name := range []string{"ruralz-client", "x-ruralz-client-id", "ruralz-message-null", "ruralz-topic"} {
+			if set.Redacts(name) {
+				t.Errorf("%s is redacted", name)
+			}
+		}
+	}
+	h := http.Header{"Ruralz-Client-Id": {canary}, "Ruralz-Topic": {"t"}}
+	if view := New().Headers(h); view["ruralz-client-id"][0] != Marker || view["ruralz-topic"][0] != "t" {
+		t.Errorf("view = %v", view)
+	}
+}
+
 var sensitiveRE = regexp.MustCompile(`(?i)(token|secret|key|password|session|auth)`)
 
 func TestSensitive(t *testing.T) {

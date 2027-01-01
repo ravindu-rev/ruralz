@@ -94,6 +94,7 @@ func deviceMessage(topic, value string, headers ...string) *ingress.Arrival {
 		Device: &ingress.Device{
 			Source:   filter.Source{IP: peer.Addr(), Port: peer.Port(), Peer: peer},
 			Identity: &filter.Identity{Method: filter.MethodBasic, Consumer: &expr.Consumer{Name: "meters", Tier: "gold"}, Principal: "meters"},
+			ClientID: "meter-7",
 		},
 	}
 }

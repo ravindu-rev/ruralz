@@ -240,7 +240,7 @@ func TestLetterRequest(t *testing.T) {
 		},
 		{
 			"fields of a hop", v1alpha1.UpstreamProtocolKafka,
-			ingress.Message{Topic: "t", Headers: []messaging.Header{
+			ingress.Message{Topic: "t", Value: []byte("v"), Headers: []messaging.Header{
 				{Name: "connection", Value: "x"},
 				{Name: "HOST", Value: "x"},
 				{Name: "content-length", Value: "1"},
@@ -249,6 +249,8 @@ func TestLetterRequest(t *testing.T) {
 				{Name: "x-forwarded-for", Value: "x"},
 				{Name: "X-Forwarded-Else", Value: "x"},
 				{Name: "ruralz-topic", Value: "other"},
+				{Name: "Ruralz-Message-Null", Value: "true"},
+				{Name: "ruralz-client-id", Value: "meter-7"},
 				{Name: "a", Value: "1"},
 			}},
 			`request.headers["ruralz-topic"] + " " + string(request.headers.size())`, "t 2",
@@ -259,6 +261,7 @@ func TestLetterRequest(t *testing.T) {
 			`request.headers["ruralz-topic"] + " " + request.headers["ruralz-message-key"] + " " + request.headers["ruralz-message-id"] + " " + request.headers["ruralz-message-time"]`,
 			"t k t/0/1 2027-01-01T00:00:00Z",
 		},
+		{"a record without a value", v1alpha1.UpstreamProtocolKafka, ingress.Message{Topic: "t"}, `request.headers["ruralz-message-null"]`, "true"},
 		{"the content type", v1alpha1.UpstreamProtocolMQTT, ingress.Message{Topic: "t", ContentType: "text/csv"}, `request.headers["content-type"]`, "text/csv"},
 		{"nobody", v1alpha1.UpstreamProtocolKafka, ingress.Message{Topic: "t"}, `string(consumer == null) + string(auth == null) + source.ip + route.name`, "truetrue"},
 		{"now", v1alpha1.UpstreamProtocolKafka, ingress.Message{Topic: "t"}, `string(now)`, epoch().Format(time.RFC3339)},
@@ -302,6 +305,8 @@ func TestLetterRequestLimits(t *testing.T) {
 		name  string
 		limit int64
 		m     ingress.Message
+		// null is set for a record without a value, which has one field more.
+		null bool
 		// path and fields are what the request has, the fields by their names in the
 		// order of the alphabet.
 		path, fields string
@@ -323,12 +328,12 @@ func TestLetterRequestLimits(t *testing.T) {
 		{name: "a path of one byte more", limit: limit, m: ingress.Message{Topic: text(limit - targetSize("POST", "kafka", "", 0)), Headers: []messaging.Header{{Name: "a"}}}, fields: "a"},
 		{name: "a path that is too long once it is encoded", limit: limit, m: ingress.Message{Topic: "t" + strings.Repeat(" ", 300) + "t"}, fields: "ruralz-topic"},
 		{
-			name: "the fields of the Node before those of the message", limit: limit,
+			name: "the fields of the Node before those of the message", limit: limit, null: true,
 			m: ingress.Message{
 				Topic: "t", Key: []byte("k"), Position: "t/0/1", Time: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), ContentType: "text/csv",
-				Headers: []messaging.Header{fill("a", left-227), {Name: "b"}},
+				Headers: []messaging.Header{fill("a", left-282), {Name: "b"}},
 			},
-			path: "/t", fields: "b content-type ruralz-message-id ruralz-message-key ruralz-message-time ruralz-topic",
+			path: "/t", fields: "b content-type ruralz-message-id ruralz-message-key ruralz-message-null ruralz-message-time ruralz-topic",
 		},
 		{
 			name: "a key, an ID and a content type that are too long", limit: limit,
@@ -343,6 +348,9 @@ func TestLetterRequestLimits(t *testing.T) {
 			k.publish(handlertest.Spec{
 				EventSources: sourceOf(v1alpha1.UpstreamProtocolKafka), Letters: box, Limits: snapshot.Limits{MaxRequestHeaderBytes: tc.limit},
 			})
+			if !tc.null {
+				tc.m.Value = []byte("v")
+			}
 			whole := tc.m
 			if got := k.h.Send(t.Context(), letterOf(v1alpha1.UpstreamProtocolKafka, tc.m)); got.Result != ingress.LetterSent {
 				t.Fatalf("Send = %+v", got)

@@ -58,6 +58,10 @@ type Device struct {
 	TLS *filter.ConnTLS
 	// Identity is what the Policy of mqtt.authentication has found.
 	Identity *filter.Identity
+	// ClientID is the Client Identifier of its connection, empty where the device
+	// gave none. It is what the device says of itself: the sign-in does not check it.
+	// Only the request of a message shows it, and no log, metric or debug view.
+	ClientID string
 }
 
 // Ending is how an attempt went.

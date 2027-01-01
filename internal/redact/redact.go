@@ -10,9 +10,10 @@
 // list the Plugin host reuses for the credentials.read Capability.
 //
 // /tap and logs also redact every header whose name contains token,
-// secret, key, password, session or auth (case-insensitive). Redacted
-// values are replaced by secret.Redacted ("[REDACTED]"); query strings,
-// URL user information and bodies are dropped, never redacted in place.
+// secret, key, password, session or auth (case-insensitive), and ClientID.
+// Redacted values are replaced by secret.Redacted ("[REDACTED]"); query
+// strings, URL user information and bodies are dropped, never redacted in
+// place.
 // Set.ReplaceAttr is the slog hook the process logger installs; Headers,
 // LogHeaders and HeaderAttr build the /tap and log views of a header map;
 // Path and URL strip request targets and configured URLs.
@@ -43,6 +44,12 @@ const (
 	// SetCookie is the response header that sets them.
 	SetCookie = "set-cookie"
 )
+
+// ClientID is the header with what a device of MQTT calls itself
+// (docs/architecture/07-multi-protocol.md "MQTT listeners"). It is no
+// credential, so it is in no Set and a Plugin may read it, but no signal
+// shows it.
+const ClientID = "ruralz-client-id"
 
 // FixedHeaders returns the credential headers every Revision has, in
 // lowercase.
@@ -152,8 +159,10 @@ func containsFold(s, w string) bool {
 }
 
 // Redacts reports whether /tap and logs replace the values of header name:
-// a credential header of the set or a sensitive name.
-func (s *Set) Redacts(name string) bool { return s.Credential(name) || Sensitive(name) }
+// a credential header of the set, a sensitive name or ClientID.
+func (s *Set) Redacts(name string) bool {
+	return s.Credential(name) || Sensitive(name) || strings.EqualFold(name, ClientID)
+}
 
 // Value returns value, or Marker when the header name is redacted.
 func (s *Set) Value(name, value string) string {

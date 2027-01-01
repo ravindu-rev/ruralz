@@ -76,6 +76,17 @@ func TestServedLetters(t *testing.T) {
 			"rejected <0> v i-1 Nats-Msg-Id:i-1" + notes + "orders.created.again ruralz-dead-letter-attempts:2 ruralz-dead-letter-position:ORDERS/9" + end,
 		},
 		{
+			"a record without a value", kafka, kafka, "    topic: rejected\n    headers: {gone: 'request.headers[\"ruralz-message-null\"]'}\n",
+			ingress.Message{Topic: "orders.created", Key: []byte("7"), Position: "orders.created/0/5", Headers: []messaging.Header{{Name: "ruralz-message-null", Value: "forged"}}},
+			"rejected 7 null orders.created/0/5 ruralz-message-null:forged gone:true" + notes + "orders.created ruralz-dead-letter-attempts:2 ruralz-dead-letter-position:orders.created/0/5" + end,
+		},
+		{
+			// The client of MQTT has no such message, so a header can say it there.
+			"a record without a value to another protocol", kafka, mqtt, "    topic: rejected\n    headers: {gone: 'request.headers[\"ruralz-message-null\"]'}\n",
+			ingress.Message{Topic: "orders.created", Position: "orders.created/0/5"},
+			"rejected  null orders.created/0/5 gone:true" + notes + "orders.created ruralz-dead-letter-attempts:2 ruralz-dead-letter-position:orders.created/0/5" + end,
+		},
+		{
 			"a message of mqtt with its content type", mqtt, nats, "    topic: rejected\n    messageId: request.pathParams.event\n",
 			ingress.Message{Topic: "orders/created", Value: []byte("v"), ContentType: "text/csv", Headers: []messaging.Header{{Name: "a", Value: "1"}, {Name: "a", Value: "2"}}},
 			"rejected  v created content-type:text/csv a:1 a:2" + notes + "orders/created ruralz-dead-letter-attempts:2" + end,

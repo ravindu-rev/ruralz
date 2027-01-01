@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -162,14 +163,18 @@ func TestDevices(t *testing.T) {
 }
 
 // testDevicePhases: a message of a device runs the whole Route of its topic but for the
-// response to a client, with the Consumer of its sign-in.
+// response to a client, with the Consumer of its sign-in, and its request has the Client
+// Identifier of the connection, whatever a User Property claims.
 func testDevicePhases(t *testing.T) {
 	r := alone(t)
 	p := newPhases(t, r.top, fmt.Sprintf(`request.method == "POST" && request.scheme == "mqtt" && request.pathParams.device == consumer.name && consumer.name == %q`, deviceName))
 	s := r.fleet(p)
 	const order = `{"order": "o-7"}`
-	heard := r.says(r.device(), "devices/"+deviceName+"/created", order, "traceparent", sentFrom)
+	heard := r.says(r.device(), "devices/"+deviceName+"/created", order, "traceparent", sentFrom, "ruralz-client-id", "forged")
 	c := comes(r, "the message", s.calls)
+	if got := c.Header.Values("Ruralz-Client-Id"); !slices.Equal(got, []string{deviceName}) {
+		t.Errorf("the message has the Client Identifiers %q, want that of the connection, %s", got, deviceName)
+	}
 	if c.Method != http.MethodPost || c.RequestURI != "/devices/"+deviceName+"/created" || c.body != order {
 		t.Errorf("there came %s %s with %q", c.Method, c.RequestURI, c.body)
 	}

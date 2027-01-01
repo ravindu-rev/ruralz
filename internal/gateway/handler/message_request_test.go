@@ -98,8 +98,8 @@ func fieldsOf(h http.Header) string {
 }
 
 // TestMessageRequest covers docs/architecture/07-multi-protocol.md "A message as a request" for a message of each
-// kind: its method and path, its value as the body, the four fields of the Node, and what it has itself. Nothing
-// tells the Upstream of a hop of HTTP, which there was none of, and of a client only for the message of a device.
+// kind: its method and path, its value as the body, the fields of the Node, and what it has itself. Nothing tells
+// the Upstream of a hop of HTTP, which there was none of, and of a client only for the message of a device.
 func TestMessageRequest(t *testing.T) {
 	n, _ := newIngress(t, nil, func(sent) reply { return reply{status: http.StatusNoContent} })
 	n.apply(nil, ingressEdge("", kafkaSource, natsSource, mqttSource), webWith(""),
@@ -115,8 +115,10 @@ func TestMessageRequest(t *testing.T) {
 	device := deviceMessage("state/7", "on", "ruralz-message-id", "own")
 	secure := deviceMessage("state/7", "on")
 	secure.Scheme, secure.Device.TLS = "mqtts", &filter.ConnTLS{State: &tls.ConnectionState{Version: tls.VersionTLS13}}
-	empty := kafkaMessage("")
-	empty.Value, empty.Time = nil, empty.Time.Truncate(0)
+	null, empty := kafkaMessage("", "ruralz-client-id", "forged"), kafkaMessage("", "ruralz-message-null", "true")
+	null.Value = nil
+	nameless := deviceMessage("state/7", "", "ruralz-client-id", "forged", "ruralz-message-null", "true")
+	nameless.Device.ClientID = ""
 
 	for _, tt := range []struct {
 		name string
@@ -131,7 +133,12 @@ func TestMessageRequest(t *testing.T) {
 				"Ruralz-Topic: orders.created\nX-Region: eu\n",
 		},
 		{
-			"of Kafka without a value", empty, "/orders.created", "",
+			"of Kafka without a value", null, "/orders.created", "",
+			"Ruralz-Message-Id: orders.created/3/41\nRuralz-Message-Key: k-7\nRuralz-Message-Null: true\nRuralz-Message-Time: 2026-09-30T08:00:00.12Z\n" +
+				"Ruralz-Topic: orders.created\n",
+		},
+		{
+			"of Kafka with a value of no bytes", empty, "/orders.created", "",
 			"Ruralz-Message-Id: orders.created/3/41\nRuralz-Message-Key: k-7\nRuralz-Message-Time: 2026-09-30T08:00:00.12Z\nRuralz-Topic: orders.created\n",
 		},
 		{
@@ -144,11 +151,15 @@ func TestMessageRequest(t *testing.T) {
 		},
 		{
 			"of a device", device, "/state/7", "on",
-			"Ruralz-Message-Id: own\nRuralz-Topic: state/7\nX-Forwarded-For: 192.0.2.7\nX-Forwarded-Proto: mqtt\n",
+			"Ruralz-Client-Id: meter-7\nRuralz-Message-Id: own\nRuralz-Topic: state/7\nX-Forwarded-For: 192.0.2.7\nX-Forwarded-Proto: mqtt\n",
 		},
 		{
 			"of a device over TLS", secure, "/state/7", "on",
-			"Ruralz-Topic: state/7\nX-Forwarded-For: 192.0.2.7\nX-Forwarded-Proto: mqtts\n",
+			"Ruralz-Client-Id: meter-7\nRuralz-Topic: state/7\nX-Forwarded-For: 192.0.2.7\nX-Forwarded-Proto: mqtts\n",
+		},
+		{
+			"of a device that gave no Client Identifier", nameless, "/state/7", "",
+			"Ruralz-Topic: state/7\nX-Forwarded-For: 192.0.2.7\nX-Forwarded-Proto: mqtt\n",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -188,7 +199,7 @@ func spelled(name string) []string {
 
 // TestMessageFieldsLeftOut covers the headers of a message that its request does not have
 // (docs/architecture/07-multi-protocol.md "A message as a request"): those of a hop of HTTP and of its framing,
-// those with which an intermediary tells of a client, the four of the Node, in any letter case, and those that HTTP
+// those with which an intermediary tells of a client, those of the Node, in any letter case, and those that HTTP
 // cannot carry. Each is left out alone: what stands beside it stays, in its order.
 func TestMessageFieldsLeftOut(t *testing.T) {
 	type header struct{ name, value string }
@@ -196,7 +207,7 @@ func TestMessageFieldsLeftOut(t *testing.T) {
 	for _, name := range []string{
 		"Connection", "Keep-Alive", "Proxy-Connection", "Proxy-Authenticate", "Proxy-Authorization", "TE", "Trailer", "Transfer-Encoding", "Upgrade",
 		"Host", "Content-Length", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port", "X-Forwarded-Prefix", "X-Forwarded-",
-		"ruralz-topic", "ruralz-message-id", "ruralz-message-key", "ruralz-message-time",
+		"ruralz-topic", "ruralz-message-id", "ruralz-message-key", "ruralz-message-null", "ruralz-message-time", "ruralz-client-id",
 	} {
 		for _, s := range spelled(name) {
 			left = append(left, header{s, "x-own"})
@@ -209,8 +220,8 @@ func TestMessageFieldsLeftOut(t *testing.T) {
 		left = append(left, header{"X-Value", value})
 	}
 	for _, l := range left {
-		m := &ingress.Message{Topic: "t", Headers: headersOf([]string{"x-a", "1", l.name, l.value, "X-A", "2", "x-b", ""})}
-		h, whole := messageFields(m, 1<<20, MaxFieldLines)
+		a := &ingress.Arrival{Message: &ingress.Message{Topic: "t", Headers: headersOf([]string{"x-a", "1", l.name, l.value, "X-A", "2", "x-b", ""})}}
+		h, whole := messageFields(a, 1<<20, MaxFieldLines)
 		id := ""
 		if strings.EqualFold(l.name, headerMessageID) {
 			// It says what the ID is, which is the Node's field then.
@@ -221,16 +232,17 @@ func TestMessageFieldsLeftOut(t *testing.T) {
 		}
 	}
 	// Names that only look like those.
-	for _, name := range []string{"X-Connection", "Te-St", "Hosts", "Content-Length-Was", "X-Forwarded", "XForwarded-For", "Ruralz-Topics", "Ruralz-Dead-Letter-Topic", "Via", "Expect", "Date", "Cookie"} {
-		h, whole := messageFields(&ingress.Message{Topic: "t", Headers: headersOf([]string{strings.ToLower(name), "1"})}, 1<<20, MaxFieldLines)
+	for _, name := range []string{"X-Connection", "Te-St", "Hosts", "Content-Length-Was", "X-Forwarded", "XForwarded-For", "Ruralz-Topics", "Ruralz-Message-Nulls", "Ruralz-Client", "Ruralz-Dead-Letter-Topic", "Via", "Expect", "Date", "Cookie"} {
+		a := &ingress.Arrival{Message: &ingress.Message{Topic: "t", Headers: headersOf([]string{strings.ToLower(name), "1"})}}
+		h, whole := messageFields(a, 1<<20, MaxFieldLines)
 		if got, want := len(h), 2; got != want || h.Get(name) != "1" || !whole {
 			t.Errorf("a message with the header %s has the fields\n%s", name, fieldsOf(h))
 		}
 	}
 }
 
-// TestMessageNodeFields covers the four fields of the Node and the content type: what a message does not say, and
-// what HTTP cannot carry, is absent and not empty.
+// TestMessageNodeFields covers the fields of the Node and the content type: what a message does not say, and what
+// HTTP cannot carry, is absent and not empty.
 func TestMessageNodeFields(t *testing.T) {
 	zone := time.FixedZone("somewhere", -5*3600)
 	for _, tt := range []struct {
@@ -251,8 +263,57 @@ func TestMessageNodeFields(t *testing.T) {
 		{"a header in the place of a content type that no field can have", ingress.Message{Topic: "t", ContentType: "a\nb", Headers: headersOf([]string{"content-type", "text/plain"})}, "Content-Type: text/plain\nRuralz-Topic: t\n"},
 		{"a content type in headers alone", ingress.Message{Topic: "t", Headers: headersOf([]string{"content-type", "text/plain"})}, "Content-Type: text/plain\nRuralz-Topic: t\n"},
 	} {
-		if h, whole := messageFields(&tt.m, 1<<20, MaxFieldLines); fieldsOf(h) != tt.want || !whole {
+		if h, whole := messageFields(&ingress.Arrival{Message: &tt.m}, 1<<20, MaxFieldLines); fieldsOf(h) != tt.want || !whole {
 			t.Errorf("%s: the fields are\n%s\nwant\n%s", tt.name, fieldsOf(h), tt.want)
+		}
+	}
+}
+
+// TestMessageWithoutValue covers ruralz-message-null (docs/architecture/07-multi-protocol.md "A message as a
+// request"): a record of Kafka without a value has it, and no other message, however empty it is.
+func TestMessageWithoutValue(t *testing.T) {
+	for _, tt := range []struct {
+		name, scheme string
+		value        []byte
+		want         string
+	}{
+		{"a record without a value", "kafka", nil, "true"},
+		{"a record of no bytes", "kafka", []byte{}, ""},
+		{"a record", "kafka", []byte("v"), ""},
+		{"a message of nats", "nats", nil, ""},
+		{"a message of mqtt", "mqtt", nil, ""},
+		{"a message of a device over TLS", "mqtts", []byte{}, ""},
+	} {
+		h, whole := messageFields(&ingress.Arrival{Message: &ingress.Message{Topic: "t", Value: tt.value}, Scheme: tt.scheme}, 1<<20, MaxFieldLines)
+		if got := h.Get("ruralz-message-null"); got != tt.want || len(h[headerMessageNull]) > 1 || !whole {
+			t.Errorf("%s has ruralz-message-null %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestClientIdentifierAsAField covers ruralz-client-id (docs/architecture/07-multi-protocol.md "MQTT listeners"): it has
+// the Client Identifier that the device gave, byte for byte, where a field can have it.
+func TestClientIdentifierAsAField(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		id   string
+		want string
+	}{
+		{"one of letters", "meter-7", "meter-7"},
+		{"one of other letters", "zähler/7 links", "zähler/7 links"},
+		{"none", "", ""},
+		{"one with a line break", "meter\r\nx-injected: 1", ""},
+		{"one with a control character", "meter\x01", ""},
+		{"one that ends with a space", "meter ", ""},
+	} {
+		a := deviceMessage("t", "1")
+		a.Device.ClientID = tt.id
+		h, whole := messageFields(a, 1<<20, MaxFieldLines)
+		if got := h.Get("ruralz-client-id"); got != tt.want || len(h["X-Injected"]) != 0 || !whole {
+			t.Errorf("%s: the field is %q, want %q", tt.name, got, tt.want)
+		}
+		if _, ok := h[headerClientID]; ok != (tt.want != "") {
+			t.Errorf("%s: the field is there: %t", tt.name, ok)
 		}
 	}
 }
@@ -267,10 +328,14 @@ func TestMessageFieldsFit(t *testing.T) {
 	cut := 0
 	for range 4000 {
 		m := &ingress.Message{Topic: "t" + text(30), ContentType: text(3), Position: text(20), Key: []byte(text(9))}
+		a := &ingress.Arrival{Message: m, Scheme: "kafka"}
+		if r.IntN(2) == 0 {
+			m.Value, a.Device = []byte("v"), &ingress.Device{ClientID: text(20)}
+		}
 		for range r.IntN(12) {
 			m.Headers = append(m.Headers, messaging.Header{Name: names[r.IntN(len(names))], Value: text(40)})
 		}
-		all, whole := messageFields(m, 1<<30, 1<<30)
+		all, whole := messageFields(a, 1<<30, 1<<30)
 		if !whole {
 			t.Fatal("a message does not fit any bound")
 		}
@@ -284,7 +349,7 @@ func TestMessageFieldsFit(t *testing.T) {
 		}
 		size, lines := of(all)
 		room, most := size-50+int64(r.IntN(100)), lines-2+r.IntN(4)
-		got, whole := messageFields(m, room, most)
+		got, whole := messageFields(a, room, most)
 		if fits := size <= room && lines <= most; whole != fits || fits && !reflect.DeepEqual(got, all) {
 			t.Fatalf("a message with %d bytes in %d fields, for which there is room for %d in %d, has\n%s(whole %t), want\n%s", size, lines, room, most, fieldsOf(got), whole, fieldsOf(all))
 		}
@@ -325,6 +390,8 @@ func (p *watched) EvalBool(v *expr.Vars) (bool, error) {
 func TestMessageVariables(t *testing.T) {
 	record := kafkaMessage("1", "X-Region", "eu")
 	record.Topic, record.Position = "orders.a%b.c d", "orders/3/41"
+	gone := kafkaMessage("")
+	gone.Value = nil
 	state := deviceMessage("state/a%b//c d", "1", "x-region", "eu")
 	for _, tt := range []struct {
 		name, topic          string
@@ -336,15 +403,23 @@ func TestMessageVariables(t *testing.T) {
 			`request.method == "POST" && request.scheme == "kafka" && request.host == "" && request.path == "/orders.a%25b.c%20d" && ` +
 				`request.headers["ruralz-topic"] == "orders.a%b.c d" && request.headers["ruralz-message-id"] == "orders/3/41" && ` +
 				`request.headers["ruralz-message-key"] == "k-7" && request.headers["x-region"] == "eu" && size(request.query) == 0 && ` +
+				`!("ruralz-message-null" in request.headers) && !("ruralz-client-id" in request.headers) && ` +
 				`source.ip == "" && source.port == 0 && source.tlsVersion == "" && now == timestamp("2026-10-01T12:00:00Z")`,
 			`request.pathParams.one == "a%b" && request.rawPathParams.one == "a%25b" && request.pathParams.rest == "c d" && request.rawPathParams.rest == "c%20d" && ` +
 				`route.name == "taken" && consumer == null && auth == null`,
 			`route.name == "taken" && consumer == null && auth == null && source.ip == "" && response.status == 200 && response.code == ""`,
 		},
 		{
+			"without a value", "orders.{event}", gone,
+			`request.headers["ruralz-message-null"] == "true"`,
+			`request.headers["ruralz-message-null"] == "true" && request.pathParams.event == "created"`,
+			`request.headers["ruralz-message-null"] == "true" && response.status == 200`,
+		},
+		{
 			"of a device", "state/{one}/{rest...}", state,
 			`request.method == "POST" && request.scheme == "mqtt" && request.host == "" && request.path == "/state/a%25b//c%20d" && ` +
 				`request.headers["ruralz-topic"] == "state/a%b//c d" && !("ruralz-message-id" in request.headers) && ` +
+				`request.headers["ruralz-client-id"] == "meter-7" && !("ruralz-message-null" in request.headers) && ` +
 				`source.ip == "192.0.2.7" && source.port == 50123 && source.tlsVersion == ""`,
 			`request.pathParams.one == "a%b" && request.rawPathParams.one == "a%25b" && request.pathParams.rest == "/c d" && request.rawPathParams.rest == "/c%20d" && ` +
 				`consumer.name == "meters" && consumer.tier == "gold" && auth.method == "basic"`,
@@ -440,14 +515,16 @@ func sizeOf(scheme, path string, fields ...string) int64 {
 }
 
 // TestMessageHeaderLimit covers limits.maxRequestHeaderBytes and the 256 field lines for a message, which hold for
-// its path and every field of its request, the four of the Node included: what is over them is 431 RZ-RT-002, and
+// its path and every field of its request, those of the Node included: what is over them is 431 RZ-RT-002, and
 // nothing has read it by then, neither match.when nor the Route. A snapshot with a lower limit holds for the next
 // attempt of a message that an earlier one let through.
 func TestMessageHeaderLimit(t *testing.T) {
-	source := kafkaMessage("1", "x-region", "eu")
+	source, gone := kafkaMessage("1", "x-region", "eu"), kafkaMessage("")
+	gone.Value = nil
 	device := deviceMessage("state/7", "1", "x-region", "eu")
+	// The topic and the Client Identifier take one line each.
 	lines := make([]string, 0, 2*MaxFieldLines)
-	for i := range MaxFieldLines - 1 {
+	for i := range MaxFieldLines - 2 {
 		lines = append(lines, "x-l", strconv.Itoa(i))
 	}
 	for _, tt := range []struct {
@@ -461,7 +538,12 @@ func TestMessageHeaderLimit(t *testing.T) {
 			at: sizeOf("kafka", "/orders.created", headerTopic, source.Topic, headerMessageID, source.Position, headerMessageKey, "k-7",
 				headerMessageTime, "2026-09-30T08:00:00.12Z", "X-Region", "eu"),
 		},
-		{name: "of a device", a: device, at: sizeOf("mqtt", "/state/7", headerTopic, "state/7", "X-Region", "eu")},
+		{
+			name: "without a value", a: gone,
+			at: sizeOf("kafka", "/orders.created", headerTopic, gone.Topic, headerMessageID, gone.Position, headerMessageKey, "k-7",
+				headerMessageNull, "true", headerMessageTime, "2026-09-30T08:00:00.12Z"),
+		},
+		{name: "of a device", a: device, at: sizeOf("mqtt", "/state/7", headerTopic, "state/7", headerClientID, "meter-7", "X-Region", "eu")},
 		{name: "with 256 field lines", a: deviceMessage("t", "1", lines...), at: 64 << 10, lower: -1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

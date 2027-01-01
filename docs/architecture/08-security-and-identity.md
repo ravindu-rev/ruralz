@@ -305,6 +305,7 @@ The CONNECT of MQTT has a user name and a password, and no header fields. On an 
 
 - **It stays here.** No `when`, log, `/tap` event, Plugin, other Policy or Upstream sees a user name or a password, neither at the sign-in nor with a message.
 - **What the Node keeps.** As long as the connection is open, it knows the algorithm, the `kid` and the claims of the token, the digest of the API key, the username with the digest of its hash, or the certificate chain, and no token, key or password. By these it looks at the credential again ([What a Node enforces](#what-a-node-enforces)).
+- **The Client Identifier is no credential.** It is what the device says of itself, and no sign-in checks it, so a device can give that of another one. Its messages have it in [`ruralz-client-id`](07-multi-protocol.md#mqtt-listeners), for Policies and the Upstream. Who signed in is `consumer` and `auth`. A Policy that decides by the identifier MUST know that an earlier one binds it to these, such as an `authz.cel` Policy that compares it with `auth.claims.sub` or `consumer.name`.
 
 ### Upstream authentication
 

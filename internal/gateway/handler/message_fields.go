@@ -14,6 +14,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/listener"
 	"github.com/ravindu-rev/ruralz/internal/httpfield"
 	"github.com/ravindu-rev/ruralz/internal/routematch"
+	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
 
 // Header fields that the Node alone writes into the request of a message
@@ -22,7 +23,9 @@ const (
 	headerTopic       = "Ruralz-Topic"
 	headerMessageID   = "Ruralz-Message-Id"
 	headerMessageKey  = "Ruralz-Message-Key"
+	headerMessageNull = "Ruralz-Message-Null"
 	headerMessageTime = "Ruralz-Message-Time"
+	headerClientID    = "Ruralz-Client-Id"
 )
 
 // Header fields of which a message has none, since only a hop of HTTP writes them.
@@ -46,7 +49,7 @@ func (m *message) load(r *http.Request) {
 		m.path, m.pathCode, m.cut = "/", "", true
 	}
 	routematch.SetRequestPath(r.URL, m.path)
-	h, whole := messageFields(m.Message, room, http.DefaultMaxHeaderValueCount)
+	h, whole := messageFields(m.Arrival, room, http.DefaultMaxHeaderValueCount)
 	r.Header, r.ContentLength = h, int64(len(m.Value))
 	m.cut = m.cut || !whole
 	if d := m.Device; d != nil && d.TLS != nil {
@@ -71,14 +74,15 @@ func messagePath(topic string, sep byte) (path, code string) {
 	return path, code
 }
 
-// messageFields returns the header fields that m has as a request
+// messageFields returns the header fields that the message of a has as a request
 // (docs/architecture/07-multi-protocol.md "A message as a request"), each under its canonical
-// name: those of the Node, the content type, and the headers of m in their order, but for the
-// ones that HTTP cannot carry and those that belong to a hop or to the Node. They have at most
-// this many lines, and take at most room bytes as fieldListSize counts them. What does not fit
-// is left out, and whole is false then.
-func messageFields(m *ingress.Message, room int64, lines int) (h http.Header, whole bool) {
-	n := min(len(m.Headers)+5, lines)
+// name: those of the Node, the content type, and the headers of the message in their order, but
+// for the ones that HTTP cannot carry and those that belong to a hop or to the Node. They have
+// at most this many lines, and take at most room bytes as fieldListSize counts them. What does
+// not fit is left out, and whole is false then.
+func messageFields(a *ingress.Arrival, room int64, lines int) (h http.Header, whole bool) {
+	m := a.Message
+	n := min(len(m.Headers)+7, lines)
 	h, whole = make(http.Header, n), true
 	// One array has the values, as that of net/http.
 	values := make([]string, 0, n)
@@ -110,8 +114,15 @@ func messageFields(m *ingress.Message, room int64, lines int) (h http.Header, wh
 	if len(m.Key) > 0 && httpfield.ValidValue(m.Key) && fits(headerMessageKey, len(m.Key)) {
 		put(headerMessageKey, string(m.Key))
 	}
+	if m.Value == nil && a.Scheme == string(v1alpha1.UpstreamProtocolKafka) {
+		// Its body is as empty as that of a record with a value of no bytes.
+		own(headerMessageNull, "true")
+	}
 	if !m.Time.IsZero() {
 		own(headerMessageTime, m.Time.UTC().Format(time.RFC3339Nano))
+	}
+	if a.Device != nil {
+		own(headerClientID, a.Device.ClientID)
 	}
 	own(headerContentType, m.ContentType)
 	_, typed := h[headerContentType]
@@ -144,7 +155,9 @@ func fromMessage(name string) bool {
 	if n := len(headerForwardedXPrefix); len(name) >= n && strings.EqualFold(name[:n], headerForwardedXPrefix) {
 		return false
 	}
-	for _, own := range [...]string{headerForwarded, headerTopic, headerMessageID, headerMessageKey, headerMessageTime} {
+	for _, own := range [...]string{
+		headerForwarded, headerTopic, headerMessageID, headerMessageKey, headerMessageNull, headerMessageTime, headerClientID,
+	} {
 		if strings.EqualFold(name, own) {
 			return false
 		}

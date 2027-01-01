@@ -14,12 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ravindu-rev/ruralz/internal/cel/celtypes"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/rollout"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/phase"
+	"github.com/ravindu-rev/ruralz/internal/redact"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate/aggregatetest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -483,5 +485,72 @@ func TestDeviceIsKnown(t *testing.T) {
 	wantEnding(t, n.arrives(kafkaMessage("1")), ingress.Ending{Status: 200, Reached: true}, ingress.Succeeded)
 	if rec := n.last(); rec.Consumer != "" || rec.AuthMethod != "" {
 		t.Errorf("the record of a message of an event source is one of %q by %q", rec.Consumer, rec.AuthMethod)
+	}
+}
+
+// TestAPolicyBindsTheClientIdentifier covers the rule of authz.cel that docs/architecture/07-multi-protocol.md "MQTT
+// listeners" gives: the Client Identifier of a device counts only where it is what the sign-in knows, and not where the
+// device gives that of another one, or none.
+func TestAPolicyBindsTheClientIdentifier(t *testing.T) {
+	n, _ := newIngress(t, nil, func(sent) reply { return reply{status: http.StatusOK} })
+	n.apply(nil, ingressEdge(""), webWith(""),
+		policy("own-name", v1alpha1.PolicyTypeAuthzCEL, `{rule: '"ruralz-client-id" in request.headers && request.headers["ruralz-client-id"] == auth.claims.sub'}`, ""),
+		topicRoute("state", "state/{device}", "", attached("own-name")))
+	for _, tt := range []struct {
+		name, id string
+		want     ingress.Ending
+	}{
+		{"its own", "meter-7", ingress.Ending{Status: 200, Reached: true}},
+		{"that of another one", "meter-8", ingress.Ending{Status: 403, Code: "RZ-AUTH-010"}},
+		{"none", "", ingress.Ending{Status: 403, Code: "RZ-AUTH-010"}},
+	} {
+		a := deviceMessage("state/7", "1")
+		a.Device.Identity = &filter.Identity{Method: filter.MethodJWT, Claims: celtypes.FromNative(map[string]any{"sub": "meter-7"})}
+		a.Device.ClientID = tt.id
+		if got := n.arrives(a); got != tt.want {
+			t.Errorf("Run() for a device that gives %s = %+v, want %+v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestNoSignalShowsAClientIdentifier covers docs/architecture/07-multi-protocol.md "MQTT listeners": the Client
+// Identifier of a device reaches its Upstream, and neither /tap nor the access log, a span or the log of the process,
+// whose record of a fault has more to say than any other. The event of /tap has the name of the field, as it has those
+// of credentials.
+func TestNoSignalShowsAClientIdentifier(t *testing.T) {
+	const canary = "canary-0f1e2d3c"
+	k := newKit(t)
+	reached, faulty := "", false
+	k.publish(ingressSpec(onTopic("taken", "{all...}", upstreamSays(func(_ context.Context, o *snapshot.Outbound) (int, error) {
+		reached = o.X.Header().Get("ruralz-client-id")
+		if faulty {
+			panic("a fault, of which the log tells")
+		}
+		return http.StatusOK, nil
+	}), meterPort)))
+	w := subscribe(t, k)
+	a := deviceMessage("state/7", "{}")
+	a.Device.ClientID = canary
+	wantEnding(t, k.arrives(a), ingress.Ending{Status: 200}, ingress.Succeeded)
+	if reached != canary {
+		t.Errorf("the Upstream layer gets the Client Identifier %q, want %q", reached, canary)
+	}
+	<-w.lines
+	if line, want := w.String(), `"ruralz-client-id":["`+redact.Marker+`"]`; !strings.Contains(line, want) {
+		t.Errorf("the event lacks %s: %s", want, line)
+	}
+	said := []string{w.String(), fmt.Sprintf("%+v", k.record())}
+	faulty = true
+	if got, want := k.arrives(a), (ingress.Ending{Status: 500, Code: codeFault}); got != want || len(k.logs.with("")) == 0 {
+		t.Errorf("Run() = %+v with %d records in the log, want %+v and a record", got, len(k.logs.with("")), want)
+	}
+	said = append(said, k.logs.with("")...)
+	for _, span := range k.tracer.Spans("") {
+		said = append(said, fmt.Sprintf("%s %+v %v %v", span.Name, span.Message, span.Attributes(), span.Events))
+	}
+	for _, s := range said {
+		if strings.Contains(s, canary) {
+			t.Errorf("a signal shows the Client Identifier: %s", s)
+		}
 	}
 }

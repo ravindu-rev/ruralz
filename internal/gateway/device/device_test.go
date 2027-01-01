@@ -329,6 +329,39 @@ func TestMessage(t *testing.T) {
 	})
 }
 
+// TestClientIdentifier covers docs/architecture/07-multi-protocol.md "MQTT listeners": each message of a device, its
+// Will Message included, comes with the Client Identifier that the device gave. Nothing of it is there where the
+// device gave none, since the Node made one up then, and no User Property changes it.
+func TestClientIdentifier(t *testing.T) {
+	for _, tt := range []struct{ name, given string }{
+		{"one that the device gave", "meter-7"},
+		{"one of other letters", "zähler 7/links"},
+		{"none", ""},
+	} {
+		each(t, tt.name, func(t *testing.T, r *rig, v packet.Version) {
+			d := r.open(v, devicetest.Named(tt.given), devicetest.Will("gone/7", "lost"))
+			for id := range uint16(2) {
+				d.Publish(id+1, "t", "1", func(p *packet.Properties) { p.AddUser("ruralz-client-id", "forged") })
+				d.Hears()
+			}
+			d.Vanish()
+			synctest.Wait()
+			arrivals := r.runner.Arrivals()
+			if len(arrivals) != 3 || arrivals[2].Topic != "gone/7" {
+				t.Fatalf("%d messages ran, want two and the Will Message", len(arrivals))
+			}
+			for _, a := range arrivals {
+				if a.Device.ClientID != tt.given || a.Device.Identity.Consumer.Name != "sensor" {
+					t.Errorf("a message to %s is of the Client Identifier %q and of %s, want %q and sensor", a.Topic, a.Device.ClientID, a.Device.Identity.Consumer.Name, tt.given)
+				}
+			}
+			if log := r.logs.take(); tt.given != "" && strings.Contains(log, tt.given) {
+				t.Errorf("the log has the Client Identifier:\n%s", log)
+			}
+		})
+	}
+}
+
 // TestEmptyPayload: a message of no bytes has a value, unlike a Kafka record without one.
 func TestEmptyPayload(t *testing.T) {
 	each(t, "", func(t *testing.T, r *rig, v packet.Version) {

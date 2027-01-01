@@ -34,9 +34,10 @@ func builtinCredentialHeaders() []string {
 }
 
 // sensitiveFragments mark a header name as sensitive in a logged header
-// map, as the /tap redaction does.
+// map, as the /tap redaction does. The last one is what a device of MQTT
+// calls itself: no credential, but no log shows it either.
 func sensitiveFragments() []string {
-	return []string{"token", "secret", "key", "password", "session", "auth"}
+	return []string{"token", "secret", "key", "password", "session", "auth", "ruralz-client-id"}
 }
 
 // credSet is an immutable set of credential header names, normalized to

@@ -59,8 +59,8 @@ const ordersTopic = "    topic: orders\n"
 // message: it writes one line a minute for each reason.
 const refusalsLogged = time.Minute
 
-// messageText writes the last message that b got: its topic, key, value and ID, and its
-// headers in order.
+// messageText writes the last message that b got: its topic, key, value, which is null for a
+// record without one, and ID, and its headers in order.
 func messageText(t *testing.T, b *messagingtest.Broker) string {
 	t.Helper()
 	ms := b.Received()
@@ -69,6 +69,9 @@ func messageText(t *testing.T, b *messagingtest.Broker) string {
 	}
 	m := ms[len(ms)-1]
 	out := []string{m.Topic, string(m.Key), string(m.Value), m.ID}
+	if m.Null {
+		out[2] = "null"
+	}
 	for _, h := range m.Headers {
 		out = append(out, h.Name+":"+h.Value)
 	}

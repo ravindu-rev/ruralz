@@ -115,6 +115,7 @@ func testArrivals(t *testing.T, b *broker) {
 		{
 			name: "one that claims what it is not", sent: message{value: "x", headers: map[string]string{
 				"ruralz-topic": "another", "ruralz-message-key": "forged", "ruralz-message-time": "forged",
+				"ruralz-message-null": "true", "ruralz-client-id": "forged",
 				"x-forwarded-for": "192.0.2.1", "forwarded": "for=192.0.2.1", "host": "example.org", "content-length": "3", "transfer-encoding": "chunked",
 				"connection": "tenant", "upgrade": "websocket", "tenant": "acme", "tenant name": "HTTP has no such name",
 			}},
@@ -128,7 +129,7 @@ func testArrivals(t *testing.T, b *broker) {
 	case "kafka":
 		gone := cases[2]
 		gone.name, gone.sent = "a record without a value", message{key: "k-2", null: true}
-		gone.want = http.Header{"Content-Length": {"0"}, "Ruralz-Message-Key": {"k-2"}}
+		gone.want = http.Header{"Content-Length": {"0"}, "Ruralz-Message-Key": {"k-2"}, "Ruralz-Message-Null": {"true"}}
 		cases = append(cases, gone)
 	}
 	for _, tc := range cases {

@@ -79,6 +79,12 @@ func (l *link) Connect(ctx context.Context, c *mqtt.Connect) mqtt.Answer {
 	case l.s.draining():
 		return mqtt.Answer{Code: packet.ServerUnavailable, Reason: codeDrain}
 	}
+	if !c.Assigned {
+		// A Client Identifier that the Node made up says nothing of the device.
+		who := *v.Device
+		who.ClientID = c.ClientID
+		v.Device = &who
+	}
 	l.conn, l.who, l.scheme = c.Conn, v, string(v1alpha1.ListenerProtocolMQTT)
 	if c.TLS != nil {
 		l.scheme = string(v1alpha1.ListenerProtocolMQTTS)

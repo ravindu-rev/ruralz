@@ -94,7 +94,7 @@ func letterVars(snap *snapshot.Snapshot, l *ingress.Letter, now time.Time, regio
 	if int64(len(path)) <= room {
 		q.Path = path
 	}
-	q.Header, _ = messageFields(l.Message, room-int64(len(q.Path)), MaxFieldLines)
+	q.Header, _ = messageFields(l.Arrival, room-int64(len(q.Path)), MaxFieldLines)
 	v := &expr.Vars{Request: q, Source: &expr.Source{}, Route: &expr.Route{}, Region: region, Now: now.UTC()}
 	r := snap.Routers[l.Listener]
 	if r == nil || q.Path == "" || code != "" {
