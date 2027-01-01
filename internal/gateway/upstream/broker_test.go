@@ -86,7 +86,8 @@ func (f *brokers) open(p messaging.Producer) (messaging.Publisher, error) {
 	return pub, err
 }
 
-// run runs the Manager until the test ends, after its Sets have closed.
+// run runs the Manager until the test ends, after its Sets have closed. When it returns the
+// Manager closes the clients, and no longer the Sets, which wait for no message.
 func (f *brokers) run() {
 	f.t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -97,6 +98,11 @@ func (f *brokers) run() {
 		if err := <-done; err != nil {
 			f.t.Errorf("Run = %v", err)
 		}
+	})
+	waitFor(f.t, "the Manager to run", func() bool {
+		f.m.ends.mu.Lock()
+		defer f.m.ends.mu.Unlock()
+		return f.m.ends.running
 	})
 }
 
