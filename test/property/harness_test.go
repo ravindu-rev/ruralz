@@ -89,12 +89,19 @@ var sharedTools = sync.OnceValues(func() (*toolchain, error) {
 	if err != nil {
 		return nil, err
 	}
-	p, err := pipeline.New(pipeline.Options{Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), CEL: c, Workers: 2})
+	return newToolchain(c, pipeline.Options{})
+})
+
+// newToolchain returns the toolchain of the CEL compiler c and a pipeline with
+// the offline Policy checks, the rest of whose options are o.
+func newToolchain(c *cel.Compiler, o pipeline.Options) (*toolchain, error) {
+	o.Checks, o.ConfigSchemas, o.Engines, o.CEL, o.Workers = checks.Table(), checks.ConfigSchemas(), checks.Engines(), c, 2
+	p, err := pipeline.New(o)
 	if err != nil {
 		return nil, err
 	}
 	return &toolchain{cel: c, pipe: p}, nil
-})
+}
 
 // tools returns the shared toolchain, failing tb when it does not build.
 func tools(tb testing.TB) *toolchain {

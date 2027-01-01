@@ -285,18 +285,18 @@ func TestBundleRunStopsAtOnce(t *testing.T) {
 }
 
 // TestBundleRunRefused: a Bundle that ruralzd refuses for good, here one with an
-// Upstream of a protocol that no release serves before milestone M4, ends the
-// command at once, though the ready timeout is far away: no case runs, and it
+// Upstream that asks for HTTP/3, which no release serves in FIPS 140-3 mode, ends
+// the command at once, though the ready timeout is far away: no case runs, and it
 // exits 2 with the cause on standard error, in both forms of the output.
 func TestBundleRunRefused(t *testing.T) {
-	const cause = `RZ-CFG-040 protocol "kafka" is not served by this release (Planned (M4: Event publishing))`
+	const cause = `RZ-CFG-040 HTTP/3 is not served in FIPS 140-3 mode`
 	dir := t.TempDir()
-	write(t, dir, "bundle/ruralz.yaml", bundleYAML+"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: events}\n"+
-		"spec:\n  protocol: kafka\n  endpoints: [{address: \"127.0.0.1:9092\"}]\n")
+	write(t, dir, "bundle/ruralz.yaml", bundleYAML+"---\napiVersion: ruralz/v1beta1\nkind: Upstream\nmetadata: {name: quic}\n"+
+		"spec:\n  protocol: http\n  httpVersion: http3\n  endpoints: [{address: \"127.0.0.1:9443\"}]\n  tls: {}\n")
 	cases := write(t, dir, "redirects.yaml", bundleCases)
 	for _, output := range []string{"text", "json"} {
 		t.Run(output, func(t *testing.T) {
-			r := startCases(t, nil, nil, filepath.Join(dir, "bundle"), "--ready-timeout", "10h", "--output", output, cases)
+			r := startCases(t, nil, []string{"GODEBUG=fips140=on"}, filepath.Join(dir, "bundle"), "--ready-timeout", "10h", "--output", output, cases)
 			r.until("ruralzd to refuse the Bundle", func() { time.Sleep(10 * time.Millisecond) }, func() bool { return r.logged("revision rejected") })
 			// The clock of ruralzd stands still, so it tries nothing again.
 			r.until("the command to stop ruralzd", func() { r.clk.Advance(step); time.Sleep(step) }, func() bool { return r.logged(drainRecord) })

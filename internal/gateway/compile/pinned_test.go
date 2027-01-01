@@ -304,10 +304,10 @@ func TestPinnedImageDeadline(t *testing.T) {
 }
 
 // TestPinnedServeCheck covers a Revision that pins content and has what the
-// release does not serve: the serve check refuses it before any fetch.
+// build does not serve: the serve check refuses it before any fetch.
 func TestPinnedServeCheck(t *testing.T) {
 	images := &imagesFake{}
-	h := newHarness(t, func(d *Deps) { d.PinnedImages = images })
+	h := newHarnessOf(t, m3Toolchain, func(d *Deps) { d.PinnedImages = images })
 	res := h.validate(gateway(""), grpcDoc("cart", `{image: "`+pinnedRef("a", "a")+`"}`),
 		doc("Upstream", "events", "  protocol: kafka\n  endpoints:\n    - address: \"127.0.0.1:9092\"\n  messaging:\n    topic: orders\n"))
 	for _, got := range h.rejects(res) {

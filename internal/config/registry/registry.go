@@ -193,9 +193,14 @@ func New() *Registry { return NewFor(milestone.Current()) }
 
 // NewFor returns the registry of ruralz/v1alpha1 for a build that serves
 // what s says.
-func NewFor(s milestone.Serving) *Registry {
+func NewFor(s milestone.Serving) *Registry { return NewWith(plannedFeatures(), s) }
+
+// NewWith is NewFor with rows in the place of the release's served-feature
+// table, which loses its rows as their tracks exit: a test about what a build
+// does not serve names features of its own (internal/testkit/unserved).
+func NewWith(rows []Feature, s milestone.Serving) *Registry {
 	t := table()
-	r := &Registry{entries: t, byType: make(map[v1alpha1.PolicyType]int, len(t)), features: newFeatures(plannedFeatures(), s)}
+	r := &Registry{entries: t, byType: make(map[v1alpha1.PolicyType]int, len(t)), features: newFeatures(rows, s)}
 	for i, e := range t {
 		r.byType[e.Type] = i
 		t[i].Served = s.Serves(e.Planned)

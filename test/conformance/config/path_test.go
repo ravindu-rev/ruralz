@@ -168,10 +168,15 @@ func runs(p runner, binaries []string) bool {
 }
 
 // runners returns every runner of this run of the suite: the in-process
-// ones, then the built binaries of the integration-tagged cases.
+// ones, then the built binaries of the integration-tagged cases, unless the
+// suite is of another build than theirs.
 func (s *suite) runners(t testing.TB) []runner {
 	t.Helper()
-	return slices.Concat([]runner{cliPath{s}, nodePath{s}}, s.control.paths(t), binaryRunners(t, s))
+	out := slices.Concat([]runner{cliPath{s}, nodePath{s}}, s.control.paths(t))
+	if s.inProcess {
+		return out
+	}
+	return append(out, binaryRunners(t, s)...)
 }
 
 // nameOf names p in a message: its binary, and which of its paths when it

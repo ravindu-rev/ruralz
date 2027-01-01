@@ -85,6 +85,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/testkit/corpus"
+	"github.com/ravindu-rev/ruralz/internal/testkit/unserved"
 )
 
 // update regenerates the corpus (see the package documentation).
@@ -141,6 +142,9 @@ type suite struct {
 	control *control
 	// diff compares rendered states as ruralz bundle diff does.
 	diff *diff.Engine
+	// inProcess leaves the built programs out of the runners: the suite is of
+	// another build than theirs (unservingSuite).
+	inProcess bool
 }
 
 // sharedSuite builds the suite once: compiling the schema views takes a
@@ -202,6 +206,41 @@ func mustSuite(t testing.TB) *suite {
 	s, err := sharedSuite()
 	if err != nil {
 		t.Fatalf("build the conformance suite: %v", err)
+	}
+	return s
+}
+
+// unservingSuite is the suite of a build of milestone M3: the pipelines of
+// ruralz and of ruralzd do not serve the features of unserved.Registry, whatever
+// this release serves. ruralz-control says nothing of them.
+var unservingSuite = sync.OnceValues(func() (*suite, error) {
+	release, err := sharedSuite()
+	if err != nil {
+		return nil, err
+	}
+	s := *release
+	s.inProcess = true
+	o := pipeline.Options{
+		Checks: checks.Table(), ConfigSchemas: checks.ConfigSchemas(), Engines: checks.Engines(), Pinned: checks.Pinned(), GRPCMethods: checks.GRPCMethods(), CEL: s.cel,
+		Schemas: s.cli.Schemas(), Registry: unserved.Registry(milestone.Serving{Release: 3}),
+	}
+	if s.node, err = pipeline.New(o); err != nil {
+		return nil, err
+	}
+	o.WarnUnserved, o.Workers = true, runtime.GOMAXPROCS(0)
+	if s.cli, err = pipeline.New(o); err != nil {
+		return nil, err
+	}
+	s.commands = s.cli
+	return &s, nil
+})
+
+// mustUnservingSuite returns unservingSuite, failing t when it does not build.
+func mustUnservingSuite(t testing.TB) *suite {
+	t.Helper()
+	s, err := unservingSuite()
+	if err != nil {
+		t.Fatalf("build the conformance suite of a build that serves less: %v", err)
 	}
 	return s
 }

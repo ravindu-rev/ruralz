@@ -225,8 +225,8 @@ spec:
 // its schema default, as stage G materializes it, is served, and any other
 // value is not.
 func TestCheckFeaturesDefault(t *testing.T) {
-	reg, m2 := New(), milestone.Item{Milestone: 2}
-	reg.features = newFeatures([]Feature{{Kind: v1alpha1.KindGateway, Path: "spec.admin.port", Planned: m2}}, milestone.Serving{Release: 1})
+	m1, m2 := milestone.Serving{Release: 1}, milestone.Item{Milestone: 2}
+	reg := NewWith([]Feature{{Kind: v1alpha1.KindGateway, Path: "spec.admin.port", Planned: m2}}, m1)
 	doc := func(port string) string {
 		return "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {name: edge}\nspec:\n  listeners: [{name: http, protocol: http, port: 8080}]\n  admin: {port: " + port + "}\n"
 	}
@@ -238,14 +238,14 @@ func TestCheckFeaturesDefault(t *testing.T) {
 		t.Errorf("admin.port 9902: findings %v, want %v", got, want)
 	}
 	// A field without a default has none to equal: an explicit false is a value.
-	reg.features = newFeatures([]Feature{{Kind: v1alpha1.KindGateway, Path: "spec.listeners[].http3", Planned: m2}}, milestone.Serving{Release: 1})
+	reg = NewWith([]Feature{{Kind: v1alpha1.KindGateway, Path: "spec.listeners[].http3", Planned: m2}}, m1)
 	off := "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {name: edge}\nspec:\n  listeners: [{name: http, protocol: http, port: 8080, http3: false}]\n"
 	want = []string{`gw.yaml:5:63 error RZ-CFG-040 Gateway/edge spec.listeners[name=http].http3: field "http3" is not served by this release (Planned (M2))`}
 	if got := checkDoc(t, reg, "gw.yaml", off); !slices.Equal(got, want) {
 		t.Errorf("http3: false, without a default: findings %v, want %v", got, want)
 	}
 	// An enum value equal to its field's default is served too.
-	reg.features = newFeatures([]Feature{{Kind: v1alpha1.KindGateway, Path: "spec.stateStore.driver", Value: "memory", Planned: m2}}, milestone.Serving{Release: 1})
+	reg = NewWith([]Feature{{Kind: v1alpha1.KindGateway, Path: "spec.stateStore.driver", Value: "memory", Planned: m2}}, m1)
 	src := "apiVersion: ruralz/v1beta1\nkind: Gateway\nmetadata: {name: edge}\nspec:\n  listeners: [{name: http, protocol: http, port: 8080}]\n  stateStore: {driver: memory}\n"
 	if got := checkDoc(t, reg, "gw.yaml", src); len(got) != 0 {
 		t.Errorf("driver at its default memory: findings %v, want none", got)
@@ -256,8 +256,8 @@ func TestCheckFeaturesDefault(t *testing.T) {
 // row applies to Policies of its type only, a typed-map row to each map
 // value, and a field inside a reported field is not reported again.
 func TestCheckFeaturesPaths(t *testing.T) {
-	reg, m2 := New(), milestone.Item{Milestone: 2}
-	reg.features = newFeatures([]Feature{
+	m2 := milestone.Item{Milestone: 2}
+	reg := NewWith([]Feature{
 		{Kind: v1alpha1.KindPolicy, PolicyType: v1alpha1.PolicyTypeCache, Path: "spec.config.key", Planned: m2},
 		{Kind: v1alpha1.KindRoute, Path: "metadata.labels{}", Planned: m2},
 		{Kind: v1alpha1.KindUpstream, Path: "spec.healthCheck", Planned: m2},
@@ -420,8 +420,7 @@ spec:
 		{"M3 exited", milestone.Serving{Release: 3}, nil},
 	}
 	for _, tc := range tests {
-		reg := NewFor(tc.serving)
-		reg.features = newFeatures(rows, tc.serving)
+		reg := NewWith(rows, tc.serving)
 		if got := checkDoc(t, reg, "gw.yaml", gateway); !slices.Equal(got, tc.gateway) {
 			t.Errorf("%s: Gateway findings %v, want %v", tc.name, got, tc.gateway)
 		}

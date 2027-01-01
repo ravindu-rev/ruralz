@@ -111,6 +111,7 @@ The release that ships an apiVersion deprecates the one before it, and every res
 - A test about a given apiVersion, a schema level, the hub, a conversion or a deprecation names its apiVersions by their Go constants, and takes a registry that no release decides from `internal/testkit/versions`: `All` serves every apiVersion of the source and deprecates none, and `Deprecating` deprecates `ruralz/v1alpha1` beside `ruralz/v1beta1`. `In` puts documents into an apiVersion.
 - A test whose expected value depends on the length of an apiVersion, such as a column behind it in a one-line document or a number of bytes, names the apiVersion too, or gives it a line of its own.
 - A test about what a build serves names the build, such as `milestone.Serving{Release: 2}` for a release of milestone M2, and never relies on the milestone the source is at.
+- A test about what becomes of a feature that a build does not serve takes the registry of that build from `internal/testkit/unserved`, which has a served-feature table of its own: that of the release loses its rows as their tracks exit. One that runs a built `ruralzd` runs it in FIPS 140-3 mode, in which it refuses HTTP/3 in every release.
 - The files of the golden corpus keep the apiVersion they were added in ([Golden tests](#golden-tests)).
 
 ### Required properties

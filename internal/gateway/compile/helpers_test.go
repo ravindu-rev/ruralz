@@ -24,6 +24,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/hub"
 	"github.com/ravindu-rev/ruralz/internal/config/loader"
 	"github.com/ravindu-rev/ruralz/internal/config/pipeline"
+	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/filter/auth/upstreamcred"
@@ -44,6 +45,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/statestore/statestoretest"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
+	"github.com/ravindu-rev/ruralz/internal/testkit/unserved"
 	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )
@@ -70,30 +72,35 @@ var sharedToolchain = sync.OnceValues(func() (*toolchain, error) {
 // is planned for later.
 func m3() milestone.Serving { return milestone.Serving{Release: 3} }
 
-// m3Toolchain is sharedToolchain for a build of M3.
-var m3Toolchain = sync.OnceValues(func() (*toolchain, error) {
-	c, err := cel.New()
-	if err != nil {
-		return nil, err
-	}
-	return newToolchain(c, m3())
-})
+// m3Toolchain is sharedToolchain for a build of M3, which serves nothing of
+// unserved.Registry.
+var m3Toolchain = sync.OnceValues(func() (*toolchain, error) { return toolchainOf(m3()) })
 
 // olderToolchain is sharedToolchain for a build of M2, which serves no track
-// of M3.
-var olderToolchain = sync.OnceValues(func() (*toolchain, error) {
+// of M3 either.
+var olderToolchain = sync.OnceValues(func() (*toolchain, error) { return toolchainOf(milestone.Serving{Release: 2}) })
+
+// toolchainOf returns the pipeline and CEL compiler of a build of an earlier
+// milestone, which serves what s says. Its served-feature table is that of
+// unserved.Registry, whatever this release serves.
+func toolchainOf(s milestone.Serving) (*toolchain, error) {
 	c, err := cel.New()
 	if err != nil {
 		return nil, err
 	}
-	return newToolchain(c, milestone.Serving{Release: 2})
-})
+	return newToolchainWith(c, s, unserved.Registry(s))
+}
 
 // newToolchain returns the pipeline and CEL compiler of a build that serves
 // what s says. It runs no offline checks of the Policy types: the fake
 // Factories decide what a Build refuses.
 func newToolchain(c *cel.Compiler, s milestone.Serving) (*toolchain, error) {
-	p, err := pipeline.New(pipeline.Options{Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: c, Serving: &s, Workers: 1})
+	return newToolchainWith(c, s, registry.NewFor(s))
+}
+
+// newToolchainWith is newToolchain with reg as the registry of the build.
+func newToolchainWith(c *cel.Compiler, s milestone.Serving, reg *registry.Registry) (*toolchain, error) {
+	p, err := pipeline.New(pipeline.Options{Checks: hub.Checks{}, ConfigSchemas: checks.ConfigSchemas(), Engines: hub.Engines{}, CEL: c, Serving: &s, Registry: reg, Workers: 1})
 	if err != nil {
 		return nil, err
 	}

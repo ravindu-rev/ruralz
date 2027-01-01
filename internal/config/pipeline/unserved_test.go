@@ -11,14 +11,16 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/diag"
 	"github.com/ravindu-rev/ruralz/internal/config/registry"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
+	"github.com/ravindu-rev/ruralz/internal/testkit/unserved"
 	"github.com/ravindu-rev/ruralz/internal/testkit/versions"
 )
 
 // Tests of what a run says of the items that its build does not serve
 // (docs/architecture/02-configuration-model.md "Diagnostics and source map").
-// Their builds are of milestones that no release of this source changes: what
-// M4 delivers is not served by a build of M3, and a Policy type of M3 is not
-// served by one of M2.
+// Their builds are of milestones, and their served-feature table is that of
+// internal/testkit/unserved, so no release of this source changes them: what M4
+// delivers is not served by a build of M3, and a Policy type of M3 is not served
+// by one of M2.
 
 // eventsDoc is a kafka Upstream with messaging, two uses of what milestone M4
 // delivers, on lines 6 and 9.
@@ -62,7 +64,7 @@ func warning(at, what, tag string) string {
 // and warns of the rest, as that of ruralz does.
 func newWarner(t testing.TB, s milestone.Serving) *Pipeline {
 	t.Helper()
-	return newPipeline(t, Options{Serving: &s, Converters: versions.All(), WarnUnserved: true})
+	return newPipeline(t, Options{Serving: &s, Registry: unserved.Registry(s), Converters: versions.All(), WarnUnserved: true})
 }
 
 // TestWarnUnserved warns of each use of what the build does not serve, whether
@@ -136,7 +138,7 @@ func TestWarnUnserved(t *testing.T) {
 			if got.HasErrors() == tt.revision || (got.Validated != nil) != tt.revision {
 				t.Fatalf("HasErrors %v and a Revision %v, want a Revision %v", got.HasErrors(), got.Validated != nil, tt.revision)
 			}
-			plain := run(t, newPipeline(t, Options{Serving: &tt.serving, Converters: versions.All()}), bundle(tt.files), Request{})
+			plain := run(t, newPipeline(t, Options{Serving: &tt.serving, Registry: unserved.Registry(tt.serving), Converters: versions.All()}), bundle(tt.files), Request{})
 			if n := len(withCode(plain.Diagnostics, registry.CodeUnserved)); n != 0 {
 				t.Errorf("a Pipeline that does not warn has %d findings of %s", n, registry.CodeUnserved)
 			}

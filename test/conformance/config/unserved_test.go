@@ -83,9 +83,9 @@ func (o owing) unserved(res *tree.Resource, files *tree.FileTable) (diag.List, e
 }
 
 // unservedBundle returns the files of a Bundle and an environments file that
-// every stage takes and whose Revision a Node of this release refuses: an
-// Upstream that speaks Kafka, which is Planned (M4: Event publishing), and another one that the
-// overlay for the Environment prod adds. more is the end of the first one.
+// every stage takes and whose Revision a Node of unservingSuite refuses: an
+// Upstream that speaks Kafka, and another one that the overlay for the
+// Environment prod adds. more is the end of the first one.
 func unservedBundle(more string) map[string]string {
 	files := map[string]string{
 		corpus.BundleDir + "/" + bundleRoot: "apiVersion: VERSION\nkind: Gateway\nmetadata:\n  name: edge\nspec:\n  listeners:\n" +
@@ -114,14 +114,14 @@ func unservedWarning(at, what, env string) string {
 	return line + "\n"
 }
 
-// TestUnservedWarnings has every path report a Bundle that uses what this
-// release does not serve (unservedBundle). ruralz warns of each use where the
+// TestUnservedWarnings has every path report a Bundle that uses what the build
+// does not serve (unservedBundle). ruralz warns of each use where the
 // Bundle names it, for each Environment of a run of all, and not in a resource
 // that its schema refuses; the other binaries report what else it finds, and a
 // Node refuses the Revision for the same uses (suite.agree). The corpus pins
 // none of the warnings.
 func TestUnservedWarnings(t *testing.T) {
-	s := mustSuite(t)
+	s := mustUnservingSuite(t)
 	base := func(env string) string {
 		return unservedWarning("ruralz.yaml:16:13 warning RZ-CFG-040 Upstream/orders spec.protocol", `protocol "kafka"`, env) +
 			unservedWarning("ruralz.yaml:20:5 warning RZ-CFG-040 Upstream/orders spec.messaging", `field "messaging"`, env)
@@ -164,7 +164,7 @@ func TestUnservedWarnings(t *testing.T) {
 // TestPinsUnserved checks what the suite refuses about the warnings of what the
 // release does not serve (pins).
 func TestPinsUnserved(t *testing.T) {
-	s := mustSuite(t)
+	s := mustUnservingSuite(t)
 	dir := t.TempDir()
 	writeFiles(t, dir, unservedBundle(""))
 	r := run{bundle: filepath.Join(dir, corpus.BundleDir)}
