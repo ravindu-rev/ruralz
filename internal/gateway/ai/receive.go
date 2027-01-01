@@ -168,9 +168,8 @@ func (r *run) chunks() bool { return r.o.Chunks && !r.o.HoldStreams }
 
 // flow returns the flow of an answer that raw has in the framing.
 func (r *run) flow(raw io.Reader, framing dialect.Framing, read parser) *flow {
-	names := r.names()
 	f := &flow{
-		names: names, charged: names,
+		names: r.names(),
 		clock: r.env.Clock, memory: &r.memory, raw: raw, read: read, longest: r.env.Limits.Chunk,
 		frames: splitter{s: dialect.NewSplitter(framing, int(r.env.Limits.Chunk))},
 	}
@@ -336,9 +335,12 @@ func (r *run) pass(ctx context.Context, resp *http.Response) {
 	o := r.options(0)
 	s := &scanned{
 		clock: r.env.Clock, memory: &r.memory, raw: resp.Body, tagged: o.Tag != nil, off: r.off,
-		scan: dialect.NewScanner(r.made.Format, o), charged: r.names(),
+		scan: dialect.NewScanner(r.made.Format, o),
 	}
 	r.answer = s
+	if err := s.reserve(r.names()); err != nil {
+		s.finish(err)
+	}
 	if s.tagged {
 		resize(resp.Header, -1)
 		resp.ContentLength = -1

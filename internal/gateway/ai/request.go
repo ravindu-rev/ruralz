@@ -30,17 +30,14 @@ type own struct {
 	cost, named int64
 }
 
-// names has whoever reads the answer take over what the account holds for the IDs of a
-// request that a Policy of the Upstream has made, and returns how much that is: the
-// request may go before the answer does.
+// names returns what the IDs take that a request names which a Policy of the Upstream has
+// made. Whoever reads the answer compares its IDs with them, and has the account hold them
+// once more: the request may go before the answer does, and the answer before the request.
 func (r *run) names() int64 {
-	o := r.own
-	if o == nil {
+	if r.own == nil {
 		return 0
 	}
-	n := o.named
-	o.cost, o.named = o.cost-n, 0
-	return n
+	return r.own.named
 }
 
 // prepare makes the call for the attempt whose request the Policies of the Upstream

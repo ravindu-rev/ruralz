@@ -719,6 +719,15 @@ func changesEvents() func(ctx context.Context, x filter.Exchange) error {
 	})
 }
 
+// replacedBy returns q with a Policy of the Upstream that puts body in the place of its own.
+func replacedBy(q request, body string) request {
+	q.hooks = &hooks{request: func(leg *filter.Leg) *filter.Response {
+		swap(leg.Request, body)
+		return nil
+	}}
+	return q
+}
+
 // keeps is a Policy that changes nothing.
 func keeps(context.Context, filter.Exchange) error { return nil }
 
@@ -765,6 +774,8 @@ func requestCalls(t *testing.T) []calling {
 	stored := `{"model":"chat","input":[` + list(3000, func(i int) string {
 		return `{"type":"item_reference","id":"` + tagged(t, "rs_"+strconv.Itoa(i), "alice", "acme") + `"}`
 	}) + `]}`
+	restores := replacedBy(request{path: "/v1/responses", principal: "alice", body: `{"model":"chat","input":"a"}`}, stored)
+	manyItems := docReply(responsesAnswer(list(3000, func(i int) string { return `{"type":"reasoning","id":"rs_` + strconv.Itoa(i) + `","summary":[]}` })))
 	image := `{"role":"user","content":[{"type":"text","text":"a"},{"type":"image_url","image_url":{"url":"data:image/png;base64,` + strings.Repeat("iVBORw0KGgoA", longText/12) + `"}}]}`
 
 	out := []calling{
@@ -784,21 +795,14 @@ func requestCalls(t *testing.T) []calling {
 			policy: changesRequest(), says: short[anthropic],
 		},
 		{name: "many messages of InvokeModel", dialect: bedrock, native: true, q: invokeOf(many, false), says: short[anthropic]},
-		{
-			name: "a body of a Policy of the Upstream", dialect: anthropic, q: request{
-				body: chatOf(saysUser("a"), "").body, hooks: &hooks{request: func(leg *filter.Leg) *filter.Response {
-					swap(leg.Request, manyMessages)
-					return nil
-				}},
-			},
-		},
+		{name: "a body of a Policy of the Upstream", dialect: anthropic, q: replacedBy(chatOf(saysUser("a"), ""), manyMessages)},
 		{
 			name: "a body of a Policy of the Upstream with many stored items", dialect: openai, native: true, options: Options{Isolated: true},
-			q: request{path: "/v1/responses", principal: "alice", body: `{"model":"chat","input":"a"}`, hooks: &hooks{request: func(leg *filter.Leg) *filter.Response {
-				swap(leg.Request, stored)
-				return nil
-			}}},
-			says: docReply(responsesAnswer(list(3000, func(i int) string { return `{"type":"reasoning","id":"rs_` + strconv.Itoa(i) + `","summary":[]}` }))),
+			q: restores, says: manyItems,
+		},
+		{
+			name: "a body of a Policy of the Upstream with many stored items, whose answer a Policy reads", dialect: openai, native: true,
+			options: Options{Isolated: true, HoldDocuments: true}, q: restores, says: manyItems, answered: keeps,
 		},
 		{name: "a body that ends early", dialect: anthropic, q: request{body: strings.TrimSuffix(chatOf(many, "").body, "}")}, code: "RZ-AI-002"},
 		{name: "a long body with a member twice", dialect: anthropic, q: chatOf(many, `,"model":"chat"`), code: "RZ-AI-002"},
