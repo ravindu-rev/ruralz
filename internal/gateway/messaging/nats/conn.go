@@ -85,7 +85,7 @@ func (p *pending) end(answer error) {
 }
 
 // listen subscribes to the confirmations.
-func (c *conn) listen() error {
+func (c *conn) listen(ctx context.Context) error {
 	if c.inbox == "" {
 		return nil
 	}
@@ -96,7 +96,7 @@ func (c *conn) listen() error {
 	if err := sub.SetPendingLimits(mostReplies, mostReplyBytes); err != nil {
 		return err
 	}
-	return c.allowed()
+	return c.allowed(ctx)
 }
 
 // hear takes what comes to the subscription, on a goroutine of the library.

@@ -77,7 +77,7 @@ func (f *feed) wake() {
 }
 
 // listen subscribes to the answers and to the messages of the first round.
-func (f *feed) listen() error {
+func (f *feed) listen(ctx context.Context) error {
 	var err error
 	if f.answers, err = f.lib.ChanSubscribe(f.inbox+"*", f.in); err != nil {
 		return f.refused(err)
@@ -85,7 +85,7 @@ func (f *feed) listen() error {
 	if err := f.begin(); err != nil {
 		return f.refused(err)
 	}
-	if err := f.allowed(); err != nil {
+	if err := f.allowed(ctx); err != nil {
 		return err
 	}
 	f.pings = f.pongs.Load()

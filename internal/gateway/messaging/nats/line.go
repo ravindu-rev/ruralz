@@ -4,6 +4,7 @@
 package nats
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -136,8 +137,10 @@ func (l *line) accepted() {
 
 // allowed returns once the server has dealt with the subscriptions of the
 // client, and why it refused one: it says so later and only in an error.
-func (l *line) allowed() error {
-	if err := l.lib.FlushTimeout(forever); err != nil {
+func (l *line) allowed(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, forever) // The library takes none without an end.
+	defer cancel()
+	if err := l.lib.FlushWithContext(ctx); err != nil {
 		return l.refused(err)
 	}
 	return l.unheard()

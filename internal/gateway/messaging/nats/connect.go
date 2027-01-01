@@ -63,7 +63,7 @@ type dialer struct {
 // subscribes. In l, whose calls get what the server says from the first line on,
 // it sets the connection. The error is an *messaging.Error or the cause of ctx,
 // and then nothing stays open.
-func (d *dialer) open(ctx context.Context, address string, l *line, listen func() error) error {
+func (d *dialer) open(ctx context.Context, address string, l *line, listen func(ctx context.Context) error) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return &messaging.Error{Kind: resilience.KindConnect, Err: err}
@@ -90,7 +90,7 @@ func (d *dialer) open(ctx context.Context, address string, l *line, listen func(
 		}
 		l.lib = lib
 		l.accepted()
-		return listen()
+		return listen(ctx)
 	})
 	if err != nil {
 		l.close()
