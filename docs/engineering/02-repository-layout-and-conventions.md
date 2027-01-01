@@ -116,7 +116,7 @@ github.com/ravindu-rev/ruralz
 ├── .github/                     workflows/, dependabot.yml, CODEOWNERS, pull request template
 ├── .gitattributes, .gitignore, .golangci.yml, buf.yaml, buf.gen.yaml
 ├── go.mod, go.sum, Makefile
-└── LICENSE, NOTICE, README.md, CONTRIBUTING.md, SECURITY.md, TRADEMARKS.md
+└── LICENSE, NOTICE, README.md, CONTRIBUTING.md, SECURITY.md, TRADEMARKS.md, ADOPTERS.md
 ```
 
 ### Directory responsibilities

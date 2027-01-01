@@ -183,7 +183,7 @@ Every metric is measured from public data or CI.
 | SM-12 | Supply-chain posture | Signed images, SBOM and OpenSSF Scorecard of each release ([Release artifacts](../engineering/04-release-versioning-and-compatibility.md#release-artifacts)) | 100% of releases signed from M1 (target); Scorecard 8.0 or higher from M2 (hypothesis) | M1 and M2 |
 | SM-13 | Unpatched Plugin sandbox escapes | Security advisories log | 0 older than 30 days (target) | M2 |
 | SM-14 | External contributors with merged DCO-signed commits | Git history, excluding Revington employees | 50 or more (hypothesis) | M3 |
-| SM-15 | Production adopters who publicly reference Ruralz | Public adopters file with verified entries | 25 or more (hypothesis) | Planned (M4) |
+| SM-15 | Production adopters who publicly reference Ruralz | Entries of the [adopters file](../../ADOPTERS.md): each is added by the adopter's own pull request, and a maintainer opens its link before the merge | 25 or more (hypothesis) | Planned (M4) |
 
 SM-10's 2% estimate error assumes calibrated estimates (hypothesis). Anthropic publishes no tokenizer, and Claude Opus 4.7 and later produce about 30% more tokens for the same text ([source](https://platform.claude.com/docs/en/build-with-claude/token-counting)), so an `AIProvider` carries the ratios that `ruralz ai calibrate` measures per provider and model ([AI/LLM gateway](../architecture/06-ai-llm-gateway.md#authoritative-usage-and-estimates)). A stream reporting no usage is charged its full reservation and emits a degraded-state metric (P10). SM-14 and SM-15 are re-baselined after `M1` (OQ-vision-and-positioning-7).
 

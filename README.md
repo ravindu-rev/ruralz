@@ -145,4 +145,5 @@ Start at the [documentation index](docs/README.md), which gives reading paths fo
 - **Trademark policy.** "Ruralz" is a trademark of Revington (revington.co), and Apache-2.0 grants no trademark rights. The [trademark policy](TRADEMARKS.md), modeled on ASF nominative use, lets anyone name Ruralz truthfully, redistribute unmodified copies and say "based on Ruralz" or "compatible with Ruralz" when it is true; a modified build takes its own name.
 - **Repository.** The monorepo [github.com/ravindu-rev/ruralz](https://github.com/ravindu-rev/ruralz) is owned by the GitHub account `ravindu-rev`.
 - **Contributions.** Every commit carries a DCO 1.1 `Signed-off-by:` line matching its author; there is no CLA. The PR pipeline checks it on every pull request; see [DCO sign-off](docs/engineering/02-repository-layout-and-conventions.md#dco-sign-off).
+- **Adopters.** [ADOPTERS.md](ADOPTERS.md) lists who runs Ruralz in production and says so in public. Add yourself with a pull request.
 - **Stewardship.** Future releases stay Apache-2.0 because of principle P1 and ADR-0002; a structural safeguard such as a pledge or foundation stewardship is OQ-vision-and-positioning-9.
