@@ -264,20 +264,46 @@ func (p *pool) grow(ctx context.Context, last *pool, s poolSpec) error {
 	return nil
 }
 
-// trimReplaced has o, which a Policy had before, give its idle instances back once
-// each Policy that has it got another pool in a later Build. An older pool of
-// filters goes by rules of its own (pwReplaced).
+// trimReplaced has o, which a Policy had before, give its idle instances back down to
+// max(1, busy), for as long as each Policy that has it got another pool in a later
+// Build. So it gives memory to its successor while it serves pinned requests. An
+// older pool of filters goes by rules of its own (pwReplaced).
 func (e *Engine) trimReplaced(ctx context.Context, o *pool) {
-	if o != nil && o.pw == nil && e.replaced(o) {
-		o.trim(ctx)
+	if o == nil || o.pw != nil {
+		return
+	}
+	for inst := e.takeIdle(o); inst != nil; inst = e.takeIdle(o) {
+		inst.close(ctx)
+		e.unreserve(o.memBytes)
+	}
+}
+
+// takeIdle takes an idle instance out of o for trimReplaced, and returns nil when o
+// is to keep them. A Build that gets o again comes before, and keeps them all, or
+// after, and finds one less, which it starts again when it needs it.
+func (e *Engine) takeIdle(o *pool) *instance {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.replaced(o) {
+		return nil
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.total <= max(1, o.busy) {
+		return nil
+	}
+	select {
+	case inst := <-o.idle:
+		o.total--
+		return inst
+	default:
+		return nil
 	}
 }
 
 // replaced reports whether each Policy that has o got another pool in a later
-// Build.
+// Build. Callers hold e.mu.
 func (e *Engine) replaced(o *pool) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for policy, u := range o.uses {

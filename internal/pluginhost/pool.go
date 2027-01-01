@@ -553,19 +553,6 @@ func (p *pool) warm(ctx context.Context, want int) (int, error) {
 	return made, nil
 }
 
-// trim closes idle instances down to max(1, busy): a pool a swap replaced
-// gives memory back to its successor while it serves pinned requests.
-func (p *pool) trim(ctx context.Context) {
-	for {
-		p.mu.Lock()
-		keep := max(1, p.busy)
-		p.mu.Unlock()
-		if !p.shrink(ctx, keep) {
-			return
-		}
-	}
-}
-
 // shrink closes one idle instance of a pool that holds more than keep; false
 // when it holds no more, or none is idle.
 func (p *pool) shrink(ctx context.Context, keep int) bool {

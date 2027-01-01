@@ -27,14 +27,18 @@ import (
 type pwStarting struct {
 	pool   *pool
 	cancel context.CancelFunc
+	// uncounted is set once its pool counts the start no more: it has ended, or the pool
+	// has called it off (pwCallOff). pool.mu guards it.
+	uncounted bool
 }
 
-// goStart runs f, the start of an instance of p, on a goroutine that Run waits for. Its
-// context ends with p and at the end of Run. It is false, and f does not run, when Run is
-// at its end already.
-func (e *Engine) goStart(ctx context.Context, p *pool, f func(ctx context.Context)) bool {
+// goStart runs s, the start of an instance (pwTurn), on a goroutine that Run waits for.
+// Its context ends with its pool and at the end of Run. It is false, and the start does
+// not run, when Run is at its end already.
+func (e *Engine) goStart(ctx context.Context, s *pwStarting) bool {
+	p := s.pool
 	ctx, cancel := context.WithCancel(withoutRequest(ctx))
-	s := &pwStarting{pool: p, cancel: cancel}
+	s.cancel = cancel
 	e.mu.Lock()
 	e.starts[s] = struct{}{}
 	e.mu.Unlock()
@@ -49,7 +53,7 @@ func (e *Engine) goStart(ctx context.Context, p *pool, f func(ctx context.Contex
 		delete(e.starts, s)
 		e.mu.Unlock()
 	}
-	if !e.goFilter(func() { defer over(); f(ctx) }) {
+	if !e.goFilter(func() { defer over(); p.pwTurn(ctx, s) }) {
 		over()
 		return false
 	}
@@ -167,18 +171,22 @@ func (p *pool) pwLacks() (more bool, share int64) {
 		needs, wants = 1, 1
 	}
 	share = spreadShare
-	if p.total < needs {
+	if p.pwHas() < needs {
 		share = 100
 	}
 	return p.pwCount(max(needs, wants)), share
 }
 
+// pwHas returns how many instances the pool has in service or starting: all but those that
+// have left it and are not closed yet. Callers hold p.mu.
+func (p *pool) pwHas() int { return p.total - (p.pw.live - len(p.pw.all)) }
+
 // pwCount counts one more instance, which the caller then starts, unless the pool has want
-// of them already. After a start that failed one instance starts at a time, and none for
-// as long as the failed one took, so that a filter that hangs in its start keeps no more
-// than half a processor busy. Callers hold p.mu.
+// of them (pwHas), or N with those that are not closed yet. After a start that failed one
+// instance starts at a time, and none for as long as the failed one took, so that a filter
+// that hangs in its start keeps no more than half a processor busy. Callers hold p.mu.
 func (p *pool) pwCount(want int) bool {
-	if p.closed || p.total >= min(want, p.n) {
+	if p.closed || p.total >= p.n || p.pwHas() >= want {
 		return false
 	}
 	if p.configFailed {
@@ -213,10 +221,11 @@ func (p *pool) pwStart(ctx context.Context, share int64) bool {
 		return false
 	}
 	p.e.hold(p.d)
-	if p.e.goStart(ctx, p, p.pwTurn) {
+	s := &pwStarting{pool: p}
+	if p.e.goStart(ctx, s) {
 		return true
 	}
-	p.pwStarted(ctx, nil, 0, nil)
+	p.pwStarted(ctx, s, nil, 0, nil)
 	return false
 }
 
@@ -239,11 +248,11 @@ func (p *pool) pwComing(err error) error {
 	return fmt.Errorf("%w; the number of instances that are starting is %d", err, p.pw.starting)
 }
 
-// pwTurn is the start of an instance, once it has its turn. There is none any more when
+// pwTurn is the start s of an instance, once it has its turn. There is none any more when
 // the pool has closed until then, or has to wait after another start that failed.
-func (p *pool) pwTurn(ctx context.Context) {
+func (p *pool) pwTurn(ctx context.Context, s *pwStarting) {
 	if !p.e.turns.wait(ctx, p.pw.shared) {
-		p.pwStarted(ctx, nil, 0, nil)
+		p.pwStarted(ctx, s, nil, 0, nil)
 		return
 	}
 	began := p.e.clk.Now()
@@ -256,13 +265,21 @@ func (p *pool) pwTurn(ctx context.Context) {
 		inst, err = p.startInstance(ctx)
 	}
 	p.e.turns.leave(p.pw.shared)
-	p.pwStarted(ctx, inst, p.e.clk.Since(began), err)
+	p.pwStarted(ctx, s, inst, p.e.clk.Since(began), err)
 }
 
-// pwStarted ends the start of an instance: inst goes into service, or its memory is free
+// pwStarted ends the start s of an instance: inst goes into service, or its memory is free
 // again. A start that failed by itself with err, after it took that long, marks the pool
-// degraded (RZ-PLG-008).
-func (p *pool) pwStarted(ctx context.Context, inst *instance, took time.Duration, err error) {
+// degraded (RZ-PLG-008). The pool wants nothing any more of one that it has called off.
+func (p *pool) pwStarted(ctx context.Context, s *pwStarting, inst *instance, took time.Duration, err error) {
+	if !p.pwUncount(s) {
+		if inst != nil {
+			inst.close(ctx)
+		}
+		p.e.unreserve(p.memBytes)
+		p.e.drop(ctx, p.d)
+		return
+	}
 	if inst == nil {
 		p.e.unreserve(p.memBytes)
 	}
@@ -280,6 +297,29 @@ func (p *pool) pwStarted(ctx context.Context, inst *instance, took time.Duration
 	p.mu.Unlock()
 	p.wake()
 	p.e.drop(ctx, p.d)
+}
+
+// pwUncount has the pool count the start s no more, for pwStarted, and reports whether it
+// did until now.
+func (p *pool) pwUncount(s *pwStarting) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	counted := !s.uncounted
+	s.uncounted = true
+	return counted
+}
+
+// pwCallOff ends the starts of p that are under way, which p then counts no more: a Build
+// that gets p afterwards starts as many again as it needs. Callers hold e.mu and p.mu.
+func (e *Engine) pwCallOff(p *pool) {
+	for s := range e.starts {
+		if s.pool == p && !s.uncounted {
+			s.uncounted = true
+			s.cancel()
+			p.total--
+			p.pwOver()
+		}
+	}
 }
 
 // pwResult records for pwStarted how the last start ended. It says whether it failed by
@@ -380,7 +420,7 @@ func (p *pool) pwWarm(ctx context.Context, s poolSpec, fresh bool) (made int, er
 			if o.pw == nil {
 				p.e.trimReplaced(ctx, o)
 			} else {
-				o.trim(ctx)
+				o.pwTrim(ctx, s.binding)
 			}
 		}
 		before = nil
@@ -459,22 +499,57 @@ func (p *pool) pwServes(ctx context.Context, b *binding) {
 			if o.pw == nil {
 				p.e.trimReplaced(ctx, o)
 			} else {
-				o.pwReplaced(ctx)
+				o.pwReplaced(ctx, b)
 			}
 		}
 	})
 }
 
-// pwReplaced has a pool whose Policy another pool serves give back the instances without
-// a request, and start no more until a request comes that has none yet. What ran within
-// the last minute says nothing about what it will need.
-func (p *pool) pwReplaced(ctx context.Context) {
+// pwReplaced has a pool of older snapshots give back the instances without a request, as
+// the snapshot of b serves with another pool, and start no more until a request comes that
+// has none yet. What ran within the last minute says nothing about what it will need. This
+// may come late: a pool that a Build after that of b has got again keeps what it has.
+func (p *pool) pwReplaced(ctx context.Context, b *binding) {
+	p.pwLeaveService(b)
+	p.pwTrim(ctx, b)
+}
+
+// pwLeaveService marks for pwReplaced that another pool serves the Policy.
+func (p *pool) pwLeaveService(b *binding) {
+	p.e.mu.Lock() // No Build gets the pool meanwhile.
+	defer p.e.mu.Unlock()
 	p.mu.Lock()
-	p.pw.replaced, p.peaks = true, peakTracker{}
-	serves := len(p.pw.all) > 0
-	p.mu.Unlock()
-	if serves {
-		p.e.endStarts(p)
+	defer p.mu.Unlock()
+	if !p.pwOlder(b) {
+		return
 	}
-	p.trim(ctx)
+	p.pw.replaced, p.peaks = true, peakTracker{}
+	if len(p.pw.all) > 0 {
+		p.e.pwCallOff(p)
+	}
+}
+
+// pwOlder reports whether no Build of the Policy of b after that of b has p. Callers hold
+// p.mu.
+func (p *pool) pwOlder(b *binding) bool {
+	u := p.uses[b.policy]
+	return u == nil || u.build < b.build
+}
+
+// pwTrim has the pool give back the instances without a request down to max(1, busy), for
+// as long as no Build of the Policy of b after that of b has the pool.
+func (p *pool) pwTrim(ctx context.Context, b *binding) {
+	keep := func() int {
+		if !p.pwOlder(b) {
+			return p.n // All that it has.
+		}
+		return max(1, p.busy)
+	}
+	for {
+		pi, ended := p.pwSpare(keep)
+		if pi == nil {
+			return
+		}
+		p.pwFarewell(ctx, pi, ended)
+	}
 }

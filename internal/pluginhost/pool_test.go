@@ -718,6 +718,28 @@ func TestSwapPeaks(t *testing.T) {
 		}
 	})
 
+	t.Run("a change back while the old pool gives its instances back", func(t *testing.T) {
+		h := newHarness(t)
+		first := h.one(version("a", 1), buildOpts{})
+		serve(t, first, 3)
+		h.one(with(version("a", 1), "2"), buildOpts{})
+		hold(t, first.pool, filled(3)) // As if that had not given them back yet.
+		inst := h.e.takeIdle(first.pool)
+		if inst == nil {
+			t.Fatal("the old pool gives no instance back")
+		}
+		again := h.one(version("a", 1), buildOpts{})
+		if again.pool != first.pool {
+			t.Fatal("the configuration that comes back has another pool")
+		}
+		inst.close(t.Context())
+		h.e.unreserve(first.pool.memBytes)
+		h.e.trimReplaced(t.Context(), first.pool)
+		if got, want := instances(again.pool), filled(3); got != want || len(again.pool.idle) != want {
+			t.Errorf("the pool has %d instances, %d of them idle, want %d that are", got, len(again.pool.idle), want)
+		}
+	})
+
 	t.Run("a filter of the proxy-wasm ABI before it", func(t *testing.T) {
 		h := newHarness(t)
 		p := routePlugin(ht.NewFilter(newest), 8)

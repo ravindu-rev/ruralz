@@ -649,8 +649,10 @@ func (p *pool) pwFarewell(ctx context.Context, pi *pwInstance, ended []*pwContex
 // pwClosed closes an instance that has left the pool and takes back its run token. The
 // last one of a pool that is closed ends the hold of the pool on its digest.
 func (p *pool) pwClosed(ctx context.Context, pi *pwInstance) {
-	p.destroy(ctx, pi.inst)
-	if p.pwGone(pi) {
+	pi.inst.close(ctx)
+	last := p.pwGone(pi)
+	p.e.unreserve(p.memBytes)
+	if last {
 		p.e.letGo(ctx, p)
 	}
 }
@@ -661,6 +663,7 @@ func (p *pool) pwGone(pi *pwInstance) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.pwGiveBack(pi)
+	p.total--
 	p.pw.live--
 	p.pwGrant()
 	return p.closed && p.pw.live == 0
@@ -905,7 +908,7 @@ func (p *pool) pwNext() (pi *pwInstance, pc *pwContext, ended []*pwContext) {
 // pwShrink retires an instance without a request, for a pool that has more than keep in
 // service; false when it has no more, or each has a request.
 func (p *pool) pwShrink(ctx context.Context, keep int) bool {
-	pi, ended := p.pwSpare(keep)
+	pi, ended := p.pwSpare(func() int { return keep })
 	if pi == nil {
 		return false
 	}
@@ -913,12 +916,13 @@ func (p *pool) pwShrink(ctx context.Context, keep int) bool {
 	return true
 }
 
-// pwSpare takes an instance without a request out of service for pwShrink, and returns it
-// with its requests that are over.
-func (p *pool) pwSpare(keep int) (pi *pwInstance, ended []*pwContext) {
+// pwSpare takes an instance without a request out of service, and returns it with its
+// requests that are over, and nil when there is none or the pool has no more than keep
+// says, which runs with p.mu held.
+func (p *pool) pwSpare(keep func() int) (pi *pwInstance, ended []*pwContext) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.pw.all) <= keep || len(p.pw.open) == 0 || p.pw.open[0].pinned > 0 {
+	if len(p.pw.all) <= keep() || len(p.pw.open) == 0 || p.pw.open[0].pinned > 0 {
 		return nil, nil
 	}
 	pi = p.pw.open[0]

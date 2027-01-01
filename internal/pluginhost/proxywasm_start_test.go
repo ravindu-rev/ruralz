@@ -486,7 +486,11 @@ func TestFilterStartEndsWithItsPool(t *testing.T) {
 	}{
 		{"its pool closes", func(_ *harness, f *pwFilter) { _ = f.Close() }, false},
 		{"the Node stops", func(h *harness, _ *pwFilter) { h.stop() }, false},
-		{"another pool serves", func(h *harness, f *pwFilter) { f.pool.pwReplaced(h.t.Context()) }, true},
+		{"another pool serves", func(h *harness, f *pwFilter) {
+			next := *f.b
+			next.build++
+			f.pool.pwReplaced(h.t.Context(), &next)
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -661,6 +665,102 @@ func TestFilterRevisionComesBack(t *testing.T) {
 	first.pool.mu.Unlock()
 	pass(t, first, phase.OnResponse, x)
 	h.wantFailures(map[string]int{})
+}
+
+// TestFilterComesBackMeanwhile: the first request of a newer snapshot has the pool of the
+// older one give its instances back, on a goroutine of its own. When the Revision of the
+// older one comes back before that, or while it is under way, its pool has all that the
+// Policy needs, and the rest of that work takes nothing from it.
+func TestFilterComesBackMeanwhile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// until does what comes before the Build, and returns what follows it.
+		until func(h *harness, first *pwFilter, newer *binding) func()
+	}{
+		{"before it", func(*harness, *pwFilter, *binding) func() { return func() {} }},
+		{"once it is marked", func(_ *harness, first *pwFilter, newer *binding) func() {
+			first.pool.pwLeaveService(newer)
+			return func() {}
+		}},
+		{"as an instance says farewell", func(h *harness, first *pwFilter, newer *binding) func() {
+			hold(h.t, first.pool, 3)
+			first.pool.pwLeaveService(newer)
+			pi, ended := first.pool.pwSpare(func() int { return 1 })
+			if pi == nil {
+				h.t.Fatal("the pool gives no instance back")
+			}
+			return func() { first.pool.pwFarewell(h.t.Context(), pi, ended) }
+		}},
+		{"as the starts that it called off still run", func(h *harness, first *pwFilter, newer *binding) func() {
+			steer(h.t, first, hangs)
+			h.compute(first, 3)
+			h.begin(first, 3, 2)
+			first.pool.pwLeaveService(newer)
+			if got := [2]int{starting(first), instances(first.pool)}; got != [2]int{0, 1} {
+				h.t.Errorf("the pool counts %d starts and %d instances once it has called the starts off, want 0 and 1", got[0], got[1])
+			}
+			steer(h.t, first, works)
+			return func() {}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			p := routePlugin(steered(), 8)
+			first := h.filter(p, buildOpts{})
+			q := p
+			q.config = map[string]any{"v": 2}
+			second := h.filter(q, buildOpts{previous: first})
+			second.pool.mu.Lock()
+			second.pool.peaks.note(h.clk.Now(), 4, 4)
+			second.pool.mu.Unlock()
+			after := tc.until(h, first, second.b)
+
+			again := h.filter(p, buildOpts{previous: second})
+			if again.pool != first.pool {
+				t.Fatal("the Revision that comes back has another pool")
+			}
+			want := 4 + idleTarget(4)
+			if got := len(inService(again)); got != want {
+				t.Errorf("the pool has %d instances, want %d", got, want)
+			}
+			after()
+			first.pool.pwReplaced(t.Context(), second.b)
+			first.pool.mu.Lock()
+			if first.pool.pw.replaced {
+				t.Error("the late work of the snapshot between them takes the pool out of use")
+			}
+			first.pool.mu.Unlock()
+			if got := [2]int{len(inService(again)), instances(again.pool)}; got != [2]int{want, want} {
+				t.Errorf("the pool has %d instances in service of %d after that work, want %d of %[3]d", got[0], got[1], want)
+			}
+			eventually(t, "the memory is that of the instances that there are", func() bool {
+				return h.e.Reserved() == int64(instances(first.pool)+instances(second.pool))*DefaultMemoryBytes
+			})
+			h.wantFailures(map[string]int{})
+		})
+	}
+}
+
+// TestFilterStartCalledOff: an instance that starts in spite of its pool, which has called
+// the start off, closes and gives its memory back, and the pool does not count it.
+func TestFilterStartCalledOff(t *testing.T) {
+	h := newHarness(t)
+	f := h.filter(routePlugin(ht.NewFilter(newest), 8), buildOpts{})
+	before := h.e.Reserved()
+	if !h.e.reserve(DefaultMemoryBytes, false) || !h.e.hold(f.pool.d) {
+		t.Fatal("the instance does not fit")
+	}
+	inst, err := f.pool.startInstance(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.pool.pwStarted(t.Context(), &pwStarting{pool: f.pool, uncounted: true}, inst, 0, nil)
+	if !inst.mod.IsClosed() || h.e.Reserved() != before {
+		t.Errorf("the instance is closed %t, and the instances reserve %d bytes, want %d", inst.mod.IsClosed(), h.e.Reserved(), before)
+	}
+	if got := [2]int{len(inService(f)), instances(f.pool)}; got != [2]int{1, 1} {
+		t.Errorf("the pool has %d instances in service of %d, want the one before", got[0], got[1])
+	}
 }
 
 // TestFilterStartFunctions: while it starts a filter may log, read the clock, define its
