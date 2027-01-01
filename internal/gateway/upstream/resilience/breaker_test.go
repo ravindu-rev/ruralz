@@ -506,6 +506,34 @@ func TestBreakerResult(t *testing.T) {
 	}
 }
 
+// TestBrokerBreakerResult: a leg of a broker Upstream counts also when no
+// broker could be reached, and not when the broker refused its message for good.
+func TestBrokerBreakerResult(t *testing.T) {
+	tests := []struct {
+		name   string
+		failed bool
+		o      Outcome
+		final  bool
+		want   LegResult
+	}{
+		{"breaker gate", true, Outcome{Gate: GateBreaker}, false, LegNotCounted},
+		{"unconfirmed gate", true, Outcome{Gate: GateUnconfirmed}, false, LegNotCounted},
+		{"connect", true, Outcome{Kind: KindConnect, Attempts: 1}, false, LegFailure},
+		{"connect after retries", true, Outcome{Kind: KindConnect, Attempts: 3}, false, LegFailure},
+		{"timeout", true, Outcome{Kind: KindTimeout, Attempts: 1, Expired: true}, false, LegFailure},
+		{"refused for now", true, Outcome{Kind: KindRefused, Attempts: 2}, false, LegFailure},
+		{"refused for good", true, Outcome{Kind: KindRefused, Attempts: 1}, true, LegNotCounted},
+		{"refused for good after a retry", true, Outcome{Kind: KindRefused, Attempts: 2}, true, LegNotCounted},
+		{"failureWhen passes over the error", false, Outcome{Kind: KindRefused, Attempts: 1}, false, LegSuccess},
+		{"confirmed", false, Outcome{Responded: true, Attempts: 1}, false, LegSuccess},
+	}
+	for _, tt := range tests {
+		if got := BrokerBreakerResult(tt.failed, tt.o, tt.final); got != tt.want {
+			t.Errorf("%s: BrokerBreakerResult = %d, want %d", tt.name, got, tt.want)
+		}
+	}
+}
+
 // TestBreakerHotReload carries the state across a Hot Reload while
 // the new snapshot's thresholds apply to later calls; the window guard and
 // the 3 probe successes stay fixed.

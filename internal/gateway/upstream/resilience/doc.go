@@ -35,8 +35,9 @@
 //     needs Breaker.Admits: closed, or this leg the probe) and 3
 //     consecutive probe successes to close; failureWhen
 //     (EvalFailureWhen, the native form of expr.DefaultFailureWhen when
-//     absent) decides a leg's failure and BreakerResult whether it counts;
-//     Breaker.Stats reads it for /debug/upstreams;
+//     absent) decides a leg's failure and BreakerResult whether it counts,
+//     for a broker Upstream BrokerBreakerResult; Breaker.Stats reads it for
+//     /debug/upstreams;
 //   - the bulkhead: maxConnections in-flight attempts with a FIFO of at
 //     most maxPendingRequests waiters (Bulkhead), and the per-Endpoint
 //     in-flight cap (EndpointCap);

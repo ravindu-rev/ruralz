@@ -80,15 +80,30 @@ const (
 //     RZ-UP-008, RZ-UP-012) and a leg with no attempt are not counted.
 //   - A leg whose final error kind is connect counts only while more than
 //     EjectedMajorityPercent of the Endpoints are ejected, so a bad
-//     Endpoint or a lost zone never opens the breaker. The Endpoints of a
-//     broker Upstream are never ejected: it passes none, and its connect
-//     errors count like any other.
+//     Endpoint or a lost zone never opens the breaker.
 //   - Otherwise the leg is a failure when failed, else a success.
+//
+// A leg of a broker Upstream counts by BrokerBreakerResult.
 func BreakerResult(failed bool, o Outcome, ejected, endpoints int) LegResult {
 	switch {
 	case o.Attempts <= 0:
 		return LegNotCounted
 	case !o.Responded && o.Kind == KindConnect && ejected*100 <= endpoints*EjectedMajorityPercent:
+		return LegNotCounted
+	case failed:
+		return LegFailure
+	default:
+		return LegSuccess
+	}
+}
+
+// BrokerBreakerResult is BreakerResult for a leg of a kafka, nats or mqtt
+// Upstream. Nothing ejects a broker, so a connect error counts like any other
+// error. final says that the broker refused the message for good: it works, so
+// the leg does not count.
+func BrokerBreakerResult(failed bool, o Outcome, final bool) LegResult {
+	switch {
+	case o.Attempts <= 0 || final:
 		return LegNotCounted
 	case failed:
 		return LegFailure
