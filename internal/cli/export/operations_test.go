@@ -108,6 +108,19 @@ func TestOperationsQualify(t *testing.T) {
 			skip: "orders: an exact path holding { or } has no OpenAPI path",
 		},
 		{
+			name: "a Route that publishes to a message broker exports its path",
+			docs: []string{
+				upstreamYAML("orders", "kafka") + "  messaging: {topic: orders}\n", routeYAML("orders", "    path: {template: \"/v1/orders/{id}/events\"}\n    methods: [POST]\n", toUpstream("orders")),
+				upstreamYAML("jobs", "nats") + "  messaging: {topic: jobs}\n", routeYAML("jobs", "    path: {exact: /v1/jobs}\n    methods: [POST]\n", toUpstream("jobs")),
+				upstreamYAML("lamps", "mqtt") + "  messaging: {topic: lamps}\n", routeYAML("lamps", "    path: {exact: /v1/lamps}\n    methods: [PUT]\n", toUpstream("lamps")),
+			},
+			want: []opKey{
+				{"jobs", "POST", "/v1/jobs", "", "jobs", false},
+				{"lamps", "PUT", "/v1/lamps", "", "lamps", false},
+				{"orders", "POST", "/v1/orders/{id}/events", "id", "orders", false},
+			},
+		},
+		{
 			name: "an Upstream of another protocol",
 			docs: []string{upstreamYAML("feed", "websocket"), routeYAML("feed", "    path: {exact: /feed}\n", toUpstream("feed"))},
 			skip: `feed: Upstream "feed" speaks websocket, not http`,
