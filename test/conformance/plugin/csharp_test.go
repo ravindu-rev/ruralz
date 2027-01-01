@@ -540,6 +540,7 @@ func TestCSharpFaults(t *testing.T) {
 // TestCSharpLoadFaults: a Plugin that does so as it configures, or whose Configure
 // returns false, fails the activation, with what it logged.
 func TestCSharpLoadFaults(t *testing.T) {
+	csharpGuest(t, runtimeGuest) // Without the toolchain this ends the test, and not the goroutine below.
 	for _, f := range append(csharpFaults(), struct{ name, code, log string }{name: "refuses"}) {
 		t.Run(f.name, func(t *testing.T) {
 			clk, base := newClock()
