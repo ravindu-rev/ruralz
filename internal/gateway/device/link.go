@@ -14,10 +14,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt"
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/gateway/stream"
 	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 	"github.com/ravindu-rev/ruralz/pkg/config/v1alpha1"
 )

@@ -15,7 +15,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt"
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 )
 
 // until has the sign-in of every device expire after d.

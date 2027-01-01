@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt"
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 )
 
 // heard is what comes of the bytes that a device sends.

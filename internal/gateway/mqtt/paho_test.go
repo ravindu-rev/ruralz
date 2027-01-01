@@ -18,7 +18,7 @@ import (
 	"github.com/eclipse/paho.golang/paho"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt"
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 )
 
 // listen serves what connects to an address of the loopback interface, which it returns. around puts

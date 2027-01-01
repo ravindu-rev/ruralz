@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/clientaddr"
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 	"github.com/ravindu-rev/ruralz/internal/ulid"
 )
 

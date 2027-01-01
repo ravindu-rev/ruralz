@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt"
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 )
 
 // This file goes through the normative statements of MQTT 5.0 and of MQTT 3.1.1, which Appendix B of

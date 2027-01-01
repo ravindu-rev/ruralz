@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt"
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 )
 
 // TestShutdown: every device hears why its connection ends once the messages that run have ended and

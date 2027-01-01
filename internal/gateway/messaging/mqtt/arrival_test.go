@@ -17,7 +17,7 @@ import (
 	"github.com/eclipse/paho.golang/packets"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/messaging"
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 )
 
 // kept is a taker that takes every message and keeps it.

@@ -12,8 +12,8 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/filter"
 	"github.com/ravindu-rev/ruralz/internal/gateway/handler/handlertest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 

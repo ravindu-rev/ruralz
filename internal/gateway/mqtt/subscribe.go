@@ -3,7 +3,7 @@
 
 package mqtt
 
-import "github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+import "github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 
 // noSubscriptions is what a device is told that subscribes.
 const noSubscriptions = "this server takes messages and sends none"

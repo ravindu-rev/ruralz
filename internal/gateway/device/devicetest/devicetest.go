@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 )
 
 // patience is how long a device waits for the server until its test has failed.

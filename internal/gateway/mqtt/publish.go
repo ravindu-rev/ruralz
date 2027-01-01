@@ -8,8 +8,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
 	"github.com/ravindu-rev/ruralz/internal/jsonval"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 )
 
 // What a device is told of a message that the server itself refuses, as a request that fails for the

@@ -17,7 +17,7 @@ import (
 	"testing"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt"
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 	"github.com/ravindu-rev/ruralz/internal/testkit/pki"
 )
 

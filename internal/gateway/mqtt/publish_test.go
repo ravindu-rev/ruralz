@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt"
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
 	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 )
 
 // TestMessage: the Session gets everything that a PUBLISH says, as the device wrote it. 3.1.1 has no

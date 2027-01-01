@@ -11,7 +11,7 @@ import (
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 )
 
 // Server serves MQTT on the connections that a listener gives it.

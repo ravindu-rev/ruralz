@@ -16,9 +16,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/gateway/device"
 	"github.com/ravindu-rev/ruralz/internal/gateway/device/devicetest"
 	"github.com/ravindu-rev/ruralz/internal/gateway/ingress"
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
 	"github.com/ravindu-rev/ruralz/internal/gateway/snapshot"
 	"github.com/ravindu-rev/ruralz/internal/goroutine/goroutinetest"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/emit"
 )
 

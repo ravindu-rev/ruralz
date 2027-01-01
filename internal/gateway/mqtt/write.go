@@ -6,7 +6,7 @@ package mqtt
 import (
 	"errors"
 
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 )
 
 // keptBytes is the largest buffer for writes that a connection keeps. Answers that are due together

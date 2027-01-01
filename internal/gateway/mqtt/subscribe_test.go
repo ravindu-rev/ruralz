@@ -6,7 +6,7 @@ package mqtt_test
 import (
 	"testing"
 
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 )
 
 // noSubscriptions is what a device hears that subscribes.

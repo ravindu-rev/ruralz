@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ravindu-rev/ruralz/internal/gateway/mqtt/packet"
 	"github.com/ravindu-rev/ruralz/internal/goroutine"
+	"github.com/ravindu-rev/ruralz/internal/mqtt/packet"
 )
 
 // The times that a device has, on the Node clock. They are those of an HTTP client to which the
