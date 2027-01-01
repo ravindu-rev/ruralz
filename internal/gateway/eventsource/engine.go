@@ -109,17 +109,20 @@ func (e *Engine) Refresh() {
 	}
 	close(e.revised)
 	e.revised = make(chan struct{})
-	if snap := e.c.Snapshots.Active(); snap != nil {
-		for name, src := range snap.EventSources {
-			if e.sources[name] == nil {
-				s := newSource(e, src)
-				e.sources[name] = s
-				e.work.Go(s.run)
-			}
-		}
-	}
 	for _, s := range e.sources {
 		s.look(true)
+	}
+	snap := e.c.Snapshots.Active()
+	if snap == nil {
+		return
+	}
+	for name, src := range snap.EventSources {
+		if e.sources[name] == nil {
+			// Its goroutine begins with a look.
+			s := newSource(e, src)
+			e.sources[name] = s
+			e.work.Go(s.run)
+		}
 	}
 }
 
