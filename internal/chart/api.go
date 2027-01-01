@@ -209,7 +209,7 @@ type member struct {
 // alive reports whether the member runs, although the pod at its address
 // waits on an empty volume since the time since: it reported its status to
 // the leader after that and lately. The replica that lost the volume
-// stopped before.
+// stopped before. With the zero time it reports whether the member runs at all.
 func (m member) alive(since, now time.Time) bool {
 	return m.LastReport != nil && m.LastReport.After(since) && now.Sub(*m.LastReport) < aliveWindow
 }

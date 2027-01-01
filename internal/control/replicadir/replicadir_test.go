@@ -87,8 +87,8 @@ func TestInitAfterAStop(t *testing.T) {
 }
 
 // TestResetJoin removes what every interrupted join or first serve left
-// and refuses a directory that holds a Control Store or a complete
-// identity.
+// and refuses a directory that holds a Control Store, a complete identity or
+// the place of a replica on PostgreSQL, whose server ID stays.
 func TestResetJoin(t *testing.T) {
 	const id, addr = "01JRBPNC0000000000000000AA", "10.0.0.1:8092"
 	cert := func(t *testing.T, d Dir) {
@@ -134,6 +134,12 @@ func TestResetJoin(t *testing.T) {
 			}
 		}},
 		{name: "a Control Store", want: "Control Store", steps: store},
+		{name: "a replica on PostgreSQL", want: "in PostgreSQL", steps: func(t *testing.T, d Dir) {
+			if err := errors.Join(d.Init(id, addr), os.MkdirAll(filepath.Join(d.Root, "postgres"), 0o700),
+				os.WriteFile(filepath.Join(d.Root, "postgres", "applied.json"), nil, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := Dir{Root: t.TempDir()}

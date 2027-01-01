@@ -282,7 +282,7 @@ const (
 	maxAuditKeys = 16
 	// maxAuditNodes is how many Nodes an entry names.
 	maxAuditNodes = 5
-	// auditBatch bounds the audit entries of one Raft entry, which stays well
+	// auditBatch bounds the audit entries of one log entry, which stays well
 	// under controlstore.MaxEntryBytes whatever the number of Clusters.
 	auditBatch = 200
 )

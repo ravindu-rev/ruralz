@@ -365,8 +365,26 @@ func TestAnalyzeAWSDenylist(t *testing.T) {
 	}
 }
 
-// TestAnalyzeChartHelper: the Helm chart's helper links no Raft, no jwx and
-// no AWS SDK, at any major version or as a module below them, and links
+// TestAnalyzeControlStoreDrivers: ruralzd links none of the libraries of the
+// Control Store's drivers, which ruralz-control, and ruralz for its restore,
+// link freely.
+func TestAnalyzeControlStoreDrivers(t *testing.T) {
+	for _, module := range []string{"github.com/hashicorp/raft", "github.com/hashicorp/raft-boltdb/v2", "github.com/jackc/pgx/v5"} {
+		for _, binary := range []string{"ruralzd", "ruralz-control", "ruralz"} {
+			got, err := analyze(target{binary, "linux", "amd64"}, []goPackage{pkg(module, mod(module, "v9.0.0"))}, fakeFS(map[string][]legalText{module: lic(mitText)}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused := slices.ContainsFunc(got.findings, func(f string) bool { return strings.Contains(f, module+": ruralzd never links Raft or pgx") })
+			if want := binary == "ruralzd"; refused != want || !want && len(got.findings) != 0 {
+				t.Errorf("%s that links %s: findings = %q, want it refused: %v", binary, module, got.findings, want)
+			}
+		}
+	}
+}
+
+// TestAnalyzeChartHelper: the Helm chart's helper links no Raft, no pgx, no jwx
+// and no AWS SDK, at any major version or as a module below them, and links
 // client-go freely.
 func TestAnalyzeChartHelper(t *testing.T) {
 	kube := target{"ruralz-control-kube", "linux", "arm64"}
@@ -376,6 +394,7 @@ func TestAnalyzeChartHelper(t *testing.T) {
 	}{
 		{"github.com/hashicorp/raft", true},
 		{"github.com/hashicorp/raft-boltdb/v2", true},
+		{"github.com/jackc/pgx/v5", true},
 		{"github.com/lestrrat-go/jwx/v4", true},
 		{"github.com/aws/aws-sdk-go-v2/service/kms", true},
 		{"github.com/aws/smithy-go", true},

@@ -55,6 +55,10 @@ type site struct {
 	dir string
 	env environment
 
+	// postgres has the Control Store in PostgreSQL: the Jobs get no
+	// --join-secret and no right to one.
+	postgres bool
+
 	mu         sync.Mutex
 	listeners  map[string]string
 	credential string
@@ -67,19 +71,32 @@ type site struct {
 	fail       map[string]answered
 }
 
-// jobRules are the grants the chart gives both Jobs.
-func jobRules() []kubeapi.Rule {
-	return []kubeapi.Rule{
+// jobRules are the grants the chart gives both Jobs, those on the join Secret
+// only where replicas join.
+func jobRules(postgres bool) []kubeapi.Rule {
+	rules := []kubeapi.Rule{
 		{Resource: kubeapi.Pods, Verbs: []string{"list"}},
-		{Resource: kubeapi.Secrets, Verbs: []string{"get", "update"}, Names: []string{joinSecret}},
 		{Resource: kubeapi.ConfigMaps, Verbs: []string{"get", "update"}, Names: []string{pinsName, markerName}},
-		{Resource: kubeapi.Secrets, Verbs: []string{"create"}},
 		{Resource: kubeapi.ConfigMaps, Verbs: []string{"create"}},
 	}
+	if postgres {
+		return rules
+	}
+	return append(rules,
+		kubeapi.Rule{Resource: kubeapi.Secrets, Verbs: []string{"get", "update"}, Names: []string{joinSecret}},
+		kubeapi.Rule{Resource: kubeapi.Secrets, Verbs: []string{"create"}},
+	)
 }
 
 // newSite returns an install without a pod.
 func newSite(t *testing.T) *site {
+	t.Helper()
+	return newSiteOn(t, false)
+}
+
+// newSiteOn is newSite for an install whose Control Store is in PostgreSQL, or
+// not.
+func newSiteOn(t *testing.T, postgres bool) *site {
 	t.Helper()
 	api, err := kubeapi.New(kubeapi.Options{Namespace: "edge"})
 	if err != nil {
@@ -93,10 +110,10 @@ func newSite(t *testing.T) *site {
 	s := &site{
 		t: t, clk: clocktest.New(epoch()), api: api, ca: ca, dir: t.TempDir(), listeners: map[string]string{},
 		credential: restKey, trustRoot: fingerprint([]byte("the trust root")), serverCA: capin.Fingerprint(ca.Cert.Raw),
-		fail: map[string]answered{},
+		fail: map[string]answered{}, postgres: postgres,
 	}
 	account := filepath.Join(s.dir, "account")
-	if err := api.Account("job", jobRules()...).WriteFiles(account); err != nil {
+	if err := api.Account("job", jobRules(postgres)...).WriteFiles(account); err != nil {
 		t.Fatal(err)
 	}
 	s.store(restKey)
@@ -123,11 +140,14 @@ func (s *site) store(text string) {
 
 // args returns a Job's command line.
 func (s *site) args(command string, more ...string) []string {
-	return append([]string{
+	args := []string{
 		command, "--statefulset", statefulSet, "--selector", "app.kubernetes.io/component=control", "--labels", "app.kubernetes.io/instance=r1",
-		"--join-secret", joinSecret, "--pins", pinsName, "--marker", markerName, "--credential", filepath.Join(s.dir, "credential"),
-		"--replacement-secret", standing,
-	}, more...)
+		"--pins", pinsName, "--marker", markerName, "--credential", filepath.Join(s.dir, "credential"), "--replacement-secret", standing,
+	}
+	if !s.postgres {
+		args = append(args, "--join-secret", joinSecret)
+	}
+	return append(args, more...)
 }
 
 func (s *site) bootstrap(replicas int) *command {
@@ -215,6 +235,8 @@ func (s *site) answer(w http.ResponseWriter, r *http.Request, ordinal int) {
 		reply(http.StatusOK, map[string]any{"trustRootFingerprint": s.trustRoot, "serverCaFingerprint": s.serverCA, "storeEpoch": 1})
 	case call == "GET /api/v1/replicas":
 		reply(http.StatusOK, map[string]any{"replicas": s.members})
+	case call == "POST /api/v1/replicas" && s.postgres:
+		reply(http.StatusForbidden, map[string]any{"status": 403, "code": join.CodeRefused})
 	case call == "POST /api/v1/replicas":
 		tok := join.Token{ID: fmt.Sprintf("t%d", len(s.minted)+1), Secret: make([]byte, 32), Peer: address(0), PeerCA: s.serverCA, Expires: s.clk.Now().Add(join.TokenLifetime)}
 		s.minted = append(s.minted, tok.String())

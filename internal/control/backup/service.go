@@ -235,7 +235,7 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 }
 
 // Stream writes the backup to w: the header, the encrypted stream and,
-// once the backup is recorded through Raft with entry, its audit entry,
+// once the Control Store recorded the backup with entry, its audit entry,
 // in one entry, the signed trailer. A backup whose record fails has no
 // trailer, so no unaudited backup restores. by names who took it.
 func (p *Pending) Stream(ctx context.Context, w io.Writer, by string, entry func(Record) ([]byte, error)) (Result, error) {

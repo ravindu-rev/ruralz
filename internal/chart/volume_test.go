@@ -154,6 +154,68 @@ func TestVolumeOutcome(t *testing.T) {
 	}
 }
 
+// postgresConfig is a process configuration that has the Control Store in
+// PostgreSQL.
+func (p *pod) postgresConfig() string {
+	url := filepath.Join(p.files, "database-url")
+	p.write(url, "postgres://ruralz@database.example/ruralz")
+	return fmt.Sprintf(`{"controlStore":{"driver":%q,"postgres":{"urlFile":%q}}}`, config.DriverPostgres, url)
+}
+
+// TestVolumeOnPostgres: with the Control Store in PostgreSQL every pod serves,
+// whatever its volume holds, whether or not the install marker exists, and
+// without a look at the other replicas. A volume of the other driver is for
+// ruralz-control to refuse, so its pod waits for no join token either.
+func TestVolumeOnPostgres(t *testing.T) {
+	place := func(p *pod) {
+		if err := os.MkdirAll(filepath.Join(p.data, "postgres"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		p.write(filepath.Join(p.data, "postgres", "applied.json"), "{}")
+	}
+	for name, tc := range map[string]struct {
+		pod    string
+		raft   bool
+		volume func(p *pod)
+		marker bool
+		why    string
+	}{
+		"an empty volume at first install":                 {pod: "control-0", why: "joins nothing"},
+		"an empty volume at another ordinal":               {pod: "control-2", why: "joins nothing"},
+		"an empty volume after install":                    {pod: "control-1", marker: true, why: "joins nothing"},
+		"a replica":                                        {pod: "control-1", marker: true, why: "joins nothing", volume: place},
+		"the volume of a replica of Raft":                  {pod: "control-1", marker: true, why: "joins nothing", volume: func(p *pod) { identity(p.t, replicadir.Dir{Root: p.data}, true, true, true, true) }},
+		"over Raft, the volume of a replica of a database": {pod: "control-1", raft: true, marker: true, why: "whose Control Store is in PostgreSQL", volume: place},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPod(t, tc.pod)
+			if !tc.raft {
+				p.write(p.config, p.postgresConfig())
+			}
+			if tc.volume != nil {
+				tc.volume(p)
+			}
+			if tc.marker {
+				p.write(filepath.Join(p.marker, markerInstalled), "2027-01-01T00:00:00Z")
+			}
+			p.lookup = func(host string) ([]netip.Addr, error) {
+				t.Errorf("looked up %q", host)
+				return nil, errors.New("no lookup")
+			}
+			c := p.volume()
+			c.ends(ExitOK)
+			var got volumeReport
+			if p.report(&got); got.Outcome != outcomeServe || got.APIKey == "" {
+				t.Errorf("the report is %+v, want %s and the key of 8090", got, outcomeServe)
+			}
+			c.logs(tc.why)
+			if got := p.dials(); len(got) != 0 {
+				t.Errorf("the pod dialed %q", got)
+			}
+		})
+	}
+}
+
 // TestVolumeKeepsTheAPIKey: the key a report names stays the replica's own
 // through later runs.
 func TestVolumeKeepsTheAPIKey(t *testing.T) {
@@ -209,21 +271,32 @@ func TestVolumeSuppliedCertificate(t *testing.T) {
 
 // TestVolumeWaitsForFiles: a pod waits, and says what for, until the files
 // exist that ruralz-control would refuse to start without: those of a
-// first serve only when the pod is to make one.
+// first serve only when the pod is to make one, which with the Control Store in
+// PostgreSQL may be any pod before the install marker exists, and the
+// connection string only with that driver.
 func TestVolumeWaitsForFiles(t *testing.T) {
-	const cfg = `{"keyEncryptionKeyFile":"%[1]s/kek","trust":{"rootKeyFile":"%[1]s/root.pem"},` +
+	const cfg = `{"keyEncryptionKeyFile":"%[1]s/kek","trust":{"rootKeyFile":"%[1]s/root.pem"},"controlStore":{"driver":"%[2]s","postgres":{"urlFile":"%[1]s/url"}},` +
 		`"signer":{"driver":"vault-transit","vaultTransit":{"tokenFile":"%[1]s/vault"}},"git":{"credentialsFile":"%[1]s/git"}}`
 	for name, tc := range map[string]struct {
-		pod   string
-		waits []string
-		never []string
+		pod    string
+		driver string
+		marker bool
+		waits  []string
+		never  []string
 	}{
-		"the first replica": {pod: "control-0", waits: []string{"kek", "vault", "root.pem"}, never: []string{"git"}},
-		"another replica":   {pod: "control-1", waits: []string{"kek", "vault"}, never: []string{"git", "root.pem"}},
+		"the first replica":                 {pod: "control-0", driver: config.DriverRaft, waits: []string{"kek", "vault", "root.pem"}, never: []string{"git", "url"}},
+		"another replica":                   {pod: "control-1", driver: config.DriverRaft, waits: []string{"kek", "vault"}, never: []string{"git", "root.pem", "url"}},
+		"any replica on PostgreSQL":         {pod: "control-1", driver: config.DriverPostgres, waits: []string{"kek", "url", "vault", "root.pem"}, never: []string{"git"}},
+		"on PostgreSQL after the install":   {pod: "control-1", driver: config.DriverPostgres, marker: true, waits: []string{"kek", "url", "vault"}, never: []string{"git", "root.pem"}},
+		"ordinal 0 on PostgreSQL after it":  {pod: "control-0", driver: config.DriverPostgres, marker: true, waits: []string{"kek", "url", "vault"}, never: []string{"git", "root.pem"}},
+		"ordinal 0 on PostgreSQL before it": {pod: "control-0", driver: config.DriverPostgres, waits: []string{"kek", "url", "vault", "root.pem"}, never: []string{"git"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newPod(t, tc.pod)
-			p.write(p.config, fmt.Sprintf(cfg, p.files))
+			p.write(p.config, fmt.Sprintf(cfg, p.files, tc.driver))
+			if tc.marker {
+				p.write(filepath.Join(p.marker, markerInstalled), "2027-01-01T00:00:00Z")
+			}
 			c := p.volume()
 			for _, f := range tc.waits {
 				asleep(t, p.clk, pollInterval)
@@ -321,8 +394,9 @@ func TestVolumeFailures(t *testing.T) {
 
 // TestFilesOfTheProcessConfiguration holds the files volume waits for to
 // the process configuration: it finds every setting that names a file, and
-// each top-level setting with one is either read by every start, by a
-// first serve, or later, by the part that uses it.
+// each top-level setting with one is either read by every start, by every
+// start with the Control Store in PostgreSQL, by a first serve, or later, by
+// the part that uses it.
 func TestFilesOfTheProcessConfiguration(t *testing.T) {
 	var cfg config.Config
 	var want []string
@@ -339,9 +413,12 @@ func TestFilesOfTheProcessConfiguration(t *testing.T) {
 	if got := filesOf(m, slices.Collect(maps.Keys(m))); !slices.Equal(got, want) || len(want) < 20 {
 		t.Errorf("filesOf finds %d files:\n%q\nwant %d:\n%q", len(got), got, len(want), want)
 	}
-	later := []string{"git", "webhooks", "registries", "enrollment", "controlStore", "backup", "metrics"}
+	later := []string{"git", "webhooks", "registries", "enrollment", "backup", "metrics"}
 	class := map[string]int{}
-	for _, list := range [][]string{settingsOfStart(), settingsOfFirstServe(), later} {
+	if got, want := settingsOfStart(true), append(settingsOfStart(false), "controlStore"); !slices.Equal(got, want) {
+		t.Errorf("a start on PostgreSQL reads %q, want %q", got, want)
+	}
+	for _, list := range [][]string{settingsOfStart(true), settingsOfFirstServe(), later} {
 		for _, s := range list {
 			class[s]++
 			if _, ok := m[s]; !ok {

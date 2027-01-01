@@ -10,6 +10,10 @@ the token's peer CA fingerprint, and stores the certificate chain, the
 peer CA and the server ID the leader assigned. --advertise is the
 replica's own peer address, which its certificate names.
 
+Where the process configuration that RURALZ_CONFIG names keeps the Control
+Store in PostgreSQL, no replica joins and the command refuses with
+RZ-CP-007: start the new replica with ruralz control serve.
+
 Flags:
   --advertise HOST:8092   This replica's peer address (required)
   --data-dir PATH         The new replica's data directory; default RURALZ_DATA_DIR

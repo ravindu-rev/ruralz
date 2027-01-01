@@ -20,7 +20,6 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/control/access"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/netaddr"
 	"github.com/ravindu-rev/ruralz/internal/portlimit"
@@ -40,7 +39,7 @@ func (silentLeader) LeaderInfo() int64 { return 0 }
 
 func (s silentLeader) DialLeader(context.Context) (net.Conn, error) {
 	if !s.connects {
-		return nil, controlstore.Errorf(controlstore.ErrNoLeader, "dial the leader: controlstore: dial 192.0.2.1:8092: %w", raft.ErrSilent)
+		return nil, controlstore.Errorf(controlstore.ErrNoLeader, "dial the leader: controlstore: dial 192.0.2.1:8092: %w", controlstore.ErrSilent)
 	}
 	conn, leader := net.Pipe()
 	go func() {
@@ -74,7 +73,7 @@ func (c silencedConn) Write(p []byte) (int, error) {
 
 func silenced(err error) error {
 	if err != nil {
-		return raft.ErrSilent
+		return controlstore.ErrSilent
 	}
 	return nil
 }

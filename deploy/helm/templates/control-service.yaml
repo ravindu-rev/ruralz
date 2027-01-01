@@ -46,7 +46,9 @@ spec:
       targetPort: stream
 ---
 # The replicas' addresses, those of pods that are not ready included: a
-# replica dials its peers before any of them is ready.
+# replica dials its peers before any of them is ready. With the Control Store in
+# PostgreSQL it dials none, and the Service, which gives the pods their names,
+# has no port.
 apiVersion: v1
 kind: Service
 metadata:
@@ -60,10 +62,12 @@ spec:
   publishNotReadyAddresses: true
   selector:
     {{- include "ruralz.selector" $labels | nindent 4 }}
+  {{- if not (include "ruralz.onPostgres" .) }}
   ports:
     - name: peer
       port: 8092
       targetPort: peer
+  {{- end }}
 {{- if include "ruralz.conversionWebhook" . }}
 ---
 # The conversion webhook, which the API server alone calls. The leader names

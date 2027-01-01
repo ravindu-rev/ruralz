@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/control"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/postgres"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/gateway"
 	"github.com/ravindu-rev/ruralz/internal/gateway/admin"
@@ -71,6 +72,9 @@ type replica struct {
 	// config is the configuration file, and env the RURALZ_* variables.
 	config string
 	env    map[string]string
+	// urlFile holds the connection string of the deployment's database, ""
+	// over Raft.
+	urlFile string
 	// ports are the ports on 127.0.0.1 that stand for the replica's own.
 	ports map[int]int
 	log   *logBuffer
@@ -82,8 +86,8 @@ type replica struct {
 	exit chan int
 	// member is whether the replica was ever started, which it only is with a
 	// place in the membership, and running whether it serves: it was started,
-	// and neither stopped nor killed since. elected is whether raft made it
-	// the leader.
+	// and neither stopped nor killed since. elected is whether its Control
+	// Store made it the leader.
 	member           bool
 	running, elected atomic.Bool
 }
@@ -145,6 +149,10 @@ func (r *replica) start(t *testing.T) {
 				c.BinaryVersion = runs.version
 			}
 		},
+		Postgres: func(c *postgres.Config) {
+			c.Lease = leaseTime
+			c.Logger = slog.New(elections{Handler: c.Logger.Handler(), elected: &r.elected})
+		},
 		Stream:             r.d.tap.wrap(r),
 		Embedded:           true,
 		PasswordIterations: passwordIterations,
@@ -167,15 +175,20 @@ func (r *replica) start(t *testing.T) {
 // machine holds up for less stays.
 const electionTimeout = time.Second
 
+// leaseTime is how long the lease of a leader in a database lasts without a
+// renewal: a lost leader is replaced within it, and one that a busy machine
+// holds up for half of it stays.
+const leaseTime = 3 * time.Second
+
 // passwordIterations is the PBKDF2 cost of the suite's passwords. Every
 // deployment signs its people in, and under the race detector one hash of
 // the cost Ruralz Control asks of a password takes seconds.
 const passwordIterations = 1000
 
 // elections is the slog.Handler of a replica's Control Store. It notes when
-// the replica begins and ceases to lead as raft says so:
-// ruralz_control_leader_info tells it with the next page of /metrics, and
-// while the clock stands still there is none.
+// the replica begins and ceases to lead as raft says so, or the postgres
+// driver: ruralz_control_leader_info tells it with the next page of /metrics,
+// and while the clock stands still there is none.
 type elections struct {
 	slog.Handler
 	elected *atomic.Bool
@@ -184,9 +197,9 @@ type elections struct {
 // Handle passes a record on.
 func (h elections) Handle(ctx context.Context, r slog.Record) error {
 	switch r.Message {
-	case "entering leader state":
+	case "entering leader state", "leader services start":
 		h.elected.Store(true)
-	case "entering follower state", "entering candidate state":
+	case "entering follower state", "entering candidate state", "leader services stop":
 		h.elected.Store(false)
 	}
 	return h.Handler.Handle(ctx, r)
@@ -205,13 +218,19 @@ func (h elections) WithGroup(name string) slog.Handler {
 // ended waits for the end of the process, moving the clock meanwhile.
 func (r *replica) ended(t *testing.T) {
 	t.Helper()
+	r.endedWith(t, control.ExitOK)
+}
+
+// endedWith is ended for a process that ends with the exit code want.
+func (r *replica) endedWith(t *testing.T, want int) {
+	t.Helper()
 	if r.exit == nil {
 		return
 	}
 	code := waitExit(t, r.d.clk, "replica "+r.name, r.exit)
 	r.exit = nil
-	if code != control.ExitOK {
-		t.Errorf("replica %s ended with exit code %d, want %d", r.name, code, control.ExitOK)
+	if code != want {
+		t.Errorf("replica %s ended with exit code %d, want %d", r.name, code, want)
 	}
 }
 

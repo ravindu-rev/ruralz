@@ -7,9 +7,12 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -162,6 +165,49 @@ func TestKEK(t *testing.T) {
 	}
 	if _, err := kek(t).open("ca", "server", wrapped); !errors.Is(err, errUnwrap) {
 		t.Errorf("open under another KEK = %v", err)
+	}
+}
+
+// TestDerive: a derived key is HKDF-SHA-256 of the KEK, its purpose and its
+// salt, in the two steps of RFC 5869, so replicas of every release derive the
+// same one, and no other purpose, salt or KEK does.
+func TestDerive(t *testing.T) {
+	secret := bytes.Repeat([]byte{7}, KEKSize)
+	k, err := NewKEK(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := func(key []byte, parts ...string) []byte {
+		h := hmac.New(sha256.New, key)
+		for _, p := range parts {
+			h.Write([]byte(p))
+		}
+		return h.Sum(nil)
+	}
+	got, err := k.Derive("letter", []byte("salt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := mac(mac([]byte("salt"), string(secret)), "ruralz.derived-key.v1\x00letter", "\x01"); !bytes.Equal(got, want) {
+		t.Errorf("Derive = %x, want %x", got, want)
+	}
+	for name, tc := range map[string]struct {
+		k             *KEK
+		purpose, salt string
+	}{
+		"another purpose": {k, "other", "salt"},
+		"another salt":    {k, "letter", "other"},
+		"another KEK":     {kek(t), "letter", "salt"},
+	} {
+		other, err := tc.k.Derive(tc.purpose, []byte(tc.salt))
+		if err != nil || len(other) != KEKSize || bytes.Equal(other, got) {
+			t.Errorf("%s: Derive = %x, %v, want another key of %d bytes", name, other, err, KEKSize)
+		}
+	}
+	for _, format := range []string{"%v", "%+v", "%s"} {
+		if text := fmt.Sprintf(format, k); text != k.ID() {
+			t.Errorf("a KEK printed with %s = %q, want its ID", format, text)
+		}
 	}
 }
 
@@ -567,6 +613,75 @@ func TestRewrap(t *testing.T) {
 	}
 	if _, err := r.with(t, Options{KEK: old}).Signer(); code(err) != CodeKeyUnavailable {
 		t.Errorf("the previous KEK alone after the rewrap = %v, want RZ-CP-014", err)
+	}
+}
+
+// TestCheckKEK: a replica holds the key-encryption key of its deployment when
+// every key in the Control Store, an online key, a CA key or sealed bytes, is
+// wrapped under the one it has or the one that replaces; any other is named,
+// with no part of a key. A Control Store without keys, and an external online
+// key, which it does not hold, need none.
+func TestCheckKEK(t *testing.T) {
+	other := kek(t)
+	external := signed.KeySigner{Key: newKey(t)}
+	online := func(r *rig) {
+		if _, err := r.c.EnsureOnlineKey(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ca := func(r *rig) {
+		if err := r.c.SealKey(t.Context(), "ca", "node", newKey(t), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	totp := func(r *rig) {
+		put, err := r.c.SealBytesOp("totp", "alice", []byte("secret-bytes"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.store.Propose(t.Context(), controlstore.Proposal{Ops: []controlstore.Op{put}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		o    Options
+		fill func(r *rig)
+		// kek and previous are given the key that wrapped the keys.
+		kek, previous func(own *KEK) *KEK
+		// names is part of the key that the refusal names, empty for none.
+		names string
+	}{
+		{"no key yet", Options{}, func(*rig) {}, func(*KEK) *KEK { return other }, nil, ""},
+		{"the same key", Options{}, func(r *rig) { online(r); ca(r); totp(r) }, func(own *KEK) *KEK { return own }, nil, ""},
+		{"the key that it replaces", Options{}, func(r *rig) { online(r); ca(r); totp(r) }, func(*KEK) *KEK { return other }, func(own *KEK) *KEK { return own }, ""},
+		{"another key for an online key", Options{}, online, func(*KEK) *KEK { return other }, nil, "online/"},
+		{"another key for a CA key", Options{}, ca, func(*KEK) *KEK { return other }, nil, "ca/node"},
+		{"another key for sealed bytes", Options{}, totp, func(*KEK) *KEK { return other }, nil, "totp/alice"},
+		{"two other keys", Options{}, ca, func(*KEK) *KEK { return other }, func(*KEK) *KEK { return kek(t) }, "ca/node"},
+		{"an external online key", Options{External: external}, online, func(*KEK) *KEK { return other }, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, tc.o)
+			tc.fill(r)
+			var previous *KEK
+			if tc.previous != nil {
+				previous = tc.previous(r.kek)
+			}
+			var err error
+			if verr := r.store.View(func(v controlstore.View) { err = CheckKEK(v, tc.kek(r.kek), previous) }); verr != nil {
+				t.Fatal(verr)
+			}
+			if tc.names == "" {
+				if err != nil {
+					t.Errorf("CheckKEK = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.names) || !strings.Contains(err.Error(), r.kek.ID()) {
+				t.Errorf("CheckKEK = %v, want an error that names the key %s and the key-encryption key %s", err, tc.names, r.kek.ID())
+			}
+		})
 	}
 }
 

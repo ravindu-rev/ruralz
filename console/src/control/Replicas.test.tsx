@@ -42,7 +42,7 @@ describe("an answer of the leader", () => {
   const leaderless = new ProblemError({ ...problem, code: "RZ-CP-004" });
   const at = Date.now();
   const lost =
-    "No replica leads, so nobody can sign in and nothing can be changed until a majority of the voters is back. Nodes keep serving their active Revisions.";
+    "No replica leads, so nobody can sign in and nothing can be changed until a majority of the voters is back, or the PostgreSQL database if that holds the Control Store. Nodes keep serving their active Revisions.";
 
   test.each([
     ["is there while one leads", { data: "old", at, error: undefined }, false, "old, false"],

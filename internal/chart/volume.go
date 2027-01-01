@@ -35,6 +35,9 @@ const (
 	outcomeJoin = "join"
 )
 
+// driverPostgres is controlStore.driver of a Control Store in PostgreSQL.
+const driverPostgres = "postgres"
+
 // outcomeFile is where volume leaves its outcome for join, in the
 // directory the pod's init containers share.
 const outcomeFile = "outcome"
@@ -52,8 +55,9 @@ type volumeReport struct {
 // reports it. A directory that holds a replica serves; an empty one serves
 // only as the first replica of a new deployment: ordinal 0, while the
 // install marker is absent and no other replica answers. Any other joins.
-// It ends once every file exists without which ruralz-control refuses to
-// start, so a pod waits for an operator's Secret instead of failing.
+// With the Control Store in PostgreSQL every one serves. It ends once every
+// file exists without which ruralz-control refuses to start, so a pod waits
+// for an operator's Secret instead of failing.
 func (p *program) volume(ctx context.Context, args []string) error {
 	var marker, peers, state, message string
 	if err := parse(args, func(fs *flag.FlagSet) {
@@ -149,9 +153,9 @@ func (v *volumeRun) settle(ctx context.Context) (string, map[string]any, error) 
 		if err := json.Unmarshal(b, &cfg); err != nil {
 			return "", nil, fmt.Errorf("%s: %w", v.configFile, err)
 		}
-		missing := absent(filesOf(cfg, settingsOfStart()))
+		missing := absent(filesOf(cfg, settingsOfStart(onPostgres(cfg))))
 		if len(missing) == 0 {
-			outcome, first, err := v.decide(ctx)
+			outcome, first, err := v.decide(ctx, onPostgres(cfg))
 			var de *net.DNSError
 			if errors.As(err, &de) {
 				if v.waits.changed(err.Error()) {
@@ -182,9 +186,34 @@ func (v *volumeRun) settle(ctx context.Context) (string, map[string]any, error) 
 	}
 }
 
+// onPostgres reports whether the process configuration cfg has the Control
+// Store in PostgreSQL.
+func onPostgres(cfg map[string]any) bool {
+	store, _ := cfg["controlStore"].(map[string]any)
+	return store["driver"] == driverPostgres
+}
+
 // decide returns the outcome for the data directory, and whether it is to
 // serve as the first replica of a new deployment.
-func (v *volumeRun) decide(ctx context.Context) (outcome string, first bool, err error) {
+func (v *volumeRun) decide(ctx context.Context, postgres bool) (outcome string, first bool, err error) {
+	if postgres {
+		// Before the marker any replica may be the one that begins the
+		// deployment: the database says which.
+		installed, err := holdsKey(v.marker)
+		if err != nil {
+			return "", false, err
+		}
+		v.why = "a replica whose Control Store is in PostgreSQL joins nothing"
+		return outcomeServe, !installed, nil
+	}
+	if other, err := v.dir.OnPostgres(); err != nil {
+		return "", false, err
+	} else if other {
+		// ruralz-control refuses the directory and says what to do; a join
+		// would wait for a token that helps nothing.
+		v.why = "the data directory is of a replica whose Control Store is in PostgreSQL"
+		return outcomeServe, false, nil
+	}
 	_, hasID, err := v.dir.ServerID()
 	if err != nil {
 		return "", false, err
@@ -280,9 +309,14 @@ func holdsKey(dir string) (bool, error) {
 // settingsOfStart are the settings of the process configuration whose
 // files every start of ruralz-control reads, refusing it without them
 // (docs/architecture/04-control-plane-and-gitops.md "Process
-// configuration").
-func settingsOfStart() []string {
-	return []string{"keyEncryptionKeyFile", "previousKeyEncryptionKeyFile", "signer", "api", "telemetry", "audit"}
+// configuration"): those of the Control Store, its connection string, only
+// where that is in PostgreSQL.
+func settingsOfStart(postgres bool) []string {
+	settings := []string{"keyEncryptionKeyFile", "previousKeyEncryptionKeyFile", "signer", "api", "telemetry", "audit"}
+	if postgres {
+		settings = append(settings, "controlStore")
+	}
+	return settings
 }
 
 // settingsOfFirstServe are those only the first serve of a deployment

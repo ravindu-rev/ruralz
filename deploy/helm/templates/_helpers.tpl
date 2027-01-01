@@ -182,6 +182,25 @@ ruralz-control://{{ .Release.Name }}-control-stream.{{ .Release.Namespace }}.svc
 {{- end }}
 
 {{- /*
+ruralz.postgresDriver is "true" in the chart of a release that serves the
+postgres driver of the Control Store, Planned (M4: Multi-region). Without it
+checks.yaml refuses the driver, before an upgrade replaces a replica by one that
+does not start.
+*/ -}}
+{{- define "ruralz.postgresDriver" -}}
+{{- end }}
+
+{{- /*
+ruralz.onPostgres is "true" when the release keeps its Control Store in
+PostgreSQL. Its replicas join nothing and do not listen on 8092.
+*/ -}}
+{{- define "ruralz.onPostgres" -}}
+{{- if eq "postgres" (toString (get .Values.control.config "controlStore" | default dict).driver) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{- /*
 ruralz.conversionWebhook is "true" in the chart of a release that serves more
 than one version of ruralz.io, whose ruralz-control answers the conversion
 requests of the API server on 8093. It brings the port, its
@@ -240,14 +259,16 @@ Secret to a container that needs nothing else of it.
 
 {{- /*
 ruralz.jobFlags are the flags that both the bootstrap and the replacement Job
-take.
+take. Without --join-secret they mint no join token.
 */ -}}
 {{- define "ruralz.jobFlags" -}}
 {{- $release := .Release.Name -}}
 - --statefulset={{ $release }}-control
 - --selector=app.kubernetes.io/name=ruralz,app.kubernetes.io/instance={{ $release }},app.kubernetes.io/component=control
 - --labels=app.kubernetes.io/name=ruralz,app.kubernetes.io/instance={{ $release }},app.kubernetes.io/managed-by=ruralz-control-kube
+{{- if not (include "ruralz.onPostgres" .) }}
 - --join-secret={{ $release }}-control-join
+{{- end }}
 - --pins={{ $release }}-enrollment-pins
 - --marker={{ $release }}-control-installed
 - --replacement-secret={{ $release }}-control-replacement

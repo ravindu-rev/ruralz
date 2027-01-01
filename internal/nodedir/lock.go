@@ -46,6 +46,20 @@ func (d *Dir) TryLock() (*Lock, error) {
 	return &Lock{dir: d, f: f}, nil
 }
 
+// TryLockFile takes the lock that TryLock takes, on the file path, which it
+// creates when it is missing, for a data directory of another kind: that of a
+// Ruralz Control replica. It returns ErrLocked when another open file
+// description holds it, and an error matching errors.ErrUnsupported on
+// platforms without flock. The returned function drops the lock, as the end
+// of the process does.
+func TryLockFile(path string) (release func(), err error) {
+	f, err := lockFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return sync.OnceFunc(func() { _ = unlockFile(f) }), nil
+}
+
 // Dir returns the locked data directory.
 func (l *Lock) Dir() *Dir { return l.dir }
 

@@ -60,6 +60,13 @@ func severalVersions() bool { return len(servedVersions()) > 1 }
 // webhook, or of one without it.
 func webhookChart(t *testing.T, on bool) string {
 	t.Helper()
+	return switchedChart(t, "ruralz.conversionWebhook", on)
+}
+
+// switchedChart copies the chart with the named template, which says whether its
+// release serves something, turned on or off.
+func switchedChart(t *testing.T, template string, on bool) string {
+	t.Helper()
 	dir := copyChart(t)
 	file := filepath.Join(dir, "templates", "_helpers.tpl")
 	b, err := os.ReadFile(file) //nolint:gosec // G304: the copy under t.TempDir.
@@ -70,9 +77,9 @@ func webhookChart(t *testing.T, on bool) string {
 	if on {
 		body = "true"
 	}
-	define := regexp.MustCompile(`(?s)(\{\{- define "ruralz\.conversionWebhook" -\}\}\n).*?(\{\{- end \}\})`)
+	define := regexp.MustCompile(`(?s)(\{\{- define "` + regexp.QuoteMeta(template) + `" -\}\}\n).*?(\{\{- end \}\})`)
 	if n := len(define.FindAll(b, -1)); n != 1 {
-		t.Fatalf("the chart defines ruralz.conversionWebhook %d times", n)
+		t.Fatalf("the chart defines %s %d times", template, n)
 	}
 	b = define.ReplaceAll(b, []byte("${1}"+body+"\n${2}"))
 	if err := os.WriteFile(file, b, 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.

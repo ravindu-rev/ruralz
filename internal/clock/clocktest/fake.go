@@ -142,6 +142,19 @@ func (f *Fake) Pending() int {
 	return len(f.timers)
 }
 
+// Next returns when the first armed timer is due; false while none is armed. A
+// test that advances from one deadline to the next, and lets the goroutines a
+// timer woke come to rest in between, has each of them see the time it was
+// woken at.
+func (f *Fake) Next() (time.Time, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.timers) == 0 {
+		return time.Time{}, false
+	}
+	return slices.MinFunc(f.timers, func(a, b *fakeTimer) int { return a.at.Compare(b.at) }).at, true
+}
+
 // BlockUntil blocks until exactly n timers are armed, the count Pending
 // returns, or until ctx is done, returning ctx.Err() then. A test calls it
 // before Advance to wait until the goroutines it drives have armed the

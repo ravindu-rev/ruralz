@@ -377,15 +377,17 @@ func matches(selector, labels map[string]string) bool {
 	return len(selector) > 0
 }
 
-// eachValues runs f over the render of every values file, and over that of the
+// eachValues runs f over the render of every values file, over that of the
 // chart with the conversion webhook for a release that reads objects, which
-// has the clean-up Job.
+// has the clean-up Job, and over that of a release whose Control Store is in
+// PostgreSQL.
 func eachValues(t *testing.T, f func(t *testing.T, name string, m manifest)) {
 	t.Helper()
 	for _, name := range valuesFiles(t) {
 		t.Run(name, func(t *testing.T) { f(t, name, render(t, name)) })
 	}
 	t.Run("crd, with the conversion webhook", func(t *testing.T) { f(t, "crd", renderChart(t, webhookChart(t, true), "", "crd")) })
+	t.Run("defaults, with the postgres driver", func(t *testing.T) { f(t, "defaults", renderPostgres(t, "defaults")) })
 }
 
 // keys returns the sorted keys of a map.

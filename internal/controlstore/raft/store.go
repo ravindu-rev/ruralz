@@ -25,7 +25,6 @@ package raft
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -42,15 +41,10 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/contentdir"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/upkeep"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
-
-// ReportInterval is how often every replica reports its status to the
-// leader over the status-forwarding class: the 5 s (target) cadence of
-// status forwarding (docs/architecture/04-control-plane-and-gitops.md
-// "Replica roles"). A replica also reports at once when the leader
-// changes and after each snapshot.
-const ReportInterval = 5 * time.Second
 
 // snapshotsKept is how many state-machine snapshots a replica keeps: two
 // (docs/operations/03-capacity-planning.md "Ruralz Control sizing").
@@ -110,12 +104,12 @@ type Config struct {
 	CommitTimeout      time.Duration
 	// ForwardHandler and JoinHandler serve the write-forwarding and Join
 	// classes; a connection of a class without one closes.
-	ForwardHandler Handler
-	JoinHandler    Handler
+	ForwardHandler controlstore.Handler
+	JoinHandler    controlstore.Handler
 	// StatusHandler serves, on the leader, the status-forwarding requests
 	// of kinds other than the store's own replica reports, which
 	// followers send with SendStatus; nil refuses them.
-	StatusHandler func(ctx context.Context, from controlstore.PeerIdentity, kind string, payload json.RawMessage) (json.RawMessage, error)
+	StatusHandler controlstore.StatusHandler
 	// beforeInitVersion, set only by tests, runs before a new store's first
 	// leader proposes the Control Store version.
 	beforeInitVersion func()
@@ -127,8 +121,11 @@ type Config struct {
 	OnHalt func(*controlstore.HaltError)
 }
 
-// Store is one replica's Control Store on Raft.
+// Store is one replica's Control Store on Raft. Its Keeper does what no
+// driver does its own way.
 type Store struct {
+	*upkeep.Keeper
+
 	cfg     Config
 	id      controlstore.ServerID
 	binary  controlstore.Version
@@ -136,7 +133,7 @@ type Store struct {
 	rclk    clock.Clock
 	log     *slog.Logger
 	machine *controlstore.Machine
-	content *contentStore
+	content *contentdir.Dir
 	logs    *commitLog
 	snaps   *hraft.FileSnapshotStore
 	trans   *transport
@@ -162,25 +159,19 @@ type Store struct {
 	leadChanged chan struct{}
 	leaderUntil time.Time
 	halted      *controlstore.HaltError
-	// tunedCh is closed and replaced at each SetTimedSoak and
-	// SetAuditRetention, waking the leader loops that use them.
-	tunedCh chan struct{}
-	closed  bool
+	closed      bool
 	// drained is set once no raft call starts any more.
 	drained bool
-	live    map[controlstore.ServerID]liveReport
-
-	// soak and retention hold the timed soak and the audit retention,
-	// which a process configuration reload changes.
-	soak      atomic.Int64
-	retention atomic.Int64
+	// steppedDown is set once the replica tried to hand leadership over for a
+	// stop.
+	steppedDown atomic.Bool
 
 	// beforeBarrier, set only by tests, runs when this replica becomes
 	// raft leader, before its Barrier.
 	beforeBarrier atomic.Pointer[func()]
-	// afterShutdownTransfer, set only by tests, gets the result of the
-	// leadership transfer of a stopping leader.
-	afterShutdownTransfer atomic.Pointer[func(error)]
+	// afterStepDown, set only by tests, gets the result of the leadership
+	// transfer of a stopping leader.
+	afterStepDown atomic.Pointer[func(error)]
 	// beforeTransfer, set only by tests, runs before each leadership
 	// transfer attempt; an error it returns fails the attempt.
 	beforeTransfer atomic.Pointer[func() error]
@@ -193,14 +184,8 @@ type leadState struct {
 	lost    chan struct{}
 }
 
-// liveReport is the leader's newest status report from one replica.
-type liveReport struct {
-	status replicaStatus
-	at     time.Time
-}
-
 // Compile-time check of the contract.
-var _ controlstore.Store = (*Store)(nil)
+var _ controlstore.Replica = (*Store)(nil)
 
 // validate checks the configuration.
 func (c *Config) validate() (controlstore.Version, error) {
@@ -213,10 +198,9 @@ func (c *Config) validate() (controlstore.Version, error) {
 		return controlstore.Version{}, fmt.Errorf("%w: an 8092 listener", controlstore.ErrInvalid)
 	case c.TLS == nil:
 		return controlstore.Version{}, fmt.Errorf("%w: peer TLS credentials", controlstore.ErrInvalid)
-	case c.TimedSoak < 0 || c.AuditRetention < 0:
-		return controlstore.Version{}, fmt.Errorf("%w: a negative timed soak or audit retention", controlstore.ErrInvalid)
-	case c.TimedSoak > 0 && c.TimedFinalizeAudit == nil:
-		return controlstore.Version{}, fmt.Errorf("%w: a timed soak needs its audit entry", controlstore.ErrInvalid)
+	}
+	if err := upkeep.CheckSettings(c.AuditRetention, c.TimedSoak, c.TimedFinalizeAudit); err != nil {
+		return controlstore.Version{}, err
 	}
 	if err := c.ServerID.Validate(); err != nil {
 		return controlstore.Version{}, err
@@ -243,18 +227,18 @@ func Open(cfg Config) (*Store, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
-	if cfg.AuditRetention <= 0 {
-		cfg.AuditRetention = controlstore.DefaultAuditRetention
-	}
 	s := &Store{
 		cfg: cfg, id: cfg.ServerID, binary: binary, clk: cfg.Clock, rclk: clock.Real(),
 		log:     cfg.Logger.With(slog.String(catalog.KeyComponent, "controlstore")),
 		machine: controlstore.NewMachine(binary), ready: make(chan struct{}),
 		fetchCh: make(chan struct{}, 1), reportCh: make(chan struct{}, 1), truncCh: make(chan struct{}, 1), haltCh: make(chan struct{}, 1),
-		leadChanged: make(chan struct{}), live: map[controlstore.ServerID]liveReport{}, tunedCh: make(chan struct{}),
+		leadChanged: make(chan struct{}),
 	}
-	s.soak.Store(int64(cfg.TimedSoak))
-	s.retention.Store(int64(cfg.AuditRetention))
+	s.Keeper = upkeep.New(upkeep.Config{
+		Machine: s.machine, Clock: s.clk, Logger: s.log, Check: s.check, CheckLeader: s.checkLeader, Commit: s.propose,
+		Admit: s.admit, StatusHandler: cfg.StatusHandler,
+		AuditRetention: cfg.AuditRetention, TimedSoak: cfg.TimedSoak, TimedFinalizeAudit: cfg.TimedFinalizeAudit,
+	})
 	s.started = s.rclk.Now()
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	if err := s.open(); err != nil {
@@ -284,7 +268,7 @@ func (s *Store) open() error {
 	}
 	rlog := newRaftLogger(s.cfg.Logger)
 	var err error
-	if s.content, err = openContent(filepath.Join(dir, "content"), s.referenced); err != nil {
+	if s.content, err = contentdir.Open(filepath.Join(dir, "content"), s.referenced); err != nil {
 		return err
 	}
 	if s.logs, err = openLog(filepath.Join(dir, "raft", "raft.db")); err != nil {
@@ -301,7 +285,7 @@ func (s *Store) open() error {
 	if s.cfg.peerClock != nil {
 		peerClock = s.cfg.peerClock
 	}
-	s.trans = newTransport(s.cfg.Listener, s.cfg.Address, s.cfg.TLS, s.clk, peerClock, s.log, s.authorizePeer, map[controlstore.Class]Handler{
+	s.trans = newTransport(s.cfg.Listener, s.cfg.Address, s.cfg.TLS, s.clk, peerClock, s.log, s.authorizePeer, map[controlstore.Class]controlstore.Handler{
 		controlstore.ClassContent: s.serveContent,
 		controlstore.ClassStatus:  s.serveStatus,
 		controlstore.ClassForward: s.cfg.ForwardHandler,
@@ -406,7 +390,7 @@ func (s *Store) applyLocal(l *hraft.Log) error {
 			}
 			return err
 		}
-		s.content.release(res.Released)
+		s.content.Release(res.Released)
 	case hraft.LogConfiguration:
 		s.machine.SetConfiguration(l.Index, members(hraft.DecodeConfiguration(l.Data)))
 	default:
@@ -494,6 +478,12 @@ func (s *Store) ServerID() controlstore.ServerID { return s.id }
 // Ready is closed once the Control Store loaded.
 func (s *Store) Ready() <-chan struct{} { return s.ready }
 
+// Waiting returns "": the Control Store loads from this replica's own disk.
+func (s *Store) Waiting() string { return "" }
+
+// WriteQuorum returns how many of voters voters a write needs, a majority.
+func (s *Store) WriteQuorum(voters int) int { return voters/2 + 1 }
+
 // Halted returns the halt that stopped this replica, or nil.
 func (s *Store) Halted() error {
 	if h := s.haltErr(); h != nil {
@@ -571,19 +561,10 @@ func (s *Store) referenced(d controlstore.Digest) bool {
 	return ok
 }
 
-// authorizePeer is the transport's membership rule: a revoked server ID is
-// refused, and once this replica knows the membership, so is one that is
-// neither a member nor pending.
+// authorizePeer is the transport's membership rule.
 func (s *Store) authorizePeer(p controlstore.PeerIdentity) error {
 	var err error
-	s.machine.View(func(v controlstore.View) {
-		switch _, pending := v.PendingMember(p.ServerID); {
-		case v.Revoked(p.ServerID):
-			err = fmt.Errorf("server %s is revoked", p.ServerID)
-		case v.KnowsMembers() && !v.IsMember(p.ServerID) && !pending:
-			err = fmt.Errorf("server %s is neither a member nor pending", p.ServerID)
-		}
-	})
+	s.machine.View(func(v controlstore.View) { err = v.RefusesPeer(p.ServerID) })
 	return err
 }
 
@@ -595,10 +576,8 @@ func signal(ch chan struct{}) {
 	}
 }
 
-// Shutdown transfers leadership when this replica leads and another voter
-// exists, waiting up to TransferWait on the store's clock or until ctx
-// ends, then stops raft, the transport and the background work and closes
-// the stores.
+// Shutdown steps down, unless the replica did, then stops raft, the transport
+// and the background work and closes the stores.
 func (s *Store) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	if s.closed {
@@ -607,18 +586,8 @@ func (s *Store) Shutdown(ctx context.Context) error {
 	}
 	s.closed = true
 	s.mu.Unlock()
-	if s.r.State() == hraft.Leader && len(s.otherVoters()) > 0 {
-		tctx, cancel := context.WithCancel(ctx)
-		t := s.clk.AfterFunc(controlstore.TransferWait, cancel)
-		err := s.transferLeadership(tctx)
-		if hook := s.afterShutdownTransfer.Load(); hook != nil {
-			(*hook)(err)
-		}
-		if err != nil {
-			s.log.WarnContext(ctx, "leadership transfer at shutdown failed", slog.String(catalog.KeyError, err.Error()))
-		}
-		t.Stop()
-		cancel()
+	if err := s.StepDown(ctx); err != nil {
+		s.log.WarnContext(ctx, "leadership transfer at shutdown failed", slog.String(catalog.KeyError, err.Error()))
 	}
 	s.cancel()
 	s.drain()
@@ -707,7 +676,7 @@ func (f *fsm) Apply(l *hraft.Log) any {
 		return &applyResponse{err: err}
 	}
 	f.s.logs.noteApplied(l.Index)
-	f.s.content.release(res.Released)
+	f.s.content.Release(res.Released)
 	if res.Advanced {
 		signal(f.s.truncCh)
 	}

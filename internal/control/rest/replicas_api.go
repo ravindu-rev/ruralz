@@ -147,8 +147,12 @@ type joinTokenAnswer struct {
 }
 
 // createJoinToken mints a join token naming the leader's peer address;
-// one the bootstrap credential mints keeps it valid until redeemed.
+// one the bootstrap credential mints keeps it valid until redeemed. Where no
+// replica joins, it says what a new one needs instead.
 func (s *Server) createJoinToken(w http.ResponseWriter, req *request) error {
+	if s.o.Joiner == nil {
+		return join.ErrPostgres
+	}
 	opts := join.MintOptions{
 		Peer: s.o.Advertise,
 		Audit: func(id string) ([]byte, error) {

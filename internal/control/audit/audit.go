@@ -4,9 +4,10 @@
 // Package audit is the audit entry of Ruralz Control
 // (docs/architecture/04-control-plane-and-gitops.md "Audit and security",
 // docs/architecture/08-security-and-identity.md "Audit log" and
-// "Compliance"). Every state change commits one entry through Raft before
-// the write returns, in the change's own entry: its time, actor, role,
-// action, target, any digests, source address and result, never a secret.
+// "Compliance"). Every state change commits one audit entry before the
+// write returns, in the change's own entry of the Control Store's log: its
+// time, actor, role, action, target, any digests, source address and result,
+// never a secret.
 // The Control Store numbers entries and seals them into hash-chained
 // segments; an entry's bytes are the RFC 8785 canonical JSON of Entry, so
 // they never depend on the encoder.
@@ -30,7 +31,8 @@ const (
 	// ActionCACreated: the first serve generated or loaded a CA.
 	ActionCACreated = "control.ca.created"
 	// ActionReplicaJoined: a join token was redeemed and a pending
-	// member recorded.
+	// member recorded, or, where the Control Store is in PostgreSQL, a
+	// replica became a member, or came back at another address.
 	ActionReplicaJoined = "control.replica.joined"
 	// ActionTrustPolicyChanged: a trust policy, anchor set, root link or
 	// signing key changed.
@@ -183,7 +185,7 @@ type Segment struct {
 	Entries  []SealedEntry `json:"entries"`
 }
 
-// SealedEntry is one entry of a segment: its sequence number, the Raft
+// SealedEntry is one entry of a segment: its sequence number, the log
 // index and time it committed at, and its bytes.
 type SealedEntry struct {
 	Seq   uint64          `json:"seq"`

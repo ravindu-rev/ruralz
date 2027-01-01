@@ -6,13 +6,15 @@
 # runs these targets, and `make help` lists them. Before opening a pull
 # request run what it runs:
 #   make lint dco supply-chain test integration console
-# make integration needs a local redis-server, and Docker for the container
-# kinds of the State Store, the message brokers, the OCI registry and the
-# Autobahn test suite. make lint, test, supply-chain and integration, and make
-# generate and the release targets, also need rustup, which installs the
-# toolchain that the rust-toolchain.toml of each Cargo workspace, and of the
-# TypeScript PDK's engine, pins; the Plugin ABI suite skips a PDK whose
-# toolchain is missing unless RURALZ_TEST_PDK_TOOLCHAINS=required, as in CI.
+# make integration needs a local redis-server, the programs of PostgreSQL 15 or
+# newer, on PATH or where RURALZ_TEST_POSTGRES_BIN says, and Docker for the
+# container kinds of the State Store and of PostgreSQL, the message brokers, the
+# OCI registry and the Autobahn test suite. make lint, test, supply-chain and
+# integration, and make generate and the release targets, also need rustup,
+# which installs the toolchain that the rust-toolchain.toml of each Cargo
+# workspace, and of the TypeScript PDK's engine, pins; the Plugin ABI suite
+# skips a PDK whose toolchain is missing unless
+# RURALZ_TEST_PDK_TOOLCHAINS=required, as in CI.
 
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -148,10 +150,12 @@ CHART_VALUES := $(wildcard test/integration/chart/testdata/values/*.yaml)
 UNIT_TIMEOUT ?= 30m
 
 # make integration. RURALZ_TEST_STATESTORE (process, container or
-# process,container) and RURALZ_TEST_REDIS_SERVER select the State Store
-# flavors, the container one with the message brokers, the OCI registry and the
-# Autobahn test suite (docs/engineering/03-testing-and-quality-strategy.md,
-# "Integration tests").
+# process,container) selects the flavors of the State Store's servers and of
+# the Control Store's PostgreSQL, the container one with the message brokers,
+# the OCI registry and the Autobahn test suite. RURALZ_TEST_REDIS_SERVER and
+# RURALZ_TEST_POSTGRES_BIN, the directory with initdb, pg_ctl and postgres, name
+# the programs of the process one where they are not on PATH
+# (docs/engineering/03-testing-and-quality-strategy.md, "Integration tests").
 # RURALZ_TEST_KUBERNETES=apiserver adds the official API servers of Kubernetes,
 # which make kubernetes then installs, to the Helm chart suite and the golden
 # tests of the CRDs ("API servers of Kubernetes" there).
@@ -391,7 +395,7 @@ test-nocgo: ## The tests in the shipped CGO_ENABLED=0 configuration, of the modu
 # releasekit pdk-next reads the whole history and every tag, which a
 # contributor's shallow clone lacks, so it is skipped there; in CI a shallow
 # clone fails.
-supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and the Go PDK, then depgate: licenses (G2), crypto (G3), the Raft, jwx, AWS SDK and MaxMind DB reader denylists of the binaries that must not link them, no test support in a binary, advisory floors; then the modules and crates the Plugin PDKs ship and what a C# Plugin links, against the legal files they publish, and releasekit pdk-next: a changed PDK raises its version
+supply-chain: $(GOVULNCHECK) ## go mod verify and govulncheck on the module and the Go PDK, then depgate: licenses (G2), crypto (G3), the Raft, pgx, jwx, AWS SDK and MaxMind DB reader denylists of the binaries that must not link them, no test support in a binary, advisory floors; then the modules and crates the Plugin PDKs ship and what a C# Plugin links, against the legal files they publish, and releasekit pdk-next: a changed PDK raises its version
 	go mod verify
 	$(GOVULNCHECK) ./...
 	go run ./internal/tool/depgate

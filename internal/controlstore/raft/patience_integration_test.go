@@ -211,7 +211,7 @@ func TestLeaderVanishes(t *testing.T) {
 			}
 			return json.Marshal(string(self) + " answers " + string(from.ServerID))
 		}
-		cfg.ForwardHandler = func(_ context.Context, pc *PeerConn) {
+		cfg.ForwardHandler = func(_ context.Context, pc *controlstore.PeerConn) {
 			if !leads(self) {
 				_, _ = io.WriteString(pc, string(self))
 				return
@@ -307,8 +307,8 @@ func TestLeaderVanishes(t *testing.T) {
 		if err := w.status(); err != nil || string(w.said) != string(says) {
 			t.Errorf("the status of %s is answered %s, %v, want %s", f.id, w.said, err, says)
 		}
-		if err := w.answer(); !errors.Is(err, ErrSilent) {
-			t.Errorf("the forwarded request of %s ends with %v, want %v", f.id, err, ErrSilent)
+		if err := w.answer(); !errors.Is(err, controlstore.ErrSilent) {
+			t.Errorf("the forwarded request of %s ends with %v, want %v", f.id, err, controlstore.ErrSilent)
 		}
 		err := w.dial()
 		if f == next {
@@ -328,8 +328,8 @@ func TestLeaderVanishes(t *testing.T) {
 	for range followers {
 		select {
 		case err := <-served:
-			if !errors.Is(err, ErrSilent) {
-				t.Errorf("the old leader's side of a forwarded request ends with %v, want %v", err, ErrSilent)
+			if !errors.Is(err, controlstore.ErrSilent) {
+				t.Errorf("the old leader's side of a forwarded request ends with %v, want %v", err, controlstore.ErrSilent)
 			}
 		case <-waitCtx(t).Done():
 			t.Fatal("the old leader still serves a forwarded request")

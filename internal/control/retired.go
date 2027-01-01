@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,9 +36,6 @@ const detailRetired = "a retirement record names this deployment, which a restor
 // joining replica, while 8092 keeps the Control Store going, so every other
 // replica learns of the record, and 9902 reports what happened.
 type retirement struct {
-	// kept is the record the data directory held at start, which the leader
-	// has yet to commit; nil for none.
-	kept *signed.Envelope
 	// told is closed when a Node presented the record, committed when the
 	// Control Store holds it.
 	told, committed chan struct{}
@@ -53,35 +49,43 @@ func newRetirement() *retirement {
 	return &retirement{told: make(chan struct{}), committed: make(chan struct{})}
 }
 
+// heldRetirement returns the retirement record that the data directory keeps,
+// one that a Node presented before the leader could commit it, if there is any.
+func (r *replica) heldRetirement() (record signed.Envelope, held bool, err error) {
+	raw, held, err := r.dir.Retirement()
+	if err != nil || !held {
+		return signed.Envelope{}, false, err
+	}
+	if record, err = signed.ParseEnvelope(raw); err != nil {
+		return signed.Envelope{}, false, fmt.Errorf("the retirement record in %s: %w", r.dir.Root, err)
+	}
+	return record, true, nil
+}
+
 // retiredAtStart reports whether the replica must not serve 8090 and 8091 at
 // all: its Control Store holds the retirement record of its deployment, or
-// its data directory holds one a Node presented before the leader could
-// commit it, which the leader is then given again. A record in the data
-// directory that names this deployment no longer is without effect.
+// its data directory does, which the Control Stream then gives the leader
+// again. A record in the data directory that names this deployment no longer is
+// without effect.
 func (r *replica) retiredAtStart() (bool, error) {
-	raw, held, err := r.dir.Retirement()
+	record, held, err := r.heldRetirement()
 	if err != nil {
 		return false, err
 	}
-	var record signed.Envelope
-	if held {
-		if record, err = signed.ParseEnvelope(raw); err != nil {
-			return false, fmt.Errorf("the retirement record in %s: %w", r.dir.Root, err)
-		}
-	}
-	var retired bool
+	var retired, kept bool
 	var readErr error
 	if err := r.store.View(func(v controlstore.View) {
 		if retired, readErr = stream.Retired(v); retired || readErr != nil || !held {
 			return
 		}
-		if retired, readErr = stream.OwnRetirement(v, record); retired {
-			r.retirement.kept = &record
-		}
+		kept, readErr = stream.OwnRetirement(v, record)
 	}); err != nil {
 		return false, err
 	}
-	return retired, readErr
+	if kept {
+		r.nodes.Retire(record)
+	}
+	return retired || kept, readErr
 }
 
 // onRetired takes the retirement record a Node presented, which names this
@@ -150,20 +154,12 @@ func (r *replica) endService(ctx context.Context) {
 	}
 	r.bound.Store(false)
 	r.log.ErrorContext(ctx, "this deployment is retired: it serves neither 8090 nor 8091 any more", slog.String(catalog.KeyReason, detailRetired))
-	if r.up.Load() { // Else the start sends it with READY=1.
+	if r.up.Load() { // Else it follows once the replica began.
 		r.syncStatus(ctx)
 	}
 	bounded, cancel := context.WithTimeout(ctx, retireBound)
 	defer cancel()
-	var wg sync.WaitGroup
-	for _, srv := range []*http.Server{r.api, r.stream} {
-		wg.Go(func() {
-			if err := srv.Shutdown(bounded); errors.Is(err, context.DeadlineExceeded) {
-				_ = srv.Close()
-			}
-		})
-	}
-	wg.Wait()
+	closeServers(bounded, r.api, r.stream)
 }
 
 // leadUntilRetired runs every service's leader half for one term, or until

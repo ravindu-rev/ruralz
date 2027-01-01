@@ -24,10 +24,7 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
-	"github.com/ravindu-rev/ruralz/internal/control/join"
-	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 	"github.com/ravindu-rev/ruralz/internal/testkit/gitserver"
 )
@@ -238,27 +235,7 @@ func TestGitOps(t *testing.T) {
 	}
 
 	// Another replica takes over.
-	var tok struct {
-		Token string `json:"token"`
-	}
-	b.c.call(http.MethodPost, "/api/v1/replicas", nil, bearer(b.adminToken)).json(t, &tok)
-	n2 := h.newNode(settings)
-	if _, err := (join.Client{Clock: h.clk}).JoinDir(t.Context(), replicadir.Dir{Root: n2.dir}, tok.Token, "", n2.advertise()); err != nil {
-		t.Fatal(err)
-	}
-	n2.start()
-	waitFor(t, "the second replica to vote and serve 8090", func() bool {
-		h.walk(raft.ReportInterval)
-		voters := 0
-		_ = n1.r.store.View(func(v controlstore.View) {
-			for _, m := range v.Members() {
-				if m.Voter {
-					voters++
-				}
-			}
-		})
-		return voters == 2 && n2.issued()
-	})
+	n2 := h.joined(t, n1, settings)
 	recorded := countAudit(n1, audit.ActionRevisionRecorded)
 	if rep := b.c.call(http.MethodPost, "/api/v1/replicas/"+n1.r.id+"/transfer", nil, bearer(b.adminToken)); rep.status != http.StatusNoContent {
 		t.Fatalf("the transfer = %d %s", rep.status, rep.body)

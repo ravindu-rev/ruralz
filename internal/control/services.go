@@ -25,8 +25,8 @@ type service struct {
 	// leave runs on the leader instead of lead once the deployment is
 	// retired, and ends what the service has outside of it; nil runs nothing.
 	leave func(ctx context.Context)
-	// status answers, on the leader, the status-forwarding kinds the
-	// service's replicas send over 8092.
+	// status answers, on the leader, the status-forwarding kinds that the
+	// service's replicas send.
 	status map[string]statusHandler
 	// stream serves path prefixes on 8091.
 	stream map[string]http.Handler

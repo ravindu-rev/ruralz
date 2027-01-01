@@ -24,6 +24,8 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/contentdir"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/frame"
 )
 
 const (
@@ -132,17 +134,17 @@ func newPatienceRig(t *testing.T) *patienceRig {
 		connecting: func(context.Context) error { return nil }, incoming: make(chan net.Conn), done: make(chan struct{}),
 		forwards: make(chan net.Conn, 1),
 	}
-	content, err := openContent(r.dir, func(controlstore.Digest) bool { return true })
+	content, err := contentdir.Open(r.dir, func(controlstore.Digest) bool { return true })
 	if err != nil {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.DiscardHandler)
 	r.store = &Store{id: "here", content: content, log: log}
 	r.store.trans = newTransport(r, "here.example:8092", r.pki.source(t, "here"), clocktest.New(testStart), r.air, log,
-		func(controlstore.PeerIdentity) error { return nil }, map[controlstore.Class]Handler{
+		func(controlstore.PeerIdentity) error { return nil }, map[controlstore.Class]controlstore.Handler{
 			controlstore.ClassStatus:  r.store.serveStatus,
 			controlstore.ClassContent: r.store.serveContent,
-			controlstore.ClassForward: func(ctx context.Context, pc *PeerConn) {
+			controlstore.ClassForward: func(ctx context.Context, pc *controlstore.PeerConn) {
 				r.forwards <- pc.Conn
 				<-ctx.Done()
 			},
@@ -311,7 +313,7 @@ func under(t *testing.T, call func(ctx context.Context) error) (result func() er
 // wantSilent checks that err gives up on the silent replica and names it.
 func wantSilent(t *testing.T, err error) {
 	t.Helper()
-	if !errors.Is(err, ErrSilent) || !strings.Contains(err.Error(), silentAddress) || !strings.Contains(err.Error(), "silent for 10s") {
+	if !errors.Is(err, controlstore.ErrSilent) || !strings.Contains(err.Error(), silentAddress) || !strings.Contains(err.Error(), "silent for 10s") {
 		t.Errorf("the error is %v, want that %s was silent for 10s", err, silentAddress)
 	}
 }
@@ -418,18 +420,18 @@ func TestStatusRequestEndsForSilentReplica(t *testing.T) {
 	}{
 		{name: "takes no request", serve: func(*testing.T, *peer) {}},
 		{name: "answers nothing", serve: func(t *testing.T, p *peer) {
-			var req statusRequest
-			must(t, readHeader(p, &req))
+			var req controlstore.StatusRequest
+			must(t, frame.ReadHeader(p, &req))
 		}},
 		{name: "answers half", serve: func(t *testing.T, p *peer) {
-			var req statusRequest
-			must(t, readHeader(p, &req))
+			var req controlstore.StatusRequest
+			must(t, frame.ReadHeader(p, &req))
 			_, err := p.Write([]byte{0, 0})
 			must(t, err)
 		}},
 		{name: "answers nothing after a slow connection", connected: 6 * time.Second, serve: func(t *testing.T, p *peer) {
-			var req statusRequest
-			must(t, readHeader(p, &req))
+			var req controlstore.StatusRequest
+			must(t, frame.ReadHeader(p, &req))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -444,7 +446,7 @@ func TestStatusRequestEndsForSilentReplica(t *testing.T) {
 				}
 			}
 			result := under(t, func(ctx context.Context) error {
-				_, err := r.store.sendTo(ctx, silentAddress, statusRequest{Kind: "report"})
+				_, err := r.store.sendTo(ctx, silentAddress, controlstore.StatusRequest{Kind: "report"})
 				return err
 			})
 			must(t, r.air.BlockUntilDue(waitCtx(t), testStart.Add(silenceLimit)))
@@ -481,7 +483,7 @@ func (r *patienceRig) noTemporaries() {
 func sentFor(t *testing.T, header any, o controlstore.Object) []byte {
 	t.Helper()
 	var b bytes.Buffer
-	must(t, writeHeader(&b, header))
+	must(t, frame.WriteHeader(&b, header))
 	return append(b.Bytes(), o.Data...)
 }
 
@@ -568,7 +570,7 @@ func TestContentTransferEndsForSilentReplica(t *testing.T) {
 			r.givesUp(p.wire, silenceLimit)
 			wantSilent(t, result())
 			r.noTemporaries()
-			if r.store.content.has(o.Digest()) {
+			if r.store.content.Has(o.Digest()) {
 				t.Error("the replica holds an object it never got")
 			}
 		})
@@ -589,7 +591,7 @@ func TestSlowContentTransferGoesOn(t *testing.T) {
 				takes(t, p, part)
 			}
 			r.passes(p.wire, pause)
-			must(t, writeHeader(p, contentResponse{Status: statusOK}))
+			must(t, frame.WriteHeader(p, contentResponse{Status: statusOK}))
 		}
 		r.succeeds(p, result)
 	})
@@ -605,7 +607,7 @@ func TestSlowContentTransferGoesOn(t *testing.T) {
 			must(t, err)
 		}
 		r.succeeds(p, result)
-		if o, err := r.store.content.get(first.Digest()); err != nil || !bytes.Equal(o.Data, first.Data) {
+		if o, err := r.store.content.Get(first.Digest()); err != nil || !bytes.Equal(o.Data, first.Data) {
 			t.Errorf("the fetched object has %d bytes, %v", len(o.Data), err)
 		}
 	})
@@ -623,7 +625,7 @@ func TestContentTransferWaitsForLivingReplica(t *testing.T) {
 		p := r.answer()
 		takes(t, p, pushed)
 		r.lives(p.wire)
-		must(t, writeHeader(p, contentResponse{Status: statusOK}))
+		must(t, frame.WriteHeader(p, contentResponse{Status: statusOK}))
 		r.succeeds(p, result)
 	})
 	t.Run("push whose sender holds it back", func(t *testing.T) {
@@ -635,9 +637,9 @@ func TestContentTransferWaitsForLivingReplica(t *testing.T) {
 		_, err = p.Write(pushed[len(pushed)/2:])
 		must(t, err)
 		var resp contentResponse
-		must(t, readHeader(p, &resp))
-		if resp.Status != statusOK || !r.store.content.has(o.Digest()) {
-			t.Errorf("the answer is %+v, and the object is held: %t", resp, r.store.content.has(o.Digest()))
+		must(t, frame.ReadHeader(p, &resp))
+		if resp.Status != statusOK || !r.store.content.Has(o.Digest()) {
+			t.Errorf("the answer is %+v, and the object is held: %t", resp, r.store.content.Has(o.Digest()))
 		}
 	})
 	t.Run("fetch", func(t *testing.T) {
@@ -672,17 +674,17 @@ func TestServingEndsForSilentReplica(t *testing.T) {
 		}},
 		{"asks for no content", controlstore.ClassContent, everything, func(io.Writer) error { return nil }},
 		{"sends half an object", controlstore.ClassContent, everything, func(p io.Writer) error {
-			if err := writeHeader(p, putting(pushed)); err != nil {
+			if err := frame.WriteHeader(p, putting(pushed)); err != nil {
 				return err
 			}
 			_, err := p.Write(pushed.Data[:len(pushed.Data)/2])
 			return err
 		}},
-		{"takes half an object", controlstore.ClassContent, 2 * chunk, func(p io.Writer) error { return writeHeader(p, getting(held)) }},
+		{"takes half an object", controlstore.ClassContent, 2 * chunk, func(p io.Writer) error { return frame.WriteHeader(p, getting(held)) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newPatienceRig(t)
-			must(t, r.store.content.put(held))
+			must(t, r.store.content.Put(held))
 			p, taken := r.call(tc.class, tc.takes)
 			must(t, tc.send(p))
 			if tc.takes != everything {
@@ -694,10 +696,10 @@ func TestServingEndsForSilentReplica(t *testing.T) {
 				defer r.store.trans.mu.Unlock()
 				return len(r.store.trans.conns) == 0
 			})
-			if r.store.content.has(pushed.Digest()) {
+			if r.store.content.Has(pushed.Digest()) {
 				t.Error("the replica holds an object it never got")
 			}
-			must(t, os.Remove(r.store.content.path(held.Digest())))
+			must(t, os.Remove(r.store.content.Path(held.Digest())))
 			r.noTemporaries()
 		})
 	}
@@ -795,12 +797,12 @@ func TestForwardedRequestWaitsForLivingReplica(t *testing.T) {
 					tc.lives(t, r, conn, p)
 				}
 				r.givesUp(p.wire, tc.silent)
-				if err := result(); !errors.Is(err, ErrSilent) {
-					t.Errorf("the wait ends with %v, want %v", err, ErrSilent)
+				if err := result(); !errors.Is(err, controlstore.ErrSilent) {
+					t.Errorf("the wait ends with %v, want %v", err, controlstore.ErrSilent)
 				}
 				// The connection has ended for good.
-				if err := writes(t, conn, "more")(); !errors.Is(err, ErrSilent) {
-					t.Errorf("a write after that ends with %v, want %v", err, ErrSilent)
+				if err := writes(t, conn, "more")(); !errors.Is(err, controlstore.ErrSilent) {
+					t.Errorf("a write after that ends with %v, want %v", err, controlstore.ErrSilent)
 				}
 			})
 		}

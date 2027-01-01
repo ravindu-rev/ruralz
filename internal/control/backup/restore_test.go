@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/signed"
+	"github.com/ravindu-rev/ruralz/internal/testkit/proc"
 )
 
 // policy is the Plugin trust policy of the backed-up anchor set.
@@ -316,6 +318,35 @@ func TestRestore(t *testing.T) {
 	store := openRaft(t, raft.Config{
 		DataDir: dir, ServerID: controlstore.ServerID(res.ServerID), Address: o.Advertise, Listener: ln, TLS: raft.StaticTLS{Cert: credential(chain, key), Pool: roots}, Clock: b.clk,
 	})
+	custodian := b.served(t, store, o, p.OnlineKey.KeyID, res)
+
+	// The restored deployment backs up in turn, and its trust verifies
+	// from the same root.
+	svc := NewService(ServiceOptions{Store: store, Signer: custodian.Signer, Recipients: func() ([]Recipient, error) { return b.recipients, nil }, Clock: b.clk})
+	pending, err := svc.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pending.Close()
+	var again bytes.Buffer
+	if _, err := pending.Stream(t.Context(), &again, "user alice", auditBackup); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := Check(&again); err != nil || !c.Header.StoreEpoch.Equal(version.Time) || c.Signer != p.OnlineKey.KeyID {
+		t.Errorf("a backup of the restored deployment = %+v, %v, want one of the new storeEpoch", c, err)
+	}
+}
+
+// served checks what the Control Store of a restored deployment holds,
+// whatever driver keeps it, when the restore res with the options o, both
+// optional files among them, made it from b's backup: the replica is the one
+// voter under a new server ID, everybody of the backup is revoked, its
+// credentials are gone and its accounts are there, the audit log forks with
+// control.restored, the hold, the list and the retirement record are kept, and
+// the prepared key signs, whose ID is key. It returns the custodian of its keys.
+func (b *backedUp) served(t *testing.T, store controlstore.Store, o RestoreOptions, key string, res Restored) *keys.Custodian {
+	t.Helper()
+	version := res.StoreEpoch
 	custodian, err := keys.New(keys.Options{Store: store, KEK: b.kek, Clock: b.clk})
 	if err != nil {
 		t.Fatal(err)
@@ -324,10 +355,10 @@ func TestRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id, err := signed.KeyID(signer.Public()); err != nil || id != p.OnlineKey.KeyID {
-		t.Errorf("the restored deployment signs with %s, %v, want the prepared key %s", id, err, p.OnlineKey.KeyID)
+	if id, err := signed.KeyID(signer.Public()); err != nil || id != key {
+		t.Errorf("the restored deployment signs with %s, %v, want the prepared key %s", id, err, key)
 	}
-	_ = store.View(func(v controlstore.View) {
+	err = store.View(func(v controlstore.View) {
 		epoch, _ := version.Nanos()
 		if set, ok := v.AnchorSet(); !ok || v.Epoch() != epoch || set.Version != epoch || set.Epoch != epoch {
 			t.Errorf("the storeEpoch is %d with set %+v, want %d", v.Epoch(), set, epoch)
@@ -378,7 +409,7 @@ func TestRestore(t *testing.T) {
 			t.Errorf("the hold = %+v, want the restore's", rec.Hold)
 		}
 		want := &RestoreRecord{
-			At: version.Time, Backup: b.header.ID, BackupIndex: b.header.Index, RetiredStoreEpoch: b.header.StoreEpoch, StoreEpoch: version, RevocationList: &list,
+			At: version.Time, Backup: b.header.ID, BackupIndex: b.header.Index, RetiredStoreEpoch: b.header.StoreEpoch, StoreEpoch: version, RevocationList: o.RevocationList,
 		}
 		if !reflect.DeepEqual(rec.Restore, want) {
 			t.Errorf("the restore record = %+v, want %+v", rec.Restore, want)
@@ -387,25 +418,13 @@ func TestRestore(t *testing.T) {
 			t.Errorf("the retired deployments = %+v, want the backup's", rec.Retired)
 		}
 	})
-	if got, err := store.Content(t.Context(), b.object.Digest()); err != nil || !bytes.Equal(got.Data, b.object.Data) {
-		t.Errorf("the backup's content object: %v", err)
-	}
-
-	// The restored deployment backs up in turn, and its trust verifies
-	// from the same root.
-	svc := NewService(ServiceOptions{Store: store, Signer: custodian.Signer, Recipients: func() ([]Recipient, error) { return b.recipients, nil }, Clock: b.clk})
-	pending, err := svc.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pending.Close()
-	var again bytes.Buffer
-	if _, err := pending.Stream(t.Context(), &again, "user alice", auditBackup); err != nil {
-		t.Fatal(err)
+	if got, err := store.Content(t.Context(), b.object.Digest()); err != nil || !bytes.Equal(got.Data, b.object.Data) {
+		t.Errorf("the backup's content object: %v", err)
 	}
-	if c, err := Check(&again); err != nil || !c.Header.StoreEpoch.Equal(version.Time) || c.Signer != p.OnlineKey.KeyID {
-		t.Errorf("a backup of the restored deployment = %+v, %v, want one of the new storeEpoch", c, err)
-	}
+	return custodian
 }
 
 // TestRestoreWithoutTheOptionalFiles records that no revocation list came
@@ -629,7 +648,7 @@ func TestRestoreUnderAReplacedKeyEncryptionKey(t *testing.T) {
 	}
 	o := b.options(t, dir, p)
 	o.KEK = current
-	if _, err := Restore(t.Context(), o); !refused(err, "from the restored peer CA, which the key-encryption key must open") || code(err) != "RZ-CP-015" {
+	if _, err := Restore(t.Context(), o); !refused(err, "is wrapped under key-encryption key "+b.kek.ID()+", which neither keyEncryptionKeyFile nor previousKeyEncryptionKeyFile holds") || code(err) != "RZ-CP-015" {
 		t.Errorf("Restore without the previous key-encryption key = %v", err)
 	}
 	if got := names(t, dir); !slices.Equal(got, []string{"restore-online-key"}) {
@@ -638,6 +657,47 @@ func TestRestoreUnderAReplacedKeyEncryptionKey(t *testing.T) {
 	o.PreviousKEK = b.kek
 	if _, err := Restore(t.Context(), o); err != nil {
 		t.Errorf("Restore with the previous key-encryption key = %v", err)
+	}
+}
+
+// TestRestoreWithoutItsDatabase: a restore into a PostgreSQL database that does
+// not answer, or without its connection string, fails and leaves the prepared
+// key alone. --prepare asks the database first, so it makes no key for the root
+// to sign that no restore could use. Nothing shows the password.
+func TestRestoreWithoutItsDatabase(t *testing.T) {
+	const password = "canary-41c7"
+	b := newBackedUp(t)
+	prepared, p := b.prepare(t)
+	key, err := os.ReadFile(filepath.Join(prepared, PreparedKeyFile)) //nolint:gosec // G304: a fixed name in the test's directory.
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ name, file, want string }{
+		{"no file", filepath.Join(prepared, "none"), "none"},
+		{"no server", b.write(t, "url", []byte("postgres://ruralz:"+password+"@127.0.0.1:"+strconv.Itoa(proc.FreePort(t))+"/ruralz\n")), "there is no connection to the database: "},
+		{"an unencrypted connection", b.write(t, "url", []byte("postgres://ruralz:"+password+"@db.example/ruralz?sslmode=disable\n")), "sslmode"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			check := func(what string, err error, dir string, left ...string) {
+				t.Helper()
+				if !refused(err, tt.want) || code(err) != "RZ-CP-015" || strings.Contains(err.Error(), password) {
+					t.Errorf("%s = %v, want RZ-CP-015 once and %q, without the password", what, err, tt.want)
+				}
+				if got := names(t, dir); !slices.Equal(got, left) {
+					t.Errorf("%s left %v, want %v", what, got, left)
+				}
+			}
+			dir := filepath.Join(t.TempDir(), "restored")
+			_, err := Prepare(t.Context(), PrepareOptions{Backup: b.file, DataDir: dir, Key: b.x25519, KEK: b.kek, URLFile: tt.file, BinaryVersion: "0.2.0", Clock: b.clk})
+			check("Prepare", err, dir)
+			o := b.options(t, t.TempDir(), p)
+			o.URLFile = tt.file
+			if err := os.WriteFile(filepath.Join(o.DataDir, PreparedKeyFile), key, 0o600); err != nil { //nolint:gosec // G703: a file under t.TempDir.
+				t.Fatal(err)
+			}
+			_, err = Restore(t.Context(), o)
+			check("Restore", err, o.DataDir, PreparedKeyFile)
+		})
 	}
 }
 

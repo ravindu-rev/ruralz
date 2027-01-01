@@ -5,7 +5,6 @@ package raft
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -146,30 +145,5 @@ func TestInstallMetricSink(t *testing.T) {
 	metrics.AddSample([]string{"raft", "commitTime"}, 123.5)
 	if !slices.Contains(h.values(), 123_500_000) {
 		t.Errorf("recorded %v, want 123.5 ms", h.values())
-	}
-}
-
-// TestFrames round-trips headers and refuses malformed ones.
-func TestFrames(t *testing.T) {
-	var b bytes.Buffer
-	if err := writeHeader(&b, statusResponse{Accepted: true, Leader: "a:1"}); err != nil {
-		t.Fatal(err)
-	}
-	var got statusResponse
-	if err := readHeader(&b, &got); err != nil || !got.Accepted || got.Leader != "a:1" {
-		t.Errorf("readHeader = %+v, %v", got, err)
-	}
-	if err := writeHeader(&b, strings.Repeat("x", maxHeader)); err == nil {
-		t.Error("an oversized header was written")
-	}
-	for name, raw := range map[string][]byte{
-		"zero length":   {0, 0, 0, 0},
-		"too long":      binary.BigEndian.AppendUint32(nil, maxHeader+1),
-		"unknown field": append(binary.BigEndian.AppendUint32(nil, 11), []byte(`{"bogus":1}`)...),
-		"truncated":     append(binary.BigEndian.AppendUint32(nil, 50), []byte(`{}`)...),
-	} {
-		if err := readHeader(bytes.NewReader(raw), &got); err == nil {
-			t.Errorf("%s: readHeader accepted", name)
-		}
 	}
 }

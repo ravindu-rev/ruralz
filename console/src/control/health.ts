@@ -20,7 +20,7 @@ export function isLeaderless(error: Error | undefined): boolean {
 /** What a deployment without a leader means. */
 export const leaderless: Finding = {
   tone: "bad",
-  text: "No replica leads, so nobody can sign in and nothing can be changed until a majority of the voters is back. Nodes keep serving their active Revisions.",
+  text: "No replica leads, so nobody can sign in and nothing can be changed until a majority of the voters is back, or the PostgreSQL database if that holds the Control Store. Nodes keep serving their active Revisions.",
 };
 
 /** Returns what the replicas' health means, the most pressing first. */

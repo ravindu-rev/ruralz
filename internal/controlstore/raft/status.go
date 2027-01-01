@@ -12,109 +12,38 @@ import (
 	"log/slog"
 	"net"
 	"slices"
-	"strings"
-	"time"
 
 	hraft "github.com/hashicorp/raft"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/frame"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
-
-// statusReplica is the status-forwarding request kind of a replica status
-// report.
-const statusReplica = "replicaStatus"
-
-// replicaStatus is one replica's status report.
-type replicaStatus struct {
-	ServerID      controlstore.ServerID `json:"serverId"`
-	Address       string                `json:"address"`
-	BinaryVersion string                `json:"binaryVersion"`
-	AppliedIndex  uint64                `json:"appliedIndex"`
-	SnapshotIndex uint64                `json:"snapshotIndex"`
-	ConfigDigest  string                `json:"configDigest,omitempty"`
-}
-
-// statusRequest is one status-forwarding request.
-type statusRequest struct {
-	Kind    string          `json:"kind"`
-	Replica *replicaStatus  `json:"replica,omitempty"`
-	Payload json.RawMessage `json:"payload,omitempty"`
-}
-
-// statusResponse answers one request: accepted, a redirect to the leader,
-// or a rejection with its RZ code.
-type statusResponse struct {
-	Accepted bool            `json:"accepted"`
-	Leader   string          `json:"leader,omitempty"`
-	Code     string          `json:"code,omitempty"`
-	Detail   string          `json:"detail,omitempty"`
-	Payload  json.RawMessage `json:"payload,omitempty"`
-}
 
 // errNoLeaderReachable reports a status request no leader received.
 var errNoLeaderReachable = errors.New("controlstore: no leader received the status request")
 
-// serveStatus serves one status-forwarding connection: the store's
-// replica status reports, and every other kind through StatusHandler.
-func (s *Store) serveStatus(ctx context.Context, pc *PeerConn) {
+// serveStatus serves one status-forwarding connection.
+func (s *Store) serveStatus(ctx context.Context, pc *controlstore.PeerConn) {
 	br := bufio.NewReader(pc)
 	w := &limitedWriter{ctx: ctx, w: pc, lim: s.trans.lim.of(pc.Peer.ServerID)}
 	for {
-		var req statusRequest
-		if err := readHeader(br, &req); err != nil {
+		var req controlstore.StatusRequest
+		if err := frame.ReadHeader(br, &req); err != nil {
 			return
 		}
-		if err := writeHeader(w, s.answer(ctx, pc.Peer, req)); err != nil {
+		if err := frame.WriteHeader(w, s.Answer(ctx, pc.Peer, req)); err != nil {
 			return
 		}
 	}
 }
 
-// answer is the leader's side of a status request.
-func (s *Store) answer(ctx context.Context, from controlstore.PeerIdentity, req statusRequest) statusResponse {
-	switch {
-	case req.Kind == statusReplica && req.Replica != nil:
-		// The replica that reports waits no longer for what raft does.
-		ctx, cancel := context.WithTimeout(ctx, ioTimeout)
-		defer cancel()
-		return s.handleReport(ctx, from.ServerID, *req.Replica)
-	case req.Kind != "" && req.Kind != statusReplica:
-		return s.handleStatus(ctx, from, req.Kind, req.Payload)
-	default:
-		return statusResponse{Detail: fmt.Sprintf("malformed status request of kind %q", req.Kind)}
-	}
-}
-
-// handleReport is the leader's side of a status report: the first 8092
-// connection of a pending member adds it as a non-voter, a non-voter that
-// reached the commit index becomes a voter, a binary newer than the
-// Control Store version allows is rejected with RZ-CP-021, and a changed
-// binary version or a snapshot reaching the last version-advance entry is
-// committed.
-func (s *Store) handleReport(ctx context.Context, from controlstore.ServerID, st replicaStatus) statusResponse {
-	if from != st.ServerID {
-		return statusResponse{Detail: "a replica reports only its own status"}
-	}
-	if s.leadership() == nil {
-		_, leader := s.Leader()
-		if leader == s.cfg.Address {
-			leader = ""
-		}
-		return statusResponse{Leader: leader, Detail: "not the leader"}
-	}
-	if _, err := controlstore.ParseVersion(st.BinaryVersion); err != nil {
-		return statusResponse{Code: controlstore.CodeFinalize, Detail: err.Error()}
-	}
-	s.mu.Lock()
-	s.live[st.ServerID] = liveReport{status: st, at: s.clk.Now()}
-	s.mu.Unlock()
-	var pending, member, voter, set bool
+// admit is what a replica's report means for Raft's membership: the first
+// 8092 connection of a pending member adds it as a non-voter, and a
+// non-voter that reached the commit index becomes a voter.
+func (s *Store) admit(ctx context.Context, st controlstore.ReplicaStatus) {
+	var pending, member, voter bool
 	var joinAddr, memberAddr string
-	var version controlstore.Version
-	var last *controlstore.VersionAdvance
-	var members []controlstore.ServerID
-	var reports map[controlstore.ServerID]controlstore.ReplicaReport
 	s.machine.View(func(v controlstore.View) {
 		var p controlstore.PendingMember
 		p, pending = v.PendingMember(st.ServerID)
@@ -124,12 +53,6 @@ func (s *Store) handleReport(ctx context.Context, from controlstore.ServerID, st
 				member, voter, memberAddr = true, m.Voter, m.Address
 			}
 		}
-		version, set = v.Version()
-		if a, ok := v.LastAdvance(); ok {
-			last = &a
-		}
-		members = v.MemberIDs()
-		reports = v.Reports()
 	})
 	switch {
 	case pending && !member:
@@ -145,26 +68,11 @@ func (s *Store) handleReport(ctx context.Context, from controlstore.ServerID, st
 			s.log.WarnContext(ctx, "promote a caught-up non-voter", slog.String(catalog.KeyError, err.Error()))
 		}
 	}
-	if !set {
-		return statusResponse{Accepted: true}
-	}
-	if refusal := controlstore.ReportRefusal(version, st.BinaryVersion, last, members, reports); refusal != "" {
-		return statusResponse{Code: controlstore.CodeFinalize, Detail: refusal}
-	}
-	committed, had := reports[st.ServerID]
-	crossing := last != nil && st.SnapshotIndex >= last.Index && (committed.SnapshotIndex < last.Index || committed.SnapshotSince.IsZero())
-	if !had || committed.BinaryVersion != st.BinaryVersion || crossing {
-		op := controlstore.Report{ServerID: st.ServerID, BinaryVersion: st.BinaryVersion, SnapshotIndex: st.SnapshotIndex}
-		if _, err := s.propose(ctx, controlstore.Proposal{Ops: []controlstore.Op{op}}); err != nil {
-			s.log.WarnContext(ctx, "commit a status report", slog.String(catalog.KeyError, err.Error()))
-		}
-	}
-	return statusResponse{Accepted: true}
 }
 
 // ownStatus is this replica's status report.
-func (s *Store) ownStatus() replicaStatus {
-	st := replicaStatus{
+func (s *Store) ownStatus() controlstore.ReplicaStatus {
+	st := controlstore.ReplicaStatus{
 		ServerID: s.id, Address: s.cfg.Address, BinaryVersion: s.cfg.BinaryVersion,
 		AppliedIndex: s.machine.Index(), SnapshotIndex: s.newestSnapshot(),
 	}
@@ -174,57 +82,12 @@ func (s *Store) ownStatus() replicaStatus {
 	return st
 }
 
-// LiveReport is the leader's newest status report of one replica.
-type LiveReport struct {
-	ServerID      controlstore.ServerID
-	Address       string
-	BinaryVersion string
-	AppliedIndex  uint64
-	SnapshotIndex uint64
-	// ConfigDigest is the digest of the replica's process configuration.
-	ConfigDigest string
-	// At is when the leader received the report.
-	At time.Time
-}
-
-// LiveReports returns, on the leader, the newest report this term of
-// every member and pending member, ordered by server ID, so a replica
-// whose process configuration differs shows; a follower receives none.
-func (s *Store) LiveReports() []LiveReport {
-	if s.leadership() == nil {
-		return nil
-	}
-	known := map[controlstore.ServerID]bool{}
-	s.machine.View(func(v controlstore.View) {
-		for _, id := range v.MemberIDs() {
-			known[id] = true
-		}
-		for _, p := range v.Pending() {
-			known[p.ServerID] = true
-		}
-	})
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]LiveReport, 0, len(s.live))
-	for id, r := range s.live {
-		if !known[id] {
-			continue
-		}
-		out = append(out, LiveReport{
-			ServerID: id, Address: r.status.Address, BinaryVersion: r.status.BinaryVersion, AppliedIndex: r.status.AppliedIndex,
-			SnapshotIndex: r.status.SnapshotIndex, ConfigDigest: r.status.ConfigDigest, At: r.at,
-		})
-	}
-	slices.SortFunc(out, func(a, b LiveReport) int { return strings.Compare(string(a.ServerID), string(b.ServerID)) })
-	return out
-}
-
 // reportLoop reports this replica's status to the leader every
-// ReportInterval, at start, when the leader changes and after each forced
-// snapshot; a report the leader rejects with RZ-CP-021 halts the replica.
-// It also retries fetching missing content at the same cadence.
+// controlstore.ReportInterval, at start, when the leader changes and after
+// each forced snapshot; a report the leader rejects with RZ-CP-021 halts the
+// replica. It also retries fetching missing content at the same cadence.
 func (s *Store) reportLoop() {
-	t := s.clk.NewTimer(ReportInterval)
+	t := s.clk.NewTimer(controlstore.ReportInterval)
 	defer t.Stop()
 	signal(s.reportCh)
 	for {
@@ -232,7 +95,7 @@ func (s *Store) reportLoop() {
 		case <-s.ctx.Done():
 			return
 		case <-t.C():
-			t.Reset(ReportInterval)
+			t.Reset(controlstore.ReportInterval)
 		case <-s.reportCh:
 		}
 		s.reportOnce()
@@ -246,7 +109,7 @@ func (s *Store) reportOnce() {
 		return
 	}
 	st := s.ownStatus()
-	resp, err := s.askLeader(s.ctx, statusRequest{Kind: statusReplica, Replica: &st})
+	resp, err := s.askLeader(s.ctx, controlstore.StatusRequest{Kind: controlstore.StatusReplica, Replica: &st})
 	if err != nil {
 		s.log.DebugContext(s.ctx, "status report not delivered", slog.String(catalog.KeyError, err.Error()))
 		return
@@ -282,13 +145,13 @@ func (s *Store) statusTargets() []string {
 // leads, else the first of its targets that answers as the leader. A target
 // names the leader it knows, and one that fails may have taken so long that
 // another replica leads by now; the leader comes next then.
-func (s *Store) askLeader(ctx context.Context, req statusRequest) (statusResponse, error) {
+func (s *Store) askLeader(ctx context.Context, req controlstore.StatusRequest) (controlstore.StatusResponse, error) {
 	left := s.statusTargets()
 	var asked []string
 	var errs []error
 	for {
 		if s.leadership() != nil {
-			return s.answer(ctx, controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: s.id}, req), nil
+			return s.Answer(ctx, controlstore.PeerIdentity{Role: controlstore.RoleReplica, ServerID: s.id}, req), nil
 		}
 		if len(left) == 0 {
 			break
@@ -308,50 +171,35 @@ func (s *Store) askLeader(ctx context.Context, req statusRequest) (statusRespons
 		}
 	}
 	if len(errs) == 0 {
-		return statusResponse{}, fmt.Errorf("%w: no leader is known", errNoLeaderReachable)
+		return controlstore.StatusResponse{}, fmt.Errorf("%w: no leader is known", errNoLeaderReachable)
 	}
-	return statusResponse{}, fmt.Errorf("%w: %w", errNoLeaderReachable, errors.Join(errs...))
+	return controlstore.StatusResponse{}, fmt.Errorf("%w: %w", errNoLeaderReachable, errors.Join(errs...))
 }
 
 // sendTo sends one request to one peer, whose answer has to be there within
 // ioTimeout, connecting included: a leader takes no time over a status, and
 // a replica whose reports it lacks for a little longer counts as lost.
-func (s *Store) sendTo(ctx context.Context, address string, req statusRequest) (statusResponse, error) {
+func (s *Store) sendTo(ctx context.Context, address string, req controlstore.StatusRequest) (controlstore.StatusResponse, error) {
 	ctx, cancel := s.trans.patient(ctx)
 	defer cancel()
 	tc, id, err := s.trans.dial(ctx, address, controlstore.ClassStatus)
 	if err != nil {
-		return statusResponse{}, err
+		return controlstore.StatusResponse{}, err
 	}
 	defer s.trans.release(tc)
 	defer hangUp(ctx, tc)()
-	failed := func(err error) (statusResponse, error) {
-		return statusResponse{}, fmt.Errorf("controlstore: ask %s: %w", address, reason(ctx, err))
+	failed := func(err error) (controlstore.StatusResponse, error) {
+		return controlstore.StatusResponse{}, fmt.Errorf("controlstore: ask %s: %w", address, reason(ctx, err))
 	}
 	w := &limitedWriter{ctx: ctx, w: tc, lim: s.trans.lim.of(id.ServerID)}
-	if err := writeHeader(w, req); err != nil {
+	if err := frame.WriteHeader(w, req); err != nil {
 		return failed(err)
 	}
-	var resp statusResponse
-	if err := readHeader(bufio.NewReader(tc), &resp); err != nil {
+	var resp controlstore.StatusResponse
+	if err := frame.ReadHeader(bufio.NewReader(tc), &resp); err != nil {
 		return failed(err)
 	}
 	return resp, nil
-}
-
-// StatusError is a status-forwarding request the leader's StatusHandler
-// refused, with the RZ code it gave.
-type StatusError struct {
-	Code   string
-	Detail string
-}
-
-// Error describes the refusal.
-func (e *StatusError) Error() string {
-	if e.Code == "" {
-		return "controlstore: status request refused: " + e.Detail
-	}
-	return e.Code + ": " + e.Detail
 }
 
 // SendStatus delivers one status-forwarding request of kind to the
@@ -363,36 +211,14 @@ func (s *Store) SendStatus(ctx context.Context, kind string, payload json.RawMes
 	if err := s.check(); err != nil {
 		return nil, err
 	}
-	if kind == "" || kind == statusReplica {
-		return nil, fmt.Errorf("%w: status kind %q", controlstore.ErrInvalid, kind)
+	if err := controlstore.ForwardedKind(kind); err != nil {
+		return nil, err
 	}
-	resp, err := s.askLeader(ctx, statusRequest{Kind: kind, Payload: payload})
+	resp, err := s.askLeader(ctx, controlstore.StatusRequest{Kind: kind, Payload: payload})
 	if err != nil {
 		return nil, controlstore.Errorf(controlstore.ErrNoLeader, "%w", err)
 	}
-	if !resp.Accepted {
-		return nil, &StatusError{Code: resp.Code, Detail: resp.Detail}
-	}
-	return resp.Payload, nil
-}
-
-// handleStatus serves a status request of an embedder kind on the leader.
-func (s *Store) handleStatus(ctx context.Context, from controlstore.PeerIdentity, kind string, payload json.RawMessage) statusResponse {
-	if s.leadership() == nil {
-		_, leader := s.Leader()
-		if leader == s.cfg.Address {
-			leader = ""
-		}
-		return statusResponse{Leader: leader, Detail: "not the leader"}
-	}
-	if s.cfg.StatusHandler == nil {
-		return statusResponse{Code: controlstore.CodeNoLeader, Detail: fmt.Sprintf("no handler for status kind %q", kind)}
-	}
-	out, err := s.cfg.StatusHandler(ctx, from, kind, payload)
-	if err != nil {
-		return statusResponse{Code: controlstore.CodeOf(err), Detail: err.Error()}
-	}
-	return statusResponse{Accepted: true, Payload: out}
+	return resp.Answer()
 }
 
 // DialLeader opens a write-forwarding connection to the leader, whose

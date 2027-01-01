@@ -55,22 +55,6 @@ func (s StaticTLS) Certificate() (*tls.Certificate, error) { return &s.Cert, nil
 // PeerCAs returns the pool.
 func (s StaticTLS) PeerCAs() *x509.CertPool { return s.Pool }
 
-// PeerConn is one authorized 8092 connection handed to a class handler.
-type PeerConn struct {
-	net.Conn
-	// Class is the negotiated class.
-	Class controlstore.Class
-	// Peer is the verified peer identity; zero for a Join without a
-	// certificate.
-	Peer controlstore.PeerIdentity
-	// Certificate is the verified client certificate, nil without one.
-	Certificate *x509.Certificate
-}
-
-// Handler serves one connection of a class; the connection closes when
-// it returns.
-type Handler func(ctx context.Context, c *PeerConn)
-
 // errTransportClosed reports a closed transport.
 var errTransportClosed = errors.New("controlstore: 8092 transport closed")
 
@@ -93,7 +77,7 @@ type transport struct {
 	// authz refuses a revoked server ID, and one neither a member nor
 	// pending once membership is known.
 	authz    func(controlstore.PeerIdentity) error
-	handlers map[controlstore.Class]Handler
+	handlers map[controlstore.Class]controlstore.Handler
 	lim      *limiters
 
 	ctx    context.Context
@@ -112,7 +96,7 @@ type transport struct {
 // newTransport returns the transport of ln; it accepts nothing until
 // start, so no handler runs before the replica it serves exists.
 func newTransport(ln net.Listener, advertise string, src TLSSource, clk, rclk clock.Clock, log *slog.Logger,
-	authz func(controlstore.PeerIdentity) error, handlers map[controlstore.Class]Handler,
+	authz func(controlstore.PeerIdentity) error, handlers map[controlstore.Class]controlstore.Handler,
 ) *transport {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &transport{
@@ -229,7 +213,7 @@ func (t *transport) handle(tc *tls.Conn) {
 	}
 	cs := tc.ConnectionState()
 	class := controlstore.Class(cs.NegotiatedProtocol)
-	pc := &PeerConn{Conn: tc, Class: class}
+	pc := &controlstore.PeerConn{Conn: tc, Class: class}
 	if len(cs.PeerCertificates) > 0 {
 		pc.Certificate = cs.PeerCertificates[0]
 		id, err := controlstore.PeerIdentityOf(pc.Certificate)
@@ -278,7 +262,7 @@ func (t *transport) accept(tc *tls.Conn) error {
 }
 
 // authorize applies the class's role rule and the membership rule.
-func (t *transport) authorize(class controlstore.Class, pc *PeerConn) error {
+func (t *transport) authorize(class controlstore.Class, pc *controlstore.PeerConn) error {
 	if !class.Admits(pc.Peer.Role) {
 		if pc.Peer.Role == "" {
 			return fmt.Errorf("class %s needs a peer certificate", class)

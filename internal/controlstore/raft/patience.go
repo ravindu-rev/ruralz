@@ -6,7 +6,6 @@ package raft
 import (
 	"context"
 	"crypto/tls"
-	"fmt"
 	"sync"
 	"time"
 
@@ -15,22 +14,17 @@ import (
 )
 
 // ioTimeout is how long this replica waits on 8092 for another one that is
-// silent (target)
-// (docs/architecture/04-control-plane-and-gitops.md "Replica roles"), such
-// as one whose host vanished, on which TCP alone gives up after minutes. A
-// connection has this long to open, on both sides, and each of raft's calls
-// and a status request to be over. What may take a living replica longer
-// ends once nothing was heard from it for as long.
-const ioTimeout = 10 * time.Second
-
-// ErrSilent ends what waited 10 s for another replica that was silent.
-var ErrSilent = fmt.Errorf("the replica was silent for %s", ioTimeout)
+// silent, on which TCP alone gives up after minutes. A connection has this
+// long to open, on both sides, and each of raft's calls and a status request
+// to be over. What may take a living replica longer ends once nothing was
+// heard from it for as long.
+const ioTimeout = controlstore.SilenceLimit
 
 // patient returns ctx with an end ioTimeout from now, for what has to be
 // over by then.
 func (t *transport) patient(ctx context.Context) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancelCause(ctx)
-	timer := t.rclk.AfterFunc(ioTimeout, func() { cancel(ErrSilent) })
+	timer := t.rclk.AfterFunc(ioTimeout, func() { cancel(controlstore.ErrSilent) })
 	return ctx, func() {
 		timer.Stop()
 		cancel(nil)
@@ -53,7 +47,8 @@ func hangUp(ctx context.Context, tc *tls.Conn) (stop func() bool) {
 	return context.AfterFunc(ctx, func() { _ = tc.NetConn().Close() })
 }
 
-// patientConn is a connection to another replica that ends, with ErrSilent,
+// patientConn is a connection to another replica that ends, with
+// controlstore.ErrSilent,
 // once a read or a write has waited for that replica for ioTimeout, in which
 // nothing else went through either. A deadline of the socket would run on
 // real time whatever the transport's clock says, so a timer closes the
@@ -98,7 +93,7 @@ func (c *patientConn) await(op func([]byte) (int, error), p []byte) (int, error)
 	stop := c.watch()
 	n, err := op(p)
 	if silent := stop(n > 0); silent && err != nil {
-		return n, ErrSilent
+		return n, controlstore.ErrSilent
 	}
 	return n, err
 }

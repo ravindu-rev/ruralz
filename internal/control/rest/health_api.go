@@ -9,24 +9,24 @@ import (
 
 	"github.com/ravindu-rev/ruralz/internal/control/backup"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 )
 
 // reportFresh is how old a replica's newest status report may be while it
 // counts as reporting: three report intervals (target), so one lost
 // report raises nothing.
-const reportFresh = 3 * raft.ReportInterval
+const reportFresh = 3 * controlstore.ReportInterval
 
 // healthView is the replicas' health for a viewer
 // (docs/architecture/04-control-plane-and-gitops.md "Ruralz Console"):
-// the Control Store version, the voters against the majority a write
+// the Control Store version, the voters against how many of them a write
 // needs, the restore hold and each replica. It names no peer address, log
 // index or configuration digest, which replicas.list and
 // control-store.get give an admin.
 type healthView struct {
 	Version string `json:"version"`
 	Voters  int    `json:"voters"`
-	// Majority is how many voters a write needs.
+	// Majority is how many voters a write needs: one, the leader, where a
+	// database holds the Control Store.
 	Majority int `json:"majority"`
 	// Reporting is how many voters the leader heard from lately.
 	Reporting int             `json:"reporting"`
@@ -62,10 +62,13 @@ func (s *Server) replicaHealth(w http.ResponseWriter, _ *request) error {
 	if err := s.o.Store.View(func(v controlstore.View) { version, _ = v.Version() }); err != nil {
 		return err
 	}
-	return writeJSON(w, http.StatusOK, viewHealth(version, rec.Hold, replicas, s.o.Clock.Now()))
+	out := viewHealth(version, rec.Hold, replicas, s.o.Clock.Now())
+	out.Majority = s.o.Store.WriteQuorum(out.Voters)
+	return writeJSON(w, http.StatusOK, out)
 }
 
-// viewHealth reduces the replicas an admin lists to their health at now.
+// viewHealth reduces the replicas an admin lists to their health at now, all
+// but how many of them a write needs.
 func viewHealth(version controlstore.Version, hold *backup.Hold, replicas []replicaView, now time.Time) healthView {
 	out := healthView{Version: version.String(), Hold: hold, Replicas: make([]replicaHealth, 0, len(replicas))}
 	for _, r := range replicas {
@@ -82,7 +85,6 @@ func viewHealth(version controlstore.Version, hold *backup.Hold, replicas []repl
 		}
 		out.Replicas = append(out.Replicas, h)
 	}
-	out.Majority = out.Voters/2 + 1
 	return out
 }
 

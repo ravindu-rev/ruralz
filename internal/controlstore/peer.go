@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-// ServerID names one replica in Raft membership: 1 to 64 characters from
+// ServerID names one replica of a deployment: 1 to 64 characters from
 // [0-9A-Za-z._-]. A restore gives the restored replica a new one.
 type ServerID string
 

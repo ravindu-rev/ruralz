@@ -1,0 +1,106 @@
+// Copyright 2027 Revington
+// SPDX-License-Identifier: Apache-2.0
+
+package controlstore
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"net"
+	"time"
+)
+
+// Replica is a Store as Ruralz Control runs it: the Store contract, and what
+// the replicas of a deployment tell each other. Every driver offers all of
+// it, so no feature depends on the driver (P1).
+type Replica interface {
+	Store
+
+	// Waiting says, for an operator, what this replica needs from outside
+	// before its Control Store can load, such as a database that does not
+	// answer; "" when it needs nothing, or has loaded.
+	Waiting() string
+	// WriteQuorum returns how many of voters voters a write needs: a majority
+	// under Raft, and the leader alone where a database keeps the log.
+	WriteQuorum(voters int) int
+
+	// LiveReports returns, on the leader, the newest report this term of
+	// every member and pending member, ordered by server ID, so a replica
+	// whose process configuration differs shows; a follower receives none.
+	LiveReports() []LiveReport
+	// SendStatus delivers one status-forwarding request of kind to the
+	// leader, whose StatusHandler answers it: the way of the Control
+	// Stream's ACK, NACK and heartbeat aggregates. The leader answers its
+	// own. A refusal is a *StatusError, and with no leader reachable the
+	// request fails with RZ-CP-004.
+	SendStatus(ctx context.Context, kind string, payload json.RawMessage) (json.RawMessage, error)
+	// DialLeader opens a write-forwarding connection to the leader, whose
+	// forward Handler re-authorizes each forwarded write as its original
+	// principal. RZ-CP-004 when no leader is known or none answers;
+	// ErrInvalid on the leader itself, which applies writes directly.
+	DialLeader(ctx context.Context) (net.Conn, error)
+
+	// LeaderInfo is ruralz_control_leader_info: 1 while this replica leads.
+	LeaderInfo() int64
+	// LeaderContactAgeSeconds is ruralz_control_leader_contact_age_seconds:
+	// zero while this replica leads, else the age of its last leader
+	// contact.
+	LeaderContactAgeSeconds() int64
+
+	// SetTimedSoak changes the timed soak while the store runs, as a reload
+	// of controlStore.finalizeAfter does: zero stops finalizing without an
+	// operator.
+	SetTimedSoak(d time.Duration) error
+	// SetAuditRetention changes the audit retention while the store runs,
+	// as a reload of audit.retentionDays does; zero is
+	// DefaultAuditRetention.
+	SetAuditRetention(d time.Duration) error
+}
+
+// ReportInterval is how often every replica reports its status to the
+// leader: the 5 s (target) cadence of status forwarding
+// (docs/architecture/04-control-plane-and-gitops.md "Replica roles"). A
+// replica also reports at once when the leader changes and after each
+// snapshot.
+const ReportInterval = 5 * time.Second
+
+// SilenceLimit is how long a replica waits for another one that is silent
+// (target) (docs/architecture/04-control-plane-and-gitops.md "Replica
+// roles"), such as one whose host vanished.
+const SilenceLimit = 10 * time.Second
+
+// ErrSilent ends what waited SilenceLimit for another replica that was
+// silent.
+var ErrSilent = fmt.Errorf("the replica was silent for %s", SilenceLimit)
+
+// PeerConn is one authorized connection of another replica, or of a caller
+// that joins, handed to a Handler.
+type PeerConn struct {
+	net.Conn
+	// Class is the class of the connection.
+	Class Class
+	// Peer is the peer's identity; zero for a Join without a certificate.
+	Peer PeerIdentity
+	// Certificate is the verified client certificate, nil without one.
+	Certificate *x509.Certificate
+}
+
+// Handler serves one connection of a class; the connection closes when it
+// returns.
+type Handler func(ctx context.Context, c *PeerConn)
+
+// RefusesPeer is the membership rule for another replica: a revoked server
+// ID is refused, and once this replica knows the membership, so is one that
+// is neither a member nor pending. It returns why, or nil.
+func (v View) RefusesPeer(id ServerID) error {
+	switch _, pending := v.PendingMember(id); {
+	case v.Revoked(id):
+		return fmt.Errorf("server %s is revoked", id)
+	case v.KnowsMembers() && !v.IsMember(id) && !pending:
+		return fmt.Errorf("server %s is neither a member nor pending", id)
+	default:
+		return nil
+	}
+}

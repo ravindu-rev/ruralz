@@ -2,7 +2,7 @@
 
 ## Summary
 
-This document decides how Ruralz changes what runs without dropping traffic: Hot Reload, the Zero-Downtime Upgrade of `ruralzd` through `SO_REUSEPORT` and Drain ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)), Raft rolling upgrades of Ruralz Control within N-1 skew, State Store upgrades, apiVersion migrations, rollback and verification. For operators changing production.
+This document decides how Ruralz changes what runs without dropping traffic: Hot Reload, the Zero-Downtime Upgrade of `ruralzd` through `SO_REUSEPORT` and Drain ([ADR-0015](../adr/0015-zero-downtime-upgrades-so-reuseport.md)), rolling upgrades of Ruralz Control within N-1 skew, State Store upgrades, apiVersion migrations, rollback and verification. For operators changing production.
 
 ## Scope and non-goals
 
@@ -377,15 +377,15 @@ File-mode Nodes that read an OCI reference are upgraded, all of them, before the
 
 ## Control plane upgrades
 
-Upgrades follow [Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades) for the `raft` Control Store ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)). N is the newest binary minor; until finalize the Control Store version stays N-1, and replicas write N-1 formats at N-1 schema levels. One minor at a time:
+Upgrades follow [Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades), whichever driver the Control Store has ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)). N is the newest binary minor; until finalize the Control Store version stays N-1, and replicas write N-1 formats at N-1 schema levels. One minor at a time:
 
 1. **Prepare.** Every replica reported a snapshot at the Control Store version, and every Node runs N-1 by the version `ruralz node list` shows from its `Hello` (upgrade any N-2 Node to N-1 first); take `ruralz control backup` with `--revocation-list-file` and pause `ruralz bundle push`.
-2. **One replica at a time.** Move leadership off (`POST /api/v1/replicas/{serverId}/transfer`), replace the binary with N, and await `/readyz` on 9902, Raft catch-up and a recovered `ruralz_control_connected_nodes`; three voters keep a quorum of two. A failing replica returns to N-1 and the upgrade stops. On T4 lowering `control.partition` by one replaces the next replica, from the highest ordinal down ([Operating a release](01-deployment-topologies.md#operating-a-release)).
+2. **One replica at a time.** Move leadership off (`POST /api/v1/replicas/{serverId}/transfer`), replace the binary with N, and await `/readyz` on 9902, Raft catch-up and a recovered `ruralz_control_connected_nodes`; three voters keep a quorum of two. With the Control Store in PostgreSQL a replica that is ready has caught up, and one that serves is enough. A failing replica returns to N-1 and the upgrade stops. On T4 lowering `control.partition` by one replaces the next replica, from the highest ordinal down ([Operating a release](01-deployment-topologies.md#operating-a-release)).
 3. **Regional Ruralz Control relays**, Planned (M4: Multi-region), one at a time; their Nodes stay on N-1.
 4. **Finalize.** Once `GET /api/v1/control-store` shows every replica and relay at N and a 24-hour soak (target), an `admin` calls `POST /api/v1/control-store/finalize` or its `ruralz control` verb (step-up; else `RZ-CP-021`), or a configured timed soak finalizes once its healthy time passes ([Finalizing an upgrade](../architecture/04-control-plane-and-gitops.md#finalizing-an-upgrade)); migrations run as log entries and replicas snapshot.
 5. **After finalize.** Apply `ruralz-crds.yaml` if it adds a served version ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)), and check in `GET /api/v1/sources` that every CRD is `named`, or under Settings, Sources in Ruralz Console that it is Working ([Conversion webhook](../architecture/04-control-plane-and-gitops.md#conversion-webhook)). Pin the CI CLI to N, resume pushes, then upgrade Nodes one Cluster at a time.
 
-Replicas over one minor above the Control Store version, or meeting unknown entries, stop before serving. With `postgres`, Planned (M4: Multi-region), finalize and migrations are transactions.
+Replicas over one minor above the Control Store version, or meeting unknown entries, stop before serving. So does one that finds the tables of a PostgreSQL Control Store, Planned (M4: Multi-region), in a version above its own.
 
 ```text
 Pair                        In policy (N and N-1)
@@ -475,7 +475,7 @@ flowchart TD
 | Binary, in-place | Start the N-1 binary beside the N process: a reverse handover | Confirm `/readyz` and the logged version | None |
 | Binary on Kubernetes | Set `nodes.image.tag` to the N-1 `TAG` or `TAG@sha256:<digest>` in the chart values | Watch every Pod replaced and ready | None |
 | Binary past the rollback limit | `ruralz rollout start --cluster <name> --revision sha256:<last digest without N-only fields>`, approval included; file mode: that commit's directory or OCI Revision | `ruralz rollout status <rollout-id> --wait` reaches `complete`, promoting Last-Known-Good; file mode: digests match | Reverse handover or N-1 image |
-| Ruralz Control before finalize | Return each relay at N, then each N replica, to N-1 one at a time, leadership moved off each replica first; on T4 set `control.image.tag` back to N-1 and leave `control.partition` where it is | Confirm `/readyz` on 9902 and Raft catch-up for every replica, and every relay | None |
+| Ruralz Control before finalize | Return each relay at N, then each N replica, to N-1 one at a time, leadership moved off each replica first; on T4 set `control.image.tag` back to N-1 and leave `control.partition` where it is | Confirm `/readyz` on 9902 and that every replica has caught up, and every relay | None |
 | Ruralz Control after finalize, Nodes at N | On the N deployment, steps 1 and 2 of the rollback-limit row, every Cluster | Every Node to N-1 by reverse handover or image | Restore; on Kubernetes first put N-1's `ruralz-crds.yaml` back with `kubectl replace`; relays at N-1 |
 
 The restore, rule 5 of [Ruralz Control upgrades](../engineering/04-release-versioning-and-compatibility.md#ruralz-control-upgrades), loses later writes and detaches Nodes until a revocation list arrives; the 24-hour soak (target) avoids it. Once Nodes run N, rule 6 orders the Rollout and handover steps here before [its restore runbook](04-high-availability-and-disaster-recovery.md), so no Node outruns the restored Control Store version or boots N-only fields.

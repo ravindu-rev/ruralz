@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/frame"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
 )
 
@@ -78,12 +79,12 @@ func (l *limitedWriter) Write(p []byte) (int, error) {
 // serveContent serves one content-class connection: puts from the
 // replica storing an object on a quorum, gets from one fetching a missing
 // object.
-func (s *Store) serveContent(ctx context.Context, pc *PeerConn) {
+func (s *Store) serveContent(ctx context.Context, pc *controlstore.PeerConn) {
 	br := bufio.NewReaderSize(pc, chunk)
 	bw := bufio.NewWriterSize(&limitedWriter{ctx: ctx, w: pc, lim: s.trans.lim.of(pc.Peer.ServerID)}, chunk)
 	for {
 		var req contentRequest
-		if err := readHeader(br, &req); err != nil {
+		if err := frame.ReadHeader(br, &req); err != nil {
 			return
 		}
 		var resp contentResponse
@@ -92,12 +93,12 @@ func (s *Store) serveContent(ctx context.Context, pc *PeerConn) {
 		case contentPut:
 			resp = s.receive(req, br)
 			if resp.Status == statusError {
-				_ = writeHeader(bw, resp)
+				_ = frame.WriteHeader(bw, resp)
 				_ = bw.Flush()
 				return
 			}
 		case contentGet:
-			o, err := s.content.get(req.Digest)
+			o, err := s.content.Get(req.Digest)
 			switch {
 			case errors.Is(err, controlstore.ErrNotFound):
 				resp = contentResponse{Status: statusMissing}
@@ -108,11 +109,11 @@ func (s *Store) serveContent(ctx context.Context, pc *PeerConn) {
 				body = &o
 			}
 		default:
-			_ = writeHeader(bw, contentResponse{Status: statusError, Detail: "unknown op"})
+			_ = frame.WriteHeader(bw, contentResponse{Status: statusError, Detail: "unknown op"})
 			_ = bw.Flush()
 			return
 		}
-		if err := writeHeader(bw, resp); err != nil {
+		if err := frame.WriteHeader(bw, resp); err != nil {
 			return
 		}
 		if body != nil {
@@ -128,18 +129,17 @@ func (s *Store) serveContent(ctx context.Context, pc *PeerConn) {
 
 // receive stores one pushed object, verifying it as it streams.
 func (s *Store) receive(req contentRequest, r io.Reader) contentResponse {
-	probe := controlstore.Object{Kind: req.Kind, Format: req.Format}
-	if err := probe.Validate(); err != nil || req.Size < 0 ||
-		(req.Kind == controlstore.KindAuditSegment && req.Size > controlstore.MaxAuditSegmentBytes) {
+	header := controlstore.ObjectHeader{Kind: req.Kind, Format: req.Format, Size: req.Size}
+	if header.Validate() != nil {
 		return contentResponse{Status: statusError, Detail: "malformed object header"}
 	}
-	if s.content.has(req.Digest) {
+	if s.content.Has(req.Digest) {
 		if _, err := io.CopyN(io.Discard, r, req.Size); err != nil {
 			return contentResponse{Status: statusError, Detail: err.Error()}
 		}
 		return contentResponse{Status: statusOK}
 	}
-	if err := s.content.write(req.Digest, objectHeader{Kind: req.Kind, Format: req.Format, Size: req.Size}, io.LimitReader(r, req.Size)); err != nil {
+	if err := s.content.Write(req.Digest, header, io.LimitReader(r, req.Size)); err != nil {
 		return contentResponse{Status: statusError, Detail: err.Error()}
 	}
 	return contentResponse{Status: statusOK}
@@ -161,7 +161,7 @@ func (s *Store) push(ctx context.Context, address string, objs []controlstore.Ob
 	bw := bufio.NewWriterSize(&limitedWriter{ctx: ctx, w: pc, lim: s.trans.lim.of(id.ServerID)}, chunk)
 	for _, o := range objs {
 		req := contentRequest{Op: contentPut, Digest: o.Digest(), Kind: o.Kind, Format: o.Format, Size: int64(len(o.Data))}
-		if err := writeHeader(bw, req); err != nil {
+		if err := frame.WriteHeader(bw, req); err != nil {
 			return failed(err)
 		}
 		if _, err := bw.Write(o.Data); err != nil {
@@ -171,7 +171,7 @@ func (s *Store) push(ctx context.Context, address string, objs []controlstore.Ob
 			return failed(err)
 		}
 		var resp contentResponse
-		if err := readHeader(br, &resp); err != nil {
+		if err := frame.ReadHeader(br, &resp); err != nil {
 			return failed(err)
 		}
 		if resp.Status != statusOK {
@@ -193,11 +193,11 @@ func (s *Store) fetch(ctx context.Context, address string, d controlstore.Digest
 	// Another peer may hold the object, whether this one lives or not.
 	pc := s.trans.awaited(tc)
 	br := bufio.NewReaderSize(pc, chunk)
-	if err := writeHeader(pc, contentRequest{Op: contentGet, Digest: d}); err != nil {
+	if err := frame.WriteHeader(pc, contentRequest{Op: contentGet, Digest: d}); err != nil {
 		return failed(err)
 	}
 	var resp contentResponse
-	if err := readHeader(br, &resp); err != nil {
+	if err := frame.ReadHeader(br, &resp); err != nil {
 		return failed(err)
 	}
 	switch resp.Status {
@@ -207,11 +207,11 @@ func (s *Store) fetch(ctx context.Context, address string, d controlstore.Digest
 	default:
 		return fmt.Errorf("controlstore: %s: %s", address, resp.Detail)
 	}
-	probe := controlstore.Object{Kind: resp.Kind, Format: resp.Format}
-	if err := probe.Validate(); err != nil || resp.Size < 0 {
+	header := controlstore.ObjectHeader{Kind: resp.Kind, Format: resp.Format, Size: resp.Size}
+	if header.Validate() != nil {
 		return fmt.Errorf("%w: %s sent a malformed object header", controlstore.ErrInvalid, address)
 	}
-	if err := s.content.write(d, objectHeader{Kind: resp.Kind, Format: resp.Format, Size: resp.Size}, io.LimitReader(br, resp.Size)); err != nil {
+	if err := s.content.Write(d, header, io.LimitReader(br, resp.Size)); err != nil {
 		return failed(err)
 	}
 	return nil
@@ -222,7 +222,7 @@ func (s *Store) fetch(ctx context.Context, address string, d controlstore.Digest
 // stop; replicas without an object fetch it when they need it.
 func (s *Store) putQuorum(ctx context.Context, objs []controlstore.Object) error {
 	for _, o := range objs {
-		if err := s.content.put(o); err != nil {
+		if err := s.content.Put(o); err != nil {
 			return controlstore.Errorf(controlstore.ErrContentQuorum, "store %s locally: %w", o.Digest(), err)
 		}
 	}
@@ -289,21 +289,27 @@ func (s *Store) PutContent(ctx context.Context, objs ...controlstore.Object) err
 }
 
 // HasContent reports whether an object is stored here.
-func (s *Store) HasContent(d controlstore.Digest) bool { return s.content.has(d) }
+func (s *Store) HasContent(d controlstore.Digest) bool { return s.content.Has(d) }
 
 // Content returns an object, fetching it from a peer when it is missing.
 func (s *Store) Content(ctx context.Context, d controlstore.Digest) (controlstore.Object, error) {
 	if err := s.check(); err != nil {
 		return controlstore.Object{}, err
 	}
-	o, err := s.content.get(d)
+	return s.object(ctx, d)
+}
+
+// object is Content without the state check, which a backup under way reads
+// through.
+func (s *Store) object(ctx context.Context, d controlstore.Digest) (controlstore.Object, error) {
+	o, err := s.content.Get(d)
 	if err == nil || !errors.Is(err, controlstore.ErrNotFound) {
 		return o, err
 	}
 	if err := s.fetchFromPeers(ctx, d); err != nil {
 		return controlstore.Object{}, err
 	}
-	return s.content.get(d)
+	return s.content.Get(d)
 }
 
 // fetchFromPeers fetches one object from the leader, then the other
@@ -354,7 +360,7 @@ func (s *Store) fetchLoop() {
 		}
 		var refs []controlstore.Digest
 		s.machine.View(func(v controlstore.View) { refs = v.References() })
-		for _, d := range s.content.missing(refs) {
+		for _, d := range s.content.Missing(refs) {
 			if err := s.fetchFromPeers(s.ctx, d); err != nil && s.ctx.Err() == nil {
 				s.log.Debug("content fetch failed", slog.String(catalog.KeyError, err.Error()))
 			}

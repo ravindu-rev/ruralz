@@ -167,7 +167,7 @@ A Cluster without a published count, as at first and after a restore or a rebuil
 
 New Nodes without Last-Known-Good stay not ready until they enroll (pack 8.11), so autoscaling adds nothing during a long outage; Clusters SHOULD keep 30% headroom above peak (target) (OQ-scalability-and-distributed-state-7).
 
-The Control Store is embedded `hashicorp/raft` with `raft-boltdb/v2` on bbolt ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)), with three voters, or five to survive two failures (target), as etcd advises ([source](https://etcd.io/docs/v3.6/faq/)). With default timeouts of 1000 ms ([source](https://raw.githubusercontent.com/hashicorp/raft/main/config.go)), leader failover takes about 1 to 2 s plus election round trips (hypothesis).
+The Control Store is embedded `hashicorp/raft` with `raft-boltdb/v2` on bbolt ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)), with three voters, or five to survive two failures (target), as etcd advises ([source](https://etcd.io/docs/v3.6/faq/)). With default timeouts of 1000 ms ([source](https://raw.githubusercontent.com/hashicorp/raft/main/config.go)), leader failover takes about 1 to 2 s plus election round trips (hypothesis). With the `postgres` driver, Planned (M4: Multi-region), a replica leads by a lease in the database, and another one takes over 8 to 10 s after the leader was lost (target) ([Leadership on PostgreSQL](04-control-plane-and-gitops.md#leadership-on-postgresql)).
 
 *Figure 2: one Ruralz Control replica's Raft and fencing states.*
 
@@ -227,8 +227,8 @@ A failover loses the newest TATs and reservations to replication lag, and the Ce
 | Semantic Cache (`ai.semantic-cache`), `rz:sc:` | `stateStore.cache` when set, else the State Store; dedicated connections (pack 7); [layout](#semantic-cache-layout) | Eventual; the nearest neighbor within one partition, by an approximate search on Vector Sets and an exact one on valkey-search and the `memory` driver | Embedding plus similarity threshold ([AI/LLM gateway](06-ai-llm-gateway.md#semantic-cache)) | `open` (default): bypass; no vector commands: `RZ-STS-005` under `closed` |
 | Plugin state, `rzplg:<Environment name>:` | State Store via Host Functions | Atomic per key; Plugin-defined | One blocking call per Plugin Policy; one `onLog` write | The Plugin Policy's `failureMode` |
 | Published Node count | Control Store, via `HeartbeatReply` | Lagging: 10-minute qualification, rises at most 10% per minute (target); never lowered by Ruralz Control restarts, failovers or lost streams, nor within a 5-minute reconnect grace (target) | Qualified Nodes, keyed by `node.id` | Frozen during a Ruralz Control outage; persisted by each Node and used flagged stale after its restart (pack 8.11) |
-| Assignments, Rollout plans, promoted digests | Control Store (Raft) | Linearizable writes; followers fenced by `storeEpoch` and sequences | Raft log ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) | Quorum loss stops writes; Nodes keep serving |
-| Revision content, audit segments | Control Store content store | Digest-addressed; on a quorum first | Content addressing | Fetched from a peer; mismatch is `RZ-CFG-027` |
+| Assignments, Rollout plans, promoted digests | Control Store | Linearizable writes; followers fenced by `storeEpoch` and sequences | The log of the Control Store ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) | The loss of the quorum, or of the database, stops writes; Nodes keep serving |
+| Revision content, audit segments | Control Store content store | Digest-addressed; on a quorum, or in the database, first | Content addressing | Fetched from a peer, or from the database; mismatch is `RZ-CFG-027` |
 | Last-Known-Good | Node disk | Per Node; promoted at the promoted digest | Level-triggered promotion (pack 8.2) | Missing in Control mode: not ready |
 
 ### Distributed rate limits
@@ -661,7 +661,7 @@ AWS advises capped cell sizes with a known maximum throughput ([source](https://
 | One Node or zone | Its in-flight requests and connections; a zonal primary until failover |
 | State Store slow, down or full | One Cell: Rate Limits open, Quotas unmetered, caches bypassed, `closed` Token Budgets reject |
 | Hot key | One shard: every Node's breaker for it opens and co-tenant keys apply `failureMode` |
-| Ruralz Control down or quorum lost | Management of every Cell it serves; no request errors; fail-open accuracy degrades by N_serving / N_frozen |
+| Ruralz Control down, its quorum lost or the database of its Control Store away | Management of every Cell it serves; no request errors; fail-open accuracy degrades by N_serving / N_frozen |
 | Region lost | Its Cells; survivors count alone, up to R × each limit |
 | Home Region lost | Its Cells and Ruralz Control everywhere: survivors keep only pre-provisioned capacity and Divided shares ([Home Region loss](#topologies)) |
 | Bad Revision | The canary Nodes of one Cluster |

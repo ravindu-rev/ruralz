@@ -19,12 +19,13 @@
 //	  - G3 crypto denylist: golang.org/x/crypto only on the delegation
 //	    allowlist, and no other non-standard package with "crypto" in its
 //	    path unless it has an exception row;
-//	  - the ruralzd Raft denylist (P2: the gateway never links Raft);
+//	  - the ruralzd Raft and pgx denylist (P2: the gateway never links the
+//	    Control Store);
 //	  - the ruralz jwx denylist: the offline Policy checks every binary
 //	    links import no module the CLI does not link, so the CLI links no
 //	    JOSE;
-//	  - the Raft, jwx and AWS SDK denylists of ruralz-control-kube, the Helm
-//	    chart's helper, which opens no Control Store and runs neither a
+//	  - the Raft, pgx, jwx and AWS SDK denylists of ruralz-control-kube, the
+//	    Helm chart's helper, which opens no Control Store and runs neither a
 //	    Filter nor a signer;
 //	  - the MaxMind DB reader denylist of every binary but ruralzd, whose
 //	    authz.geoip Filter alone uses github.com/oschwald/maxminddb-golang;

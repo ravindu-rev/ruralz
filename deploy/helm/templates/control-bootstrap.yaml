@@ -7,7 +7,8 @@ fingerprints that pin the Nodes' first dial, gives every further replica of
 an install a join token, and writes the install marker, without which the
 first replica serves an empty volume. The marker, the fingerprints and the
 join tokens are the Job's objects, not the release's: they outlive it as
-the volumes do.
+the volumes do. With the Control Store in PostgreSQL no replica needs a token,
+and the Job has no right to a Secret.
 */ -}}
 {{- if .Values.control.enabled }}
 {{- $name := printf "%s-control-bootstrap" .Release.Name }}
@@ -49,6 +50,11 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [list]
+  {{- if include "ruralz.onPostgres" . }}
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  {{- else }}
   - apiGroups: [""]
     resources: [secrets, configmaps]
     verbs: [create]
@@ -56,6 +62,7 @@ rules:
     resources: [secrets]
     resourceNames: [{{ .Release.Name }}-control-join]
     verbs: [get, update]
+  {{- end }}
   - apiGroups: [""]
     resources: [configmaps]
     resourceNames: [{{ .Release.Name }}-enrollment-pins, {{ .Release.Name }}-control-installed]

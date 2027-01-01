@@ -33,6 +33,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/control/rest"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/signed"
 )
 
@@ -43,7 +44,12 @@ func (n *node) ruralz(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	sio := command.NewIO(&stdout, &stderr, []string{EnvConfig + "=" + n.cfgFile, EnvDataDir + "=" + n.dir}, n.h.clk.Now, "linux")
-	specs := slices.Concat(clicontrol.Specs(clicontrol.Options{Clock: n.h.clk}), clitrust.Specs(clitrust.Options{Clock: n.h.clk}))
+	o := clicontrol.Options{Clock: n.h.clk}
+	if n.urlFile != "" {
+		serving := milestone.Preview()
+		o.Serving = &serving
+	}
+	specs := slices.Concat(clicontrol.Specs(o), clitrust.Specs(clitrust.Options{Clock: n.h.clk}))
 	code := command.Execute(t.Context(), sio, "ruralz", specs, args)
 	return code, stdout.String(), stderr.String()
 }
@@ -100,31 +106,50 @@ func recipients(files ...string) string {
 	return "backup:\n  recipientFiles:\n    - " + strings.Join(files, "\n    - ") + "\n"
 }
 
-// joined joins a second replica to n's deployment and waits until it
-// votes and serves its REST API.
-func (h *harness) joined(t *testing.T, n *node, extra string) *node {
+// another starts a second replica of n's deployment, whose configuration file
+// holds extra too. Over Raft it joins first, with a token of n; in a database it
+// needs nothing else.
+func (h *harness) another(t *testing.T, n *node, extra string) *node {
 	t.Helper()
+	second := h.newNode(extra)
+	if h.database != "" {
+		second.env[EnvAdvertise] = second.advertise()
+		second.start()
+		return second
+	}
 	tok, err := n.r.joiner.Mint(t.Context(), join.MintOptions{Peer: n.advertise()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second := h.newNode(extra)
-	res, err := h.joinClient().JoinDir(t.Context(), replicadir.Dir{Root: second.dir}, tok.String(), "", second.advertise())
-	if err != nil {
+	if _, err := h.joinClient().JoinDir(t.Context(), replicadir.Dir{Root: second.dir}, tok.String(), "", second.advertise()); err != nil {
 		t.Fatal(err)
 	}
 	second.start()
-	waitFor(t, "the joined replica to vote and serve 8090", func() bool {
-		h.walk(raft5s())
-		voter := false
-		_ = n.r.store.View(func(v controlstore.View) {
-			for _, m := range v.Members() {
-				voter = voter || (string(m.ServerID) == res.ServerID && m.Voter)
-			}
-		})
-		return voter && second.issued()
+	return second
+}
+
+// joined starts a second replica of n's deployment and waits until it votes
+// and holds its certificates, so it serves its REST API.
+func (h *harness) joined(t *testing.T, n *node, extra string) *node {
+	t.Helper()
+	second := h.another(t, n, extra)
+	waitFor(t, "the second replica to vote and serve 8090", func() bool {
+		h.walk(controlstore.ReportInterval)
+		return n.votes(second) && second.issued()
 	})
 	return second
+}
+
+// votes reports whether the Control Store of n has the replica other as a
+// voter.
+func (n *node) votes(other *node) bool {
+	voter := false
+	_ = n.r.store.View(func(v controlstore.View) {
+		for _, m := range v.Members() {
+			voter = voter || (string(m.ServerID) == other.r.id && m.Voter)
+		}
+	})
+	return voter
 }
 
 // backups lists a page of the recorded backups.
@@ -216,9 +241,13 @@ func (c *apiClient) controlStore(headers map[string]string) controlStoreAnswer {
 // key, no session, API token or bootstrap credential of before, every
 // account, one member with the earlier ones revoked, an audit log that
 // verifies past its fork record, and the restore hold. It then backs up
-// and takes a joining replica as any deployment does.
-func TestBackupAndRestore(t *testing.T) {
-	h := newGroup(t)
+// and takes another replica as any deployment does.
+func TestBackupAndRestore(t *testing.T) { backupAndRestore(t, newGroup(t), "") }
+
+// backupAndRestore is TestBackupAndRestore for the replicas of h. The restored
+// Control Store goes into the database of the connection string into, or over
+// Raft when that is empty.
+func backupAndRestore(t *testing.T, h *harness, into string) {
 	root := newOfflineRoot(t)
 	public, private := backupKey(t, ecdh.X25519())
 	standby, _ := backupKey(t, ecdh.P256())
@@ -313,29 +342,35 @@ func TestBackupAndRestore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, n := range []*node{n1, n2} {
-		code, stdout, stderr = n.backup(t, b.adminToken, "--output-file", filepath.Join(out, "lost.bak"))
-		if code != command.ExitNoResult || stdout != "" || !strings.Contains(stderr, "POST /api/v1/backup: the answer broke off: unexpected EOF") {
-			t.Errorf("a backup that misses an object = %d %s%s, want an aborted answer", code, stdout, stderr)
+	if h.database == "" {
+		for _, n := range []*node{n1, n2} {
+			code, stdout, stderr = n.backup(t, b.adminToken, "--output-file", filepath.Join(out, "lost.bak"))
+			if code != command.ExitNoResult || stdout != "" || !strings.Contains(stderr, "POST /api/v1/backup: the answer broke off: unexpected EOF") {
+				t.Errorf("a backup that misses an object = %d %s%s, want an aborted answer", code, stdout, stderr)
+			}
 		}
-	}
-	if got := entries(t, out); !slices.Equal(got, []string{"control.bak", "revoked.json"}) {
-		t.Errorf("the failed backups left %v", got)
-	}
-	failures := 0
-	for _, e := range n1.audits() {
-		if e.Action == audit.ActionBackupCreated && e.Result == audit.ResultFailure && strings.HasSuffix(e.Actor.Name, " of root") && strings.HasPrefix(e.Target, "backup ") {
-			failures++
+		if got := entries(t, out); !slices.Equal(got, []string{"control.bak", "revoked.json"}) {
+			t.Errorf("the failed backups left %v", got)
 		}
-	}
-	if recs, _ := c2.backups("", bearer(b.adminToken)); failures != 2 || len(recs) != 1 {
-		t.Errorf("the failed backups have %d failure entries and %d records, want 2 and the first backup's alone", failures, len(recs))
+		failures := 0
+		for _, e := range n1.audits() {
+			if e.Action == audit.ActionBackupCreated && e.Result == audit.ResultFailure && strings.HasSuffix(e.Actor.Name, " of root") && strings.HasPrefix(e.Target, "backup ") {
+				failures++
+			}
+		}
+		if recs, _ := c2.backups("", bearer(b.adminToken)); failures != 2 || len(recs) != 1 {
+			t.Errorf("the failed backups have %d failure entries and %d records, want 2 and the first backup's alone", failures, len(recs))
+		}
+	} else if code, _, stderr = n1.backup(t, b.adminToken, "--output-file", filepath.Join(t.TempDir(), "control.bak")); code != command.ExitOK {
+		// The database has the object that the disks of the replicas lost.
+		t.Errorf("a backup with the objects of the database alone = %d %s", code, stderr)
 	}
 	old := []string{n1.r.id, n2.r.id}
 	n1.stop()
 	n2.stop()
 
 	// The restore, on a new host.
+	h.database = into
 	n3 := h.newNode(extra)
 	code, stdout, stderr = n3.ruralz(t, "control", "restore", file, "--prepare", "--backup-key-file", private)
 	if code != command.ExitOK || !strings.Contains(stderr, "ruralz trust sign") {
@@ -363,6 +398,9 @@ func TestBackupAndRestore(t *testing.T) {
 		"--anchor-set", set, "--revocation-list", list, "--retirement-record", record)
 	if code != command.ExitOK || !strings.Contains(stdout, "restored backup "+taken.Header.ID+at) || !strings.Contains(stdout, "with the Node revocation list, in the restore hold") {
 		t.Fatalf("ruralz control restore = %d %s%s", code, stdout, stderr)
+	}
+	if strings.Contains(stdout, " into the PostgreSQL database and "+n3.dir+" as server ") != (into != "") {
+		t.Errorf("ruralz control restore says %q, want where it restored to", stdout)
 	}
 	if left := entries(t, n3.dir); slices.Contains(left, backup.PreparedKeyFile) {
 		t.Errorf("the restored directory still holds the prepared key: %v", left)

@@ -10,7 +10,7 @@
 // Each Cluster has one feed: signed entries whose sequences follow each
 // other without a gap, and a head that names the last sequence and holds
 // the high-water mark signed with it. Both are records of the Control
-// Store, written in one Raft entry with their audit entry. An entry whose
+// Store, written in one entry with their audit entry. An entry whose
 // work is done is replaced, at its original sequence, by a signed collected
 // item that covers every neighbor whose work is done too, so a feed never
 // has an unsigned gap and holds at most a few records more than live
@@ -30,7 +30,7 @@
 // entries operators add, the certificates of revoked Nodes, collections,
 // tombstones, and every entry signed anew after the online key or the
 // storeEpoch changed. It also signs a high-water mark every 10 seconds,
-// which never enters the Raft log: followers fetch the marks with a
+// which never enters the log: followers fetch the marks with a
 // status-forwarding message.
 package revocation
 

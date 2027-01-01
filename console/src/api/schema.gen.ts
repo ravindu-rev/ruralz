@@ -495,7 +495,7 @@ export interface ReplicaHealth {
   /** The Control Store version, MAJOR.MINOR. */
   version: string;
   voters: number;
-  /** How many voters a write needs. */
+  /** How many voters a write needs, one where the Control Store is in PostgreSQL. */
   majority: number;
   /** How many voters reported to the leader within 15 s. */
   reporting: number;
@@ -605,7 +605,7 @@ export interface BackupPage {
 
 export interface Backup {
   id: string;
-  /** The Raft index the backup is consistent at. */
+  /** The index in the Control Store's log that the backup is consistent at. */
   index: number;
   /** When the backup was complete. */
   at: DateTime;
@@ -1894,7 +1894,10 @@ export interface OperationTypes {
   "replicas.list": {
     answer: Replicas;
   };
-  /** Mint a one-time join token naming the leader's peer address. */
+  /**
+   * Mint a one-time join token naming the leader's peer address; RZ-CP-007 where the Control Store
+   * is in PostgreSQL, as no replica joins there.
+   */
   "replicas.create": {
     answer: JoinToken;
   };

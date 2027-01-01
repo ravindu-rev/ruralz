@@ -12,6 +12,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/kube"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -24,14 +25,16 @@ import (
 // gives each pod that waits on an empty volume a join token it can use,
 // after removing the member that still holds the pod's address, the
 // replica whose volume is gone. A pod that waits while the credential is
-// missing fails the Job, which shows the operator what to do.
+// missing fails the Job, which shows the operator what to do. Where no replica
+// joins, such a pod already runs a new replica, and the Job only removes the
+// member that was there before it.
 func (p *program) replace(ctx context.Context, args []string) error {
 	var o jobOptions
 	var peers string
 	if err := parse(args, func(fs *flag.FlagSet) {
 		o.define(fs)
 		fs.StringVar(&peers, "peers", "", "host name of the headless Service")
-	}); err != nil {
+	}, flagJoinSecret); err != nil {
 		return err
 	}
 	j, err := p.newJob(o)
@@ -87,17 +90,21 @@ func (r *replaceRun) run(ctx context.Context) error {
 	} else if err := r.writePins(ctx, pins, t); err != nil {
 		errs = append(errs, err)
 	}
-	if len(needy) > 0 {
+	switch {
+	case r.o.joinSecret == "":
+		errs = append(errs, r.removeSuperseded(ctx, api, pods))
+	case len(needy) > 0:
 		errs = append(errs, r.renew(ctx, api))
 	}
 	return errors.Join(errs...)
 }
 
 // needy returns the pods that wait and cannot join with the token they
-// have, and the join Secret that says so.
+// have, and the join Secret that says so. Where no replica joins it returns
+// none.
 func (r *replaceRun) needy(ctx context.Context, pods []replicaPod) ([]replicaPod, kube.DataObject, error) {
 	waiting := slices.DeleteFunc(slices.Clone(pods), func(p replicaPod) bool { return !p.waits() })
-	if len(waiting) == 0 {
+	if len(waiting) == 0 || r.o.joinSecret == "" {
 		return nil, kube.DataObject{}, nil
 	}
 	secret, err := r.k.Get(ctx, kube.KindSecret, r.o.joinSecret)
@@ -144,21 +151,58 @@ func (r *replaceRun) renew(ctx context.Context, api *restAPI) error {
 func (r *replaceRun) renewOne(ctx context.Context, api *restAPI, members []member, secret kube.DataObject, pod replicaPod) error {
 	now := r.p.clock.Now()
 	if judge(secret.Data[pod.Name], pod, now) == verdictReplace {
-		address := net.JoinHostPort(pod.Name+"."+r.peers, portPeer)
-		for _, m := range members {
-			if m.Address != address {
-				continue
-			}
+		for _, m := range r.at(pod, members) {
 			if m.alive(pod.since, now) {
 				return fmt.Errorf("pod %s waits for a join token, but replica %s runs at its address and is not removed", pod.Name, m.ServerID)
 			}
-			if err := api.remove(ctx, m.ServerID); err != nil {
-				return fmt.Errorf("pod %s: %w", pod.Name, err)
+			if err := r.remove(ctx, api, pod, m); err != nil {
+				return err
 			}
-			r.p.log.InfoContext(ctx, "replica removed", slog.String(catalog.KeyServerID, m.ServerID), slog.String(catalog.KeyAddress, m.Address))
 		}
 	}
 	return r.giveToken(ctx, api, secret, pod)
+}
+
+// removeSuperseded removes, for each pod, the members at its address that went
+// silent while another one reports from there: a pod that lost its volume
+// starts as a new replica, which the deployment takes in by itself, and the one
+// before it stays a member until it is removed. While none reports from there,
+// the silent one may be the replica that the pod runs.
+func (r *replaceRun) removeSuperseded(ctx context.Context, api *restAPI, pods []replicaPod) error {
+	members, err := api.members(ctx)
+	if err != nil {
+		return err
+	}
+	now := r.p.clock.Now()
+	runs := func(m member) bool { return m.alive(time.Time{}, now) }
+	var errs []error
+	for _, pod := range pods {
+		at := r.at(pod, members)
+		if !slices.ContainsFunc(at, runs) {
+			continue
+		}
+		for _, m := range at {
+			if !runs(m) {
+				errs = append(errs, r.remove(ctx, api, pod, m))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// at returns the members at the address of a pod.
+func (r *replaceRun) at(pod replicaPod, members []member) []member {
+	address := net.JoinHostPort(pod.Name+"."+r.peers, portPeer)
+	return slices.DeleteFunc(slices.Clone(members), func(m member) bool { return m.Address != address })
+}
+
+// remove removes the member m, which is not the replica of its pod any more.
+func (r *replaceRun) remove(ctx context.Context, api *restAPI, pod replicaPod, m member) error {
+	if err := api.remove(ctx, m.ServerID); err != nil {
+		return fmt.Errorf("pod %s: %w", pod.Name, err)
+	}
+	r.p.log.InfoContext(ctx, "replica removed", slog.String(catalog.KeyServerID, m.ServerID), slog.String(catalog.KeyAddress, m.Address))
+	return nil
 }
 
 // names lists the pods' names.

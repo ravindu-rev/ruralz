@@ -551,12 +551,7 @@ func TestCRDLeaderChange(t *testing.T) {
 	k := h.inKubernetes()
 	reg := h.pluginRegistry()
 	first := h.trustedServe(reg.settings + crdSettings)
-	b, err := os.ReadFile(first.cfgFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, settings, _ := strings.Cut(string(b), "\n")
-	second := h.joined(t, first, settings)
+	second := h.joined(t, first, first.extra)
 	h.soon("the first leader's watches", func() bool { return k.Watches() == 10 })
 
 	// The registry holds the leader's build until the other one leads.

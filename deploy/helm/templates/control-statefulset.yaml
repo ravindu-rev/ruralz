@@ -4,9 +4,11 @@ SPDX-License-Identifier: Apache-2.0
 
 The ruralz-control replicas. The chart's helper runs first: volume decides
 whether the pod's volume serves or joins and reports the key of port 8090,
-and join waits for the pod's join token and redeems it.
+and join waits for the pod's join token and redeems it. With the Control Store
+in PostgreSQL no replica joins, and none listens on 8092.
 */ -}}
 {{- if .Values.control.enabled }}
+{{- $joins := not (include "ruralz.onPostgres" .) }}
 {{- $name := printf "%s-control" .Release.Name }}
 {{- $labels := dict "root" . "component" "control" }}
 {{- $config := .Values.control.config }}
@@ -36,7 +38,8 @@ spec:
   serviceName: {{ $name }}-peers
   replicas: {{ int .Values.control.replicas }}
   # A pod that waits for its join token is not ready: with OrderedReady it
-  # would keep the replicas that can mint the token from being created.
+  # would keep the replicas that can mint the token from being created. The
+  # policy is the same for either driver, since it never changes.
   podManagementPolicy: Parallel
   updateStrategy:
     type: RollingUpdate
@@ -106,6 +109,7 @@ spec:
             - name: installed
               mountPath: /etc/ruralz/installed
               readOnly: true
+        {{- if $joins }}
         - name: join
           {{- include "ruralz.helper" . | nindent 10 }}
           command: ["/usr/local/bin/ruralz-control-kube"]
@@ -141,6 +145,7 @@ spec:
             - name: join
               mountPath: /etc/ruralz/join
               readOnly: true
+        {{- end }}
       containers:
         - name: ruralz-control
           image: {{ include "ruralz.image" (dict "root" . "name" "ruralz-control" "image" .Values.control.image) }}
@@ -176,8 +181,10 @@ spec:
               containerPort: 8090
             - name: stream
               containerPort: 8091
+            {{- if $joins }}
             - name: peer
               containerPort: 8092
+            {{- end }}
             {{- if include "ruralz.conversionWebhook" . }}
             - name: webhook
               containerPort: 8093
@@ -214,17 +221,19 @@ spec:
           secret:
             secretName: {{ $name }}-bootstrap
             defaultMode: 288 # 0440
-        # The Jobs write these two, the operator the next two: a pod starts
-        # without them, and the kubelet mounts them once they exist.
+        # The Jobs write installed and join, the operator the next two: a pod
+        # starts without them, and the kubelet mounts them once they exist.
         - name: installed
           configMap:
             name: {{ $name }}-installed
             optional: true
+        {{- if $joins }}
         - name: join
           secret:
             secretName: {{ $name }}-join
             optional: true
             defaultMode: 288 # 0440
+        {{- end }}
         - name: files
           secret:
             secretName: {{ $name }}-files

@@ -189,7 +189,7 @@ func TestNotifyServiceManager(t *testing.T) {
 	n := h.managed(m)
 	n.start()
 	ready, status, ok := strings.Cut(m.next(), "\n")
-	if ready != "READY=1" || !ok || (status != "STATUS=ready" && status != "STATUS=not ready: "+reasonLoading) {
+	if ready != "READY=1" || !ok || (status != "STATUS=ready" && !strings.HasPrefix(status, "STATUS=not ready: "+reasonLoading)) {
 		t.Fatalf("the first notification = %q and %q, want READY=1 with the readiness", ready, status)
 	}
 	if code, body := n.admin(t, "/healthz", false); code != 200 {

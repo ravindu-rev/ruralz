@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// MaxEntryBytes bounds one encoded Raft entry: entries stay under 1 MiB
+// MaxEntryBytes bounds one encoded entry of the log: entries stay under 1 MiB
 // (target), so large data goes to the content store and the entry
 // carries its digest (ADR-0006 "Content store").
 const MaxEntryBytes = 1 << 20
@@ -67,7 +67,7 @@ type Cond struct {
 // encrypted keys, users and bindings live in buckets of records. Refs name
 // the content objects the record references, such as a Rollout's plan;
 // each must already be referenced or travel in the same Proposal, so it
-// reached a replica quorum first.
+// was stored for good first.
 type Put struct {
 	Bucket string   `json:"bucket"`
 	Key    string   `json:"key"`
@@ -105,7 +105,7 @@ type AcceptAnchorSet struct {
 }
 
 // RecordRevision records a built Revision whose content, source tree, pinned
-// files and diff reached a content-store quorum first.
+// files and diff were stored for good first.
 type RecordRevision struct {
 	Revision RevisionRecord `json:"revision"`
 }
@@ -134,7 +134,7 @@ type AppendAudit struct {
 
 // SealAudit moves the oldest unsealed entries, FirstSeq to LastSeq, into
 // the sealed segment object Segment, which chains to the previous head
-// Prev and reached a content-store quorum first.
+// Prev and was stored for good first.
 type SealAudit struct {
 	Segment  Digest `json:"segment"`
 	Size     int    `json:"size"`
@@ -167,8 +167,8 @@ type RemovePending struct {
 	ServerID ServerID `json:"serverId"`
 }
 
-// RevokePeer revokes a server ID's peer certificates, so its old volume
-// cannot rejoin.
+// RevokePeer revokes a server ID and its peer certificates, so a replica on
+// its old volume never becomes a member again.
 type RevokePeer struct {
 	ServerID ServerID `json:"serverId"`
 }
@@ -250,7 +250,7 @@ func (InitVersion) OpType() OpType { return OpInitVersion }
 
 // ClientOp reports whether callers may propose op through Store.Propose.
 // The store proposes the rest itself, after the checks their documents
-// require: a content quorum for a seal, the backup and age rules of a
+// require: the stored segment of a seal, the backup and age rules of a
 // prune, the retention rule of a Revision deletion, the finalize
 // conditions, membership changes and status reports.
 func ClientOp(op Op) bool {
@@ -309,7 +309,7 @@ type BackupRecord struct {
 	At    time.Time `json:"at"`
 }
 
-// Command is one Raft entry: ops applied atomically, the proposer's time,
+// Command is one entry of the log: ops applied atomically, the proposer's time,
 // which every time the ops record takes, and the Control Store version the
 // entry was written in.
 type Command struct {

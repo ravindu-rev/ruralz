@@ -627,10 +627,12 @@ func (r *replica) start(o options) {
 		Logger: slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug})), Meter: r.meter,
 		Tracer: o.tracer, Revocations: o.revocations, Accounts: o.accounts, OnRetired: o.onRetired, Rand: func() float64 { return 1 },
 	}
-	if o.kept != nil {
-		so.Kept = o.kept(r)
-	}
 	r.s = must(New(so))(t)
+	if o.kept != nil {
+		if record := o.kept(r); record != nil {
+			r.s.Retire(*record)
+		}
+	}
 	key := newKey(t)
 	csr := must(x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key))(t)
 	leaf := must(r.ca.IssueServer(csr, "127.0.0.1"))(t)

@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // chartSchema reads the schema of the Helm chart's values.
@@ -176,7 +178,11 @@ func TestChartSchemaValues(t *testing.T) {
 			file:    "signer: {driver: %s}",
 			want:    []string{SignerLocal, SignerVaultTransit, SignerAWSKMS, SignerGCPKMS, SignerAzureKeyVault},
 		},
-		{setting: []string{"controlStore", "driver"}, file: "controlStore: {driver: %s}", want: []string{"raft"}},
+		{
+			setting: []string{"controlStore", "driver"},
+			file:    "controlStore: {driver: %s, postgres: {urlFile: /url}}",
+			want:    []string{DriverRaft, DriverPostgres},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.setting, "."), func(t *testing.T) {
@@ -193,8 +199,9 @@ func TestChartSchemaValues(t *testing.T) {
 				t.Errorf("the schema admits %v, want %v", got, tt.want)
 			}
 			for _, v := range got {
-				if _, err := Parse(t.Context(), []byte("keyEncryptionKeyFile: /kek\n"+fmt.Sprintf(tt.file, v)+"\n"), "c.yaml"); err != nil {
-					t.Errorf("Parse refuses %q, which the schema admits: %v", v, err)
+				// The chart's own checks refuse what its release does not serve yet.
+				if _, err := ParseFor(t.Context(), []byte("keyEncryptionKeyFile: /kek\n"+fmt.Sprintf(tt.file, v)+"\n"), "c.yaml", milestone.Preview()); err != nil {
+					t.Errorf("ParseFor refuses %q, which the schema admits: %v", v, err)
 				}
 			}
 		})

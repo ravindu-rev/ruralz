@@ -58,6 +58,14 @@ const controlReplicas = 3
 // those of the other variants.
 func inNetworks(t *testing.T, vs []variant, o binaries.BuildOptions, f func(t *testing.T, v variant, bins binaries.Set)) {
 	t.Helper()
+	inNetworksBeside(t, vs, o, nil, f)
+}
+
+// inNetworksBeside does that beside what outside starts for each variant in
+// the machine's own network, before the namespace of the variant exists:
+// outside returns the environment variables that tell the subtest of it.
+func inNetworksBeside(t *testing.T, vs []variant, o binaries.BuildOptions, outside func(t *testing.T) []string, f func(t *testing.T, v variant, bins binaries.Set)) {
+	t.Helper()
 	if len(vs) == 0 {
 		t.Skip(unselected)
 	}
@@ -86,11 +94,14 @@ func inNetworks(t *testing.T, vs []variant, o binaries.BuildOptions, f func(t *t
 				return
 			}
 			t.Parallel()
+			env := []string{binaries.EnvBinDir + "=" + dir}
+			if outside != nil {
+				env = append(env, outside(t)...)
+			}
 			// Root creates the namespace alone; anyone else needs a user namespace
 			// that maps them to root inside it.
 			_, err := proc.RunInNetNS(t.Context(), proc.NetNSOptions{
-				TestName: t.Name(), User: os.Geteuid() != 0,
-				Env: []string{binaries.EnvBinDir + "=" + dir}, Args: []string{"-test.timeout=10m"},
+				TestName: t.Name(), User: os.Geteuid() != 0, Env: env, Args: []string{"-test.timeout=10m"},
 			})
 			switch {
 			case errors.Is(err, proc.ErrChildSkipped):
@@ -338,6 +349,23 @@ func (o *operator) anchor(security *person, root trustRoot, path string) {
 	o.post("/api/v1/trust/anchor-sets", security.stepUp(), json.RawMessage(b), http.StatusCreated, nil)
 }
 
+// member is a replica of GET /api/v1/replicas.
+type member struct {
+	ServerID   string     `json:"serverId"`
+	Address    string     `json:"address"`
+	Membership string     `json:"membership"`
+	LastReport *time.Time `json:"lastReport"`
+}
+
+// list returns the members of the deployment.
+func (o *operator) list(token string) ([]member, error) {
+	var list struct {
+		Replicas []member `json:"replicas"`
+	}
+	_, err := o.do(http.MethodGet, "/api/v1/replicas", bearer(token), nil, http.StatusOK, &list)
+	return list.Replicas, err
+}
+
 // members waits until the deployment has a leader and controlReplicas
 // members, each a voter, and returns their server IDs by address.
 func (o *operator) members(token string) map[string]string {
@@ -350,24 +378,17 @@ func (o *operator) members(token string) map[string]string {
 	}()
 	out := map[string]string{}
 	eventually(o.t, "every replica is a voter", func() bool {
-		var list struct {
-			Replicas []struct {
-				ServerID   string `json:"serverId"`
-				Address    string `json:"address"`
-				Membership string `json:"membership"`
-			} `json:"replicas"`
-		}
-		_, err := o.do(http.MethodGet, "/api/v1/replicas", bearer(token), nil, http.StatusOK, &list)
-		last = fmt.Sprintf("%+v, %v", list.Replicas, err)
+		list, err := o.list(token)
+		last = fmt.Sprintf("%+v, %v", list, err)
 		clear(out)
 		voters := 0
-		for _, r := range list.Replicas {
+		for _, r := range list {
 			out[r.Address] = r.ServerID
 			if r.Membership == "voter" {
 				voters++
 			}
 		}
-		return err == nil && len(list.Replicas) == controlReplicas && voters == controlReplicas
+		return err == nil && len(list) == controlReplicas && voters == controlReplicas
 	})
 	return out
 }

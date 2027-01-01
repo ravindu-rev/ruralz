@@ -10,7 +10,8 @@
 control:
   # false installs only Nodes; nodes.config is then required.
   enabled: true
-  # Three voters, or five to survive two failures.
+  # Three voters, or five to survive two failures. With the Control Store in
+  # PostgreSQL two are enough to survive one.
   replicas: 3
   image:
     # Tag of ghcr.io/ravindu-rev/ruralz-control, with or without a digest:
@@ -25,7 +26,8 @@ control:
       cpu: "2"
       memory: 4Gi
   persistence:
-    # Volume of the Control Store. It cannot change after the install.
+    # Volume of the Control Store, or, with that in PostgreSQL, of the replica's
+    # identity and its copy of the content. It cannot change after the install.
     size: 20Gi
   # Only ordinals from this number on take a new version: to upgrade, set it
   # to the number of replicas and lower it one at a time.

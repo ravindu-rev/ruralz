@@ -72,7 +72,7 @@ type Header struct {
 	// ID is the backup's ULID.
 	ID      string    `json:"id"`
 	Created time.Time `json:"created"`
-	// Index is the Raft index the backup is consistent at. Version is its
+	// Index is the log index the backup is consistent at. Version is its
 	// Control Store version, which no older binary restores, and
 	// BinaryVersion the writing binary's.
 	Index         uint64 `json:"index"`

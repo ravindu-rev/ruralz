@@ -39,13 +39,14 @@
 #                release from its tag; then the tests of the packages with some
 #                behind the tag integration, since unit has run the same tests
 #                of all others, with a local redis-server, mosquitto_pub, which
-#                publishes to the MQTT server, the runner's Docker, every
-#                PDK's toolchain and those crates, which the Plugin ABI suite
-#                and the proxy-wasm corpus require, those programs, which the
-#                topology suite upgrades, the pinned Helm, which renders the
-#                chart, the official API servers of the pinned Kubernetes
-#                versions, which take the chart and the CRDs, and the pinned
-#                npm and Scorecard, which the release tooling runs and reads
+#                publishes to the MQTT server, the runner's PostgreSQL and its
+#                Docker, every PDK's toolchain and those crates, which the
+#                Plugin ABI suite and the proxy-wasm corpus require, those
+#                programs, which the topology suite upgrades, the pinned Helm,
+#                which renders the chart, the official API servers of the
+#                pinned Kubernetes versions, which take the chart and the CRDs,
+#                and the pinned npm and Scorecard, which the release tooling
+#                runs and reads
 #   pr           passes only when every job before it passed; the one required
 #                status check
 # Every job but console installs the Rust toolchain
@@ -189,12 +190,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      # The State Store suites run every kind of both flavors, the process
-      # kinds on the local redis-server and the container kinds on the
-      # runner's Docker, which the message brokers, the OCI registry and the
-      # Autobahn test suite need too, and fail rather than skip when either
-      # cannot run; the process harness runs on the local redis-server.
+      # The State Store suites, and those of the Control Store on PostgreSQL,
+      # run every kind of both flavors, the process kinds on the local
+      # redis-server and PostgreSQL and the container kinds on the runner's
+      # Docker, which the message brokers, the OCI registry and the Autobahn
+      # test suite need too, and fail rather than skip when either cannot run;
+      # the process harness runs on the local redis-server.
       RURALZ_TEST_STATESTORE: process,container
+      # The PostgreSQL 16 of ubuntu-24.04, whose programs are not on PATH.
+      RURALZ_TEST_POSTGRES_BIN: /usr/lib/postgresql/16/bin
       # The Plugin ABI suite fails rather than skip a PDK whose toolchain
       # is missing: TinyGo, Node.js and the TypeScript PDK, the .NET SDK and
       # the C# PDK from make integration, Rust from rustup; and so does the

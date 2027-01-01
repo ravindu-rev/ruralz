@@ -14,7 +14,7 @@ import (
 // containers; byte slices inside them are shared and never modified.
 type View struct{ st *state }
 
-// Index returns the last applied Raft index.
+// Index returns the last applied log index.
 func (v View) Index() uint64 { return v.st.index }
 
 // Version returns the Control Store version, and false before the first
@@ -134,6 +134,14 @@ func (v View) Accepted(a Assignment) bool {
 		got.Environment == a.Environment && got.RolloutID == a.RolloutID && string(got.Signed) == string(a.Signed)
 }
 
+// Latest reports whether a carries the fence of its Cluster's last accepted
+// assignment, the only one a stale replica still serves
+// (MayServeAssignment).
+func (v View) Latest(a Assignment) bool {
+	last, ok := v.LatestAssignment(a.Cluster)
+	return ok && last.Fence == a.Fence
+}
+
 // Promotion returns a Cluster's last accepted promotion in the current
 // epoch, which every replica, fresh or stale, sends in HeartbeatReply.
 func (v View) Promotion(cluster string) (Promotion, bool) {
@@ -215,10 +223,10 @@ func (v View) Backup() (BackupRecord, bool) {
 	return *v.st.backup, true
 }
 
-// Members returns the committed Raft configuration, sorted by server ID.
+// Members returns the committed members, sorted by server ID.
 func (v View) Members() []Member { return slices.Clone(v.st.members) }
 
-// IsMember reports whether id is in the committed configuration.
+// IsMember reports whether id is a committed member.
 func (v View) IsMember(id ServerID) bool { return v.st.isMember(id) }
 
 // Pending returns the pending members, sorted by server ID.
@@ -234,7 +242,7 @@ func (v View) PendingMember(id ServerID) (PendingMember, bool) {
 	return p, ok
 }
 
-// Revoked reports whether id's peer certificates are revoked.
+// Revoked reports whether id is revoked, and with it its peer certificates.
 func (v View) Revoked(id ServerID) bool {
 	_, ok := v.st.revoked[id]
 	return ok

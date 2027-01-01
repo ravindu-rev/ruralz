@@ -63,7 +63,7 @@ func (r *Rejection) Error() string {
 
 // Result is the outcome of one applied entry.
 type Result struct {
-	// Index is the Raft index of the entry.
+	// Index is the log index of the entry.
 	Index uint64
 	// Rejected is nil when the entry was accepted.
 	Rejected *Rejection
@@ -114,6 +114,14 @@ const (
 	HaltSnapshot = "snapshot_predates_advance"
 	// HaltReport: the leader rejected this replica's status report.
 	HaltReport = "report_rejected"
+	// HaltDatabase: the database of the postgres driver does not hold what
+	// this replica applied, as after a failover to a standby that lagged.
+	HaltDatabase = "database_diverged"
+	// HaltRemoved: this replica was removed from the deployment.
+	HaltRemoved = "removed"
+	// HaltKey: this replica's key-encryption key does not open the keys the
+	// Control Store holds.
+	HaltKey = "key_encryption_key"
 )
 
 // Machine is the deterministic Control Store state machine: both drivers

@@ -7,12 +7,14 @@
 // configuration file RURALZ_CONFIG names, which it reloads on SIGHUP or
 // when the file changes. Where GOMEMLIMIT is unset it gives the Go runtime
 // 90% of the memory limit of the process's cgroups (internal/cgroup) and logs
-// the value. It runs the Control Store over Raft on 8092, with the CAs the
-// first serve of an empty Control Store creates or loads, replica join and
-// certificate renewal over 8092, the REST API on 8090, the Control Stream on
-// 8091 and port 9902, and, as a replica of the Helm chart whose build serves
-// several apiVersions, the conversion webhook on 8093. SIGTERM fails /readyz,
-// sends the Nodes to other replicas, transfers leadership and stops.
+// the value. It runs the Control Store, with the CAs the first serve of an
+// empty one creates or loads and the renewal of the replicas' certificates:
+// over Raft on 8092, where replicas join, or, as controlStore.driver postgres
+// has it, in a PostgreSQL database, where a start waits for the database and
+// nobody joins. It serves the REST API on 8090, the Control Stream on 8091 and
+// port 9902, and, as a replica of the Helm chart whose build serves several
+// apiVersions, the conversion webhook on 8093. SIGTERM fails /readyz, sends the
+// Nodes to other replicas, transfers leadership and stops.
 //
 // Run is what ruralz-control calls. It is RunWith on the real machine, so
 // test/integration/control, which runs several replicas in one process
@@ -39,6 +41,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/control/builder"
 	"github.com/ravindu-rev/ruralz/internal/control/conversion"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/postgres"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
@@ -55,7 +58,8 @@ const (
 	// ExitRefused is a configuration or start refusal: an invalid process
 	// configuration file or setting, an argument, a missing
 	// RURALZ_ADVERTISE on a first serve, a data directory that does not
-	// match it, or a port another process holds.
+	// match it, a port another process holds, or a Control Store that halts
+	// before the replica serves from it.
 	ExitRefused = 2
 )
 
@@ -160,6 +164,8 @@ type Options struct {
 	// Raft adjusts the Control Store configuration before it opens, such
 	// as tests shortening raft's timing.
 	Raft func(*raft.Config)
+	// Postgres is Raft for the postgres driver.
+	Postgres func(*postgres.Config)
 	// Stream wraps the handler of 8091, below TLS, for a test that watches
 	// or faults what Nodes and the replica exchange; nil serves it as it
 	// is.

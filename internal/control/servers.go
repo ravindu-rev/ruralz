@@ -28,7 +28,8 @@ import (
 // listeners_unbound and draining.
 const (
 	// reasonLoading: the Control Store has not restored its snapshot and
-	// applied the committed entries after it yet.
+	// applied the committed entries after it yet, for which a detail says what
+	// it waits for, such as a database.
 	reasonLoading = "control_store_loading"
 	// reasonHalted: the replica halted under the upgrade rules.
 	reasonHalted = "halted"
@@ -46,9 +47,12 @@ const (
 // grpcUnimplemented is the gRPC status code UNIMPLEMENTED.
 const grpcUnimplemented = "12"
 
-// serveHTTP serves 8090, 8091 and 9902 on their bound listeners, and 9902
-// alone on a replica whose deployment is retired.
-func (r *replica) serveHTTP(retired bool) error {
+// errNotLoaded ends the handshakes of 8091 before the replica serves from its
+// Control Store, which holds what it knows of the Nodes.
+var errNotLoaded = errors.New("the Control Store of this replica is not loaded yet")
+
+// serveHTTP serves 8090, 8091 and 9902 on their bound listeners.
+func (r *replica) serveHTTP() error {
 	newServer := func(h http.Handler, component string) *http.Server {
 		return &http.Server{
 			Handler: h, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout, MaxHeaderBytes: maxHeaderBytes,
@@ -70,7 +74,8 @@ func (r *replica) serveHTTP(retired bool) error {
 	// 8091: the services' paths over TLS 1.3 with the server CA's
 	// certificate and the Node CA verifying a client certificate when one
 	// is given, which a connection must not outlast; any other call is
-	// UNIMPLEMENTED.
+	// UNIMPLEMENTED. Without the Control Store there is no connection, so a
+	// Node goes to another replica.
 	r.stream = newServer(limitCalls(r.clk, controlstream.RequireUnexpired(r.clk.Now, r.o.stream(r.streamMux()))), componentStream)
 	protos := new(http.Protocols)
 	protos.SetHTTP2(true)
@@ -78,6 +83,9 @@ func (r *replica) serveHTTP(retired bool) error {
 	r.stream.TLSConfig = &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			if !r.up.Load() {
+				return nil, errNotLoaded
+			}
 			return &tls.Config{
 				MinVersion: tls.VersionTLS13, NextProtos: []string{tlsconf.ProtoH2},
 				GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return r.creds.server.get() },
@@ -95,14 +103,8 @@ func (r *replica) serveHTTP(retired bool) error {
 		}
 	}
 	apiLn, streamLn, adminLn := r.lns[0], r.lns[1], r.lns[2]
-	if retired {
-		// Shutdown closes a listener only once Serve took it.
-		_, _ = apiLn.Close(), streamLn.Close()
-		r.endService(r.ctx)
-	} else {
-		r.serveOn(r.api, apiLn, true)
-		r.serveOn(r.stream, streamLn, true)
-	}
+	r.serveOn(r.api, apiLn, true)
+	r.serveOn(r.stream, streamLn, true)
 	if r.adminTLS != nil {
 		// Serving completes the server's configuration, so it gets its own.
 		r.admin.TLSConfig = r.adminTLS.Clone()
@@ -110,7 +112,7 @@ func (r *replica) serveHTTP(retired bool) error {
 	} else {
 		r.serveOn(r.admin, adminLn, false)
 	}
-	r.bound.Store(!retired)
+	r.bound.Store(true)
 	return nil
 }
 
@@ -177,14 +179,14 @@ func (r *replica) adminMux() http.Handler {
 }
 
 // readiness is the replica's /readyz state: ready once the Control Store
-// loaded, 8090 and 8091 are bound and the replica neither drains nor
-// halted; never not ready because of a lost quorum or staleness.
+// loaded and the replica serves from it, 8090 and 8091 are bound and the
+// replica neither drains nor halted; never not ready because of a lost quorum
+// or staleness, or because a database that held the Control Store when it
+// loaded went away.
 func (r *replica) readiness() adminapi.Readyz {
 	var reasons []adminapi.ReadyReason
-	select {
-	case <-r.store.Ready():
-	default:
-		reasons = append(reasons, adminapi.ReadyReason{Reason: reasonLoading})
+	if !r.up.Load() || !isClosed(r.store.Ready()) {
+		reasons = append(reasons, adminapi.ReadyReason{Reason: reasonLoading, Detail: r.store.Waiting()})
 	}
 	if err := r.store.Halted(); err != nil {
 		reasons = append(reasons, adminapi.ReadyReason{Reason: reasonHalted, Detail: err.Error()})
@@ -203,6 +205,16 @@ func (r *replica) readiness() adminapi.Readyz {
 		return adminapi.Readyz{Status: "not_ready", Reasons: reasons}
 	}
 	return adminapi.Readyz{Status: "ready"}
+}
+
+// isClosed reports whether ch is closed.
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 // readyz answers the readiness, 200 when ready and 503 when not.

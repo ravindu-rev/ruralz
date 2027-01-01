@@ -14,7 +14,6 @@ import (
 	"sync"
 
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/netaddr"
 	"github.com/ravindu-rev/ruralz/internal/portlimit"
@@ -22,7 +21,8 @@ import (
 
 // Bounds of the requests that a follower forwards (targets)
 // (docs/architecture/04-control-plane-and-gitops.md "Port limits"). Each has a
-// connection to 8092 of the leader, which alone knows who sent it.
+// connection of its own to the leader (DialLeader), which alone knows who sent
+// it.
 const (
 	// MaxForwards is how many requests a follower has with the leader at a
 	// time.
@@ -58,7 +58,7 @@ func hopHeaders() []string {
 }
 
 // forward sends a request this follower may not serve to the leader over
-// the 8092 ruralz-forward class, with the client address it saw and its
+// the Control Store (DialLeader), with the client address it saw and its
 // span as the parent of the leader's, and copies the leader's answer back.
 func (s *Server) forward(w http.ResponseWriter, r *http.Request, st *state) {
 	leave, err := s.place(r, s.ops[st.name], netaddr.SourceOf(st.source))
@@ -141,9 +141,9 @@ func (s *Server) forwardFailed(w http.ResponseWriter, st *state, err error) {
 		s.problem(w, st.id, 0, err)
 		return
 	}
-	if errors.Is(err, raft.ErrSilent) {
+	if errors.Is(err, controlstore.ErrSilent) {
 		// Without the address that was dialed and what net/http adds.
-		err = raft.ErrSilent
+		err = controlstore.ErrSilent
 	}
 	s.problem(w, st.id, http.StatusServiceUnavailable, errcode.Errorf(controlstore.CodeNoLeader, "forward to the leader: %v", err))
 }
@@ -202,10 +202,10 @@ func (s *Server) await(r *http.Request, op Operation, from netaddr.Source) (done
 	return done, nil
 }
 
-// ForwardHandler serves, on the leader, the requests followers forward
-// over 8092; only a replica's connection is served.
-func (s *Server) ForwardHandler() raft.Handler {
-	return func(ctx context.Context, pc *raft.PeerConn) {
+// ForwardHandler serves, on the leader, the requests that followers forward;
+// only a replica's connection is served.
+func (s *Server) ForwardHandler() controlstore.Handler {
+	return func(ctx context.Context, pc *controlstore.PeerConn) {
 		if pc.Peer.Role != controlstore.RoleReplica {
 			return
 		}

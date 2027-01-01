@@ -1,7 +1,7 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-package raft
+package upkeep
 
 import (
 	"context"
@@ -18,8 +18,8 @@ import (
 // SealAudit seals the oldest unsealed entries firstSeq to lastSeq into a
 // segment object of at most 4 MiB chained to the current head: the object
 // reaches a replica quorum, then the seal entry commits.
-func (s *Store) SealAudit(ctx context.Context, segment controlstore.Object, firstSeq, lastSeq uint64) error {
-	if err := s.check(); err != nil {
+func (k *Keeper) SealAudit(ctx context.Context, segment controlstore.Object, firstSeq, lastSeq uint64) error {
+	if err := k.cfg.Check(); err != nil {
 		return err
 	}
 	if segment.Kind != controlstore.KindAuditSegment {
@@ -29,35 +29,35 @@ func (s *Store) SealAudit(ctx context.Context, segment controlstore.Object, firs
 		return err
 	}
 	var head controlstore.Digest
-	s.machine.View(func(v controlstore.View) { head = v.AuditHead() })
+	k.machine.View(func(v controlstore.View) { head = v.AuditHead() })
 	op := controlstore.SealAudit{Segment: segment.Digest(), Size: len(segment.Data), FirstSeq: firstSeq, LastSeq: lastSeq, Prev: head}
-	_, err := s.propose(ctx, controlstore.Proposal{Content: []controlstore.Object{segment}, Ops: []controlstore.Op{op}})
+	_, err := k.cfg.Commit(ctx, controlstore.Proposal{Content: []controlstore.Object{segment}, Ops: []controlstore.Op{op}})
 	return err
 }
 
 // PruneAudit prunes, oldest first, the sealed segments whose newest entry
 // is older than the audit retention and that a recorded backup holds;
 // it returns how many.
-func (s *Store) PruneAudit(ctx context.Context) (int, error) {
-	if err := s.check(); err != nil {
+func (k *Keeper) PruneAudit(ctx context.Context) (int, error) {
+	if err := k.cfg.Check(); err != nil {
 		return 0, err
 	}
-	if s.leadership() == nil {
-		return 0, s.notLeader()
+	if err := k.cfg.CheckLeader(); err != nil {
+		return 0, err
 	}
-	n, _, err := s.pruneAudit(ctx)
+	n, _, err := k.pruneAudit(ctx)
 	return n, err
 }
 
 // pruneAudit prunes the eligible prefix and returns its length and when
 // the next held segment comes of age, zero when none waits on time.
-func (s *Store) pruneAudit(ctx context.Context) (int, time.Time, error) {
-	retention := s.auditRetention()
-	now := s.clk.Now()
+func (k *Keeper) pruneAudit(ctx context.Context) (int, time.Time, error) {
+	retention := k.auditRetention()
+	now := k.clk.Now()
 	var through controlstore.Digest
 	n := 0
 	var next time.Time
-	s.machine.View(func(v controlstore.View) {
+	k.machine.View(func(v controlstore.View) {
 		b, held := v.Backup()
 		for _, seg := range v.AuditSegments() {
 			if !held || seg.SealIndex > b.Index {
@@ -74,7 +74,7 @@ func (s *Store) pruneAudit(ctx context.Context) (int, time.Time, error) {
 	if n == 0 {
 		return 0, next, nil
 	}
-	if _, err := s.propose(ctx, controlstore.Proposal{Ops: []controlstore.Op{controlstore.PruneAudit{Through: through, Retention: retention}}}); err != nil {
+	if _, err := k.cfg.Commit(ctx, controlstore.Proposal{Ops: []controlstore.Op{controlstore.PruneAudit{Through: through, Retention: retention}}}); err != nil {
 		return 0, next, err
 	}
 	return n, next, nil
@@ -82,8 +82,9 @@ func (s *Store) pruneAudit(ctx context.Context) (int, time.Time, error) {
 
 // auditLoop is the leader's audit retention: it prunes whenever a backup
 // is recorded or a segment comes of age, at the exact time the oldest held
-// segment passes the retention.
-func (s *Store) auditLoop(ctx context.Context) {
+// segment passes the retention. What did not commit is tried again at the
+// status-report cadence, as nothing may commit meanwhile.
+func (k *Keeper) auditLoop(ctx context.Context) {
 	var timer clock.Timer
 	defer func() {
 		if timer != nil {
@@ -92,17 +93,18 @@ func (s *Store) auditLoop(ctx context.Context) {
 	}()
 	due := make(chan struct{}, 1)
 	for {
-		changed, tuned := s.machine.Changed(), s.tuned()
-		_, next, err := s.pruneAudit(ctx)
-		if err != nil && ctx.Err() == nil && !errors.Is(err, controlstore.ErrRejected) {
-			s.log.WarnContext(ctx, "audit retention", slog.String(catalog.KeyError, err.Error()))
-		}
+		changed, tuned := k.machine.Changed(), k.tuned()
+		_, next, err := k.pruneAudit(ctx)
 		if timer != nil {
 			timer.Stop()
 			timer = nil
 		}
-		if !next.IsZero() {
-			timer = s.clk.AfterFuncAt(next, func() { signal(due) })
+		switch {
+		case err != nil && ctx.Err() == nil && !errors.Is(err, controlstore.ErrRejected):
+			k.log.WarnContext(ctx, "audit retention", slog.String(catalog.KeyError, err.Error()))
+			timer = k.clk.AfterFunc(controlstore.ReportInterval, func() { signal(due) })
+		case !next.IsZero():
+			timer = k.clk.AfterFuncAt(next, func() { signal(due) })
 		}
 		select {
 		case <-ctx.Done():
@@ -119,19 +121,19 @@ func (s *Store) auditLoop(ctx context.Context) {
 // keep does not hold (active and Last-Known-Good digests Nodes report,
 // rollback targets), one entry each; the state machine checks the rule
 // again. It returns how many it deleted.
-func (s *Store) PruneRevisions(ctx context.Context, keep func(env string, d controlstore.Digest) bool) (int, error) {
-	if err := s.check(); err != nil {
+func (k *Keeper) PruneRevisions(ctx context.Context, keep func(env string, d controlstore.Digest) bool) (int, error) {
+	if err := k.cfg.Check(); err != nil {
 		return 0, err
 	}
-	if s.leadership() == nil {
-		return 0, s.notLeader()
+	if err := k.cfg.CheckLeader(); err != nil {
+		return 0, err
 	}
 	type candidate struct {
 		env string
 		d   controlstore.Digest
 	}
 	var cands []candidate
-	s.machine.View(func(v controlstore.View) {
+	k.machine.View(func(v controlstore.View) {
 		for _, env := range v.Environments() {
 			revs := v.Revisions(env)
 			for i := controlstore.RevisionsKept; i < len(revs); i++ {
@@ -146,7 +148,7 @@ func (s *Store) PruneRevisions(ctx context.Context, keep func(env string, d cont
 		if keep != nil && keep(c.env, c.d) {
 			continue
 		}
-		_, err := s.propose(ctx, controlstore.Proposal{Ops: []controlstore.Op{controlstore.DeleteRevision{Environment: c.env, Digest: c.d}}})
+		_, err := k.cfg.Commit(ctx, controlstore.Proposal{Ops: []controlstore.Op{controlstore.DeleteRevision{Environment: c.env, Digest: c.d}}})
 		switch {
 		case err == nil:
 			n++

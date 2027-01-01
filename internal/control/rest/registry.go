@@ -45,7 +45,7 @@ const (
 	// Local operations read the replica's committed state.
 	Local Placing = iota
 	// Leader operations run on the leader: every write, and reads of the
-	// leader's own state; a follower forwards them over 8092.
+	// leader's own state; a follower forwards them to it.
 	Leader
 )
 

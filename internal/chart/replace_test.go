@@ -21,13 +21,18 @@ const apiToken = "rzapi1.replacement"
 // report to the leader, with the replacement Job's credential in place.
 func newInstalled(t *testing.T) *site {
 	t.Helper()
-	s := newSite(t)
+	return installOn(t, newSite(t))
+}
+
+// installOn is newInstalled on a site without a pod.
+func installOn(t *testing.T, s *site) *site {
+	t.Helper()
 	s.installed()
 	s.credential = apiToken
 	s.store(apiToken)
 	for i := range 3 {
 		outcome := outcomeServe
-		if i > 0 {
+		if i > 0 && !s.postgres {
 			outcome = outcomeJoin
 		}
 		s.running(i, outcome)
@@ -279,6 +284,85 @@ func TestReplaceRefusedRemoval(t *testing.T) {
 				t.Errorf("the log does not hold the answer:\n%s", c.stdout)
 			}
 		})
+	}
+}
+
+// TestReplaceOnPostgres: with the Control Store in PostgreSQL a pod that lost
+// its volume runs a new replica by itself. The Job removes the member at its
+// address that is silent while another one reports from there, and no other: not
+// one whose address no running replica has, which may be the pod's own, nor two
+// that both run. It mints nothing and reads no Secret.
+func TestReplaceOnPostgres(t *testing.T) {
+	type report struct {
+		id      string
+		ordinal int
+		age     time.Duration // of its last report; negative without one
+	}
+	all := []report{{"server-0", 0, 0}, {"server-1", 1, 0}, {"server-2", 2, 0}}
+	for name, tc := range map[string]struct {
+		members []report
+		removed []string
+	}{
+		"every replica runs":                       {members: all},
+		"a replica that is away":                   {members: []report{all[0], {"server-1", 1, time.Hour}, all[2]}},
+		"a pod with a new volume":                  {members: []report{all[0], {"server-1", 1, time.Hour}, all[2], {"server-new", 1, 0}}, removed: []string{"server-1"}},
+		"a member that never reported":             {members: []report{all[0], {"server-1", 1, -1}, {"server-new", 1, 0}}, removed: []string{"server-1"}},
+		"a pod that lost its volume twice":         {members: []report{{"server-1", 1, 2 * time.Hour}, {"server-new", 1, time.Hour}, {"server-newer", 1, 0}}, removed: []string{"server-1", "server-new"}},
+		"the new replica does not report yet":      {members: []report{all[0], {"server-1", 1, time.Hour}, {"server-new", 1, -1}}},
+		"the new replica is silent as well":        {members: []report{all[0], {"server-1", 1, time.Hour}, {"server-new", 1, aliveWindow}}},
+		"two replicas that both run":               {members: []report{all[0], {"server-1", 1, aliveWindow - time.Second}, {"server-new", 1, 0}}},
+		"a silent member at the address of no pod": {members: append(slices.Clone(all), report{"server-9", 9, time.Hour}, report{"server-10", 9, 0})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := installOn(t, newSiteOn(t, true))
+			now := s.clk.Now()
+			s.members = nil
+			for _, m := range tc.members {
+				r := member{ServerID: m.id, Address: address(m.ordinal), Membership: "voter"}
+				if m.age >= 0 {
+					at := now.Add(-m.age)
+					r.LastReport = &at
+				}
+				s.members = append(s.members, r)
+			}
+			s.replace().ends(ExitOK)
+			want := []string{"GET /api/v1/trust", "GET /api/v1/replicas"}
+			for _, id := range tc.removed {
+				want = append(want, "DELETE /api/v1/replicas/"+id)
+			}
+			if got := s.called(); !slices.Equal(got, want) {
+				t.Errorf("the REST calls are %q, want %q", got, want)
+			}
+			for _, r := range s.api.Requests() {
+				if r.Resource == kubeapi.Secrets {
+					t.Errorf("the Job asked for a Secret: %+v", r)
+				}
+			}
+		})
+	}
+}
+
+// TestReplaceOnPostgresGoesOn: a removal that Ruralz Control refuses fails the
+// Job after it removed the others, and without the credential, which an
+// operator need not have created, the Job has nothing to do.
+func TestReplaceOnPostgresGoesOn(t *testing.T) {
+	s := installOn(t, newSiteOn(t, true))
+	silent := s.clk.Now().Add(-time.Hour)
+	for i := range 2 {
+		s.members = append(s.members, member{ServerID: fmt.Sprintf("old-%d", i), Address: address(i), Membership: "voter", LastReport: &silent})
+	}
+	s.fail["DELETE /api/v1/replicas/old-0"] = answered{http.StatusConflict, "RZ-CP-019"}
+	c := s.replace()
+	c.ends(ExitFailure)
+	c.logs("pod r1-control-0: removing replica old-0")
+	if got, want := s.memberIDs(), []string{"server-0", "server-1", "server-2", "old-0"}; !slices.Equal(got, want) {
+		t.Errorf("the members are %q, want %q", got, want)
+	}
+	s.called()
+	s.store("")
+	s.replace().ends(ExitOK)
+	if got := s.called(); len(got) != 0 {
+		t.Errorf("without a credential the REST calls are %q, want none", got)
 	}
 }
 

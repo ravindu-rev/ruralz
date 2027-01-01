@@ -18,6 +18,11 @@
 //   - cleanup, run once the release is uninstalled, takes its conversion
 //     webhook out of the CustomResourceDefinitions that stay.
 //
+// With the Control Store in PostgreSQL no replica joins: each one serves from
+// the database by itself. The pods then have no join container, both Jobs get
+// no --join-secret and mint nothing, and replace removes the member that a pod
+// without its volume left behind, where a new replica serves already.
+//
 // Every object name, address and path comes from a flag the chart's
 // templates set, so the templates alone name them; the process settings
 // RURALZ_CONFIG, RURALZ_DATA_DIR, RURALZ_ADVERTISE and RURALZ_LOG_LEVEL are
@@ -48,6 +53,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -258,8 +264,8 @@ func usagef(format string, args ...any) error {
 }
 
 // parse parses args into the flags define declares, each of which needs a
-// value.
-func parse(args []string, define func(*flag.FlagSet)) error {
+// value but the optional ones.
+func parse(args []string, define func(*flag.FlagSet), optional ...string) error {
 	fs := flag.NewFlagSet("", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	define(fs)
@@ -271,7 +277,7 @@ func parse(args []string, define func(*flag.FlagSet)) error {
 	}
 	var missing []string
 	fs.VisitAll(func(f *flag.Flag) {
-		if f.Value.String() == "" {
+		if f.Value.String() == "" && !slices.Contains(optional, f.Name) {
 			missing = append(missing, "--"+f.Name)
 		}
 	})

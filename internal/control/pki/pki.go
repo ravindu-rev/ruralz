@@ -8,8 +8,9 @@
 // generates, valid CALifetime, or loads from process configuration's ca
 // settings. Each CA's key is sealed under the key-encryption key and its
 // certificate kept in the Control Store, committed with its audit entry in
-// one entry. The leader issues every replica's 8092 peer certificate,
-// naming urn:ruralz:replica:<server ID> and its advertised host, and its
+// one entry. The leader issues every replica's 8092 peer certificate, for a
+// Control Store that the replicas keep over Raft, naming
+// urn:ruralz:replica:<server ID> and its advertised host, and its
 // 8091, 8090 and 8093 server certificates, each valid LeafLifetime, for a key
 // that never leaves the replica; and every Node's client certificate,
 // naming urn:ruralz:node:<Cluster>:<node.id>, valid NodeLifetime, for a key

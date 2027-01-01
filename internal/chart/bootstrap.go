@@ -24,14 +24,16 @@ import (
 // Then it stays until every ordinal joined, minting again for a pod whose
 // token expired, was refused or was used by a join that did not complete,
 // and records in the marker that all joined. With that record it has
-// nothing to do; without it, a run that starts again continues.
+// nothing to do; without it, a run that starts again continues. Where no
+// replica joins it reads the fingerprints from any of them, mints nothing and
+// waits for none.
 func (p *program) bootstrap(ctx context.Context, args []string) error {
 	var o jobOptions
 	var n int
 	if err := parse(args, func(fs *flag.FlagSet) {
 		o.define(fs)
 		fs.IntVar(&n, "replicas", 0, "number of ruralz-control replicas")
-	}); err != nil {
+	}, flagJoinSecret); err != nil {
 		return err
 	}
 	if n < 1 {
@@ -154,15 +156,18 @@ func (b *bootstrapRun) step(ctx context.Context) (bool, error) {
 		}
 	}
 	if joined {
-		b.p.log.InfoContext(ctx, "every replica joined")
+		b.p.log.InfoContext(ctx, "the install is complete")
 	}
 	return joined, nil
 }
 
 // waiting returns the install's replicas that have not joined, by ordinal.
 // One whose pod does not exist yet has no UID: any pod of its name may use
-// a token minted for it.
+// a token minted for it. Where no replica joins it returns none.
 func (b *bootstrapRun) waiting(pods []replicaPod) []replicaPod {
+	if b.o.joinSecret == "" {
+		return nil
+	}
 	var out []replicaPod
 	for ordinal := range b.n {
 		pod := replicaPod{Pod: kube.Pod{Name: b.podName(ordinal)}, ordinal: ordinal}

@@ -34,7 +34,9 @@ const (
 	// many at a time as half the processors it has.
 	nodeCeiling = 256
 	// peerCeiling is that of 8092. It has room for what every other replica
-	// forwards at a time (rest.MaxForwards) and for Raft beside it.
+	// forwards at a time (rest.MaxForwards) and for Raft beside it. Under the
+	// postgres driver, which leaves 8092 closed, as many streams between the
+	// replicas pass through the database.
 	peerCeiling = 5_000
 	// joinCeiling is how many of them may be without a peer certificate,
 	// which a replica that joins has not got yet.
@@ -48,10 +50,11 @@ const (
 const uploadAhead = 1 << 20
 
 // filesNeeded is how many file descriptors a replica needs: one for each
-// connection that its ports take, and the reserve of every process.
-func (o Options) filesNeeded() uint64 {
+// connection that its ports take, with those of 8093, and the reserve of every
+// process.
+func (o Options) filesNeeded(ports []int) uint64 {
 	need := fdlimit.Reserve + conversion.MaxConnections
-	for _, port := range []int{PortAPI, PortStream, PortPeer, PortAdmin} {
+	for _, port := range ports {
 		need += o.ceiling(port).all
 	}
 	return uint64(need)
@@ -94,7 +97,7 @@ func (r *replica) guard(port int, ln net.Listener) *portlimit.Listener {
 		// controlstream.HTTP2 limits a write.
 		o.Logger, o.NoStall = r.rt.Logger(componentStream), true
 	case PortPeer:
-		// raft ends the connection of a replica that is silent.
+		// The raft driver ends the connection of a replica that is silent.
 		o.Logger, o.NoStall = r.rt.Logger(componentStore), true
 	case PortWebhook:
 		// conversion.WriteTimeout limits an answer.

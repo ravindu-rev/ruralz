@@ -10,7 +10,7 @@ import (
 )
 
 // Record is one generic record: a value under a bucket and key, with the
-// content objects it references and the Raft indexes that created and
+// content objects it references and the log indexes that created and
 // last modified it. Values are immutable once returned: callers never
 // modify them.
 type Record struct {
@@ -46,7 +46,8 @@ type AuditSegment struct {
 	SealIndex uint64    `json:"sealIndex"`
 }
 
-// Member is one server of the committed Raft configuration.
+// Member is one replica of the deployment: a server of the committed Raft
+// configuration, or one of the list that a log in a database keeps.
 type Member struct {
 	ServerID ServerID `json:"serverId"`
 	Address  string   `json:"address"`

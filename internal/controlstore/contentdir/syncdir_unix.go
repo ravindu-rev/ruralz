@@ -3,7 +3,7 @@
 
 //go:build unix
 
-package raft
+package contentdir
 
 import "os"
 

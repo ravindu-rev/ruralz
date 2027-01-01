@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 
 	"github.com/ravindu-rev/ruralz/internal/control/config"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // scale is nodes.autoscaling of a values file.
@@ -110,7 +111,9 @@ func TestRefusedValues(t *testing.T) {
 		{"a token without a metrics store", []string{"--set", "control.config.metrics.prometheus.tokenFile=/etc/ruralz/files/token"}, "at '/control/config/metrics/prometheus': properties 'url' required, if 'tokenFile' exists"},
 		{"a CA for a cleartext metrics store", []string{"--set", "control.config.metrics.prometheus.url=http://127.0.0.1:9090,control.config.metrics.prometheus.caFile=/etc/ruralz/files/ca.pem"}, "at '/control/config/metrics/prometheus/caFile': false schema"},
 		{"half a certificate", []string{"--set", "control.config.api.tlsCertFile=/etc/ruralz/files/tls.crt"}, "at '/control/config/api': properties 'tlsKeyFile' required, if 'tlsCertFile' exists"},
-		{"a driver no release serves", []string{"--set", "control.config.controlStore.driver=postgres"}, "at '/control/config/controlStore/driver': value must be 'raft'"},
+		{"an unknown driver", []string{"--set", "control.config.controlStore.driver=etcd"}, "at '/control/config/controlStore/driver': value must be one of 'raft', 'postgres'"},
+		{"the postgres driver without its settings", []string{"--set", "control.config.controlStore.driver=postgres"}, "at '/control/config/controlStore': missing property 'postgres'"},
+		{"the postgres driver without its connection string", []string{"--set-json", `control.config.controlStore={"driver":"postgres","postgres":{}}`}, "at '/control/config/controlStore/postgres': missing property 'urlFile'"},
 		{"a Node cap of none", []string{"--set", "control.config.enrollment.nodeCap=0"}, "at '/control/config/enrollment/nodeCap': minimum: got 0, want 1"},
 		{"a Cluster beside default", []string{"--set", "control.config.enrollment.nodeCap.prod=40"}, "at '/control/config/enrollment/nodeCap': additional properties 'prod' not allowed"},
 		{"a minting quota of no Cluster", []string{"--set", "control.config.enrollment.mintingQuota.clusters.Prod=40"}, "at '/control/config/enrollment/mintingQuota/clusters': additional properties 'Prod' not allowed"},
@@ -350,13 +353,14 @@ func TestSchemaDescribesEveryDefault(t *testing.T) {
 	walk("", schema(t), defaults)
 }
 
-// controlConfig returns the process configuration file of a render, as
-// ruralz-control reads it.
+// controlConfig returns the process configuration file of a render, as the
+// ruralz-control of a build that serves the whole milestone in progress reads
+// it: the chart itself refuses what its release does not serve.
 func controlConfig(t *testing.T, m manifest) *config.Config {
 	t.Helper()
 	data := get[*corev1.ConfigMap](t, m, release+"-control").Data
 	equal(t, "files of the ConfigMap", keys(data), []string{"ruralz-control.json"})
-	c, err := config.Parse(t.Context(), []byte(data["ruralz-control.json"]), "ruralz-control.json")
+	c, err := config.ParseFor(t.Context(), []byte(data["ruralz-control.json"]), "ruralz-control.json", milestone.Preview())
 	if err != nil {
 		t.Fatalf("ruralz-control refuses the rendered configuration: %v", err)
 	}
@@ -494,9 +498,15 @@ func TestRestartSettings(t *testing.T) {
 	annotation := func(m manifest) string {
 		return get[*appsv1.StatefulSet](t, m, release+"-control").Spec.Template.Annotations[checksum]
 	}
-	// The repository whose webhooks a sample signs.
-	repository := []string{"--set", "control.config.git.url=" + sampleRepository}
-	base := render(t, "", repository...)
+	// The repository whose webhooks a sample signs, and the database that the
+	// postgres driver needs: as JSON, since Helm lets --set win over --set-json,
+	// with which the changes come.
+	given := []string{
+		"--set", "control.config.git.url=" + sampleRepository,
+		"--set-json", `control.config.controlStore.postgres={"urlFile":"` + databaseURL + `"}`,
+	}
+	chart := postgresChart(t, true)
+	base := renderChart(t, chart, "", "", given...)
 	before := controlConfig(t, base)
 	settings := schema(t).at("properties", "control", "properties", "config")
 	changes := map[string]any{}
@@ -526,7 +536,7 @@ func TestRestartSettings(t *testing.T) {
 	}
 	replaced := map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(changes)) {
-		m := render(t, "", append(slices.Clone(repository), "--set-json", "control.config."+name+"="+canonical(t, changes[name]))...)
+		m := renderChart(t, chart, "", "", append(slices.Clone(given), "--set-json", "control.config."+name+"="+canonical(t, changes[name]))...)
 		after := controlConfig(t, m)
 		restart := before.RestartChanges(after)
 		if got := annotation(m) != annotation(base); got != (len(restart) > 0) {

@@ -103,13 +103,13 @@ func TestKubernetesVersions(t *testing.T) {
 // server takes each object, and a pod of each template, without a warning. An
 // upgrade with the same values changes no object, and an uninstall leaves none.
 func TestInstall(t *testing.T) {
-	webhook := webhookChart(t, true)
+	webhook, postgres := webhookChart(t, true), postgresChart(t, true)
 	eachOfficial(t, func(t *testing.T, r apiserver.Release) {
-		install := func(name, dir, values string) {
+		install := func(name, dir, values string, args ...string) {
 			t.Run(name, func(t *testing.T) {
 				o := shared(t, r)
 				before := o.objects()
-				m := o.install(dir, values)
+				m := o.install(dir, values, args...)
 				holds(t, "after an install", o, before, identities(m))
 				tried := metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}
 				for _, p := range pods(m) {
@@ -119,7 +119,7 @@ func TestInstall(t *testing.T) {
 				}
 
 				installed := o.objects()
-				o.run("upgrade", dir, values)
+				o.run("upgrade", dir, values, args...)
 				holds(t, "after an upgrade", o, before, identities(m))
 				upgraded := o.objects()
 				for _, id := range identities(m) {
@@ -137,6 +137,38 @@ func TestInstall(t *testing.T) {
 			install(name, chartDir, name)
 		}
 		install("crd, with the conversion webhook", webhook, "crd")
+		install("defaults, with the postgres driver", postgres, "defaults", onPostgres()...)
+	})
+}
+
+// TestChangeDriver upgrades a release whose Control Store is on its volumes to
+// one that keeps it in PostgreSQL: Kubernetes takes every change, and neither
+// the pods nor their Service have the port of Raft any more.
+func TestChangeDriver(t *testing.T) {
+	const set = release + "-control"
+	chart := postgresChart(t, true)
+	eachOfficial(t, func(t *testing.T, r apiserver.Release) {
+		o := shared(t, r)
+		before := o.objects()
+		o.install(chart, "defaults")
+		m := o.run("upgrade", chart, "defaults", onPostgres()...)
+		holds(t, "after the upgrade", o, before, identities(m))
+		peers, err := o.core.Services(namespace).Get(o.ctx, set+"-peers", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		equal(t, "ports of the headless Service", len(peers.Spec.Ports), 0)
+		got, err := o.apps.StatefulSets(namespace).Get(o.ctx, set, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range containers(got.Spec.Template.Spec) {
+			if c.Name == "join" || slices.ContainsFunc(c.Ports, func(p corev1.ContainerPort) bool { return p.Name == "peer" }) {
+				t.Errorf("the pods still have the container %s with the ports %v", c.Name, c.Ports)
+			}
+		}
+		o.uninstall(m, done)
+		holds(t, "after an uninstall", o, before, nil)
 	})
 }
 

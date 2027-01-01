@@ -57,19 +57,24 @@ type jobOptions struct {
 	statefulSet string
 	selector    string
 	labels      string
-	joinSecret  string
-	pins        string
-	marker      string
-	credential  string
-	standing    string
+	// joinSecret is empty where no replica joins, with the Control Store in
+	// PostgreSQL.
+	joinSecret string
+	pins       string
+	marker     string
+	credential string
+	standing   string
 }
+
+// flagJoinSecret is the one flag of the Jobs that may be left out.
+const flagJoinSecret = "join-secret"
 
 // define declares the flags.
 func (o *jobOptions) define(fs *flag.FlagSet) {
 	fs.StringVar(&o.statefulSet, "statefulset", "", "name of the ruralz-control StatefulSet")
 	fs.StringVar(&o.selector, "selector", "", "label selector of its pods")
 	fs.StringVar(&o.labels, "labels", "", "labels of the objects the Job creates, KEY=VALUE separated by commas")
-	fs.StringVar(&o.joinSecret, "join-secret", "", "name of the Secret of the pods' join tokens")
+	fs.StringVar(&o.joinSecret, flagJoinSecret, "", "name of the Secret of the pods' join tokens; none where no replica joins")
 	fs.StringVar(&o.pins, "pins", "", "name of the ConfigMap of the fingerprints that pin the Nodes' first dial")
 	fs.StringVar(&o.marker, "marker", "", "name of the install marker ConfigMap")
 	fs.StringVar(&o.credential, "credential", "", "file of the credential for the REST API")

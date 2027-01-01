@@ -3,7 +3,7 @@
 
 //go:build !unix
 
-package raft
+package contentdir
 
 // syncDir is a no-op where directories cannot be synced; the CLI that
 // restores on such a host still renames objects into place atomically.

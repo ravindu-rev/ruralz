@@ -230,7 +230,7 @@ type enrollAnswer struct {
 	Cluster     string   `json:"cluster,omitempty"`
 	Environment string   `json:"environment,omitempty"`
 	Chain       [][]byte `json:"chain,omitempty"`
-	// Index is the Raft index the enrollment committed at.
+	// Index is the log index the enrollment committed at.
 	Index uint64 `json:"index,omitempty"`
 }
 

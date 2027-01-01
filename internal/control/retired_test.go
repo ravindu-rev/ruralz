@@ -229,15 +229,18 @@ func TestRetirementWithoutALeader(t *testing.T) {
 }
 
 // TestRetiredReplicaTakesNothing: a replica told of the record takes no
-// forwarded request and no joining replica, also before the leader
+// forwarded request and, over Raft, no joining replica, also before the leader
 // committed the record.
 func TestRetiredReplicaTakesNothing(t *testing.T) {
 	h := newGroup(t)
 	leader, b, root, record := h.retirable(t)
 	follower := h.joined(t, leader, root.config())
-	token, err := leader.r.joiner.Mint(t.Context(), join.MintOptions{Peer: leader.advertise()})
-	if err != nil {
-		t.Fatal(err)
+	var token join.Token
+	if h.database == "" {
+		var err error
+		if token, err = leader.r.joiner.Mint(t.Context(), join.MintOptions{Peer: leader.advertise()}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	via := follower.client(t)
 	if rep := via.call(http.MethodGet, "/api/v1/replicas", nil, bearer(b.adminToken)); rep.status != http.StatusOK {
@@ -251,6 +254,9 @@ func TestRetiredReplicaTakesNothing(t *testing.T) {
 	follower.expectServing(t, "a follower that has not learned of the record")
 	if rep := via.call(http.MethodGet, "/api/v1/replicas", nil, bearer(b.adminToken)); rep.status != http.StatusServiceUnavailable || rep.code() != "RZ-CP-004" {
 		t.Errorf("a request forwarded to a retired leader = %d %s, want 503 RZ-CP-004", rep.status, rep.body)
+	}
+	if h.database != "" {
+		return
 	}
 	third := h.newNode(root.config())
 	if _, err := (join.Client{Clock: h.clk}).JoinDir(t.Context(), replicadir.Dir{Root: third.dir}, token.String(), "", third.advertise()); err == nil {

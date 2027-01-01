@@ -50,7 +50,7 @@ type source struct {
 type taken struct {
 	*snapshot
 	source fleet.Source
-	// index is the Raft index the source's ObjectSet committed at.
+	// index is the log index the source's ObjectSet committed at.
 	index uint64
 	// failed reports that the last try to act on the set failed.
 	failed bool

@@ -253,7 +253,7 @@ func (c *cluster) join(id controlstore.ServerID) *replica {
 func (c *cluster) untilVoter(id controlstore.ServerID) {
 	c.t.Helper()
 	waitFor(c.t, "server "+string(id)+" to become a voter", func() bool {
-		c.fake.Advance(ReportInterval)
+		c.fake.Advance(controlstore.ReportInterval)
 		voter := false
 		l := c.leader()
 		_ = l.store.View(func(v controlstore.View) {
@@ -364,4 +364,9 @@ func boundedCtx(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(t.Context(), waitBound)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+// object returns a test object.
+func object(kind controlstore.Kind, data string) controlstore.Object {
+	return controlstore.Object{Kind: kind, Format: "test.v1", Data: []byte(data)}
 }

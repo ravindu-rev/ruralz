@@ -25,10 +25,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/config/canonical"
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
-	"github.com/ravindu-rev/ruralz/internal/control/join"
-	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/enrollcred"
 	"github.com/ravindu-rev/ruralz/internal/enrolltoken"
@@ -156,33 +153,6 @@ func (n *node) deliver(t *testing.T, epoch, seq uint64) controlstore.Digest {
 		record(t, fleet.BucketDeliveries, shop, fleet.Delivery{Cluster: shop, Environment: production, Epoch: epoch, Target: seq}),
 	}})
 	return d
-}
-
-// follower starts a second replica that has joined n and votes, whose
-// configuration file holds extra too.
-func (h *harness) follower(t *testing.T, n *node, extra ...string) *node {
-	t.Helper()
-	tok, err := n.r.joiner.Mint(t.Context(), join.MintOptions{Peer: n.advertise()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	other := h.newNode(strings.Join(extra, ""))
-	res, err := join.Client{Clock: h.clk}.JoinDir(t.Context(), replicadir.Dir{Root: other.dir}, tok.String(), "", other.advertise())
-	if err != nil {
-		t.Fatal(err)
-	}
-	other.start()
-	waitFor(t, "the joined replica to vote and hold its certificates", func() bool {
-		h.walk(raft.ReportInterval)
-		voter := false
-		_ = n.r.store.View(func(v controlstore.View) {
-			for _, m := range v.Members() {
-				voter = voter || (string(m.ServerID) == res.ServerID && m.Voter)
-			}
-		})
-		return voter && other.issued()
-	})
-	return other
 }
 
 // gateway is a Node a test plays.
@@ -672,8 +642,8 @@ func TestNodesOnAFollower(t *testing.T) {
 	n1.defineShop(t)
 	epoch := n1.openEpoch(t)
 	digest := n1.deliver(t, epoch, 1)
-	n2 := h.follower(t, n1)
-	h.follower(t, n1)
+	n2 := h.joined(t, n1, "")
+	h.joined(t, n1, "")
 	c2 := n2.client(t)
 	// A replica whose Control Store received the Node CA after it started
 	// takes it with the first handshake.

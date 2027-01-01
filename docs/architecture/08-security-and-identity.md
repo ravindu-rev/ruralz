@@ -69,7 +69,7 @@ flowchart LR
     ops -->|"TB-9 token or certificate over TLS, or loopback"| adm
     ops -->|"TB-9"| cadm
     ctl -->|"TB-7 repository credentials, HMAC webhooks"| git
-    ctl -->|"TB-11 Raft mTLS 8092, token join"| cst
+    ctl -->|"TB-11 Raft mTLS 8092, token join; or TLS to PostgreSQL"| cst
     rctl -->|"TB-13 relay certificate, mTLS"| ctl
 ```
 
@@ -90,7 +90,7 @@ flowchart LR
 | T13 | Cross-tenant leakage via Semantic Cache, Prompt Cache or provider resources | TB-1, TB-3 | Principal in cache keys; on Routes with an auth-class Policy, a `prompt_cache_key` per principal, and a stored provider ID accepted only with the tag the Node gave it for that principal; provider server tools refused on budgeted Routes ([Shared provider accounts](06-ai-llm-gateway.md#shared-provider-accounts)). Full isolation takes an account per tenant |
 | T14 | Admin exposure, stolen scrape credential, Pod sidecars reading admin paths over shared loopback | TB-9 | [Admin ports](#admin-ports) |
 | T15 | Compromised Git account, forged webhook | TB-7 | Branch protection, HMAC, commit signatures |
-| T16 | Rogue Ruralz Control replica | TB-11 | Separate peer CA |
+| T16 | Rogue Ruralz Control replica | TB-11 | Separate peer CA; with the Control Store in PostgreSQL, the key-encryption key, without which nobody hears or writes what the replicas tell each other |
 | T17 | Relay or stale replica withholding revocations or forging `Ack`s | TB-13 | Signed mark exposes withholding within 30 s (target); Nodes sign their revocation `Ack`s, so none can be forged |
 | T18 | Secret exfiltration, SSRF by a Bundle author | TB-3, TB-10 | [Secrets](#secrets) rules 5 to 8, including destination binding (RZ-CFG-041) |
 | T19 | Offline guessing of leaked key hashes | TB-8 | Private registries, key length; keyed hashing under OQ-security-and-identity-23 (b) |
@@ -98,6 +98,7 @@ flowchart LR
 | T21 | Residency violation in generation, caches or telemetry | TB-3, TB-4, TB-12 | [Compliance](#compliance) fail-closed rule; client steering residual |
 | T22 | Authentication skipped by `when` | TB-1 | [Authentication](#authentication) rule 1 |
 | T23 | Another client of the CRD conversion webhook, which asks for no credential | TB-7 | It converts what the client sends, reads and keeps nothing, and logs no content; its bounds hold for all clients together ([Conversion webhook](04-control-plane-and-gitops.md#conversion-webhook)); a network policy admits the control plane alone |
+| T24 | Administrator of the database of a Control Store, or whoever holds its connection string, Planned (M4: Multi-region) | TB-11 | No credential and no key stands readable in any table; who writes there is trusted like an `admin`, and the exported audit log shows a changed one ([The database of a Control Store](#the-database-of-a-control-store)) |
 
 IDs are stable; component documents cite them and MUST NOT add an unauthenticated crossing. The one such crossing is that of the Kubernetes API server to the conversion webhook, TB-7, which presents no credential by default, as pack 8.4's 8093 row states. Token `Enroll` belongs to TB-5, token replica `Join` to TB-11, webhooks and Ruralz Control's Kubernetes client to TB-7, its registry client to TB-8, the relay to TB-13, Node calls to Vault and the Kubernetes API to TB-3, the leader's queries of the metrics store of external Rollout gates to TB-12, and its audit export to TB-14, as the [System overview](01-system-overview.md#trust-boundaries) boundaries and pack 8.4's 8091 and 8092 rows state.
 
@@ -123,7 +124,8 @@ Every TLS hop verifies the server certificate; no field disables it. Cleartext, 
 | Metadata server (TB-10), for `auth.upstream-oauth2` `metadata-server`, `auth.upstream-sigv4` `instance-metadata` and those sources of `AIProvider` `credentials` and `messaging.credentials` | Cleartext HTTP to the host's link-local `169.254.169.254`, IMDSv2 for `instance-metadata`, only where `RURALZ_FETCH_ALLOW` holds it; not a degraded state (OQ-security-and-identity-46) | None: the address is the host's own; `metadata-server` requests carry `Metadata-Flavor: Google` | |
 | Admin 9901, 9902 (TB-9) | TLS when configured | [Admin ports](#admin-ports) | |
 | 8091 (TB-5) | TLS 1.3; client certificate required for every RPC except `Enroll`, which uses server-authenticated TLS with a pinned server CA and a one-time token or a projected service account token | Node certificate or token | |
-| 8092 (TB-11) | mTLS, TLS 1.3 only, except token `Join` from a replica without a peer certificate, over server-authenticated TLS | Disjoint CAs, so a Node key cannot join Raft; `Join` redeems a one-time `admin` token over the peer CA the token pins | |
+| 8092 (TB-11), with the `raft` Control Store | mTLS, TLS 1.3 only, except token `Join` from a replica without a peer certificate, over server-authenticated TLS | Disjoint CAs, so a Node key cannot join Raft; `Join` redeems a one-time `admin` token over the peer CA the token pins | |
+| PostgreSQL of a Control Store (TB-11) | TLS 1.2 or newer; cleartext only to a server on the same machine, at a loopback address or a Unix socket | Server verified, its host name included, against `sslrootcert` of the connection string or the system roots; the user and the password of that string, or its client certificate ([Control Store in PostgreSQL](04-control-plane-and-gitops.md#control-store-in-postgresql)) | Planned (M4: Multi-region) |
 | 8093 (TB-7) | TLS 1.3 only | Server certificate of the server CA, which the CRDs name; no client credential, since the API server presents none by default | |
 | Relay (TB-13) | mTLS, TLS 1.3 only | Relay certificate | Planned (M4: Multi-region) |
 | 8090 (TB-6) | TLS 1.3 by default | Sessions or API tokens | |
@@ -863,6 +865,18 @@ Tokens, the `Enroll` lockout and certificates follow [Enrollment and mTLS](04-co
 
 A backup holds all the Control Store does: hashes of passwords and API tokens, sealed TOTP secrets, CA keys, the audit log and every Revision. It leaves Ruralz Control only encrypted to operator public keys whose private halves stay offline and signed by the online key, its CA and online keys wrapped once more under the key-encryption key ([Backup, restore and `postgres`](04-control-plane-and-gitops.md#backup-restore-and-postgres)). The recipients come from process configuration, never from a request, so a stolen `admin` credential downloads a file it cannot read, and each download is audited. A restore drops every session, API token and unredeemed token, needs an anchor set the offline root signed, and accepts earlier Node certificates only beside a signed Node revocation list.
 
+### The database of a Control Store
+
+With `controlStore.driver: postgres`, Planned (M4: Multi-region), the records of a deployment stand in a [database](04-control-plane-and-gitops.md#control-store-in-postgresql) that somebody else may administer. What the connection string opens, whoever administers the server opens too, and who has a standby, a dump or the write-ahead log reads as much:
+
+| What the tables hold | Whoever reads them | Whoever writes into them |
+|---|---|---|
+| Records: Revisions, definitions, accounts, role bindings, Nodes, the audit log | Learns them, as from an opened [backup](#backups). Passwords, tokens and sessions stand there as hashes | Changes, adds and removes them, as in any store. The digest over the log shows a log that went back or that was cut; it is no signature, so an entry that somebody appends with the right digest counts, and it can make them an `admin` |
+| Keys: the online key, the CA keys, the secrets of TOTP | Gets none: each is sealed under the key-encryption key for its purpose and its ID, and that key never reaches the database | Cannot put in one that opens, nor one key in the place of another. An earlier one of the same purpose and ID opens again, as it does from a backup |
+| [Letters](04-control-plane-and-gitops.md#letters-between-the-replicas) between the replicas, with the credential of a forwarded caller and the material of a Node | Learns which replica writes to which, when and how much | Delays and drops them, which costs the sender a wait, and never speaks for a replica: one that is changed, made up, sent again or from another deployment is dropped |
+
+So the connection string is worth as much as an `admin` account. Keep its file like that of the key-encryption key, give its user no other purpose, and let nobody else write into the schema. A Node takes no Revision that the online key did not sign, whatever the tables say, and no online key that the offline trust root did not. Whoever writes into the tables can still have Ruralz Control sign for them, as an `admin` can, so export the [audit log](#audit-log): the entries outside the database show what was changed in it.
+
 ### Signed Revisions and Plugin artifacts
 
 [ADR-0017](../adr/0017-artifact-signing.md) fixes what is signed; these trust policies decide whose signatures count.
@@ -922,7 +936,7 @@ Bearer tokens are compared in constant time over SHA-256 digests and accepted on
 
 ### Audit log
 
-Every state change is audited, Raft-committed before the write returns and hash-chained ([Audit and security](04-control-plane-and-gitops.md#audit-and-security)). The leader exports committed entries to the audit sink across TB-14, at least once and retried from the Control Store, so on failure the export lags and never drops ([Control plane observability](10-observability.md#control-plane-observability)). Chain heads MUST be exported off-box (OQ-control-plane-and-gitops-12); a restore appends the fork record `control.restored`, which names the backup and its index, where the restored log leaves the old deployment's.
+Every state change is audited, committed to the Control Store before the write returns and hash-chained ([Audit and security](04-control-plane-and-gitops.md#audit-and-security)). The leader exports committed entries to the audit sink across TB-14, at least once and retried from the Control Store, so on failure the export lags and never drops ([Control plane observability](10-observability.md#control-plane-observability)). Chain heads MUST be exported off-box (OQ-control-plane-and-gitops-12); a restore appends the fork record `control.restored`, which names the backup and its index, where the restored log leaves the old deployment's.
 
 ### Release supply chain
 
@@ -958,8 +972,8 @@ Every audit event carries time, actor, role, source address, target, outcome and
 | `control.config.applied` | A replica applies a process configuration file, at start or on reload, with the file's digest |
 | `control.ca.created` | The first serve of an empty Control Store creates or loads a CA |
 | `control.join-token.issued` | A join token is minted |
-| `control.replica.joined` | A join token is redeemed: the leader records the pending member |
-| `control.replica.removed` | A voter or pending member is removed and its peer certificates revoked |
+| `control.replica.joined` | A join token is redeemed: the leader records the pending member. With the Control Store in PostgreSQL, a replica becomes a member, or comes back under another address |
+| `control.replica.removed` | A voter or pending member is removed, its server ID revoked and with it its peer certificates |
 | `control.leadership.transferred` | Leadership is moved off a replica on request, audited before it starts; a transfer that fails adds a failure entry |
 | `control.finalized` | An upgrade is finalized, by an operator or the timed soak |
 | `sso.config.changed` | An SSO provider setting changes |

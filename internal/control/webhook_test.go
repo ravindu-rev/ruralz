@@ -101,9 +101,13 @@ func definitionNames() []string {
 }
 
 // oneVersion and twoVersions are what a release that serves ruralz/v1alpha1
-// alone does, and one that serves ruralz/v1beta1 beside it.
-func oneVersion() milestone.Serving  { return milestone.Serving{Release: 2} }
-func twoVersions() milestone.Serving { return milestone.Serving{Release: 3} }
+// alone does, and one that serves ruralz/v1beta1 beside it, and the postgres
+// driver.
+func oneVersion() milestone.Serving { return milestone.Serving{Release: 2} }
+
+func twoVersions() milestone.Serving {
+	return milestone.Serving{Release: 3, Exited: []milestone.Track{milestone.MultiRegion}}
+}
 
 // install has the replicas made from now on be those of a deployment of the
 // Helm chart whose build serves two apiVersions, in a cluster with the
@@ -544,7 +548,7 @@ func TestConversionWebhookOfEveryReplica(t *testing.T) {
 	counts := regexp.MustCompile(`(?m)^ruralz_control_crd_conversions_total\{result="converted"\} [1-9]`)
 	for _, n := range []*node{first, second} {
 		waitFor(t, "the certificate of the webhook", func() bool {
-			h.walk(raft.ReportInterval)
+			h.walk(controlstore.ReportInterval)
 			return n.r.creds.webhook.leaf() != nil
 		})
 		leaf, err := k.convert(t.Context(), n, roots)
@@ -563,7 +567,7 @@ func TestConversionWebhookOfEveryReplica(t *testing.T) {
 	h.clk.Advance(pki.LeafLifetime * 2 / 3)
 	for n, before := range issued {
 		waitFor(t, "the renewed certificate", func() bool {
-			h.walk(raft.ReportInterval)
+			h.walk(controlstore.ReportInterval)
 			return n.r.creds.webhook.leaf().NotBefore.After(before)
 		})
 		if leaf, err := k.convert(t.Context(), n, roots); err != nil || !leaf.NotBefore.After(before) {
@@ -573,6 +577,12 @@ func TestConversionWebhookOfEveryReplica(t *testing.T) {
 
 	names := k.changes()
 	first.stop()
+	if h.server != nil {
+		// The last replica leads a deployment in a database, until that goes
+		// too.
+		waitFor(t, "the second replica to lead", second.leads)
+		h.server.Stop()
+	}
 	waitFor(t, "the second replica to have no leader", func() bool { return !second.leads() })
 	if _, err := k.convert(t.Context(), second, roots); err != nil {
 		t.Errorf("without a leader: %v", err)
@@ -582,6 +592,9 @@ func TestConversionWebhookOfEveryReplica(t *testing.T) {
 	if c, err := k.dial(t.Context(), "tcp", webhookHost+":8093"); err == nil {
 		_ = c.Close()
 		t.Error("a stopped replica takes connections on 8093")
+	}
+	if h.server != nil {
+		h.server.Restart()
 	}
 	second.start()
 	first.start()
@@ -646,22 +659,17 @@ func TestConversionWebhookOfAnExistingDeployment(t *testing.T) {
 // certificates as the release before the webhook does, whose request has no
 // member for it.
 func (h *harness) earlierLeader() {
-	h.tweak = func(o *Options) {
-		tune := o.Raft
-		o.Raft = func(c *raft.Config) {
-			tune(c)
-			answer := c.StatusHandler
-			c.StatusHandler = func(ctx context.Context, from controlstore.PeerIdentity, kind string, payload json.RawMessage) (json.RawMessage, error) {
-				var known struct{ Peer, Server, API []byte }
-				if kind == statusCertificates {
-					if err := decodeStrict(payload, &known); err != nil {
-						return nil, errcode.Errorf(join.CodeRefused, "a malformed certificates request: %v", err)
-					}
+	h.onStatus(func(answer controlstore.StatusHandler) controlstore.StatusHandler {
+		return func(ctx context.Context, from controlstore.PeerIdentity, kind string, payload json.RawMessage) (json.RawMessage, error) {
+			var known struct{ Peer, Server, API []byte }
+			if kind == statusCertificates {
+				if err := decodeStrict(payload, &known); err != nil {
+					return nil, errcode.Errorf(join.CodeRefused, "a malformed certificates request: %v", err)
 				}
-				return answer(ctx, from, kind, payload)
 			}
+			return answer(ctx, from, kind, payload)
 		}
-	}
+	})
 }
 
 // TestConversionWebhookUnderAnEarlierLeader: while an upgrade restarts one
@@ -683,7 +691,7 @@ func TestConversionWebhookUnderAnEarlierLeader(t *testing.T) {
 	before := second.r.creds.server.leaf().NotBefore
 	h.clk.Advance(pki.LeafLifetime * 2 / 3)
 	waitFor(t, "the other certificates to be renewed", func() bool {
-		h.walk(raft.ReportInterval)
+		h.walk(controlstore.ReportInterval)
 		return second.r.creds.server.leaf().NotBefore.After(before) && second.r.creds.api.leaf().NotBefore.After(before) && second.r.creds.peer.leaf().NotBefore.After(before)
 	})
 	if leaf := second.r.creds.webhook.leaf(); leaf != nil {
@@ -700,7 +708,7 @@ func TestConversionWebhookUnderAnEarlierLeader(t *testing.T) {
 	first.start()
 	for _, n := range []*node{first, second} {
 		waitFor(t, "the certificate of the webhook", func() bool {
-			h.walk(raft.ReportInterval)
+			h.walk(controlstore.ReportInterval)
 			return n.r.creds.webhook.leaf() != nil
 		})
 		if _, err := k.convert(t.Context(), n, n.serverRoots(t)); err != nil {
@@ -775,6 +783,9 @@ func TestConversionWebhookPort(t *testing.T) {
 		{"a virtual machine", "", []bound{{8090, true}, {8091, true}, {8092, true}, {9902, true}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if h.database != "" {
+				tc.want = slices.DeleteFunc(tc.want, func(b bound) bool { return b.port == PortPeer })
+			}
 			var ports []bound
 			h.tweak = func(o *Options) {
 				listen := o.Listen
@@ -828,7 +839,7 @@ func TestConversionWebhookThatEnds(t *testing.T) {
 	}
 	n := h.newNode("")
 	n.env[EnvAdvertise] = n.advertise()
-	n.start()
+	n.launch()
 	select {
 	case code := <-n.exit:
 		if code != ExitFailure || !strings.Contains(n.out.String(), "too many open files") {

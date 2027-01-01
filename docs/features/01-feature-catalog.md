@@ -98,6 +98,7 @@ Ruralz treats configuration as code: a Bundle in Git is validated, rendered, dif
 | Plugin project scaffolding | 0.2.0 | `ruralz plugin init` scaffolds a `Plugin` project with the Rust, TinyGo, TypeScript or C# PDK | [WASM plugin system: SDK matrix](../architecture/05-wasm-plugin-system.md#sdk-matrix) |
 | Plugin build, test and publishing | 0.2.0 | `ruralz plugin build` compiles to WASM for Plugin ABI v1; `ruralz plugin test` runs on the same wazero host as `ruralzd`; `ruralz plugin push` publishes and signs; `ruralz plugin inspect` shows ABI, Phases and Capabilities | [WASM plugin system: Plugin commands](../architecture/05-wasm-plugin-system.md#plugin-commands) |
 | Kubernetes CRDs and Helm chart | 0.2.0 | CRDs in `ruralz.io/v1alpha1` and `ruralz.io/v1beta1`, mirroring every kind, and a Helm chart ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)) | [Configuration model: Kubernetes mapping](../architecture/02-configuration-model.md#kubernetes-mapping) |
+| Control Store in PostgreSQL | Planned (M4: Multi-region) | `controlStore.driver: postgres` keeps the state of Ruralz Control in a PostgreSQL database, in the place of Raft between the replicas | [Control plane and GitOps: Control Store in PostgreSQL](../architecture/04-control-plane-and-gitops.md#control-store-in-postgresql) |
 
 ## Request and response transformation
 
@@ -342,7 +343,7 @@ Counts of catalog rows per category and status, a release or a milestone still p
 
 | Category | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | 0.5.0 | 0.6.0 | M4 | M5 | Total |
 |---|---|---|---|---|---|---|---|---|---|
-| CI/CD, GitOps and development tools | 12 | 15 | 1 | 1 | 0 | 0 | 0 | 2 | 31 |
+| CI/CD, GitOps and development tools | 12 | 15 | 1 | 1 | 0 | 0 | 1 | 2 | 32 |
 | Request and response transformation | 16 | 3 | 0 | 0 | 0 | 1 | 0 | 3 | 23 |
 | Security | 10 | 3 | 0 | 0 | 0 | 0 | 0 | 1 | 14 |
 | Routing | 9 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 11 |
@@ -352,7 +353,7 @@ Counts of catalog rows per category and status, a release or a milestone still p
 | Traffic management | 14 | 1 | 0 | 0 | 0 | 1 | 1 | 0 | 17 |
 | Observability | 10 | 1 | 2 | 0 | 0 | 0 | 0 | 3 | 16 |
 | API governance and monetization | 3 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 4 |
-| Total | 85 | 32 | 29 | 10 | 2 | 10 | 3 | 14 | 185 |
+| Total | 85 | 32 | 29 | 10 | 2 | 10 | 4 | 14 | 186 |
 
 Not planned: 13 features, listed in [Not planned](#not-planned).
 
@@ -360,13 +361,13 @@ Not planned: 13 features, listed in [Not planned](#not-planned).
 
 ```mermaid
 flowchart LR
-    C["185 features, all free"] --> R1["0.1.0: 85"]
+    C["186 features, all free"] --> R1["0.1.0: 85"]
     C --> R2["0.2.0: 32"]
     C --> R3["0.3.0: 29"]
     C --> R4["0.4.0: 10"]
     C --> R5["0.5.0: 2"]
     C --> R6["0.6.0: 10"]
-    C --> M4["Planned (M4): 3"]
+    C --> M4["Planned (M4): 4"]
     C --> M5["Planned (M5): 14"]
 ```
 

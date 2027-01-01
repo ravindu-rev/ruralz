@@ -99,6 +99,28 @@ func TestTimersFireInDeadlineOrder(t *testing.T) {
 	}
 }
 
+// TestNext names the earliest deadline whatever the order of arming, and none
+// once no timer is armed.
+func TestNext(t *testing.T) {
+	f := New(epoch())
+	if at, ok := f.Next(); ok {
+		t.Errorf("Next without a timer = %v", at)
+	}
+	late := f.NewTimer(3 * time.Second)
+	early := f.NewTimer(time.Second)
+	if at, ok := f.Next(); !ok || !at.Equal(epoch().Add(time.Second)) {
+		t.Errorf("Next = %v, %v, want the earliest deadline", at, ok)
+	}
+	early.Stop()
+	if at, ok := f.Next(); !ok || !at.Equal(epoch().Add(3*time.Second)) {
+		t.Errorf("Next once the earliest timer stopped = %v, %v, want the other one's", at, ok)
+	}
+	late.Stop()
+	if at, ok := f.Next(); ok {
+		t.Errorf("Next once every timer stopped = %v", at)
+	}
+}
+
 func TestEqualDeadlineChannelsAllFire(t *testing.T) {
 	f := New(epoch())
 	timers := make([]clock.Timer, 3)

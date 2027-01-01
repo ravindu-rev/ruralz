@@ -514,6 +514,11 @@ Ruralz Control is off the request path, so its size follows Node count, Revision
 
 Every replica becomes a voter once it catches up after `ruralz control join` ([Control plane](../architecture/04-control-plane-and-gitops.md#certificates-and-replica-join)); a deployment serves at most 10,000 Nodes (target). In three zones, three voters keep zone-loss survivors at or below 4,000 streams, 80% of the shedding onset, up to 8,000 Nodes (hypothesis); five voters (target) keep 3,333 at 10,000 Nodes and quorum when the zone holding two fails, stricter than Scalability's ceil(N / 5,000) + 1, which leaves survivors at the onset. Each `ruralz control backup` of the Control Store ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) is about D_store; [HA and DR](04-high-availability-and-disaster-recovery.md) owns restores.
 
+With the [Control Store in PostgreSQL](04-high-availability-and-disaster-recovery.md#a-control-store-in-postgresql), Planned (M4: Multi-region), two parts of this differ:
+
+- **Database.** It holds D_store without s_relay, its log and snapshots included: the log is trimmed to 128 MiB (target), which stands for L_raft. The rows that autovacuum has yet to remove, the write-ahead log and the standbys come on top, as for any database that is written this much. The replicas open at most five connections each (target).
+- **Replicas.** One of any number takes writes, so two survive the loss of one, and r_min alone asks for more. A replica's volume holds all content, as over Raft, but neither log nor snapshots.
+
 ## Cost template
 
 Monthly cost is Σ quantity × operator-supplied unit price × hours.

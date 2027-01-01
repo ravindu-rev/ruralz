@@ -19,7 +19,7 @@
 // calls Retire once nothing names the old key.
 //
 // Every method that changes the Control Store takes the change's audit
-// entry, committed in the same Raft entry, as every state change is
+// entry, committed in the same entry, as every state change is
 // audited before the write returns
 // (docs/architecture/08-security-and-identity.md "Audit log"); nil adds
 // none.
@@ -660,6 +660,31 @@ func (c *Custodian) open(purpose, id, kek string, wrapped []byte) ([]byte, error
 	default:
 		return nil, fmt.Errorf("it is wrapped under key-encryption key %s, which neither keyEncryptionKeyFile nor previousKeyEncryptionKeyFile holds", kek)
 	}
+}
+
+// CheckKEK returns an error that names a key of v that was wrapped under
+// neither kek nor previous, which may be nil, or nil when there is none: a
+// replica needs every key of its deployment to lead it. It opens no key.
+func CheckKEK(v controlstore.View, kek, previous *KEK) error {
+	var found error
+	v.Records(bucketKeys, "", func(r controlstore.Record) bool {
+		var rec struct {
+			KEK string `json:"kek"`
+		}
+		if !strings.HasPrefix(r.Key, prefixOnline) && !strings.HasPrefix(r.Key, prefixSealed) {
+			return true
+		}
+		if err := json.Unmarshal(r.Value, &rec); err != nil {
+			found = fmt.Errorf("keys: %s: %w", r.Key, err)
+			return false
+		}
+		// The key of an external signer is not in the Control Store.
+		if rec.KEK != "" && rec.KEK != kek.ID() && (previous == nil || rec.KEK != previous.ID()) {
+			found = fmt.Errorf("the key %s is wrapped under key-encryption key %s, which neither keyEncryptionKeyFile nor previousKeyEncryptionKeyFile holds", r.Key, rec.KEK)
+		}
+		return found == nil
+	})
+	return found
 }
 
 // parseP256 parses a PKCS #8 ECDSA P-256 private key.

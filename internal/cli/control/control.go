@@ -5,9 +5,11 @@
 // (docs/reference/01-cli-and-api-surface.md "Ruralz Control replica
 // verbs"): ruralz control serve launches a ruralz-control replica on a
 // data directory, ruralz control join gets a new replica's peer
-// certificate before its first serve, and ruralz control restore restores
-// a backup into an empty one; the three run where ruralz-control is
-// built. ruralz control backup, finalize and confirm call the REST API.
+// certificate before its first serve, which a replica under the postgres
+// Control Store driver does not need, and ruralz control restore restores a
+// backup into an empty data directory, or into a database without a Control
+// Store; the three run where ruralz-control is built. ruralz control backup,
+// finalize and confirm call the REST API.
 package control
 
 import (
@@ -28,8 +30,10 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/cli/launch"
 	"github.com/ravindu-rev/ruralz/internal/cli/restclient"
 	"github.com/ravindu-rev/ruralz/internal/clock"
+	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 	"github.com/ravindu-rev/ruralz/internal/nodedir"
 )
 
@@ -38,6 +42,9 @@ const (
 	// EnvDataDir is the default --data-dir, which serve sets for the
 	// replica.
 	EnvDataDir = "RURALZ_DATA_DIR"
+	// EnvConfig names the replica's process configuration file, which says
+	// where the Control Store is and whose key-encryption keys restore reads.
+	EnvConfig = "RURALZ_CONFIG"
 )
 
 // binary is the replica binary serve launches.
@@ -64,6 +71,28 @@ type Options struct {
 	Dial join.Dialer
 	// Prompt asks for a step-up TOTP code; nil prompts on a terminal.
 	Prompt func(ctx context.Context, prompt string) (string, error)
+	// Serving is what the build serves, which decides the settings that the
+	// process configuration may hold; nil is milestone.Current().
+	Serving *milestone.Serving
+}
+
+// processConfig reads the replica's process configuration, which the
+// environment variable RURALZ_CONFIG names; ok is false when it names none.
+func (o Options) processConfig(ctx context.Context, sio command.IO) (cfg *config.Config, ok bool, err error) {
+	path, ok := sio.LookupEnv(EnvConfig)
+	if !ok || path == "" {
+		return nil, false, nil
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // G304: the process configuration file the operator names.
+	if err != nil {
+		return nil, true, err
+	}
+	serving := milestone.Current()
+	if o.Serving != nil {
+		serving = *o.Serving
+	}
+	cfg, err = config.ParseFor(ctx, data, path, serving)
+	return cfg, true, err
 }
 
 // notify returns the configured signal registration.
@@ -132,7 +161,11 @@ generates the replica's peer key there, redeems the one-time join token
 from --join-token-file at --peer, the token's peer by default, pinned to
 the token's peer CA fingerprint, and stores the certificate chain, the
 peer CA and the server ID the leader assigned. --advertise is the
-replica's own peer address, which its certificate names.`
+replica's own peer address, which its certificate names.
+
+Where the process configuration that RURALZ_CONFIG names keeps the Control
+Store in PostgreSQL, no replica joins and the command refuses with
+RZ-CP-007: start the new replica with ruralz control serve.`
 
 // finalizeHelp is ruralz control finalize's help.
 const finalizeHelp = `Commits the Control Store's version advance through POST
@@ -282,6 +315,11 @@ func (c *joinCommand) Flags(f *command.Flags) {
 func (c *joinCommand) Run(ctx context.Context, sio command.IO, _ []string) error {
 	if c.advertise == "" || c.tokenFile == "" {
 		return command.Usagef("--advertise and --join-token-file are required")
+	}
+	// Nothing else of the process configuration matters to a join, which takes
+	// none or a faulty one as well: serve refuses that.
+	if cfg, ok, err := c.opts.processConfig(ctx, sio); err == nil && ok && cfg.ControlStore.Driver == config.DriverPostgres {
+		return command.NoResult(join.ErrPostgres)
 	}
 	dir, err := dataDir(sio, c.dataDir)
 	if err != nil {

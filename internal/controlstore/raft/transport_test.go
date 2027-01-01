@@ -30,7 +30,7 @@ type transportFixture struct {
 
 	mu      sync.Mutex
 	revoked map[controlstore.ServerID]bool
-	calls   chan *PeerConn
+	calls   chan *controlstore.PeerConn
 }
 
 // newTransportFixture starts a transport for server ID "server".
@@ -39,10 +39,10 @@ func newTransportFixture(t *testing.T) *transportFixture { return newTransportFi
 // newTransportFixtureOf starts the transport unless unstarted.
 func newTransportFixtureOf(t *testing.T, unstarted bool) *transportFixture {
 	t.Helper()
-	f := &transportFixture{t: t, pki: newPKI(t), revoked: map[controlstore.ServerID]bool{}, calls: make(chan *PeerConn, 8)}
+	f := &transportFixture{t: t, pki: newPKI(t), revoked: map[controlstore.ServerID]bool{}, calls: make(chan *controlstore.PeerConn, 8)}
 	ln := listen(t, "")
 	f.addr = ln.Addr().String()
-	h := func(_ context.Context, pc *PeerConn) { f.calls <- pc }
+	h := func(_ context.Context, pc *controlstore.PeerConn) { f.calls <- pc }
 	authz := func(p controlstore.PeerIdentity) error {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -52,7 +52,7 @@ func newTransportFixtureOf(t *testing.T, unstarted bool) *transportFixture {
 		return nil
 	}
 	f.tr = newTransport(ln, f.addr, f.pki.source(t, "server"), clocktest.New(testStart), clock.Real(), slog.New(slog.DiscardHandler), authz,
-		map[controlstore.Class]Handler{controlstore.ClassJoin: h, controlstore.ClassForward: h, controlstore.ClassStatus: h, controlstore.ClassContent: h})
+		map[controlstore.Class]controlstore.Handler{controlstore.ClassJoin: h, controlstore.ClassForward: h, controlstore.ClassStatus: h, controlstore.ClassContent: h})
 	f.layer = newStreamLayer(f.tr)
 	if !unstarted {
 		f.tr.start()

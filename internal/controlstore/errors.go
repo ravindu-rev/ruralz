@@ -16,7 +16,7 @@ const (
 	// voter.
 	CodeNoLeader = "RZ-CP-004"
 	// CodeContentQuorum is a content object that did not reach a replica
-	// quorum before the Raft entry that would reference it.
+	// quorum, or the database, before the entry that would reference it.
 	CodeContentQuorum = "RZ-CP-013"
 	// CodeBackup is a backup or restore that failed.
 	CodeBackup = "RZ-CP-015"
@@ -65,6 +65,9 @@ var (
 	ErrHalted = errors.New("controlstore: replica halted")
 	// ErrClosed reports a call on a store that was shut down.
 	ErrClosed = errors.New("controlstore: store closed")
+	// ErrLoading reports a call on a store that has nothing to answer with
+	// before it loaded, as one that waits for its database.
+	ErrLoading = errors.New("controlstore: the Control Store is not loaded yet")
 	// ErrEntryTooLarge reports a proposal whose encoded entry exceeds
 	// MaxEntryBytes; large data goes to the content store instead.
 	ErrEntryTooLarge = errors.New("controlstore: entry exceeds 1 MiB")

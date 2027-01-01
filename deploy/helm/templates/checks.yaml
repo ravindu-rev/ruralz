@@ -30,6 +30,9 @@ object.
 {{- if (get $config "bootstrap" | default dict).adminCredentialFile }}
 {{- fail (printf "control.config.bootstrap.adminCredentialFile is the chart's to set: it generates the credential in the Secret %s-control-bootstrap" .Release.Name) }}
 {{- end }}
+{{- if and (include "ruralz.onPostgres" .) (not (include "ruralz.postgresDriver" .)) }}
+{{- fail "control.config.controlStore.driver postgres is Planned (M4: Multi-region), and this release does not serve it" }}
+{{- end }}
 {{- if not (get $config "trust" | default dict).rootKeyFile }}
 {{- fail "control.config.trust.rootKeyFile is required: the first replica takes the offline trust root's public key from it" }}
 {{- end }}

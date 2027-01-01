@@ -11,7 +11,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
 	"github.com/ravindu-rev/ruralz/internal/control/rollout"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 )
 
@@ -21,7 +20,7 @@ func TestDrift(t *testing.T) {
 	r := newFleetRig(t)
 	at := r.clk.Now()
 	store := r.o.Store.(fleetStore)
-	store.reports = []raft.LiveReport{
+	store.reports = []controlstore.LiveReport{
 		{ServerID: "r1", BinaryVersion: "0.2.0", ConfigDigest: "sha256:one", At: at},
 		{ServerID: "r2", BinaryVersion: "0.2.0", ConfigDigest: "sha256:two", At: at},
 		{ServerID: "r3", BinaryVersion: "0.2.0", ConfigDigest: "sha256:one", At: at},

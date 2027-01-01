@@ -32,7 +32,7 @@ func auditResource() resource {
 	}
 }
 
-// entryView is one committed audit entry: its sequence number, the Raft
+// entryView is one committed audit entry: its sequence number, the log
 // index and time it committed at, whether it is sealed, and the entry.
 type entryView struct {
 	Seq    uint64          `json:"seq"`

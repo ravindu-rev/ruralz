@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/ravindu-rev/ruralz/internal/control/conversion"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
+	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/portlimit"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/aggregate"
 	"github.com/ravindu-rev/ruralz/internal/telemetry/catalog"
@@ -76,7 +76,7 @@ func (m metrics) watchConnections(ports map[int]*portlimit.Listener) error {
 // at collection: ruralz_control_leader_info is 1 while this replica
 // leads, and ruralz_control_leader_contact_age_seconds its leader contact
 // age in whole seconds, 0 while it leads.
-func (m metrics) watchStore(s *raft.Store) error {
+func (m metrics) watchStore(s controlstore.Replica) error {
 	if err := m.reg.GaugeFunc(catalog.ControlLeaderInfo, nil, s.LeaderInfo); err != nil {
 		return fmt.Errorf("control: %w", err)
 	}

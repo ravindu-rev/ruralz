@@ -490,9 +490,9 @@ func TestRESTAudit(t *testing.T) {
 	}
 }
 
-// TestRESTReplicasAndControlStore: the replica list, join tokens, a
-// leadership transfer request for another replica, the Control Store
-// status and a refused finalize.
+// TestRESTReplicasAndControlStore: the replica list, join tokens, which there
+// are none of for a Control Store in a database, a leadership transfer request
+// for another replica, the Control Store status and a refused finalize.
 func TestRESTReplicasAndControlStore(t *testing.T) {
 	h := newHarness(t)
 	n := h.firstServe("")
@@ -521,8 +521,11 @@ func TestRESTReplicasAndControlStore(t *testing.T) {
 		Peer  string `json:"peer"`
 	}
 	rep := b.c.call(http.MethodPost, "/api/v1/replicas", nil, auth)
-	rep.json(t, &tok)
-	if rep.status != http.StatusCreated || tok.Peer != n.advertise() || !strings.HasPrefix(tok.Token, "rzjoin1.") {
+	if h.database != "" {
+		if rep.status != http.StatusForbidden || rep.code() != join.CodeRefused || !strings.Contains(string(rep.body), "ruralz control serve") {
+			t.Errorf("a join token for a Control Store in PostgreSQL = %d %s, want %s and what to do instead", rep.status, rep.body, join.CodeRefused)
+		}
+	} else if rep.json(t, &tok); rep.status != http.StatusCreated || tok.Peer != n.advertise() || !strings.HasPrefix(tok.Token, "rzjoin1.") {
 		t.Errorf("join token = %d %+v", rep.status, tok)
 	}
 	if rep := b.c.call(http.MethodPost, "/api/v1/replicas/01JRBPNC0000000000000000AA/transfer", nil, auth); rep.status != http.StatusNoContent {
@@ -559,26 +562,24 @@ func TestRESTForwarding(t *testing.T) {
 	h := newGroup(t)
 	n1 := h.firstServe("")
 	b := h.bootstrap(t, n1)
-	var tok struct {
-		Token string `json:"token"`
+	var n2 *node
+	if h.database == "" {
+		// The token of the REST API, and not one that the test made by itself.
+		var tok struct {
+			Token string `json:"token"`
+		}
+		b.c.call(http.MethodPost, "/api/v1/replicas", nil, bearer(b.adminToken)).json(t, &tok)
+		n2 = h.newNode("")
+		if _, err := (join.Client{Clock: h.clk}).JoinDir(t.Context(), replicadir.Dir{Root: n2.dir}, tok.Token, "", n2.advertise()); err != nil {
+			t.Fatal(err)
+		}
+		n2.start()
+	} else {
+		n2 = h.another(t, n1, "")
 	}
-	b.c.call(http.MethodPost, "/api/v1/replicas", nil, bearer(b.adminToken)).json(t, &tok)
-	n2 := h.newNode("")
-	if _, err := (join.Client{Clock: h.clk}).JoinDir(t.Context(), replicadir.Dir{Root: n2.dir}, tok.Token, "", n2.advertise()); err != nil {
-		t.Fatal(err)
-	}
-	n2.start()
 	waitFor(t, "the follower to vote and serve 8090", func() bool {
 		h.walk(raft5s())
-		voters := 0
-		_ = n1.r.store.View(func(v controlstore.View) {
-			for _, m := range v.Members() {
-				if m.Voter {
-					voters++
-				}
-			}
-		})
-		return voters == 2 && n2.issued()
+		return n1.votes(n2) && n2.issued()
 	})
 	c2 := n2.client(t)
 	var list struct {

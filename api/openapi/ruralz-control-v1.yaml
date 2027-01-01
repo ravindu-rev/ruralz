@@ -509,7 +509,7 @@ paths:
     post:
       operationId: replicas.create
       tags: [replicas]
-      summary: Mint a one-time join token naming the leader's peer address.
+      summary: Mint a one-time join token naming the leader's peer address; RZ-CP-007 where the Control Store is in PostgreSQL, as no replica joins there.
       x-ruralz-role: admin
       x-ruralz-step-up: false
       responses:
@@ -2476,7 +2476,7 @@ components:
           type: integer
         majority:
           type: integer
-          description: How many voters a write needs.
+          description: How many voters a write needs, one where the Control Store is in PostgreSQL.
         reporting:
           type: integer
           description: How many voters reported to the leader within 15 s.
@@ -2671,7 +2671,7 @@ components:
           type: string
         index:
           type: integer
-          description: The Raft index the backup is consistent at.
+          description: The index in the Control Store's log that the backup is consistent at.
         at:
           type: string
           format: date-time

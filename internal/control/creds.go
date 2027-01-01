@@ -41,7 +41,7 @@ const (
 
 // renewRetry is how long a failed renewal or leader step waits before
 // the next try: the status report cadence.
-const renewRetry = raft.ReportInterval
+const renewRetry = controlstore.ReportInterval
 
 // credential is one TLS credential a listener serves; a renewal swaps it
 // whole.
@@ -118,8 +118,11 @@ func (c *credential) set(key *ecdsa.PrivateKey, chain []*x509.Certificate) {
 // credentials are a replica's credentials and the CA pools that verify
 // replicas and Nodes.
 type credentials struct {
-	dir               replicadir.Dir
-	peer, server, api *credential
+	dir         replicadir.Dir
+	server, api *credential
+	// peer is the 8092 credential, nil under the postgres driver, whose
+	// replicas do not connect to one another.
+	peer *credential
 	// webhook is the 8093 credential, nil on a replica that serves no
 	// conversion webhook.
 	webhook            *credential
@@ -132,11 +135,15 @@ type credentials struct {
 // conversion webhook, and names are the other names of the 8090 certificate.
 func loadCredentials(dir replicadir.Dir, cfg *config.Config, webhookHost string, names ...string) (*credentials, error) {
 	c := &credentials{
-		dir: dir, peer: &credential{kind: replicadir.Peer}, server: &credential{kind: replicadir.Server},
+		dir: dir, server: &credential{kind: replicadir.Server},
 		api: &credential{kind: replicadir.API, others: names},
 	}
-	for _, cred := range []*credential{c.peer, c.server} {
-		if err := c.load(cred); err != nil {
+	if err := c.load(c.server); err != nil {
+		return nil, err
+	}
+	if cfg.ControlStore.Driver != config.DriverPostgres {
+		c.peer = &credential{kind: replicadir.Peer}
+		if err := c.load(c.peer); err != nil {
 			return nil, err
 		}
 	}
@@ -382,6 +389,11 @@ func (r *replica) handleStatus(ctx context.Context, from controlstore.PeerIdenti
 			return nil, errcode.Errorf(join.CodeRefused, "a malformed certificates request: %v", err)
 		}
 		a, err := r.issue(string(from.ServerID), req)
+		if errors.Is(err, pki.ErrNoCA) {
+			// The leader sets the deployment up still, so the replica asks
+			// again, as while there is no leader.
+			return nil, errcode.Errorf(controlstore.CodeNoLeader, "the leader has no CA yet: %w", err)
+		}
 		if err != nil {
 			return nil, err
 		}

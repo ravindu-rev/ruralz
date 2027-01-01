@@ -64,7 +64,7 @@ func (r *replica) reloadOnce(ctx context.Context, lastRefused string) string {
 	}
 	var next *config.Config
 	if err == nil {
-		next, err = config.Parse(ctx, data, r.s.configFile)
+		next, err = readConfig(ctx, r.o, data, r.s.configFile)
 	}
 	if err != nil {
 		r.met.refused.Add(0, 1)

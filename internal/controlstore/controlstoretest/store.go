@@ -1,11 +1,13 @@
 // Copyright 2026 Revington
 // SPDX-License-Identifier: Apache-2.0
 
-// Package controlstoretest is an in-memory Control Store for the tests of
-// the components that write and read through controlstore.Store: one
-// replica, leading unless a test says otherwise, that applies every
-// proposal on the real Machine, so its rules, preconditions and
-// rejections are the Control Store's own.
+// Package controlstoretest has what the tests of the Control Store share.
+// New is an in-memory one for the components that write and read through
+// controlstore.Store: one replica, leading unless a test says otherwise, that
+// applies every proposal on the real Machine, so its rules, preconditions and
+// rejections are the Control Store's own. RunConformance and
+// RunClusterConformance hold a driver to the contract, which the tests of
+// both do, and RunMove moves a deployment from one to the other.
 package controlstoretest
 
 import (

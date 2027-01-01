@@ -33,7 +33,7 @@ func limitOf(r *http.Request) (int, error) {
 }
 
 // paged cuts a request's page out of a collection sorted by key: newest
-// first, descending, when its keys are ULIDs or Raft indexes in fixed
+// first, descending, when its keys are ULIDs or log indexes in fixed
 // width, else ascending by name. The page starts after the cursor
 // parameter, the key of the last item of the page before it, whether or
 // not that item is still there; next is the cursor of the page after it,

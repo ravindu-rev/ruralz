@@ -19,7 +19,7 @@ import (
 )
 
 // The status-forwarding kinds of the Control Stream, which a replica sends
-// the leader over 8092.
+// the leader.
 const (
 	// kindEnroll redeems an Enrollment token.
 	kindEnroll = "nodeEnroll"

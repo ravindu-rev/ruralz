@@ -4,15 +4,17 @@
 // Package replicadir is the data directory of a Ruralz Control replica,
 // RURALZ_DATA_DIR (docs/architecture/04-control-plane-and-gitops.md
 // "Certificates and replica join"). Beside the Control Store, which
-// internal/controlstore/raft keeps in raft/, snapshots/ and content/, and
-// the Plugin pull relay's cache, which internal/control/relay keeps in
-// relay/, it holds the replica's server ID, its advertised peer address,
-// the peer a joined replica reports to until it knows the leader, the
-// record that retired its deployment, if one did, and the replica's local
-// keys and certificates: the 8092 peer credential with the
-// peer CA, the 8091 server credential, unless process configuration
-// supplies one, the 8090 credential and, on a replica that serves the
-// conversion webhook, the 8093 credential. Keys are ECDSA P-256 PKCS #8 files
+// internal/controlstore/raft keeps in raft/, snapshots/ and content/ and of
+// which internal/controlstore/postgres keeps the replica's place in postgres/
+// and the content in content/, and the Plugin pull relay's cache, which
+// internal/control/relay keeps in relay/, it holds the replica's server ID,
+// its advertised peer address, the peer a joined replica reports to until it
+// knows the leader, the record that retired its deployment, if one did, and
+// the replica's local keys and certificates: the 8092 peer credential with the
+// peer CA, which a replica under the postgres driver does not have, the 8091
+// server credential, unless process configuration supplies one, the 8090
+// credential and, on a replica that serves the conversion webhook, the 8093
+// credential. Keys are ECDSA P-256 PKCS #8 files
 // readable only by their user, and never leave the host; ruralz control
 // serve, ruralz control join and ruralz control restore write it, join only
 // while it holds no peer certificate. While a restore is prepared and not
@@ -170,8 +172,8 @@ func (d Dir) Advertise() (string, bool, error) { return d.line(AdvertiseFile) }
 // when absent.
 func (d Dir) JoinPeer() (string, bool, error) { return d.line(JoinPeerFile) }
 
-// HasControlStore reports whether the directory holds a Control Store:
-// Raft's log or a snapshot.
+// HasControlStore reports whether the directory holds a Control Store: the
+// log or a snapshot of the raft driver.
 func (d Dir) HasControlStore() (bool, error) {
 	if _, err := os.Stat(filepath.Join(d.Root, "raft", "raft.db")); err == nil {
 		return true, nil
@@ -186,6 +188,19 @@ func (d Dir) HasControlStore() (bool, error) {
 		return false, fmt.Errorf("replicadir: %w", err)
 	}
 	return len(entries) > 0, nil
+}
+
+// OnPostgres reports whether the directory belongs to a replica that keeps its
+// Control Store in a PostgreSQL database: it holds the replica's place in that,
+// the file applied.json of the postgres driver. This package only looks for the
+// file, since programs that link no database driver use it.
+func (d Dir) OnPostgres() (bool, error) {
+	if _, err := os.Lstat(filepath.Join(d.Root, "postgres", "applied.json")); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("replicadir: %w", err)
+	}
+	return true, nil
 }
 
 // UnfinishedRestore reports whether the directory holds a prepared online
@@ -238,13 +253,18 @@ func (d Dir) Joined() (bool, error) {
 // was complete left, so another join starts over as on an empty data
 // directory: the peer credential with the peer CA, the join peer, the
 // server ID and the address. The other credentials' keys stay. It refuses
-// a directory that holds a Control Store or a complete identity, which no
-// join may replace.
+// a directory that holds a Control Store, a complete identity or the place of
+// a replica on PostgreSQL, which no join may replace.
 func (d Dir) ResetJoin() error {
 	if has, err := d.HasControlStore(); err != nil {
 		return err
 	} else if has {
 		return fmt.Errorf("replicadir: %s holds a Control Store", d.Root)
+	}
+	if on, err := d.OnPostgres(); err != nil {
+		return err
+	} else if on {
+		return fmt.Errorf("replicadir: %s belongs to a replica that keeps its Control Store in PostgreSQL", d.Root)
 	}
 	if done, err := d.Joined(); err != nil {
 		return err

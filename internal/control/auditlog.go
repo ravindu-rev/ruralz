@@ -218,7 +218,7 @@ func (r *replica) auditFailures(ctx context.Context) {
 }
 
 // exportLoop exports committed entries to the audit sink in order,
-// batches of at most exportBatch, advancing the Raft-recorded high-water
+// batches of at most exportBatch, advancing the committed high-water
 // mark at most once per markInterval after each acknowledgment; a failed
 // export retries with backoff, so the export lags and never drops. It
 // keeps ruralz_control_audit_export_lag_entries: committed, not exported.

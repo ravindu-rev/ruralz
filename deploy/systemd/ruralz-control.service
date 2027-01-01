@@ -24,6 +24,9 @@
 #   install -d -o ruralz-control -g ruralz-control -m 0700 /var/lib/ruralz-control
 #   runuser -u ruralz-control -- ruralz control join --data-dir /var/lib/ruralz-control ...
 #
+# With the Control Store in PostgreSQL, Planned (M4: Multi-region), no replica
+# joins: each starts on an empty data directory.
+#
 # `systemctl reload ruralz-control` reads the process configuration again,
 # as a change of the file does by itself. `systemctl stop` sends SIGTERM: a
 # leader hands its leadership over, then the replica closes its ports.

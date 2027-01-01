@@ -27,7 +27,7 @@
           "type": "boolean"
         },
         "replicas": {
-          "description": "Replicas: three voters, or five to survive two failures.",
+          "description": "Replicas: three voters, or five to survive two failures; two or more with the Control Store in PostgreSQL.",
           "type": "integer",
           "minimum": 1
         },
@@ -494,21 +494,44 @@
               "description": "The Control Store.",
               "type": "object",
               "additionalProperties": false,
+              "if": {
+                "required": [
+                  "driver"
+                ],
+                "properties": {
+                  "driver": {
+                    "const": "postgres"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "postgres"
+                ],
+                "properties": {
+                  "postgres": {
+                    "required": [
+                      "urlFile"
+                    ]
+                  }
+                }
+              },
               "properties": {
                 "driver": {
-                  "description": "Its driver.",
+                  "description": "raft keeps it on the volumes of the replicas; postgres, Planned (M4: Multi-region), in a PostgreSQL database.",
                   "type": "string",
                   "enum": [
-                    "raft"
+                    "raft",
+                    "postgres"
                   ]
                 },
                 "postgres": {
-                  "description": "Settings of the postgres driver, which no release serves yet.",
+                  "description": "Settings of the postgres driver.",
                   "type": "object",
                   "additionalProperties": false,
                   "properties": {
                     "urlFile": {
-                      "description": "Connection URL.",
+                      "description": "File with the connection string of the database, a URL or key=value pairs.",
                       "$ref": "#/$defs/path"
                     }
                   }

@@ -12,7 +12,7 @@
 // Every replica runs a Service. Its streams read the replica's own Control
 // Store and keep every retry, timeout and window themselves, so a Node is
 // served while there is no leader; what only a leader may do, such as
-// consuming a token, goes to it over the status-forwarding class of 8092.
+// consuming a token, goes to it by status forwarding.
 // Nothing here decides which Revision a Node runs: a stream derives that
 // from the Cluster's fleet.Delivery, committed by the Rollout engine.
 package stream
@@ -90,11 +90,6 @@ type Options struct {
 	OnRetired func(record signed.Envelope)
 	// Accounts verifies Kubernetes service account tokens; nil admits none.
 	Accounts Accounts
-	// Kept is the retirement record the replica keeps in its data directory
-	// since a Node presented it, already verified to name this deployment;
-	// nil for none. With it the service starts retired, without a call of
-	// OnRetired, and has the leader commit the record.
-	Kept *signed.Envelope
 	// Rand spreads the retries, between 0 and 1; nil is crypto/rand.
 	Rand func() float64
 }
@@ -142,8 +137,8 @@ type Service struct {
 	// often the replica became fresh again.
 	revoked, freshened atomic.Uint64
 	// kept is closed once Options.OnRetired has kept the record that retired
-	// the service, or at once for one that needs no keeping; from then on
-	// presented may hold a record for the leader.
+	// the service, or at once for one that needs no keeping, as Retire's; from
+	// then on presented may hold a record for the leader.
 	kept      chan struct{}
 	presented chan presented
 }
@@ -177,11 +172,19 @@ func New(o Options) (*Service, error) {
 	if s.met, err = newMeters(o.Meter, s); err != nil {
 		return nil, err
 	}
-	if o.Kept != nil {
-		s.presented <- presented{Record: *o.Kept}
-		s.retire(nil)
-	}
 	return s, nil
+}
+
+// Retire has the service start retired, without a call of Options.OnRetired,
+// and has the leader commit record: the retirement record that the replica
+// keeps in its data directory since a Node presented it, already verified to
+// name this deployment. It comes before Run and before the handler serves.
+func (s *Service) Retire(record signed.Envelope) {
+	select {
+	case s.presented <- presented{Record: record}:
+	default: // One is on its way already.
+	}
+	s.retire(nil)
 }
 
 // randomFraction returns a random number in [0, 1).

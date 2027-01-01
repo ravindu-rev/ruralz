@@ -29,12 +29,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/audit"
 	"github.com/ravindu-rev/ruralz/internal/control/config"
 	"github.com/ravindu-rev/ruralz/internal/control/fleet"
-	"github.com/ravindu-rev/ruralz/internal/control/join"
 	"github.com/ravindu-rev/ruralz/internal/control/registry"
-	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/control/rollout"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/filter/builtin/checks"
 	"github.com/ravindu-rev/ruralz/internal/pluginhost/pluginhosttest"
@@ -355,18 +352,10 @@ func TestRolloutsSeeNodesAndReplicas(t *testing.T) {
 		return n1.r.newestBinary() == controlstore.Version{Major: 0, Minor: 2}
 	})
 
-	tok, err := n1.r.joiner.Mint(t.Context(), join.MintOptions{Peer: n1.advertise()})
-	if err != nil {
-		t.Fatal(err)
-	}
 	h.binary = "0.3.0"
-	n2 := h.newNode("")
-	if _, err := (join.Client{Clock: h.clk}).JoinDir(t.Context(), replicadir.Dir{Root: n2.dir}, tok.String(), "", n2.advertise()); err != nil {
-		t.Fatal(err)
-	}
-	n2.start()
+	h.another(t, n1, "")
 	waitFor(t, "the newer replica's report", func() bool {
-		h.walk(raft.ReportInterval)
+		h.walk(controlstore.ReportInterval)
 		return n1.r.newestBinary() == controlstore.Version{Major: 0, Minor: 3}
 	})
 

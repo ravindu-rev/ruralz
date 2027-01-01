@@ -13,9 +13,9 @@ import (
 // (docs/architecture/04-control-plane-and-gitops.md "Backup, restore and
 // postgres", docs/reference/01-cli-and-api-surface.md "Ruralz Control
 // replica verbs"): the root-signed anchor set holding the new online key
-// opens a higher storeEpoch before any delivery; the Raft membership
-// becomes one voter, this replica under a new server ID; old peer
-// certificates are dropped; sessions and API tokens are invalidated; and
+// opens a higher storeEpoch before any delivery; this replica becomes the
+// one member, a voter under a new server ID; those of the backup are revoked,
+// with their peer certificates; sessions and API tokens are invalidated; and
 // the audit log gets a fork record.
 type RestorePlan struct {
 	ServerID ServerID

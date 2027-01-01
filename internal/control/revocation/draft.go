@@ -24,7 +24,7 @@ import (
 // changed the feed under it.
 const writeAttempts = 3
 
-// Budgets of one proposal, which stays under the 1 MiB of a Raft entry.
+// Budgets of one proposal, which stays under the 1 MiB of a log entry.
 const (
 	// maxOps bounds the encoded ops on entry records. The head, its mark,
 	// the audit entries and one op beyond the bound take the rest.

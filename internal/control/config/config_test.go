@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // valid is a configuration file using every section.
@@ -106,7 +108,7 @@ func TestParseRefuses(t *testing.T) {
 		"a value of another type":        {in: "keyEncryptionKeyFile: /k\naudit:\n  retentionDays: soon\n", want: "retentionDays"},
 		"a relative path":                {in: "keyEncryptionKeyFile: kek\n", want: `keyEncryptionKeyFile "kek" is not an absolute path`},
 		"no key-encryption key":          {in: "audit:\n  retentionDays: 3\n", want: "keyEncryptionKeyFile is required"},
-		"postgres":                       {in: "keyEncryptionKeyFile: /k\ncontrolStore:\n  driver: postgres\n", want: "Planned (M4: Multi-region)"},
+		"an unknown driver":              {in: "keyEncryptionKeyFile: /k\ncontrolStore:\n  driver: mysql\n", want: `controlStore.driver "mysql" is not raft or postgres`},
 		"a negative soak":                {in: "keyEncryptionKeyFile: /k\ncontrolStore:\n  finalizeAfter: -1h\n", want: "negative"},
 		"half the API TLS pair":          {in: "keyEncryptionKeyFile: /k\napi:\n  tlsCertFile: /c\n", want: "go together"},
 		"no retention":                   {in: "keyEncryptionKeyFile: /k\naudit:\n  retentionDays: 0\n", want: "positive"},
@@ -126,6 +128,46 @@ func TestParseRefuses(t *testing.T) {
 		if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: Parse = %v, want ErrInvalid naming %q", name, err, tc.want)
 		}
+	}
+}
+
+// TestPostgresDriver takes controlStore.driver postgres only in a build that
+// serves the track that delivers it, and only with the file that names the
+// database.
+func TestPostgresDriver(t *testing.T) {
+	const file = "keyEncryptionKeyFile: /k\ncontrolStore:\n  driver: postgres\n"
+	const urlFile = "  postgres:\n    urlFile: /etc/ruralz/database\n"
+	exited := milestone.Serving{Release: 3, Exited: []milestone.Track{milestone.MultiRegion}}
+	other := milestone.Serving{Release: 3, Exited: []milestone.Track{milestone.EventPublishing, milestone.TrafficPlugins, milestone.EventIngress}}
+	for name, tc := range map[string]struct {
+		in      string
+		serving milestone.Serving
+		// want is what the refusal names; empty when the file is taken.
+		want string
+	}{
+		"before the track exits":   {in: file + urlFile, serving: milestone.Serving{Release: 3}, want: "controlStore.driver postgres is Planned (M4: Multi-region)"},
+		"after other tracks exit":  {in: file + urlFile, serving: other, want: "Planned (M4: Multi-region)"},
+		"once the track exits":     {in: file + urlFile, serving: exited},
+		"in a preview build":       {in: file + urlFile, serving: milestone.Preview()},
+		"once the milestone exits": {in: file + urlFile, serving: milestone.Serving{Release: 4}},
+		"without the file":         {in: file, serving: exited, want: "needs controlStore.postgres.urlFile"},
+		"with a relative file":     {in: file + "  postgres:\n    urlFile: database\n", serving: exited, want: `controlStore.postgres.urlFile "database" is not an absolute path`},
+		"a negative soak":          {in: file + urlFile + "  finalizeAfter: -1h\n", serving: exited, want: "finalizeAfter is negative"},
+	} {
+		c, err := ParseFor(t.Context(), []byte(tc.in), "c.yaml", tc.serving)
+		switch {
+		case tc.want == "" && err != nil:
+			t.Errorf("%s: ParseFor = %v, want the configuration", name, err)
+		case tc.want == "" && (c.ControlStore.Driver != DriverPostgres || c.ControlStore.Postgres.URLFile != "/etc/ruralz/database"):
+			t.Errorf("%s: ParseFor = %+v, want the driver and its file", name, c.ControlStore)
+		case tc.want != "" && (!errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), tc.want)):
+			t.Errorf("%s: ParseFor = %v, want ErrInvalid naming %q", name, err, tc.want)
+		}
+	}
+	// Parse reads for the build that runs.
+	_, err := Parse(t.Context(), []byte(file+urlFile), "c.yaml")
+	if served := milestone.Current().Serves(milestone.Item{Milestone: 4, Track: milestone.MultiRegion}); (err == nil) != served {
+		t.Errorf("Parse = %v in a build that serves the driver: %t", err, served)
 	}
 }
 

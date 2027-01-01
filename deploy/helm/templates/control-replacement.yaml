@@ -6,7 +6,8 @@ The replacement Job: every minute it looks for a ruralz-control pod that
 waits on an empty volume, removes the replica that held its address and
 gives it a join token, with the API token of the Secret
 <release>-control-replacement, which the operator creates and only this Job
-mounts.
+mounts. With the Control Store in PostgreSQL such a pod runs a new replica by
+itself, and the Job only removes the one that held its address.
 */ -}}
 {{- if .Values.control.enabled }}
 {{- $name := printf "%s-control-replacement" .Release.Name }}
@@ -32,6 +33,11 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [list]
+  {{- if include "ruralz.onPostgres" . }}
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  {{- else }}
   - apiGroups: [""]
     resources: [secrets, configmaps]
     verbs: [create]
@@ -39,6 +45,7 @@ rules:
     resources: [secrets]
     resourceNames: [{{ .Release.Name }}-control-join]
     verbs: [get, update]
+  {{- end }}
   - apiGroups: [""]
     resources: [configmaps]
     resourceNames: [{{ .Release.Name }}-enrollment-pins]

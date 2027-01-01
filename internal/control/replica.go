@@ -40,7 +40,9 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/revocation"
 	"github.com/ravindu-rev/ruralz/internal/control/rollout"
 	"github.com/ravindu-rev/ruralz/internal/control/signer"
+	"github.com/ravindu-rev/ruralz/internal/control/stream"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
+	"github.com/ravindu-rev/ruralz/internal/controlstore/postgres"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/fdlimit"
 	"github.com/ravindu-rev/ruralz/internal/kube"
@@ -69,8 +71,9 @@ const (
 	componentWatchdog = "watchdog"
 )
 
-// stopBound bounds closing the HTTP servers once the Control Store
-// stopped.
+// stopBound bounds, as the replica stops, how long the requests in flight on
+// 8090 and 8091 have to end, and how long everything else has after them
+// (target).
 const stopBound = 5 * time.Second
 
 // replica is one running Ruralz Control replica.
@@ -94,9 +97,11 @@ type replica struct {
 	start *config.Config
 	cfg   atomic.Pointer[config.Config]
 
-	store    *raft.Store
-	keys     *keys.Custodian
-	ca       *pki.Authority
+	store controlstore.Replica
+	keys  *keys.Custodian
+	ca    *pki.Authority
+	// joiner serves the replicas that join, nil under the postgres driver,
+	// where none does.
 	joiner   *join.Joiner
 	access   *access.Directory
 	backups  *backup.Service
@@ -115,13 +120,14 @@ type replica struct {
 	// conversion webhook, nil in a build that converts nothing, and rollouts
 	// is the engine that runs Rollouts, both while this replica leads.
 	revocations *revocation.Service
-	nodes       rest.Nodes
+	nodes       *stream.Service
 	live        fleet.Live
 	serving     func() error
 	sources     sources
 	definitions *conversion.Keeper
 	rollouts    *rollout.Engine
-	// first marks the first serve of an empty data directory.
+	// first marks the first serve of an empty data directory, under the
+	// postgres driver one that never loaded the Control Store.
 	first bool
 
 	api, stream, admin *http.Server
@@ -133,9 +139,12 @@ type replica struct {
 
 	// retirement ends the deployment once a restored one replaced it.
 	retirement *retirement
-	// up is set once start finished: the 8092 handlers, which raft may
-	// call while the store opens, refuse until then.
+	// up is set, and begun closed, once the replica can read its Control Store
+	// and serves from it (begin). Until then 8090 answers that it is not loaded
+	// and 8091 ends every handshake, and so do the handlers of what other
+	// replicas ask, which the store may call while it opens.
 	up       atomic.Bool
+	begun    chan struct{}
 	bound    atomic.Bool
 	draining atomic.Bool
 	// failed receives the error that stops a serving replica: a halt.
@@ -159,7 +168,9 @@ type replica struct {
 
 // start brings a replica up to serving: settings, process configuration,
 // data directory, telemetry, listeners, Control Store, keys, CAs and the
-// HTTP servers. On error everything started is stopped.
+// HTTP servers. A Control Store that cannot be read yet, as in a database that
+// does not answer, holds no start up: the replica then serves from it, by
+// begin, once it loaded. On error everything started is stopped.
 func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	// No option of the OpenTelemetry SDK comes from the environment
 	// (ADR-0018), and its constructors run below.
@@ -172,14 +183,14 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	if err != nil {
 		return nil, refuse("%s: %w", EnvConfig, err)
 	}
-	cfg, err := config.Parse(ctx, data, s.configFile)
+	cfg, err := readConfig(ctx, o, data, s.configFile)
 	if err != nil {
 		return nil, refuse("%w", err)
 	}
 	r := &replica{
 		o: o, s: s, clk: o.clock(), dir: replicadir.Dir{Root: s.dataDir}, start: cfg,
-		retirement: newRetirement(),
-		failed:     make(chan error, 1), reloadKick: make(chan struct{}, 1), renewKick: make(chan struct{}, 1),
+		retirement: newRetirement(), begun: make(chan struct{}),
+		failed: make(chan error, 1), reloadKick: make(chan struct{}, 1), renewKick: make(chan struct{}, 1),
 	}
 	r.cfg.Store(cfg)
 	r.ctx, r.cancel = context.WithCancel(context.WithoutCancel(ctx))
@@ -194,9 +205,16 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		return nil, err
 	}
 	r.first = first
-	if first && cfg.Bootstrap.AdminCredentialFile != "" {
-		if _, err := readBootstrapCredential(cfg.Bootstrap.AdminCredentialFile); err != nil {
-			return nil, refuse("bootstrap.adminCredentialFile: %w", err)
+	// One that cannot be read refuses the start, whether or not the Control
+	// Store, which says what it is about, can be read by then.
+	if _, _, err := r.heldRetirement(); err != nil {
+		return nil, refuse("%w", err)
+	}
+	// Under the postgres driver only the Control Store tells whether there is
+	// a deployment to set up, so begin checks it there.
+	if first && !r.onPostgres() {
+		if err := r.checkBootstrapCredential(); err != nil {
+			return nil, err
 		}
 	}
 	if r.rt, err = telemetry.New(telemetry.Options{ //nolint:contextcheck // the runtime's workers run on their own contexts until Shutdown, past the start.
@@ -207,7 +225,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 	r.log = r.rt.Logger(componentControl)
 	files, setMemoryLimit := o.memory()
 	cgroup.SetGoLimit(ctx, r.log, files, o.getenv(), setMemoryLimit)
-	fdlimit.Check(ctx, r.log, o.fileLimit, o.filesNeeded())
+	fdlimit.Check(ctx, r.log, o.fileLimit, o.filesNeeded(r.ports()))
 	watchdog := r.openNotifier(ctx)
 	if err := r.applyTelemetry(ctx, cfg); err != nil {
 		return nil, err
@@ -247,7 +265,7 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		return nil, err
 	}
 	r.serveWebhook()
-	if err := r.openStore(peerLn, first); err != nil {
+	if err := r.openStore(peerLn, kek, previous); err != nil {
 		return nil, err
 	}
 	if r.keys, err = keys.New(keys.Options{
@@ -257,7 +275,9 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		return nil, err
 	}
 	r.ca = pki.New(r.store, r.keys, r.clk, r.id)
-	r.joiner = join.New(r.store, leadership{r.store}, r.ca, r.clk)
+	if !r.onPostgres() {
+		r.joiner = join.New(r.store, leadership{r.store}, r.ca, r.clk)
+	}
 	r.access = access.New(access.Options{Store: r.store, Sealer: r.keys, Clock: r.clk, Iterations: o.PasswordIterations})
 	if r.exporter, err = auditExporter(cfg, r.id); err != nil {
 		return nil, refuse("%w", err)
@@ -266,10 +286,6 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		Store: r.store, Signer: r.keys.Signer, Clock: r.clk,
 		Recipients: func() ([]backup.Recipient, error) { return backup.LoadRecipients(r.cfg.Load().Backup.RecipientFiles) },
 	})
-	retired, err := r.retiredAtStart()
-	if err != nil {
-		return nil, refuse("%w", err)
-	}
 	if r.services, err = r.buildServices(); err != nil {
 		return nil, err
 	}
@@ -277,28 +293,60 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 		Store: r.store, Access: r.access, Joiner: r.joiner, Meter: r.rt.Meter(), Tracer: r.rt.Tracer(), Clock: r.clk,
 		Logger: r.rt.Logger(componentAPI), Advertise: r.advertise, OpenAPI: openapi.Document(), Backups: r.backups,
 		Trust:       rest.Trust{Keys: r.keys, PluginTrustPolicy: func() json.RawMessage { return r.cfg.Load().PluginTrustPolicy }},
-		Revocations: r.revocations, GitOps: r.gitOps(), Rollouts: r.rollouts, Nodes: r.nodes, Live: r.live,
+		Revocations: r.revocations, GitOps: r.gitOps(), Rollouts: r.rollouts, Nodes: r.nodes, Live: r.live, Loaded: r.up.Load,
 	}); err != nil {
 		return nil, err
 	}
-	r.creds.refreshPools(r.ca)
-	if err := r.serveHTTP(retired); err != nil {
+	r.queueConfigAudit(cfg.Digest)
+	if err := r.serveHTTP(); err != nil {
 		return nil, err
 	}
-	r.queueConfigAudit(cfg.Digest)
-	r.up.Store(true)
-	r.wg.Go(func() { r.leaderLoop(r.ctx) })
-	r.wg.Go(func() { r.renewLoop(r.ctx) })
 	r.wg.Go(func() { r.reloadLoop(r.ctx) })
-	r.wg.Go(func() { r.watchRetirement(r.ctx) })
-	r.startServices()
+	if errors.Is(r.store.View(func(controlstore.View) {}), controlstore.ErrLoading) {
+		r.log.InfoContext(ctx, "replica waits for its Control Store", slog.String(catalog.KeyServerID, r.id), slog.String(catalog.KeyAddress, r.advertise))
+	} else if err := r.begin(ctx); err != nil {
+		return nil, err
+	}
 	if err := r.notifyReady(ctx, watchdog); err != nil {
 		return nil, err
 	}
-	r.log.InfoContext(ctx, "replica started",
-		slog.String(catalog.KeyServerID, r.id), slog.String(catalog.KeyAddress, r.advertise), slog.Bool(catalog.KeyFirstServe, first))
 	started = true
 	return r, nil
+}
+
+// begin has the replica serve from its Control Store, which can be read: at
+// the end of start, or, where it loaded only later, from serve. A replica
+// whose deployment is retired closes 8090 and 8091 first.
+func (r *replica) begin(ctx context.Context) error {
+	retired, err := r.retiredAtStart()
+	if err != nil {
+		return refuse("%w", err)
+	}
+	if r.onPostgres() {
+		isNew, err := r.newDeployment()
+		if err != nil {
+			return refuse("%w", err)
+		}
+		if isNew {
+			if err := r.checkBootstrapCredential(); err != nil {
+				return err
+			}
+		}
+	}
+	r.creds.refreshPools(r.ca)
+	if retired {
+		r.endService(ctx)
+	}
+	r.up.Store(true)
+	r.wg.Go(func() { r.leaderLoop(r.ctx) })
+	r.wg.Go(func() { r.renewLoop(r.ctx) })
+	r.wg.Go(func() { r.watchRetirement(r.ctx) })
+	r.wg.Go(func() { r.watchBootstrapCredential(r.ctx) })
+	r.startServices()
+	close(r.begun)
+	r.log.InfoContext(ctx, "replica started",
+		slog.String(catalog.KeyServerID, r.id), slog.String(catalog.KeyAddress, r.advertise), slog.Bool(catalog.KeyFirstServe, r.first))
+	return nil
 }
 
 // identity reads or creates the replica's server ID and advertised
@@ -310,7 +358,9 @@ func start(ctx context.Context, o Options, stdout io.Writer) (*replica, error) {
 // RURALZ_ADVERTISE naming another address refuses the start. So does an
 // unfinished restore, whose directory is neither empty nor a replica's, and
 // a directory that a join left incomplete, or that lost its Control Store or
-// its server ID: serving it would start another deployment.
+// its server ID: serving it would start another deployment. The directory of a
+// replica under the other driver is refused too, as a deployment changes its
+// driver only by a backup and a restore.
 func (r *replica) identity() (bool, error) {
 	if err := os.MkdirAll(r.dir.Root, nodedir.DirPerm); err != nil {
 		return false, refuse("%s: %w", EnvDataDir, err)
@@ -323,6 +373,14 @@ func (r *replica) identity() (bool, error) {
 	id, hasID, err := r.dir.ServerID()
 	if err != nil {
 		return false, refuse("%w", err)
+	}
+	if r.onPostgres() {
+		return r.identityOnPostgres(id, hasID)
+	}
+	if other, err := postgres.HasMarker(r.dir.Root); err != nil {
+		return false, refuse("%w", err)
+	} else if other {
+		return false, refuse("%s belongs to a replica whose Control Store is in PostgreSQL: %s", r.dir.Root, changeDriver)
 	}
 	hasStore, err := r.dir.HasControlStore()
 	if err != nil {
@@ -341,41 +399,17 @@ func (r *replica) identity() (bool, error) {
 		if hasStore || joined || hasCert {
 			return false, refuse("%s holds a Control Store or a join but no %s", r.dir.Root, replicadir.ServerIDFile)
 		}
-		if r.s.advertise == "" {
-			return false, refuse("%s is required on the first serve of an empty data directory: this replica's peer address, HOST:%d", EnvAdvertise, PortPeer)
-		}
-		host, err := pki.CheckAdvertise(r.s.advertise)
-		if err != nil {
-			return false, refuse("%s: %w", EnvAdvertise, err)
-		}
-		u, err := ulid.New(r.clk.Now(), rand.Reader)
-		if err != nil {
-			return false, err
-		}
-		if err := r.dir.Init(u.String(), r.s.advertise); err != nil {
-			return false, refuse("%w", err)
-		}
-		r.id, r.advertise, r.host = u.String(), r.s.advertise, host
-		return true, nil
+		return true, r.newIdentity()
 	}
-	advertise, ok, err := r.dir.Advertise()
-	if err != nil || !ok {
-		return false, refuse("%s holds a server ID but no advertised address: %v", r.dir.Root, err)
+	if err := r.heldIdentity(id, "the address this data directory's peer certificate names"); err != nil {
+		return false, err
 	}
-	if r.s.advertise != "" && r.s.advertise != advertise {
-		return false, refuse("%s %s is not %s, the address this data directory's peer certificate names", EnvAdvertise, r.s.advertise, advertise)
-	}
-	host, err := pki.CheckAdvertise(advertise)
-	if err != nil {
-		return false, refuse("%s: %w", replicadir.AdvertiseFile, err)
-	}
-	r.id, r.advertise, r.host = id, advertise, host
 	if joined {
 		r.joinPeer = joinPeer
 	}
 	switch {
 	case hasCert:
-		if err := checkPeerLeaf(chain[0], id, host); err != nil {
+		if err := checkPeerLeaf(chain[0], id, r.host); err != nil {
 			return false, refuse("the peer certificate in %s: %w", r.dir.Root, err)
 		}
 		if !hasStore && !joined {
@@ -391,16 +425,66 @@ func (r *replica) identity() (bool, error) {
 	return true, nil
 }
 
+// newIdentity gives an empty data directory a new server ID and the address of
+// RURALZ_ADVERTISE, which it takes.
+func (r *replica) newIdentity() error {
+	if r.s.advertise == "" {
+		return refuse("%s is required on the first serve of an empty data directory: this replica's peer address, HOST:%d", EnvAdvertise, PortPeer)
+	}
+	host, err := pki.CheckAdvertise(r.s.advertise)
+	if err != nil {
+		return refuse("%s: %w", EnvAdvertise, err)
+	}
+	u, err := ulid.New(r.clk.Now(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	if err := r.dir.Init(u.String(), r.s.advertise); err != nil {
+		return refuse("%w", err)
+	}
+	r.id, r.advertise, r.host = u.String(), r.s.advertise, host
+	return nil
+}
+
+// heldIdentity takes the server ID id and the address of the data directory,
+// which is what the refusal of another RURALZ_ADVERTISE calls it.
+func (r *replica) heldIdentity(id, called string) error {
+	advertise, ok, err := r.dir.Advertise()
+	if err != nil || !ok {
+		return refuse("%s holds a server ID but no advertised address: %v", r.dir.Root, err)
+	}
+	if r.s.advertise != "" && r.s.advertise != advertise {
+		return refuse("%s %s is not %s, %s", EnvAdvertise, r.s.advertise, advertise, called)
+	}
+	host, err := pki.CheckAdvertise(advertise)
+	if err != nil {
+		return refuse("%s: %w", replicadir.AdvertiseFile, err)
+	}
+	r.id, r.advertise, r.host = id, advertise, host
+	return nil
+}
+
+// ports returns the ports that the replica opens, beside 8093 for a conversion
+// webhook: without 8092 under the postgres driver, whose replicas meet in the
+// database.
+func (r *replica) ports() []int {
+	if r.onPostgres() {
+		return []int{PortAPI, PortStream, PortAdmin}
+	}
+	return []int{PortAPI, PortStream, PortPeer, PortAdmin}
+}
+
 // bind binds the ports, each within its limits, and returns the 8092
-// listener, which the Control Store serves.
+// listener, which the Control Store serves, nil without one.
 func (r *replica) bind(ctx context.Context) (net.Listener, error) {
-	ports := []int{PortAPI, PortStream, PortPeer, PortAdmin}
+	ports := r.ports()
 	if r.webhook != nil {
 		ports = append(ports, PortWebhook)
 	}
+	var peer net.Listener
 	bound := map[int]*portlimit.Listener{}
 	fail := func(err error) (net.Listener, error) {
-		if peer := bound[PortPeer]; peer != nil {
+		if peer != nil {
 			_ = peer.Close()
 		}
 		return nil, err
@@ -414,6 +498,7 @@ func (r *replica) bind(ctx context.Context) (net.Listener, error) {
 		bound[port] = ln
 		switch port {
 		case PortPeer:
+			peer = ln
 		case PortWebhook:
 			r.webhook.ln = ln
 		default:
@@ -423,20 +508,41 @@ func (r *replica) bind(ctx context.Context) (net.Listener, error) {
 	if err := r.met.watchConnections(bound); err != nil {
 		return fail(err)
 	}
-	return bound[PortPeer], nil
+	return peer, nil
 }
 
-// openStore opens the Control Store.
-func (r *replica) openStore(peer net.Listener, first bool) error {
+// openStore opens the Control Store with the driver controlStore.driver
+// names: over the 8092 listener peer, or in a database, where kek, or the one
+// it replaces, seals what the replicas tell each other.
+func (r *replica) openStore(peer net.Listener, kek, previous *keys.KEK) error {
+	var err error
+	if r.onPostgres() {
+		r.store, err = r.openPostgres(kek, previous)
+	} else {
+		r.store, err = r.openRaft(peer)
+	}
+	if err != nil {
+		return err
+	}
+	if r.first && !r.onPostgres() {
+		if err := r.checkAlone(); err != nil {
+			return err
+		}
+	}
+	return r.met.watchStore(r.store)
+}
+
+// openRaft opens the Control Store that the replicas keep over Raft.
+func (r *replica) openRaft(peer net.Listener) (controlstore.Replica, error) {
 	cfg := r.cfg.Load()
 	rc := raft.Config{
 		DataDir: r.dir.Root, ServerID: controlstore.ServerID(r.id), Address: r.advertise, Listener: peer, TLS: r.creds.peerSource(),
-		Bootstrap: first, BinaryVersion: buildinfo.Get().Version, Clock: r.clk, Logger: r.rt.Logger(componentStore),
+		Bootstrap: r.first, BinaryVersion: buildinfo.Get().Version, Clock: r.clk, Logger: r.rt.Logger(componentStore),
 		AuditRetention:     time.Duration(cfg.AuditRetentionDays()) * 24 * time.Hour,
 		TimedSoak:          time.Duration(cfg.ControlStore.FinalizeAfter),
 		TimedFinalizeAudit: r.finalizeAudit,
 		ConfigDigest:       func() string { return r.cfg.Load().Digest },
-		JoinHandler: func(ctx context.Context, c *raft.PeerConn) {
+		JoinHandler: func(ctx context.Context, c *controlstore.PeerConn) {
 			if c.Certificate == nil && portlimit.Uncertified(c.Conn) != nil {
 				return
 			}
@@ -444,18 +550,7 @@ func (r *replica) openStore(peer net.Listener, first bool) error {
 				r.joiner.Serve(ctx, c, c.RemoteAddr().String())
 			}
 		},
-		ForwardHandler: func(ctx context.Context, c *raft.PeerConn) {
-			if r.up.Load() && !r.retirement.over.Load() {
-				r.rest.ForwardHandler()(ctx, c)
-			}
-		},
-		StatusHandler: r.handleStatus,
-		OnHalt: func(h *controlstore.HaltError) {
-			select {
-			case r.failed <- h:
-			default:
-			}
-		},
+		ForwardHandler: r.serveForwarded, StatusHandler: r.handleStatus, OnHalt: r.halted,
 	}
 	if r.joinPeer != "" {
 		rc.Peers = []string{r.joinPeer}
@@ -466,24 +561,39 @@ func (r *replica) openStore(peer net.Listener, first bool) error {
 	r.version = rc.BinaryVersion
 	if !r.o.Embedded {
 		if err := raft.InstallMetricSink(raft.NewMetricSink(r.met.commit)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	store, err := raft.Open(rc)
 	if err != nil {
-		var h *controlstore.HaltError
-		if errors.As(err, &h) || errors.Is(err, controlstore.ErrInvalid) {
-			return refuse("the Control Store: %w", err)
+		if isHalt(err) || errors.Is(err, controlstore.ErrInvalid) {
+			return nil, refuse("the Control Store: %w", err)
 		}
-		return fmt.Errorf("the Control Store: %w", err)
+		return nil, fmt.Errorf("the Control Store: %w", err)
 	}
-	r.store = store
-	if first {
-		if err := r.checkAlone(); err != nil {
-			return err
-		}
+	return store, nil
+}
+
+// serveForwarded serves, on the leader, the requests of the REST API that
+// another replica forwards.
+func (r *replica) serveForwarded(ctx context.Context, c *controlstore.PeerConn) {
+	if r.up.Load() && !r.retirement.over.Load() {
+		r.rest.ForwardHandler()(ctx, c)
 	}
-	return r.met.watchStore(store)
+}
+
+// halted stops the replica, whose Control Store halted.
+func (r *replica) halted(h *controlstore.HaltError) {
+	select {
+	case r.failed <- h:
+	default:
+	}
+}
+
+// isHalt reports whether err is a *controlstore.HaltError.
+func isHalt(err error) bool {
+	var h *controlstore.HaltError
+	return errors.As(err, &h)
 }
 
 // checkAlone refuses a first serve over a Control Store that names other
@@ -530,7 +640,7 @@ func (r *replica) serverCAFingerprint() (string, bool) {
 }
 
 // leadership adapts the Control Store to join.Leadership.
-type leadership struct{ s *raft.Store }
+type leadership struct{ s controlstore.Replica }
 
 // Leads reports whether this replica leads past its Barrier, so it may
 // propose.
@@ -543,10 +653,20 @@ func (l leadership) LeaderAddress() string {
 }
 
 // serve runs until a stop signal, the end of ctx or a failure, and
-// returns the exit code. SIGHUP reloads the process configuration.
+// returns the exit code. SIGHUP reloads the process configuration. A replica
+// whose start found a Control Store that was not loaded begins once it is.
 func (r *replica) serve(ctx context.Context, sigs <-chan os.Signal) int {
+	var loaded <-chan struct{}
+	if !r.up.Load() {
+		loaded = r.store.Ready()
+	}
 	for {
 		select {
+		case <-loaded:
+			loaded = nil
+			if err := r.begin(ctx); err != nil {
+				return r.fail(ctx, err)
+			}
 		case s := <-sigs:
 			if !isStop(s) {
 				wake(r.reloadKick)
@@ -556,18 +676,31 @@ func (r *replica) serve(ctx context.Context, sigs <-chan os.Signal) int {
 		case <-ctx.Done():
 			return r.stop(ctx, nil, ExitOK)
 		case err := <-r.failed:
-			r.log.ErrorContext(ctx, "replica failed", slog.String(catalog.KeyError, err.Error()))
-			r.deliver(ctx, "STATUS=", r.notifier.Failed)
-			return r.stop(ctx, nil, ExitFailure)
+			return r.fail(ctx, err)
 		}
 	}
 }
 
+// fail stops a replica that cannot go on because of err, and returns its exit
+// code. One whose Control Store halts before the replica began to serve from
+// it never started, as one whose start meets the halt: ExitRefused.
+func (r *replica) fail(ctx context.Context, err error) int {
+	r.log.ErrorContext(ctx, "replica failed", slog.String(catalog.KeyError, err.Error()))
+	r.deliver(ctx, "STATUS=", r.notifier.Failed)
+	code := exitOf(err)
+	if isHalt(err) && !r.up.Load() {
+		code = ExitRefused
+	}
+	return r.stop(ctx, nil, code)
+}
+
 // stop drains the replica: /readyz fails at once, a leader transfers
 // leadership for up to the transfer wait, which a second SIGTERM or
-// SIGINT cuts short, then the listeners close and telemetry flushes. Only
-// a stop that was asked for sends STOPPING=1: a replica that failed keeps
-// its STATUS=, and the service manager restarts it.
+// SIGINT cuts short, then the listeners close and telemetry flushes. The
+// Control Store serves until the requests in flight ended, as the leader may
+// have to answer one that this replica forwarded, such as the one that removed
+// this replica. Only a stop that was asked for sends STOPPING=1: a replica that
+// failed keeps its STATUS=, and the service manager restarts it.
 func (r *replica) stop(parent context.Context, sigs <-chan os.Signal, code int) int {
 	r.draining.Store(true)
 	// The Nodes go to other replicas at once, not after the transfer.
@@ -577,12 +710,32 @@ func (r *replica) stop(parent context.Context, sigs <-chan os.Signal, code int) 
 		r.deliver(parent, "STOPPING=1", r.notifier.Stopping)
 	}
 	ctx, release := r.stopContext(parent, sigs)
-	if err := r.store.Shutdown(ctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, controlstore.ErrClosed) {
-		r.log.WarnContext(ctx, "Control Store shutdown", slog.String(catalog.KeyError, err.Error()))
+	if err := r.store.StepDown(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		r.log.WarnContext(ctx, "leadership transfer at shutdown failed", slog.String(catalog.KeyError, err.Error()))
 	}
 	release()
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(parent), stopBound)
+	closeServers(bounded, r.api, r.stream)
+	cancel()
 	r.abort(parent)
 	return code
+}
+
+// closeServers closes the listeners of srvs, whose requests in flight have
+// until the end of ctx to end.
+func closeServers(ctx context.Context, srvs ...*http.Server) {
+	var wg sync.WaitGroup
+	for _, srv := range srvs {
+		if srv == nil {
+			continue
+		}
+		wg.Go(func() {
+			if err := srv.Shutdown(ctx); errors.Is(err, context.DeadlineExceeded) {
+				_ = srv.Close()
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // stopContext returns the context of a stop's leadership transfer, which
@@ -620,18 +773,14 @@ func (r *replica) stopContext(parent context.Context, sigs <-chan os.Signal) (co
 // even when ctx has ended; it is idempotent. The loops end with the
 // replica's context and the servers with Shutdown before the wait for
 // their goroutines, the conversion webhook last, as the Kubernetes API server
-// may still call it.
+// may still call it, and the Control Store after all that reads it.
 func (r *replica) abort(ctx context.Context) {
 	if r.cancel != nil {
 		r.cancel()
 	}
 	sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), stopBound)
 	defer scancel()
-	for _, srv := range []*http.Server{r.api, r.stream, r.admin} {
-		if srv != nil {
-			_ = srv.Shutdown(sctx)
-		}
-	}
+	closeServers(sctx, r.api, r.stream, r.admin)
 	for _, ln := range r.lns {
 		_ = ln.Close()
 	}
@@ -644,7 +793,9 @@ func (r *replica) abort(ctx context.Context) {
 		_ = r.exporter.Close()
 	}
 	if r.store != nil {
-		_ = r.store.Shutdown(sctx)
+		if err := r.store.Shutdown(sctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, controlstore.ErrClosed) {
+			r.log.WarnContext(sctx, "Control Store shutdown", slog.String(catalog.KeyError, err.Error()))
+		}
 	}
 	if r.rt != nil {
 		_ = r.rt.Shutdown(sctx)

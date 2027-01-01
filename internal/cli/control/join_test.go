@@ -11,6 +11,9 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +32,7 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/replicadir"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
 	"github.com/ravindu-rev/ruralz/internal/controlstore/controlstoretest"
+	"github.com/ravindu-rev/ruralz/internal/milestone"
 )
 
 // leads is a Leadership that always leads.
@@ -219,6 +223,56 @@ func TestJoinRefuses(t *testing.T) {
 		if code != command.ExitNoResult || !strings.Contains(errOut, tc.want) {
 			t.Errorf("%s: join = %d, %q; want 2 naming %q", name, code, errOut, tc.want)
 		}
+	}
+}
+
+// TestJoinUnderPostgres: no replica joins a deployment whose Control Store is
+// in PostgreSQL, so join refuses where the process configuration names that
+// driver, says what to do instead, and neither redeems the token nor makes a
+// data directory. A process configuration that says nothing of the driver, that
+// this release refuses or that is not there leaves the join as it is.
+func TestJoinUnderPostgres(t *testing.T) {
+	l := newLeader(t)
+	write := func(text string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "ruralz-control.yaml")
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	onPostgres := write("keyEncryptionKeyFile: /kek\ncontrolStore:\n  driver: postgres\n  postgres:\n    urlFile: /url\n")
+	preview, release := milestone.Preview(), milestone.Serving{Release: 3}
+	for i, tc := range []struct {
+		name    string
+		config  string
+		serving *milestone.Serving
+		refused bool
+	}{
+		{name: "the postgres driver", config: onPostgres, serving: &preview, refused: true},
+		{name: "the raft driver", config: write("keyEncryptionKeyFile: /kek\n"), serving: &preview},
+		{name: "a driver that the release does not serve", config: onPostgres, serving: &release},
+		{name: "a file that is not there", config: filepath.Join(t.TempDir(), "none"), serving: &preview},
+		{name: "an empty name", serving: &preview},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "data")
+			code, out, errOut := run(t, Options{Clock: l.clk, Serving: tc.serving}, []string{EnvConfig + "=" + tc.config},
+				"control", "join", "--data-dir", dir, "--advertise", fmt.Sprintf("10.0.1.%d:8092", i+1), "--join-token-file", l.tokenFile(t))
+			_, err := os.Stat(dir)
+			if !tc.refused {
+				if code != command.ExitOK || err != nil {
+					t.Errorf("join = %d, %q, %v, want that it joined", code, errOut, err)
+				}
+				return
+			}
+			if code != command.ExitNoResult || out != "" || !strings.Contains(errOut, "RZ-CP-007: no replica joins a deployment whose Control Store is in PostgreSQL") || !strings.Contains(errOut, "ruralz control serve") {
+				t.Errorf("join = %d, %q, %q, want 2 and what to do instead", code, out, errOut)
+			}
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the refused join made a data directory: %v", err)
+			}
+		})
 	}
 }
 

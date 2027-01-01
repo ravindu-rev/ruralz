@@ -21,7 +21,7 @@ import (
 // from. A pass loads it once, which decodes only the records that changed
 // since the last, and reads again the records its own proposals wrote.
 type committed struct {
-	// index is the Raft index the copy holds, zero before the first load
+	// index is the log index the copy holds, zero before the first load
 	// and once a proposal was rejected, which makes the next load read
 	// everything again.
 	index    uint64

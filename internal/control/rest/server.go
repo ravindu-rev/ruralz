@@ -9,8 +9,9 @@
 // bootstrap credential and authorized against the operation registry.
 // Errors are RFC 9457 problem documents with an RZ-CP code and the
 // request ID. Writes, and reads of the leader's own state, run on the
-// leader: a follower forwards them over the 8092 ruralz-forward class and
-// the leader authenticates the original credential again.
+// leader: a follower forwards them, over the 8092 ruralz-forward class or
+// through the database that holds the Control Store, and the leader
+// authenticates the original credential again.
 package rest
 
 import (
@@ -40,7 +41,6 @@ import (
 	"github.com/ravindu-rev/ruralz/internal/control/revocation"
 	"github.com/ravindu-rev/ruralz/internal/control/stream"
 	"github.com/ravindu-rev/ruralz/internal/controlstore"
-	"github.com/ravindu-rev/ruralz/internal/controlstore/raft"
 	"github.com/ravindu-rev/ruralz/internal/controlstream"
 	"github.com/ravindu-rev/ruralz/internal/errcode"
 	"github.com/ravindu-rev/ruralz/internal/netaddr"
@@ -82,19 +82,26 @@ type Store interface {
 	Content(ctx context.Context, d controlstore.Digest) (controlstore.Object, error)
 	Leader() (controlstore.ServerID, string)
 	LeaderInfo() int64
-	LiveReports() []raft.LiveReport
+	LiveReports() []controlstore.LiveReport
 	FinalizeStatus() (controlstore.FinalizeStatus, error)
 	Finalize(ctx context.Context, audit []byte) error
 	RemoveVoter(ctx context.Context, id controlstore.ServerID, audit []byte) error
 	TransferLeadership(ctx context.Context, from controlstore.ServerID) error
 	DialLeader(ctx context.Context) (net.Conn, error)
+	// WriteQuorum returns how many of voters voters a write needs.
+	WriteQuorum(voters int) int
 }
 
 // Options configure a Server.
 type Options struct {
 	Store  Store
 	Access *access.Directory
+	// Joiner mints the tokens by which replicas join; nil for a Control Store
+	// that no replica joins, which a database holds.
 	Joiner *join.Joiner
+	// Loaded reports whether the replica has loaded its Control Store. Every
+	// operation answers RZ-CP-004 before; nil is always.
+	Loaded func() bool
 	// Meter holds ruralz_control_api_requests_total and
 	// ruralz_control_auth_failures_total.
 	Meter *aggregate.Registry
@@ -327,6 +334,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, forwarded bool) {
 
 // run serves a matched operation.
 func (s *Server) run(w http.ResponseWriter, r *http.Request, st *state) {
+	if s.o.Loaded != nil && !s.o.Loaded() {
+		s.problem(w, st.id, http.StatusServiceUnavailable, errcode.Errorf(controlstore.CodeNoLeader, "this replica has not loaded its Control Store yet"))
+		return
+	}
 	op := s.ops[st.name]
 	if err := op.receiveBody(w, r); err != nil {
 		s.problem(w, st.id, 0, err)

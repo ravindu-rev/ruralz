@@ -75,9 +75,16 @@ const (
 	CodeNoLeader = "RZ-CP-004"
 	// CodeRefused: a token that is not valid, expired or used, or a
 	// request whose CSR or advertised address cannot join, such as the
-	// address of a member or pending member.
+	// address of a member or pending member, or a join under the postgres
+	// driver.
 	CodeRefused = "RZ-CP-007"
 )
+
+// ErrPostgres refuses a join, and a token for one, under the postgres driver:
+// the database and the key-encryption key admit a replica there, so it needs
+// nothing from the others.
+var ErrPostgres = errcode.Errorf(CodeRefused, "no replica joins a deployment whose Control Store is in PostgreSQL: "+
+	"start the new one with ruralz control serve on an empty data directory, with the process configuration, the database and the key-encryption key of the others")
 
 // tokenRefused is the one answer for every token that does not redeem.
 const tokenRefused = "the join token is not valid, expired or used"
@@ -450,7 +457,8 @@ func (c Client) Join(ctx context.Context, token, peer string, csrDER []byte, adv
 
 // JoinDir joins the replica whose data directory is dir, as ruralz
 // control join does: it refuses a directory holding a server ID, a peer
-// certificate, a Control Store or an unfinished restore, generates the
+// certificate, a Control Store, the place of a replica in one in PostgreSQL or
+// an unfinished restore, generates the
 // peer key there, redeems token for it, then stores the chain, the peer
 // CA and the peer that answered, and last the server ID and advertised
 // address, so a directory a crash left half written is refused by serve
@@ -470,6 +478,11 @@ func (c Client) JoinDir(ctx context.Context, dir replicadir.Dir, token, peer, ad
 		return Result{}, fmt.Errorf("join: %w", err)
 	} else if has {
 		return Result{}, fmt.Errorf("join: %s already holds a Control Store", dir.Root)
+	}
+	if on, err := dir.OnPostgres(); err != nil {
+		return Result{}, fmt.Errorf("join: %w", err)
+	} else if on {
+		return Result{}, fmt.Errorf("join: %s belongs to a replica that keeps its Control Store in PostgreSQL", dir.Root)
 	}
 	if restoring, err := dir.UnfinishedRestore(); err != nil {
 		return Result{}, fmt.Errorf("join: %w", err)

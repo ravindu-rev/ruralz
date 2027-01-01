@@ -35,7 +35,7 @@ const maxListing = 1 << 20
 // cache is the relay's disk cache: a file per manifest and blob, named by
 // its digest, and a file per artifact with the last listing of its
 // signatures. Nothing is synced: the directory shares its volume with the
-// Raft log, and a file a crash cut short fails the digest check it gets
+// Control Store, and a file a crash cut short fails the digest check it gets
 // before this process first serves it.
 type cache struct {
 	content, listings string

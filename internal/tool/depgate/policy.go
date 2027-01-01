@@ -299,9 +299,10 @@ func cryptoExceptions() map[string]string {
 	}
 }
 
-// raftModules must never be linked into ruralzd (P2, ADR-0006).
-func raftModules() []string {
-	return []string{"github.com/hashicorp/raft"}
+// controlStoreModules, the libraries of the Control Store's drivers, must
+// never be linked into ruralzd (P2, ADR-0006).
+func controlStoreModules() []string {
+	return []string{"github.com/hashicorp/raft", "github.com/jackc/pgx"}
 }
 
 // jwxModules must never be linked into ruralz: the offline Policy checks
@@ -329,7 +330,7 @@ func awsModules() []string {
 // JOSE and AWS modules of the Filters and the Revision signers
 // (docs/engineering/01-tech-stack-and-libraries.md, "Dependency graph").
 func chartHelperModules() []string {
-	return slices.Concat(raftModules(), jwxModules(), awsModules())
+	return slices.Concat(controlStoreModules(), jwxModules(), awsModules())
 }
 
 // gatewayOnlyModules must never be linked into any binary but ruralzd: the
@@ -350,6 +351,7 @@ func advisoryFloors() map[string]string {
 		"github.com/sigstore/sigstore-go":     "v1.2.1",
 		"github.com/lestrrat-go/jwx/v4":       "v4.5.0",
 		"github.com/hashicorp/raft-boltdb/v2": "v2.4.2",
+		"github.com/jackc/pgx/v5":             "v5.14.1",
 		"github.com/moby/go-archive":          "v0.3.0",
 		"github.com/klauspost/compress":       "v1.20.2",
 	}
