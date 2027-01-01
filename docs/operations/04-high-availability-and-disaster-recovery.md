@@ -81,7 +81,7 @@ Rows are Planned in their component's milestone. "Traffic" means request handlin
 | FC-2 | Node restarted while Ruralz Control is down | One Node | Boots Last-Known-Good, detached, after up to 5 s (target); without it, not ready | Readiness | Automatic |
 | FC-3 | Availability zone lost | Its Nodes, a zonal State Store primary, one voter, often Vault or the Kubernetes API (FC-21) | Survivors under 80% CPU when [sized](../architecture/11-scalability-and-distributed-state.md#high-availability) (target); State Store failover; quorum holds | Balancer health; failover | [Force-delete stranded pods](#stranded-pods-on-kubernetes) (T4); [replace the voter](#raft-quorum-loss-and-replica-replacement) |
 | FC-4 | Non-home Region lost | Its Cells | Clients move, counters empty; survivors count alone, up to R × each limit (target), absorbing its State Store calls and TLS handshakes | Geo health checks; survivor script CPU | [Region loss](#region-loss) |
-| FC-5 | Home Region lost | Its Cells and every voter | Other Regions serve; Rollouts, Enrollment and Drift stop (`RZ-CP-004`); new Nodes stay not ready | Relays stale; REST API unreachable | [Region loss](#region-loss) |
+| FC-5 | Home Region lost | Its Cells and every voter | Other Regions serve; Rollouts, Enrollment and Drift stop (`RZ-CP-004`); new Nodes stay not ready | Relays stale (FC-24); REST API unreachable | [Region loss](#region-loss) |
 | FC-6 | Ruralz Control leader lost | Management only | New leader in about 1 to 2 s plus election round trips (hypothesis), or 8 to 10 s with the Control Store in PostgreSQL (target), Planned (M4: Multi-region); Rollouts resume; zero request errors. A management request that another replica had forwarded to the lost leader ends with `RZ-CP-004`, within 10 s if its host vanished (target) | `ruralz_control_leader_info` | Automatic |
 | FC-7 | Raft quorum lost | Management of every Cell served | Writes, logins, Enrollment stop (`RZ-CP-004`); stale replicas serve only Nodes without an active digest; the Node count freezes | `ruralz_control_leader_contact_age_seconds` | [Raft quorum loss](#raft-quorum-loss-and-replica-replacement) |
 | FC-8 | Control Stream ([ADR-0007](../adr/0007-control-stream-protocol.md)) partition | Cut-off Nodes | Detached, `/readyz` 200; jittered redial, base 1 s, cap 60 s (target); revocations and promotions wait | Three missed heartbeats (target) | Automatic: `Hello` presents the active digest |
@@ -100,6 +100,7 @@ Rows are Planned in their component's milestone. "Traffic" means request handlin
 | FC-21 | Secret provider (`vault`, `kubernetes`) or Kubernetes API down | Restarting and new Nodes using them; `kubernetes` discovery; CRD sources; new Enrollments with a service account token | Running Nodes keep values; cold starts stay not ready; discovery keeps its last set; a bound namespace builds no new Revision; once the cached issuer keys expire, `Enroll` answers `RZ-CP-010` | `/readyz` reason; `ruralz_upstream_degraded_info` | Recovery; TLS keys and `stateStore.url` on `file` or `env` |
 | FC-22 | [Conversion webhook](../architecture/04-control-plane-and-gitops.md#conversion-webhook) not reached: every replica down, or 8093 closed to the API server | Clients that read Ruralz objects in a version they are not stored in, such as `kubectl` by default those still stored in `ruralz.io/v1alpha1`; the deletion of namespaces that hold such objects; a CRD source with objects of one kind stored in both versions | Nodes and Rollouts go on, and so does a CRD source that finds the objects of each kind stored in one version; any other takes no change meanwhile. A leader takes its webhook out of the CRDs after 3 minutes, or after 1 minute when only the API server does not reach it (target), and the API server then converts by the `apiVersion` | The status of each CRD in `GET /api/v1/sources` and under Settings, Sources in Ruralz Console; the leader's log | Automatic with a leader; with every replica gone for good, the clean-up Job of `helm uninstall`, or `kubectl replace` of `ruralz-crds.yaml` ([Operating a release](01-deployment-topologies.md#operating-a-release)) |
 | FC-23 | Database of the Control Store away, failed over or set back, with `controlStore.driver: postgres`, Planned (M4: Multi-region) | Management of every Cell served | As FC-7 while it is away, and every replica goes on once it is back. One that finds a database without what it applied halts, and its Nodes detach | `ruralz_control_leader_contact_age_seconds`; the log of a replica, which says `database_diverged` when it halts | [A Control Store in PostgreSQL](#a-control-store-in-postgresql) |
+| FC-24 | Regional relay lost, or cut off from the home Region, Planned (M4: Multi-region) | Its Nodes' Control Streams | Zero request errors. A relay that is cut off keeps its Nodes for 30 s, then sends them away (target). They serve on detached, and go to another relay behind the same name at once, else to their [second address](../architecture/04-control-plane-and-gitops.md#a-second-address) after 5 to 7 minutes (target) | `RuralzControlRelaySilent`; `ruralz_control_leader_contact_age_seconds` of the relay | Automatic once it is back; else [a relay is lost](#a-relay-is-lost) |
 
 ## Degraded modes
 
@@ -165,6 +166,7 @@ Recovery point (RPO) and time (RTO) objectives bound lost data and time to recov
 | Availability zone lost | State Store writes within replication lag | Lag, 1 s or less (target) | 30 s or less on survivors (target); State Store 15 s or less (target) | Unchanged with voters in three zones (target) |
 | Non-home Region lost | That Region's counters and caches | Not recovered: one extra limit per open window (target) | About 2 minutes, at most 5 (target), below | Unchanged (target) |
 | Ruralz Control leader lost | None committed | Zero committed writes (target) | Zero request errors (target) | 10 s or less (target) |
+| Regional relay lost, Planned (M4: Multi-region) | None: it holds what the home Region decided | Nothing to recover (target) | Zero request errors (target) | At once behind another relay of the same name, else 7 minutes or less at the second address (target) |
 | Raft quorum lost, replicas recoverable | None committed | Zero committed writes (target) | Zero request errors (target) | 30 minutes or less (target) |
 | Database of the Control Store away or failed over, its log complete | None committed, where every commit waited for the standby that took over | Zero committed writes (target) | Zero request errors (target) | 15 s or less after the database takes writes again (target) |
 | Control Store lost with its Region, its database, or a voter majority lost for good | Writes after the newest backup in the second Region | 75 minutes or less: hourly, copied within 10 minutes (target) | Zero request errors (target); Nodes keep their count until qualification catches up ([hold](#holding-deliveries-during-recovery)) | 4 hours or less with relay rebuild, excluding post-backup Nodes' re-enrollment (target) |
@@ -333,7 +335,7 @@ Home Region lost (FC-5), Planned (M4: Multi-region) for multi-region, or a singl
    ruralz trust sign retirement-record.json --root-key-file root.key --output-file retirement-record.signed
    ```
 
-4. Before any Node reconnects, restore the newest copy with its revocation list and the signed retirement record (`--retirement-record`), which starts the [restore hold](#holding-deliveries-during-recovery), then start it. Its higher `storeEpoch` makes Nodes reject older assignments ([fencing](../architecture/04-control-plane-and-gitops.md#fencing-stale-replicas)), and they verify every signature ([ADR-0017](../adr/0017-artifact-signing.md)); it resets the membership to this replica and drops old peer certificates, cutting relays' 8092 feed. With the Control Store in PostgreSQL it writes into the database that the process configuration names, which has to be [without one](#a-control-store-in-postgresql). On T4 it runs in a pod on the volume of ordinal 0 ([Operating a release](01-deployment-topologies.md#operating-a-release)).
+4. Before any Node reconnects, restore the newest copy with its revocation list and the signed retirement record (`--retirement-record`), which starts the [restore hold](#holding-deliveries-during-recovery), then start it. Its higher `storeEpoch` makes Nodes reject older assignments ([fencing](../architecture/04-control-plane-and-gitops.md#fencing-stale-replicas)), and they verify every signature ([ADR-0017](../adr/0017-artifact-signing.md)); it resets the membership to this replica, takes every [relay](#a-relay-after-a-restore) off the record and drops the old peer certificates. With the Control Store in PostgreSQL it writes into the database that the process configuration names, which has to be [without one](#a-control-store-in-postgresql). On T4 it runs in a pod on the volume of ordinal 0 ([Operating a release](01-deployment-topologies.md#operating-a-release)).
 
    ```bash
    ruralz control restore /backups/ruralz-control-2026-09-25T10.bak \
@@ -347,7 +349,7 @@ Home Region lost (FC-5), Planned (M4: Multi-region) for multi-region, or a singl
    A refused restore exits 2 with `RZ-CP-015`, leaves the prepared key alone in the directory and can run again. After one that was killed, first remove everything there but `restore-online-key`. One that lost its database at the very end says so, and which statement to run there first.
 
 5. Sign in again, as accounts with their passwords and TOTP enrollments stay while sessions and API tokens do not. Recreate API tokens, then re-issue `ruralz node revoke` for each post-backup revocation of a Node in the external audit export, and add the post-backup revocation entries again ([hold](#holding-deliveries-during-recovery)); without it, those certificates stay valid until expiry and those credentials are accepted again.
-6. Add two voters (`ruralz control join`, then `ruralz control serve`), or, with PostgreSQL, two replicas (`ruralz control serve` on empty data directories); repoint forge webhooks, and make the host in Nodes' `RURALZ_CONFIG=ruralz-control://HOST:8091`, or that of their [second address](../architecture/04-control-plane-and-gitops.md#a-second-address), resolve to the restored replicas. Re-join each relay from an empty data directory with a new relay-role token (OQ-control-plane-and-gitops-15); until then its Nodes turn to the restored replicas as their second address, or are pointed at them.
+6. Add two voters (`ruralz control join`, then `ruralz control serve`), or, with PostgreSQL, two replicas (`ruralz control serve` on empty data directories); repoint forge webhooks, and make the host in Nodes' `RURALZ_CONFIG=ruralz-control://HOST:8091`, or that of their [second address](../architecture/04-control-plane-and-gitops.md#a-second-address), resolve to the restored replicas. Join each relay [anew](#a-relay-after-a-restore); until then its Nodes turn to the restored replicas as their second address, or are pointed at them.
 
    On T4 the replacement Job of each release of relays does this by itself, once its Secret holds an API token of the restored deployment and the volumes of its relays are deleted ([Operating a release](01-deployment-topologies.md#operating-a-release)).
 
@@ -361,7 +363,7 @@ For when every backup is lost or unusable. Git keeps configuration; Rollout hist
 1. Use the `ruralz-control` minor that built the served Revisions, per release and deployment records, so the tracked branch renders the digests Nodes serve. Start one replica with `ruralz control serve` on an empty data directory, with `bootstrap.restoreHold: true` in its process configuration so it starts in the [restore hold](#holding-deliveries-during-recovery), and with escrowed CAs or new ones; create the first `admin` and `security-admin` at `POST /api/v1/access` with the [bootstrap credential](../architecture/04-control-plane-and-gitops.md#bootstrap-credential). On T4 this is the Start over operation ([Operating a release](01-deployment-topologies.md#operating-a-release)).
 2. Take `nextAnchorSet` from `GET /api/v1/trust`, sign it with the existing offline trust-root key and `ruralz trust sign`, keeping one root chain, and upload it as a `security-admin` in Ruralz Console Settings or at `POST /api/v1/trust/anchor-sets`; its higher `storeEpoch` lets Nodes accept the new, low sequences.
 3. An `admin` creates at least two `approver` accounts with TOTP, bound per Environment, and registers commit-signing keys; an unsigned commit needs two approvers.
-4. Add two more replicas, as in step 6 of a [Region loss](#region-loss).
+4. Add two more replicas, as in step 6 of a [Region loss](#region-loss), and join each relay [anew](#a-relay-after-a-restore).
 5. [Re-enroll](#re-enrollment-after-a-restore-or-rebuild) every Node: holding no Enrollment record, the rebuilt deployment refuses each kept identity with `RZ-CP-003`, and each Node re-enrolls in the background while serving, keeping its count until qualification catches up.
 6. Run the [hold](#holding-deliveries-during-recovery) checks and confirm it with `ruralz control confirm`, then take a backup at once.
 
@@ -453,6 +455,53 @@ Planned (M4: Multi-region). A deployment moves from Raft to PostgreSQL, or back,
 
 On Kubernetes, steps 2 to 4 are [Restore a backup](01-deployment-topologies.md#operating-a-release), with the new `control.config.controlStore` in the `helm upgrade` that restores the scale.
 
+### A relay is lost
+
+A [relay](../architecture/04-control-plane-and-gitops.md#the-regional-relay) has nothing that the home Region lacks, so nobody restores one: it starts again, or another one takes its place. Its Nodes serve on meanwhile.
+
+1. Look whether it runs. `/readyz` on 9902 says what a relay that is not ready waits for, and which replica at which address said what. One that is cut off from the home Region stays ready; once 8092 of a replica answers it again, it goes on by itself.
+2. Start one that ended on its data directory. It serves again as soon as a replica gave it the state. Exit code 2 and the log say why it does not: a relay that somebody removed never starts again, and one that is older than the Control Store version needs the release of the replicas.
+3. Join a new one where the data directory is lost. An `admin` makes its token with the Clusters of the old one, in Ruralz Console Settings or with `POST /api/v1/replicas`. The address is that of the old one, so the Nodes need no change:
+
+   ```bash
+   ruralz control join --data-dir /var/lib/ruralz-control \
+     --join-token-file /run/secrets/relay-join-token --advertise control.eu-west.shop.example:8091
+   ruralz control serve --data-dir /var/lib/ruralz-control
+   ```
+
+4. Remove the lost one with `DELETE /api/v1/replicas/{serverId}` (step-up TOTP), in Ruralz Console with Remove. Finalizing an upgrade waits for each relay on record, and the lost disk may still hold its certificates.
+
+Steps 3 and 4 also help a relay that may take a stranger for a replica: one that was cut off while a replica was removed, because somebody may have that replica's key ([Regional relays](../architecture/08-security-and-identity.md#regional-relays)).
+
+### A relay is compromised
+
+What somebody can do who took over a relay, and what not, is in [Regional relays](../architecture/08-security-and-identity.md#regional-relays).
+
+1. Remove the relay with `DELETE /api/v1/replicas/{serverId}`. From then on no replica takes anything from it, and its open connections end within a second (target).
+2. Take its address out of what the Nodes dial, at the load balancer or in DNS. Its 8091 certificate is good until it ends, up to 90 days later (target), so a Node that still reaches it may stay there, cut off from the home Region. The Nodes go to another relay behind the name, or to their second address.
+3. List the Nodes that it enrolled, or whose certificates were renewed through it. The source of each such audit entry ends with `through regional relay` and its server ID:
+
+   ```bash
+   RELAY=01KDX4W3S2V9E8Q7R6T5Y4M3N2    # its server ID
+   curl -sS -H "Authorization: Bearer $(cat "${HOME}/.ruralz/token")" \
+     "https://control.shop.example:8090/api/v1/audit/export?action=node.enrolled&since=2026-09-01T00:00:00Z" |
+     jq -r --arg relay "through regional relay ${RELAY}" \
+       '.entry | select(.source | endswith($relay)) | [.time, .target] | @tsv'
+   ```
+
+4. Revoke each Node there that is not yours with `ruralz node revoke NODE_ID`, and all of them where you cannot tell. A Node of yours that you revoked keeps serving and [enrolls again](#re-enrollment-after-a-restore-or-rebuild).
+5. Check what rested on its word. Compare the digests of `ruralz node list --cluster NAME`, now that the Nodes report elsewhere, with what the last Rollouts of its Clusters say. Look through the `credential.revoked` entries of that time for revocations that were collected, and add each one that is still needed again with `POST /api/v1/revocations`.
+6. Change the secrets that lay on the host: the registry credentials of its `registries[]` and the admin token of its port 9902. The Revisions that it held name credentials by their hashes alone, so replace an `auth.basic` password that somebody could guess.
+7. Join a new relay on a clean host, as in step 3 of [a lost relay](#a-relay-is-lost).
+
+### A relay after a restore
+
+A restore opens with a new server ID for its one replica and revokes every replica and relay of the backup, so no old relay reaches the restored deployment. Each one joins it like a new one, under the address that its Nodes know:
+
+1. Stop the old relay. Until it stops, or until a Node shows it the signed retirement record, it serves its Nodes what the lost deployment decided last.
+2. Once a restored replica serves, make a token with the Clusters of the relay. The [restore hold](#holding-deliveries-during-recovery) keeps nobody from that, and a relay keeps the hold as the replicas do.
+3. Join the relay into an empty data directory and start it, as in step 3 of [a lost relay](#a-relay-is-lost).
+
 ### Stranded pods on Kubernetes
 
 Kubernetes never deletes a pod on an unreachable node by itself ([source](https://kubernetes.io/docs/tasks/run-application/force-delete-stateful-set-pod/#delete-pods)): its StatefulSet makes no replacement, its zonal volume stays attached, and the HorizontalPodAutoscaler reads it as idle (T4). For each lost Kubernetes node:
@@ -484,6 +533,7 @@ Game days rehearse the runbooks of this document. An operator runs each procedur
 | GD-14 | Region evacuation | Cut a Region off with its State Store and relay | No cross-Region State Store dial; survivors serve full peak, 99% of requests within 5 minutes (target), script CPU under 70% (target), no breaker open, TLS handshake p99 at most 1 s in `ruralz_listener_tls_handshake_duration_seconds` (target) | Planned (M4: Multi-region) |
 | GD-15 | Secret provider down | Stop Vault or the Kubernetes API with one zone | Nodes with only `file` or `env` references boot within 30 s (target); others stay not ready | M2 |
 | GD-16 | Rebuild with derived ceilings | GD-10 on Clusters with derived ceilings only, with traffic on one hot key | Digests and count as GD-10; per key at most N_serving × max(1, 2 × `requests` / N_frozen) per window (target), the frozen-count bound | M2 |
+| GD-17 | Relay loss | Cut a relay off from the home Region for 10 minutes (target), bring it back, then kill it for good and run the [runbook](#a-relay-is-lost) | Zero request errors; its Nodes report at their second address 5 to 7 minutes after the relay last served them (target), and go back within 2 minutes once it, or the one that took its place, serves again (target) | Planned (M4: Multi-region) |
 
 ## Open questions
 

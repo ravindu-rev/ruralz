@@ -147,7 +147,7 @@ Scale-in is a Drain: `/readyz` fails, GOAWAY goes out and WebSockets close with 
 
 ### Scaling Ruralz Control and the State Store
 
-Ruralz Control scales by replicas of about 5,000 [Control Streams](04-control-plane-and-gitops.md#heartbeat-and-backpressure) each, up to 10,000 Nodes (target); deployments SHOULD run at least ceil(N / 5,000) + 1 replicas across zones (hypothesis), so losing one never exceeds stream capacity, with three or five voters.
+Ruralz Control scales by replicas of about 5,000 [Control Streams](04-control-plane-and-gitops.md#heartbeat-and-backpressure) each, up to 10,000 Nodes (target); deployments SHOULD run at least ceil(N / 5,000) + 1 replicas across zones (hypothesis), so losing one never exceeds stream capacity, with three or five voters. A [regional relay](04-control-plane-and-gitops.md#the-regional-relay), Planned (M4: Multi-region), takes the streams of its Region off the replicas, about as many as a replica holds (hypothesis), and votes for nothing.
 
 The State Store scales by shards. Hash tags keep a partition in one slot, so consumptive calls with equal tags share one script (pack 8.7); a [hot key](#distributed-rate-limits) cannot be split.
 
@@ -161,7 +161,7 @@ A Cluster SHOULD run at least three Nodes in at least two zones (target), sized 
 
 During a Ruralz Control outage or quorum loss ([Control plane and GitOps](04-control-plane-and-gitops.md#behavior-during-a-ruralz-control-outage)), running Nodes keep their active Revision and stay ready (reason `detached`); restarted Nodes wait up to 5 s for the Control Stream (target), then boot Last-Known-Good; Rollouts and Enrollment are held; the published Node count freezes.
 
-A Ruralz Control restart, failover or lost replica must not collapse the count: after a reconnect storm every stream is under 10 minutes old (target), and a near-zero count sends derived ceilings to the full limit, multiplying hot-key GCRA calls. Only qualified Nodes, keyed by `node.id` in committed state, missing three heartbeats (target) may lower it, and only once the replica holding their aggregates has been up and fresh for a 5-minute reconnect grace (target), the time every Node takes to reconnect after all replicas restart (target); a replica loss or leader failover restarts the grace.
+A Ruralz Control restart, failover or lost replica must not collapse the count: after a reconnect storm every stream is under 10 minutes old (target), and a near-zero count sends derived ceilings to the full limit, multiplying hot-key GCRA calls. Only qualified Nodes, keyed by `node.id` in committed state, missing three heartbeats (target) may lower it, and only once the replica holding their aggregates has been up and fresh for a 5-minute reconnect grace (target), the time every Node takes to reconnect after all replicas restart (target); a replica loss or leader failover restarts the grace, and the loss of a regional relay, Planned (M4: Multi-region), restarts it for the Clusters of that relay.
 
 A Cluster without a published count, as at first and after a restore or a rebuild, gets one once the reconnect grace passed and 90% of its connected, ready Nodes that ACKed a Revision qualified (target). Until then the count is withheld, and Nodes keep the last one they know. A qualification outlives streams, replicas and leaders, but none recorded before a restore counts after it. A published count rises at most once per minute, by 10% compounded from where the rise began (target); a new leader starts the rise over from the committed count. A count never drops to zero, which a Node would take for its Cluster's size: it is withheld instead.
 
@@ -907,7 +907,7 @@ Geo DNS, anycast or clients choose the Region, a router AWS advises keeping simp
 
 ### Cross-region configuration sync
 
-One Revision per Environment reaches every Region over the Control Stream ([ADR-0007](../adr/0007-control-stream-protocol.md)). Remote Nodes dial the home Region until a read-only regional relay, Planned (M4: Multi-region), serves them ([relay feed](04-control-plane-and-gitops.md#relay-feed), OQ-system-overview-16; its 8092 feed awaits OQ-control-plane-and-gitops-15). Nodes whose relays are all lost dial the home Region again when that is their [second address](04-control-plane-and-gitops.md#a-second-address). Nodes verify signatures end to end, so a relay cannot forge configuration.
+One Revision per Environment reaches every Region over the Control Stream ([ADR-0007](../adr/0007-control-stream-protocol.md)). Remote Nodes dial the home Region, or a read-only [regional relay](04-control-plane-and-gitops.md#the-regional-relay) in their own, Planned (M4: Multi-region). One [feed](04-control-plane-and-gitops.md#relay-feed) then crosses between the Regions, and each Revision once, whatever the number of Nodes behind the relay. Nodes whose relays are all lost dial the home Region when that is their [second address](04-control-plane-and-gitops.md#a-second-address). Nodes verify signatures end to end, so a relay cannot forge configuration.
 
 Clusters of one Environment promote one at a time, so a bad Revision passing one Region's canary meets the next.
 
@@ -921,6 +921,7 @@ Clusters of one Environment promote one at a time, so a bad Revision passing one
 | State Store round trip across Regions | Not allowed (pack 8.13) |
 | Raft round trip between voters | About 100 ms or less (hypothesis) |
 | Control Stream across Regions | Rollouts only, no request-path budget |
+| Round trip between a regional relay and the home Region, Planned (M4: Multi-region) | 500 ms or less with Raft, 5 s or less with the `postgres` driver, half of what a replica takes to count as [stale](04-control-plane-and-gitops.md#the-age-of-a-relays-state) (target) |
 
 ## Cells and blast radius
 

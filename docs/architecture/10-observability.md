@@ -613,7 +613,7 @@ Ruralz ships Grafana dashboards as Apache-2.0 JSON in the monorepo and in the He
 | Telemetry health | Drops, capped traces, folded and retiring series |
 | SLO burn rates | Budget remaining and burn rate per SLO |
 | Plugins | Call latency and overhead, pool wait, instances, failures, memory, degraded reasons, guest events and log lines |
-| Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag, retired replicas; Git divergence, Revision builds, Enrollments, REST API, Control Streams, connections to the ports, relay; conversion webhook; revocation entries, revoked keys still served |
+| Ruralz Control and Rollouts | Rollouts, NACKs, Drift, leader, Node count, audit lag, retired replicas; Git divergence, Revision builds, Enrollments, REST API, Control Streams, regional relays, connections to the ports, Plugin pull relay; conversion webhook; revocation entries, revoked keys still served |
 | AI gateway | Tokens and Prompt Cache share, cost by `AIModel`, Route and Tier, attempts without a price; duration, time to first token and per output chunk; Provider Fallbacks, candidates that cannot take the request, failures, fetched credentials, lost usage, estimate error; Token Budget, Semantic Cache and guardrail decisions, calls of Policies, degraded reasons, incomplete captures; messages, JSON-RPC errors, tool calls, their duration and failures of MCP Servers |
 
 ### SLO definitions
@@ -738,6 +738,12 @@ groups:
         labels: {severity: ticket}
         annotations:
           description: "The replica's log names the ceiling, and the Node that has reached its own"
+      - alert: RuralzControlRelaySilent        # a regional relay on record without a report of the last 15 s
+        expr: max(ruralz_control_feed_silent_relays) > 0
+        for: 5m                                # (target)
+        labels: {severity: ticket}
+        annotations:
+          description: "Ruralz Console and GET /api/v1/replicas name the relay: it does not run, or reaches no replica. Remove one that is gone for good"
 ```
 
 ## Debugging tools
@@ -761,6 +767,8 @@ Only a sampled `traceparent` forces a trace, within the parent cap. A trace ID r
 
 Ruralz Control exports signals like a Node, with the same aggregates and limits. Every replica exports replica series (R); only the leader exports leader series (L). L counters restart with a new start time after failover, so nothing extra reaches Raft; `rate()` and `increase()` tolerate that only for label sets that exist at 0 before their first event (see [Alert rules](#alert-rules)); L gauges come from Control Store records or heartbeat aggregates, returning after resync. Nodes send digests and counters on heartbeats ([ADR-0007](../adr/0007-control-stream-protocol.md)); Ruralz Control never scrapes Nodes.
 
+A [regional relay](04-control-plane-and-gitops.md#the-regional-relay), Planned (M4: Multi-region), exports the R series of what it does. It has none of `ruralz_control_leader_info`, the commit time, the REST API and its sign-ins, the conversion webhook and `ruralz_control_feed_relays`, since a 0 there would read as an outage. Where Prometheus scrapes relays and no replica, `RuralzControlNoLeader` has no place: its `absent()` always fires there.
+
 | Metric | Type | Unit | Labels | From | Meaning or values |
 |---|---|---|---|---|---|
 | `ruralz_control_rollouts_total` | Counter | rollouts | `cluster`, `state` | L | complete, rolled-back, failed |
@@ -781,7 +789,11 @@ Ruralz Control exports signals like a Node, with the same aggregates and limits.
 | `ruralz_control_connected_nodes` | Gauge | nodes | `cluster` | R | Streams to this replica |
 | `ruralz_control_stream_reconnects_total` | Counter | reconnects | `result` | R | accepted, shed |
 | `ruralz_control_heartbeat_aggregates_dropped_total` | Counter | aggregates | none | R | Dropped before forwarding |
-| `ruralz_control_connections` | Gauge | connections | `port` | R | 8090, 8091, 8092, 8093, 9902: the open connections of each [port](04-control-plane-and-gitops.md#port-limits), from before the TLS handshake until they are closed; 0 for one that the replica does not open, such as 8092 with the Control Store in PostgreSQL |
+| `ruralz_control_feed_relays` | Gauge | relays | none | R | [Regional relays](04-control-plane-and-gitops.md#the-regional-relay) that take their state from this replica; Planned (M4: Multi-region), as the three below |
+| `ruralz_control_feed_states_total` | Counter | states | `reason` | R | On a relay alone, how often it took the [whole state](04-control-plane-and-gitops.md#relay-feed) of its Clusters and not the changes alone. start: it had none; epoch: another `storeEpoch`; sight: it may see something else than before; forgotten: the replica knows the changes no more; lost: the deployment lost a part of its history |
+| `ruralz_control_feed_silent_relays` | Gauge | relays | none | L | Relays on record without a status report of the last 15 s (target) |
+| `ruralz_control_feed_dropped_total` | Counter | messages | `kind` | L | ack, enroll, renew, report: what a relay said that it may not say, such as of a Node of another Cluster, or did not prove ([What the leader takes from a relay](04-control-plane-and-gitops.md#what-the-leader-takes-from-a-relay)) |
+| `ruralz_control_connections` | Gauge | connections | `port` | R | 8090, 8091, 8092, 8093, 9902: the open connections of each [port](04-control-plane-and-gitops.md#port-limits), from before the TLS handshake until they are closed; 0 for one that the process does not open, such as 8092 on a regional relay |
 | `ruralz_control_connections_refused_total` | Counter | connections | `port` | R | 8090, 8091, 8092, 9902: closed because the port had as many as it takes, in all, without a certificate or of one Node |
 | `ruralz_control_api_requests_total` | Counter | requests | `operation`, `status_class` | R | Operation registry |
 | `ruralz_control_auth_failures_total` | Counter | events | none | R | Sign-in failures over the cap |

@@ -86,12 +86,12 @@ flowchart LR
 | T9 | Secret leakage; spoofed or compromised secret provider | All | [Secrets](#secrets) rule 2; verified TLS; least-privilege provider access |
 | T10 | State Store eavesdropping or tampering (poisoned caches, reset limits), cross-user hits | TB-4 | Required credentials, TLS when configured, principal in cache keys; entry MAC ([Secrets](#secrets) rule 9), not on counters; a cache entry never stores a request's `Authorization`, `Proxy-Authorization`, `Cookie` or API-key field, and an entry stored from a request with one is never replayed ([Response caching](09-traffic-management-and-resilience.md#response-caching)) |
 | T11 | Stolen session, insider change | TB-6 | [RBAC](#operator-identity-sso-and-rbac), approvals, audit |
-| T12 | Resource exhaustion | TB-1, TB-5, TB-6, TB-9, TB-11 | [Request hardening](#request-hardening); on the ports of operators, Nodes and replicas, [Admin endpoints](03-data-plane.md#admin-endpoints) and [Port limits](04-control-plane-and-gitops.md#port-limits) |
+| T12 | Resource exhaustion | TB-1, TB-5, TB-6, TB-9, TB-11, TB-13 | [Request hardening](#request-hardening); on the ports of operators, Nodes, replicas and relays, [Admin endpoints](03-data-plane.md#admin-endpoints) and [Port limits](04-control-plane-and-gitops.md#port-limits) |
 | T13 | Cross-tenant leakage via Semantic Cache, Prompt Cache or provider resources | TB-1, TB-3 | Principal in cache keys; on Routes with an auth-class Policy, a `prompt_cache_key` per principal, and a stored provider ID accepted only with the tag the Node gave it for that principal; provider server tools refused on budgeted Routes ([Shared provider accounts](06-ai-llm-gateway.md#shared-provider-accounts)). Full isolation takes an account per tenant |
 | T14 | Admin exposure, stolen scrape credential, Pod sidecars reading admin paths over shared loopback | TB-9 | [Admin ports](#admin-ports) |
 | T15 | Compromised Git account, forged webhook | TB-7 | Branch protection, HMAC, commit signatures |
 | T16 | Rogue Ruralz Control replica | TB-11 | Separate peer CA; with the Control Store in PostgreSQL, the key-encryption key, without which nobody hears or writes what the replicas tell each other |
-| T17 | Relay or stale replica withholding revocations or forging `Ack`s | TB-13 | Signed mark exposes withholding within 30 s (target); Nodes sign their revocation `Ack`s, so none can be forged |
+| T17 | Regional relay that somebody took over, or a stale replica: withholding revocations, forging `Ack`s, speaking for Nodes | TB-13 | Signed mark exposes withholding within 30 s (target); the leader holds a relay to the Clusters of its record, and takes the renewal of a Node and the `Ack` of a revocation from it only with the signature of the Node ([Regional relays](#regional-relays)) |
 | T18 | Secret exfiltration, SSRF by a Bundle author | TB-3, TB-10 | [Secrets](#secrets) rules 5 to 8, including destination binding (RZ-CFG-041) |
 | T19 | Offline guessing of leaked key hashes | TB-8 | Private registries, key length; keyed hashing under OQ-security-and-identity-23 (b) |
 | T20 | Prompt injection, exfiltration through a model | TB-3 | Partial detection (`ai.guardrail`, which also refuses input that it cannot read unless its class is allowed, and validation Plugins); residual bounded by least-privilege tool authorization (`authz.cel`), response URL checks and no privileged action on model output |
@@ -99,6 +99,7 @@ flowchart LR
 | T22 | Authentication skipped by `when` | TB-1 | [Authentication](#authentication) rule 1 |
 | T23 | Another client of the CRD conversion webhook, which asks for no credential | TB-7 | It converts what the client sends, reads and keeps nothing, and logs no content; its bounds hold for all clients together ([Conversion webhook](04-control-plane-and-gitops.md#conversion-webhook)); a network policy admits the control plane alone |
 | T24 | Administrator of the database of a Control Store, or whoever holds its connection string, Planned (M4: Multi-region) | TB-11 | No credential and no key stands readable in any table; who writes there is trusted like an `admin`, and the exported audit log shows a changed one ([The database of a Control Store](#the-database-of-a-control-store)) |
+| T25 | Replica that was removed, or whoever holds its key, feeding a relay that has not heard of it, Planned (M4: Multi-region) | TB-13 | A relay takes nothing from a replica that it knows as removed, whatever the age of what it knows, and keeps that over a restart; it takes no state from before its last one, and a connection ends with the certificate of its peer. Nodes check every signature and every fence themselves ([Regional relays](#regional-relays)) |
 
 IDs are stable; component documents cite them and MUST NOT add an unauthenticated crossing. The one such crossing is that of the Kubernetes API server to the conversion webhook, TB-7, which presents no credential by default, as pack 8.4's 8093 row states. Token `Enroll` belongs to TB-5, token replica `Join` to TB-11, webhooks and Ruralz Control's Kubernetes client to TB-7, its registry client to TB-8, the relay to TB-13, Node calls to Vault and the Kubernetes API to TB-3, the leader's queries of the metrics store of external Rollout gates to TB-12, and its audit export to TB-14, as the [System overview](01-system-overview.md#trust-boundaries) boundaries and pack 8.4's 8091 and 8092 rows state.
 
@@ -127,7 +128,7 @@ Every TLS hop verifies the server certificate; no field disables it. Cleartext, 
 | 8092 (TB-11), with the `raft` Control Store | mTLS, TLS 1.3 only, except token `Join` from a replica without a peer certificate, over server-authenticated TLS | Disjoint CAs, so a Node key cannot join Raft; `Join` redeems a one-time `admin` token over the peer CA the token pins | |
 | PostgreSQL of a Control Store (TB-11) | TLS 1.2 or newer; cleartext only to a server on the same machine, at a loopback address or a Unix socket | Server verified, its host name included, against `sslrootcert` of the connection string or the system roots; the user and the password of that string, or its client certificate ([Control Store in PostgreSQL](04-control-plane-and-gitops.md#control-store-in-postgresql)) | Planned (M4: Multi-region) |
 | 8093 (TB-7) | TLS 1.3 only | Server certificate of the server CA, which the CRDs name; no client credential, since the API server presents none by default | |
-| Relay (TB-13) | mTLS, TLS 1.3 only | Relay certificate | Planned (M4: Multi-region) |
+| 8092 from a regional Ruralz Control (TB-13) | mTLS, TLS 1.3 only | Peer certificates both ways. The relay's has the role `relay` and a server ID on record. The replica's chains to the peer CA, is good for a server, and names one replica that the relay does not know as removed; the relay does not compare the name that it dialed ([Regional relays](#regional-relays)) | Planned (M4: Multi-region) |
 | 8090 (TB-6) | TLS 1.3 by default | Sessions or API tokens | |
 
 TLS 1.2 suites are fixed to ECDHE with AES-GCM or ChaCha20-Poly1305. Go 1.26 enables hybrid post-quantum key exchange by default ([source](https://go.dev/doc/go1.26)). 0-RTT is off, since early data can be replayed.
@@ -749,7 +750,7 @@ Ruralz Control delivers one signed revocation list to every Node of a Cluster ov
 | An operator session or token | Raft-replicated set | 1 s or less on connected replicas (target) |
 | A Plugin publisher | Trust policy change; RZ-CFG-033 | Next activation |
 
-- **Integrity.** The leader signs each entry with a monotonic sequence, and a high-water mark (sequence, Cluster, `storeEpoch`, issue time) every 10 s (target) and on each entry; followers and relays forward both unchanged. A Node acknowledges each update it took whole with an `Ack` it signs with its enrollment key, so no relay or replica can forge one. A gap, or a mark older than 30 s with clocks within 5 s (target), is the degraded state `revocation_sequence_gap`.
+- **Integrity.** The leader signs each entry with a monotonic sequence, and a high-water mark (sequence, Cluster, `storeEpoch`, issue time) every 10 s (target) and on each entry; followers and relays forward both unchanged. A Node acknowledges each update it took whole with an `Ack` it signs with its enrollment key, which the replica at the other end of the stream verifies. Of a regional relay the leader wants the signed `Ack` itself, so no relay can forge one. A gap, or a mark older than 30 s with clocks within 5 s (target), is the degraded state `revocation_sequence_gap`.
 - **API keys.** A Revision holding a revoked hash, or declaring a revoked `auth.basic` username, reaches only Nodes reporting a covering sequence. Ruralz Control keeps the last 10 `complete` Revisions per Cluster (target) as rollback targets; once the removing Revision is `complete`, it tombstones each older target holding the hash, so a rollback or revert to one is refused with RZ-CP-023, and it collects the entry when no Node reports such a digest ([Collection](#collection-of-entries)).
 - **Expiry.** A `jti` entry MUST carry the token's `exp`, capped at the maximum lifetime, and expires then; a cut-off expires after that lifetime and meanwhile refuses the subject's tokens without `iat`. Each refuses for 60 s longer, the clock skew `auth.jwt` allows.
 - **Keys.** A `kid` entry never expires on its own, because a leaked key keeps minting fresh tokens. Nodes refuse to load a revoked (issuer, `kid`) from any JWKS fetch and report whether the issuer still serves it; while any Node sees it served, the Cluster is degraded and alerts. An operator MAY remove the entry; Ruralz Control collects it only after no Node has seen the key in that issuer's JWKS for the 6-hour key clamp plus the maximum lifetime, 30 hours (target). Both emit `credential.revoked`.
@@ -803,7 +804,7 @@ Ruralz Control replaces an entry once its work is done, audited as `credential.r
 | Entry | Collected |
 |---|---|
 | `jwt`, `subject`, `certificate` | A minute after it ends (target); a `jwt` entry that names its `subject` also once a cut-off of that subject refuses its token |
-| `key` | After the 30 hours above, all through which Nodes could see the key: they start again when the Cluster has no connected Node, and when a replica that holds Control Streams, the leader included, comes or goes |
+| `key` | After the 30 hours above, all through which Nodes could see the key: they start again when the Cluster has no connected Node, when a replica that holds Control Streams, the leader included, or a regional relay of the Cluster comes or goes, and as long as a connected Node has not acknowledged the entry for more than a minute (target) |
 | `api-key` | An hour after it was added at the earliest (target), once the Cluster's last `complete` Revision does not hold the hash and no other Revision that can still reach a Node does |
 | `basic` | As `api-key`, but no Revision is tombstoned for it: the entry stays while a rollback target declares the user |
 
@@ -912,6 +913,36 @@ With `controlStore.driver: postgres`, Planned (M4: Multi-region), the records of
 
 So the connection string is worth as much as an `admin` account. Keep its file like that of the key-encryption key, give its user no other purpose, and let nobody else write into the schema. A Node takes no Revision that the online key did not sign, whatever the tables say, and no online key that the offline trust root did not. Whoever writes into the tables can still have Ruralz Control sign for them, as an `admin` can, so export the [audit log](#audit-log): the entries outside the database show what was changed in it.
 
+### Regional relays
+
+A regional Ruralz Control, Planned (M4: Multi-region), stands in another Region, so it holds nothing that decides: no signing key, no key of a CA, no key-encryption key, and nothing of a Cluster that it does not serve ([What a relay sees](04-control-plane-and-gitops.md#what-a-relay-sees)). What it says about Nodes the leader checks against the record of the relay and, where a Node can sign, against the signature of that Node ([What the leader takes from a relay](04-control-plane-and-gitops.md#what-the-leader-takes-from-a-relay)). So a relay that somebody took over (T17) is worth this much:
+
+| It can | It cannot |
+|---|---|
+| Withhold Revisions, revocations and anchor sets from its Nodes, which the age of the [signed mark](#the-signed-feed) shows, and refuse them, so that they enroll again or go to their second address | Have a Node run a Revision, a Plugin or an anchor set that the deployment did not sign, or sign anything for the deployment |
+| Give a Node that has no Revision an earlier one, which was signed for its Cluster | Take a Node back behind an assignment, an anchor set or a revocation that it has |
+| See the Revisions of its Clusters' Environments with the key hashes in them, the records of its Clusters' Nodes, and what these Nodes report | See a key, a credential of an operator, a user, an audit entry, or anything of another Cluster |
+| Say of the Nodes of its Clusters that they are well or not, and what they run: a Rollout goes on or stops by that, a stream of such a Node elsewhere ends, and a revocation entry of these Clusters may be [collected](#collection-of-entries) too early | Say anything of a Node of another Cluster, or speak for another relay or for a replica |
+| Enroll Nodes of its Clusters for keys of its own: with an Enrollment token that a Node shows it, which that uses up, and with the name of a service account that the leader's own `enrollment.serviceAccounts[]` admits | Move a Node to another key, or end the certificate that it uses: a renewal needs the signature of the Node, and a repeated `Enroll` gets the certificate of the first one |
+| Conceal that a Node lost revocations that it once acknowledged | Forge the `Ack` of a revocation: the leader verifies the signature of the Node |
+
+Once the relay is removed, the replicas refuse it on 8092 and its open connections end within a second (target). Its 8091 certificate stays good for a Node until it ends, after 90 days at most (target), so its address has to leave what the Nodes dial. The [runbook](../operations/04-high-availability-and-disaster-recovery.md#a-relay-is-compromised) has the steps. A rise of `ruralz_control_feed_dropped_total` is a sign of such a relay. Its other causes are worth finding too: a service account that only the settings of the relay admit, a Node before 0.6.0, which does not sign its renewals, a clock that is more than an hour ahead, and a Cluster that the relay just lost.
+
+To take a Cluster from the [record of a relay](04-control-plane-and-gitops.md#the-clusters-of-a-relay) is no answer to one that somebody took over. The leader takes nothing more for that Cluster from it, and the relay gets nothing new of it. But it has what it had until then, and its 8091 certificate of that time names the Cluster until it ends. So such a relay has to be removed, and its address has to leave what the Nodes dial.
+
+Whom a relay itself [takes its state from](04-control-plane-and-gitops.md#who-answers-a-relay) stands in certificates alone. The name that it dials on 8092 adds nothing to that: any replica of the deployment may serve any relay, and that it is a replica, and which one, is the URI SAN that the peer CA signed. So the address may be that of a load balancer, as long as this passes TCP through: one that ends TLS holds no key of a replica, and the relay refuses it. Replicas that dial each other check the advertised name as well, since each of them wants one certain replica.
+
+A replica that the deployment removed while a relay was cut off is still a replica for that relay (T25). Who holds its key and sits at an address that the relay dials can feed it a state of their own making, until another replica answers the relay first or that certificate ends:
+
+| Such a state can | It cannot |
+|---|---|
+| Keep new Revisions, revocations and anchor sets from the Nodes behind the relay; the age of the [signed mark](#the-signed-feed) shows that | Have a Node run a Revision, a Plugin or an anchor set that the deployment did not sign |
+| Give a Node that has no Revision an earlier one, which was signed for its Cluster | Take a Node back behind an assignment, an anchor set or a revocation that it has |
+| Have Nodes enroll again, and give the Bundles that the relay holds to a stranger, as a Node that another Node CA vouches for | Give away what the relay does not have: a key, a credential, or a record of a Cluster that it does not serve |
+| Name the other replicas as removed, or a position that no replica reached, so that the relay refuses all of them from then on | Undo what an operator does about it: a relay that is removed and joined anew begins with nothing |
+
+The sign of it is a relay whose reports do not reach the leader, for which `RuralzControlRelaySilent` [alerts](10-observability.md#alert-rules). When a replica is removed because somebody may have its key, and a relay was cut off at that time, remove that relay and [join it anew](../operations/04-high-availability-and-disaster-recovery.md#a-relay-is-lost).
+
 ### Signed Revisions and Plugin artifacts
 
 [ADR-0017](../adr/0017-artifact-signing.md) fixes what is signed; these trust policies decide whose signatures count.
@@ -1004,19 +1035,20 @@ Every audit event carries time, actor, role, source address, target, outcome and
 | `writeback.submitted` | A Ruralz Console write-back is pushed or fails |
 | `rollout.changed` | A promotion or Rollout changes state or is approved |
 | `node.token.issued` | An Enrollment token is issued |
-| `node.enrolled` | A Node enrolls, or its certificate is renewed |
+| `node.enrolled` | A Node enrolls, or its certificate is renewed; the source names the regional relay that passed it on |
 | `node.revoked` | `ruralz node revoke` runs |
 | `node.quarantined`, `node.redelivered` | A Node is quarantined; its assignment is ordered sent again |
 | `credential.revoked` | A revocation entry is added, collected, removed by an operator or refused |
-| `trust-policy.changed` | The trust root is pinned, an online key is created or recorded, the key-encryption key is replaced, an anchor set or root link is accepted, or a Node presents a retirement record of this deployment |
+| `trust-policy.changed` | The trust root is pinned, an online key is created or recorded, the key-encryption key is replaced, an anchor set or root link is accepted, or a Node or a regional relay presents a retirement record of this deployment |
 | `signature.failed` | A signature fails at ingest or on a Node, that of a Plugin, a policy artifact or a pinned image included, or on an uploaded anchor set or root link |
 | `control.backup.created`, `control.restored` | A backup completes or fails, or the Node revocation list is downloaded; a restore completes |
 | `control.confirmed` | An operator confirms a restored Control Store, which ends its restore hold |
 | `control.config.applied` | A replica applies a process configuration file, at start or on reload, with the file's digest |
 | `control.ca.created` | The first serve of an empty Control Store creates or loads a CA |
-| `control.join-token.issued` | A join token is minted |
-| `control.replica.joined` | A join token is redeemed: the leader records the pending member. With the Control Store in PostgreSQL, a replica becomes a member, or comes back under another address |
-| `control.replica.removed` | A voter or pending member is removed, its server ID revoked and with it its peer certificates |
+| `control.join-token.issued` | A join token is minted, for a replica or for a regional relay with its Clusters |
+| `control.replica.joined` | A join token is redeemed: the leader records the pending member, or the regional relay with its address and its Clusters. With the Control Store in PostgreSQL, a replica becomes a member, or comes back under another address |
+| `control.replica.changed` | Planned (M4: Multi-region). An `admin` changes which Clusters a regional relay may serve; the entry names them before and after |
+| `control.replica.removed` | A voter, a pending member or a regional relay is removed, its server ID revoked and with it its peer certificates |
 | `control.leadership.transferred` | Leadership is moved off a replica on request, audited before it starts; a transfer that fails adds a failure entry |
 | `control.finalized` | An upgrade is finalized, by an operator or the timed soak |
 | `sso.config.changed` | An SSO provider setting changes |

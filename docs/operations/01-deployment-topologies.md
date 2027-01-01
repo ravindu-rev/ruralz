@@ -391,7 +391,7 @@ An `admin` of the home Region issues the API token without expiry, for `GET /api
 | Change a Secret | The kubelet renews the mounted files by itself. A value that is read only at start, an environment variable included, takes `kubectl rollout restart`. A key added to an `-admin`, `-files` or `-env` Secret, or removed from it, takes `helm upgrade`, as what the chart sets in the pods depends on it |
 | Grow or shrink Ruralz Control | A larger `control.replicas` adds pods that join through the replacement Job. Before a smaller one, an `admin` removes the voters of the highest ordinals; their PersistentVolumeClaims are deleted after it. With the Control Store in PostgreSQL the new pods serve without the Job |
 | Grow or shrink the relays, Planned (M4: Multi-region) | A larger `control.replicas` adds pods that join through the replacement Job. A smaller one takes the pods of the highest ordinals, and their relays stay on record: an `admin` of the home Region removes those that `<release>-control-relay-ids` names for these pods with `DELETE /api/v1/replicas/{serverId}`, and their PersistentVolumeClaims are deleted after it |
-| Serve another Cluster with the relays, Planned (M4: Multi-region) | A relay serves the Clusters that its join token named, and a change of `control.config.relay.clusters` within these applies at once. With any other a relay that runs keeps its previous settings, and one that starts does not become ready; the log of the one and `/readyz` of the other name the Cluster that it did not join for. So add the Cluster there, after which the tokens of the replacement Job name it too, and then delete the claim and the pod of one relay after the other, each once the one before is ready. A relay that joined anew serves all of them, and the others go on with what they have until their turn. Without the Job an `admin` of the home Region mints the tokens, with the commands of the release's notes |
+| Serve another Cluster with the relays, Planned (M4: Multi-region) | No relay joins again for it. An `admin` of the home Region gives the Cluster to each relay that `<release>-control-relay-ids` names, with `ruralz control allow SERVER_ID CLUSTER...`, which names every Cluster that the relay may serve from then on. Then `helm upgrade` adds it to `control.config.relay.clusters`: each relay applies that at once, and the tokens of the replacement Job name the Cluster too. To take one away, `helm upgrade` comes first and `ruralz control allow` after it. In the other order a relay that runs goes on with the Clusters that both name and applies the file once it fits, and one that starts is not ready until then; the log of the one and `/readyz` of the other name the Cluster ([The Clusters of a relay](../architecture/04-control-plane-and-gitops.md#the-clusters-of-a-relay)) |
 | Change `control.relay.advertise`, Planned (M4: Multi-region) | A relay refuses to start with another address than the one that it joined with. `helm upgrade` replaces the pod of the highest ordinal, which then does not become ready, and the others serve on. Delete its claim and the pod, and it joins anew under the new address; the update goes on to the next pod, which takes the same. The Nodes' pods are replaced meanwhile and dial the new address, so its name leads to the relays before the upgrade |
 | Resize a volume | Resize each PersistentVolumeClaim, delete the StatefulSet with `kubectl delete --cascade=orphan`, which keeps its pods, and run `helm upgrade` with the new size, which creates it again |
 | Start over | A new deployment needs empty volumes and no marker. With the Nodes kept, scale the StatefulSet `<release>-control` to zero, delete its PersistentVolumeClaims, the bootstrap Job with its Secret, and what the Jobs wrote, the objects labeled `app.kubernetes.io/managed-by=ruralz-control-kube`, then run `helm upgrade`, which creates what is missing and restores the scale; a [rebuild from Git](04-high-availability-and-disaster-recovery.md#ruralz-control-rebuild-from-git) also sets `control.config.bootstrap.restoreHold`. Without the Nodes, uninstall the release, then delete its claims and what the Jobs wrote. Either way the replacement Job needs an API token of the new deployment. A Control Store in PostgreSQL is emptied too, with `DROP SCHEMA ruralz CASCADE` while no replica runs. The relays of other Regions, Planned (M4: Multi-region), join the new deployment as after a restore |
@@ -443,7 +443,7 @@ Ruralz Control replicas run on VMs too, one per host, alone or beside a Node. Li
 | `ruralz-control.sysusers` | The sysusers.d entry for `/etc/sysusers.d/ruralz-control.conf`: the system user and group `ruralz-control`, with an automatic system ID, home `/var/lib/ruralz-control` and no login shell |
 | `ruralz-control.env` | Example `EnvironmentFile` for `/etc/ruralz-control/ruralz-control.env`: `RURALZ_ADVERTISE`, which the first replica needs when it first starts, and the optional settings |
 
-The binary installs as `/usr/local/bin/ruralz-control`, and the process configuration and every file it names take the group `ruralz-control`. The first replica creates its Control Store when it first starts. A replica that joins one, and a restore, fill the data directory before that, as the service's user, since the files `ruralz control join` and `ruralz control restore` write there are for their owner alone. With the Control Store in PostgreSQL, Planned (M4: Multi-region), no replica joins: each starts on an empty data directory, with its own `RURALZ_ADVERTISE`.
+The binary installs as `/usr/local/bin/ruralz-control`, and the process configuration and every file it names take the group `ruralz-control`. The first replica creates its Control Store when it first starts. A replica that joins one, and a restore, fill the data directory before that, as the service's user, since the files `ruralz control join` and `ruralz control restore` write there are for their owner alone. With the Control Store in PostgreSQL, Planned (M4: Multi-region), no replica joins: each starts on an empty data directory, with its own `RURALZ_ADVERTISE`. A regional relay, Planned (M4: Multi-region), runs from the same files and joins like a replica ([A second Region on VMs](#a-second-region-on-vms)).
 
 ```bash
 install -d -o ruralz-control -g ruralz-control -m 0700 /var/lib/ruralz-control
@@ -473,7 +473,7 @@ Per canary Cluster   canary.bake + 3 batches × max(30 s, 3 × 15 s heartbeats) 
 
 ### T9: multi-region with Cells
 
-Each Region's Nodes resolve their own `stateStore.url` through `secretRef`, so Regions share one Revision and no request crosses Regions to a State Store (pack 8.13). Raft voters SHOULD share the home Region; remote Nodes dial it until read-only relays without signing keys serve them, Planned (M4: Multi-region), their 8092 feed pending OQ-control-plane-and-gitops-15 ([Relay feed](../architecture/04-control-plane-and-gitops.md#relay-feed)). Each of those Nodes SHOULD name a relay and then the home Region's Ruralz Control in `RURALZ_CONFIG`: it turns to that [second address](../architecture/04-control-plane-and-gitops.md#a-second-address) 5 to 7 minutes (target) after it lost the relays, goes back once they serve again, and without one stays detached meanwhile. The home Region's replicas are sized for the Nodes of every Region ([Sizing defaults](#sizing-defaults)), so they have room for them.
+Each Region's Nodes resolve their own `stateStore.url` through `secretRef`, so Regions share one Revision and no request crosses Regions to a State Store (pack 8.13). Raft voters SHOULD share the home Region. In each other Region at least two [relays](../architecture/04-control-plane-and-gitops.md#the-regional-relay), Planned (M4: Multi-region), serve the Nodes: read-only, without a key of the deployment, and fed from 8092 of the home Region with the state of their Clusters alone. Each of those Nodes SHOULD name the relays of its Region and then the home Region's Ruralz Control in `RURALZ_CONFIG`: it turns to that [second address](../architecture/04-control-plane-and-gitops.md#a-second-address) 5 to 7 minutes (target) after it lost the relays, goes back once they serve again, and without one stays detached meanwhile. Without relays the Nodes of every Region dial the home Region. The home Region's replicas are sized for the Nodes of every Region ([Sizing defaults](#sizing-defaults)), so they have room for them.
 
 Losing the home Region stops Enrollment and Rollouts everywhere, so active-active Regions SHOULD each hold R / (R − 1) times their peak share (target) ([Home Region loss](../architecture/11-scalability-and-distributed-state.md#topologies)) in every Cell resource, within Cell ceilings: Nodes, State Store calls under 50% of shard capacity (hypothesis), client limits above 10 × N_serving (target). A shared Revision allows up to R × each limit (target) unless Consumers are Region-pinned or quotas divided.
 
@@ -513,10 +513,43 @@ flowchart TB
     na2 -.->|"Control Stream 8091"| ctl
     nb1 -.->|"Control Stream 8091 to a relay"| rly1
     nb1 -.-> rly2
-    nb1 -.->|"direct to the home Region before relays, or while both are lost"| ctl
-    rly1 -.->|"relay feed on 8092, pending OQ-control-plane-and-gitops-15"| ctl
+    nb1 -.->|"second address, while both relays are lost"| ctl
+    rly1 -.->|"relay feed on 8092"| ctl
     rly2 -.-> ctl
 ```
+
+#### A second Region on VMs
+
+Planned (M4: Multi-region). These steps add the Region `us-east-1`, with the Cluster `prod-us-east`, to a deployment on [VMs](#t5-and-t6-vms-with-systemd-and-edge-sites):
+
+1. **Open the home Region** to the networks of the new one: 8092 of the replicas for the relays, and 8091 for the Nodes while no relay serves them. The relays reach 8092 at the address that each replica advertises, or through one load balancer that passes TCP through to all of them.
+2. **Define the Cluster.** Commit `prod-us-east` to `control/clusters.yaml`, as a join token names only Clusters that are defined.
+3. **Mint a join token for each relay.** An `admin` sends `POST /api/v1/replicas` with the body `{"role": "relay", "clusters": ["prod-us-east"]}`, or fills in the form under Settings in Ruralz Console. Each token works once, within 1 hour (target).
+4. **Join and start each relay** on a host of its own, which holds the files of a replica but no `RURALZ_ADVERTISE` and no key of the deployment. `--advertise` names the address of 8091 that the Nodes dial, which the relays of the Region share behind one load balancer:
+
+   ```bash
+   install -d -o ruralz-control -g ruralz-control -m 0700 /var/lib/ruralz-control
+   runuser -u ruralz-control -- ruralz control join --data-dir /var/lib/ruralz-control \
+     --peer control-relays.example.internal:8092 \
+     --advertise relays.us-east.example.internal:8091 \
+     --join-token-file /etc/ruralz-control/join-token
+   systemctl enable --now ruralz-control
+   ```
+
+   `ruralz-control.yaml` of a relay MAY be empty. Beside `enrollment.serviceAccounts[]` and `telemetry` it holds the replicas that the relay dials, where not each can be reached by the address that it advertises, and the registries from which it pulls the Plugins of its Nodes:
+
+   ```yaml
+   relay:
+     peers: [control-relays.example.internal:8092]
+   registries:
+     - host: registry.example.com
+       credentialsFile: /etc/ruralz-control/registry-auth.json
+   ```
+
+5. **Enroll the Nodes** with `RURALZ_CONFIG=ruralz-control://relays.us-east.example.internal:8091,control.example.internal:8091` and the tokens of `ruralz node token --cluster prod-us-east`.
+6. **Look at the result.** A relay is ready on 9902 once it has the state of its Clusters and its certificate. `GET /api/v1/replicas` lists the relays with their Clusters and their newest reports, and `ruralz node list --cluster prod-us-east` the Nodes. Then the geo DNS may send them clients.
+
+Another Cluster for these relays takes no new join: an `admin` names all Clusters of each relay with `ruralz control allow SERVER_ID CLUSTER...`, and where `ruralz-control.yaml` has `relay.clusters[]` the Cluster goes in there after that ([The Clusters of a relay](../architecture/04-control-plane-and-gitops.md#the-clusters-of-a-relay)).
 
 #### A second Region with the chart
 
@@ -624,7 +657,7 @@ flowchart LR
 
 ## Network and ports
 
-Ports follow pack 8.4; Ruralz Control never dials a Node, and Nodes never dial each other.
+Ports follow pack 8.4; Ruralz Control never dials a Node, and Nodes never dial each other. A regional relay, Planned (M4: Multi-region), opens 8091 and 9902 alone.
 
 | Port | Process | Who connects | Exposure | Authentication | Planned |
 |---|---|---|---|---|---|
@@ -635,17 +668,18 @@ Ports follow pack 8.4; Ruralz Control never dials a Node, and Nodes never dial e
 | 8883 TCP | `ruralzd` | Devices via the balancer, where the Bundle has an `mqtts` listener on it | Client networks | TLS; the credential in the CONNECT, or a client certificate | Planned (M4: Event ingress) |
 | 9901 TCP | `ruralzd` | Probes, scrapers, operators | Operator networks; binds all interfaces, so network policies SHOULD fence it | Only `/healthz` and `/readyz` unauthenticated ([Admin ports](../architecture/08-security-and-identity.md#admin-ports)) | |
 | 8090 TCP | `ruralz-control` | Operators, CI, forge webhooks; in T4 the chart's bootstrap and replacement Jobs | Operator networks; the forge; in T4 the release's namespace | Sessions or tokens, RBAC, audit log; HMAC for webhooks | |
-| 8091 TCP | `ruralz-control` | Every Node | Node networks, L4 passthrough | mTLS, per-Node certificates; for `Enroll`, a one-time token or, in T4, a projected service account token | |
-| 8092 TCP | `ruralz-control` | Other replicas; relays and token `Join` pending OQ-control-plane-and-gitops-15 | Replica networks only; closed with the Control Store in PostgreSQL | mTLS peer certificates; Node certificates rejected | Relays Planned (M4: Multi-region) |
+| 8091 TCP | `ruralz-control` | Every Node; on a regional relay those of its Clusters | Node networks, L4 passthrough | mTLS, per-Node certificates; for `Enroll`, a one-time token or, in T4, a projected service account token | |
+| 8092 TCP | `ruralz-control` | Other replicas; the relays of other Regions; `ruralz control join` of a new one of either | Replica networks, and those of the relays, which an L4 load balancer may lead there; with the Control Store in PostgreSQL those of the relays alone | mTLS peer certificates, whose role opens the [classes](../architecture/04-control-plane-and-gitops.md#the-classes-of-8092) of a replica or of a relay; for `Join`, a one-time token; Node certificates rejected | Relays Planned (M4: Multi-region) |
 | 8093 TCP | `ruralz-control` | The Kubernetes API server, in T4 with CRDs from `ruralz.io/v1beta1` | The cluster's control plane only | TLS with a server certificate of the server CA; no client credential, since the API server presents none by default; it converts `ConversionReview` objects, holds no state and serves no other path | |
 | 9902 TCP | `ruralz-control` | Probes, scrapers, operators | As 9901 | As 9901 | |
 
 | Flow | From | To | Topologies |
 |---|---|---|---|
 | State Store calls, TLS, authenticated | Nodes | Own Cell's State Store only | With `redis` |
-| Pulls by digest | Nodes, CI, Ruralz Control | OCI registry or mirror | Revisions: T2, T6; Plugins: Nodes in file mode, Ruralz Control for the Nodes it relays to in Control mode |
+| Pulls by digest | Nodes, CI, Ruralz Control | OCI registry or mirror | Revisions: T2, T6; Plugins: Nodes in file mode, and in Control mode each replica and regional relay for the Nodes that it serves |
 | Git reads, write-back pushes | Ruralz Control leader, CI | Git forge | T3, T4, T7 to T10 |
 | Control Store in PostgreSQL, over TLS with the certificate checked, Planned (M4: Multi-region) | Every `ruralz-control` replica | Its database, TCP 5432 unless the connection string says otherwise | T3 to T5, T7 to T10, with `controlStore.driver: postgres` |
+| The state of their Clusters, what their Nodes report and ask, and content, Planned (M4: Multi-region) | The regional relays | 8092 of the home Region's replicas, or a load balancer that passes TCP through to it | T9 |
 | CRD watch and status; service account issuer discovery and keys; conversion webhook | Ruralz Control leader; API server | Kubernetes API or the cluster's OIDC issuer; 8093 of the `ruralz-control` pods | T4 |
 | Pod status, join tokens, fingerprints, install marker; the CRDs after an uninstall; REST calls that mint a token or remove a voter | The chart's Jobs | Kubernetes API; 8090 of the `ruralz-control` pods | T4 |
 | Join tokens, the removal of lost relays and the fingerprints, Planned (M4: Multi-region) | The replacement Job of a [release of relays](#a-release-of-relays) | 8090 of the home Region, at the address of `control.relay.home.api` | T9 |
@@ -760,7 +794,7 @@ Starting points; [Capacity planning](03-capacity-planning.md) replaces them with
 | State Store shards per Cell | 16 at most (target); GCRA at 50% of about 100,000 calls per second each (hypothesis); memory at 70% of `maxmemory` (target) | Cell sizing |
 | State Store client limit | Above 10 × N_serving, a MUST above 900 Nodes (target) | Same |
 | Ruralz Control voters | Three, or five to survive two failures (target). With the Control Store in PostgreSQL, two or more replicas, of which one is enough | [Sizing and failover](../architecture/04-control-plane-and-gitops.md#sizing-and-failover) |
-| Ruralz Control replicas; relays per Region | ceil(N / 5,000) + 1 across zones, at least the voters, N counting relay-served Nodes; relays with N_region (hypothesis) | [Scaling Ruralz Control](../architecture/11-scalability-and-distributed-state.md#scaling-ruralz-control-and-the-state-store) |
+| Ruralz Control replicas; relays per Region | ceil(N / 5,000) + 1 across zones, at least the voters, N counting relay-served Nodes; relays by the same rule with N_region, at least two (hypothesis), at most 64 in a deployment (target) | [Scaling Ruralz Control](../architecture/11-scalability-and-distributed-state.md#scaling-ruralz-control-and-the-state-store) |
 | Nodes per Ruralz Control deployment | 10,000, counting every Environment and relay-served Node (target) | [Heartbeat](../architecture/04-control-plane-and-gitops.md#heartbeat-and-backpressure) |
 | `${RURALZ_DATA_DIR}` volume | 1 GiB (hypothesis) | [Capacity planning](03-capacity-planning.md) |
 | Ruralz Control replica | 2 vCPU and 4 GiB (hypothesis) for Snapshots in flight, send queues, Raft log and Revisions; a volume of 20 GiB (target) | Same |
@@ -823,13 +857,13 @@ A public API in two Regions with residency constraints, Planned (M4: Multi-regio
 | Component | Count and placement | Notes |
 |---|---|---|
 | Home Region | Ruralz Control, three voters; Cells | Hourly backups (target) with the revocation list, copied to the second Region |
-| Second Region | Cells; relays per Sizing defaults, at least two (hypothesis) | Relay feed pending OQ-control-plane-and-gitops-15 |
+| Second Region | Cells; relays per Sizing defaults, at least two (hypothesis) | They hold no key of the deployment; the Nodes name them first and the home Region second ([T9](#t9-multi-region-with-cells)) |
 | Cells | One Cluster and State Store each | No cross-Region State Store dial |
 | Steering | Geo DNS or anycast; Region-pinned tenants for spend-bearing Quotas | Up to R × each limit (target) |
 | Capacity | R / (R − 1) of each Region's peak share, 100% of global peak with two (target), per Cell resource (T9) | Autoscaler minimums hold it |
 | Environments | `prod` shared, or `prod-eu` and `prod-us` for divided quotas | Shares render from `${VAR}` |
 
-Failure behavior: a lost Region's traffic moves to pre-provisioned capacity. A lost home Region also holds Rollouts and Enrollment until `ruralz control restore` runs in the other Region ([HA and DR](04-high-availability-and-disaster-recovery.md)), which MUST supply the exported revocation list, else every Node re-enrolls in the background while serving, at about 20 per second per leader (hypothesis), with tokens minted in batches under the minting quota.
+Failure behavior: a lost Region's traffic moves to pre-provisioned capacity. A lost home Region also holds Rollouts and Enrollment until `ruralz control restore` runs in the other Region ([HA and DR](04-high-availability-and-disaster-recovery.md)), which MUST supply the exported revocation list, else every Node re-enrolls in the background while serving, at about 20 per second per leader (hypothesis), with tokens minted in batches under the minting quota. The relays then [join anew](04-high-availability-and-disaster-recovery.md#a-relay-after-a-restore).
 
 ## Open questions
 

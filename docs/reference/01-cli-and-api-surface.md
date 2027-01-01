@@ -86,6 +86,7 @@ mindmap
       restore
       finalize
       confirm
+      allow
 ```
 
 ### Command table
@@ -128,11 +129,12 @@ Every command from pack 9 and other documents, plus `ruralz rollout reject`; Fig
 | `ruralz node token` | One-time Enrollment token | `--cluster NAME`, `--output-file` (owner-only permissions) | |
 | `ruralz node revoke` | Revoke an enrollment identity | `NODE_ID` | |
 | `ruralz control serve` | Launch a `ruralz-control` replica | `--data-dir PATH`; arguments after `--` pass through | |
-| `ruralz control join` | Get a new replica's peer certificate | `--data-dir PATH`, `--peer HOST:8092`, `--advertise HOST:8092` (required), `--join-token-file PATH` (required) | |
+| `ruralz control join` | Get the peer certificate of a new replica or relay | `--data-dir PATH`, `--peer HOST:8092`, `--advertise HOST:PORT` (required), `--join-token-file PATH` (required) | Regional relay Planned (M4: Multi-region) |
 | `ruralz control backup` | Snapshot the Control Store and Node revocation list | `--output-file` (required), `--revocation-list-file PATH` | |
 | `ruralz control restore` | Restore into an empty deployment | `FILE`, `--data-dir PATH`, `--backup-key-file PATH` (required), and either `--prepare` or `--advertise HOST:8092` and `--anchor-set PATH` (both required), `--revocation-list PATH`, `--retirement-record PATH` | PostgreSQL Control Store Planned (M4: Multi-region) |
 | `ruralz control finalize` | Finalize a Ruralz Control upgrade | None | |
 | `ruralz control confirm` | Confirm the restore hold | None | |
+| `ruralz control allow` | Change which Clusters a regional relay may serve | `SERVER_ID`, `CLUSTER...` | Planned (M4: Multi-region) |
 | `ruralz trust sign` | Sign an anchor set, root link or retirement record offline | `FILE`, `--root-key-file PATH` (required), `--output-file PATH` (required) | |
 | `ruralz version` | Version, commit, flavor, levels | None | |
 | `ruralz completion` | Shell completion script | `bash`, `zsh`, `fish` or `powershell` | |
@@ -418,11 +420,20 @@ A missing `version` takes the signing time, and an anchor set without `storeEpoc
 
 `ruralz control serve` runs `ruralz-control`, the one beside `ruralz`, its symbolic links resolved, else the first on `PATH`, on the Control Store in `--data-dir`, default `RURALZ_DATA_DIR`, else `/var/lib/ruralz`, the directory that holds the Control Store, or what a replica keeps of one in PostgreSQL, which it sets as the replica's `RURALZ_DATA_DIR` ([Process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration)); the replica's other settings are the `RURALZ_*` environment and its `RURALZ_CONFIG` file, and arguments after `--` pass to it, which takes none. The replica runs in a process group of its own: SIGTERM and SIGINT reach it as SIGTERM, a second one skipping its leadership transfer wait, and SIGHUP reloads its process configuration. The exit code is the replica's, so 0 once a signal stopped it as it should and 1 when one killed it, or 2 when no `ruralz-control` is found, naming where it looked.
 
-`ruralz control join` runs on the new replica's host before `ruralz control serve`, on a `--data-dir` that holds no server ID, peer certificate, Control Store or unfinished restore. It generates a key pair there and dials `--peer`, by default the peer the token names, pinned to the peer CA's SHA-256 fingerprint from the join token, as with Enrollment tokens, never unpinned; a follower names the leader, which it dials once more under the same pin. It redeems the one-time `admin` token from `--join-token-file`, issued by `/api/v1/replicas`, in `Join` with a certificate request for `--advertise`, the replica's own peer address, which the certificate names, then stores the certificate chain, the peer CA and the peer that answered beside the key, which stays local, and last the server ID the leader assigned and the address, printing both. `--advertise` and `--join-token-file` are required; a refused join or an unusable directory exits 2. Where the process configuration that `RURALZ_CONFIG` names keeps the Control Store in PostgreSQL, Planned (M4: Multi-region), no replica joins: the command refuses with `RZ-CP-007`, and the new replica starts with `ruralz control serve` alone ([Control Store in PostgreSQL](../architecture/04-control-plane-and-gitops.md#control-store-in-postgresql)).
+`ruralz control join` runs on the host of a new replica or [regional relay](../architecture/04-control-plane-and-gitops.md#the-regional-relay), Planned (M4: Multi-region), before `ruralz control serve`, on a `--data-dir` that holds no server ID, peer certificate, Control Store or unfinished restore. It generates a key pair there and dials `--peer`, by default the peer the token names, pinned to the peer CA's SHA-256 fingerprint from the join token, as with Enrollment tokens, never unpinned; a follower names the leader, which it dials once more under the same pin. It redeems the one-time `admin` token from `--join-token-file`, issued by `/api/v1/replicas`, in `Join` with a certificate request for `--advertise`, a replica's own peer address, which the certificate names, then stores the certificate chain, the peer CA and the peer that answered beside the key, which stays local, and last the server ID the leader assigned and the address, printing both. `--advertise` and `--join-token-file` are required; a refused join or an unusable directory exits 2. Where the process configuration that `RURALZ_CONFIG` names keeps the Control Store in PostgreSQL, Planned (M4: Multi-region), no replica joins: the command refuses with `RZ-CP-007`, and the new replica starts with `ruralz control serve` alone ([Control Store in PostgreSQL](../architecture/04-control-plane-and-gitops.md#control-store-in-postgresql)).
+
+The token says what joins. The join of a relay differs in these points:
+
+- **Address.** `--advertise` is the address of 8091 that the relay's Nodes dial, `HOST:8091`. Several relays may have the same one.
+- **Peer.** Any replica takes the token, since a follower passes the join on to the leader, which another Region may not reach. So `--peer` may name a load balancer before 8092 of all replicas.
+- **Result.** The command writes the role into the data directory, from which `ruralz control serve` then runs a relay, and prints the Clusters that the relay may serve. The relay is on record at once, and never a member.
+- **PostgreSQL.** A relay joins under either driver of the Control Store.
+
+`ruralz control allow SERVER_ID CLUSTER...`, Planned (M4: Multi-region), changes which [Clusters a relay](../architecture/04-control-plane-and-gitops.md#the-clusters-of-a-relay) may serve, without another join or a restart. It calls `POST /api/v1/replicas/{serverId}/allow` with `--control` and `--token-file`, the API token of an `admin`, and needs no step-up. The Clusters named take the place of all those that the relay had, so the ones that it keeps are named too: at least 1 and at most 100 (target), none twice, and each that it gains defined. It prints both lists, as in `relay SERVER_ID may serve Clusters lab, prod-eu; before: Cluster prod-eu`, or that the relay has them as before. A refusal exits 2 and changes nothing, as for a server ID that is no relay's.
 
 `ruralz control finalize` calls `POST /api/v1/control-store/finalize` with `--control` and `--token-file`, prompting for a TOTP code on a terminal for the step-up, else exiting 2, and prints the new Control Store version; refused with `RZ-CP-021`, it exits 2 naming the conditions that fail.
 
-`Join` only issues the certificate and records a pending member; no voter set changes. When `ruralz control serve` on that directory first connects over 8092, the leader adds it as a non-voter, promoting it to voter once it reaches the leader's commit index, so quorum never counts a stopped replica ([Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#certificates-and-replica-join)). `serve` bootstraps a cluster and creates or loads CAs only on an empty Control Store, never on a directory `join` or `restore` wrote.
+The `Join` of a replica only issues the certificate and records a pending member; no voter set changes. When `ruralz control serve` on that directory first connects over 8092, the leader adds it as a non-voter, promoting it to voter once it reaches the leader's commit index, so quorum never counts a stopped replica ([Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#certificates-and-replica-join)). `serve` bootstraps a cluster and creates or loads CAs only on an empty Control Store, never on a directory `join` or `restore` wrote.
 
 `ruralz control backup` takes a backup through `POST /api/v1/backup` with `--control` and `--token-file`, an `admin`'s API token, which needs no step-up and SHOULD be scoped to `backup.create` and `backup.revocation-list`. The leader encrypts it to every PEM public key that `backup.recipientFiles[]` names in Ruralz Control's [process configuration](../architecture/04-control-plane-and-gitops.md#process-configuration), so no `admin` token chooses a key and the command takes no recipient flag, and signs it with its online key ([Backup, restore and `postgres`](../architecture/04-control-plane-and-gitops.md#backup-restore-and-postgres)). The command verifies the answer's header, framing and signature, which takes no private key, before it puts the file at `--output-file`, readable only by its user. Standard output names the backup's ID, index and size, the number of keys it is encrypted to, the key that signed it and the file.
 
@@ -950,7 +961,7 @@ Admin paths never change configuration or Node state: a leaked admin token canno
 
 ### Ruralz Control admin API on 9902
 
-`ruralz-control` serves `/healthz`, `/readyz`, `/metrics` and `/debug/*` (`/debug/pprof/`) on 9902 under 9901 rules, to `GET` and `HEAD` alone. Its `/readyz` needs a loaded Control Store, 8090 and 8091 bound and with their certificates, and no draining, never failing on quorum loss, a database that is away or staleness ([Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#readiness-on-port-9902)).
+`ruralz-control` serves `/healthz`, `/readyz`, `/metrics` and `/debug/*` (`/debug/pprof/`) on 9902 under 9901 rules, to `GET` and `HEAD` alone. Its `/readyz` needs a loaded Control Store, or on a regional relay, Planned (M4: Multi-region), the state of its Clusters, every port that the process serves bound and with its certificate, and no draining, never failing on quorum loss, a database that is away or staleness ([Control plane and GitOps](../architecture/04-control-plane-and-gitops.md#readiness-on-port-9902)).
 
 ### Admin API conventions
 
@@ -970,7 +981,7 @@ The CLI's admin client follows these rules, whichever command calls it:
 
 ## Ruralz Control REST and gRPC APIs
 
-Besides [9902](#ruralz-control-admin-api-on-9902), Ruralz Control serves the REST API and Ruralz Console on 8090, the Control Stream on 8091 (never used by the CLI), the peer layer on 8092, which stays closed with the `postgres` Control Store, and the conversion webhook on 8093, which only a Kubernetes API server calls.
+Besides [9902](#ruralz-control-admin-api-on-9902), Ruralz Control serves the REST API and Ruralz Console on 8090, the Control Stream on 8091 (never used by the CLI), the peer layer on 8092, and the conversion webhook on 8093, which only a Kubernetes API server calls. A regional relay, Planned (M4: Multi-region), serves 8091 and 9902 alone.
 
 *Figure 4: surfaces commands call; dashed edges need Ruralz Control; version and completion are local.*
 
@@ -997,7 +1008,7 @@ flowchart LR
     cli -->|"ai calibrate"| prov
     cli -->|"node drain, control serve"| proc
     cli -->|"dev tap, node dump, diff of a Node"| adm
-    cli -.->|"rollout verbs, node list, token, revoke, bundle push, control backup, finalize and confirm, diff and ai models of a Revision"| rest
+    cli -.->|"rollout verbs, node list, token, revoke, bundle push, control backup, finalize, confirm and allow, diff and ai models of a Revision"| rest
     cli -.->|"control join"| peer
     cli -->|"control join, control restore"| store
     cli -->|"control restore with postgres"| db
@@ -1023,8 +1034,8 @@ The REST API lives under `/api/v1/`, published as OpenAPI and additive within `v
 | `/api/v1/audit` with `/verify`, `/export` | GET | Entries newest first, `limit` (1 to 1,000, default 100) at a time from the `cursor` the previous page's `next` gives, filtered by `action`, `actor`, `since` and `until`; chain verification; NDJSON export oldest first | `auditor`, also for reads |
 | `/api/v1/sources` | GET | The Git branches Ruralz Control follows, each with the Environments built from it, its newest commit and the failure of its last fetch; how the Environment and Cluster definitions stand: the change that applies, the promotion that holds what waits for approval, and the diagnostics of a refused change; how each of the ten CRDs stands: its versions, the stored one, the conversion webhook it names, its status and what there is to do | Read only |
 | `/api/v1/changes` with `/files`, `/file`, `/validate` | GET, POST | Ruralz Console write-back to a Git branch of its own; the files of the Bundle an Environment is built from, at the tracked branch's newest commit or an earlier one, and one file's content; validation of an edit, which answers the diagnostics, digest and diff of its build and records nothing | `editor`; `/validate`: `viewer`, but `editor` with `online` |
-| `/api/v1/replicas`, `/api/v1/replicas/{serverId}` with `/transfer` | GET, POST, DELETE | Replicas with their peer addresses, versions, log indexes and configuration digests; one-time join token, which the `postgres` Control Store refuses; voter removal; leadership transfer | `admin`, also for reads; DELETE: step-up; all but `/transfer` also the chart's replacement Job token, without step-up; POST of a join token also the bootstrap credential |
-| `/api/v1/replicas/health` | GET | Replica health: membership, leadership, version, whether each reports, the majority that a write needs, the restore hold | Read only |
+| `/api/v1/replicas`, `/api/v1/replicas/{serverId}` with `/allow`, `/transfer` | GET, POST, DELETE | Replicas with their peer addresses, versions, log indexes and configuration digests, and after them the regional relays with their Clusters, Planned (M4: Multi-region); one-time join token, for a replica, which the `postgres` Control Store refuses, or with `{"role": "relay", "clusters": ["NAME"]}` for a relay; removal of a voter or a relay; the Clusters that a relay may serve, Planned (M4: Multi-region); leadership transfer | `admin`, also for reads; DELETE: step-up; all but `/allow` and `/transfer` also the chart's replacement Job token, without step-up; POST of a join token also the bootstrap credential |
+| `/api/v1/replicas/health` | GET | Replica health: membership, leadership, version, whether each reports, the majority that a write needs, the restore hold; the same of each regional relay, with its Clusters, Planned (M4: Multi-region) | Read only |
 | `/api/v1/control-store` with `/finalize`, `/confirm` | GET, POST | Control Store version, reported binary versions and snapshots, soak start, timed finalize, the restore and the deployments it retired, the restore hold with each Cluster's adopted digest; finalize; confirm the restore hold | `admin`, also for reads; finalize and confirm: step-up |
 | `/api/v1/revocations`, `/api/v1/revocations/{entryId}` | GET, POST, DELETE | Revocation entries of the signed revocation feeds, by Cluster and newest first, `limit` (1 to 1,000, default 100) at a time from the `cursor` the previous page's `next` gives, filtered by `cluster` and `type`, with each Cluster's sequence, mark age and cap use; POST adds one [item](../architecture/08-security-and-identity.md#revocation-items) with a `reason` to a `cluster`, refused at the Cluster's entry cap with `RZ-CP-022`; DELETE removes a `key` entry only | `security-admin`, also for reads; writes: step-up |
 | `/api/v1/access`, `/api/v1/access/users`, `/api/v1/access/users/{name}`, `/api/v1/access/users/{name}/signing-keys`, `/api/v1/access/users/{name}/signing-keys/{id}`, `/api/v1/access/bindings`, `/api/v1/access/bindings/{id}`, `/api/v1/access/tokens`, `/api/v1/access/tokens/{id}` | GET, POST, DELETE | Users, the public keys their commits are signed with (SSH in `authorized_keys` form or ASCII-armored OpenPGP), role bindings, API tokens; a new user's enrollment token and a new API token appear once, in the creating answer | `admin`, also for reads; writes: step-up |
@@ -1066,7 +1077,7 @@ Semantics are in [Control Stream](../architecture/04-control-plane-and-gitops.md
 
 ### Peer layer on 8092
 
-8092 is not public: it admits only replicas, relays (Planned (M4: Multi-region)) and the token `Join` of `ruralz control join` ([API authentication](#api-authentication)), authorizing by certificate role and rejecting Node certificates. The `postgres` Control Store, Planned (M4: Multi-region), leaves it unused.
+8092 is not public: it admits only replicas, relays (Planned (M4: Multi-region)) and the token `Join` of `ruralz control join` ([API authentication](#api-authentication)), authorizing by certificate role and rejecting Node certificates ([The classes of 8092](../architecture/04-control-plane-and-gitops.md#the-classes-of-8092)). With the `postgres` Control Store, Planned (M4: Multi-region), it admits relays and their `Join` alone.
 
 ### Conversion webhook on 8093
 
@@ -1086,7 +1097,7 @@ Every surface denies by default; only `/healthz`, `/readyz` and the conversion w
 | Forge webhook | 8090 `/api/v1/hooks/git` | Per-source HMAC | Triggers an authenticated fetch only | `RZ-CP-018` | |
 | Control Stream `Enroll` | 8091 | One-time token, or in Kubernetes a projected service account token whose issuer, audience and subject an `enrollment.serviceAccounts[]` entry of Ruralz Control's process configuration admits, over TLS with a pinned server CA (TB-5) | One Cluster: the token's, or the entry's `cluster`; a one-time token is consumed | `RZ-CP-001` (token rejected), `RZ-CP-002` (`node.id` already enrolled), `RZ-CP-004` (no leader, or no anchor set or Cluster yet; retry), `RZ-CP-010` (a Cluster at its Node cap, or a service account token whose issuer's keys cannot be read now; retry); lockout per source address, an IPv6 address by its /64, and the token's Cluster ([Enrollment and mTLS](../architecture/04-control-plane-and-gitops.md#enrollment-and-mtls)) | |
 | Control Stream `Stream` (including renewal) | 8091 | Per-Node certificate (mTLS), the only source of `node.id` | That Node and its Cluster | `RZ-CP-002`, `RZ-CP-003` | |
-| Peer layer | 8092 | Peer or relay certificate (mTLS); one-time `admin` token for `Join` over the peer CA the token pins (TB-11; OQ-control-plane-and-gitops-15) | Class by certificate role | Connection refused | Relay Planned (M4: Multi-region) |
+| Peer layer | 8092 | Peer or relay certificate (mTLS); one-time `admin` token for `Join` over the peer CA the token pins (TB-11) | Class by certificate role, and a relay's requests by the Clusters of its record | Connection refused | Relay Planned (M4: Multi-region) |
 | Conversion webhook | 8093 | None, since the Kubernetes API server presents none by default; TLS 1.3 with a certificate of the server CA, which the CRDs name (TB-7) | Converts the objects of a request, and reads, keeps and writes none | A `ConversionReview` that says `Failed`, or an HTTP error for a request that is none | |
 
 ### Admin API

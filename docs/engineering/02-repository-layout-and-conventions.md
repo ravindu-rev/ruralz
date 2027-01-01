@@ -65,9 +65,11 @@ github.com/ravindu-rev/ruralz
 │   │                            listener, device, eventsource, upstream, grpc, admin, reload, lkg, drain,
 │   │                            handover (Package layers)
 │   ├── control/                 ruralz-control's replica: configuration, REST API, Control Stream server, Git and
-│   │                            CRD sources, Revision builds, Rollouts, revocation, keys, backup (Package layers)
+│   │                            CRD sources, Revision builds, Rollouts, revocation, keys, backup (Package layers);
+│   │                            regional holds the state of a regional relay (Planned (M4: Multi-region))
 │   ├── chart/                   the Helm chart's helper: init containers volume and join, the Jobs
-│   ├── controlstore/            the Control Store's contract; raft (default), postgres (Planned (M4: Multi-region))
+│   ├── controlstore/            the Control Store's contract; raft (default), postgres (Planned (M4: Multi-region));
+│   │                            peernet, the port 8092; feed, what a regional relay gets of it
 │   ├── controlstream/           the Control Stream's transport, both ends
 │   ├── signed/                  signed objects: canonical payloads, envelopes, the offline root's chain
 │   ├── cli/                     root, command, completion, adminclient, openapi, export, audit, wasmlink; one
@@ -234,7 +236,7 @@ L3    cel    telemetry (Runtime)    config/{schemaview,overlay,subst,defaults,co
       filter/validation/{graphql,jsonschema}    filter/header    filter/transform{,/dotpath,/request,/response}
       filter/{ratelimit,quota,cache}    filter/cache/{revalidate,coalesce}
       filter/ai/{tokenbudget,guardrail,semanticcache,mcp{,/check}}
-      control/{config,keys,backup,pki,join,access,fleet,registry,relay,signer,satoken}
+      control/{config,keys,backup,pki,join,access,fleet,regional,registry,relay,signer,satoken}
 L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    filter/auth/upstreamcred
       filter/auth/{jwt,upstreamsigv4}/check    filter/authz/{geoip,opa,cedar}/check
       filter/ai/{tokenbudget,semanticcache,guardrail}/check    filter/ai/guardrail/detect    ai/modelcall
@@ -248,13 +250,13 @@ L2    config/{schemaidx,registry,profile,pinned}    identity    filter/auth    f
       control/{audit,replicadir,sourcetree,gitsig}    control/signer/{awskms,azurekeyvault,gcpkms,vaulttransit}
 L1    expr    secret    config/{tree,hub}    telemetry/emit    statestore    filter    gateway/rollout
       gateway/stream{,/sse}    gateway/grpc/{field,protocol}    signed    graphql/{planner,restparam}
-      controlstore{,/frame,/contentdir,/backupstream,/upkeep}    portlimit
+      controlstore{,/frame,/contentdir,/backupstream,/upkeep,/peernet,/feed}    portlimit
 L0    errcode    buildinfo    milestone    clock    phase    problem    adminapi    config/{diag,revision}
       goroutine{,/faultlog}
       telemetry/catalog    ai{,/estimate,/price,/provider,/usage,/mcpschema,/dialect,/dialect/eventstream}
       ai/dialect/isolation    grpc/{wire,descriptor,httprule,message,transcode,reach,argschema}    gateway/websocket/handshake
       mqtt/{client,packet}    graphql{,/syntax,/lru,/supergraph}
-      ulid    jsonval    httpfield    sfv    routematch    brokermsg    netaddr    dn    capin    nodecert    relayref
+      ulid    jsonval    httpfield    sfv    routematch    brokermsg    netaddr    dn    capin    nodecert    relayref    relaycert
       awspartition    serviceaccount    sockbuf    cgroup    fdlimit    pluginhost/proxywasm    pkg/config/{v1alpha1,v1beta1}
       api/{schema,openapi}    console
       gen/proto/ruralz/{control/v1,control/v1/controlv1connect,plugin/v1}
@@ -264,7 +266,7 @@ test  clock/clocktest    goroutine/goroutinetest
       gateway/ingress/ingresstest    gateway/device/devicetest    grpc/descriptor/descriptortest
       ai/modelcall/modelcalltest
       portlimit/portlimittest
-      statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest{,/postgresserver}    signing/signingtest
+      statestore/statestoretest{,/redisserver,/respproxy}    controlstore/controlstoretest{,/peertest,/postgresserver}    signing/signingtest
       pluginhost/pluginhosttest    telemetry/aggregate/aggregatetest    cli/launch/launchtest    cli/restclient/resttest
       testkit/{binaries,proc,pki,faultproxy,canary,promtext,promrules,corpus,allocs,versions,unserved,brokerimage}
       testkit/{mockup,mockidp,mockcontrol,mockai,mockgrpc,mockgraph,awssig,otlpsink,loadgen,topology,kubeapi,wspeer}

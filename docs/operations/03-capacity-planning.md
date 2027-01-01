@@ -514,6 +514,12 @@ Ruralz Control is off the request path, so its size follows Node count, Revision
 
 Every replica becomes a voter once it catches up after `ruralz control join` ([Control plane](../architecture/04-control-plane-and-gitops.md#certificates-and-replica-join)); a deployment serves at most 10,000 Nodes (target). In three zones, three voters keep zone-loss survivors at or below 4,000 streams, 80% of the shedding onset, up to 8,000 Nodes (hypothesis); five voters (target) keep 3,333 at 10,000 Nodes and quorum when the zone holding two fails, stricter than Scalability's ceil(N / 5,000) + 1, which leaves survivors at the onset. Each `ruralz control backup` of the Control Store ([ADR-0006](../adr/0006-control-store-raft-boltdb.md)) is about D_store; [HA and DR](04-high-availability-and-disaster-recovery.md) owns restores.
 
+A [regional relay](../architecture/04-control-plane-and-gitops.md#the-regional-relay), Planned (M4: Multi-region), is sized for the streams of its Region, with r_min for N_region in place of N_all, and for two relays at least, so that one may be lost or replaced (hypothesis). Three parts differ from a replica:
+
+- **Memory.** It holds the records of its Clusters, less than 1 KiB for each Node (hypothesis), and while a new state arrives the old one beside it.
+- **Volume.** It holds s_relay, s_pin and one s_rev for each Revision that an Environment of its Clusters retains, without sources, diffs, audit log, Raft log and snapshots.
+- **Between the Regions.** Each relay takes every Revision once, and sends the leader what its Nodes report. A revocation adds about 1.3 KB for each Node of its Cluster (hypothesis), since the Node's signed `Ack` and its certificate go along.
+
 With the [Control Store in PostgreSQL](04-high-availability-and-disaster-recovery.md#a-control-store-in-postgresql), Planned (M4: Multi-region), two parts of this differ:
 
 - **Database.** It holds D_store without s_relay, its log and snapshots included: the log is trimmed to 128 MiB (target), which stands for L_raft. The rows that autovacuum has yet to remove, the write-ahead log and the standbys come on top, as for any database that is written this much. The replicas open at most five connections each (target).

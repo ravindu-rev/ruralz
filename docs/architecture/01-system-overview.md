@@ -382,7 +382,7 @@ A watched directory is unsigned, so the filesystem is the trust root; it SHOULD 
 
 ### Cells and Regions
 
-A Cell is one Cluster plus the State Store it uses, in one Region (pack 8.13); a State Store outage degrades only its Cell. No request crosses a Region to reach a State Store; each Region resolves its own `stateStore.url` through `secretRef`, so Regions share one Revision. A regional Ruralz Control serves one Region's Clusters, Planned (M4: Multi-region), off the request path; its storage role is OQ-system-overview-16, and Raft voters SHOULD stay in one Region. The `memory` driver multiplies every limit by the Node count (pack 8.8).
+A Cell is one Cluster plus the State Store it uses, in one Region (pack 8.13); a State Store outage degrades only its Cell. No request crosses a Region to reach a State Store; each Region resolves its own `stateStore.url` through `secretRef`, so Regions share one Revision. A regional Ruralz Control, Planned (M4: Multi-region), is a read-only relay, which serves one Region's Nodes off the request path and has no signing key and no Control Store of its own ([The regional relay](04-control-plane-and-gitops.md#the-regional-relay)); Raft voters SHOULD stay in one Region. The `memory` driver multiplies every limit by the Node count (pack 8.8).
 
 On Kubernetes, a Helm chart deploys both components, and CRDs mirror the kinds ([ADR-0016](../adr/0016-kubernetes-helm-and-crds.md)): they use `ruralz.io/v1alpha1` and `ruralz.io/v1beta1`, translated to the Bundle's version by changing only the group, and only Ruralz Control watches them. Each Environment has one primary source, a Git path or one bound namespace; Ruralz Control converts a namespace's CRD objects and assembles them into a Bundle through the same Revision pipeline as a Git path. [Deployment topologies](../operations/01-deployment-topologies.md) owns layouts.
 
@@ -467,7 +467,7 @@ flowchart LR
     gw -->|"TB-12 TLS, no secrets"| otel
     ctl -->|"TB-12"| otel
     ctl -->|"TB-14 audit export, at least once"| aud
-    rctl -->|"TB-13 OQ-system-overview-16"| ctl
+    rctl -->|"TB-13 relay certificate, mTLS on 8092"| ctl
 ```
 
 | ID | Boundary | Authentication and integrity | Failure posture |
@@ -476,7 +476,7 @@ flowchart LR
 | TB-2 | Filter Chain to Plugin | wazero isolation; declared Capabilities only | Trap fails the call, never the Node |
 | TB-3 | Ruralz Gateway to Upstreams, AIProviders, Vault and the Kubernetes API | TLS or mTLS; credentials via `secretRef`, each sent only to its declared destination (pack 5); Vault and the Kubernetes API only over verified TLS, the Node authenticating to Vault by Kubernetes auth, AppRole or a token file and to the Kubernetes API with a namespace-scoped service account | Breakers, bounded retries, fallback; secret providers and discovery keep their last values |
 | TB-4 | Ruralz Gateway to State Store | TLS and authentication; contents are never configuration; with `RURALZ_STATE_STORE_MAC_KEY_FILE` set, cached entries carry an HMAC checked on read (pack 2) | `failureMode` within the deadline |
-| TB-5 | Node to Ruralz Control (8091) | mTLS with a per-Node enrollment certificate for every RPC but `Enroll`, which redeems a one-time token over server-authenticated TLS with the server CA the token pins; Revisions signed by Ruralz Control, always verified against Enrollment trust anchors ([ADR-0017](../adr/0017-artifact-signing.md)) | NACK; keep active Revision |
+| TB-5 | Node to Ruralz Control (8091) | mTLS with a per-Node enrollment certificate for every RPC but `Enroll`, which redeems a one-time token over server-authenticated TLS with the server CA the token pins; Revisions signed by Ruralz Control, always verified against Enrollment trust anchors ([ADR-0017](../adr/0017-artifact-signing.md)). The server certificate of a regional relay has to name the Node's own Cluster | NACK; keep active Revision |
 | TB-6 | Operators to Ruralz Control (8090) | Sessions or tokens, RBAC, audit log; Ruralz Console SSO/SAML Planned (M5) | Deny by default |
 | TB-7 | Ruralz Control to Git and the Kubernetes API, Git webhooks to Ruralz Control and CRD conversion requests of the Kubernetes API server to 8093 | Repository credentials from Ruralz Control's process configuration, never a Bundle, over verified TLS or SSH to a known host key; HMAC-signed webhooks; a service account for the CRD watch, over verified TLS; the API server verifies the conversion webhook against the server CA the CRDs name and presents no credential of its own | Invalid content never becomes a Revision |
 | TB-8 | Nodes and Ruralz Control to OCI registry | Digest-only pulls, registry credentials sent only to their host; Sigstore signatures on Revisions, Plugins, OCI policy artifacts and images pinned by digest, verified offline before activation, `enforce` by default | Mismatch or bad signature rejected |
@@ -484,7 +484,7 @@ flowchart LR
 | TB-10 | Node to IdP and JWKS | TLS with server verification; pinned issuer | Cached keys until expiry, then fail closed |
 | TB-11 | Ruralz Control to Control Store | mTLS between Raft replicas on 8092, Node certificates rejected; a replica without a peer certificate redeems a one-time `admin` join token in `Join` over server-authenticated TLS with the peer CA the token pins. With `postgres`, Planned (M4: Multi-region), TLS with the server's certificate and name checked; what replicas tell each other passes through the database sealed under the key-encryption key ([The database of a Control Store](08-security-and-identity.md#the-database-of-a-control-store)) | The loss of the quorum, or of the database, stops writes only |
 | TB-12 | Nodes and Ruralz Control to OpenTelemetry collector; Ruralz Control to the metrics store of external Rollout gates | TLS; no secrets in telemetry, and prompts and completions only where an `AIModel` opts in ([Content capture](10-observability.md#content-capture)); the metrics store's bearer token from process configuration | Drop on failure; a gate without a value pauses its Rollout |
-| TB-13 | Regional Ruralz Control to Ruralz Control | Mutual TLS; role: OQ-system-overview-16 | Region keeps serving |
+| TB-13 | Regional Ruralz Control to Ruralz Control | Mutual TLS on 8092 with peer certificates that name the role, relay or replica; a relay without one redeems a one-time `admin` join token, as on TB-11. The leader holds a relay to the Clusters of its record ([Regional relays](08-security-and-identity.md#regional-relays)) | Region keeps serving |
 | TB-14 | Ruralz Control leader to the audit sink (audit export) | Committed, hash-chained audit entries through the leader's dedicated OTLP log exporter, apart from TB-12's telemetry; durable and at least once, retried from the Control Store ([Observability](10-observability.md#control-plane-observability)) | Lags on failure, never drops |
 
 ## Document map
@@ -510,5 +510,4 @@ flowchart LR
 | OQ-system-overview-11 | Default branch-to-Environment mapping? | Trunk with overlays; branch per Environment | control-plane-and-gitops | No |
 | OQ-system-overview-12 | Break-glass changes and new-Node seeding during a Ruralz Control outage? | None; admin override; seed from an OCI-published Revision | high-availability-and-disaster-recovery | No |
 | OQ-system-overview-13 | Should `/readyz` fail after prolonged detachment? | Never (current); opt-in limit | high-availability-and-disaster-recovery | No |
-| OQ-system-overview-16 | What is a regional Ruralz Control? | Own Control Store; Raft non-voter; read-only relay | control-plane-and-gitops | Yes, for multi-region, Planned (M4: Multi-region) |
 | OQ-system-overview-18 | Can upgrades keep in-flight QUIC connections? | Accept loss (current); connection-ID steering | data-plane | No |

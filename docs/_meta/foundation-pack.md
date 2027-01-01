@@ -39,7 +39,7 @@ This file is **binding** for every document under `docs/` and for the code: use 
 | Group of Clusters | **Environment** | control-plane kind `Environment` (e.g., `dev`, `staging`, `prod`) | "stage", "tier" (tier is a Consumer concept) |
 | Isolated blast-radius unit | **Cell** | one Cluster and its State Store in one Region, optionally with a regional Ruralz Control (section 8.13) | "shard", "partition" |
 | Persisted boot configuration | **Last-Known-Good** | `${RURALZ_DATA_DIR}/lkg/` (section 8.2) | "fallback config", "cached config" |
-| Default ports | `ruralzd`: **8080** HTTP, **8443** TLS (+ UDP 8443 for HTTP/3), **9901** admin (`/healthz`, `/readyz`, `/metrics`, `/debug/*`, `/config/dump`, `/tap`). `ruralz-control`: **8090** REST API + Console, **8091** Control Stream (mTLS, Nodes dial), **8092** Raft peer transport (mTLS), **8093** CRD conversion webhook, **9902** admin (`/healthz`, `/readyz`, `/metrics`, `/debug/*`). Details in section 8.4 | None | None |
+| Default ports | `ruralzd`: **8080** HTTP, **8443** TLS (+ UDP 8443 for HTTP/3), **9901** admin (`/healthz`, `/readyz`, `/metrics`, `/debug/*`, `/config/dump`, `/tap`). `ruralz-control`: **8090** REST API + Console, **8091** Control Stream (mTLS, Nodes dial), **8092** peer transport of replicas and regional relays (mTLS), **8093** CRD conversion webhook, **9902** admin (`/healthz`, `/readyz`, `/metrics`, `/debug/*`). Details in section 8.4 | None | None |
 | Env vars | `RURALZ_*` process settings, listed under Process settings below; none changes a Revision. `RURALZ_*` also names script, test and tool inputs, such as `RURALZ_TEST_BIN_DIR`, which never reach a Node and are not process settings | None | None |
 | Metrics | `ruralz_<component>_<name>_<unit>` (e.g., `ruralz_http_request_duration_seconds`; counters end in `_total`); OTel semantic conventions for HTTP and `gen_ai.*` | None | None |
 | Trace spans | `ruralz.filter.<name>`, `ruralz.upstream.<name>`, `ruralz.route.match` | None | None |
@@ -54,7 +54,7 @@ This file is **binding** for every document under `docs/` and for the code: use 
 | Setting | Meaning |
 |---|---|
 | `RURALZ_CONFIG` | Configuration source of a Node, whose scheme selects its mode: a path in file mode, `oci://` in OCI file mode and `ruralz-control://HOST:PORT`, the address to dial, in Control mode, with a second `HOST:PORT` after a comma for while the first serves no Control Stream, Planned (M4: Multi-region); for `ruralz-control`, its process configuration file, which `ruralz control restore` reads for the Control Store's driver and the key-encryption keys, and `ruralz control join` for the driver |
-| `RURALZ_DATA_DIR` | Directory of the Node's durable state (section 8.11), or of a Ruralz Control replica's Control Store, with `postgres` the content that it serves, its server ID and local certificates; default `/var/lib/ruralz`, which is also the default `--data-dir` of `ruralz node drain`, `ruralz control serve`, `ruralz control join` and `ruralz control restore` |
+| `RURALZ_DATA_DIR` | Directory of the Node's durable state (section 8.11), or of a Ruralz Control replica's Control Store, with `postgres` the content that it serves, its server ID and local certificates, or what a regional relay keeps, Planned (M4: Multi-region); default `/var/lib/ruralz`, which is also the default `--data-dir` of `ruralz node drain`, `ruralz control serve`, `ruralz control join` and `ruralz control restore` |
 | `RURALZ_LOG_LEVEL` | Process log level |
 | `RURALZ_STATE_STORE_URL` | Fallback source for Gateway `spec.stateStore.url` when `stateStore` is absent (else `memory` with a startup warning), and the conventional `secretRef` name with `provider: env` |
 | `RURALZ_ADMIN_TOKEN_FILE` | File holding the operator token, accepted on every admin path of 9901, and of 9902 on `ruralz-control`; also the `ruralz` CLI's default `--admin-token-file` |
@@ -75,7 +75,7 @@ This file is **binding** for every document under `docs/` and for the code: use 
 | `RURALZ_OCI_POLL_INTERVAL` | Poll interval of a file-mode Node's `oci://` tag: a duration from 10 s to 1 h, default 60 s (target); each wait is drawn uniformly from half to one and a half intervals, and after a failed poll a full-jitter backoff runs from one interval doubling to ten (target); an `@sha256:` reference is fetched until it activates, then never polled; a value outside the range refuses start. |
 | `RURALZ_REVOCATION_FILE` | A file-mode Node's revocation entries: an absolute path, so a relative one refuses start, to a JSON file of at most 100,000 entries and 64 MiB (target) in the REST API's form, re-read on change, an invalid file keeping the last valid list and raising `revocation_file_stale`; a file missing or invalid at start refuses start; unsigned, as the operator's filesystem is the trust root in file mode. A Control-mode Node with it set refuses to start, since its revocations arrive in the signed feed. |
 | `RURALZ_VAULT_ADDR`, `RURALZ_VAULT_ALLOWED_PREFIXES`, `RURALZ_VAULT_CA_FILE`, `RURALZ_VAULT_AUTH`, `RURALZ_VAULT_AUTH_PATH`, `RURALZ_VAULT_ROLE`, `RURALZ_VAULT_ROLE_ID_FILE`, `RURALZ_VAULT_SECRET_ID_FILE`, `RURALZ_VAULT_TOKEN_FILE` | The Node's Vault client for `secretRef` provider `vault`: the `https` address, the required comma-separated API path prefixes references may read, an optional CA bundle, the method (`kubernetes`, `approle` or `token`) and its mount, by default the method's name; `kubernetes` presents the Pod's service account token for `RURALZ_VAULT_ROLE`, `approle` reads its role ID and secret ID files, and `token` reads the agent sink file; every file lies outside `RURALZ_SECRET_ROOT`. |
-| `RURALZ_ADVERTISE` | A Ruralz Control replica's peer address, `HOST:PORT` with the 8092 port its peers dial, which its peer certificate names: required on the first `ruralz control serve` of an empty data directory, which stores it; later serves read it from the data directory, and a value naming another address refuses start. With the `postgres` Control Store nobody dials it: the address names the replica, and its host is in the replica's certificates |
+| `RURALZ_ADVERTISE` | A Ruralz Control replica's peer address, `HOST:PORT` with the 8092 port its peers dial, which its peer certificate names: required on the first `ruralz control serve` of an empty data directory, which stores it; later serves read it from the data directory, and a value naming another address refuses start. With the `postgres` Control Store only a regional relay dials it: the address names the replica, and its host is in the replica's certificates. A regional relay, Planned (M4: Multi-region), has the address of its 8091 from `ruralz control join`, so the setting may only repeat that |
 | `RURALZ_GEOIP_DATABASE_FILE` | Optional MaxMind-format database file of `authz.geoip`: an absolute path, so a relative one refuses start. The Node reads the file at start and again whenever it changes, keeps the last valid database while the file cannot be read or is not valid, and raises `geoip_database_stale` then; unset, every `authz.geoip` Policy cannot decide (403 RZ-AUTH-015). |
 
 ## 3. Resource model (fixed kinds)
@@ -195,13 +195,13 @@ Rollouts exist only in Control mode; file-mode change delivery (CI replacing a d
 
 | State | Meaning | Next |
 |---|---|---|
-| `pending` | Recorded with its persisted per-Node plan (canary set, batches, each Node's desired digest); queued | `canary` or `progressing` |
-| `canary` | `strategy: canary` only: `canary.percent` of Nodes run the Revision for `canary.bake` while gates evaluate (signals: heartbeat counters and, for a gate that names one, an external metrics store) | `progressing`, `paused`, `rolled-back` |
-| `progressing` | Delivering batch by batch; follows `pending` directly under `all-at-once` | `complete`, `paused`, `rolled-back` |
-| `paused` | Delivery stopped; Nodes stay on their current Revisions. Entered by `ruralz rollout pause`, or with `autoRollback: false` by a deterministic NACK, a failed gate or the lagging threshold | `ruralz rollout resume` continues the persisted plan; `ruralz rollout rollback` gives `rolled-back` |
+| `pending` | Recorded with its persisted per-Node plan (canary set, batches, each Node's desired digest); queued | `canary` or `progressing`; `ruralz rollout resume` has one that waits for Nodes go on without them |
+| `canary` | `strategy: canary` only: `canary.percent` of Nodes run the Revision for `canary.bake` while gates evaluate (signals: heartbeat counters and, for a gate that names one, an external metrics store) | `progressing`, `paused`, `rolled-back`, `failed` |
+| `progressing` | Delivering batch by batch; follows `pending` directly under `all-at-once` | `complete`, `paused`, `rolled-back`, `failed` |
+| `paused` | Delivery stopped; Nodes stay on their current Revisions. Entered by `ruralz rollout pause`, or with `autoRollback: false` by a deterministic NACK, a failed gate or the lagging threshold | `ruralz rollout resume` continues the persisted plan; `ruralz rollout rollback` gives `rolled-back`, or `failed` |
 | `complete` | Every non-quarantined Node ACKed; the Cluster's promoted digest advances | Terminal |
 | `rolled-back` | The previous Revision was re-delivered to every Node that activated the new one, after a deterministic NACK, failed gate or lagging threshold with `autoRollback: true`, or after `ruralz rollout rollback` | Terminal |
-| `failed` | Only the revert itself could not finish; pages an operator | Terminal |
+| `failed` | Only the revert itself could not finish, from any state that reverts: `canary`, `progressing` or `paused`; pages an operator | Terminal |
 
 A deterministic NACK is an `RZ-CFG-<NNN>` error that reproduces from the Revision; it fails the gate at once. A transient NACK (fetch, resource, timeout) is retried with backoff, then the Node is marked lagging and quarantined; the Rollout continues unless more than max(1, 5% of the batch) of a batch lags (target). A reconnecting Node receives the Revision its plan assigns, so reconnect storms cannot bypass a canary. Batch sizing and gate values belong to Control plane and GitOps.
 
@@ -216,8 +216,8 @@ Every Node dials `ruralz-control:8091` (gRPC `ruralz.control.v1.ControlStream`: 
 | 1883, and 8883 over TLS | `ruralzd` | `mqtt` and `mqtts` listeners, Planned (M4: Event ingress): the ports that MQTT has for them, which a Bundle names and a Helm value opens | The credential in the CONNECT of each device, or over TLS its certificate, by the Policy that `mqtt.authentication` names |
 | 9901 | `ruralzd` | Admin: `/healthz`, `/readyz`, `/metrics`, `/debug/*`, `/config/dump`, `/tap`, and with `RURALZ_TEST_MESSAGES` `/test/messages`, Planned (M4: Event ingress) | Only `/healthz` and `/readyz` MAY be unauthenticated; binds all interfaces for kubelet probes, or loopback only under `RURALZ_BIND_LOOPBACK` |
 | 8090 | `ruralz-control` | REST API and Ruralz Console | Sessions or tokens, RBAC, audit log |
-| 8091 | `ruralz-control` | Control Stream server; Nodes dial it | mTLS with the per-Node enrollment certificate for every RPC except `Enroll`, which redeems a one-time Enrollment token over server-authenticated TLS with the server CA the token pins |
-| 8092 | `ruralz-control` | Raft peer transport (`raft.NetworkTransport` over a Ruralz mTLS stream layer); unused with `postgres` | mTLS with Ruralz Control peer certificates; Node certificates rejected; `Join` from a replica without a peer certificate redeems a one-time `admin` join token over server-authenticated TLS with a pinned server CA |
+| 8091 | `ruralz-control` | Control Stream server; Nodes dial it, at a replica or at a regional relay | mTLS with the per-Node enrollment certificate for every RPC except `Enroll`, which redeems a one-time Enrollment token over server-authenticated TLS with the server CA the token pins. The server certificate of a regional relay names the relay and its Clusters, and a Node takes it only for its own Cluster |
+| 8092 | `ruralz-control` | Peer transport, one ALPN class for each purpose: between replicas Raft (`raft.NetworkTransport` over a Ruralz mTLS stream layer), status reports, forwarded writes and content; from a regional relay, Planned (M4: Multi-region), its state feed, its requests to the leader, and content to fetch. With `postgres` it opens for relays alone | mTLS with Ruralz Control peer certificates, whose role, replica or relay, decides the classes; Node certificates rejected; `Join` from a replica or a relay without a peer certificate redeems a one-time `admin` join token over server-authenticated TLS with a pinned server CA |
 | 8093 | `ruralz-control` | CRD conversion webhook: `ConversionReview` requests of the Kubernetes API server and nothing else | TLS with a server certificate of the server CA, whose bundle the CRDs name; the API server presents no credential by default, so the port asks for none, holds no state and serves no other path |
 | 9902 | `ruralz-control` | Admin: `/healthz`, `/readyz`, `/metrics`, `/debug/*` | Same rule as 9901 |
 
@@ -331,7 +331,7 @@ Policies attach by forward reference in `spec.policies`; a Policy never names it
 
 - A **Cell** is one Cluster plus the State Store it uses, in one Region: the blast-radius unit for shared runtime state. A State Store outage degrades only its Cell, and a Cell keeps serving while Ruralz Control is unavailable.
 - No request crosses a Region to reach a State Store; each Region's Nodes resolve their own `stateStore.url` through `secretRef`, so Regions share one Revision.
-- A **regional Ruralz Control** is a Ruralz Control deployment serving one Region's Clusters, Planned (M4: Multi-region). Whether it has its own Control Store, is a Raft non-voter or is a read-only relay is OQ-system-overview-16. Raft voters SHOULD stay in one Region, and a regional Ruralz Control is never on the request path.
+- A **regional Ruralz Control** is a read-only relay of the one Ruralz Control deployment, Planned (M4: Multi-region): `ruralz-control` joined with a token for the role `relay`, which serves one Region's Nodes of the Clusters that its record names: those of the token, until an `admin` changes them. It has no signing key and no Control Store of its own, never leads or votes, gets its state from a replica over 8092, and has the leader decide everything else. Raft voters SHOULD stay in one Region, and a regional Ruralz Control is never on the request path.
 
 ### 8.14 Artifact signing (ADR-0017)
 
@@ -387,11 +387,12 @@ Nouns are fixed: `bundle`, `rollout`, `plugin`, `ai`, `dev`, `node`, `control`, 
 | `ruralz node token` | Issue a one-time Enrollment token for a Cluster | |
 | `ruralz node revoke` | Revoke a Node's enrollment identity | |
 | `ruralz control serve` | Run a Ruralz Control replica (launches `ruralz-control`) | |
-| `ruralz control join` | Join a replica to the Raft cluster over 8092 | |
+| `ruralz control join` | Join a replica to the Raft cluster, or a regional relay to the deployment, over 8092 | Regional relay Planned (M4: Multi-region) |
 | `ruralz control backup` | Snapshot the Control Store, including Revision content and audit segments | |
 | `ruralz control restore` | Restore a Control Store snapshot | PostgreSQL Control Store Planned (M4: Multi-region) |
 | `ruralz control finalize` | Finalize a Ruralz Control upgrade before its timed soak ends | |
 | `ruralz control confirm` | Confirm a restored or rebuilt deployment's restore hold | |
+| `ruralz control allow` | Change which Clusters a regional relay may serve | Planned (M4: Multi-region) |
 | `ruralz trust sign` | Sign an anchor set, root link or retirement record offline with the trust root's key | |
 
 Serving an OpenAPI document from Ruralz Gateway is not a CLI command and stays OQ-vision-and-positioning-11.
