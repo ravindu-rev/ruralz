@@ -33,11 +33,12 @@
 // many units left (statestore.Quota), batched with the request's other
 // consumptive calls. An admission forgets the key's cached denial; a
 // denial reserves nothing and is cached with the units left for at most
-// 60 s, never past the window's end (target), so a refund applies within
-// 60 s. A quota with a limit of 0 takes the same path: no window of it has
-// a unit, so each request is such a denial. A failed, timed-out or
-// unattempted call, or an open breaker, applies failureMode: open admits
-// unmetered, closed answers 503 with the call's RZ-STS code.
+// 60 s, never past the window's end by the State Store's clock (target), so
+// a refund applies within 60 s. A quota with a limit of 0 takes the same
+// path: no window of it has a unit, so each request is such a denial. A
+// failed, timed-out or unattempted call, or an open breaker, applies
+// failureMode: open admits unmetered, closed answers 503 with the call's
+// RZ-STS code.
 //
 // # Refunds
 //

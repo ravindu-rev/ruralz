@@ -251,6 +251,9 @@ type reqState struct {
 	digest statestore.Digest
 	cost   int64
 	tag    uint64
+	// asked is the Node's clock before the call, so no later than the State
+	// Store's reading of its own.
+	asked time.Time
 	// charge is the request's record of the counter; charger is set when
 	// this Policy charged it, follower when it took the charger's
 	// decision, counted once a follower counted that decision.
@@ -379,7 +382,7 @@ func (flt *Filter) Prepare(_ context.Context, x filter.Exchange, call *statestor
 		}
 		return filter.Next(), true
 	}
-	st.charger = true
+	st.charger, st.asked = true, now
 	st.tag = flt.cache.tag(flt.nameHash, st.window, st.month, st.limit)
 	if units, end, held := flt.cache.lookup(st.tag, &st.digest, now.UnixNano()); held {
 		st.cached = true
@@ -420,7 +423,11 @@ func (flt *Filter) Complete(_ context.Context, x filter.Exchange, call *statesto
 	}
 	units := max(st.limit-q.Used, 0)
 	if !q.Allowed {
-		flt.cache.store(st.tag, &st.digest, units, q.WindowEnd.UnixNano(), flt.clock.Now().UnixNano())
+		// The clock of the State Store ends the window. Counted from the
+		// moment before the call, what it has left of the window ends the
+		// cached denial no later, however far the Node's own clock is off.
+		end := st.asked.Add(q.WindowEnd.Sub(q.ServerNow))
+		flt.cache.store(st.tag, &st.digest, units, end.UnixNano(), flt.clock.Now().UnixNano())
 		flt.decide(st, emit.QuotaDeny)
 		flt.count(x, emit.QuotaDeny)
 		return flt.deny(x, st, units, q.WindowEnd, q.ServerNow)

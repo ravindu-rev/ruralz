@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ravindu-rev/ruralz/internal/cel/celtest"
+	"github.com/ravindu-rev/ruralz/internal/clock"
 	"github.com/ravindu-rev/ruralz/internal/clock/clocktest"
 	"github.com/ravindu-rev/ruralz/internal/expr"
 	"github.com/ravindu-rev/ruralz/internal/filter"
@@ -146,12 +147,27 @@ type fixture struct {
 func newFixture(tb testing.TB) *fixture {
 	tb.Helper()
 	clk := clocktest.New(testStart())
+	return newNode(tb, clk, newStore(tb, clk, nil))
+}
+
+// newStore returns a memory State Store for Nodes that read clk. Its server
+// reads the clock server, or clk for nil.
+func newStore(tb testing.TB, clk, server clock.Clock) statestore.Driver {
+	tb.Helper()
 	mem, err := memory.New(context.Background(), statestore.Config{Driver: statestore.DriverMemory},
-		statestore.Deps{Clock: clk, Logger: slog.New(slog.DiscardHandler)}, memory.Options{Shards: 4, MaxEntries: 4096})
+		statestore.Deps{Clock: clk, Logger: slog.New(slog.DiscardHandler)},
+		memory.Options{Shards: 4, MaxEntries: 4096, ServerClock: server})
 	if err != nil {
 		tb.Fatal(err)
 	}
 	tb.Cleanup(func() { _ = mem.Close(context.Background()) })
+	return mem
+}
+
+// newNode returns a Node that reads clk, with a small denial cache of its
+// own, in front of the State Store mem.
+func newNode(tb testing.TB, clk *clocktest.Fake, mem statestore.Driver) *fixture {
+	tb.Helper()
 	cache, err := NewCache(CacheOptions{Entries: 64, Shards: 2, Seed: 11})
 	if err != nil {
 		tb.Fatal(err)
